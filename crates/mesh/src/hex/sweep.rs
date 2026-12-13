@@ -53,6 +53,7 @@ use crate::quad::curved::{Chart, CurvedFace};
 use crate::quad::transfinite_grid;
 use crate::vec3::{P, dist, dot, lerp, sub};
 use crate::{Error, Result};
+use fieldcraft_model::ElementKind;
 
 /// Unit normals this close to parallel are one direction.
 const SAME_DIRECTION: f64 = 1e-9; // unit-factors: a component of a unit vector
@@ -613,7 +614,7 @@ fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<R
         layer_nodes.push(ids);
     }
     let mut hexes = Vec::with_capacity(mesh.quads.len() * n_layers);
-    let mut wedges = Vec::with_capacity(mesh.tris.len() * n_layers);
+    let mut others = Vec::with_capacity(mesh.tris.len() * n_layers);
     for w in layer_nodes.windows(2) {
         let (lo, hi) = (&w[0], &w[1]);
         for quad in &mesh.quads {
@@ -625,7 +626,7 @@ fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<R
         for tri in &mesh.tris {
             let b = tri.map(|v| lo.get(v as usize).copied().unwrap_or(0));
             let t = tri.map(|v| hi.get(v as usize).copied().unwrap_or(0));
-            wedges.push([b[0], b[1], b[2], t[0], t[1], t[2]]);
+            others.push((ElementKind::Wedge6, vec![b[0], b[1], b[2], t[0], t[1], t[2]]));
         }
     }
     let stages: usize = topo.rings.first().map_or(0, Vec::len);
@@ -639,7 +640,7 @@ fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<R
     )];
     // General sweeps keep the least-squares placement. The loft corpus case gains
     // less than 0.001 in minimum scaled Jacobian for about three times the hex time.
-    Ok(Raw { nodes: nodes.xyz, hexes, wedges, description, optimize_volume: false })
+    Ok(Raw { nodes: nodes.xyz, hexes, others, description, optimize_volume: false })
 }
 
 /// The transfinite grid of a linking face projected onto it: `grid[j][i]`, `i` along the bottom

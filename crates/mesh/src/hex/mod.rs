@@ -477,18 +477,19 @@ pub struct HexReport {
     pub gate: GateReport,
 }
 
-/// A hexahedral mesh, hex-dominant when a swept section had triangles: their wedges follow the
-/// hexahedra.
+/// A hexahedral mesh, hex-dominant when a swept section had triangles (their wedges) or a
+/// revolution reaches its axis (the elements that close on it: wedges, pyramids and tetrahedra):
+/// those follow the hexahedra.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HexMesh {
     pub nodes: Vec<[f64; 3]>,
     /// The hexahedra's kind: [`ElementKind::Hex8`] or [`ElementKind::Hex20`].
     pub kind: ElementKind,
     /// Element node indices in the model's node order: `kind.node_count()` per hexahedron, then
-    /// six per wedge ([`ElementKind::Wedge6`]).
+    /// the other elements' in their order.
     pub connectivity: Vec<u32>,
-    /// The wedges, after the hexahedra.
-    pub wedges: usize,
+    /// The kinds of the elements after the hexahedra (linear).
+    pub others: Vec<ElementKind>,
     pub boundary: Vec<BoundaryFace>,
     pub report: HexReport,
 }
@@ -496,32 +497,36 @@ pub struct HexMesh {
 impl HexMesh {
     /// The hexahedra.
     pub fn hexes(&self) -> usize {
-        self.connectivity.len().saturating_sub(WEDGE_NODES * self.wedges) / self.kind.node_count()
+        let other: usize = self.others.iter().map(|k| k.node_count()).sum();
+        self.connectivity.len().saturating_sub(other) / self.kind.node_count()
     }
 
     pub fn element_count(&self) -> usize {
-        self.hexes() + self.wedges
+        self.hexes() + self.others.len()
+    }
+
+    /// The elements of `kind`.
+    pub fn count_of(&self, kind: ElementKind) -> usize {
+        if kind == self.kind { self.hexes() } else { self.others.iter().filter(|&&k| k == kind).count() }
     }
 
     /// The node indices of element `e`.
     pub fn element(&self, e: usize) -> Option<&[u32]> {
         let (h, n) = (self.hexes(), self.kind.node_count());
         if e < h {
-            self.connectivity.get(e * n..(e + 1) * n)
-        } else {
-            let start = h * n + (e - h) * WEDGE_NODES;
-            self.connectivity.get(start..start + WEDGE_NODES)
+            return self.connectivity.get(e * n..(e + 1) * n);
         }
+        let i = e - h;
+        let start = h * n + self.others.get(..i)?.iter().map(|k| k.node_count()).sum::<usize>();
+        self.connectivity.get(start..start + self.others.get(i)?.node_count())
     }
 
     /// The kind of element `e`.
     pub fn element_kind(&self, e: usize) -> ElementKind {
-        if e < self.hexes() { self.kind } else { ElementKind::Wedge6 }
+        let h = self.hexes();
+        if e < h { self.kind } else { self.others.get(e - h).copied().unwrap_or(self.kind) }
     }
 }
-
-/// Nodes of a linear wedge.
-const WEDGE_NODES: usize = 6;
 
 /// What every method gets.
 pub(crate) struct Ctx<'a> {
@@ -627,12 +632,13 @@ pub(crate) fn seed_tolerance(opts: &HexOptions, tol: f64) -> f64 {
     4.0 * opts.chordal_tolerance.max(0.0) + 16.0 * tol
 }
 
-/// What a method produces: linear hexahedra, and wedges (a swept section's triangles), in the
-/// model's node order.
+/// What a method produces: linear hexahedra, and other linear elements (wedges of a swept
+/// section's triangles; the wedges, pyramids and tetrahedra that close on a revolution's axis),
+/// in the model's node order.
 pub(crate) struct Raw {
     pub nodes: Vec<P>,
     pub hexes: Vec<[u32; 8]>,
-    pub wedges: Vec<[u32; 6]>,
+    pub others: Vec<(ElementKind, Vec<u32>)>,
     pub description: Message,
     /// Prisms optimise their common section, so their volume nodes stay in straight columns.
     pub optimize_volume: bool,
@@ -1056,10 +1062,10 @@ fn preserves_boundary_tags(cells: &Cells, hexes: &[[u32; 8]], boundary: &[Bounda
 /// boundary (a free internal face: cells that do not conform there), and the mesh boundary must
 /// be a closed 2-manifold of quadrilaterals (every edge on exactly two).
 fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
-    let Raw { mut nodes, hexes, wedges, mut description, optimize_volume } = raw;
+    let Raw { mut nodes, hexes, others, mut description, optimize_volume } = raw;
     let first = cells.ctxs.first().ok_or_else(|| Error::Failed("no cell to finish".into()))?;
     let opts = first.opts;
-    let count = hexes.len() + wedges.len();
+    let count = hexes.len() + others.len();
     if count == 0 {
         return Err(Error::Failed("the method produced no elements".into()));
     }
@@ -1069,16 +1075,16 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
     if !cells.of.is_empty() && cells.of.len() != count {
         return Err(Error::Failed("a cell is needed for every element".into()));
     }
-    if opts.quadratic && !wedges.is_empty() {
+    if opts.quadratic && !others.is_empty() {
         return Err(Error::Unsupported(
-            "order 2 needs a hex-only section: there is no 15-node wedge; mesh with \"elements\": \"hex_only\" or order 1".into(),
+            "order 2 needs hexahedra only: there is no 15-node wedge; mesh with \"elements\": \"hex_only\" or order 1".into(),
         ));
     }
     fieldcraft_model::check_coordinates(nodes.as_flattened())?;
     let at = |nodes: &[P], i: u32| nodes.get(i as usize).copied().ok_or_else(|| Error::Failed(format!("node {i} out of range")));
     // Every element, the hexahedra first, with its kind.
     let elems: Vec<(ElementKind, &[u32])> =
-        hexes.iter().map(|h| (ElementKind::Hex8, h.as_slice())).chain(wedges.iter().map(|w| (ElementKind::Wedge6, w.as_slice()))).collect();
+        hexes.iter().map(|h| (ElementKind::Hex8, h.as_slice())).chain(others.iter().map(|(k, ids)| (*k, ids.as_slice()))).collect();
     // A face by its corners, sorted (a triangle's last slot empty).
     let key = |corners: &[u32]| {
         let mut k = [u32::MAX; 4];
@@ -1106,7 +1112,7 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
     // triangles lie in it), each tessellation's chordal tolerance more on a curved face.
     let flat = cells.ctxs.iter().map(|c| c.tol).fold(0.0, f64::max);
     let gap = 2.0 * opts.chordal_tolerance + flat;
-    let others = (cells.ctxs.len() > 1).then(|| CellGrid::new(cells.ctxs, gap));
+    let neighbours = (cells.ctxs.len() > 1).then(|| CellGrid::new(cells.ctxs, gap));
     let mut skin: Vec<Skin> = Vec::new();
     let mut boundary = Vec::new();
     let mut fidelity = 0.0;
@@ -1128,7 +1134,7 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
             let BoundaryMatch { centre, normal, area, distance, brep, tag } = classify_boundary(ctx, &points, e, k)?;
             let cell = cells.cell(e);
             let reach = if ctx.brep.faces.get(brep).is_some_and(|x| x.plane.is_some()) { flat } else { gap };
-            if let Some(grid) = &others {
+            if let Some(grid) = &neighbours {
                 for &o in grid.near(centre) {
                     let Some(other) = cells.ctxs.get(o).filter(|_| o != cell) else { continue };
                     if other.tree.closest_within(centre, reach, &|t| dot(other.tree.normal(t), normal) < -FACING).is_some() {
@@ -1151,7 +1157,7 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
         return Err(Error::Failed(format!("the mesh boundary is not closed: the edge between nodes {a} and {b} is on {n} boundary faces")));
     }
     let kind = if opts.quadratic { ElementKind::Hex20 } else { ElementKind::Hex8 };
-    let mut connectivity: Vec<u32> = Vec::with_capacity(hexes.len() * kind.node_count() + wedges.len() * WEDGE_NODES);
+    let mut connectivity: Vec<u32> = Vec::with_capacity(hexes.len() * kind.node_count() + others.iter().map(|o| o.1.len()).sum::<usize>());
     if opts.quadratic {
         let mids = mid_edge_nodes(cells, &mut nodes, &hexes, &skin)?;
         for (h, m) in hexes.iter().zip(&mids) {
@@ -1163,17 +1169,19 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
             connectivity.extend_from_slice(h);
         }
     }
-    for w in &wedges {
-        connectivity.extend_from_slice(w);
+    for (_, ids) in &others {
+        connectivity.extend_from_slice(ids);
     }
+    let kinds: Vec<ElementKind> = others.iter().map(|o| o.0).collect();
     let surface_volume: f64 = cells.ctxs.iter().map(|c| c.brep.surface.volume()).sum();
     let slack = 2.0 * fidelity + crate::quality::VOLUME_TOLERANCE * surface_volume.abs();
-    let mut measured = measure_mesh(&nodes, &connectivity, kind, wedges.len(), &boundary, surface_volume, slack).map_err(|e| match e {
+    let mut measured = measure_mesh(&nodes, &connectivity, kind, &kinds, &boundary, surface_volume, slack).map_err(|e| match e {
         Error::Model(_) => e,
         _ => Error::failed(plain(&e).then(message![" ("]).then(description.clone()).then(message![")"])),
     })?;
-    // The volume optimiser moves hexahedra's nodes only: a mesh with wedges keeps its nodes.
-    let (candidate, status) = if optimize_volume && wedges.is_empty() {
+    // The volume optimiser moves hexahedra's nodes only: a mesh with other elements keeps its
+    // nodes.
+    let (candidate, status) = if optimize_volume && others.is_empty() {
         optimize::improve(cells, &nodes, &connectivity, kind, &skin, &measured.scores)?
     } else {
         (None, None)
@@ -1182,7 +1190,7 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
         // Apply the original CAD-fidelity allowance to the new mesh too. A relocation may not
         // increase the permitted volume error by changing the approximation of the skin.
         if preserves_boundary_tags(cells, &hexes, &boundary, &nodes, &candidate)
-            && let Some(after) = measured.improvement(measure_mesh(&candidate, &connectivity, kind, 0, &boundary, surface_volume, slack))?
+            && let Some(after) = measured.improvement(measure_mesh(&candidate, &connectivity, kind, &[], &boundary, surface_volume, slack))?
         {
             nodes = candidate;
             measured = after;
@@ -1202,7 +1210,7 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
         surface_volume,
         gate: measured.gate,
     };
-    Ok(HexMesh { nodes, kind, connectivity, wedges: wedges.len(), boundary, report })
+    Ok(HexMesh { nodes, kind, connectivity, others: kinds, boundary, report })
 }
 
 struct Measured {
@@ -1229,7 +1237,7 @@ fn measure_mesh(
     nodes: &[P],
     connectivity: &[u32],
     kind: ElementKind,
-    wedges: usize,
+    others: &[ElementKind],
     boundary: &[BoundaryFace],
     surface_volume: f64,
     slack: f64,
@@ -1237,14 +1245,15 @@ fn measure_mesh(
     let coords = |ids: &[u32]| -> Result<Vec<P>> {
         ids.iter().map(|&i| nodes.get(i as usize).copied().ok_or_else(|| Error::Failed(format!("node {i} out of range")))).collect()
     };
-    // The hexahedra (`kind`), then the wedges.
-    let split = connectivity.len().saturating_sub(WEDGE_NODES * wedges);
-    let (hex_ids, wedge_ids) = connectivity.split_at(split);
-    let elements: Vec<(ElementKind, &[u32])> = hex_ids
-        .chunks_exact(kind.node_count())
-        .map(|ids| (kind, ids))
-        .chain(wedge_ids.chunks_exact(WEDGE_NODES).map(|ids| (ElementKind::Wedge6, ids)))
-        .collect();
+    // The hexahedra (`kind`), then the other elements (`others`).
+    let split = connectivity.len().saturating_sub(others.iter().map(|k| k.node_count()).sum());
+    let (hex_ids, mut rest) = connectivity.split_at(split);
+    let mut elements: Vec<(ElementKind, &[u32])> = hex_ids.chunks_exact(kind.node_count()).map(|ids| (kind, ids)).collect();
+    for &k in others {
+        let (ids, tail) = rest.split_at(k.node_count().min(rest.len()));
+        elements.push((k, ids));
+        rest = tail;
+    }
     // The volume the mesh's own boundary encloses: equal to the elements' total exactly when they
     // tile it without overlapping.
     let mut enclosed = 0.0;

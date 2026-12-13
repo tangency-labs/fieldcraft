@@ -65,7 +65,7 @@ pub(crate) fn prism(poly: &[[f64; 2]], z0: f64, z1: f64) -> BoundarySurface {
 /// coincide, one mid-side node per element edge.
 fn assert_conforming(m: &HexMesh) {
     let nodes: Vec<(u32, [f64; 3])> = m.nodes.iter().enumerate().map(|(i, p)| (i as u32, *p)).collect();
-    let elements = (0..m.element_count()).filter_map(|e| Some((e as u32, m.kind, m.element(e)?)));
+    let elements = (0..m.element_count()).filter_map(|e| Some((e as u32, m.element_kind(e), m.element(e)?)));
     let c = crate::quality::conformity(&nodes, elements, 1e-9).unwrap();
     assert!(c.is_conforming(), "{:?} {:?} {:?}", c.open_edges.first(), c.coincident.first(), c.midside_mismatches.first());
     assert_eq!(c.free_faces.len(), m.boundary.len());
@@ -225,7 +225,7 @@ fn structured_quality_raises_the_worst_valid_hexes_and_keeps_the_skin_on_its_fac
         let ctx = Ctx::new(&brep, &tree, &UniformSize(0.5), &opts).unwrap();
         let run = || {
             let raw =
-                Raw { nodes: nodes.clone(), hexes: hexes.clone(), wedges: Vec::new(), description: message!["skewed cube"], optimize_volume: true };
+                Raw { nodes: nodes.clone(), hexes: hexes.clone(), others: Vec::new(), description: message!["skewed cube"], optimize_volume: true };
             finish(&Cells::one(&ctx), raw, HexMethod::Mapped).unwrap()
         };
         let m = run();
@@ -236,7 +236,7 @@ fn structured_quality_raises_the_worst_valid_hexes_and_keeps_the_skin_on_its_fac
             let f = brep.faces.iter().find(|f| f.id == b.brep_face).unwrap();
             let (p, normal) = f.plane.unwrap();
             let ids = m.element(b.element as usize).unwrap();
-            for &i in m.kind.faces()[b.face as usize - 1] {
+            for &i in m.element_kind(b.element as usize).faces()[b.face as usize - 1] {
                 assert!(dot(sub(m.nodes[ids[i] as usize], p), normal).abs() < 1e-12);
             }
         }
@@ -258,14 +258,14 @@ fn structured_quality_rejects_crossing_a_composite_member_seam() {
     let layer = [[0.0, 0.0], [0.7, 0.0], [2.0, 0.0], [0.0, 0.125], [1.0, 0.125], [2.0, 0.125]];
     let nodes: Vec<_> = [0.0, 1.0].into_iter().flat_map(|z| layer.map(|[x, y]| [x, y, z])).collect();
     let hexes = vec![[0, 1, 4, 3, 6, 7, 10, 9], [1, 2, 5, 4, 7, 8, 11, 10]];
-    let raw = Raw { nodes, hexes: hexes.clone(), wedges: Vec::new(), description: message!["split prism"], optimize_volume: false };
+    let raw = Raw { nodes, hexes: hexes.clone(), others: Vec::new(), description: message!["split prism"], optimize_volume: false };
     let mesh = finish(&cells, raw, HexMethod::Mapped).unwrap();
     assert!(mesh.boundary.iter().any(|b| b.element == 0 && b.face == 3 && b.brep_face == 2));
     assert!(mesh.boundary.iter().any(|b| b.element == 1 && b.face == 3 && b.brep_face == 3));
 
     let volume = surface.volume();
     let measure = |nodes: &[P]| {
-        measure_mesh(nodes, &mesh.connectivity, mesh.kind, mesh.wedges, &mesh.boundary, volume, volume * crate::quality::VOLUME_TOLERANCE)
+        measure_mesh(nodes, &mesh.connectivity, mesh.kind, &mesh.others, &mesh.boundary, volume, volume * crate::quality::VOLUME_TOLERANCE)
     };
     let before = measure(&mesh.nodes).unwrap();
     assert!(before.min() < optimize::QUALITY_FLOOR);
@@ -294,7 +294,7 @@ fn wedges_finish_as_elements_of_their_own() {
         Raw {
             nodes,
             hexes: Vec::new(),
-            wedges: vec![[0, 1, 2, 4, 5, 6], [0, 2, 3, 4, 6, 7]],
+            others: vec![(ElementKind::Wedge6, vec![0, 1, 2, 4, 5, 6]), (ElementKind::Wedge6, vec![0, 2, 3, 4, 6, 7])],
             description: message!["two wedges"],
             optimize_volume: true,
         }
@@ -302,7 +302,7 @@ fn wedges_finish_as_elements_of_their_own() {
     let opts = HexOptions::default();
     let ctx = Ctx::new(&brep, &tree, &UniformSize(1.0), &opts).unwrap();
     let mesh = finish(&Cells::one(&ctx), raw(), HexMethod::Extrude).unwrap();
-    assert_eq!((mesh.element_count(), mesh.hexes(), mesh.wedges), (2, 0, 2));
+    assert_eq!((mesh.element_count(), mesh.hexes(), mesh.count_of(ElementKind::Wedge6)), (2, 0, 2));
     assert_eq!(mesh.element_kind(1), ElementKind::Wedge6);
     assert_eq!(mesh.element(1), Some([0, 2, 3, 4, 6, 7].as_slice()));
     assert!((mesh.report.volume - 1.0).abs() < 1e-9 && mesh.report.min_scaled_jacobian > 0.0, "{:?}", mesh.report);
@@ -325,11 +325,11 @@ fn a_sweep_is_hex_only_or_hex_dominant_as_asked() {
         assert_eq!(m.report.method, HexMethod::Sweep);
         assert!((m.report.volume - 3000.0).abs() < 1e-6 * 3000.0, "{elements:?} {:?}", m.report);
         if elements == SweepElements::HexOnly {
-            assert_eq!(m.wedges, 0);
+            assert_eq!(m.count_of(ElementKind::Wedge6), 0);
         }
         let g = hex_sweep_preview(&s, &[], &size, &opts).unwrap();
         assert_eq!(g.hexes, m.element_count());
-        assert_eq!(g.triangles.len() * g.layers, m.wedges);
+        assert_eq!(g.triangles.len() * g.layers, m.count_of(ElementKind::Wedge6));
     }
 }
 
@@ -345,7 +345,7 @@ fn an_extrusion_is_hex_only_or_hex_dominant_as_asked() {
         assert!((m.report.volume - 3000.0).abs() < 1e-6 * 3000.0, "{elements:?} {:?}", m.report);
         assert!(m.report.min_scaled_jacobian > 0.0);
         if elements == SweepElements::HexOnly {
-            assert_eq!(m.wedges, 0);
+            assert_eq!(m.count_of(ElementKind::Wedge6), 0);
         }
         assert_eq!(hex_extrude_preview(&s, &[], &size, &opts).unwrap().hexes, m.element_count());
     }
@@ -356,7 +356,7 @@ fn keeps_the_original_measurement_when_a_candidate_fails_or_does_not_improve() {
     let s = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0, 1.0);
     let mesh = hex_mesh(&s, &[], &UniformSize(1.0), &HexOptions::default()).unwrap();
     let measure =
-        |nodes: &[P]| measure_mesh(nodes, &mesh.connectivity, mesh.kind, mesh.wedges, &mesh.boundary, 1.0, crate::quality::VOLUME_TOLERANCE);
+        |nodes: &[P]| measure_mesh(nodes, &mesh.connectivity, mesh.kind, &mesh.others, &mesh.boundary, 1.0, crate::quality::VOLUME_TOLERANCE);
     let before = measure(&mesh.nodes).unwrap();
     assert!(before.improvement(measure(&mesh.nodes)).unwrap().is_none());
 
@@ -529,10 +529,59 @@ fn pipe(ri: f64, ro: f64, h: f64, n: usize) -> (BoundarySurface, Vec<Option<Surf
     (surface, vec![cyl(ro), cyl(ro), cyl(ri), cyl(ri), plane(0.0, -1.0), plane(0.0, -1.0), plane(h, 1.0), plane(h, 1.0)])
 }
 
+/// A solid cylinder of radius `r` and height `h` about the z axis, its side and caps each in two
+/// halves (faces 0–1 the side, 2–3 the bottom, 4–5 the top), `n` facets round.
+fn rod(r: f64, h: f64, n: usize) -> (BoundarySurface, Vec<Option<Surface>>) {
+    let mut pts: Vec<[f64; 3]> = vec![[0.0, 0.0, 0.0], [0.0, 0.0, h]];
+    for z in [0.0, h] {
+        for k in 0..n {
+            let t = std::f64::consts::TAU * k as f64 / n as f64;
+            pts.push([r * t.cos(), r * t.sin(), z]);
+        }
+    }
+    let id = |ring: usize, k: usize| (2 + ring * n + k % n) as u32;
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    let mut tags: Vec<u32> = Vec::new();
+    for k in 0..n {
+        let half = u32::from(k >= n / 2);
+        // Counterclockwise seen from outside.
+        tris.push([id(0, k), id(0, k + 1), id(1, k + 1)]);
+        tris.push([id(0, k), id(1, k + 1), id(1, k)]);
+        tags.extend([half, half]);
+        tris.push([0, id(0, k + 1), id(0, k)]);
+        tags.push(2 + half);
+        tris.push([1, id(1, k), id(1, k + 1)]);
+        tags.push(4 + half);
+    }
+    let surface = BoundarySurface::new(&pts, &tris, &tags, &SurfaceOptions::default()).unwrap();
+    let cyl = Some(Surface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: r });
+    let plane = |z: f64, nz: f64| Some(Surface::Plane { point: [0.0, 0.0, z], normal: [0.0, 0.0, nz] });
+    (surface, vec![cyl, cyl, plane(0.0, -1.0), plane(0.0, -1.0), plane(h, 1.0), plane(h, 1.0)])
+}
+
+/// A solid cylinder revolves to its axis hex-dominant, the elements on the axis closed into
+/// wedges, pyramids or tetrahedra, all valid, the volume the cylinder's; hex-only is refused
+/// there (no hexahedron reaches an axis).
+#[test]
+fn a_solid_cylinder_revolves_to_its_axis() {
+    let (s, faces) = rod(3.0, 4.0, 32);
+    let tolerance = 3.0 * (1.0 - (std::f64::consts::PI / 32.0).cos());
+    let opts = |elements| HexOptions { method: HexMethod::Revolve, elements, chordal_tolerance: tolerance, ..HexOptions::default() };
+    let m = hex_mesh(&s, &faces, &UniformSize(0.5), &opts(SweepElements::HexDominant)).unwrap();
+    assert_eq!(m.report.method, HexMethod::Revolve, "{}", m.report.description);
+    assert!(m.report.gate.passed() && m.report.min_scaled_jacobian > 0.0);
+    let exact = std::f64::consts::PI * 9.0 * 4.0;
+    assert!((m.report.volume - exact).abs() < 2e-2 * exact, "{} vs {exact}", m.report.volume);
+    let closing = m.count_of(ElementKind::Wedge6) + m.count_of(ElementKind::Pyramid5) + m.count_of(ElementKind::Tet4);
+    assert!(closing > 0, "no element closes on the axis");
+    let e = hex_mesh(&s, &faces, &UniformSize(0.5), &opts(SweepElements::HexOnly)).unwrap_err().to_string();
+    assert!(e.contains("reaches the axis"), "{e}");
+}
+
 /// Every node of the boundary faces tagged with `faces` lies at `radius` from the z axis.
 fn on_radius(m: &HexMesh, faces: &[u32], radius: f64) -> bool {
     m.boundary.iter().filter(|b| faces.contains(&b.brep_face)).all(|b| {
-        let local = m.kind.faces()[b.face as usize - 1];
+        let local = m.element_kind(b.element as usize).faces()[b.face as usize - 1];
         let e = m.element(b.element as usize).unwrap();
         local.iter().all(|&i| {
             let p = m.nodes[e[i] as usize];
@@ -1436,7 +1485,7 @@ fn a_tube_with_whole_annular_ends_revolves() {
     for (tag, z) in [(2, 0.0), (3, h)] {
         let on_end = m.boundary.iter().filter(|b| b.brep_face == tag).all(|b| {
             let e = m.element(b.element as usize).unwrap();
-            m.kind.faces()[b.face as usize - 1].iter().all(|&i| m.nodes[e[i] as usize][2] == z)
+            m.element_kind(b.element as usize).faces()[b.face as usize - 1].iter().all(|&i| m.nodes[e[i] as usize][2] == z)
         });
         assert!(on_end, "the nodes of end {tag} lie on its plane");
     }

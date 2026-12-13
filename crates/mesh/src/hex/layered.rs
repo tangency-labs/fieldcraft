@@ -43,7 +43,7 @@ use crate::seeds::EdgeSeed;
 use crate::size::{divide_polyline, edge_divisions};
 use crate::vec3::{P, cross, dot, norm, sub};
 use crate::{Error, Result};
-use fieldcraft_model::SeedConstraint;
+use fieldcraft_model::{ElementKind, SeedConstraint};
 
 /// The fractions of a step tried in turn.
 const SHRINKS: [f64; 6] = [0.5, 0.25, 0.1, 0.03, 0.01, 1e-3]; // unit-factors: fractions of a step
@@ -231,7 +231,8 @@ fn role(brep: &Brep, face: &Face, frame: &Frame, tol: f64) -> std::result::Resul
 /// a full turn, bounded by two rims (circles about the axis) and crossed by no edge, such as a
 /// tube's planar end when the kernel gives it as one annulus without a seam (#895). With no edge
 /// across the sweep to project, its outline is its meridian between the rims, a straight segment
-/// for a plane across the axis or a coaxial cylinder or cone. A band of a curved meridian
+/// for a plane across the axis or a coaxial cylinder or cone, or from the axis to the one rim of
+/// a disk across it. A band of a curved meridian
 /// (sphere, torus) needs its seam, and one without is refused saying so.
 fn band_meridian(brep: &Brep, face: &Face, frame: &Frame) -> Result<Vec<Q>> {
     let straight = face.plane.is_some() || matches!(face.surface, Some(Surface::Cylinder { .. } | Surface::Cone { .. }));
@@ -244,6 +245,8 @@ fn band_meridian(brep: &Brep, face: &Face, frame: &Frame) -> Result<Vec<Q>> {
         .collect();
     match rims.as_slice() {
         &[a, b] if straight => Ok(vec![a, b]),
+        // A disk across the axis: its radius from the axis to its rim.
+        &[a] if face.plane.is_some() => Ok(vec![[a[0], 0.0], a]),
         _ => Err(Error::Unsupported(format!(
             "face {} goes all round the axis with {} rims and no seam; a revolution needs a seam on it, or a meridian it can draw (a plane, cylinder or cone between two rims)",
             face.id,
@@ -356,26 +359,39 @@ fn classify(ctx: &Ctx, frame: &Frame, tol: f64, heights: &mut Vec<f64>) -> Resul
     for f in &brep.faces {
         roles.push(role(brep, f, frame, tol).map_err(Error::Unsupported)?);
     }
-    if frame.periodic() {
-        // A revolved region touching the axis would collapse its elements there.
+    // A revolved region touching the axis closes its elements there into wedges, pyramids and
+    // tetrahedra; hexahedra alone (hex-only, or hex20) would collapse.
+    let hexes_only = ctx.opts.elements == super::SweepElements::HexOnly || ctx.opts.quadratic;
+    if frame.periodic() && hexes_only {
         if let Some(p) = brep.surface.points().iter().find(|&&p| frame.coords(p).0[1] <= tol) {
             return Err(Error::Measured(
                 crate::Kind::Unsupported,
                 crate::message![
                     "the body reaches the axis of revolution (at ",
                     crate::message::point(*p),
-                    "); revolved hexahedra would collapse there"
+                    "); revolved hexahedra would collapse there: a hex-dominant mesh closes its elements on the axis"
                 ],
             ));
         }
     }
     for (e, edge) in brep.edges.iter().enumerate() {
         let pts: Vec<(Q, f64)> = edge.points.iter().map(|&v| frame.coords(brep.point(v))).collect();
-        let Some(&(q0, h0)) = pts.first() else { continue };
-        let across = pts.iter().all(|&(q, h)| frame.span(q, frame.dh(h, h0)) <= tol);
+        let Some(&(q0, _)) = pts.first() else { continue };
+        // The sweep coordinate of the first point off a revolution's axis (on it, any angle is
+        // the point's).
+        let h0 = pts.iter().find(|&&(q, _)| frame.span(q, 1.0) > tol).or(pts.first()).map_or(0.0, |x| x.1);
+        let at = |h: f64| pts.iter().all(|&(q, hq)| frame.span(q, frame.dh(hq, h)) <= tol);
+        let across = at(h0);
         let along = pts.iter().all(|&(q, _)| dist([q[0], q[1], 0.0], [q0[0], q0[1], 0.0]) <= tol);
+        // An edge through a revolution's axis (a cap's diameter) lies in the half-planes at h0
+        // and h0 + π: across the sweep at both.
+        let opposite = if h0 > 0.0 { h0 - PI } else { h0 + PI };
+        let through =
+            frame.periodic() && pts.iter().all(|&(q, hq)| frame.span(q, frame.dh(hq, h0)) <= tol || frame.span(q, frame.dh(hq, opposite)) <= tol);
         if across {
             heights.push(h0);
+        } else if through {
+            heights.extend([h0, opposite]);
         } else if !along {
             let [f0, f1] = edge.faces.map(|f| brep.face_tag(f));
             return Err(Error::Unsupported(format!("edge {e} between faces {f0} and {f1} runs neither along nor across the sweep")));
@@ -480,13 +496,26 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
         let brep = body.brep;
         let roles = setup.roles.get(c).map(Vec::as_slice).unwrap_or(&[]);
         offsets.push(offset);
+        let first_polyline = polylines.len();
         let mut across = vec![false; brep.edges.len()];
         for (e, edge) in brep.edges.iter().enumerate() {
             let pts: Vec<(Q, f64)> = edge.points.iter().map(|&v| frame.coords(brep.point(v))).collect();
-            let Some(&(_, h0)) = pts.first() else { continue };
-            if !pts.iter().all(|&(q, h)| frame.span(q, frame.dh(h, h0)) <= tol) {
+            if pts.is_empty() {
                 continue;
             }
+            // The sweep coordinate of the first point off a revolution's axis (classify's).
+            let h0 = pts.iter().find(|&&(q, _)| frame.span(q, 1.0) > tol).or(pts.first()).map_or(0.0, |x| x.1);
+            let on = |h: f64| move |&(q, hq): &(Q, f64)| frame.span(q, frame.dh(hq, h)) <= tol;
+            let opposite = if h0 > 0.0 { h0 - PI } else { h0 + PI };
+            // Across the sweep at h0; or, through a revolution's axis, its half at h0 and its
+            // half at h0 + π (a cap's diameter: each side's faces lie above one half).
+            let halves: Vec<(Vec<(Q, f64)>, f64)> = if pts.iter().all(on(h0)) {
+                vec![(pts.clone(), h0)]
+            } else if frame.periodic() && pts.iter().all(|x| on(h0)(x) || on(opposite)(x)) {
+                vec![(pts.iter().copied().filter(on(h0)).collect(), h0), (pts.iter().copied().filter(on(opposite)).collect(), opposite)]
+            } else {
+                continue;
+            };
             if let Some(a) = across.get_mut(e) {
                 *a = true;
             }
@@ -497,13 +526,16 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
                 if roles.get(f) != Some(&Role::Wall) {
                     continue;
                 }
-                // The wall's triangle on the edge's first segment: is its third vertex above?
+                // The wall's triangle on the edge's first segment (in the half at h0): is its
+                // third vertex above? A face above one half of a diameter is below the other.
                 let above = brep.third_vertices(e, f).into_iter().any(|v| {
                     let (qc, hc) = frame.coords(brep.point(v));
                     frame.dh(hc, h0) > 0.0 && frame.span(qc, frame.dh(hc, h0)) > tol
                 });
-                if above {
-                    polylines.push((pts.iter().map(|x| x.0).collect(), offset + f));
+                for (k, (half, _)) in halves.iter().enumerate() {
+                    if above == (k == 0) && half.len() >= 2 {
+                        polylines.push((half.iter().map(|x| x.0).collect(), offset + f));
+                    }
                 }
             }
         }
@@ -514,6 +546,17 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
                 if roles.get(f) == Some(&Role::Wall) && !crossed {
                     polylines.push((band_meridian(brep, face, frame)?, offset + f));
                 }
+            }
+        }
+        // A revolution of a body reaching its axis: the axis between the outline's points on it
+        // bounds the section (the half-plane's edge, behind no wall).
+        if frame.periodic() {
+            let on_axis = polylines.iter().skip(first_polyline).flat_map(|(pts, _)| pts.iter()).filter(|q| q[1] <= tol).map(|q| q[0]);
+            let (lo, hi) = on_axis.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| (lo.min(z), hi.max(z)));
+            if hi - lo > tol {
+                let ends = [[lo, 0.0], [hi, 0.0]];
+                vertices.extend(ends);
+                polylines.push((ends.to_vec(), arrangement::CUT));
             }
         }
         // Curve ends: the B-rep vertices and the ends of open edges. A closed edge without a
@@ -853,11 +896,20 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     let Layout { nodes2, region_quads, region_tris, schemes, layers, first_layer, heights, count, planar_section, improvement } =
         layout(ctxs, prepared, refine)?;
     let total_layers = heights.len();
+    // A revolution's section nodes on its axis: one node for every layer.
+    let tol = ctxs.first().map_or(0.0, |c| c.tol);
+    let on_axis = |n2: u32| matches!(frame, Frame::Rotate { .. }) && nodes2.get(n2 as usize).is_some_and(|q| q[1] <= tol);
     // Hexahedra, with nodes made as first used.
     let mut nodes: Vec<P> = Vec::new();
     let mut node_at: HashMap<(u32, usize), u32> = HashMap::new();
     let mut node = |n2: u32, layer: usize, nodes: &mut Vec<P>| -> u32 {
-        let layer = if frame.periodic() { layer % total_layers.max(1) } else { layer };
+        let layer = if on_axis(n2) {
+            0
+        } else if frame.periodic() {
+            layer % total_layers.max(1)
+        } else {
+            layer
+        };
         *node_at.entry((n2, layer)).or_insert_with(|| {
             let q = nodes2.get(n2 as usize).copied().unwrap_or([0.0; 2]);
             nodes.push(frame.point(q, heights.get(layer).copied().unwrap_or(0.0)));
@@ -866,33 +918,51 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     };
     let mut hexes: Vec<[u32; 8]> = Vec::with_capacity(count);
     let mut cells: Vec<u32> = Vec::with_capacity(count);
-    let (mut wedges, mut wedge_cells): (Vec<[u32; 6]>, Vec<u32>) = (Vec::new(), Vec::new());
+    let (mut others, mut other_cells): (Vec<(ElementKind, Vec<u32>)>, Vec<u32>) = (Vec::new(), Vec::new());
     for (r, quads) in region_quads.iter().enumerate() {
         let tris = region_tris.get(r).map(Vec::as_slice).unwrap_or(&[]);
         for (k, f) in filled.get(r).map(Vec::as_slice).unwrap_or(&[]).iter().enumerate() {
             let Some(cell) = *f else { continue };
             let (s, n) = (first_layer.get(k).copied().unwrap_or(0), layers.get(k).copied().unwrap_or(0));
             for q in quads {
+                let axis = q.map(on_axis);
                 for j in s..s + n {
                     let b = q.map(|v| node(v, j, &mut nodes));
                     let t = q.map(|v| node(v, j + 1, &mut nodes));
-                    hexes.push([b[0], b[1], b[2], b[3], t[0], t[1], t[2], t[3]]);
-                    cells.push(cell);
+                    match closing_quad(axis, b, t) {
+                        Closing::Hex(h) => {
+                            hexes.push(h);
+                            cells.push(cell);
+                        }
+                        Closing::Other(kind, ids) => {
+                            others.push((kind, ids));
+                            other_cells.push(cell);
+                        }
+                        Closing::Corner(k) => {
+                            let at = q.get(k).and_then(|&v| nodes2.get(v as usize)).copied().unwrap_or([0.0; 2]);
+                            return Err(Error::Unsupported(format!(
+                                "a section element touches the axis at one corner only, at ({:.6}, {:.6}) in the section: its revolution would collapse one edge",
+                                at[0], at[1]
+                            )));
+                        }
+                    }
                 }
             }
-            // A triangle stacks into wedges, as a quadrilateral into hexahedra.
+            // A triangle stacks into wedges, as a quadrilateral into hexahedra; one closing on the
+            // axis into a tetrahedron or a pyramid.
             for tri in tris {
+                let axis = tri.map(on_axis);
                 for j in s..s + n {
                     let b = tri.map(|v| node(v, j, &mut nodes));
                     let t = tri.map(|v| node(v, j + 1, &mut nodes));
-                    wedges.push([b[0], b[1], b[2], t[0], t[1], t[2]]);
-                    wedge_cells.push(cell);
+                    others.push(closing_triangle(axis, b, t));
+                    other_cells.push(cell);
                 }
             }
         }
     }
-    // The cells of the elements in their order: the hexahedra's, then the wedges'.
-    cells.extend(wedge_cells);
+    // The cells of the elements in their order: the hexahedra's, then the others'.
+    cells.extend(other_cells);
     let filled_regions = used.iter().filter(|&&u| u).count();
     let structured = schemes.iter().zip(used.iter()).filter(|(s, u)| **u && **s != Scheme::Free).count();
     let bodies = if ctxs.len() > 1 { format!(" ({} cells together)", ctxs.len()) } else { String::new() };
@@ -911,7 +981,53 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     if let Some(status) = improvement {
         description = description.then(message!["; "]).then(status);
     }
-    Ok((Raw { nodes, hexes, wedges, description, optimize_volume: !planar_section }, cells))
+    Ok((Raw { nodes, hexes, others, description, optimize_volume: !planar_section }, cells))
+}
+
+/// A section element revolved through one segment: a hexahedron, or the element it closes into
+/// on the axis, or the corner where it touches the axis at one node only (no element closes so).
+enum Closing {
+    Hex([u32; 8]),
+    Other(ElementKind, Vec<u32>),
+    Corner(usize),
+}
+
+/// Quadrilateral `b` (one segment's start) and `t` (its end) as an element; `axis` marks its
+/// corners on the axis (one node for both). An edge on the axis closes it into a wedge whose
+/// triangles are its two other edges' sweeps: the hexahedron `b ++ t` with its axis face
+/// collapsed, its faces kept in their orientation.
+fn closing_quad(axis: [bool; 4], b: [u32; 4], t: [u32; 4]) -> Closing {
+    match axis.iter().filter(|&&a| a).count() {
+        0 => Closing::Hex([b[0], b[1], b[2], b[3], t[0], t[1], t[2], t[3]]),
+        2 => {
+            // The axis edge as (k, k + 1): the wedge [a, d, d', b, c, c'] of quadrilateral a b c d.
+            let Some(k) = (0..4).find(|&k| axis[k] && axis[(k + 1) % 4]) else { return Closing::Corner(0) };
+            let at = |i: usize| (k + i) % 4;
+            Closing::Other(ElementKind::Wedge6, vec![b[at(0)], b[at(3)], t[at(3)], b[at(1)], b[at(2)], t[at(2)]])
+        }
+        _ => Closing::Corner(axis.iter().position(|&a| a).unwrap_or(0)),
+    }
+}
+
+/// Triangle `b` (one segment's start) and `t` (its end) as an element: a wedge, or on the axis
+/// (`axis` marks its corners there) a tetrahedron (an edge on it) or a pyramid (a corner on it):
+/// the wedge `b ++ t` with its collapsed faces gone, its faces kept in their orientation.
+fn closing_triangle(axis: [bool; 3], b: [u32; 3], t: [u32; 3]) -> (ElementKind, Vec<u32>) {
+    let on: Vec<usize> = (0..3).filter(|&k| axis[k]).collect();
+    match on.as_slice() {
+        [k] => {
+            // Corner a on the axis, b and c off: the pyramid on the sweep of b c, its apex a.
+            let (a, p, q) = (*k, (k + 1) % 3, (k + 2) % 3);
+            (ElementKind::Pyramid5, vec![b[p], t[p], t[q], b[q], b[a]])
+        }
+        [_, _] => {
+            // The edge a b on the axis, c off: the tetrahedron a b c c'.
+            let c = (0..3).find(|k| !axis[*k]).unwrap_or(2);
+            let (a, bb) = ((c + 1) % 3, (c + 2) % 3);
+            (ElementKind::Tet4, vec![b[a], b[bb], b[c], t[c]])
+        }
+        _ => (ElementKind::Wedge6, vec![b[0], b[1], b[2], t[0], t[1], t[2]]),
+    }
 }
 
 /// The edge seeds as a layered mesh takes them: on the cross-section's curves (seeds of edges

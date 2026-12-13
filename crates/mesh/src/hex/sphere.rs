@@ -61,7 +61,7 @@ pub(super) fn mesh(ctx: &Ctx<'_>) -> Result<Raw> {
     Ok(Raw {
         nodes: projected.nodes,
         hexes: projected.hexes,
-        wedges: Vec::new(),
+        others: Vec::new(),
         description: crate::message![format!("seven-block mapped sphere (cube ratio {ratio})")],
         optimize_volume: true,
     })
