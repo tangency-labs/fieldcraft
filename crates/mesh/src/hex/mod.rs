@@ -183,6 +183,21 @@ pub struct HexOptions {
     pub seeds: Vec<EdgeSeed>,
     /// What the user holds a method to; unset, the method finds it.
     pub hints: HexHints,
+    /// What a swept section's elements stack into: hexahedra and wedges, or hexahedra only.
+    pub elements: SweepElements,
+}
+
+/// The elements a swept section (an extrusion's or a revolution's) stacks into
+/// ([`HexOptions::elements`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SweepElements {
+    /// A quad-dominant section ([`crate::shell::ShellKind::QuadDominant`]): its quadrilaterals
+    /// stack into hexahedra and its triangles into wedges.
+    #[default]
+    HexDominant,
+    /// An all-quadrilateral section: hexahedra only, every section curve's count even. Hex20
+    /// meshes always take it (there is no 15-node wedge).
+    HexOnly,
 }
 
 /// What a structured method is held to: the faces, direction or axis the user chose. A body
@@ -213,9 +228,11 @@ pub struct HexHints {
 /// What an extrusion would make, before it is made ([`hex_extrude_preview`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ExtrudeGrid {
-    /// The quad grid on the source level: its nodes and quadrilaterals (indices into `nodes`).
+    /// The grid on the source level: its nodes, quadrilaterals and triangles (indices into
+    /// `nodes`; a hex-dominant section's triangles stack into wedges).
     pub nodes: Vec<P>,
     pub quads: Vec<[u32; 4]>,
+    pub triangles: Vec<[u32; 3]>,
     /// The unit direction the layers stack along.
     pub direction: P,
     /// Each layer boundary's distance from the source along `direction`: 0 first, the sweep's
@@ -228,9 +245,11 @@ pub struct ExtrudeGrid {
 /// What a revolution would make, before it is made ([`hex_revolve_preview`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RevolveGrid {
-    /// The quad grid on the first level: its nodes and quadrilaterals (indices into `nodes`).
+    /// The grid on the first level: its nodes, quadrilaterals and triangles (indices into
+    /// `nodes`).
     pub nodes: Vec<P>,
     pub quads: Vec<[u32; 4]>,
+    pub triangles: Vec<[u32; 3]>,
     /// The axis: a point on it and its unit direction (the segments turn counterclockwise about
     /// it).
     pub axis: (P, P),
@@ -425,6 +444,7 @@ impl Default for HexOptions {
             quad: QuadOptions::default(),
             seeds: Vec::new(),
             hints: HexHints::default(),
+            elements: SweepElements::HexDominant,
         }
     }
 }
@@ -456,29 +476,51 @@ pub struct HexReport {
     pub gate: GateReport,
 }
 
-/// An all-hexahedral mesh.
+/// A hexahedral mesh, hex-dominant when a swept section had triangles: their wedges follow the
+/// hexahedra.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HexMesh {
     pub nodes: Vec<[f64; 3]>,
-    /// [`ElementKind::Hex8`] or [`ElementKind::Hex20`].
+    /// The hexahedra's kind: [`ElementKind::Hex8`] or [`ElementKind::Hex20`].
     pub kind: ElementKind,
-    /// Element node indices, `kind.node_count()` per element, in the model's node order.
+    /// Element node indices in the model's node order: `kind.node_count()` per hexahedron, then
+    /// six per wedge ([`ElementKind::Wedge6`]).
     pub connectivity: Vec<u32>,
+    /// The wedges, after the hexahedra.
+    pub wedges: usize,
     pub boundary: Vec<BoundaryFace>,
     pub report: HexReport,
 }
 
 impl HexMesh {
+    /// The hexahedra.
+    pub fn hexes(&self) -> usize {
+        self.connectivity.len().saturating_sub(WEDGE_NODES * self.wedges) / self.kind.node_count()
+    }
+
     pub fn element_count(&self) -> usize {
-        self.connectivity.len() / self.kind.node_count()
+        self.hexes() + self.wedges
     }
 
     /// The node indices of element `e`.
     pub fn element(&self, e: usize) -> Option<&[u32]> {
-        let n = self.kind.node_count();
-        self.connectivity.get(e * n..(e + 1) * n)
+        let (h, n) = (self.hexes(), self.kind.node_count());
+        if e < h {
+            self.connectivity.get(e * n..(e + 1) * n)
+        } else {
+            let start = h * n + (e - h) * WEDGE_NODES;
+            self.connectivity.get(start..start + WEDGE_NODES)
+        }
+    }
+
+    /// The kind of element `e`.
+    pub fn element_kind(&self, e: usize) -> ElementKind {
+        if e < self.hexes() { self.kind } else { ElementKind::Wedge6 }
     }
 }
+
+/// Nodes of a linear wedge.
+const WEDGE_NODES: usize = 6;
 
 /// What every method gets.
 pub(crate) struct Ctx<'a> {
@@ -584,10 +626,12 @@ pub(crate) fn seed_tolerance(opts: &HexOptions, tol: f64) -> f64 {
     4.0 * opts.chordal_tolerance.max(0.0) + 16.0 * tol
 }
 
-/// What a method produces: linear hexahedra in the model's node order.
+/// What a method produces: linear hexahedra, and wedges (a swept section's triangles), in the
+/// model's node order.
 pub(crate) struct Raw {
     pub nodes: Vec<P>,
     pub hexes: Vec<[u32; 8]>,
+    pub wedges: Vec<[u32; 6]>,
     pub description: Message,
     /// Prisms optimise their common section, so their volume nodes stay in straight columns.
     pub optimize_volume: bool,
@@ -972,9 +1016,14 @@ struct BoundaryMatch {
 }
 
 /// Classify the corner quad by the nearest triangle facing the same way.
-fn classify_boundary(ctx: &Ctx, [a, b, c, d]: [P; 4], e: usize, k: usize) -> Result<BoundaryMatch> {
-    let centre = scale(add(add(a, b), add(c, d)), 0.25);
-    let n = cross(sub(c, a), sub(d, b));
+fn classify_boundary(ctx: &Ctx, points: &[P], e: usize, k: usize) -> Result<BoundaryMatch> {
+    let centre = scale(points.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / points.len().max(1) as f64);
+    // Twice the area vector: of the diagonals for a quadrilateral, of two sides for a triangle.
+    let n = match *points {
+        [a, b, c, d] => cross(sub(c, a), sub(d, b)),
+        [a, b, c] => cross(sub(b, a), sub(c, a)),
+        _ => return Err(Error::Failed(format!("element {e}'s face {} is neither a triangle nor a quadrilateral", k + 1))),
+    };
     let area = 0.5 * dot(n, n).sqrt();
     let Some(normal) = unit(n) else { return Err(Error::Failed(format!("element {e} has a degenerate boundary face"))) };
     let hit = ctx
@@ -997,7 +1046,7 @@ fn preserves_boundary_tags(cells: &Cells, hexes: &[[u32; 8]], boundary: &[Bounda
         let points = corners.map(|i| candidate.get(i).copied());
         let [Some(a), Some(b), Some(c), Some(d)] = points else { return false };
         corners.map(|i| nodes.get(i).copied()) == points
-            || cells.ctx(e).and_then(|ctx| classify_boundary(ctx, [a, b, c, d], e, k)).is_ok_and(|hit| hit.tag == face.brep_face)
+            || cells.ctx(e).and_then(|ctx| classify_boundary(ctx, &[a, b, c, d], e, k)).is_ok_and(|hit| hit.tag == face.brep_face)
     })
 }
 
@@ -1006,31 +1055,50 @@ fn preserves_boundary_tags(cells: &Cells, hexes: &[[u32; 8]], boundary: &[Bounda
 /// boundary (a free internal face: cells that do not conform there), and the mesh boundary must
 /// be a closed 2-manifold of quadrilaterals (every edge on exactly two).
 fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
-    let Raw { mut nodes, hexes, mut description, optimize_volume } = raw;
+    let Raw { mut nodes, hexes, wedges, mut description, optimize_volume } = raw;
     let first = cells.ctxs.first().ok_or_else(|| Error::Failed("no cell to finish".into()))?;
     let opts = first.opts;
-    if hexes.is_empty() {
+    let count = hexes.len() + wedges.len();
+    if count == 0 {
         return Err(Error::Failed("the method produced no elements".into()));
     }
-    if hexes.len() > opts.max_elements {
-        return Err(Error::Limit(format!("the mesh has {} hexahedra; the limit is {}", hexes.len(), opts.max_elements)));
+    if count > opts.max_elements {
+        return Err(Error::Limit(format!("the mesh has {count} elements; the limit is {}", opts.max_elements)));
     }
-    if !cells.of.is_empty() && cells.of.len() != hexes.len() {
+    if !cells.of.is_empty() && cells.of.len() != count {
         return Err(Error::Failed("a cell is needed for every element".into()));
+    }
+    if opts.quadratic && !wedges.is_empty() {
+        return Err(Error::Unsupported(
+            "order 2 needs a hex-only section: there is no 15-node wedge; mesh with \"elements\": \"hex_only\" or order 1".into(),
+        ));
     }
     fieldcraft_model::check_coordinates(nodes.as_flattened())?;
     let at = |nodes: &[P], i: u32| nodes.get(i as usize).copied().ok_or_else(|| Error::Failed(format!("node {i} out of range")));
-    // Boundary faces: hex faces used once.
-    let mut uses: HashMap<[u32; 4], u32> = HashMap::with_capacity(hexes.len() * 3);
-    for h in &hexes {
-        for k in 0..6 {
-            let mut key = hex_face(k).map(|i| h.get(i).copied().unwrap_or(0));
-            key.sort_unstable();
-            *uses.entry(key).or_insert(0) += 1;
+    // Every element, the hexahedra first, with its kind.
+    let elems: Vec<(ElementKind, &[u32])> =
+        hexes.iter().map(|h| (ElementKind::Hex8, h.as_slice())).chain(wedges.iter().map(|w| (ElementKind::Wedge6, w.as_slice()))).collect();
+    // A face by its corners, sorted (a triangle's last slot empty).
+    let key = |corners: &[u32]| {
+        let mut k = [u32::MAX; 4];
+        for (slot, &c) in k.iter_mut().zip(corners) {
+            *slot = c;
+        }
+        k.sort_unstable();
+        k
+    };
+    let face_corners = |kind: ElementKind, ids: &[u32], k: usize| -> Vec<u32> {
+        kind.faces().get(k).map(|f| f.iter().map(|&i| ids.get(i).copied().unwrap_or(0)).collect()).unwrap_or_default()
+    };
+    // Boundary faces: element faces used once.
+    let mut uses: HashMap<[u32; 4], u32> = HashMap::with_capacity(count * 3);
+    for &(kind, ids) in &elems {
+        for k in 0..kind.faces().len() {
+            *uses.entry(key(&face_corners(kind, ids, k))).or_insert(0) += 1;
         }
     }
     if let Some(n) = uses.values().copied().max().filter(|&n| n > 2) {
-        return Err(Error::Failed(format!("a hexahedron face is shared by {n} elements (the mesh is not a manifold)")));
+        return Err(Error::Failed(format!("an element face is shared by {n} elements (the mesh is not a manifold)")));
     }
     // A boundary face lies on another cell's boundary when it is within the deviation of the two
     // tessellations from the surface they share: the classification tolerance on a plane (its
@@ -1041,23 +1109,22 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
     let mut skin: Vec<Skin> = Vec::new();
     let mut boundary = Vec::new();
     let mut fidelity = 0.0;
-    // Boundary edges of the quadrilaterals: each must be on exactly two of them.
+    // Boundary edges of the boundary faces: each must be on exactly two of them.
     let mut rim: HashMap<(u32, u32), u32> = HashMap::new();
-    for (e, h) in hexes.iter().enumerate() {
-        for k in 0..6 {
-            let corners = hex_face(k).map(|i| h.get(i).copied().unwrap_or(0));
-            let mut key = corners;
-            key.sort_unstable();
-            if uses.get(&key) != Some(&1) {
+    for (e, &(kind, ids)) in elems.iter().enumerate() {
+        for k in 0..kind.faces().len() {
+            let corners = face_corners(kind, ids, k);
+            if uses.get(&key(&corners)) != Some(&1) {
                 continue;
             }
-            for m in 0..4 {
-                let (a, b) = (corners[m], corners[(m + 1) % 4]);
+            let m = corners.len();
+            for i in 0..m {
+                let (a, b) = (corners[i], corners[(i + 1) % m]);
                 *rim.entry((a.min(b), a.max(b))).or_insert(0) += 1;
             }
             let ctx = cells.ctx(e)?;
-            let points = [at(&nodes, corners[0])?, at(&nodes, corners[1])?, at(&nodes, corners[2])?, at(&nodes, corners[3])?];
-            let BoundaryMatch { centre, normal, area, distance, brep, tag } = classify_boundary(ctx, points, e, k)?;
+            let points = corners.iter().map(|&i| at(&nodes, i)).collect::<Result<Vec<P>>>()?;
+            let BoundaryMatch { centre, normal, area, distance, brep, tag } = classify_boundary(ctx, &points, e, k)?;
             let cell = cells.cell(e);
             let reach = if ctx.brep.faces.get(brep).is_some_and(|x| x.plane.is_some()) { flat } else { gap };
             if let Some(grid) = &others {
@@ -1083,7 +1150,7 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
         return Err(Error::Failed(format!("the mesh boundary is not closed: the edge between nodes {a} and {b} is on {n} boundary faces")));
     }
     let kind = if opts.quadratic { ElementKind::Hex20 } else { ElementKind::Hex8 };
-    let mut connectivity: Vec<u32> = Vec::with_capacity(hexes.len() * kind.node_count());
+    let mut connectivity: Vec<u32> = Vec::with_capacity(hexes.len() * kind.node_count() + wedges.len() * WEDGE_NODES);
     if opts.quadratic {
         let mids = mid_edge_nodes(cells, &mut nodes, &hexes, &skin)?;
         for (h, m) in hexes.iter().zip(&mids) {
@@ -1095,19 +1162,26 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
             connectivity.extend_from_slice(h);
         }
     }
+    for w in &wedges {
+        connectivity.extend_from_slice(w);
+    }
     let surface_volume: f64 = cells.ctxs.iter().map(|c| c.brep.surface.volume()).sum();
     let slack = 2.0 * fidelity + crate::quality::VOLUME_TOLERANCE * surface_volume.abs();
-    let mut measured = measure_mesh(&nodes, &connectivity, kind, &boundary, surface_volume, slack).map_err(|e| match e {
+    let mut measured = measure_mesh(&nodes, &connectivity, kind, wedges.len(), &boundary, surface_volume, slack).map_err(|e| match e {
         Error::Model(_) => e,
         _ => Error::failed(plain(&e).then(message![" ("]).then(description.clone()).then(message![")"])),
     })?;
-    let (candidate, status) =
-        if optimize_volume { optimize::improve(cells, &nodes, &connectivity, kind, &skin, &measured.scores)? } else { (None, None) };
+    // The volume optimiser moves hexahedra's nodes only: a mesh with wedges keeps its nodes.
+    let (candidate, status) = if optimize_volume && wedges.is_empty() {
+        optimize::improve(cells, &nodes, &connectivity, kind, &skin, &measured.scores)?
+    } else {
+        (None, None)
+    };
     if let Some(candidate) = candidate {
         // Apply the original CAD-fidelity allowance to the new mesh too. A relocation may not
         // increase the permitted volume error by changing the approximation of the skin.
         if preserves_boundary_tags(cells, &hexes, &boundary, &nodes, &candidate)
-            && let Some(after) = measured.improvement(measure_mesh(&candidate, &connectivity, kind, &boundary, surface_volume, slack))?
+            && let Some(after) = measured.improvement(measure_mesh(&candidate, &connectivity, kind, 0, &boundary, surface_volume, slack))?
         {
             nodes = candidate;
             measured = after;
@@ -1122,12 +1196,12 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
         method,
         description,
         min_scaled_jacobian: measured.min(),
-        mean_scaled_jacobian: measured.scores.iter().sum::<f64>() / hexes.len() as f64,
+        mean_scaled_jacobian: measured.scores.iter().sum::<f64>() / count as f64,
         volume: measured.gate.volume,
         surface_volume,
         gate: measured.gate,
     };
-    Ok(HexMesh { nodes, kind, connectivity, boundary, report })
+    Ok(HexMesh { nodes, kind, connectivity, wedges: wedges.len(), boundary, report })
 }
 
 struct Measured {
@@ -1154,6 +1228,7 @@ fn measure_mesh(
     nodes: &[P],
     connectivity: &[u32],
     kind: ElementKind,
+    wedges: usize,
     boundary: &[BoundaryFace],
     surface_volume: f64,
     slack: f64,
@@ -1161,21 +1236,28 @@ fn measure_mesh(
     let coords = |ids: &[u32]| -> Result<Vec<P>> {
         ids.iter().map(|&i| nodes.get(i as usize).copied().ok_or_else(|| Error::Failed(format!("node {i} out of range")))).collect()
     };
-    let elements = connectivity.chunks_exact(kind.node_count());
+    // The hexahedra (`kind`), then the wedges.
+    let split = connectivity.len().saturating_sub(WEDGE_NODES * wedges);
+    let (hex_ids, wedge_ids) = connectivity.split_at(split);
+    let elements: Vec<(ElementKind, &[u32])> = hex_ids
+        .chunks_exact(kind.node_count())
+        .map(|ids| (kind, ids))
+        .chain(wedge_ids.chunks_exact(WEDGE_NODES).map(|ids| (ElementKind::Wedge6, ids)))
+        .collect();
     // The volume the mesh's own boundary encloses: equal to the elements' total exactly when they
     // tile it without overlapping.
     let mut enclosed = 0.0;
     for b in boundary {
-        let ids = elements.clone().nth(b.element as usize).ok_or_else(|| Error::Failed("boundary face without an element".into()))?;
-        let local = kind.faces().get(b.face as usize - 1).copied().unwrap_or(&[]);
+        let &(k, ids) = elements.get(b.element as usize).ok_or_else(|| Error::Failed("boundary face without an element".into()))?;
+        let local = k.faces().get(b.face as usize - 1).copied().unwrap_or(&[]);
         let face = coords(&local.iter().filter_map(|&i| ids.get(i).copied()).collect::<Vec<_>>())?;
         enclosed += face_flux(&face);
     }
     // One certified pass: every element's quality, with its Jacobian check for the gate.
     let mut scores = Vec::with_capacity(elements.len());
     let mut checks = Vec::with_capacity(elements.len());
-    for (e, ids) in elements.enumerate() {
-        let q = element_quality(kind, &coords(ids)?)?;
+    for (e, &(k, ids)) in elements.iter().enumerate() {
+        let q = element_quality(k, &coords(ids)?)?;
         scores.push(q.get(Metric::ScaledJacobian).unwrap_or(-1.0));
         checks.push((e as u32 + 1, q.jacobian.ok_or_else(|| Error::Failed("an element was not certified".into()))?));
     }
@@ -1198,9 +1280,13 @@ fn measure_mesh(
     Ok(Measured { scores, gate })
 }
 
-/// `∫ x n_x dA` over a quad4 or quad8 face (outward normal): its contribution to the enclosed
-/// volume. The 3 × 3 Gauss rule integrates it exactly (degree at most 5 per direction).
+/// `∫ x n_x dA` over a tri3, quad4 or quad8 face (outward normal): its contribution to the
+/// enclosed volume. A flat triangle's is its centroid's `x` times its area vector's `x`; the
+/// 3 × 3 Gauss rule integrates a quadrilateral's exactly (degree at most 5 per direction).
 pub(crate) fn face_flux(face: &[P]) -> f64 {
+    if let [a, b, c] = *face {
+        return (a[0] + b[0] + c[0]) / 3.0 * 0.5 * cross(sub(b, a), sub(c, a))[0];
+    }
     const G: [(f64, f64); 3] = [(-0.774_596_669_241_483_4, 5.0 / 9.0), (0.0, 8.0 / 9.0), (0.774_596_669_241_483_4, 5.0 / 9.0)];
     let mut sum = 0.0;
     for (r, wr) in G {

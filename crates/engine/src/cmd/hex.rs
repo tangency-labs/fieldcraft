@@ -939,7 +939,7 @@ pub(super) fn add_cells(model: &mut Model, inputs: &[Input], cm: &fieldcraft_mes
         let cell = cm.element_cell.get(e).map_or(0, |&c| c as usize);
         let nodes: Vec<u32> = m.element(e).unwrap_or(&[]).iter().map(|&i| first_node + i).collect();
         let l = first_element + e as u32;
-        model.set_element(l, m.kind, nodes)?;
+        model.set_element(l, m.element_kind(e), nodes)?;
         model.tag_element(l, body_tags.get(cell).copied().ok_or_else(|| EngineError::Params("element without a cell".into()))?)?;
     }
     tag_faces(model, inputs, |e| cm.element_cell.get(e as usize).map_or(0, |&c| c as usize), &m.boundary, first_element)
@@ -957,7 +957,7 @@ pub(super) fn add_hex(model: &mut Model, b: &Input, m: &HexMesh) -> Result<(u32,
     for e in 0..m.element_count() {
         let nodes: Vec<u32> = m.element(e).unwrap_or(&[]).iter().map(|&i| first_node + i).collect();
         let l = first_element + e as u32;
-        model.set_element(l, m.kind, nodes)?;
+        model.set_element(l, m.element_kind(e), nodes)?;
         model.tag_element(l, body_tag)?;
     }
     tag_faces(model, std::slice::from_ref(b), |_| 0, &m.boundary, first_element)?;

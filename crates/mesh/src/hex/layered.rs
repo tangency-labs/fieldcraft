@@ -549,6 +549,8 @@ pub(crate) struct Layout {
     /// The cross-section's nodes, and each region's quadrilaterals (indices into them).
     nodes2: Vec<Q>,
     region_quads: Vec<Vec<[u32; 4]>>,
+    /// Each region's triangles (a hex-dominant section's), stacked into wedges.
+    region_tris: Vec<Vec<[u32; 3]>>,
     schemes: Vec<Scheme>,
     /// The layers of each level interval, and the first of them in `heights`.
     layers: Vec<usize>,
@@ -584,7 +586,11 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
         ia.var(goal * fine, min);
     }
     let schemes = section::schemes(arr, used, &mut ia);
-    section::even_curves(arr, used, &mut ia);
+    // All quadrilaterals for a hex-only mesh, and for hex20 (there is no 15-node wedge).
+    let all_quad = ctx.opts.elements == super::SweepElements::HexOnly || ctx.opts.quadratic;
+    if all_quad {
+        section::even_curves(arr, used, &mut ia);
+    }
     let seeds = Seeds::of(ctxs, frame, h_ref, intervals, setup.h_tol, &(0..arr.curves.len()).map(curve3d).collect::<Vec<_>>())?;
     for (c, seed) in seeds.curves.iter().enumerate() {
         if let Some((seed, _)) = seed {
@@ -669,8 +675,8 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
         };
         Ok(pts3.iter().map(|p| frame.coords(wall.and_then(|s| s.project(*p)).unwrap_or(*p)).0).collect())
     };
-    let section::Section { nodes: nodes2, quads: region_quads, schemes, .. } =
-        section::shell_section(arr, used, schemes, &counts, &place, true, &ctx.opts.quad)?;
+    let section::Section { nodes: nodes2, quads: region_quads, tris: region_tris, schemes } =
+        section::shell_section(arr, used, schemes, &counts, &place, all_quad, &ctx.opts.quad)?;
     // Layer coordinates.
     let mut heights: Vec<f64> = Vec::new();
     let mut first_layer: Vec<usize> = Vec::with_capacity(intervals.len());
@@ -694,14 +700,15 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
     // Element budget.
     let mut count = 0usize;
     for (r, quads) in region_quads.iter().enumerate() {
+        let elements = quads.len() + region_tris.get(r).map_or(0, Vec::len);
         for (k, f) in filled.get(r).map(Vec::as_slice).unwrap_or(&[]).iter().enumerate() {
             if f.is_some() {
-                count = count.saturating_add(quads.len().saturating_mul(layers.get(k).copied().unwrap_or(0)));
+                count = count.saturating_add(elements.saturating_mul(layers.get(k).copied().unwrap_or(0)));
             }
         }
     }
     if count > ctx.opts.max_elements {
-        return Err(Error::Limit(format!("the mesh would have {count} hexahedra; the limit is {}", ctx.opts.max_elements)));
+        return Err(Error::Limit(format!("the mesh would have {count} elements; the limit is {}", ctx.opts.max_elements)));
     }
     // The quad map of a right prism is independent of its height, so the section's validity and
     // corner quality carry through the layers. Leave coplanar seams to the face-tagged volume
@@ -716,7 +723,7 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
         });
     // The shell mesher smooths the section itself.
     let improvement = None;
-    Ok(Layout { nodes2, region_quads, schemes, layers, first_layer, heights, count, planar_section, improvement })
+    Ok(Layout { nodes2, region_quads, region_tris, schemes, layers, first_layer, heights, count, planar_section, improvement })
 }
 
 /// The layers an extrusion is held to ([`super::HexHints::layers`] and `bias`), or the segments
@@ -787,49 +794,55 @@ fn held_layers(ctx: &Ctx, frame: &Frame, intervals: &[(f64, f64)], seeds: &Seeds
 /// it fills from its first level, on that level, and its layer stations.
 pub(crate) fn grid(prepared: &Prepared, layout: &Layout) -> Result<super::ExtrudeGrid> {
     let Frame::Translate { d, .. } = prepared.setup.frame else { return Err(Error::Unsupported("a revolution is no extrusion".into())) };
-    let (nodes, quads) = first_level(prepared, layout)?;
+    let (nodes, quads, triangles) = first_level(prepared, layout)?;
     let base = layout.heights.first().copied().unwrap_or(0.0);
     let stations = layout.heights.iter().map(|h| h - base).collect();
-    Ok(super::ExtrudeGrid { nodes, quads, direction: d, stations, hexes: layout.count })
+    Ok(super::ExtrudeGrid { nodes, quads, triangles, direction: d, stations, hexes: layout.count })
 }
 
 /// What a revolution's preview shows ([`super::RevolveGrid`]): the quadrilaterals of the regions
 /// it fills from its first level, on that level, and its segments' angles.
 pub(crate) fn revolve_grid(prepared: &Prepared, layout: &Layout) -> Result<super::RevolveGrid> {
     let Frame::Rotate { o, a, .. } = prepared.setup.frame else { return Err(Error::Unsupported("an extrusion is no revolution".into())) };
-    let (nodes, quads) = first_level(prepared, layout)?;
+    let (nodes, quads, triangles) = first_level(prepared, layout)?;
     let base = layout.heights.first().copied().unwrap_or(0.0);
     let angles = layout.heights.iter().map(|h| h - base).collect();
-    Ok(super::RevolveGrid { nodes, quads, axis: (o, a), angles, segments: layout.layers.iter().sum(), hexes: layout.count })
+    Ok(super::RevolveGrid { nodes, quads, triangles, axis: (o, a), angles, segments: layout.layers.iter().sum(), hexes: layout.count })
 }
 
-/// The quadrilaterals of the regions a layered mesh fills from its first level, on that level.
-fn first_level(prepared: &Prepared, layout: &Layout) -> Result<(Vec<P>, Vec<[u32; 4]>)> {
+/// A layered mesh's first level: its nodes, quadrilaterals and triangles.
+type Level = (Vec<P>, Vec<[u32; 4]>, Vec<[u32; 3]>);
+
+/// The quadrilaterals and triangles of the regions a layered mesh fills from its first level, on
+/// that level.
+fn first_level(prepared: &Prepared, layout: &Layout) -> Result<Level> {
     let frame = prepared.setup.frame;
     let base = layout.heights.first().copied().unwrap_or(0.0);
     let mut index: HashMap<u32, u32> = HashMap::new();
-    let (mut nodes, mut quads) = (Vec::new(), Vec::new());
+    let (mut nodes, mut quads, mut triangles) = (Vec::new(), Vec::new(), Vec::new());
+    let mut id = |v: u32, nodes: &mut Vec<P>| -> Result<u32> {
+        if let Some(&i) = index.get(&v) {
+            return Ok(i);
+        }
+        let i = u32::try_from(nodes.len()).map_err(|_| Error::Limit("the grid has too many nodes".into()))?;
+        nodes.push(frame.point(layout.nodes2.get(v as usize).copied().unwrap_or([0.0; 2]), base));
+        index.insert(v, i);
+        Ok(i)
+    };
     for (r, region) in layout.region_quads.iter().enumerate() {
         if prepared.filled.get(r).and_then(|row| row.first()).copied().flatten().is_none() {
             continue;
         }
         for q in region {
-            let mut out = [0u32; 4];
-            for (slot, &v) in out.iter_mut().zip(q) {
-                *slot = match index.get(&v) {
-                    Some(&i) => i,
-                    None => {
-                        let i = u32::try_from(nodes.len()).map_err(|_| Error::Limit("the grid has too many nodes".into()))?;
-                        nodes.push(frame.point(layout.nodes2.get(v as usize).copied().unwrap_or([0.0; 2]), base));
-                        index.insert(v, i);
-                        i
-                    }
-                };
-            }
-            quads.push(out);
+            let [a, b, c, d] = *q;
+            quads.push([id(a, &mut nodes)?, id(b, &mut nodes)?, id(c, &mut nodes)?, id(d, &mut nodes)?]);
+        }
+        for t in layout.region_tris.get(r).map(Vec::as_slice).unwrap_or(&[]) {
+            let [a, b, c] = *t;
+            triangles.push([id(a, &mut nodes)?, id(b, &mut nodes)?, id(c, &mut nodes)?]);
         }
     }
-    Ok((nodes, quads))
+    Ok((nodes, quads, triangles))
 }
 
 /// Mesh the prepared cross-section, with its curves `2^refine` times finer than the size asks;
@@ -837,7 +850,8 @@ fn first_level(prepared: &Prepared, layout: &Layout) -> Result<(Vec<P>, Vec<[u32
 pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Raw, Vec<u32>)> {
     let Prepared { setup, filled, used, .. } = prepared;
     let frame = &setup.frame;
-    let Layout { nodes2, region_quads, schemes, layers, first_layer, heights, count, planar_section, improvement } = layout(ctxs, prepared, refine)?;
+    let Layout { nodes2, region_quads, region_tris, schemes, layers, first_layer, heights, count, planar_section, improvement } =
+        layout(ctxs, prepared, refine)?;
     let total_layers = heights.len();
     // Hexahedra, with nodes made as first used.
     let mut nodes: Vec<P> = Vec::new();
@@ -852,7 +866,9 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     };
     let mut hexes: Vec<[u32; 8]> = Vec::with_capacity(count);
     let mut cells: Vec<u32> = Vec::with_capacity(count);
+    let (mut wedges, mut wedge_cells): (Vec<[u32; 6]>, Vec<u32>) = (Vec::new(), Vec::new());
     for (r, quads) in region_quads.iter().enumerate() {
+        let tris = region_tris.get(r).map(Vec::as_slice).unwrap_or(&[]);
         for (k, f) in filled.get(r).map(Vec::as_slice).unwrap_or(&[]).iter().enumerate() {
             let Some(cell) = *f else { continue };
             let (s, n) = (first_layer.get(k).copied().unwrap_or(0), layers.get(k).copied().unwrap_or(0));
@@ -864,8 +880,19 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
                     cells.push(cell);
                 }
             }
+            // A triangle stacks into wedges, as a quadrilateral into hexahedra.
+            for tri in tris {
+                for j in s..s + n {
+                    let b = tri.map(|v| node(v, j, &mut nodes));
+                    let t = tri.map(|v| node(v, j + 1, &mut nodes));
+                    wedges.push([b[0], b[1], b[2], t[0], t[1], t[2]]);
+                    wedge_cells.push(cell);
+                }
+            }
         }
     }
+    // The cells of the elements in their order: the hexahedra's, then the wedges'.
+    cells.extend(wedge_cells);
     let filled_regions = used.iter().filter(|&&u| u).count();
     let structured = schemes.iter().zip(used.iter()).filter(|(s, u)| **u && **s != Scheme::Free).count();
     let bodies = if ctxs.len() > 1 { format!(" ({} cells together)", ctxs.len()) } else { String::new() };
@@ -884,7 +911,7 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     if let Some(status) = improvement {
         description = description.then(message!["; "]).then(status);
     }
-    Ok((Raw { nodes, hexes, description, optimize_volume: !planar_section }, cells))
+    Ok((Raw { nodes, hexes, wedges, description, optimize_volume: !planar_section }, cells))
 }
 
 /// The edge seeds as a layered mesh takes them: on the cross-section's curves (seeds of edges

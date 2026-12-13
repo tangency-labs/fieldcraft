@@ -224,7 +224,8 @@ fn structured_quality_raises_the_worst_valid_hexes_and_keeps_the_skin_on_its_fac
         let opts = HexOptions { quadratic, ..HexOptions::default() };
         let ctx = Ctx::new(&brep, &tree, &UniformSize(0.5), &opts).unwrap();
         let run = || {
-            let raw = Raw { nodes: nodes.clone(), hexes: hexes.clone(), description: message!["skewed cube"], optimize_volume: true };
+            let raw =
+                Raw { nodes: nodes.clone(), hexes: hexes.clone(), wedges: Vec::new(), description: message!["skewed cube"], optimize_volume: true };
             finish(&Cells::one(&ctx), raw, HexMethod::Mapped).unwrap()
         };
         let m = run();
@@ -257,13 +258,15 @@ fn structured_quality_rejects_crossing_a_composite_member_seam() {
     let layer = [[0.0, 0.0], [0.7, 0.0], [2.0, 0.0], [0.0, 0.125], [1.0, 0.125], [2.0, 0.125]];
     let nodes: Vec<_> = [0.0, 1.0].into_iter().flat_map(|z| layer.map(|[x, y]| [x, y, z])).collect();
     let hexes = vec![[0, 1, 4, 3, 6, 7, 10, 9], [1, 2, 5, 4, 7, 8, 11, 10]];
-    let raw = Raw { nodes, hexes: hexes.clone(), description: message!["split prism"], optimize_volume: false };
+    let raw = Raw { nodes, hexes: hexes.clone(), wedges: Vec::new(), description: message!["split prism"], optimize_volume: false };
     let mesh = finish(&cells, raw, HexMethod::Mapped).unwrap();
     assert!(mesh.boundary.iter().any(|b| b.element == 0 && b.face == 3 && b.brep_face == 2));
     assert!(mesh.boundary.iter().any(|b| b.element == 1 && b.face == 3 && b.brep_face == 3));
 
     let volume = surface.volume();
-    let measure = |nodes: &[P]| measure_mesh(nodes, &mesh.connectivity, mesh.kind, &mesh.boundary, volume, volume * crate::quality::VOLUME_TOLERANCE);
+    let measure = |nodes: &[P]| {
+        measure_mesh(nodes, &mesh.connectivity, mesh.kind, mesh.wedges, &mesh.boundary, volume, volume * crate::quality::VOLUME_TOLERANCE)
+    };
     let before = measure(&mesh.nodes).unwrap();
     assert!(before.min() < optimize::QUALITY_FLOOR);
     // Both moves straighten the internal face. The left quad on y = 0 has its centre at
@@ -277,11 +280,63 @@ fn structured_quality_rejects_crossing_a_composite_member_seam() {
     }
 }
 
+/// A unit cube as two wedges (its section's two triangles stacked) finishes as a mesh of wedges:
+/// valid, closed, its volume the cube's, its boundary faces tagged, triangles and quadrilaterals
+/// both; hex20 is refused (there is no 15-node wedge).
+#[test]
+fn wedges_finish_as_elements_of_their_own() {
+    let surface = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0, 1.0);
+    let brep = Brep::new(&surface, &[]).unwrap();
+    let tree = TriangleTree::new(&surface).unwrap();
+    let raw = || {
+        let layer = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let nodes: Vec<P> = [0.0, 1.0].into_iter().flat_map(|z| layer.map(|[x, y]| [x, y, z])).collect();
+        Raw {
+            nodes,
+            hexes: Vec::new(),
+            wedges: vec![[0, 1, 2, 4, 5, 6], [0, 2, 3, 4, 6, 7]],
+            description: message!["two wedges"],
+            optimize_volume: true,
+        }
+    };
+    let opts = HexOptions::default();
+    let ctx = Ctx::new(&brep, &tree, &UniformSize(1.0), &opts).unwrap();
+    let mesh = finish(&Cells::one(&ctx), raw(), HexMethod::Extrude).unwrap();
+    assert_eq!((mesh.element_count(), mesh.hexes(), mesh.wedges), (2, 0, 2));
+    assert_eq!(mesh.element_kind(1), ElementKind::Wedge6);
+    assert_eq!(mesh.element(1), Some([0, 2, 3, 4, 6, 7].as_slice()));
+    assert!((mesh.report.volume - 1.0).abs() < 1e-9 && mesh.report.min_scaled_jacobian > 0.0, "{:?}", mesh.report);
+    // Two triangles on each cap and four quadrilaterals on the sides.
+    assert_eq!(mesh.boundary.len(), 2 * 2 + 4);
+    let quadratic = HexOptions { quadratic: true, ..HexOptions::default() };
+    let ctx = Ctx::new(&brep, &tree, &UniformSize(1.0), &quadratic).unwrap();
+    assert!(finish(&Cells::one(&ctx), raw(), HexMethod::Extrude).unwrap_err().to_string().contains("15-node wedge"));
+}
+
+/// An extrusion holds its section's elements to what it is asked: hex-only makes no wedges, and
+/// both mesh the body whole.
+#[test]
+fn an_extrusion_is_hex_only_or_hex_dominant_as_asked() {
+    let s = prism(&[[0.0, 0.0], [30.0, 0.0], [12.0, 20.0]], 0.0, 10.0);
+    let size = UniformSize(3.0);
+    for elements in [SweepElements::HexOnly, SweepElements::HexDominant] {
+        let opts = HexOptions { method: HexMethod::Extrude, elements, ..HexOptions::default() };
+        let m = hex_mesh(&s, &[], &size, &opts).unwrap();
+        assert!((m.report.volume - 3000.0).abs() < 1e-6 * 3000.0, "{elements:?} {:?}", m.report);
+        assert!(m.report.min_scaled_jacobian > 0.0);
+        if elements == SweepElements::HexOnly {
+            assert_eq!(m.wedges, 0);
+        }
+        assert_eq!(hex_extrude_preview(&s, &[], &size, &opts).unwrap().hexes, m.element_count());
+    }
+}
+
 #[test]
 fn keeps_the_original_measurement_when_a_candidate_fails_or_does_not_improve() {
     let s = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0, 1.0);
     let mesh = hex_mesh(&s, &[], &UniformSize(1.0), &HexOptions::default()).unwrap();
-    let measure = |nodes: &[P]| measure_mesh(nodes, &mesh.connectivity, mesh.kind, &mesh.boundary, 1.0, crate::quality::VOLUME_TOLERANCE);
+    let measure =
+        |nodes: &[P]| measure_mesh(nodes, &mesh.connectivity, mesh.kind, mesh.wedges, &mesh.boundary, 1.0, crate::quality::VOLUME_TOLERANCE);
     let before = measure(&mesh.nodes).unwrap();
     assert!(before.improvement(measure(&mesh.nodes)).unwrap().is_none());
 

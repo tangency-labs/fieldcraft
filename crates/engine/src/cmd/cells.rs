@@ -427,14 +427,15 @@ fn swept_interfaces(design: &fieldcraft_geometry::Design, inputs: &[Input], cm: 
     let mut pairs: BTreeMap<(u32, u32), BTreeSet<u32>> = BTreeMap::new();
     for e in 0..m.element_count() {
         let (Some(h), Some(&c)) = (m.element(e), cm.element_cell.get(e)) else { continue };
-        for local in fieldcraft_model::ElementKind::Hex8.faces() {
-            let mut key = [0u32; 4];
+        for local in m.element_kind(e).faces() {
+            // A triangle's key leaves its last slot empty.
+            let mut key = [u32::MAX; 4];
             for (slot, &i) in key.iter_mut().zip(local.iter()) {
                 *slot = h.get(i).copied().unwrap_or(0);
             }
             key.sort_unstable();
             match owner.insert(key, c) {
-                Some(o) if o != c => pairs.entry((o.min(c), o.max(c))).or_default().extend(key),
+                Some(o) if o != c => pairs.entry((o.min(c), o.max(c))).or_default().extend(key.into_iter().filter(|&v| v != u32::MAX)),
                 _ => {}
             }
         }
