@@ -46,15 +46,17 @@ pub struct Entry {
 /// What the event card offers after a command: nothing after a query or a failure, the next
 /// stage (Remesh while the mesh is out of date) after a change, Merge Nodes after a duplicate
 /// check found coincident nodes and no cracks, Remesh after one found cracks (touching parts
-/// meshed apart: merging their nodes cannot join faces that do not match), the quad surface
-/// mesh after a midsurface.
+/// meshed apart: merging their nodes cannot join faces that do not match), and the tool a thing
+/// just made is for ([`MADE_FOR`]): the quad surface mesh after a midsurface, Partition after a
+/// datum plane. A datum axis or point is an input to other datums: nothing follows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Follow {
     Nothing,
     Stage,
     MergeNodes,
     Remesh,
-    SurfaceMesh,
+    /// The catalogue entry of the tool the command's result is made for.
+    Tool(&'static str),
 }
 
 impl Follow {
@@ -65,8 +67,10 @@ impl Follow {
             Follow::Remesh
         } else if command == MERGE_CHECK && found("coincident") {
             Follow::MergeNodes
-        } else if changed && command == MIDSURFACE {
-            Follow::SurfaceMesh
+        } else if let Some((_, tool)) = MADE_FOR.iter().find(|(made, _)| changed && *made == command) {
+            Follow::Tool(tool)
+        } else if changed && DATUM_INPUTS.contains(&command) {
+            Follow::Nothing
         } else if changed {
             Follow::Stage
         } else {
@@ -81,6 +85,10 @@ const MERGE: &str = "mesh.node.merge";
 /// A midsurface, and the surface mesh its surfaces are made for: the catalogue's quad entry.
 const MIDSURFACE: &str = "geometry.midsurface";
 const QUAD_SURFACE: &str = "mesh.shell.quad";
+/// What a command makes, and the tool (a catalogue entry) it is made for.
+const MADE_FOR: [(&str, &str); 2] = [(MIDSURFACE, QUAD_SURFACE), ("geometry.datum", "geometry.partition")];
+/// The datums made to build other datums from.
+const DATUM_INPUTS: [&str; 2] = ["geometry.datum.axis", "geometry.datum.point"];
 
 /// The event card's action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +115,7 @@ fn next(app: &mut ModelApp) -> Option<Next> {
         Follow::Nothing => None,
         Follow::MergeNodes => Some(Next::Start { command: MERGE, label: crate::command_label(MERGE) }),
         Follow::Remesh => app.session.last_mesher().is_some().then_some(Next::Remesh),
-        Follow::SurfaceMesh => fieldcraft_engine::catalogue::find(QUAD_SURFACE).map(|c| Next::Start { command: c.id, label: c.label }),
+        Follow::Tool(tool) => fieldcraft_engine::catalogue::find(tool).map(|c| Next::Start { command: c.id, label: c.label }),
         Follow::Stage => {
             let stages = app.setup_stages();
             let outdated = stages.iter().any(|s| s.stage == Stage::Mesh && s.status == Status::Outdated);
@@ -512,8 +520,16 @@ mod tests {
         assert_eq!(Follow::after(MERGE_CHECK, &clean, false), Follow::Nothing);
         let cracked = json!({"counts": {"coincident": 20, "cracks": 36, "duplicate_elements": 0, "free_edges": 0}});
         assert_eq!(Follow::after(MERGE_CHECK, &cracked, false), Follow::Remesh, "cracks are remeshed, not merged");
-        assert_eq!(Follow::after(MIDSURFACE, &json!({}), true), Follow::SurfaceMesh);
+        assert_eq!(Follow::after(MIDSURFACE, &json!({}), true), Follow::Tool(QUAD_SURFACE));
         assert!(fieldcraft_engine::catalogue::find(QUAD_SURFACE).is_some_and(|c| c.command() == Some("mesh.shell")));
+        // A datum plane is made to partition by; an axis or a point to make other datums.
+        app.run("geometry.datum", json!({"name": "Mid", "by": {"type": "offset", "plane": "yz", "offset": 15}})).unwrap();
+        assert_eq!(next(&mut app), Some(Next::Start { command: "geometry.partition", label: "Partition" }));
+        app.run("geometry.datum.point", json!({"name": "P", "by": {"type": "coordinates", "point": [0, 0, 0]}})).unwrap();
+        assert_eq!(next(&mut app), None);
+        for (made, tool) in MADE_FOR {
+            assert!(fieldcraft_engine::catalogue::find(tool).is_some(), "{made} → {tool}");
+        }
     }
 
     /// The header holds the panel's name and its tabs; the foot is the ask field with the search's shortcut.
