@@ -612,6 +612,13 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
             ia.seed(c, seed);
         }
     }
+    // A seed on an edge cut into several curves holds their sum: a variable of its own, seeded,
+    // equal to theirs together.
+    for (chain, seed) in &seeds.chains {
+        let v = ia.var(seed.count as f64, 1);
+        ia.seed(v, seed);
+        ia.equal.push((vec![v], chain.clone()));
+    }
     let counts = ia.solve()?;
     // A biased seed's spacing carries across the cross-section's mapped regions to the opposite
     // curves without seeds of their own (#257).
@@ -738,11 +745,21 @@ fn held_layers(ctx: &Ctx, frame: &Frame, intervals: &[(f64, f64)], seeds: &Seeds
     if !matches!(frame, Frame::Translate { .. }) || (hints.layers.is_none() && hints.bias.is_none()) {
         return Ok(held);
     }
+    // An exact seed along the sweep sets the layers; a held count that agrees with it adds
+    // nothing, one that does not is refused with both counts.
+    let seeded: usize = seeds.layers.iter().flatten().map(|l| l.fractions.len().saturating_sub(1)).sum();
     if let Some(l) = seeds.layers.iter().flatten().find(|l| l.seed.constraint == SeedConstraint::Exact) {
-        return Err(Error::Invalid(format!(
-            "the exact edge seed {} sets the extrusion's layers: give the layers by the seed or by a count, not both",
-            l.seed.describe()
-        )));
+        return match (hints.layers, hints.bias) {
+            (Some(n), None) if n == seeded => Ok(held),
+            (Some(n), None) => Err(Error::Invalid(format!(
+                "the extrusion is held to {n} layers and the exact edge seed {} to {seeded}: give the layers by the seed or by a count, one of them",
+                l.seed.describe()
+            ))),
+            _ => Err(Error::Invalid(format!(
+                "the exact edge seed {} sets the extrusion's layers ({seeded}) and their spacing: give the bias on the seed, not on the extrusion",
+                l.seed.describe()
+            ))),
+        };
     }
     let n = hints.layers.unwrap_or_else(|| layers.iter().sum());
     if !(1..=super::MAX_LAYERS).contains(&n) {
@@ -859,6 +876,9 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
 struct Seeds<'s> {
     curves: Vec<Option<(&'s EdgeSeed, bool)>>,
     layers: Vec<Option<LayerSeed<'s>>>,
+    /// Seeds across the sweep whose edge the cross-section divides into several curves (cut by
+    /// its blocks' decomposition): the curves, and the seed their counts add up to.
+    chains: Vec<(Vec<usize>, &'s EdgeSeed)>,
 }
 
 /// A seed's layers in one level interval: its nodes there, as fractions from the interval's
@@ -911,7 +931,7 @@ fn split_over(nodes: &[f64], bounds: &[f64]) -> Option<Vec<Vec<f64>>> {
 
 impl<'s> Seeds<'s> {
     fn of(ctxs: &'s [Ctx], frame: &Frame, h_ref: f64, intervals: &[(f64, f64)], h_tol: f64, curves: &[Vec<P>]) -> Result<Seeds<'s>> {
-        let mut out = Seeds { curves: vec![None; curves.len()], layers: vec![None; intervals.len()] };
+        let mut out = Seeds { curves: vec![None; curves.len()], layers: vec![None; intervals.len()], chains: Vec::new() };
         for ctx in ctxs {
             out.add(ctx, frame, h_ref, intervals, h_tol, curves)?;
         }
@@ -954,8 +974,13 @@ impl<'s> Seeds<'s> {
                         }
                         *slot = Some((seed, r));
                     }
-                    None if exact => return Err(unsupported(seed, "is not one curve of the swept cross-section")),
-                    None => {}
+                    // The cross-section's blocks may cut the edge into several curves: the
+                    // seed's count is theirs together.
+                    None => match chain_of(&projected, curves, stol) {
+                        Some(chain) => out.chains.push((chain, seed)),
+                        None if exact => return Err(unsupported(seed, "is not one curve of the swept cross-section")),
+                        None => {}
+                    },
                 }
                 continue;
             }
@@ -998,6 +1023,19 @@ impl<'s> Seeds<'s> {
         }
         Ok(())
     }
+}
+
+/// The curves of `curves` that lie on `seed`'s polyline within `tol` and together run its whole
+/// length: an edge the cross-section's blocks cut into several curves. `None` for fewer than two
+/// such curves, or ones that leave part of it out.
+fn chain_of(seed: &EdgeSeed, curves: &[Vec<P>], tol: f64) -> Option<Vec<usize>> {
+    let tol = tol + seed.tolerance;
+    let length = |poly: &[P]| poly.windows(2).map(|w| crate::vec3::dist(w[0], w[1])).sum::<f64>();
+    let on: Vec<usize> = (0..curves.len())
+        .filter(|&c| curves.get(c).is_some_and(|poly| poly.len() >= 2 && poly.iter().all(|&p| crate::seeds::distance_to(&seed.points, p) <= tol)))
+        .collect();
+    let covered: f64 = on.iter().filter_map(|&c| curves.get(c)).map(|poly| length(poly)).sum();
+    (on.len() >= 2 && (covered - length(&seed.points)).abs() <= tol * on.len() as f64).then_some(on)
 }
 
 /// The bodies swept together, for inside tests: each body's test and bounding box.

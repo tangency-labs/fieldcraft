@@ -798,6 +798,37 @@ fn along(m: &HexMesh, k: usize, on: impl Fn([f64; 3]) -> bool) -> Vec<f64> {
     v
 }
 
+/// An L prism's outer edges on its top, each cut by the cross-section's blocks into curves, hold
+/// their exact seeds: the curves' counts add up to the seed's; and a held layer count equal to an
+/// exact seed along the sweep is no conflict, one that differs is refused with both.
+#[test]
+fn seeds_on_edges_the_blocks_cut_hold_their_counts() {
+    use fieldcraft_model::SeedConstraint;
+    let l = [[0.0, 0.0], [60.0, 0.0], [60.0, 10.0], [10.0, 10.0], [10.0, 60.0], [0.0, 60.0]];
+    let s = prism(&l, 0.0, 30.0);
+    let opts = HexOptions {
+        method: HexMethod::Extrude,
+        seeds: vec![
+            seed("front", vec![[0.0, 0.0, 30.0], [60.0, 0.0, 30.0]], 13, None, SeedConstraint::Exact),
+            seed("side", vec![[0.0, 0.0, 30.0], [0.0, 60.0, 30.0]], 13, None, SeedConstraint::Exact),
+        ],
+        ..HexOptions::default()
+    };
+    let m = hex_mesh(&s, &[], &UniformSize(5.0), &opts).unwrap();
+    assert_eq!(along(&m, 0, |p| p[1].abs() < 1e-9 && (p[2] - 30.0).abs() < 1e-9).len(), 14, "{}", m.report.description);
+    assert_eq!(along(&m, 1, |p| p[0].abs() < 1e-9 && (p[2] - 30.0).abs() < 1e-9).len(), 14, "{}", m.report.description);
+    let up = |layers| HexOptions {
+        method: HexMethod::Extrude,
+        seeds: vec![seed("up", vec![[0.0, 0.0, 0.0], [0.0, 0.0, 30.0]], 8, None, SeedConstraint::Exact)],
+        hints: HexHints { direction: Some([0.0, 0.0, 1.0]), layers: Some(layers), ..HexHints::default() },
+        ..HexOptions::default()
+    };
+    let m = hex_mesh(&s, &[], &UniformSize(5.0), &up(8)).unwrap();
+    assert_eq!(along(&m, 2, |p| p[0].abs() < 1e-9 && p[1].abs() < 1e-9).len(), 9);
+    let e = hex_mesh(&s, &[], &UniformSize(5.0), &up(10)).unwrap_err().to_string();
+    assert!(e.contains("held to 10 layers") && e.contains("to 8"), "{e}");
+}
+
 #[test]
 fn seeds_give_a_swept_block_exact_counts_and_geometric_spacing() {
     use fieldcraft_model::{Bias, BiasToward, SeedConstraint};
