@@ -2269,8 +2269,9 @@ impl ModelApp {
 
     /// A swept method's preview `grid` (from the detection, its points read by `point`) on body
     /// `name`: the section's quads, and its outline at each layer boundary, carried along each
-    /// node's path (an extrusion run to picked surfaces, or on a kept 2D mesh), moved along the
-    /// path (a sweep) or turned about the axis (a revolution). A layered extrusion's layers are
+    /// node's path (an extrusion run to picked surfaces, or on a kept 2D mesh), carried along the
+    /// path turning with it (a sweep, [`scene::path_frames`]) or turned about the axis (a
+    /// revolution). A layered extrusion's layers are
     /// planes across the body, drawn as the body's section at each.
     fn swept_grid(
         &self,
@@ -2310,9 +2311,9 @@ impl ModelApp {
             }
             "sweep" => {
                 let path = points(grid.get("path"));
-                let Some(&start) = path.first() else { return };
-                let moved = |k: usize, v: u32| Some(node(v)? + (path.get(k).copied()? - start));
-                scene::layered_grid(s, &nodes, &quads, path.len(), &moved, colour);
+                let Some(frames) = scene::path_frames(&path) else { return };
+                let carried = |k: usize, v: u32| scene::along_path(node(v)?, &path, &frames, k);
+                scene::layered_grid(s, &nodes, &quads, path.len(), &carried, colour);
             }
             "revolve" => {
                 let direction = grid.pointer("/axis/direction").and_then(|d| serde_json::from_value::<[f64; 3]>(d.clone()).ok());
