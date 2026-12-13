@@ -802,6 +802,16 @@ pub struct ModelApp {
     /// The host's design file this model's geometry was opened from.
     #[cfg(not(target_arch = "wasm32"))]
     host_design: Option<String>,
+    /// The view shared with the host (feature `view`), as FieldCraft would report it now: taken
+    /// from the host or last reported to it. A change from it is the user's, and goes back.
+    #[cfg(not(target_arch = "wasm32"))]
+    host_view: Option<craft_embed::protocol::ViewState>,
+    /// The host's perspective angle (radians), which the view takes instead of FieldCraft's own.
+    pub(crate) host_fov: Option<f64>,
+    /// The workspace grid the host shows (feature `view`), and the plane it was last drawn on:
+    /// none on its own, where FieldCraft draws no grid. Shown, follows the view, plane.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) host_grid: Option<(bool, bool, solidcraft_viewport::grid::GridPlane)>,
     /// The window draws its own title bar and caption buttons (Windows, Linux).
     pub custom_titlebar: bool,
     /// The title bar runs under the macOS traffic lights.
@@ -994,6 +1004,11 @@ impl ModelApp {
             host_runs: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             host_design: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            host_view: None,
+            host_fov: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            host_grid: None,
             custom_titlebar: false,
             integrated_titlebar: false,
             palette_text: String::new(),
@@ -3531,6 +3546,13 @@ impl ModelApp {
     /// viewport calls it when it knows its size and its overlays, before drawing.
     pub(crate) fn apply_reframe(&mut self) {
         let Some(r) = self.reframe else { return };
+        // Inside a host that shares its view, the view is the host's and the user's: nothing
+        // frames it on its own (a design opened, results shown). Fit and Home still do.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.host_view.is_some() {
+            self.reframe = None;
+            return;
+        }
         if self.external_drawn().is_none() && self.display().bounds.is_empty() {
             return;
         }
@@ -3555,6 +3577,7 @@ impl ModelApp {
         if self.embedded {
             self.take_host_tool_sets(ctx);
             self.take_host_design(ctx);
+            self.take_host_view(ctx);
             self.answer_host_saves(ctx);
             self.run_host_commands(ctx);
         }
@@ -3572,7 +3595,8 @@ impl ModelApp {
         self.dropped_files(ctx);
         self.poll_updates(ctx);
         self.shortcuts(ctx);
-        self.cam.fov = if self.ui.perspective { PERSPECTIVE_FOV } else { 0.0 };
+        // Inside a host that shares its view, the host's perspective angle.
+        self.cam.fov = if self.ui.perspective { self.host_fov.unwrap_or(PERSPECTIVE_FOV) } else { 0.0 };
         if !self.synthetic.is_empty() {
             ctx.request_repaint();
         }

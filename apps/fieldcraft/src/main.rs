@@ -413,6 +413,8 @@ fn run_embedded(args: Args, crashed: Vec<crash::Summary>) -> eframe::Result {
         commands: true,
         // SolidCraft's open design is the geometry (`fieldcraft_ui_egui::embedded`).
         design: true,
+        // One view of the design in both apps: SolidCraft's camera, style and grid.
+        view: true,
     };
     craft_embed::eframe_guest::run("FieldCraft", fieldcraft_ui_egui::embedded::tool_sets(), guest, creator(args, crashed, MSAA, true))
         .map_err(|e| eframe::Error::AppCreation(Box::new(e)))

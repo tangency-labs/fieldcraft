@@ -18,7 +18,7 @@
 //!   hears how it went.
 
 use craft_embed::document::{answer_save, take_save_request};
-use craft_embed::protocol::{Part, Role, SaveOutcome, ToolSet};
+use craft_embed::protocol::{GridPlane, Part, Role, SaveOutcome, ToolSet, ViewState, VisualStyle};
 use fieldcraft_engine::catalogue::Workspace;
 use serde_json::json;
 
@@ -47,6 +47,41 @@ const SAVE: &[&str] = &["file.save", "file.save_as"];
 /// host gives the design.
 pub(crate) fn host_owns(id: &str, design: bool) -> bool {
     SAVE.contains(&id) || (design && IMPORT.contains(&id))
+}
+
+/// The grid's minor colour blended towards its major one by `major` (0..1), unmultiplied RGBA, as
+/// SolidCraft blends a line two grid levels share.
+fn blend(minor: egui::Color32, major: egui::Color32, share: f32) -> [u8; 4] {
+    let t = if share.is_finite() { f64::from(share.clamp(0.0, 1.0)) } else { 0.0 };
+    let (minor, major) = (minor.to_srgba_unmultiplied(), major.to_srgba_unmultiplied());
+    std::array::from_fn(|i| (f64::from(minor[i]) + (f64::from(major[i]) - f64::from(minor[i])) * t).round().clamp(0.0, 255.0) as u8)
+}
+
+/// The host's visual style as FieldCraft draws it: hidden edges, which FieldCraft does not draw,
+/// as shaded with edges.
+fn style_of(style: VisualStyle) -> crate::Style {
+    match style {
+        VisualStyle::Shaded => crate::Style::Shaded,
+        VisualStyle::Wireframe => crate::Style::Wireframe,
+        VisualStyle::ShadedWithEdges | VisualStyle::ShadedWithHiddenEdges => crate::Style::ShadedEdges,
+    }
+}
+
+/// FieldCraft's style in the host's terms.
+fn visual_style_of(style: crate::Style) -> VisualStyle {
+    match style {
+        crate::Style::ShadedEdges => VisualStyle::ShadedWithEdges,
+        crate::Style::Shaded => VisualStyle::Shaded,
+        crate::Style::Wireframe => VisualStyle::Wireframe,
+    }
+}
+
+fn grid_plane_of(plane: GridPlane) -> solidcraft_viewport::grid::GridPlane {
+    match plane {
+        GridPlane::Ground => solidcraft_viewport::grid::GridPlane::Ground,
+        GridPlane::Xz => solidcraft_viewport::grid::GridPlane::Xz,
+        GridPlane::Yz => solidcraft_viewport::grid::GridPlane::Yz,
+    }
 }
 
 /// FieldCraft's model is in metres; the host's camera takes millimetres.
@@ -162,6 +197,117 @@ impl ModelApp {
         if !self.host_runs.is_empty() {
             ctx.request_repaint();
         }
+    }
+
+    /// Show the host's view (feature `view`): its camera, projection, visual style and grid, so
+    /// FieldCraft's viewport shows the design as the host's did. Lengths come in the host's unit.
+    pub(crate) fn take_host_view(&mut self, ctx: &egui::Context) {
+        let Some(view) = craft_embed::view::take(ctx) else {
+            self.report_host_view(ctx);
+            return;
+        };
+        if !(view.unit.is_finite() && view.unit > 0.0) {
+            return;
+        }
+        let [x, y, z] = view.target.map(|v| v * view.unit);
+        self.cam.target = fieldcraft_render::Vec3::new(x, y, z);
+        self.cam.yaw = view.yaw;
+        self.cam.pitch = view.pitch;
+        self.cam.roll = view.roll;
+        self.cam.distance = view.distance * view.unit;
+        self.ui.perspective = view.fov > 0.0;
+        self.host_fov = (view.fov > 0.0).then_some(view.fov);
+        self.cam.fov = view.fov;
+        self.ui.style = style_of(view.style);
+        self.host_grid = Some((view.grid.shown, view.grid.follows_view, grid_plane_of(view.grid.plane)));
+        // What FieldCraft shows now is the host's view: only a change from it goes back.
+        self.host_view = Some(self.view_like(&view));
+    }
+
+    /// The user changed the view in FieldCraft's viewport: tell the host, which takes it as its
+    /// own (feature `view`).
+    fn report_host_view(&mut self, ctx: &egui::Context) {
+        let Some(last) = self.host_view else { return };
+        let now = self.view_like(&last);
+        if now != last {
+            craft_embed::view::report(ctx, now);
+            self.host_view = Some(now);
+        }
+    }
+
+    /// FieldCraft's view in the host's terms: `like`'s unit and up axis, and its style where
+    /// FieldCraft draws that style as its own (the host's hidden edges stay the host's).
+    fn view_like(&self, like: &ViewState) -> ViewState {
+        let k = like.unit;
+        let style = if style_of(like.style) == self.ui.style { like.style } else { visual_style_of(self.ui.style) };
+        let mut grid = like.grid;
+        if let Some((shown, _, plane)) = self.host_grid {
+            grid.shown = shown;
+            grid.plane = match plane {
+                solidcraft_viewport::grid::GridPlane::Ground => GridPlane::Ground,
+                solidcraft_viewport::grid::GridPlane::Xz => GridPlane::Xz,
+                solidcraft_viewport::grid::GridPlane::Yz => GridPlane::Yz,
+            };
+        }
+        ViewState {
+            target: [self.cam.target.x / k, self.cam.target.y / k, self.cam.target.z / k],
+            yaw: self.cam.yaw,
+            pitch: self.cam.pitch,
+            roll: self.cam.roll,
+            distance: self.cam.distance / k,
+            fov: self.cam.fov,
+            up: like.up,
+            style,
+            grid,
+            unit: k,
+        }
+    }
+
+    /// The workspace grid the host shows, as FieldCraft draws it in its own viewport: the host's
+    /// grid at this view (`solidcraft_viewport::grid`, the rules SolidCraft draws its own with),
+    /// laid out in the host's unit and drawn in metres. A key that changes with the drawn lines,
+    /// and each line's ends, colour, strength (0..1) and width in points; `None` when no grid shows.
+    pub(crate) fn host_grid_lines(&mut self) -> Option<(u64, Vec<crate::viewport::GridLine>)> {
+        let (shown, follows_view, last) = self.host_grid?;
+        let k = self.host_view?.unit;
+        if !shown || !(k.is_finite() && k > 0.0) {
+            return None;
+        }
+        // FieldCraft's camera, as the host's camera in the host's unit.
+        let mut cam = solidcraft_viewport::Camera::default();
+        cam.target.x = self.cam.target.x / k;
+        cam.target.y = self.cam.target.y / k;
+        cam.target.z = self.cam.target.z / k;
+        cam.yaw = self.cam.yaw;
+        cam.pitch = self.cam.pitch;
+        cam.roll = self.cam.roll;
+        cam.distance = self.cam.distance / k;
+        cam.fov = self.cam.fov;
+        let plane = if follows_view { solidcraft_viewport::grid::grid_plane(cam.to_frame(cam.back()), last) } else { solidcraft_viewport::grid::GridPlane::Ground };
+        self.host_grid = Some((shown, follows_view, plane));
+        // The picture's far plane, where it cuts the grid: FieldCraft's clipping, in the host's unit.
+        let far = self.cam.clip(self.scene.1.radius).1 / k;
+        let layout = solidcraft_viewport::grid::GridLayout::ground(&cam, far, plane);
+        let half_height = cam.half_height();
+        let tokens = solidcraft_theme::Tokens::get();
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            [layout.c.x, layout.c.y, layout.c.z, layout.fade.start, layout.fade.end, half_height, k].map(f64::to_bits).hash(&mut h);
+            (plane as u8, tokens.grid.to_array(), tokens.grid_major.to_array()).hash(&mut h);
+            h.finish()
+        };
+        let world = |p| {
+            let w = cam.from_frame(p);
+            fieldcraft_render::Vec3::new(w.x * k, w.y * k, w.z * k)
+        };
+        let mut lines = Vec::new();
+        layout.for_each_piece(half_height, |piece| {
+            let [r, g, b, a] = blend(tokens.grid, tokens.grid_major, piece.major);
+            let colour = fieldcraft_render::Rgb(r, g, b);
+            lines.push(crate::viewport::GridLine { a: world(piece.a), b: world(piece.b), colour, alpha: piece.alpha * f32::from(a) / 255.0, width: piece.width });
+        });
+        Some((key, lines))
     }
 
     /// Show the tool sets the host chose: one is a workspace on its own; several are shown together,

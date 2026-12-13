@@ -1061,6 +1061,19 @@ fn paint_gpu(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::Painter, rect: R
     paint_gpu_from(app, ui, painter, rect, None);
 }
 
+/// One line of the workspace grid FieldCraft draws inside a host that shares its view
+/// ([`ModelApp::host_grid_lines`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct GridLine {
+    pub a: fieldcraft_render::Vec3,
+    pub b: fieldcraft_render::Vec3,
+    pub colour: fieldcraft_render::Rgb,
+    /// 0..1, the fade's and the colour's together.
+    pub alpha: f32,
+    /// Points.
+    pub width: f32,
+}
+
 /// The 3D picture into `rect`, from FieldCraft's own camera or, inside another app's view (its
 /// `Layer3d`, [`crate::embedded`]), from `frame`, that app's camera.
 pub(crate) fn paint_gpu_from(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::Painter, rect: Rect, frame: Option<Frame>) {
@@ -1084,10 +1097,27 @@ pub(crate) fn paint_gpu_from(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::
     }
     let cam = app.cam;
     let (overlay_key, overlay) = app.overlay();
+    // Inside a host that shares its view, FieldCraft's own viewport draws the host's workspace
+    // grid, with the overlay's lines: it follows the camera, so it has its own key.
+    #[cfg(not(target_arch = "wasm32"))]
+    let grid = if frame.is_none() && app.embedded { app.host_grid_lines() } else { None };
+    #[cfg(not(target_arch = "wasm32"))]
+    let overlay_key = grid.as_ref().map_or(overlay_key, |(key, _)| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (overlay_key, key).hash(&mut h);
+        h.finish()
+    });
     if app.viewport.overlay_uploaded != Some(overlay_key)
         && let Ok(mut slot) = app.viewport.overlay_slot.lock()
     {
-        *slot = Some(GpuScene::from_scene(&overlay, ppp));
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut g = GpuScene::from_scene(&overlay, ppp);
+        #[cfg(not(target_arch = "wasm32"))]
+        for line in grid.iter().flat_map(|(_, lines)| lines) {
+            g.faint_line(line.a.to_f32(), line.b.to_f32(), line.colour, line.alpha, line.width * ppp);
+        }
+        *slot = Some(g);
         app.viewport.overlay_uploaded = Some(overlay_key);
     }
     let cb = ViewportCallback {
