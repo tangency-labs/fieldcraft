@@ -1247,9 +1247,10 @@ pub fn next_slot(params: &Value, filled: Slot) -> Slot {
 /// The Hex form's parameters with the selection's pick in the active `slot`, on the picked
 /// entity's body (the old picks go when it is another body): a face for the source or target, an
 /// edge for the axis; the pick not already held there, and never a target that is
-/// the source. An extrusion's target surfaces are the faces picked on any body but the source.
-/// Bodies picked alone become `bodies`. `None` when the selection holds nothing the slot takes.
-pub fn with_hex_picks(params: &Value, selection: &Selection, slot: Slot) -> Option<Value> {
+/// the source. An extrusion's target surfaces are the faces picked on any body but its `source`
+/// (body and face: held, or found from the part). Bodies picked alone become `bodies`. `None`
+/// when the selection holds nothing the slot takes.
+pub fn with_hex_picks(params: &Value, selection: &Selection, slot: Slot, source: Option<(&str, &str)>) -> Option<Value> {
     if hex_slots(params).is_empty() {
         return None;
     }
@@ -1274,7 +1275,6 @@ pub fn with_hex_picks(params: &Value, selection: &Selection, slot: Slot) -> Opti
         return Some(Value::Object(out));
     }
     if slot == Slot::Surface {
-        let source = out.get("body").and_then(Value::as_str).zip(out.get("source").and_then(Value::as_str));
         let surfaces: Vec<Value> =
             faces.iter().filter(|(b, f)| source != Some((b.as_str(), f.as_str()))).map(|(b, f)| json!({"body": b, "face": f})).collect();
         if surfaces.is_empty() {
@@ -1303,6 +1303,24 @@ pub fn with_hex_picks(params: &Value, selection: &Selection, slot: Slot) -> Opti
         out.remove("target");
     }
     Some(Value::Object(out))
+}
+
+/// Why the selection holds nothing the Hex form's `slot` takes ([`with_hex_picks`] gave `None`
+/// with the method's `source`), the faces by name in backticks: the source picked as an
+/// extrusion's target, an edge for a face, a face for an axis.
+pub fn hex_pick_refusal(selection: &Selection, slot: Slot, source: Option<(&str, &str)>) -> String {
+    let picked_source = selection.items().iter().any(|i| match i {
+        Item::Geometry(g) if g.entity.kind() == "face" => source == Some((g.body.as_str(), g.entity.name().unwrap_or_default())),
+        _ => false,
+    });
+    match slot {
+        Slot::Surface => match source.filter(|_| picked_source) {
+            Some((_, face)) => format!("`{face}` is the source face: pick the surface the extrusion ends on"),
+            None => "pick the face the extrusion ends on (Select: Faces)".into(),
+        },
+        Slot::Axis => "an axis is a straight edge or a datum axis: pick one (Select: Edges)".into(),
+        Slot::Source | Slot::Target => "pick a face (Select: Faces)".into(),
+    }
 }
 
 /// `params` with the selection's members put in (replacing any members it had).
@@ -1903,31 +1921,35 @@ pub(crate) mod tests {
         assert_eq!(form_filter(id, &extrude, Some(Slot::Surface)), Some(Filter::Faces));
         let mut s = Selection::default();
         s.apply([edge("Rod", "F2:end|F2:side"), face("Rod", "F2:end")], Mode::Replace);
-        let form = with_hex_picks(&extrude, &s, Slot::Source).unwrap();
+        let form = with_hex_picks(&extrude, &s, Slot::Source, None).unwrap();
         assert_eq!(form, json!({"method": "extrude", "body": "Rod", "source": "F2:end"}));
         assert_eq!(next_slot(&extrude, Slot::Source), Slot::Surface);
-        assert!(with_hex_picks(&form, &s, Slot::Surface).is_none(), "the source is no target");
+        let source = Some(("Rod", "F2:end"));
+        assert!(with_hex_picks(&form, &s, Slot::Surface, source).is_none(), "the source is no target");
+        assert!(with_hex_picks(&extrude, &s, Slot::Surface, source).is_none(), "nor is the source found from the part");
+        assert_eq!(hex_pick_refusal(&s, Slot::Surface, source), "`F2:end` is the source face: pick the surface the extrusion ends on");
         s.apply([face("Wall", "F7:inner")], Mode::Add);
-        let form = with_hex_picks(&form, &s, Slot::Surface).unwrap();
+        let form = with_hex_picks(&form, &s, Slot::Surface, source).unwrap();
         assert_eq!(form, json!({"method": "extrude", "body": "Rod", "source": "F2:end", "to_surface": [{"body": "Wall", "face": "F7:inner"}]}));
         assert!(form_picks(Target::HexMethod, &form).contains(&face("Wall", "F7:inner")));
         // A sweep: source, then target; the target is never the source.
         let sweep = json!({"method": "sweep", "bodies": []});
         s.apply([face("Pipe", "F1:in")], Mode::Replace);
-        let form = with_hex_picks(&sweep, &s, Slot::Source).unwrap();
+        let form = with_hex_picks(&sweep, &s, Slot::Source, None).unwrap();
         assert_eq!(form, json!({"method": "sweep", "body": "Pipe", "source": "F1:in"}));
         assert_eq!(next_slot(&form, Slot::Source), Slot::Target);
         s.apply([face("Pipe", "F1:out")], Mode::Add);
-        let form = with_hex_picks(&form, &s, Slot::Target).unwrap();
+        let form = with_hex_picks(&form, &s, Slot::Target, None).unwrap();
         assert_eq!((form["source"].clone(), form["target"].clone()), (json!("F1:in"), json!("F1:out")));
         // On another body the old picks go.
         s.apply([face("Rod", "F2:end")], Mode::Replace);
-        assert_eq!(with_hex_picks(&form, &s, Slot::Source).unwrap(), json!({"method": "sweep", "body": "Rod", "source": "F2:end"}));
-        assert!(with_hex_picks(&form, &s, Slot::Axis).is_none(), "an axis takes no face");
-        assert!(with_hex_picks(&json!({"method": "auto"}), &s, Slot::Source).is_none(), "Automatic takes no pick");
+        assert_eq!(with_hex_picks(&form, &s, Slot::Source, None).unwrap(), json!({"method": "sweep", "body": "Rod", "source": "F2:end"}));
+        assert!(with_hex_picks(&form, &s, Slot::Axis, None).is_none(), "an axis takes no face");
+        assert!(hex_pick_refusal(&s, Slot::Axis, None).starts_with("an axis is a straight edge"));
+        assert!(with_hex_picks(&json!({"method": "auto"}), &s, Slot::Source, None).is_none(), "Automatic takes no pick");
         // Bodies alone go to the Bodies row; the picks the form holds are selected on opening.
         s.apply([Item::Geometry(GeometryRef::body("Rod").unwrap())], Mode::Replace);
-        assert_eq!(with_hex_picks(&extrude, &s, Slot::Source).unwrap(), json!({"method": "extrude", "bodies": ["Rod"]}));
+        assert_eq!(with_hex_picks(&extrude, &s, Slot::Source, None).unwrap(), json!({"method": "extrude", "bodies": ["Rod"]}));
         let held = json!({"method": "extrude", "body": "Rod", "source": "F2:end", "direction": "F2:end|F2:side"});
         assert_eq!(form_picks(Target::HexMethod, &held), vec![face("Rod", "F2:end"), edge("Rod", "F2:end|F2:side")]);
     }

@@ -600,8 +600,9 @@ pub struct ModelApp {
     merge_preview: std::cell::RefCell<MergePreview>,
     relax_preview: std::cell::RefCell<RelaxPreview>,
     face_words: std::cell::RefCell<FaceWordsCache>,
-    /// The Hex form's active pick box, chosen for one opening and method: (opening, method, slot).
-    hex_slot: Option<(u64, String, selection::Slot)>,
+    /// The Hex form's active pick box, chosen for one opening and method, and why the last pick
+    /// aimed at it was refused: (opening, method, slot, refusal).
+    hex_slot: Option<(u64, String, selection::Slot, Option<String>)>,
     hex_detect: HexDetect,
     mid_propose: MidPropose,
     /// The open Hex form's marks drawn in screen space, made with the overlay ([`HexMark`]).
@@ -2065,16 +2066,26 @@ impl ModelApp {
         let params = serde_json::from_str::<Value>(&d.text).ok()?;
         let method = params.get("method").and_then(Value::as_str).unwrap_or("auto");
         match &self.hex_slot {
-            Some((opening, m, slot)) if *opening == d.opening && m == method && selection::hex_slots(&params).contains(slot) => Some(*slot),
+            Some((opening, m, slot, _)) if *opening == d.opening && m == method && selection::hex_slots(&params).contains(slot) => Some(*slot),
             _ => selection::hex_default_slot(&params),
         }
     }
 
-    /// Make `slot` the Hex form's active pick box, for its opening and method.
-    pub(crate) fn set_hex_slot(&mut self, slot: selection::Slot) {
+    /// Why the last pick aimed at the Hex form's active box was refused, and that box.
+    pub(crate) fn hex_refusal(&self) -> Option<(selection::Slot, String)> {
+        let slot = self.hex_slot()?;
+        match &self.hex_slot {
+            Some((_, _, s, Some(why))) if *s == slot => Some((slot, why.clone())),
+            _ => None,
+        }
+    }
+
+    /// Make `slot` the Hex form's active pick box, for its opening and method, with `refusal`: why
+    /// the pick aimed at it was refused.
+    pub(crate) fn set_hex_slot(&mut self, slot: selection::Slot, refusal: Option<String>) {
         let Some(d) = self.dialog.as_ref() else { return };
         let method = serde_json::from_str::<Value>(&d.text).ok().and_then(|p| p.get("method").and_then(Value::as_str).map(str::to_string));
-        self.hex_slot = Some((d.opening, method.unwrap_or_else(|| "auto".into()), slot));
+        self.hex_slot = Some((d.opening, method.unwrap_or_else(|| "auto".into()), slot, refusal));
     }
 
     /// What each hex method would use for the open Hex form (`mesh.hex.detect`), looked up once
@@ -3138,10 +3149,21 @@ impl ModelApp {
             }
             selection::Target::HexMethod => {
                 let slot = self.hex_slot().ok_or("the method takes no pick")?;
-                let filled = selection::with_hex_picks(&params, &self.pick.selection, slot)
-                    .ok_or("pick a face (Select: Faces) or, for an axis, a straight edge (Select: Edges)")?;
+                let detected = self.hex_detect();
+                let reply = detected.as_deref().and_then(|d| d.as_ref().ok());
+                let source = params.as_object().and_then(|p| mesher_form::extrusion_source(reply, p));
+                let source = source.as_ref().map(|(b, f)| (b.as_str(), f.as_str()));
+                let Some(filled) = selection::with_hex_picks(&params, &self.pick.selection, slot, source) else {
+                    // Refused in the box the pick was aimed at, the faces in words.
+                    let why = selection::hex_pick_refusal(&self.pick.selection, slot, source);
+                    let body = params.get("body").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let words = self.face_words();
+                    let why = crate::message::plain(&why, &|f| words.get(&(body.clone(), f.to_string())).cloned());
+                    self.set_hex_slot(slot, Some(why.clone()));
+                    return Err(why);
+                };
                 // The next empty box takes the next pick.
-                self.set_hex_slot(selection::next_slot(&filled, slot));
+                self.set_hex_slot(selection::next_slot(&filled, slot), None);
                 filled
             }
             selection::Target::Bodies => {
@@ -4938,7 +4960,7 @@ mod tests {
         if let Some(d) = app.dialog.as_mut() {
             d.text = setup.clone();
         }
-        app.set_hex_slot(selection::Slot::Surface);
+        app.set_hex_slot(selection::Slot::Surface, None);
         let opening = app.dialog.as_ref().unwrap().opening;
         app.start("mesh.seed.edge").unwrap();
         assert!(app.dialog.as_ref().is_some_and(|d| d.command == "mesh.seed.edge" && d.back.is_some()));

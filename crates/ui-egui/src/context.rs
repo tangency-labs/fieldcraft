@@ -482,6 +482,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let warm = t.warm;
     let mut show_uncovered = false;
     let active_slot = app.hex_slot();
+    let refusal = app.hex_refusal();
     let mut chosen_slot = None;
     let session = &app.session;
     let selection = &app.pick.selection;
@@ -715,7 +716,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                                 merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
                             }
                         }
-                        let clicks = crate::mesher_form::hex_boxes(ui, card, active_slot, t.accent, t.accent_ink);
+                        let clicks = crate::mesher_form::hex_boxes(ui, card, active_slot, refusal.as_ref(), t.accent, t.accent_ink);
                         chosen_slot = clicks.slot.or(chosen_slot);
                         if let Some(keys) = clicks.clear {
                             for key in keys {
@@ -866,7 +867,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         app.clear_selection();
     }
     if let Some(slot) = chosen_slot {
-        app.set_hex_slot(slot);
+        app.set_hex_slot(slot, None);
     }
     // "Show them ›" lights the faces no midsurface stands for as a hover does.
     if mid {

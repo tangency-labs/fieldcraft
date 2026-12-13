@@ -1004,6 +1004,43 @@ mod tests {
         assert!(app.layout.keys().all(|k| !k.starts_with("browser/add/")));
     }
 
+    /// A click on the padding of the Hex form's Target box aims the view's picks there; a pick of
+    /// the source face then is refused in that box, not put in the Source box.
+    #[test]
+    fn a_click_anywhere_on_a_hex_box_aims_the_picks_there() {
+        let mut app = ModelApp::new(Session::default());
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("fieldcraft-hex-aim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        app.start("mesh.hex.generate").unwrap();
+        if let Some(d) = app.dialog.as_mut() {
+            d.text = json!({"method": "extrude"}).to_string();
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx);
+        }
+        assert_eq!(app.hex_slot(), Some(crate::selection::Slot::Source));
+        let target = solidcraft_ui_registry::rect_of("form:hex:2").unwrap();
+        let at = target.right_bottom() - egui::vec2(3.0, 3.0);
+        call_in(&mut app, &ctx, "ui.click", json!({"x": at.x, "y": at.y}));
+        settle(&mut app, &ctx);
+        assert_eq!(app.hex_slot(), Some(crate::selection::Slot::Surface));
+        let found = app.hex_detect().unwrap();
+        let reply = found.as_ref().as_ref().unwrap();
+        let (body, source) = (reply["bodies"][0]["body"].clone(), reply["bodies"][0]["methods"]["extrude"]["source"][0].clone());
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"clear": true, "geometry": [{"body": body, "face": source}]}));
+        assert_eq!(r["ok"], true, "{r}");
+        settle(&mut app, &ctx);
+        let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert!(params.get("source").is_none() && params.get("to_surface").is_none(), "{params}");
+        let (slot, why) = app.hex_refusal().unwrap();
+        assert!(slot == crate::selection::Slot::Surface && why.contains("is the source face"), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The cantilever's free end (x = 100), looked at from +x: picked by a simulated click and
     /// by `ui.select`, made into a set through the set form's Target row, and resolved.
     #[test]
