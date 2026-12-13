@@ -54,6 +54,9 @@ pub enum Error {
     Invalid(String),
     #[error("the geometry operation failed: {0}")]
     Failed(String),
+    /// Valid, but beyond what FieldCraft or SolidCraft builds yet; the message says why.
+    #[error("not supported yet: {0}")]
+    Unsupported(String),
     /// A design saved by a SolidCraft newer than the one FieldCraft is built with
     /// ([`open_design`]): FieldCraft needs updating, not SolidCraft.
     #[error("this design was saved by a newer SolidCraft (format {format}); this FieldCraft reads up to {reads}. Update FieldCraft to open it")]

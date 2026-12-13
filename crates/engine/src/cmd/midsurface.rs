@@ -384,6 +384,25 @@ mod tests {
         assert!(t.model.midsurfaces().is_empty() && t.model.elements().is_empty());
     }
 
+    /// A rib in the corner of a floor and a wall (both 2 thick) meets them in joints that end at
+    /// one point, which SolidCraft cannot sew: refused, naming the rib, with the walls to build
+    /// without it, which build.
+    #[test]
+    fn a_rib_in_a_corner_is_refused_with_the_walls_without_it() {
+        let (_dir, mut s) = scripted(json!([
+            {"command": "solid.box", "params": {"length": 80, "width": 60, "height": 2, "body_name": "Tray"}},
+            {"command": "solid.box", "params": {"length": 80, "width": 2, "height": 28, "corner": [0, 58, 2], "operation": "join"}},
+            {"command": "solid.box", "params": {"length": 2, "width": 56, "height": 28, "corner": [39, 2, 2], "operation": "join"}},
+        ]));
+        let e = s.execute("geometry.midsurface", &json!({"name": "Mid", "body": "Tray"})).unwrap_err().to_string();
+        assert!(e.contains("the rib between `F3:") && e.contains("can't be built yet"), "{e}");
+        let walls: Value = serde_json::from_str(e.split("\"walls\": ").nth(1).unwrap()).unwrap();
+        assert!(walls.as_array().is_some_and(|w| !w.is_empty() && w.iter().all(|w| !w["a"].as_str().unwrap().starts_with("F3:"))), "{e}");
+        assert_eq!(bodies(&s), ["Tray"], "the solid stays");
+        let r = s.execute("geometry.midsurface", &json!({"name": "Mid", "body": "Tray", "walls": walls})).unwrap();
+        assert_eq!(r["body"], "Tray/Mid", "{r}");
+    }
+
     /// An L bracket of legs 40 and 30, 2 thick and 20 wide: the two surfaces meet halfway through
     /// the corner, w (L1 + L2 - t) = 1360 in all, which times the thickness is the solid's
     /// volume; one body, one mesh across the corner.
