@@ -58,6 +58,16 @@ pub const ELEMENT_ADD: CommandSpec = CommandSpec {
     run: element_add,
 };
 
+pub const MEMBER_CREATE: CommandSpec = CommandSpec {
+    id: "mesh.member.create",
+    label: "Create Straight Member",
+    params: r#"{"start": 1, "end": 2, "divisions": 4, "kind": "beam2" | "rod2"} - meshes a straight member between existing nodes with evenly spaced internal nodes and new element labels; shares the existing ends, one undo step"#,
+    form: Some(super::forms::MEMBER_CREATE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Nodes],
+    run: member_create,
+};
+
 pub const ELEMENT_REMOVE: CommandSpec = CommandSpec {
     id: "mesh.element.remove",
     label: "Remove Element",
@@ -638,6 +648,55 @@ fn element_add(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"label": l}))
 }
 
+fn member_create(s: &mut Session, p: &Value) -> Result<Value> {
+    let start = label(p, "start")?;
+    let end = label(p, "end")?;
+    let a = s.model.node(start).ok_or_else(|| EngineError::Params(format!("unknown start node {start}")))?.xyz;
+    let b = s.model.node(end).ok_or_else(|| EngineError::Params(format!("unknown end node {end}")))?.xyz;
+    if a == b {
+        return Err(EngineError::Params("member ends must be distinct".into()));
+    }
+    let count = p
+        .get("divisions")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n > 0 && n <= MAX_ELEMENTS.saturating_sub(s.model.elements().len()))
+        .ok_or_else(|| EngineError::Params("member divisions exceed the mesh limit or are not positive".into()))?;
+    if count.saturating_sub(1) > fieldcraft_model::MAX_NODES.saturating_sub(s.model.nodes().len()) {
+        return Err(EngineError::Params("member exceeds the node limit".into()));
+    }
+    let kind = match p.get("kind").and_then(Value::as_str) {
+        Some("beam2") => ElementKind::Beam2,
+        Some("rod2") => ElementKind::Rod2,
+        _ => return Err(EngineError::Params("member kind must be beam2 or rod2".into())),
+    };
+    let mut next_node = s.model.nodes().keys().next_back().copied().unwrap_or(0);
+    let mut next_element = s.model.elements().keys().next_back().copied().unwrap_or(0);
+    let mut last = start;
+    let mut nodes = vec![start];
+    let mut elements = Vec::new();
+    for i in 1..=count {
+        let next = if i == count {
+            end
+        } else {
+            next_node = next_node.checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
+            let t = i as f64 / count as f64;
+            let xyz = std::array::from_fn(|k| a[k] * (1.0 - t) + b[k] * t);
+            if s.model.node(last).is_some_and(|n| n.xyz == xyz) || xyz == b {
+                return Err(EngineError::Params("member divisions are too fine for its coordinates".into()));
+            }
+            s.model.set_node(next_node, xyz)?;
+            next_node
+        };
+        next_element = next_element.checked_add(1).ok_or_else(|| EngineError::Params("element labels exhausted".into()))?;
+        s.model.set_element(next_element, kind, vec![last, next])?;
+        elements.push(next_element);
+        nodes.push(next);
+        last = next;
+    }
+    Ok(json!({"nodes": nodes, "elements": elements}))
+}
+
 fn element_remove(s: &mut Session, p: &Value) -> Result<Value> {
     s.model.remove_element(label(p, "label")?)?;
     Ok(Value::Null)
@@ -1095,6 +1154,71 @@ fn surface_check(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn straight_member_shares_end_nodes_and_subdivides() {
+        let mut s = Session::default();
+        s.model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        s.model.set_node(2, [4.0, 0.0, 0.0]).unwrap();
+        let r = s.execute("mesh.member.create", &json!({"start": 1, "end": 2, "divisions": 4, "kind": "beam2"})).unwrap();
+        assert_eq!(r["nodes"], json!([1, 3, 4, 5, 2]));
+        assert_eq!(r["elements"], json!([1, 2, 3, 4]));
+        assert_eq!(s.model.node(4).unwrap().xyz, [2.0, 0.0, 0.0]);
+        assert_eq!(s.model.element(4).unwrap().nodes, vec![5, 2]);
+        assert!(s.execute("mesh.member.create", &json!({"start": 1, "end": 1, "divisions": 4, "kind": "beam2"})).is_err());
+        assert_eq!(s.model.elements().len(), 4);
+    }
+
+    #[test]
+    fn a_refused_member_leaves_the_mesh_as_it_was() {
+        let mut s = Session::default();
+        s.model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        s.model.set_node(2, [4.0, 0.0, 0.0]).unwrap();
+        s.model.set_node(3, [0.0, 0.0, 0.0]).unwrap();
+        s.model.set_node(4, [1.0, 0.0, 0.0]).unwrap();
+        s.model.set_node(5, [1.0 + 2.0 * f64::EPSILON, 0.0, 0.0]).unwrap();
+        let member = |start: serde_json::Value, end: serde_json::Value, divisions: serde_json::Value, kind: serde_json::Value| json!({"start": start, "end": end, "divisions": divisions, "kind": kind});
+        let refused = [
+            // Ends at the same place, by label or by coordinates.
+            member(json!(1), json!(1), json!(4), json!("beam2")),
+            member(json!(1), json!(3), json!(4), json!("beam2")),
+            // A missing or malformed node.
+            member(json!(1), json!(99), json!(4), json!("beam2")),
+            member(json!(99), json!(2), json!(4), json!("beam2")),
+            member(json!(-1), json!(2), json!(4), json!("beam2")),
+            member(json!("1"), json!(2), json!(4), json!("beam2")),
+            // Divisions that are not positive whole numbers, or pass the mesh limits.
+            member(json!(1), json!(2), json!(0), json!("beam2")),
+            member(json!(1), json!(2), json!(-4), json!("beam2")),
+            member(json!(1), json!(2), json!(2.5), json!("beam2")),
+            member(json!(1), json!(2), json!("4"), json!("beam2")),
+            member(json!(1), json!(2), json!(fieldcraft_model::MAX_ELEMENTS as u64 + 1), json!("beam2")),
+            member(json!(1), json!(2), json!(u64::MAX), json!("beam2")),
+            // Kinds other than beam2 and rod2.
+            member(json!(1), json!(2), json!(4), json!("beam3")),
+            member(json!(1), json!(2), json!(4), json!("tet4")),
+            member(json!(1), json!(2), json!(4), json!(2)),
+            // Divisions too fine for the coordinates: the second internal node would land on the end.
+            member(json!(4), json!(5), json!(3), json!("beam2")),
+        ];
+        for params in refused {
+            assert!(s.execute("mesh.member.create", &params).is_err(), "{params}");
+            assert_eq!(s.model.nodes().len(), 5, "{params}");
+            assert!(s.model.elements().is_empty(), "{params}");
+        }
+        let mut without_kind = member(json!(1), json!(2), json!(4), json!("beam2"));
+        without_kind.as_object_mut().unwrap().remove("kind");
+        assert!(s.execute("mesh.member.create", &without_kind).is_err());
+        let r = s.execute("mesh.member.create", &member(json!(1), json!(2), json!(2), json!("rod2"))).unwrap();
+        assert_eq!(r["nodes"], json!([1, 6, 2]));
+        assert_eq!(s.model.element(1).unwrap().kind, fieldcraft_model::ElementKind::Rod2);
+        // The command works on the stored coordinates: the nodes it does not make keep every bit.
+        assert_eq!(s.model.node(5).unwrap().xyz, [1.0 + 2.0 * f64::EPSILON, 0.0, 0.0]);
+        let r = s.execute("mesh.member.create", &member(json!(4), json!(5), json!(2), json!("beam2"))).unwrap();
+        assert_eq!(r["nodes"], json!([4, 7, 5]));
+        assert_eq!(s.model.node(7).unwrap().xyz, [1.0 + f64::EPSILON, 0.0, 0.0]);
+        assert_eq!(s.model.node(5).unwrap().xyz, [1.0 + 2.0 * f64::EPSILON, 0.0, 0.0]);
+    }
+
     #[test]
     fn export_vol_keeps_coordinates_in_meters_and_leaves_the_model_unchanged() {
         let dir = crate::tests::TempDir::new();

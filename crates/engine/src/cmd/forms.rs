@@ -2713,6 +2713,15 @@ pub const NODE_ADD: &[Field] = &[
     xyz("xyz", "Position", D::Length).help("The node's coordinates.").req().def("[0, 0, 0]"),
 ];
 pub const LABEL: &[Field] = &[int("label", "Label", 1, u32::MAX as i64).help("The label of the node or element.").req()];
+pub const MEMBER_CREATE: &[Field] = &[
+    int("start", "Start node", 1, u32::MAX as i64).help("Existing node at the first end of the straight member.").req(),
+    int("end", "End node", 1, u32::MAX as i64).help("Existing node at the second end of the straight member.").req(),
+    int("divisions", "Divisions", 1, fieldcraft_model::MAX_ELEMENTS as i64).help("Number of equal-length line elements to create.").req(),
+    choice("kind", "Element kind", &[("beam2", "Beam"), ("rod2", "Rod")])
+        .help("Beam for bending and axial stiffness; rod for axial stiffness.")
+        .req(),
+];
+
 pub const ELEMENT_ADD: &[Field] = &[
     int("label", "Label", 1, u32::MAX as i64).help("The element label.").req(),
     choice(

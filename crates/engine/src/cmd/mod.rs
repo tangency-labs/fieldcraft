@@ -136,6 +136,7 @@ pub static ALL: &[CommandSpec] = &[
     mesh::IMPORT_ORPHAN,
     mesh::NODE_REMOVE,
     mesh::ELEMENT_ADD,
+    mesh::MEMBER_CREATE,
     mesh::ELEMENT_REMOVE,
     replace::CLEAR,
     mesh::QUALITY,
