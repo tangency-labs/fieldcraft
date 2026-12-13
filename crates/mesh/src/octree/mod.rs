@@ -424,14 +424,27 @@ impl Needs {
         if options.thickness_cells > 0.0 && self.wall / options.thickness_cells <= 0.5 * self.patch {
             message![
                 "the part has walls ",
-                length(self.wall),
+                length(figures(self.wall)),
                 format!(" thick, which {} cells across need cells of ", options.thickness_cells),
-                length(self.edge)
+                length(figures(self.edge))
             ]
         } else {
-            message!["the part has a face ", length(self.patch), " wide, which two cells across need cells of ", length(self.edge)]
+            message!["the part has a face ", length(figures(self.patch)), " wide, which two cells across need cells of ", length(figures(self.edge))]
         }
     }
+}
+
+/// Significant figures a measured wall or face width is said with: it is measured on a
+/// tessellation, good to its chordal tolerance, not to the six figures of a number shown bare.
+const FIGURES: i32 = 3;
+
+/// `v` to [`FIGURES`] significant figures.
+fn figures(v: f64) -> f64 {
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    let scale = 10f64.powi(FIGURES - 1 - v.abs().log10().floor() as i32);
+    (v * scale).round() / scale
 }
 
 /// The levels below a root cell of edge `h` down to cells no larger than `edge` (`None` past
@@ -470,10 +483,10 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
                 let n = d.map_or_else(|| format!("more than {}", grid::MAX_LEVEL), |l| l.to_string());
                 return Err(Error::limit(message![
                     "a size of ",
-                    length(finest),
+                    length(figures(finest)),
                     " below the root size ",
-                    length(h),
-                    format!(" needs {n} levels (each a third); `max_depth` is {}: raise it, or use a larger local size", options.max_depth)
+                    length(figures(h)),
+                    format!(" needs {n} refinement levels (each a third); {} are allowed: allow more, or use a larger local size", options.max_depth)
                 ]));
             }
         }
@@ -491,7 +504,7 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
     for (root, levels) in anchors {
         let Some(levels) = levels.filter(|&l| l <= options.max_depth) else {
             let n = levels.map_or_else(|| format!("more than {}", grid::MAX_LEVEL), |l| l.to_string());
-            refused.push(message![format!("{n} levels below a size of "), length(root)]);
+            refused.push(message![format!("{n} levels below a size of "), length(figures(root))]);
             continue;
         };
         let ctx = Context::new(g, field, options, thickness, frame, root, (lo, hi), needs)?;
@@ -519,7 +532,7 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
                     Err(e) if e.is_limit() => {
                         refused.push(message![
                             format!("{levels} levels below a size of "),
-                            length(root),
+                            length(figures(root)),
                             format!(", {} grid cells refined and more than {} after balancing and closure", tree.leaf_count(), options.max_elements)
                         ]);
                     }
@@ -529,7 +542,7 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
             Refined::Over { level, at_least } => {
                 refused.push(message![
                     format!("{levels} levels below a size of "),
-                    length(root),
+                    length(figures(root)),
                     format!(", more than {at_least} grid cells by level {level}")
                 ]);
             }
@@ -537,15 +550,17 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
     }
     match best {
         Some((_, ctx)) => Ok(ctx),
-        None if needs.edge.is_finite() => Err(Error::limit(needs.reason(options).then(message![": "]).then(Message::join(refused, "; or ")).then(
-            message![format!(
-                "; the limits are {} levels (`max_depth`) and {} cells (`max_elements`); use a smaller size, more levels or cells, or a structured (swept) hex mesh",
+        None if needs.edge.is_finite() => {
+            Err(Error::limit(needs.reason(options).then(message![": "]).then(Message::join(refused, "; or ")).then(message![format!(
+                "; {} refinement levels and {} cells are allowed: use a smaller size, allow more levels or cells, or a structured (swept) hex mesh",
                 options.max_depth, options.max_elements
-            )],
-        ))),
-        None => Err(Error::limit(message!["the grid at a size of ", length(h), " needs "].then(Message::join(refused, "; or ")).then(message![
-            format!("; the limits are {} levels (`max_depth`) and {} cells (`max_elements`)", options.max_depth, options.max_elements)
-        ]))),
+            )])))
+        }
+        None => Err(Error::limit(
+            message!["the grid at a size of ", length(figures(h)), " needs "]
+                .then(Message::join(refused, "; or "))
+                .then(message![format!("; {} refinement levels and {} cells are allowed", options.max_depth, options.max_elements)]),
+        )),
     }
 }
 
