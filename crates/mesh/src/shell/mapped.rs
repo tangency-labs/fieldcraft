@@ -549,7 +549,7 @@ impl Work<'_> {
         }
         let loops = self.boundary_loops(tris)?;
         let [a, b] = loops.as_slice() else { return None };
-        let (outer, hole) = match (self.round(a, cos_corner), self.round(b, cos_corner)) {
+        let (outer, hole) = match (self.round(f, a, cos_corner), self.round(f, b, cos_corner)) {
             (false, true) => (a, b),
             (true, false) => (b, a),
             _ => return None,
@@ -566,13 +566,14 @@ impl Work<'_> {
         (ln > 0.0).then(|| (outer.clone(), turns, hole.clone(), centre, scale(normal, 1.0 / ln)))
     }
 
-    /// Whether `cycle` is a round hole: curves that meet smoothly (a circle split by the
-    /// neighbouring faces' edges, such as its wall's quarters), its only corners nodes held on
-    /// a closed curve (an O-grid's cuts) or where two of its curves meet turning by less than the
-    /// corner angle (its cosine `cos_corner`), measured on the curves' own fine polylines. The
-    /// turn of its polygon at a node says nothing of that: a coarse circle turns by more than the
-    /// corner angle at every node.
-    fn round(&self, cycle: &[u32], cos_corner: f64) -> bool {
+    /// Whether `cycle`, a boundary loop of face `f`, is a round hole: curves that meet smoothly
+    /// (a circle split by the neighbouring faces' edges, such as its wall's quarters), its only
+    /// corners nodes held on a closed curve (an O-grid's cuts) or where two of `f`'s curves meet
+    /// turning by less than the corner angle (its cosine `cos_corner`), measured on the curves'
+    /// own fine polylines. Other curves ending there (the seams between the wall's quarters) lie
+    /// off `f`. The turn of its polygon at a node says nothing of that: a coarse circle turns by
+    /// more than the corner angle at every node.
+    fn round(&self, f: u32, cycle: &[u32], cos_corner: f64) -> bool {
         // From `v` towards the next point of curve `c` along it, from whichever end is at `v`.
         let leaving = |c: u32, v: P| -> Option<P> {
             let pts = &self.curves.get(c as usize)?.points;
@@ -585,9 +586,18 @@ impl Work<'_> {
         !cycle.is_empty()
             && cycle.iter().all(|&v| match self.place_of(v) {
                 Place::Curve(_) => true,
-                Place::Corner => match self.corner_curves.get(&v).map(Vec::as_slice) {
-                    Some(&[c]) => self.curves.get(c as usize).is_some_and(|k| k.closed),
-                    Some(&[a, b]) => {
+                Place::Corner => match self
+                    .corner_curves
+                    .get(&v)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|&c| self.curves.get(c as usize).is_some_and(|k| k.faces.contains(&f)))
+                    .collect::<Vec<_>>()
+                    .as_slice()
+                {
+                    &[c] => self.curves.get(c as usize).is_some_and(|k| k.closed),
+                    &[a, b] => {
                         let p = self.pt(v);
                         leaving(a, p).zip(leaving(b, p)).is_some_and(|(x, y)| dot(x, y) <= -cos_corner)
                     }
