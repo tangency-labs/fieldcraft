@@ -1917,6 +1917,34 @@ mod tests {
         conforms(&mut s, &r, 4);
     }
 
+    /// Two boxes stacked half off each other: their faces overlap in part, each one's outline is
+    /// put into the other, and they share the half they have in common.
+    #[test]
+    fn boxes_overlapping_in_part_tet_mesh_conforming() {
+        let (_dir, mut s, r) = tet_meshed(
+            json!([
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "corner": [0, 0, 0], "body_name": "Lower"}},
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "corner": [5, 0, 10], "operation": "new_body", "body_name": "Upper"}},
+            ]),
+            2.5,
+        );
+        conforms(&mut s, &r, 1);
+    }
+
+    /// A small box on the middle of a large box's top: the large face covers the small one, its
+    /// triangles inside the small one's outline stand for it.
+    #[test]
+    fn a_small_box_on_a_large_one_tet_meshes_conforming() {
+        let (_dir, mut s, r) = tet_meshed(
+            json!([
+                {"command": "solid.box", "params": {"length": 20, "width": 20, "height": 5, "corner": [0, 0, 0], "body_name": "Plate"}},
+                {"command": "solid.box", "params": {"length": 6, "width": 6, "height": 6, "corner": [7, 7, 5], "operation": "new_body", "body_name": "Block"}},
+            ]),
+            2.5,
+        );
+        conforms(&mut s, &r, 1);
+    }
+
     /// `bodies` tet-meshes two cells of a three-cell box in one undo step, and the meshers' targets
     /// name the listed bodies only.
     #[test]
