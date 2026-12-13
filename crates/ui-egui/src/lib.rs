@@ -4854,6 +4854,34 @@ mod tests {
         assert!(app.prompt.is_none() && app.session.model.elements().values().all(|e| e.kind == fieldcraft_model::ElementKind::Quad4));
     }
 
+    /// Partition from its form asks before it drops the mesh of a body it cuts, as a mesher asks;
+    /// Cancel keeps the form and the mesh; the command from a script cuts without asking.
+    #[test]
+    fn a_partition_over_a_mesh_asks_first() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-partition-asks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        let body = app.session.design.as_ref().unwrap().bodies[0].name.clone();
+        let corners = json!([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0], [0, 0, 2], [2, 0, 2], [2, 2, 2], [0, 2, 2]]);
+        app.run("mesh.block", json!({"body": body, "kind": "hex8", "corners": corners, "divisions": [2, 2, 2]})).unwrap();
+        app.run("geometry.datum", json!({"name": "Mid", "by": {"type": "offset", "plane": "yz", "offset": 15}})).unwrap();
+        app.open_form("geometry.partition", json!({"name": "Half", "datum": "Mid"}));
+        app.submit_dialog();
+        let Some(crate::files::Prompt::ReplaceMesh(r)) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
+        assert_eq!(r.question, format!("{body} (8 hex8) has a mesh; partitioning cuts it into cells to mesh again. Replace it?"));
+        app.answer_replace_mesh(false);
+        assert!(app.prompt.is_none() && app.dialog.is_some(), "Cancel leaves the form open");
+        assert_eq!(app.session.model.elements().len(), 8);
+        app.submit_dialog();
+        app.answer_replace_mesh(true);
+        assert!(app.session.model.partitions().iter().any(|p| p.name == "Half"));
+        assert!(app.session.model.elements().is_empty(), "the cut body's mesh went");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Each form that makes a named thing starts with the next free name of its kind.
     #[test]
     fn named_things_start_with_a_name_of_their_kind() {

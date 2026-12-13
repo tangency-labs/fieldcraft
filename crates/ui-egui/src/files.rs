@@ -881,6 +881,46 @@ fn model_name(session: &Session) -> String {
     }
 }
 
+/// What Partition with `params` would take away, asked as a mesher asks before it replaces a
+/// mesh: the meshes of the bodies it may cut (those it lists, a body earlier partitions cut
+/// standing for its cells, or every body); `None` when none has one.
+fn partition_replacement(session: &Session, params: &Value) -> Option<fieldcraft_engine::Replacement> {
+    use fieldcraft_model::{BodyMesh, ElementKind};
+    let listed: Vec<&str> = params.get("bodies").and_then(Value::as_array).map(|b| b.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let cuts = |name: &str| listed.is_empty() || listed.iter().any(|b| name == *b || name.strip_prefix(*b).is_some_and(|rest| rest.starts_with('/')));
+    let model = &session.model;
+    let (mut meshed, mut removed) = (Vec::new(), BodyMesh::default());
+    for body in session.design.as_deref()?.bodies.iter().map(|b| b.name.as_str()).filter(|b| cuts(b)) {
+        let mesh = model.body_mesh(body);
+        let mut counts: std::collections::BTreeMap<ElementKind, usize> = std::collections::BTreeMap::new();
+        for e in mesh.elements.iter().filter_map(|l| model.element(*l)) {
+            *counts.entry(e.kind).or_default() += 1;
+        }
+        if counts.is_empty() {
+            continue;
+        }
+        let kinds: Vec<String> = counts.iter().map(|(k, n)| format!("{} {}", fieldcraft_engine::thousands(*n), k.name())).collect();
+        meshed.push(format!("{body} ({})", kinds.join(", ")));
+        removed.elements.extend(mesh.elements);
+        removed.nodes.extend(mesh.nodes);
+    }
+    let question = match meshed.as_slice() {
+        [] => return None,
+        [one] => format!("{one} has a mesh; partitioning cuts it into cells to mesh again. Replace it?"),
+        many => format!("{} have meshes; partitioning cuts them into cells to mesh again. Replace them?", many.join(", ")),
+    };
+    let mut warnings = Vec::new();
+    let stale = model.sets_using(&removed);
+    if !stale.is_empty() {
+        warnings.push(format!("Sets that list its nodes or elements by label ({}) will name labels of the old mesh.", stale.join(", ")));
+    }
+    let results: Vec<&str> = session.solved_steps().collect();
+    if !results.is_empty() {
+        warnings.push(format!("The results of {} will be cleared.", results.join(", ")));
+    }
+    Some(fieldcraft_engine::Replacement { question, warnings })
+}
+
 /// `path` with `ext` added when it has no extension of that name (some pickers leave it off).
 fn with_extension(path: String, ext: &str) -> String {
     let has = Path::new(&path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext));
@@ -1154,7 +1194,11 @@ impl ModelApp {
             self.prompt = Some(Prompt::Unsaved(Replace::Deck(params)));
             return;
         }
-        if let Some(r) = fieldcraft_engine::replacement(&self.session, command, &params) {
+        let replaced = match command {
+            "geometry.partition" => partition_replacement(&self.session, &params),
+            _ => fieldcraft_engine::replacement(&self.session, command, &params),
+        };
+        if let Some(r) = replaced {
             self.prompt = Some(Prompt::ReplaceMesh(r));
             return;
         }
