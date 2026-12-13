@@ -68,12 +68,21 @@ impl GpuScene {
             g.line(p.p.to_f32(), p.p.to_f32(), p.color, p.size as f32 * pixels_per_point);
         }
         for l in &scene.on_top {
-            push_line(&mut g.top_lines, l.a.to_f32(), l.b.to_f32(), l.color, l.width as f32 * pixels_per_point);
+            push_line(&mut g.top_lines, l.a.to_f32(), l.b.to_f32(), l.color, 255, l.width as f32 * pixels_per_point);
         }
         g
     }
     fn line(&mut self, a: [f32; 3], b: [f32; 3], c: Rgb, width: f32) {
-        push_line(&mut self.lines, a, b, c, width);
+        push_line(&mut self.lines, a, b, c, 255, width);
+    }
+
+    /// A translucent line, `alpha` 0..1, `width` in physical pixels, drawn and depth-tested with
+    /// the scene's lines: the workspace grid, whose lines fade out with the distance.
+    pub fn faint_line(&mut self, a: [f32; 3], b: [f32; 3], c: Rgb, alpha: f32, width: f32) {
+        let alpha = if alpha.is_finite() { (alpha.clamp(0.0, 1.0) * 255.0).round() as u8 } else { 0 };
+        if alpha > 0 {
+            push_line(&mut self.lines, a, b, c, alpha, width);
+        }
     }
 }
 
@@ -86,11 +95,11 @@ fn push_vertex(buf: &mut Vec<u8>, p: [f32; 3], n: [f32; 3], c: Rgb, alpha: u8) {
 }
 
 /// A line instance into `buf`.
-fn push_line(buf: &mut Vec<u8>, a: [f32; 3], b: [f32; 3], c: Rgb, width: f32) {
+fn push_line(buf: &mut Vec<u8>, a: [f32; 3], b: [f32; 3], c: Rgb, alpha: u8, width: f32) {
     for v in a.iter().chain(&b) {
         buf.extend_from_slice(&v.to_le_bytes());
     }
-    buf.extend_from_slice(&[c.0, c.1, c.2, 255]);
+    buf.extend_from_slice(&[c.0, c.1, c.2, alpha]);
     buf.extend_from_slice(&width.to_le_bytes());
 }
 
