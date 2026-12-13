@@ -662,3 +662,40 @@ fn a_c_shaped_face_is_submapped_with_right_angles() {
     assert_eq!((m.report.mapped, m.report.submapped), (0, 1), "{:?}", m.report);
     all_right_angles(&m);
 }
+
+/// A square plate with a square hole (four corners on each loop) is submapped: every corner 90°.
+#[test]
+fn a_plate_with_a_rectangular_hole_is_submapped_with_right_angles() {
+    let all: Vec<(usize, usize)> = (0..3).flat_map(|j| (0..3).map(move |i| (i, j))).filter(|&c| c != (1, 1)).collect();
+    let s = lattice_face(&[0.0, 2.0, 4.0, 6.0], &[0.0, 2.0, 4.0, 6.0], &all);
+    let m = plane_quads(&s, 0.5);
+    assert_eq!(m.report.submapped, 1, "{:?}", m.report);
+    all_right_angles(&m);
+}
+
+/// A 10 × 10 plate with a round hole of radius 2 in its middle is an O-grid of four blocks
+/// round the hole, no corner under 45° (the blocks' corners at the plate's corners).
+#[test]
+fn a_plate_with_a_round_hole_is_an_o_grid() {
+    let (c, r, n) = ([5.0, 5.0], 2.0, 32usize);
+    let mut s = Soup::default();
+    for k in 0..n {
+        let a = std::f64::consts::TAU * k as f64 / n as f64;
+        let d = [a.cos(), a.sin()];
+        let out = 5.0 / d[0].abs().max(d[1].abs());
+        s.positions.push([c[0] + out * d[0], c[1] + out * d[1], 0.0]);
+        s.positions.push([c[0] + r * d[0], c[1] + r * d[1], 0.0]);
+    }
+    for k in 0..n as u32 {
+        let (b0, a0) = (2 * k, 2 * k + 1);
+        let (b1, a1) = (2 * ((k + 1) % n as u32), 2 * ((k + 1) % n as u32) + 1);
+        s.triangles.push([b0, b1, a1]);
+        s.triangles.push([b0, a1, a0]);
+        s.tri_face.extend([0, 0]);
+    }
+    let m = plane_quads(&s, 0.5);
+    assert_eq!(m.report.o_grids, 1, "{:?}", m.report);
+    assert!(m.triangles.is_empty() && !m.quads.is_empty());
+    let least = m.quads.iter().flat_map(|q| crate::quality::shape::quad_corner_angles(q.map(|v| m.points[v as usize]))).fold(f64::INFINITY, f64::min);
+    assert!(least > 45.0 - 1e-6, "{least}");
+}

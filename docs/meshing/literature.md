@@ -1341,8 +1341,13 @@ faces and bodies share an edge.
   classed by angle, sides in the i and j directions, virtual edges; first presented at the third
   International Meshing Roundtable, 1994). Read: abstract and reference listings only; the
   construction here (lattice lines through the corners, a held node where each meets the
-  boundary, equal counts per interval by the larger count) is ours. Faces with holes and
-  curved or non-right-angled corners still use the split.
+  boundary, equal counts per interval by the larger count) is ours. Holes with right-angled
+  corners are loops of the same lattice.
+- **O-grid faces** (`shell::mapped`): a planar face with four corners round one hole without
+  corners is cut from each corner towards the hole's centre (the convex-corner cuts of Tam and
+  Armstrong 1991, as `hex::decompose` cuts round a hole) into four transfinite blocks; each arc of
+  the hole takes the count of the side facing it. Faces whose corners are not right angles, and
+  other holes, still use the split.
 - **Orientation (cross) field over the shell** (`shell::field`, #1400; the aligned quad
   meshers of #1353 place points along it). Extrinsic 4-RoSy smoothing: neighbouring crosses
   compared in 3D by their best-matching representatives, so the field follows sharp features and
