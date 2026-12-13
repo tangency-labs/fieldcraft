@@ -424,7 +424,7 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
     let mut shared_edges = 0;
     let mut notes = Vec::new();
     if joint.is_some() {
-        match shared_seeds(p, &bodies, size, &sizing) {
+        match shared_seeds(number(p, "tolerance")?.unwrap_or(0.0), &bodies, size, &sizing) {
             Ok(extra) => {
                 shared_edges = extra.len();
                 for b in &mut bodies {
@@ -477,10 +477,9 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
 /// Free edge seeds that give the edges of `bodies` on faces touching another body's one division
 /// count across the bodies ([`fieldcraft_mesh::hex::shared_counts`]): each edge's goal from its
 /// body's size field as [`body_setup`] makes it, the faces that touch found on the tessellations
-/// as [`super::cells::interfaces::contact_meetings`] finds them.
-fn shared_seeds(p: &Value, bodies: &[Input], size: Option<f64>, sizing: &Sizing) -> Result<Vec<fieldcraft_mesh::seeds::EdgeSeed>> {
+/// (made within `chordal`) as [`super::cells::interfaces::contact_meetings`] finds them.
+pub(super) fn shared_seeds(chordal: f64, bodies: &[Input], size: Option<f64>, sizing: &Sizing) -> Result<Vec<fieldcraft_mesh::seeds::EdgeSeed>> {
     use fieldcraft_mesh::hex::{SharedEdge, edge_goal, shared_counts, shared_seed};
-    let chordal = number(p, "tolerance")?.unwrap_or(0.0);
     let reach = fieldcraft_fcm_step::bond_tolerance(chordal, chordal);
     let mut surfaces = Vec::with_capacity(bodies.len());
     for b in bodies {
