@@ -521,6 +521,10 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
             // The form's OK button, as a click runs it: a mesher that would replace a mesh asks
             // first (`ui.inspect`'s `prompt`, answered with `ui.prompt`).
             if b("submit") {
+                if let Some(why) = app.run_waits() {
+                    app.submit_dialog();
+                    return err(format!("Run is greyed: {why}"));
+                }
                 app.submit_dialog();
                 return ok(json!({"prompt": app.prompt.is_some(), "busy": app.busy()}));
             }

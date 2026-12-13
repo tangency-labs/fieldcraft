@@ -1259,6 +1259,13 @@ impl ModelApp {
     /// command succeeds and shows the error when it fails.
     /// A mesher that would replace a body's mesh asks first ([`Prompt::ReplaceMesh`]).
     pub fn submit_dialog(&mut self) {
+        if let Some(why) = self.run_waits() {
+            if let Some(d) = self.dialog.as_mut() {
+                d.attempted = true;
+                d.error = Some(why);
+            }
+            return;
+        }
         if let Some(edit_index) = self.dialog.as_ref().and_then(|d| d.edit_index) {
             self.submit_journal_edit(edit_index);
             return;
@@ -1274,6 +1281,24 @@ impl ModelApp {
             return;
         }
         self.submit_now();
+    }
+
+    /// Why the open form's Run is greyed (`None`: it can run): as the form was last drawn with
+    /// its parameters, else (they changed since, from the control channel) what the Hex form's
+    /// detection says of them.
+    pub fn run_waits(&mut self) -> Option<String> {
+        let d = self.dialog.as_ref()?;
+        if let Some((text, why)) = &d.drawn
+            && *text == d.text
+        {
+            return why.clone();
+        }
+        let params = serde_json::from_str::<Value>(&d.text).ok()?;
+        let detected = self.hex_detect()?;
+        let (words, seeded, size) = (self.face_words(), self.seeded_edges(), crate::mesher_form::size_line(self).each);
+        crate::mesher_form::hex_card(Some(&detected), params.as_object()?, self.session.units(), &words, &seeded, size.as_deref())
+            .waits
+            .map(str::to_string)
     }
 
     /// What `command` would take away of the model's meshes, to ask before it runs.
