@@ -10,7 +10,9 @@
 //!
 //! Conformity is that of the triangle mesh: a midpoint belongs to its edge, so the faces and
 //! bodies on both sides of an edge (or the three or more at a junction) share it; a midpoint of a
-//! curve edge goes onto the curve, any other onto its face, and a centre onto its face. Smoothing
+//! curve edge goes onto the curve, any other onto its face, and a centre, where the element's
+//! quadratic map through its corners and placed midpoints takes its parent's centre, onto its
+//! face. Smoothing
 //! moves a face node to the mean of its neighbours and a curve node to the mean of its neighbours
 //! along the curve, back on the geometry, and keeps a move only when no corner around the node
 //! turns over and the smallest scaled Jacobian around it does not drop (Freitag, *On combining
@@ -46,6 +48,18 @@ type Patch = (bool, f64);
 /// Whether patch `a` is better than `b`: valid beats invalid, then the higher worst score.
 fn better(a: Patch, b: Patch) -> bool {
     (a.0 && !b.0) || (a.0 == b.0 && a.1 > b.1)
+}
+/// The weights of the corners' and the edge midpoints' sums at an element's centre under its
+/// quadratic map: the six-node triangle's shape functions at (1/3, 1/3) give −1/9 and 4/9, the
+/// eight-node serendipity quadrilateral's at (0, 0) −1/4 and 1/2 (Zienkiewicz, Taylor and Zhu,
+/// *The Finite Element Method: Its Basis and Fundamentals*, 7th ed., 2013, §6.4–6.5). With the
+/// midpoints on the chords both give the corners' mean.
+pub(super) fn centre_weights(n: usize) -> Option<(f64, f64)> {
+    match n {
+        3 => Some((-1.0 / 9.0, 4.0 / 9.0)),
+        4 => Some((-0.25, 0.5)),
+        _ => None,
+    }
 }
 
 /// One element before the split: its corners (counterclockwise seen from its face's side) and
@@ -228,7 +242,16 @@ impl Work<'_> {
             for k in 0..n {
                 m.push(self.midpoint(e.corners[k], e.corners[(k + 1) % n], e.face, &curve_of, &mut mids)?);
             }
-            let centre = scale(e.corners.iter().fold([0.0; 3], |s, &v| add(s, self.pt(v))), 1.0 / n as f64);
+            // The image of the parent element's centre under its quadratic map through the
+            // corners and the placed midpoints: a midpoint pushed onto a curved edge carries the
+            // centre with it (4/9 of its offset in a triangle, 1/2 in a quadrilateral), so the
+            // inner quadrilaterals keep their order across the bulge.
+            let corners = e.corners.iter().fold([0.0; 3], |s, &v| add(s, self.pt(v)));
+            let middles = m.iter().fold([0.0; 3], |s, &v| add(s, self.pt(v)));
+            let Some((wc, wm)) = centre_weights(n) else {
+                return Err(Error::Invalid(format!("an element of {n} corners to split")));
+            };
+            let centre = add(scale(corners, wc), scale(middles, wm));
             let z = index(self.points.len())?;
             self.points.push(self.on_geometry(Place::Face(e.face), centre));
             self.place.push(Place::Face(e.face));
