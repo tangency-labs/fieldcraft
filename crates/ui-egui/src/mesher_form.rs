@@ -687,6 +687,22 @@ pub(crate) fn hex_card(
                 Err(_) => HexBox { note: None, ..face_box("Target face", Lit::Tint, Slot::Target, &f, params, &word) },
                 Ok(_) => face_box("Target face", Lit::Tint, Slot::Target, &f, params, &word),
             });
+            if let Ok(v) = &f
+                && let Some(layers) = v.get("path").and_then(Value::as_array).map(|p| p.len().saturating_sub(1)).filter(|n| *n > 0)
+            {
+                let seeded = seeded.iter().any(|(b, edge)| b == body_name && runs_along(v, edge));
+                card.boxes.push(HexBox {
+                    title: "Layers",
+                    lit: Lit::Dim,
+                    value: format!("{layers} from source to target"),
+                    note: Some(if seeded { "from the edge seed" } else { "from the size · edge seeds change it" }.into()),
+                    hint: None,
+                    picked: false,
+                    raw: None,
+                    slot: None,
+                    extra: Extra::None,
+                });
+            }
             if let Ok(v) = &f {
                 let n = v.get("linking").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
                 card.boxes.push(HexBox {
@@ -1478,6 +1494,15 @@ mod tests {
         assert_eq!(sweep.boxes[0].note.as_deref(), Some("Sweep: no two faces are joined by four-sided side faces."));
         assert_eq!((sweep.boxes[0].hint, sweep.boxes[1].value.as_str()), (Some("Click a face to choose"), "Waits for the source face"));
         assert_eq!(sweep.waits, Some("Pick the source face, or choose another method."));
+        // A sweep that fits says its layers, from the size or from an edge seed along it.
+        let duct = Ok(json!({"bodies": [{"body": "Duct", "automatic": "sweep", "methods": {
+            "sweep": {"source": ["F1:in"], "target": ["F2:out"], "linking": 4, "path": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]},
+        }}]}));
+        let swept = hex_card(Some(&duct), &params(json!({"method": "sweep"})), &mm, &none, &[], None);
+        assert_eq!((swept.boxes[2].title, swept.boxes[2].value.as_str()), ("Layers", "2 from source to target"));
+        let seeded = [("Duct".to_string(), "F3:wall|F4:wall".to_string())];
+        let swept = hex_card(Some(&duct), &params(json!({"method": "sweep"})), &mm, &none, &seeded, None);
+        assert_eq!(swept.boxes[2].note.as_deref(), Some("from the edge seed"));
         let mapped = hex_card(Some(&plate()), &params(json!({"method": "mapped"})), &mm, &none, &[], None);
         assert_eq!((mapped.sphere, mapped.waits), (Some(false), Some("Choose another method.")));
         // One sentence per method, of what it needs; the engine's paragraph is not shown.
