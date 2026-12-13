@@ -312,7 +312,8 @@ pub fn hex_extrude_preview(surface: &BoundarySurface, faces: &[Option<Surface>],
     let ctx = Ctx::new(&brep, &tree, field, opts)?;
     let ctxs = std::slice::from_ref(&ctx);
     let setups = candidate_setups(ctxs, HexMethod::Extrude).map_err(|why| Error::Measured(crate::Kind::Unsupported, why))?;
-    let mut last = Error::Unsupported("no frame fits".into());
+    // The first frame's reason, the one the method prefers.
+    let mut first: Option<Error> = None;
     // The order and the retries of `hex_mesh`'s Extrude: a face mesher that fails retries with the
     // curves halved; another error moves on to the next frame.
     for setup in setups {
@@ -321,24 +322,28 @@ pub fn hex_extrude_preview(surface: &BoundarySurface, faces: &[Option<Surface>],
             Ok(p) => p,
             Err(e) if stops_dispatch(&e) => return Err(e),
             Err(e) => {
-                last = e;
+                first.get_or_insert(e);
                 continue;
             }
         };
+        let mut failed = None;
         for refine in 0..=MAX_REFINE {
             fieldcraft_model::progress::check()?;
             match layered::layout(ctxs, &prepared, refine).and_then(|layout| layered::grid(&prepared, &layout)) {
                 Ok(grid) => return Ok(grid),
                 Err(e) if stops_dispatch(&e) => return Err(e),
-                Err(e) if e.kind() == Some(crate::Kind::Failed) => last = e,
+                Err(e) if e.kind() == Some(crate::Kind::Failed) => failed = Some(e),
                 Err(e) => {
-                    last = e;
+                    failed = Some(e);
                     break;
                 }
             }
         }
+        if let Some(e) = failed {
+            first.get_or_insert(e);
+        }
     }
-    Err(last)
+    Err(first.unwrap_or_else(|| Error::Unsupported("no frame fits".into())))
 }
 
 impl Default for HexOptions {
@@ -575,6 +580,8 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                         continue;
                     }
                 };
+                // The reason given is the first frame's: the one the method prefers (fewest
+                // levels), not whichever it tried last.
                 for setup in setups {
                     fieldcraft_model::progress::check()?;
                     // The cross-section is laid out once per frame; refinement retries reuse it.
@@ -584,7 +591,7 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                             return Err(e);
                         }
                         Err(e) => {
-                            last = Some(e);
+                            last.get_or_insert(e);
                             continue;
                         }
                     };
@@ -593,7 +600,9 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                         Err(e) if stops_dispatch(&e) => {
                             return Err(e);
                         }
-                        Err(e) => last = Some(e),
+                        Err(e) => {
+                            last.get_or_insert(e);
+                        }
                     }
                 }
             }
