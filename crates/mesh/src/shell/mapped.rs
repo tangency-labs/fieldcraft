@@ -452,9 +452,15 @@ impl Work<'_> {
 
     /// The faces to map and to submap, their sides' counts made equal and their curves' nodes
     /// spaced evenly.
+    ///
+    /// Counts are made equal by splitting the shorter chain, as interval assignment raises a
+    /// count to meet its constraint (Mitchell, *High fidelity interval assignment*, 6th IMR,
+    /// 1997), bounded by each chain's own length field: a face whose balance would split a chain
+    /// into edges the remesher would collapse ([`super::COLLAPSE_BELOW`]) is not a grid, and is
+    /// split as the rest, so a fine curve's count never runs on through grids into coarse faces.
     pub(super) fn plan_faces(&mut self, corner_angle: f64) -> Result<Plans> {
         let cos_corner = libm::cos(corner_angle.to_radians());
-        let mut sided = self.four_sided(cos_corner, None);
+        let mut sided: Vec<Sided> = self.four_sided(cos_corner, None).into_iter().filter(|s| self.sided_fits(s)).collect();
         let mapped: BTreeSet<u32> = sided.iter().map(|s| s.face).collect();
         // Virtual vertices where the lattice lines meet the boundary, one face at a time.
         let mut submapped: BTreeSet<u32> = BTreeSet::new();
@@ -463,7 +469,7 @@ impl Work<'_> {
             else {
                 continue;
             };
-            if self.add_virtual(&r)? {
+            if self.rect_fits(&r) && self.add_virtual(&r)? {
                 submapped.insert(r.face);
             }
         }
@@ -482,28 +488,46 @@ impl Work<'_> {
         }
         let mut rects = self.rectilinear_faces(cos_corner, Some(&submapped), &mapped);
         let mut rings = self.ringed_faces(cos_corner, &ringed);
+        // Faces whose balance ran past a chain's length field, split as the rest.
+        let mut dropped: BTreeSet<u32> = BTreeSet::new();
         for _ in 0..MAX_SUBPASSES {
             // The shorter of each unequal pair of sides, and of the segments spanning one
-            // interval: its longest edges, as many as it lacks.
-            let mut short: Vec<(&[u32], usize)> = Vec::new();
+            // interval: its longest edges, as many as it lacks; each with its face.
+            let mut short: Vec<(u32, &[u32], usize)> = Vec::new();
             for s in &sided {
                 for k in 0..2 {
                     let (a, b) = (&s.sides[k], &s.sides[k + 2]);
-                    short.push((if a.len() < b.len() { a } else { b }, a.len().abs_diff(b.len())));
+                    short.push((s.face, if a.len() < b.len() { a } else { b }, a.len().abs_diff(b.len())));
                 }
             }
-            let groups: Vec<Vec<Vec<u32>>> = rects.iter().filter_map(|r| self.interval_groups(r)).flatten().collect();
-            for g in &groups {
+            let groups: Vec<(u32, Vec<Vec<u32>>)> = rects
+                .iter()
+                .filter_map(|r| Some((r.face, self.interval_groups(r)?)))
+                .flat_map(|(f, gs)| gs.into_iter().map(move |g| (f, g)))
+                .collect();
+            for (f, g) in &groups {
                 let most = g.iter().map(Vec::len).max().unwrap_or(0);
-                short.extend(g.iter().map(|seg| (seg.as_slice(), most - seg.len())));
+                short.extend(g.iter().map(|seg| (*f, seg.as_slice(), most - seg.len())));
             }
             for r in &rings {
                 for (a, b) in r.sides.iter().zip(&r.arcs) {
-                    short.push((if a.len() < b.len() { a } else { b }, a.len().abs_diff(b.len())));
+                    short.push((r.face, if a.len() < b.len() { a } else { b }, a.len().abs_diff(b.len())));
                 }
             }
+            let over: BTreeSet<u32> = short
+                .iter()
+                .filter(|(_, chain, lack)| *lack > 0 && chain.len().saturating_sub(1) + lack > self.most_edges(chain))
+                .map(|x| x.0)
+                .collect();
+            if !over.is_empty() {
+                dropped.extend(over);
+                sided.retain(|s| !dropped.contains(&s.face));
+                rects.retain(|r| !dropped.contains(&r.face));
+                rings.retain(|r| !dropped.contains(&r.face));
+                continue;
+            }
             let mut wanted: BTreeSet<(u32, u32)> = BTreeSet::new();
-            for (chain, lack) in short {
+            for (_, chain, lack) in short {
                 let mut edges: Vec<(f64, u32, u32)> =
                     chain.windows(2).map(|w| (dist(self.pt(w[0]), self.pt(w[1])), w[0].min(w[1]), w[0].max(w[1]))).collect();
                 edges.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
@@ -519,6 +543,9 @@ impl Work<'_> {
             sided = self.four_sided(cos_corner, Some(&mapped));
             rects = self.rectilinear_faces(cos_corner, Some(&submapped), &mapped);
             rings = self.ringed_faces(cos_corner, &ringed);
+            sided.retain(|s| !dropped.contains(&s.face));
+            rects.retain(|r| !dropped.contains(&r.face));
+            rings.retain(|r| !dropped.contains(&r.face));
         }
         rings.retain(|r| r.sides.iter().zip(&r.arcs).all(|(a, b)| a.len() == b.len()));
         sided.retain(Sided::balanced);
@@ -531,6 +558,41 @@ impl Work<'_> {
         chains.extend(rings.iter().flat_map(|r| r.sides.iter().chain(&r.arcs).cloned()));
         self.space_curves(&chains);
         Ok(Plans { sided, rects, rings })
+    }
+
+    /// Whether `s`'s opposite sides can take the same count within the shorter's length field
+    /// ([`Work::most_edges`]).
+    fn sided_fits(&self, s: &Sided) -> bool {
+        (0..2).all(|k| {
+            let (a, b) = (&s.sides[k], &s.sides[k + 2]);
+            let (few, many) = if a.len() < b.len() { (a, b) } else { (b, a) };
+            many.len().saturating_sub(1) <= self.most_edges(few)
+        })
+    }
+
+    /// Whether `r`'s boundary edges facing each way along each axis can take as many as those
+    /// facing the other way within their length field: the balance submapping needs (Whiteley
+    /// et al. 1996), counted on the sides before the lattice divides them.
+    fn rect_fits(&self, r: &Rectilinear) -> bool {
+        // Per axis (u, v) and direction (+, −): the edges and the most they may be split into.
+        let mut count = [[0usize; 2]; 2];
+        let mut room = [[0.0f64; 2]; 2];
+        for cycle in &r.cycles {
+            let n = cycle.len();
+            for i in 0..n {
+                let (Some(&a), Some(&b)) = (cycle.get(i), cycle.get((i + 1) % n)) else { continue };
+                let ((ua, va), (ub, vb)) = (r.uv(self.pt(a)), r.uv(self.pt(b)));
+                let (axis, along) = if (vb - va).abs() <= r.tol { (0, ub - ua) } else { (1, vb - va) };
+                let way = usize::from(along < 0.0);
+                count[axis][way] += 1;
+                room[axis][way] += dist(self.pt(a), self.pt(b)) / (super::COLLAPSE_BELOW * self.edge_length(a, b));
+            }
+        }
+        (0..2).all(|axis| {
+            let ([c0, c1], [m0, m1]) = (count[axis], room[axis]);
+            let few_room = if c0 < c1 { m0 } else { m1 };
+            c0.max(c1) <= few_room.floor() as usize
+        })
     }
 
     /// Face `f`'s outline (from its first corner) with its four corners' positions in it, its
