@@ -4752,6 +4752,26 @@ mod tests {
         assert!(app.status.as_ref().is_some_and(|s| s.text.starts_with("Selected")));
     }
 
+    /// Quad Surface Mesh on a body with a volume mesh asks first, and Cancel keeps both the form
+    /// and the mesh; the command from a script replaces it without asking.
+    #[test]
+    fn a_surface_mesh_over_a_volume_mesh_asks_first() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": test_design("hollow-box")})).unwrap();
+        let corners = json!([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0], [0, 0, 2], [2, 0, 2], [2, 2, 2], [0, 2, 2]]);
+        app.run("mesh.block", json!({"body": "Case", "kind": "hex8", "corners": corners, "divisions": [2, 2, 2]})).unwrap();
+        app.start("mesh.shell.quad").unwrap();
+        app.submit_dialog();
+        let Some(crate::files::Prompt::ReplaceMesh(r)) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
+        assert_eq!(r.question, "Case has a hex mesh (8 hex8). Replace it with a surface mesh?");
+        app.answer_replace_mesh(false);
+        assert!(app.prompt.is_none() && app.dialog.is_some(), "Cancel leaves the form open");
+        assert_eq!(app.session.model.element_counts(), vec![(fieldcraft_model::ElementKind::Hex8, 8)]);
+        app.close_dialog();
+        app.run("mesh.shell", json!({"body": "Case", "kind": "quad4"})).unwrap();
+        assert!(app.prompt.is_none() && app.session.model.elements().values().all(|e| e.kind == fieldcraft_model::ElementKind::Quad4));
+    }
+
     /// Each form that makes a named thing starts with the next free name of its kind.
     #[test]
     fn named_things_start_with_a_name_of_their_kind() {
