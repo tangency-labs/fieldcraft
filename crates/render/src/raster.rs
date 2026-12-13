@@ -270,6 +270,15 @@ const DEPTH_BIAS: f64 = 2e-4;
 /// [`Scene::on_top`] lines and labels over everything. The overlays' background and radius are
 /// not used.
 pub fn render_layers(scene: &Scene, overlays: &[&Scene], cam: &Camera, w: usize, h: usize) -> Result<Canvas, RenderError> {
+    draw_layers(scene, overlays, cam, w, h, true)
+}
+
+/// [`render_layers`] without the labels, for a window that writes them in its own font.
+pub fn render_layers_unlabelled(scene: &Scene, overlays: &[&Scene], cam: &Camera, w: usize, h: usize) -> Result<Canvas, RenderError> {
+    draw_layers(scene, overlays, cam, w, h, false)
+}
+
+fn draw_layers(scene: &Scene, overlays: &[&Scene], cam: &Camera, w: usize, h: usize, labels: bool) -> Result<Canvas, RenderError> {
     if !size_ok(w, h) {
         return Err(RenderError::Size { w, h });
     }
@@ -367,7 +376,7 @@ pub fn render_layers(scene: &Scene, overlays: &[&Scene], cam: &Camera, w: usize,
     for l in layers().flat_map(|s| &s.on_top) {
         line(&mut c, l, false);
     }
-    for l in layers().flat_map(|s| &s.labels).take(MAX_LABELS) {
+    for l in layers().flat_map(|s| &s.labels).take(if labels { MAX_LABELS } else { 0 }) {
         if let Some(q) = project(l.p) {
             label(&mut c, q, &l.text, l.color.f());
         }
@@ -733,6 +742,7 @@ mod tests {
         };
         assert!(dark(&c, 32, 64) > 10 && dark(&plain, 32, 64) == 0, "{}", dark(&c, 32, 64));
         assert_eq!(dark(&c, 0, 32), 0);
+        assert_eq!(render_layers_unlabelled(&scene, &[], &cam, 64, 64).unwrap().rgba, plain.rgba, "the window writes them itself");
         // Labels far off screen, empty or very long, or at a non-finite point, are bounded.
         scene.labels = vec![
             SceneLabel { p: Vec3::new(1e9, 0.0, 0.0), text: "far".into(), color: Rgb(0, 0, 0) },

@@ -115,10 +115,10 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     gradient(&painter, rect, t.viewport_top, t.viewport_bottom);
     if app.viewport.gpu.is_some() {
         paint_gpu(app, ui, &painter, rect);
-        labels(app, &painter, &t);
     } else {
         paint_cpu(app, ui, &painter, rect);
     }
+    labels(app, &painter, &t);
     if !external {
         hex_marks(app, &painter, &t);
         sampled_note(app, &painter, content, &t);
@@ -1112,7 +1112,7 @@ fn paint_cpu(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::Painter, rect: R
     let fresh = app.viewport.cpu.as_ref().is_some_and(|(_, k, c, s)| *k == key && *c == cam && *s == size);
     // A scene the renderer refused is reported once and not retried until it changes.
     if !fresh && app.viewport.cpu_failed != Some(key.0) {
-        let c = match fieldcraft_render::render_layers(&app.scene.1, &[&app.symbols.1, &overlay], &cam, w, h) {
+        let c = match fieldcraft_render::render_layers_unlabelled(&app.scene.1, &[&app.symbols.1, &overlay], &cam, w, h) {
             Ok(c) => c,
             Err(e) => {
                 app.viewport.cpu = None;
@@ -1150,8 +1150,8 @@ fn cpu_size(w: usize, h: usize, max_side: usize) -> (usize, usize) {
     (fit(w), fit(h))
 }
 
-/// The scene's labels (reference point names) beside their points, with the interface's font.
-/// The CPU renderer draws them into its image.
+/// The scene's labels (reference point names, seed counts, an axis) beside their points, in the
+/// interface's font, over either renderer's image.
 fn labels(app: &mut ModelApp, painter: &egui::Painter, t: &Tokens) {
     app.symbols();
     app.scene();
