@@ -24,15 +24,15 @@ use solidcraft_ui_kit::{self as kit, BackingTooltipExt as _, app_bar, ribbon};
 use crate::ModelApp;
 use crate::theme::Tokens;
 
-/// The ribbon card's height: the tab row, then the panels, with their buttons' labels (the kit's;
-/// SolidCraft's `RIBBON_HEIGHT`) or as one slim row of icons.
-pub const fn card_height(labels: bool) -> f32 {
-    TABS_HEIGHT + if labels { ribbon::GROUP_HEIGHT } else { ribbon::ICON_GROUP_HEIGHT } + 1.0
+/// The ribbon card's height: the tab row, then the panels with their buttons' labels (the kit's;
+/// SolidCraft's `RIBBON_HEIGHT`).
+pub const fn card_height() -> f32 {
+    TABS_HEIGHT + ribbon::GROUP_HEIGHT + 1.0
 }
 /// The band the cards take under the app bar: the kit's shell gap above them, then the cards.
 /// What is below them (the browser card) starts its own gap under them.
-pub const fn height(labels: bool) -> f32 {
-    kit::SHELL_GAP + card_height(labels)
+pub const fn height() -> f32 {
+    kit::SHELL_GAP + card_height()
 }
 /// The tab row's height (the kit's).
 const TABS_HEIGHT: f32 = ribbon::TAB_ROW_HEIGHT;
@@ -140,13 +140,6 @@ fn badge(p: &egui::Painter, t: &Tokens, whole: Rect, m: &str) -> Rect {
     r
 }
 
-/// A planned button's greyed label in the middle of `whole`, for a ribbon that draws no labels.
-fn planned_label(p: &egui::Painter, t: &Tokens, whole: Rect, label: &str) {
-    let k = solidcraft_theme::Tokens::get();
-    let text = p.layout(label.to_string(), FontId::proportional(k.font_small), t.text_dim, whole.width() - ribbon::BUTTON_LABEL_PADDING);
-    p.galley(whole.center() - text.size() / 2.0, text, t.text_dim);
-}
-
 /// Widest a button grows to show its label whole: twice the kit's widest.
 const WHOLE_LABEL_MAX: f32 = 2.0 * ribbon::BUTTON_MAX_WIDTH;
 
@@ -185,14 +178,13 @@ fn state(app: &ModelApp, c: &Capability) -> State {
 
 pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
     let t = Tokens::get(app.ui.dark);
-    let labels = app.ui.workspace_mode.ribbon().unwrap_or(true);
     let mut start: Option<&'static str> = None;
     // The workspace switcher and the ribbon are two chrome cards over the viewport, as
     // SolidCraft's floating shell lays them out (`toolbar::toolbar`, `ui_kit::Cards`): `ui`'s
     // available space is the window below the application bar, which the viewport fills.
     let host = kit::Container::new(ui.ctx(), kit::Surface::Chrome);
     let available = ui.available_rect_before_wrap();
-    let cards = kit::Cards::new(available, kit::LayoutMode::current(ui.ctx()), card_height(labels), WORKSPACE_WIDTH);
+    let cards = kit::Cards::new(available, kit::LayoutMode::current(ui.ctx()), card_height(), WORKSPACE_WIDTH);
     // The band the cards take, from the application bar down to the cards' bottom.
     let band = Rect::from_min_max(available.min, pos2(available.right(), cards.ribbon.bottom()));
     let frame = host.frame(ui.ctx(), t.toolbar, kit::frame::Side::Left);
@@ -337,21 +329,23 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
                 }
             })
             .collect();
-        let row =
-            ribbon::Row { groups, labels, small_icons: false, accent, exit: false, reveal: None, more_tip: "More toolbar panels", handles: HANDLES };
+        let row = ribbon::Row {
+            groups,
+            labels: true,
+            small_icons: false,
+            accent,
+            exit: false,
+            reveal: None,
+            more_tip: "More toolbar panels",
+            handles: HANDLES,
+        };
         let out = ribbon::show(ui, &row, Rect::from_min_max(pos2(r.left(), top), r.max), &mut |_| None);
         // FieldCraft's part of each button: its hover text and milestone badge.
         for d in &out.buttons {
             let Some(c) = shown.get(d.group).and_then(|s| s.get(d.index)) else { continue };
             let s = panels.get(d.group).and_then(|p| p.iter().position(|e| e.id == c.id)).and_then(|i| states.get(d.group)?.get(i));
             if let Some(m) = c.milestone() {
-                // A planned button has no icon, so an icons-only ribbon still names it.
-                let tag = badge(ui.painter(), &t, d.whole, m);
-                if !labels {
-                    // Below the tag, so the tag never covers the name.
-                    let room = Rect::from_min_max(pos2(d.whole.left(), tag.bottom()), d.whole.max);
-                    planned_label(ui.painter(), &t, room, c.button_label());
-                }
+                badge(ui.painter(), &t, d.whole, m);
             }
             if let Some(s) = s {
                 let _ = d.response.clone().backing_on_hover_text(&s.tip);
@@ -685,9 +679,9 @@ mod tests {
         assert_eq!(icon_of(ready), ready.id);
     }
 
-    /// An icons-only ribbon still names its planned buttons, which have no icon.
+    /// The Icons workspace's ribbon names its buttons, ready and planned alike.
     #[test]
-    fn planned_buttons_keep_their_label_without_labels() {
+    fn the_icons_ribbon_names_its_buttons() {
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
         app.ui.workspace_mode = crate::shell::WorkspaceMode::Icons;
         app.ui.select_tab(Tab::Materials);
@@ -699,7 +693,7 @@ mod tests {
         }
         let label = |id: &str| catalogue::find(id).map_or("", |c| c.button_label());
         assert!(texts.iter().any(|t| t == label("model.material.eos")), "{texts:?}");
-        assert!(!texts.iter().any(|t| t == label("model.material.plasticity")), "ready buttons stay icons only: {texts:?}");
+        assert!(texts.iter().any(|t| t == label("model.material.plasticity")), "ready buttons are named too: {texts:?}");
     }
 
     /// The Run group shows Solve and Check; the planned solvers are rows of its drop-down only.
@@ -779,7 +773,6 @@ mod tests {
     #[test]
     fn the_switcher_and_the_ribbon_are_inset_cards() {
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
-        let labels = app.ui.workspace_mode.ribbon().unwrap_or(true);
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, true);
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0));
@@ -792,10 +785,10 @@ mod tests {
         let (band, ws, card) = (at("ribbon"), at("workspace_switcher"), at("ribbon:card"));
         let gap = kit::SHELL_GAP;
         let near = |a: f32, b: f32| (a - b).abs() < 0.5;
-        assert!(near(band.top(), 0.0) && near(band.height(), height(labels)) && near(band.bottom(), card.bottom()), "{band:?} {card:?}");
+        assert!(near(band.top(), 0.0) && near(band.height(), height()) && near(band.bottom(), card.bottom()), "{band:?} {card:?}");
         assert!(near(ws.left(), gap) && near(ws.top(), gap) && near(ws.width(), WORKSPACE_WIDTH), "{ws:?}");
         assert!(near(card.left(), ws.right() + gap) && near(card.top(), gap) && near(card.right(), screen.right() - gap), "{card:?}");
-        assert!(near(card.height(), card_height(labels)) && near(ws.bottom(), card.bottom()), "{ws:?} {card:?}");
+        assert!(near(card.height(), card_height()) && near(ws.bottom(), card.bottom()), "{ws:?} {card:?}");
         assert_eq!(app.shell.cards, vec![ws, card], "the viewport keeps its overlays clear of both cards");
         // The command search ends the tab row, inside the ribbon card, as SolidCraft's.
         let search = at("ribbon:search");

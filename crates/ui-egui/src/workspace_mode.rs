@@ -82,12 +82,8 @@ pub fn thumb(p: &Painter, r: Rect, mode: WorkspaceMode, t: &Tokens) {
         p.rect_filled(rect, unit * 0.3, fill);
     };
     let (shown, faint) = (t.field, t.border);
-    let ribbon_bottom = match mode.ribbon() {
-        Some(true) => 3.5,
-        Some(false) => 2.4,
-        None => 0.6,
-    };
-    if mode.ribbon().is_some() {
+    let ribbon_bottom = if mode.ribbon() { 3.5 } else { 0.6 };
+    if mode.ribbon() {
         card(0.6, 0.6, 19.4, ribbon_bottom, shown);
     }
     if mode != WorkspaceMode::Agentic {

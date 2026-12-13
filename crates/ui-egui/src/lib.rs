@@ -3995,7 +3995,7 @@ impl ModelApp {
     fn shell(&mut self, ui: &mut egui::Ui) {
         context::clear_stale_hover(self);
         self.shell.clear(self.ui.history_dock);
-        if self.ui.workspace_mode.ribbon().is_some() {
+        if self.ui.workspace_mode.ribbon() {
             toolbar::toolbar(self, ui);
         }
         let rest = ui.available_rect_before_wrap();
@@ -6584,11 +6584,7 @@ mod tests {
         let (bar, ribbon, browser, view) = (region(&app, "app_bar"), region(&app, "ribbon"), region(&app, "browser"), region(&app, "viewport"));
         let timeline = region(&app, "timeline");
         assert_eq!((bar.top(), bar.height()), (0.0, appbar::HEIGHT));
-        assert!(
-            (ribbon.top() - bar.bottom()).abs() < 1.0
-                && (ribbon.height() - toolbar::height(app.ui.workspace_mode.ribbon().unwrap_or(true))).abs() < 1.0,
-            "{ribbon:?}"
-        );
+        assert!((ribbon.top() - bar.bottom()).abs() < 1.0 && (ribbon.height() - toolbar::height()).abs() < 1.0, "{ribbon:?}");
         // The browser is a card over the viewport's top left; the viewport fills the window below
         // the app bar (the status bar is off), under the ribbon's cards and History too.
         assert!(browser.left() < 8.0 && (browser.width() - browser::WIDTH).abs() < 0.5, "{browser:?}");
