@@ -245,7 +245,7 @@ fn stopped(v: &Value, depth: usize) -> bool {
     }
 }
 
-/// The reply's warnings, joined: "the plane lies on face F3; …".
+/// The reply's warnings, joined: "cell `B/a` has a boundary no mesher takes (…); …".
 pub(crate) fn warnings(v: &Value) -> Option<String> {
     let w: Vec<&str> = v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
     (!w.is_empty()).then(|| w.join("; "))
@@ -424,7 +424,7 @@ mod tests {
         assert_eq!(tone("mesh.check.duplicates", &json!({"counts": {"coincident": 7, "cracks": 0}})), Tone::Warning);
         assert_eq!(tone("mesh.check.duplicates", &json!({"counts": {"coincident": 0, "cracks": 0}})), Tone::Ok);
         assert_eq!(tone("model.check", &json!({"errors": 2, "warnings": 0})), Tone::Warning);
-        assert_eq!(tone("geometry.partition", &json!({"cells": [], "warnings": ["the plane lies on a face"]})), Tone::Warning);
+        assert_eq!(tone("geometry.partition", &json!({"cells": [], "warnings": ["cell `B/a` has a boundary no mesher takes"]})), Tone::Warning);
     }
 
     /// Names in backticks read as their words, or as themselves without the backticks.
