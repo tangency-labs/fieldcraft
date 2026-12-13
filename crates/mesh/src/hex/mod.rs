@@ -81,7 +81,7 @@ use brep::Brep;
 use geom::{TriangleTree, add, dist, scale, unit};
 
 use crate::message;
-use crate::message::Message;
+use crate::message::{Message, face};
 use crate::quad::QuadOptions;
 use crate::quality::{GateOptions, GateReport, Metric, element_quality, validity_gate_checks};
 use crate::size::SizeField;
@@ -687,8 +687,8 @@ fn hinted_frame(ctxs: &[Ctx], method: HexMethod) -> std::result::Result<Option<l
         HexMethod::Extrude => {
             // A face's outward normal; `what` the extrusion does with it.
             let normal = |tag: u32, what: &str| match ctx.brep.faces.iter().find(|f| f.id == tag) {
-                Some(f) => f.plane.map(|(_, n)| n).ok_or_else(|| message![format!("face {tag} is not planar: an extrusion {what} a planar face")]),
-                None => Err(message![format!("the body has no face {tag}")]),
+                Some(f) => f.plane.map(|(_, n)| n).ok_or_else(|| message![face(tag), format!(" is not planar: an extrusion {what} a planar face")]),
+                None => Err(message!["the body has no ", face(tag)]),
             };
             let direction = match (hints.direction, hints.source, hints.target) {
                 (Some(d), _, _) => d,
@@ -702,14 +702,15 @@ fn hinted_frame(ctxs: &[Ctx], method: HexMethod) -> std::result::Result<Option<l
             // The target lies across the sweep from the source: it faces along the direction.
             if let Some(tag) = hints.target {
                 if hints.source == Some(tag) {
-                    return Err(message![format!("face {tag} is the source: an extrusion ends on a face across the sweep from it")]);
+                    return Err(message![face(tag), " is the source: an extrusion ends on a face across the sweep from it"]);
                 }
                 let n = normal(tag, "ends on")?;
                 let along = unit(direction).is_some_and(|d| unit(n).is_some_and(|n| layered::faces_along(n, d)));
                 if !along {
-                    return Err(message![format!(
-                        "face {tag} is not across the sweep from the source: an extrusion ends on a face that faces along its direction, not on a side face"
-                    )]);
+                    return Err(message![
+                        face(tag),
+                        " is not across the sweep from the source: an extrusion ends on a face that faces along its direction, not on a side face"
+                    ]);
                 }
             }
             layered::Frame::translate(origin, direction).map(Some).ok_or_else(|| message!["the direction has no length"])

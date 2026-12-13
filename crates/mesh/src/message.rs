@@ -15,11 +15,20 @@ pub enum Part {
     Value(Quantity, f64),
     /// A point, in the mesher's system: `(x, y, z)` (or `(x, y)` in a plane).
     Point(Vec<f64>),
+    /// A B-rep face by its tag (its index among the body's faces): the caller names it
+    /// ([`Message::with_faces`]); shown bare, `face 3`.
+    Face(u32),
 }
 
 impl From<&str> for Part {
     fn from(s: &str) -> Self {
         Part::Text(s.to_string())
+    }
+}
+
+impl From<&str> for Message {
+    fn from(s: &str) -> Self {
+        Message(vec![Part::Text(s.to_string())])
     }
 }
 
@@ -42,6 +51,11 @@ pub fn area(v: f64) -> Part {
 /// A volume.
 pub fn volume(v: f64) -> Part {
     Part::Value(Quantity::Volume, v)
+}
+
+/// A B-rep face by its tag.
+pub fn face(tag: u32) -> Part {
+    Part::Face(tag)
 }
 
 /// A point (three coordinates, or two in a plane).
@@ -97,9 +111,27 @@ impl Message {
                     let xyz: Vec<String> = p.iter().map(|x| format_number(units.value(Quantity::Length, *x))).collect();
                     out.push_str(&with(format!("({})", xyz.join(", ")), Quantity::Length));
                 }
+                Part::Face(tag) => out.push_str(&format!("face {tag}")),
             }
         }
         out
+    }
+
+    /// The message with each face it names called by its name, `names[tag]` in backticks (a face
+    /// without a name keeps its tag).
+    pub fn with_faces(self, names: &[String]) -> Message {
+        Message(
+            self.0
+                .into_iter()
+                .map(|p| match p {
+                    Part::Face(tag) => match names.get(tag as usize).filter(|n| !n.is_empty()) {
+                        Some(n) => Part::Text(format!("`{n}`")),
+                        None => Part::Face(tag),
+                    },
+                    p => p,
+                })
+                .collect(),
+        )
     }
 
     /// `self` followed by `other`.
@@ -141,6 +173,15 @@ impl fmt::Display for Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A face is named by its caller, in backticks; one it has no name for keeps its tag.
+    #[test]
+    fn faces_take_their_names() {
+        let m = message!["from ", face(2), " to ", face(7)];
+        assert_eq!(m.to_string(), "from face 2 to face 7");
+        let names = ["F1".to_string(), String::new(), "F3:top".to_string()];
+        assert_eq!(m.with_faces(&names).to_string(), "from `F3:top` to face 7");
+    }
 
     #[test]
     fn a_message_renders_its_numbers_with_their_units() {
