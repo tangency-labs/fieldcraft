@@ -20,7 +20,7 @@ use fieldcraft_mesh::project::Geometry;
 use fieldcraft_mesh::seeds::EdgeSeed;
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::tet::geometry::Tessellation;
-use fieldcraft_model::{ElementKind, Entity, GeometryRef, Model};
+use fieldcraft_model::{ElementKind, Entity, GeometryRef, Model, SeedConstraint};
 use serde_json::{Value, json};
 
 use super::sizes::DEFAULT_RELATIVE_SIZE;
@@ -31,7 +31,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_EXTRUDE: CommandSpec = CommandSpec {
     id: "mesh.hex.extrude",
     label: "Extrude to Surface",
-    params: r#"{"source": [{"body": "Post", "face": "F1"}] (the section: faces already meshed, by this body or a neighbour, or one face meshed here, planar or curved) or "source_set": "Section" (a set of quad shell elements or element faces, such as a 2D mesh), "to_surface": [{"body": "Wall", "face": "F7"}] (the target faces the last layer lies on), "sides": [{"body": "Post", "face": "F3"}, …] (optional: the faces the section's sides follow), "direction": [0, 0, 1] or "normal": true (each node along the section's normal toward the target; the default), "layers": 8 or "size": 2.0 (layer thickness, a length; also the size of a section meshed here; default the global size (mesh.size.global), else 1/25 of the body's bounding-box diagonal; a planar section meshed here takes the counts and spacing of the edge and face seeds on its edges, mesh.seed.edge and mesh.seed.face), "bias": 1.0 (last layer's thickness over the first's, 0.001 to 1000), "body": "Post" (the body the elements fill; default: the first source face's body), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of each body's diagonal)} — replaces `body`'s mesh with hex8 layers stacked on the section, each node along its own straight path, the last layer on the target surface; with `sides`, every layer's boundary nodes lie on the side faces (which need not be straight) and the interior follows them. A section taken from an existing mesh keeps its nodes, so the extrusion conforms with the neighbour across it. Boundary element faces are tagged with `body`'s source, target and side faces. Reports the layers, counts, quality, the target gap and where the section came from; a path that misses the target, or elements that would invert, is an error that says where"#,
+    params: r#"{"source": [{"body": "Post", "face": "F1"}] (the section: faces already meshed, by this body or a neighbour, or one face meshed here, planar or curved) or "source_set": "Section" (a set of quad shell elements or element faces, such as a 2D mesh), "to_surface": [{"body": "Wall", "face": "F7"}] (the target faces the last layer lies on), "sides": [{"body": "Post", "face": "F3"}, …] (optional: the faces the section's sides follow), "direction": [0, 0, 1] or "normal": true (each node along the section's normal toward the target; the default), "layers": 8 or "size": 2.0 (layer thickness, a length; also the size of a section meshed here; default the global size (mesh.size.global), else 1/25 of the body's bounding-box diagonal; a planar section meshed here takes the counts and spacing of the edge and face seeds on its edges, mesh.seed.edge and mesh.seed.face, and of the exact seeds on the target's edges, carried back along the path; an exact seed on an edge along the extrusion sets the layers; an exact seed the extrusion cannot hold (a section taken from a mesh that divides its edge otherwise, a `layers` that disagrees, an edge it does not divide) is refused before anything is meshed, naming it), "bias": 1.0 (last layer's thickness over the first's, 0.001 to 1000), "body": "Post" (the body the elements fill; default: the first source face's body), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of each body's diagonal)} — replaces `body`'s mesh with hex8 layers stacked on the section, each node along its own straight path, the last layer on the target surface; with `sides`, every layer's boundary nodes lie on the side faces (which need not be straight) and the interior follows them. A section taken from an existing mesh keeps its nodes, so the extrusion conforms with the neighbour across it. Boundary element faces are tagged with `body`'s source, target and side faces. Reports the layers, counts, quality, the target gap and where the section came from; a path that misses the target, or elements that would invert, is an error that says where"#,
     form: Some(super::forms::HEX_EXTRUDE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -488,6 +488,9 @@ fn setup(s: &Session, p: &Value) -> Result<Setup> {
         return Err(EngineError::Params(format!("face `{n}` of body `{b}` is both a target and a source or side face")));
     }
 
+    // The body's exact edge seeds: along the extrusion they set the layers, on the section (or
+    // on a target face, carried back to it along the path) its divisions.
+    let placed = place_seeds(s, &faces, &body, &source_ids, &target_ids, &path)?;
     // The section: a set, the mesh already on the source faces, or a fresh mesh of one face.
     let own = body_elements(&s.model, &body);
     let section = match &source_set {
@@ -534,12 +537,41 @@ fn setup(s: &Session, p: &Value) -> Result<Setup> {
                     let shape = s.design.as_deref().and_then(|d| d.body(&name)).ok_or_else(|| EngineError::Params(format!("no body `{name}`")))?;
                     let extent = shape.size()?;
                     let h = size.unwrap_or(DEFAULT_RELATIVE_SIZE * extent);
-                    mesh_source_face(shape, f, h, tolerance.unwrap_or(DEFAULT_RELATIVE_TOLERANCE * extent), &super::seeds::edge_seeds(s)?)?
+                    let mut seeds = super::seeds::edge_seeds(s)?;
+                    seeds.extend(placed.carried.iter().cloned());
+                    mesh_source_face(shape, f, h, tolerance.unwrap_or(DEFAULT_RELATIVE_TOLERANCE * extent), &seeds)?
                 }
             }
         }
     };
 
+    // Every exact seed on the section holds there, or the extrusion is refused before it runs.
+    for seed in placed.section.iter().chain(&placed.carried) {
+        let made = divisions_along(&section, seed, placed.tol + seed.tolerance);
+        if made != seed.count {
+            return Err(EngineError::Params(format!(
+                "the exact edge seed {} lies on the section, which has {made} divisions there (the section comes from {}): {}",
+                seed.describe(),
+                section.from,
+                if section.from == "meshed" {
+                    "change the seed's count to suit the face's other seeds"
+                } else {
+                    "remesh the section with the seed, or clear it"
+                }
+            )));
+        }
+    }
+    let layers = match (layers, placed.layers) {
+        (Some(n), Some(seed)) if n != seed.count => {
+            return Err(EngineError::Params(format!(
+                "`layers` is {n} and the exact edge seed {} along the extrusion asks for {}: give one of them",
+                seed.describe(),
+                seed.count
+            )));
+        }
+        (_, Some(seed)) => Some(seed.count),
+        (n, None) => n,
+    };
     let layers = match (layers, size) {
         (Some(n), _) => ExtrudeLayers::Count(n),
         (None, Some(h)) => ExtrudeLayers::Size(h),
@@ -549,6 +581,106 @@ fn setup(s: &Session, p: &Value) -> Result<Setup> {
         }
     };
     Ok(Setup { body, faces, section, source_ids, target_ids, side_ids, path, layers, bias })
+}
+
+/// Where a body's exact edge seeds lie on an extrusion ([`place_seeds`]).
+struct Placed {
+    /// The seed along the extrusion, which sets the layers.
+    layers: Option<EdgeSeed>,
+    /// Seeds on the section's edges.
+    section: Vec<EdgeSeed>,
+    /// Seeds on a target face's edges, carried back along the path onto the section's plane.
+    carried: Vec<EdgeSeed>,
+    /// How far a seed's points may lie from the faces (besides its own tolerance).
+    tol: f64,
+}
+
+/// The exact edge seeds of body `body`, by where they lie: along the extrusion (one end on a
+/// source face, the other on a target face), on the section (every point on a source face) or on
+/// a target face (carried back along the path onto the plane of a planar source). A seed the
+/// extrusion cannot hold is refused, naming it: two along it that disagree, a biased one along it
+/// (`bias` sets the spacing), one on a target face of a curved section, and one on no such edge.
+fn place_seeds(s: &Session, faces: &Faces, body: &str, source: &[u32], target: &[u32], path: &ExtrudePath) -> Result<Placed> {
+    let tol = 2.0 * faces.tolerance;
+    let prefix = format!("{body}:");
+    let seeds: Vec<EdgeSeed> =
+        super::seeds::edge_seeds(s)?.into_iter().filter(|e| e.constraint == SeedConstraint::Exact && e.name.starts_with(&prefix)).collect();
+    let mut out = Placed { layers: None, section: Vec::new(), carried: Vec::new(), tol };
+    let dist = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+    for seed in seeds {
+        let near = seed.tolerance + tol;
+        let on = |ids: &[u32], p: [f64; 3]| ids.iter().any(|&f| faces.project(f, p).is_some_and(|q| dist(p, q) <= near));
+        let all_on = |ids: &[u32]| seed.points.iter().all(|&p| on(ids, p));
+        let (Some(&first), Some(&last)) = (seed.points.first(), seed.points.last()) else { continue };
+        if all_on(source) {
+            out.section.push(seed);
+        } else if all_on(target) {
+            // Back along the path onto the source's plane.
+            let src = source.first().copied().ok_or_else(|| EngineError::Params("no source face".into()))?;
+            let base = faces.project(src, first).ok_or_else(|| EngineError::Params("the source face has no point".into()))?;
+            let n = faces.normal(src, base).and_then(unit).ok_or_else(|| EngineError::Params("the source face has no normal".into()))?;
+            let planar = seed.points.iter().all(|&p| {
+                faces.project(src, p).and_then(|q| faces.normal(src, q)).and_then(unit).is_some_and(|m| {
+                    let c = cross(m, n);
+                    c.iter().map(|x| x * x).sum::<f64>().sqrt() <= f64::EPSILON.sqrt()
+                })
+            });
+            let d = match path {
+                ExtrudePath::Direction(d) => *d,
+                ExtrudePath::Normal => n,
+            };
+            let along_n = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
+            if !planar || along_n.abs() <= f64::EPSILON.sqrt() {
+                return Err(EngineError::Params(format!(
+                    "the exact edge seed {} lies on a target face, and the section is not a plane it can be carried back to: seed the section's edge instead",
+                    seed.describe()
+                )));
+            }
+            let back = |p: [f64; 3]| {
+                let h = (0..3).map(|k| (p[k] - base[k]) * n[k]).sum::<f64>() / along_n;
+                [0, 1, 2].map(|k| p[k] - h * d[k])
+            };
+            out.carried.push(EdgeSeed { points: seed.points.iter().map(|&p| back(p)).collect(), ..seed });
+        } else if (on(source, first) && on(target, last)) || (on(target, first) && on(source, last)) {
+            if seed.bias.is_some() {
+                return Err(EngineError::Params(format!(
+                    "the exact edge seed {} along the extrusion is biased; the layers' spacing is `bias`: give it there and seed the count alone",
+                    seed.describe()
+                )));
+            }
+            match &out.layers {
+                Some(other) if other.count != seed.count => {
+                    return Err(EngineError::Params(format!(
+                        "the exact edge seeds {} and {} both run along the extrusion and ask for different layers: change one",
+                        other.describe(),
+                        seed.describe()
+                    )));
+                }
+                Some(_) => {}
+                None => out.layers = Some(seed),
+            }
+        } else {
+            return Err(EngineError::Params(format!(
+                "the exact edge seed {} lies on no edge the extrusion divides (the section, a target face, or along it from one to the other): clear it, or extrude with mesh.hex.generate",
+                seed.describe()
+            )));
+        }
+    }
+    Ok(out)
+}
+
+/// The divisions of `section`'s boundary along `seed`'s polyline: its boundary edges with both
+/// ends within `tol` of it.
+fn divisions_along(section: &Section, seed: &EdgeSeed, tol: f64) -> usize {
+    let mut uses: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+    for q in &section.quads {
+        for k in 0..4 {
+            let (a, b) = (q[k], q[(k + 1) % 4]);
+            *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let on = |v: u32| section.nodes.get(v as usize).is_some_and(|&p| fieldcraft_mesh::seeds::distance_to(&seed.points, p) <= tol);
+    uses.into_iter().filter(|((a, b), n)| *n == 1 && on(*a) && on(*b)).count()
 }
 
 /// `mesh.hex.extrude`'s mesh `m` of `setup` written into the session's model, replacing the
