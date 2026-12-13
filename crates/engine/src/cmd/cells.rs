@@ -501,11 +501,20 @@ fn join(
             Some(p) => json!({"partition": p, "cells": [a.body, b.body]}),
             None => json!({"contact": [a.face, b.face], "cells": [a.body, b.body]}),
         };
-        if let Some(count) = interfaces::merge_matching(model, m, tol)? {
-            entry["joined"] = json!("merged");
-            entry["nodes"] = json!(count);
-            out.push(entry);
-            continue;
+        match interfaces::merge_matching(model, m, tol)? {
+            interfaces::Joined::Merged(count) => {
+                entry["joined"] = json!("merged");
+                entry["nodes"] = json!(count);
+                out.push(entry);
+                continue;
+            }
+            interfaces::Joined::Apart => {
+                entry["joined"] = json!("apart");
+                entry["why"] = json!(interfaces::APART);
+                out.push(entry);
+                continue;
+            }
+            interfaces::Joined::Differ => {}
         }
         let (main, secondary) = if rank(&a.body) <= rank(&b.body) { (a, b) } else { (b, a) };
         let held = tied.entry(secondary.body.clone()).or_default();
