@@ -2211,7 +2211,9 @@ pub const TET: &[Field] = &[
         .help("Angle an element may span on a curved surface; smaller refines curved regions.")
         .hint("22.5"),
     range("grading", "Grading", D::None, 0.05, 2.0).help("How fast element size may grow from small to large; smaller is smoother.").hint("0.3"),
-    int("max_passes", "Improvement passes", 0, 200).help("The most quality-improvement passes.").hint("20"),
+    int("max_passes", "Improvement passes", 0, 200)
+        .help("The most quality-improvement passes; improvement ends by itself once three passes make no measurable gain.")
+        .hint("200"),
     int("max_points", "Max points", 1, 20_000_000).help("Cap on the points the mesher creates.").hint("1000000"),
     int("max_steiner", "Max Steiner points", 0, 10_000_000).help("Cap on the points added to recover the surface.").hint("50000"),
     int("max_tets", "Max tetrahedra", 1, 50_000_000).help("Cap on the tetrahedra created.").hint("5000000"),
