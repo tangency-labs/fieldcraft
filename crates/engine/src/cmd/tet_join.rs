@@ -21,13 +21,17 @@
 //!
 //! Every body's boundary must come out closed. Where one does not, the pairs on the faces at its
 //! open edges (else every pair of that body) are refused, each named with why, and the rest are
-//! remeshed again: at most one round per pair.
+//! remeshed again: at most one round per pair. A joint remesh that fails refuses the pairs whose
+//! faces lie within an element of where it failed (else every pair) the same way; a pair whose
+//! outlines do not separate the overlapping face is refused before. No failure of the sharing
+//! fails the meshing: the refused pairs keep their own triangulations, reported in `shared`.
 //!
 //! [`QualityOptions::frozen_faces`]: fieldcraft_mesh::tet::QualityOptions::frozen_faces
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_geometry::{Design, SurfaceMesh};
+use fieldcraft_mesh::shell::overlap::Remainder;
 use fieldcraft_mesh::shell::{DEFAULT_MAX_ELEMENTS, ShellInput, ShellOptions, shell_mesh};
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::tet::geometry::closest_on_triangle;
@@ -130,28 +134,55 @@ pub(super) fn share(design: &Design, inputs: &mut [Input], size: f64, chordal: f
         };
         let ((fp, ft), (gp, gt)) = (face(pair.keep), face(pair.drop));
         let weld = inputs.iter().map(|i| i.mesh.weld_distance).fold(0.0, f64::max);
-        match fieldcraft_mesh::shell::overlap::remainder((&fp, &ft), (&gp, &gt), weld, reach, fieldcraft_mesh::shell::DEFAULT_MAX_ELEMENTS)? {
-            Some(rem) => {
-                remainders.insert(pair.drop, rem);
+        let why = match fieldcraft_mesh::shell::overlap::remainder((&fp, &ft), (&gp, &gt), weld, reach, fieldcraft_mesh::shell::DEFAULT_MAX_ELEMENTS)
+        {
+            Ok(Remainder::Part(points, tris)) => {
+                remainders.insert(pair.drop, (points, tris));
+                continue;
             }
-            None => {
-                if let Some(l) = live.get_mut(i) {
-                    *l = false;
-                }
-                out.refused.push(format!(
-                    "{} and {}: they overlap in part, yet no part of the second is off the first",
-                    name(pair.keep),
-                    name(pair.drop)
-                ));
+            Ok(Remainder::Covered) => "they overlap in part, yet no part of the second is off the first".to_string(),
+            Ok(Remainder::Unseparated) => {
+                "their outlines could not be put into each other (a region of the second lies both on and off the first)".to_string()
             }
+            Err(e @ fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled)) => return Err(e.into()),
+            Err(e) => format!("putting their outlines into each other failed: {e}"),
+        };
+        if let Some(l) = live.get_mut(i) {
+            *l = false;
         }
+        out.refused.push(format!("{} and {}: {why}", name(pair.keep), name(pair.drop)));
     }
     for _ in 0..=pairs.len() {
         let chosen: Vec<Pair> = pairs.iter().zip(&live).filter(|(_, l)| **l).map(|(p, _)| *p).collect();
         if chosen.is_empty() {
             return Ok(out);
         }
-        let built = build(design, inputs, &chosen, &remainders, size, reach)?;
+        let built = match build(design, inputs, &chosen, &remainders, size, reach)? {
+            Ok(built) => built,
+            Err(failure) => {
+                // The joint remesh failed: the pairs whose faces lie near where it failed (else
+                // every pair) keep their own triangulations, and the rest are remeshed again.
+                let near = |(b, f): (usize, u32)| {
+                    inputs.get(b).is_some_and(|i| {
+                        i.mesh.triangles.iter().zip(&i.mesh.tri_face).filter(|(_, g)| **g == f).any(|(t, _)| {
+                            let [a, bb, c] = t.map(|v| i.mesh.positions.get(v as usize).copied().unwrap_or([f64::NAN; 3]));
+                            failure.at.iter().any(|&p| norm(sub(closest_on_triangle(p, a, bb, c), p)) <= size)
+                        })
+                    })
+                };
+                let mut hit: Vec<usize> =
+                    (0..pairs.len()).filter(|&i| live[i] && pairs.get(i).is_some_and(|p| near(p.keep) || near(p.drop))).collect();
+                if hit.is_empty() {
+                    hit = (0..pairs.len()).filter(|&i| live[i]).collect();
+                }
+                for i in hit {
+                    let Some(pair) = pairs.get(i) else { continue };
+                    live[i] = false;
+                    out.refused.push(format!("{} and {}: remeshing them together failed ({})", name(pair.keep), name(pair.drop), failure.why));
+                }
+                continue;
+            }
+        };
         let open = open_edges(&built);
         if open.is_empty() {
             install(inputs, built);
@@ -240,7 +271,20 @@ fn covering_pairs(inputs: &[Input], reach: f64, planar: &dyn Fn((usize, u32)) ->
 
 /// The bodies `pairs` involve remeshed together at `size` with the covered faces left out, and
 /// each body's boundary from it.
-fn build(design: &Design, inputs: &[Input], pairs: &[Pair], remainders: &Remainders, size: f64, reach: f64) -> Result<Built> {
+/// Why the joint remesh of [`build`] failed, and the points its error names.
+struct Failure {
+    why: String,
+    at: Vec<P>,
+}
+
+fn build(
+    design: &Design,
+    inputs: &[Input],
+    pairs: &[Pair],
+    remainders: &Remainders,
+    size: f64,
+    reach: f64,
+) -> Result<std::result::Result<Built, Failure>> {
     let involved: BTreeSet<usize> = pairs.iter().flat_map(|p| [p.keep.0, p.drop.0]).collect();
     let dropped: BTreeSet<(usize, u32)> = pairs.iter().map(|p| p.drop).collect();
     let too_many = || EngineError::Params("too many points or faces to share the touching faces".into());
@@ -293,8 +337,25 @@ fn build(design: &Design, inputs: &[Input], pairs: &[Pair], remainders: &Remaind
         analytic: &analytic,
         imprint_distance: reach,
     };
-    let mesh = shell_mesh(&shell, &ShellOptions { size, max_elements: DEFAULT_MAX_ELEMENTS, ..ShellOptions::default() })
-        .map_err(|e| EngineError::context("sharing the touching faces' triangles".to_string(), e))?;
+    let mesh = match shell_mesh(&shell, &ShellOptions { size, max_elements: DEFAULT_MAX_ELEMENTS, ..ShellOptions::default() }) {
+        Ok(mesh) => mesh,
+        Err(e @ fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled)) => return Err(e.into()),
+        Err(e) => {
+            let at = e
+                .message()
+                .0
+                .iter()
+                .filter_map(|part| match part {
+                    fieldcraft_mesh::message::Part::Point(c) => match c.as_slice() {
+                        &[x, y, z] => Some([x, y, z]),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            return Ok(Err(Failure { why: e.to_string(), at }));
+        }
+    };
 
     // Each body's boundary: its own faces, and the covering faces' triangles inside the rims of
     // the faces they cover, turned over.
@@ -329,7 +390,7 @@ fn build(design: &Design, inputs: &[Input], pairs: &[Pair], remainders: &Remaind
             }
         }
     }
-    Ok(Built { boundaries, left: mesh.report.imprinted.left, points: mesh.points })
+    Ok(Ok(Built { boundaries, left: mesh.report.imprinted.left, points: mesh.points }))
 }
 
 /// The edges of each boundary of `built` on other than two triangles.

@@ -378,7 +378,14 @@ fn tet_generate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut inputs = super::hex::inputs(s, p)?;
     // Touching bodies share one triangulation of the faces they touch on, frozen in both meshes.
     let shared = match (joint, s.design.as_deref(), super::hex::number(p, "size")?, super::hex::number(p, "tolerance")?) {
-        (Some(_), Some(design), Some(size), Some(tolerance)) => super::tet_join::share(design, &mut inputs, size, tolerance)?,
+        // Sharing never fails the meshing: an error refuses it, and every body keeps its own.
+        (Some(_), Some(design), Some(size), Some(tolerance)) => match super::tet_join::share(design, &mut inputs, size, tolerance) {
+            Ok(shared) => shared,
+            Err(e) if e.is_cancelled() => return Err(e),
+            Err(e) => {
+                super::tet_join::Shared { refused: vec![format!("every touching face: sharing their triangles failed ({e})")], ..Default::default() }
+            }
+        },
         _ => super::tet_join::Shared::default(),
     };
     let sizing = match joint {
