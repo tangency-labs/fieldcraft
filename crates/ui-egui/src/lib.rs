@@ -558,12 +558,29 @@ type HexDetect = (Option<(u64, String, String)>, Option<Arc<mesher_form::Detecte
 type MidPropose = (Option<(u64, String, String)>, Option<Arc<midsurface_form::Proposed>>);
 
 /// A mark of the open Hex form drawn in screen space over the view (`viewport::hex_marks`): the
-/// line from the source to the target, its arrowhead at `to` and its `label` at its middle.
+/// arrowhead at `to`, pointing from `from` (the last stretch of the line from the source to the
+/// target), and its `label` at the line's `middle`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HexMark {
     pub from: Vec3,
     pub to: Vec3,
+    pub middle: Vec3,
     pub label: String,
+}
+
+/// The point halfway along `path` by its length.
+fn polyline_middle(path: &[Vec3]) -> Option<Vec3> {
+    let half = 0.5 * path.windows(2).map(|w| w.first().zip(w.last()).map_or(0.0, |(a, b)| a.dist(*b))).sum::<f64>();
+    let mut gone = 0.0;
+    for w in path.windows(2) {
+        let (Some(&a), Some(&b)) = (w.first(), w.last()) else { continue };
+        let l = a.dist(b);
+        if gone + l >= half && l > 0.0 {
+            return Some(a + (b - a) * ((half - gone) / l));
+        }
+        gone += l;
+    }
+    path.first().copied()
 }
 /// The drawn design faces in words, and the display build they are of.
 type FaceWordsCache = (Option<u64>, Arc<mesher_form::FaceWords>);
@@ -2214,25 +2231,45 @@ impl ModelApp {
                     let to = self.lit_over(s, &targets, tint);
                     let reach = v.get("length").and_then(Value::as_f64);
                     let to = to.or_else(|| Some(from? + Vec3::from(xyz(v.get("direction"))?).normalized()? * length(reach?)?));
+                    let points = |list: Option<&Value>| -> Vec<Vec3> {
+                        let all = list.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+                        all.iter()
+                            .filter_map(|p| xyz(Some(p)).and_then(|p| Some(Vec3::from([length(p[0])?, length(p[1])?, length(p[2])?]))))
+                            .collect()
+                    };
                     if let Some(grid) = v.get("grid") {
-                        let points = |key: &str| -> Vec<Vec3> {
-                            let all = grid.get(key).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-                            all.iter()
-                                .filter_map(|p| xyz(Some(p)).and_then(|p| Some(Vec3::from([length(p[0])?, length(p[1])?, length(p[2])?]))))
-                                .collect()
-                        };
                         let quads: Vec<[u32; 4]> =
                             grid.get("quadrilaterals").and_then(|q| serde_json::from_value(q.clone()).ok()).unwrap_or_default();
                         let fractions: Vec<f64> = grid.get("fractions").and_then(|f| serde_json::from_value(f.clone()).ok()).unwrap_or_default();
-                        let (nodes, ends) = (points("nodes"), points("ends"));
+                        let (nodes, ends) = (points(grid.get("nodes")), points(grid.get("ends")));
                         // A node whose coordinates do not convert would shift every index after it.
                         if nodes.len() == ends.len() && grid.get("nodes").and_then(Value::as_array).is_some_and(|n| n.len() == nodes.len()) {
-                            scene::extrusion_grid(s, &nodes, &ends, &quads, &fractions, theme::rgb(accent));
+                            // Layers made by a run to picked surfaces (or on a kept 2D mesh) follow
+                            // each node's path; the layered extrusion's are planes across the body,
+                            // drawn as the body's section at each.
+                            let planar = grid.get("run").is_none();
+                            scene::extrusion_grid(s, &nodes, &ends, &quads, if planar { &[] } else { &fractions }, theme::rgb(accent));
+                            if planar
+                                && let (Some(&start), Some(&end)) = (nodes.first(), ends.first())
+                                && let Some((_, mesh, _)) = self.bodies.1.iter().find(|(n, ..)| n.name == name)
+                            {
+                                let inner = fractions.get(1..fractions.len().saturating_sub(1)).unwrap_or_default();
+                                scene::layer_sections(s, &mesh.positions, &mesh.triangles, start, end - start, inner, theme::rgb(accent));
+                            }
                         }
                     }
-                    if let (Some(a), Some(b)) = (from, to) {
-                        scene::dashed_line(s, a, b, theme::rgb(accent), halo);
-                        self.hex_marks.push(HexMark { from: a, to: b, label: mesher_form::sweep_label(method, v, &units) });
+                    // A sweep's line follows its path; an extrusion's runs straight from the source.
+                    let path = if method == "sweep" { points(v.get("path")) } else { from.into_iter().chain(to).collect() };
+                    if let (Some(&a), Some(&b)) = (path.first(), path.last())
+                        && path.len() > 1
+                    {
+                        for w in path.windows(2) {
+                            if let [p, q] = w {
+                                scene::dashed_line(s, *p, *q, theme::rgb(accent), halo);
+                            }
+                        }
+                        let (tail, middle) = (path.get(path.len() - 2).copied().unwrap_or(a), polyline_middle(&path).unwrap_or(a));
+                        self.hex_marks.push(HexMark { from: tail, to: b, middle, label: mesher_form::sweep_label(method, v, &units) });
                     }
                 }
             }
@@ -4876,6 +4913,14 @@ mod tests {
         assert!(!card.uncovered.is_empty(), "the post's side faces nothing: {card:?}");
         assert!(card.advice.is_some() && card.uncovered.iter().all(|u| !u.why.contains('_')), "{card:?}");
         assert_eq!(card.run_label.as_deref(), Some("Make 5 surfaces"));
+    }
+
+    /// A sweep's label sits halfway along its path by length, not between its ends.
+    #[test]
+    fn a_path_label_sits_halfway_along_it() {
+        let path = [Vec3::from([0.0, 0.0, 0.0]), Vec3::from([0.0, 0.0, 1.0]), Vec3::from([3.0, 0.0, 1.0])];
+        assert_eq!(polyline_middle(&path), Some(Vec3::from([1.0, 0.0, 1.0])));
+        assert_eq!(polyline_middle(&[]), None);
     }
 
     /// The Hex form's Extrude draws its grid: the source grid and layer lines over the model, its

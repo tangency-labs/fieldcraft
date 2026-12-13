@@ -401,7 +401,8 @@ fn hex_marks(app: &ModelApp, painter: &egui::Painter, t: &Tokens) {
         }
         let galley = painter.layout_no_wrap(m.label.clone(), egui::FontId::proportional(k.font_body), t.overlay_text);
         let pad = vec2(k.space_4, k.space_2);
-        let r = Rect::from_center_size(a + (b - a) * 0.5, galley.size()).expand2(pad);
+        let Some(middle) = to_screen(app, m.middle) else { continue };
+        let r = Rect::from_center_size(middle, galley.size()).expand2(pad);
         painter.rect_filled(r, k.radius_sm, t.overlay);
         painter.galley(r.min + pad, galley, t.overlay_text);
     }
