@@ -30,7 +30,7 @@ pub(crate) fn is_mesher(id: &str) -> bool {
 }
 
 /// Whether command `id` is a tool of the ribbon's Seed group (edge and face seeds, local and
-/// global sizes), which a mesher's form stays under.
+/// global sizes, size growth), which a mesher's form stays under.
 pub(crate) fn is_seed_tool(id: &str) -> bool {
     fieldcraft_engine::catalogue::find(id).is_some_and(|c| c.panel == "Seed")
 }
@@ -362,6 +362,8 @@ pub(crate) enum Extra {
     None,
     /// Clear empties these keys only, not every pick.
     Clears(&'static [&'static str]),
+    /// Links that open other tools: (label, command).
+    Links(&'static [(&'static str, &'static str)]),
     /// Extrude's Layers box: the count and bias held (with their fields in the box and "From the
     /// size ›"), else the count the size gives ("Set a count ›" starts from it).
     Layers {
@@ -775,13 +777,13 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
                 (None, Ok(_)) => HexBox {
                     title: "Will use",
                     lit: Lit::Dim,
-                    value: "Not found".into(),
-                    note: Some("no hex method fits this part: choose one to see why".into()),
+                    value: "No single hex method fits this part.".into(),
+                    note: Some(NO_FIT.into()),
                     hint: None,
                     picked: false,
                     raw: None,
                     slot: None,
-                    extra: Extra::None,
+                    extra: Extra::Links(&NO_FIT_TOOLS),
                 },
             };
             card.boxes.push(will);
@@ -789,7 +791,7 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
                 Ok(reply) => bodies(reply).iter().all(|b| used(b, chosen).is_some()),
                 Err(_) => false,
             };
-            card.waits = (!all).then_some("No hex method fits: choose one, and pick what it uses.");
+            card.waits = (!all).then_some("Run waits for a hex method that fits.");
         }
     }
     // Engine text reads with the faces and edges in words.
@@ -1046,6 +1048,11 @@ pub(crate) fn sweep_label(method: &str, v: &Value, units: &DisplaySystem) -> Str
     }
 }
 
+/// What to do with a part no single hex method fits, and the tools it names.
+const NO_FIT: &str = "Partition it into cells (Geometry › Partition) and mesh them with Partitioned, or mesh it with Tet or Octree.";
+const NO_FIT_TOOLS: [(&str, &str); 4] =
+    [("Partition ›", "geometry.partition"), ("Partitioned ›", "mesh.cells"), ("Tet ›", "mesh.tet.generate"), ("Octree ›", "mesh.hex.octree")];
+
 /// What a click on the Hex form's boxes asks for.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct HexClicks {
@@ -1057,6 +1064,8 @@ pub(crate) struct HexClicks {
     pub open_as: bool,
     /// A pick box (or its link) was clicked: the view's picks go to it.
     pub slot: Option<Slot>,
+    /// A link to another tool was clicked: its command.
+    pub start: Option<&'static str>,
 }
 
 /// A change in Extrude's Layers box.
@@ -1198,6 +1207,19 @@ pub(crate) fn hex_boxes(
                     }
                     if let Extra::Layers { held, shown } = &b.extra {
                         clicks.layers = layers_controls(ui, *held, *shown, accent_ink).or(clicks.layers);
+                    }
+                    if let Extra::Links(links) = &b.extra {
+                        ui.horizontal_wrapped(|ui| {
+                            for (text, command) in *links {
+                                let link = ui
+                                    .add(egui::Label::new(RichText::new(*text).size(k.font_small).color(accent_ink)).sense(egui::Sense::click()))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                solidcraft_ui_registry::publish_target(&format!("form:hex:start:{command}"), link.rect);
+                                if link.clicked() {
+                                    clicks.start = Some(*command);
+                                }
+                            }
+                        });
                     }
                     if let Some(m) = &card.open_as {
                         let response = ui
@@ -1346,6 +1368,16 @@ mod tests {
         assert_eq!((broken.boxes[0].value.as_str(), broken.boxes[0].picked), ("E1", true));
         assert!(broken.waits.is_some());
         assert_eq!(hex_card(None, &params(json!({"bodies": []})), &mm, &none), HexCard::default());
+        // Nothing fits: what to do instead, with the tools to do it.
+        let bracket = Ok(json!({"bodies": [{"body": "Bracket", "automatic": null, "methods": {
+            "extrude": {"why": "-"}, "sweep": {"why": "-"}, "revolve": {"why": "-"}, "mapped": {"why": "-"},
+        }}]}));
+        let none_fit = hex_card(Some(&bracket), &params(json!({})), &mm, &none);
+        assert_eq!(none_fit.boxes[0].value, "No single hex method fits this part.");
+        assert_eq!(none_fit.boxes[0].note.as_deref(), Some(NO_FIT));
+        assert_eq!(none_fit.boxes[0].extra, Extra::Links(&NO_FIT_TOOLS));
+        assert!(NO_FIT_TOOLS.iter().all(|(_, c)| fieldcraft_engine::find_command(c).is_some()));
+        assert!(none_fit.waits.is_some() && none_fit.open_as.is_none());
         // Faces in words, with their persistent names behind them.
         let words = FaceWords::from([(("Plate".to_string(), "F1:bottom".to_string()), face_word(2, Some("bottom")))]);
         let named = hex_card(Some(&plate()), &params(json!({"method": "extrude"})), &mm, &words);
