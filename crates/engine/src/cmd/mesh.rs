@@ -1938,6 +1938,21 @@ mod tests {
         conforms(&mut s, &r, 1);
     }
 
+    /// A box on two: its bottom overlaps the first one's top in part (that pair found first) and
+    /// covers the second one's whole; the bottom's part off the first stands for the second.
+    #[test]
+    fn a_face_overlapping_one_box_in_part_and_covering_another_tet_meshes_conforming() {
+        let (_dir, mut s, r) = tet_meshed(
+            json!([
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "corner": [15, 0, 0], "body_name": "Part"}},
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "corner": [0, 0, 0], "operation": "new_body", "body_name": "Whole"}},
+                {"command": "solid.box", "params": {"length": 20, "width": 10, "height": 10, "corner": [0, 0, 10], "operation": "new_body", "body_name": "Top"}},
+            ]),
+            2.5,
+        );
+        conforms(&mut s, &r, 2);
+    }
+
     /// A small box on the middle of a large box's top: the large face covers the small one, its
     /// triangles inside the small one's outline stand for it.
     #[test]

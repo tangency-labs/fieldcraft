@@ -17,13 +17,16 @@
 //!
 //! Planar faces that overlap in part are put together first: each one's outline is put into the
 //! other ([`fieldcraft_mesh::shell::overlap::remainder`]), the second keeps only its part off the
-//! first, and the first's triangles on it stand for the part they share, as above.
+//! first, and the first's triangles on it stand for the part they share, as above. That part may
+//! still cover other faces whole and stand for them: one face of a body often touches several
+//! bodies, and a touching pair left out would put two unshared sheets on each other in the remesh.
 //!
 //! Every body's boundary must come out closed. Where one does not, the pairs on the faces at its
 //! open edges (else every pair of that body) are refused, each named with why, and the rest are
 //! remeshed again: at most one round per pair. A joint remesh that fails refuses the pairs whose
-//! faces lie within an element of where it failed (else every pair) the same way; a pair whose
-//! outlines do not separate the overlapping face is refused before. No failure of the sharing
+//! faces lie within an element of where it failed, or else the pair whose addition to those
+//! before it fails it (a binary search over the pairs); a pair whose outlines do not separate
+//! the overlapping face is refused before. No failure of the sharing
 //! fails the meshing: the refused pairs keep their own triangulations, reported in `shared`.
 //!
 //! [`QualityOptions::frozen_faces`]: fieldcraft_mesh::tet::QualityOptions::frozen_faces
@@ -173,7 +176,10 @@ pub(super) fn share(design: &Design, inputs: &mut [Input], size: f64, chordal: f
                 let mut hit: Vec<usize> =
                     (0..pairs.len()).filter(|&i| live[i] && pairs.get(i).is_some_and(|p| near(p.keep) || near(p.drop))).collect();
                 if hit.is_empty() {
-                    hit = (0..pairs.len()).filter(|&i| live[i]).collect();
+                    // Where it failed is on no pair's face: the pair that fails the remesh when
+                    // added to those before it.
+                    let order: Vec<usize> = (0..pairs.len()).filter(|&i| live[i]).collect();
+                    hit = first_failing(design, inputs, &pairs, &order, &remainders, size, reach)?.into_iter().collect();
                 }
                 for i in hit {
                     let Some(pair) = pairs.get(i) else { continue };
@@ -227,8 +233,13 @@ pub(super) fn share(design: &Design, inputs: &mut [Input], size: f64, chordal: f
     Ok(out)
 }
 
-/// The touching pairs of faces of `inputs` where one covers the other whole, each face standing
-/// for others or stood for (once), never both.
+/// The touching pairs of faces of `inputs` where one covers the other whole, then those of
+/// planar faces that overlap in part. A face is dropped once at most. One dropped whole stands
+/// for nothing; one dropped in part keeps its remainder, which may stand for other faces (and a
+/// face standing for others may be dropped in part): the faces that touch it from the other
+/// side lie in other bodies or are other faces, so they share no area, and those it stands for
+/// lie off the face it is dropped on. Covering pairs are taken first, so a face that both covers
+/// one face whole and overlaps another in part takes both.
 fn covering_pairs(inputs: &[Input], reach: f64, chordal: f64, planar: &dyn Fn((usize, u32)) -> bool) -> Result<Vec<Pair>> {
     let mut surfaces = Vec::with_capacity(inputs.len());
     for b in inputs {
@@ -242,31 +253,68 @@ fn covering_pairs(inputs: &[Input], reach: f64, chordal: f64, planar: &dyn Fn((u
     // A face covers the other whole where the area they share is the other's, short of at most
     // a band as wide as the reach along its rim.
     let measure = |(b, f): (usize, u32)| inputs.get(b).map_or((0.0, 0.0), |i| face_measure(&i.mesh, f));
+    let covered = |t: &fieldcraft_fcm::Touch, face: (usize, u32)| {
+        let (area, rim) = measure(face);
+        (t.area - area).abs() <= reach * rim
+    };
     let mut kept: BTreeSet<(usize, u32)> = BTreeSet::new();
-    let mut dropped: BTreeSet<(usize, u32)> = BTreeSet::new();
+    // Each dropped face, and whether it was dropped in part.
+    let mut dropped: BTreeMap<(usize, u32), bool> = BTreeMap::new();
     let mut pairs = Vec::new();
     for t in &touches {
-        let covered = |face: (usize, u32)| {
-            let (area, rim) = measure(face);
-            (t.area - area).abs() <= reach * rim
-        };
-        let pair = if covered(t.second) {
+        let pair = if covered(t, t.second) {
             Pair { keep: t.first, drop: t.second, partial: false }
-        } else if covered(t.first) {
+        } else if covered(t, t.first) {
             Pair { keep: t.second, drop: t.first, partial: false }
-        } else if planar(t.first) && planar(t.second) {
-            Pair { keep: t.first, drop: t.second, partial: true }
         } else {
             continue;
         };
-        if dropped.contains(&pair.keep) || dropped.contains(&pair.drop) || kept.contains(&pair.drop) {
+        if dropped.get(&pair.keep) == Some(&false) || dropped.contains_key(&pair.drop) || kept.contains(&pair.drop) {
             continue;
         }
         kept.insert(pair.keep);
-        dropped.insert(pair.drop);
+        dropped.insert(pair.drop, false);
+        pairs.push(pair);
+    }
+    for t in touches.iter().filter(|t| !covered(t, t.first) && !covered(t, t.second) && planar(t.first) && planar(t.second)) {
+        let free = |keep: (usize, u32), drop: (usize, u32)| dropped.get(&keep) != Some(&false) && !dropped.contains_key(&drop);
+        let pair = if free(t.first, t.second) {
+            Pair { keep: t.first, drop: t.second, partial: true }
+        } else if free(t.second, t.first) {
+            Pair { keep: t.second, drop: t.first, partial: true }
+        } else {
+            continue;
+        };
+        kept.insert(pair.keep);
+        dropped.insert(pair.drop, true);
         pairs.push(pair);
     }
     Ok(pairs)
+}
+
+/// Of the pairs `order` (indices into `pairs`), all of which together fail the joint remesh, the
+/// first whose addition to those before it fails it: a binary search on the prefix that keeps a
+/// prefix that remeshes and one that fails, so at most ⌈log₂ n⌉ remeshes. `None` for no pairs.
+fn first_failing(
+    design: &Design,
+    inputs: &[Input],
+    pairs: &[Pair],
+    order: &[usize],
+    remainders: &Remainders,
+    size: f64,
+    reach: f64,
+) -> Result<Option<usize>> {
+    // The first `lo` pairs remesh (none do, trivially); the first `hi` fail.
+    let (mut lo, mut hi) = (0, order.len());
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        let prefix: Vec<Pair> = order.iter().take(mid).filter_map(|&i| pairs.get(i).copied()).collect();
+        match build(design, inputs, &prefix, remainders, size, reach)? {
+            Ok(_) => lo = mid,
+            Err(_) => hi = mid,
+        }
+    }
+    Ok(hi.checked_sub(1).and_then(|k| order.get(k).copied()))
 }
 
 /// The bodies `pairs` involve remeshed together at `size` with the covered faces left out, and
