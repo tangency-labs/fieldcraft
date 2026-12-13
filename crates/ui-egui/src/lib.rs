@@ -4790,7 +4790,7 @@ mod tests {
         app.start("mesh.hex.generate").unwrap();
         let before = (app.session.revision(), app.session.journal.len(), app.session.undo_depth(), app.feed.newest().count());
         let found = app.hex_detect().unwrap();
-        assert!(found.as_ref().is_ok_and(|r| r["bodies"][0]["automatic"] == "extrude"), "{found:?}");
+        assert!(found.as_ref().as_ref().is_ok_and(|r| r["bodies"][0]["automatic"] == "extrude"), "{found:?}");
         let after = (app.session.revision(), app.session.journal.len(), app.session.undo_depth(), app.feed.newest().count());
         assert_eq!(after, before);
         let _ = std::fs::remove_dir_all(&dir);
