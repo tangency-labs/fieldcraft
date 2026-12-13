@@ -1305,7 +1305,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut driver = MockDriver::default();
         host.show_desktop_windows_with(&mut driver, &mut app, &ctx).unwrap();
-        assert!(driver.sent_commands.iter().any(|(_, c)| matches!(c, ViewportCommand::Title(t) if t == "Inspector — Material: Steel")));
+        assert!(driver.sent_commands.iter().any(|(_, c)| matches!(c, ViewportCommand::Title(t) if t == "Inspector — Steel · material")));
 
         // Establish initial epoch, then verify unchanged epoch does not spin repaints.
         host.finish_cross_viewport_sync_with(&mut driver, &app, &ctx, false, false, false);
