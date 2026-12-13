@@ -390,7 +390,18 @@ fn build(source: &Shape, m: &Midsurface, name: &str) -> Result<Built> {
         let why: Vec<String> = unbuilt.iter().map(|([a, b], why)| format!("`{a}` and `{b}`: {why}")).collect();
         return Err(Error::Invalid(format!("no wall it names gives a surface ({})", why.join("; "))));
     }
-    let (body, sheet_of) = sew(&patches, &owner)?;
+    let (body, sheet_of) = match sew(&patches, &owner) {
+        Ok(sewn) => sewn,
+        Err(e @ Error::Model(_)) => return Err(e),
+        // The stitch's own error stands where no rib corner explains it.
+        Err(e) => {
+            return Err(match t_corner(source, m, &made, &patches, &owner) {
+                Ok(Some(corner)) => corner,
+                Err(cancelled @ Error::Model(_)) => cancelled,
+                Ok(None) | Err(_) => e,
+            });
+        }
+    };
     let mut shape = Shape { name: name.to_string(), body, faces: Vec::new(), face_map: Vec::new(), cuts: Vec::new(), color: source.color };
     let exact = |f: usize| source.faces.get(f).is_some_and(|f| f.exact);
     // Each face after its sheet's wall; the pieces of one sheet numbered by centroid.
@@ -443,6 +454,137 @@ fn build(source: &Shape, m: &Midsurface, name: &str) -> Result<Built> {
         uncovered: missed.iter().map(|(f, _)| uncovered(source, &analysis, *f)).collect(),
     };
     Ok(Built { request: m.clone(), shape, report })
+}
+
+/// Why sewing `patches` (of the sheets `made`, by `owner`) failed, where the reason is a rib's
+/// corner: two joints of a rib, each a T (its rim on two other sheets' rims) or an end in a wall
+/// (its rim across another sheet), that end at one point, as where a rib meets the bottom of a
+/// tray and its side wall. SolidCraft's stitch does not sew that (SMLib status 1005); one T alone
+/// it sews. The rib is the sheet both joints have. `None` where no such corner is found.
+fn t_corner(source: &Shape, m: &Midsurface, made: &[mid::Sheet], patches: &[Body], owner: &[usize]) -> Result<Option<Error>> {
+    type P = [f64; 3];
+    let tol = source.size()? * crate::edges::EDGE_TOLERANCE;
+    // Each patch's rims (its edges on one face) and triangles, with its sheet.
+    let mut rims: Vec<(usize, Vec<P>)> = Vec::new();
+    let mut tris: Vec<(usize, [P; 3])> = Vec::new();
+    for (body, &sheet) in patches.iter().zip(owner) {
+        let shape = Shape { name: String::new(), body: body.clone(), faces: Vec::new(), face_map: Vec::new(), cuts: Vec::new(), color: None };
+        let mesh = shape.tessellate(tol)?;
+        rims.extend(mesh.edges.iter().zip(&mesh.edge_faces).filter(|(_, f)| f.len() == 1).map(|(p, _)| (sheet, p.clone())));
+        let at = |v: u32| mesh.positions.get(v as usize).copied().unwrap_or([f64::NAN; 3]);
+        tris.extend(mesh.triangles.iter().map(|t| (sheet, t.map(at))));
+    }
+    // The joints: each rim with the sheets it lies on, and its ends.
+    let mut joints: Vec<(Vec<usize>, [P; 2])> = Vec::new();
+    for (sheet, poly) in &rims {
+        let (Some(&a), Some(&b), Some(middle)) = (poly.first(), poly.last(), halfway(poly)) else { continue };
+        let mut on_rims: Vec<usize> = rims.iter().filter(|(t, p)| t != sheet && distance(middle, p) <= tol).map(|(t, _)| *t).collect();
+        on_rims.sort_unstable();
+        on_rims.dedup();
+        let mut across: Vec<usize> =
+            tris.iter().filter(|(t, x)| t != sheet && !on_rims.contains(t) && to_triangle(middle, *x) <= tol).map(|(t, _)| *t).collect();
+        across.sort_unstable();
+        across.dedup();
+        if on_rims.len() < 2 && across.is_empty() {
+            continue;
+        }
+        let mut on: Vec<usize> = on_rims.into_iter().chain(across).chain([*sheet]).collect();
+        on.sort_unstable();
+        on.dedup();
+        if !joints.iter().any(|(s, _)| *s == on) {
+            joints.push((on, [a, b]));
+        }
+    }
+    let near = |p: P, q: P| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt() <= tol;
+    let wall = |k: usize| made.get(k).map(|s| s.faces.map(|f| label(source, f)));
+    for (i, (first, ends)) in joints.iter().enumerate() {
+        for (second, others) in joints.iter().skip(i + 1) {
+            let common: Vec<usize> = first.iter().copied().filter(|x| second.contains(x)).collect();
+            let ([rib], true) = (common.as_slice(), ends.iter().any(|&p| others.iter().any(|&q| near(p, q)))) else { continue };
+            let Some([ra, rb]) = wall(*rib) else { continue };
+            let mut met: Vec<String> =
+                first.iter().chain(second).filter(|&&k| k != *rib).filter_map(|&k| wall(k)).map(|[a, b]| format!("`{a}`/`{b}`")).collect();
+            met.sort();
+            met.dedup();
+            let rest: Vec<String> = m
+                .walls
+                .iter()
+                .filter(|[a, b]| !((*a == ra && *b == rb) || (*a == rb && *b == ra)))
+                .map(|[a, b]| format!("{{\"a\": \"{a}\", \"b\": \"{b}\"}}"))
+                .collect();
+            return Ok(Some(Error::Unsupported(format!(
+                "the rib between `{ra}` and `{rb}` meets the walls {} at a corner where they join each other; that joint can't be built yet (SolidCraft cannot sew it). To build the walls without the rib, give \"walls\": [{}]",
+                met.join(" and "),
+                rest.join(", ")
+            ))));
+        }
+    }
+    Ok(None)
+}
+
+/// The distance from `p` to triangle `t` (Ericson, *Real-Time Collision Detection*, 2005, §5.1.5).
+fn to_triangle(p: [f64; 3], t: [[f64; 3]; 3]) -> f64 {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let [a, b, c] = t;
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    let at = |u: f64, v: f64| [0, 1, 2].map(|k| a[k] + u * ab[k] + v * ac[k]);
+    let closest = if d1 <= 0.0 && d2 <= 0.0 {
+        a
+    } else {
+        let bp = sub(p, b);
+        let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+        let cp = sub(p, c);
+        let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+        let (vc, vb, va) = (d1 * d4 - d3 * d2, d5 * d2 - d1 * d6, d3 * d6 - d5 * d4);
+        if d3 >= 0.0 && d4 <= d3 {
+            b
+        } else if d6 >= 0.0 && d5 <= d6 {
+            c
+        } else if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+            at(d1 / (d1 - d3), 0.0)
+        } else if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+            at(0.0, d2 / (d2 - d6))
+        } else if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+            let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+            [0, 1, 2].map(|k| b[k] + w * (c[k] - b[k]))
+        } else {
+            let denom = va + vb + vc;
+            if denom == 0.0 { a } else { at(vb / denom, vc / denom) }
+        }
+    };
+    dot(sub(p, closest), sub(p, closest)).sqrt()
+}
+
+/// The point halfway along a polyline.
+fn halfway(poly: &[[f64; 3]]) -> Option<[f64; 3]> {
+    let len = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (b[k] - a[k]).powi(2)).sum::<f64>().sqrt();
+    let total: f64 = poly.windows(2).map(|w| len(w[0], w[1])).sum();
+    let mut walked = 0.0;
+    for w in poly.windows(2) {
+        let l = len(w[0], w[1]);
+        if l > 0.0 && walked + l >= total / 2.0 {
+            let t = (total / 2.0 - walked) / l;
+            return Some([0, 1, 2].map(|k| w[0][k] + t * (w[1][k] - w[0][k])));
+        }
+        walked += l;
+    }
+    poly.first().copied()
+}
+
+/// The distance from `p` to a polyline.
+fn distance(p: [f64; 3], poly: &[[f64; 3]]) -> f64 {
+    let segment = |a: [f64; 3], b: [f64; 3]| {
+        let d = [0, 1, 2].map(|k| b[k] - a[k]);
+        let l2: f64 = d.iter().map(|x| x * x).sum();
+        let t = if l2 > 0.0 { ((0..3).map(|k| (p[k] - a[k]) * d[k]).sum::<f64>() / l2).clamp(0.0, 1.0) } else { 0.0 };
+        (0..3).map(|k| (a[k] + t * d[k] - p[k]).powi(2)).sum::<f64>().sqrt()
+    };
+    match poly {
+        [a] => segment(*a, *a),
+        _ => poly.windows(2).map(|w| segment(w[0], w[1])).fold(f64::INFINITY, f64::min),
+    }
 }
 
 /// `patches` sewn where they share edges, as one body, and by face of it the `owner` of the patch
