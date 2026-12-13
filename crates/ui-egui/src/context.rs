@@ -242,7 +242,8 @@ impl Info {
     fn heading(&self, app: &ModelApp) -> (String, String) {
         match self {
             Info::Reply => app.reply.as_ref().map(|r| (r.command.clone(), r.label.clone())).unwrap_or_default(),
-            Info::Properties(kind, name) => (kind.icon().to_string(), format!("{}: {name}", kind.label())),
+            // The name leads: a header too narrow for both cuts the kind, which its icon also says.
+            Info::Properties(kind, name) => (kind.icon().to_string(), format!("{name} · {}", kind.label().to_lowercase())),
             Info::Seed(_) => ("mesh.seed.edge".into(), "Seed".into()),
             Info::Mesh => ("mesh.tet.generate".into(), "Mesh".into()),
             Info::Part(card) => ("assembly.instance".into(), card.title.clone()),
@@ -1433,6 +1434,12 @@ mod tests {
         let body = fieldcraft_model::GeometryRef::body("J2").unwrap();
         app.select([selection::Item::Geometry(body)], selection::Mode::Replace);
         assert_eq!(inspector_heading(&app).map(|(_, title)| title).as_deref(), Some("Jaw:2 · part instance"));
+        // A definition's name leads its heading, so a narrow header keeps it.
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210e9, "poisson": 0.3}})).unwrap();
+        app.select_definition(Some((Def::Material, "Steel".into())));
+        assert_eq!(inspector_heading(&app).map(|(_, title)| title).as_deref(), Some("Steel · material"));
+        app.select_definition(None);
+        app.select([selection::Item::Geometry(fieldcraft_model::GeometryRef::body("J2").unwrap())], selection::Mode::Replace);
         let ctx = egui::Context::default();
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
         assert!(app.layout.contains_key("context:part"), "{:?}", app.layout.keys());
