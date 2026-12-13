@@ -223,32 +223,56 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
             s.model.tag_element_edge(first_element + t, k, tag)?;
         }
     }
-    // The surface's free curves (one face along them): its open outline and any slot left open
-    // where walls do not meet, named by their B-rep edges.
-    let mut free: Vec<String> = Vec::new();
-    for (c, curve) in mesh.curves.iter().enumerate() {
-        let ([g], Ok(c)) = (curve.faces.as_slice(), u32::try_from(c)) else { continue };
-        let Some(&(b, _)) = owner.get(*g as usize) else { continue };
+    // The surface's free curves (one face along them), named by their B-rep edges: a slot where
+    // another free curve runs beside it closer than an element (two faces meant to meet that do
+    // not, a gap the mesh cannot span), else an open rim of the surface's outline.
+    let free_curves: Vec<(u32, u32)> = mesh
+        .curves
+        .iter()
+        .enumerate()
+        .filter_map(|(c, curve)| Some((u32::try_from(c).ok()?, *curve.faces.as_slice().first().filter(|_| curve.faces.len() == 1)?)))
+        .collect();
+    // Beside along its length: its quarter, middle and three-quarter points all near one other
+    // free curve (a neighbour on the outline meets it only at an end).
+    let beside = |c: u32| {
+        let Some(k) = mesh.curves.get(c as usize) else { return false };
+        let n = k.points.len();
+        let probes: Vec<[f64; 3]> = [n / 4, n / 2, 3 * n / 4].iter().filter_map(|&i| k.points.get(i).copied()).collect();
+        !probes.is_empty()
+            && free_curves.iter().any(|&(o, _)| {
+                o != c && mesh.curves.get(o as usize).is_some_and(|other| probes.iter().all(|&p| polyline_distance(&other.points, p) <= size))
+            })
+    };
+    let (mut free, mut slots): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for &(c, g) in &free_curves {
+        let Some(&(b, _)) = owner.get(g as usize) else { continue };
         let body = inputs.get(b).map_or("?", |i| i.name.as_str());
-        free.push(match brep_edge(&mesh, c, b, &owner, &inputs, &edge_names, 2.0 * largest) {
+        let name = match brep_edge(&mesh, c, b, &owner, &inputs, &edge_names, 2.0 * largest) {
             Some(edge) => format!("`{edge}` of `{body}`"),
-            None => format!("a curve of face `{}` of `{body}`", face_name(*g).map_or("?", |(_, f)| f)),
-        });
+            None => format!("a curve of face `{}` of `{body}`", face_name(g).map_or("?", |(_, f)| f)),
+        };
+        if beside(c) {
+            slots.push(name.clone());
+        }
+        free.push(name);
     }
     free.sort();
     free.dedup();
+    slots.sort();
+    slots.dedup();
+    let listed = |names: &[String]| {
+        let shown: Vec<&str> = names.iter().take(MAX_NAMED_FREE).map(String::as_str).collect();
+        let more = names.len().saturating_sub(shown.len());
+        format!("{}{}", shown.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
+    };
     let mut warnings: Vec<String> = Vec::new();
-    if !free.is_empty() {
-        let shown: Vec<&str> = free.iter().take(MAX_NAMED_FREE).map(String::as_str).collect();
-        let more = free.len().saturating_sub(shown.len());
+    if !slots.is_empty() {
         warnings.push(format!(
-            "the mesh has {} free element edges, along {} edge{}: {}{}; each is an open border (a surface's outline) or a slot where faces were meant to meet and do not (check them with mesh.check.duplicates)",
-            mesh.report.free_edges,
-            free.len(),
-            if free.len() == 1 { "" } else { "s" },
-            shown.join(", "),
-            if more > 0 { format!(" and {more} more") } else { String::new() }
+            "the mesh has slots: free edges along {}, each beside another, where faces were meant to meet and do not (check them with mesh.check.duplicates)",
+            listed(&slots)
         ));
+    } else if !free.is_empty() {
+        warnings.push(format!("the mesh has {} free element edges, all on the surface's open rims: {}", mesh.report.free_edges, listed(&free)));
     }
     let r = &mesh.report;
     let reply = json!({
@@ -976,7 +1000,7 @@ mod tests {
         let (_dir, mut s) = cup();
         let r = s.execute("mesh.shell", &json!({"size": 20, "kind": "quad4"})).unwrap();
         let warnings = r["warnings"].as_array().unwrap();
-        assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("free element edges"))), "{r}");
+        assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("free element edges") && w.contains("open rims"))), "{r}");
         assert!(!r["free_curves"].as_array().unwrap().is_empty(), "{r}");
         let (_dir, mut s) = design(json!([{"command": "solid.box", "params": {"length": 20, "width": 10, "height": 10, "body_name": "Box"}}]));
         let r = s.execute("mesh.shell", &json!({"size": 4})).unwrap();
