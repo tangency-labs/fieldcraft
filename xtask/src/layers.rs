@@ -124,12 +124,21 @@ fn is_solidcraft_crate(name: &str) -> bool {
 
 /// The one exception to [`SOLIDCRAFT_GATEWAY`] (owner decision, 2026-11-10): the desktop UI draws
 /// with SolidCraft's UI kit, the token contract it draws from and SolidCraft's look (its icons,
-/// glyphs, faces and themes), the kit's widget registry, its message catalogues, and its panel
-/// layout core (`solidcraft-panel-layout`), and with nothing else of SolidCraft's. Short crate name,
-/// then the SolidCraft crates it may use.
+/// glyphs, faces and themes), the kit's widget registry, its message catalogues, its panel
+/// layout core (`solidcraft-panel-layout`) and the workspace grid's rules (`solidcraft-viewport`,
+/// owner decision 2026-12-13, #1476), and with nothing else of SolidCraft's. Short crate name, then
+/// the SolidCraft crates it may use.
 pub const SOLIDCRAFT_UI_KIT: (&str, &[&str]) = (
     "ui-egui",
-    &["solidcraft-ui-kit", "solidcraft-theme", "solidcraft-look", "solidcraft-ui-registry", "solidcraft-ui-text", "solidcraft-panel-layout"],
+    &[
+        "solidcraft-ui-kit",
+        "solidcraft-theme",
+        "solidcraft-look",
+        "solidcraft-ui-registry",
+        "solidcraft-ui-text",
+        "solidcraft-panel-layout",
+        "solidcraft-viewport",
+    ],
 );
 
 /// The SpaceMouse device layer (maintainer's decision on tangency-labs/fieldcraft#1143,

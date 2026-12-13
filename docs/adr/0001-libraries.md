@@ -31,7 +31,11 @@ nothing else of SolidCraft's. The kit builds for `wasm32-unknown-unknown`, so th
 the same UI. craft-ui (storytold/craft-libs), used before for tabs, icon buttons and widget states,
 is no longer a dependency. *Updated 2026-11-29 (owner approval, #1164):* `fieldcraft-ui-egui` may
 also use `solidcraft-panel-layout` (MIT OR Apache-2.0, same pinned commit) for workspace panel
-layout and persistence alongside `solidcraft-ui-kit::panel_runtime`.
+layout and persistence alongside `solidcraft-ui-kit::panel_runtime`. *Updated 2026-12-13 (owner
+approval, #1476):* `fieldcraft-ui-egui` may also use `solidcraft-viewport` (MIT OR Apache-2.0, same
+pinned commit) for the workspace grid's rules (`solidcraft_viewport::grid`): inside SolidCraft,
+FieldCraft's viewport draws SolidCraft's grid at the view the two apps share, and one set of rules
+keeps the two grids the same grid. FieldCraft draws it with its own renderer.
 
 **SolidCraft's UI code is MIT OR Apache-2.0; its brand artwork is used by written permission.**
 From SolidCraft 615a4adc1f (2026-11-26) on, `solidcraft-ui-kit`, `solidcraft-theme` and
