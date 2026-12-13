@@ -509,13 +509,25 @@ fn t_corner(source: &Shape, m: &Midsurface, made: &[mid::Sheet]) -> Result<Optio
     };
     // The joints: each rim with the sheets it lies on, and its ends.
     let mut joints: Vec<(Vec<usize>, [P; 2])> = Vec::new();
-    for (sheet, poly) in &rims {
+    for (i, (sheet, poly)) in rims.iter().enumerate() {
         let (Some(&a), Some(&b), Some(middle)) = (poly.first(), poly.last(), halfway(poly)) else { continue };
-        let mut on_rims: Vec<usize> = rims.iter().filter(|(t, p)| t != sheet && distance(middle, p) <= tol).map(|(t, _)| *t).collect();
+        // A side the joints shrank to a point lies on whatever meets there: it is no rim.
+        if distance(a, &[b]) <= tol {
+            continue;
+        }
+        // The other rims along this one, counted as rims: two of one sheet are the two sides of
+        // a slit the joints cut in it (where a rib's end stands in a wall).
+        let along: Vec<usize> = rims
+            .iter()
+            .enumerate()
+            .filter(|(j, (_, p))| *j != i && p.first().zip(p.last()).is_some_and(|(&c, &d)| distance(c, &[d]) > tol) && distance(middle, p) <= tol)
+            .map(|(_, (t, _))| *t)
+            .collect();
+        let mut on_rims = along.clone();
         on_rims.sort_unstable();
         on_rims.dedup();
         let across: Vec<usize> = sheets.iter().map(|&(t, _)| t).filter(|t| t != sheet && !on_rims.contains(t) && lies_in(*t, middle)).collect();
-        if on_rims.len() < 2 && across.is_empty() {
+        if along.len() < 2 && across.is_empty() {
             continue;
         }
         let mut on: Vec<usize> = on_rims.into_iter().chain(across).chain([*sheet]).collect();
