@@ -395,7 +395,7 @@ fn build(source: &Shape, m: &Midsurface, name: &str) -> Result<Built> {
         Err(e @ Error::Model(_)) => return Err(e),
         // The stitch's own error stands where no rib corner explains it.
         Err(e) => {
-            return Err(match t_corner(source, m, &made) {
+            return Err(match t_corner(source, &made) {
                 Ok(Some(corner)) => corner,
                 Err(cancelled @ Error::Model(_)) => cancelled,
                 Ok(None) | Err(_) => e,
@@ -461,7 +461,7 @@ fn build(source: &Shape, m: &Midsurface, name: &str) -> Result<Built> {
 /// (its rim across another sheet), that end at one point, as where a rib meets the bottom of a
 /// tray and its side wall. SolidCraft's stitch does not sew that (SMLib status 1005); one T alone
 /// it sews. The rib is the sheet both joints have. `None` where no such corner is found.
-fn t_corner(source: &Shape, m: &Midsurface, made: &[mid::Sheet]) -> Result<Option<Error>> {
+fn t_corner(source: &Shape, made: &[mid::Sheet]) -> Result<Option<Error>> {
     type P = [f64; 3];
     let tol = source.size()? * crate::edges::EDGE_TOLERANCE;
     let sub = |a: P, b: P| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -548,16 +548,21 @@ fn t_corner(source: &Shape, m: &Midsurface, made: &[mid::Sheet]) -> Result<Optio
                 first.iter().chain(second).filter(|&&k| k != *rib).filter_map(|&k| wall(k)).map(|[a, b]| format!("`{a}`/`{b}`")).collect();
             met.sort();
             met.dedup();
-            let rest: Vec<String> = m
-                .walls
-                .iter()
-                .filter(|[a, b]| !((*a == ra && *b == rb) || (*a == rb && *b == ra)))
-                .map(|[a, b]| format!("{{\"a\": \"{a}\", \"b\": \"{b}\"}}"))
-                .collect();
+            // Walls built without the rib keep the cuts it made in them (a slot in the floor,
+            // a slit in the wall): the rib's feature taken out, the solid has none.
+            let feature = ra
+                .split_once(':')
+                .map(|(f, _)| f)
+                .filter(|f| f.strip_prefix('F').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())));
+            let way = match feature {
+                Some(f) => format!(
+                    "take the rib's feature out first, geometry.defeature {{\"name\": \"Rib\", \"features\": [\"{f}\"]}}, and build the midsurface again"
+                ),
+                None => "take the feature that makes the rib out first (geometry.defeature) and build the midsurface again".to_string(),
+            };
             return Ok(Some(Error::Unsupported(format!(
-                "the rib between `{ra}` and `{rb}` meets the walls {} at a corner where they join each other; that joint can't be built yet (SolidCraft cannot sew it). To build the walls without the rib, give \"walls\": [{}]",
-                met.join(" and "),
-                rest.join(", ")
+                "the rib between `{ra}` and `{rb}` meets the walls {} at a corner where they join each other; that joint can't be built yet (SolidCraft cannot sew it). To build the walls without the rib, {way}",
+                met.join(" and ")
             ))));
         }
     }
