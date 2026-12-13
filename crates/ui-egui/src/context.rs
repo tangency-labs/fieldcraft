@@ -504,8 +504,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let target = selection::target(spec.id, &params);
     let no_params = serde_json::Map::new();
     let given = params.as_object().unwrap_or(&no_params);
-    let divide = crate::pick_form::divide(ui, form_id, given);
-    let mut hidden = crate::pick_form::hidden(spec.id, target, given, divide);
+    let by_size = crate::pick_form::by_size(ui, form_id, spec.form.unwrap_or(&[]), given);
+    let mut hidden = crate::pick_form::hidden(spec.id, target, given);
     if size_line.is_some() {
         hidden.extend(crate::mesher_form::hidden_main(spec.form.unwrap_or(&[])));
     }
@@ -518,7 +518,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let hex_card = hex.then(|| crate::mesher_form::hex_card(detected.as_deref(), given, &units, &words));
     let mid_card = mid.then(|| crate::midsurface_form::card(proposed.as_deref(), given, &units, &words));
     // Run waits for the picks with a plain hint; the fields the card draws itself say nothing.
-    let waits = crate::pick_form::waits(spec.id, target, given, divide)
+    let waits = crate::pick_form::waits(spec.id, target, given, by_size)
         .or_else(|| size_line.as_ref().and_then(|_| crate::mesher_form::waits(given)))
         .or_else(|| hex_card.as_ref().and_then(|c| c.waits))
         .or_else(|| mid_card.as_ref().filter(|_| proposed.is_some()).and_then(|c| c.waits));
@@ -637,9 +637,6 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     }
                     if size_line.is_some() {
                         rows_changed |= crate::mesher_form::order_row(ui, fields, &mut obj);
-                    }
-                    if divides {
-                        rows_changed |= crate::pick_form::divide_row(ui, form_id, &mut obj, divide);
                     }
                     let refused = d.refused.as_ref().map(|(k, p)| (k.as_str(), p.as_str()));
                     let step = obj.get("step").and_then(Value::as_str);

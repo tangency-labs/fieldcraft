@@ -2598,10 +2598,10 @@ pub const HEX_EXTRUDE: &[Field] = &[
         .req()
         .hint("pick the target surface"),
     face_rows("sides", "Side faces").help("The faces the section's sides follow (they need not be straight); straight paths when empty.").hint("straight sides"),
-    xyz("direction", "Direction", D::None).help("The direction every node moves along; along the section's normal toward the target when empty.").hint("the section's normal"),
-    flag("normal", "Along the normal").help("Each node along the section's normal toward the target (the default when no direction is given)."),
-    int("layers", "Layers", 1, 10_000).help("The number of element layers; from Size when empty.").hint("from the size"),
-    positive("size", "Size", D::Length).help("Layer thickness, and the element size of a section meshed here.").hint("1/25 of the body"),
+    flag("normal", "Normal").help("Each node along the section's normal toward the target.").one_of("Path"),
+    xyz("direction", "Direction", D::None).help("The direction every node moves along.").hint("the section's normal").one_of("Path"),
+    int("layers", "Layers", 1, 10_000).help("The number of element layers; a section meshed here takes the global size.").hint("from the size").one_of("Layering"),
+    positive("size", "Size", D::Length).help("Layer thickness, and the element size of a section meshed here.").hint("1/25 of the body").one_of("Layering"),
     range("bias", "Bias", D::None, 1.0 / fieldcraft_mesh::hex::MAX_BIAS, fieldcraft_mesh::hex::MAX_BIAS).help("The last layer's thickness over the first's: below 1 grades toward the target, above 1 toward the source.").def("1"),
     reference("body", "Body", C::Body).help("The body the elements fill; its mesh is replaced.").hint("the source face's body"),
     TOLERANCE,
@@ -2900,10 +2900,13 @@ const SEED_EDGES: &[Field] = &[
         .req(),
 ];
 
+/// A seed divides its edges by a count or by an element size.
+const DIVIDE_BY: &str = "Divide by";
+
 pub const SEED_EDGE: &[Field] = &[
     rows("edges", "Edges", SEED_EDGES).help("The design edges to seed: click them in the view.").req().hint("click the edges in the view"),
-    int("count", "Count", 1, 100_000).help("Number of elements along each edge.").hint("or an element size"),
-    positive("size", "Element size", D::Length).help("Element length along the edge, instead of a count.").hint("or a count"),
+    int("count", "Count", 1, 100_000).help("Number of elements along each edge.").one_of(DIVIDE_BY),
+    positive("size", "Size", D::Length).help("Element length along the edge, instead of a count.").one_of(DIVIDE_BY),
     group(
         "bias",
         "Bias",
@@ -2923,8 +2926,8 @@ pub const SEED_EDGE: &[Field] = &[
 
 pub const SEED_FACE: &[Field] = &[
     face_rows("faces", "Faces").help("Faces whose edges to seed: click them in the view.").req().hint("click the faces in the view"),
-    int("count", "Count", 1, 100_000).help("Number of elements along each edge of the faces.").hint("or an element size"),
-    positive("size", "Element size", D::Length).help("Element length along each edge, instead of a count.").hint("or a count"),
+    int("count", "Count", 1, 100_000).help("Number of elements along each edge of the faces.").one_of(DIVIDE_BY),
+    positive("size", "Size", D::Length).help("Element length along each edge, instead of a count.").one_of(DIVIDE_BY),
     group(
         "bias",
         "Bias",
@@ -3010,8 +3013,8 @@ pub const EXPORT_STEP: &[Field] =
 
 pub const OPEN_DESIGN: &[Field] = &[
     path("path", "Design", false).help("The SolidCraft, STEP or IGES file to open.").req(),
-    choice("model", "Model", &[("keep", "Keep the current model"), ("new", "Start a new model")])
-        .help("Keep the current model with the new geometry, or start a new one.")
+    choice("model", "Model", &[("keep", "Keep"), ("new", "New")])
+        .help("Keep: the current model takes the new geometry. New: start a new model.")
         .def("\"keep\""),
 ];
 const POINT: Dim = D::Length;
@@ -3508,22 +3511,14 @@ pub const ASSEMBLY_INSTANCE: &[Field] = &[
     flag("include_suppressed", "Include suppressed").help("Include suppressed pattern copies and suppressed parts.").def("true"),
 ];
 pub const ASSEMBLY_INSTANCE_RENAME: &[Field] = &[
-    reference("instance", "Instance", C::Instance)
-        .help("The instance to rename, by id, hierarchical path or unique display name.")
-        .hint("or give Component below"),
-    text("component", "Component")
-        .help("Rename this component on every instance placed from it instead of one instance.")
-        .hint("optional when Instance is set"),
+    reference("instance", "Instance", C::Instance).help("The instance to rename, by id, hierarchical path or unique display name.").one_of("Rename"),
+    text("component", "Component").help("Rename this component on every instance placed from it instead of one instance.").one_of("Rename"),
     text("to", "New name").help("The new name; another instance (or component) must not already have it.").req(),
 ];
 pub const ASSEMBLY_INSTANCE_SET: &[Field] = &[
     NAME,
-    reference("instance", "Instance", C::Instance)
-        .help("An instance by id, hierarchical path or unique display name.")
-        .hint("or choose Component below"),
-    text("component", "Component")
-        .help("Create the set from every active instance of this component instead of one instance.")
-        .hint("optional when Instance is set"),
+    reference("instance", "Instance", C::Instance).help("An instance by id, hierarchical path or unique display name.").one_of("Set of"),
+    text("component", "Component").help("Create the set from every active instance of this component instead of one instance.").one_of("Set of"),
     flag("include_children", "Include sub-assembly parts").help("Include bodies of child instances when Instance names a sub-assembly.").def("true"),
     flag("include_hidden", "Include hidden instances").help("Include instances marked hidden in the design.").def("false"),
 ];
