@@ -412,7 +412,7 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
         return Err(EngineError::invalid(key, "holds an extrusion's layers: give \"method\": \"extrude\""));
     }
     let names = targets(s, p)?;
-    let (p, joint) = one_size(s, p, &names)?;
+    let (p, joint) = one_size(s, p, &names, DEFAULT_RELATIVE_SIZE)?;
     let p = &p;
     let size = number(p, "size")?;
     let bodies = held(s, p, inputs(s, p)?)?;
@@ -460,10 +460,10 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
 
 /// Several bodies meshed in one run take one size and one tessellation tolerance from their joint
 /// bounding-box diagonal, so the faces they share are divided alike and their meshes can join:
-/// `p` with `size` (the one given or the global size, else [`DEFAULT_RELATIVE_SIZE`] of the
-/// diagonal) and `tolerance` (else [`DEFAULT_RELATIVE_TOLERANCE`] of it), and the diagonal. One
-/// body keeps its own defaults (`None`).
-fn one_size(s: &Session, p: &Value, names: &[String]) -> Result<(Value, Option<f64>)> {
+/// `p` with `size` (the one given or the global size, else `relative_size` of the diagonal) and
+/// `tolerance` (else [`DEFAULT_RELATIVE_TOLERANCE`] of it), and the diagonal. One body keeps its
+/// own defaults (`None`).
+pub(super) fn one_size(s: &Session, p: &Value, names: &[String], relative_size: f64) -> Result<(Value, Option<f64>)> {
     if names.len() < 2 {
         return Ok((p.clone(), None));
     }
@@ -472,7 +472,7 @@ fn one_size(s: &Session, p: &Value, names: &[String]) -> Result<(Value, Option<f
     let diagonal = super::sizes::joint_diagonal(shapes)?;
     let mut out = p.clone();
     if let Some(o) = out.as_object_mut() {
-        for (key, relative) in [("size", DEFAULT_RELATIVE_SIZE), ("tolerance", DEFAULT_RELATIVE_TOLERANCE)] {
+        for (key, relative) in [("size", relative_size), ("tolerance", DEFAULT_RELATIVE_TOLERANCE)] {
             if p.get(key).is_none_or(Value::is_null) {
                 o.insert(key.into(), json!(relative * diagonal));
             }
@@ -484,7 +484,7 @@ fn one_size(s: &Session, p: &Value, names: &[String]) -> Result<(Value, Option<f
 /// Join the meshes of the bodies `names` (in `model`, meshed at the tolerance `p` gives) where
 /// their faces touch ([`super::cells::interfaces`]): the interfaces, each merged or not
 /// conforming, and a warning per pair of bodies whose touching faces do not match.
-fn join_bodies(s: &Session, model: &mut Model, p: &Value, names: &[String], diagonal: f64) -> Result<(Vec<Value>, Vec<String>)> {
+pub(super) fn join_bodies(s: &Session, model: &mut Model, p: &Value, names: &[String], diagonal: f64) -> Result<(Vec<Value>, Vec<String>)> {
     use super::cells::interfaces::{COINCIDENT, contact_meetings, merge_matching};
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let shapes = names.iter().map(|n| design.body(n).ok_or_else(|| no_body(s, n))).collect::<Result<Vec<&Shape>>>()?;
