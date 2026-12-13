@@ -12,8 +12,9 @@
 //! [`crate::quad::transfinite_grid`]), its interior nodes on the face (its exact surface when
 //! known).
 //!
-//! **Submapped.** A planar face bounded by one loop whose corners all turn by right angles in
-//! one frame (an L, T, C or U in plan, six corners or more) is cut by the lines through its
+//! **Submapped.** A planar face whose loops' corners all turn by right angles in one frame (an L,
+//! T, C or U in plan, six corners or more, or an outline with right-angled holes) is cut by the
+//! lines through its
 //! corners into rectangles, each mapped, as submapping does (M. Whiteley, D. White, S. Benzley,
 //! T. Blacker, *Two and three-quarter dimensional meshing facilitators*, Engineering with
 //! Computers 12:144–154, 1996: corners classed by their angle, the sides running in the i and j
@@ -22,6 +23,15 @@
 //! points that spans one interval of the lines takes the largest count of the segments spanning
 //! the same interval, as the mapped sides do. The face is then the lattice of the lines and those
 //! counts inside its loop: a tensor grid, structured across the whole face.
+//!
+//! **O-grid.** A planar face with four corners round one hole without corners (a plate with a
+//! round hole) is cut from each corner towards the hole's centre into four four-sided blocks,
+//! each between a side, the arc of the hole facing it and two cuts: the cuts from convex corners
+//! of medial-axis subdivision (Tam and Armstrong, *2D finite element mesh generation by medial
+//! axis subdivision*, Advances in Engineering Software 13(5–6):313–324, 1991), as the hex
+//! cross-section decomposition cuts round a hole ([`crate::hex`]). A held node goes where each
+//! cut meets the hole, each arc takes its side's count (the larger of the two), every cut the
+//! count of its mean length at the element size, and each block is a transfinite grid.
 //!
 //! Every curve along a mapped or submapped face's sides has its nodes spaced evenly by arc length
 //! between the corners and virtual vertices on it (a move that would fold a triangle is not made).
@@ -60,19 +70,20 @@ impl Sided {
     }
 }
 
-/// A planar face bounded by one loop whose sides run along two directions at right angles: its
-/// loop, frame and lattice lines.
+/// A planar face whose loops' sides all run along two directions at right angles: its loops,
+/// frame and lattice lines.
 pub(super) struct Rectilinear {
     pub face: u32,
-    /// The boundary loop with the face on its left, from its first corner.
-    cycle: Vec<u32>,
+    /// The boundary loops (the outline and any holes) with the face on their left, each from its
+    /// first corner.
+    cycles: Vec<Vec<u32>>,
     origin: P,
     eu: P,
     ev: P,
     /// The face normal on the triangles' side.
     n: P,
-    /// The corners' coordinates (u, v), in the loop's order.
-    corners: Vec<(f64, f64)>,
+    /// Per loop, its corners' coordinates (u, v), in the loop's order.
+    corners: Vec<Vec<(f64, f64)>>,
     /// The lattice lines: the corners' u and v coordinates, ascending, each once.
     us: Vec<f64>,
     vs: Vec<f64>,
@@ -89,18 +100,40 @@ impl Rectilinear {
         add(self.origin, add(scale(self.eu, u), scale(self.ev, v)))
     }
 
-    /// Whether (u, v) is inside the loop's polygon (even–odd; never asked on a line).
+    /// Whether (u, v) is inside the face: inside its outline and out of its holes (even–odd over
+    /// every loop's polygon; never asked on a line).
     fn inside(&self, u: f64, v: f64) -> bool {
-        let n = self.corners.len();
         let mut inside = false;
-        for i in 0..n {
-            let ((u0, v0), (u1, v1)) = (self.corners[i], self.corners[(i + 1) % n]);
-            if (v0 > v) != (v1 > v) && u < u0 + (v - v0) * (u1 - u0) / (v1 - v0) {
-                inside = !inside;
+        for corners in &self.corners {
+            let n = corners.len();
+            for i in 0..n {
+                let ((u0, v0), (u1, v1)) = (corners[i], corners[(i + 1) % n]);
+                if (v0 > v) != (v1 > v) && u < u0 + (v - v0) * (u1 - u0) / (v1 - v0) {
+                    inside = !inside;
+                }
             }
         }
         inside
     }
+}
+
+/// A planar face with four corners round one smooth hole: an O-grid of four mapped blocks, each
+/// between a side, the arc of the hole facing it and the two cuts from the side's corners
+/// towards the hole's centre.
+pub(super) struct Ringed {
+    pub face: u32,
+    /// The outline's sides, each from its corner to the next (in the loop's order).
+    sides: [Vec<u32>; 4],
+    /// The hole's arcs: arc `k` (facing side `k`) from the held node on the cut of corner
+    /// `k + 1` to that on the cut of corner `k`, in the hole loop's order.
+    arcs: [Vec<u32>; 4],
+}
+
+/// The faces [`Work::plan_faces`] meshes as grids.
+pub(super) struct Plans {
+    pub sided: Vec<Sided>,
+    pub rects: Vec<Rectilinear>,
+    pub rings: Vec<Ringed>,
 }
 
 /// The values of `xs` sorted, those within `tol` of the one before left out.
@@ -142,9 +175,10 @@ impl Work<'_> {
         self.face_triangles(only).into_iter().filter_map(|(f, tris)| self.sided(f, &tris, cos_corner)).collect()
     }
 
-    /// The boundary loop of the triangles `tris` of one face, with the face on its left, when
-    /// they form a disk.
-    fn boundary_cycle(&self, tris: &[usize]) -> Option<Vec<u32>> {
+    /// The boundary loops of the triangles `tris` of one face, with the face on their left, when
+    /// they form a disk with holes (one loop per hole besides the outline) and no curve runs
+    /// inside them.
+    fn boundary_loops(&self, tris: &[usize]) -> Option<Vec<Vec<u32>>> {
         // Each edge of the face's triangles: its uses and its direction in the last one.
         let mut uses: BTreeMap<(u32, u32), (usize, (u32, u32))> = BTreeMap::new();
         let mut vertices: BTreeSet<u32> = BTreeSet::new();
@@ -158,8 +192,7 @@ impl Work<'_> {
                 e.1 = (u, v);
             }
         }
-        // A disk: one boundary loop and Euler characteristic 1.
-        if vertices.len() + tris.len() != uses.len() + 1 || uses.values().any(|e| e.0 > 2) {
+        if uses.values().any(|e| e.0 > 2) {
             return None;
         }
         let mut next: BTreeMap<u32, u32> = BTreeMap::new();
@@ -168,17 +201,39 @@ impl Work<'_> {
                 return None;
             }
         }
-        let (&start, _) = next.iter().next()?;
-        let mut cycle = vec![start];
-        let mut v = start;
-        for _ in 0..next.len() {
-            v = *next.get(&v)?;
-            if v == start {
-                break;
+        // The loops, each from its smallest vertex.
+        let mut loops: Vec<Vec<u32>> = Vec::new();
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        for &start in next.keys() {
+            if seen.contains(&start) {
+                continue;
             }
-            cycle.push(v);
+            let mut cycle = vec![start];
+            seen.insert(start);
+            let mut v = start;
+            for _ in 0..next.len() {
+                v = *next.get(&v)?;
+                if v == start {
+                    break;
+                }
+                if !seen.insert(v) {
+                    return None;
+                }
+                cycle.push(v);
+            }
+            if v != start {
+                return None;
+            }
+            loops.push(cycle);
         }
-        (v == start && cycle.len() == next.len()).then_some(cycle)
+        // A curve inside the face (a free edge imprinted on it, which another face stands on)
+        // has its nodes on no loop: a grid over the loops would drop it.
+        let on_loops: BTreeSet<u32> = loops.iter().flatten().copied().collect();
+        if vertices.iter().any(|v| !matches!(self.place_of(*v), Place::Face(_)) && !on_loops.contains(v)) {
+            return None;
+        }
+        // A disk with a hole per loop past the first: Euler characteristic 2 − loops.
+        (vertices.len() + tris.len() + loops.len() == uses.len() + 2).then_some(loops)
     }
 
     /// The positions in `cycle` of its corners: corner vertices where the loop turns by more
@@ -197,9 +252,10 @@ impl Work<'_> {
 
     /// Face `f` (its triangles `tris`) as a [`Sided`], when it is a disk with four corners.
     fn sided(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<Sided> {
-        let cycle = self.boundary_cycle(tris)?;
+        let loops = self.boundary_loops(tris)?;
+        let [cycle] = loops.as_slice() else { return None };
         let n = cycle.len();
-        let corners = self.turning(&cycle, cos_corner);
+        let corners = self.turning(cycle, cos_corner);
         let [c0, c1, c2, c3] = corners.as_slice() else { return None };
         let side = |from: usize, to: usize| -> Vec<u32> {
             let len = (to + n - from) % n;
@@ -208,21 +264,22 @@ impl Work<'_> {
         Some(Sided { face: f, sides: [side(*c0, *c1), side(*c1, *c2), side(*c2, *c3), side(*c3, *c0)] })
     }
 
-    /// Face `f` (its triangles `tris`) as a [`Rectilinear`], when it is a planar disk with six
-    /// corners or more whose sides run along two directions at right angles.
+    /// Face `f` (its triangles `tris`) as a [`Rectilinear`], when it is planar and every loop
+    /// of it (four corners or more each) has its sides along two directions at right angles:
+    /// one loop of six corners or more, or an outline with holes.
     fn rectilinear(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<Rectilinear> {
         if !matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. })) {
             return None;
         }
-        let cycle = self.boundary_cycle(tris)?;
-        let turning = self.turning(&cycle, cos_corner);
-        if turning.len() < 6 {
+        let loops = self.boundary_loops(tris)?;
+        let turning: Vec<Vec<usize>> = loops.iter().map(|c| self.turning(c, cos_corner)).collect();
+        if turning.iter().any(|t| t.len() < 4) || (loops.len() == 1 && turning.iter().all(|t| t.len() < 6)) {
             return None;
         }
         let normal = tris.iter().filter_map(|&t| self.tris.get(t)).fold([0.0; 3], |s, t| add(s, self.tri_normal(t)));
-        let (&first, &second) = (turning.first()?, turning.get(1)?);
-        let origin = self.pt(*cycle.get(first)?);
-        let along = sub(self.pt(*cycle.get(second)?), origin);
+        let (first_loop, first_turns) = (loops.first()?, turning.first()?);
+        let origin = self.pt(*first_loop.get(*first_turns.first()?)?);
+        let along = sub(self.pt(*first_loop.get(*first_turns.get(1)?)?), origin);
         let (ln, la) = (norm(normal), norm(along));
         if !(ln > 0.0 && la > 0.0) {
             return None;
@@ -231,28 +288,32 @@ impl Work<'_> {
         let eu = scale(along, 1.0 / la);
         let ev = cross(n, eu);
         let tol = LATTICE_MATCH * self.size;
-        let mut r = Rectilinear { face: f, cycle: Vec::new(), origin, eu, ev, n, corners: Vec::new(), us: Vec::new(), vs: Vec::new(), tol };
-        r.corners = turning.iter().filter_map(|&i| cycle.get(i)).map(|&v| r.uv(self.pt(v))).collect();
-        // Each side runs along u or along v, and every node of it lies on that line.
-        let k = turning.len();
-        for s in 0..k {
-            let ((u0, v0), (u1, v1)) = (r.corners[s], r.corners[(s + 1) % k]);
-            let along_u = (v1 - v0).abs() <= tol;
-            if along_u == ((u1 - u0).abs() <= tol) {
-                return None;
-            }
-            let (from, to) = (turning[s], turning[(s + 1) % k]);
-            let len = (to + cycle.len() - from) % cycle.len();
-            for j in 0..=len {
-                let (u, v) = r.uv(self.pt(*cycle.get((from + j) % cycle.len())?));
-                if (along_u && (v - v0).abs() > tol) || (!along_u && (u - u0).abs() > tol) {
+        let mut r = Rectilinear { face: f, cycles: Vec::new(), origin, eu, ev, n, corners: Vec::new(), us: Vec::new(), vs: Vec::new(), tol };
+        for (cycle, turns) in loops.iter().zip(&turning) {
+            let corners: Vec<(f64, f64)> = turns.iter().filter_map(|&i| cycle.get(i)).map(|&v| r.uv(self.pt(v))).collect();
+            // Each side runs along u or along v, and every node of it lies on that line.
+            let k = turns.len();
+            for s in 0..k {
+                let ((u0, v0), (u1, v1)) = (*corners.get(s)?, *corners.get((s + 1) % k)?);
+                let along_u = (v1 - v0).abs() <= tol;
+                if along_u == ((u1 - u0).abs() <= tol) {
                     return None;
                 }
+                let (from, to) = (*turns.get(s)?, *turns.get((s + 1) % k)?);
+                let len = (to + cycle.len() - from) % cycle.len();
+                for j in 0..=len {
+                    let (u, v) = r.uv(self.pt(*cycle.get((from + j) % cycle.len())?));
+                    if (along_u && (v - v0).abs() > tol) || (!along_u && (u - u0).abs() > tol) {
+                        return None;
+                    }
+                }
             }
+            let first = *turns.first()?;
+            r.cycles.push(cycle.get(first..).into_iter().flatten().chain(cycle.get(..first).into_iter().flatten()).copied().collect());
+            r.corners.push(corners);
         }
-        r.us = lines(r.corners.iter().map(|c| c.0).collect(), tol);
-        r.vs = lines(r.corners.iter().map(|c| c.1).collect(), tol);
-        r.cycle = cycle.get(first..).into_iter().flatten().chain(cycle.get(..first).into_iter().flatten()).copied().collect();
+        r.us = lines(r.corners.iter().flatten().map(|c| c.0).collect(), tol);
+        r.vs = lines(r.corners.iter().flatten().map(|c| c.1).collect(), tol);
         Some(r)
     }
 
@@ -270,37 +331,39 @@ impl Work<'_> {
     /// `None` when one spans other than one interval.
     fn segments(&self, r: &Rectilinear) -> Option<Vec<(bool, usize, Vec<u32>)>> {
         // Breaks: the corners, and the nodes on a lattice line across the side they are on.
-        let n = r.cycle.len();
         let mut out = Vec::new();
-        let mut run: Vec<u32> = Vec::new();
-        let mut axis: Option<bool> = None;
-        for i in 0..=n {
-            let v = *r.cycle.get(i % n)?;
-            let (pu, pv) = r.uv(self.pt(v));
-            if let Some(&last) = run.last() {
-                let (_, lv) = r.uv(self.pt(last));
-                let along_u = (pv - lv).abs() <= r.tol;
-                if axis.is_some_and(|a| a != along_u) {
-                    return None;
-                }
-                axis = Some(along_u);
-                run.push(v);
-                let on_line = if along_u { line_of(&r.us, pu, r.tol) } else { line_of(&r.vs, pv, r.tol) };
-                if on_line.is_some() {
-                    // The interval the run spans: between two consecutive lines.
-                    let (Some(&a), Some(&b)) = (run.first(), run.last()) else { return None };
-                    let (a, b) = (r.uv(self.pt(a)), r.uv(self.pt(b)));
-                    let (x0, x1, ls) = if along_u { (a.0, b.0, &r.us) } else { (a.1, b.1, &r.vs) };
-                    let (lo, hi) = (line_of(ls, x0.min(x1), r.tol)?, line_of(ls, x0.max(x1), r.tol)?);
-                    if hi != lo + 1 {
+        for cycle in &r.cycles {
+            let n = cycle.len();
+            let mut run: Vec<u32> = Vec::new();
+            let mut axis: Option<bool> = None;
+            for i in 0..=n {
+                let v = *cycle.get(i % n)?;
+                let (pu, pv) = r.uv(self.pt(v));
+                if let Some(&last) = run.last() {
+                    let (_, lv) = r.uv(self.pt(last));
+                    let along_u = (pv - lv).abs() <= r.tol;
+                    if axis.is_some_and(|a| a != along_u) {
                         return None;
                     }
-                    out.push((along_u, lo, std::mem::take(&mut run)));
+                    axis = Some(along_u);
                     run.push(v);
-                    axis = None;
+                    let on_line = if along_u { line_of(&r.us, pu, r.tol) } else { line_of(&r.vs, pv, r.tol) };
+                    if on_line.is_some() {
+                        // The interval the run spans: between two consecutive lines.
+                        let (Some(&a), Some(&b)) = (run.first(), run.last()) else { return None };
+                        let (a, b) = (r.uv(self.pt(a)), r.uv(self.pt(b)));
+                        let (x0, x1, ls) = if along_u { (a.0, b.0, &r.us) } else { (a.1, b.1, &r.vs) };
+                        let (lo, hi) = (line_of(ls, x0.min(x1), r.tol)?, line_of(ls, x0.max(x1), r.tol)?);
+                        if hi != lo + 1 {
+                            return None;
+                        }
+                        out.push((along_u, lo, std::mem::take(&mut run)));
+                        run.push(v);
+                        axis = None;
+                    }
+                } else {
+                    run.push(v);
                 }
-            } else {
-                run.push(v);
             }
         }
         Some(out)
@@ -310,28 +373,31 @@ impl Work<'_> {
     /// there, else the side's edge split at that point. `false` where a split would fold a
     /// triangle.
     fn add_virtual(&mut self, r: &Rectilinear) -> Result<bool> {
-        let n = r.cycle.len();
-        for i in 0..n {
-            let (Some(&a), Some(&b)) = (r.cycle.get(i), r.cycle.get((i + 1) % n)) else { continue };
-            let (pa, pb) = (self.pt(a), self.pt(b));
-            let ((ua, va), (ub, vb)) = (r.uv(pa), r.uv(pb));
-            let along_u = (vb - va).abs() <= r.tol;
-            let (x0, x1, ls) = if along_u { (ua, ub, &r.us) } else { (va, vb, &r.vs) };
-            // The lines crossing the edge, from `a` on, each split off in turn.
-            let mut ts: Vec<f64> = ls.iter().filter(|&&l| l > x0.min(x1) + r.tol && l < x0.max(x1) - r.tol).map(|&l| (l - x0) / (x1 - x0)).collect();
-            ts.sort_by(f64::total_cmp);
-            let mut from = a;
-            for t in ts {
-                match self.split_at(from, b, add(pa, scale(sub(pb, pa), t)))? {
-                    Some(mv) => from = mv,
-                    None => return Ok(false),
+        for cycle in &r.cycles {
+            let n = cycle.len();
+            for i in 0..n {
+                let (Some(&a), Some(&b)) = (cycle.get(i), cycle.get((i + 1) % n)) else { continue };
+                let (pa, pb) = (self.pt(a), self.pt(b));
+                let ((ua, va), (ub, vb)) = (r.uv(pa), r.uv(pb));
+                let along_u = (vb - va).abs() <= r.tol;
+                let (x0, x1, ls) = if along_u { (ua, ub, &r.us) } else { (va, vb, &r.vs) };
+                // The lines crossing the edge, from `a` on, each split off in turn.
+                let mut ts: Vec<f64> =
+                    ls.iter().filter(|&&l| l > x0.min(x1) + r.tol && l < x0.max(x1) - r.tol).map(|&l| (l - x0) / (x1 - x0)).collect();
+                ts.sort_by(f64::total_cmp);
+                let mut from = a;
+                for t in ts {
+                    match self.split_at(from, b, add(pa, scale(sub(pb, pa), t)))? {
+                        Some(mv) => from = mv,
+                        None => return Ok(false),
+                    }
                 }
-            }
-            for v in [a, b] {
-                let (u, w) = r.uv(self.pt(v));
-                let x = if along_u { u } else { w };
-                if line_of(ls, x, r.tol).is_some() {
-                    self.hold(v);
+                for v in [a, b] {
+                    let (u, w) = r.uv(self.pt(v));
+                    let x = if along_u { u } else { w };
+                    if line_of(ls, x, r.tol).is_some() {
+                        self.hold(v);
+                    }
                 }
             }
         }
@@ -389,7 +455,7 @@ impl Work<'_> {
 
     /// The faces to map and to submap, their sides' counts made equal and their curves' nodes
     /// spaced evenly.
-    pub(super) fn plan_faces(&mut self, corner_angle: f64) -> Result<(Vec<Sided>, Vec<Rectilinear>)> {
+    pub(super) fn plan_faces(&mut self, corner_angle: f64) -> Result<Plans> {
         let cos_corner = libm::cos(corner_angle.to_radians());
         let mut sided = self.four_sided(cos_corner, None);
         let mapped: BTreeSet<u32> = sided.iter().map(|s| s.face).collect();
@@ -404,10 +470,21 @@ impl Work<'_> {
                 submapped.insert(r.face);
             }
         }
-        if !submapped.is_empty() {
+        // Held nodes where the cuts of an O-grid meet its hole.
+        let mut ringed: BTreeSet<u32> = BTreeSet::new();
+        for (f, tris) in self.face_triangles(None) {
+            if mapped.contains(&f) || submapped.contains(&f) || self.hole_parts(f, &tris, cos_corner).is_none() {
+                continue;
+            }
+            if self.ring_virtual(f, cos_corner)? {
+                ringed.insert(f);
+            }
+        }
+        if !submapped.is_empty() || !ringed.is_empty() {
             sided = self.four_sided(cos_corner, Some(&mapped));
         }
         let mut rects = self.rectilinear_faces(cos_corner, Some(&submapped), &mapped);
+        let mut rings = self.ringed_faces(cos_corner, &ringed);
         for _ in 0..MAX_SUBPASSES {
             // The shorter of each unequal pair of sides, and of the segments spanning one
             // interval: its longest edges, as many as it lacks.
@@ -422,6 +499,11 @@ impl Work<'_> {
             for g in &groups {
                 let most = g.iter().map(Vec::len).max().unwrap_or(0);
                 short.extend(g.iter().map(|seg| (seg.as_slice(), most - seg.len())));
+            }
+            for r in &rings {
+                for (a, b) in r.sides.iter().zip(&r.arcs) {
+                    short.push((if a.len() < b.len() { a } else { b }, a.len().abs_diff(b.len())));
+                }
             }
             let mut wanted: BTreeSet<(u32, u32)> = BTreeSet::new();
             for (chain, lack) in short {
@@ -439,7 +521,9 @@ impl Work<'_> {
             self.split_apart(&edges, picked.into_iter())?;
             sided = self.four_sided(cos_corner, Some(&mapped));
             rects = self.rectilinear_faces(cos_corner, Some(&submapped), &mapped);
+            rings = self.ringed_faces(cos_corner, &ringed);
         }
+        rings.retain(|r| r.sides.iter().zip(&r.arcs).all(|(a, b)| a.len() == b.len()));
         sided.retain(Sided::balanced);
         // Every interval's segments of the same count.
         rects.retain(|r| {
@@ -447,8 +531,237 @@ impl Work<'_> {
         });
         let mut chains: Vec<Vec<u32>> = sided.iter().flat_map(|s| s.sides.iter().cloned()).collect();
         chains.extend(rects.iter().filter_map(|r| self.segments(r)).flatten().map(|(_, _, seg)| seg));
+        chains.extend(rings.iter().flat_map(|r| r.sides.iter().chain(&r.arcs).cloned()));
         self.space_curves(&chains);
-        Ok((sided, rects))
+        Ok(Plans { sided, rects, rings })
+    }
+
+    /// Face `f`'s outline (from its first corner) with its four corners' positions in it, its
+    /// hole loop, the hole's centre and the face normal, when `f` is planar with an outline of
+    /// four corners round one hole with none.
+    fn hole_parts(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<(Vec<u32>, [usize; 4], Vec<u32>, P, P)> {
+        if !matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. })) {
+            return None;
+        }
+        let loops = self.boundary_loops(tris)?;
+        let [a, b] = loops.as_slice() else { return None };
+        let (ta, tb) = (self.turning(a, cos_corner), self.turning(b, cos_corner));
+        let (outer, turns, hole) = match (ta.as_slice(), tb.as_slice()) {
+            ([_, _, _, _], []) => (a, ta.clone(), b),
+            ([], [_, _, _, _]) => (b, tb.clone(), a),
+            _ => return None,
+        };
+        let turns: [usize; 4] = turns.try_into().ok()?;
+        let normal = tris.iter().filter_map(|&t| self.tris.get(t)).fold([0.0; 3], |s, t| add(s, self.tri_normal(t)));
+        let ln = norm(normal);
+        let centre = scale(hole.iter().fold([0.0; 3], |s, &v| add(s, self.pt(v))), 1.0 / hole.len().max(1) as f64);
+        (ln > 0.0).then(|| (outer.clone(), turns, hole.clone(), centre, scale(normal, 1.0 / ln)))
+    }
+
+    /// Hold a node of face `f`'s hole on each cut from a corner of its outline to the hole's
+    /// centre: the hole's node there, else its edge split there. `false` where a cut meets no
+    /// edge of the hole or a split would fold a triangle.
+    fn ring_virtual(&mut self, f: u32, cos_corner: f64) -> Result<bool> {
+        for k in 0..4 {
+            let Some(tris) = self.face_triangles(Some(&BTreeSet::from([f]))).remove(&f) else { return Ok(false) };
+            let Some((outer, turns, hole, centre, n)) = self.hole_parts(f, &tris, cos_corner) else { return Ok(false) };
+            let Some(c) = outer.get(turns[k]).map(|&v| self.pt(v)) else { return Ok(false) };
+            // The hole's edge the cut crosses, in the face's plane.
+            let e1 = sub(c, centre);
+            let e2 = cross(n, e1);
+            let flat = |p: P| (dot(sub(p, centre), e1), dot(sub(p, centre), e2));
+            let mut hit: Option<(u32, u32, f64)> = None;
+            for i in 0..hole.len() {
+                let (Some(&a), Some(&b)) = (hole.get(i), hole.get((i + 1) % hole.len())) else { continue };
+                let ((xa, ya), (xb, yb)) = (flat(self.pt(a)), flat(self.pt(b)));
+                // The cut runs along +e1 from the centre: crossing where y changes sign at x > 0.
+                if (ya > 0.0) != (yb > 0.0) {
+                    let t = ya / (ya - yb);
+                    if xa + t * (xb - xa) > 0.0 {
+                        hit = Some((a, b, t));
+                    }
+                }
+            }
+            let Some((a, b, t)) = hit else { return Ok(false) };
+            let (pa, pb) = (self.pt(a), self.pt(b));
+            let p = add(pa, scale(sub(pb, pa), t));
+            let near = LATTICE_MATCH * self.size;
+            if dist(p, pa) <= near {
+                self.hold(a);
+            } else if dist(p, pb) <= near {
+                self.hold(b);
+            } else if self.split_at(a, b, p)?.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The O-grid faces of `faces`: their outline sides and the hole arcs facing them.
+    fn ringed_faces(&self, cos_corner: f64, faces: &BTreeSet<u32>) -> Vec<Ringed> {
+        self.face_triangles(Some(faces)).into_iter().filter_map(|(f, tris)| self.ringed(f, &tris, cos_corner)).collect()
+    }
+
+    /// Face `f` as a [`Ringed`]: its hole holds one node on each corner's cut.
+    fn ringed(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<Ringed> {
+        let (outer, turns, hole, centre, _) = self.hole_parts(f, tris, cos_corner)?;
+        let held: Vec<usize> = (0..hole.len()).filter(|&i| hole.get(i).is_some_and(|&v| self.place_of(v) == Place::Corner)).collect();
+        if held.len() != 4 {
+            return None;
+        }
+        // Each corner's held node: the one nearest its cut.
+        let mut at = [0usize; 4];
+        for k in 0..4 {
+            let c = self.pt(*outer.get(turns[k])?);
+            at[k] = *held.iter().min_by(|&&x, &&y| {
+                let d = |i: usize| hole.get(i).map_or(f64::INFINITY, |&v| dist(self.pt(v), closest_on_segment(self.pt(v), c, centre)));
+                d(x).total_cmp(&d(y)).then(x.cmp(&y))
+            })?;
+        }
+        if at.iter().collect::<BTreeSet<_>>().len() != 4 {
+            return None;
+        }
+        let chain = |cycle: &[u32], from: usize, to: usize| -> Vec<u32> {
+            let n = cycle.len();
+            (0..=(to + n - from) % n).filter_map(|j| cycle.get((from + j) % n).copied()).collect()
+        };
+        let sides = [0, 1, 2, 3].map(|k| chain(&outer, turns[k], turns[(k + 1) % 4]));
+        let arcs = [0, 1, 2, 3].map(|k| chain(&hole, at[(k + 1) % 4], at[k]));
+        // An arc holds no other cut's node.
+        if arcs.iter().any(|a| a.iter().skip(1).take(a.len().saturating_sub(2)).any(|&v| self.place_of(v) == Place::Corner)) {
+            return None;
+        }
+        Some(Ringed { face: f, sides, arcs })
+    }
+
+    /// The O-grid of `r`: four transfinite blocks on its sides, its hole's arcs and the cuts
+    /// between, on the side nodes and their midpoints (made in `mids`, as the split makes them),
+    /// or `None` when a corner of it would not turn left about the face normal.
+    pub(super) fn ring_grid(
+        &mut self,
+        r: &Ringed,
+        curve_of: &BTreeMap<(u32, u32), Option<u32>>,
+        mids: &mut BTreeMap<(u32, u32), u32>,
+    ) -> Result<Option<Grid>> {
+        let f = r.face;
+        let mut finals: Vec<(Vec<u32>, Vec<Option<u32>>)> = Vec::with_capacity(8);
+        for chain in r.sides.iter().chain(&r.arcs) {
+            let (mut nodes, mut halves) = (Vec::new(), Vec::new());
+            for w in chain.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                let m = self.midpoint(a, b, f, curve_of, mids)?;
+                let c = curve_of.get(&(a.min(b), a.max(b))).copied().flatten();
+                nodes.extend([a, m]);
+                halves.extend([c, c]);
+            }
+            if let Some(&last) = chain.last() {
+                nodes.push(last);
+            }
+            finals.push((nodes, halves));
+        }
+        let (sides, arcs) = finals.split_at(4);
+        if sides.iter().zip(arcs).any(|(s, a)| s.0.len() != a.0.len() || s.0.len() < 2) {
+            return Ok(None);
+        }
+        // The cuts: corner k (side k's start) to the held node at arc k's end, all with one count.
+        let corner = |k: usize| sides.get(k).and_then(|s| s.0.first().copied());
+        let held = |k: usize| arcs.get(k).and_then(|a| a.0.last().copied());
+        let mut ends = Vec::with_capacity(4);
+        for k in 0..4 {
+            let (Some(c), Some(h)) = (corner(k), held(k)) else { return Ok(None) };
+            ends.push((c, h));
+        }
+        let mean = ends.iter().map(|&(c, h)| dist(self.pt(c), self.pt(h))).sum::<f64>() / 4.0;
+        // The remesh runs at twice the elements' size.
+        let count = ((2.0 * mean / self.size).round() as usize).max(1);
+        // Cut positions; their inner nodes made once the grid is known to be valid.
+        let cut_pos: Vec<Vec<P>> = ends
+            .iter()
+            .map(|&(c, h)| (0..=count).map(|j| add(self.pt(c), scale(sub(self.pt(h), self.pt(c)), j as f64 / count as f64))).collect())
+            .collect();
+        // Each block: bottom side k, right cut k + 1, top arc k reversed, left cut k.
+        let mut blocks: Vec<(Vec<P>, usize)> = Vec::with_capacity(4);
+        for k in 0..4 {
+            let (Some(side), Some(arc), Some(left), Some(right)) = (sides.get(k), arcs.get(k), cut_pos.get(k), cut_pos.get((k + 1) % 4)) else {
+                return Ok(None);
+            };
+            let bottom: Vec<P> = side.0.iter().map(|&v| self.pt(v)).collect();
+            let top: Vec<P> = arc.0.iter().rev().map(|&v| self.pt(v)).collect();
+            let grid = transfinite_grid(&bottom, right, &top, left)?;
+            let nu = bottom.len() - 1;
+            let mut pos = grid;
+            for j in 1..count {
+                for i in 1..nu {
+                    if let Some(p) = pos.get_mut(j * (nu + 1) + i) {
+                        *p = self.on_geometry(Place::Face(f), *p);
+                    }
+                }
+            }
+            for j in 0..count {
+                for i in 0..nu {
+                    let c =
+                        [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(a, b)| pos.get(b * (nu + 1) + a).copied().unwrap_or([f64::NAN; 3]));
+                    for q in 0..4 {
+                        let Some(n) = self.face_normal_at(f, c[q]) else { return Ok(None) };
+                        if corner_turn_sign(c[(q + 3) % 4], c[q], c[(q + 1) % 4], n)? != Sign::Positive {
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
+            blocks.push((pos, nu));
+        }
+        // The cuts' inner nodes, shared by the blocks on either side.
+        let mut cuts: Vec<Vec<u32>> = Vec::with_capacity(4);
+        for (k, &(c, h)) in ends.iter().enumerate() {
+            let mut ids = vec![c];
+            for j in 1..count {
+                let v = index(self.points.len())?;
+                self.points.push(cut_pos.get(k).and_then(|p| p.get(j)).copied().unwrap_or([f64::NAN; 3]));
+                self.place.push(Place::Face(f));
+                ids.push(v);
+            }
+            ids.push(h);
+            cuts.push(ids);
+        }
+        let mut out = Grid::new();
+        for (k, (pos, nu)) in blocks.into_iter().enumerate() {
+            let (Some(side), Some(arc), Some(left), Some(right)) = (sides.get(k), arcs.get(k), cuts.get(k), cuts.get((k + 1) % 4)) else {
+                return Ok(None);
+            };
+            let top: Vec<u32> = arc.0.iter().rev().copied().collect();
+            let top_halves: Vec<Option<u32>> = arc.1.iter().rev().copied().collect();
+            let mut ids = Vec::with_capacity(pos.len());
+            for j in 0..=count {
+                for i in 0..=nu {
+                    let id = match (i, j) {
+                        (_, 0) => side.0.get(i).copied(),
+                        (_, _) if j == count => top.get(i).copied(),
+                        (0, _) => left.get(j).copied(),
+                        (_, _) if i == nu => right.get(j).copied(),
+                        _ => None,
+                    };
+                    ids.push(match id {
+                        Some(v) => v,
+                        None => {
+                            let v = index(self.points.len())?;
+                            self.points.push(pos.get(j * (nu + 1) + i).copied().unwrap_or([f64::NAN; 3]));
+                            self.place.push(Place::Face(f));
+                            v
+                        }
+                    });
+                }
+            }
+            for j in 0..count {
+                for i in 0..nu {
+                    let q = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(a, b)| ids.get(b * (nu + 1) + a).copied().unwrap_or(0));
+                    let bottom = if j == 0 { side.1.get(i).copied().flatten() } else { None };
+                    let upper = if j + 1 == count { top_halves.get(i).copied().flatten() } else { None };
+                    out.push((q, [bottom, None, upper, None]));
+                }
+            }
+        }
+        Ok(Some(out))
     }
 
     /// The boundary segments of `r` grouped by the interval they span (along u, then along v),
@@ -493,10 +806,14 @@ impl Work<'_> {
             return;
         }
         let Some(curve) = self.curves.get(c as usize) else { return };
-        if curve.closed || curve.points.len() < 2 {
+        if curve.points.len() < 2 {
             return;
         }
-        let poly = curve.points.clone();
+        let closed = curve.closed;
+        let mut poly = curve.points.clone();
+        if closed && let Some(&p0) = poly.first() {
+            poly.push(p0);
+        }
         let mut along = vec![0.0];
         for w in poly.windows(2) {
             along.push(along.last().copied().unwrap_or(0.0) + dist(w[0], w[1]));
@@ -513,16 +830,27 @@ impl Work<'_> {
             }
             best.1
         };
-        let (s0, s1) = (arc(self.pt(first)), arc(self.pt(last)));
+        let (s0, mut s1) = (arc(self.pt(first)), arc(self.pt(last)));
         let m = run.len().saturating_sub(1);
-        if m < 2 || s0 == s1 {
+        let total = along.last().copied().unwrap_or(0.0);
+        if closed {
+            // Round a closed curve the way the run goes: past its second node.
+            let next = run.get(1).map_or(s0, |&v| arc(self.pt(v)));
+            let ahead = (next - s0).rem_euclid(total) < 0.5 * total;
+            let span = if ahead { (s1 - s0).rem_euclid(total) } else { -(s0 - s1).rem_euclid(total) };
+            s1 = s0 + span;
+        }
+        if m < 2 || s0 == s1 || !(total > 0.0) {
             return;
         }
         for (i, &v) in run.iter().enumerate().take(m).skip(1) {
             if self.place_of(v) != Place::Curve(c) {
                 continue;
             }
-            let s = s0 + (s1 - s0) * i as f64 / m as f64;
+            let mut s = s0 + (s1 - s0) * i as f64 / m as f64;
+            if closed {
+                s = s.rem_euclid(total);
+            }
             let k = along.partition_point(|&x| x <= s).clamp(1, poly.len() - 1);
             let (Some(&a), Some(&b), Some(&la), Some(&lb)) = (poly.get(k - 1), poly.get(k), along.get(k - 1), along.get(k)) else { continue };
             let t = if lb > la { ((s - la) / (lb - la)).clamp(0.0, 1.0) } else { 0.0 };
@@ -545,17 +873,19 @@ impl Work<'_> {
         mids: &mut BTreeMap<(u32, u32), u32>,
     ) -> Result<Option<Grid>> {
         let f = r.face;
-        let n = r.cycle.len();
         // The boundary nodes with the midpoints, and the curve of each boundary half edge.
-        let mut nodes: Vec<u32> = Vec::with_capacity(2 * n);
+        let mut nodes: Vec<u32> = Vec::new();
         let mut halves: BTreeMap<(u32, u32), Option<u32>> = BTreeMap::new();
-        for i in 0..n {
-            let (Some(&a), Some(&b)) = (r.cycle.get(i), r.cycle.get((i + 1) % n)) else { return Ok(None) };
-            let m = self.midpoint(a, b, f, curve_of, mids)?;
-            let c = curve_of.get(&(a.min(b), a.max(b))).copied().flatten();
-            nodes.extend([a, m]);
-            halves.insert((a.min(m), a.max(m)), c);
-            halves.insert((m.min(b), m.max(b)), c);
+        for cycle in &r.cycles {
+            let n = cycle.len();
+            for i in 0..n {
+                let (Some(&a), Some(&b)) = (cycle.get(i), cycle.get((i + 1) % n)) else { return Ok(None) };
+                let m = self.midpoint(a, b, f, curve_of, mids)?;
+                let c = curve_of.get(&(a.min(b), a.max(b))).copied().flatten();
+                nodes.extend([a, m]);
+                halves.insert((a.min(m), a.max(m)), c);
+                halves.insert((m.min(b), m.max(b)), c);
+            }
         }
         // The lattice: every boundary node's coordinates are lines of it.
         let uv: Vec<(f64, f64)> = nodes.iter().map(|&v| r.uv(self.pt(v))).collect();

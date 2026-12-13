@@ -189,6 +189,8 @@ pub struct ShellReport {
     /// Quadrilateral meshes: faces meshed as mapped grids, and as submapped ones ([`mapped`]).
     pub mapped: usize,
     pub submapped: usize,
+    /// Quadrilateral meshes: faces round one hole meshed as O-grids ([`mapped`]).
+    pub o_grids: usize,
     /// Edges with one triangle (free edges) and with more than two (junctions).
     pub free_edges: usize,
     pub junction_edges: usize,
