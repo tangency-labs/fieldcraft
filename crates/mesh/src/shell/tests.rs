@@ -601,8 +601,9 @@ fn a_split_beside_a_curved_edge_keeps_its_quadrilaterals_in_order() {
     assert!((wc + wm - 0.25).abs() < 1e-12);
 }
 
-/// A four-sided plate beside a fine fillet keeps its far, free edge at the size: the fillet's
-/// count would split it far below its length field, so the plate is not a grid that carries it.
+/// A four-sided plate between a fine fillet and a freely meshed face keeps their shared edge at
+/// the size: the fillet's count would split it far below its length field, so the plate is not
+/// a grid that carries the count to the free mesh (which fanned from it).
 #[test]
 fn a_fine_side_does_not_carry_its_count_across_a_grid() {
     let mut s = Soup::default();
@@ -624,6 +625,13 @@ fn a_fine_side_does_not_carry_its_count_across_a_grid() {
             s.tri_face.extend([1, 1]);
         }
     }
+    // A triangle beyond the plate's far edge y = 10, on the plate's top row of nodes.
+    let apex = s.positions.len() as u32;
+    s.positions.push([20.0, 30.0, 0.0]);
+    for i in 0..20u32 {
+        s.triangles.push([5 * 21 + i, 5 * 21 + i + 1, apex]);
+        s.tri_face.push(2);
+    }
     let round = AnalyticSurface::Cylinder { origin: [0.0, 0.0, -1.0], axis: [1.0, 0.0, 0.0], radius: 1.0 };
     let plane = AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] };
     let input = ShellInput {
@@ -631,16 +639,16 @@ fn a_fine_side_does_not_carry_its_count_across_a_grid() {
         triangles: &s.triangles,
         tri_face: &s.tri_face,
         weld_distance: 1e-9,
-        analytic: &[Some(plane), Some(round)],
+        analytic: &[Some(plane), Some(round), Some(plane)],
         imprint_distance: 1e-6,
     };
     let size = 2.0;
     let m = shell_mesh(&input, &ShellOptions { size, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
-    // The free edge's remesh edges are at most 1/(4/5) of the remesh length (twice the size)
-    // each way; the quadrilaterals halve them.
+    // The far edge's remesh edges are at least 4/5 of the remesh length (twice the size); the
+    // quadrilaterals halve them.
     let most = 2 * (40.0 / (COLLAPSE_BELOW * 2.0 * size)).floor() as usize + 1;
-    let far = m.points.iter().filter(|p| (p[1] - 10.0).abs() < 1e-9 && p[2].abs() < 1e-9).count();
-    assert!(far <= most, "{far} nodes on the free edge, at most {most}");
+    let far = m.points.iter().filter(|p| (p[1] - 10.0).abs() < 1e-9 && p[2].abs() < 1e-9 && (0.0..=40.0).contains(&p[0])).count();
+    assert!(far <= most, "{far} nodes on the far edge, at most {most}");
 }
 
 /// The all-quad mesh of `s` at `size`.
