@@ -312,7 +312,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     crate::files::Prompt::Recover => json!("recover"),
                     crate::files::Prompt::Samples => json!("samples"),
                     crate::files::Prompt::Design(p) => json!({"design": p}),
-                    crate::files::Prompt::ReplaceMesh(r) => json!({"replace_mesh": r.question, "warnings": r.warnings}),
+                    crate::files::Prompt::ReplaceMesh(r, _) => json!({"replace_mesh": r.question, "warnings": r.warnings}),
                     crate::files::Prompt::Delete(d) => {
                         json!({"delete": d.question(), "kind": d.kind, "name": d.name, "users": d.users, "allowed": d.allowed(), "deactivate": d.deactivate_label()})
                     }
@@ -585,7 +585,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     app.answer_design(answer);
                     ok(json!({"busy": app.busy()}))
                 }
-                (crate::files::Prompt::ReplaceMesh(_), Some(a @ ("replace" | "cancel"))) => {
+                (crate::files::Prompt::ReplaceMesh(..), Some(a @ ("replace" | "cancel"))) => {
                     app.answer_replace_mesh(a == "replace");
                     ok(json!({"busy": app.busy()}))
                 }

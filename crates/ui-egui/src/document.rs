@@ -215,7 +215,7 @@ impl ModelApp {
         *refused = None;
         // A question about the old document (its unsaved changes, what a deletion or a remesh
         // of its items would do, a design over its model) has nothing left to answer for.
-        if matches!(prompt, Some(Prompt::Unsaved(_) | Prompt::ReplaceMesh(_) | Prompt::Delete(_) | Prompt::Design(_))) {
+        if matches!(prompt, Some(Prompt::Unsaved(_) | Prompt::ReplaceMesh(..) | Prompt::Delete(_) | Prompt::Design(_))) {
             *prompt = None;
             *held = None;
         }
