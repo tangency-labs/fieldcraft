@@ -237,6 +237,8 @@ pub struct Found {
     pub levels: usize,
     /// A one-to-one sweep's linking faces, each four-sided.
     pub linking: usize,
+    /// A one-to-one sweep's path: the centre of each layer's cross-section, source to target.
+    pub path: Vec<P>,
     /// A mapped block's six sides, two per logical direction.
     pub sides: Vec<u32>,
     /// A mapped body bounded by one spherical face.
@@ -273,7 +275,14 @@ pub fn hex_plan(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                 // Linking faces that meet smoothly along the sweep are one side of it.
                 let joined = Brep::composite(surface, faces)?;
                 let ctx = Ctx::new(&joined, &tree, field, opts)?;
-                sweep::find(&ctx).map(|t| t.found(&joined)).map_err(|e| plain(&e))
+                match sweep::find(&ctx) {
+                    Ok(t) => match sweep::path(&ctx, &t) {
+                        Ok(path) => Ok(Found { path, ..t.found(&joined) }),
+                        Err(e @ Error::Model(fieldcraft_model::Error::Cancelled)) => return Err(e),
+                        Err(e) => Err(plain(&e)),
+                    },
+                    Err(e) => Err(plain(&e)),
+                }
             }
             _ if sphere::recognizes(&ctx) => Ok(Found { sphere: true, ..Found::default() }),
             _ => mapped::recognize(&brep)

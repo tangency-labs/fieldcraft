@@ -915,6 +915,7 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
             ("/bodies/*/methods/extrude/grid/length", Dim::Length),
             ("/bodies/*/methods/extrude/grid/layer_size", Dim::Length),
             ("/bodies/*/methods/revolve/axis/point", Dim::Length),
+            ("/bodies/*/methods/sweep/path", Dim::Length),
         ],
     ),
     ("mesh.hex.sweep", MESHED),
