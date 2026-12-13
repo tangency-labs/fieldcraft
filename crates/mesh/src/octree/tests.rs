@@ -385,13 +385,13 @@ fn a_rebuild_is_kept_only_while_it_raises_the_worst_element() {
     assert!(matches!(rebuild_with(vec![poor(0.05), cancelled()]), Err(Error::Model(fieldcraft_model::Error::Cancelled))));
 
     // Without a valid mesh: a failure propagates, a grid over its cap ends the retries, and
-    // retries that never mesh fail with every reason.
+    // retries that never mesh fail once, with the last reason and what to try.
     assert!(matches!(rebuild_with(vec![failed()]), Err(Error::Failed(_))));
     assert!(matches!(rebuild_with(vec![retry(), failed()]), Err(Error::Failed(m)) if m == "the pad layer folds"));
     let e = rebuild_with(vec![retry(), limit()]).unwrap_err().to_string();
-    assert!(e.contains("failed after 2 builds") && e.contains("needs more than 20 grid cells"), "{e}");
+    assert!(e.contains("stopped after 2 tries") && e.contains("needs more than 20 grid cells"), "{e}");
     let e = rebuild_with(vec![retry(), retry(), retry(), retry()]).unwrap_err().to_string();
-    assert!(e.contains("failed after 4 builds") && e.matches("inverted").count() == 4, "{e}");
+    assert!(e.contains("2 elements stay inverted after 4 tries; try a smaller size or Tet") && e.matches("inverted").count() == 1, "{e}");
 }
 
 #[test]

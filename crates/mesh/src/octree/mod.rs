@@ -340,6 +340,8 @@ fn rebuilt(attempts: usize, cap: &dyn Fn(usize) -> usize, build: &mut dyn FnMut(
     let mut retries: Vec<Message> = Vec::new();
     // A valid mesh with poor elements, kept while a rebuild refined there is tried.
     let mut best: Option<Box<OctreeHexMesh>> = None;
+    // Whether the last build failed on its elements (not on the grid cap).
+    let mut on_elements = false;
     for attempt in 0..attempts {
         fieldcraft_model::progress::check()?;
         let cap = cap(attempt);
@@ -348,6 +350,7 @@ fn rebuilt(attempts: usize, cap: &dyn Fn(usize) -> usize, build: &mut dyn FnMut(
             Err(e @ Error::Model(fieldcraft_model::Error::Cancelled)) => return Err(e),
             Err(e) if attempt > 0 && e.is_limit() => {
                 retries.push(message![format!("refining for another build needs more than {cap} grid cells (")].then(e.detail()).then(message![")"]));
+                on_elements = false;
                 break;
             }
             Err(e) if best.is_some() => {
@@ -371,6 +374,7 @@ fn rebuilt(attempts: usize, cap: &dyn Fn(usize) -> usize, build: &mut dyn FnMut(
             Attempt::Retry(r) => {
                 retries.push(r.why);
                 hints.splice(0..0, r.at);
+                on_elements = true;
             }
         }
     }
@@ -378,7 +382,14 @@ fn rebuilt(attempts: usize, cap: &dyn Fn(usize) -> usize, build: &mut dyn FnMut(
     if let Some(b) = best {
         return Ok(kept(b, retries.len(), retries));
     }
-    Err(Error::failed(message![format!("octree hex meshing failed after {} builds: ", retries.len())].then(Message::join(retries, "; "))))
+    // Each build refined where the one before failed, so the last reason is where it stands.
+    let builds = retries.len();
+    let Some(last) = retries.pop() else { return Err(Error::Failed("octree hex meshing made no build".into())) };
+    Err(Error::failed(if on_elements {
+        last.then(message![format!(" after {builds} tries; try a smaller size or Tet (mesh.tet.generate)")])
+    } else {
+        message![format!("octree hex meshing stopped after {builds} tries: ")].then(last)
+    }))
 }
 
 /// The mesh returned after `builds` builds, with why the earlier ones were refined.
@@ -997,7 +1008,7 @@ impl Context<'_> {
         let uncertified = opt.repair_certified(6);
         if !uncertified.is_empty() {
             let at: Vec<P> = uncertified.iter().filter_map(|&e| w.hexes.get(e as usize)).map(|hx| centroid(&opt.points, hx)).collect();
-            let why = format!("{} elements fail the certified validity check", at.len());
+            let why = format!("{} elements came out inverted or flat", at.len());
             return Ok(Attempt::Retry(Retry { at, why: why.into() }));
         }
         w.points = opt.points;
@@ -1127,7 +1138,7 @@ impl Context<'_> {
             checks.push((e as u32 + 1, check));
         }
         if !bad.is_empty() {
-            let why = format!("{} elements fail the certified validity check", bad.len());
+            let why = format!("{} elements came out inverted or flat", bad.len());
             return Ok(Attempt::Retry(Retry { at: bad, why: why.into() }));
         }
         // The volume the mesh's own boundary encloses equals the elements' total exactly when they
