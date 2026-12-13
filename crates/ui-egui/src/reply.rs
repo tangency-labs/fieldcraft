@@ -340,6 +340,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             "model.activity" => activity(ui, t, &reply.value),
             "geometry.bodies" => bodies(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
+            "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
             "model.fluid_region.check" => fluid_check(ui, t, &reply.value),
             "geometry.defeature.propose" => defeature_list(ui, t, &reply.value, app.session.units(), &mut acts),
             "geometry.features" => {
@@ -1134,6 +1135,64 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
 }
 
 /// Any reply: objects as labelled rows, lists of objects as tables, nested parts folded.
+/// Check Duplicates' counts, in this order, with their words; a count the reply adds after
+/// these follows by its key.
+const DUPLICATE_COUNTS: [(&str, &str); 4] =
+    [("coincident", "Coincident nodes"), ("duplicate_elements", "Duplicate elements"), ("cracks", "Crack faces"), ("free_edges", "Free edges")];
+
+/// Check Duplicates' report: every count, zero as 0, the free faces and the tolerance, then
+/// each list found, one finding a line (a coincident pair and how far apart, on one line).
+fn duplicates(ui: &mut egui::Ui, t: &Tokens, v: &Value) {
+    let unit = v.pointer("/units/length").and_then(Value::as_str);
+    let length = |x: f64| match unit {
+        Some(u) => format!("{} {u}", crate::describe::quantity(sig3(x))),
+        None => crate::describe::quantity(sig3(x)),
+    };
+    let counts = v.get("counts").and_then(Value::as_object);
+    let known = |k: &str| DUPLICATE_COUNTS.iter().find(|(key, _)| *key == k).map(|(_, label)| (*label).to_string());
+    let mut keys: Vec<String> = DUPLICATE_COUNTS.iter().map(|(k, _)| (*k).to_string()).collect();
+    keys.extend(counts.into_iter().flat_map(|c| c.keys()).filter(|k| known(k).is_none()).cloned());
+    for key in &keys {
+        let n = counts.and_then(|c| c.get(key)).and_then(Value::as_u64).unwrap_or(0);
+        let label = known(key).unwrap_or_else(|| key.replace('_', " "));
+        kit::row(ui, &label, |ui| kit::text(ui, &n.to_string(), kit::Text::Cell));
+    }
+    if let Some(n) = v.get("free_faces").and_then(Value::as_u64) {
+        kit::row(ui, "Free faces", |ui| kit::text(ui, &n.to_string(), kit::Text::Cell));
+    }
+    if let Some(tol) = v.get("tolerance").and_then(Value::as_f64) {
+        kit::row(ui, "Tolerance", |ui| kit::text(ui, &length(tol), kit::Text::Cell));
+    }
+    let id = egui::Id::unique("fc_duplicates");
+    for key in &keys {
+        let Some(list) = v.get(key.as_str()).and_then(Value::as_array).filter(|l| !l.is_empty()) else { continue };
+        let total = counts.and_then(|c| c.get(key)).and_then(Value::as_u64).unwrap_or(list.len() as u64);
+        let title = format!("{} ({total})", known(key).unwrap_or_else(|| key.replace('_', " ")));
+        kit::section(ui, id.with(key), &title, true, |ui| {
+            for item in list.iter().take(MAX_ROWS) {
+                kit::text(ui, &finding(key, item, &length), kit::Text::Cell);
+            }
+            more(ui, t, list.len());
+        });
+    }
+}
+
+/// One finding of Check Duplicates' list `key` on one line: "3001 and 38, 0 mm apart" (a
+/// coincident pair, the distance in `length`), "12, 13" (labels), "element 7, face 2".
+fn finding(key: &str, item: &Value, length: &dyn Fn(f64) -> String) -> String {
+    match (key, item) {
+        ("coincident", Value::Array(p)) if p.len() == 3 => {
+            let at = |i: usize| p.get(i).and_then(scalar).unwrap_or_default();
+            format!("{} and {}, {} apart", at(0), at(1), length(p.get(2).and_then(Value::as_f64).unwrap_or(0.0)))
+        }
+        (_, Value::Array(labels)) => labels.iter().filter_map(scalar).collect::<Vec<_>>().join(", "),
+        (_, Value::Object(o)) => {
+            o.iter().map(|(k, x)| format!("{} {}", k.replace('_', " "), scalar(x).unwrap_or_default())).collect::<Vec<_>>().join(", ")
+        }
+        (_, other) => scalar(other).unwrap_or_default(),
+    }
+}
+
 fn value(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, v: &Value, depth: usize) {
     match v {
         Value::Object(m) => {
@@ -1420,10 +1479,31 @@ mod tests {
             out.textures_delta.clear();
         }
         let left = |row: &str| solidcraft_ui_registry::rect_of(&format!("dialog:control:{row}")).map(|r| r.left());
-        let first = left("nodes").expect("the nodes row");
-        for row in ["elements", "boundary conditions", "steps"] {
+        let first = left("Nodes").expect("the nodes row");
+        for row in ["Elements", "Boundary conditions", "Steps"] {
             assert_eq!(left(row), Some(first), "{row}'s value starts elsewhere");
         }
+    }
+
+    /// Check Duplicates shows every count, zero as 0, and a coincident pair on one line.
+    #[test]
+    fn duplicates_show_every_count_and_a_pair_a_line() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let value = json!({"tolerance": 5.385e-5, "coincident": [[3001, 38, 0.0]], "duplicate_elements": [], "free_faces": 1432, "cracks": [],
+            "free_edges": [], "counts": {"coincident": 20, "duplicate_elements": 0, "cracks": 0, "free_edges": 0}, "units": {"length": "mm"}});
+        app.reply =
+            Some(Reply { command: "mesh.check.duplicates".into(), label: "Check Duplicates".into(), params: json!({}), value, can_rerun: true });
+        let t = Tokens::get(false);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(&mut app, ui, &t));
+        out.textures_delta.clear();
+        for row in ["Coincident nodes", "Duplicate elements", "Crack faces", "Free edges", "Free faces", "Tolerance"] {
+            assert!(solidcraft_ui_registry::rect_of(&format!("dialog:control:{row}")).is_some(), "{row}");
+        }
+        let mm = |x: f64| format!("{} mm", crate::describe::quantity(sig3(x)));
+        assert_eq!(finding("coincident", &json!([3001, 38, 0.0]), &mm), "3001 and 38, 0 mm apart");
+        assert_eq!(finding("free_edges", &json!([4, 9]), &mm), "4, 9");
+        assert_eq!(finding("cracks", &json!({"element": 7, "face": 2}), &mm), "element 7, face 2");
     }
 
     /// A3-18: "Run again" is the kit's ordinary button, as tall and as rounded as the others,

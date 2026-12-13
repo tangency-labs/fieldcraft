@@ -45,20 +45,25 @@ pub struct Entry {
 
 /// What the event card offers after a command: nothing after a query or a failure, the next
 /// stage (Remesh while the mesh is out of date) after a change, Merge Nodes after a duplicate
-/// check found nodes to join, the quad surface mesh after a midsurface.
+/// check found coincident nodes and no cracks, Remesh after one found cracks (touching parts
+/// meshed apart: merging their nodes cannot join faces that do not match), the quad surface
+/// mesh after a midsurface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Follow {
     Nothing,
     Stage,
     MergeNodes,
+    Remesh,
     SurfaceMesh,
 }
 
 impl Follow {
-    /// What follows `command`'s reply `v`; `changed` when it changed the model.
+    /// What follows `command`'s reply `v`, `changed` when it changed the model.
     pub fn after(command: &str, v: &Value, changed: bool) -> Follow {
         let found = |key: &str| v.pointer(&format!("/counts/{key}")).and_then(Value::as_u64).is_some_and(|n| n > 0);
-        if command == MERGE_CHECK && (found("coincident") || found("cracks")) {
+        if command == MERGE_CHECK && found("cracks") {
+            Follow::Remesh
+        } else if command == MERGE_CHECK && found("coincident") {
             Follow::MergeNodes
         } else if changed && command == MIDSURFACE {
             Follow::SurfaceMesh
@@ -101,6 +106,7 @@ fn next(app: &mut ModelApp) -> Option<Next> {
     match follow {
         Follow::Nothing => None,
         Follow::MergeNodes => Some(Next::Start { command: MERGE, label: crate::command_label(MERGE) }),
+        Follow::Remesh => app.session.last_mesher().is_some().then_some(Next::Remesh),
         Follow::SurfaceMesh => fieldcraft_engine::catalogue::find(QUAD_SURFACE).map(|c| Next::Start { command: c.id, label: c.label }),
         Follow::Stage => {
             let stages = app.setup_stages();
@@ -505,6 +511,8 @@ mod tests {
         assert_eq!(Follow::after(MERGE_CHECK, &found, false), Follow::MergeNodes);
         let clean = json!({"counts": {"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0}});
         assert_eq!(Follow::after(MERGE_CHECK, &clean, false), Follow::Nothing);
+        let cracked = json!({"counts": {"coincident": 20, "cracks": 36, "duplicate_elements": 0, "free_edges": 0}});
+        assert_eq!(Follow::after(MERGE_CHECK, &cracked, false), Follow::Remesh, "cracks are remeshed, not merged");
         assert_eq!(Follow::after(MIDSURFACE, &json!({}), true), Follow::SurfaceMesh);
         assert!(fieldcraft_engine::catalogue::find(QUAD_SURFACE).is_some_and(|c| c.command() == Some("mesh.shell")));
     }
