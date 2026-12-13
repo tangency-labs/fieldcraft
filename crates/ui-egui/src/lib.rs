@@ -716,6 +716,9 @@ pub struct ModelApp {
     pointer_held: bool,
     /// Input injected by the control channel, fed to egui one pointer event per frame.
     pub synthetic: Vec<egui::Event>,
+    /// Passes since the window last laid itself out: a pass of logic alone (a hidden or covered
+    /// window) counts, [`ModelApp::ui`] resets it.
+    pub(crate) passes_undrawn: u32,
     synthetic_mods: egui::Modifiers,
     /// This frame's input holds events the control channel injected: what they click opens no
     /// browser ([`ModelApp::open_link`]).
@@ -928,6 +931,7 @@ impl ModelApp {
             appearance: Default::default(),
             pointer_held: false,
             synthetic: Vec::new(),
+            passes_undrawn: 0,
             synthetic_mods: egui::Modifiers::default(),
             driven: false,
             synthetic_drops: Vec::new(),
@@ -3404,6 +3408,7 @@ impl ModelApp {
     pub fn logic(&mut self, ctx: &egui::Context) {
         let _lang = crate::i18n::scope(&self.prefs.language);
         self.now = ctx.input(|i| i.time);
+        self.passes_undrawn = self.passes_undrawn.saturating_add(1);
         self.apply_appearance(ctx);
         self.drain_control(ctx);
         // A `view.spacemouse.set` (the control channel, the command search) is kept and applied.
@@ -3705,6 +3710,13 @@ impl ModelApp {
         }
     }
 
+    /// Whether the window draws its frames, so injected pointer input reaches its widgets: not
+    /// while minimised or covered, nor when the pass before this one ran without laying it out.
+    pub(crate) fn draws_frames(&self, ctx: &egui::Context) -> bool {
+        let (minimized, occluded) = ctx.input(|i| (i.viewport().minimized, i.viewport().occluded));
+        minimized != Some(true) && occluded != Some(true) && self.passes_undrawn <= 1
+    }
+
     /// Inject synthetic events: one pointer event per frame (egui reads a press and release in
     /// the same frame as a click, but a drag needs frames between its moves), keys up to their
     /// release. First, a press the OS took for a window move or resize is released where it
@@ -3737,6 +3749,7 @@ impl ModelApp {
 
     /// Lay out the whole window.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.passes_undrawn = 0;
         let _lang = crate::i18n::scope(&self.prefs.language);
         // The kit's widgets publish where they are drawn into its registry every frame; last
         // frame's entries go first (the registry's contract), or they pile up for the session.
