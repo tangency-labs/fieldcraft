@@ -731,8 +731,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                             }
                             clear_picks = true;
                         }
-                        if let Some(edit) = clicks.layers {
-                            edit.apply(&mut obj);
+                        if let Some((key, edit)) = clicks.count {
+                            edit.apply(key, &mut obj);
                             rows_changed = true;
                         }
                         if clicks.open_as
