@@ -8,9 +8,8 @@
 //! tolerance starts the next one), so the order is total; a comparison that calls values within
 //! a tolerance equal is not, and a sort may refuse it.
 //!
-//! The tolerance follows what is compared: lengths take the merge tolerance
-//! (`decompose::Settings::tol`), angles `region::ANGLE_TOLERANCE`, division counts a relative
-//! `interval::GOAL_TIE`.
+//! The tolerance follows what is compared: angles `region::ANGLE_TOLERANCE`, division counts a
+//! relative `interval::GOAL_TIE`.
 
 /// The indices of `keys` ordered by key, keys within `tol` of the one before them in that order
 /// forming one group, kept in index order.

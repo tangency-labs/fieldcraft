@@ -149,6 +149,25 @@ fn an_extrusion_preview_counts_the_mesh_it_makes() {
     }
 }
 
+/// An extruded L takes its section from the shell mesher on the curve counts assigned: every
+/// side's count even (each other node a split's midpoint, held), the section all quadrilaterals,
+/// and the mesh the section stacked.
+#[test]
+fn an_extruded_l_takes_its_section_from_the_shell_mesher() {
+    let l = [[0.0, 0.0], [60.0, 0.0], [60.0, 10.0], [10.0, 10.0], [10.0, 60.0], [0.0, 60.0]];
+    let s = prism(&l, 0.0, 30.0);
+    let size = UniformSize(4.0);
+    let opts = HexOptions { method: HexMethod::Extrude, ..HexOptions::default() };
+    let g = hex_extrude_preview(&s, &[], &size, &opts).unwrap();
+    // The nodes on the side y = 0, x 0 to 60.
+    let z0 = g.nodes[0][2];
+    let bottom = g.nodes.iter().filter(|p| p[1].abs() < 1e-9 && (p[2] - z0).abs() < 1e-9).count();
+    assert!(bottom >= 3 && (bottom - 1) % 2 == 0, "{bottom} nodes on the side");
+    let m = hex_mesh(&s, &[], &size, &opts).unwrap();
+    assert_eq!(m.element_count(), g.hexes);
+    assert!(m.report.min_scaled_jacobian > 0.3, "{}", m.report.min_scaled_jacobian);
+}
+
 /// A sweep held to a count of layers makes that many, and its preview counts the mesh it makes.
 #[test]
 fn a_sweep_held_to_its_layers_makes_them() {

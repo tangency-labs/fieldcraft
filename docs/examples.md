@@ -133,9 +133,8 @@ The model of `crank-arm` under the name of its mirror workflow (the sample kept 
 links made with it still open): seen from below, where the pocket is. How the half is cut,
 meshed and mirrored is told under `crank-arm`.
 
-**Look at:** the pocket from below: straight mapped rows along its sides and floor, and at each
-end its corner fillets as three-sided triangle primitives, cut off by the mesher's own blocks;
-the two halves, mirror images across the arm's middle.
+**Look at:** the pocket from below: its sides and floor as the shell mesher lays the
+cross-section out; the two halves, mirror images across the arm's middle.
 
 **Check:** as `crank-arm`.
 
@@ -154,11 +153,10 @@ bore's faces fixed, 1500 N on the pedal hole in the crank's plane, across the ar
 static: about 5 s to open and 7 s to solve.
 
 The mesh needs one datum. A datum plane on the symmetry plane (`Sym`, y = 0) partitions the
-crank (`Half`); `mesh.hex.generate` extrudes the half `CrankArm/a` (hex20 of 3 mm) and cuts its
-cross-section into mappable blocks itself, inside the mesher (nothing is added to the model):
-the half ring round each bore as four-sided blocks, the pocket's R5 corners as three-sided
-triangle primitives, and four-sided blocks along the arm, split where the pocket's fillets meet
-it. Interval assignment gives every block's sides matching counts, with no seeds.
+crank (`Half`); `mesh.hex.generate` extrudes the half `CrankArm/a` (hex20 of 3 mm), its
+cross-section meshed by the quadrilateral shell mesher inside the mesher (nothing is added to
+the model): each region of the cross-section mapped, submapped, O-gridded or paved, on curve
+counts interval assignment shares across the levels, with no seeds.
 `mesh.mirror` reflects the half onto `CrankArm/b`: 8 664 hex20 elements, all valid, scaled
 Jacobian min 0.37 (at the corners where the root arcs meet the bosses 20° off tangent), mean
 0.91. Before the mesher cut blocks itself the same crank took seven partitions and eleven exact

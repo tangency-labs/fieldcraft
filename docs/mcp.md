@@ -185,8 +185,8 @@ and `mesh` (each one's parameters: `list_commands`):
    is a piece of. The partition is part of the model: saving and opening it, or opening the
    design again after an edit, cuts the design again. `inspect_model` lists the cells.
 3. `mesh` with method `hex` on an extruded cell needs no further cuts: its cross-section is cut
-   into mappable blocks inside the mesher (O-grids round holes, triangle primitives at fillets,
-   four-sided blocks), so a symmetric part takes one datum. Or `mesh` with method `hex`, `hex_sweep`, `hex_mapped` or `tet` on one cell (`{"body":
+   meshed inside the mesher by the quadrilateral shell mesher (mapped, submapped, O-gridded or
+   paved regions), so a symmetric part takes one datum. Or `mesh` with method `hex`, `hex_sweep`, `hex_mapped` or `tet` on one cell (`{"body":
    "Part/b"}`), or method `cells` for all cells with a method each (`{"methods": {"Part/a":
    "tet"}, "default": "auto"}`): cells whose faces match on a partition are merged, others are
    tied (the reply lists each interface).

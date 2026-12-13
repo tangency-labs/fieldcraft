@@ -48,7 +48,6 @@
 mod arrangement;
 mod brep;
 mod cells;
-mod decompose;
 mod extrude_to;
 pub(crate) mod geom;
 mod interval;

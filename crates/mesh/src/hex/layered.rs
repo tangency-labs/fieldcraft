@@ -17,16 +17,13 @@
 //! dimensional geometries*, Proc. 7th International Meshing Roundtable, 1998). Which intervals a
 //! region fills is decided by the inside test at its centre ([`super::geom::Inside`]).
 //!
-//! **Blocks.** Regions no structured scheme fits are cut into blocks that fit
-//! ([`super::decompose`]: holes apart, O-grids, cuts from concave corners and fillets), and the
-//! arrangement is laid out again with the cuts, so they are curves like the others.
-//!
 //! **Meshing.** Interval assignment ([`super::interval`]) gives every curve its count so that
-//! every region's scheme fits ([`super::section`]: four-sided regions mapped with opposite sides
-//! equal, three-sided ones the triangle primitive, rings and disks O-grids, the rest even loops
-//! for the free all-quad mesher); each level interval gets its own layer count. Each region's quads are
-//! stacked through its intervals; shared curves and levels share nodes, so the hexahedra
-//! conform. Nodes of curves on analytic walls are projected onto them; in a revolution, the
+//! every region's scheme fits (four-sided regions with opposite sides equal, three-sided ones the
+//! triangle primitive, rings and disks for O-grids, the rest even loops; every curve even for an
+//! all-quadrilateral section); each level interval gets its own layer count. Each region is meshed
+//! by the shell mesher on those curve nodes, held ([`super::section::shell_section`]: its planner
+//! maps, submaps and O-grids where it can and paves the rest). Each region's quads are stacked
+//! through its intervals; shared curves and levels share nodes, so the hexahedra conform. Nodes of curves on analytic walls are projected onto them; in a revolution, the
 //! rotated nodes then lie exactly on every surface of revolution.
 
 use std::collections::HashMap;
@@ -34,7 +31,6 @@ use std::f64::consts::{PI, TAU};
 
 use super::arrangement::{self, Arrangement, Q};
 use super::brep::{Brep, Face};
-use super::decompose;
 use super::geom::{Inside, Surface, add, dist, scale, unit};
 use super::interval::Intervals;
 use super::region::{self, Scheme};
@@ -44,7 +40,7 @@ use crate::message;
 use crate::message::Message;
 use crate::predicates::Sign;
 use crate::seeds::EdgeSeed;
-use crate::size::{SizeField, divide_polyline, edge_divisions};
+use crate::size::{divide_polyline, edge_divisions};
 use crate::vec3::{P, cross, dot, norm, sub};
 use crate::{Error, Result};
 use fieldcraft_model::SeedConstraint;
@@ -443,19 +439,6 @@ impl Setup {
     }
 }
 
-/// A size field on the cross-section plane at sweep coordinate `h`.
-pub(crate) struct PlaneField<'a> {
-    pub field: &'a dyn SizeField,
-    pub frame: Frame,
-    pub h: f64,
-}
-
-impl SizeField for PlaneField<'_> {
-    fn size(&self, p: [f64; 3]) -> f64 {
-        self.field.size(self.frame.point([p[0], p[1]], self.h))
-    }
-}
-
 /// The cross-section of a frame the bodies sweep in: the arrangement (cut into blocks),
 /// the level intervals and which body fills each region in each of them. It does not depend on
 /// the element size, so refinement retries reuse it.
@@ -554,20 +537,9 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
     let ends: Vec<f64> = if frame.periodic() { rest.iter().copied().chain(std::iter::once(first_level + TAU)).collect() } else { rest.to_vec() };
     let intervals: Vec<(f64, f64)> = levels.iter().copied().zip(ends).collect();
     let mut inside = Occupants::new(ctxs, tol);
-    let mut arr = arrangement::build(&vertices, &polylines, tol, coincide)?;
-    let (mut filled, mut used) = occupancy(&arr, frame, &intervals, &mut inside)?;
-    // Cut the filled regions into blocks the structured schemes fit, and lay the arrangement out
-    // again with the cuts.
-    let h_ref = levels.first().copied().unwrap_or(0.0);
-    let plane = PlaneField { field: ctx.field, frame: *frame, h: h_ref };
-    let settings = decompose::Settings { field: &plane, tol, chord: ctx.opts.chordal_tolerance, opts: &ctx.opts.quad };
-    let locked = seeded_curves(ctxs, frame, h_ref, &intervals, setup.h_tol, &arr);
-    let cut_lines = decompose::cuts(&arr, &used, &locked, &settings)?;
-    if !cut_lines.is_empty() {
-        polylines.extend(cut_lines.into_iter().map(|c| (c, decompose::CUT)));
-        arr = arrangement::build(&vertices, &polylines, tol, coincide)?;
-        (filled, used) = occupancy(&arr, frame, &intervals, &mut inside)?;
-    }
+    // The regions as the part divides them: the shell mesher plans each one's blocks itself.
+    let arr = arrangement::build(&vertices, &polylines, tol, coincide)?;
+    let (filled, used) = occupancy(&arr, frame, &intervals, &mut inside)?;
     Ok(Prepared { setup, arr, intervals, filled, used, offsets })
 }
 
@@ -600,7 +572,6 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
     let h_ref = levels.first().copied().unwrap_or(0.0);
     // Interval assignment over the curves of filled regions, and the layer counts.
     let mut ia = Intervals::default();
-    let plane_field = PlaneField { field: ctx.field, frame: *frame, h: h_ref };
     let curve3d = |c: usize| -> Vec<P> {
         arr.curves
             .get(c)
@@ -613,6 +584,7 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
         ia.var(goal * fine, min);
     }
     let schemes = section::schemes(arr, used, &mut ia);
+    section::even_curves(arr, used, &mut ia);
     let seeds = Seeds::of(ctxs, frame, h_ref, intervals, setup.h_tol, &(0..arr.curves.len()).map(curve3d).collect::<Vec<_>>())?;
     for (c, seed) in seeds.curves.iter().enumerate() {
         if let Some((seed, _)) = seed {
@@ -697,8 +669,8 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
         };
         Ok(pts3.iter().map(|p| frame.coords(wall.and_then(|s| s.project(*p)).unwrap_or(*p)).0).collect())
     };
-    let section::Section { nodes: mut nodes2, quads: region_quads, schemes } =
-        section::mesh(arr, used, schemes, &counts, &place, &plane_field, &ctx.opts.quad)?;
+    let section::Section { nodes: nodes2, quads: region_quads, schemes, .. } =
+        section::shell_section(arr, used, schemes, &counts, &place, true, &ctx.opts.quad)?;
     // Layer coordinates.
     let mut heights: Vec<f64> = Vec::new();
     let mut first_layer: Vec<usize> = Vec::with_capacity(intervals.len());
@@ -742,7 +714,8 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
             let [a, b] = e.faces.map(|i| ctx.brep.faces[i].plane);
             matches!((a, b), (Some((_, n)), Some((_, m))) if !parallel(n, m))
         });
-    let improvement = if planar_section && ctx.opts.seeds.is_empty() { section::improve(&mut nodes2, &region_quads)? } else { None };
+    // The shell mesher smooths the section itself.
+    let improvement = None;
     Ok(Layout { nodes2, region_quads, schemes, layers, first_layer, heights, count, planar_section, improvement })
 }
 
@@ -1137,16 +1110,6 @@ fn occupancy(arr: &Arrangement, frame: &Frame, intervals: &[(f64, f64)], inside:
         return Err(Error::Unsupported("no region of the cross-section lies inside the body".into()));
     }
     Ok((filled, used))
-}
-
-/// Which curves of `arr` carry an edge seed (a cut may not end inside them).
-fn seeded_curves(ctxs: &[Ctx], frame: &Frame, h_ref: f64, intervals: &[(f64, f64)], h_tol: f64, arr: &Arrangement) -> Vec<bool> {
-    let curves: Vec<Vec<P>> =
-        arr.curves.iter().map(|cv| cv.points.iter().map(|&p| frame.point(arr.points.get(p).copied().unwrap_or([0.0; 2]), h_ref)).collect()).collect();
-    match Seeds::of(ctxs, frame, h_ref, intervals, h_tol, &curves) {
-        Ok(seeds) => seeds.curves.iter().map(Option::is_some).collect(),
-        Err(_) => vec![false; arr.curves.len()],
-    }
 }
 
 /// A point well inside a region: off the middle of one of its outer edges, inside the outer

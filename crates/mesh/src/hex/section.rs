@@ -1,6 +1,6 @@
-//! The quadrilateral mesh of a swept cross-section: the scheme of every filled region of the
-//! arrangement and its interval constraints, then, on the assigned counts, the nodes of every
-//! curve (shared by the regions on either side) and each region's quadrilaterals.
+//! The mesh of a swept cross-section: the scheme of every filled region of the arrangement and its
+//! interval constraints, then, on the assigned counts, the nodes of every curve (shared by the
+//! regions on either side) and each region's elements, from the shell mesher.
 
 use std::collections::HashMap;
 
@@ -8,89 +8,16 @@ use super::arrangement::{Arrangement, Q};
 use super::interval::Intervals;
 use super::region::{self, Scheme};
 use crate::quad::QuadOptions;
-use crate::size::SizeField;
 use crate::{Error, Result};
 
-/// A meshed cross-section: its nodes and, per region of the arrangement, its quadrilaterals and
-/// the scheme that made them (free for regions not filled).
+/// A meshed cross-section: its nodes and, per region of the arrangement, its quadrilaterals, its
+/// triangles (a quad-dominant section's) and the scheme that made them (free for regions not
+/// filled).
 pub(crate) struct Section {
     pub nodes: Vec<Q>,
     pub quads: Vec<Vec<[u32; 4]>>,
+    pub tris: Vec<Vec<[u32; 3]>>,
     pub schemes: Vec<Scheme>,
-}
-
-/// Relax across artificial cuts in a single-section extrusion. Boundary nodes stay on the
-/// section outline. Only nodes inside a straight outline segment may slide along it.
-pub(super) fn improve(nodes: &mut [Q], regions: &[Vec<[u32; 4]>]) -> Result<Option<crate::message::Message>> {
-    let quads: Vec<_> = regions.iter().flatten().copied().collect();
-    let minimum = |nodes: &[Q], quads: &[[u32; 4]]| -> Result<f64> {
-        let mut worst = f64::INFINITY;
-        for q in quads {
-            let p = q.map(|i| nodes[i as usize]);
-            let quality = crate::quality::planar_quad_quality(&p)?;
-            if quality.validity() != Some(crate::quality::Validity::Valid) {
-                return Ok(-1.0);
-            }
-            worst = worst.min(quality.get(crate::quality::Metric::ScaledJacobian).unwrap_or(-1.0));
-        }
-        Ok(worst)
-    };
-    let before = minimum(nodes, &quads)?;
-    let floor = super::optimize::QUALITY_FLOOR;
-    if before <= 0.0 || before >= floor {
-        return Ok(None);
-    }
-    if nodes.len() > crate::relax::MAX_NODES {
-        return Ok(Some(crate::message![format!("cross-section quality optimisation skipped at the {}-node limit", crate::relax::MAX_NODES)]));
-    }
-    let mut uses = HashMap::new();
-    for q in &quads {
-        for i in 0..4 {
-            let (a, b) = (q[i], q[(i + 1) % 4]);
-            *uses.entry((a.min(b), a.max(b))).or_insert(0) += 1;
-        }
-    }
-    let mut rim = vec![Vec::new(); nodes.len()];
-    for ((a, b), count) in uses {
-        if count == 1 {
-            rim[a as usize].push(b as usize);
-            rim[b as usize].push(a as usize);
-        }
-    }
-    let straight: Vec<bool> = rim
-        .iter_mut()
-        .enumerate()
-        .map(|(i, adjacent)| {
-            adjacent.sort_unstable();
-            let &[a, b] = adjacent.as_slice() else { return Ok(false) };
-            Ok(crate::predicates::orient2d_finite(nodes[a], nodes[i], nodes[b])? == crate::predicates::Sign::Zero)
-        })
-        .collect::<Result<_>>()?;
-    let project = |current: &[Q], i: usize, trial: Q| match rim.get(i)?.as_slice() {
-        [] => Some(trial),
-        &[a, b] if straight[i] => {
-            // Keep this node between its two neighbours on the same line.
-            let (a, b) = (current[a], current[b]);
-            let d = [b[0] - a[0], b[1] - a[1]];
-            let t = ((trial[0] - a[0]) * d[0] + (trial[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]);
-            (0.0 < t && t < 1.0).then(|| [a[0] + t * d[0], a[1] + t * d[1]])
-        }
-        _ => None,
-    };
-    let mut candidate = nodes.to_vec();
-    let limits = crate::quad::smooth::Limits { floor, project: &project };
-    let (_, converged) = crate::quad::smooth::smooth_to(&mut candidate, &quads, 0, super::optimize::SWEEPS, &limits)?;
-    let mut status = if converged {
-        crate::message!["cross-section quality optimisation converged"]
-    } else {
-        crate::message!["cross-section quality optimisation reached its sweep limit"]
-    };
-    if minimum(&candidate, &quads)? > before + crate::relax::ROUND_OFF {
-        nodes.copy_from_slice(&candidate);
-    } else {
-        status = status.then(crate::message![" and kept the original section"]);
-    }
-    Ok(Some(status))
 }
 
 /// The scheme of each filled region (`used`), its constraints added to `ia` (one variable per
@@ -120,19 +47,132 @@ pub(crate) fn schemes(arr: &Arrangement, used: &[bool], ia: &mut Intervals) -> V
     schemes
 }
 
-/// Mesh the filled regions on the curve counts `counts`: `place(c, n)` gives the `n + 1` points
-/// of curve `c` (its interior ones are used; its ends are the arrangement's points, shared).
-/// The schemes come from [`schemes`]; a structured one whose grid would fold is meshed free.
-pub(crate) fn mesh(
+/// Each curve's count even, so an all-quadrilateral section ([`shell_section`]) can hold a curve
+/// node at every split midpoint: a constraint on every curve of the filled regions.
+pub(crate) fn even_curves(arr: &Arrangement, used: &[bool], ia: &mut Intervals) {
+    let mut seen = std::collections::BTreeSet::new();
+    for (region, _) in arr.regions.iter().zip(used).filter(|(_, u)| **u) {
+        for &(c, _) in region.loops.iter().flatten() {
+            if seen.insert(c) {
+                ia.multiple.push((vec![c], 2));
+            }
+        }
+    }
+}
+
+/// The filled regions meshed by the shell mesher ([`crate::shell`]) on the curve counts `counts`
+/// (`place(c, n)` gives curve `c`'s `n + 1` points; its ends are the arrangement's points): each
+/// region's boundary nodes held as given, so neighbouring regions share them, and its inside
+/// paved, mapped, submapped or O-gridded as the shell mesher plans it, at the size of its
+/// boundary's spacing. All quadrilaterals (`all_quad`: the shell's split,
+/// every curve's count even, each other node the midpoint it holds) or quad-dominant
+/// (quadrilaterals and triangles).
+pub(crate) fn shell_section(
     arr: &Arrangement,
     used: &[bool],
-    mut schemes: Vec<Scheme>,
+    schemes: Vec<Scheme>,
     counts: &[usize],
     place: &dyn Fn(usize, usize) -> Result<Vec<Q>>,
-    field: &dyn SizeField,
+    all_quad: bool,
     opts: &QuadOptions,
 ) -> Result<Section> {
-    // Nodes: curve ends, then curve interiors.
+    use crate::shell::{HeldEdge, ShellInput, ShellKind, ShellOptions, shell_mesh};
+    use crate::tet::geometry::AnalyticSurface;
+    let (mut nodes, curve_nodes) = curve_nodes(arr, counts, place)?;
+    let mut region_quads: Vec<Vec<[u32; 4]>> = vec![Vec::new(); arr.regions.len()];
+    let mut region_tris: Vec<Vec<[u32; 3]>> = vec![Vec::new(); arr.regions.len()];
+    let lift = |q: Q| [q[0], q[1], 0.0];
+    let plane = [Some(AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] })];
+    for (r, region) in arr.regions.iter().enumerate() {
+        if !used.get(r).copied().unwrap_or(false) {
+            continue;
+        }
+        // Each loop's node ids, from a curve's start, every curve's last node left to the next.
+        let mut loops_ids: Vec<Vec<u32>> = Vec::with_capacity(region.loops.len());
+        for lp in &region.loops {
+            let mut ids = Vec::new();
+            for &(c, fwd) in lp {
+                let mut seq: Vec<u32> = curve_nodes.get(c).cloned().unwrap_or_default();
+                if !fwd {
+                    seq.reverse();
+                }
+                seq.pop();
+                ids.extend(seq);
+            }
+            loops_ids.push(ids);
+        }
+        let at = |i: u32| nodes.get(i as usize).copied().unwrap_or([0.0; 2]);
+        // The loops the shell meshes: every node, or every other one (the rest its midpoints).
+        let step = if all_quad { 2 } else { 1 };
+        let coarse: Vec<Vec<u32>> = loops_ids.iter().map(|l| l.iter().copied().step_by(step).collect()).collect();
+        if all_quad && loops_ids.iter().any(|l| l.len() % 2 != 0) {
+            return Err(region_error(r, Error::Failed("an all-quadrilateral section needs even loops".into())));
+        }
+        let mut held: Vec<HeldEdge> = Vec::new();
+        let (mut spacing, mut edges) = (0.0, 0usize);
+        for l in &loops_ids {
+            let n = l.len();
+            for i in (0..n).step_by(step) {
+                let (Some(&a), Some(&b)) = (l.get(i), l.get((i + step) % n)) else { continue };
+                let mid = (all_quad).then(|| l.get((i + 1) % n).map(|&m| lift(at(m)))).flatten();
+                held.push(HeldEdge { ends: [lift(at(a)), lift(at(b))], mid });
+            }
+            for i in 0..n {
+                let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
+                let (pa, pb) = (at(a), at(b));
+                spacing += ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2)).sqrt();
+                edges += 1;
+            }
+        }
+        // The elements' size: the boundary's spacing, which the interval assignment set.
+        let size = if edges > 0 { spacing / edges as f64 } else { 0.0 };
+        let coarse_pts: Vec<Vec<Q>> = coarse.iter().map(|l| l.iter().map(|&i| at(i)).collect()).collect();
+        let remesh = crate::size::UniformSize(size * step as f64);
+        let soup = crate::quad::free_tri_mesh(&coarse_pts, &remesh, opts).map_err(|e| region_error(r, e))?;
+        let positions: Vec<[f64; 3]> = soup.nodes.iter().map(|&q| lift(q)).collect();
+        let tri_face = vec![0u32; soup.triangles.len()];
+        let input = ShellInput {
+            positions: &positions,
+            triangles: &soup.triangles,
+            tri_face: &tri_face,
+            weld_distance: 0.0,
+            analytic: &plane,
+            imprint_distance: 0.0,
+        };
+        let kind = if all_quad { ShellKind::Quad4 } else { ShellKind::QuadDominant };
+        let options = ShellOptions { size, kind, held, max_elements: opts.max_elements, ..ShellOptions::default() };
+        let m = shell_mesh(&input, &options).map_err(|e| region_error(r, e))?;
+        // The shell's points: the region's boundary nodes where they are exactly, else new.
+        let mut known: HashMap<[u64; 2], u32> = HashMap::new();
+        for &i in loops_ids.iter().flatten() {
+            known.insert(at(i).map(f64::to_bits), i);
+        }
+        let mut local: Vec<u32> = Vec::with_capacity(m.points.len());
+        for p in &m.points {
+            let q = [p[0], p[1]];
+            let id = match known.get(&q.map(f64::to_bits)) {
+                Some(&i) => i,
+                None => {
+                    nodes.push(q);
+                    u32::try_from(nodes.len() - 1).map_err(|_| Error::Limit("the section has too many nodes".into()))?
+                }
+            };
+            local.push(id);
+        }
+        let map = |v: u32| local.get(v as usize).copied().unwrap_or(0);
+        if let Some(slot) = region_quads.get_mut(r) {
+            slot.extend(m.quads.iter().map(|q| q.map(map)));
+        }
+        if let Some(slot) = region_tris.get_mut(r) {
+            slot.extend(m.triangles.iter().map(|t| t.map(map)));
+        }
+    }
+    Ok(Section { nodes, quads: region_quads, tris: region_tris, schemes })
+}
+
+/// The nodes of every curve on the counts `counts` (`place` as for [`shell_section`]), curve ends
+/// shared at the arrangement's points, and each curve's node ids.
+fn curve_nodes(arr: &Arrangement, counts: &[usize], place: &dyn Fn(usize, usize) -> Result<Vec<Q>>) -> Result<(Vec<Q>, Vec<Vec<u32>>)> {
     let mut nodes: Vec<Q> = Vec::new();
     let mut point_node: HashMap<usize, u32> = HashMap::new();
     let mut curve_nodes: Vec<Vec<u32>> = Vec::with_capacity(arr.curves.len());
@@ -163,99 +203,12 @@ pub(crate) fn mesh(
         }
         curve_nodes.push(ids);
     }
-    let mut region_quads: Vec<Vec<[u32; 4]>> = vec![Vec::new(); arr.regions.len()];
-    for (r, region) in arr.regions.iter().enumerate() {
-        if !used.get(r).copied().unwrap_or(false) {
-            continue;
-        }
-        let mut loops_ids: Vec<Vec<u32>> = Vec::with_capacity(region.loops.len());
-        let mut starts: Vec<Vec<usize>> = Vec::new();
-        for lp in &region.loops {
-            let mut ids = Vec::new();
-            let mut st = Vec::new();
-            for &(c, fwd) in lp {
-                st.push(ids.len());
-                let mut seq: Vec<u32> = curve_nodes.get(c).cloned().unwrap_or_default();
-                if !fwd {
-                    seq.reverse();
-                }
-                seq.pop();
-                ids.extend(seq);
-            }
-            loops_ids.push(ids);
-            starts.push(st);
-        }
-        let at = |i: u32| nodes.get(i as usize).copied().unwrap_or([0.0; 2]);
-        let loops: Vec<Vec<Q>> = loops_ids.iter().map(|l| l.iter().map(|&i| at(i)).collect()).collect();
-        let scheme = schemes.get(r).copied().unwrap_or(Scheme::Free);
-        let (mesh, used_scheme) = region::mesh(&loops, &starts, scheme, field, opts).map_err(|e| region_error(r, e))?;
-        if let Some(slot) = schemes.get_mut(r) {
-            *slot = used_scheme;
-        }
-        let mut local: Vec<u32> = loops_ids.concat();
-        for p in mesh.nodes.iter().skip(mesh.boundary_nodes) {
-            nodes.push(*p);
-            local.push(nodes.len() as u32 - 1);
-        }
-        let quads = region_quads.get_mut(r).ok_or_else(|| Error::Failed("region index".into()))?;
-        for q in &mesh.quads {
-            quads.push(q.map(|i| local.get(i as usize).copied().unwrap_or(0)));
-        }
-    }
-    Ok(Section { nodes, quads: region_quads, schemes })
+    Ok((nodes, curve_nodes))
 }
 
 fn region_error(r: usize, e: Error) -> Error {
     match e {
         Error::Limit(m) => Error::Limit(m),
         other => Error::Failed(format!("cross-section region {r}: {other}")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn min_quality(nodes: &[Q], regions: &[Vec<[u32; 4]>]) -> f64 {
-        regions
-            .iter()
-            .flatten()
-            .map(|q| {
-                let quality = crate::quality::planar_quad_quality(&q.map(|i| nodes[i as usize])).unwrap();
-                assert_eq!(quality.validity(), Some(crate::quality::Validity::Valid));
-                quality.get(crate::quality::Metric::ScaledJacobian).unwrap()
-            })
-            .fold(f64::INFINITY, f64::min)
-    }
-
-    #[test]
-    fn section_with_an_internal_cut_improves_and_preserves_the_outline() {
-        // Two blocks meet along the skewed cut through nodes 1, 4 and 7.
-        let original = vec![[0.0, 0.0], [0.15, 0.0], [2.0, 0.0], [0.0, 0.2], [0.75, 0.2], [2.0, 0.2], [0.0, 0.4], [0.15, 0.4], [2.0, 0.4]];
-        let regions = vec![vec![[0, 1, 4, 3], [3, 4, 7, 6]], vec![[1, 2, 5, 4], [4, 5, 8, 7]]];
-        let before = min_quality(&original, &regions);
-        let mut after = original.clone();
-        assert!(improve(&mut after, &regions).unwrap().is_some());
-        assert!(min_quality(&after, &regions) > before);
-        for i in [0, 2, 6, 8] {
-            assert_eq!(after[i], original[i], "corner {i} moved");
-        }
-        for (i, axis, value) in [(1, 1, 0.0), (7, 1, 0.4), (3, 0, 0.0), (5, 0, 2.0)] {
-            assert_eq!(after[i][axis], value, "rim node {i} left its segment");
-            assert!((0.0..=[0.4, 2.0][axis]).contains(&after[i][1 - axis]));
-        }
-        assert_ne!(after[4], original[4], "internal cut did not move");
-        assert_ne!(after[1], original[1], "the cut endpoint did not slide");
-    }
-
-    #[test]
-    fn an_immovable_poor_section_keeps_its_original_nodes() {
-        let mut nodes = vec![[0.0, 0.0], [2.0, 0.0], [3.0, 0.2], [1.0, 0.2]];
-        let original = nodes.clone();
-        let regions = vec![vec![[0, 1, 2, 3]]];
-        assert!(min_quality(&nodes, &regions) < super::super::optimize::QUALITY_FLOOR);
-        let status = improve(&mut nodes, &regions).unwrap().unwrap();
-        assert_eq!(nodes, original);
-        assert!(status.to_string().contains("kept the original section"), "{status}");
     }
 }

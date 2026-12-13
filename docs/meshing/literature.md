@@ -1175,24 +1175,14 @@ record or the publisher; the others are cited by venue only.
   shorter than the other two together). The centre is the mean of the split nodes; the interior is then
   smoothed (`quad::smooth`) and every quadrilateral checked; a fold falls back to the free mesher.
 
-**B8.6b Automatic cross-section decomposition (medial-axis subdivision).** **Verdict: BUILD ON (blocks
-of 2.5D bodies).**
+**B8.6b Automatic cross-section decomposition (medial-axis subdivision).** **Verdict: reference
+(was built on for the blocks of 2.5D bodies; the shell mesher's planner replaced it).**
 - **Citations.** Tam and Armstrong 1991 (B8.6a): a region is subdivided at its concave features and the
   branches of its medial axis into simple primitives. Li, Armstrong, McKeag 1997 (B8.6a): the primitives.
   Whiteley et al. 1996 (B8.6): vertex classification.
-- **Use.** `hex::decompose` cuts the regions of a multi-level sweep's cross-section that no structured
-  scheme fits into blocks, before interval assignment (B8.5), so the cuts are curves of the arrangement
-  and their counts are assigned with the rest; nothing reaches the model. Per region: several holes are
-  separated by lines across the gaps between neighbouring holes; a piece with one hole gets an O-grid,
-  the layout (lines from the outer corners towards the hole or along their bisectors, from the hole's
-  corners, or along four directions from the hole) chosen by the score of its pieces; pieces without
-  holes are cut by a two-ply search over lines from concave corners and fillets (bisector, edge
-  extensions, normals of strongly turning curves) and convex corners' bisectors. A short edge
-  extension between two 270° corners takes precedence when it separates a fair block. This keeps
-  a longer cut from splitting the root of a narrow branch and leaving part of it for free meshing.
-  The search scores candidates by meshing their pieces with the corresponding schemes. It prefers
-  fewer free pieces, then less shortfall from 0.9, then fewer pieces. A region's blocks are kept when fair (≥ 0.5) or no worse than its free mesh; cuts never
-  end inside a seeded curve.
+- **Use.** Was `hex::decompose`, which cut the regions of a multi-level sweep's cross-section into
+  structured blocks. Since swept sections come from the shell mesher (`hex::section::shell_section`,
+  whose planner maps, submaps and O-grids each region itself), no cross-section is cut into blocks.
 
 **B8.7 Gordon and Thiel 1982, trivariate transfinite interpolation.** **Verdict: BUILD ON (mapped blocks).**
 - **Citation.** W. J. Gordon, L. C. Thiel. *Transfinite mappings and their application to grid generation.*
@@ -1352,7 +1342,7 @@ faces and bodies share an edge.
   corners are loops of the same lattice.
 - **O-grid faces** (`shell::mapped`): a planar face with four corners round one hole without
   corners is cut from each corner towards the hole's centre (the convex-corner cuts of Tam and
-  Armstrong 1991, as `hex::decompose` cuts round a hole) into four transfinite blocks; each arc of
+  Armstrong 1991) into four transfinite blocks; each arc of
   the hole takes the count of the side facing it. Faces whose corners are not right angles, and
   other holes, still use the split.
 - **Orientation (cross) field over the shell** (`shell::field`, #1400; the aligned quad

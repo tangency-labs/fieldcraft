@@ -691,9 +691,8 @@ pub const CRANK_HALF: &str = "CrankArm/a";
 /// beside it, the pedal hole is the Ø14 cylinder on the pedal axis.
 ///
 /// The mesh: [`crank_prepare`] cuts the crank on its symmetry plane only; `mesh.hex.generate`
-/// extrudes the half [`CRANK_HALF`], decomposing its cross-section into blocks itself (half
-/// rings round both bores, the pocket's corners as triangle primitives, four-sided blocks along
-/// the arm), with no seeds; `mesh.mirror` reflects it onto `CrankArm/b`, joined on the plane.
+/// extrudes the half [`CRANK_HALF`], its cross-section meshed by the quadrilateral shell mesher,
+/// with no seeds; `mesh.mirror` reflects it onto `CrankArm/b`, joined on the plane.
 pub fn crank_arm(bodies: &[Shape]) -> Value {
     let mesh = vec![
         json!({"command": "mesh.hex.generate", "params": {"body": CRANK_HALF, "method": "extrude", "size": 3, "order": 2}}),

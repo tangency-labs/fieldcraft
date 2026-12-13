@@ -367,7 +367,7 @@ impl Intervals {
             }
         }
         Err(Error::Failed(format!(
-            "interval assignment did not settle in {max_steps} steps: the side and parity constraints of the faces conflict (the region cannot be mapped or swept as decomposed)"
+            "interval assignment did not settle in {max_steps} steps: the side and parity constraints of the faces conflict (the region cannot be mapped or swept)"
         )))
     }
 }
