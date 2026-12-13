@@ -85,12 +85,16 @@ pub struct Duplicates {
     pub elements: Vec<Vec<u32>>,
     /// Faces of solid elements that no other element shares (the skin, cracks included).
     pub free_faces: usize,
-    /// Free faces lying on another free face within the distance: cracks between parts that
-    /// touch without sharing nodes.
+    /// Free faces lying on another free face that faces them: cracks between parts that touch
+    /// without sharing nodes, whether their nodes coincide (within the distance) or the two meshes
+    /// do not match at all.
     pub cracks: Vec<ElementFace>,
     /// Edges of the skin (free faces of solids, and 2D and shell elements) on only one of its
     /// facets: the border of an open surface or a crack.
     pub free_edges: Vec<[u32; 2]>,
+    /// Of [`Duplicates::free_edges`], those on 2D and shell elements: the borders of a surface
+    /// mesh, its outline and any slot or hole left open inside it.
+    pub shell_free_edges: usize,
 }
 
 /// Coincident nodes not merged, duplicate elements, and free faces and edges.
@@ -136,8 +140,11 @@ pub fn duplicates(model: &Model, tol: f64) -> Result<Duplicates> {
             by_position.entry(key).or_default().push(*f);
         }
         cracks = by_position.into_values().filter(|g| g.len() > 1).flatten().collect();
-        cracks.sort_unstable();
     }
+    cracks.extend(facing_free_faces(model, &free));
+    cracks.sort_unstable();
+    cracks.dedup();
+    let shell_facets = facets.len();
     for (_, f) in &free {
         if let Some(e) = model.element(f.element)
             && let Some(local) = e.kind.faces().get(usize::from(f.face) - 1)
@@ -145,15 +152,104 @@ pub fn duplicates(model: &Model, tol: f64) -> Result<Duplicates> {
             facets.push(corner_cycle(e.kind, &e.nodes, local));
         }
     }
-    let mut edge_count: BTreeMap<[u32; 2], usize> = BTreeMap::new();
-    for cycle in &facets {
+    // Each edge's uses, and whether one of them is a 2D or shell element's.
+    let mut edge_count: BTreeMap<[u32; 2], (usize, bool)> = BTreeMap::new();
+    for (k, cycle) in facets.iter().enumerate() {
         for (i, &a) in cycle.iter().enumerate() {
             let b = cycle.get((i + 1) % cycle.len()).copied().unwrap_or(a);
-            *edge_count.entry([a.min(b), a.max(b)]).or_default() += 1;
+            let e = edge_count.entry([a.min(b), a.max(b)]).or_default();
+            e.0 += 1;
+            e.1 |= k < shell_facets;
         }
     }
-    let free_edges = edge_count.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect();
-    Ok(Duplicates { coincident, elements, free_faces: free.len(), cracks, free_edges })
+    let shell_free_edges = edge_count.values().filter(|(n, shell)| *n == 1 && *shell).count();
+    let free_edges = edge_count.into_iter().filter(|(_, (n, _))| *n == 1).map(|(e, _)| e).collect();
+    Ok(Duplicates { coincident, elements, free_faces: free.len(), cracks, free_edges, shell_free_edges })
+}
+
+/// The free faces (corner keys and faces) that lie on another free face facing them and sharing
+/// none of its nodes: a face whose centre is within a third of its smallest altitude of the
+/// other face, their normals opposed. Faces that share a node (across an edge or a corner of the
+/// skin, a sharp wedge's two sides) are never cracks; one meshed apart on the other lies on it
+/// within the chordal gap of the surfaces. A wall thinner than a third of its elements' altitude
+/// would read as a crack.
+fn facing_free_faces(model: &Model, free: &[(Vec<u32>, ElementFace)]) -> Vec<ElementFace> {
+    struct Facet<'a> {
+        face: ElementFace,
+        /// Its corners, sorted.
+        nodes: &'a [u32],
+        tris: Vec<[[f64; 3]; 3]>,
+        centre: [f64; 3],
+        normal: [f64; 3],
+        reach: f64,
+        lo: [f64; 3],
+        hi: [f64; 3],
+    }
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let norm = |a: [f64; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let mut facets: Vec<Facet> = Vec::with_capacity(free.len());
+    for (nodes, f) in free {
+        let Some(e) = model.element(f.element) else { continue };
+        let Some(local) = e.kind.faces().get(usize::from(f.face).saturating_sub(1)) else { continue };
+        let pts: Vec<[f64; 3]> = corner_cycle(e.kind, &e.nodes, local).iter().filter_map(|&n| model.node(n).map(|x| x.xyz)).collect();
+        let [first, rest @ ..] = pts.as_slice() else { continue };
+        let tris: Vec<[[f64; 3]; 3]> = rest.windows(2).map(|w| [*first, w[0], w[1]]).collect();
+        if tris.is_empty() {
+            continue;
+        }
+        let normal = tris.iter().fold([0.0; 3], |n, &[a, b, c]| {
+            let x = cross(sub(b, a), sub(c, a));
+            [n[0] + x[0], n[1] + x[1], n[2] + x[2]]
+        });
+        let centre = pts.iter().fold([0.0; 3], |c, p| [c[0] + p[0], c[1] + p[1], c[2] + p[2]]).map(|x| x / pts.len() as f64);
+        let reach = tris
+            .iter()
+            .flat_map(|&[a, b, c]| {
+                let area2 = norm(cross(sub(b, a), sub(c, a)));
+                [(a, b), (b, c), (c, a)].map(|(p, q)| area2 / norm(sub(q, p)).max(f64::MIN_POSITIVE))
+            })
+            .fold(f64::INFINITY, f64::min)
+            / 3.0;
+        let lo = pts.iter().fold([f64::INFINITY; 3], |m, p| [m[0].min(p[0]), m[1].min(p[1]), m[2].min(p[2])]);
+        let hi = pts.iter().fold([f64::NEG_INFINITY; 3], |m, p| [m[0].max(p[0]), m[1].max(p[1]), m[2].max(p[2])]);
+        facets.push(Facet { face: *f, nodes, tris, centre, normal, reach, lo, hi });
+    }
+    // A grid of cells as large as the largest face, each face entered in the cells its box widened
+    // by the largest reach meets, so a centre within reach of a face finds it in its own cell.
+    let cell = facets.iter().map(|f| (0..3).map(|k| f.hi[k] - f.lo[k]).fold(0.0, f64::max)).fold(0.0, f64::max);
+    let widen = facets.iter().map(|f| f.reach).filter(|r| r.is_finite()).fold(0.0, f64::max);
+    if !(cell > 0.0 && cell.is_finite()) {
+        return Vec::new();
+    }
+    let key = |p: [f64; 3]| p.map(|c| (c / cell).floor() as i64);
+    let mut grid: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
+    for (i, f) in facets.iter().enumerate() {
+        let (a, b) = (key(f.lo.map(|c| c - widen)), key(f.hi.map(|c| c + widen)));
+        for x in a[0]..=b[0] {
+            for y in a[1]..=b[1] {
+                for z in a[2]..=b[2] {
+                    grid.entry([x, y, z]).or_default().push(i);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for f in &facets {
+        let on = grid.get(&key(f.centre)).into_iter().flatten().filter_map(|&j| facets.get(j)).any(|g| {
+            g.face.element != f.face.element
+                && !g.nodes.iter().any(|n| f.nodes.binary_search(n).is_ok())
+                && (0..3).map(|k| f.normal[k] * g.normal[k]).sum::<f64>() < 0.0
+                && g.tris.iter().any(|&[a, b, c]| {
+                    let q = crate::tet::geometry::closest_on_triangle(f.centre, a, b, c);
+                    norm(sub(q, f.centre)) < f.reach
+                })
+        });
+        if on {
+            out.push(f.face);
+        }
+    }
+    out
 }
 
 /// The corner nodes of a face (local node numbers `local`, corners first) in order round it.
@@ -322,7 +418,44 @@ mod tests {
             q.set_node(l, p).unwrap();
         }
         q.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
-        assert_eq!(duplicates(&q, 1e-9).unwrap().free_edges.len(), 4);
+        let d = duplicates(&q, 1e-9).unwrap();
+        assert_eq!((d.free_edges.len(), d.shell_free_edges), (4, 4));
+    }
+
+    /// A regular tetrahedron has no cracks: its faces meet at 70.5°, each one's centre within a
+    /// third of its altitude of the next, but they share their nodes.
+    #[test]
+    fn faces_of_one_sharp_element_are_not_cracks() {
+        let mut m = Model::default();
+        let s = 1.0 / 2f64.sqrt();
+        for (l, p) in [(1, [1.0, 0.0, -s]), (2, [-1.0, 0.0, -s]), (3, [0.0, 1.0, s]), (4, [0.0, -1.0, s])] {
+            m.set_node(l, p).unwrap();
+        }
+        m.set_element(1, ElementKind::Tet4, vec![1, 2, 3, 4]).unwrap();
+        let d = duplicates(&m, 1e-9).unwrap();
+        assert_eq!((d.free_faces, d.cracks.len()), (4, 0), "{d:?}");
+    }
+
+    /// A cube beside two half-cubes whose faces do not match its own (their nodes in the middle of
+    /// its face coincide with none of its own) is cracked on the three faces between them.
+    #[test]
+    fn faces_that_touch_without_matching_are_cracks() {
+        let mut m = cubes(1);
+        let mut label = 8;
+        for (e, y0) in [(2u32, 0.0), (3, 0.5)] {
+            let first = label + 1;
+            for [x, y, z] in [[1., 0., 0.], [2., 0., 0.], [2., 0.5, 0.], [1., 0.5, 0.], [1., 0., 1.], [2., 0., 1.], [2., 0.5, 1.], [1., 0.5, 1.]] {
+                label += 1;
+                m.set_node(label, [x, y0 + y, z]).unwrap();
+            }
+            m.set_element(e, ElementKind::Hex8, (first..first + 8).collect()).unwrap();
+        }
+        let d = duplicates(&m, 1e-9).unwrap();
+        // The cube's face on x = 1 and each half's (the halves' own faces on y = 0.5 are cracks
+        // too: their nodes coincide unmerged).
+        for f in [ElementFace { element: 1, face: 4 }, ElementFace { element: 2, face: 6 }, ElementFace { element: 3, face: 6 }] {
+            assert!(d.cracks.contains(&f), "{f:?} in {d:?}");
+        }
     }
 
     /// Reverse Cuthill–McKee brings the bandwidth of a strip whose labels were scattered back

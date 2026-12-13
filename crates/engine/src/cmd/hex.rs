@@ -1311,7 +1311,7 @@ pub(in crate::cmd) mod tests {
         // The diagonals meet the hole and the square's corners at 45°: sin 45° is the least scaled Jacobian.
         assert!(reply["quality"]["min_scaled_jacobian"].as_f64().unwrap() > 0.7, "{reply}");
         let d = s.execute("mesh.check.duplicates", &json!({})).unwrap();
-        assert_eq!(d["counts"], json!({"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0}), "{d}");
+        assert_eq!(d["counts"], json!({"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0, "shell_free_edges": 0}), "{d}");
         // Lengths in units of the hole's radius r (5 mm), whatever the model's unit. An edge's exact polyline is
         // its curve to (8/3)·1e-8 of its length (`onto_exact`): a node of the quarter arc is within 4.2e-8 rad of
         // its even angle, a step within 8.4e-8 rad.
