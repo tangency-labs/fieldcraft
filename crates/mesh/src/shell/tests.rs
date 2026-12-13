@@ -356,7 +356,7 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         corner_curves: Default::default(),
         target,
         size,
-        lengths: super::Lengths { per_radius: crate::tet::DEFAULT_CURVATURE_ANGLE, floor: crate::tet::DEFAULT_MIN_SIZE * size, radii: Vec::new() },
+        lengths: GradedSize::new(size, &[], &[], [0.0; 3], [1.0; 3], fieldcraft_model::sizes::DEFAULT_GROWTH),
         max_elements: 1000,
         report: ShellReport::default(),
     }
@@ -552,6 +552,27 @@ fn a_narrow_cylinder_keeps_its_elements_round_it() {
             let turn = (a[0] * b[0] + a[1] * b[1]).clamp(-1.0, 1.0).acos();
             assert!(turn <= 2.0 * crate::tet::DEFAULT_CURVATURE_ANGLE, "an edge turns {turn} rad");
         }
+    }
+}
+
+/// The triangles beside a narrow cylinder standing on a floor grow from its curvature's length
+/// by at most the growth rate, not in one row to the size.
+#[test]
+fn the_length_grows_away_from_a_curved_face() {
+    let mut s = Soup::default();
+    s.patch([-10.0, -10.0, 0.0], [20.0, 0.0, 0.0], [0.0, 20.0, 0.0], 8, 8, 0);
+    s.cylinder(1.0, 4.0, 48, 1);
+    let cyl = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let size = 2.0;
+    let m = s.mesh(&[None, Some(cyl)], size).unwrap();
+    let growth = fieldcraft_model::sizes::DEFAULT_GROWTH;
+    for (t, _) in m.triangles.iter().zip(&m.tri_face).filter(|(_, f)| **f == 0) {
+        let c = t.iter().fold([0.0; 3], |c, &v| add(c, scale(m.points[v as usize], 1.0 / 3.0)));
+        let d = ((c[0] * c[0] + c[1] * c[1]).sqrt() - 1.0).abs();
+        let asked = size.min(crate::tet::DEFAULT_CURVATURE_ANGLE + growth * d);
+        let longest = (0..3).map(|k| dist(m.points[t[k] as usize], m.points[t[(k + 1) % 3] as usize])).fold(0.0, f64::max);
+        // The remesh splits above 4/3 of the length and reads it on a background grid.
+        assert!(longest <= 2.0 * asked, "an edge of {longest} at {d} from the rim, {asked} asked");
     }
 }
 
