@@ -168,7 +168,7 @@ pub const SURFACE_CHECK: CommandSpec = CommandSpec {
 pub const TET_GENERATE: CommandSpec = CommandSpec {
     id: "mesh.tet.generate",
     label: "Generate Tet Mesh",
-    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, all in one step at one size and tolerance from their joint bounding-box diagonal (the given or global size, else a twentieth of it; 1e-3 of it), and joined where their faces touch: where one face of a touching pair covers the other whole, the bodies' skins are remeshed together at the size so both bodies take one triangulation of it, frozen in both meshes (`shared`: the face pairs, or why they were not), and the nodes there are merged; touching faces whose element faces do not match node for node are listed in `interfaces` as not conforming with a warning (mesh.cells ties them); default: every body of the open design; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the body's bounding-box diagonal, of the bodies' joint one for several), "weld": 1e-9 (fraction of the bounding-box diagonal, 0 or 1e-15..=1e-3), "weld_distance": length (default the surface's own: twice the kernel linear tolerance for a design body; the larger of this and weld times the diagonal is used), "feature_angle": 45 (degrees), optional "size": length (target edge length; default the global size (mesh.size.global), else a twentieth of the bounding-box diagonal), "order": "linear" | "quadratic" (tet4 or tet10; quadratic mid-edge nodes lie on the B-rep faces), "quality": true (false: the raw constrained Delaunay tetrahedralization), "quality_target": 40 (degrees: tetrahedra whose smallest dihedral-angle sine is at least sin of this are left alone by improvement, 5..=60), "curvature_angle": 22.5 (degrees per element along curved boundary, 0 for none, at most 90), "grading": 0.3 (largest size change per unit length, 0.05..=2; default the model's growth rate, mesh.size.growth), "max_passes": 20 (improvement passes, 0..=200), "max_points": 1000000 (1..=20000000), "max_steiner": 50000 (0..=10000000), "max_tets": 5000000 (1..=50000000) — the constrained Delaunay tetrahedralization of the welded boundary (every boundary triangle a union of tet faces), refined to the size field with its boundary vertices on the B-rep faces, smoothed and improved (Delaunay refinement, ODT smoothing, Klingner–Shewchuk improvement), with a quality report. Replaces the mesh of each body it meshes (its elements and the nodes only they use; other bodies' meshes stay; the reply's `replaced`, `stale_sets` and `results_cleared` say what went), adds the elements and their nodes (labels after the largest existing ones), tags the elements with the body and each boundary element face with its geometry face, and fails, changing nothing, if a surface is invalid or a mesh does not pass the validity gate. An open-edge failure suggests mesh.surface.check and an explicit weld_distance or weld only for a confirmed small seam: keep it below features to preserve; the default does not cover every boolean retry displacement, and welding does not repair inconsistent face orientation. Edge seeds (mesh.seed.edge) divide their edges at the seeded nodes, and the size field grades from them; size controls (mesh.size.set) refine it, graded at the model's growth rate (mesh.size.growth) unless `grading` is given. Reports the totals and, under `bodies`, each body's counts, size, quality report (its `unsnapped` counts the boundary nodes left off their exact face or curve, where moving one would spoil an element, and `snap_gap` is the furthest of them) and `seeds` (per seeded edge, the mesh edges along it)"#,
+    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, all in one step at one size and tolerance from their joint bounding-box diagonal (the given or global size, else a twentieth of it; 1e-3 of it), and joined where their faces touch: where one face of a touching pair covers the other whole, the bodies' skins are remeshed together at the size so both bodies take one triangulation of it, frozen in both meshes (`shared`: `faces`, the pairs shared, and `refused`, each pair that was not and why), and the nodes there are merged; touching faces whose element faces do not match node for node are listed in `interfaces` as not conforming with a warning (mesh.cells ties them); default: every body of the open design; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the body's bounding-box diagonal, of the bodies' joint one for several), "weld": 1e-9 (fraction of the bounding-box diagonal, 0 or 1e-15..=1e-3), "weld_distance": length (default the surface's own: twice the kernel linear tolerance for a design body; the larger of this and weld times the diagonal is used), "feature_angle": 45 (degrees), optional "size": length (target edge length; default the global size (mesh.size.global), else a twentieth of the bounding-box diagonal), "order": "linear" | "quadratic" (tet4 or tet10; quadratic mid-edge nodes lie on the B-rep faces), "quality": true (false: the raw constrained Delaunay tetrahedralization), "quality_target": 40 (degrees: tetrahedra whose smallest dihedral-angle sine is at least sin of this are left alone by improvement, 5..=60), "curvature_angle": 22.5 (degrees per element along curved boundary, 0 for none, at most 90), "grading": 0.3 (largest size change per unit length, 0.05..=2; default the model's growth rate, mesh.size.growth), "max_passes": 20 (improvement passes, 0..=200), "max_points": 1000000 (1..=20000000), "max_steiner": 50000 (0..=10000000), "max_tets": 5000000 (1..=50000000) — the constrained Delaunay tetrahedralization of the welded boundary (every boundary triangle a union of tet faces), refined to the size field with its boundary vertices on the B-rep faces, smoothed and improved (Delaunay refinement, ODT smoothing, Klingner–Shewchuk improvement), with a quality report. Replaces the mesh of each body it meshes (its elements and the nodes only they use; other bodies' meshes stay; the reply's `replaced`, `stale_sets` and `results_cleared` say what went), adds the elements and their nodes (labels after the largest existing ones), tags the elements with the body and each boundary element face with its geometry face, and fails, changing nothing, if a surface is invalid or a mesh does not pass the validity gate. An open-edge failure suggests mesh.surface.check and an explicit weld_distance or weld only for a confirmed small seam: keep it below features to preserve; the default does not cover every boolean retry displacement, and welding does not repair inconsistent face orientation. Edge seeds (mesh.seed.edge) divide their edges at the seeded nodes, and the size field grades from them; size controls (mesh.size.set) refine it, graded at the model's growth rate (mesh.size.growth) unless `grading` is given. Reports the totals and, under `bodies`, each body's counts, size, quality report (its `unsnapped` counts the boundary nodes left off their exact face or curve, where moving one would spoil an element, and `snap_gap` is the furthest of them) and `seeds` (per seeded edge, the mesh edges along it)"#,
     form: Some(super::forms::TET),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -472,7 +472,7 @@ fn tet_generate(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some((interfaces, warnings)) = joined {
         reply["interfaces"] = json!(interfaces);
         reply["warnings"] = json!(warnings);
-        reply["shared"] = json!({"faces": shared.pairs, "not_shared": shared.not_shared});
+        reply["shared"] = json!({"faces": shared.pairs, "refused": shared.refused});
     }
     Ok(cleared.report(s, reply))
 }
@@ -1851,6 +1851,7 @@ mod tests {
         assert!(list.iter().all(|i| i["joined"] == "merged"), "{r}");
         assert_eq!(r["warnings"], json!([]), "{r}");
         assert_eq!(r["shared"]["faces"], json!(interfaces), "{r}");
+        assert_eq!(r["shared"]["refused"], json!([]), "{r}");
         let d = s.execute("mesh.check.duplicates", &json!({})).unwrap();
         assert_eq!((d["counts"]["coincident"].as_u64(), d["counts"]["cracks"].as_u64()), (Some(0), Some(0)), "{d}");
         assert_eq!(r["nodes"].as_u64().unwrap() as usize, s.model.nodes().len(), "{r}");
@@ -1883,6 +1884,37 @@ mod tests {
             2.5,
         );
         conforms(&mut s, &r, 2);
+    }
+
+    /// Two boxes side by side on a base: the base's top covers both their bottoms, so it stands
+    /// for two faces of two bodies, and the two boxes' faces on each other are the third pair.
+    #[test]
+    fn a_face_covering_two_neighbours_tet_meshes_conforming() {
+        let (_dir, mut s, r) = tet_meshed(
+            json!([
+                {"command": "solid.box", "params": {"length": 20, "width": 10, "height": 10, "corner": [0, 0, 0], "body_name": "Base"}},
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "corner": [0, 0, 10], "operation": "new_body", "body_name": "Left"}},
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "corner": [10, 0, 10], "operation": "new_body", "body_name": "Right"}},
+            ]),
+            2.5,
+        );
+        conforms(&mut s, &r, 3);
+    }
+
+    /// Four boxes meeting along one line (two cells beside each other, two more on them), as the
+    /// bracket's legs meet: four interfaces, all shared through the one line.
+    #[test]
+    fn four_boxes_meeting_along_a_line_tet_mesh_conforming() {
+        let (_dir, mut s, r) = tet_meshed(
+            json!([
+                {"command": "solid.box", "params": {"length": 8, "width": 16, "height": 10, "corner": [0, 0, 0], "body_name": "A"}},
+                {"command": "solid.box", "params": {"length": 8, "width": 6, "height": 10, "corner": [0, 16, 0], "operation": "new_body", "body_name": "B"}},
+                {"command": "solid.box", "params": {"length": 8, "width": 16, "height": 20, "corner": [0, 0, 10], "operation": "new_body", "body_name": "C"}},
+                {"command": "solid.box", "params": {"length": 8, "width": 6, "height": 20, "corner": [0, 16, 10], "operation": "new_body", "body_name": "D"}},
+            ]),
+            2.5,
+        );
+        conforms(&mut s, &r, 4);
     }
 
     /// `bodies` tet-meshes two cells of a three-cell box in one undo step, and the meshers' targets
