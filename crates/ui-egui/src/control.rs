@@ -288,6 +288,8 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 "file_picker": app.picker.is_some(),
                 "status": app.status,
                 "model": {"nodes": app.session.model.nodes().len(), "elements": app.session.model.elements().len()},
+                // The definitions whose symbols are drawn at a sample of their places.
+                "symbols_sampled": app.glyph_notes(),
                 "results": inspect_results(app),
                 "probe": app.probe,
                 "busy": app.busy(),
