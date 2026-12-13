@@ -119,7 +119,7 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         // A planar face with a right-angled hole and a round one is split between them, for
         // quadrilaterals only: a submapped half and an O-grid half; the halves keep its name.
         let (shape, original, splits) = match options.kind {
-            ShellKind::Quad4 => split_for_blocks(shape, tol, options.corner_angle)?,
+            ShellKind::Quad4 => split_for_blocks(shape, tol, options.corner_angle, size)?,
             ShellKind::Tri3 => (shape.clone(), shape.faces().iter().map(|f| f.name.clone()).collect(), 0),
         };
         virtual_splits += splits;
@@ -296,7 +296,12 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
 /// piece keeps the face's), and the splits made. The shape is
 /// tessellated within `tol` to read the faces' loops; corners turn by more than `corner_angle`
 /// degrees, as the mesher finds them.
-fn split_for_blocks(shape: &fieldcraft_geometry::Shape, tol: f64, corner_angle: f64) -> Result<(fieldcraft_geometry::Shape, Vec<String>, usize)> {
+fn split_for_blocks(
+    shape: &fieldcraft_geometry::Shape,
+    tol: f64,
+    corner_angle: f64,
+    size: f64,
+) -> Result<(fieldcraft_geometry::Shape, Vec<String>, usize)> {
     let mut names: Vec<String> = shape.faces().iter().map(|f| f.name.clone()).collect();
     let mesh = shape.tessellate(tol)?;
     let surfaces = super::mesh::analytic_surfaces(shape);
@@ -320,7 +325,7 @@ fn split_for_blocks(shape: &fieldcraft_geometry::Shape, tol: f64, corner_angle: 
     for f in 0..out.faces().len() {
         let Ok(tag) = u32::try_from(f) else { break };
         let Some(Some(fieldcraft_mesh::tet::geometry::AnalyticSurface::Plane { normal, .. })) = surfaces.get(f) else { continue };
-        let Some(cuts) = frame_cuts(&mesh, tag, *normal, corner_angle) else { continue };
+        let Some(cuts) = frame_cuts(&mesh, tag, *normal, corner_angle, size) else { continue };
         let original = names.get(f).cloned().unwrap_or_default();
         // The piece with the hole, which each cut splits again.
         let mut hole = f;
@@ -443,9 +448,14 @@ fn block_cut(mesh: &SurfaceMesh, tag: u32, n: [f64; 3], corner_angle: f64) -> Op
         _ => return None,
     };
     let (c0, u, v) = outline_frame(&f, n)?;
-    // Each hole's extent along u and v from the first corner; the holes apart along one of them.
+    // Each hole's extent along u and v from the first corner; the holes apart along one of them,
+    // the cut half-way between the window and the bore's O-grid frame ([`frame_cuts`]) where they
+    // are apart, so the frame stays square round the bore; else half-way between the holes.
     for d in [u, v] {
-        let ((w0, w1), (b0, b1)) = (range_along(window, c0, d), range_along(bore, c0, d));
+        let ((w0, w1), (h0, h1)) = (range_along(window, c0, d), range_along(bore, c0, d));
+        let (centre, radius) = (0.5 * (h0 + h1), 0.5 * (h1 - h0));
+        let (f0, f1) = (centre - FRAME_RADII * radius, centre + FRAME_RADII * radius);
+        let (b0, b1) = if w1 < f0 || f1 < w0 { (f0, f1) } else { (h0, h1) };
         let gap = if w1 < b0 {
             Some(0.5 * (w1 + b0))
         } else if b1 < w0 {
@@ -468,9 +478,9 @@ const FRAME_RADII: f64 = 2.0;
 /// The planes that put a square frame round the round hole of face `tag` of `mesh` (normal
 /// `n`), when the face is a four-cornered outline with that one hole: along the outline's sides,
 /// [`FRAME_RADII`] hole radii from its centre, each with whether the hole lies on the plane's
-/// positive side. A plane the outline does not leave a hole radius of room beyond is left out:
-/// the frame's side is then the outline's.
-fn frame_cuts(mesh: &SurfaceMesh, tag: u32, n: [f64; 3], corner_angle: f64) -> Option<Vec<(P3, P3, bool)>> {
+/// positive side. A plane the outline does not leave an element's room beyond (`size`) is left
+/// out: the frame's side is then the outline's.
+fn frame_cuts(mesh: &SurfaceMesh, tag: u32, n: [f64; 3], corner_angle: f64, size: f64) -> Option<Vec<(P3, P3, bool)>> {
     let f = face_loops(mesh, tag, corner_angle)?;
     let ([outline, hole], [four, none]) = (f.loops.as_slice(), f.corners.as_slice()) else { return None };
     if four.len() != 4 || !none.is_empty() {
@@ -482,7 +492,7 @@ fn frame_cuts(mesh: &SurfaceMesh, tag: u32, n: [f64; 3], corner_angle: f64) -> O
         let ((h0, h1), (o0, o1)) = (range_along(hole, c0, d), range_along(outline, c0, d));
         let (centre, radius) = (0.5 * (h0 + h1), 0.5 * (h1 - h0));
         for (t, positive) in [(centre - FRAME_RADII * radius, true), (centre + FRAME_RADII * radius, false)] {
-            if t - o0 > radius && o1 - t > radius {
+            if t - o0 > size && o1 - t > size {
                 out.push(([0, 1, 2].map(|k| c0[k] + t * d[k]), d, positive));
             }
         }
@@ -916,10 +926,10 @@ mod tests {
             {"command": "solid.cylinder", "params": {"diameter": 16, "height": 5, "base": [70, 30, 0], "axis": "Z", "operation": "cut", "targets": ["Plate"]}},
         ]));
         let r = s.execute("mesh.shell", &json!({"size": 4, "kind": "quad4"})).unwrap();
-        // The top and the bottom each split between the holes, and the bore's half again round
-        // a square frame (three sides: the cut between the holes is the fourth): the window's
-        // half submapped, the frame an O-grid, the rest mapped; no wedge-shaped fans.
-        assert_eq!(r["virtual_splits"], 2 + 2 * 3, "{r}");
+        // The top and the bottom each split between the window and the bore's frame, and the
+        // bore's half again round the square frame centred on the bore: the window's half
+        // submapped, the frame an O-grid, the rest mapped; no wedge-shaped fans.
+        assert_eq!(r["virtual_splits"], 2 + 2 * 4, "{r}");
         assert!(r["o_grids"].as_u64().unwrap() >= 2 && r["submapped"].as_u64().unwrap() >= 2, "{r}");
         let q = &r["quality"];
         assert!(q["scaled_jacobian"]["min"].as_f64().unwrap() > 0.3 && q["corner_angle"]["min"].as_f64().unwrap() > 30.0, "{q}");
