@@ -247,9 +247,9 @@ pub struct Tokens {
     pub streamline: Color32,
     pub node: Color32,
     // ---- geometry ----
-    /// Faces of the open design and imported surfaces (SolidCraft's body colour).
+    /// Faces of the open design and imported surfaces: the kit's body colour, SolidCraft's.
     pub geometry: Color32,
-    /// Their face boundaries.
+    /// Their face boundaries: the kit's body edge colour (in wireframe, the text colour).
     pub geometry_edge: Color32,
     /// The bodies of a design with several (the cells of a partitioned part), in turn.
     pub bodies: [Color32; 8],
@@ -356,6 +356,9 @@ impl Tokens {
         self.timeline_marker = k.timeline_marker;
         self.viewport_top = k.viewport_top;
         self.viewport_bottom = k.viewport_bottom;
+        // The design's bodies as SolidCraft draws them, theme files and colour vision included.
+        self.geometry = k.body;
+        self.geometry_edge = k.body_edge;
         self.overlay = k.overlay;
         self.overlay_text = k.text;
         self
@@ -411,8 +414,8 @@ impl Tokens {
             mesh_edge: Color32::from_rgb(0x1e, 0x23, 0x2a),
             streamline: Color32::from_rgb(0x28, 0x2e, 0x38),
             node: Color32::from_rgb(0xb4, 0x3c, 0x8c),
-            geometry: Color32::from_rgb(176, 186, 198),
-            geometry_edge: Color32::from_rgb(40, 44, 52),
+            geometry: chrome,
+            geometry_edge: chrome,
             bodies: [
                 Color32::from_rgb(0x8f, 0xb4, 0xd9),
                 Color32::from_rgb(0xe0, 0xa4, 0x6c),
@@ -457,8 +460,6 @@ impl Tokens {
         t.mesh_edge = Color32::from_rgb(0x14, 0x18, 0x1e);
         t.streamline = Color32::from_rgb(0xd8, 0xde, 0xe8);
         t.node = Color32::from_rgb(0xf2, 0xe6, 0x6e);
-        t.geometry = Color32::from_rgb(152, 156, 162);
-        t.geometry_edge = Color32::from_rgb(16, 16, 18);
         t.bodies = [
             Color32::from_rgb(0x6c, 0x92, 0xb8),
             Color32::from_rgb(0xbc, 0x84, 0x50),
@@ -522,6 +523,7 @@ impl Tokens {
             node: rgb(self.node),
             geometry: rgb(self.geometry),
             geometry_edge: rgb(self.geometry_edge),
+            wire_edge: rgb(self.text),
             bodies: self.bodies.map(rgb),
             no_result: rgb(self.no_result),
             contour: self.contour_stops(),
