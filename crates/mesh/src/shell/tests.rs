@@ -599,3 +599,66 @@ fn a_face_with_five_corners_is_not_mapped() {
     assert_eq!(m.report.mapped, 0, "{:?}", m.report);
     assert!(m.triangles.is_empty() && !m.quads.is_empty());
 }
+
+/// One planar face (face 0, z = 0) made of the cells `cells` (column, row) of the lattice of
+/// `xs` and `ys`, two triangles each.
+fn lattice_face(xs: &[f64], ys: &[f64], cells: &[(usize, usize)]) -> Soup {
+    let mut s = Soup::default();
+    for &y in ys {
+        for &x in xs {
+            s.positions.push([x, y, 0.0]);
+        }
+    }
+    let id = |i: usize, j: usize| (j * xs.len() + i) as u32;
+    for &(i, j) in cells {
+        s.triangles.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+        s.triangles.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+        s.tri_face.extend([0, 0]);
+    }
+    s
+}
+
+/// The all-quad mesh of the planar face `s` (face 0 on the plane z = 0) at `size`.
+fn plane_quads(s: &Soup, size: f64) -> ShellMesh {
+    let analytic = [Some(AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] })];
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &analytic,
+        imprint_distance: 1e-6,
+    };
+    shell_mesh(&input, &ShellOptions { size, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap()
+}
+
+/// Every corner of every quadrilateral of `m` is a right angle.
+fn all_right_angles(m: &ShellMesh) {
+    assert!(m.triangles.is_empty() && !m.quads.is_empty());
+    for q in &m.quads {
+        for a in crate::quality::shape::quad_corner_angles(q.map(|v| m.points[v as usize])) {
+            assert!((a - 90.0).abs() < 1e-6, "{a} in {:?}", q.map(|v| m.points[v as usize]));
+        }
+    }
+}
+
+/// An L-shaped plate (six corners, one re-entrant) is submapped: every corner 90°.
+#[test]
+fn an_l_shaped_face_is_submapped_with_right_angles() {
+    let s = lattice_face(&[0.0, 2.0, 4.0], &[0.0, 2.0, 4.0], &[(0, 0), (1, 0), (0, 1)]);
+    let m = plane_quads(&s, 0.5);
+    assert_eq!((m.report.mapped, m.report.submapped), (0, 1), "{:?}", m.report);
+    all_right_angles(&m);
+    // A disk of quadrilaterals: V = 1 + F + B/2.
+    let free = quad_edge_uses(&m).values().filter(|&&n| n == 1).count();
+    assert_eq!(m.points.len(), 1 + m.quads.len() + free / 2);
+}
+
+/// A C-shaped plate (eight corners, two re-entrant, as a bracket's end face) is submapped too.
+#[test]
+fn a_c_shaped_face_is_submapped_with_right_angles() {
+    let s = lattice_face(&[0.0, 2.0, 6.0], &[0.0, 2.0, 4.0, 6.0], &[(0, 0), (0, 1), (0, 2), (1, 0), (1, 2)]);
+    let m = plane_quads(&s, 0.5);
+    assert_eq!((m.report.mapped, m.report.submapped), (0, 1), "{:?}", m.report);
+    all_right_angles(&m);
+}

@@ -1333,6 +1333,16 @@ faces and bodies share an edge.
   sides are made equal by giving the shorter the larger count (its longest edges split, carried to
   the faces on them, until no pair differs), and the curves along mapped sides are spaced evenly by
   arc length; a grid with a corner turned over about the face normal keeps the split.
+- **Submapped faces** (`shell::mapped`): a planar face bounded by one loop whose corners all turn
+  by right angles in one frame (an L, T, C or U, six corners or more) is cut by the lines through
+  its corners into rectangles, each mapped: M. Whiteley, D. White, S. Benzley, T. Blacker, *Two
+  and three-quarter dimensional meshing facilitators*, Engineering with Computers 12:144–154,
+  1996, DOI [10.1007/BF01198730](https://doi.org/10.1007/BF01198730) (submapping: corners
+  classed by angle, sides in the i and j directions, virtual edges; first presented at the third
+  International Meshing Roundtable, 1994). Read: abstract and reference listings only; the
+  construction here (lattice lines through the corners, a held node where each meets the
+  boundary, equal counts per interval by the larger count) is ours. Faces with holes and
+  curved or non-right-angled corners still use the split.
 - **Orientation (cross) field over the shell** (`shell::field`, #1400; the aligned quad
   meshers of #1353 place points along it). Extrinsic 4-RoSy smoothing: neighbouring crosses
   compared in 3D by their best-matching representatives, so the field follows sharp features and

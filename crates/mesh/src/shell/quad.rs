@@ -106,7 +106,7 @@ impl Work<'_> {
         fieldcraft_model::progress::stage("shell: quadrilaterals", None, "");
         fieldcraft_model::progress::check()?;
         self.compact()?;
-        let sided = self.sided_faces(corner_angle)?;
+        let (sided, rects) = self.plan_faces(corner_angle)?;
         let edges = edge_list(&self.tris);
         let groups = edge_groups(&edges);
 
@@ -128,6 +128,13 @@ impl Work<'_> {
                 grids.push((s.face, g));
             }
         }
+        let four_sided = grids.len();
+        for r in &rects {
+            if let Some(g) = self.submapped_grid(r, &curve_of, &mut mids)? {
+                grids.push((r.face, g));
+            }
+        }
+        let submapped = grids.len() - four_sided;
         let mapped: BTreeSet<u32> = grids.iter().map(|g| g.0).collect();
 
         // Recombination candidates: an edge inside a face with its two triangles.
@@ -273,7 +280,8 @@ impl Work<'_> {
         self.report.max_angle = hi;
         self.report.poor = poor;
         self.report.recombined = recombined;
-        self.report.mapped = mapped.len();
+        self.report.mapped = four_sided;
+        self.report.submapped = submapped;
         // The triangles' vertices inside mapped faces are no element's.
         let points = used_points(self.points, &mut quads)?;
         Ok(ShellMesh { points, triangles: Vec::new(), tri_face: Vec::new(), quads, quad_face, curves: self.curves, curve_edges, report: self.report })
