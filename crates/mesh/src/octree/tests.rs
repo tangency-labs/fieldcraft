@@ -235,7 +235,7 @@ fn a_size_box_refines_the_grid_inside_it() {
     let shallow = OctreeOptions { max_depth: 1, curvature_levels: 1, ..OctreeOptions::default() };
     let deep = RegionSize::new(6.0, 0.3, vec![LocalSize { size: 0.5, ..local }]).unwrap();
     let e = octree_hex_mesh(&s, &deep, &shallow).unwrap_err().to_string();
-    assert!(e.contains("max_depth"), "{e}");
+    assert!(e.contains("refinement levels") && !e.contains("max_depth"), "{e}");
 }
 
 /// A prism along x of length `l` over the right triangle (0, 0), (a, 0), (0, a) in (y, z), its

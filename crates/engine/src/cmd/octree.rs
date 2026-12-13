@@ -248,9 +248,14 @@ mod tests {
         let cells = e["bodies"][0]["grid"]["cells"].as_u64().unwrap();
         let capped = json!({"body": "Body1", "size": 5.0, "max_depth": 2, "max_elements": n - 1});
         let refused = s.execute("mesh.hex.octree", &capped).unwrap_err().to_string();
-        assert!(refused.contains("max_elements"), "{refused}");
+        // The estimate names the parameter; the plan says how many cells are allowed.
+        let (estimate, plan) = ("`max_elements`".to_string(), format!("{} cells are allowed", n - 1));
+        assert!(refused.contains(&estimate) || refused.contains(&plan), "{refused}: neither {estimate:?} nor {plan:?} (estimate {e})");
         if cells < n {
-            assert!(refused.contains(&format!("about {n} elements")), "{refused}");
+            assert!(
+                refused.contains(&format!("about {n} elements")),
+                "{refused}: the estimate's {cells} grid cells are under its {n} elements ({e})"
+            );
         }
         assert_eq!(s.model, model);
     }
