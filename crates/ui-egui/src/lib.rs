@@ -4854,7 +4854,7 @@ mod tests {
         let params = |app: &ModelApp| serde_json::from_str::<Value>(&app.dialog.as_ref().unwrap().text).unwrap();
         let waits = |app: &ModelApp| {
             let p = params(app);
-            crate::pick_form::waits("mesh.size.set", selection::target("mesh.size.set", &p), p.as_object().unwrap(), crate::pick_form::Divide::Count)
+            crate::pick_form::waits("mesh.size.set", selection::target("mesh.size.set", &p), p.as_object().unwrap(), false)
         };
         app.start("mesh.size.set").unwrap();
         app.logic(&ctx);

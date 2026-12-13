@@ -49,6 +49,10 @@ pub struct Field {
     /// What adding this optional group is called ("behaviour"): a form lists the absent groups
     /// with a word under one "+ Add <word>" link instead of a checkbox each. Form-only.
     pub adds: &'static str,
+    /// The row of an exactly-one-of group ("Divide by"): the fields of one object sharing it are
+    /// alternatives, which a form draws as one row of options under it, then the chosen field
+    /// alone. Form-only: the command stays the judge of a script that gives several.
+    pub one_of: &'static str,
 }
 
 /// Numbers inside a JSON value: (JSON pointer pattern, dimension). A `*` segment matches any key
@@ -605,7 +609,7 @@ impl Dim {
 // ---- Building fields (const, so schemas are static tables) ----
 
 const fn field(key: &'static str, label: &'static str, kind: Kind) -> Field {
-    Field { key, label, kind, required: false, clearable: false, default: None, hint: "", help: "", notes: &[], numbers: &[], adds: "" }
+    Field { key, label, kind, required: false, clearable: false, default: None, hint: "", help: "", notes: &[], numbers: &[], adds: "", one_of: "" }
 }
 
 impl Field {
@@ -641,6 +645,10 @@ impl Field {
     /// What adding it is called, for an optional group ([`Field::adds`]).
     pub const fn adds(self, adds: &'static str) -> Field {
         Field { adds, ..self }
+    }
+    /// One of the alternatives under row `row` ([`Field::one_of`]).
+    pub const fn one_of(self, row: &'static str) -> Field {
+        Field { one_of: row, ..self }
     }
     /// The note for this option value (the default when `None`).
     pub fn note(&self, value: Option<&str>) -> Option<&'static str> {

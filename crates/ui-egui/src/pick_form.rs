@@ -1,5 +1,5 @@
 //! What a command form that takes the view's picks draws in place of a Target row: the rows of
-//! options a one-of choice takes (a local size's region, an edge seed's count or size and its
+//! options a one-of choice of the picks takes (a local size's region, an edge seed's
 //! constraint), which fields the card draws itself, and the plain hint Run waits with. The
 //! picks flow into the parameters as they are made (`ModelApp::follow_form_picks`).
 
@@ -10,43 +10,20 @@ use solidcraft_ui_kit as kit;
 
 use crate::selection::{SizeRegion, Target};
 
-/// How an edge seed divides its edges: by a count or by an element size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Divide {
-    Count,
-    Size,
-}
-
-impl Divide {
-    /// The parameter that holds it.
-    fn key(self) -> &'static str {
-        match self {
-            Divide::Count => "count",
-            Divide::Size => "size",
-        }
-    }
-
-    /// The way `params` divide: by size when they give one, else by count.
-    fn of(params: &Map<String, Value>) -> Divide {
-        if params.get("size").is_some_and(|v| !v.is_null()) { Divide::Size } else { Divide::Count }
-    }
-}
-
 /// Whether command `id`'s form takes a division by count or size (the edge seeds).
 pub(crate) fn divides(id: &str) -> bool {
     matches!(id, "mesh.seed.edge" | "mesh.seed.face")
 }
 
-/// The division the form shows, kept per opening (`form`, the form's widget salt): the user's
-/// choice, else the one its parameters hold.
-pub(crate) fn divide(ui: &egui::Ui, form: Id, params: &Map<String, Value>) -> Divide {
-    ui.data(|d| d.get_temp::<bool>(form.with("divide_by_size")))
-        .map_or_else(|| Divide::of(params), |size| if size { Divide::Size } else { Divide::Count })
+/// Whether a seed's form keyed by `form` divides by size: its Divide by row shows Size
+/// ([`crate::form::one_of_shown`]).
+pub(crate) fn by_size(ui: &egui::Ui, form: Id, fields: &'static [Field], params: &Map<String, Value>) -> bool {
+    crate::form::one_of_shown(ui, form, fields, "count", params) == Some("size")
 }
 
 /// The top-level fields of command `id`'s form the card draws itself: the picks (shown in the
-/// picked box), a local size's other regions, an edge seed's other division and its constraint.
-pub(crate) fn hidden(id: &str, target: Option<Target>, params: &Map<String, Value>, divide: Divide) -> Vec<&'static str> {
+/// picked box), a local size's other regions and an edge seed's constraint.
+pub(crate) fn hidden(id: &str, target: Option<Target>, params: &Map<String, Value>) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = match target {
         Some(Target::Edges) => vec!["edges"],
         Some(Target::Faces) => vec!["faces"],
@@ -73,7 +50,6 @@ pub(crate) fn hidden(id: &str, target: Option<Target>, params: &Map<String, Valu
         out.dedup();
     }
     if divides(id) {
-        out.push(if divide == Divide::Count { Divide::Size.key() } else { Divide::Count.key() });
         out.push("constraint");
     }
     out
@@ -124,21 +100,6 @@ pub(crate) fn region_row(ui: &mut egui::Ui, params: &mut Map<String, Value>) -> 
             params.insert(region.key().into(), json!({}));
         }
     }
-    true
-}
-
-/// An edge seed's Divide by row: Count or Size. Choosing one clears the other. Returns whether
-/// `params` changed.
-pub(crate) fn divide_row(ui: &mut egui::Ui, form: Id, params: &mut Map<String, Value>, now: Divide) -> bool {
-    let kinds = [Divide::Count, Divide::Size];
-    let index = kinds.iter().position(|d| *d == now).unwrap_or(0);
-    let Some(chosen) =
-        options_row(ui, "Divide by", &["Count", "Size"], &["form:divide:count", "form:divide:size"], index).and_then(|i| kinds.get(i).copied())
-    else {
-        return false;
-    };
-    ui.data_mut(|d| d.insert_temp(form.with("divide_by_size"), chosen == Divide::Size));
-    params.remove(now.key());
     true
 }
 
@@ -223,8 +184,8 @@ pub(crate) fn held_box(ui: &mut egui::Ui, title: &str, value: &str, note: Option
 }
 
 /// The plain line Run waits with while the form lacks its picks (or, for an edge seed, its count
-/// or size); `None` once it has them.
-pub(crate) fn waits(id: &str, target: Option<Target>, params: &Map<String, Value>, divide: Divide) -> Option<&'static str> {
+/// or size, `by_size` telling which it shows); `None` once it has them.
+pub(crate) fn waits(id: &str, target: Option<Target>, params: &Map<String, Value>, by_size: bool) -> Option<&'static str> {
     let empty = |key: &str| params.get(key).is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty));
     let picks = match (id, target) {
         ("mesh.seed.edge", _) if empty("edges") => Some("Click the edges to seed in the view."),
@@ -242,10 +203,10 @@ pub(crate) fn waits(id: &str, target: Option<Target>, params: &Map<String, Value
         (_, Some(Target::TargetSet)) if params.get("target").is_none_or(Value::is_null) => Some("Click the region in the view, or choose a target."),
         _ => None,
     };
-    picks.or_else(|| match divide {
+    picks.or_else(|| match by_size {
         _ if !divides(id) => None,
-        Divide::Count if empty("count") => Some("Give the number of elements along each edge."),
-        Divide::Size if empty("size") => Some("Give the element size along each edge."),
+        false if empty("count") => Some("Give the number of elements along each edge."),
+        true if empty("size") => Some("Give the element size along each edge."),
         _ => None,
     })
 }
@@ -283,12 +244,12 @@ mod tests {
     use super::*;
 
     /// A local size draws its picks and its other regions itself and shows only the chosen
-    /// region's fields; an edge seed hides its other division and its constraint.
+    /// region's fields; an edge seed hides its constraint.
     #[test]
     fn the_card_draws_the_picks_and_the_one_of_choices() {
         let size = |p: Value| {
             let o = p.as_object().cloned().unwrap_or_default();
-            let mut h = hidden("mesh.size.set", crate::selection::target("mesh.size.set", &p), &o, Divide::Count);
+            let mut h = hidden("mesh.size.set", crate::selection::target("mesh.size.set", &p), &o);
             h.sort_unstable();
             h
         };
@@ -296,10 +257,10 @@ mod tests {
         assert_eq!(size(json!({"size": 2, "box": {}})), ["bodies", "faces", "sphere"]);
         assert_eq!(size(json!({"size": 2, "sphere": {}})), ["bodies", "box", "faces"]);
         let seed = json!({"edges": [], "count": 4}).as_object().cloned().unwrap_or_default();
-        assert_eq!(hidden("mesh.seed.edge", Some(Target::Edges), &seed, Divide::Count), ["edges", "size", "constraint"]);
-        assert_eq!(waits("mesh.seed.edge", Some(Target::Edges), &seed, Divide::Count), Some("Click the edges to seed in the view."));
+        assert_eq!(hidden("mesh.seed.edge", Some(Target::Edges), &seed), ["edges", "constraint"]);
+        assert_eq!(waits("mesh.seed.edge", Some(Target::Edges), &seed, false), Some("Click the edges to seed in the view."));
         let given = json!({"edges": [{"body": "B", "edge": "E1"}]}).as_object().cloned().unwrap_or_default();
-        assert_eq!(waits("mesh.seed.edge", Some(Target::Edges), &given, Divide::Size), Some("Give the element size along each edge."));
+        assert_eq!(waits("mesh.seed.edge", Some(Target::Edges), &given, true), Some("Give the element size along each edge."));
         assert!(said_by_card("edges/0/edge", &["edges"]) && !said_by_card("size", &["edges"]));
     }
 
@@ -308,17 +269,17 @@ mod tests {
     fn geometry_forms_wait_for_their_picks() {
         let p = |v: Value| v.as_object().cloned().unwrap_or_default();
         let absorb = p(json!({"name": "Absorb-1"}));
-        assert_eq!(hidden("geometry.face.absorb", Some(Target::Face), &absorb, Divide::Count), ["face", "into", "from_check"]);
-        assert!(waits("geometry.face.absorb", Some(Target::Face), &absorb, Divide::Count).is_some());
-        assert_eq!(waits("geometry.face.absorb", None, &p(json!({"from_check": true})), Divide::Count), None);
+        assert_eq!(hidden("geometry.face.absorb", Some(Target::Face), &absorb), ["face", "into", "from_check"]);
+        assert!(waits("geometry.face.absorb", Some(Target::Face), &absorb, false).is_some());
+        assert_eq!(waits("geometry.face.absorb", None, &p(json!({"from_check": true})), false), None);
         let merge = p(json!({"faces": [{"body": "B", "face": "F1"}]}));
-        assert!(waits("geometry.faces.merge", Some(Target::Faces), &merge, Divide::Count).is_some(), "two faces at least");
-        let check = hidden("mesh.surface.check", None, &p(json!({"surface": 0})), Divide::Count);
+        assert!(waits("geometry.faces.merge", Some(Target::Faces), &merge, false).is_some(), "two faces at least");
+        let check = hidden("mesh.surface.check", None, &p(json!({"surface": 0})));
         assert_eq!(check, ["body"]);
-        assert_eq!(waits("mesh.surface.check", Some(Target::Body), &p(json!({})), Divide::Count), Some("Click the body to check in the view."));
+        assert_eq!(waits("mesh.surface.check", Some(Target::Body), &p(json!({})), false), Some("Click the body to check in the view."));
         let at = p(json!({"by": {"type": "face_centre", "body": "Plate", "face": "F3:top"}}));
         assert_eq!(picked_at(&at), Some(("Face centre", "Plate", "F3:top")));
-        assert!(hidden("geometry.datum.point", Some(Target::DatumPoint), &at, Divide::Count).contains(&"by"));
+        assert!(hidden("geometry.datum.point", Some(Target::DatumPoint), &at).contains(&"by"));
         assert_eq!(picked_at(&p(json!({"by": {"type": "coordinates", "point": [0, 0, 0]}}))), None);
     }
 }

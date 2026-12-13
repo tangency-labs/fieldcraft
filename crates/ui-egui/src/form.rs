@@ -239,7 +239,7 @@ impl Form<'_> {
     }
 
     fn id(&self, path: &str) -> Id {
-        Id::unique(("fc_form", self.cx.salt, path))
+        widget_id(self.cx.salt, path)
     }
 
     /// A value its widget cannot show (a script's value of another shape): worded read-only, and
@@ -315,9 +315,56 @@ impl Form<'_> {
             if (addable(f) && !present(obj, f)) || self.hidden(f, prefix) {
                 continue;
             }
+            if !f.one_of.is_empty() {
+                // The group draws once, where its first shown member sits.
+                let first = fields.iter().find(|g| g.one_of == f.one_of && !self.hidden(g, prefix));
+                if first.is_some_and(|g| std::ptr::eq(g, f)) {
+                    self.one_of(ui, fields, f.one_of, obj, prefix, depth);
+                }
+                continue;
+            }
             self.field(ui, f, obj, prefix, depth);
         }
         self.add_links(ui, fields, obj, prefix);
+    }
+
+    /// The exactly-one-of group `row` of `fields` ([`Field::one_of`]): a row of options under
+    /// `row`, one per member, then the chosen member's own row (none for a flag: its option says
+    /// it). Choosing another removes the other members' values, and turns a flag on.
+    fn one_of(&mut self, ui: &mut Ui, fields: &'static [Field], row: &'static str, obj: &mut Map<String, Value>, prefix: &str, depth: usize) {
+        let members: Vec<&'static Field> = fields.iter().filter(|g| g.one_of == row && !self.hidden(g, prefix)).collect();
+        let Some(first) = members.first() else { return };
+        let path = join(prefix, first.key);
+        let index = chosen_member(ui, self.id(&path), &members, obj);
+        let labels: Vec<&str> = members.iter().map(|m| m.label).collect();
+        let Some(selected) = labels.get(index).copied() else { return };
+        let clicked = match options_fit(ui, row, &labels, index, &path) {
+            Some(clicked) => clicked,
+            None => {
+                let id = self.id(&path).with("one_of_combo");
+                let style = self.style;
+                fields::row(ui, &style, row, false, "", |ui| fields::combo(ui, id, selected, &labels, fill(ui))).filter(|i| *i != index)
+            }
+        };
+        if let Some(picked) = clicked.and_then(|i| members.get(i)) {
+            for m in members.iter().filter(|m| m.key != picked.key) {
+                if obj.remove(m.key).is_some() {
+                    self.touch(&join(prefix, m.key));
+                }
+            }
+            if matches!(picked.kind, Kind::Bool) {
+                obj.insert(picked.key.into(), json!(true));
+            }
+            let kept = self.id(&path).with("one_of");
+            ui.data_mut(|d| d.insert_temp(kept, picked.key.to_string()));
+            self.touch(&join(prefix, picked.key));
+        }
+        let Some(shown) = members.get(clicked.unwrap_or(index)) else { return };
+        if matches!(shown.kind, Kind::Bool) {
+            self.problem_note(ui, &join(prefix, shown.key));
+        } else {
+            self.field(ui, shown, obj, prefix, depth);
+        }
     }
 
     /// One "+ Add <word>" link per word of `fields`' absent [`addable`] groups, in schema order:
@@ -1574,9 +1621,29 @@ fn preselect_in(fields: &[Field], obj: &mut Map<String, Value>, pick: &dyn Fn(Co
     changed
 }
 
-/// A choice drop-down's label and rows for `options` holding `current`. Unset, a choice with a
-/// default runs with it, so it shows the default and offers no other row; an optional one without
-/// a default offers to be left unset, labelled as unset shows (its hint).
+/// A form widget's id: the form's `salt` and the field's `path`.
+fn widget_id(salt: Id, path: &str) -> Id {
+    Id::unique(("fc_form", salt, path))
+}
+
+/// Which of `members`, an exactly-one-of group whose widgets are keyed by `id`, the form shows:
+/// the one `obj` gives (a flag given on), else the one chosen last while its field is still
+/// empty, else the first.
+fn chosen_member(ui: &Ui, id: Id, members: &[&Field], obj: &Map<String, Value>) -> usize {
+    let given = |f: &Field| obj.get(f.key).is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
+    let kept: Option<String> = ui.data(|d| d.get_temp(id.with("one_of")));
+    members.iter().position(|m| given(*m)).or_else(|| kept.and_then(|k| members.iter().position(|m| m.key == k))).unwrap_or(0)
+}
+
+/// The key of the member of `key`'s exactly-one-of group among top-level `fields` ([`Field::one_of`])
+/// that the form keyed by `salt` shows for `params`; `None` when `key` is in no group.
+pub(crate) fn one_of_shown(ui: &Ui, salt: Id, fields: &'static [Field], key: &str, params: &Map<String, Value>) -> Option<&'static str> {
+    let row = fields.iter().find(|f| f.key == key).map(|f| f.one_of).filter(|r| !r.is_empty())?;
+    let members: Vec<&Field> = fields.iter().filter(|f| f.one_of == row).collect();
+    let first = members.first()?;
+    members.get(chosen_member(ui, widget_id(salt, first.key), &members, params)).map(|f| f.key)
+}
+
 /// A one-of choice as a row of `labels` under its `label` (the one at `index` lit), published as
 /// `form:<path>:<i>`, when they all fit the width left: `Some` with the one clicked, if any;
 /// `None` when they do not fit.
@@ -1592,6 +1659,9 @@ fn options_fit(ui: &mut Ui, label: &str, labels: &[&str], index: usize, path: &s
     Some(crate::pick_form::options_row(ui, label, labels, &targets, index))
 }
 
+/// A choice drop-down's label and rows for `options` holding `current`. Unset, a choice with a
+/// default runs with it, so it shows the default and offers no other row; an optional one without
+/// a default offers to be left unset, labelled as unset shows (its hint).
 fn choice_rows<'a>(f: &'a Field, options: &[(&'a str, &'a str)], current: Option<&'a str>) -> (&'a str, Vec<&'a str>) {
     let default = f.default.and_then(|d| serde_json::from_str::<Value>(d).ok());
     let default = options.iter().map(|(v, _)| *v).find(|v| default.as_ref().is_some_and(|d| d == v));
@@ -2854,5 +2924,40 @@ pub(crate) mod tests {
         let Some(Kind::Choice(options)) = hex.map(|f| f.kind) else { panic!("the hex method") };
         let (_, rows) = choice_rows(hex.unwrap(), options, None);
         assert_eq!(rows, ["Automatic", "Extrude", "Sweep", "Revolve", "Mapped"]);
+    }
+
+    /// An exactly-one-of group is one row of options, then the chosen field alone; choosing
+    /// another drops the others' values, and a flag's option turns it on.
+    #[test]
+    fn one_of_fields_are_a_row_of_options() {
+        let form = |id: &str| fieldcraft_engine::find_command(id).and_then(|c| c.form).unwrap();
+        let count = |texts: &[String], word: &str| texts.iter().filter(|t| *t == word).count();
+
+        let set = form("assembly.instance.set");
+        let (_, texts) = drive(set, json!({"name": "S", "component": "Bolt"}), &[]);
+        assert!(count(&texts, "Set of") == 1 && count(&texts, "Instance") == 1 && count(&texts, "Component") == 2, "{texts:?}");
+        let (after, texts) = drive(set, json!({"name": "S", "component": "Bolt"}), &["Instance"]);
+        assert_eq!(after, json!({"name": "S"}));
+        assert!(count(&texts, "Instance") == 2 && count(&texts, "Component") == 1, "{texts:?}");
+
+        let extrude = form("mesh.hex.extrude");
+        let (_, texts) = drive(extrude, json!({}), &[]);
+        assert!(count(&texts, "Normal") == 1 && count(&texts, "Direction") == 1, "Normal lit, no field under it: {texts:?}");
+        let (after, texts) = drive(extrude, json!({"normal": true}), &["Direction"]);
+        assert!(after.get("normal").is_none() && count(&texts, "Direction") == 2, "{after} {texts:?}");
+        let (after, _) = drive(extrude, json!({"direction": [0, 0, 1]}), &["Normal"]);
+        assert_eq!(after, json!({"normal": true}));
+        let (after, texts) = drive(extrude, json!({"layers": 4}), &["Size"]);
+        assert!(after.get("layers").is_none() && count(&texts, "Size") == 2, "{after} {texts:?}");
+
+        let (after, texts) = drive(form("mesh.seed.edge"), json!({"count": 4}), &["Size"]);
+        assert!(after.get("count").is_none() && count(&texts, "Divide by") == 1 && count(&texts, "Size") == 2, "{after} {texts:?}");
+    }
+
+    /// Open Design's Model is a row: Keep and New both show.
+    #[test]
+    fn open_design_keeps_or_starts_a_model_in_a_row() {
+        let shown = drawn("geometry.open", &mm(), json!({}));
+        assert!(shown.lines().any(|l| l == "Keep") && shown.lines().any(|l| l == "New"), "{shown}");
     }
 }
