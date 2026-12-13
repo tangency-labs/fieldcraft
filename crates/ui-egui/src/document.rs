@@ -147,6 +147,12 @@ impl ModelApp {
             host_runs: _,
             #[cfg(not(target_arch = "wasm32"))]
             host_design: _,
+            // The view shared with the host outlives the document.
+            #[cfg(not(target_arch = "wasm32"))]
+            host_view: _,
+            host_fov: _,
+            #[cfg(not(target_arch = "wasm32"))]
+            host_grid: _,
             custom_titlebar: _,
             integrated_titlebar: _,
             palette_text: _,
