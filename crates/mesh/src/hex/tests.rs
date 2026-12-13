@@ -1392,3 +1392,78 @@ fn check_curved(m: &HexMesh, s: &BoundarySurface) {
     assert!(m.report.min_scaled_jacobian > 0.2, "{}", m.report.min_scaled_jacobian);
     assert!((m.report.volume - s.volume()).abs() < 2e-2 * s.volume(), "{} vs {}", m.report.volume, s.volume());
 }
+
+/// A 6 × 10 rectangle swept along a line, a 90° bend of radius 40 and a line: its two sides
+/// across the bend's plane are a plane, a cylinder and a plane each, the other two one plane
+/// each. Returns the surface and the faces' surfaces (tags: 0 bottom, 1 top, 2 start, 3 end,
+/// 4–6 inner side, 7–9 outer side).
+fn bent_bar() -> (BoundarySurface, Vec<Option<Surface>>) {
+    let (w, h, r, l, n) = (6.0, 10.0, 40.0, 30.0, 16usize);
+    // Stations: the centreline point, the unit direction outward from the bend centre, and the
+    // segment (0 first line, 1 bend, 2 second line) up to the next station.
+    let mut stations: Vec<([f64; 2], [f64; 2], usize)> = vec![([-l, -r], [0.0, -1.0], 0)];
+    for k in 0..=n {
+        let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_2 * k as f64 / n as f64;
+        stations.push(([r * a.cos(), r * a.sin()], [a.cos(), a.sin()], if k < n { 1 } else { 2 }));
+    }
+    stations.push(([r, l], [1.0, 0.0], 2));
+    let mut pts: Vec<[f64; 3]> = Vec::new();
+    // Per station: inner bottom, outer bottom, outer top, inner top.
+    for (c, d, _) in &stations {
+        let (i, o) = ([c[0] - d[0] * w / 2.0, c[1] - d[1] * w / 2.0], [c[0] + d[0] * w / 2.0, c[1] + d[1] * w / 2.0]);
+        pts.extend([[i[0], i[1], 0.0], [o[0], o[1], 0.0], [o[0], o[1], h], [i[0], i[1], h]]);
+    }
+    let id = |k: usize, j: u32| (4 * k) as u32 + j;
+    let (mut tris, mut tags) = (Vec::new(), Vec::new());
+    let mut quad = |q: [u32; 4], outward: [f64; 3], tag: u32| {
+        let p = |v: u32| pts[v as usize];
+        let nrm = cross(sub(p(q[2]), p(q[0])), sub(p(q[3]), p(q[1])));
+        let q = if dot(nrm, outward) > 0.0 { q } else { [q[3], q[2], q[1], q[0]] };
+        tris.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+        tags.extend([tag, tag]);
+    };
+    let last = stations.len() - 1;
+    for k in 0..last {
+        let (_, d, seg) = stations[k];
+        let (_, d1, _) = stations[k + 1];
+        let mid = [(d[0] + d1[0]) / 2.0, (d[1] + d1[1]) / 2.0, 0.0];
+        quad([id(k, 0), id(k + 1, 0), id(k + 1, 1), id(k, 1)], [0.0, 0.0, -1.0], 0);
+        quad([id(k, 3), id(k, 2), id(k + 1, 2), id(k + 1, 3)], [0.0, 0.0, 1.0], 1);
+        quad([id(k, 0), id(k, 3), id(k + 1, 3), id(k + 1, 0)], [-mid[0], -mid[1], 0.0], 4 + seg as u32);
+        quad([id(k, 1), id(k + 1, 1), id(k + 1, 2), id(k, 2)], mid, 7 + seg as u32);
+    }
+    quad([id(0, 0), id(0, 1), id(0, 2), id(0, 3)], [-1.0, 0.0, 0.0], 2);
+    quad([id(last, 0), id(last, 1), id(last, 2), id(last, 3)], [0.0, 1.0, 0.0], 3);
+    let s = BoundarySurface::new(&pts, &tris, &tags, &SurfaceOptions::default()).unwrap();
+    let plane = |point: [f64; 3], normal: [f64; 3]| Some(Surface::Plane { point, normal });
+    let cyl = |radius: f64| Some(Surface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius });
+    let faces = vec![
+        plane([0.0; 3], [0.0, 0.0, -1.0]),
+        plane([0.0, 0.0, h], [0.0, 0.0, 1.0]),
+        plane([-l, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+        plane([0.0, l, 0.0], [0.0, 1.0, 0.0]),
+        plane([0.0, -r + w / 2.0, 0.0], [0.0, 1.0, 0.0]),
+        cyl(r - w / 2.0),
+        plane([r - w / 2.0, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+        plane([0.0, -r - w / 2.0, 0.0], [0.0, -1.0, 0.0]),
+        cyl(r + w / 2.0),
+        plane([r + w / 2.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+    ];
+    (s, faces)
+}
+
+/// A rectangle swept round a bend sweeps one to one: each side that runs straight, round the
+/// bend and straight again is one linking side, though it is three faces.
+#[test]
+fn a_bar_bent_round_a_corner_sweeps_one_to_one() {
+    let (s, faces) = bent_bar();
+    let opts = HexOptions { method: HexMethod::Sweep, ..HexOptions::default() };
+    let plan = hex_plan(&s, &faces, &UniformSize(2.0), &opts).unwrap();
+    let sweep = plan.iter().find(|p| p.method == HexMethod::Sweep).unwrap();
+    assert!(sweep.found.is_ok(), "{:?}", sweep.found);
+    let m = hex_mesh(&s, &faces, &UniformSize(2.0), &opts).unwrap();
+    assert_eq!(m.report.method, HexMethod::Sweep);
+    assert!(m.report.gate.passed(), "{}", m.report.description);
+    assert_conforming(&m);
+    assert!(m.report.min_scaled_jacobian > 0.5, "{}", m.report.min_scaled_jacobian);
+}
