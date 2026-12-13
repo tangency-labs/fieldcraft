@@ -484,6 +484,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let active_slot = app.hex_slot();
     let refusal = app.hex_refusal();
     let mut chosen_slot = None;
+    let mut start_tool: Option<&'static str> = None;
     let session = &app.session;
     let selection = &app.pick.selection;
     // The set Use selection will make on OK is offered with the others.
@@ -718,6 +719,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                         }
                         let clicks = crate::mesher_form::hex_boxes(ui, card, active_slot, refusal.as_ref(), t.accent, t.accent_ink);
                         chosen_slot = clicks.slot.or(chosen_slot);
+                        start_tool = clicks.start.or(start_tool);
                         if let Some(keys) = clicks.clear {
                             for key in keys {
                                 rows_changed |= obj.remove(*key).is_some();
@@ -888,6 +890,11 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     if open_global {
         let params = app.global_size_params();
         app.open_form_over("mesh.size.global", params);
+        return shown.map(|r| r.response.rect);
+    }
+    // A link to another tool (a part no single hex method fits): it takes the form's place.
+    if let Some(command) = start_tool {
+        let _ = app.start(command);
         return shown.map(|r| r.response.rect);
     }
     if cancel {
