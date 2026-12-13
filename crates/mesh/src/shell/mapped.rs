@@ -305,8 +305,12 @@ impl Work<'_> {
             r.cycles.push(cycle.get(first..).into_iter().flatten().chain(cycle.get(..first).into_iter().flatten()).copied().collect());
             r.corners.push(corners);
         }
-        r.us = lines(r.corners.iter().flatten().map(|c| c.0).collect(), tol);
-        r.vs = lines(r.corners.iter().flatten().map(|c| c.1).collect(), tol);
+        // Lattice lines through the corners, and through every other node held on the loops
+        // (where a curve of a neighbouring face meets a side: the end of a cut that splits the
+        // face beside it), which submapping takes as a vertex of its side.
+        let held: Vec<(f64, f64)> = r.cycles.iter().flatten().filter(|&&v| self.place_of(v) == Place::Corner).map(|&v| r.uv(self.pt(v))).collect();
+        r.us = lines(r.corners.iter().flatten().chain(&held).map(|c| c.0).collect(), tol);
+        r.vs = lines(r.corners.iter().flatten().chain(&held).map(|c| c.1).collect(), tol);
         Some(r)
     }
 
