@@ -29,6 +29,12 @@ pub(crate) fn is_mesher(id: &str) -> bool {
     matches!(id, "mesh.hex.generate" | "mesh.tet.generate" | "mesh.shell" | "mesh.hex.octree")
 }
 
+/// Whether command `id` is a tool of the ribbon's Seed group (edge and face seeds, local and
+/// global sizes), which a mesher's form stays under.
+pub(crate) fn is_seed_tool(id: &str) -> bool {
+    fieldcraft_engine::catalogue::find(id).is_some_and(|c| c.panel == "Seed")
+}
+
 /// The fields the card draws itself: the size (the Size box), the bodies and the order (rows),
 /// what a hex method is held to (its boxes) and a mapped sphere's ratio (Mapped › Sphere).
 const OWN: [&str; 12] =
