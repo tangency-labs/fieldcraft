@@ -13,7 +13,7 @@
 use std::sync::{Arc, Mutex};
 
 use egui_wgpu::wgpu;
-pub use fieldcraft_gpu::view::{Frame, GpuErrors, GpuScene, GpuTarget};
+pub use fieldcraft_gpu::view::{Frame, GpuErrors, GpuScene, GpuTarget, LineWidths};
 use fieldcraft_gpu::view::{Layer, Offscreen, Pipelines};
 
 /// Longest device error message kept for the status bar.
@@ -163,7 +163,7 @@ mod tests {
         let (device, queue, target) = cap.device();
         let mut resources = egui_wgpu::CallbackResources::default();
         resources.insert(Resources::new(device, target, target));
-        let slot = |s: &fieldcraft_render::Scene| -> SceneSlot { Arc::new(Mutex::new(Some(GpuScene::from_scene(s, 1.0)))) };
+        let slot = |s: &fieldcraft_render::Scene| -> SceneSlot { Arc::new(Mutex::new(Some(GpuScene::from_scene(s, 1.0, LineWidths::Points)))) };
         let cb = ViewportCallback {
             key: 1,
             slot: slot(&f.scene),

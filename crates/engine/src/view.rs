@@ -162,11 +162,13 @@ impl Show {
     pub const DEFAULT: Show = Show { geometry: true, mesh: true, nodes: false, loads: true, interactions: true };
 }
 
-/// Mesh edge width, geometry edge width, line element width and node size, in points.
+/// Mesh edge width, geometry edge width and line element width in pixels, as SolidCraft draws a
+/// model's lines; node size in points.
 const EDGE_WIDTH: f64 = 1.0;
-/// The outline width of the bodies drawn beside the mesh, in points.
+/// The outline width of the bodies drawn beside the mesh, in pixels.
 const CONTEXT_EDGE_WIDTH: f64 = 1.0;
-const GEOMETRY_EDGE_WIDTH: f64 = 1.5;
+/// SolidCraft's model edge width (`solidcraft_viewport_gpu::view::EDGE_WIDTH`).
+const GEOMETRY_EDGE_WIDTH: f64 = 1.3;
 pub(crate) const LINE_ELEMENT_WIDTH: f64 = 3.0;
 const NODE_SIZE: f64 = 5.0;
 
