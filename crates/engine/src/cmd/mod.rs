@@ -73,6 +73,7 @@ pub(crate) mod stitch;
 mod supports;
 mod symmetry;
 mod tags;
+mod tet_join;
 pub(crate) mod typed_path;
 pub mod update;
 pub(crate) mod view;
