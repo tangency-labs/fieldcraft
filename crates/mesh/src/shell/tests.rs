@@ -573,3 +573,78 @@ fn a_poor_corner_is_brought_to_the_best_place() {
     let (p, r) = g.improved(4, 0.5);
     assert_eq!((p, r.optimized), (g.points, 0));
 }
+
+/// The all-quad mesh of `s` at `size`.
+fn quads_of(s: &Soup, size: f64) -> ShellMesh {
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[],
+        imprint_distance: 1e-6,
+    };
+    shell_mesh(&input, &ShellOptions { size, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap()
+}
+
+/// Quadrilateral edge → number of quadrilaterals.
+fn quad_edge_uses(m: &ShellMesh) -> std::collections::BTreeMap<(u32, u32), usize> {
+    let mut uses = std::collections::BTreeMap::new();
+    for q in &m.quads {
+        for k in 0..4 {
+            let (a, b) = (q[k], q[(k + 1) % 4]);
+            *uses.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    uses
+}
+
+/// A 10 × 6 rectangle in two triangles maps to a regular grid: every corner 90°.
+#[test]
+fn a_rectangle_maps_to_a_regular_grid() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [10.0, 0.0, 0.0], [0.0, 6.0, 0.0], 1, 1, 0);
+    let m = quads_of(&s, 1.0);
+    assert_eq!(m.report.mapped, 1, "{:?}", m.report);
+    assert!(m.triangles.is_empty() && !m.quads.is_empty());
+    for q in &m.quads {
+        for a in crate::quality::shape::quad_corner_angles(q.map(|v| m.points[v as usize])) {
+            assert!((a - 90.0).abs() < 1e-6, "{a}");
+        }
+    }
+    // Every node is an element's, and the quadrilaterals make a disk (V = 1 + F + B/2).
+    let used: std::collections::BTreeSet<u32> = m.quads.iter().flatten().copied().collect();
+    assert_eq!(used.len(), m.points.len());
+    let free = quad_edge_uses(&m).values().filter(|&&n| n == 1).count();
+    assert_eq!(m.points.len(), 1 + m.quads.len() + free / 2);
+}
+
+/// Two rectangles in an L (the larger one's top side is the shared edge and a free one) both
+/// map, and the mesh conforms along the shared edge.
+#[test]
+fn an_l_of_two_rectangles_maps_both_and_conforms() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0], 2, 1, 0);
+    s.patch([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1, 1, 1);
+    let m = quads_of(&s, 0.25);
+    assert_eq!(m.report.mapped, 2, "{:?}", m.report);
+    let uses = quad_edge_uses(&m);
+    assert!(uses.values().all(|&n| n <= 2), "{uses:?}");
+    // The free edges run round the L's outline only (8 long): a seam left open along the
+    // shared edge would add its length twice.
+    let outline: f64 = uses.iter().filter(|(_, n)| **n == 1).map(|((a, b), _)| dist(m.points[*a as usize], m.points[*b as usize])).sum();
+    assert!((outline - 8.0).abs() < 1e-9, "{outline}");
+}
+
+/// A pentagon has five corners: no mapped grid, all quadrilaterals all the same.
+#[test]
+fn a_face_with_five_corners_is_not_mapped() {
+    let s = Soup {
+        positions: vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 3.0, 0.0], [2.0, 5.0, 0.0], [0.0, 3.0, 0.0]],
+        triangles: vec![[0, 1, 2], [0, 2, 3], [0, 3, 4]],
+        tri_face: vec![0, 0, 0],
+    };
+    let m = quads_of(&s, 0.5);
+    assert_eq!(m.report.mapped, 0, "{:?}", m.report);
+    assert!(m.triangles.is_empty() && !m.quads.is_empty());
+}
