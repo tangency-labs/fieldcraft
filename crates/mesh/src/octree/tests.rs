@@ -379,8 +379,9 @@ fn a_rebuild_is_kept_only_while_it_raises_the_worst_element() {
     let (sj, builds, why) = rebuild_with(vec![poor(0.05), retry(), failed()]).unwrap();
     assert_eq!((sj, builds, why.len()), (0.05, 3, 3));
     assert!(why[1].contains("inverted"), "{why:?}");
+    // A retry failing as often as the one before ends the rebuilds.
     let (sj, builds, _) = rebuild_with(vec![poor(0.05), retry(), retry(), retry()]).unwrap();
-    assert_eq!((sj, builds), (0.05, 4));
+    assert_eq!((sj, builds), (0.05, 3));
     // Cancellation is never swallowed.
     assert!(matches!(rebuild_with(vec![poor(0.05), cancelled()]), Err(Error::Model(fieldcraft_model::Error::Cancelled))));
 
@@ -390,8 +391,12 @@ fn a_rebuild_is_kept_only_while_it_raises_the_worst_element() {
     assert!(matches!(rebuild_with(vec![retry(), failed()]), Err(Error::Failed(m)) if m == "the pad layer folds"));
     let e = rebuild_with(vec![retry(), limit()]).unwrap_err().to_string();
     assert!(e.contains("stopped after 2 tries") && e.contains("needs more than 20 grid cells"), "{e}");
+    // Retries that fail as often as the one before stop: refining there does not cure it.
     let e = rebuild_with(vec![retry(), retry(), retry(), retry()]).unwrap_err().to_string();
-    assert!(e.contains("2 elements stay inverted after 4 tries; try a smaller size or Tet") && e.matches("inverted").count() == 1, "{e}");
+    assert!(e.contains("2 elements stay inverted after 2 tries (1, 1 failing in turn, refining") && e.matches("inverted").count() == 1, "{e}");
+    let fewer = |n: usize| Ok(Attempt::Retry(Retry { at: vec![[0.0; 3]; n], why: message![format!("{n} elements stay inverted")] }));
+    let e = rebuild_with(vec![fewer(4), fewer(3), fewer(2), fewer(1)]).unwrap_err().to_string();
+    assert!(e.contains("1 elements stay inverted after 4 tries (4, 3, 2, 1 failing in turn)"), "{e}");
 }
 
 #[test]
