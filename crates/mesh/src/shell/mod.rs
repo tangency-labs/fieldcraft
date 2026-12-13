@@ -53,6 +53,7 @@ pub mod field;
 mod imprint;
 mod mapped;
 mod measure;
+pub mod overlap;
 mod quad;
 #[cfg(test)]
 mod tests;

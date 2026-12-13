@@ -15,6 +15,10 @@
 //! them and none of their triangles changes, so the tetrahedra on the two sides meet face for
 //! face and their nodes merge.
 //!
+//! Planar faces that overlap in part are put together first: each one's outline is put into the
+//! other ([`fieldcraft_mesh::shell::overlap::remainder`]), the second keeps only its part off the
+//! first, and the first's triangles on it stand for the part they share, as above.
+//!
 //! Every body's boundary must come out closed. Where one does not, the pairs on the faces at its
 //! open edges (else every pair of that body) are refused, each named with why, and the rest are
 //! remeshed again: at most one round per pair.
@@ -33,16 +37,17 @@ use crate::{EngineError, Result};
 
 type P = [f64; 3];
 
-/// A point is inside an edge when its parameter is this far from the ends (as stitching takes
-/// it).
-const INSIDE: f64 = 1e-9; // unit-factors: a fraction of the edge
-
 /// A face of one body (`keep`) whose triangles stand for a face of another (`drop`) it covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pair {
     keep: (usize, u32),
     drop: (usize, u32),
+    /// The faces overlap in part: `drop` keeps its part off `keep` ([`Remainders`]).
+    partial: bool,
 }
+
+/// Per face that a partial pair drops, its triangles off the other face: points and triangles.
+type Remainders = BTreeMap<(usize, u32), (Vec<P>, Vec<[u32; 3]>)>;
 
 /// What [`share`] did.
 #[derive(Debug, Default)]
@@ -103,19 +108,50 @@ pub(super) fn share(design: &Design, inputs: &mut [Input], size: f64, chordal: f
         return Ok(out);
     }
     let reach = fieldcraft_fcm_step::bond_tolerance(chordal, chordal);
-    let pairs = covering_pairs(inputs, reach)?;
+    // Planar faces may overlap in part: their remainders are cut off along each other's outline.
+    let analytic: Vec<Vec<Option<fieldcraft_mesh::tet::geometry::AnalyticSurface>>> =
+        inputs.iter().map(|i| design.body(&i.name).map(super::mesh::analytic_surfaces).unwrap_or_default()).collect();
+    let planar = |(b, f): (usize, u32)| {
+        matches!(analytic.get(b).and_then(|a| a.get(f as usize)), Some(Some(fieldcraft_mesh::tet::geometry::AnalyticSurface::Plane { .. })))
+    };
+    let pairs = covering_pairs(inputs, reach, &planar)?;
     let name = |(b, f): (usize, u32)| -> String {
         let input = inputs.get(b);
         let face = input.and_then(|i| i.face_names.get(f as usize)).map_or_else(|| f.to_string(), Clone::clone);
         format!("`{face}` of `{}`", input.map_or("?", |i| i.name.as_str()))
     };
     let mut live = vec![true; pairs.len()];
+    let mut remainders = Remainders::new();
+    for (i, pair) in pairs.iter().enumerate().filter(|(_, p)| p.partial) {
+        let face = |(b, f): (usize, u32)| -> (Vec<P>, Vec<[u32; 3]>) {
+            let Some(input) = inputs.get(b) else { return (Vec::new(), Vec::new()) };
+            let tris = input.mesh.triangles.iter().zip(&input.mesh.tri_face).filter(|(_, g)| **g == f).map(|(t, _)| *t).collect();
+            (input.mesh.positions.clone(), tris)
+        };
+        let ((fp, ft), (gp, gt)) = (face(pair.keep), face(pair.drop));
+        let weld = inputs.iter().map(|i| i.mesh.weld_distance).fold(0.0, f64::max);
+        match fieldcraft_mesh::shell::overlap::remainder((&fp, &ft), (&gp, &gt), weld, reach, fieldcraft_mesh::shell::DEFAULT_MAX_ELEMENTS)? {
+            Some(rem) => {
+                remainders.insert(pair.drop, rem);
+            }
+            None => {
+                if let Some(l) = live.get_mut(i) {
+                    *l = false;
+                }
+                out.refused.push(format!(
+                    "{} and {}: they overlap in part, yet no part of the second is off the first",
+                    name(pair.keep),
+                    name(pair.drop)
+                ));
+            }
+        }
+    }
     for _ in 0..=pairs.len() {
         let chosen: Vec<Pair> = pairs.iter().zip(&live).filter(|(_, l)| **l).map(|(p, _)| *p).collect();
         if chosen.is_empty() {
             return Ok(out);
         }
-        let built = build(design, inputs, &chosen, size, reach)?;
+        let built = build(design, inputs, &chosen, &remainders, size, reach)?;
         let open = open_edges(&built);
         if open.is_empty() {
             install(inputs, built);
@@ -162,7 +198,7 @@ pub(super) fn share(design: &Design, inputs: &mut [Input], size: f64, chordal: f
 
 /// The touching pairs of faces of `inputs` where one covers the other whole, each face standing
 /// for others or stood for (once), never both.
-fn covering_pairs(inputs: &[Input], reach: f64) -> Result<Vec<Pair>> {
+fn covering_pairs(inputs: &[Input], reach: f64, planar: &dyn Fn((usize, u32)) -> bool) -> Result<Vec<Pair>> {
     let mut surfaces = Vec::with_capacity(inputs.len());
     for b in inputs {
         let options = SurfaceOptions { weld_distance: b.mesh.weld_distance, ..SurfaceOptions::default() };
@@ -184,9 +220,11 @@ fn covering_pairs(inputs: &[Input], reach: f64) -> Result<Vec<Pair>> {
             (t.area - area).abs() <= reach * rim
         };
         let pair = if covered(t.second) {
-            Pair { keep: t.first, drop: t.second }
+            Pair { keep: t.first, drop: t.second, partial: false }
         } else if covered(t.first) {
-            Pair { keep: t.second, drop: t.first }
+            Pair { keep: t.second, drop: t.first, partial: false }
+        } else if planar(t.first) && planar(t.second) {
+            Pair { keep: t.first, drop: t.second, partial: true }
         } else {
             continue;
         };
@@ -202,7 +240,7 @@ fn covering_pairs(inputs: &[Input], reach: f64) -> Result<Vec<Pair>> {
 
 /// The bodies `pairs` involve remeshed together at `size` with the covered faces left out, and
 /// each body's boundary from it.
-fn build(design: &Design, inputs: &[Input], pairs: &[Pair], size: f64, reach: f64) -> Result<Built> {
+fn build(design: &Design, inputs: &[Input], pairs: &[Pair], remainders: &Remainders, size: f64, reach: f64) -> Result<Built> {
     let involved: BTreeSet<usize> = pairs.iter().flat_map(|p| [p.keep.0, p.drop.0]).collect();
     let dropped: BTreeSet<(usize, u32)> = pairs.iter().map(|p| p.drop).collect();
     let too_many = || EngineError::Params("too many points or faces to share the touching faces".into());
@@ -230,13 +268,21 @@ fn build(design: &Design, inputs: &[Input], pairs: &[Pair], size: f64, reach: f6
                 soup.tri_face.push(first + f);
             }
         }
+        // A face that overlaps another in part keeps its part off it.
+        for pair in pairs.iter().filter(|p| p.partial && p.drop.0 == b) {
+            let Some((points, tris)) = remainders.get(&pair.drop) else { continue };
+            let base = u32::try_from(soup.positions.len()).map_err(|_| too_many())?;
+            soup.positions.extend(points);
+            soup.triangles.extend(tris.iter().map(|t| t.map(|v| v + base)));
+            soup.tri_face.extend(std::iter::repeat_n(first + pair.drop.1, tris.len()));
+        }
         soup.weld_distance = soup.weld_distance.max(input.mesh.weld_distance);
         owner.extend((0..faces).map(|f| (b, f)));
         let mut surfaces = design.body(&input.name).map(super::mesh::analytic_surfaces).unwrap_or_default();
         surfaces.resize(faces as usize, None);
         analytic.extend(surfaces);
     }
-    split_t_junctions(&mut soup, reach)?;
+    fieldcraft_mesh::shell::overlap::split_t_junctions(&soup.positions, &mut soup.triangles, &mut soup.tri_face, reach)?;
     // The bodies' chords of an edge they share lie up to a tolerance from it each.
     let (soup, _) = fieldcraft_geometry::stitch::stitch(&soup, reach)?;
     let shell = ShellInput {
@@ -327,104 +373,6 @@ fn install(inputs: &mut [Input], built: Built) {
         input.mesh.triangles = triangles;
         input.mesh.tri_face = faces;
     }
-}
-
-/// Split every edge of `soup` through the points of it that lie inside the edge within `reach`
-/// and away from its ends: where bodies tessellated apart share an edge, one has points the
-/// other's chord runs past, and the edge is then one curve for both. Each split halves the
-/// triangles on the edge through the point (their tags kept), as stitching splits an open edge.
-fn split_t_junctions(soup: &mut SurfaceMesh, reach: f64) -> Result<()> {
-    let pts = soup.positions.clone();
-    let at = |v: u32| pts.get(v as usize).copied().unwrap_or([f64::NAN; 3]);
-    // The edges and the triangles on each.
-    let mut on: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
-    for (t, tri) in soup.triangles.iter().enumerate() {
-        for k in 0..3 {
-            let (u, v) = (tri[k], tri[(k + 1) % 3]);
-            on.entry((u.min(v), u.max(v))).or_default().push(t);
-        }
-    }
-    let used: BTreeSet<u32> = soup.triangles.iter().flatten().copied().collect();
-    // A grid of the points, cells as large as the mean edge.
-    let mean = on.keys().map(|&(u, v)| norm(sub(at(v), at(u)))).sum::<f64>() / on.len().max(1) as f64;
-    let cell = mean.max(reach);
-    if !(cell > 0.0 && cell.is_finite()) {
-        return Ok(());
-    }
-    let key = |p: P| p.map(|c| (c / cell).floor() as i64);
-    let mut grid: BTreeMap<[i64; 3], Vec<u32>> = BTreeMap::new();
-    for &v in &used {
-        grid.entry(key(at(v))).or_default().push(v);
-    }
-    // Per edge, the points inside it, by their parameter along it.
-    let mut splits: Vec<((u32, u32), Vec<(f64, u32)>)> = Vec::new();
-    for &(u, v) in on.keys() {
-        let (a, b) = (at(u), at(v));
-        let d = sub(b, a);
-        let len2 = d.iter().map(|x| x * x).sum::<f64>();
-        if !(len2 > 0.0) {
-            continue;
-        }
-        let (lo, hi) = (key([0, 1, 2].map(|k| a[k].min(b[k]) - reach)), key([0, 1, 2].map(|k| a[k].max(b[k]) + reach)));
-        let mut inside: Vec<(f64, u32)> = Vec::new();
-        for (_, list) in grid.range(lo..=hi) {
-            for &w in list {
-                let p = at(w);
-                if w == u || w == v || (0..3).any(|k| p[k] < a[k].min(b[k]) - reach || p[k] > a[k].max(b[k]) + reach) {
-                    continue;
-                }
-                let s = [0, 1, 2].map(|k| p[k] - a[k]).iter().zip(&d).map(|(x, y)| x * y).sum::<f64>() / len2;
-                let foot = [0, 1, 2].map(|k| a[k] + s * d[k]);
-                if s > INSIDE && s < 1.0 - INSIDE && norm(sub(p, foot)) <= reach && norm(sub(p, a)) > reach && norm(sub(p, b)) > reach {
-                    inside.push((s, w));
-                }
-            }
-        }
-        if !inside.is_empty() {
-            inside.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-            inside.dedup_by_key(|x| x.1);
-            splits.push(((u, v), inside));
-        }
-    }
-    // Split each edge at its points in turn, from its first end.
-    for ((u, v), inside) in splits {
-        let mut from = u;
-        for (_, w) in inside {
-            let edge = (from.min(v), from.max(v));
-            let tris = on.remove(&edge).unwrap_or_default();
-            for t in tris {
-                let Some(tri) = soup.triangles.get(t).copied() else { continue };
-                let Some(k) = (0..3).find(|&k| {
-                    let (x, y) = (tri[k], tri[(k + 1) % 3]);
-                    (x, y) == (from, v) || (x, y) == (v, from)
-                }) else {
-                    continue;
-                };
-                let (s, e, o) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
-                if o == w {
-                    // A triangle with the point as its own corner on this edge has no area.
-                    continue;
-                }
-                let tag = soup.tri_face.get(t).copied().unwrap_or(0);
-                if let Some(slot) = soup.triangles.get_mut(t) {
-                    *slot = [s, w, o];
-                }
-                let t2 = soup.triangles.len();
-                soup.triangles.push([w, e, o]);
-                soup.tri_face.push(tag);
-                // The edges the halves change.
-                if let Some(list) = on.get_mut(&(e.min(o), e.max(o))) {
-                    list.retain(|&x| x != t);
-                    list.push(t2);
-                }
-                on.entry((s.min(w), s.max(w))).or_default().push(t);
-                on.entry((w.min(e), w.max(e))).or_default().push(t2);
-                on.entry((w.min(o), w.max(o))).or_default().extend([t, t2]);
-            }
-            from = w;
-        }
-    }
-    Ok(())
 }
 
 fn sub(a: P, b: P) -> P {
