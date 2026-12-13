@@ -460,14 +460,10 @@ impl Work<'_> {
     /// The faces to map and to submap, their sides' counts made equal and their curves' nodes
     /// spaced evenly.
     ///
-    /// Counts are made equal by splitting the shorter chain, as interval assignment raises a
-    /// count to meet its constraint (Mitchell, *High fidelity interval assignment*, 6th IMR,
-    /// 1997), bounded by each chain's own length field: a face whose balance would split a chain
-    /// into edges the remesher would collapse ([`super::COLLAPSE_BELOW`]) is not a grid, and is
-    /// split as the rest, so a fine curve's count never runs on through grids into coarse faces.
+    /// The counts are assigned first ([`Work::assign_counts`]), then the runs split to them.
     pub(super) fn plan_faces(&mut self, corner_angle: f64) -> Result<Plans> {
         let cos_corner = libm::cos(corner_angle.to_radians());
-        let mut sided: Vec<Sided> = self.four_sided(cos_corner, None).into_iter().filter(|s| self.sided_fits(s)).collect();
+        let mut sided = self.four_sided(cos_corner, None);
         let mapped: BTreeSet<u32> = sided.iter().map(|s| s.face).collect();
         // Virtual vertices where the lattice lines meet the boundary, one face at a time.
         let mut submapped: BTreeSet<u32> = BTreeSet::new();
@@ -476,7 +472,7 @@ impl Work<'_> {
             else {
                 continue;
             };
-            if self.rect_fits(&r) && self.add_virtual(&r)? {
+            if self.add_virtual(&r)? {
                 submapped.insert(r.face);
             }
         }
@@ -495,48 +491,17 @@ impl Work<'_> {
         }
         let mut rects = self.rectilinear_faces(cos_corner, Some(&submapped), &mapped);
         let mut rings = self.ringed_faces(cos_corner, &ringed);
-        // Faces whose balance ran past a chain's length field, split as the rest.
-        let mut dropped: BTreeSet<u32> = BTreeSet::new();
+        let (dropped, targets) = self.assign_counts(&sided, &rects, &rings);
+        sided.retain(|s| !dropped.contains(&s.face));
+        rects.retain(|r| !dropped.contains(&r.face));
+        rings.retain(|r| !dropped.contains(&r.face));
+        // Split each run to its count: its longest edges first, as many as it lacks.
         for _ in 0..MAX_SUBPASSES {
-            // The shorter of each unequal pair of sides, and of the segments spanning one
-            // interval: its longest edges, as many as it lacks; each with its face.
-            let mut short: Vec<(u32, &[u32], usize)> = Vec::new();
-            for s in &sided {
-                for k in 0..2 {
-                    let (a, b) = (&s.sides[k], &s.sides[k + 2]);
-                    short.push((s.face, if a.len() < b.len() { a } else { b }, a.len().abs_diff(b.len())));
-                }
-            }
-            let groups: Vec<(u32, Vec<Vec<u32>>)> = rects
-                .iter()
-                .filter_map(|r| Some((r.face, self.interval_groups(r)?)))
-                .flat_map(|(f, gs)| gs.into_iter().map(move |g| (f, g)))
-                .collect();
-            for (f, g) in &groups {
-                let most = g.iter().map(Vec::len).max().unwrap_or(0);
-                short.extend(g.iter().map(|seg| (*f, seg.as_slice(), most - seg.len())));
-            }
-            for r in &rings {
-                for (a, b) in r.sides.iter().zip(&r.arcs) {
-                    short.push((r.face, if a.len() < b.len() { a } else { b }, a.len().abs_diff(b.len())));
-                }
-            }
-            let over: BTreeSet<u32> = short
-                .iter()
-                .filter(|(_, chain, lack)| *lack > 0 && chain.len().saturating_sub(1) + lack > self.most_edges(chain))
-                .map(|x| x.0)
-                .collect();
-            if !over.is_empty() {
-                dropped.extend(over);
-                sided.retain(|s| !dropped.contains(&s.face));
-                rects.retain(|r| !dropped.contains(&r.face));
-                rings.retain(|r| !dropped.contains(&r.face));
-                continue;
-            }
             let mut wanted: BTreeSet<(u32, u32)> = BTreeSet::new();
-            for (_, chain, lack) in short {
+            for (key, nodes) in self.runs_of(&self.grid_chains(&sided, &rects, &rings)) {
+                let lack = targets.get(&key).map_or(0, |&t| t.saturating_sub(nodes.len().saturating_sub(1)));
                 let mut edges: Vec<(f64, u32, u32)> =
-                    chain.windows(2).map(|w| (dist(self.pt(w[0]), self.pt(w[1])), w[0].min(w[1]), w[0].max(w[1]))).collect();
+                    nodes.windows(2).map(|w| (dist(self.pt(w[0]), self.pt(w[1])), w[0].min(w[1]), w[0].max(w[1]))).collect();
                 edges.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
                 wanted.extend(edges.into_iter().take(lack).map(|e| (e.1, e.2)));
             }
@@ -560,46 +525,135 @@ impl Work<'_> {
         rects.retain(|r| {
             self.interval_groups(r).is_some_and(|groups| groups.iter().all(|g| g.iter().all(|seg| seg.len() == g.first().map_or(0, Vec::len))))
         });
-        let mut chains: Vec<Vec<u32>> = sided.iter().flat_map(|s| s.sides.iter().cloned()).collect();
-        chains.extend(rects.iter().filter_map(|r| self.segments(r)).flatten().map(|(_, _, seg)| seg));
-        chains.extend(rings.iter().flat_map(|r| r.sides.iter().chain(&r.arcs).cloned()));
+        let chains = self.grid_chains(&sided, &rects, &rings);
         self.space_curves(&chains);
         Ok(Plans { sided, rects, rings })
     }
 
-    /// Whether `s`'s opposite sides can take the same count within the shorter's length field
-    /// ([`Work::most_edges`]).
-    fn sided_fits(&self, s: &Sided) -> bool {
-        (0..2).all(|k| {
-            let (a, b) = (&s.sides[k], &s.sides[k + 2]);
-            let (few, many) = if a.len() < b.len() { (a, b) } else { (b, a) };
-            many.len().saturating_sub(1) <= self.most_edges(few)
-        })
+    /// Every chain the grids balance: the sides of the four-sided faces, the segments of the
+    /// submapped ones and the sides and arcs of the O-grids.
+    fn grid_chains(&self, sided: &[Sided], rects: &[Rectilinear], rings: &[Ringed]) -> Vec<Vec<u32>> {
+        let mut chains: Vec<Vec<u32>> = sided.iter().flat_map(|s| s.sides.iter().cloned()).collect();
+        chains.extend(rects.iter().filter_map(|r| self.segments(r)).flatten().map(|(_, _, seg)| seg));
+        chains.extend(rings.iter().flat_map(|r| r.sides.iter().chain(&r.arcs).cloned()));
+        chains
     }
 
-    /// Whether `r`'s boundary edges facing each way along each axis can take as many as those
-    /// facing the other way within their length field: the balance submapping needs (Whiteley
-    /// et al. 1996), counted on the sides before the lattice divides them.
-    fn rect_fits(&self, r: &Rectilinear) -> bool {
-        // Per axis (u, v) and direction (+, −): the edges and the most they may be split into.
-        let mut count = [[0usize; 2]; 2];
-        let mut room = [[0.0f64; 2]; 2];
-        for cycle in &r.cycles {
-            let n = cycle.len();
-            for i in 0..n {
-                let (Some(&a), Some(&b)) = (cycle.get(i), cycle.get((i + 1) % n)) else { continue };
-                let ((ua, va), (ub, vb)) = (r.uv(self.pt(a)), r.uv(self.pt(b)));
-                let (axis, along) = if (vb - va).abs() <= r.tol { (0, ub - ua) } else { (1, vb - va) };
-                let way = usize::from(along < 0.0);
-                count[axis][way] += 1;
-                room[axis][way] += dist(self.pt(a), self.pt(b)) / (super::COLLAPSE_BELOW * self.edge_length(a, b));
+    /// The runs of `chains`: the stretches of one curve between nodes held fixed (corners), by
+    /// their ends and curve, each with its nodes. Splitting adds no corner, so a run keeps its
+    /// key while it is split.
+    fn runs_of(&self, chains: &[Vec<u32>]) -> BTreeMap<(u32, u32, u32), Vec<u32>> {
+        let mut out = BTreeMap::new();
+        for chain in chains {
+            for (key, nodes) in self.chain_runs(chain) {
+                out.entry(key).or_insert(nodes);
             }
         }
-        (0..2).all(|axis| {
-            let ([c0, c1], [m0, m1]) = (count[axis], room[axis]);
-            let few_room = if c0 < c1 { m0 } else { m1 };
-            c0.max(c1) <= few_room.floor() as usize
-        })
+        out
+    }
+
+    /// The runs of `chain` in its order; a stretch on no known curve is left out.
+    fn chain_runs(&self, chain: &[u32]) -> Vec<((u32, u32, u32), Vec<u32>)> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + 1 < chain.len() {
+            let c = self.edge_curve(chain[i], chain[i + 1]);
+            let mut j = i + 1;
+            while j + 1 < chain.len() && self.place_of(chain[j]) != Place::Corner && self.edge_curve(chain[j], chain[j + 1]) == c {
+                j += 1;
+            }
+            let (a, b) = (chain[i], chain[j]);
+            if let (Some(c), Some(run)) = (c, chain.get(i..=j)) {
+                let nodes = if a <= b { run.to_vec() } else { run.iter().rev().copied().collect() };
+                out.push(((a.min(b), a.max(b), c), nodes));
+            }
+            i = j;
+        }
+        out
+    }
+
+    /// Interval assignment on the grids' runs (Mitchell, *High fidelity interval assignment*,
+    /// 6th IMR, 1997, increments only): each constraint (a four-sided face's opposite sides, a
+    /// submapped face's segments across one interval, an O-grid's side and the arc facing it)
+    /// raises its shorter chains' runs to the longest's count, one edge at a time to the run
+    /// with the longest edges. A run beside a face meshed freely may rise only to the most edges
+    /// its length field allows before the remesher would collapse them
+    /// ([`super::COLLAPSE_BELOW`]), or its count as it is when that is more: the face whose
+    /// constraint asks for more is not a grid, and the assignment starts over without it, so a
+    /// fine count never runs on through grids into a coarse free mesh. A run between grids is
+    /// not bounded: the grid on its other side takes the count. Returns the faces left out and
+    /// each run's count.
+    fn assign_counts(&self, sided: &[Sided], rects: &[Rectilinear], rings: &[Ringed]) -> (BTreeSet<u32>, BTreeMap<(u32, u32, u32), usize>) {
+        // Each constraint: its face and the chains (as run keys) whose counts must be equal.
+        let mut constraints: Vec<(u32, Vec<Vec<(u32, u32, u32)>>)> = Vec::new();
+        let keys = |chain: &[u32]| self.chain_runs(chain).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        for s in sided {
+            for k in 0..2 {
+                constraints.push((s.face, vec![keys(s.sides[k].as_slice()), keys(s.sides[k + 2].as_slice())]));
+            }
+        }
+        for r in rects {
+            for g in self.interval_groups(r).into_iter().flatten() {
+                constraints.push((r.face, g.iter().map(|seg| keys(seg.as_slice())).collect()));
+            }
+        }
+        for r in rings {
+            for (a, b) in r.sides.iter().zip(&r.arcs) {
+                constraints.push((r.face, vec![keys(a.as_slice()), keys(b.as_slice())]));
+            }
+        }
+        let runs = self.runs_of(&self.grid_chains(sided, rects, rings));
+        // Per run: its length, its count, and its bound when a face beside it is meshed freely.
+        let length = |nodes: &[u32]| nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1]))).sum::<f64>();
+        let first: BTreeMap<(u32, u32, u32), usize> = runs.iter().map(|(k, n)| (*k, n.len().saturating_sub(1))).collect();
+        let lengths: BTreeMap<(u32, u32, u32), f64> = runs.iter().map(|(k, n)| (*k, length(n))).collect();
+        let most: BTreeMap<(u32, u32, u32), usize> = runs.iter().map(|(k, n)| (*k, self.most_edges(n).max(n.len().saturating_sub(1)))).collect();
+        let mut dropped: BTreeSet<u32> = BTreeSet::new();
+        let mut count = first.clone();
+        // Each start over leaves out one face or more.
+        'start: for _ in 0..=constraints.len() {
+            let grids: BTreeSet<u32> = constraints.iter().map(|c| c.0).filter(|f| !dropped.contains(f)).collect();
+            let bounded = |k: &(u32, u32, u32)| self.curves.get(k.2 as usize).is_some_and(|c| c.faces.iter().any(|f| !grids.contains(f)));
+            count = first.clone();
+            for _ in 0..MAX_SUBPASSES {
+                let mut changed = false;
+                for (face, chains) in constraints.iter().filter(|c| !dropped.contains(&c.0)) {
+                    let sum = |chain: &[(u32, u32, u32)], count: &BTreeMap<(u32, u32, u32), usize>| {
+                        chain.iter().map(|k| count.get(k).copied().unwrap_or(0)).sum::<usize>()
+                    };
+                    let top = chains.iter().map(|c| sum(c, &count)).max().unwrap_or(0);
+                    for chain in chains {
+                        for _ in sum(chain, &count)..top {
+                            // The run with the longest edges takes the next one.
+                            let Some(k) = chain
+                                .iter()
+                                .max_by(|x, y| {
+                                    let per = |k: &(u32, u32, u32)| {
+                                        lengths.get(k).copied().unwrap_or(0.0) / count.get(k).copied().unwrap_or(1).max(1) as f64
+                                    };
+                                    per(x).total_cmp(&per(y)).then(y.cmp(x))
+                                })
+                                .copied()
+                            else {
+                                break;
+                            };
+                            let n = count.entry(k).or_insert(0);
+                            *n += 1;
+                            changed = true;
+                            if bounded(&k) && *n > most.get(&k).copied().unwrap_or(0) {
+                                dropped.insert(*face);
+                                continue 'start;
+                            }
+                        }
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+            break;
+        }
+        (dropped, count)
     }
 
     /// Face `f`'s outline (from its first corner) with its four corners' positions in it, its
