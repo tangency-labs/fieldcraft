@@ -126,6 +126,20 @@ pub(crate) fn bordered<R>(
     target: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    bordered_sensing(ui, title, title_ink, border, target, egui::Sense::hover(), add).0
+}
+
+/// [`bordered`], the box itself sensing `sense` under the widgets in it (a click on its padding
+/// or between its lines is the box's), with its response.
+fn bordered_sensing<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    title_ink: Color32,
+    border: Option<Color32>,
+    target: &str,
+    sense: egui::Sense,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> (R, egui::Response) {
     let k = solidcraft_theme::Tokens::get();
     ui.label(RichText::new(title).size(k.font_small).color(title_ink));
     let frame = egui::Frame::new()
@@ -133,13 +147,17 @@ pub(crate) fn bordered<R>(
         .stroke(egui::Stroke::new(1.0, border.unwrap_or(k.control_border)))
         .corner_radius(k.radius_md)
         .inner_margin(egui::Margin::same(k.space_8 as i8));
-    let shown = frame.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        add(ui)
+    let shown = ui.scope_builder(egui::UiBuilder::new().sense(sense), |ui| {
+        frame
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui)
+            })
+            .inner
     });
     solidcraft_ui_registry::publish_target(target, shown.response.rect);
     ui.add_space(k.space_6);
-    shown.inner
+    (shown.inner, shown.response)
 }
 
 /// The Size box, bordered: the size line and its link in the `accent` ("Change in Seed ›", or
@@ -287,6 +305,18 @@ pub(crate) fn used<'a>(body: &'a Value, chosen: &'a str) -> Option<(&'a str, &'a
         m => m,
     };
     found(body, used).ok().map(|v| (used, v))
+}
+
+/// The face an extrusion starts from, as (body, face): the one `params` hold, else the first the
+/// detection `reply` found (on the held body, else on the first body).
+pub(crate) fn extrusion_source(reply: Option<&Value>, params: &Map<String, Value>) -> Option<(String, String)> {
+    let body = params.get("body").and_then(Value::as_str);
+    if let (Some(b), Some(f)) = (body, params.get("source").and_then(Value::as_str)) {
+        return Some((b.to_string(), f.to_string()));
+    }
+    let found = bodies(reply?).iter().find(|x| body.is_none_or(|b| x.get("body").and_then(Value::as_str) == Some(b)))?;
+    let face = found.pointer("/methods/extrude/source/0")?.as_str()?;
+    Some((found.get("body")?.as_str()?.to_string(), face.to_string()))
 }
 
 /// The reply's bodies.
@@ -1059,8 +1089,16 @@ pub(crate) fn shape_row(ui: &mut egui::Ui, card: &HexCard, form: Id) -> Option<(
 }
 
 /// The Hex form's boxes ([`hex_card`]), titles in what they are lit in (`accent`, and its
-/// target tint), links in `accent_ink`; the `active` pick box bordered in the accent.
-pub(crate) fn hex_boxes(ui: &mut egui::Ui, card: &HexCard, active: Option<Slot>, accent: Color32, accent_ink: Color32) -> HexClicks {
+/// target tint), links in `accent_ink`; the `active` pick box bordered in the accent, with
+/// `refusal`'s words when the last pick aimed at it was refused.
+pub(crate) fn hex_boxes(
+    ui: &mut egui::Ui,
+    card: &HexCard,
+    active: Option<Slot>,
+    refusal: Option<&(Slot, String)>,
+    accent: Color32,
+    accent_ink: Color32,
+) -> HexClicks {
     let k = solidcraft_theme::Tokens::get();
     let mut clicks = HexClicks::default();
     for (i, b) in card.boxes.iter().enumerate() {
@@ -1071,15 +1109,19 @@ pub(crate) fn hex_boxes(ui: &mut egui::Ui, card: &HexCard, active: Option<Slot>,
         };
         let target = format!("form:hex:{i}");
         let border = (b.slot.is_some() && b.slot == active).then_some(accent);
-        // A pick box's text takes a click: it makes the box the one the picks go to.
+        // A click anywhere on a pick box makes it the one the picks go to.
         let sense = if b.slot.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
-        bordered(ui, b.title, title_ink, border, &target, |ui| {
+        let refused = refusal.filter(|(slot, _)| b.slot == Some(*slot)).map(|(_, why)| why.as_str());
+        let ((), response) = bordered_sensing(ui, b.title, title_ink, border, &target, sense, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     let value = ui.add(egui::Label::new(RichText::new(&b.value).strong().color(k.form_ink)).wrap().sense(sense));
                     let mut chose = value.clicked();
                     if let Some(raw) = &b.raw {
                         value.backing_on_hover_text(raw);
+                    }
+                    if let Some(why) = refused {
+                        chose |= ui.add(egui::Label::new(RichText::new(why).size(k.font_small).color(k.error)).wrap().sense(sense)).clicked();
                     }
                     if let Some(note) = &b.note {
                         chose |= ui.add(egui::Label::new(RichText::new(note).size(k.font_small).color(k.text_dim)).wrap().sense(sense)).clicked();
@@ -1121,6 +1163,9 @@ pub(crate) fn hex_boxes(ui: &mut egui::Ui, card: &HexCard, active: Option<Slot>,
                 }
             });
         });
+        if b.slot.is_some() && response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            clicks.slot = b.slot;
+        }
     }
     clicks
 }
