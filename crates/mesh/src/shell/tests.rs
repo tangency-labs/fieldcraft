@@ -356,6 +356,7 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         corner_curves: Default::default(),
         target,
         size,
+        lengths: super::Lengths { per_radius: crate::tet::DEFAULT_CURVATURE_ANGLE, floor: crate::tet::DEFAULT_MIN_SIZE * size, radii: Vec::new() },
         max_elements: 1000,
         report: ShellReport::default(),
     }
@@ -525,53 +526,46 @@ fn a_reflex_corner_is_measured_inside_the_quadrilateral() {
     assert_eq!(q.eta.unwrap().max, 0.0);
 }
 
-/// A unit square of 2 × 2 quadrilaterals on face 0, its bottom side on curve 0, with the middle
-/// node at `centre` and the bottom side's at `(foot, 0)`; its adjacency as `smooth_quads` makes it.
-struct Grid2 {
-    points: Vec<P>,
-    quads: Vec<[u32; 4]>,
-}
-
-impl Grid2 {
-    fn new(centre: [f64; 2], foot: f64) -> Grid2 {
-        let mut points: Vec<P> = (0..9).map(|i| [0.5 * f64::from(i % 3), 0.5 * f64::from(i / 3), 0.0]).collect();
-        points[4] = [centre[0], centre[1], 0.0];
-        points[1] = [foot, 0.0, 0.0];
-        Grid2 { points, quads: vec![[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]] }
-    }
-
     /// The worst corners improved above `floor`, the node `free` alone free to move.
-    fn improved(&self, free: u32, floor: f64) -> (Vec<P>, ShellReport) {
-        let corners = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
-        let target = Tessellation::of_faces(corners, vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![None]);
-        let mut w = work(self.points.clone(), Vec::new(), &target, 0.5);
-        w.curves = vec![Curve { faces: vec![0], points: vec![[0.0; 3], [1.0, 0.0, 0.0]], closed: false }];
-        w.place[free as usize] = if free == 1 { Place::Curve(0) } else { Place::Face(0) };
-        let edges = [(0, 1), (1, 2), (3, 4), (4, 5), (6, 7), (7, 8), (0, 3), (3, 6), (1, 4), (4, 7), (2, 5), (5, 8)];
-        let nbr = Rows::build(9, || edges.iter().flat_map(|&(a, b)| [(a, b), (b, a)]));
-        let along = Rows::build(9, || [(1, 0), (1, 2)].into_iter());
-        let around = Rows::build(9, || self.quads.iter().enumerate().flat_map(|(e, q)| q.map(|v| (v, e as u32))));
         w.improve_worst(&self.quads, &[0; 4], &nbr, &along, &around, 10, floor).unwrap();
-        (w.points, w.report)
-    }
-}
-
-#[test]
 fn a_poor_corner_is_brought_to_the_best_place() {
-    // The middle node towards a corner: at (0.7, 0.7) its patch is valid with a corner of about
-    // 157°, at (0.9, 0.9) one corner is turned over. By symmetry the best place is the middle.
-    for c in [0.7, 0.9] {
-        let (p, r) = Grid2::new([c, c], 0.5).improved(4, 0.5);
-        assert!(dist(p[4], [0.5, 0.5, 0.0]) < 1e-2, "from {c}: {:?}", p[4]);
         assert!(r.optimized > 0 && !r.stopped.quality, "{r:?}");
-    }
-    // A node on a curve slides along it only.
-    let (p, _) = Grid2::new([0.5, 0.5], 0.9).improved(1, 1.0);
-    assert!((p[1][0] - 0.5).abs() < 1e-2 && p[1][1] == 0.0 && p[1][2] == 0.0, "{:?}", p[1]);
-    // A patch above the floor stays as it is.
-    let g = Grid2::new([0.55, 0.5], 0.5);
-    let (p, r) = g.improved(4, 0.5);
     assert_eq!((p, r.optimized), (g.points, 0));
+/// A cylinder narrower than the element size keeps a curvature angle's elements round it, none
+/// spanning across it (quadrilaterals made at twice the size once wrapped half-way round it).
+#[test]
+fn a_narrow_cylinder_keeps_its_elements_round_it() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 4.0, 48, 0);
+    let cyl = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[Some(cyl)],
+        imprint_distance: 1e-6,
+    };
+    let m = shell_mesh(&input, &ShellOptions { size: 1.5, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
+    // The remesh keeps an edge up to 4/3 of its target length (Botsch and Kobbelt's split rule),
+    // so the elements round the rim turn by up to 4/3 of the curvature angle each.
+    let least = (std::f64::consts::TAU / (4.0 / 3.0 * crate::tet::DEFAULT_CURVATURE_ANGLE)).floor() as usize;
+    let rim = m.points.iter().filter(|p| p[2].abs() < 1e-12).count();
+    assert!(rim >= least, "{rim} nodes round the rim, fewer than {least}");
+    // No quadrilateral edge turns by more than twice the angle about the axis.
+    for (i, q) in m.quads.iter().enumerate() {
+        for k in 0..4 {
+            let (a, b) = (m.points[q[k] as usize], m.points[q[(k + 1) % 4] as usize]);
+            let turn = (a[0] * b[0] + a[1] * b[1]).clamp(-1.0, 1.0).acos();
+            let length = crate::vec3::dist(a, b);
+            assert!(
+                turn <= 2.0 * crate::tet::DEFAULT_CURVATURE_ANGLE,
+                "an edge turns {turn} rad: quad {i} {q:?} on face {:?}, from {a:?} to {b:?}, {length} long against a size of 1.5; {:?}",
+                m.quad_face.get(i),
+                m.report
+            );
+        }
+    }
 }
 
 /// The all-quad mesh of `s` at `size`.

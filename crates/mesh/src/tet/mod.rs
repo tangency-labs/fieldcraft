@@ -76,6 +76,14 @@ const SLIVER: f64 = 1e-6; // unit-factors: a normalized quality
 /// the frozen tet oracle fixtures (`cdt-cylinder`, `cdt-stepped-block`) mesh at this one.
 pub const DEFAULT_ELEMENTS_ACROSS: f64 = 20.0;
 
+/// The default [`QualityOptions::curvature_angle`]: 22.5° per element along curved boundary, the
+/// angle of Frey and George's geometric size map `h = θ ρ` (*Mesh Generation*, 2nd ed., 2008).
+pub const DEFAULT_CURVATURE_ANGLE: f64 = std::f64::consts::PI / 8.0;
+
+/// The default [`QualityOptions::min_size`]: the curvature size never falls below this fraction
+/// of the global size.
+pub const DEFAULT_MIN_SIZE: f64 = 0.02;
+
 /// Element order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Order {
@@ -129,10 +137,10 @@ impl Default for QualityOptions {
     fn default() -> Self {
         QualityOptions {
             size: None,
-            curvature_angle: std::f64::consts::PI / 8.0,
+            curvature_angle: DEFAULT_CURVATURE_ANGLE,
             proximity: 1.0,
             grading: 0.3,
-            min_size: 0.02,
+            min_size: DEFAULT_MIN_SIZE,
             radius_edge: 2.0,
             rounds: 3,
             odt_passes: 3,
