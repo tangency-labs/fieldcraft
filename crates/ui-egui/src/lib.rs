@@ -2174,8 +2174,8 @@ impl ModelApp {
     /// The open Hex form's method drawn over the scene, on each body: the source faces in the
     /// accent and the targets in its light tint (an extrusion's picked target surfaces, on any
     /// body), an extrusion's direction (a sweep's path) as a dashed line from the source with its
-    /// label and arrowhead in screen space ([`HexMark`]), an extrusion's source grid and layer
-    /// lines, a revolution's axis as a line across the part, and a mapped block's sides each in
+    /// label and arrowhead in screen space ([`HexMark`]), a swept method's grid and layer lines
+    /// ([`Self::swept_grid`]), a revolution's axis as a line across the part, and a mapped block's sides each in
     /// its own tint, a pair per axis colour.
     fn hex_overlay(&mut self, s: &mut Scene, t: &theme::Tokens) {
         let Some(detected) = self.hex_detect() else { return };
@@ -2210,6 +2210,12 @@ impl ModelApp {
                     .map(selection::Item::Geometry)
                     .collect()
             };
+            let point = |p: Option<&Value>| xyz(p).and_then(|p| Some(Vec3::from([length(p[0])?, length(p[1])?, length(p[2])?])));
+            let points =
+                |list: Option<&Value>| -> Vec<Vec3> { list.and_then(Value::as_array).into_iter().flatten().filter_map(|p| point(Some(p))).collect() };
+            if let Some(grid) = v.get("grid") {
+                self.swept_grid(s, name, method, grid, &point, theme::rgb(accent));
+            }
             match method {
                 "mapped" => {
                     // The sides come two per logical direction.
@@ -2220,9 +2226,8 @@ impl ModelApp {
                     }
                 }
                 "revolve" => {
-                    let point = xyz(v.pointer("/axis/point")).and_then(|p| Some([length(p[0])?, length(p[1])?, length(p[2])?]));
-                    if let (Some(p), Some(d)) = (point, xyz(v.pointer("/axis/direction")))
-                        && let Some((_, end)) = scene::axis_line(s, Vec3::from(p), Vec3::from(d), &bounds, theme::rgb(accent), halo)
+                    if let (Some(p), Some(d)) = (point(v.pointer("/axis/point")), xyz(v.pointer("/axis/direction")))
+                        && let Some((_, end)) = scene::axis_line(s, p, Vec3::from(d), &bounds, theme::rgb(accent), halo)
                     {
                         label(&mut *s, end, "Axis".into());
                     }
@@ -2244,33 +2249,6 @@ impl ModelApp {
                     let to = self.lit_over(s, &targets, tint);
                     let reach = v.get("length").and_then(Value::as_f64);
                     let to = to.or_else(|| Some(from? + Vec3::from(xyz(v.get("direction"))?).normalized()? * length(reach?)?));
-                    let points = |list: Option<&Value>| -> Vec<Vec3> {
-                        let all = list.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-                        all.iter()
-                            .filter_map(|p| xyz(Some(p)).and_then(|p| Some(Vec3::from([length(p[0])?, length(p[1])?, length(p[2])?]))))
-                            .collect()
-                    };
-                    if let Some(grid) = v.get("grid") {
-                        let quads: Vec<[u32; 4]> =
-                            grid.get("quadrilaterals").and_then(|q| serde_json::from_value(q.clone()).ok()).unwrap_or_default();
-                        let fractions: Vec<f64> = grid.get("fractions").and_then(|f| serde_json::from_value(f.clone()).ok()).unwrap_or_default();
-                        let (nodes, ends) = (points(grid.get("nodes")), points(grid.get("ends")));
-                        // A node whose coordinates do not convert would shift every index after it.
-                        if nodes.len() == ends.len() && grid.get("nodes").and_then(Value::as_array).is_some_and(|n| n.len() == nodes.len()) {
-                            // Layers made by a run to picked surfaces (or on a kept 2D mesh) follow
-                            // each node's path; the layered extrusion's are planes across the body,
-                            // drawn as the body's section at each.
-                            let planar = grid.get("run").is_none();
-                            scene::extrusion_grid(s, &nodes, &ends, &quads, if planar { &[] } else { &fractions }, theme::rgb(accent));
-                            if planar
-                                && let (Some(&start), Some(&end)) = (nodes.first(), ends.first())
-                                && let Some((_, mesh, _)) = self.bodies.1.iter().find(|(n, ..)| n.name == name)
-                            {
-                                let inner = fractions.get(1..fractions.len().saturating_sub(1)).unwrap_or_default();
-                                scene::layer_sections(s, &mesh.positions, &mesh.triangles, start, end - start, inner, theme::rgb(accent));
-                            }
-                        }
-                    }
                     // A sweep's line follows its path; an extrusion's runs straight from the source.
                     let path = if method == "sweep" { points(v.get("path")) } else { from.into_iter().chain(to).collect() };
                     if let (Some(&a), Some(&b)) = (path.first(), path.last())
@@ -2286,6 +2264,66 @@ impl ModelApp {
                     }
                 }
             }
+        }
+    }
+
+    /// A swept method's preview `grid` (from the detection, its points read by `point`) on body
+    /// `name`: the section's quads, and its outline at each layer boundary, carried along each
+    /// node's path (an extrusion run to picked surfaces, or on a kept 2D mesh), moved along the
+    /// path (a sweep) or turned about the axis (a revolution). A layered extrusion's layers are
+    /// planes across the body, drawn as the body's section at each.
+    fn swept_grid(
+        &self,
+        s: &mut Scene,
+        name: &str,
+        method: &str,
+        grid: &Value,
+        point: &dyn Fn(Option<&Value>) -> Option<Vec3>,
+        colour: fieldcraft_render::Rgb,
+    ) {
+        let points =
+            |list: Option<&Value>| -> Vec<Vec3> { list.and_then(Value::as_array).into_iter().flatten().filter_map(|p| point(Some(p))).collect() };
+        let quads: Vec<[u32; 4]> = grid.get("quadrilaterals").and_then(|q| serde_json::from_value(q.clone()).ok()).unwrap_or_default();
+        let nodes = points(grid.get("nodes"));
+        // A node whose coordinates do not convert would shift every index after it.
+        if grid.get("nodes").and_then(Value::as_array).is_none_or(|n| n.len() != nodes.len()) {
+            return;
+        }
+        let numbers = |key: &str| -> Vec<f64> { grid.get(key).and_then(|f| serde_json::from_value(f.clone()).ok()).unwrap_or_default() };
+        let node = |v: u32| nodes.get(v as usize).copied();
+        match method {
+            "extrude" => {
+                let (ends, fractions) = (points(grid.get("ends")), numbers("fractions"));
+                if ends.len() != nodes.len() {
+                    return;
+                }
+                let planar = grid.get("run").is_none();
+                let along = |k: usize, v: u32| Some(node(v)? + (ends.get(v as usize).copied()? - node(v)?) * *fractions.get(k)?);
+                scene::layered_grid(s, &nodes, &quads, if planar { 0 } else { fractions.len() }, &along, colour);
+                if planar
+                    && let (Some(&start), Some(&end)) = (nodes.first(), ends.first())
+                    && let Some((_, mesh, _)) = self.bodies.1.iter().find(|(n, ..)| n.name == name)
+                {
+                    let inner = fractions.get(1..fractions.len().saturating_sub(1)).unwrap_or_default();
+                    scene::layer_sections(s, &mesh.positions, &mesh.triangles, start, end - start, inner, colour);
+                }
+            }
+            "sweep" => {
+                let path = points(grid.get("path"));
+                let Some(&start) = path.first() else { return };
+                let moved = |k: usize, v: u32| Some(node(v)? + (path.get(k).copied()? - start));
+                scene::layered_grid(s, &nodes, &quads, path.len(), &moved, colour);
+            }
+            "revolve" => {
+                let direction = grid.pointer("/axis/direction").and_then(|d| serde_json::from_value::<[f64; 3]>(d.clone()).ok());
+                let (Some(point), Some(direction)) = (point(grid.pointer("/axis/point")), direction.and_then(|d| Vec3::from(d).normalized())) else {
+                    return;
+                };
+                let angles = numbers("angles");
+                let turned = |k: usize, v: u32| Some(scene::turned(node(v)?, point, direction, *angles.get(k)?));
+                scene::layered_grid(s, &nodes, &quads, angles.len(), &turned, colour);
+            }
+            _ => {}
         }
     }
 
