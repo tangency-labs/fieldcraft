@@ -67,8 +67,6 @@ pub struct CutReport {
     pub split: Vec<String>,
     /// How many cut faces it named.
     pub faces: usize,
-    /// What may make its cells hard to mesh: the plane lying on a face of a body it cut.
-    pub warnings: Vec<String>,
 }
 
 fn vec3(p: [f64; 3]) -> Vec3 {
@@ -135,7 +133,7 @@ impl Design {
                     errors.push(FeatureError { feature: feature.clone(), message: format!("no body `{b}` to cut"), bodies: vec![b.clone()] });
                 }
             }
-            let mut report = CutReport { name: cut.name.clone(), split: Vec::new(), faces: 0, warnings: Vec::new() };
+            let mut report = CutReport { name: cut.name.clone(), split: Vec::new(), faces: 0 };
             let mut next = Vec::with_capacity(bodies.len() + 1);
             // The listed names some body of which the plane divides.
             let mut divided = vec![false; cut.bodies.len()];
@@ -147,7 +145,7 @@ impl Design {
                 }
                 fieldcraft_model::progress::check()?;
                 match split(&body, plane, *n, cut)? {
-                    Split::Cells(cells, faces, warnings) => {
+                    Split::Cells(cells, faces) => {
                         for &i in &listed {
                             if let Some(d) = divided.get_mut(i) {
                                 *d = true;
@@ -155,7 +153,6 @@ impl Design {
                         }
                         report.split.push(body.name.clone());
                         report.faces += faces;
-                        report.warnings.extend(warnings);
                         next.extend(cells);
                     }
                     Split::Misses => next.push(body),
@@ -283,38 +280,13 @@ fn halves(body: &Shape, plane: &Plane, n: [f64; 3]) -> solidcraft_kernel::Result
     Ok(out)
 }
 
-/// Planar faces of `body` the cut's plane lies on (within [`COINCIDENT`] of the body's size),
-/// as warnings: the kernel may leave micrometre slivers where a cut runs along a face (#384).
-fn coincident(body: &Shape, parent: &Faces, cut: &Cut, n: [f64; 3], size: f64) -> Vec<String> {
-    let reach = COINCIDENT * size.max(1.0);
-    let mut out = Vec::new();
-    for (i, surface) in parent.surfaces.iter().enumerate() {
-        let Some(FaceSurface::Plane { normal, point }) = surface else { continue };
-        let along = dot(*normal, n).abs();
-        let distance = dot(sub(*point, cut.point), n).abs();
-        if (along - 1.0).abs() < SAME_DIRECTION && distance <= reach {
-            let name = parent.names.get(i).map_or_else(|| i.to_string(), |f| f.name.clone());
-            out.push(format!(
-                "partition `{}`: the plane lies on face `{name}` of `{}` ({:.1e} of its size from it); a cut along an existing face can leave micrometre slivers that no mesher takes: move the plane off the face (by a fraction of the element size)",
-                cut.name,
-                body.name,
-                if size > 0.0 { distance / size } else { 0.0 }
-            ));
-        }
-    }
-    out
-}
-
-/// A plane within this fraction of a body's size of one of its faces lies on it.
-const COINCIDENT: f64 = 1e-5;
-
 /// The least reach of the boxes [`halves`] cuts with (mm), for bodies with no extent.
 const LINEAR_REACH: f64 = 1.0;
 
 /// What cutting one body gave.
 enum Split {
-    /// Its cells, named, how many cut faces they have, and warnings.
-    Cells(Vec<Shape>, usize, Vec<String>),
+    /// Its cells, named, and how many cut faces they have.
+    Cells(Vec<Shape>, usize),
     /// The plane does not divide it.
     Misses,
     /// The kernel failed to cut it: its message.
@@ -367,7 +339,7 @@ fn split(body: &Shape, plane: &Plane, n: [f64; 3], cut: &Cut) -> Result<Split> {
         faces += name_faces(&mut shape, &parent, cut, n, size, tol)?;
         out.push(shape);
     }
-    Ok(Split::Cells(out, faces, coincident(body, &parent, cut, n, size)))
+    Ok(Split::Cells(out, faces))
 }
 
 /// A body's faces as matching needs them: each face's analytic surface, name and triangles.
@@ -754,7 +726,7 @@ mod tests {
         assert_eq!(p.bodies.len(), 2, "{:?}", p.bodies.iter().map(|b| &b.name).collect::<Vec<_>>());
         let volume: f64 = p.bodies.iter().map(|b| b.measure().unwrap().volume).sum();
         assert!((volume - whole).abs() < 1e-6 * whole, "{volume} vs {whole}");
-        assert_eq!(p.cuts, vec![CutReport { name: "Mid".into(), split: vec![d.bodies[0].name.clone()], faces: 4, warnings: Vec::new() }]);
+        assert_eq!(p.cuts, vec![CutReport { name: "Mid".into(), split: vec![d.bodies[0].name.clone()], faces: 4 }]);
         let mut sides = Vec::new();
         for b in &p.bodies {
             let m = b.measure().unwrap();
