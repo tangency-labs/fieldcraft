@@ -2699,17 +2699,47 @@ impl ModelApp {
         })
     }
 
-    /// `item` in words: a design face as the forms name it ("Face 2 · top of Beam"), anything
-    /// else as [`selection::Item::describe`] says it.
+    /// `item` in words: a design face, edge or vertex as the forms name it ("Face 2 · top of
+    /// Beam", [`Self::place_words`]), anything else as [`selection::Item::describe`] says it.
     pub(crate) fn item_words(&self, item: &selection::Item) -> String {
         if let selection::Item::Geometry(g) = item
-            && matches!(g.entity, fieldcraft_model::Entity::Face(_))
-            && let Some(name) = g.entity.name()
-            && let Some(word) = self.face_words().get(&(g.body.clone(), name.to_string()))
+            && let Some(word) = self.place_words(g)
         {
             return format!("{word} of {}", g.body);
         }
         item.describe()
+    }
+
+    /// A design face, edge or vertex in words: "Face 2 · top", "Edge between Face 2 · top and
+    /// Face 6 · end, 10 mm", "Corner of Face 1 · bottom, Face 2 · side and Face 6 · end"
+    /// ([`mesher_form::joined_word`]); `None` for a whole body or a face without words.
+    pub(crate) fn place_words(&self, g: &fieldcraft_model::GeometryRef) -> Option<String> {
+        use fieldcraft_model::Entity;
+        let words = self.face_words();
+        match &g.entity {
+            Entity::Face(name) => words.get(&(g.body.clone(), name.clone())).cloned(),
+            Entity::Edge(name) => {
+                let units = self.session.units();
+                let length = self.edge_length(&g.body, name).and_then(|l| units.express(fieldcraft_model::units::Quantity::Length, l).ok());
+                let length =
+                    length.map(|l| format!("{} {}", describe::quantity(describe::sig3(l)), units.symbol(fieldcraft_model::units::Quantity::Length)));
+                Some(mesher_form::joined_word(&words, &g.body, false, name, length.as_deref()))
+            }
+            Entity::Vertex(name) => Some(mesher_form::joined_word(&words, &g.body, true, name, None)),
+            Entity::Body => None,
+        }
+    }
+
+    /// The length (SI) of edge `name` of design body `body` along its drawn polyline; `None`
+    /// when it is not drawn.
+    fn edge_length(&self, body: &str, name: &str) -> Option<f64> {
+        let (names, mesh, _) = self.bodies.1.iter().find(|(n, ..)| n.name == body)?;
+        let points = mesh.edges.get(names.edges.iter().position(|e| e == name)?)?;
+        let segment = |w: &[[f64; 3]]| match w {
+            [a, b] => ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt(),
+            _ => 0.0,
+        };
+        Some(points.windows(2).map(segment).sum())
     }
 
     /// Close the probe (a click on empty space, the probe's close button); true when one was open.
@@ -4704,6 +4734,15 @@ mod tests {
         let item = selection::Item::Geometry(fieldcraft_model::GeometryRef::face("Case", face.as_str()).unwrap());
         let words = app.item_words(&item);
         assert!(words.starts_with("Face 1") && words.ends_with(" of Case") && !words.contains(&face), "{words}");
+        app.display();
+        let case = app.pick.names.iter().find(|n| n.name == "Case").cloned().unwrap();
+        let edge =
+            selection::Item::Geometry(fieldcraft_model::GeometryRef::new("Case", fieldcraft_model::Entity::Edge(case.edges[0].clone())).unwrap());
+        let words = app.item_words(&edge);
+        assert!(words.starts_with("Edge between Face ") && words.ends_with(" mm of Case") && !words.contains('|'), "{words}");
+        let vertex = fieldcraft_model::Entity::Vertex(case.vertices[0].0.clone());
+        let words = app.item_words(&selection::Item::Geometry(fieldcraft_model::GeometryRef::new("Case", vertex).unwrap()));
+        assert!(words.starts_with("Corner of Face ") && words.ends_with(" of Case") && !words.contains('|'), "{words}");
         app.start("geometry.faces.merge").unwrap();
         app.status = None;
         app.select([item.clone()], selection::Mode::Replace);

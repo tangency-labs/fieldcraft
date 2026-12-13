@@ -380,6 +380,36 @@ pub(crate) fn face_word(index: usize, place: Option<&str>) -> String {
     }
 }
 
+/// An edge or a vertex of `body` in words, by the faces its persistent `name` joins
+/// (`F2:top|F6:end`, a repeat's `~k` left out), each as `words` names it ([`face_word`]):
+/// "Edge between Face 2 · top and Face 6 · end", "Corner of Face 1 · bottom, Face 2 · side and
+/// Face 6 · end". An edge's `length` follows, after a comma.
+pub(crate) fn joined_word(words: &FaceWords, body: &str, vertex: bool, name: &str, length: Option<&str>) -> String {
+    let joined = name.rsplit_once('~').map_or(name, |(base, _)| base);
+    let faces: Vec<String> = joined
+        .split('|')
+        .filter(|f| !f.is_empty())
+        .map(|f| words.get(&(body.to_string(), f.to_string())).cloned().unwrap_or_else(|| f.to_string()))
+        .collect();
+    let listed = match faces.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let mut out = match (vertex, faces.len()) {
+        (true, 0) => "Corner".to_string(),
+        (true, _) => format!("Corner of {listed}"),
+        (false, 0) => "Edge".to_string(),
+        (false, 1) => format!("Edge of {listed}"),
+        (false, _) => format!("Edge between {listed}"),
+    };
+    if let Some(length) = length {
+        out.push_str(", ");
+        out.push_str(length);
+    }
+    out
+}
+
 /// The length of `d`.
 fn norm(d: [f64; 3]) -> f64 {
     d.iter().map(|c| c * c).sum::<f64>().sqrt()
@@ -1092,6 +1122,21 @@ pub(crate) fn hex_boxes(ui: &mut egui::Ui, card: &HexCard, active: Option<Slot>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An edge or a vertex reads as the faces it joins, a face without words by its name.
+    #[test]
+    fn edges_and_vertices_read_as_the_faces_they_join() {
+        let key = |f: &str| ("Plate".to_string(), f.to_string());
+        let words = FaceWords::from([
+            (key("F1:bottom"), face_word(0, Some("bottom"))),
+            (key("F2:top"), face_word(1, Some("top"))),
+            (key("F6:end"), face_word(5, Some("end"))),
+        ]);
+        assert_eq!(joined_word(&words, "Plate", false, "F2:top|F6:end~1", Some("10 mm")), "Edge between Face 2 · top and Face 6 · end, 10 mm");
+        assert_eq!(joined_word(&words, "Plate", true, "F1:bottom|F2:top|F6:end", None), "Corner of Face 1 · bottom, Face 2 · top and Face 6 · end");
+        assert_eq!(joined_word(&words, "Plate", false, "F9", None), "Edge of F9");
+        assert_eq!(joined_word(&words, "Plate", true, "", None), "Corner");
+    }
 
     /// The tet form keeps its method-free main fields in the body, folds its tuning fields under
     /// Advanced, and draws size, bodies and order itself; Run waits for a size or the picks.

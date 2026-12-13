@@ -471,6 +471,13 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         )
     });
     let words = if hex || mid || named { app.face_words() } else { std::sync::Arc::default() };
+    // A datum point's pick in words, as the hover label says it (by its name before it is drawn).
+    let at_words = app
+        .dialog
+        .as_ref()
+        .and_then(|d| serde_json::from_str::<Value>(&d.text).ok())
+        .and_then(|p| crate::pick_form::picked_at(p.as_object()?))
+        .map(|g| (app.place_words(&g).unwrap_or_else(|| g.entity.name().unwrap_or_default().to_string()), g));
     let surfaces = !app.session.surfaces.is_empty();
     let warm = t.warm;
     let mut show_uncovered = false;
@@ -609,9 +616,9 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                         let note = if body.is_some() { "Click another body to change" } else { "Click the body in the view" };
                         crate::pick_form::held_box(ui, "Body", body.unwrap_or("Not picked"), Some(note), false, "form:body");
                     }
-                    if let Some((kind, body, name)) = crate::pick_form::picked_at(&obj).map(|(k, b, n)| (k, b.to_string(), n.to_string())) {
-                        let at = if kind == "Face centre" { format!("Centre of {}", word(&body, &name)) } else { format!("{kind}: {name}") };
-                        if crate::pick_form::held_box(ui, "At", &at, Some(&format!("on {body}")), true, "form:at") {
+                    if let Some((at, g)) = &at_words {
+                        let at = if matches!(g.entity, fieldcraft_model::Entity::Face(_)) { format!("Centre of {at}") } else { at.clone() };
+                        if crate::pick_form::held_box(ui, "At", &at, Some(&format!("on {}", g.body)), true, "form:at") {
                             obj.insert("by".into(), serde_json::json!({"type": "coordinates"}));
                             rows_changed = true;
                             clear_picks = true;

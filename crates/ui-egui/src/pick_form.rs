@@ -5,6 +5,7 @@
 
 use egui::Id;
 use fieldcraft_engine::schema::{Field, Kind};
+use fieldcraft_model::{Entity, GeometryRef};
 use serde_json::{Map, Value, json};
 use solidcraft_ui_kit as kit;
 
@@ -151,18 +152,19 @@ pub(crate) fn surface_row(ui: &mut egui::Ui, params: &mut Map<String, Value>) ->
     true
 }
 
-/// A datum point's definition at a pick (a vertex, a point along an edge, a face's centre) as
-/// (its kind in words, body, name): what its At box says.
-pub(crate) fn picked_at(params: &Map<String, Value>) -> Option<(&'static str, &str, &str)> {
+/// The vertex, edge or face (its centre) a datum point's definition at a pick names: what its
+/// At box says.
+pub(crate) fn picked_at(params: &Map<String, Value>) -> Option<GeometryRef> {
     let by = params.get("by")?;
     let body = by.get("body").and_then(Value::as_str)?;
-    let (kind, key) = match by.get("type").and_then(Value::as_str)? {
-        "vertex" => ("Vertex", "vertex"),
-        "edge" => ("On an edge", "edge"),
-        "face_centre" => ("Face centre", "face"),
+    let name = |key: &str| by.get(key).and_then(Value::as_str).map(str::to_string);
+    let entity = match by.get("type").and_then(Value::as_str)? {
+        "vertex" => Entity::Vertex(name("vertex")?),
+        "edge" => Entity::Edge(name("edge")?),
+        "face_centre" => Entity::Face(name("face")?),
         _ => return None,
     };
-    Some((kind, body, by.get(key).and_then(Value::as_str)?))
+    GeometryRef::new(body, entity).ok()
 }
 
 /// A box of what a form holds from the picks: `title`, the `value` in words and a `note`, with
@@ -278,7 +280,7 @@ mod tests {
         assert_eq!(check, ["body"]);
         assert_eq!(waits("mesh.surface.check", Some(Target::Body), &p(json!({})), false), Some("Click the body to check in the view."));
         let at = p(json!({"by": {"type": "face_centre", "body": "Plate", "face": "F3:top"}}));
-        assert_eq!(picked_at(&at), Some(("Face centre", "Plate", "F3:top")));
+        assert_eq!(picked_at(&at), GeometryRef::face("Plate", "F3:top").ok());
         assert!(hidden("geometry.datum.point", Some(Target::DatumPoint), &at).contains(&"by"));
         assert_eq!(picked_at(&p(json!({"by": {"type": "coordinates", "point": [0, 0, 0]}}))), None);
     }
