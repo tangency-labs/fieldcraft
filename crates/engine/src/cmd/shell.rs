@@ -67,6 +67,7 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         corner_angle: number_in(p, "corner_angle", DEFAULT_CORNER_ANGLE, 1.0..=180.0)?,
         passes: optional_count(p, "passes", DEFAULT_PASSES as u64, 1..=MAX_PASSES as u64)?,
         max_elements: optional_count(p, "max_elements", DEFAULT_MAX_ELEMENTS as u64, 1..=MAX_SHELL_ELEMENTS)?,
+        growth: s.model.size_growth(),
         kind: match p.get("kind") {
             None => ShellKind::Tri3,
             Some(v) => match v.as_str() {

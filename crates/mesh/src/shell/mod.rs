@@ -14,10 +14,13 @@
 //! 4. moves every vertex towards the average of its neighbours in its tangent plane,
 //!
 //! and puts every new or moved vertex back on the geometry. The target length is the size, or
-//! less on a curved face: at most the face's radius of curvature times the tet mesher's curvature
+//! less near a curved face: at most its radius of curvature times the tet mesher's curvature
 //! angle per element ([`crate::tet::DEFAULT_CURVATURE_ANGLE`]; the geometric size map of Frey and
 //! George, *Mesh Generation*, 2nd ed., Wiley–ISTE 2008), so a small hole or a narrow cylinder keeps
-//! enough elements round it that none spans across it; an edge takes the least of its faces'.
+//! enough elements round it that none spans across it, growing away from it by at most
+//! [`ShellOptions::growth`] per unit length; split and collapse read it per edge, as in the
+//! adaptive remeshing of Dunyach, Vanderhaeghe, Barthe and Botsch (*Adaptive remeshing for
+//! real-time mesh deformation*, Eurographics 2013 short papers).
 //! Last, edges inside faces are flipped
 //! to the Delaunay criterion (the two angles facing an edge add up to at most 180°; Lawson,
 //! *Software for C¹ surface interpolation*, Mathematical Software III, Academic Press 1977), which
@@ -67,8 +70,9 @@ pub use imprint::Imprinted;
 pub use measure::{PERCENTILES, ShellQuality, Spread, shell_quality};
 
 use crate::predicates::Sign;
+use crate::size::SizeField;
 use crate::surface::weld::weld;
-use crate::tet::geometry::{AnalyticSurface, Tessellation, closest_on_segment};
+use crate::tet::geometry::{AnalyticSurface, GradedSize, Tessellation, closest_on_segment};
 use crate::vec3::{add, cross, dist, dot, mid, norm, scale, sub};
 use crate::{Error, Result};
 
@@ -122,6 +126,9 @@ pub struct ShellOptions {
     pub passes: usize,
     /// Most elements, at any time.
     pub max_elements: usize,
+    /// The largest change of element size per unit length away from a curved face, where the
+    /// elements are finer ([`length_field`]).
+    pub growth: f64,
     /// Triangles, or quadrilaterals ([`quad`]: the triangles remeshed at twice the size,
     /// recombined in pairs and split).
     pub kind: ShellKind,
@@ -142,6 +149,7 @@ impl Default for ShellOptions {
             corner_angle: DEFAULT_CORNER_ANGLE,
             passes: DEFAULT_PASSES,
             max_elements: DEFAULT_MAX_ELEMENTS,
+            growth: fieldcraft_model::sizes::DEFAULT_GROWTH,
             kind: ShellKind::Tri3,
         }
     }
@@ -371,43 +379,49 @@ struct Work<'a> {
     corner_curves: std::collections::BTreeMap<u32, Vec<u32>>,
     target: &'a Tessellation,
     size: f64,
-    /// The target length's curvature limit.
-    lengths: Lengths,
+    /// The target length ([`length_field`]).
+    lengths: GradedSize,
     max_elements: usize,
     report: ShellReport,
 }
 
-/// The target length on a curved face: the radius of curvature times `per_radius`, at least
-/// `floor`, at most the size.
-struct Lengths {
-    per_radius: f64,
-    floor: f64,
-    /// Per face without an exact surface, its least radius of curvature on the input
-    /// tessellation (infinite where flat).
-    radii: Vec<f64>,
-}
-
-impl Lengths {
-    /// The lengths of a remesh at `remesh` for elements of `size`: the curvature angle holds for
-    /// the elements, whose edges halve the remesh's when quadrilaterals split them.
-    fn new(remesh: f64, size: f64, points: &[P], tris: &[[u32; 3]], face: &[u32], analytic: &[Option<AnalyticSurface>]) -> Lengths {
-        let scale = remesh / size;
-        Lengths {
-            per_radius: crate::tet::DEFAULT_CURVATURE_ANGLE * scale,
-            floor: crate::tet::DEFAULT_MIN_SIZE * remesh,
-            radii: face_radii(points, tris, face, analytic),
+/// The remesh's target length: `remesh` (the size, twice it for quadrilaterals), less near
+/// curved faces, graded. Each input vertex on a face of radius of curvature `ρ` there asks for
+/// `θ ρ` per element ([`crate::tet::DEFAULT_CURVATURE_ANGLE`], at least
+/// [`crate::tet::DEFAULT_MIN_SIZE`] of the size), and the length grows away from it by at most
+/// `growth` per unit length ([`GradedSize`], as the tet mesher's field), so a fillet's fine strip
+/// relaxes into the faces beside it over a few rows. `ρ` is the exact surface's where the face
+/// has one, else the turn of the normal between an edge's two triangles over the distance between
+/// their centroids (as [`crate::tet::geometry::curvature_radii`]). Lengths are the elements':
+/// quadrilaterals halve the remesh's edges, so its samples and growth are scaled by
+/// `remesh / size`.
+fn length_field(
+    remesh: f64,
+    size: f64,
+    growth: f64,
+    points: &[P],
+    tris: &[[u32; 3]],
+    face: &[u32],
+    analytic: &[Option<AnalyticSurface>],
+) -> GradedSize {
+    let scale_up = remesh / size;
+    let per_radius = crate::tet::DEFAULT_CURVATURE_ANGLE * scale_up;
+    let floor = crate::tet::DEFAULT_MIN_SIZE * remesh;
+    let pt = |v: u32| points.get(v as usize).copied().unwrap_or([0.0; 3]);
+    let mut samples: Vec<(P, f64)> = Vec::new();
+    let mut ask = |p: P, r: f64| {
+        let h = (per_radius * r).max(floor);
+        if h < remesh {
+            samples.push((p, h));
+        }
+    };
+    for (t, f) in tris.iter().zip(face) {
+        if let Some(Some(s)) = analytic.get(*f as usize) {
+            for &v in t {
+                ask(pt(v), s.radius_at(pt(v)));
+            }
         }
     }
-}
-
-/// Per face, the least radius of curvature of its triangles on `points` across the edges inside
-/// it: the turn of the normal between an edge's two triangles over the distance between their
-/// centroids (as [`crate::tet::geometry::curvature_radii`]); infinite for a face with an exact
-/// surface (read there instead) or a flat one.
-fn face_radii(points: &[P], tris: &[[u32; 3]], face: &[u32], analytic: &[Option<AnalyticSurface>]) -> Vec<f64> {
-    let faces = face.iter().max().map_or(0, |&f| f as usize + 1);
-    let mut radii = vec![f64::INFINITY; faces];
-    let pt = |v: u32| points.get(v as usize).copied().unwrap_or([0.0; 3]);
     let unit_normal = |t: &[u32; 3]| {
         let n = normal(pt(t[0]), pt(t[1]), pt(t[2]));
         let l = norm(n);
@@ -415,7 +429,7 @@ fn face_radii(points: &[P], tris: &[[u32; 3]], face: &[u32], analytic: &[Option<
     };
     let centroid = |t: &[u32; 3]| scale(add(add(pt(t[0]), pt(t[1])), pt(t[2])), 1.0 / 3.0);
     let edges = edge_list(tris);
-    for (_, _, r) in edge_groups(&edges) {
+    for (a, b, r) in edge_groups(&edges) {
         let Some(&[(_, _, i), (_, _, j)]) = edges.get(r) else { continue };
         let (Some(&f), Some(&g)) = (face.get(i as usize), face.get(j as usize)) else { continue };
         if f != g || analytic.get(f as usize).is_some_and(Option::is_some) {
@@ -426,14 +440,15 @@ fn face_radii(points: &[P], tris: &[[u32; 3]], face: &[u32], analytic: &[Option<
         // The chord between the unit normals: the turn to second order.
         let turn = norm(sub(n, m));
         let d = dist(centroid(t), centroid(u));
-        if turn > crate::tet::geometry::MIN_TURN
-            && d > 0.0
-            && let Some(x) = radii.get_mut(f as usize)
-        {
-            *x = x.min(d / turn);
+        if turn > crate::tet::geometry::MIN_TURN && d > 0.0 {
+            ask(pt(a), d / turn);
+            ask(pt(b), d / turn);
         }
     }
-    radii
+    let (lo, hi) = points
+        .iter()
+        .fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| ([0, 1, 2].map(|k| lo[k].min(p[k])), [0, 1, 2].map(|k| hi[k].max(p[k]))));
+    GradedSize::new(remesh, &samples, &[], lo, hi, growth * scale_up)
 }
 
 /// Mesh the faces of `input` with triangles of about `options.size`.
@@ -449,6 +464,9 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     }
     if !(options.corner_angle > 0.0 && options.corner_angle <= 180.0) {
         return Err(Error::Invalid(format!("the corner angle must be in (0, 180] degrees, got {}", options.corner_angle)));
+    }
+    if !(options.growth > 0.0 && options.growth.is_finite()) {
+        return Err(Error::Invalid(format!("the growth rate must be finite and positive, got {}", options.growth)));
     }
     if options.passes > MAX_PASSES {
         return Err(Error::Invalid(format!("at most {MAX_PASSES} passes, got {}", options.passes)));
@@ -530,7 +548,7 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
         ]));
     }
     let target = Tessellation::of_faces(points.clone(), tris.clone(), tface.clone(), input.analytic.to_vec());
-    let lengths = Lengths::new(remesh, size, &points, &tris, &tface, input.analytic);
+    let lengths = length_field(remesh, size, options.growth, &points, &tris, &tface, input.analytic);
     let mut w = Work {
         points,
         place: Vec::new(),
@@ -568,19 +586,9 @@ impl Work<'_> {
         self.points.get(v as usize).copied().unwrap_or([0.0; 3])
     }
 
-    /// The target length on face `f` at `p` ([`Lengths`]).
-    fn length_on(&self, f: u32, p: P) -> f64 {
-        let r = match self.target.analytic(f) {
-            Some(s) => s.radius_at(p),
-            None => self.lengths.radii.get(f as usize).copied().unwrap_or(f64::INFINITY),
-        };
-        (self.lengths.per_radius * r).max(self.lengths.floor).min(self.size)
-    }
-
-    /// The target length of edge `a`–`b` with the triangles of `group`: the least of its faces'.
-    fn edge_length(&self, a: u32, b: u32, group: &[(u32, u32, u32)]) -> f64 {
-        let m = mid(self.pt(a), self.pt(b));
-        group.iter().filter_map(|e| self.face.get(e.2 as usize)).fold(self.size, |l, &f| l.min(self.length_on(f, m)))
+    /// The target length of edge `a`–`b`: the field's at its midpoint.
+    fn edge_length(&self, a: u32, b: u32) -> f64 {
+        self.lengths.size(mid(self.pt(a), self.pt(b))).min(self.size)
     }
 
     /// Twice this is the least area a triangle may keep.
@@ -788,7 +796,7 @@ impl Work<'_> {
                 .into_iter()
                 .filter_map(|(a, b, r)| {
                     let l = dist(self.pt(a), self.pt(b));
-                    let long = 4.0 / 3.0 * self.edge_length(a, b, edges.get(r.clone())?);
+                    let long = 4.0 / 3.0 * self.edge_length(a, b);
                     (l > long).then_some((l, a, b, r))
                 })
                 .collect();
@@ -912,7 +920,7 @@ impl Work<'_> {
                 .into_iter()
                 .filter_map(|(a, b, r)| {
                     let l = dist(self.pt(a), self.pt(b));
-                    let short = 0.8 * self.edge_length(a, b, edges.get(r.clone())?);
+                    let short = 0.8 * self.edge_length(a, b);
                     (l < short).then_some((l, a, b, r))
                 })
                 .collect();
@@ -984,14 +992,11 @@ impl Work<'_> {
                 if !la.is_empty() && link_edges(b, a, tb).iter().any(|e| la.binary_search(e).is_ok()) {
                     continue;
                 }
-                // The new edges lie on `from`'s triangles' faces: each no longer than 4/3 of
-                // their least target length there.
+                // Each new edge no longer than 4/3 of its target length.
                 let fits = |from: u32, to: u32, n_from: &[u32], t_from: &[u32]| {
                     let p = self.pt(to);
-                    let long =
-                        4.0 / 3.0 * t_from.iter().filter_map(|&t| self.face.get(t as usize)).fold(self.size, |l, &f| l.min(self.length_on(f, p)));
                     may_go(from, to)
-                        && n_from.iter().all(|&u| u == to || dist(self.pt(u), p) <= long)
+                        && n_from.iter().all(|&u| u == to || dist(self.pt(u), p) <= 4.0 / 3.0 * self.edge_length(u, to))
                         && self.keeps_triangles(from, p, t_from, &edge_tris)
                 };
                 let pair = if fits(a, b, &na, ta) {
