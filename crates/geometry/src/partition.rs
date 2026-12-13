@@ -28,7 +28,7 @@ const MAX_COORD: f64 = 1e9; // unit-factors: a cap on hostile input
 /// A cut plane's normal must be longer than this.
 const MIN_NORMAL: f64 = 1e-12; // unit-factors: the length of a direction vector
 /// Unit directions this close to parallel are one.
-const SAME_DIRECTION: f64 = 1e-9; // unit-factors: a component of a unit vector
+pub const SAME_DIRECTION: f64 = 1e-9; // unit-factors: a component of a unit vector
 /// Unit directions whose cross product is shorter than this are parallel.
 const PARALLEL_SINE: f64 = 1e-6; // unit-factors: the sine of an angle
 /// Cone angles this close are one.
@@ -279,6 +279,9 @@ fn halves(body: &Shape, plane: &Plane, n: [f64; 3]) -> solidcraft_kernel::Result
     }
     Ok(out)
 }
+
+/// A plane within this fraction of a body's size of one of its faces lies on it.
+pub const COINCIDENT: f64 = 1e-5;
 
 /// The least reach of the boxes [`halves`] cuts with (mm), for bodies with no extent.
 const LINEAR_REACH: f64 = 1.0;

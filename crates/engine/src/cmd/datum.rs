@@ -519,6 +519,41 @@ pub(super) fn recut(s: &mut Session) -> Result<super::replace::Cleared> {
     Ok(super::replace::clear(&mut s.model, gone.iter().map(String::as_str)))
 }
 
+/// The walls a cut leaves thinner than the meshers' default chordal tolerance of their body
+/// ([`fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE`] of its size): a planar face of a cell parallel
+/// to the cut, off it by less than that and more than the kernel's on-the-face distance (which
+/// the partition already warns of). No mesh at the default tolerance resolves such a wall: each
+/// is named with how thin it is and the face it is thin against.
+fn thin_walls(s: &Session, design: &Design, name: &str, cells: &[String], point: [f64; 3], normal: [f64; 3]) -> Result<Vec<String>> {
+    let len = normal.iter().map(|c| c * c).sum::<f64>().sqrt();
+    if !(len > 0.0) {
+        return Ok(Vec::new());
+    }
+    let n = normal.map(|c| c / len);
+    let cut = |f: &str| fieldcraft_geometry::partition::base_name(f).starts_with("partition:");
+    let mut out = Vec::new();
+    for cell in cells {
+        let Some(shape) = design.body(cell) else { continue };
+        let size = shape.size()?;
+        let (on, thin) = (fieldcraft_geometry::partition::COINCIDENT * size, fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE * size);
+        for (face, surface) in shape.faces().iter().zip(shape.face_surfaces()?) {
+            let Some(fieldcraft_geometry::FaceSurface::Plane { normal: m, point: q }) = surface else { continue };
+            let along = (0..3).map(|k| m[k] * n[k]).sum::<f64>().abs();
+            let d = (0..3).map(|k| (q[k] - point[k]) * n[k]).sum::<f64>().abs();
+            if cut(&face.name) || (along - 1.0).abs() > fieldcraft_geometry::partition::SAME_DIRECTION || d <= on || d >= thin {
+                continue;
+            }
+            out.push(format!(
+                "partition `{name}`: the plane is {} from face `{}` of `{cell}`, so the cell has a wall that thin, thinner than the mesh's default tolerance ({}): move the plane onto that face or well off it",
+                crate::units::shown_length(s, d),
+                face.name,
+                crate::units::shown_length(s, thin)
+            ));
+        }
+    }
+    Ok(out)
+}
+
 fn partition(s: &mut Session, p: &Value) -> Result<Value> {
     let display = s.units().clone();
     let name = super::name(p)?.to_string();
@@ -541,6 +576,9 @@ fn partition(s: &mut Session, p: &Value) -> Result<Value> {
     let cells: Vec<String> = design.bodies.iter().map(|b| b.name.clone()).filter(|b| split.iter().any(|x| b.starts_with(&format!("{x}/")))).collect();
     let (faces, bodies): (usize, Vec<String>) = (report.map_or(0, |r| r.faces), design.bodies.iter().map(|b| b.name.clone()).collect());
     let mut warnings: Vec<String> = Vec::new();
+    if let Some((point, normal)) = s.model.datum(&datum).and_then(|d| d.plane()) {
+        warnings.extend(thin_walls(s, design, &name, &cells, point, normal)?);
+    }
     fieldcraft_model::progress::stage("Partition: checking the cells", Some(cells.len() as f64), "cells");
     for (k, cell) in cells.iter().enumerate() {
         fieldcraft_model::progress::count(k as f64);
@@ -904,6 +942,22 @@ pub(crate) mod tests {
             s.execute("geometry.datum", &json!({"name": name, "by": {"type": "offset", "plane": plane, "offset": offset}})).unwrap();
             s.execute("geometry.partition", &json!({"name": format!("P{i}"), "datum": name})).unwrap();
         }
+    }
+
+    /// A plane 0.005 mm under the top of a 10 mm block cuts off a wall that thin, below the mesh's
+    /// default tolerance: the partition says so, naming the face; one well inside says nothing.
+    #[test]
+    fn a_cut_just_off_a_face_warns_of_the_thin_wall() {
+        let (_dir, mut s) = scripted(json!([
+            {"command": "solid.box", "params": {"length": 40, "width": 30, "height": 10, "corner": [0, 0, 0], "body_name": "Block"}},
+        ]));
+        s.execute("geometry.datum", &json!({"name": "Near", "by": {"type": "offset", "plane": "xy", "offset": 9.995}})).unwrap();
+        let r = s.execute("geometry.partition", &json!({"name": "P", "datum": "Near"})).unwrap();
+        let warnings: Vec<&str> = r["warnings"].as_array().map(|w| w.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        assert!(warnings.iter().any(|w| w.contains("thinner than the mesh's default tolerance") && w.contains("from face `")), "{r}");
+        s.execute("geometry.datum", &json!({"name": "Mid", "by": {"type": "offset", "plane": "xy", "offset": 5}})).unwrap();
+        let r = s.execute("geometry.partition", &json!({"name": "Q", "datum": "Mid", "bodies": ["Block/a"]})).unwrap();
+        assert!(r.get("warnings").and_then(Value::as_array).is_none_or(|w| w.iter().all(|w| !w.as_str().unwrap_or("").contains("thinner"))), "{r}");
     }
 
     /// A box with a plate-shaped void in its middle that touches no side (#388): the planes
