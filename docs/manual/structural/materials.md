@@ -13,7 +13,7 @@ constant and temperature-dependent properties, each value with its source.
 
 | | |
 |---|---|
-| **Commands** | `model.material.create`, `model.material.edit`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.specific_volume`, `model.material.delete`; `model.material.library.list` and `model.material.library.add` for the [cited material library](material-library.md) |
+| **Commands** | `model.material.create`, `model.material.edit`, `model.material.strength`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.specific_volume`, `model.material.delete`; `model.material.library.list` and `model.material.library.add` for the [cited material library](material-library.md) |
 | **Step procedure** | all structural and heat transfer procedures; see [Procedures](#procedures) |
 | **Solver** | `crates/fem` material kernels, used by `crates/solver` (CPU, f64) and `crates/explicit` |
 | **Method** | orthotropic compliance (Jones 1999); radial return (Simo & Hughes 1998, §3.3); multiplicative finite-strain plasticity (Simo 1992); Lagrangian logarithmic kinematic plasticity (Miehe, Apel & Lambrecht 2002); Johnson–Cook flow and fracture (Johnson & Cook 1983, 1985); decoupled hyperelasticity (Holzapfel 2000, §6.6); two-domain Tait PVT (Chang et al. 1996; Willerer et al. 2024, eqs. 1–9) |
@@ -54,6 +54,19 @@ properties.
 | `elastic.type` | `engineering_constants` | — | orthotropic: `young` [E1, E2, E3] > 0, `poisson` [ν12, ν13, ν23], `shear` [G12, G13, G23] > 0; ν_ij is the contraction in j under stress in i |
 | `density` | > 0 | none | mass per volume: needed by frequency steps, gravity, centrifugal loads, transient heat transfer and explicit dynamics |
 | `fluid` | `{"type": "newtonian", "viscosity"}` | none | dynamic viscosity, for fluid domains (needs a density; [Lattice Boltzmann flow](../fluid/lattice-boltzmann.md)) |
+
+### Strength for post-processing (`strength`)
+
+Set an explicitly supplied yield strength and, optionally, an ultimate tensile strength:
+
+```json
+{"command": "model.material.strength", "params": {"name": "Steel", "yield": "235 MPa", "ultimate": "360 MPa"}}
+```
+
+Both are positive stresses and stored in SI. The strength record is optional and is independent
+of constitutive plasticity: neither a material-library entry nor a plasticity law implicitly
+assigns it. The yield strength is used by the [factor of safety](linear-static.md#factor-of-safety)
+contour; ultimate strength is stored for reference only.
 
 ### Thermal properties (`thermal`)
 

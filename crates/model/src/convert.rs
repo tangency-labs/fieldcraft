@@ -25,6 +25,7 @@ impl Quantities for Material {
         // Relative permittivity and permeability are dimensionless.
         let Material {
             elastic,
+            strength,
             hyperelastic,
             electromagnetic,
             density,
@@ -44,6 +45,12 @@ impl Quantities for Material {
                 each(shear, Q::Pressure, f);
             }
             None => {}
+        }
+        if let Some(Strength { yield_strength, ultimate }) = strength {
+            f(Q::Pressure, yield_strength);
+            if let Some(ultimate) = ultimate {
+                f(Q::Pressure, ultimate);
+            }
         }
         match hyperelastic {
             Some(Hyperelastic::NeoHookean {}) | None => {}

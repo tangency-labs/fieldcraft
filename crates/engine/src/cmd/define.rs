@@ -8,7 +8,7 @@
 
 use fieldcraft_model::{
     AbsorbingLayer, ActuatorDisk, Amplitude, BoundaryCondition, BoxFace, Connector, Coupling, FaceCondition, FluidBoundary, FluidDomain, FluidRegion,
-    Load, Material, Model, PointMass, ReferencePoint, Section, Set, Spring, Step, ThermalCondition,
+    Load, Material, Model, PointMass, ReferencePoint, Section, Set, Spring, Step, Strength, ThermalCondition,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -203,6 +203,21 @@ fn change_material(s: &mut Session, p: &Value, change: impl FnOnce(&mut Material
     s.model.replace_material(n, m)?;
     Ok(json!({"name": n}))
 }
+
+pub const MATERIAL_STRENGTH: CommandSpec = CommandSpec {
+    id: "model.material.strength",
+    label: "Material strength",
+    params: r#"{"name": "Steel", "yield": 235, "ultimate"?: 360} - explicit yield and optional ultimate tensile strengths in display stress units; does not change plasticity"#,
+    form: Some(super::forms::MATERIAL_STRENGTH),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Material],
+    run: |s: &mut Session, p: &Value| {
+        change_material(s, p, |m, p| {
+            m.strength = Some(fields::<Strength>(p, "material strength")?);
+            Ok(())
+        })
+    },
+};
 
 pub const MATERIAL_PLASTICITY: CommandSpec = CommandSpec {
     id: "model.material.plasticity",
@@ -911,6 +926,21 @@ pub(crate) mod tests {
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar"}, "elements": [1, 2]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "left"}, "faces": [{"element": 1, "face": 6}]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "right"}, "faces": [{"element": 2, "face": 4}]})).unwrap();
+    }
+
+    #[test]
+    fn explicit_material_strength_command() {
+        let mut s = Session::default();
+        s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
+        s.execute("model.material.strength", &json!({"name": "Steel", "yield": "235 MPa", "ultimate": "360 MPa"})).unwrap();
+        let strength = s.model.material("Steel").unwrap().strength.unwrap();
+        assert_eq!(strength.yield_strength, 235e6);
+        assert_eq!(strength.ultimate, Some(360e6));
+        for bad in [json!(0), json!(-1), json!(1e308)] {
+            assert!(s.execute("model.material.strength", &json!({"name": "Steel", "yield": bad})).is_err());
+        }
+        assert!(s.execute("model.material.strength", &json!({"name": "Missing", "yield": 235})).is_err());
+        assert_eq!(s.model.material("Steel").unwrap().strength, Some(strength));
     }
 
     /// Hydrostatic, bearing and remote loads take their numbers in the display units and store

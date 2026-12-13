@@ -525,6 +525,7 @@ pub static CATALOGUE: &[Capability] = &[
             "model.material.library.list",
         ],
     ),
+    ready("model.material.strength", "Material strength", Properties, "Materials", "Explicit yield and ultimate tensile strengths"),
     ready("model.material.plasticity", "Plasticity", Properties, "Materials", "Von Mises plasticity: bilinear, hardening table or Johnson–Cook"),
     variant(
         "model.material.hyperelastic",

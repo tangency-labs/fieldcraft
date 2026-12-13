@@ -334,7 +334,7 @@ fn all_frames_range(session: &Session, result: &Arc<StepResult>, field: Field, p
 /// The part of the session's results plot that depends on what is drawn (`pick`), not on the
 /// animation's deformation multiplier: the deformation scale and the contour values.
 pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str]) -> Option<Prepared> {
-    let (view, result, _) = shown(session).filter(|(_, r, _)| r.drawn_in(session))?;
+    let (view, result, current) = shown(session).filter(|(_, r, _)| r.drawn_in(session))?;
     // A grid solve's result is on the surface it was sampled on, not on the model's mesh.
     let own = result.own_display(base, bodies, |b| session.shows(fieldcraft_engine::ItemKind::Body, b));
     let base = own.as_ref().unwrap_or(base);
@@ -356,6 +356,10 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
     let units = session.units();
     let mut unavailable = false;
     let contour = view.contour.and_then(|field| {
+        if field == Field::SafetyFactor && !current {
+            unavailable = true;
+            return None;
+        }
         let mut values = match field_values(&session.model, result, field, pick) {
             Ok(values) => values,
             Err(_) => {
@@ -373,11 +377,15 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
                 *v = f64::NAN;
             }
         }
-        let (min, max) = range(result.nodes(), &values)?;
+        let (min, max) = if field == Field::SafetyFactor {
+            fieldcraft_engine::results::safety_factor_plot_range(result.nodes(), &values)?
+        } else {
+            range(result.nodes(), &values)?
+        };
         let shown = |v: Option<f64>| v.map(|v| field.shown(result, v, units));
         // Keep one colour scale throughout a proportional animation. Rescaling each frame
         // to its current extremes would make a growing stress field look constant again.
-        let (lo, hi) = if view.animate && !field.is_thermal() && amplitude(result, Some(0)).is_some() {
+        let (lo, hi) = if view.animate && !field.is_thermal() && field != Field::SafetyFactor && amplitude(result, Some(0)).is_some() {
             if result.kind().modal().is_some() && !matches!(field, Field::Displacement | Field::VonMises) {
                 let peak = min.1.abs().max(max.1.abs());
                 (-peak, peak)
@@ -403,7 +411,14 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
             _ => (lo, hi),
         };
         let bands = Bands::clamped(lo, hi, shown(view.range_min), shown(view.range_max), view.bands);
-        let bands = if field.is_signed() { bands.centred() } else { bands };
+        let mut bands = if field.is_signed() { bands.centred() } else { bands };
+        let (min, max) = if field == Field::SafetyFactor {
+            let extrema = fieldcraft_engine::results::safety_factor_extrema(result.nodes(), &values).unwrap_or((min, max));
+            fieldcraft_engine::results::safety_factor_plot_values(&mut values, &mut bands);
+            extrema
+        } else {
+            (min, max)
+        };
         let wall = layer.and_then(|l| l.beyond(bands.min, bands.max));
         Some(Arc::new(Contour { field, bands, min, max, values, wall }))
     });
@@ -427,7 +442,8 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
     let pick = pick(view, result, frame);
     let amplitude = amplitude(result, frame);
     let contour = prepared.contour.as_ref().map(|c| {
-        let Some(factor) = amplitude.filter(|_| !c.field.is_thermal()) else { return c.clone() };
+        // A safety factor assesses the solved load, not the illustrative deformation swing.
+        let Some(factor) = amplitude.filter(|_| !c.field.is_thermal() && c.field != Field::SafetyFactor) else { return c.clone() };
         // A magnitude remains nonnegative when a mode swings through its negative shape.
         let factor = if matches!(c.field, Field::Displacement | Field::VonMises) { factor.abs() } else { factor };
         if factor == 1.0 {
@@ -966,6 +982,22 @@ pub(crate) mod tests {
         }
         s.execute("results.frame", &json!({"frame": 0})).unwrap();
         assert!(plot_at(&s, &base, None).unwrap().contour.is_none());
+    }
+
+    #[test]
+    fn factor_of_safety_does_not_change_with_deformation_animation() {
+        let mut s = Session::default();
+        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.execute("model.material.strength", &json!({"name": "Steel", "yield": "235 MPa"})).unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        s.execute("results.contour", &json!({"step": "Load", "field": "safety_factor"})).unwrap();
+        s.execute("results.animate", &json!({})).unwrap();
+        let base = DisplayMesh::from_model(&s.model);
+        let a = plot_at(&s, &base, Some(0)).unwrap().contour.unwrap();
+        let b = plot_at(&s, &base, Some(FRAMES / 2)).unwrap().contour.unwrap();
+        assert_eq!(a.min, b.min);
+        assert_eq!(a.max, b.max);
+        assert_eq!(a.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), b.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
     }
 
     #[test]

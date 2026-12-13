@@ -24,7 +24,7 @@ pub const DEFORMED: CommandSpec = CommandSpec {
 pub const CONTOUR: CommandSpec = CommandSpec {
     id: "results.contour",
     label: "Contours",
-    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
+    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
     form: Some(super::forms::CONTOUR),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -288,6 +288,15 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
             _ => format!("step `{step}` has no {}", f.label().to_lowercase()),
         };
         return Err(EngineError::Params(lacks));
+    }
+    if field == Some(Field::SafetyFactor)
+        && let Some((r, current)) = s.latest_result(&step)
+    {
+        if !current {
+            return Err(EngineError::Params("factor of safety requires a current static result; solve again".into()));
+        }
+        let pick = s.results_view.as_ref().filter(|v| v.step == step).map(|v| v.pick()).unwrap_or_default();
+        crate::results::field_values(&s.model, r, Field::SafetyFactor, pick)?;
     }
     // The legend's range is in the field's display unit; it is kept in SI.
     let range = match (p.get("range"), field, s.latest_result(&step)) {
@@ -1782,6 +1791,43 @@ mod tests {
         for p in ["reactions", "probe"] {
             let _ = std::fs::remove_file(temp_csv(p));
         }
+    }
+
+    #[test]
+    fn factor_of_safety_uniaxial_tension() {
+        let mut s = Session::default();
+        let commands = json!([
+            {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+            {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex8", "corners": [[0,0,0],[100,0,0],[100,10,0],[0,10,0],[0,0,10],[100,0,10],[100,10,10],[0,10,10]], "divisions": [2,1,1], "faces": {"6": "x0", "4": "x1", "3": "y0", "1": "z0"}}},
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
+            {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Bar", "face": "x0"}]}},
+            {"command": "model.set.create", "params": {"name": "x1", "geometry": [{"body": "Bar", "face": "x1"}]}},
+            {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Bar", "face": "y0"}]}},
+            {"command": "model.set.create", "params": {"name": "z0", "geometry": [{"body": "Bar", "face": "z0"}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.material.strength", "params": {"name": "Steel", "yield": 235}},
+            {"command": "model.section.create", "params": {"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "symx", "type": "symmetry", "target": {"set": "x0"}, "plane": "x"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "symy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "symz", "type": "symmetry", "target": {"set": "z0"}, "plane": "z"}},
+            {"command": "model.reference_point.create", "params": {"name": "RP", "xyz": [100,5,5]}},
+            {"command": "model.coupling.create", "params": {"name": "end", "reference_point": "RP", "set": "x1", "kind": "distributing", "dofs": [1,2,3]}},
+            {"command": "model.load.create", "params": {"name": "pull", "type": "force", "target": {"reference_point": "RP"}, "vector": [1000,0,0]}},
+            {"command": "model.step.create", "params": {"name": "Tension", "procedure": {"type": "static"}, "boundary_conditions": ["symx","symy","symz"], "loads": ["pull"]}},
+            {"command": "solve.static", "params": {"step": "Tension"}}
+        ]);
+        for command in commands.as_array().unwrap() {
+            s.execute(command["command"].as_str().unwrap(), &command["params"]).unwrap();
+        }
+        // Uniform uniaxial stress F/A = 10 MPa, von Mises = 10 MPa, n = 235/10.
+        let reply = s.execute("results.contour", &json!({"step": "Tension", "field": "safety_factor"})).unwrap();
+        for end in ["min", "max"] {
+            let factor = reply["contour"]["range"][end]["value"].as_f64().unwrap();
+            assert!((factor - 23.5).abs() < 1e-6, "{reply}");
+        }
+        assert!(reply["contour"]["unit"].is_null());
+        s.execute("model.material.strength", &json!({"name":"Steel", "yield": 250})).unwrap();
+        assert!(s.execute("results.contour", &json!({"step": "Tension", "field": "safety_factor"})).is_err());
     }
 
     #[test]
