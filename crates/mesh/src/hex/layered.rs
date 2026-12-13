@@ -159,6 +159,12 @@ fn parallel(a: P, b: P) -> bool {
     norm(cross(a, b)) <= ANGLE_TOL
 }
 
+/// Whether unit normal `n` points along unit direction `d`: a face across the sweep that faces
+/// its far end (an extrusion's target level).
+pub(crate) fn faces_along(n: P, d: P) -> bool {
+    parallel(n, d) && dot(n, d) > 0.0
+}
+
 fn perpendicular_to(a: P, b: P) -> bool {
     dot(a, b).abs() <= ANGLE_TOL
 }

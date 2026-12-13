@@ -545,16 +545,23 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
         HexMethod::Revolve => &[HexMethod::Revolve],
         HexMethod::Mapped => &[HexMethod::Mapped],
     };
-    let mut reasons: Vec<Message> = Vec::new();
+    // Why each method tried does not fit.
+    let mut reasons: Vec<(HexMethod, Message)> = Vec::new();
+    let faces_held = opts.hints.source.is_some() || opts.hints.target.is_some();
     for &method in methods {
         fieldcraft_model::progress::check()?;
+        // Only a sweep starts from a source face and ends on a target face.
+        if faces_held && matches!(method, HexMethod::Revolve | HexMethod::Mapped) {
+            reasons.push((method, message!["it takes no source or target face"]));
+            continue;
+        }
         let mut last = None;
         match method {
             HexMethod::Extrude | HexMethod::Revolve => {
                 let setups = match candidate_setups(std::slice::from_ref(&ctx), method) {
                     Ok(s) => s,
                     Err(why) => {
-                        reasons.push(message![format!("{}: ", method.name())].then(why));
+                        reasons.push((method, why));
                         continue;
                     }
                 };
@@ -601,13 +608,22 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
             },
         }
         if let Some(e) = last {
-            reasons.push(message![format!("{}: ", method.name())].then(plain(&e)));
+            reasons.push((method, plain(&e)));
         }
     }
-    Err(Error::Measured(
-        crate::Kind::Unsupported,
-        message!["no structured hex method fits this body ("].then(Message::join(reasons, "; ")).then(message![")"]),
-    ))
+    // A method chosen alone says its own reason; several, each one's.
+    let why = match reasons.as_slice() {
+        [(method, why)] if methods.len() == 1 => {
+            let name = method.name();
+            let title: String = name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect();
+            message![format!("{title}: ")].then(why.clone())
+        }
+        _ => {
+            let each = reasons.into_iter().map(|(method, why)| message![format!("{}: ", method.name())].then(why));
+            message!["no structured hex method fits this body ("].then(Message::join(each, "; ")).then(message![")"])
+        }
+    };
+    Err(Error::Measured(crate::Kind::Unsupported, why))
 }
 
 /// Refuse a mesh far beyond the element limit before any work: the solids' volume over the cube
@@ -669,19 +685,33 @@ fn hinted_frame(ctxs: &[Ctx], method: HexMethod) -> std::result::Result<Option<l
     let origin = ctx.brep.point(0);
     match method {
         HexMethod::Extrude => {
-            let direction = match (hints.direction, hints.source) {
-                (Some(d), _) => d,
+            // A face's outward normal; `what` the extrusion does with it.
+            let normal = |tag: u32, what: &str| match ctx.brep.faces.iter().find(|f| f.id == tag) {
+                Some(f) => f.plane.map(|(_, n)| n).ok_or_else(|| message![format!("face {tag} is not planar: an extrusion {what} a planar face")]),
+                None => Err(message![format!("the body has no face {tag}")]),
+            };
+            let direction = match (hints.direction, hints.source, hints.target) {
+                (Some(d), _, _) => d,
                 // Into the body from the source: its outward normal turned round, so the source is
                 // the sweep's first level.
-                (None, Some(tag)) => match ctx.brep.faces.iter().find(|f| f.id == tag) {
-                    Some(f) => f
-                        .plane
-                        .map(|(_, n)| scale(n, -1.0))
-                        .ok_or_else(|| message![format!("face {tag} is not planar: an extrusion starts from a planar face")])?,
-                    None => return Err(message![format!("the body has no face {tag}")]),
-                },
-                (None, None) => return Ok(None),
+                (None, Some(tag), _) => scale(normal(tag, "starts from")?, -1.0),
+                // Out of the body through the target, the sweep's last level.
+                (None, None, Some(tag)) => normal(tag, "ends on")?,
+                (None, None, None) => return Ok(None),
             };
+            // The target lies across the sweep from the source: it faces along the direction.
+            if let Some(tag) = hints.target {
+                if hints.source == Some(tag) {
+                    return Err(message![format!("face {tag} is the source: an extrusion ends on a face across the sweep from it")]);
+                }
+                let n = normal(tag, "ends on")?;
+                let along = unit(direction).is_some_and(|d| unit(n).is_some_and(|n| layered::faces_along(n, d)));
+                if !along {
+                    return Err(message![format!(
+                        "face {tag} is not across the sweep from the source: an extrusion ends on a face that faces along its direction, not on a side face"
+                    )]);
+                }
+            }
             layered::Frame::translate(origin, direction).map(Some).ok_or_else(|| message!["the direction has no length"])
         }
         HexMethod::Revolve => match hints.axis {
