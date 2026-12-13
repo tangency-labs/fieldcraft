@@ -1626,22 +1626,57 @@ fn widget_id(salt: Id, path: &str) -> Id {
     Id::unique(("fc_form", salt, path))
 }
 
-/// Which of `members`, an exactly-one-of group whose widgets are keyed by `id`, the form shows:
-/// the one `obj` gives (a flag given on), else the one chosen last while its field is still
-/// empty, else the first.
-fn chosen_member(ui: &Ui, id: Id, members: &[&Field], obj: &Map<String, Value>) -> usize {
-    let given = |f: &Field| obj.get(f.key).is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
+/// Whether `obj` gives `f` a value (a flag given on).
+fn given(obj: &Map<String, Value>, f: &Field) -> bool {
+    obj.get(f.key).is_some_and(|v| !v.is_null() && *v != Value::Bool(false))
+}
+
+/// The member of `members`, an exactly-one-of group whose widgets are keyed by `id`, chosen in
+/// this form while none is given.
+fn kept_member(ui: &Ui, id: Id, members: &[&Field]) -> Option<usize> {
     let kept: Option<String> = ui.data(|d| d.get_temp(id.with("one_of")));
-    members.iter().position(|m| given(*m)).or_else(|| kept.and_then(|k| members.iter().position(|m| m.key == k))).unwrap_or(0)
+    kept.and_then(|k| members.iter().position(|m| m.key == k))
+}
+
+/// Which of `members`, an exactly-one-of group whose widgets are keyed by `id`, the form shows:
+/// the one `obj` gives, else the one chosen last while its field is still empty, else the first.
+fn chosen_member(ui: &Ui, id: Id, members: &[&Field], obj: &Map<String, Value>) -> usize {
+    members.iter().position(|m| given(obj, m)).or_else(|| kept_member(ui, id, members)).unwrap_or(0)
+}
+
+/// The top-level exactly-one-of groups of `fields` ([`Field::one_of`]), each its members in
+/// schema order.
+fn one_of_groups(fields: &'static [Field]) -> Vec<Vec<&'static Field>> {
+    let mut rows: Vec<&str> = Vec::new();
+    for row in fields.iter().map(|f| f.one_of).filter(|r| !r.is_empty()) {
+        if !rows.contains(&row) {
+            rows.push(row);
+        }
+    }
+    rows.into_iter().map(|row| fields.iter().filter(|f| f.one_of == row).collect()).collect()
 }
 
 /// The key of the member of `key`'s exactly-one-of group among top-level `fields` ([`Field::one_of`])
 /// that the form keyed by `salt` shows for `params`; `None` when `key` is in no group.
 pub(crate) fn one_of_shown(ui: &Ui, salt: Id, fields: &'static [Field], key: &str, params: &Map<String, Value>) -> Option<&'static str> {
-    let row = fields.iter().find(|f| f.key == key).map(|f| f.one_of).filter(|r| !r.is_empty())?;
-    let members: Vec<&Field> = fields.iter().filter(|f| f.one_of == row).collect();
+    let members = one_of_groups(fields).into_iter().find(|g| g.iter().any(|f| f.key == key))?;
     let first = members.first()?;
     members.get(chosen_member(ui, widget_id(salt, first.key), &members, params)).map(|f| f.key)
+}
+
+/// The plain line Run waits with while an option chosen in an exactly-one-of group of `fields`
+/// (in the form keyed by `salt`) has no value yet: "Give the direction." A flag's option is its
+/// value; a group nothing was chosen in waits for nothing (its first option's empty field says
+/// what it means).
+pub(crate) fn one_of_waits(ui: &Ui, salt: Id, fields: &'static [Field], params: &Map<String, Value>) -> Option<String> {
+    one_of_groups(fields).into_iter().find_map(|members| {
+        let first = members.first()?;
+        if members.iter().any(|m| given(params, m)) {
+            return None;
+        }
+        let chosen = members.get(kept_member(ui, widget_id(salt, first.key), &members)?)?;
+        (!matches!(chosen.kind, Kind::Bool)).then(|| format!("Give the {}.", chosen.label.to_lowercase()))
+    })
 }
 
 /// A one-of choice as a row of `labels` under its `label` (the one at `index` lit), published as
@@ -2799,8 +2834,12 @@ pub(crate) mod tests {
     /// of `clicks` in turn: a drawn text, or a kit registry handle (`dialog:…`). Returns the
     /// parameters after and the texts of the last frame.
     fn drive(fields: &'static [Field], params: Value, clicks: &[&str]) -> (Value, Vec<String>) {
+        drive_in(&egui::Context::default(), fields, params, clicks)
+    }
+
+    /// [`drive`] in `ctx`, whose memory outlives it.
+    fn drive_in(ctx: &egui::Context, fields: &'static [Field], params: Value, clicks: &[&str]) -> (Value, Vec<String>) {
         const FRAMES_TO_FIND: usize = 4;
-        let ctx = egui::Context::default();
         let mut params = params.as_object().cloned().unwrap_or_default();
         let names = |_: Collection| Vec::new();
         let touched = BTreeSet::new();
@@ -2952,6 +2991,27 @@ pub(crate) mod tests {
 
         let (after, texts) = drive(form("mesh.seed.edge"), json!({"count": 4}), &["Size"]);
         assert!(after.get("count").is_none() && count(&texts, "Divide by") == 1 && count(&texts, "Size") == 2, "{after} {texts:?}");
+    }
+
+    /// An option chosen in a one-of group with its field still empty makes Run wait for it; a
+    /// group nothing was chosen in, or a flag's option, waits for nothing.
+    #[test]
+    fn a_chosen_option_waits_for_its_value() {
+        let extrude = fieldcraft_engine::find_command("mesh.hex.extrude").and_then(|c| c.form).unwrap();
+        let ctx = egui::Context::default();
+        let waits = |p: &Value| {
+            let mut out = None;
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| out = one_of_waits(ui, Id::unique("t"), extrude, p.as_object().unwrap()));
+            out
+        };
+        assert_eq!(waits(&json!({})), None, "nothing chosen yet");
+        let (after, _) = drive_in(&ctx, extrude, json!({}), &["Direction"]);
+        assert_eq!(waits(&after), Some("Give the direction.".to_string()));
+        assert_eq!(waits(&json!({"direction": [0, 0, 1]})), None);
+        let (after, _) = drive_in(&ctx, extrude, json!({"direction": [0, 0, 1]}), &["Normal"]);
+        assert_eq!(waits(&after), None, "a flag's option is its value");
+        let (after, _) = drive_in(&ctx, extrude, after, &["Size"]);
+        assert_eq!(waits(&after), Some("Give the size.".to_string()));
     }
 
     /// Open Design's Model is a row: Keep and New both show.
