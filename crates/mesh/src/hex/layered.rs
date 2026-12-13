@@ -423,6 +423,13 @@ impl Setup {
             .filter(|(_, r)| **r == Role::Cap)
             .filter_map(|(f, _)| f.vertices.first().map(|&v| (self.frame.coords(brep.point(v)).1, f.id)))
             .collect();
+        // The spans between the heights caps lie at: a prism's one, a stepped block's two; a
+        // revolution with no meridian faces goes round in one. Levels the B-rep's vertices add
+        // (a seam's, a face's split) divide no span.
+        let mut heights: Vec<f64> = caps.iter().map(|c| c.0).collect();
+        heights.sort_by(f64::total_cmp);
+        heights.dedup_by(|a, b| (*a - *b).abs() <= self.h_tol);
+        let spans = heights.len().saturating_sub(1).max(1);
         let lo = caps.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
         let hi = caps.iter().map(|c| c.0).fold(f64::NEG_INFINITY, f64::max);
         let at = |h: f64| caps.iter().filter(|c| (c.0 - h).abs() <= self.h_tol).map(|c| c.1).collect::<Vec<_>>();
@@ -432,7 +439,7 @@ impl Setup {
             Frame::Translate { d, .. } => (Some((d, if caps.is_empty() { 0.0 } else { hi - lo })), None),
             Frame::Rotate { o, a, .. } => (None, Some((o, a, caps.is_empty()))),
         };
-        super::Found { sources, targets, direction, axis, levels: self.levels.len(), ..super::Found::default() }
+        super::Found { sources, targets, direction, axis, levels: spans, ..super::Found::default() }
     }
 }
 
@@ -819,7 +826,7 @@ pub(crate) fn grid(prepared: &Prepared, layout: &Layout) -> Result<super::Extrud
 /// with the body (index into `ctxs`) of each hexahedron.
 pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Raw, Vec<u32>)> {
     let Prepared { setup, filled, used, .. } = prepared;
-    let (frame, levels) = (&setup.frame, &setup.levels);
+    let frame = &setup.frame;
     let Layout { nodes2, region_quads, schemes, layers, first_layer, heights, count, planar_section, improvement } = layout(ctxs, prepared, refine)?;
     let total_layers = heights.len();
     // Hexahedra, with nodes made as first used.
@@ -852,10 +859,11 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     let filled_regions = used.iter().filter(|&&u| u).count();
     let structured = schemes.iter().zip(used.iter()).filter(|(s, u)| **u && **s != Scheme::Free).count();
     let bodies = if ctxs.len() > 1 { format!(" ({} cells together)", ctxs.len()) } else { String::new() };
+    let spans = ctxs.first().map_or(1, |c| setup.found(c.brep).levels);
     let mut description = frame.describe().then(message![format!(
         "{bodies}: {} level{}, {} region{} ({} structured, {} free), {} layer{}",
-        levels.len(),
-        if levels.len() == 1 { "" } else { "s" },
+        spans,
+        if spans == 1 { "" } else { "s" },
         filled_regions,
         if filled_regions == 1 { "" } else { "s" },
         structured,

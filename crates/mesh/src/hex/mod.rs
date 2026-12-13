@@ -233,7 +233,8 @@ pub struct Found {
     pub direction: Option<(P, f64)>,
     /// A revolution's axis (a point and the direction), and whether it turns all the way round.
     pub axis: Option<(P, P, bool)>,
-    /// The levels a layered method sweeps through.
+    /// The spans a layered method sweeps through, between the heights its caps lie at: 1 for a
+    /// prism or a revolution all the way round, 2 for a block with one step.
     pub levels: usize,
     /// A one-to-one sweep's linking faces, each four-sided.
     pub linking: usize,
