@@ -8,6 +8,27 @@ use egui::{FontId, Ui};
 /// The ellipsis put in place of the middle.
 pub const ELLIPSIS: char = '…';
 
+/// `text` cut to at most `max` characters at the last space before the limit, with an
+/// [`ELLIPSIS`]: a sentence ends on a whole word. A word longer than `max` is cut at `max`
+/// characters.
+pub fn words(text: &str, max: usize) -> Cow<'_, str> {
+    if text.chars().count() <= max {
+        return Cow::Borrowed(text);
+    }
+    let head: String = text.chars().take(max).collect();
+    let whole = head.trim_end();
+    // The cut falls inside a word when the characters on both sides of it are a word's.
+    let in_word = head.ends_with(|c: char| !c.is_whitespace()) && text.chars().nth(max).is_some_and(|c| !c.is_whitespace());
+    let back = |i: usize| {
+        // A word longer than the limit cannot end whole: it is cut at the limit.
+        let word = text[i..].trim_start().chars().take_while(|c| !c.is_whitespace()).count();
+        if word > max { whole } else { whole[..i].trim_end() }
+    };
+    let cut = if in_word { whole.rfind(char::is_whitespace).map_or(whole, back) } else { whole };
+    let cut = cut.trim_end_matches([',', ';', ':', '(', '—', '-']);
+    Cow::Owned(format!("{cut}{ELLIPSIS}"))
+}
+
 /// `text`, or as much of its start and end as fits in `max_width` around an [`ELLIPSIS`].
 /// `width_of` measures a string as drawn. Ties keep one more character at the start. With no room
 /// even for the ellipsis alone, the ellipsis.
@@ -75,6 +96,14 @@ mod tests {
         assert_eq!(middle("abcdef", 1.0, chars), "…");
         assert_eq!(middle("abcdef", 0.0, chars), "…");
         assert_eq!(middle("", -1.0, chars), "…");
+    }
+
+    #[test]
+    fn long_sentences_end_on_a_whole_word() {
+        assert_eq!(words("short", 10), "short");
+        assert_eq!(words("the bottom wall was filled over openings", 20), "the bottom wall was…");
+        assert_eq!(words("abcdefghijklmnop", 5), "abcde…");
+        assert_eq!(words("one, two three", 5), "one…");
     }
 
     #[test]

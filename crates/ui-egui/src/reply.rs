@@ -277,7 +277,7 @@ fn plural(n: u64, word: &str) -> String {
 /// `s` on one line of at most [`MAX_LINE`] characters.
 fn one_line(s: &str) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() > MAX_LINE { format!("{}…", s.chars().take(MAX_LINE).collect::<String>()) } else { s }
+    crate::elide::words(&s, MAX_LINE).into_owned()
 }
 
 /// What a click in the panel asks for, done after drawing.

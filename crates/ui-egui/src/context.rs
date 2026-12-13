@@ -1063,7 +1063,7 @@ pub(crate) fn value_text(v: &Value) -> String {
         }
         _ => s,
     };
-    if s.chars().count() > MAX { format!("{}…", s.chars().take(MAX).collect::<String>()) } else { s }
+    crate::elide::words(&s, MAX).into_owned()
 }
 
 /// Lists longer than this show their length and first items.
