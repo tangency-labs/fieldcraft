@@ -618,8 +618,9 @@ pub struct ModelApp {
     relax_preview: std::cell::RefCell<RelaxPreview>,
     face_words: std::cell::RefCell<FaceWordsCache>,
     /// The Hex form's active pick box, chosen for one opening and method, and why the last pick
-    /// aimed at it was refused: (opening, method, slot, refusal).
-    hex_slot: Option<(u64, String, selection::Slot, Option<String>)>,
+    /// aimed at it was refused, with the selection generation refused: (opening, method, slot,
+    /// refusal).
+    hex_slot: Option<(u64, String, selection::Slot, Option<(u64, String)>)>,
     hex_detect: HexDetect,
     mid_propose: MidPropose,
     /// The open Hex form's marks drawn in screen space, made with the overlay ([`HexMark`]).
@@ -2092,11 +2093,12 @@ impl ModelApp {
         }
     }
 
-    /// Why the last pick aimed at the Hex form's active box was refused, and that box.
+    /// Why the last pick aimed at the Hex form's active box was refused, and that box, while the
+    /// selection is the one refused: a new pick, or none, says nothing of it.
     pub(crate) fn hex_refusal(&self) -> Option<(selection::Slot, String)> {
         let slot = self.hex_slot()?;
         match &self.hex_slot {
-            Some((_, _, s, Some(why))) if *s == slot => Some((slot, why.clone())),
+            Some((_, _, s, Some((generation, why)))) if *s == slot && *generation == self.pick.generation => Some((slot, why.clone())),
             _ => None,
         }
     }
@@ -2106,6 +2108,7 @@ impl ModelApp {
     pub(crate) fn set_hex_slot(&mut self, slot: selection::Slot, refusal: Option<String>) {
         let Some(d) = self.dialog.as_ref() else { return };
         let method = serde_json::from_str::<Value>(&d.text).ok().and_then(|p| p.get("method").and_then(Value::as_str).map(str::to_string));
+        let refusal = refusal.map(|why| (self.pick.generation, why));
         self.hex_slot = Some((d.opening, method.unwrap_or_else(|| "auto".into()), slot, refusal));
     }
 
