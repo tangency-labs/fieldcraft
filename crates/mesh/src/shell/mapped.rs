@@ -538,17 +538,42 @@ impl Work<'_> {
         }
         let loops = self.boundary_loops(tris)?;
         let [a, b] = loops.as_slice() else { return None };
-        let (ta, tb) = (self.turning(a, cos_corner), self.turning(b, cos_corner));
-        let (outer, turns, hole) = match (ta.as_slice(), tb.as_slice()) {
-            ([_, _, _, _], []) => (a, ta.clone(), b),
-            ([], [_, _, _, _]) => (b, tb.clone(), a),
+        let (outer, hole) = match (self.round(a), self.round(b)) {
+            (false, true) => (a, b),
+            (true, false) => (b, a),
             _ => return None,
         };
-        let turns: [usize; 4] = turns.try_into().ok()?;
+        let turns: [usize; 4] = self.turning(outer, cos_corner).try_into().ok()?;
         let normal = tris.iter().filter_map(|&t| self.tris.get(t)).fold([0.0; 3], |s, t| add(s, self.tri_normal(t)));
         let ln = norm(normal);
         let centre = scale(hole.iter().fold([0.0; 3], |s, &v| add(s, self.pt(v))), 1.0 / hole.len().max(1) as f64);
         (ln > 0.0).then(|| (outer.clone(), turns, hole.clone(), centre, scale(normal, 1.0 / ln)))
+    }
+
+    /// Whether `cycle` is one closed curve whose only corners are nodes held on it (an O-grid's
+    /// cuts): a round hole. Its polygon's turn at a node says nothing of that: a coarse circle
+    /// turns by more than the corner angle at every node, and the held nodes are corners.
+    fn round(&self, cycle: &[u32]) -> bool {
+        let mut curve: Option<u32> = None;
+        let one = cycle.iter().all(|&v| {
+            let on = match self.place_of(v) {
+                Place::Curve(c) => Some(c),
+                Place::Corner => match self.corner_curves.get(&v).map(Vec::as_slice) {
+                    Some(&[c]) => Some(c),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match (on, curve) {
+                (Some(c), None) => {
+                    curve = Some(c);
+                    true
+                }
+                (Some(c), Some(k)) => c == k,
+                (None, _) => false,
+            }
+        });
+        one && curve.is_some_and(|c| self.curves.get(c as usize).is_some_and(|k| k.closed))
     }
 
     /// Hold a node of face `f`'s hole on each cut from a corner of its outline to the hole's

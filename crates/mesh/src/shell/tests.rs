@@ -673,10 +673,8 @@ fn a_plate_with_a_rectangular_hole_is_submapped_with_right_angles() {
     all_right_angles(&m);
 }
 
-/// A 10 × 10 plate with a round hole of radius 2 in its middle is an O-grid of four blocks
-/// round the hole, no corner under 45° (the blocks' corners at the plate's corners).
-#[test]
-fn a_plate_with_a_round_hole_is_an_o_grid() {
+/// A 10 × 10 plate with a round hole of radius 2 in its middle (32 triangles round it).
+fn plate_with_round_hole() -> Soup {
     let (c, r, n) = ([5.0, 5.0], 2.0, 32usize);
     let mut s = Soup::default();
     for k in 0..n {
@@ -693,9 +691,25 @@ fn a_plate_with_a_round_hole_is_an_o_grid() {
         s.triangles.push([b0, a1, a0]);
         s.tri_face.extend([0, 0]);
     }
-    let m = plane_quads(&s, 0.5);
+    s
+}
+
+/// The plate with a round hole is an O-grid of four blocks round the hole, no corner under 45°
+/// (the blocks' corners at the plate's corners).
+#[test]
+fn a_plate_with_a_round_hole_is_an_o_grid() {
+    let m = plane_quads(&plate_with_round_hole(), 0.5);
     assert_eq!(m.report.o_grids, 1, "{:?}", m.report);
     assert!(m.triangles.is_empty() && !m.quads.is_empty());
     let least = m.quads.iter().flat_map(|q| crate::quality::shape::quad_corner_angles(q.map(|v| m.points[v as usize]))).fold(f64::INFINITY, f64::min);
     assert!(least > 45.0 - 1e-6, "{least}");
+}
+
+/// Coarse, the hole's polygon turns by more than the corner angle at every node, and the cuts'
+/// held nodes are corners: it is still the round hole of an O-grid.
+#[test]
+fn a_coarse_round_hole_is_still_an_o_grid() {
+    let m = plane_quads(&plate_with_round_hole(), 1.2);
+    assert_eq!(m.report.o_grids, 1, "{:?}", m.report);
+    assert!(m.triangles.is_empty() && !m.quads.is_empty());
 }
