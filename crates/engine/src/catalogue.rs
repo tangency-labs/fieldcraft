@@ -124,6 +124,22 @@ impl Workspace {
         }
     }
 
+    /// The tabs of `shown` in one row (a host showing several workspaces as one): each workspace's
+    /// in order, a tab they share (Tools) once, at the end as in each.
+    pub fn tabs_of(shown: &[Workspace]) -> Vec<Tab> {
+        let mut tabs: Vec<Tab> = Vec::new();
+        for tab in shown.iter().flat_map(|w| w.tabs()) {
+            if !tabs.contains(tab) {
+                tabs.push(*tab);
+            }
+        }
+        if let Some(i) = tabs.iter().position(|t| *t == Tab::Tools) {
+            let tools = tabs.remove(i);
+            tabs.push(tools);
+        }
+        tabs
+    }
+
     /// The workspace that shows `tab`: `current` when it does, else the first that does.
     pub fn showing(tab: Tab, current: Workspace) -> Workspace {
         if current.tabs().contains(&tab) { current } else { Workspace::ALL.into_iter().find(|w| w.tabs().contains(&tab)).unwrap_or(current) }
