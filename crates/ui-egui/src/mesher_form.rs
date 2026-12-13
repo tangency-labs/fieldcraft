@@ -600,8 +600,10 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
     };
     let body_name = body.and_then(|b| b.get("body")).and_then(Value::as_str).unwrap_or_default();
     let word = |face: &str| words.get(&(body_name.to_string(), face.to_string())).cloned().unwrap_or_else(|| face.to_string());
+    let face_count = words.keys().filter(|(b, _)| b == body_name).count();
+    // A method that does not fit says so in one sentence of what it needs.
     let plan = |method: &str| match (detected, body) {
-        (Ok(_), Some(b)) => found(b, method),
+        (Ok(_), Some(b)) => found(b, method).map_err(|_| refusal(method, params, face_count, &word)),
         (Err(e), _) => Err(e.clone()),
         (Ok(_), None) => Err(String::from("the part has no body to mesh")),
     };
@@ -650,7 +652,9 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
             card.boxes.push(face_box("Source face", Lit::Accent, Slot::Source, &f, params, &word));
             card.boxes.push(match &f {
                 Err(_) if !held(params, "source") => waiting("Target face", Lit::Tint, Some(Slot::Target)),
-                _ => face_box("Target face", Lit::Tint, Slot::Target, &f, params, &word),
+                // The Source box says why once.
+                Err(_) => HexBox { note: None, ..face_box("Target face", Lit::Tint, Slot::Target, &f, params, &word) },
+                Ok(_) => face_box("Target face", Lit::Tint, Slot::Target, &f, params, &word),
             });
             if let Ok(v) = &f {
                 let n = v.get("linking").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -788,9 +792,9 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
             card.waits = (!all).then_some("No hex method fits: choose one, and pick what it uses.");
         }
     }
-    // Engine text reads with the faces in words.
+    // Engine text reads with the faces and edges in words.
     for b in &mut card.boxes {
-        b.note = b.note.take().map(|n| crate::message::plain(&n, &|f| words.get(&(body_name.to_string(), f.to_string())).cloned()));
+        b.note = b.note.take().map(|n| in_words(&n, body_name, words));
     }
     if several && let Some(name) = body.and_then(|b| b.get("body")).and_then(Value::as_str) {
         for b in &mut card.boxes {
@@ -801,6 +805,62 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
         }
     }
     card
+}
+
+/// Why `method` does not fit the body, in one sentence of what it needs: the body has
+/// `faces` faces (0: not known), and the pick `params` hold is named in `word`s.
+fn refusal(method: &str, params: &Map<String, Value>, faces: usize, word: &dyn Fn(&str) -> String) -> String {
+    let source = params.get("source").and_then(Value::as_str).filter(|s| !s.is_empty()).map(word);
+    match method {
+        "extrude" => match source {
+            Some(s) => format!("Extrude: {s} is not one cross-section carried straight through the part."),
+            None => "Extrude: no cross-section is carried straight through this part.".into(),
+        },
+        "sweep" => match source {
+            Some(s) => format!("Sweep: no face is joined to {s} by four-sided side faces."),
+            None => "Sweep: no two faces are joined by four-sided side faces.".into(),
+        },
+        "revolve" if held(params, "axis") => "Revolve: the part does not turn about this axis.".into(),
+        "revolve" => "Revolve: no axis this part turns about.".into(),
+        "mapped" => match faces {
+            0 => "Mapped: needs six four-sided faces, or one spherical face.".into(),
+            6 => "Mapped: needs six four-sided faces; not every face of this part has four sides.".into(),
+            n => format!("Mapped: needs six four-sided faces; this part has {}.", count(n, "face")),
+        },
+        other => format!("{other} is not a hex method"),
+    }
+}
+
+/// Engine `text` about `body` with the persistent names it gives in `words`: a face or an edge
+/// (the faces it joins) in backticks, or after the body's name (`Body:F2:side|F2:top`). A name
+/// not of the body's faces stays as it is.
+pub(crate) fn in_words(text: &str, body: &str, words: &FaceWords) -> String {
+    let face = |f: &str| words.get(&(body.to_string(), f.to_string())).cloned();
+    let joined = |name: &str| {
+        let base = name.rsplit_once('~').map_or(name, |(b, _)| b);
+        let parts: Vec<&str> = base.split('|').collect();
+        (parts.len() > 1 && parts.iter().all(|p| face(p).is_some())).then(|| joined_word(words, body, parts.len() > 2, name, None))
+    };
+    let named = |n: &str| face(n).or_else(|| joined(n));
+    let text = crate::message::plain(text, &named);
+    let prefix = format!("{body}:");
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text.as_str());
+    while let Some(i) = rest.find(&prefix) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + prefix.len()..];
+        let end = after.find(char::is_whitespace).unwrap_or(after.len());
+        let token = &after[..end];
+        match named(token) {
+            Some(w) => out.push_str(&w),
+            None => {
+                out.push_str(&prefix);
+                out.push_str(token);
+            }
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// What the extrusion's `grid` says of the source face: its quad grid, kept from a 2D mesh or
@@ -1189,6 +1249,18 @@ mod tests {
         assert_eq!(joined_word(&words, "Plate", true, "", None), "Corner");
     }
 
+    /// Engine text names faces and edges in words, in backticks or after the body's name.
+    #[test]
+    fn engine_text_names_faces_and_edges_in_words() {
+        let key = |f: &str| ("LPrism".to_string(), f.to_string());
+        let words = FaceWords::from([(key("F1:top"), face_word(0, Some("top"))), (key("F2:side:l1"), face_word(1, Some("side")))]);
+        assert_eq!(
+            in_words("the exact edge seed LPrism:F2:side:l1|F1:top (30 exact) is not one curve of the swept cross-section", "LPrism", &words),
+            "the exact edge seed Edge between Face 2 · side and Face 1 · top (30 exact) is not one curve of the swept cross-section"
+        );
+        assert_eq!(in_words("`F1:top` is curved; LPrism:F9 stays", "LPrism", &words), "Face 1 · top is curved; LPrism:F9 stays");
+    }
+
     /// The tet form keeps its method-free main fields in the body, folds its tuning fields under
     /// Advanced, and draws size, bodies and order itself; Run waits for a size or the picks.
     #[test]
@@ -1251,11 +1323,20 @@ mod tests {
         assert!(picked.boxes[0].picked && picked.boxes[0].note.as_deref() == Some("chosen"));
         let sweep = hex_card(Some(&plate()), &params(json!({"method": "sweep"})), &mm, &none);
         assert_eq!(sweep.boxes[0].value, "Not found");
-        assert_eq!(sweep.boxes[0].note.as_deref(), Some("no two faces are joined by four-sided faces"));
+        assert_eq!(sweep.boxes[0].note.as_deref(), Some("Sweep: no two faces are joined by four-sided side faces."));
         assert_eq!((sweep.boxes[0].hint, sweep.boxes[1].value.as_str()), (Some("Click a face to choose"), "Waits for the source face"));
         assert_eq!(sweep.waits, Some("Pick the source face, or choose another method."));
         let mapped = hex_card(Some(&plate()), &params(json!({"method": "mapped"})), &mm, &none);
         assert_eq!((mapped.sphere, mapped.waits), (Some(false), Some("Choose another method.")));
+        // One sentence per method, of what it needs; the engine's paragraph is not shown.
+        let five = FaceWords::from_iter((0..5).map(|i| (("Plate".to_string(), format!("F{i}")), face_word(i, None))));
+        let mapped = hex_card(Some(&plate()), &params(json!({"method": "mapped"})), &mm, &five);
+        assert_eq!(mapped.boxes[0].note.as_deref(), Some("Mapped: needs six four-sided faces; this part has 5 faces."));
+        let revolve = hex_card(Some(&plate()), &params(json!({"method": "revolve"})), &mm, &none);
+        assert_eq!(revolve.boxes[0].note.as_deref(), Some("Revolve: no axis this part turns about."));
+        let picked_sweep = hex_card(Some(&plate()), &params(json!({"method": "sweep", "body": "Plate", "source": "F1:bottom"})), &mm, &none);
+        assert_eq!(picked_sweep.boxes[0].note.as_deref(), Some("Sweep: no face is joined to F1:bottom by four-sided side faces."));
+        assert_eq!(picked_sweep.boxes[1].note, None, "said once, in the Source box");
         let broken = hex_card(
             Some(&Err("edge `E1` is not straight: pick a straight edge".into())),
             &params(json!({"method": "revolve", "axis": "E1"})),
