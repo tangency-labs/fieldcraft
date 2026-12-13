@@ -1149,7 +1149,10 @@ record or the publisher; the others are cited by venue only.
   boundary was tessellated with: the mesh strays from a curve no further than its tessellation, a
   large circle gets many divisions and a small fillet few. No piece turns by more than a quarter turn,
   so a whole circle in one edge keeps at least four (the sides of an O-grid's block). The floor is a
-  minimum of the assignment (`hex::curve_goal`).
+  minimum of the assignment (`hex::curve_goal`). Bodies meshed apart (`mesh.hex.generate` on several
+  bodies) assign the edges on the faces they touch together first (`hex::shared`): coinciding edges
+  are one variable, and an edge tiled by equal edges of other bodies has `x_e = Σ x_i`, `x_i = x_j`;
+  the counts go to each body's mesher as free seeds.
 
 **B8.6 Whiteley, White, Benzley, Blacker 1996, submapping.** **Verdict: BUILD ON (vertex classification).**
 - **Citation.** M. Whiteley, D. White, S. Benzley, T. Blacker. *Two and three-quarter dimensional meshing

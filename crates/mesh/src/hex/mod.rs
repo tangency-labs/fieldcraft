@@ -57,6 +57,7 @@ mod mapped;
 mod optimize;
 mod region;
 mod section;
+mod shared;
 mod sphere;
 mod sweep;
 mod tie;
@@ -72,6 +73,7 @@ pub use extrude_to::{
     extrude_to_surface,
 };
 pub use geom::Surface;
+pub use shared::{SharedEdge, shared_counts, shared_seed};
 
 use crate::seeds::EdgeSeed;
 
@@ -112,6 +114,11 @@ pub(crate) fn max_curve_turn(chord: f64) -> f64 {
 /// within [`max_curve_turn`] ([`crate::size::curve_divisions`]; 1 for a straight curve).
 pub(crate) fn curve_floor<const N: usize>(polyline: &[[f64; N]], chord: f64) -> usize {
     crate::size::curve_divisions(polyline, chord, max_curve_turn(chord))
+}
+
+/// An edge's division goal and its floor ([`curve_goal`]), for [`shared_counts`].
+pub fn edge_goal(field: &dyn SizeField, polyline: &[P], chord: f64) -> Result<(f64, usize)> {
+    curve_goal(field, polyline, chord)
 }
 
 /// A curve's division goal and its floor: the goal is its length in units of the size field,
