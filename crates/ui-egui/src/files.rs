@@ -1670,6 +1670,7 @@ impl ModelApp {
                 }
             }
             Some(Err(e)) => {
+                let e = self.in_words(&e);
                 let what = l.recent.as_deref().map_or_else(|| l.title.clone(), file_name);
                 self.set_status(format!("{what}: {e}"), true);
                 self.record(l.command, crate::command_label(l.command), e.clone(), crate::components::Tone::Error, crate::study::Follow::Nothing);
@@ -1746,6 +1747,7 @@ impl ModelApp {
         if !warnings.is_empty() {
             done = format!("{done} — {}", warnings.join("; "));
         }
+        let done = self.in_words(&done);
         if tone == crate::components::Tone::Warning {
             self.set_warning(done.clone());
         } else {
@@ -3248,7 +3250,7 @@ pub(crate) mod tests {
         app.wait_loaded();
         assert_eq!(app.session.model, before);
         assert_eq!(app.session.journal, journal);
-        assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("label-based set `selection`")));
+        assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("label-based set selection")));
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
     }
