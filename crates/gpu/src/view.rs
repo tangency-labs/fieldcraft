@@ -39,6 +39,9 @@ pub struct GpuScene {
     pub lines: Vec<u8>,
     /// Lines drawn over everything ([`Scene::on_top`]).
     pub top_lines: Vec<u8>,
+    /// Lines drawn under everything, before the model, which covers them where it stands: the
+    /// workspace grid, as SolidCraft draws its own.
+    pub under_lines: Vec<u8>,
     /// Draw the opaque triangles with their own colours ([`Scene::unlit`]).
     pub unlit: bool,
 }
@@ -91,12 +94,13 @@ impl GpuScene {
         push_line(&mut self.lines, a, b, c, 255, width);
     }
 
-    /// A translucent line, `alpha` 0..1, `width` in physical pixels, drawn and depth-tested with
-    /// the scene's lines: the workspace grid, whose lines fade out with the distance.
-    pub fn faint_line(&mut self, a: [f32; 3], b: [f32; 3], c: Rgb, alpha: f32, width: f32) {
+    /// A translucent line under everything, `alpha` 0..1, `width` in physical pixels: the
+    /// workspace grid, whose lines fade out with the distance, and which the model always covers
+    /// (SolidCraft's grid is drawn so: from below the ground too, the model is in front of it).
+    pub fn under_line(&mut self, a: [f32; 3], b: [f32; 3], c: Rgb, alpha: f32, width: f32) {
         let alpha = if alpha.is_finite() { (alpha.clamp(0.0, 1.0) * 255.0).round() as u8 } else { 0 };
         if alpha > 0 {
-            push_line(&mut self.lines, a, b, c, alpha, width);
+            push_line(&mut self.under_lines, a, b, c, alpha, width);
         }
     }
 }
@@ -158,6 +162,7 @@ pub struct Layer {
     fills: Vec<Batch>,
     lines: Vec<Batch>,
     top_lines: Vec<Batch>,
+    under_lines: Vec<Batch>,
     unlit: bool,
 }
 
@@ -171,6 +176,7 @@ impl Layer {
         self.fills = upload(device, queue, "fc_fills", &sc.fills, TRI_SIZE, 3, max);
         self.lines = upload(device, queue, "fc_lines", &sc.lines, LINE_SIZE, 1, max);
         self.top_lines = upload(device, queue, "fc_top_lines", &sc.top_lines, LINE_SIZE, 1, max);
+        self.under_lines = upload(device, queue, "fc_under_lines", &sc.under_lines, LINE_SIZE, 1, max);
     }
 }
 
@@ -203,7 +209,7 @@ pub struct Pipelines {
     /// Translucent faces: blended, depth-tested without writing depth.
     fill: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
-    /// Lines over everything: no depth test.
+    /// Lines with no depth test: over everything, drawn last; under everything, drawn first.
     top_line: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     bind: wgpu::BindGroup,
@@ -461,11 +467,15 @@ impl Pipelines {
     /// highlighted faces, then the lines over everything (as the CPU renderer draws them).
     pub fn paint(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Layer, symbols: &Layer, overlay: &Layer) {
         pass.set_bind_group(0, &self.bind, &[]);
+        let layers = [scene, symbols, overlay];
+        // Under everything: the model drawn next covers them.
+        for layer in layers {
+            paint_line_batches(&layer.under_lines, pass, &self.top_line);
+        }
         let faces = |l: &Layer| if l.unlit { &self.tri_unlit } else { &self.tri };
         paint_tri_batches(&scene.tris, pass, faces(scene));
         paint_tri_batches(&symbols.tris, pass, faces(symbols));
         paint_tri_batches(&overlay.tris, pass, &self.overlay_tri);
-        let layers = [scene, symbols, overlay];
         for layer in layers {
             paint_tri_batches(&layer.fills, pass, &self.fill);
         }
@@ -762,6 +772,12 @@ mod tests {
         assert_eq!(f32::from_le_bytes([g.lines[60], g.lines[61], g.lines[62], g.lines[63]]), 8.0);
         let f = Frame { view_proj: [[0.0; 4]; 4], back: [0.0; 3], eye: [0.0; 4], size_px: [1.0, 1.0] };
         assert_eq!(uniform_bytes(&f, true).len() as u64, UNIFORM_SIZE);
+        // The grid goes under everything, faded out lines not at all.
+        let mut grid = GpuScene::default();
+        grid.under_line([0.0; 3], [1.0, 0.0, 0.0], Rgb(1, 2, 3), 0.5, 0.7);
+        grid.under_line([0.0; 3], [0.0, 1.0, 0.0], Rgb(1, 2, 3), 0.0, 0.7);
+        assert_eq!((grid.under_lines.len(), grid.lines.len()), (LINE_SIZE, 0));
+        assert_eq!(&grid.under_lines[24..28], &[1, 2, 3, 128]);
         // The model's lines in pixels: the same on every screen; its points still in points.
         let g = GpuScene::from_scene(&scene, 2.0, LineWidths::Pixels);
         assert_eq!(f32::from_le_bytes([g.lines[28], g.lines[29], g.lines[30], g.lines[31]]), 1.5);

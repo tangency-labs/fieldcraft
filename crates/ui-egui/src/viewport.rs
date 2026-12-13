@@ -1128,7 +1128,7 @@ pub(crate) fn paint_gpu_from(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::
         #[cfg(not(target_arch = "wasm32"))]
         for line in grid.iter().flat_map(|(_, lines)| lines) {
             // SolidCraft's grid widths are in pixels, as its other model lines.
-            g.faint_line(line.a.to_f32(), line.b.to_f32(), line.colour, line.alpha, line.width);
+            g.under_line(line.a.to_f32(), line.b.to_f32(), line.colour, line.alpha, line.width);
         }
         *slot = Some(g);
         app.viewport.overlay_uploaded = Some(overlay_key);
