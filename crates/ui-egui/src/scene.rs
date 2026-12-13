@@ -116,17 +116,19 @@ pub fn dashed_line(s: &mut Scene, from: Vec3, to: Vec3, color: Rgb, halo: Rgb) {
     haloed(s, &dashes(from, to), color, halo);
 }
 
-/// An extrusion's grid line, in points: the thinnest the viewport draws, so a fine grid reads as
+/// A swept preview's grid line, in points: the thinnest the viewport draws, so a fine grid reads as
 /// lines over the face.
 const GRID_WIDTH: f64 = 1.0;
-/// The most outline segments an extrusion's layer lines draw: past it every k-th layer is drawn
+/// The most outline segments a swept preview's layer lines draw: past it every k-th layer is drawn
 /// (the last always), so the lines stay a picture of the layers and not a fill.
 const MAX_LAYER_SEGMENTS: usize = 200_000;
 
-/// An extrusion's preview drawn over everything in `color`: the source face's quadrilaterals
-/// (`quads`, indices into `nodes`) and, at each layer parameter of `fractions` past the first,
-/// the grid's outline where each node's straight path to its end (`ends`) then is.
-pub fn extrusion_grid(s: &mut Scene, nodes: &[Vec3], ends: &[Vec3], quads: &[[u32; 4]], fractions: &[f64], color: Rgb) {
+/// A swept mesh's preview drawn over everything in `color`: the section's quadrilaterals
+/// (`quads`, indices into `nodes`), then at each of the `boundaries` layer boundaries past the
+/// first, the section's outline with node `v` where `at(k, v)` puts it at boundary `k`. An
+/// extrusion carries each node along its path, a sweep moves the section along its path, a
+/// revolution turns it about its axis.
+pub fn layered_grid(s: &mut Scene, nodes: &[Vec3], quads: &[[u32; 4]], boundaries: usize, at: &dyn Fn(usize, u32) -> Option<Vec3>, color: Rgb) {
     let mut uses: std::collections::BTreeMap<(u32, u32), u32> = std::collections::BTreeMap::new();
     for q in quads {
         for m in 0..4 {
@@ -134,22 +136,26 @@ pub fn extrusion_grid(s: &mut Scene, nodes: &[Vec3], ends: &[Vec3], quads: &[[u3
             *uses.entry((a.min(b), a.max(b))).or_insert(0) += 1;
         }
     }
-    let at = |v: u32| nodes.get(v as usize).copied();
+    let node = |v: u32| nodes.get(v as usize).copied();
     let line = |a: Vec3, b: Vec3| SceneLine { a, b, color, width: GRID_WIDTH };
-    s.on_top.extend(uses.keys().filter_map(|&(a, b)| Some(line(at(a)?, at(b)?))));
+    s.on_top.extend(uses.keys().filter_map(|&(a, b)| Some(line(node(a)?, node(b)?))));
     let outline: Vec<(u32, u32)> = uses.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect();
-    let layers = fractions.len().saturating_sub(1);
+    let layers = boundaries.saturating_sub(1);
     let stride = outline.len().saturating_mul(layers).div_ceil(MAX_LAYER_SEGMENTS).max(1);
-    let along = |v: u32, t: f64| {
-        let p = at(v)?;
-        Some(p + (ends.get(v as usize).copied()? - p) * t)
-    };
-    for (k, &t) in fractions.iter().enumerate().skip(1) {
+    for k in 1..boundaries {
         if k % stride != 0 && k != layers {
             continue;
         }
-        s.on_top.extend(outline.iter().filter_map(|&(a, b)| Some(line(along(a, t)?, along(b, t)?))));
+        s.on_top.extend(outline.iter().filter_map(|&(a, b)| Some(line(at(k, a)?, at(k, b)?))));
     }
+}
+
+/// `p` turned by `angle` radians about the axis through `point` along unit `direction`
+/// (Rodrigues' rotation formula).
+pub fn turned(p: Vec3, point: Vec3, direction: Vec3, angle: f64) -> Vec3 {
+    let r = p - point;
+    let (sin, cos) = angle.sin_cos();
+    point + r * cos + direction.cross(r) * sin + direction * (direction.dot(r) * (1.0 - cos))
 }
 
 /// A layered extrusion's layers drawn over everything in `color`: at each layer parameter of
