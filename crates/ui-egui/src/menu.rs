@@ -106,14 +106,6 @@ impl Target {
         Some(ViewItem { kind, name: name.clone() })
     }
 
-    /// The viewport items Hide, Show and Isolate act on: a part's bodies, else the item it is.
-    fn view_items(&self) -> Vec<ViewItem> {
-        match self {
-            Target::Part { bodies, .. } => bodies.iter().map(|b| ViewItem { kind: ItemKind::Body, name: b.clone() }).collect(),
-            _ => self.item().into_iter().collect(),
-        }
-    }
-
     /// The item a single picked entity stands for, which the entries that use the selection pick
     /// first.
     fn picked(&self) -> Option<Item> {
@@ -123,6 +115,25 @@ impl Target {
             Target::MeshEntity(i, _) => Some(i.clone()),
             _ => None,
         }
+    }
+}
+
+/// The viewport item `target` shows and hides with: its own ([`Target::item`]), or for the mesh
+/// of a design body that body, whose elements are drawn and hidden with it.
+pub(crate) fn view_item(app: &ModelApp, target: &Target) -> Option<ViewItem> {
+    match target {
+        Target::Mesh(body) if app.session.design.as_ref().is_some_and(|d| d.body(body).is_some()) => {
+            Some(ViewItem { kind: ItemKind::Body, name: body.clone() })
+        }
+        _ => target.item(),
+    }
+}
+
+/// The viewport items Hide, Show and Isolate act on: a part's bodies, else [`view_item`].
+fn view_items(app: &ModelApp, target: &Target) -> Vec<ViewItem> {
+    match target {
+        Target::Part { bodies, .. } => bodies.iter().map(|b| ViewItem { kind: ItemKind::Body, name: b.clone() }).collect(),
+        _ => view_item(app, target).into_iter().collect(),
     }
 }
 
@@ -426,7 +437,7 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
 
     // The view: what the viewport hides and shows by item, and the camera.
     let first_view = items.len();
-    if let Some(item) = target.item() {
+    if let Some(item) = view_item(app, target) {
         if app.session.shows(item.kind, &item.name) {
             push_entry(&mut items, target, true, "hide", "Hide", Action::Hide);
         } else {
@@ -619,7 +630,7 @@ fn selected_labels(app: &ModelApp, key: &str) -> Vec<Value> {
 
 /// Do what the menu entry chosen asks.
 pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
-    let items = |t: &Target| json!({"items": t.view_items()});
+    let items = |app: &ModelApp, t: &Target| json!({"items": view_items(app, t)});
     // Errors show in the status bar.
     let _ = match action {
         Action::Edit => {
@@ -694,14 +705,32 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             },
             _ => Ok(Value::Null),
         },
-        Action::Hide => app.run("view.hide", items(&target)),
-        Action::Show => app.run("view.show", items(&target)),
+        Action::Hide => {
+            let hidden = items(&*app, &target);
+            app.run("view.hide", hidden)
+        }
+        Action::Show => {
+            let shown = items(&*app, &target);
+            app.run("view.show", shown)
+        }
         Action::Isolate => match &target {
             Target::MultiSelection { bodies, .. } => {
                 let shown: Vec<ViewItem> = bodies.iter().map(|b| ViewItem { kind: ItemKind::Body, name: b.clone() }).collect();
                 app.run("view.isolate", json!({"items": shown}))
             }
-            _ => app.run("view.isolate", items(&target)),
+            // A mesh isolated is its body alone, framed.
+            Target::Mesh(_) => {
+                let shown = items(&*app, &target);
+                let isolated = app.run("view.isolate", shown);
+                if isolated.is_ok() {
+                    app.fit_view();
+                }
+                isolated
+            }
+            _ => {
+                let shown = items(&*app, &target);
+                app.run("view.isolate", shown)
+            }
         },
         Action::ShowAll => app.run("view.show_all", json!({})),
         Action::FitView => {
@@ -1417,6 +1446,26 @@ mod tests {
         fieldcraft_render::glyphs::datums(&app.session.model, &bounds, &|n| n == name, None, &crate::theme::Tokens::dark().glyph_colors(), &mut s);
         let l = s.lines[0];
         viewport::to_screen(app, (l.a + l.b) * 0.5).unwrap()
+    }
+
+    /// A body's mesh row isolates that body with its mesh, framed: the other bodies go, its
+    /// elements stay drawn and fill the view.
+    #[test]
+    fn isolating_a_mesh_shows_its_body_and_mesh() {
+        let (mut app, dir) = plate();
+        let bodies: Vec<String> = app.session.design.as_ref().unwrap().bodies.iter().map(|b| b.name.clone()).collect();
+        let (cell, other) = (bodies[0].clone(), bodies[1].clone());
+        app.run("mesh.shell", json!({"kind": "quad4", "body": cell})).unwrap();
+        let mesh = Target::Mesh(cell.clone());
+        assert!(items(&app, &mesh).iter().any(|i| i.id == "isolate"), "the mesh row offers Isolate");
+        apply(&mut app, mesh, Action::Isolate);
+        assert!(app.session.shows(ItemKind::Body, &cell) && !app.session.shows(ItemKind::Body, &other));
+        let drawn = app.display();
+        assert!(!drawn.tris.is_empty() && !drawn.bounds.is_empty(), "the mesh is drawn");
+        let centre = drawn.bounds.center();
+        let at = viewport::to_screen(&app, centre).unwrap();
+        assert!(app.viewport.rect.is_some_and(|r| r.contains(at)), "framed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The menu's entries run the commands the ribbon, forms and scripts run; hiding is view
