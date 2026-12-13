@@ -395,7 +395,7 @@ fn build(source: &Shape, m: &Midsurface, name: &str) -> Result<Built> {
         Err(e @ Error::Model(_)) => return Err(e),
         // The stitch's own error stands where no rib corner explains it.
         Err(e) => {
-            return Err(match t_corner(source, m, &made, &patches, &owner) {
+            return Err(match t_corner(source, m, &made) {
                 Ok(Some(corner)) => corner,
                 Err(cancelled @ Error::Model(_)) => cancelled,
                 Ok(None) | Err(_) => e,
@@ -461,19 +461,52 @@ fn build(source: &Shape, m: &Midsurface, name: &str) -> Result<Built> {
 /// (its rim across another sheet), that end at one point, as where a rib meets the bottom of a
 /// tray and its side wall. SolidCraft's stitch does not sew that (SMLib status 1005); one T alone
 /// it sews. The rib is the sheet both joints have. `None` where no such corner is found.
-fn t_corner(source: &Shape, m: &Midsurface, made: &[mid::Sheet], patches: &[Body], owner: &[usize]) -> Result<Option<Error>> {
+fn t_corner(source: &Shape, m: &Midsurface, made: &[mid::Sheet]) -> Result<Option<Error>> {
     type P = [f64; 3];
     let tol = source.size()? * crate::edges::EDGE_TOLERANCE;
-    // Each patch's rims (its edges on one face) and triangles, with its sheet.
+    let sub = |a: P, b: P| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: P, b: P| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // Each sheet's rims: the sides of its polygon as the joints left it (no tessellation: a
+    // patch the kernel builds need not tessellate where it failed to sew).
+    let sheets: Vec<(usize, &mid::Sheet)> = made.iter().enumerate().filter(|(_, s)| !s.collapsed && s.corners.len() >= 3).collect();
     let mut rims: Vec<(usize, Vec<P>)> = Vec::new();
-    let mut tris: Vec<(usize, [P; 3])> = Vec::new();
-    for (body, &sheet) in patches.iter().zip(owner) {
-        let shape = Shape { name: String::new(), body: body.clone(), faces: Vec::new(), face_map: Vec::new(), cuts: Vec::new(), color: None };
-        let mesh = shape.tessellate(tol)?;
-        rims.extend(mesh.edges.iter().zip(&mesh.edge_faces).filter(|(_, f)| f.len() == 1).map(|(p, _)| (sheet, p.clone())));
-        let at = |v: u32| mesh.positions.get(v as usize).copied().unwrap_or([f64::NAN; 3]);
-        tris.extend(mesh.triangles.iter().map(|t| (sheet, t.map(at))));
+    for &(i, sheet) in &sheets {
+        let n = sheet.corners.len();
+        for k in 0..n {
+            if let (Some(&a), Some(&b)) = (sheet.corners.get(k), sheet.corners.get((k + 1) % n)) {
+                rims.push((i, vec![a, b]));
+            }
+        }
     }
+    // Whether `p` lies on sheet `i` inside its polygon: on its plane within `tol`, and inside
+    // its outline (even–odd, in the plane's frame).
+    let lies_in = |i: usize, p: P| -> bool {
+        let Some(sheet) = made.get(i) else { return false };
+        let (Some(&o), Some(&c1)) = (sheet.corners.first(), sheet.corners.get(1)) else { return false };
+        let n = sheet.normal;
+        if dot(sub(p, o), n).abs() > tol {
+            return false;
+        }
+        let d = sub(c1, o);
+        let l = dot(d, d).sqrt();
+        if !(l > 0.0) {
+            return false;
+        }
+        let u = d.map(|x| x / l);
+        let v = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]];
+        let flat = |q: P| (dot(sub(q, o), u), dot(sub(q, o), v));
+        let (x, y) = flat(p);
+        let k = sheet.corners.len();
+        let mut inside = false;
+        for j in 0..k {
+            let (Some(&a), Some(&b)) = (sheet.corners.get(j), sheet.corners.get((j + 1) % k)) else { continue };
+            let ((xa, ya), (xb, yb)) = (flat(a), flat(b));
+            if (ya > y) != (yb > y) && x < xa + (y - ya) * (xb - xa) / (yb - ya) {
+                inside = !inside;
+            }
+        }
+        inside
+    };
     // The joints: each rim with the sheets it lies on, and its ends.
     let mut joints: Vec<(Vec<usize>, [P; 2])> = Vec::new();
     for (sheet, poly) in &rims {
@@ -481,10 +514,7 @@ fn t_corner(source: &Shape, m: &Midsurface, made: &[mid::Sheet], patches: &[Body
         let mut on_rims: Vec<usize> = rims.iter().filter(|(t, p)| t != sheet && distance(middle, p) <= tol).map(|(t, _)| *t).collect();
         on_rims.sort_unstable();
         on_rims.dedup();
-        let mut across: Vec<usize> =
-            tris.iter().filter(|(t, x)| t != sheet && !on_rims.contains(t) && to_triangle(middle, *x) <= tol).map(|(t, _)| *t).collect();
-        across.sort_unstable();
-        across.dedup();
+        let across: Vec<usize> = sheets.iter().map(|&(t, _)| t).filter(|t| t != sheet && !on_rims.contains(t) && lies_in(*t, middle)).collect();
         if on_rims.len() < 2 && across.is_empty() {
             continue;
         }
@@ -520,41 +550,6 @@ fn t_corner(source: &Shape, m: &Midsurface, made: &[mid::Sheet], patches: &[Body
         }
     }
     Ok(None)
-}
-
-/// The distance from `p` to triangle `t` (Ericson, *Real-Time Collision Detection*, 2005, §5.1.5).
-fn to_triangle(p: [f64; 3], t: [[f64; 3]; 3]) -> f64 {
-    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let [a, b, c] = t;
-    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
-    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
-    let at = |u: f64, v: f64| [0, 1, 2].map(|k| a[k] + u * ab[k] + v * ac[k]);
-    let closest = if d1 <= 0.0 && d2 <= 0.0 {
-        a
-    } else {
-        let bp = sub(p, b);
-        let (d3, d4) = (dot(ab, bp), dot(ac, bp));
-        let cp = sub(p, c);
-        let (d5, d6) = (dot(ab, cp), dot(ac, cp));
-        let (vc, vb, va) = (d1 * d4 - d3 * d2, d5 * d2 - d1 * d6, d3 * d6 - d5 * d4);
-        if d3 >= 0.0 && d4 <= d3 {
-            b
-        } else if d6 >= 0.0 && d5 <= d6 {
-            c
-        } else if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-            at(d1 / (d1 - d3), 0.0)
-        } else if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-            at(0.0, d2 / (d2 - d6))
-        } else if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
-            let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-            [0, 1, 2].map(|k| b[k] + w * (c[k] - b[k]))
-        } else {
-            let denom = va + vb + vc;
-            if denom == 0.0 { a } else { at(vb / denom, vc / denom) }
-        }
-    };
-    dot(sub(p, closest), sub(p, closest)).sqrt()
 }
 
 /// The point halfway along a polyline.
