@@ -527,10 +527,12 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let waits = crate::pick_form::waits(spec.id, target, given, by_size)
         .or_else(|| size_line.as_ref().and_then(|_| crate::mesher_form::waits(given)))
         .or_else(|| hex_card.as_ref().and_then(|c| c.waits))
-        .or_else(|| mid_card.as_ref().filter(|_| proposed.is_some()).and_then(|c| c.waits));
+        .or_else(|| mid_card.as_ref().filter(|_| proposed.is_some()).and_then(|c| c.waits))
+        .map(str::to_string)
+        .or_else(|| spec.form.and_then(|fields| crate::form::one_of_waits(ui, form_id, fields, given)));
     let others =
         problems.iter().filter(|(path, _)| !crate::pick_form::said_by_card(path, &hidden)).map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");
-    let missing = waits.into_iter().chain((!others.is_empty()).then_some(others.as_str())).collect::<Vec<_>>().join("\n");
+    let missing = waits.as_deref().into_iter().chain((!others.is_empty()).then_some(others.as_str())).collect::<Vec<_>>().join("\n");
     let picks_shown = matches!(
         target,
         Some(
@@ -778,7 +780,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                 let unshown: Vec<(String, String)> =
                     problems.iter().filter(|(path, _)| path.is_empty() || !(d.attempted || d.touched.contains(path))).cloned().collect();
                 let to_fill = crate::pick_form::to_fill(&unshown, given, &hidden);
-                if let Some(hint) = waits.map(str::to_string).or(to_fill) {
+                if let Some(hint) = waits.clone().or(to_fill) {
                     kit::status_line(ui, &hint, kit::StatusTone::Dim);
                 }
                 let rest = unshown
