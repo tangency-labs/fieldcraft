@@ -1213,7 +1213,10 @@ impl GpuFlow {
         }
 
         // Buffers, with the device's out-of-memory errors caught.
-        let scopes = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Validation].map(|f| device.push_error_scope(f));
+        // Two bindings, not an array: an early return drops them in reverse order, so the scopes pop
+        // innermost first (an array drops its first element first, and wgpu panics on that order).
+        let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let storage = |label: &str, bytes: &[u8]| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -1446,7 +1449,7 @@ impl GpuFlow {
             };
             bind.insert(name.clone(), [group(0)?, group(1)?]);
         }
-        for scope in scopes.into_iter().rev() {
+        for scope in [validation_scope, oom_scope] {
             if let Some(e) = pollster::block_on(scope.pop()) {
                 return Err(gpu_error(e));
             }
