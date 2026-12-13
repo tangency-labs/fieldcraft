@@ -385,10 +385,10 @@ mod tests {
     }
 
     /// A rib in the corner of a floor and a wall (both 2 thick) meets them in joints that end at
-    /// one point, which SolidCraft cannot sew: refused, naming the rib, with the walls to build
-    /// without it, which build.
+    /// one point, which SolidCraft cannot sew: refused, naming the rib and the defeature that
+    /// takes it out, after which the floor and the wall build as one sheet each.
     #[test]
-    fn a_rib_in_a_corner_is_refused_with_the_walls_without_it() {
+    fn a_rib_in_a_corner_is_refused_with_the_way_to_build_without_it() {
         let (_dir, mut s) = scripted(json!([
             {"command": "solid.box", "params": {"length": 80, "width": 60, "height": 2, "body_name": "Tray"}},
             {"command": "solid.box", "params": {"length": 80, "width": 2, "height": 28, "corner": [0, 58, 2], "operation": "join"}},
@@ -396,11 +396,14 @@ mod tests {
         ]));
         let e = s.execute("geometry.midsurface", &json!({"name": "Mid", "body": "Tray"})).unwrap_err().to_string();
         assert!(e.contains("the rib between `F3:") && e.contains("can't be built yet"), "{e}");
-        let walls: Value = serde_json::from_str(e.split("\"walls\": ").nth(1).unwrap()).unwrap();
-        assert!(walls.as_array().is_some_and(|w| !w.is_empty() && w.iter().all(|w| !w["a"].as_str().unwrap().starts_with("F3:"))), "{e}");
+        let call: Value = serde_json::from_str(e.split("geometry.defeature ").nth(1).unwrap().split(", and build").next().unwrap()).unwrap();
+        assert_eq!(call["features"], json!(["F3"]), "{e}");
         assert_eq!(bodies(&s), ["Tray"], "the solid stays");
-        let r = s.execute("geometry.midsurface", &json!({"name": "Mid", "body": "Tray", "walls": walls})).unwrap();
-        assert_eq!(r["body"], "Tray/Mid", "{r}");
+        // The rib taken out, the floor and the wall are one sheet each, sewn at their corner:
+        // a shell mesh of them has no free edges but the outline.
+        s.execute("geometry.defeature", &call).unwrap();
+        let r = s.execute("geometry.midsurface", &json!({"name": "Mid", "body": "Tray"})).unwrap();
+        assert_eq!((r["body"].as_str(), r["sheets"].as_array().map(Vec::len)), (Some("Tray/Mid"), Some(2)), "{r}");
     }
 
     /// An L bracket of legs 40 and 30, 2 thick and 20 wide: the two surfaces meet halfway through
