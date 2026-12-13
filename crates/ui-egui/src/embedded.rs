@@ -123,6 +123,23 @@ pub(crate) struct HostGrid {
     pub(crate) bounds: Option<[[f64; 3]; 2]>,
 }
 
+/// The host's look (feature `look`) as the kit's tokens: its colours by name over the kit's own
+/// dark or light (SolidCraft's), a name FieldCraft's kit does not have ignored, a colour that does
+/// not read refused with its name.
+pub(crate) fn look_tokens(look: &craft_embed::protocol::Look) -> Result<solidcraft_theme::Custom, String> {
+    use solidcraft_ui_kit::theme_files;
+    let mut tokens = if look.dark { solidcraft_theme::Tokens::dark() } else { solidcraft_theme::Tokens::light() };
+    for (name, colors) in &look.colors {
+        let Some(slot) = theme_files::slot(&mut tokens, name) else { continue };
+        let read: Option<Vec<egui::Color32>> = colors.iter().map(|hex| theme_files::parse_color(hex)).collect();
+        match read {
+            Some(read) if read.len() == slot.len() => slot.copy_from_slice(&read),
+            _ => return Err(format!("`{name}` is {} colour(s), not {colors:?}", slot.len())),
+        }
+    }
+    Ok(solidcraft_theme::Custom { dark: look.dark, tokens })
+}
+
 impl ModelApp {
     /// Draw the 3D layer the host lays over its view, while it shows it: the results, once there
     /// are some, from the host's camera; nothing before, so the host's design stays as it is.
@@ -332,6 +349,17 @@ impl ModelApp {
         Some((key, lines))
     }
 
+    /// Take the host's look as FieldCraft's own (feature `look`), from the next appearance pass on,
+    /// and answer it.
+    pub(crate) fn take_host_look(&mut self, ctx: &egui::Context) {
+        let Some((serial, look)) = craft_embed::look::take(ctx) else { return };
+        let result = look_tokens(&look).map(|custom| self.host_look = Some(custom));
+        if let Err(reason) = &result {
+            log::warn!("the host's look was not taken: {reason}");
+        }
+        craft_embed::look::answer(ctx, serial, result);
+    }
+
     /// Show the tool sets the host chose: one is a workspace on its own; several are shown together,
     /// their tabs in one row (`together`), starting on the first.
     pub(crate) fn take_host_tool_sets(&mut self, ctx: &egui::Context) {
@@ -383,5 +411,25 @@ impl ModelApp {
             };
             answer_save(ctx, request.serial, outcome);
         }
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    /// The host's colours go in by name over the kit's own; an unknown name is ignored, and a
+    /// colour that does not read refuses the look.
+    #[test]
+    fn the_hosts_colours_become_the_kits() {
+        let look = |accent: &str| craft_embed::protocol::Look {
+            dark: true,
+            colors: [("accent".to_owned(), vec![accent.to_owned()]), ("not_a_token".to_owned(), vec!["#000000ff".to_owned()])].into_iter().collect(),
+        };
+        let custom = look_tokens(&look("#3d7eeaff")).expect("the look reads");
+        assert!(custom.dark);
+        assert_eq!(custom.tokens.accent, egui::Color32::from_rgb(0x3d, 0x7e, 0xea));
+        assert_eq!(custom.tokens.panel, solidcraft_theme::Tokens::dark().panel, "a colour not sent is the kit's own");
+        assert!(look_tokens(&look("blue")).is_err());
     }
 }
