@@ -583,7 +583,7 @@ pub fn duplicate_form(app: &ModelApp, def: Def, name: &str) -> Option<(String, V
     if !duplicable(def) {
         return None;
     }
-    let (edit, mut params) = def.edit(&app.session.model, name, app.session.units())?;
+    let (edit, mut params) = app.def_edit(def, name)?;
     let create = match def {
         Def::Datum => edit.strip_suffix(".edit")?.to_string(),
         _ => def.command("create"),
@@ -635,7 +635,7 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
     let _ = match action {
         Action::Edit => {
             if let Target::Def(def, name) = &target
-                && let Some((command, params)) = def.edit(&app.session.model, name, app.session.units())
+                && let Some((command, params)) = app.def_edit(*def, name)
             {
                 app.select_definition(Some((*def, name.clone())));
                 app.open_form(&command, params);

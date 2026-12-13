@@ -940,9 +940,12 @@ fn property_rows(app: &mut ModelApp, kind: Def, name: &str) -> Option<std::sync:
     }
     // A built midsurface reads as what it made; one the design cannot build, as its parameters.
     let made = (kind == Def::Midsurface).then(|| fieldcraft_engine::cmd::midsurface_summary(&app.session, name).ok()).flatten();
-    let rows = match made {
-        Some(v) => crate::midsurface_form::summary_rows(&v),
-        None => crate::describe::rows(&app.session.model, kind, name, app.session.units())?,
+    // A datum reads as it was made ("Offset from YZ by 15 mm"), when the history says.
+    let datum = (kind == Def::Datum).then(|| app.datum_made(name)).flatten();
+    let rows = match (made, datum) {
+        (Some(v), _) => crate::midsurface_form::summary_rows(&v),
+        (None, Some((command, params))) => crate::describe::command_rows(&command, params.as_object()?, app.session.units()),
+        (None, None) => crate::describe::rows(&app.session.model, kind, name, app.session.units())?,
     };
     let rows = std::sync::Arc::new(rows);
     app.properties = Some((key, rows.clone()));
@@ -965,7 +968,7 @@ fn properties(app: &mut ModelApp, ui: &mut egui::Ui, kind: Def, name: &str, rows
             .backing_on_hover_text(format!("Delete this {} (Delete key)", kind.label().to_lowercase()))
             .clicked();
     });
-    if edit && let Some((command, params)) = kind.edit(&app.session.model, name, app.session.units()) {
+    if edit && let Some((command, params)) = app.def_edit(kind, name) {
         app.open_form(&command, params);
     } else if delete {
         app.ask_delete(kind, name);

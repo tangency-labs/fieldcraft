@@ -3096,6 +3096,40 @@ impl ModelApp {
         self.selected_mesh = true;
     }
 
+    /// The edit form of definition `name` of `kind`, filled in: a datum as it was made
+    /// ([`Self::datum_made`]), else as the model holds it ([`browser::Def::edit`]).
+    pub(crate) fn def_edit(&self, kind: browser::Def, name: &str) -> Option<(String, Value)> {
+        let made = (kind == browser::Def::Datum).then(|| self.datum_made(name)).flatten();
+        made.or_else(|| kind.edit(&self.session.model, name, self.session.units()))
+    }
+
+    /// Datum `name` as it was made: its edit command with the `by` of the latest step that made or
+    /// redefined it (under this name or one it was renamed from), in the display units. `None`
+    /// when the journal does not hold that step, or when a datum that `by` names was redefined
+    /// after it (a datum made through points stays where it is when they move).
+    pub(crate) fn datum_made(&self, name: &str) -> Option<(String, Value)> {
+        let d = self.session.model.datum(name)?;
+        let edit = fieldcraft_engine::cmd::datum_edit_params(name, d).0;
+        let create = edit.strip_suffix(".edit")?;
+        let journal = &self.session.journal;
+        let mut called = name.to_string();
+        let (at, by) = journal.iter().enumerate().rev().find_map(|(i, (command, params))| {
+            if command == "model.rename" && params["kind"] == "datum" && params["to"] == called.as_str() {
+                called = params["from"].as_str().unwrap_or_default().to_string();
+            }
+            if (command != create && command != edit) || params["name"] != called.as_str() {
+                return None;
+            }
+            Some((i, self.session.journal_params_shown(command, params).get("by")?.clone()))
+        })?;
+        let named: Vec<&str> = by.as_object()?.iter().filter(|(k, _)| k.as_str() != "type").filter_map(|(_, v)| v.as_str()).collect();
+        let moved = journal
+            .iter()
+            .skip(at + 1)
+            .any(|(c, p)| c.starts_with("geometry.datum") && c.ends_with(".edit") && p["name"].as_str().is_some_and(|n| named.contains(&n)));
+        (!moved).then(|| (edit.to_string(), json!({"name": name, "by": by})))
+    }
+
     /// The model's edge seeds as (body, edge), what the Hex form's Layers box reads.
     pub(crate) fn seeded_edges(&self) -> Vec<(String, String)> {
         let edge = |s: &fieldcraft_model::Seed| match &s.on.entity {
@@ -4977,6 +5011,22 @@ mod tests {
         let word = app.face_words().get(&(body, face.clone())).cloned().unwrap();
         assert_eq!(app.in_words(&format!("face `{face}` is refused")), format!("face {word} is refused"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A datum made by an offset reads and edits as that offset, under a later name too; one
+    /// redefined by its point and normal reads as that.
+    #[test]
+    fn a_datum_reads_as_it_was_made() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.datum", json!({"name": "Mid", "by": {"type": "offset", "plane": "yz", "offset": 15}})).unwrap();
+        app.run("model.rename", json!({"kind": "datum", "from": "Mid", "to": "Centre"})).unwrap();
+        let (command, params) = app.def_edit(browser::Def::Datum, "Centre").unwrap();
+        assert_eq!(
+            (command.as_str(), params["by"]["type"].as_str(), params["name"].as_str()),
+            ("geometry.datum.edit", Some("offset"), Some("Centre"))
+        );
+        app.run("geometry.datum.edit", json!({"name": "Centre", "by": {"type": "point_normal", "point": [1, 0, 0], "normal": [0, 0, 1]}})).unwrap();
+        assert_eq!(app.datum_made("Centre").unwrap().1["by"]["type"], "point_normal");
     }
 
     /// Each form that makes a named thing starts with the next free name of its kind.
