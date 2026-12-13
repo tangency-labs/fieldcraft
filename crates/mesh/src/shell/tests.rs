@@ -648,3 +648,25 @@ fn a_face_with_five_corners_is_not_mapped() {
     assert_eq!(m.report.mapped, 0, "{:?}", m.report);
     assert!(m.triangles.is_empty() && !m.quads.is_empty());
 }
+
+/// The split's worst corner: a square's quarters are square; an equilateral triangle's thirds
+/// have 60° and 120° corners; two triangles whose 85° angles meet at one end of their edge make
+/// a quadrilateral with a 170° corner, whose split is worse than the triangles', so they are not
+/// worth recombining.
+#[test]
+fn the_split_quality_compares_recombining_with_not() {
+    use super::quad::split_quality;
+    let z = [0.0, 0.0, 1.0];
+    let square = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    assert!((split_quality(&square, z) - 1.0).abs() < 1e-12);
+    let h = 3f64.sqrt() / 2.0;
+    let equilateral = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, h, 0.0]];
+    assert!((split_quality(&equilateral, z) - h).abs() < 1e-12);
+    // Triangles u v c1 and v u c2 on the edge u–v, each 85° at u.
+    let (s85, c85) = (85f64.to_radians().sin(), 85f64.to_radians().cos());
+    let (u, v, c1, c2) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [c85, s85, 0.0], [c85, -s85, 0.0]);
+    let joined = split_quality(&[u, c2, v, c1], z);
+    let apart = split_quality(&[u, v, c1], z).min(split_quality(&[v, u, c2], z));
+    assert!(joined < apart, "{joined} {apart}");
+    assert!((joined - 170f64.to_radians().sin()).abs() < 1e-12, "{joined}");
+}
