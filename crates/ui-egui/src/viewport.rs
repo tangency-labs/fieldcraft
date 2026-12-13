@@ -225,6 +225,17 @@ fn status_toast(app: &mut ModelApp, ui: &egui::Ui, content: Rect) {
 pub(crate) fn beside_card(app: &ModelApp, rect: Rect) -> Rect {
     let gap = kit::SHELL_GAP;
     let mut content = rect;
+    // Inside another app, a shell gap from each side its controls cover, as from FieldCraft's cards.
+    if let Some(host) = app.shell.host.filter(|host| host.intersects(rect)) {
+        let inner = rect.intersect(host);
+        content = Rect::from_min_max(
+            pos2(inner.left() + if inner.left() > rect.left() { gap } else { 0.0 }, inner.top() + if inner.top() > rect.top() { gap } else { 0.0 }),
+            pos2(inner.right() - if inner.right() < rect.right() { gap } else { 0.0 }, inner.bottom() - if inner.bottom() < rect.bottom() { gap } else { 0.0 }),
+        );
+        if !content.is_positive() {
+            content = inner;
+        }
+    }
     for card in app.shell.cards.iter().filter(|c| c.intersects(rect)) {
         content.min.y = kit::within(card.bottom() + gap, content.top(), content.bottom());
     }
