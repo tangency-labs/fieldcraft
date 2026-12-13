@@ -626,6 +626,9 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
         ia.seed(v, seed);
         ia.equal.push((vec![v], chain.clone()));
     }
+    // An exact seed sets the counts of the curves its regions tie to it, and of those opposite
+    // it in several pieces, not the size along them.
+    ia.hold_tied();
     let counts = ia.solve()?;
     // A biased seed's spacing carries across the cross-section's mapped regions to the opposite
     // curves without seeds of their own (#257).

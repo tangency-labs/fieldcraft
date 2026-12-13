@@ -829,6 +829,24 @@ fn seeds_on_edges_the_blocks_cut_hold_their_counts() {
     assert!(e.contains("held to 10 layers") && e.contains("to 8"), "{e}");
 }
 
+/// An exact seed coarser than the size on an L prism's long top edge holds: the side opposite
+/// it in the section's blocks (the inner edge and the block cut) is spread over the seed's count
+/// rather than starting from the size's larger one, which the assignment could not come down
+/// from ("12 against 19").
+#[test]
+fn a_seed_coarser_than_the_size_holds_against_a_side_in_pieces() {
+    use fieldcraft_model::SeedConstraint;
+    let l = [[0.0, 0.0], [60.0, 0.0], [60.0, 10.0], [10.0, 10.0], [10.0, 60.0], [0.0, 60.0]];
+    let s = prism(&l, 0.0, 30.0);
+    let opts = HexOptions {
+        method: HexMethod::Extrude,
+        seeds: vec![seed("front", vec![[0.0, 0.0, 30.0], [60.0, 0.0, 30.0]], 12, None, SeedConstraint::Exact)],
+        ..HexOptions::default()
+    };
+    let m = hex_mesh(&s, &[], &UniformSize(3.2), &opts).unwrap();
+    assert_eq!(along(&m, 0, |p| p[1].abs() < 1e-9 && (p[2] - 30.0).abs() < 1e-9).len(), 13, "{}", m.report.description);
+}
+
 #[test]
 fn seeds_give_a_swept_block_exact_counts_and_geometric_spacing() {
     use fieldcraft_model::{Bias, BiasToward, SeedConstraint};
