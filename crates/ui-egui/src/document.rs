@@ -104,6 +104,7 @@ impl ModelApp {
             appearance: _,
             pointer_held: _,
             synthetic: _,
+            passes_undrawn: _,
             synthetic_mods: _,
             synthetic_drops: _,
             control_rx: _,

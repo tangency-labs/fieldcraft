@@ -34,6 +34,10 @@ impl ControlRequest {
     }
 }
 
+/// Why pointer input is refused while the window draws no frames: it would wait unseen and land
+/// later, after whatever came between.
+const NO_FRAMES: &str = "the window draws no frames (minimised, hidden or covered), so the pointer input would wait unseen: bring the window to the front, or pick with ui.select and open tools with ui.start";
+
 /// The key of the interim reply to a request that waits for a background job
 /// ([`Outcome::Pending`]): the server then waits for the final reply however long the job takes,
 /// since the job always answers (its result, its error, or that it was cancelled).
@@ -657,6 +661,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 )),
             }
         }
+        "ui.move" | "ui.click" | "ui.drag" | "ui.scroll" if !app.draws_frames(ctx) => err(NO_FRAMES),
         "ui.move" | "ui.click" => {
             let (Some(x), Some(y)) = (f("x"), f("y")) else { return err("missing x/y") };
             let pos = egui::pos2(x as f32, y as f32);
@@ -1002,6 +1007,24 @@ mod tests {
         assert_eq!(node("materials")["shown"], false, "{browser}");
         assert_eq!(node("materials")["state"], Value::Null, "{browser}");
         assert!(app.layout.keys().all(|k| !k.starts_with("browser/add/")));
+    }
+
+    /// Pointer input while the window draws no frames is refused, not queued to land later; once
+    /// a frame draws, a click goes through again.
+    #[test]
+    fn pointer_input_is_refused_while_no_frame_draws() {
+        let mut app = ModelApp::new(Session::default());
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx);
+        app.passes_undrawn = 2;
+        for (method, p) in [("ui.click", json!({"x": 10, "y": 10})), ("ui.drag", json!({"x0": 1, "y0": 1, "x1": 9, "y1": 9}))] {
+            let r = call_in(&mut app, &ctx, method, p);
+            assert!(r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("draws no frames")), "{method}: {r}");
+        }
+        assert!(app.synthetic.is_empty(), "nothing queued");
+        frame(&mut app, &ctx);
+        assert_eq!(call_in(&mut app, &ctx, "ui.click", json!({"x": 10, "y": 10}))["ok"], true);
+        assert!(!app.synthetic.is_empty());
     }
 
     /// A click on the padding of the Hex form's Target box aims the view's picks there; a pick of
