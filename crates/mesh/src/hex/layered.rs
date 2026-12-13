@@ -359,20 +359,20 @@ fn classify(ctx: &Ctx, frame: &Frame, tol: f64, heights: &mut Vec<f64>) -> Resul
     for f in &brep.faces {
         roles.push(role(brep, f, frame, tol).map_err(Error::Unsupported)?);
     }
-    // A revolved region touching the axis closes its elements there into wedges, pyramids and
-    // tetrahedra; hexahedra alone (hex-only, or hex20) would collapse.
-    let hexes_only = ctx.opts.elements == super::SweepElements::HexOnly || ctx.opts.quadratic;
-    if frame.periodic() && hexes_only {
-        if let Some(p) = brep.surface.points().iter().find(|&&p| frame.coords(p).0[1] <= tol) {
-            return Err(Error::Measured(
-                crate::Kind::Unsupported,
-                crate::message![
-                    "the body reaches the axis of revolution (at ",
-                    crate::message::point(*p),
-                    "); revolved hexahedra would collapse there: a hex-dominant mesh closes its elements on the axis"
-                ],
-            ));
-        }
+    // A revolved region touching the axis closes its elements there into wedges (pyramids and
+    // tetrahedra from a section's triangles); hex20 cannot, having no 15-node wedge.
+    if frame.periodic()
+        && ctx.opts.quadratic
+        && let Some(p) = brep.surface.points().iter().find(|&&p| frame.coords(p).0[1] <= tol)
+    {
+        return Err(Error::Measured(
+            crate::Kind::Unsupported,
+            crate::message![
+                "the body reaches the axis of revolution (at ",
+                crate::message::point(*p),
+                "): its elements close there into wedges, and there is no 15-node wedge for order 2; mesh with order 1"
+            ],
+        ));
     }
     for (e, edge) in brep.edges.iter().enumerate() {
         let pts: Vec<(Q, f64)> = edge.points.iter().map(|&v| frame.coords(brep.point(v))).collect();
@@ -919,6 +919,8 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     let mut hexes: Vec<[u32; 8]> = Vec::with_capacity(count);
     let mut cells: Vec<u32> = Vec::with_capacity(count);
     let (mut others, mut other_cells): (Vec<(ElementKind, Vec<u32>)>, Vec<u32>) = (Vec::new(), Vec::new());
+    // The elements that close on a revolution's axis.
+    let mut closed = 0usize;
     for (r, quads) in region_quads.iter().enumerate() {
         let tris = region_tris.get(r).map(Vec::as_slice).unwrap_or(&[]);
         for (k, f) in filled.get(r).map(Vec::as_slice).unwrap_or(&[]).iter().enumerate() {
@@ -937,6 +939,7 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
                         Closing::Other(kind, ids) => {
                             others.push((kind, ids));
                             other_cells.push(cell);
+                            closed += 1;
                         }
                         Closing::Corner(k) => {
                             let at = q.get(k).and_then(|&v| nodes2.get(v as usize)).copied().unwrap_or([0.0; 2]);
@@ -955,7 +958,9 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
                 for j in s..s + n {
                     let b = tri.map(|v| node(v, j, &mut nodes));
                     let t = tri.map(|v| node(v, j + 1, &mut nodes));
-                    others.push(closing_triangle(axis, b, t));
+                    let element = closing_triangle(axis, b, t);
+                    closed += usize::from(element.0 != ElementKind::Wedge6);
+                    others.push(element);
                     other_cells.push(cell);
                 }
             }
@@ -980,6 +985,9 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     )]);
     if let Some(status) = improvement {
         description = description.then(message!["; "]).then(status);
+    }
+    if closed > 0 {
+        description = description.then(message![format!("; {closed} elements close on the axis (the axis needs wedges)")]);
     }
     Ok((Raw { nodes, hexes, others, description, optimize_volume: !planar_section }, cells))
 }

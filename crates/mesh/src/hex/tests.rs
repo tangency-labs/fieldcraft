@@ -559,9 +559,9 @@ fn rod(r: f64, h: f64, n: usize) -> (BoundarySurface, Vec<Option<Surface>>) {
     (surface, vec![cyl, cyl, plane(0.0, -1.0), plane(0.0, -1.0), plane(h, 1.0), plane(h, 1.0)])
 }
 
-/// A solid cylinder revolves to its axis hex-dominant, the elements on the axis closed into
-/// wedges, pyramids or tetrahedra, all valid, the volume the cylinder's; hex-only is refused
-/// there (no hexahedron reaches an axis).
+/// A solid cylinder revolves to its axis, the elements on the axis closed into wedges (pyramids
+/// or tetrahedra from a hex-dominant section's triangles), all valid, the volume the cylinder's:
+/// hex-only too, its only other elements on the axis; hex20 is refused (no 15-node wedge).
 #[test]
 fn a_solid_cylinder_revolves_to_its_axis() {
     let (s, faces) = rod(3.0, 4.0, 32);
@@ -574,8 +574,14 @@ fn a_solid_cylinder_revolves_to_its_axis() {
     assert!((m.report.volume - exact).abs() < 2e-2 * exact, "{} vs {exact}", m.report.volume);
     let closing = m.count_of(ElementKind::Wedge6) + m.count_of(ElementKind::Pyramid5) + m.count_of(ElementKind::Tet4);
     assert!(closing > 0, "no element closes on the axis");
-    let e = hex_mesh(&s, &faces, &UniformSize(0.5), &opts(SweepElements::HexOnly)).unwrap_err().to_string();
-    assert!(e.contains("reaches the axis"), "{e}");
+    assert!(m.report.description.to_string().contains("the axis needs wedges"), "{}", m.report.description);
+    let only = hex_mesh(&s, &faces, &UniformSize(0.5), &opts(SweepElements::HexOnly)).unwrap();
+    assert!(only.report.gate.passed() && (only.report.volume - exact).abs() < 2e-2 * exact);
+    assert_eq!(only.element_count(), only.hexes() + only.count_of(ElementKind::Wedge6), "hex-only closes on the axis with wedges alone");
+    assert!(only.count_of(ElementKind::Wedge6) > 0);
+    let quadratic = HexOptions { quadratic: true, ..opts(SweepElements::HexOnly) };
+    let e = hex_mesh(&s, &faces, &UniformSize(0.5), &quadratic).unwrap_err().to_string();
+    assert!(e.contains("15-node wedge"), "{e}");
 }
 
 /// Every node of the boundary faces tagged with `faces` lies at `radius` from the z axis.
