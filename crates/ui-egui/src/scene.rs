@@ -152,6 +152,48 @@ pub fn extrusion_grid(s: &mut Scene, nodes: &[Vec3], ends: &[Vec3], quads: &[[u3
     }
 }
 
+/// A layered extrusion's layers drawn over everything in `color`: at each layer parameter of
+/// `fractions` (0 to 1 along `along` from `start`), the body's actual cross-section there, cut
+/// from its tessellation (`positions`, `triangles`), so a layer past a level of a stepped part
+/// shows the section it meshes, never the source's outline in the air.
+pub fn layer_sections(s: &mut Scene, positions: &[[f64; 3]], triangles: &[[u32; 3]], start: Vec3, along: Vec3, fractions: &[f64], color: Rgb) {
+    let Some(normal) = along.normalized() else { return };
+    let mut first = Vec::new();
+    let Some((&t0, rest)) = fractions.split_first() else { return };
+    section(&mut first, positions, triangles, start + along * t0, normal, color);
+    let stride = first.len().saturating_mul(fractions.len()).div_ceil(MAX_LAYER_SEGMENTS).max(1);
+    s.on_top.extend(first);
+    let last = rest.len();
+    for (k, &t) in rest.iter().enumerate() {
+        if (k + 1) % stride == 0 || k + 1 == last {
+            section(&mut s.on_top, positions, triangles, start + along * t, normal, color);
+        }
+    }
+}
+
+/// The segments where the plane through `point` with unit `normal` cuts the triangles: per
+/// triangle, between the points where its edges cross the plane. A vertex on the plane counts as
+/// on its positive side, so an edge lying in the plane is drawn once and a face in it not at all.
+fn section(out: &mut Vec<SceneLine>, positions: &[[f64; 3]], triangles: &[[u32; 3]], point: Vec3, normal: Vec3, color: Rgb) {
+    for t in triangles {
+        let corner = |i: u32| positions.get(i as usize).map(|p| Vec3::from(*p));
+        let (Some(a), Some(b), Some(c)) = (corner(t[0]), corner(t[1]), corner(t[2])) else { continue };
+        let p = [a, b, c];
+        let d = p.map(|q| (q - point).dot(normal));
+        let cut: Vec<Vec3> = [(0, 1), (1, 2), (2, 0)]
+            .into_iter()
+            .filter(|&(i, j)| (d[i] >= 0.0) != (d[j] >= 0.0))
+            .map(|(i, j)| p[i] + (p[j] - p[i]) * (d[i] / (d[i] - d[j])))
+            .collect();
+        // A triangle that only touches the plane at a corner crosses it nowhere.
+        if let [a, b] = cut[..]
+            && a.dist(b) > 0.0
+        {
+            out.push(SceneLine { a, b, color, width: GRID_WIDTH });
+        }
+    }
+}
+
 /// The line through `point` along `dir` across `bounds` and a little past them (an axis through
 /// the part), dashed, drawn over everything in `color` with a `halo` outline; returns its ends.
 pub fn axis_line(s: &mut Scene, point: Vec3, dir: Vec3, bounds: &Aabb3, color: Rgb, halo: Rgb) -> Option<(Vec3, Vec3)> {
@@ -329,6 +371,41 @@ mod tests {
     use fieldcraft_model::{ElementKind, Model};
 
     use super::*;
+
+    /// A stepped block's layers are its sections: past the step the outline is the low part's,
+    /// and a plane through a face draws that face's rim once, not the face.
+    #[test]
+    fn layer_sections_cut_the_body_where_each_layer_is() {
+        // A box x 0–2, y 0–1, z 0–1 and a step x 0–1, y 0–1, z 1–2, as two closed boxes.
+        let mut positions = Vec::new();
+        let mut triangles = Vec::new();
+        for (lo, hi) in [([0.0, 0.0, 0.0], [2.0, 1.0, 1.0]), ([0.0, 0.0, 1.0], [1.0, 1.0, 2.0])] {
+            let base = positions.len() as u32;
+            for k in 0..8 {
+                positions.push([
+                    if k & 1 == 0 { lo[0] } else { hi[0] },
+                    if k & 2 == 0 { lo[1] } else { hi[1] },
+                    if k & 4 == 0 { lo[2] } else { hi[2] },
+                ]);
+            }
+            for q in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] {
+                triangles.push([base + q[0], base + q[1], base + q[2]]);
+                triangles.push([base + q[0], base + q[2], base + q[3]]);
+            }
+        }
+        let red = Rgb(255, 0, 0);
+        let cut = |x: f64| {
+            let mut s = Scene::default();
+            layer_sections(&mut s, &positions, &triangles, Vec3::from([0.0, 0.5, 0.5]), Vec3::from([2.0, 0.0, 0.0]), &[x / 2.0], red);
+            s.on_top
+        };
+        let high = cut(0.5);
+        assert!(high.iter().all(|l| l.a.x == 0.5 && l.b.x == 0.5), "on the plane");
+        assert!(high.iter().any(|l| l.a.z > 1.0), "before the step, the section is the whole height");
+        let low = cut(1.5);
+        assert!(!low.is_empty() && low.iter().all(|l| l.a.z <= 1.0 && l.b.z <= 1.0), "past it, the low part only: {low:?}");
+        assert_eq!(cut(2.0).len(), 4, "the end face's rim, once per side");
+    }
 
     #[test]
     fn the_seed_overlay_is_not_drawn_during_a_solve() {
