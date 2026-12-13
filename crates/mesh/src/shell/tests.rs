@@ -356,6 +356,7 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         corner_curves: Default::default(),
         target,
         size,
+        lengths: super::Lengths { per_radius: crate::tet::DEFAULT_CURVATURE_ANGLE, floor: crate::tet::DEFAULT_MIN_SIZE * size, radii: Vec::new() },
         max_elements: 1000,
         report: ShellReport::default(),
     }
@@ -523,6 +524,35 @@ fn a_reflex_corner_is_measured_inside_the_quadrilateral() {
     assert!((a.max - (360.0 - 2.0 * 63.434_948_822_922_01)).abs() < 1e-9, "{a:?}");
     assert!((a.mean * 4.0 - 360.0).abs() < 1e-9, "{a:?}");
     assert_eq!(q.eta.unwrap().max, 0.0);
+}
+
+/// A cylinder narrower than the element size keeps a curvature angle's elements round it, none
+/// spanning across it (quadrilaterals made at twice the size once wrapped half-way round it).
+#[test]
+fn a_narrow_cylinder_keeps_its_elements_round_it() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 4.0, 48, 0);
+    let cyl = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[Some(cyl)],
+        imprint_distance: 1e-6,
+    };
+    let m = shell_mesh(&input, &ShellOptions { size: 1.5, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
+    let least = (std::f64::consts::TAU / crate::tet::DEFAULT_CURVATURE_ANGLE).floor() as usize;
+    let rim = m.points.iter().filter(|p| p[2].abs() < 1e-12).count();
+    assert!(rim >= least, "{rim} nodes round the rim, fewer than {least}");
+    // No quadrilateral edge turns by more than twice the angle about the axis.
+    for q in &m.quads {
+        for k in 0..4 {
+            let (a, b) = (m.points[q[k] as usize], m.points[q[(k + 1) % 4] as usize]);
+            let turn = (a[0] * b[0] + a[1] * b[1]).clamp(-1.0, 1.0).acos();
+            assert!(turn <= 2.0 * crate::tet::DEFAULT_CURVATURE_ANGLE, "an edge turns {turn} rad");
+        }
+    }
 }
 
 /// The all-quad mesh of `s` at `size`.

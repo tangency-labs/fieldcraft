@@ -23,7 +23,7 @@ const MIN_COSINE: f64 = 1e-12; // unit-factors: the cosine of an angle
 /// A projection within this of a point, relative to its coordinates, is on it.
 const ROUND_OFF: f64 = 1e-9; // unit-factors: relative to the coordinates' size
 /// A curve turning less than this is straight.
-const MIN_TURN: f64 = 1e-6; // unit-factors: an angle in radians
+pub(crate) const MIN_TURN: f64 = 1e-6; // unit-factors: an angle in radians
 
 /// A face's exact surface. Axes are unit vectors.
 #[derive(Debug, Clone, Copy, PartialEq)]
