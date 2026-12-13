@@ -873,12 +873,17 @@ pub enum Answer {
 }
 
 /// The file name a model is saved under by default.
-/// The document's name: its file's, else the sample it was opened as ("Cantilever (sample)").
+/// The document's name: its file's, else the sample it was opened as ("Cantilever (sample)"),
+/// else the design it was made from.
 fn model_name(session: &Session) -> String {
-    match session.path.as_deref().and_then(|p| Path::new(p).file_stem()).and_then(|s| s.to_str()) {
-        Some(stem) => stem.to_string(),
-        None => session.sample.map_or_else(|| "Untitled".to_string(), |label| format!("{label} (sample)")),
-    }
+    let stem = |p: &str| Path::new(p).file_stem().and_then(|s| s.to_str()).map(str::to_string);
+    session
+        .path
+        .as_deref()
+        .and_then(stem)
+        .or_else(|| session.sample.map(|label| format!("{label} (sample)")))
+        .or_else(|| session.sources.design.as_ref().and_then(|d| stem(d.path())))
+        .unwrap_or_else(|| "Untitled".to_string())
 }
 
 /// `path` as a model's file: as it is when it names a model (a `.fieldcraft` file keeps its name), else with

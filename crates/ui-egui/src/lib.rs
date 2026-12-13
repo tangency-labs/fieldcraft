@@ -4864,6 +4864,19 @@ mod tests {
         assert!(app.prompt.is_none() && app.session.model.elements().values().all(|e| e.kind == fieldcraft_model::ElementKind::Quad4));
     }
 
+    /// A model made by opening a design as a new model is named after the design until it is saved.
+    #[test]
+    fn a_model_opened_from_a_design_is_named_after_it() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-design-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("p9-bracket.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy(), "model": "new"})).unwrap();
+        assert_eq!(app.model_name(), "p9-bracket");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Partition from its form asks before it drops the mesh of a body it cuts, as a mesher asks;
     /// Cancel keeps the form and the mesh; the command from a script cuts without asking.
     #[test]
