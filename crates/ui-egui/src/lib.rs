@@ -1154,7 +1154,7 @@ impl ModelApp {
                 // their own place in the results panel); its line leads with the result.
                 let quiet = v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report())) || display;
                 let panel = !quiet && reply::sentence(id, v).is_none() && reply::is_rich(v) && !(in_panel && self.plot().is_some());
-                let line = reply::line(id, label, &params, v, self.session.units(), panel);
+                let line = self.in_words(&reply::line(id, label, &params, v, self.session.units(), panel));
                 if panel {
                     // Kept with their units: a live reply runs again in whatever units are shown then.
                     let params = self.session.params_with_units(id, &params);
@@ -1176,8 +1176,9 @@ impl ModelApp {
                 self.record(id, label, line, tone, study::Follow::after(id, v, changed));
             }
             Err(e) => {
-                self.set_status(format!("{label}: {}", e.message), true);
-                self.record(id, label, e.message.clone(), Tone::Error, study::Follow::Nothing);
+                let message = self.in_words(&e.message);
+                self.set_status(format!("{label}: {message}"), true);
+                self.record(id, label, message, Tone::Error, study::Follow::Nothing);
             }
         }
         r
@@ -2328,6 +2329,30 @@ impl ModelApp {
         s.tris.extend(m.tris);
         s.lines.extend(m.lines);
         centre
+    }
+
+    /// `text` from the engine with the faces and edges it names in backticks in the words the
+    /// rest of the window uses ("Face 3 · bottom"): of the one body it names, else of the one body
+    /// of the design, else each of the one body that has it; a name of no body stays as it is.
+    pub(crate) fn in_words(&self, text: &str) -> String {
+        if !text.contains('`') {
+            return text.to_string();
+        }
+        let words = self.face_words();
+        let bodies: std::collections::BTreeSet<&str> = words.keys().map(|(b, _)| b.as_str()).collect();
+        let named: std::collections::BTreeSet<&str> = text.split('`').skip(1).step_by(2).filter(|t| bodies.contains(t)).collect();
+        fn only<'a>(set: &std::collections::BTreeSet<&'a str>) -> Option<&'a str> {
+            if set.len() == 1 { set.first().copied() } else { None }
+        }
+        if let Some(body) = only(&named).or_else(|| only(&bodies)) {
+            return mesher_form::in_words(text, body, &words);
+        }
+        let unique = |face: &str| {
+            let mut found = words.iter().filter(|((_, f), _)| f == face);
+            let ((body, _), word) = found.next()?;
+            found.next().is_none().then(|| format!("{word} of {body}"))
+        };
+        message::plain(text, &unique)
     }
 
     /// The drawn design faces in words ([`mesher_form::face_word`]: "Face 3 · bottom"), by body and
@@ -4922,6 +4947,23 @@ mod tests {
         app.answer_replace_mesh(true);
         assert!(app.session.model.partitions().iter().any(|p| p.name == "Half"));
         assert!(app.session.model.elements().is_empty(), "the cut body's mesh went");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A face the engine names in backticks reads in the window's words in the status line.
+    #[test]
+    fn engine_text_names_faces_in_words() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-in-words-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        let _ = app.display();
+        let bodies = app.run("geometry.bodies", json!({})).unwrap();
+        let (body, face) = (bodies[0]["name"].as_str().unwrap().to_string(), bodies[0]["faces"][0]["name"].as_str().unwrap().to_string());
+        let word = app.face_words().get(&(body, face.clone())).cloned().unwrap();
+        assert_eq!(app.in_words(&format!("face `{face}` is refused")), format!("face {word} is refused"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

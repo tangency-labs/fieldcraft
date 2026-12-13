@@ -1664,6 +1664,7 @@ impl ModelApp {
                 }
             }
             Some(Err(e)) => {
+                let e = self.in_words(&e);
                 let what = l.recent.as_deref().map_or_else(|| l.title.clone(), file_name);
                 self.set_status(format!("{what}: {e}"), true);
                 self.record(l.command, crate::command_label(l.command), e.clone(), crate::components::Tone::Error, crate::study::Follow::Nothing);
@@ -1740,6 +1741,7 @@ impl ModelApp {
         if !warnings.is_empty() {
             done = format!("{done} — {}", warnings.join("; "));
         }
+        let done = self.in_words(&done);
         if tone == crate::components::Tone::Warning {
             self.set_warning(done.clone());
         } else {
