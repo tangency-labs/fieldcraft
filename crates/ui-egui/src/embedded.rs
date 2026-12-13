@@ -164,11 +164,17 @@ impl ModelApp {
         }
     }
 
-    /// Show the workspace the host chose, the first of its tool sets FieldCraft knows.
+    /// Show the tool sets the host chose: one is a workspace on its own; several are shown together,
+    /// their tabs in one row (`together`), starting on the first.
     pub(crate) fn take_host_tool_sets(&mut self, ctx: &egui::Context) {
         let Some(enabled) = craft_embed::tool_sets::take_requested(ctx) else { return };
-        if let Some(w) = enabled.iter().find_map(|id| Workspace::ALL.into_iter().find(|w| w.label().eq_ignore_ascii_case(id))) {
-            self.ui.select_workspace(w);
+        let shown: Vec<Workspace> = Workspace::ALL.into_iter().filter(|w| enabled.iter().any(|id| w.label().eq_ignore_ascii_case(id))).collect();
+        // Several sets: the host shows them as one workspace, their tabs in one row.
+        self.together = if shown.len() > 1 { shown.clone() } else { Vec::new() };
+        if !shown.contains(&self.ui.workspace)
+            && let Some(&first) = shown.first()
+        {
+            self.ui.select_workspace(first);
         }
     }
 

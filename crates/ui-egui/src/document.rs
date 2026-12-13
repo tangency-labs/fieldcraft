@@ -141,6 +141,8 @@ impl ModelApp {
             embedded: _,
             #[cfg(not(target_arch = "wasm32"))]
             host_save: _,
+            // The host's choice of workspaces shown together outlives the document.
+            together: _,
             #[cfg(not(target_arch = "wasm32"))]
             host_runs: _,
             #[cfg(not(target_arch = "wasm32"))]

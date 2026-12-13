@@ -220,6 +220,12 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The tabs of the ribbon's tab row: the workspace's, or every tab of the workspaces a host shows
+/// together ([`ModelApp::together`]).
+fn ribbon_tabs(app: &ModelApp) -> Vec<Tab> {
+    if app.together.is_empty() { app.ui.workspace.tabs().to_vec() } else { Workspace::tabs_of(&app.together) }
+}
+
 /// The ribbon's tabs and panels in `r`: the ribbon card's contents, in FieldCraft's window or, inside
 /// another app that shows FieldCraft's ribbon in its own ([`embedded_ribbon`]), on their own;
 /// `search`: with the command search at the tab row's end (the host's search is the one there).
@@ -232,12 +238,11 @@ fn ribbon_body(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, t: &Tokens, searc
         let search_key = crate::appbar::shortcut("K");
         // A tab none of whose entries applies to the shown step is left out; the active tab moves
         // to the first one left.
-        let tabs: Vec<Tab> =
-            app.ui.workspace.tabs().iter().copied().filter(|t| catalogue::tab_entries(*t).iter().any(|c| app.listed(c.id))).collect();
+        let tabs: Vec<Tab> = ribbon_tabs(app).into_iter().filter(|t| catalogue::tab_entries(*t).iter().any(|c| app.listed(c.id))).collect();
         if !tabs.contains(&app.ui.tab)
             && let Some(&first) = tabs.first()
         {
-            app.ui.tab = first;
+            app.ui.select_tab(first);
         }
         let accent = TabAccent::current(ui.ctx());
         let row = ribbon::Tabs {
@@ -262,7 +267,8 @@ fn ribbon_body(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, t: &Tokens, searc
             if let ribbon::TabAction::Select { index, .. } = action
                 && let Some(&tab) = tabs.get(index)
             {
-                app.ui.tab = tab;
+                // With workspaces shown together, the tab's workspace becomes the one shown.
+                app.ui.select_tab(tab);
                 app.ui.menu = None;
             }
         }
@@ -669,7 +675,7 @@ pub fn describe(app: &ModelApp) -> serde_json::Value {
         "workspace": app.ui.workspace,
         "workspaces": Workspace::ALL,
         "tab": app.ui.tab,
-        "tabs": app.ui.workspace.tabs(),
+        "tabs": ribbon_tabs(app),
         "menu": app.ui.menu,
         "panels": panels,
         "entries": entries,

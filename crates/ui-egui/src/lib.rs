@@ -796,6 +796,10 @@ pub struct ModelApp {
     /// The host's save waiting for a Save As chooser, by its serial.
     #[cfg(not(target_arch = "wasm32"))]
     host_save: Option<u32>,
+    /// Inside a host that shows several of FieldCraft's workspaces as one of its own (SolidCraft's
+    /// Simulation workspace): those workspaces, whose tabs share one tab row. Empty on its own,
+    /// where each workspace shows its own tabs. The host's, for this session.
+    pub(crate) together: Vec<Workspace>,
     /// The host's commands whose reply comes later (a job, a screenshot), by serial.
     #[cfg(not(target_arch = "wasm32"))]
     host_runs: Vec<(u32, crate::inbox::Inbox<Value>)>,
@@ -990,6 +994,7 @@ impl ModelApp {
             embedded: false,
             #[cfg(not(target_arch = "wasm32"))]
             host_save: None,
+            together: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             host_runs: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -4580,6 +4585,22 @@ mod tests {
     use fieldcraft_render::Vec3;
 
     use super::*;
+
+    #[test]
+    fn workspaces_shown_together_share_one_tab_row() {
+        assert_eq!(Workspace::tabs_of(&[Workspace::Mesh]), Workspace::Mesh.tabs());
+        let tabs = Workspace::tabs_of(&Workspace::ALL);
+        assert_eq!(tabs.first(), Some(&Tab::Geometry));
+        assert_eq!(tabs.last(), Some(&Tab::Tools));
+        assert_eq!(tabs.iter().filter(|t| **t == Tab::Tools).count(), 1);
+        assert_eq!(tabs.len(), Tab::ALL.len());
+        // A tab of another workspace brings that workspace with it.
+        let mut ui = UiState::default();
+        ui.select_tab(Tab::Loads);
+        assert_eq!(ui.workspace, Workspace::Model);
+        ui.select_tab(Tab::Tools);
+        assert_eq!(ui.workspace, Workspace::Model);
+    }
 
     /// probe_rows reads a finite-volume reply (`points[0]`): its pressure row and the vorticity row.
     #[test]
