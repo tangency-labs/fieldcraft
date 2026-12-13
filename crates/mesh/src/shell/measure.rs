@@ -110,10 +110,8 @@ pub fn shell_quality(mesh: &ShellMesh, size: f64) -> Result<ShellQuality> {
         (Vec::with_capacity(mesh.quads.len()), Vec::with_capacity(mesh.quads.len()), Vec::with_capacity(mesh.quads.len()));
     for (i, q) in mesh.quads.iter().enumerate() {
         let p = m.visit(q, face(&mesh.quad_face, i), true)?;
-        let a = shape::quad_corner_angles(p);
-        m.angles.extend(a);
-        let worst = a.iter().fold(0.0_f64, |w, x| w.max((90.0 - x).abs()));
-        eta.push((1.0 - worst / 90.0).max(0.0));
+        m.angles.extend(shape::quad_corner_angles(p));
+        eta.push(shape::quad_eta(p));
         scaled.push(shape::quad_scaled_jacobian(p));
         warp.push(shape::warp(p));
     }

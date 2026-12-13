@@ -38,14 +38,16 @@
 //! nodes: the mesh conforms across faces and bodies by construction.
 //!
 //! **Quadrilaterals** ([`ShellKind::Quad4`], [`quad`]): the triangles are remeshed at twice
-//! the size, recombined in pairs and every element split once, which makes the mesh all-quad and
+//! the size, recombined in pairs (as many quadrilaterals as the triangles allow, of the least
+//! total 1 − η among those: Blossom-Quad's matching; a pair whose quadrilateral would have a
+//! corner within [`POOR_ANGLE`] of nothing or of a straight angle stays two triangles) and every
+//! element split once, which makes the mesh all-quad and
 //! conforming wherever the triangles were. A face with four sides whose opposite sides take equal
 //! counts is meshed instead as a mapped grid ([`mapped`]: transfinite interpolation, Gordon and
 //! Hall 1973), and a planar face whose corners are all right angles as a submapped one (Whiteley
 //! et al. 1996), on the same side nodes, so it conforms with its neighbours as the split does.
 //! Quad-dominant ([`ShellKind::QuadDominant`]): the triangles are remeshed at the size and
-//! recombined in pairs, not split; a pair whose quadrilateral would have a corner within
-//! [`POOR_ANGLE`] of nothing or of a straight angle stays two triangles, and the grids are drawn on the side nodes themselves.
+//! recombined in pairs the same way, not split, and the grids are drawn on the side nodes themselves.
 //! Held edges ([`ShellOptions::held`]) keep the nodes a caller placed on a curve.
 //!
 //! **Measures.** [`shell_quality`] gives the element counts, the spreads of corner angle, scaled

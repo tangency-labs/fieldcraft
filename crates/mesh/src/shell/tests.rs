@@ -978,3 +978,113 @@ fn held_edges_keep_the_nodes_given_on_them() {
 fn mid_point(a: P, b: P) -> P {
     [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]))
 }
+
+/// The elements `recombine` makes of `tris` on the plane z = 0 (`halve`: for the all-quad split),
+/// the number of pairs and the points.
+fn recombined_as(points: Vec<P>, tris: Vec<[u32; 3]>, halve: bool) -> (Vec<Vec<u32>>, usize, Vec<P>) {
+    let target = Tessellation::of_faces(points.clone(), tris.clone(), vec![0; tris.len()], vec![None]);
+    let mut w = work(points.clone(), tris, &target, 1.0);
+    w.halve = halve;
+    let edges = edge_list(&w.tris);
+    let groups = edge_groups(&edges);
+    let (elements, count) = w.recombine(&edges, &groups, &Default::default(), &Default::default()).unwrap();
+    (elements.into_iter().map(|e| e.corners).collect(), count, points)
+}
+
+/// [`recombined_as`] for a quad-dominant mesh.
+fn recombined(points: Vec<P>, tris: Vec<[u32; 3]>) -> (Vec<Vec<u32>>, usize, Vec<P>) {
+    recombined_as(points, tris, false)
+}
+
+/// Two triangles whose quadrilateral has a 171° corner stay triangles for the all-quad split too,
+/// which would keep that corner (p4's all-quad shell once fell to a scaled Jacobian of 0.13).
+#[test]
+fn a_pair_with_a_nearly_straight_corner_is_not_recombined_for_the_split() {
+    let points = vec![[0.0; 3], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [1.0, 0.6, 0.0]];
+    let tris = vec![[0, 1, 3], [1, 2, 3]];
+    for halve in [false, true] {
+        let (elements, count, _) = recombined_as(points.clone(), tris.clone(), halve);
+        assert_eq!((count, elements.len()), (0, 2), "halve {halve}");
+    }
+}
+
+/// A pair on a circle whose corner there is 149.5° between its chords: the split pushes the
+/// two midpoints beside it onto the arc and opens that corner to 164.75°, so the all-quad split
+/// keeps the two triangles; quad-dominant, unsplit, takes the quadrilateral (p4's worst element).
+#[test]
+fn a_pair_whose_split_opens_a_corner_on_a_convex_curve_is_not_recombined_for_the_split() {
+    let at = |deg: f64| [deg.to_radians().cos(), deg.to_radians().sin(), 0.0];
+    let step = 30.5;
+    let points = vec![at(90.0 - step), at(90.0), at(90.0 + step), [0.0, 0.2, 0.0]];
+    let tris = vec![[0, 1, 3], [1, 2, 3]];
+    let target = Tessellation::of_faces(points.clone(), tris.clone(), vec![0; 2], vec![None]);
+    for (halve, pairs) in [(false, 1), (true, 0)] {
+        let mut w = work(points.clone(), tris.clone(), &target, 1.0);
+        w.halve = halve;
+        w.curves = vec![Curve { faces: vec![0], points: (0..=180).map(|k| at(30.0 + 120.0 * f64::from(k) / 180.0)).collect(), closed: false }];
+        for v in 0..3 {
+            w.place[v] = Place::Curve(0);
+        }
+        let curve_of: std::collections::BTreeMap<(u32, u32), Option<u32>> = [((0, 1), Some(0)), ((1, 2), Some(0))].into_iter().collect();
+        let edges = edge_list(&w.tris);
+        let groups = edge_groups(&edges);
+        let (_, count) = w.recombine(&edges, &groups, &Default::default(), &curve_of).unwrap();
+        assert_eq!(count, pairs, "halve {halve}");
+    }
+}
+
+/// A strip of four triangles whose middle pair makes a square and whose end pairs make poorer
+/// quadrilaterals: best-first pairing takes the square and leaves two triangles; the matching
+/// makes two quadrilaterals.
+#[test]
+fn recombination_pairs_every_triangle_a_strip_allows() {
+    let (p0, p1, p2, q0, q1, q2) = ([-1.0, 0.5, 0.0], [0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.5, 0.0]);
+    let points = vec![p0, p1, p2, q0, q1, q2];
+    let tris = vec![[0, 1, 3], [1, 4, 3], [1, 2, 4], [2, 5, 4]];
+    let (elements, count, _) = recombined(points, tris);
+    assert_eq!(count, 2);
+    assert!(elements.iter().all(|e| e.len() == 4), "{elements:?}");
+}
+
+/// A jittered 8 × 8 grid, each cell cut along either diagonal: every triangle is paired, and the
+/// pairing's total η is at least the cells' own.
+#[test]
+fn recombination_of_a_jittered_grid_is_all_quad_and_at_least_as_good_as_its_cells() {
+    let n = 8usize;
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % 2001) as f64 / 1000.0 - 1.0
+    };
+    let id = |i: usize, j: usize| (j * (n + 1) + i) as u32;
+    let mut points = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            let inside = i > 0 && i < n && j > 0 && j < n;
+            let (dx, dy) = if inside { (0.12 * next(), 0.12 * next()) } else { (0.0, 0.0) };
+            points.push([i as f64 + dx, j as f64 + dy, 0.0]);
+        }
+    }
+    let (mut tris, mut cells) = (Vec::new(), Vec::new());
+    for j in 0..n {
+        for i in 0..n {
+            let (a, b, c, d) = (id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1));
+            if next() < 0.0 {
+                tris.extend([[a, b, c], [a, c, d]]);
+            } else {
+                tris.extend([[a, b, d], [b, c, d]]);
+            }
+            cells.push([a, b, c, d]);
+        }
+    }
+    let (elements, count, points) = recombined(points, tris);
+    assert_eq!(count, n * n);
+    assert!(elements.iter().all(|e| e.len() == 4));
+    let eta = |q: [u32; 4]| crate::quality::shape::quad_eta(q.map(|v| points[v as usize]));
+    let got: f64 = elements.iter().map(|e| eta([e[0], e[1], e[2], e[3]])).sum();
+    let cells: f64 = cells.iter().map(|&q| eta(q)).sum();
+    // The weights are η to 2⁻²⁰ per pair.
+    assert!(got >= cells - (n * n) as f64 / f64::from(1u32 << 20), "{got} < {cells}");
+}

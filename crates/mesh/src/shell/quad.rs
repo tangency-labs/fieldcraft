@@ -1,9 +1,12 @@
 //! All-quadrilateral shell meshes (#1267): the triangle mesh remeshed at twice the size, its
-//! triangles recombined into quadrilaterals and every element split once, as the planar free
-//! mesher does ([`crate::quad`]): greedy recombination of adjacent triangles of one face, best
-//! first by the smaller corner scaled Jacobian about the face normal (Lee and Lo, *A new scheme
-//! for the generation of a graded quadrilateral mesh*, Computers & Structures 52(5):847–857,
-//! 1994), then every quadrilateral split into four and every leftover triangle into three through
+//! triangles recombined into quadrilaterals and every element split once: adjacent triangles of
+//! one face paired by a maximum-cardinality minimum-cost matching, the cost of a pair 1 − η of its
+//! quadrilateral (Remacle, Lambrechts, Seny, Marchandise, Johnen and Geuzaine, *Blossom-Quad: a
+//! non-uniform quadrilateral mesh generator using a minimum-cost perfect-matching algorithm*,
+//! IJNME 89(9):1102–1119, 2012, §4.2, eq. 3–4; [`crate::matching`]), as in Lee and Lo's
+//! recombine-and-split (*A new scheme for the generation of a graded quadrilateral mesh*,
+//! Computers & Structures 52(5):847–857, 1994), then every quadrilateral split into four and every
+//! leftover triangle into three through
 //! its edge midpoints and centre (the Catmull–Clark topology, Catmull and Clark, CAD 10(6),
 //! 1978). The split makes the mesh all-quad whatever the recombination found, and halves the
 //! edges back to the size.
@@ -64,10 +67,14 @@ pub(super) fn centre_weights(n: usize) -> Option<(f64, f64)> {
 
 /// One element before the split: its corners (counterclockwise seen from its face's side) and
 /// its face.
-struct Element {
-    corners: Vec<u32>,
-    face: u32,
+pub(super) struct Element {
+    pub(super) corners: Vec<u32>,
+    pub(super) face: u32,
 }
+
+/// The matching's weight of a pair is its quadrilateral's η in units of 2⁻²⁰: integer weights
+/// keep the matching's duals exact, and two pairings whose qualities differ by less are equal.
+const QUALITY_UNITS: f64 = (1u32 << 20) as f64;
 
 impl Work<'_> {
     /// The face normal at `p` on face `f`, from the input tessellation or the exact surface.
@@ -123,25 +130,126 @@ impl Work<'_> {
         if let Some(&id) = mids.get(&key) {
             return Ok(id);
         }
-        // A held edge's given midpoint, fixed like its ends.
+        let (p, place) = self.split_point(a, b, face, curve_of);
+        let id = index(self.points.len())?;
+        self.points.push(p);
+        self.place.push(place);
+        mids.insert(key, id);
+        Ok(id)
+    }
+
+    /// Where the split puts the midpoint of edge `a`–`b` of an element on face `face`, and its
+    /// place ([`Self::midpoint`]): a held edge's given midpoint, fixed like a corner; else the
+    /// chord's midpoint onto the edge's curve, kept on the chord when the curve is not known, or
+    /// onto the face.
+    fn split_point(&self, a: u32, b: u32, face: u32, curve_of: &BTreeMap<(u32, u32), Option<u32>>) -> (P, Place) {
+        let key = (a.min(b), a.max(b));
         if let Some(Some(m)) = self.held.get(&key) {
-            let id = index(self.points.len())?;
-            self.points.push(*m);
-            self.place.push(Place::Corner);
-            mids.insert(key, id);
-            return Ok(id);
+            return (*m, Place::Corner);
         }
         let place = match curve_of.get(&key) {
             Some(Some(c)) => Place::Curve(*c),
             Some(None) => Place::Corner,
             None => Place::Face(face),
         };
-        let p = self.on_geometry(place, scale(add(self.pt(a), self.pt(b)), 0.5));
-        let id = index(self.points.len())?;
-        self.points.push(p);
-        self.place.push(place);
-        mids.insert(key, id);
-        Ok(id)
+        (self.on_geometry(place, scale(add(self.pt(a), self.pt(b)), 0.5)), place)
+    }
+
+    /// The centre the split puts in an element on face `face` with corners `corners` and placed
+    /// edge midpoints `mids`: the image of its parent's centre under the element's quadratic map,
+    /// on the face ([`centre_weights`]); `None` for other than three or four corners.
+    fn split_centre(&self, corners: &[P], mids: &[P], face: u32) -> Option<P> {
+        let (wc, wm) = centre_weights(corners.len())?;
+        let c = corners.iter().fold([0.0; 3], |s, &p| add(s, p));
+        let m = mids.iter().fold([0.0; 3], |s, &p| add(s, p));
+        Some(self.on_geometry(Place::Face(face), add(scale(c, wc), scale(m, wm))))
+    }
+
+    /// The smallest η of the quadrilaterals the split makes of an element with `corners` on
+    /// `face`, its midpoints and centre placed as the split places them (a midpoint pushed onto a
+    /// convex curve opens the corner beside it); 0 for other than three or four corners.
+    fn split_eta(&self, corners: &[u32], face: u32, curve_of: &BTreeMap<(u32, u32), Option<u32>>) -> f64 {
+        let n = corners.len();
+        let c: Vec<P> = corners.iter().map(|&v| self.pt(v)).collect();
+        let m: Vec<P> = (0..n).map(|k| self.split_point(corners[k], corners[(k + 1) % n], face, curve_of).0).collect();
+        let Some(z) = self.split_centre(&c, &m, face) else { return 0.0 };
+        (0..n).map(|k| crate::quality::shape::quad_eta([c[k], m[k], z, m[(k + n - 1) % n]])).fold(f64::INFINITY, f64::min)
+    }
+
+    /// The triangles outside the `mapped` faces recombined in pairs, with the pairs that make
+    /// quadrilaterals as many as possible and of the most total quality η (Blossom-Quad, eq. 4:
+    /// the least total 1 − η) among those: the maximum-cardinality maximum-weight matching of the
+    /// graph whose vertices are the triangles and whose edges join two triangles of one face that
+    /// make a valid quadrilateral ([`crate::matching`]) with no corner within [`super::POOR_ANGLE`]
+    /// of nothing or of a straight angle, η ≥ 2·POOR_ANGLE/180°. For the all-quad split the η
+    /// of a pair is the smallest of the four quadrilaterals the split makes of it, and a pair is
+    /// worth that less the same of the two triangles' own splits, so the matching also chooses
+    /// which triangles stay unpaired. The unmatched triangles stay triangles. Returns
+    /// the elements (quadrilaterals, then the triangles in order) and the number recombined.
+    pub(super) fn recombine(
+        &self,
+        edges: &[(u32, u32, u32)],
+        groups: &[(u32, u32, std::ops::Range<usize>)],
+        mapped: &BTreeSet<u32>,
+        curve_of: &BTreeMap<(u32, u32), Option<u32>>,
+    ) -> Result<(Vec<Element>, usize)> {
+        let poor = 2.0 * super::POOR_ANGLE / 180.0;
+        let mut pairs: Vec<(u32, u32, [u32; 4])> = Vec::new();
+        let mut graph: Vec<(usize, usize, i64)> = Vec::new();
+        for (a, b, r) in groups {
+            let Some(group) = edges.get(r.clone()) else { continue };
+            if self.is_curve_edge(group) {
+                continue;
+            }
+            let (Some(&(_, _, t1)), Some(&(_, _, t2))) = (group.first(), group.get(1)) else { continue };
+            if self.face.get(t1 as usize).is_some_and(|f| mapped.contains(f)) {
+                continue;
+            }
+            let (Some(x), Some(y)) = (self.tris.get(t1 as usize), self.tris.get(t2 as usize)) else { continue };
+            // Turn the first triangle to run u → v → c1 along the shared edge; the second runs
+            // v → u → c2, and the quadrilateral u, c2, v, c1 keeps both orientations.
+            let Some(k) = (0..3).find(|&k| (x[k] == *a && x[(k + 1) % 3] == *b) || (x[k] == *b && x[(k + 1) % 3] == *a)) else { continue };
+            let (u, v, c1) = (x[k], x[(k + 1) % 3], x[(k + 2) % 3]);
+            let Some(c2) = y.iter().copied().find(|&w| w != u && w != v) else { continue };
+            let quad = [u, c2, v, c1];
+            let f = self.face.get(t1 as usize).copied().unwrap_or(0);
+            let Some(n) = self.quad_normal(quad, f) else { continue };
+            if self.quad_quality(quad, n) <= 0.0 || !self.quad_valid(quad, n)? {
+                continue;
+            }
+            let eta = if self.halve { self.split_eta(&quad, f, curve_of) } else { crate::quality::shape::quad_eta(quad.map(|v| self.pt(v))) };
+            // Kept as two triangles where they shape better: a quadrilateral with a poor corner.
+            if eta < poor {
+                continue;
+            }
+            let mut weight = eta;
+            if self.halve {
+                for (t, tri) in [(t1, x), (t2, y)] {
+                    weight -= self.split_eta(tri, self.face.get(t as usize).copied().unwrap_or(f), curve_of);
+                }
+            }
+            graph.push((t1 as usize, t2 as usize, (weight * QUALITY_UNITS).round() as i64));
+            pairs.push((t1, t2, quad));
+        }
+        let matched = crate::matching::max_weight_matching(self.tris.len(), &graph, true)?;
+        let mut used = vec![false; self.tris.len()];
+        let mut elements: Vec<Element> = Vec::with_capacity(self.tris.len());
+        for k in matched {
+            let Some(&(t1, t2, quad)) = pairs.get(k) else { continue };
+            for t in [t1, t2] {
+                if let Some(x) = used.get_mut(t as usize) {
+                    *x = true;
+                }
+            }
+            elements.push(Element { corners: quad.to_vec(), face: self.face.get(t1 as usize).copied().unwrap_or(0) });
+        }
+        let recombined = elements.len();
+        for (t, tri) in self.tris.iter().enumerate() {
+            if !used.get(t).copied().unwrap_or(false) && !self.face.get(t).is_some_and(|f| mapped.contains(f)) {
+                elements.push(Element { corners: tri.to_vec(), face: self.face.get(t).copied().unwrap_or(0) });
+            }
+        }
+        Ok((elements, recombined))
     }
 
     /// Map the four-sided faces, recombine and split the rest, smooth and check: the all-quad
@@ -187,52 +295,7 @@ impl Work<'_> {
         let o_grids = grids.len() - four_sided - submapped;
         let mapped: BTreeSet<u32> = grids.iter().map(|g| g.0).collect();
 
-        // Recombination candidates: an edge inside a face with its two triangles.
-        let mut candidates: Vec<(f64, u32, u32, u32, u32, [u32; 4])> = Vec::new();
-        for (a, b, r) in &groups {
-            let Some(group) = edges.get(r.clone()) else { continue };
-            if self.is_curve_edge(group) {
-                continue;
-            }
-            let (Some(&(_, _, t1)), Some(&(_, _, t2))) = (group.first(), group.get(1)) else { continue };
-            if self.face.get(t1 as usize).is_some_and(|f| mapped.contains(f)) {
-                continue;
-            }
-            let (Some(x), Some(y)) = (self.tris.get(t1 as usize), self.tris.get(t2 as usize)) else { continue };
-            // Turn the first triangle to run u → v → c1 along the shared edge; the second runs
-            // v → u → c2, and the quadrilateral u, c2, v, c1 keeps both orientations.
-            let Some(k) = (0..3).find(|&k| (x[k] == *a && x[(k + 1) % 3] == *b) || (x[k] == *b && x[(k + 1) % 3] == *a)) else { continue };
-            let (u, v, c1) = (x[k], x[(k + 1) % 3], x[(k + 2) % 3]);
-            let Some(c2) = y.iter().copied().find(|&w| w != u && w != v) else { continue };
-            let quad = [u, c2, v, c1];
-            let f = self.face.get(t1 as usize).copied().unwrap_or(0);
-            let Some(n) = self.quad_normal(quad, f) else { continue };
-            let q = self.quad_quality(quad, n);
-            // Kept as two triangles where they shape better: a quadrilateral with a poor corner.
-            let good = self.halve || q >= super::POOR_ANGLE.to_radians().sin();
-            if q > 0.0 && good && self.quad_valid(quad, n)? {
-                candidates.push((q, *a, *b, t1, t2, quad));
-            }
-        }
-        candidates.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
-        let mut used = vec![false; self.tris.len()];
-        let mut elements: Vec<Element> = Vec::with_capacity(self.tris.len());
-        let mut recombined = 0usize;
-        for &(_, _, _, t1, t2, quad) in &candidates {
-            let (i, j) = (t1 as usize, t2 as usize);
-            if used.get(i).copied().unwrap_or(true) || used.get(j).copied().unwrap_or(true) {
-                continue;
-            }
-            used[i] = true;
-            used[j] = true;
-            elements.push(Element { corners: quad.to_vec(), face: self.face.get(i).copied().unwrap_or(0) });
-            recombined += 1;
-        }
-        for (t, tri) in self.tris.iter().enumerate() {
-            if !used[t] && !self.face.get(t).is_some_and(|f| mapped.contains(f)) {
-                elements.push(Element { corners: tri.to_vec(), face: self.face.get(t).copied().unwrap_or(0) });
-            }
-        }
+        let (elements, recombined) = self.recombine(&edges, &groups, &mapped, &curve_of)?;
         let count = elements.iter().map(|e| e.corners.len()).sum::<usize>() + grids.iter().map(|g| g.1.len()).sum::<usize>();
         if count > self.max_elements {
             return Err(Error::Limit(format!(
@@ -282,14 +345,13 @@ impl Work<'_> {
             // corners and the placed midpoints: a midpoint pushed onto a curved edge carries the
             // centre with it (4/9 of its offset in a triangle, 1/2 in a quadrilateral), so the
             // inner quadrilaterals keep their order across the bulge.
-            let corners = e.corners.iter().fold([0.0; 3], |s, &v| add(s, self.pt(v)));
-            let middles = m.iter().fold([0.0; 3], |s, &v| add(s, self.pt(v)));
-            let Some((wc, wm)) = centre_weights(n) else {
+            let corners: Vec<P> = e.corners.iter().map(|&v| self.pt(v)).collect();
+            let middles: Vec<P> = m.iter().map(|&v| self.pt(v)).collect();
+            let Some(centre) = self.split_centre(&corners, &middles, e.face) else {
                 return Err(Error::Invalid(format!("an element of {n} corners to split")));
             };
-            let centre = add(scale(corners, wc), scale(middles, wm));
             let z = index(self.points.len())?;
-            self.points.push(self.on_geometry(Place::Face(e.face), centre));
+            self.points.push(centre);
             self.place.push(Place::Face(e.face));
             for k in 0..n {
                 let q = index(quads.len())?;

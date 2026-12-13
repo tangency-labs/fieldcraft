@@ -978,8 +978,16 @@ boundary nodes, so faces sharing an edge share its nodes. DOIs below were checke
   closing.
 - **Blossom-Quad.** J.-F. Remacle, J. Lambrechts, B. Seny, E. Marchandise, A. Johnen, C. Geuzaine. *Blossom-Quad: a
   non-uniform quadrilateral mesh generator using a minimum-cost perfect-matching algorithm.* IJNME 89(9):1102–1119,
-  2012. DOI [10.1002/nme.3279](https://doi.org/10.1002/nme.3279). **Verdict: reference (upgrade path for the
-  matching).** Paper only: the implementation lives in Gmsh, which is GPL and forbidden.
+  2012. DOI [10.1002/nme.3279](https://doi.org/10.1002/nme.3279). **Verdict: BUILD ON (the shell mesher's
+  recombination, `shell::quad`).** Read from the authors' preprint (gmsh.info/doc/preprints/gmsh_quad_preprint.pdf);
+  paper only: the implementation lives in Gmsh, which is GPL and forbidden. Taken: η (eq. 3), the pair cost
+  1 − η and the minimum total cost (eq. 4). Not taken: the extra edges at the boundary with cost 1000 and the
+  edge swaps or vertex duplication that undo them (§5.3); a maximum-cardinality matching leaves the few
+  unpairable triangles as triangles instead, which the split makes quadrilaterals.
+- **Weighted matching.** J. Edmonds, *Paths, trees, and flowers*, Canad. J. Math. 17:449–467, 1965, and *Maximum
+  matching and a polyhedron with 0,1-vertices*, J. Res. NBS 69B:125–130, 1965; Z. Galil, *Efficient algorithms for
+  finding maximum matching in graphs*, ACM Computing Surveys 18(1):23–38, 1986. **Verdict: BUILD ON
+  (`crate::matching`).** The O(n³) primal–dual blossom algorithm on integer weights.
 - **Recombination and split.** C. K. Lee, S. H. Lo. *A new scheme for the generation of a graded quadrilateral
   mesh.* Computers & Structures 52(5):847–857, 1994. DOI
   [10.1016/0045-7949(94)90070-1](https://doi.org/10.1016/0045-7949(94)90070-1). **Verdict: BUILD ON.** Triangles
@@ -1312,8 +1320,9 @@ faces and bodies share an edge.
 - **Poor elements**: the reply counts triangles with an angle below 20°, under the
   arcsin(1/(2√2)) ≈ 20.7° that Delaunay refinement guarantees (Ruppert 1995, B7.3).
 - **Quadrilaterals** (`shell::quad`, `"kind": "quad4"`, #1267): the triangle mesh at twice the
-  size, recombined greedily in pairs inside each face, best first by the smaller corner scaled
-  Jacobian about the face normal (Lee and Lo 1994, B7.2), then every quadrilateral split into four
+  size, recombined in pairs inside each face by a maximum-cardinality minimum-cost matching of the
+  triangles' dual graph, a pair's cost 1 − η of its quadrilateral (Blossom-Quad 2012, B7.2;
+  Edmonds' blossom algorithm in Galil's O(n³) form, `crate::matching`), then every quadrilateral split into four
   and every leftover triangle into three through its edge midpoints and centre (the Catmull–Clark
   topology, B7.2). All-quad whatever the recombination found, and conforming wherever the
   triangles were (each midpoint belongs to its edge, and goes onto its curve or face). Then
