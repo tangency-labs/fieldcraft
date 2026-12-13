@@ -6,11 +6,7 @@
 //! 1994), then every quadrilateral split into four and every leftover triangle into three through
 //! its edge midpoints and centre (the Catmull–Clark topology, Catmull and Clark, CAD 10(6),
 //! 1978). The split makes the mesh all-quad whatever the recombination found, and halves the
-//! edges back to the size. A pair is recombined only where the four quadrilaterals its split
-//! gives are no worse at their worst corner than the six its two triangles' splits give: each
-//! element's split corners depend on that element alone, so recombination never lowers the worst
-//! corner of the split mesh below that of splitting every triangle (FieldCraft's rule; greedy
-//! recombination with no such test accepts any convex pair, corners near 180° included).
+//! edges back to the size.
 //!
 //! Conformity is that of the triangle mesh: a midpoint belongs to its edge, so the faces and
 //! bodies on both sides of an edge (or the three or more at a junction) share it; a midpoint of a
@@ -177,13 +173,7 @@ impl Work<'_> {
             let f = self.face.get(t1 as usize).copied().unwrap_or(0);
             let Some(n) = self.quad_normal(quad, f) else { continue };
             let q = self.quad_quality(quad, n);
-            // Recombined only where its split is no worse at its worst corner than the split of
-            // its two triangles, so recombining never lowers the worst corner the split gives.
-            let at = |vs: &[u32]| vs.iter().map(|&v| self.pt(v)).collect::<Vec<P>>();
-            let centre = scale(quad.iter().fold([0.0; 3], |s, &v| add(s, self.pt(v))), 0.25);
-            let Some(nc) = self.face_normal_at(f, centre) else { continue };
-            let no_worse = split_quality(&at(&quad), nc) >= split_quality(&at(x), nc).min(split_quality(&at(y), nc));
-            if q > 0.0 && no_worse && self.quad_valid(quad, n)? {
+            if q > 0.0 && self.quad_valid(quad, n)? {
                 candidates.push((q, *a, *b, t1, t2, quad));
             }
         }
@@ -524,25 +514,4 @@ fn used_points(points: Vec<P>, quads: &mut [[u32; 4]]) -> Result<Vec<P>> {
         *q = q.map(|v| new.get(v as usize).copied().unwrap_or(v));
     }
     Ok(out)
-}
-
-/// The smallest corner scaled Jacobian, about the normal `n`, of the quadrilaterals the split
-/// makes of the element with corners `c` (counterclockwise): each corner, its two edge
-/// midpoints and the centre.
-pub(super) fn split_quality(c: &[P], n: P) -> f64 {
-    let k = c.len();
-    if k < 3 {
-        return f64::NEG_INFINITY;
-    }
-    let centre = scale(c.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / k as f64);
-    let mid = |i: usize| scale(add(c[i % k], c[(i + 1) % k]), 0.5);
-    let mut least = f64::INFINITY;
-    for i in 0..k {
-        let q = [c[i], mid(i), centre, mid(i + k - 1)];
-        for j in 0..4 {
-            let (a, b) = (sub(q[(j + 1) % 4], q[j]), sub(q[(j + 3) % 4], q[j]));
-            least = least.min(dot(cross(a, b), n) / (norm(a) * norm(b)).max(f64::MIN_POSITIVE));
-        }
-    }
-    least
 }
