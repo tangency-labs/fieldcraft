@@ -23,7 +23,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const SHELL: CommandSpec = CommandSpec {
     id: "mesh.shell",
     label: "Surface Mesh",
-    params: r#"{"size": 5.0 (default the global size, mesh.size.global, else 1/25 of the bodies' joint bounding-box diagonal), "kind"?: "tri3" (default) | "quad4" (all quadrilaterals: the triangles remeshed at twice the size, recombined in pairs and split once, so every element is a quadrilateral of about `size`; a face with four sides (four corners where its boundary turns by more than `corner_angle`) whose opposite sides take equal counts is a mapped grid instead, by transfinite interpolation on the same side nodes, and a planar face whose corners are all right angles in one frame (an L, T, C or U) a submapped one: cut by the lines through its corners into rectangles of equal counts across each line, holes with right-angled corners included; a planar face with four corners round one round hole an O-grid: four mapped blocks between its sides and the hole, cut from its corners towards the hole's centre), "body"?: "Body1" (default: every body of the design, meshed together), "tolerance"?: 0.25 (chordal tolerance of the tessellation the mesh follows, at most size/4; default the smaller of size/20 and 1e-3 of each body's diagonal, no finer than 1e-5 of it), "corner_angle"?: 30 (degrees: where a face boundary turns more, a node stays at the turn), "passes"?: 8 (1..=50), "max_elements"?: 1000000 (1..=20000000)} — meshes the faces of the bodies with tri3 or quad4 shell elements of about `size` for shell sections: surface bodies (a midsurface model: surface extrudes, revolves and patches) or the skin of a solid. The bodies are meshed together, so where two of them share an edge (a split face, or bodies stitched edge to edge within twice the tolerance) they share its nodes; where three or more faces meet at an edge (a T-junction) the mesh conforms too. Each element is tagged with its face, and each element edge on a face boundary with the body's B-rep edge, so sets on faces, edges and whole bodies carry sections, loads and boundary conditions. An edge of one body that lies on another body's face (a leg trimmed against a wall the wall is not split for) is imprinted on that face within twice the tolerance, so they meet in a T-junction too. Replaces the bodies' meshes. Replies the element and node counts, the passes, splits, collapses and flips made, the smallest and largest corner angles, the poor elements (an angle below 20°), `quads` and `triangles`, `mapped`, `submapped` and `o_grids` (the faces meshed as mapped, submapped and O-grid blocks), `quality` (the spread {min, mean, p1, p5, p50, p95, p99, max} of every element corner angle in degrees (`corner_angle`) and, over the quadrilaterals, of each one's smallest corner scaled Jacobian, its warp in degrees (the angle between the two triangles on a diagonal, the larger diagonal) and η (1 − its worst corner's distance from 90°, over 90°), null without quadrilaterals; the `interior_vertices` (every element edge at them inside one face), the `regular_vertices` among them (exactly four quadrilaterals around), `d4` their share, and `efficiency` τ: exp of the mean over the `edges` of l − 1 below the size and 1/l − 1 above it, l an edge's length over the size, so 1 when every edge is the size), the free and junction edges, the edges imprinted (`imprinted`, with the `scanned` searches that compared every triangle of a face's input triangle) and stitched (`stitched`), and `stopped`: which of the remeshing's capped sub-passes (`split`, `collapse`, `flip`, `delaunay`) still had work when their cap was reached in the last pass (the mesh is valid; mesh again with more passes for a finer finish). A mesh with an element turned over against its face, or with no area, is refused"#,
+    params: r#"{"size": 5.0 (default the global size, mesh.size.global, else 1/25 of the bodies' joint bounding-box diagonal), "kind"?: "tri3" (default) | "quad4" (all quadrilaterals: the triangles remeshed at twice the size, recombined in pairs and split once, so every element is a quadrilateral of about `size`; a face with four sides (four corners where its boundary turns by more than `corner_angle`) whose opposite sides take equal counts is a mapped grid instead, by transfinite interpolation on the same side nodes, and a planar face whose corners are all right angles in one frame (an L, T, C or U) a submapped one: cut by the lines through its corners into rectangles of equal counts across each line, holes with right-angled corners included; a planar face with four corners round one round hole an O-grid: four mapped blocks between its sides and the hole, cut from its corners towards the hole's centre; a planar face with four corners, a hole with four corners and a round hole is first split virtually between the holes, along a side of its outline, so one half is submapped and the other an O-grid, both halves keeping the face's name: `virtual_splits` counts them), "body"?: "Body1" (default: every body of the design, meshed together), "tolerance"?: 0.25 (chordal tolerance of the tessellation the mesh follows, at most size/4; default the smaller of size/20 and 1e-3 of each body's diagonal, no finer than 1e-5 of it), "corner_angle"?: 30 (degrees: where a face boundary turns more, a node stays at the turn), "passes"?: 8 (1..=50), "max_elements"?: 1000000 (1..=20000000)} — meshes the faces of the bodies with tri3 or quad4 shell elements of about `size` for shell sections: surface bodies (a midsurface model: surface extrudes, revolves and patches) or the skin of a solid. The bodies are meshed together, so where two of them share an edge (a split face, or bodies stitched edge to edge within twice the tolerance) they share its nodes; where three or more faces meet at an edge (a T-junction) the mesh conforms too. Each element is tagged with its face, and each element edge on a face boundary with the body's B-rep edge, so sets on faces, edges and whole bodies carry sections, loads and boundary conditions. An edge of one body that lies on another body's face (a leg trimmed against a wall the wall is not split for) is imprinted on that face within twice the tolerance, so they meet in a T-junction too. Replaces the bodies' meshes. Replies the element and node counts, the passes, splits, collapses and flips made, the smallest and largest corner angles, the poor elements (an angle below 20°), `quads` and `triangles`, `mapped`, `submapped` and `o_grids` (the faces meshed as mapped, submapped and O-grid blocks), `quality` (the spread {min, mean, p1, p5, p50, p95, p99, max} of every element corner angle in degrees (`corner_angle`) and, over the quadrilaterals, of each one's smallest corner scaled Jacobian, its warp in degrees (the angle between the two triangles on a diagonal, the larger diagonal) and η (1 − its worst corner's distance from 90°, over 90°), null without quadrilaterals; the `interior_vertices` (every element edge at them inside one face), the `regular_vertices` among them (exactly four quadrilaterals around), `d4` their share, and `efficiency` τ: exp of the mean over the `edges` of l − 1 below the size and 1/l − 1 above it, l an edge's length over the size, so 1 when every edge is the size), the free and junction edges, the edges imprinted (`imprinted`, with the `scanned` searches that compared every triangle of a face's input triangle) and stitched (`stitched`), and `stopped`: which of the remeshing's capped sub-passes (`split`, `collapse`, `flip`, `delaunay`) still had work when their cap was reached in the last pass (the mesh is valid; mesh again with more passes for a finer finish). A mesh with an element turned over against its face, or with no area, is refused"#,
     form: Some(super::forms::SHELL),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -89,8 +89,11 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         ))));
     }
     let mut inputs: Vec<Input> = Vec::with_capacity(names.len());
+    // Each body as meshed: split for blocks (quadrilaterals), else as the design has it.
+    let mut shapes: Vec<fieldcraft_geometry::Shape> = Vec::with_capacity(names.len());
     let mut analytic = Vec::new();
     let mut largest = 0.0f64;
+    let mut virtual_splits = 0usize;
     for name in &names {
         let shape = design.body(name).ok_or_else(|| super::hex::no_body(s, name))?;
         let tol = match tolerance {
@@ -110,11 +113,20 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         largest = largest.max(tol);
-        let input = super::hex::shape_input(shape, Some(tol)).map_err(|e| EngineError::context(format!("body `{name}`"), e))?;
-        let mut surfaces = super::mesh::analytic_surfaces(shape);
+        // A planar face with a right-angled hole and a round one is split between them, for
+        // quadrilaterals only: a submapped half and an O-grid half; the halves keep its name.
+        let (shape, original, splits) = match options.kind {
+            ShellKind::Quad4 => split_for_blocks(shape, tol, options.corner_angle)?,
+            ShellKind::Tri3 => (shape.clone(), shape.faces().iter().map(|f| f.name.clone()).collect(), 0),
+        };
+        virtual_splits += splits;
+        let mut input = super::hex::shape_input(&shape, Some(tol)).map_err(|e| EngineError::context(format!("body `{name}`"), e))?;
+        let mut surfaces = super::mesh::analytic_surfaces(&shape);
         surfaces.resize(input.face_names.len(), None);
         analytic.extend(surfaces);
+        input.face_names = original;
         inputs.push(input);
+        shapes.push(shape);
     }
     // One surface of all the bodies, faces numbered across them.
     let mut soup = SurfaceMesh::default();
@@ -183,12 +195,17 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         s.model.tag_element(label, tag)?;
     }
     // Element edges on curves, with the B-rep edge of the element's own body they lie on.
-    let edge_names: Vec<Vec<String>> =
-        inputs.iter().map(|i| design.body(&i.name).map(|shape| shape.edge_names(&i.mesh)).unwrap_or_default()).collect();
+    let edge_names: Vec<Vec<String>> = inputs.iter().zip(&shapes).map(|(i, shape)| shape.edge_names(&i.mesh)).collect();
     let mut edge_tags: BTreeMap<(u32, usize), Option<u32>> = BTreeMap::new();
     for &(t, k, c) in &mesh.curve_edges {
         let Some(&g) = element_face.get(t as usize) else { continue };
         let Some(&(b, _)) = owner.get(g as usize) else { continue };
+        // The cut between the halves of a face split for blocks lies inside that face.
+        let named: std::collections::BTreeSet<Option<(&str, &str)>> =
+            mesh.curves.get(c as usize).map(|curve| curve.faces.iter().map(|&h| face_name(h)).collect()).unwrap_or_default();
+        if named.len() == 1 && mesh.curves.get(c as usize).is_some_and(|curve| curve.faces.len() == 2) {
+            continue;
+        }
         let tag = if let Some(t) = edge_tags.get(&(c, b)) {
             *t
         } else {
@@ -233,8 +250,131 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         "imprinted": {"vertices": r.imprinted.vertices, "edges": r.imprinted.edges, "left": r.imprinted.left, "scanned": r.imprinted.scanned},
         "stitched": {"merged": stitched.merged, "split": stitched.split, "open_before": stitched.open_before, "open_after": stitched.open_after},
         "stopped": {"split": r.stopped.split, "collapse": r.stopped.collapse, "flip": r.stopped.flip, "delaunay": r.stopped.delaunay},
+        "virtual_splits": virtual_splits,
     });
     Ok(cleared.report(s, reply))
+}
+
+/// `shape` with each planar face that has four corners, a hole with four corners and a round
+/// hole (a plate with a window and a bore) split between the two holes along a line of its
+/// outline's frame, so the quadrilateral mesher can submap the window's half and O-grid the
+/// bore's (each a face it maps: [`fieldcraft_mesh::shell`]); the faces' original names by index
+/// of the split shape (both halves keep the face's), and the splits made. The shape is
+/// tessellated within `tol` to read the faces' loops; corners turn by more than `corner_angle`
+/// degrees, as the mesher finds them.
+fn split_for_blocks(shape: &fieldcraft_geometry::Shape, tol: f64, corner_angle: f64) -> Result<(fieldcraft_geometry::Shape, Vec<String>, usize)> {
+    let mut names: Vec<String> = shape.faces().iter().map(|f| f.name.clone()).collect();
+    let mesh = shape.tessellate(tol)?;
+    let surfaces = super::mesh::analytic_surfaces(shape);
+    let mut out = shape.clone();
+    let mut splits = 0;
+    for (f, name) in shape.faces().iter().map(|f| f.name.clone()).enumerate() {
+        let Ok(tag) = u32::try_from(f) else { break };
+        let Some(Some(fieldcraft_mesh::tet::geometry::AnalyticSurface::Plane { normal, .. })) = surfaces.get(f) else { continue };
+        let Some((point, along)) = block_cut(&mesh, tag, *normal, corner_angle) else { continue };
+        let b = out.faces().len();
+        out = out.split_face(&format!("blocks{f}"), &name, point, along)?;
+        if out.faces().len() > b {
+            names.push(name);
+            splits += 1;
+        }
+    }
+    Ok((out, names, splits))
+}
+
+/// The plane between the right-angled hole and the round hole of face `tag` of `mesh` (normal
+/// `n`), when the face is a four-cornered outline with those two holes, separated along a side
+/// of the outline: a point on it and its normal (along that side).
+fn block_cut(mesh: &SurfaceMesh, tag: u32, n: [f64; 3], corner_angle: f64) -> Option<([f64; 3], [f64; 3])> {
+    type P = [f64; 3];
+    let at = |v: u32| mesh.positions.get(v as usize).copied();
+    // The face's boundary: its triangles' edges whose reverse is not one of them, chained.
+    let mut directed: std::collections::BTreeSet<(u32, u32)> = std::collections::BTreeSet::new();
+    for (t, _) in mesh.triangles.iter().zip(&mesh.tri_face).filter(|(_, g)| **g == tag) {
+        directed.extend([(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]);
+    }
+    let mut next: BTreeMap<u32, u32> = BTreeMap::new();
+    for &(a, b) in &directed {
+        if !directed.contains(&(b, a)) && next.insert(a, b).is_some() {
+            // Two boundary edges leave one vertex: loops touching there.
+            return None;
+        }
+    }
+    let mut loops: Vec<Vec<P>> = Vec::new();
+    let mut seen: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    for &start in next.keys() {
+        if !seen.insert(start) {
+            continue;
+        }
+        let mut cycle = vec![at(start)?];
+        let mut v = start;
+        for _ in 0..next.len() {
+            v = *next.get(&v)?;
+            if v == start {
+                break;
+            }
+            seen.insert(v);
+            cycle.push(at(v)?);
+        }
+        loops.push(cycle);
+    }
+    if loops.len() != 3 {
+        return None;
+    }
+    let sub = |a: P, b: P| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: P, b: P| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let unit = |a: P| {
+        let l = dot(a, a).sqrt();
+        (l > 0.0).then(|| a.map(|c| c / l))
+    };
+    let cos_corner = corner_angle.to_radians().cos();
+    // Each loop's corners: where it turns by more than the corner angle.
+    let corners = |cycle: &[P]| -> Vec<P> {
+        let k = cycle.len();
+        (0..k)
+            .filter_map(|i| {
+                let (p, q, r) = (*cycle.get((i + k - 1) % k)?, *cycle.get(i)?, *cycle.get((i + 1) % k)?);
+                let (a, b) = (unit(sub(q, p))?, unit(sub(r, q))?);
+                (dot(a, b) < cos_corner).then_some(q)
+            })
+            .collect()
+    };
+    let span = |cycle: &[P]| {
+        let (lo, hi) = cycle.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| {
+            ([0, 1, 2].map(|k| lo[k].min(p[k])), [0, 1, 2].map(|k| hi[k].max(p[k])))
+        });
+        dot(sub(hi, lo), sub(hi, lo))
+    };
+    loops.sort_by(|a, b| span(b).total_cmp(&span(a)));
+    let found: Vec<Vec<P>> = loops.iter().map(|l| corners(l)).collect();
+    // The outline (the widest loop) and its four corners, the window's four, the bore's none.
+    let ([_, first, second], [outline, one, other]) = (loops.as_slice(), found.as_slice()) else { return None };
+    let (window, bore) = match (one.len(), other.len()) {
+        (4, 0) => (first, second),
+        (0, 4) => (second, first),
+        _ => return None,
+    };
+    let [c0, c1, _, _] = outline.as_slice() else { return None };
+    let u = unit(sub(*c1, *c0))?;
+    let nn = unit(n)?;
+    let v = [u[1] * nn[2] - u[2] * nn[1], u[2] * nn[0] - u[0] * nn[2], u[0] * nn[1] - u[1] * nn[0]];
+    // Each hole's extent along u and v from the first corner; the holes apart along one of them.
+    let range =
+        |cycle: &[P], d: P| cycle.iter().map(|p| dot(sub(*p, *c0), d)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    for d in [u, v] {
+        let ((w0, w1), (b0, b1)) = (range(window, d), range(bore, d));
+        let gap = if w1 < b0 {
+            Some(0.5 * (w1 + b0))
+        } else if b1 < w0 {
+            Some(0.5 * (b1 + w0))
+        } else {
+            None
+        };
+        if let Some(t) = gap {
+            return Some(([0, 1, 2].map(|k| c0[k] + t * d[k]), d));
+        }
+    }
+    None
 }
 
 /// The reply's `quality`: the spreads, the interior and regular vertices with d4, and τ.
@@ -636,6 +776,34 @@ mod tests {
     fn quad_shells_carry_the_scordelis_lo_roof() {
         let (uz, elements) = scordelis_lo("quad4", 2.0);
         assert!((uz + 0.3024).abs() < 0.02 * 0.3024, "{uz} on {elements} quadrilaterals");
+    }
+
+    /// A plate with a rectangular window and a round bore: each of its big faces is split
+    /// between them, the window's half submapped and the bore's an O-grid, and every element is
+    /// on a face of the design.
+    #[test]
+    fn a_plate_with_a_window_and_a_bore_is_split_into_blocks() {
+        let (_dir, mut s) = design(json!([
+            {"command": "solid.box", "params": {"length": 100, "width": 60, "height": 5, "body_name": "Plate"}},
+            {"command": "solid.box", "params": {"length": 25, "width": 20, "height": 5, "corner": [15, 20, 0], "operation": "cut"}},
+            {"command": "solid.cylinder", "params": {"diameter": 16, "height": 5, "base": [70, 30, 0], "axis": "Z", "operation": "cut", "targets": ["Plate"]}},
+        ]));
+        let r = s.execute("mesh.shell", &json!({"size": 4, "kind": "quad4"})).unwrap();
+        // The top and the bottom each split once, each half a submapped or O-grid face.
+        assert_eq!(r["virtual_splits"], 2, "{r}");
+        assert!(r["o_grids"].as_u64().unwrap() >= 2 && r["submapped"].as_u64().unwrap() >= 2, "{r}");
+        // Every element is tagged with a face of the design: the halves keep their face's name.
+        let shape = s.design.as_deref().unwrap().body("Plate").unwrap();
+        let names: Vec<String> = shape.faces().iter().map(|f| f.name.clone()).collect();
+        let c = s.model.classification();
+        let regions: Vec<u32> = c.elements().values().filter_map(|t| t.region).collect();
+        assert_eq!(regions.len(), s.model.elements().len());
+        for t in regions {
+            match c.entities().get(t as usize).map(|r| &r.entity) {
+                Some(fieldcraft_model::Entity::Face(f)) => assert!(names.contains(f), "{f}"),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]
