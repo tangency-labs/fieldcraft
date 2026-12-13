@@ -455,6 +455,21 @@ fn an_l_prism_sweeps_one_to_one() {
     check(&m, 40.0);
 }
 
+/// A sweep's detected path runs from the source to the target through each layer's centre: an L
+/// prism 2 high at size 1 has two layers, so three centres one above the other.
+#[test]
+fn a_sweep_path_runs_through_its_layers() {
+    let l = [[0.0, 0.0], [6.0, 0.0], [6.0, 2.0], [2.0, 2.0], [2.0, 6.0], [0.0, 6.0]];
+    let s = prism(&l, 0.0, 2.0);
+    let plans = hex_plan(&s, &[], &UniformSize(1.0), &HexOptions::default()).unwrap();
+    let sweep = plans.iter().find(|p| p.method == HexMethod::Sweep).unwrap().found.as_ref().unwrap();
+    let path = &sweep.path;
+    assert_eq!(path.len(), 3, "{path:?}");
+    let heights: Vec<f64> = path.iter().map(|p| p[2]).collect();
+    assert!((heights[0] - heights[2]).abs() > 2.0 - 1e-9 && (heights[1] - 1.0).abs() < 1e-9, "{heights:?}");
+    assert!(path.iter().all(|p| (p[0] - path[0][0]).abs() < 1e-9 && (p[1] - path[0][1]).abs() < 1e-9), "{path:?}");
+}
+
 /// Hex20 meshes are conforming whichever method makes them (#260), on a curved body too: the
 /// mid-side nodes put on the curved top are shared by the elements on both sides of an edge.
 #[test]

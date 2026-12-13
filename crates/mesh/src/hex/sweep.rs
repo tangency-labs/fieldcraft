@@ -305,10 +305,14 @@ fn chain(edge_nodes: &[Vec<u32>], uses: &[(usize, bool)]) -> Vec<u32> {
 }
 
 fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
+    with_chart(ctx, topo, |chart| build_on(ctx, topo, refine, chart))
+}
+
+/// `f` of the source's plane: its own for a planar source (u × v along the sweep, into the
+/// solid), its conformal flattening for a curved one.
+fn with_chart<T>(ctx: &Ctx, topo: &Topology, f: impl FnOnce(&Source) -> Result<T>) -> Result<T> {
     let brep = ctx.brep;
     let source = brep.faces.get(topo.source).ok_or_else(|| Error::Failed("source face".into()))?;
-    // The source's plane: its own for a planar source (u × v along the sweep, into the solid),
-    // its conformal flattening for a curved one.
     let (patch_points, patch_triangles) = face_patch(brep, topo.source)?;
     let patch = CurvedFace { points: &patch_points, triangles: &patch_triangles, surface: None };
     let chart = match source.plane {
@@ -317,6 +321,38 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
         }
         None => Source::Curved(Box::new(Chart::new(&patch)?)),
     };
+    f(&chart)
+}
+
+/// The sweep's nodes so far and, per source loop, the ring of nodes of every layer, layer 0 on
+/// the source.
+struct Layers {
+    /// The source's meshing scheme, from its loops.
+    scheme: region::Scheme,
+    nodes: Nodes,
+    vertex_node: BTreeMap<u32, u32>,
+    rings_by_layer: Vec<Vec<Vec<u32>>>,
+    n_layers: usize,
+}
+
+/// The centres of the sweep's layers, source to target: the centroid of each layer's ring of
+/// outer-loop nodes, as [`build`] places them (`mesh.hex.detect`'s path).
+pub(crate) fn path(ctx: &Ctx, topo: &Topology) -> Result<Vec<P>> {
+    with_chart(ctx, topo, |chart| {
+        let layers = layers(ctx, topo, 0, chart)?;
+        let outer = layers.rings_by_layer.first().map(Vec::as_slice).unwrap_or(&[]);
+        Ok(outer
+            .iter()
+            .filter(|ring| !ring.is_empty())
+            .map(|ring| scale(ring.iter().fold([0.0; 3], |c, &i| add(c, layers.nodes.get(i))), 1.0 / ring.len() as f64))
+            .collect())
+    })
+}
+
+/// The edge counts, the edge nodes, the linking faces' grids and the rings of every layer.
+fn layers(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Layers> {
+    let brep = ctx.brep;
+    let source = brep.faces.get(topo.source).ok_or_else(|| Error::Failed("source face".into()))?;
     // Interval assignment over the B-rep edges.
     let mut ia = Intervals::default();
     let sides: BTreeSet<usize> = topo.rings.iter().flatten().flatten().flat_map(|l| [l.right.0, l.left.0]).collect();
@@ -443,11 +479,18 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
     if n_layers == 0 || rings_by_layer.iter().any(|l| l.len() != n_layers + 1) {
         return Err(Error::Failed("the rings have different numbers of layers".into()));
     }
+    Ok(Layers { scheme, nodes, vertex_node, rings_by_layer, n_layers })
+}
+
+fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Raw> {
+    let brep = ctx.brep;
+    let source = brep.faces.get(topo.source).ok_or_else(|| Error::Failed("source face".into()))?;
+    let Layers { scheme, mut nodes, vertex_node, rings_by_layer, n_layers } = layers(ctx, topo, refine, chart)?;
     // Source mesh on the layer-0 rings, which run as the source's loops do.
     let ring0: Vec<Vec<u32>> = rings_by_layer.iter().map(|l| l.first().cloned().unwrap_or_default()).collect();
     let loops2: Vec<Vec<[f64; 2]>> =
         ring0.iter().map(|r| chart.plane(&r.iter().map(|&i| nodes.get(i)).collect::<Vec<_>>())).collect::<Result<_>>()?;
-    let plane_field = SourceField { source: &chart, field: ctx.field, failure: std::cell::RefCell::new(None) };
+    let plane_field = SourceField { source: chart, field: ctx.field, failure: std::cell::RefCell::new(None) };
     // Where each loop's edge uses start in its ring: at the edges' first vertices.
     let starts: Vec<Vec<usize>> = source
         .loops
@@ -504,7 +547,7 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
     let weights: Vec<Vec<(usize, f64)>> = interior2.iter().map(|p| shepard_weights(*p, &s_ring)).collect();
     // A curved source: each interior node follows the ring's layers (see [`Paths`]).
     let curved_paths = match chart {
-        Source::Curved(_) => Some(Paths::new(ctx, topo, &chart, &interior2, &weights, &rings_by_layer, &nodes, n_layers)?),
+        Source::Curved(_) => Some(Paths::new(ctx, topo, chart, &interior2, &weights, &rings_by_layer, &nodes, n_layers)?),
         Source::Plane(_) => None,
     };
     let mut layer_nodes: Vec<Vec<u32>> = Vec::with_capacity(n_layers + 1);
