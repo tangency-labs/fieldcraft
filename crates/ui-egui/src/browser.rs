@@ -901,7 +901,7 @@ fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row, tree
 /// click.
 fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, target: Target, tree: &mut Tree) {
     row.name = true;
-    if let Some(item) = target.item() {
+    if let Some(item) = crate::menu::view_item(app, &target) {
         row.eye = Some(app.session.shows(item.kind, &item.name));
     }
     match &target {
