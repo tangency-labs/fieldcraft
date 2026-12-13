@@ -121,7 +121,6 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     labels(app, &painter, &t);
     if !external {
         hex_marks(app, &painter, &t);
-        sampled_note(app, &painter, content, &t);
         hover_label(app, &painter, &t);
     }
     pivot_marker(app, &painter, &t);
@@ -1173,29 +1172,6 @@ fn labels(app: &mut ModelApp, painter: &egui::Painter, t: &Tokens) {
     }
 }
 
-/// Bottom left: the definitions whose symbols are a sample of their nodes or faces, wrapped to
-/// the room left of the navigation bar (lines are added upwards).
-fn sampled_note(app: &ModelApp, painter: &egui::Painter, rect: Rect, t: &Tokens) {
-    let show = app.ui.show();
-    let notes = &app.glyph_notes();
-    if notes.is_empty() || !(show.loads || show.interactions) {
-        return;
-    }
-    let text = format!("Symbols sampled: {}", notes.join("; "));
-    let room = sampled_note_width(app.viewport.rect.unwrap_or(rect), rect);
-    let k = solidcraft_theme::Tokens::get();
-    let galley = painter.layout(text, egui::FontId::proportional(k.font_small), t.text_dim, room);
-    painter.galley(pos2(rect.left() + k.space_10, rect.bottom() - k.space_10 - galley.size().y), galley, t.text_dim);
-}
-
-/// How wide the sampled-symbols note may be in `rect`: up to the navigation bar (placed on the
-/// viewport `view`), with a gap.
-fn sampled_note_width(view: Rect, rect: Rect) -> f32 {
-    let bar = navigation::bar_rect(view, rect);
-    let right = if rect.contains_rect(bar) { bar.left() - 12.0 } else { rect.right() - 10.0 };
-    (right - rect.left() - 10.0).max(80.0)
-}
-
 /// The standard view looking along `d` from outside (the one whose eye side is nearest `d`).
 fn view_along(d: Vec3) -> StandardView {
     let mut best = (StandardView::Front, f64::NEG_INFINITY);
@@ -1251,7 +1227,7 @@ pub fn to_screen(app: &ModelApp, p: Vec3) -> Option<Pos2> {
 
 #[cfg(test)]
 mod tests {
-    use super::{click, cpu_size, sampled_note_width};
+    use super::{click, cpu_size};
     use crate::ModelApp;
     use crate::selection::Mode;
 
@@ -1424,14 +1400,6 @@ mod tests {
         app.set_status("Saved", false);
         draw(&mut app);
         assert!(app.layout.contains_key("toast"), "a message of no command is toasted");
-    }
-
-    /// The sampled-symbols note stops short of the navigation bar (#206).
-    #[test]
-    fn the_sampled_note_stays_left_of_the_navigation_bar() {
-        let view = egui::Rect::from_min_size(egui::pos2(300.0, 80.0), egui::vec2(900.0, 700.0));
-        let w = sampled_note_width(view, view);
-        assert!(view.left() + 10.0 + w < crate::navigation::bar_rect(view, view).left());
     }
 
     /// A status message is the kit's toast in the view, above the navigation bar: information goes
