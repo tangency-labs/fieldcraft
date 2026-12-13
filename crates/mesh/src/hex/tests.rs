@@ -313,6 +313,26 @@ fn wedges_finish_as_elements_of_their_own() {
     assert!(finish(&Cells::one(&ctx), raw(), HexMethod::Extrude).unwrap_err().to_string().contains("15-node wedge"));
 }
 
+/// A one-to-one sweep takes its source from the shell mesher: hex-only makes no wedges, both
+/// fill the body, and the preview counts the elements made.
+#[test]
+fn a_sweep_is_hex_only_or_hex_dominant_as_asked() {
+    let s = prism(&[[0.0, 0.0], [30.0, 0.0], [12.0, 20.0]], 0.0, 10.0);
+    let size = UniformSize(3.0);
+    for elements in [SweepElements::HexOnly, SweepElements::HexDominant] {
+        let opts = HexOptions { method: HexMethod::Sweep, elements, ..HexOptions::default() };
+        let m = hex_mesh(&s, &[], &size, &opts).unwrap();
+        assert_eq!(m.report.method, HexMethod::Sweep);
+        assert!((m.report.volume - 3000.0).abs() < 1e-6 * 3000.0, "{elements:?} {:?}", m.report);
+        if elements == SweepElements::HexOnly {
+            assert_eq!(m.wedges, 0);
+        }
+        let g = hex_sweep_preview(&s, &[], &size, &opts).unwrap();
+        assert_eq!(g.hexes, m.element_count());
+        assert_eq!(g.triangles.len() * g.layers, m.wedges);
+    }
+}
+
 /// An extrusion holds its section's elements to what it is asked: hex-only makes no wedges, and
 /// both mesh the body whole.
 #[test]

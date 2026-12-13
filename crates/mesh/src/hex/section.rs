@@ -76,13 +76,9 @@ pub(crate) fn shell_section(
     all_quad: bool,
     opts: &QuadOptions,
 ) -> Result<Section> {
-    use crate::shell::{HeldEdge, ShellInput, ShellKind, ShellOptions, shell_mesh};
-    use crate::tet::geometry::AnalyticSurface;
     let (mut nodes, curve_nodes) = curve_nodes(arr, counts, place)?;
     let mut region_quads: Vec<Vec<[u32; 4]>> = vec![Vec::new(); arr.regions.len()];
     let mut region_tris: Vec<Vec<[u32; 3]>> = vec![Vec::new(); arr.regions.len()];
-    let lift = |q: Q| [q[0], q[1], 0.0];
-    let plane = [Some(AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] })];
     for (r, region) in arr.regions.iter().enumerate() {
         if !used.get(r).copied().unwrap_or(false) {
             continue;
@@ -102,72 +98,99 @@ pub(crate) fn shell_section(
             loops_ids.push(ids);
         }
         let at = |i: u32| nodes.get(i as usize).copied().unwrap_or([0.0; 2]);
-        // The loops the shell meshes: every node, or every other one (the rest its midpoints).
-        let step = if all_quad { 2 } else { 1 };
-        let coarse: Vec<Vec<u32>> = loops_ids.iter().map(|l| l.iter().copied().step_by(step).collect()).collect();
-        if all_quad && loops_ids.iter().any(|l| l.len() % 2 != 0) {
-            return Err(region_error(r, Error::Failed("an all-quadrilateral section needs even loops".into())));
-        }
-        let mut held: Vec<HeldEdge> = Vec::new();
-        let (mut spacing, mut edges) = (0.0, 0usize);
-        for l in &loops_ids {
-            let n = l.len();
-            for i in (0..n).step_by(step) {
-                let (Some(&a), Some(&b)) = (l.get(i), l.get((i + step) % n)) else { continue };
-                let mid = (all_quad).then(|| l.get((i + 1) % n).map(|&m| lift(at(m)))).flatten();
-                held.push(HeldEdge { ends: [lift(at(a)), lift(at(b))], mid });
-            }
-            for i in 0..n {
-                let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
-                let (pa, pb) = (at(a), at(b));
-                spacing += ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2)).sqrt();
-                edges += 1;
-            }
-        }
-        // The elements' size: the boundary's spacing, which the interval assignment set.
-        let size = if edges > 0 { spacing / edges as f64 } else { 0.0 };
-        let coarse_pts: Vec<Vec<Q>> = coarse.iter().map(|l| l.iter().map(|&i| at(i)).collect()).collect();
-        let remesh = crate::size::UniformSize(size * step as f64);
-        let soup = crate::quad::free_tri_mesh(&coarse_pts, &remesh, opts).map_err(|e| region_error(r, e))?;
-        let positions: Vec<[f64; 3]> = soup.nodes.iter().map(|&q| lift(q)).collect();
-        let tri_face = vec![0u32; soup.triangles.len()];
-        let input = ShellInput {
-            positions: &positions,
-            triangles: &soup.triangles,
-            tri_face: &tri_face,
-            weld_distance: 0.0,
-            analytic: &plane,
-            imprint_distance: 0.0,
-        };
-        let kind = if all_quad { ShellKind::Quad4 } else { ShellKind::QuadDominant };
-        let options = ShellOptions { size, kind, held, max_elements: opts.max_elements, ..ShellOptions::default() };
-        let m = shell_mesh(&input, &options).map_err(|e| region_error(r, e))?;
-        // The shell's points: the region's boundary nodes where they are exactly, else new.
-        let mut known: HashMap<[u64; 2], u32> = HashMap::new();
-        for &i in loops_ids.iter().flatten() {
-            known.insert(at(i).map(f64::to_bits), i);
-        }
-        let mut local: Vec<u32> = Vec::with_capacity(m.points.len());
-        for p in &m.points {
-            let q = [p[0], p[1]];
-            let id = match known.get(&q.map(f64::to_bits)) {
-                Some(&i) => i,
-                None => {
-                    nodes.push(q);
-                    u32::try_from(nodes.len() - 1).map_err(|_| Error::Limit("the section has too many nodes".into()))?
-                }
-            };
-            local.push(id);
+        let loops: Vec<Vec<Q>> = loops_ids.iter().map(|l| l.iter().map(|&i| at(i)).collect()).collect();
+        let m = shell_region(&loops, all_quad, opts).map_err(|e| region_error(r, e))?;
+        // The region's boundary nodes are its loops' ids; the rest are new.
+        let mut local: Vec<u32> = loops_ids.concat();
+        for q in m.nodes.iter().skip(local.len()) {
+            nodes.push(*q);
+            local.push(u32::try_from(nodes.len() - 1).map_err(|_| Error::Limit("the section has too many nodes".into()))?);
         }
         let map = |v: u32| local.get(v as usize).copied().unwrap_or(0);
         if let Some(slot) = region_quads.get_mut(r) {
             slot.extend(m.quads.iter().map(|q| q.map(map)));
         }
         if let Some(slot) = region_tris.get_mut(r) {
-            slot.extend(m.triangles.iter().map(|t| t.map(map)));
+            slot.extend(m.tris.iter().map(|t| t.map(map)));
         }
     }
     Ok(Section { nodes, quads: region_quads, tris: region_tris, schemes })
+}
+
+/// A planar region's mesh from [`shell_region`]: its nodes, the loops' points first in their
+/// order, then the inside; its quadrilaterals and triangles, counterclockwise.
+pub(crate) struct RegionMesh {
+    pub nodes: Vec<Q>,
+    pub quads: Vec<[u32; 4]>,
+    pub tris: Vec<[u32; 3]>,
+}
+
+/// The planar region inside `loops` (the outer one counterclockwise, the holes clockwise) meshed
+/// by the shell mesher ([`crate::shell`]) on the loops' points, held as given, its inside paved,
+/// mapped, submapped or O-gridded as the shell mesher plans it, at the loops' mean spacing. All
+/// quadrilaterals (`all_quad`: every loop's count even, each other point the midpoint the shell's
+/// split holds) or quad-dominant (quadrilaterals and triangles).
+pub(crate) fn shell_region(loops: &[Vec<Q>], all_quad: bool, opts: &QuadOptions) -> Result<RegionMesh> {
+    use crate::shell::{HeldEdge, ShellInput, ShellKind, ShellOptions, shell_mesh};
+    use crate::tet::geometry::AnalyticSurface;
+    let lift = |q: Q| [q[0], q[1], 0.0];
+    let plane = [Some(AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] })];
+    // The loops the shell meshes: every point, or every other one (the rest its midpoints).
+    let step = if all_quad { 2 } else { 1 };
+    if all_quad && loops.iter().any(|l| l.len() % 2 != 0) {
+        return Err(Error::Failed("an all-quadrilateral section needs even loops".into()));
+    }
+    let mut held: Vec<HeldEdge> = Vec::new();
+    let (mut spacing, mut edges) = (0.0, 0usize);
+    for l in loops {
+        let n = l.len();
+        for i in (0..n).step_by(step) {
+            let (Some(&a), Some(&b)) = (l.get(i), l.get((i + step) % n)) else { continue };
+            let mid = if all_quad { l.get((i + 1) % n).map(|&m| lift(m)) } else { None };
+            held.push(HeldEdge { ends: [lift(a), lift(b)], mid });
+        }
+        for i in 0..n {
+            let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
+            spacing += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+            edges += 1;
+        }
+    }
+    // The elements' size: the loops' spacing, which the interval assignment set.
+    let size = if edges > 0 { spacing / edges as f64 } else { 0.0 };
+    let coarse: Vec<Vec<Q>> = loops.iter().map(|l| l.iter().copied().step_by(step).collect()).collect();
+    let soup = crate::quad::free_tri_mesh(&coarse, &crate::size::UniformSize(size * step as f64), opts)?;
+    let positions: Vec<[f64; 3]> = soup.nodes.iter().map(|&q| lift(q)).collect();
+    let tri_face = vec![0u32; soup.triangles.len()];
+    let input = ShellInput {
+        positions: &positions,
+        triangles: &soup.triangles,
+        tri_face: &tri_face,
+        weld_distance: 0.0,
+        analytic: &plane,
+        imprint_distance: 0.0,
+    };
+    let kind = if all_quad { ShellKind::Quad4 } else { ShellKind::QuadDominant };
+    let m = shell_mesh(&input, &ShellOptions { size, kind, held, max_elements: opts.max_elements, ..ShellOptions::default() })?;
+    // The shell's points: the loops' points where they are exactly, else new after them.
+    let mut known: HashMap<[u64; 2], u32> = HashMap::new();
+    for (i, q) in loops.iter().flatten().enumerate() {
+        known.insert(q.map(f64::to_bits), u32::try_from(i).map_err(|_| Error::Limit("the region has too many points".into()))?);
+    }
+    let mut nodes: Vec<Q> = loops.concat();
+    let mut local: Vec<u32> = Vec::with_capacity(m.points.len());
+    for p in &m.points {
+        let q = [p[0], p[1]];
+        let id = match known.get(&q.map(f64::to_bits)) {
+            Some(&i) => i,
+            None => {
+                nodes.push(q);
+                u32::try_from(nodes.len() - 1).map_err(|_| Error::Limit("the region has too many nodes".into()))?
+            }
+        };
+        local.push(id);
+    }
+    let map = |v: u32| local.get(v as usize).copied().unwrap_or(0);
+    Ok(RegionMesh { nodes, quads: m.quads.iter().map(|q| q.map(map)).collect(), tris: m.triangles.iter().map(|t| t.map(map)).collect() })
 }
 
 /// The nodes of every curve on the counts `counts` (`place` as for [`shell_section`]), curve ends

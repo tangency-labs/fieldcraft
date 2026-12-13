@@ -390,15 +390,6 @@ impl<'a> Brep<'a> {
         pts
     }
 
-    /// The oriented edge's surface vertices.
-    pub(crate) fn edge_vertices(&self, e: usize, forward: bool) -> Vec<u32> {
-        let mut v = self.edges.get(e).map(|x| x.points.clone()).unwrap_or_default();
-        if !forward {
-            v.reverse();
-        }
-        v
-    }
-
     /// The vertices of face `f`'s triangles on edge `e`'s first segment that are not on the edge:
     /// one, or two for a seam (one on each side of it).
     pub(crate) fn third_vertices(&self, e: usize, f: usize) -> Vec<u32> {

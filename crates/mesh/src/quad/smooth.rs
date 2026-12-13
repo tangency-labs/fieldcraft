@@ -274,27 +274,6 @@ fn smooth_on(
     Ok((sweeps, false))
 }
 
-/// [`smooth`], then optimization-based smoothing (Freitag 1997's max–min objective) of the free
-/// irregular nodes (those not on four quadrilaterals) and the nodes next to them, whatever their
-/// score, for at most `sweeps` sweeps. Both passes' compass searches step along `axis` (a unit
-/// vector: the mesh's own frame, so a turned mesh is smoothed the same, turned). Returns the
-/// Laplacian pass's sweeps and whether both passes ran to completion within `sweeps`.
-pub(crate) fn smooth_max_min(nodes: &mut [[f64; 2]], quads: &[[u32; 4]], first_free: usize, sweeps: usize, axis: [f64; 2]) -> Result<(usize, bool)> {
-    let (neighbours, incident) = adjacency(nodes.len(), quads);
-    let limits = Limits { floor: POOR, project: UNCONSTRAINED };
-    let done = smooth_on(nodes, quads, first_free, sweeps, &neighbours, &incident, &limits, axis)?;
-    let mut focus: Vec<usize> = (first_free..nodes.len())
-        .filter(|&v| incident.get(v).len() != 4)
-        .flat_map(|v| std::iter::once(v).chain(neighbours.get(v).iter().map(|&u| u as usize)))
-        .filter(|&v| v >= first_free)
-        .collect();
-    focus.sort_unstable();
-    focus.dedup();
-    let limits = Limits { floor: f64::INFINITY, project: UNCONSTRAINED };
-    let polished = polish(nodes, quads, &focus, &neighbours, &incident, sweeps, &limits, axis)?;
-    Ok((done.0, done.1 && polished))
-}
-
 /// Edge neighbours and incident quadrilaterals of every node.
 fn adjacency(n: usize, quads: &[[u32; 4]]) -> (Csr, Csr) {
     let mut edges = Vec::with_capacity(8 * quads.len());

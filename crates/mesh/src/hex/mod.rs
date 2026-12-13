@@ -263,11 +263,12 @@ pub struct RevolveGrid {
 /// What a one-to-one sweep would make, before it is made ([`hex_sweep_preview`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SweepGrid {
-    /// The source's quad mesh on it: its nodes and quadrilaterals (indices into `nodes`).
+    /// The source's mesh on it: its nodes, quadrilaterals and triangles (indices into `nodes`).
     pub nodes: Vec<P>,
     pub quads: Vec<[u32; 4]>,
+    pub triangles: Vec<[u32; 3]>,
     pub layers: usize,
-    /// The hexahedra the mesh has: the source's quadrilaterals times the layers.
+    /// The elements the mesh has: the source's elements times the layers.
     pub hexes: usize,
     /// The centre of each layer's ring, source to target.
     pub path: Vec<P>,
