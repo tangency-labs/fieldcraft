@@ -812,6 +812,10 @@ pub struct ModelApp {
     host_view: Option<craft_embed::protocol::ViewState>,
     /// The host's perspective angle (radians), which the view takes instead of FieldCraft's own.
     pub(crate) host_fov: Option<f64>,
+    /// The look of the app FieldCraft runs inside (feature `look`), which FieldCraft takes as its
+    /// own: its colours over the kit's dark or light. `None` on its own, or before the host sends one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) host_look: Option<solidcraft_theme::Custom>,
     /// The workspace grid the host shows (feature `view`): none on its own, where FieldCraft
     /// draws no grid.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1012,6 +1016,8 @@ impl ModelApp {
             #[cfg(not(target_arch = "wasm32"))]
             host_view: None,
             host_fov: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            host_look: None,
             #[cfg(not(target_arch = "wasm32"))]
             host_grid: None,
             custom_titlebar: false,
@@ -3587,6 +3593,7 @@ impl ModelApp {
         #[cfg(not(target_arch = "wasm32"))]
         if self.embedded {
             self.take_host_tool_sets(ctx);
+            self.take_host_look(ctx);
             self.take_host_design(ctx);
             self.take_host_view(ctx);
             self.answer_host_saves(ctx);
@@ -4218,7 +4225,11 @@ impl ModelApp {
         if let Some(theme) = ctx.system_theme() {
             self.system_dark = theme == egui::Theme::Dark;
         }
-        let applied = theme::apply_appearance(ctx, &self.appearance, self.system_dark);
+        #[cfg(not(target_arch = "wasm32"))]
+        let host = self.host_look.as_ref();
+        #[cfg(target_arch = "wasm32")]
+        let host = None;
+        let applied = theme::apply_appearance_in(ctx, &self.appearance, self.system_dark, host);
         self.ui.dark = applied.dark;
         self.shown_dark = applied.dark;
         #[cfg(not(target_arch = "wasm32"))]

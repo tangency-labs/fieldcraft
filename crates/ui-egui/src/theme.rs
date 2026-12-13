@@ -826,6 +826,23 @@ fn own_theme(ctx: &egui::Context, settings: &AppearanceSettings, system_dark: bo
     AppliedAppearance { dark, restyled }
 }
 
+/// The host's look put into effect as [`own_theme`] puts FieldCraft's in: its tokens as the kit's
+/// palette, dark or light as it is, and no colour vision mode of FieldCraft's on top (the host's is
+/// in its colours already).
+fn host_theme(ctx: &egui::Context, settings: &AppearanceSettings, host: &kit_theme::Custom) -> AppliedAppearance {
+    let dark = host.dark;
+    let changed = kit_theme::set_custom(Some(*host));
+    let restyled = changed || kit_theme::is_dark() != dark || kit_theme::vision() != kit_theme::ColorVision::Off;
+    if restyled {
+        kit_theme::set_dark(dark);
+        kit_theme::set_vision(kit_theme::ColorVision::Off);
+        kit_theme::apply(ctx);
+    }
+    sync_window(ctx, settings, dark);
+    apply_ui_scale(ctx, settings.ui_scale);
+    AppliedAppearance { dark, restyled }
+}
+
 /// Put the Appearance page's `settings` into effect on `ctx`, once a frame, the operating system
 /// being dark (`system_dark`) or light. A built-in theme file (SolidCraft's look) goes through the
 /// kit's [`themes::apply_appearance`]; Light and Dark are FieldCraft's own ([`kit`]: SolidCraft's
@@ -837,16 +854,31 @@ fn own_theme(ctx: &egui::Context, settings: &AppearanceSettings, system_dark: bo
 /// selection) keep theirs in every mode. `restyled` says the visuals were set again on `ctx` this
 /// frame: when the state changed, or `ctx` was styled with another (a reused offscreen context).
 pub fn apply_appearance(ctx: &egui::Context, settings: &AppearanceSettings, system_dark: bool) -> AppliedAppearance {
+    apply_appearance_in(ctx, settings, system_dark, None)
+}
+
+/// [`apply_appearance`] inside another app that gives FieldCraft its look (`host`, craft-embed
+/// feature `look`: the host's kit tokens as it resolved them, its colour vision mode in them): that
+/// look takes the place of the Appearance page's theme and colour vision, as a theme file's would,
+/// and FieldCraft's own colours keep theirs. The interface scale and the window are still the
+/// page's.
+pub fn apply_appearance_in(
+    ctx: &egui::Context,
+    settings: &AppearanceSettings,
+    system_dark: bool,
+    host: Option<&kit_theme::Custom>,
+) -> AppliedAppearance {
     install_look();
     let settings = known(settings);
-    let file = themes::theme_file_in_effect(&settings, &[], None, system_dark);
-    let applied = match file {
-        Some(_) => themes::apply_appearance(ctx, &settings, &[], None, system_dark, |_| BTreeMap::new()),
-        None => own_theme(ctx, &settings, system_dark),
+    let file = themes::theme_file_in_effect(&settings, &[], None, system_dark).filter(|_| host.is_none());
+    let applied = match (host, file) {
+        (Some(host), _) => host_theme(ctx, &settings, host),
+        (None, Some(_)) => themes::apply_appearance(ctx, &settings, &[], None, system_dark, |_| BTreeMap::new()),
+        (None, None) => own_theme(ctx, &settings, system_dark),
     };
     let dark = applied.dark;
     let icons = kit_icons::set_theme_palette(theme_icons(dark, file));
-    let themed = file.is_some() || settings.color_vision != kit_theme::ColorVision::Off;
+    let themed = host.is_some() || file.is_some() || settings.color_vision != kit_theme::ColorVision::Off;
     let live = themed.then(|| (dark, Tokens::own(dark).with_theme(&kit_theme::Tokens::get())));
     let live_changed = set_live(live);
     let stale = ctx.data(|d| d.get_temp::<Styled>(styled_id())) != Some(Styled::now(dark));

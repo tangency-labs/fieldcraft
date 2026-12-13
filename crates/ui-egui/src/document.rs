@@ -151,6 +151,9 @@ impl ModelApp {
             #[cfg(not(target_arch = "wasm32"))]
             host_view: _,
             host_fov: _,
+            // The host's look outlives the document.
+            #[cfg(not(target_arch = "wasm32"))]
+            host_look: _,
             #[cfg(not(target_arch = "wasm32"))]
             host_grid: _,
             custom_titlebar: _,
