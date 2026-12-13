@@ -285,9 +285,18 @@ const PHASE_CHANGE: Field = group(
 )
 .help("Melting and freezing: the latent heat released between the liquidus and the solidus. Needs a specific heat.");
 
+const STRENGTH_FIELDS: &[Field] = &[
+    positive("yield", "Yield strength", D::Stress).help("Initial yield strength used for the von Mises factor of safety.").req(),
+    positive("ultimate", "Ultimate tensile strength", D::Stress).help("Optional ultimate tensile strength."),
+];
+
+pub const MATERIAL_STRENGTH: &[Field] =
+    &[reference("name", "Material", C::Material).help("The material to change.").req(), STRENGTH_FIELDS[0], STRENGTH_FIELDS[1]];
+
 pub const MATERIAL: &[Field] = &[
     NAME,
     ELASTIC,
+    group("strength", "Strength", STRENGTH_FIELDS).help("Explicit strengths for post-processing; separate from constitutive plasticity."),
     positive("density", "Density", D::Density)
         .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³."),
     PLASTIC,
@@ -3946,6 +3955,7 @@ pub const DEFORMED: &[Field] = &[
 /// The fields a contour shows (every one of results::Field::ALL, a test checks), then "none".
 const CONTOUR_FIELDS: &[(&str, &str)] = &[
     ("von_mises", "Von Mises stress"),
+    ("safety_factor", "Factor of safety (von Mises)"),
     ("displacement", "Displacement"),
     ("displacement_x", "Displacement X"),
     ("displacement_y", "Displacement Y"),

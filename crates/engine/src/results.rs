@@ -399,6 +399,7 @@ pub enum Field {
     /// Gauge pressure (per cell, fluid steps).
     Pressure,
     VonMises,
+    SafetyFactor,
     MaxPrincipal,
     MidPrincipal,
     MinPrincipal,
@@ -435,7 +436,7 @@ pub enum Field {
 }
 
 impl Field {
-    pub const ALL: [Field; 47] = [
+    pub const ALL: [Field; 48] = [
         Field::Displacement,
         Field::DisplacementX,
         Field::DisplacementY,
@@ -447,6 +448,7 @@ impl Field {
         Field::Vorticity,
         Field::Pressure,
         Field::VonMises,
+        Field::SafetyFactor,
         Field::MaxPrincipal,
         Field::MidPrincipal,
         Field::MinPrincipal,
@@ -499,6 +501,7 @@ impl Field {
             Field::Vorticity => "vorticity",
             Field::Pressure => "pressure",
             Field::VonMises => "von_mises",
+            Field::SafetyFactor => "safety_factor",
             Field::MaxPrincipal => "max_principal",
             Field::MidPrincipal => "mid_principal",
             Field::MinPrincipal => "min_principal",
@@ -535,6 +538,7 @@ impl Field {
             Field::Vorticity => "Vorticity",
             Field::Pressure => "Pressure (gauge)",
             Field::VonMises => "Von Mises stress",
+            Field::SafetyFactor => "Factor of safety (von Mises)",
             Field::MaxPrincipal => "Max. principal stress",
             Field::MidPrincipal => "Mid. principal stress",
             Field::MinPrincipal => "Min. principal stress",
@@ -571,7 +575,7 @@ impl Field {
             Field::HeatFlux | Field::WallHeatFlux => Quantity::HeatFlux,
             // A status code; a cavity mode's field, normalised; magnetostatic A_z and B in SI
             // (the units system has no current dimension).
-            Field::ContactStatus | Field::Electric(_) | Field::Magnetic(_) => return None,
+            Field::ContactStatus | Field::SafetyFactor | Field::Electric(_) | Field::Magnetic(_) => return None,
             Field::Harmonic(h) => h.quantity(),
             Field::ContactPressure
             | Field::ContactShear
@@ -608,6 +612,9 @@ impl Field {
         // A cavity mode's field has no scale of its own: its largest |E| is 1.
         if matches!(self, Field::Electric(_)) {
             return format!("{} (normalised)", self.label());
+        }
+        if self == Field::SafetyFactor && matches!(r.kind(), Kind::Static(s) if s.nonlinear.is_some()) {
+            return "Factor of safety (von Mises, initial yield)".into();
         }
         with_unit(self.label(), self.unit(r, display).as_deref())
     }
@@ -747,6 +754,7 @@ impl Field {
             .into_iter()
             .filter(move |f| match f {
                 Field::Velocity => velocity,
+                Field::SafetyFactor => matches!(r.kind(), Kind::Static(s) if !s.stress.is_empty()) && r.grid().is_none(),
                 Field::Pressure => false,
                 f if f.is_finite_volume() => false,
                 Field::WallHeatFlux => false,
@@ -1154,6 +1162,12 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
             _ => Err(unavailable()),
         },
         Field::VonMises => each(&fieldcraft_fem::von_mises),
+        Field::SafetyFactor => {
+            if !matches!(r.kind(), Kind::Static(_)) || r.grid().is_some() {
+                return Err(unavailable());
+            }
+            safety_factors(model, r.nodes(), &stresses()?)
+        }
         Field::MaxPrincipal => principal(0),
         Field::MidPrincipal => principal(1),
         Field::MinPrincipal => principal(2),
@@ -1164,6 +1178,39 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
         Field::StressXz => each(&|t| t[4]),
         Field::StressYz => each(&|t| t[5]),
     }
+}
+
+/// Distortion-energy yield criterion (von Mises, 1913; Shigley, Mechanical Engineering
+/// Design, failures resulting from static loading). At a shared node, use the least
+/// yield strength of its incident elements with the same averaged nodal stress.
+fn safety_factors(model: &Model, nodes: &[u32], stress: &[[f64; 6]]) -> Result<Vec<f64>> {
+    if nodes.len() != stress.len() || stress.is_empty() {
+        return Err(EngineError::Params("factor of safety requires saved nodal stresses".into()));
+    }
+    let mut yields = vec![f64::NAN; nodes.len()];
+    let mut missing = std::collections::BTreeSet::new();
+    for section in model.sections().values() {
+        let set = model.resolve_set(&section.set)?;
+        let strength = model.material(&section.material).and_then(|m| m.strength);
+        for label in set.elements {
+            let Some(element) = model.element(label) else { continue };
+            for node in &element.nodes {
+                let Some(yield_at_node) = nodes.binary_search(node).ok().and_then(|i| yields.get_mut(i)) else { continue };
+                if let Some(strength) = strength {
+                    *yield_at_node = yield_at_node.min(strength.yield_strength);
+                } else {
+                    missing.insert(section.material.as_str());
+                }
+            }
+        }
+    }
+    if !missing.is_empty() {
+        return Err(EngineError::Params(format!(
+            "factor of safety requires yield strength for materials: {}",
+            missing.into_iter().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    Ok(yields.into_iter().zip(stress).map(|(y, t)| y / fieldcraft_fem::von_mises(t)).collect())
 }
 
 /// A contact field at every node of a static result (`nodes`, from `contacts`, the final state's
@@ -1239,6 +1286,44 @@ pub fn range(labels: &[u32], values: &[f64]) -> Option<((u32, f64), (u32, f64))>
     out
 }
 
+/// True extrema of a safety-factor field, including an infinite factor at zero stress.
+pub fn safety_factor_extrema(labels: &[u32], values: &[f64]) -> Option<((u32, f64), (u32, f64))> {
+    let finite = range(labels, values);
+    let infinite = labels.iter().zip(values).find(|(_, v)| **v == f64::INFINITY).map(|(&node, _)| (node, f64::INFINITY));
+    match (finite, infinite) {
+        (Some((lo, _)), Some(hi)) => Some((lo, hi)),
+        (Some(bounds), None) => Some(bounds),
+        (None, Some(hi)) => Some((hi, hi)),
+        (None, None) => None,
+    }
+}
+
+/// Finite colour-scale bounds for safety factors, with a dimensionless fallback for an
+/// entirely unloaded mesh. Infinite factors remain infinite in reports.
+pub fn safety_factor_plot_range(labels: &[u32], values: &[f64]) -> Option<((u32, f64), (u32, f64))> {
+    let infinite = labels.iter().zip(values).find(|(_, v)| **v == f64::INFINITY);
+    match (range(labels, values), infinite) {
+        (Some((min, max)), Some(_)) if min.1 == max.1 => Some(((min.0, 0.0), (max.0, if max.1 > 0.0 { max.1 } else { 1.0 }))),
+        (Some(bounds), _) => Some(bounds),
+        (None, Some((&node, _))) => Some(((node, 0.0), (node, 1.0))),
+        (None, None) => None,
+    }
+}
+
+/// Infinite factors occupy the over band. Replace infinity only in the geometry passed to
+/// the linear band interpolator, so its arithmetic stays finite.
+pub fn safety_factor_plot_values(values: &mut [f64], bands: &mut fieldcraft_render::contour::Bands) {
+    if values.contains(&f64::INFINITY) {
+        bands.over = true;
+        let over = bands.max.next_up();
+        for value in values {
+            if *value == f64::INFINITY {
+                *value = over;
+            }
+        }
+    }
+}
+
 /// The principal values of a stress (xx, yy, zz, xy, xz, yz), largest first.
 pub fn principal(t: &[f64; 6]) -> [f64; 3] {
     fieldcraft_fem::principal(t)
@@ -1268,12 +1353,20 @@ impl Session {
         if let Some(f) = v.contour
             && !matches!(r.kind(), Kind::Fluid(_))
         {
-            match field_values(&self.model, r, f, v.pick()) {
+            let values = if f == Field::SafetyFactor && !current {
+                Err(EngineError::Params("factor of safety requires a current static result; solve again".into()))
+            } else {
+                field_values(&self.model, r, f, v.pick())
+            };
+            match values {
                 Ok(values) => {
-                    let ends = range(r.nodes(), &values).map(|((ln, lv), (hn, hv))| {
-                        json!({"min": {"node": ln, "value": f.shown(r, lv, display)}, "max": {"node": hn, "value": f.shown(r, hv, display)}})
-                    });
-                    out["contour"] = json!({"field": f, "label": f.label(), "unit": f.unit(r, display), "range": ends});
+                    let extrema = if f == Field::SafetyFactor { safety_factor_extrema(r.nodes(), &values) } else { range(r.nodes(), &values) };
+                    let endpoint = |(node, value): (u32, f64)| {
+                        let value = if value == f64::INFINITY { json!("infinity") } else { json!(f.shown(r, value, display)) };
+                        json!({"node": node, "value": value})
+                    };
+                    let ends = extrema.map(|(lo, hi)| json!({"min": endpoint(lo), "max": endpoint(hi)}));
+                    out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label().into() }, "unit": f.unit(r, display), "range": ends});
                     if let Kind::FluidFv(fv) = r.kind()
                         && let Some((multiple, bound)) = saved_vorticity(&self.model, fv)
                         && f == Field::Vorticity
@@ -1506,6 +1599,64 @@ pub fn view_json(v: &ResultsView, r: Option<&StepResult>, display: &DisplaySyste
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn factor_of_safety_infinity_is_not_a_finite_marker() {
+        let labels = [1, 2, 3];
+        let mut values = [2.0, f64::INFINITY, f64::NAN];
+        assert_eq!(safety_factor_extrema(&labels, &values), Some(((1, 2.0), (2, f64::INFINITY))));
+        let (lo, hi) = safety_factor_plot_range(&labels, &values).unwrap();
+        let mut bands = fieldcraft_render::contour::Bands::clamped(lo.1, hi.1, Some(0.0), Some(4.0), 8);
+        safety_factor_plot_values(&mut values, &mut bands);
+        assert!(bands.over);
+        assert_eq!(bands.band(values[1]), Some(bands.count));
+        assert!(values[2].is_nan());
+        assert_eq!(safety_factor_extrema(&[10], &[f64::INFINITY]), Some(((10, f64::INFINITY), (10, f64::INFINITY))));
+        assert!(safety_factor_plot_range(&[10], &[f64::INFINITY]).is_some());
+    }
+
+    #[test]
+    fn factor_of_safety_uses_weakest_incident_material() {
+        use fieldcraft_model::{Elastic, ElementKind, Material, Section, SectionKind, Set, Strength};
+        let mut model = Model::default();
+        for (i, xyz) in [[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]].into_iter().enumerate() {
+            model.set_node(i as u32 + 1, xyz).unwrap();
+        }
+        for (name, labels, yield_strength) in [("Strong", vec![1, 2], 400e6), ("Weak", vec![2, 3], 200e6)] {
+            let element = labels[0];
+            model.set_element(element, ElementKind::Rod2, labels).unwrap();
+            model.add_set(name, Set { elements: vec![element], ..Set::default() }).unwrap();
+            model
+                .add_material(
+                    name,
+                    Material {
+                        elastic: Some(Elastic::Isotropic { young: 200e9, poisson: 0.3 }),
+                        strength: Some(Strength { yield_strength, ultimate: None }),
+                        ..Material::default()
+                    },
+                )
+                .unwrap();
+            model
+                .add_section(
+                    name,
+                    Section {
+                        set: name.into(),
+                        material: name.into(),
+                        kind: SectionKind::Rod { area: 1.0 },
+                        formulation: Default::default(),
+                        reference_point: None,
+                    },
+                )
+                .unwrap();
+        }
+        let stress = [[100e6, 0., 0., 0., 0., 0.], [100e6, 0., 0., 0., 0., 0.], [0.; 6]];
+        let factors = safety_factors(&model, &[1, 2, 3], &stress).unwrap();
+        assert_eq!(factors, vec![4.0, 2.0, f64::INFINITY]);
+        let mut weak = model.material("Weak").unwrap().clone();
+        weak.strength = None;
+        model.replace_material("Weak", weak).unwrap();
+        assert!(safety_factors(&model, &[1, 2, 3], &stress).unwrap_err().to_string().contains("Weak"));
+    }
+
     use super::*;
     use crate::cmd::solve::tests::cantilever;
     use serde_json::json;

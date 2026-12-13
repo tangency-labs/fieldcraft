@@ -706,6 +706,9 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     }
     let mut scene = model_scene(s, &drawn, p);
     let contour = view.contour.and_then(|field| {
+        if field == crate::results::Field::SafetyFactor && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
+            return None;
+        }
         let mut values = field_values(&s.model, result, field, pick).ok()?;
         // The range (and the bands) follow what is drawn: the points of a grid result's hidden
         // body have no value.
@@ -714,12 +717,24 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
                 *v = f64::NAN;
             }
         }
-        let (min, max) = range(nodes, &values)?;
+        let (min, max) = if field == crate::results::Field::SafetyFactor {
+            crate::results::safety_factor_plot_range(nodes, &values)?
+        } else {
+            range(nodes, &values)?
+        };
         Some((field, min, max, values))
     });
-    if let Some((field, min, max, values)) = contour {
-        shown.contour = Some((field.id().to_string(), min, max));
-        let bands = view.bands(min.1, max.1);
+    if let Some((field, min, max, mut values)) = contour {
+        let extrema = if field == crate::results::Field::SafetyFactor {
+            crate::results::safety_factor_extrema(nodes, &values).unwrap_or((min, max))
+        } else {
+            (min, max)
+        };
+        shown.contour = Some((field.id().to_string(), extrema.0, extrema.1));
+        let mut bands = view.bands(min.1, max.1);
+        if field == crate::results::Field::SafetyFactor {
+            crate::results::safety_factor_plot_values(&mut values, &mut bands);
+        }
         let at = |label: u32| nodes.binary_search(&label).ok().and_then(|i| values.get(i).copied()).unwrap_or(f64::NAN);
         let color = |band: Option<u32>| band.map_or(p.no_result, |k| bands_color(&p.contour, p.contour_over, &bands, k));
         scene.tris.clear();

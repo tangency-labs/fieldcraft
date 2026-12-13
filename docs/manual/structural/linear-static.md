@@ -130,6 +130,26 @@ its normal points to). The von Mises stress is that of the averaged tensor.
 
 ![The linear static pipeline](../../media/manual/linear-static-1.svg)
 
+## Factor of safety
+
+For a solved static mesh, the dimensionless yield safety factor is the explicitly supplied
+material yield strength divided by the recovered nodal von Mises stress. At a node shared by
+different materials, the smallest incident yield strength is used with that averaged stress.
+A zero stress gives an infinite factor. The report includes the minimum factor and node label;
+an infinite maximum is reported as "infinity" and drawn above the finite legend range.
+
+```json
+{"command": "results.contour", "params": {"step": "Load", "field": "safety_factor", "range": {"max": 10}}}
+```
+
+Assign yield strengths using `model.material.strength` before solving; missing strengths are
+reported by material name. Stale results must be solved again. Nonlinear static frames retaining
+stress use the initial specified yield strength, not the current hardening stress. A linear
+static deformation animation keeps the safety factor of the solved load unchanged. This is a
+von Mises yield check for ductile materials, not a failure, fatigue, buckling, or ultimate-load
+prediction. The factor reflects nodal stress averaging and is sensitive to mesh and stress
+recovery; it is not a design certification.
+
 ## Algorithm
 
 1. **Select and check.** The step named, or the only static or coupled step. A model with

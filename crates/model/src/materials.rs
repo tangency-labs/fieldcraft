@@ -643,12 +643,41 @@ impl Electromagnetic {
     }
 }
 
+/// Explicit material strengths for post-processing, in the model's stress units.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Strength {
+    #[serde(rename = "yield")]
+    pub yield_strength: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultimate: Option<f64>,
+}
+
+impl Strength {
+    pub fn validate(&self) -> Result<()> {
+        positive("yield strength", self.yield_strength)?;
+        if !(self.yield_strength * self.yield_strength).is_finite() {
+            return Err(Error::Invalid("yield strength is too large to square in stress calculations".into()));
+        }
+        if let Some(ultimate) = self.ultimate {
+            positive("ultimate strength", ultimate)?;
+            if !(ultimate * ultimate).is_finite() {
+                return Err(Error::Invalid("ultimate strength is too large to square in stress calculations".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A material.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Material {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elastic: Option<Elastic>,
+    /// Explicit strengths; not inferred from elasticity, plasticity or a library entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<Strength>,
     /// Relative permittivity and permeability, for electromagnetic steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub electromagnetic: Option<Electromagnetic>,
@@ -698,6 +727,9 @@ impl Material {
                 "a material needs elastic constants, a density, fluid behaviour, thermal properties, PVT behaviour or electromagnetic properties"
                     .into(),
             ));
+        }
+        if let Some(strength) = &self.strength {
+            strength.validate()?;
         }
         if let Some(em) = &self.electromagnetic {
             em.validate()?;
@@ -852,6 +884,22 @@ mod tests {
         for (e, m) in [(1.0, 5e-324), (1e300, 1.0), (1.0, 0.0), (f64::NAN, 1.0), (1.0, 1e9), (1e-9, 1.0)] {
             assert!(matches!(em(e, m), Err(Error::Invalid(_))), "{e} {m}");
         }
+    }
+
+    #[test]
+    fn explicit_strength_is_optional_and_validated() {
+        let mut material = iso(2.1e11, 0.3);
+        assert!(material.strength.is_none());
+        assert!(material.validate().is_ok());
+        for yield_strength in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+            material.strength = Some(Strength { yield_strength, ultimate: None });
+            assert!(material.validate().is_err());
+        }
+        material.strength = Some(Strength { yield_strength: 235e6, ultimate: Some(360e6) });
+        assert!(material.validate().is_ok());
+        let json = serde_json::to_value(&material).unwrap();
+        assert_eq!(json["strength"]["yield"], 235e6);
+        assert_eq!(serde_json::from_value::<Material>(json).unwrap(), material);
     }
 
     #[test]
