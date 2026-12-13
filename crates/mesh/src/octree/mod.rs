@@ -430,14 +430,16 @@ fn levels_below(h: f64, edge: f64) -> Option<u8> {
 }
 
 /// Choose the grid before building it. An octree's cell sizes are the root size divided by
-/// powers of 3, so the cells across the thinnest wall come out up to 3 times smaller than the
-/// wall needs, and the cells along every wall are counted in cubes of that. The root cells at
-/// the requested size, with the walls refined as deep as they need, come first; when that does
-/// not fit the levels or cells allowed, the root cells are shrunk (by less than 3 times) so that
-/// one level fewer reaches exactly the size the walls need, which puts far fewer cells along
-/// them. When neither fits, meshing fails here, before anything is built, naming the wall, the
-/// levels and the cells each would take. Rebuilds after a failure refine within the levels the
-/// plan reached, and at least one level below [`OctreeOptions::curvature_levels`].
+/// powers of 3, so with the root cells at the requested size the cells across the thinnest wall
+/// come out up to 3 times smaller than the wall needs, and the cells along every wall are counted
+/// in cubes of that. Two roots are planned: the requested size, with the walls refined as deep as
+/// they need, and (when that overshoots the wall size) a root shrunk by less than 3 times so that
+/// one level fewer reaches exactly the size the walls need. Of those that fit the levels and
+/// cells allowed, the one whose conforming hexahedra hold the fewest elements is kept (the
+/// requested size on a tie); choosing by that count is FieldCraft's own. When neither fits,
+/// meshing fails here, before anything is built, naming the wall, the levels and the cells each
+/// would take. Rebuilds after a failure refine within the levels the plan reached, and at least
+/// one level below [`OctreeOptions::curvature_levels`].
 fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOptions, thickness: &'a [f64]) -> Result<Context<'a>> {
     let frame = choose_frame(g);
     let (lo, hi) = frame_box(g, &frame);
@@ -468,9 +470,11 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
     let needs = Needs::of(g, thickness, options);
     let deep = levels_below(h, needs.edge);
     let mut anchors: Vec<(f64, Option<u8>)> = vec![(h, deep)];
-    if let Some(d) = deep.filter(|&d| d >= 1) {
+    // The shrunk root only when the requested one overshoots the wall size.
+    if let Some(d) = deep.filter(|&d| d >= 1 && h / 3f64.powi(i32::from(d)) < needs.edge * (1.0 - ROUND_OFF)) {
         anchors.push((needs.edge * 3f64.powi(i32::from(d) - 1), Some(d - 1)));
     }
+    // The fewest elements so far, and its plan.
     let mut best: Option<(usize, Context<'a>)> = None;
     let mut refused: Vec<Message> = Vec::new();
     for (root, levels) in anchors {
@@ -485,7 +489,6 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
                 let mut closed = tree.clone();
                 match closed.close(CLOSURE_ROUNDS, &|k| ctx.outside(k)) {
                     Ok(()) => {
-                        let n = closed.leaf_count();
                         // Rebuilds refine within the levels the plan reached, and one level
                         // below the curvature levels.
                         let deepest = closed.level_counts().iter().rposition(|&c| c > 0).and_then(|l| u8::try_from(l).ok()).unwrap_or(0);
@@ -493,11 +496,14 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
                         let mut tree = tree;
                         tree.set_depth(depth)?;
                         closed.set_depth(depth)?;
+                        let elements = closed.mesh(&|k| ctx.outside(k))?.hexes.len();
+                        if best.as_ref().is_some_and(|(fewest, _)| *fewest <= elements) {
+                            continue;
+                        }
                         *ctx.refined_cells.borrow_mut() = tree.level_counts();
                         *ctx.refined.borrow_mut() = Some(tree);
                         *ctx.closed.borrow_mut() = Some(closed);
-                        best = Some((n, ctx));
-                        break;
+                        best = Some((elements, ctx));
                     }
                     Err(e) if e.is_limit() => {
                         refused.push(message![

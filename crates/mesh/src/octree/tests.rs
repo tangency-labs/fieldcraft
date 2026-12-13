@@ -166,6 +166,31 @@ fn the_root_shrinks_when_the_requested_size_would_need_too_many_cells() {
     assert_eq!(m.report.levels, 2);
 }
 
+/// The elements of the closed grid with root cells of edge `root` (the plan's steps, one root).
+fn elements_at(s: &BoundarySurface, field: &dyn SizeField, root: f64) -> usize {
+    let o = OctreeOptions::default();
+    let g = Geometry::new(s, o.sharp_angle, o.blade_angle).unwrap();
+    let thickness = triangle_thickness(&g, field);
+    let needs = Needs::of(&g, &thickness, &o);
+    let frame = choose_frame(&g);
+    let ctx = Context::new(&g, field, &o, &thickness, frame, root, frame_box(&g, &frame), needs).unwrap();
+    let Refined::Within(mut tree) = ctx.refine(o.max_elements).unwrap() else { panic!("root {root} passes the cap") };
+    tree.close(CLOSURE_ROUNDS, &|k| ctx.outside(k)).unwrap();
+    tree.mesh(&|k| ctx.outside(k)).unwrap().hexes.len()
+}
+
+/// A 1 mm slab at a size of 4 (cells of 0.148 at its wall) plans the root of 3, whose cells
+/// reach the wall's 1/3 one level sooner and hold fewer elements.
+#[test]
+fn the_plan_keeps_the_root_with_the_fewest_elements() {
+    let s = box_surface([0.0; 3], [12.0, 9.0, 1.0]);
+    let e = octree_estimate(&s, None, &UniformSize(4.0), &OctreeOptions::default()).unwrap();
+    assert!((e.root_size - 3.0).abs() < 1e-12, "{e:?}");
+    assert_eq!(e.levels, 2, "{e:?}");
+    assert_eq!(e.elements, elements_at(&s, &UniformSize(4.0), 3.0), "{e:?}");
+    assert!(e.elements < elements_at(&s, &UniformSize(4.0), 4.0), "{e:?}");
+}
+
 #[test]
 fn hostile_options_are_errors() {
     let s = box_surface([0.0; 3], [12.0, 9.0, 1.0]);
