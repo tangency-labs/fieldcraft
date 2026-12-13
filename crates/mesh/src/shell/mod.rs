@@ -92,6 +92,10 @@ const MAX_SUBPASSES: usize = 64;
 /// sweep of each per pass).
 const COLLAPSE_SUBPASSES: usize = 8;
 const FLIP_SUBPASSES: usize = 4;
+/// The fraction of its target length below which the remesher collapses an edge (Botsch and
+/// Kobbelt's 4/5): a curve whose edges a grid would make shorter than this is pulled off its
+/// length field.
+const COLLAPSE_BELOW: f64 = 0.8;
 /// Sub-passes of the closing Delaunay flips.
 const DELAUNAY_SUBPASSES: usize = 16;
 /// The largest turn (degrees) of a triangle's normal, against the triangle it replaces, that an
@@ -591,6 +595,13 @@ impl Work<'_> {
         self.lengths.size(mid(self.pt(a), self.pt(b))).min(self.size)
     }
 
+    /// The most edges chain `nodes` may be split into before any is shorter than
+    /// [`COLLAPSE_BELOW`] of its target length.
+    fn most_edges(&self, nodes: &[u32]) -> usize {
+        let room: f64 = nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1])) / (COLLAPSE_BELOW * self.edge_length(w[0], w[1]))).sum();
+        room.floor() as usize
+    }
+
     /// Twice this is the least area a triangle may keep.
     fn min_area(&self) -> f64 {
         MIN_AREA * self.size * self.size
@@ -920,7 +931,7 @@ impl Work<'_> {
                 .into_iter()
                 .filter_map(|(a, b, r)| {
                     let l = dist(self.pt(a), self.pt(b));
-                    let short = 0.8 * self.edge_length(a, b);
+                    let short = COLLAPSE_BELOW * self.edge_length(a, b);
                     (l < short).then_some((l, a, b, r))
                 })
                 .collect();

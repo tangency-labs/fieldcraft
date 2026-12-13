@@ -614,6 +614,48 @@ fn a_split_beside_a_curved_edge_keeps_its_quadrilaterals_in_order() {
     assert!((wc + wm - 0.25).abs() < 1e-12);
 }
 
+/// A four-sided plate beside a fine fillet keeps its far, free edge at the size: the fillet's
+/// count would split it far below its length field, so the plate is not a grid that carries it.
+#[test]
+fn a_fine_side_does_not_carry_its_count_across_a_grid() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [40.0, 0.0, 0.0], [0.0, 10.0, 0.0], 20, 5, 0);
+    // A quarter round of radius 1 along x below the plate's edge y = 0, tangent to it.
+    let base = s.positions.len() as u32;
+    let (n, m) = (20usize, 6usize);
+    for j in 0..=m {
+        let t = std::f64::consts::FRAC_PI_2 * j as f64 / m as f64;
+        for i in 0..=n {
+            s.positions.push([40.0 * i as f64 / n as f64, -t.sin(), t.cos() - 1.0]);
+        }
+    }
+    let id = |i: usize, j: usize| base + (j * (n + 1) + i) as u32;
+    for j in 0..m {
+        for i in 0..n {
+            s.triangles.push([id(i, j), id(i + 1, j + 1), id(i + 1, j)]);
+            s.triangles.push([id(i, j), id(i, j + 1), id(i + 1, j + 1)]);
+            s.tri_face.extend([1, 1]);
+        }
+    }
+    let round = AnalyticSurface::Cylinder { origin: [0.0, 0.0, -1.0], axis: [1.0, 0.0, 0.0], radius: 1.0 };
+    let plane = AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] };
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[Some(plane), Some(round)],
+        imprint_distance: 1e-6,
+    };
+    let size = 2.0;
+    let m = shell_mesh(&input, &ShellOptions { size, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
+    // The free edge's remesh edges are at most 1/(4/5) of the remesh length (twice the size)
+    // each way; the quadrilaterals halve them.
+    let most = 2 * (40.0 / (COLLAPSE_BELOW * 2.0 * size)).floor() as usize + 1;
+    let far = m.points.iter().filter(|p| (p[1] - 10.0).abs() < 1e-9 && p[2].abs() < 1e-9).count();
+    assert!(far <= most, "{far} nodes on the free edge, at most {most}");
+}
+
 /// The all-quad mesh of `s` at `size`.
 fn quads_of(s: &Soup, size: f64) -> ShellMesh {
     let input = ShellInput {
