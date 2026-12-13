@@ -576,6 +576,31 @@ fn the_length_grows_away_from_a_curved_face() {
     }
 }
 
+/// A triangle beside a coarse arc whose midpoint goes onto the arc splits into quadrilaterals
+/// that all turn left (p9's bolt-hole rim folded with the corners' mean as the centre).
+#[test]
+fn a_split_beside_a_curved_edge_keeps_its_quadrilaterals_in_order() {
+    let (a, b, c) = ([110.415, 5.115, 0.0], [108.087, 3.730, 0.0], [105.727, 7.529, 0.0]);
+    // The arc's midpoint of c–a, on the rim of radius 5 about (110, 10).
+    let ca = [107.789, 5.609, 0.0];
+    let (ab, bc) = (mid(a, b), mid(b, c));
+    let n = [0.0, 0.0, -1.0];
+    let (wc, wm) = super::quad::centre_weights(3).unwrap();
+    let z = add(scale(add(add(a, b), c), wc), scale(add(add(ab, bc), ca), wm));
+    for q in [[a, ab, z, ca], [b, bc, z, ab], [c, ca, z, bc]] {
+        for i in 0..4 {
+            let turn = crate::predicates::corner_turn_sign(q[(i + 3) % 4], q[i], q[(i + 1) % 4], n).unwrap();
+            assert_eq!(turn, crate::predicates::Sign::Positive, "{q:?} at {i}");
+        }
+    }
+    // The chords' midpoints give the corners' mean, for triangles and quadrilaterals.
+    let mean = scale(add(add(a, b), c), 1.0 / 3.0);
+    let chord = add(scale(add(add(a, b), c), wc), scale(add(add(ab, bc), mid(c, a)), wm));
+    assert!(dist(chord, mean) < 1e-12);
+    let (wc, wm) = super::quad::centre_weights(4).unwrap();
+    assert!((wc + wm - 0.25).abs() < 1e-12);
+}
+
 /// The all-quad mesh of `s` at `size`.
 fn quads_of(s: &Soup, size: f64) -> ShellMesh {
     let input = ShellInput {
