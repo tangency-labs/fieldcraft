@@ -1,5 +1,5 @@
 //! What a command did, as one plain sentence that leads with its result ("320 hex8 elements,
-//! quality 1.00", "Closed: 0 open edges", "Wrote 1 body to part.step (9 KB)"), drawn from the
+//! min scaled Jacobian 1.00", "Closed: 0 open edges", "Wrote 1 body to part.step (9 KB)"), drawn from the
 //! well-known keys of its reply: elements and their kind and quality, a check's verdict, files
 //! written, datums and cells made, faces absorbed or merged, edges stitched and seeded. A few
 //! commands whose reply the general keys cannot say have a sentence of their own ([`own`]);
@@ -39,6 +39,7 @@ pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
             .collect();
             Some(if found.is_empty() { "No coincident nodes, duplicate elements, crack faces or free edges".to_string() } else { found.join(", ") })
         }
+        "mesh.cells" => cells(v),
         "mesh.size.global" => Some(format!("Global size {}", length(v, v.get("size")?.as_f64()?))),
         "mesh.size.set" => {
             let on: Vec<&str> = v["on"].as_array().into_iter().flatten().filter_map(|o| o["target"].as_str()).collect();
@@ -72,6 +73,27 @@ pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
         }),
         _ => None,
     }
+}
+
+/// A partitioned mesh: its cells by family and its interfaces by how they joined ("3 cells: 2
+/// hex, 1 tet; 2 interfaces merged, 1 tied").
+fn cells(v: &Value) -> Option<String> {
+    let cells = v.get("cells")?.as_array()?;
+    let tet = cells.iter().filter(|c| c["kind"].as_str().is_some_and(|k| k.starts_with("tet"))).count() as u64;
+    let hex = cells.iter().filter(|c| c["kind"].as_str().is_some_and(|k| k.starts_with("hex"))).count() as u64;
+    let made: Vec<String> = [(hex, "hex"), (tet, "tet")].into_iter().filter(|(n, _)| *n > 0).map(|(n, k)| format!("{n} {k}")).collect();
+    let mut line = format!("{}: {}", count(cells.len() as u64, "cell"), made.join(", "));
+    let interfaces = v.get("interfaces").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let joined = |how: &str| interfaces.iter().filter(|i| i["joined"].as_str() == Some(how)).count() as u64;
+    let joins: Vec<(u64, &str)> = [(joined("merged"), "merged"), (joined("pyramids"), "joined through pyramids"), (joined("tied"), "tied")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .collect();
+    for (i, (n, how)) in joins.iter().enumerate() {
+        line.push_str(if i == 0 { "; " } else { ", " });
+        line.push_str(&if i == 0 { format!("{} {how}", count(*n, "interface")) } else { format!("{n} {how}") });
+    }
+    Some(line)
 }
 
 /// What an opened design (`geometry.open`'s reply) holds: "1 body", "2 bodies, 1 feature failed
@@ -149,7 +171,7 @@ pub(crate) fn general(v: &Value, units: &DisplaySystem) -> Option<String> {
     None
 }
 
-/// A mesher's reply: "320 hex8 elements, quality 1.00", with the worst element's measure and,
+/// A mesher's reply: "320 hex8 elements, min scaled Jacobian 1.00", with the worst element's measure, named, and,
 /// for the octree mesher, how deep it refined. `None` without an element count and one kind.
 fn elements(v: &Value, units: &DisplaySystem) -> Option<String> {
     let n = v.get("elements")?.as_u64()?;
@@ -164,7 +186,7 @@ fn elements(v: &Value, units: &DisplaySystem) -> Option<String> {
     let quality = if let Some(d) = least("/quality/mesh/min_dihedral") {
         format!(", smallest dihedral angle {d:.1}°")
     } else if let Some(j) = least("/quality/min_scaled_jacobian").or_else(|| least("/quality/scaled_jacobian/min")) {
-        format!(", quality {j:.2}")
+        format!(", min scaled Jacobian {j:.2}")
     } else if let Some(a) = least("/min_angle") {
         format!(", smallest angle {a:.1}°")
     } else {
@@ -322,13 +344,13 @@ mod tests {
     #[test]
     fn replies_lead_with_their_result() {
         let hex = json!({"bodies": [{"body": "Beam", "elements": 240, "kind": "hex8", "quality": {"min_scaled_jacobian": 1.0, "mean_scaled_jacobian": 1.0}}], "elements": 240, "nodes": 525});
-        assert_eq!(line("mesh.hex.generate", hex), "240 hex8 elements, quality 1.00");
+        assert_eq!(line("mesh.hex.generate", hex), "240 hex8 elements, min scaled Jacobian 1.00");
         let tet = json!({"kind": "tet4", "elements": 3125, "bodies": [{"quality": {"mesh": {"min_dihedral": 36.54, "min_scaled_jacobian": 0.38}}}]});
         assert_eq!(line("mesh.tet.generate", tet), "3,125 tet4 elements, smallest dihedral angle 36.5°");
         let shell = json!({"kind": "tri3", "elements": 994, "min_angle": 31.67, "quality": {"scaled_jacobian": null}});
         assert_eq!(line("mesh.shell", shell), "994 tri3 elements, smallest angle 31.7°");
         let octree = json!({"elements": 154710, "bodies": [{"kind": "hex8", "quality": {"min_scaled_jacobian": 0.3812}, "grid": {"levels": 4, "thinnest_wall": 2.0}}]});
-        assert_eq!(line("mesh.hex.octree", octree), "154,710 hex8 elements, quality 0.38, 4 octree levels (thinnest wall 2 mm)");
+        assert_eq!(line("mesh.hex.octree", octree), "154,710 hex8 elements, min scaled Jacobian 0.38, 4 octree levels (thinnest wall 2 mm)");
 
         let closed = json!({"valid": true, "shells": [{"genus": 0}], "faces": 6, "feature_corners": 8});
         assert_eq!(line("mesh.surface.check", closed), "Closed: 0 open edges, 1 shell");
@@ -362,6 +384,9 @@ mod tests {
         let cracked = json!({"counts": {"coincident": 2348, "cracks": 3612, "duplicate_elements": 0, "free_edges": 0}});
         assert_eq!(line("mesh.check.duplicates", cracked), "2,348 coincident nodes, 3,612 crack faces");
         assert_eq!(line("mesh.size.global", json!({"size": 5.0, "units": {"length": "mm"}})), "Global size 5 mm");
+        let cells = json!({"cells": [{"kind": "hex8", "method": "extrude"}, {"kind": "hex8", "method": "mapped"}, {"kind": "tet4", "method": "tet"}],
+            "interfaces": [{"joined": "merged"}, {"joined": "merged"}, {"joined": "tied"}], "elements": 900});
+        assert_eq!(line("mesh.cells", cells), "3 cells: 2 hex, 1 tet; 2 interfaces merged, 1 tied");
         let open = json!({"name": "hollow-box", "bodies": ["Case"], "errors": [], "model": "kept"});
         assert_eq!(line("geometry.open", open), "Opened hollow-box: 1 body");
         let failed = json!({"name": "bracket", "bodies": ["A", "B"], "errors": [{"feature": "Fillet1"}], "model": "new"});

@@ -3251,7 +3251,7 @@ pub(crate) mod tests {
              "grid": {"levels": 4, "thinnest_wall": 2.0}}]}});
         assert_eq!(
             finished("mesh.hex.octree", "Octree Hex Mesh done", "1 min 10 s", &octree, &units),
-            "154,710 hex8 elements, quality 0.38, 4 octree levels (thinnest wall 2 mm) in 1 min 10 s"
+            "154,710 hex8 elements, min scaled Jacobian 0.38, 4 octree levels (thinnest wall 2 mm) in 1 min 10 s"
         );
         let tet =
             serde_json::json!({"ok": true, "result": {"elements": 3125, "kind": "tet4", "bodies": [{"quality": {"mesh": {"min_dihedral": 36.54}}}]}});
