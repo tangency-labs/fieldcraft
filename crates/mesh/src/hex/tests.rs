@@ -1146,7 +1146,7 @@ fn a_body_ending_at_two_levels_is_refused_for_its_levels() {
     let (s, faces) = stepped_block();
     let brep = Brep::new(&s, &faces).unwrap();
     let bottom = brep.faces.iter().position(|f| f.id == 0).unwrap();
-    let why = super::sweep::levels(&brep, bottom).unwrap();
+    let why = super::sweep::levels(&brep, bottom).unwrap().to_string();
     assert!(why.contains("more than one level") && why.contains("method `extrude`"), "{why}");
     let (s, faces) = seamed_tube(0.5, 1.0, 1.0, 32);
     let brep = Brep::new(&s, &faces).unwrap();

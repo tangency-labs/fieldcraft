@@ -43,6 +43,8 @@ use super::interval::Intervals;
 use super::layered::Frame;
 use super::region;
 use super::{Ctx, Raw, project_to_face, project_to_faces};
+use crate::message;
+use crate::message::{Message, face};
 use crate::quad::curved::{Chart, CurvedFace};
 use crate::quad::transfinite_grid;
 use crate::size::SizeField;
@@ -100,15 +102,16 @@ impl Topology {
 pub(crate) fn find(ctx: &Ctx) -> Result<Topology> {
     let brep = ctx.brep;
     let hints = &ctx.opts.hints;
-    let ends_right = |topo: Topology| -> std::result::Result<Topology, String> {
+    let unsupported = |m: Message| Error::Measured(crate::Kind::Unsupported, m);
+    let ends_right = |topo: Topology| -> std::result::Result<Topology, Message> {
         match hints.target {
-            Some(t) if brep.face_tag(topo.target) != t => Err(format!("the sweep ends on face {}, not face {t}", brep.face_tag(topo.target))),
+            Some(t) if brep.face_tag(topo.target) != t => Err(message!["the sweep ends on ", face(brep.face_tag(topo.target)), ", not ", face(t)]),
             _ => Ok(topo),
         }
     };
     if let Some(tag) = hints.source {
-        let s = (0..brep.faces.len()).find(|&f| brep.face_tag(f) == tag).ok_or_else(|| Error::Unsupported(format!("the body has no face {tag}")))?;
-        return topology(brep, s).and_then(ends_right).map_err(|e| Error::Unsupported(format!("from face {tag}: {e}")));
+        let s = (0..brep.faces.len()).find(|&f| brep.face_tag(f) == tag).ok_or_else(|| unsupported(message!["the body has no ", face(tag)]))?;
+        return topology(brep, s).and_then(ends_right).map_err(|e| unsupported(message!["from ", face(tag), ": "].then(e)));
     }
     // Planar sources first, largest first; then curved faces with an exact surface,
     // which sweep along their normals to a target of any shape.
@@ -127,14 +130,14 @@ pub(crate) fn find(ctx: &Ctx) -> Result<Topology> {
     for &s in planar.iter().chain(&curved) {
         match topology(brep, s).and_then(ends_right) {
             Ok(topo) => return Ok(topo),
-            Err(e) => reasons.push(format!("from face {}: {e}", brep.face_tag(s))),
+            Err(e) => reasons.push(message!["from ", face(brep.face_tag(s)), ": "].then(e)),
         }
     }
-    Err(Error::Unsupported(reasons.into_iter().take(2).collect::<Vec<_>>().join("; ")))
+    Err(unsupported(Message::join(reasons.into_iter().take(2), "; ")))
 }
 
 /// Follow the rings of linking faces from source face `s`.
-fn topology(brep: &Brep, s: usize) -> std::result::Result<Topology, String> {
+fn topology(brep: &Brep, s: usize) -> std::result::Result<Topology, Message> {
     let source = brep.faces.get(s).ok_or("no such face")?;
     let mut used: BTreeSet<usize> = BTreeSet::from([s]);
     let mut rings = Vec::new();
@@ -170,7 +173,7 @@ fn topology(brep: &Brep, s: usize) -> std::result::Result<Topology, String> {
             while k < n {
                 let f = across.get((start + k) % n).copied().ok_or("front index")?;
                 if used.contains(&f) || ring.iter().any(|l| l.face == f) {
-                    return Err(format!("face {} is reached twice (not a one-to-one sweep)", brep.face_tag(f)));
+                    return Err(message![face(brep.face_tag(f)), " is reached twice (not a one-to-one sweep)"]);
                 }
                 let mut run = Vec::new();
                 while k < n && across.get((start + k) % n) == Some(&f) {
@@ -192,7 +195,7 @@ fn topology(brep: &Brep, s: usize) -> std::result::Result<Topology, String> {
     let target = target.ok_or("no target face")?;
     used.insert(target);
     if used.len() != brep.faces.len() {
-        return Err(format!("{} faces are not on the sweep path", brep.faces.len() - used.len()));
+        return Err(format!("{} faces are not on the sweep path", brep.faces.len() - used.len()).into());
     }
     if brep.faces.get(target).map(|f| f.loops.len()) != Some(source.loops.len()) {
         return Err("the source and target have different numbers of loops".into());
@@ -204,14 +207,14 @@ fn topology(brep: &Brep, s: usize) -> std::result::Result<Topology, String> {
 /// a plane parallel to the source: a cap that only part of the ring reaches. The body then ends
 /// at several levels (a step, a boss, a pocket floor), which no one-to-one sweep takes; saying so
 /// names the reason where the linking-face split would only report the symptom (#444).
-fn cap(brep: &Brep, s: usize, f: usize) -> Option<String> {
+fn cap(brep: &Brep, s: usize, f: usize) -> Option<Message> {
     let (_, ns) = brep.faces.get(s)?.plane?;
     let (_, nf) = brep.faces.get(f)?.plane?;
     (dot(ns, nf).abs() > 1.0 - SAME_DIRECTION).then(|| {
-        format!(
-            "face {} is parallel to the source and only part of the ring reaches it: the body ends at more than one level (a step, a boss or a pocket), and a one-to-one sweep has one target face; method `extrude` meshes such bodies level by level",
-            brep.face_tag(f)
-        )
+        message![
+            face(brep.face_tag(f)),
+            " is parallel to the source and only part of the ring reaches it: the body ends at more than one level (a step, a boss or a pocket), and a one-to-one sweep has one target face; method `extrude` meshes such bodies level by level"
+        ]
     })
 }
 
@@ -221,7 +224,7 @@ fn cap(brep: &Brep, s: usize, f: usize) -> Option<String> {
 /// the first such face, whichever face the rings happened to reach first: with the outer loop
 /// swept first, the crank arm's rings met its round end (a cylinder its seam crosses) before any
 /// cap, and the refusal named that face's broken chain instead of the levels.
-pub(super) fn levels(brep: &Brep, s: usize) -> Option<String> {
+pub(super) fn levels(brep: &Brep, s: usize) -> Option<Message> {
     let (_, ns) = brep.faces.get(s)?.plane?;
     let tol = super::RELATIVE_TOLERANCE * brep.diagonal;
     let mut heights = brep.faces.iter().enumerate().filter(|&(f, _)| f != s).filter_map(|(f, face)| {
@@ -239,26 +242,30 @@ fn is_loop_of(brep: &Brep, t: usize, front: &[(usize, bool, usize)]) -> bool {
 }
 
 /// Split linking face `f`'s loop into bottom (the front `run`), sides and top.
-fn link(brep: &Brep, f: usize, run: &[(usize, bool)]) -> std::result::Result<Link, String> {
-    let face = brep.faces.get(f).ok_or("face index")?;
-    let tag = face.id;
-    let [lp] = face.loops.as_slice() else {
-        return Err(format!("linking face {tag} has {} boundary loops (periodic or holed linking faces are not swept)", face.loops.len()));
+fn link(brep: &Brep, f: usize, run: &[(usize, bool)]) -> std::result::Result<Link, Message> {
+    let linking = brep.faces.get(f).ok_or("face index")?;
+    let tag = linking.id;
+    let [lp] = linking.loops.as_slice() else {
+        return Err(message![
+            "linking ",
+            face(tag),
+            format!(" has {} boundary loops (periodic or holed linking faces are not swept)", linking.loops.len())
+        ]);
     };
     let n = lp.len();
     let bottom_edges: BTreeSet<usize> = run.iter().map(|x| x.0).collect();
     let in_bottom = |k: usize| lp.get(k % n).is_some_and(|x| bottom_edges.contains(&x.0));
     let start = (0..n)
         .find(|&k| in_bottom(k) && !in_bottom(k + n - 1))
-        .ok_or_else(|| format!("linking face {tag}: the shared edges do not form one chain"))?;
+        .ok_or_else(|| message!["linking ", face(tag), ": the shared edges do not form one chain"])?;
     let len = (0..n).take_while(|&k| in_bottom(start + k)).count();
     if len != run.len() || (0..n).filter(|&k| in_bottom(k)).count() != len {
-        return Err(format!("linking face {tag}: the shared edges do not form one chain"));
+        return Err(message!["linking ", face(tag), ": the shared edges do not form one chain"]);
     }
     if n < len + 3 {
-        return Err(format!("linking face {tag} has no top side"));
+        return Err(message!["linking ", face(tag), " has no top side"]);
     }
-    let at = |k: usize| lp.get(k % n).copied().ok_or_else(|| "loop index".to_string());
+    let at = |k: usize| lp.get(k % n).copied().ok_or_else(|| Message::from("loop index"));
     let bottom: Vec<(usize, bool)> = (0..len).map(|k| at(start + k)).collect::<std::result::Result<_, _>>()?;
     let right = at(start + len)?;
     let left = at(start + n - 1)?;

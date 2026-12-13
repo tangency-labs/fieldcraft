@@ -723,7 +723,7 @@ fn hex_detect(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     v
                 }
-                Err(why) => json!({"why": crate::units::mesh_text(s, why)}),
+                Err(why) => json!({"why": crate::units::mesh_text(s, &why.clone().with_faces(&b.face_names))}),
             };
             methods.insert(plan.method.name().to_string(), v);
         }
@@ -872,7 +872,7 @@ fn body_setup(
 /// the size controls of `sizing`; the model is not touched. Errors name the body.
 pub(super) fn hex_body(p: &Value, b: &Input, method: HexMethod, quadratic: bool, size: Option<f64>, sizing: &Sizing) -> Result<HexMesh> {
     let (surface, options, field) = body_setup(p, b, method, quadratic, size, sizing)?;
-    hex_mesh(&surface, &b.surfaces, &field, &options).map_err(|e| EngineError::of_body(&b.name, e))
+    hex_mesh(&surface, &b.surfaces, &field, &options).map_err(|e| EngineError::of_body(&b.name, e.with_faces(&b.face_names)))
 }
 
 /// Add a mesh of several cells (`inputs[c]` is cell `c`) after the model's largest labels, its
