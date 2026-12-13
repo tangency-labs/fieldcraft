@@ -42,7 +42,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const CELLS: CommandSpec = CommandSpec {
     id: "mesh.cells",
     label: "Partitioned Mesh",
-    params: r#"{"methods": {"Body1/a": "tet", "Body1/b": "swept"} (per cell; default `default`), "default": "auto", "bodies": ["Body1/a", "Body1/b"] (default: every body of the open design), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal of all of them), "order": 1 | 2 (hex8 and tet4, or hex20 and tet10), "tolerance": 0.05 (chordal tolerance, a length), "transition": "pyramid" | "tie" (how a tet cell meets hex cells; default pyramid)} — replaces the cells' meshes (as mesh.tet.generate; other bodies keep theirs) with one mesh of the cells, each with its method: "auto" (structured hex where a method fits, else tet), "hex" (any structured hex method), "swept", "extrude", "sweep", "revolve", "mapped" or "tet"; or "default": "blocks" (with no `methods`): every cell a mapped block, division counts assigned over all cells together, exactly mesh.hex.blocks with the same parameters. Cells on either side of a partition (faces `partition:<name>:a` and `:b`), and cells of different design bodies whose faces touch (found on their tessellations, as interaction.bond.find finds them; the interface names the two faces as `contact`), are joined: where their element faces match node for node (or one face's mesh is part of the other's) the nodes are merged (conforming); between a tet cell and the hex cells across its partitions, with "transition": "pyramid", the tet cell is meshed after them with a pyramid (pyramid5 for order 1, pyramid13 for order 2) on every hex element face of the cut, its tetrahedra sharing the pyramids' sides, so the mesh is conforming there (`joined`: `pyramids`, with their count); where that cannot be built (a cut the hex faces do not cover exactly, an invalid transition, a pyramid that would reach through a thin cell) the cell says why in `no_pyramids` and is tied; otherwise, as between a hex and a tet cell with "transition": "tie", they are tied: each cell's tied cut faces make one tie, `tie_<cell>` (`/` as `_`; sets `<tie>_main`, the facing cells' cut faces, and `<tie>_secondary`, the cell's own), hex cells main to tet cells and otherwise by name, so a node is a secondary node of one such tie only; the ties an earlier run made on these cells are replaced. The cells of one design body that may sweep (auto, hex, swept, extrude, revolve) are swept together first: one cross-section and one set of layers for all of them, so they share their nodes across every cut, T-junctions included, with no edge seeds (`swept_together` names the body; `not_swept_together` says why not, and those cells are meshed one by one). Reports each cell's method (and why auto fell back to tet), its `quality` (volume, smallest and mean scaled Jacobian, largest edge ratio), and each interface: `merged` with the nodes merged or shared, or `tied` (with `why` when both cells are of one design body: the tet cell and why auto fell back, or why the body's cells were not swept together)"#,
+    params: r#"{"methods": {"Body1/a": "tet", "Body1/b": "swept"} (per cell; default `default`), "default": "auto", "bodies": ["Body1/a", "Body1/b"] (default: every body of the open design), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal of all of them), "order": 1 | 2 (hex8 and tet4, or hex20 and tet10), "tolerance": 0.05 (chordal tolerance, a length), "transition": "pyramid" | "tie" (how a tet cell meets hex cells; default pyramid)} — replaces the cells' meshes (as mesh.tet.generate; other bodies keep theirs) with one mesh of the cells, each with its method: "auto" (structured hex where a method fits, else tet), "hex" (any structured hex method), "swept", "extrude", "sweep", "revolve", "mapped" or "tet"; or "default": "blocks" (with no `methods`): every cell a mapped block, division counts assigned over all cells together, exactly mesh.hex.blocks with the same parameters. Cells on either side of a partition (faces `partition:<name>:a` and `:b`), and cells of different design bodies whose faces touch (found on their tessellations, as interaction.bond.find finds them; the interface names the two faces as `contact`), are joined: where their element faces match node for node (or one face's mesh is part of the other's) the nodes are merged (conforming); between a tet cell and the hex cells across its partitions, with "transition": "pyramid", the tet cell is meshed after them with a pyramid (pyramid5 for order 1, pyramid13 for order 2) on every hex element face of the cut, its tetrahedra sharing the pyramids' sides, so the mesh is conforming there (`joined`: `pyramids`, with their count); where that cannot be built (a cut the hex faces do not cover exactly, an invalid transition, a pyramid that would reach through a thin cell) the cell says why in `no_pyramids` and is tied; otherwise, as between a hex and a tet cell with "transition": "tie", they are tied: each cell's tied cut faces make one tie, `tie_<cell>` (`/` as `_`; sets `<tie>_main`, the facing cells' cut faces, and `<tie>_secondary`, the cell's own), hex cells main to tet cells and otherwise by name, so a node is a secondary node of one such tie only; the ties an earlier run made on these cells are replaced. The cells of one design body that may sweep (auto, hex, swept, extrude, revolve) are swept together first: one cross-section and one set of layers for all of them, so they share their nodes across every cut, T-junctions included, with no edge seeds (`swept_together` names the body; `not_swept_together` says why not, and those cells are meshed one by one; the hex cells meshed one by one divide the edges on the faces they touch alike, one interval assignment over them as mesh.hex.generate's bodies). Reports each cell's method (and why auto fell back to tet), its `quality` (volume, smallest and mean scaled Jacobian, largest edge ratio), and each interface: `merged` with the nodes merged or shared, or `tied` (with `why` when both cells are of one design body: the tet cell and why auto fell back, or why the body's cells were not swept together)"#,
     form: Some(super::forms::CELLS),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -216,6 +216,23 @@ fn cells(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // The cells meshed alone that touch divide the edges on the faces they touch alike, as
+    // mesh.hex.generate's bodies do, so their hex meshes can merge.
+    let alone: Vec<Input> = shapes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| joint.get(*i).copied().flatten().is_none())
+        .map(|(_, shape)| Ok(Input { seeds: seeds.clone(), ..super::hex::shape_input(shape, Some(tolerance))? }))
+        .collect::<Result<_>>()?;
+    let mut hex_seeds = seeds.clone();
+    let mut shared_note = None;
+    if alone.len() > 1 {
+        match super::hex::shared_seeds(tolerance, &alone, size, &sizing) {
+            Ok(extra) => hex_seeds.extend(extra),
+            Err(e) if e.is_cancelled() => return Err(e),
+            Err(e) => shared_note = Some(format!("the touching cells' edges keep their own division counts: assigning them together failed ({e})")),
+        }
+    }
     let mut meshed: Vec<(Meshed, Value)> = Vec::with_capacity(shapes.len());
     for (i, shape) in shapes.iter().enumerate() {
         if joint.get(i).copied().flatten().is_some() {
@@ -225,7 +242,7 @@ fn cells(s: &mut Session, p: &Value) -> Result<Value> {
         fieldcraft_model::progress::count(i as f64);
         fieldcraft_model::progress::check()?;
         let method = method_of(&shape.name);
-        let input = || Ok::<_, EngineError>(Input { seeds: seeds.clone(), ..super::hex::shape_input(shape, Some(tolerance))? });
+        let input = || Ok::<_, EngineError>(Input { seeds: hex_seeds.clone(), ..super::hex::shape_input(shape, Some(tolerance))? });
         let hex = |m: HexMethod| -> Result<(Input, HexMesh)> {
             let b = input()?;
             let mesh = hex_body(&hex_params, &b, m, quadratic, size, &sizing)?;
@@ -354,7 +371,11 @@ fn cells(s: &mut Session, p: &Value) -> Result<Value> {
     interfaces.extend(join(model, &design, &shapes, &names, &tet, tolerance, interfaces::COINCIDENT * diagonal)?);
     explain_ties(&design, &report, &mut interfaces);
     let (nodes, elements) = (model.nodes().len(), model.elements().len());
-    Ok(cleared.report(s, json!({"cells": report, "interfaces": interfaces, "nodes": nodes, "elements": elements, "size": size})))
+    let mut reply = json!({"cells": report, "interfaces": interfaces, "nodes": nodes, "elements": elements, "size": size});
+    if let Some(note) = shared_note {
+        reply["warnings"] = json!([note]);
+    }
+    Ok(cleared.report(s, reply))
 }
 
 /// Sweep the cells `inputs` together ([`hex_mesh_swept_cells`]) with `method` (extrude,
@@ -1026,6 +1047,25 @@ mod tests {
         let q = s.execute("mesh.quality", &json!({})).unwrap();
         let volume = q["volume"].as_f64().unwrap();
         assert!((volume - 6000.0).abs() < 1e-6, "{q}");
+        let d = s.execute("mesh.check.duplicates", &json!({})).unwrap();
+        assert_eq!((d["counts"]["coincident"].as_u64(), d["counts"]["cracks"].as_u64()), (Some(0), Some(0)), "{d}");
+    }
+
+    /// Two 20 mm cubes under a 40 × 20 × 10 slab, three design bodies meshed as cells: their
+    /// edges on the faces they touch divide alike, as with mesh.hex.generate, so every interface
+    /// merges and none is tied.
+    #[test]
+    fn touching_cells_meshed_alone_divide_their_shared_edges_alike() {
+        let (_dir, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"length": 20, "width": 20, "height": 20, "corner": [0, 0, 0], "body_name": "Left"}},
+            {"command": "solid.box", "params": {"length": 20, "width": 20, "height": 20, "corner": [20, 0, 0], "operation": "new_body", "body_name": "Right"}},
+            {"command": "solid.box", "params": {"length": 40, "width": 20, "height": 10, "corner": [0, 0, 20], "operation": "new_body", "body_name": "Slab"}},
+        ]));
+        let r = s.execute("mesh.cells", &json!({"default": "auto"})).unwrap();
+        let interfaces = r["interfaces"].as_array().unwrap();
+        assert_eq!(interfaces.len(), 3, "{r}");
+        assert!(interfaces.iter().all(|i| i["joined"] == "merged"), "{r}");
+        assert!(s.model.ties().is_empty(), "{r}");
         let d = s.execute("mesh.check.duplicates", &json!({})).unwrap();
         assert_eq!((d["counts"]["coincident"].as_u64(), d["counts"]["cracks"].as_u64()), (Some(0), Some(0)), "{d}");
     }
