@@ -1327,6 +1327,12 @@ faces and bodies share an edge.
   Jacobian around the node does not drop (Freitag 1997, B7.4), and the exact corner test about the
   face normal. The cross-field point placement of the shell survey (P3.4) can replace the
   recombination later without changing the rest.
+- **Mapped faces** (`shell::mapped`): a face whose triangles form a disk bounded by one loop
+  turning at exactly four corners is the transfinite grid of its four sides (Gordon and Hall 1973,
+  B7.1) on the side nodes the split gives every face, so it conforms with its neighbours. Opposite
+  sides are made equal by giving the shorter the larger count (its longest edges split, carried to
+  the faces on them, until no pair differs), and the curves along mapped sides are spaced evenly by
+  arc length; a grid with a corner turned over about the face normal keeps the split.
 - **Orientation (cross) field over the shell** (`shell::field`, #1400; the aligned quad
   meshers of #1353 place points along it). Extrinsic 4-RoSy smoothing: neighbouring crosses
   compared in 3D by their best-matching representatives, so the field follows sharp features and

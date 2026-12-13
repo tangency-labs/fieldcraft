@@ -17,6 +17,8 @@
 //! Laplacian and optimization-based mesh smoothing techniques*, AMD 220, ASME 1997). Every corner
 //! of the result is checked to turn left about its face's normal, exactly.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::{Place, Rows, ShellMesh, Work, edge_groups, edge_list, index};
 use crate::predicates::{Sign, corner_turn_sign};
 use crate::vec3::{add, cross, dot, norm, scale, sub};
@@ -33,7 +35,7 @@ struct Element {
 
 impl Work<'_> {
     /// The face normal at `p` on face `f`, from the input tessellation or the exact surface.
-    fn face_normal_at(&self, f: u32, p: P) -> Option<P> {
+    pub(super) fn face_normal_at(&self, f: u32, p: P) -> Option<P> {
         self.target.face_normal(f, p)
     }
 
@@ -69,13 +71,64 @@ impl Work<'_> {
         Some([a?, b?, c?, d?])
     }
 
-    /// Recombine, split, smooth and check: the all-quad shell mesh.
-    pub(super) fn quadrangulate(mut self, sweeps: usize) -> Result<ShellMesh> {
+    /// The midpoint node of edge `a`–`b` of an element on face `face`, made once per edge (in
+    /// `mids`): a curve edge's goes onto its curve; a curve edge whose curve is not known (a
+    /// crease between corners no one curve joins) keeps its midpoint on the chord, fixed like a
+    /// corner, so smoothing cannot pull it off the crease onto one face; any other onto the face.
+    pub(super) fn midpoint(
+        &mut self,
+        a: u32,
+        b: u32,
+        face: u32,
+        curve_of: &BTreeMap<(u32, u32), Option<u32>>,
+        mids: &mut BTreeMap<(u32, u32), u32>,
+    ) -> Result<u32> {
+        let key = (a.min(b), a.max(b));
+        if let Some(&id) = mids.get(&key) {
+            return Ok(id);
+        }
+        let place = match curve_of.get(&key) {
+            Some(Some(c)) => Place::Curve(*c),
+            Some(None) => Place::Corner,
+            None => Place::Face(face),
+        };
+        let p = self.on_geometry(place, scale(add(self.pt(a), self.pt(b)), 0.5));
+        let id = index(self.points.len())?;
+        self.points.push(p);
+        self.place.push(place);
+        mids.insert(key, id);
+        Ok(id)
+    }
+
+    /// Map the four-sided faces, recombine and split the rest, smooth and check: the all-quad
+    /// shell mesh.
+    pub(super) fn quadrangulate(mut self, sweeps: usize, corner_angle: f64) -> Result<ShellMesh> {
         fieldcraft_model::progress::stage("shell: quadrilaterals", None, "");
         fieldcraft_model::progress::check()?;
         self.compact()?;
+        let sided = self.sided_faces(corner_angle)?;
         let edges = edge_list(&self.tris);
         let groups = edge_groups(&edges);
+
+        // Which triangle edges are curve edges, and on which curve.
+        let mut curve_of: BTreeMap<(u32, u32), Option<u32>> = BTreeMap::new();
+        for (a, b, r) in &groups {
+            let Some(group) = edges.get(r.clone()) else { continue };
+            if self.is_curve_edge(group) {
+                curve_of.insert((*a, *b), self.edge_curve(*a, *b));
+            }
+        }
+
+        // The mapped grids first: a face whose grid would turn a corner over keeps the
+        // triangles' method.
+        let mut mids: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        let mut grids: Vec<(u32, super::mapped::Grid)> = Vec::new();
+        for s in &sided {
+            if let Some(g) = self.mapped_grid(s, &curve_of, &mut mids)? {
+                grids.push((s.face, g));
+            }
+        }
+        let mapped: BTreeSet<u32> = grids.iter().map(|g| g.0).collect();
 
         // Recombination candidates: an edge inside a face with its two triangles.
         let mut candidates: Vec<(f64, u32, u32, u32, u32, [u32; 4])> = Vec::new();
@@ -85,6 +138,9 @@ impl Work<'_> {
                 continue;
             }
             let (Some(&(_, _, t1)), Some(&(_, _, t2))) = (group.first(), group.get(1)) else { continue };
+            if self.face.get(t1 as usize).is_some_and(|f| mapped.contains(f)) {
+                continue;
+            }
             let (Some(x), Some(y)) = (self.tris.get(t1 as usize), self.tris.get(t2 as usize)) else { continue };
             // Turn the first triangle to run u → v → c1 along the shared edge; the second runs
             // v → u → c2, and the quadrilateral u, c2, v, c1 keeps both orientations.
@@ -114,11 +170,11 @@ impl Work<'_> {
             recombined += 1;
         }
         for (t, tri) in self.tris.iter().enumerate() {
-            if !used[t] {
+            if !used[t] && !self.face.get(t).is_some_and(|f| mapped.contains(f)) {
                 elements.push(Element { corners: tri.to_vec(), face: self.face.get(t).copied().unwrap_or(0) });
             }
         }
-        let count = elements.iter().map(|e| e.corners.len()).sum::<usize>();
+        let count = elements.iter().map(|e| e.corners.len()).sum::<usize>() + grids.iter().map(|g| g.1.len()).sum::<usize>();
         if count > self.max_elements {
             return Err(Error::Limit(format!(
                 "the split would make {count} quadrilaterals, more than the {} elements allowed: mesh coarser or allow more",
@@ -126,18 +182,8 @@ impl Work<'_> {
             )));
         }
 
-        // Which triangle edges are curve edges, and on which curve.
-        let mut curve_of: std::collections::BTreeMap<(u32, u32), Option<u32>> = std::collections::BTreeMap::new();
-        for (a, b, r) in &groups {
-            let Some(group) = edges.get(r.clone()) else { continue };
-            if self.is_curve_edge(group) {
-                curve_of.insert((*a, *b), self.edge_curve(*a, *b));
-            }
-        }
-
         fieldcraft_model::progress::check()?;
         // The split: one midpoint per edge, one centre per element.
-        let mut mids: std::collections::BTreeMap<(u32, u32), u32> = std::collections::BTreeMap::new();
         let mut quads: Vec<[u32; 4]> = Vec::with_capacity(count);
         let mut quad_face: Vec<u32> = Vec::with_capacity(count);
         let mut curve_edges: Vec<(u32, u8, u32)> = Vec::new();
@@ -145,29 +191,7 @@ impl Work<'_> {
             let n = e.corners.len();
             let mut m = Vec::with_capacity(n);
             for k in 0..n {
-                let (a, b) = (e.corners[k], e.corners[(k + 1) % n]);
-                let key = (a.min(b), a.max(b));
-                let id = match mids.get(&key) {
-                    Some(&id) => id,
-                    None => {
-                        // A curve edge's midpoint goes onto its curve; a curve edge whose curve
-                        // is not known (a crease between corners no one curve joins) keeps its
-                        // midpoint on the chord, fixed like a corner, so smoothing cannot pull it
-                        // off the crease onto one face; any other onto the element's face.
-                        let place = match curve_of.get(&key) {
-                            Some(Some(c)) => Place::Curve(*c),
-                            Some(None) => Place::Corner,
-                            None => Place::Face(e.face),
-                        };
-                        let p = self.on_geometry(place, scale(add(self.pt(a), self.pt(b)), 0.5));
-                        let id = index(self.points.len())?;
-                        self.points.push(p);
-                        self.place.push(place);
-                        mids.insert(key, id);
-                        id
-                    }
-                };
-                m.push(id);
+                m.push(self.midpoint(e.corners[k], e.corners[(k + 1) % n], e.face, &curve_of, &mut mids)?);
             }
             let centre = scale(e.corners.iter().fold([0.0; 3], |s, &v| add(s, self.pt(v))), 1.0 / n as f64);
             let z = index(self.points.len())?;
@@ -188,6 +212,18 @@ impl Work<'_> {
                 }
                 if let Some(c) = edge_curve((k + n - 1) % n) {
                     curve_edges.push((q, 4, c));
+                }
+            }
+        }
+        for (face, grid) in grids {
+            for (q, on) in grid {
+                let id = index(quads.len())?;
+                quads.push(q);
+                quad_face.push(face);
+                for (k, c) in on.into_iter().enumerate() {
+                    if let Some(c) = c {
+                        curve_edges.push((id, k as u8 + 1, c));
+                    }
                 }
             }
         }
@@ -237,16 +273,10 @@ impl Work<'_> {
         self.report.max_angle = hi;
         self.report.poor = poor;
         self.report.recombined = recombined;
-        Ok(ShellMesh {
-            points: self.points,
-            triangles: Vec::new(),
-            tri_face: Vec::new(),
-            quads,
-            quad_face,
-            curves: self.curves,
-            curve_edges,
-            report: self.report,
-        })
+        self.report.mapped = mapped.len();
+        // The triangles' vertices inside mapped faces are no element's.
+        let points = used_points(self.points, &mut quads)?;
+        Ok(ShellMesh { points, triangles: Vec::new(), tri_face: Vec::new(), quads, quad_face, curves: self.curves, curve_edges, report: self.report })
     }
 
     /// Constrained Laplacian smoothing of the split mesh, `sweeps` times, in node order.
@@ -322,4 +352,26 @@ impl Work<'_> {
         }
         Ok(())
     }
+}
+
+/// The points `quads` use, in their order, with `quads` renumbered to them.
+fn used_points(points: Vec<P>, quads: &mut [[u32; 4]]) -> Result<Vec<P>> {
+    let mut used = vec![false; points.len()];
+    for v in quads.iter().flatten() {
+        if let Some(x) = used.get_mut(*v as usize) {
+            *x = true;
+        }
+    }
+    let mut new = vec![u32::MAX; points.len()];
+    let mut out = Vec::with_capacity(points.len());
+    for ((p, x), u) in points.into_iter().zip(new.iter_mut()).zip(used) {
+        if u {
+            *x = index(out.len())?;
+            out.push(p);
+        }
+    }
+    for q in quads.iter_mut() {
+        *q = q.map(|v| new.get(v as usize).copied().unwrap_or(v));
+    }
+    Ok(out)
 }

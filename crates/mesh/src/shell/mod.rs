@@ -31,7 +31,9 @@
 //!
 //! **Quadrilaterals** ([`ShellKind::Quad4`], [`quad`]): the triangles are remeshed at twice
 //! the size, recombined in pairs and every element split once, which makes the mesh all-quad and
-//! conforming wherever the triangles were.
+//! conforming wherever the triangles were. A face with four sides whose opposite sides take equal
+//! counts is meshed instead as a mapped grid ([`mapped`]: transfinite interpolation, Gordon and
+//! Hall 1973), on the same side nodes, so it conforms with its neighbours as the split does.
 //!
 //! **Measures.** [`shell_quality`] gives the element counts, the spreads of corner angle, scaled
 //! Jacobian, warp and η, the share of regular interior vertices (d4) and the size efficiency τ of
@@ -48,6 +50,7 @@
 mod exact;
 pub mod field;
 mod imprint;
+mod mapped;
 mod measure;
 mod quad;
 #[cfg(test)]
@@ -179,6 +182,8 @@ pub struct ShellReport {
     pub poor: usize,
     /// Quadrilateral meshes: triangle pairs recombined before the split.
     pub recombined: usize,
+    /// Quadrilateral meshes: faces meshed as mapped grids ([`mapped`]).
+    pub mapped: usize,
     /// Edges with one triangle (free edges) and with more than two (junctions).
     pub free_edges: usize,
     pub junction_edges: usize,
@@ -476,7 +481,7 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     w.flip(true);
     match options.kind {
         ShellKind::Tri3 => w.finish(),
-        ShellKind::Quad4 => w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps),
+        ShellKind::Quad4 => w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps, options.corner_angle),
     }
 }
 
@@ -698,66 +703,73 @@ impl Work<'_> {
                 return Ok(());
             }
             candidates.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
-            let mut busy = vec![false; self.tris.len()];
-            let mut chosen = Vec::new();
-            for (_, a, b, r) in candidates {
-                let Some(group) = edges.get(r) else { continue };
-                if group.iter().any(|e| busy.get(e.2 as usize) != Some(&false)) {
-                    continue;
-                }
-                for e in group {
-                    if let Some(x) = busy.get_mut(e.2 as usize) {
-                        *x = true;
-                    }
-                }
-                chosen.push((a, b, group.iter().map(|e| e.2).collect::<Vec<_>>(), self.is_curve_edge(group)));
-            }
-            let added: usize = chosen.iter().map(|c| c.2.len()).sum();
-            if self.tris.len() + added > self.max_elements {
-                return Err(Error::Limit(format!("refining reached the {} elements allowed: mesh coarser or allow more", self.max_elements)));
-            }
-            // Each midpoint's place and position (in parallel: the projection is the cost).
-            let this = &*self;
-            let mids = fieldcraft_parallel::map_grained(chosen.len(), GRAIN, |i| {
-                let Some((a, b, tris, curve_edge)) = chosen.get(i) else { return (Place::Corner, [0.0; 3]) };
-                let place = if *curve_edge {
-                    // A curve edge on no known curve: its midpoint stays on the chord.
-                    this.edge_curve(*a, *b).map_or(Place::Corner, Place::Curve)
-                } else {
-                    Place::Face(tris.first().and_then(|&t| this.face.get(t as usize)).copied().unwrap_or(0))
-                };
-                let chord = mid(this.pt(*a), this.pt(*b));
-                let m = this.on_geometry(place, chord);
-                // The halves of every triangle on the edge must keep facing its way with area;
-                // where the projected midpoint would fold one (on a hole's rim it may pass the
-                // opposite vertex), it stays on the chord, which halves them exactly.
-                let keeps = tris.iter().all(|&t| this.tris.get(t as usize).is_none_or(|tri| this.splits_cleanly(tri, *a, *b, m)));
-                (place, if keeps { m } else { chord })
-            });
-            for ((a, b, tris, _), (place, m)) in chosen.into_iter().zip(mids) {
-                let mv = index(self.points.len())?;
-                self.points.push(m);
-                self.place.push(place);
-                for t in tris {
-                    let Some(tri) = self.tris.get(t as usize).copied() else { continue };
-                    let Some(k) = (0..3).find(|&k| {
-                        let (u, v) = (tri[k], tri[(k + 1) % 3]);
-                        (u == a && v == b) || (u == b && v == a)
-                    }) else {
-                        continue;
-                    };
-                    let (u, v, x) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
-                    let f = self.face.get(t as usize).copied().unwrap_or(0);
-                    if let Some(slot) = self.tris.get_mut(t as usize) {
-                        *slot = [u, mv, x];
-                    }
-                    self.tris.push([mv, v, x]);
-                    self.face.push(f);
-                }
-                self.report.splits += 1;
-            }
+            self.split_apart(&edges, candidates.into_iter().map(|(_, a, b, r)| (a, b, r)))?;
         }
         self.report.stopped.split = true;
+        Ok(())
+    }
+
+    /// Split at its midpoint each edge of `picked` (in order; `edges` is the [`edge_list`] the
+    /// ranges index) that shares no triangle with an edge split before it.
+    fn split_apart(&mut self, edges: &[(u32, u32, u32)], picked: impl Iterator<Item = (u32, u32, std::ops::Range<usize>)>) -> Result<()> {
+        let mut busy = vec![false; self.tris.len()];
+        let mut chosen = Vec::new();
+        for (a, b, r) in picked {
+            let Some(group) = edges.get(r) else { continue };
+            if group.iter().any(|e| busy.get(e.2 as usize) != Some(&false)) {
+                continue;
+            }
+            for e in group {
+                if let Some(x) = busy.get_mut(e.2 as usize) {
+                    *x = true;
+                }
+            }
+            chosen.push((a, b, group.iter().map(|e| e.2).collect::<Vec<_>>(), self.is_curve_edge(group)));
+        }
+        let added: usize = chosen.iter().map(|c| c.2.len()).sum();
+        if self.tris.len() + added > self.max_elements {
+            return Err(Error::Limit(format!("refining reached the {} elements allowed: mesh coarser or allow more", self.max_elements)));
+        }
+        // Each midpoint's place and position (in parallel: the projection is the cost).
+        let this = &*self;
+        let mids = fieldcraft_parallel::map_grained(chosen.len(), GRAIN, |i| {
+            let Some((a, b, tris, curve_edge)) = chosen.get(i) else { return (Place::Corner, [0.0; 3]) };
+            let place = if *curve_edge {
+                // A curve edge on no known curve: its midpoint stays on the chord.
+                this.edge_curve(*a, *b).map_or(Place::Corner, Place::Curve)
+            } else {
+                Place::Face(tris.first().and_then(|&t| this.face.get(t as usize)).copied().unwrap_or(0))
+            };
+            let chord = mid(this.pt(*a), this.pt(*b));
+            let m = this.on_geometry(place, chord);
+            // The halves of every triangle on the edge must keep facing its way with area;
+            // where the projected midpoint would fold one (on a hole's rim it may pass the
+            // opposite vertex), it stays on the chord, which halves them exactly.
+            let keeps = tris.iter().all(|&t| this.tris.get(t as usize).is_none_or(|tri| this.splits_cleanly(tri, *a, *b, m)));
+            (place, if keeps { m } else { chord })
+        });
+        for ((a, b, tris, _), (place, m)) in chosen.into_iter().zip(mids) {
+            let mv = index(self.points.len())?;
+            self.points.push(m);
+            self.place.push(place);
+            for t in tris {
+                let Some(tri) = self.tris.get(t as usize).copied() else { continue };
+                let Some(k) = (0..3).find(|&k| {
+                    let (u, v) = (tri[k], tri[(k + 1) % 3]);
+                    (u == a && v == b) || (u == b && v == a)
+                }) else {
+                    continue;
+                };
+                let (u, v, x) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
+                let f = self.face.get(t as usize).copied().unwrap_or(0);
+                if let Some(slot) = self.tris.get_mut(t as usize) {
+                    *slot = [u, mv, x];
+                }
+                self.tris.push([mv, v, x]);
+                self.face.push(f);
+            }
+            self.report.splits += 1;
+        }
         Ok(())
     }
 
