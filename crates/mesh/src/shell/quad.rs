@@ -123,6 +123,14 @@ impl Work<'_> {
         if let Some(&id) = mids.get(&key) {
             return Ok(id);
         }
+        // A held edge's given midpoint, fixed like its ends.
+        if let Some(Some(m)) = self.held.get(&key) {
+            let id = index(self.points.len())?;
+            self.points.push(*m);
+            self.place.push(Place::Corner);
+            mids.insert(key, id);
+            return Ok(id);
+        }
         let place = match curve_of.get(&key) {
             Some(Some(c)) => Place::Curve(*c),
             Some(None) => Place::Corner,
@@ -200,7 +208,9 @@ impl Work<'_> {
             let f = self.face.get(t1 as usize).copied().unwrap_or(0);
             let Some(n) = self.quad_normal(quad, f) else { continue };
             let q = self.quad_quality(quad, n);
-            if q > 0.0 && self.quad_valid(quad, n)? {
+            // Kept as two triangles where they shape better: a quadrilateral with a poor corner.
+            let good = self.halve || q >= super::POOR_ANGLE.to_radians().sin();
+            if q > 0.0 && good && self.quad_valid(quad, n)? {
                 candidates.push((q, *a, *b, t1, t2, quad));
             }
         }
@@ -236,8 +246,34 @@ impl Work<'_> {
         let mut quads: Vec<[u32; 4]> = Vec::with_capacity(count);
         let mut quad_face: Vec<u32> = Vec::with_capacity(count);
         let mut curve_edges: Vec<(u32, u8, u32)> = Vec::new();
+        let (mut triangles, mut tri_face): (Vec<[u32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
         for e in &elements {
             let n = e.corners.len();
+            // Not split: the recombined quadrilaterals and the triangles left as they are.
+            if !self.halve {
+                let edge_curve = |i: usize| {
+                    let (a, b) = (e.corners.get(i).copied().unwrap_or(0), e.corners.get((i + 1) % n).copied().unwrap_or(0));
+                    curve_of.get(&(a.min(b), a.max(b))).copied().flatten()
+                };
+                match *e.corners.as_slice() {
+                    [a, b, c, d] => {
+                        let q = index(quads.len())?;
+                        quads.push([a, b, c, d]);
+                        quad_face.push(e.face);
+                        for k in 0..4 {
+                            if let Some(c) = edge_curve(k) {
+                                curve_edges.push((q, k as u8 + 1, c));
+                            }
+                        }
+                    }
+                    [a, b, c] => {
+                        triangles.push([a, b, c]);
+                        tri_face.push(e.face);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             let mut m = Vec::with_capacity(n);
             for k in 0..n {
                 m.push(self.midpoint(e.corners[k], e.corners[(k + 1) % n], e.face, &curve_of, &mut mids)?);
@@ -286,7 +322,14 @@ impl Work<'_> {
             }
         }
         curve_edges.sort_unstable();
-        self.smooth_quads(&quads, &quad_face, sweeps)?;
+        // The triangles' nodes stay where the remesh put them, so no triangle turns over.
+        let mut still = vec![false; self.points.len()];
+        for v in triangles.iter().flatten() {
+            if let Some(x) = still.get_mut(*v as usize) {
+                *x = true;
+            }
+        }
+        self.smooth_quads(&quads, &quad_face, &still, sweeps)?;
 
         // Every corner turns left about its face's normal, or the mesh is refused.
         for (q, &f) in quads.iter().zip(&quad_face) {
@@ -301,6 +344,20 @@ impl Work<'_> {
                     crate::message::point(at),
                     "; mesh with another size or tolerance"
                 ]));
+            }
+        }
+
+        for (t, &f) in triangles.iter().zip(&tri_face) {
+            let c = t.map(|v| self.pt(v));
+            for k in 0..3 {
+                let n = self.face_normal_at(f, c[k]).unwrap_or([0.0; 3]);
+                if corner_turn_sign(c[(k + 2) % 3], c[k], c[(k + 1) % 3], n)? != Sign::Positive {
+                    return Err(Error::failed(crate::message![
+                        "a triangular shell element turned over against its face at ",
+                        crate::message::point(c[0]),
+                        "; mesh with another size or tolerance"
+                    ]));
+                }
             }
         }
 
@@ -325,6 +382,12 @@ impl Work<'_> {
                 *uses.entry((a.min(b), a.max(b))).or_default() += 1;
             }
         }
+        for t in &triangles {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
         self.report.free_edges = uses.values().filter(|&&n| n == 1).count();
         self.report.junction_edges = uses.values().filter(|&&n| n > 2).count();
         self.report.min_angle = lo;
@@ -335,12 +398,13 @@ impl Work<'_> {
         self.report.submapped = submapped;
         self.report.o_grids = o_grids;
         // The triangles' vertices inside mapped faces are no element's.
-        let points = used_points(self.points, &mut quads)?;
-        Ok(ShellMesh { points, triangles: Vec::new(), tri_face: Vec::new(), quads, quad_face, curves: self.curves, curve_edges, report: self.report })
+        let points = used_points(self.points, &mut quads, &mut triangles)?;
+        Ok(ShellMesh { points, triangles, tri_face, quads, quad_face, curves: self.curves, curve_edges, report: self.report })
     }
 
     /// Constrained Laplacian smoothing of the split mesh, `sweeps` times, in node order.
-    fn smooth_quads(&mut self, quads: &[[u32; 4]], quad_face: &[u32], sweeps: usize) -> Result<()> {
+    /// Nodes marked `still` stay.
+    fn smooth_quads(&mut self, quads: &[[u32; 4]], quad_face: &[u32], still: &[bool], sweeps: usize) -> Result<()> {
         let n = self.points.len();
         let mut pairs: Vec<(u32, u32, bool)> = Vec::with_capacity(4 * quads.len());
         for q in quads {
@@ -367,6 +431,9 @@ impl Work<'_> {
             for v in 0..n as u32 {
                 if (v as usize).is_multiple_of(super::GRAIN) {
                     fieldcraft_model::progress::check()?;
+                }
+                if still.get(v as usize) == Some(&true) {
+                    continue;
                 }
                 let place = self.place_of(v);
                 let list = match place {
@@ -532,10 +599,10 @@ impl Work<'_> {
     }
 }
 
-/// The points `quads` use, in their order, with `quads` renumbered to them.
-fn used_points(points: Vec<P>, quads: &mut [[u32; 4]]) -> Result<Vec<P>> {
+/// The points `quads` and `triangles` use, in their order, with both renumbered to them.
+fn used_points(points: Vec<P>, quads: &mut [[u32; 4]], triangles: &mut [[u32; 3]]) -> Result<Vec<P>> {
     let mut used = vec![false; points.len()];
-    for v in quads.iter().flatten() {
+    for v in quads.iter().flatten().chain(triangles.iter().flatten()) {
         if let Some(x) = used.get_mut(*v as usize) {
             *x = true;
         }
@@ -550,6 +617,9 @@ fn used_points(points: Vec<P>, quads: &mut [[u32; 4]]) -> Result<Vec<P>> {
     }
     for q in quads.iter_mut() {
         *q = q.map(|v| new.get(v as usize).copied().unwrap_or(v));
+    }
+    for t in triangles.iter_mut() {
+        *t = t.map(|v| new.get(v as usize).copied().unwrap_or(v));
     }
     Ok(out)
 }

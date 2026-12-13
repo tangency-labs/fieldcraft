@@ -357,6 +357,8 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         target,
         size,
         lengths: GradedSize::new(size, &[], &[], [0.0; 3], [1.0; 3], fieldcraft_model::sizes::DEFAULT_GROWTH),
+        held: Default::default(),
+        halve: true,
         max_elements: 1000,
         report: ShellReport::default(),
     }
@@ -930,4 +932,49 @@ fn a_coarse_round_hole_is_still_an_o_grid() {
     let m = plane_quads(&plate_with_round_hole(), 1.2);
     assert_eq!(m.report.o_grids, 1, "{:?}", m.report);
     assert!(m.triangles.is_empty() && !m.quads.is_empty());
+}
+
+/// A square face whose boundary edges are held keeps exactly the nodes given on it: quad-dominant
+/// as given, all-quad with each edge's given midpoint between them.
+#[test]
+fn held_edges_keep_the_nodes_given_on_them() {
+    let xs: Vec<f64> = (0..=6).map(f64::from).collect();
+    let cells: Vec<(usize, usize)> = (0..6).flat_map(|j| (0..6).map(move |i| (i, j))).collect();
+    let s = lattice_face(&xs, &xs, &cells);
+    let plane = [Some(AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] })];
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &plane,
+        imprint_distance: 1e-6,
+    };
+    // The square's 24 boundary edges.
+    let mut rim: Vec<[P; 2]> = Vec::new();
+    for k in 0..6 {
+        let (a, b) = (k as f64, k as f64 + 1.0);
+        rim.extend([[[a, 0.0, 0.0], [b, 0.0, 0.0]], [[6.0, a, 0.0], [6.0, b, 0.0]], [[b, 6.0, 0.0], [a, 6.0, 0.0]], [[0.0, b, 0.0], [0.0, a, 0.0]]]);
+    }
+    let on_bottom = |m: &ShellMesh| {
+        let mut x: Vec<f64> = m.points.iter().filter(|p| p[1] == 0.0).map(|p| p[0]).collect();
+        x.sort_by(f64::total_cmp);
+        x
+    };
+    let held = |mid: bool| rim.iter().map(|e| HeldEdge { ends: *e, mid: mid.then(|| mid_point(e[0], e[1])) }).collect::<Vec<_>>();
+    // Coarser than the held edges: the remesh would merge them.
+    let dominant =
+        shell_mesh(&input, &ShellOptions { size: 1.5, kind: ShellKind::QuadDominant, held: held(false), ..ShellOptions::default() }).unwrap();
+    assert_eq!(on_bottom(&dominant), xs);
+    assert!(!dominant.quads.is_empty());
+    let all = shell_mesh(&input, &ShellOptions { size: 1.5, kind: ShellKind::Quad4, held: held(true), ..ShellOptions::default() }).unwrap();
+    assert_eq!(on_bottom(&all), (0..=12).map(|k| f64::from(k) / 2.0).collect::<Vec<_>>());
+    assert!(all.triangles.is_empty());
+    // An end that is not a point of the surface is refused.
+    let off = vec![HeldEdge { ends: [[0.5, 0.0, 0.0], [1.0, 0.0, 0.0]], mid: None }];
+    assert!(shell_mesh(&input, &ShellOptions { size: 1.5, kind: ShellKind::QuadDominant, held: off, ..ShellOptions::default() }).is_err());
+}
+
+fn mid_point(a: P, b: P) -> P {
+    [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]))
 }

@@ -425,6 +425,9 @@ impl Work<'_> {
     /// Split the triangles on edge `a`–`b` at `p` (on the edge) through a new held node, which
     /// it returns; `None` when a half would fold or lose its area.
     fn split_at(&mut self, a: u32, b: u32, p: P) -> Result<Option<u32>> {
+        if self.held.contains_key(&(a.min(b), a.max(b))) {
+            return Ok(None);
+        }
         let on: Vec<usize> = self.tris.iter().enumerate().filter(|(_, t)| t.contains(&a) && t.contains(&b)).map(|(t, _)| t).collect();
         if on.is_empty() || !on.iter().all(|&t| self.tris.get(t).is_some_and(|tri| self.splits_cleanly(tri, a, b, p))) {
             return Ok(None);
@@ -624,13 +627,23 @@ impl Work<'_> {
         let length = |nodes: &[u32]| nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1]))).sum::<f64>();
         let first: BTreeMap<(u32, u32, u32), usize> = runs.iter().map(|(k, n)| (*k, n.len().saturating_sub(1))).collect();
         let lengths: BTreeMap<(u32, u32, u32), f64> = runs.iter().map(|(k, n)| (*k, length(n))).collect();
-        let most: BTreeMap<(u32, u32, u32), usize> = runs.iter().map(|(k, n)| (*k, self.most_edges(n).max(n.len().saturating_sub(1)))).collect();
+        // A run of held edges keeps its count, whatever lies beside it.
+        let held: BTreeSet<(u32, u32, u32)> =
+            runs.iter().filter(|(_, n)| n.windows(2).any(|w| self.held.contains_key(&(w[0].min(w[1]), w[0].max(w[1]))))).map(|(k, _)| *k).collect();
+        let most: BTreeMap<(u32, u32, u32), usize> = runs
+            .iter()
+            .map(|(k, n)| {
+                let now = n.len().saturating_sub(1);
+                (*k, if held.contains(k) { now } else { self.most_edges(n).max(now) })
+            })
+            .collect();
         let mut dropped: BTreeSet<u32> = BTreeSet::new();
         let mut count = first.clone();
         // Each start over leaves out one face or more.
         'start: for _ in 0..=constraints.len() {
             let grids: BTreeSet<u32> = constraints.iter().map(|c| c.0).filter(|f| !dropped.contains(f)).collect();
-            let bounded = |k: &(u32, u32, u32)| self.curves.get(k.2 as usize).is_some_and(|c| c.faces.iter().any(|f| !grids.contains(f)));
+            let bounded =
+                |k: &(u32, u32, u32)| held.contains(k) || self.curves.get(k.2 as usize).is_some_and(|c| c.faces.iter().any(|f| !grids.contains(f)));
             count = first.clone();
             for _ in 0..MAX_SUBPASSES {
                 let mut changed = false;
@@ -825,6 +838,40 @@ impl Work<'_> {
         Some(Ringed { face: f, sides, arcs })
     }
 
+    /// The nodes a grid puts along `chain` on face `f`, with the curve of each element edge: the
+    /// chain's nodes, and each edge's midpoint between them when the elements split
+    /// ([`Work::halve`]).
+    fn grid_chain(
+        &mut self,
+        chain: &[u32],
+        f: u32,
+        curve_of: &BTreeMap<(u32, u32), Option<u32>>,
+        mids: &mut BTreeMap<(u32, u32), u32>,
+    ) -> Result<(Vec<u32>, Vec<Option<u32>>)> {
+        let (mut nodes, mut halves) = (Vec::new(), Vec::new());
+        for w in chain.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let c = curve_of.get(&(a.min(b), a.max(b))).copied().flatten();
+            if self.halve {
+                let m = self.midpoint(a, b, f, curve_of, mids)?;
+                nodes.extend([a, m]);
+                halves.extend([c, c]);
+            } else {
+                nodes.push(a);
+                halves.push(c);
+            }
+        }
+        if let Some(&last) = chain.last() {
+            nodes.push(last);
+        }
+        Ok((nodes, halves))
+    }
+
+    /// Element edges per remesh edge: two where every element is split.
+    pub(super) fn per_edge(&self) -> usize {
+        if self.halve { 2 } else { 1 }
+    }
+
     /// The O-grid of `r`: four transfinite blocks on its sides, its hole's arcs and the cuts
     /// between, on the side nodes and their midpoints (made in `mids`, as the split makes them),
     /// or `None` when a corner of it would not turn left about the face normal.
@@ -837,18 +884,7 @@ impl Work<'_> {
         let f = r.face;
         let mut finals: Vec<(Vec<u32>, Vec<Option<u32>>)> = Vec::with_capacity(8);
         for chain in r.sides.iter().chain(&r.arcs) {
-            let (mut nodes, mut halves) = (Vec::new(), Vec::new());
-            for w in chain.windows(2) {
-                let (a, b) = (w[0], w[1]);
-                let m = self.midpoint(a, b, f, curve_of, mids)?;
-                let c = curve_of.get(&(a.min(b), a.max(b))).copied().flatten();
-                nodes.extend([a, m]);
-                halves.extend([c, c]);
-            }
-            if let Some(&last) = chain.last() {
-                nodes.push(last);
-            }
-            finals.push((nodes, halves));
+            finals.push(self.grid_chain(chain, f, curve_of, mids)?);
         }
         let (sides, arcs) = finals.split_at(4);
         if sides.iter().zip(arcs).any(|(s, a)| s.0.len() != a.0.len() || s.0.len() < 2) {
@@ -864,7 +900,7 @@ impl Work<'_> {
         }
         let mean = ends.iter().map(|&(c, h)| dist(self.pt(c), self.pt(h))).sum::<f64>() / 4.0;
         // The remesh runs at twice the elements' size.
-        let count = ((2.0 * mean / self.size).round() as usize).max(1);
+        let count = ((self.per_edge() as f64 * mean / self.size).round() as usize).max(1);
         // Cut positions; their inner nodes made once the grid is known to be valid.
         let cut_pos: Vec<Vec<P>> = ends
             .iter()
@@ -1079,11 +1115,16 @@ impl Work<'_> {
             let mut nodes = Vec::with_capacity(2 * n);
             for i in 0..n {
                 let (Some(&a), Some(&b)) = (cycle.get(i), cycle.get((i + 1) % n)) else { return Ok(None) };
-                let m = self.midpoint(a, b, f, curve_of, mids)?;
                 let c = curve_of.get(&(a.min(b), a.max(b))).copied().flatten();
-                nodes.extend([a, m]);
-                halves.insert((a.min(m), a.max(m)), c);
-                halves.insert((m.min(b), m.max(b)), c);
+                if self.halve {
+                    let m = self.midpoint(a, b, f, curve_of, mids)?;
+                    nodes.extend([a, m]);
+                    halves.insert((a.min(m), a.max(m)), c);
+                    halves.insert((m.min(b), m.max(b)), c);
+                } else {
+                    nodes.push(a);
+                    halves.insert((a.min(b), a.max(b)), c);
+                }
             }
             loops.push(nodes);
         }
@@ -1270,16 +1311,7 @@ impl Work<'_> {
         let mut nodes: [Vec<u32>; 4] = Default::default();
         let mut halves: [Vec<Option<u32>>; 4] = Default::default();
         for k in 0..4 {
-            for w in s.sides[k].windows(2) {
-                let (a, b) = (w[0], w[1]);
-                let m = self.midpoint(a, b, f, curve_of, mids)?;
-                let c = curve_of.get(&(a.min(b), a.max(b))).copied().flatten();
-                nodes[k].extend([a, m]);
-                halves[k].extend([c, c]);
-            }
-            if let Some(&last) = s.sides[k].last() {
-                nodes[k].push(last);
-            }
+            (nodes[k], halves[k]) = self.grid_chain(&s.sides[k], f, curve_of, mids)?;
         }
         let [bottom, right, mut top, mut left] = nodes;
         let [hb, hr, mut ht, mut hl] = halves;

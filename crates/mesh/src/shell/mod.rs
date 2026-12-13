@@ -43,6 +43,10 @@
 //! counts is meshed instead as a mapped grid ([`mapped`]: transfinite interpolation, Gordon and
 //! Hall 1973), and a planar face whose corners are all right angles as a submapped one (Whiteley
 //! et al. 1996), on the same side nodes, so it conforms with its neighbours as the split does.
+//! Quad-dominant ([`ShellKind::QuadDominant`]): the triangles are remeshed at the size and
+//! recombined in pairs, not split; a pair whose quadrilateral would have a corner within
+//! [`POOR_ANGLE`] of nothing or of a straight angle stays two triangles, and the grids are drawn on the side nodes themselves.
+//! Held edges ([`ShellOptions::held`]) keep the nodes a caller placed on a curve.
 //!
 //! **Measures.** [`shell_quality`] gives the element counts, the spreads of corner angle, scaled
 //! Jacobian, warp and η, the share of regular interior vertices (d4) and the size efficiency τ of
@@ -134,8 +138,22 @@ pub struct ShellOptions {
     /// elements are finer ([`length_field`]).
     pub growth: f64,
     /// Triangles, or quadrilaterals ([`quad`]: the triangles remeshed at twice the size,
-    /// recombined in pairs and split).
+    /// recombined in pairs and split), or quadrilaterals with triangles where no pair makes a good
+    /// one (recombined at the size, not split).
     pub kind: ShellKind,
+    /// Input edges kept as they are: their ends are corners that never move, and they are never
+    /// split, so a mesh keeps the nodes a caller placed on a curve (a swept section's boundary,
+    /// divided as its neighbours need). With [`ShellKind::Quad4`], an edge's `mid` is the node
+    /// the split puts on it. An edge that is not one of the surface's curve edges is refused.
+    pub held: Vec<HeldEdge>,
+}
+
+/// An input edge [`shell_mesh`] keeps ([`ShellOptions::held`]): its ends (input points) and,
+/// for quadrilaterals, its midpoint node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldEdge {
+    pub ends: [P; 2],
+    pub mid: Option<P>,
 }
 
 /// The elements of a shell mesh.
@@ -144,6 +162,8 @@ pub enum ShellKind {
     #[default]
     Tri3,
     Quad4,
+    /// Quadrilaterals, and triangles where recombining would make a poor quadrilateral.
+    QuadDominant,
 }
 
 impl Default for ShellOptions {
@@ -155,6 +175,7 @@ impl Default for ShellOptions {
             max_elements: DEFAULT_MAX_ELEMENTS,
             growth: fieldcraft_model::sizes::DEFAULT_GROWTH,
             kind: ShellKind::Tri3,
+            held: Vec::new(),
         }
     }
 }
@@ -385,6 +406,11 @@ struct Work<'a> {
     size: f64,
     /// The target length ([`length_field`]).
     lengths: GradedSize,
+    /// The held edges ([`ShellOptions::held`]) by vertices (low, high), with their midpoints.
+    held: std::collections::BTreeMap<(u32, u32), Option<P>>,
+    /// Whether the quadrilateral stage splits every element (all quadrilaterals) or keeps the
+    /// recombined ones and the triangles left.
+    halve: bool,
     max_elements: usize,
     report: ShellReport,
 }
@@ -460,7 +486,7 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     let size = options.size;
     // Quadrilaterals split the triangles' edges in two: remesh at twice the size.
     let remesh = match options.kind {
-        ShellKind::Tri3 => size,
+        ShellKind::Tri3 | ShellKind::QuadDominant => size,
         ShellKind::Quad4 => 2.0 * size,
     };
     if !(size > 0.0 && size.is_finite() && size <= fieldcraft_model::MAX_COORD) {
@@ -536,7 +562,7 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     let area: f64 = tris.iter().map(|t| 0.5 * norm(normal(pt(t[0]), pt(t[1]), pt(t[2])))).sum();
     let estimate = match options.kind {
         ShellKind::Tri3 => area / (size * size * 3f64.sqrt() / 4.0),
-        ShellKind::Quad4 => area / (size * size),
+        ShellKind::Quad4 | ShellKind::QuadDominant => area / (size * size),
     };
     if estimate > options.max_elements as f64 {
         return Err(Error::limit(crate::message![
@@ -544,13 +570,14 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
                 "about {estimate:.0} {} of ",
                 match options.kind {
                     ShellKind::Tri3 => "triangles",
-                    ShellKind::Quad4 => "quadrilaterals",
+                    ShellKind::Quad4 | ShellKind::QuadDominant => "quadrilaterals",
                 }
             ),
             crate::message::length(size),
             format!(" cover the surface, more than the {} elements allowed: mesh coarser or allow more", options.max_elements)
         ]));
     }
+    let held = held_edges(&options.held, &points, &tris, &tface)?;
     let target = Tessellation::of_faces(points.clone(), tris.clone(), tface.clone(), input.analytic.to_vec());
     let lengths = length_field(remesh, size, options.growth, &points, &tris, &tface, input.analytic);
     let mut w = Work {
@@ -563,6 +590,8 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
         target: &target,
         size: remesh,
         lengths,
+        held,
+        halve: options.kind == ShellKind::Quad4,
         max_elements: options.max_elements,
         report: ShellReport { imprinted, ..ShellReport::default() },
     };
@@ -581,8 +610,43 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     w.flip(true);
     match options.kind {
         ShellKind::Tri3 => w.finish(),
-        ShellKind::Quad4 => w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps, options.corner_angle),
+        ShellKind::Quad4 | ShellKind::QuadDominant => w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps, options.corner_angle),
     }
+}
+
+/// The held edges by their vertices (low, high) on `points` after welding, each with its
+/// midpoint: an end must be one of the points exactly, and the edge one of the triangles' curve
+/// edges (a free edge, or one between two faces).
+fn held_edges(held: &[HeldEdge], points: &[P], tris: &[[u32; 3]], face: &[u32]) -> Result<std::collections::BTreeMap<(u32, u32), Option<P>>> {
+    let mut out = std::collections::BTreeMap::new();
+    if held.is_empty() {
+        return Ok(out);
+    }
+    let key = |p: &P| p.map(f64::to_bits);
+    let mut at: std::collections::BTreeMap<[u64; 3], u32> = std::collections::BTreeMap::new();
+    for (i, p) in points.iter().enumerate() {
+        at.entry(key(p)).or_insert(index(i)?);
+    }
+    let edges = edge_list(tris);
+    let mut curve: std::collections::BTreeSet<(u32, u32)> = std::collections::BTreeSet::new();
+    for (a, b, r) in edge_groups(&edges) {
+        let Some(group) = edges.get(r) else { continue };
+        let f = |i: usize| group.get(i).and_then(|e| face.get(e.2 as usize));
+        if group.len() != 2 || f(0) != f(1) {
+            curve.insert((a, b));
+        }
+    }
+    for h in held {
+        let [Some(&a), Some(&b)] = h.ends.map(|p| at.get(&key(&p))) else {
+            return Err(Error::invalid(crate::message!["a held edge's end is not a point of the surface, at ", crate::message::point(h.ends[0])]));
+        };
+        let e = (a.min(b), a.max(b));
+        if !curve.contains(&e) {
+            return Err(Error::invalid(crate::message!["a held edge is not a curve edge of the surface, at ", crate::message::point(h.ends[0])]));
+        }
+        out.insert(e, h.mid);
+    }
+    Ok(out)
 }
 
 impl Work<'_> {
@@ -659,6 +723,14 @@ impl Work<'_> {
                     corner[v] = !(l > 0.0 && dot(d1, d2) >= cos_corner * l);
                 }
                 _ => corner[v] = true,
+            }
+        }
+        // A held edge's ends are corners: it is a curve of its own, never moved.
+        for &(a, b) in self.held.keys() {
+            for v in [a, b] {
+                if let Some(c) = corner.get_mut(v as usize) {
+                    *c = true;
+                }
             }
         }
         // Chain the curve edges: from every corner, then the closed loops left.
@@ -810,6 +882,7 @@ impl Work<'_> {
             let edges = edge_list(&self.tris);
             let mut candidates: Vec<(f64, u32, u32, std::ops::Range<usize>)> = edge_groups(&edges)
                 .into_iter()
+                .filter(|(a, b, _)| !self.held.contains_key(&(*a, *b)))
                 .filter_map(|(a, b, r)| {
                     let l = dist(self.pt(a), self.pt(b));
                     let long = 4.0 / 3.0 * self.edge_length(a, b);
@@ -832,6 +905,10 @@ impl Work<'_> {
         let mut busy = vec![false; self.tris.len()];
         let mut chosen = Vec::new();
         for (a, b, r) in picked {
+            // A held edge keeps its nodes.
+            if self.held.contains_key(&(a.min(b), a.max(b))) {
+                continue;
+            }
             let Some(group) = edges.get(r) else { continue };
             if group.iter().any(|e| busy.get(e.2 as usize) != Some(&false)) {
                 continue;
@@ -1084,6 +1161,14 @@ impl Work<'_> {
         self.points = points;
         self.place = place;
         self.corner_curves = corner_curves;
+        let renumber = |v: u32| new.get(v as usize).copied().unwrap_or(v);
+        self.held = std::mem::take(&mut self.held)
+            .into_iter()
+            .map(|((a, b), m)| {
+                let (a, b) = (renumber(a), renumber(b));
+                ((a.min(b), a.max(b)), m)
+            })
+            .collect();
         Ok(())
     }
 

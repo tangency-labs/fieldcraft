@@ -68,6 +68,7 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         passes: optional_count(p, "passes", DEFAULT_PASSES as u64, 1..=MAX_PASSES as u64)?,
         max_elements: optional_count(p, "max_elements", DEFAULT_MAX_ELEMENTS as u64, 1..=MAX_SHELL_ELEMENTS)?,
         growth: s.model.size_growth(),
+        held: Vec::new(),
         kind: match p.get("kind") {
             None => ShellKind::Tri3,
             Some(v) => match v.as_str() {
@@ -120,7 +121,7 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         // A planar face with a right-angled hole and a round one is split between them, for
         // quadrilaterals only: a submapped half and an O-grid half; the halves keep its name.
         let (shape, original, splits) = match options.kind {
-            ShellKind::Quad4 => split_for_blocks(shape, tol, options.corner_angle, size)?,
+            ShellKind::Quad4 | ShellKind::QuadDominant => split_for_blocks(shape, tol, options.corner_angle, size)?,
             ShellKind::Tri3 => (shape.clone(), shape.faces().iter().map(|f| f.name.clone()).collect(), 0),
         };
         virtual_splits += splits;
