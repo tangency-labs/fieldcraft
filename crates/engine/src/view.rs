@@ -41,6 +41,9 @@ pub struct Palette {
     pub node: Rgb,
     pub geometry: Rgb,
     pub geometry_edge: Rgb,
+    /// The geometry's face boundaries in wireframe, with no face behind them: the text colour, as
+    /// SolidCraft draws a wireframe, so they read on the background.
+    pub wire_edge: Rgb,
     /// The bodies of a design with several, in turn.
     pub bodies: [Rgb; 8],
     /// Faces of nodes without a value in a contour plot.
@@ -75,6 +78,7 @@ impl Palette {
         node: Rgb(0xb4, 0x3c, 0x8c),
         geometry: Rgb(176, 186, 198),
         geometry_edge: Rgb(40, 44, 52),
+        wire_edge: Rgb(38, 42, 50),
         bodies: [
             Rgb(0x8f, 0xb4, 0xd9),
             Rgb(0xe0, 0xa4, 0x6c),
@@ -208,7 +212,7 @@ pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Sc
     // the element edges on geometry edges, so they lie exactly on the element faces; the
     // geometry's own tessellation lies off them by its chord error.
     if show.geometry {
-        let color = p.geometry_edge;
+        let color = if style == Style::Wireframe { p.wire_edge } else { p.geometry_edge };
         if mesh_faces {
             s.lines.extend(display.edges.iter().filter(|e| e.feature).map(|e| SceneLine { a: e.p[0], b: e.p[1], color, width: GEOMETRY_EDGE_WIDTH }));
             // The outlines of the bodies drawn beside the mesh.
