@@ -33,7 +33,8 @@
 //! the size, recombined in pairs and every element split once, which makes the mesh all-quad and
 //! conforming wherever the triangles were. A face with four sides whose opposite sides take equal
 //! counts is meshed instead as a mapped grid ([`mapped`]: transfinite interpolation, Gordon and
-//! Hall 1973), on the same side nodes, so it conforms with its neighbours as the split does.
+//! Hall 1973), and a planar face whose corners are all right angles as a submapped one (Whiteley
+//! et al. 1996), on the same side nodes, so it conforms with its neighbours as the split does.
 //!
 //! **Measures.** [`shell_quality`] gives the element counts, the spreads of corner angle, scaled
 //! Jacobian, warp and η, the share of regular interior vertices (d4) and the size efficiency τ of
@@ -184,8 +185,9 @@ pub struct ShellReport {
     pub recombined: usize,
     /// Quadrilateral meshes: node moves made to improve a worst corner outside 30°–150°.
     pub optimized: usize,
-    /// Quadrilateral meshes: faces meshed as mapped grids ([`mapped`]).
+    /// Quadrilateral meshes: faces meshed as mapped grids, and as submapped ones ([`mapped`]).
     pub mapped: usize,
+    pub submapped: usize,
     /// Edges with one triangle (free edges) and with more than two (junctions).
     pub free_edges: usize,
     pub junction_edges: usize,
