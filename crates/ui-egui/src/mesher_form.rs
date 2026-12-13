@@ -645,8 +645,20 @@ pub(crate) fn hex_card(
             let f = plan("extrude");
             let grid = f.as_ref().ok().and_then(|v| v.get("grid"));
             let mut source = face_box("Source face", Lit::Accent, Slot::Source, &f, params, &word);
-            // A refusal of the picked target is said in the Target box.
-            let at_target = grid.is_some_and(|g| g.get("slot").and_then(Value::as_str) == Some(Slot::Surface.key()));
+            // A refusal of the picked target is said in the Target box: one the engine places
+            // there, or one that names a face picked as the target.
+            let picked_target = |why: &str| {
+                params
+                    .get("to_surface")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| r.get("face")?.as_str())
+                    .any(|f| why.contains(&format!("`{f}`")))
+            };
+            let at_target = grid.is_some_and(|g| {
+                g.get("slot").and_then(Value::as_str) == Some(Slot::Surface.key()) || g.get("why").and_then(Value::as_str).is_some_and(picked_target)
+            });
             if let Some(g) = grid.filter(|_| !at_target) {
                 source.note = Some(grid_note(g));
             }
@@ -669,7 +681,11 @@ pub(crate) fn hex_card(
             card.waits = if !fits("extrude") {
                 Some("Pick the source face, or choose another method.")
             } else if grid.is_some_and(|g| g.get("why").is_some()) {
-                Some("The extrusion cannot be made as set: the Source face box says why.")
+                Some(if at_target {
+                    "The extrusion cannot be made as set: the Target box says why."
+                } else {
+                    "The extrusion cannot be made as set: the Source face box says why."
+                })
             } else {
                 None
             };
@@ -1615,6 +1631,14 @@ mod tests {
             Some("Face 2 · top runs along the extrusion, so the layers never reach it: pick a face across the direction")
         );
         assert!(refused.waits.is_some());
+        // A target picked on the source face is refused in the Target box.
+        let onto_source = params(json!({"method": "extrude", "body": "Beam", "to_surface": [{"body": "Beam", "face": "F6:end"}]}));
+        let both = reply(json!({"why": "face `F6:end` of body `Beam` is both a target and a source or side face"}));
+        let card = hex_card(Some(&both), &onto_source, &mm, &none, &[], None);
+        assert_eq!(
+            (card.boxes[0].note.as_deref(), card.boxes[2].note.as_deref().is_some_and(|n| n.contains("both a target"))),
+            (Some("found from the part"), true)
+        );
         let broken =
             hex_card(Some(&reply(json!({"why": "the path of section node 3 does not reach the target surface"}))), &extrude, &mm, &none, &[], None);
         assert!(broken.waits.is_some() && broken.run_label.is_none(), "{broken:?}");
