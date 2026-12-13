@@ -44,7 +44,9 @@
 //!    Jacobians alone do not prove a trilinear hexahedron valid, J. Marschner et al., CGF 39(5),
 //!    2020); elements that are not are repaired locally first. A failure in 4–8 names where the
 //!    grid is too coarse; the leaves there are split once more and the mesh is rebuilt, at most
-//!    [`OctreeOptions::attempts`] times, and a rebuild may not grow the grid more than
+//!    [`OctreeOptions::attempts`] times and only while each rebuild fails at fewer elements than
+//!    the one before (refining where it failed is the cure, and one that does not reduce them
+//!    shows it is not), and a rebuild may not grow the grid more than
 //!    [`RETRY_GROWTH`] times (Gao et al. 2019, §3.3). A valid mesh with elements under
 //!    [`RETRY_BELOW`] is rebuilt the same way, the grid split where elements are under
 //!    [`REFINE_BELOW`], and the rebuild is kept only while it raises the smallest scaled
@@ -340,8 +342,11 @@ fn rebuilt(attempts: usize, cap: &dyn Fn(usize) -> usize, build: &mut dyn FnMut(
     let mut retries: Vec<Message> = Vec::new();
     // A valid mesh with poor elements, kept while a rebuild refined there is tried.
     let mut best: Option<Box<OctreeHexMesh>> = None;
-    // Whether the last build failed on its elements (not on the grid cap).
+    // Whether the last build failed on its elements (not on the grid cap), and how many failed
+    // in each such build.
     let mut on_elements = false;
+    let mut failing: Vec<usize> = Vec::new();
+    let mut stuck = false;
     for attempt in 0..attempts {
         fieldcraft_model::progress::check()?;
         let cap = cap(attempt);
@@ -373,8 +378,15 @@ fn rebuilt(attempts: usize, cap: &dyn Fn(usize) -> usize, build: &mut dyn FnMut(
             }
             Attempt::Retry(r) => {
                 retries.push(r.why);
-                hints.splice(0..0, r.at);
                 on_elements = true;
+                // A rebuild refines where the build before failed; one that fails as often again
+                // shows refining there does not cure it, and the next would not either.
+                stuck = failing.last().is_some_and(|&before| r.at.len() >= before);
+                failing.push(r.at.len());
+                if stuck {
+                    break;
+                }
+                hints.splice(0..0, r.at);
             }
         }
     }
@@ -386,7 +398,12 @@ fn rebuilt(attempts: usize, cap: &dyn Fn(usize) -> usize, build: &mut dyn FnMut(
     let builds = retries.len();
     let Some(last) = retries.pop() else { return Err(Error::Failed("octree hex meshing made no build".into())) };
     Err(Error::failed(if on_elements {
-        last.then(message![format!(" after {builds} tries; try a smaller size or Tet (mesh.tet.generate)")])
+        let counts: Vec<String> = failing.iter().map(usize::to_string).collect();
+        let cured = if stuck { ", refining where they were not reducing them" } else { "" };
+        last.then(message![format!(
+            " after {builds} tries ({} failing in turn{cured}); try a smaller size or Tet (mesh.tet.generate)",
+            counts.join(", ")
+        )])
     } else {
         message![format!("octree hex meshing stopped after {builds} tries: ")].then(last)
     }))
