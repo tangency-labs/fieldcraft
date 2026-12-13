@@ -105,6 +105,18 @@ fn a_beam_extrudes_along_its_length_from_an_end_face() {
     assert!(m.report.description.to_string().contains("extruded along (1.000000,"), "{}", m.report.description);
 }
 
+/// An L prism 30 high whose legs are 60 long extrudes through its height in one level, not
+/// along a leg (the longer reach) through three: fewest levels come first.
+#[test]
+fn an_l_prism_extrudes_through_its_fewest_levels() {
+    let l = [[0.0, 0.0], [60.0, 0.0], [60.0, 10.0], [10.0, 10.0], [10.0, 60.0], [0.0, 60.0]];
+    let s = prism(&l, 0.0, 30.0);
+    let plans = hex_plan(&s, &[], &UniformSize(5.0), &HexOptions::default()).unwrap();
+    let extrude = plans.iter().find(|p| p.method == HexMethod::Extrude).unwrap().found.as_ref().unwrap();
+    let (d, length) = extrude.direction.unwrap();
+    assert!((d[2].abs() - 1.0).abs() < 1e-12 && (length - 30.0).abs() < 1e-9, "{d:?} {length}");
+}
+
 /// A beam's extrusion preview counts the mesh it makes: the end face's grid on the end, times the
 /// layers; a held count and bias set the layers of both.
 #[test]
@@ -260,7 +272,12 @@ fn layers_follow_the_size_field_anywhere_on_the_cross_section() {
     let rotated_faces: Vec<Vec<u32>> = faces.iter().map(|f| f.iter().map(|&v| rotate(v)).collect()).collect();
     let r = polyhedron(&rotated_pts, &rotated_faces);
     assert_eq!(r.points()[0], [4.0, 0.0, 3.0]);
-    let opts = HexOptions { method: HexMethod::Extrude, ..HexOptions::default() };
+    // Along z: Automatic's extrusion takes the longest reach (x or y, 4) among one-level frames.
+    let opts = HexOptions {
+        method: HexMethod::Extrude,
+        hints: HexHints { direction: Some([0.0, 0.0, 1.0]), ..HexHints::default() },
+        ..HexOptions::default()
+    };
     for (what, surface) in [("listed", &s), ("rotated", &r)] {
         let m = hex_mesh(surface, &[], &FineAtEnd, &opts).unwrap();
         check(&m, 48.0);
