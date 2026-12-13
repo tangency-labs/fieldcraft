@@ -542,7 +542,7 @@ impl Work<'_> {
         }
         let loops = self.boundary_loops(tris)?;
         let [a, b] = loops.as_slice() else { return None };
-        let (outer, hole) = match (self.round(a), self.round(b)) {
+        let (outer, hole) = match (self.round(a, cos_corner), self.round(b, cos_corner)) {
             (false, true) => (a, b),
             (true, false) => (b, a),
             _ => return None,
@@ -559,36 +559,50 @@ impl Work<'_> {
         (ln > 0.0).then(|| (outer.clone(), turns, hole.clone(), centre, scale(normal, 1.0 / ln)))
     }
 
-    /// Whether `cycle` is one closed curve whose only corners are nodes held on it (an O-grid's
-    /// cuts): a round hole. Its polygon's turn at a node says nothing of that: a coarse circle
-    /// turns by more than the corner angle at every node, and the held nodes are corners.
-    fn round(&self, cycle: &[u32]) -> bool {
-        let mut curve: Option<u32> = None;
-        let one = cycle.iter().all(|&v| {
-            let on = match self.place_of(v) {
-                Place::Curve(c) => Some(c),
+    /// Whether `cycle` is a round hole: curves that meet smoothly (a circle split by the
+    /// neighbouring faces' edges, such as its wall's quarters), its only corners nodes held on
+    /// a closed curve (an O-grid's cuts) or where two of its curves meet turning by less than the
+    /// corner angle (its cosine `cos_corner`), measured on the curves' own fine polylines. The
+    /// turn of its polygon at a node says nothing of that: a coarse circle turns by more than the
+    /// corner angle at every node.
+    fn round(&self, cycle: &[u32], cos_corner: f64) -> bool {
+        // From `v` towards the next point of curve `c` along it, from whichever end is at `v`.
+        let leaving = |c: u32, v: P| -> Option<P> {
+            let pts = &self.curves.get(c as usize)?.points;
+            let (first, last) = (*pts.first()?, *pts.last()?);
+            let next = if dist(first, v) <= dist(last, v) { *pts.get(1)? } else { *pts.get(pts.len().checked_sub(2)?)? };
+            let d = sub(next, v);
+            let l = norm(d);
+            (l > 0.0).then(|| scale(d, 1.0 / l))
+        };
+        !cycle.is_empty()
+            && cycle.iter().all(|&v| match self.place_of(v) {
+                Place::Curve(_) => true,
                 Place::Corner => match self.corner_curves.get(&v).map(Vec::as_slice) {
-                    Some(&[c]) => Some(c),
-                    _ => None,
+                    Some(&[c]) => self.curves.get(c as usize).is_some_and(|k| k.closed),
+                    Some(&[a, b]) => {
+                        let p = self.pt(v);
+                        leaving(a, p).zip(leaving(b, p)).is_some_and(|(x, y)| dot(x, y) <= -cos_corner)
+                    }
+                    _ => false,
                 },
-                _ => None,
-            };
-            match (on, curve) {
-                (Some(c), None) => {
-                    curve = Some(c);
-                    true
-                }
-                (Some(c), Some(k)) => c == k,
-                (None, _) => false,
-            }
-        });
-        one && curve.is_some_and(|c| self.curves.get(c as usize).is_some_and(|k| k.closed))
+                _ => false,
+            })
     }
 
     /// Hold a node of face `f`'s hole on each cut from a corner of its outline to the hole's
-    /// centre: the hole's node there, else its edge split there. `false` where a cut meets no
-    /// edge of the hole or a split would fold a triangle.
+    /// centre: the hole's node there, else its edge split there. A hole whose curves already
+    /// meet at four points (its wall split on the frame's diagonals) has its cut ends: those.
+    /// `false` where a cut meets no edge of the hole, a split would fold a triangle, or the hole
+    /// meets its neighbours at other than none or four points.
     fn ring_virtual(&mut self, f: u32, cos_corner: f64) -> Result<bool> {
+        let Some(tris) = self.face_triangles(Some(&BTreeSet::from([f]))).remove(&f) else { return Ok(false) };
+        let Some((_, _, hole, _, _)) = self.hole_parts(f, &tris, cos_corner) else { return Ok(false) };
+        match hole.iter().filter(|&&v| self.place_of(v) == Place::Corner).count() {
+            0 => {}
+            4 => return Ok(true),
+            _ => return Ok(false),
+        }
         for k in 0..4 {
             let Some(tris) = self.face_triangles(Some(&BTreeSet::from([f]))).remove(&f) else { return Ok(false) };
             let Some((outer, turns, hole, centre, n)) = self.hole_parts(f, &tris, cos_corner) else { return Ok(false) };
