@@ -648,7 +648,8 @@ new set of refinement templates.** **Verdict: reference.**
 
 **Implemented (`fieldcraft-mesh::octree`, `mesh.hex.octree`, 2026-10).** B1.7 templates on a
 27-tree refined by curvature, thickness and narrow faces; a core cleared by the B1.9 rule; the
-feature map of B1.4 (patches first); padding plus a pillow per patch (B1.4 §3.4); the B6.4 energy
+feature map of B1.4 (patches first; a quad's patch is the one that fails the core test of the cell
+outside it, our own rule); padding plus a pillow per patch (B1.4 §3.4); the B6.4 energy
 with a fitting term (B1.4 §3.5); the certified check of B6.6 with local repair. The dual schemes
 of B1.5 were not adopted (B1.6 finding); concave refined regions are closed by refinement (B1.7
 limit), so curvature refines one level only. Since #85 the levels and root size are chosen before

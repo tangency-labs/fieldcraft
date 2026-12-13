@@ -423,3 +423,115 @@ fn hints_beyond_the_leaf_cap_refine_with_the_most_that_fit() {
     let tree = ctx.tree(&hints, leaves[1] - 1).unwrap();
     assert_eq!(tree.leaf_count(), leaves[0], "{leaves:?}");
 }
+
+/// A 40 × 30 × 10 plate with a ramp on it, narrower than the plate: a right-triangle prism over
+/// x 10–30, y 10–20, its slope falling from z = 30 at x = 10 to the plate's top at x = 30. Faces:
+/// 0 bottom, 1 top, 2–5 the plate's sides, 6 the ramp's back, 7 and 8 its sides (y = 10, y = 20),
+/// 9 the slope.
+fn ramp_on_plate() -> BoundarySurface {
+    let pts: Vec<[f64; 3]> = vec![
+        [0.0, 0.0, 0.0],
+        [40.0, 0.0, 0.0],
+        [40.0, 30.0, 0.0],
+        [0.0, 30.0, 0.0],
+        [0.0, 0.0, 10.0],
+        [40.0, 0.0, 10.0],
+        [40.0, 30.0, 10.0],
+        [0.0, 30.0, 10.0],
+        [10.0, 10.0, 10.0],
+        [30.0, 10.0, 10.0],
+        [30.0, 20.0, 10.0],
+        [10.0, 20.0, 10.0],
+        [10.0, 10.0, 30.0],
+        [10.0, 20.0, 30.0],
+    ];
+    let faces: [(u32, &[[u32; 3]]); 10] = [
+        (0, &[[0, 3, 2], [0, 2, 1]]),
+        (1, &[[4, 5, 9], [4, 9, 8], [5, 6, 10], [5, 10, 9], [6, 7, 11], [6, 11, 10], [7, 4, 8], [7, 8, 11]]),
+        (2, &[[0, 1, 5], [0, 5, 4]]),
+        (3, &[[1, 2, 6], [1, 6, 5]]),
+        (4, &[[2, 3, 7], [2, 7, 6]]),
+        (5, &[[3, 0, 4], [3, 4, 7]]),
+        (6, &[[8, 12, 13], [8, 13, 11]]),
+        (7, &[[8, 9, 12]]),
+        (8, &[[11, 13, 10]]),
+        (9, &[[9, 10, 13], [9, 13, 12]]),
+    ];
+    let (mut tris, mut tags) = (Vec::new(), Vec::new());
+    for (tag, ts) in faces {
+        tris.extend_from_slice(ts);
+        tags.extend(std::iter::repeat_n(tag, ts.len()));
+    }
+    BoundarySurface::new(&pts, &tris, &tags, &crate::surface::SurfaceOptions::default()).unwrap()
+}
+
+/// A plate-level quad in the ramp's uncored margin maps to the side it runs beside, not to the slope above the margin (its centre's ray once drew a tongue of the slope's region along the side).
+#[test]
+fn a_quad_takes_the_patch_that_blocks_its_column() {
+    let s = ramp_on_plate();
+    assert!((s.volume() - 14_000.0).abs() < 1e-9 * 14_000.0);
+    let o = OctreeOptions::default();
+    let g = Geometry::new(&s, o.sharp_angle, o.blade_angle).unwrap();
+    assert_eq!(g.patches.len(), 10);
+    let patch = |face: u32| (0..g.tri_patch.len()).find(|&t| s.tri_face()[t] == face).map(|t| g.tri_patch[t]).unwrap();
+    let up = |x: f64, y: f64| [[x, y, 9.0], [x + 2.0, y, 9.0], [x + 2.0, y + 2.0, 9.0], [x, y + 2.0, 9.0]];
+    // 0.5 from the side y = 20 (under the offset 0.6); the slope is 8 above its centre.
+    assert_eq!(map::quad_patch(&g, up(22.0, 17.5), 2.0, o.core_offset), patch(8));
+    // Under the slope's foot, which cuts the cell above.
+    assert_eq!(map::quad_patch(&g, up(27.5, 13.0), 2.0, o.core_offset), patch(9));
+    // Under the open top.
+    assert_eq!(map::quad_patch(&g, up(34.0, 4.0), 2.0, o.core_offset), patch(1));
+}
+
+/// The ramp on a plate meshes with all ten faces, every element proven valid (the corner where the slope's foot meets the ramp's side and the plate).
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+fn a_ramp_on_a_plate_meshes() {
+    let s = ramp_on_plate();
+    let m = octree_hex_mesh(&s, &UniformSize(4.0), &OctreeOptions::default()).unwrap();
+    let r = &m.report;
+    assert!(((r.volume - 14_000.0) / 14_000.0).abs() < 0.01, "{r:?}");
+    for hx in &m.hexes {
+        let q = element_quality(ElementKind::Hex8, &hx.map(|v| m.nodes[v as usize])).unwrap();
+        assert_eq!(q.jacobian.unwrap().validity, Validity::Valid, "{hx:?}");
+    }
+    // The measured 0.09199 truncated: the mesher is deterministic, so less is a change. It is
+    // under RETRY_BELOW (0.1), not yet met at the apex's acute edges (the padding there, open).
+    assert!(r.min_scaled_jacobian >= 0.091, "{r:?}");
+    assert_eq!(m.boundary.iter().map(|b| b.brep_face).collect::<BTreeSet<u32>>().len(), 10);
+}
+
+/// A 40 × 20 × 10 box with a 20 × 20 × 10 box on its left half: the step's concave foot, where a
+/// cell's blocking face and nearest patch disagree, maps onto patches that meet along a curve,
+/// and the step meshes (two regions meeting where the part has no curve once failed it).
+#[test]
+fn a_box_stacked_off_centre_on_another_meshes() {
+    // The profile in x, z, swept along y from 0 to 20.
+    let profile = [[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [20.0, 10.0], [20.0, 20.0], [0.0, 20.0]];
+    let pts: Vec<[f64; 3]> = [0.0, 20.0].into_iter().flat_map(|y| profile.iter().map(move |q| [q[0], y, q[1]])).collect();
+    let (a, b) = (|i: u32| i, |i: u32| 6 + i);
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    let mut tags: Vec<u32> = Vec::new();
+    let mut face = |tag: u32, ts: &[[u32; 3]], out: [f64; 3]| {
+        for t in ts {
+            let p = |i: u32| pts[i as usize];
+            let n = crate::vec3::cross(crate::vec3::sub(p(t[1]), p(t[0])), crate::vec3::sub(p(t[2]), p(t[0])));
+            tris.push(if crate::vec3::dot(n, out) < 0.0 { [t[0], t[2], t[1]] } else { *t });
+            tags.push(tag);
+        }
+    };
+    let quad = |q: [u32; 4]| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]];
+    face(0, &quad([a(0), a(1), b(1), b(0)]), [0.0, 0.0, -1.0]);
+    face(1, &quad([a(1), a(2), b(2), b(1)]), [1.0, 0.0, 0.0]);
+    face(2, &quad([a(2), a(3), b(3), b(2)]), [0.0, 0.0, 1.0]);
+    face(3, &quad([a(3), a(4), b(4), b(3)]), [1.0, 0.0, 0.0]);
+    face(4, &quad([a(4), a(5), b(5), b(4)]), [0.0, 0.0, 1.0]);
+    face(5, &quad([a(5), a(0), b(0), b(5)]), [-1.0, 0.0, 0.0]);
+    face(6, &[[a(0), a(1), a(2)], [a(0), a(2), a(3)], [a(0), a(3), a(4)], [a(0), a(4), a(5)]], [0.0, -1.0, 0.0]);
+    face(7, &[[b(0), b(1), b(2)], [b(0), b(2), b(3)], [b(0), b(3), b(4)], [b(0), b(4), b(5)]], [0.0, 1.0, 0.0]);
+    let s = BoundarySurface::new(&pts, &tris, &tags, &crate::surface::SurfaceOptions::default()).unwrap();
+    for size in [2.5, 4.0] {
+        let m = octree_hex_mesh(&s, &UniformSize(size), &OctreeOptions::default()).unwrap();
+        assert!(((m.report.volume - 12_000.0) / 12_000.0).abs() < 0.01, "size {size}: {:?}", m.report);
+    }
+}

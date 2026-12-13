@@ -1007,7 +1007,9 @@ impl Context<'_> {
         // Feature map, padding and pillows.
         let fmap = {
             let pts = &w.points;
-            match map::map_features(g, &q, &|v| pts.get(v as usize).copied().unwrap_or([0.0; 3])) {
+            // Each quad's cell is its core element's.
+            let cell: Vec<f64> = qb.iter().map(|((owner, _), _)| w.size.get(*owner as usize).copied().unwrap_or(self.h)).collect();
+            match map::map_features(g, &q, &|v| pts.get(v as usize).copied().unwrap_or([0.0; 3]), &cell, self.options.core_offset) {
                 Ok(m) => m,
                 Err(f) => return Ok(Attempt::Retry(Retry { at: f.at, why: f.why })),
             }
