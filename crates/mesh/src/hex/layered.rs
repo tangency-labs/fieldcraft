@@ -746,36 +746,41 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
     Ok(Layout { nodes2, region_quads, schemes, layers, first_layer, heights, count, planar_section, improvement })
 }
 
-/// The layers an extrusion is held to ([`super::HexHints::layers`] and `bias`), as each level
-/// interval's node fractions, its entry of `layers` set to their count; none held, `None`s. The
-/// count and bias run over the whole sweep and are split at its levels.
+/// The layers an extrusion is held to ([`super::HexHints::layers`] and `bias`), or the segments
+/// a revolution is ([`super::HexHints::segments`]), as each level interval's node fractions, its
+/// entry of `layers` set to their count; none held, `None`s. The count and bias run over the
+/// whole sweep and are split at its levels.
 fn held_layers(ctx: &Ctx, frame: &Frame, intervals: &[(f64, f64)], seeds: &Seeds, layers: &mut [usize]) -> Result<Vec<Option<Vec<f64>>>> {
     let mut held = vec![None; intervals.len()];
     let hints = &ctx.opts.hints;
-    if !matches!(frame, Frame::Translate { .. }) || (hints.layers.is_none() && hints.bias.is_none()) {
+    let (count, bias, what, unit) = match frame {
+        Frame::Translate { .. } => (hints.layers, hints.bias, "extrusion", "layers"),
+        Frame::Rotate { .. } => (hints.segments, None, "revolution", "segments"),
+    };
+    if count.is_none() && bias.is_none() {
         return Ok(held);
     }
     // An exact seed along the sweep sets the layers; a held count that agrees with it adds
     // nothing, one that does not is refused with both counts.
     let seeded: usize = seeds.layers.iter().flatten().map(|l| l.fractions.len().saturating_sub(1)).sum();
     if let Some(l) = seeds.layers.iter().flatten().find(|l| l.seed.constraint == SeedConstraint::Exact) {
-        return match (hints.layers, hints.bias) {
+        return match (count, bias) {
             (Some(n), None) if n == seeded => Ok(held),
             (Some(n), None) => Err(Error::Invalid(format!(
-                "the extrusion is held to {n} layers and the exact edge seed {} to {seeded}: give the layers by the seed or by a count, one of them",
+                "the {what} is held to {n} {unit} and the exact edge seed {} to {seeded}: give the {unit} by the seed or by a count, one of them",
                 l.seed.describe()
             ))),
             _ => Err(Error::Invalid(format!(
-                "the exact edge seed {} sets the extrusion's layers ({seeded}) and their spacing: give the bias on the seed, not on the extrusion",
+                "the exact edge seed {} sets the {what}'s {unit} ({seeded}) and their spacing: give the bias on the seed, not on the {what}",
                 l.seed.describe()
             ))),
         };
     }
-    let n = hints.layers.unwrap_or_else(|| layers.iter().sum());
+    let n = count.unwrap_or_else(|| layers.iter().sum());
     if !(1..=super::MAX_LAYERS).contains(&n) {
-        return Err(Error::Invalid(format!("{n} layers; an extrusion has 1 to {}", super::MAX_LAYERS)));
+        return Err(Error::Invalid(format!("{n} {unit}; a {what} has 1 to {}", super::MAX_LAYERS)));
     }
-    let bias = hints.bias.unwrap_or(1.0);
+    let bias = bias.unwrap_or(1.0);
     if !(1.0 / super::MAX_BIAS..=super::MAX_BIAS).contains(&bias) {
         return Err(Error::Invalid(format!("the bias must be from {} to {}", 1.0 / super::MAX_BIAS, super::MAX_BIAS)));
     }
@@ -784,8 +789,20 @@ fn held_layers(ctx: &Ctx, frame: &Frame, intervals: &[(f64, f64)], seeds: &Seeds
     let mut bounds: Vec<f64> = intervals.iter().map(|&(l, _)| (l - lo) / span).collect();
     bounds.push(1.0);
     let parts = split_over(&super::extrude_to::parameters(n, bias), &bounds).ok_or_else(|| {
-        Error::Invalid(format!("{n} layers cannot span the extrusion's {} levels: give at least {}", intervals.len(), intervals.len()))
+        Error::Invalid(format!("{n} {unit} cannot span the {what}'s {} levels: give at least {}", intervals.len(), intervals.len()))
     })?;
+    // A segment of a revolution turns by at most a quarter turn ([`super::MAX_CURVE_TURN`]), or
+    // its hexahedra fold back on their neighbours.
+    if let Frame::Rotate { .. } = frame {
+        let turn = parts.iter().zip(intervals).flat_map(|(f, &(l, h))| f.windows(2).map(move |w| (w[1] - w[0]) * (h - l))).fold(0.0, f64::max);
+        if turn > super::MAX_CURVE_TURN {
+            let least = (span / super::MAX_CURVE_TURN).ceil() as usize;
+            return Err(Error::Invalid(format!(
+                "{n} segments turn by {:.1}° each, more than a quarter turn: give at least {least}",
+                turn.to_degrees()
+            )));
+        }
+    }
     for ((slot, count), part) in held.iter_mut().zip(layers.iter_mut()).zip(parts) {
         *count = part.len().saturating_sub(1).max(1);
         *slot = Some(part);
@@ -796,8 +813,26 @@ fn held_layers(ctx: &Ctx, frame: &Frame, intervals: &[(f64, f64)], seeds: &Seeds
 /// What an extrusion's preview shows ([`super::ExtrudeGrid`]): the quadrilaterals of the regions
 /// it fills from its first level, on that level, and its layer stations.
 pub(crate) fn grid(prepared: &Prepared, layout: &Layout) -> Result<super::ExtrudeGrid> {
+    let Frame::Translate { d, .. } = prepared.setup.frame else { return Err(Error::Unsupported("a revolution is no extrusion".into())) };
+    let (nodes, quads) = first_level(prepared, layout)?;
+    let base = layout.heights.first().copied().unwrap_or(0.0);
+    let stations = layout.heights.iter().map(|h| h - base).collect();
+    Ok(super::ExtrudeGrid { nodes, quads, direction: d, stations, hexes: layout.count })
+}
+
+/// What a revolution's preview shows ([`super::RevolveGrid`]): the quadrilaterals of the regions
+/// it fills from its first level, on that level, and its segments' angles.
+pub(crate) fn revolve_grid(prepared: &Prepared, layout: &Layout) -> Result<super::RevolveGrid> {
+    let Frame::Rotate { o, a, .. } = prepared.setup.frame else { return Err(Error::Unsupported("an extrusion is no revolution".into())) };
+    let (nodes, quads) = first_level(prepared, layout)?;
+    let base = layout.heights.first().copied().unwrap_or(0.0);
+    let angles = layout.heights.iter().map(|h| h - base).collect();
+    Ok(super::RevolveGrid { nodes, quads, axis: (o, a), angles, segments: layout.layers.iter().sum(), hexes: layout.count })
+}
+
+/// The quadrilaterals of the regions a layered mesh fills from its first level, on that level.
+fn first_level(prepared: &Prepared, layout: &Layout) -> Result<(Vec<P>, Vec<[u32; 4]>)> {
     let frame = prepared.setup.frame;
-    let Frame::Translate { d, .. } = frame else { return Err(Error::Unsupported("a revolution is no extrusion".into())) };
     let base = layout.heights.first().copied().unwrap_or(0.0);
     let mut index: HashMap<u32, u32> = HashMap::new();
     let (mut nodes, mut quads) = (Vec::new(), Vec::new());
@@ -821,8 +856,7 @@ pub(crate) fn grid(prepared: &Prepared, layout: &Layout) -> Result<super::Extrud
             quads.push(out);
         }
     }
-    let stations = layout.heights.iter().map(|h| h - base).collect();
-    Ok(super::ExtrudeGrid { nodes, quads, direction: d, stations, hexes: layout.count })
+    Ok((nodes, quads))
 }
 
 /// Mesh the prepared cross-section, with its curves `2^refine` times finer than the size asks;

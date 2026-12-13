@@ -349,6 +349,27 @@ pub(crate) fn path(ctx: &Ctx, topo: &Topology) -> Result<Vec<P>> {
     })
 }
 
+/// What the sweep would make, before it is made: the source's quadrilaterals on it, the layers
+/// and the hexahedra, and the centre of each layer's ring ([`path`]).
+pub(crate) fn grid(ctx: &Ctx, topo: &Topology) -> Result<super::SweepGrid> {
+    with_chart(ctx, topo, |chart| {
+        let l = layers(ctx, topo, 0, chart)?;
+        let Section { mesh, ring0, .. } = section(ctx, topo, chart, l.scheme, &l.nodes, &l.vertex_node, &l.rings_by_layer)?;
+        let boundary: Vec<u32> = ring0.concat();
+        let mut nodes: Vec<P> = boundary.iter().map(|&i| l.nodes.get(i)).collect();
+        for p in mesh.nodes.iter().skip(boundary.len()) {
+            nodes.push(chart.face(*p)?);
+        }
+        let outer = l.rings_by_layer.first().map(Vec::as_slice).unwrap_or(&[]);
+        let path = outer
+            .iter()
+            .filter(|ring| !ring.is_empty())
+            .map(|ring| scale(ring.iter().fold([0.0; 3], |c, &i| add(c, l.nodes.get(i))), 1.0 / ring.len() as f64))
+            .collect();
+        Ok(super::SweepGrid { nodes, quads: mesh.quads.clone(), layers: l.n_layers, hexes: mesh.quads.len().saturating_mul(l.n_layers), path })
+    })
+}
+
 /// The edge counts, the edge nodes, the linking faces' grids and the rings of every layer.
 fn layers(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Layers> {
     let brep = ctx.brep;
@@ -386,6 +407,27 @@ fn layers(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Lay
                 ia.equal.push((all(first), all(other)));
             }
         }
+    }
+    // Held to a count of layers (over the whole sweep, split over its stages): the first ring's
+    // sides together take it, as an exact seed would hold them, so a seed that disagrees is
+    // refused naming both.
+    if let (Some(n), Some(first)) = (ctx.opts.hints.layers, topo.rings.first()) {
+        if !(1..=super::MAX_LAYERS).contains(&n) {
+            return Err(Error::Invalid(format!("{n} layers; a sweep has 1 to {}", super::MAX_LAYERS)));
+        }
+        let sides: Vec<usize> = (0..first.len()).filter_map(|k| side_of(first, k)).collect();
+        if n < sides.len() {
+            return Err(Error::Invalid(format!("{n} layers cannot span the sweep's {} stages: give at least {}", sides.len(), sides.len())));
+        }
+        let held = ia.var(n as f64, n);
+        if ia.fixed.len() <= held {
+            ia.fixed.resize(held + 1, None);
+        }
+        if let Some(slot) = ia.fixed.get_mut(held) {
+            *slot = Some(format!("the sweep's {n} layers"));
+        }
+        ia.equal.push((sides, vec![held]));
+        ia.hold_tied();
     }
     let polylines: Vec<Vec<Vec<[f64; 2]>>> = source
         .loops
@@ -482,10 +524,28 @@ fn layers(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Lay
     Ok(Layers { scheme, nodes, vertex_node, rings_by_layer, n_layers })
 }
 
-fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Raw> {
+/// The source's mesh ([`section`]).
+struct Section {
+    /// The quad mesh in the source's plane, its boundary first, and the scheme it used.
+    mesh: crate::quad::QuadMesh,
+    scheme: region::Scheme,
+    /// Per source loop, its layer-0 ring of nodes and that ring in the plane.
+    ring0: Vec<Vec<u32>>,
+    loops2: Vec<Vec<[f64; 2]>>,
+}
+
+/// The source's mesh on the layer-0 rings, which run as the source's loops do.
+fn section(
+    ctx: &Ctx,
+    topo: &Topology,
+    chart: &Source,
+    scheme: region::Scheme,
+    nodes: &Nodes,
+    vertex_node: &BTreeMap<u32, u32>,
+    rings_by_layer: &[Vec<Vec<u32>>],
+) -> Result<Section> {
     let brep = ctx.brep;
     let source = brep.faces.get(topo.source).ok_or_else(|| Error::Failed("source face".into()))?;
-    let Layers { scheme, mut nodes, vertex_node, rings_by_layer, n_layers } = layers(ctx, topo, refine, chart)?;
     // Source mesh on the layer-0 rings, which run as the source's loops do.
     let ring0: Vec<Vec<u32>> = rings_by_layer.iter().map(|l| l.first().cloned().unwrap_or_default()).collect();
     let loops2: Vec<Vec<[f64; 2]>> =
@@ -527,7 +587,14 @@ fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<R
     if let Some(e) = plane_field.failure.into_inner() {
         return Err(e);
     }
-    let (mesh, used_scheme) = meshed?;
+    let (mesh, scheme) = meshed?;
+    Ok(Section { mesh, scheme, ring0, loops2 })
+}
+
+fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Raw> {
+    let brep = ctx.brep;
+    let Layers { scheme, mut nodes, vertex_node, rings_by_layer, n_layers } = layers(ctx, topo, refine, chart)?;
+    let Section { mesh, scheme: used_scheme, ring0, loops2 } = section(ctx, topo, chart, scheme, &nodes, &vertex_node, &rings_by_layer)?;
     let boundary_ids: Vec<u32> = ring0.concat();
     let n_boundary = boundary_ids.len();
     if mesh.boundary_nodes != n_boundary {

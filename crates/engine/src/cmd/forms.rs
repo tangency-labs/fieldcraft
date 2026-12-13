@@ -2260,11 +2260,14 @@ pub const HEX_GENERATE: &[Field] = &[
     HEX_DIRECTION,
     HEX_AXIS,
     int("layers", "Layers", 1, fieldcraft_mesh::hex::MAX_LAYERS as i64)
-        .help("Extrude only: the layers along the whole sweep, split at its levels.")
+        .help("Extrude and Sweep only: the layers along the whole sweep, split at an extrusion's levels or a sweep's stages.")
         .hint("from the size"),
     range("bias", "Bias", D::None, 1.0 / fieldcraft_mesh::hex::MAX_BIAS, fieldcraft_mesh::hex::MAX_BIAS)
         .help("Extrude only: the last layer's thickness over the first's; above 1 the layers grow along the sweep.")
         .hint("1: even layers"),
+    int("segments", "Segments", 1, fieldcraft_mesh::hex::MAX_LAYERS as i64)
+        .help("Revolve only: the segments round the whole turn, spread evenly and split at its levels; none may turn more than a quarter turn.")
+        .hint("from the size"),
     TOLERANCE,
     WELD,
     WELD_DISTANCE,

@@ -199,12 +199,16 @@ pub struct HexHints {
     pub direction: Option<P>,
     /// The axis of revolution: a point on it and its direction.
     pub axis: Option<(P, P)>,
-    /// An extrusion's layers over its whole sweep, split at its levels: how many (the size's
-    /// when unset), 1 to [`MAX_LAYERS`].
+    /// An extrusion's layers over its whole sweep, split at its levels, or a one-to-one sweep's
+    /// over its stages: how many (the size's when unset), 1 to [`MAX_LAYERS`].
     pub layers: Option<usize>,
     /// An extrusion's last layer's thickness over its first's (uniform when unset), within
     /// [`MAX_BIAS`] either way.
     pub bias: Option<f64>,
+    /// A revolution's segments over its whole turn, spread evenly and split at its levels: how
+    /// many (the size's and the chordal tolerance's when unset), 1 to [`MAX_LAYERS`], none
+    /// turning more than a quarter turn.
+    pub segments: Option<usize>,
 }
 
 /// What an extrusion would make, before it is made ([`hex_extrude_preview`]).
@@ -220,6 +224,35 @@ pub struct ExtrudeGrid {
     pub stations: Vec<f64>,
     /// The hexahedra the mesh has: every region's quadrilaterals times the layers it fills.
     pub hexes: usize,
+}
+
+/// What a revolution would make, before it is made ([`hex_revolve_preview`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RevolveGrid {
+    /// The quad grid on the first level: its nodes and quadrilaterals (indices into `nodes`).
+    pub nodes: Vec<P>,
+    pub quads: Vec<[u32; 4]>,
+    /// The axis: a point on it and its unit direction (the segments turn counterclockwise about
+    /// it).
+    pub axis: (P, P),
+    /// Each segment boundary's angle (radians) from the first level: 0 first.
+    pub angles: Vec<f64>,
+    pub segments: usize,
+    /// The hexahedra the mesh has: every region's quadrilaterals times the segments it fills.
+    pub hexes: usize,
+}
+
+/// What a one-to-one sweep would make, before it is made ([`hex_sweep_preview`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SweepGrid {
+    /// The source's quad mesh on it: its nodes and quadrilaterals (indices into `nodes`).
+    pub nodes: Vec<P>,
+    pub quads: Vec<[u32; 4]>,
+    pub layers: usize,
+    /// The hexahedra the mesh has: the source's quadrilaterals times the layers.
+    pub hexes: usize,
+    /// The centre of each layer's ring, source to target.
+    pub path: Vec<P>,
 }
 
 /// What a structured method would use on a body ([`hex_plan`]).
@@ -300,6 +333,25 @@ pub fn hex_plan(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
 /// layer stations. The mesher refines the cross-section of a frame whose first mesh fails the
 /// validity gate; the grid is the first try's.
 pub fn hex_extrude_preview(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dyn SizeField, opts: &HexOptions) -> Result<ExtrudeGrid> {
+    layered_preview(surface, faces, field, opts, HexMethod::Extrude, layered::grid)
+}
+
+/// What [`hex_mesh`] would make of the body with the Revolve method, without making it, as
+/// [`hex_extrude_preview`] does: the first level's quad grid and the segments' angles.
+pub fn hex_revolve_preview(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dyn SizeField, opts: &HexOptions) -> Result<RevolveGrid> {
+    layered_preview(surface, faces, field, opts, HexMethod::Revolve, layered::revolve_grid)
+}
+
+/// The preview `grid` makes of the first frame of `method` (Extrude or Revolve) whose layout
+/// succeeds.
+fn layered_preview<T>(
+    surface: &BoundarySurface,
+    faces: &[Option<Surface>],
+    field: &dyn SizeField,
+    opts: &HexOptions,
+    method: HexMethod,
+    grid: fn(&layered::Prepared, &layered::Layout) -> Result<T>,
+) -> Result<T> {
     if surface.shells().len() != 1 {
         return Err(Error::Unsupported(format!(
             "the boundary has {} shells; structured meshing takes one solid without internal voids",
@@ -311,11 +363,11 @@ pub fn hex_extrude_preview(surface: &BoundarySurface, faces: &[Option<Surface>],
     let tree = TriangleTree::new(surface)?;
     let ctx = Ctx::new(&brep, &tree, field, opts)?;
     let ctxs = std::slice::from_ref(&ctx);
-    let setups = candidate_setups(ctxs, HexMethod::Extrude).map_err(|why| Error::Measured(crate::Kind::Unsupported, why))?;
+    let setups = candidate_setups(ctxs, method).map_err(|why| Error::Measured(crate::Kind::Unsupported, why))?;
     // The first frame's reason, the one the method prefers.
     let mut first: Option<Error> = None;
-    // The order and the retries of `hex_mesh`'s Extrude: a face mesher that fails retries with the
-    // curves halved; another error moves on to the next frame.
+    // The order and the retries of `hex_mesh`: a face mesher that fails retries with the curves
+    // halved; another error moves on to the next frame.
     for setup in setups {
         fieldcraft_model::progress::check()?;
         let prepared = match layered::prepare(ctxs, setup) {
@@ -329,7 +381,7 @@ pub fn hex_extrude_preview(surface: &BoundarySurface, faces: &[Option<Surface>],
         let mut failed = None;
         for refine in 0..=MAX_REFINE {
             fieldcraft_model::progress::check()?;
-            match layered::layout(ctxs, &prepared, refine).and_then(|layout| layered::grid(&prepared, &layout)) {
+            match layered::layout(ctxs, &prepared, refine).and_then(|layout| grid(&prepared, &layout)) {
                 Ok(grid) => return Ok(grid),
                 Err(e) if stops_dispatch(&e) => return Err(e),
                 Err(e) if e.kind() == Some(crate::Kind::Failed) => failed = Some(e),
@@ -344,6 +396,23 @@ pub fn hex_extrude_preview(surface: &BoundarySurface, faces: &[Option<Surface>],
         }
     }
     Err(first.unwrap_or_else(|| Error::Unsupported("no frame fits".into())))
+}
+
+/// What [`hex_mesh`] would make of the body with the Sweep method, without making it: the source
+/// it sweeps from, held to `opts.hints`, with its quad mesh, the layers and the hexahedra.
+pub fn hex_sweep_preview(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dyn SizeField, opts: &HexOptions) -> Result<SweepGrid> {
+    if surface.shells().len() != 1 {
+        return Err(Error::Unsupported(format!(
+            "the boundary has {} shells; structured meshing takes one solid without internal voids",
+            surface.shells().len()
+        )));
+    }
+    check_estimate(&[surface], field, opts)?;
+    let joined = Brep::composite(surface, faces)?;
+    let tree = TriangleTree::new(surface)?;
+    let ctx = Ctx::new(&joined, &tree, field, opts)?;
+    let topo = sweep::find(&ctx)?;
+    sweep::grid(&ctx, &topo)
 }
 
 impl Default for HexOptions {
