@@ -791,6 +791,34 @@ fn an_l_shaped_face_is_submapped_with_right_angles() {
     assert_eq!(m.points.len(), 1 + m.quads.len() + free / 2);
 }
 
+/// A frame beside an L whose notch's lattice lines hold nodes on their shared side after the
+/// frame took its own lattice is submapped too: its lattice is taken again through them (a
+/// tray's rim beside the wall the rib meets).
+#[test]
+fn a_node_held_by_a_later_lattice_is_taken_into_the_frame() {
+    let xs = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0];
+    let ys = [0.0, 1.0, 3.0, 4.0, 6.0, 8.0];
+    // The frame (face 0): y 0–4 round a hole x 2–8, y 1–3; the L (face 1): y 4–8 but its notch
+    // x 4–6, y 6–8.
+    let frame: Vec<(usize, usize)> = (0..3).flat_map(|j| (0..5).map(move |i| (i, j))).filter(|&(i, j)| !(j == 1 && (1..4).contains(&i))).collect();
+    let l: Vec<(usize, usize)> = (3..5).flat_map(|j| (0..5).map(move |i| (i, j))).filter(|&(i, j)| !(j == 4 && i == 2)).collect();
+    let cells: Vec<(usize, usize)> = frame.iter().chain(&l).copied().collect();
+    let mut s = lattice_face(&xs, &ys, &cells);
+    s.tri_face = cells.iter().flat_map(|&(_, j)| if j < 3 { [0, 0] } else { [1, 1] }).collect();
+    let plane = Some(AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] });
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[plane, plane],
+        imprint_distance: 1e-6,
+    };
+    let m = shell_mesh(&input, &ShellOptions { size: 0.5, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
+    assert_eq!(m.report.submapped, 2, "{:?}", m.report);
+    all_right_angles(&m);
+}
+
 /// A C-shaped plate (eight corners, two re-entrant, as a bracket's end face) is submapped too.
 #[test]
 fn a_c_shaped_face_is_submapped_with_right_angles() {

@@ -458,15 +458,32 @@ impl Work<'_> {
         let cos_corner = libm::cos(corner_angle.to_radians());
         let mut sided = self.four_sided(cos_corner, None);
         let mapped: BTreeSet<u32> = sided.iter().map(|s| s.face).collect();
-        // Virtual vertices where the lattice lines meet the boundary, one face at a time.
+        // Virtual vertices where the lattice lines meet the boundary, one face at a time. A node
+        // held for one face's lattice on a side it shares draws a line across the face beside it
+        // too, so the faces are taken again until none holds a new node.
         let mut submapped: BTreeSet<u32> = BTreeSet::new();
-        for r in self.rectilinear_faces(cos_corner, None, &mapped) {
-            let Some(r) = self.face_triangles(Some(&BTreeSet::from([r.face]))).remove(&r.face).and_then(|t| self.rectilinear(r.face, &t, cos_corner))
-            else {
-                continue;
-            };
-            if self.add_virtual(&r)? {
-                submapped.insert(r.face);
+        let mut failed: BTreeSet<u32> = BTreeSet::new();
+        let held = |w: &Self| w.place.iter().filter(|p| **p == Place::Corner).count();
+        for _ in 0..MAX_SUBPASSES {
+            let before = held(self);
+            for r in self.rectilinear_faces(cos_corner, None, &mapped) {
+                if failed.contains(&r.face) {
+                    continue;
+                }
+                let Some(r) =
+                    self.face_triangles(Some(&BTreeSet::from([r.face]))).remove(&r.face).and_then(|t| self.rectilinear(r.face, &t, cos_corner))
+                else {
+                    continue;
+                };
+                if self.add_virtual(&r)? {
+                    submapped.insert(r.face);
+                } else {
+                    submapped.remove(&r.face);
+                    failed.insert(r.face);
+                }
+            }
+            if held(self) == before {
+                break;
             }
         }
         // Held nodes where the cuts of an O-grid meet its hole.
