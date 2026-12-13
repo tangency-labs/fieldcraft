@@ -461,6 +461,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     // The Hex form: what each method would use, looked up once per model and form state.
     let hex = app.dialog.as_ref().is_some_and(|d| d.command == "mesh.hex.generate");
     let detected = if hex { app.hex_detect() } else { None };
+    let seeded = if hex { app.seeded_edges() } else { Vec::new() };
     // The Midsurface form: the walls of its solid, looked up once per model and form state.
     let mid = app.dialog.as_ref().is_some_and(|d| d.command == crate::midsurface_form::COMMAND);
     let proposed = if mid { app.midsurface_proposal() } else { None };
@@ -524,8 +525,9 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let tuned = tuning(spec.id);
     hidden.extend(tuned);
     let chosen = crate::pick_form::chosen(spec.id, given);
-    let hex_card =
-        hex.then(|| crate::mesher_form::hex_card(detected.as_deref(), given, &units, &words, size_line.as_ref().and_then(|l| l.each.as_deref())));
+    let hex_card = hex.then(|| {
+        crate::mesher_form::hex_card(detected.as_deref(), given, &units, &words, &seeded, size_line.as_ref().and_then(|l| l.each.as_deref()))
+    });
     let mid_card = mid.then(|| crate::midsurface_form::card(proposed.as_deref(), given, &units, &words));
     // Run waits for the picks with a plain hint; the fields the card draws itself say nothing.
     let waits = crate::pick_form::waits(spec.id, target, given, by_size)

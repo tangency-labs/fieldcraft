@@ -599,7 +599,8 @@ fn will_use(method: &str, v: &Value, units: &DisplaySystem, word: &dyn Fn(&str) 
 
 /// The Hex form's method boxes from the detection (`None`: none run yet) for its parameters,
 /// in `units` (the reply's display units), faces in `words` (by body and persistent name; the
-/// persistent name when it has none), at the element `size` every body meshes at when it is one.
+/// persistent name when it has none), the model's edge seeds `seeded` (body, edge), at the element
+/// `size` every body meshes at when it is one.
 /// Several bodies: Automatic, and Mapped on bodies of both shapes, list every body; the other
 /// boxes show the first whose method does not fit, else the first, its name in their notes.
 pub(crate) fn hex_card(
@@ -607,6 +608,7 @@ pub(crate) fn hex_card(
     params: &Map<String, Value>,
     units: &DisplaySystem,
     words: &FaceWords,
+    seeded: &[(String, String)],
     size: Option<&str>,
 ) -> HexCard {
     let Some(detected) = detected else { return HexCard::default() };
@@ -650,7 +652,10 @@ pub(crate) fn hex_card(
             }
             card.boxes.push(source);
             card.boxes.push(match &f {
-                Ok(v) => layers_box(v, grid, params, units),
+                Ok(v) => {
+                    let along = seeded.iter().any(|(b, edge)| b == body_name && runs_along(v, edge));
+                    layers_box(v, grid, params, units, along)
+                }
                 Err(_) => waiting("Layers", Lit::Dim, None),
             });
             let mut target = match &f {
@@ -997,9 +1002,19 @@ pub(crate) fn length_text(l: f64, units: &DisplaySystem) -> String {
     format!("{} {}", crate::describe::quantity(crate::describe::sig3(l)), units.symbol(Quantity::Length))
 }
 
-/// Extrude's Layers box: how many layers along which axis and how long (from the size), or the
-/// count and bias held, from the extrusion `v` found and its `grid`.
-fn layers_box(v: &Value, grid: Option<&Value>, params: &Map<String, Value>, units: &DisplaySystem) -> HexBox {
+/// Whether `edge` (named by the faces it joins) runs along the extrusion `v`: it joins none of
+/// its source and target caps, so it lies between two side faces.
+fn runs_along(v: &Value, edge: &str) -> bool {
+    let caps: Vec<&str> = ["source", "target"].iter().flat_map(|k| v.get(*k).and_then(Value::as_array)).flatten().filter_map(Value::as_str).collect();
+    let base = edge.rsplit_once('~').map_or(edge, |(b, _)| b);
+    let faces: Vec<&str> = base.split('|').collect();
+    faces.len() > 1 && !faces.iter().any(|f| caps.contains(f))
+}
+
+/// Extrude's Layers box: how many layers along which axis and how long (from the size, or from
+/// an edge seed on an edge `seeded` along it), or the count and bias held, from the extrusion
+/// `v` found and its `grid`.
+fn layers_box(v: &Value, grid: Option<&Value>, params: &Map<String, Value>, units: &DisplaySystem, seeded: bool) -> HexBox {
     let along = vector(v.get("direction")).map_or("—".into(), direction_text);
     let held_count = params.get("layers").and_then(Value::as_u64);
     let bias = params.get("bias").and_then(Value::as_f64).filter(|b| *b != 1.0);
@@ -1013,12 +1028,13 @@ fn layers_box(v: &Value, grid: Option<&Value>, params: &Map<String, Value>, unit
         (Some(n), None, _) => format!("{n} along {along}"),
         (None, ..) => direction_line(v, units),
     };
+    let from = if seeded { "from the edge seed" } else { "from the size" };
     let note = match (held_count, bias, each) {
         (_, Some(b), _) => format!("graded: the last layer {} × the first", format_number(b)),
         (Some(_), None, Some(e)) => format!("a count, {} each", length_text(e, units)),
         (Some(_), None, None) => "a count".into(),
-        (None, None, Some(e)) => format!("from the size, {} each", length_text(e, units)),
-        (None, None, None) => "from the size".into(),
+        (None, None, Some(e)) => format!("{from}, {} each", length_text(e, units)),
+        (None, None, None) => from.into(),
     };
     let held = held_count.map(|n| (n, params.get("bias").and_then(Value::as_f64).unwrap_or(1.0)));
     HexBox {
@@ -1446,31 +1462,32 @@ mod tests {
     fn the_hex_card_says_what_each_method_uses() {
         let mm = DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS);
         let none = FaceWords::new();
-        let auto = hex_card(Some(&plate()), &params(json!({})), &mm, &none, None);
+        let auto = hex_card(Some(&plate()), &params(json!({})), &mm, &none, &[], None);
         assert_eq!(auto.boxes.len(), 1);
         assert_eq!((auto.boxes[0].value.as_str(), auto.boxes[0].note.as_deref()), ("Extrude along Z", Some("source F1:bottom, 3 levels")));
         assert_eq!((auto.open_as.as_deref(), auto.waits), (Some("extrude"), None));
-        let extrude = hex_card(Some(&plate()), &params(json!({"method": "extrude"})), &mm, &none, None);
+        let extrude = hex_card(Some(&plate()), &params(json!({"method": "extrude"})), &mm, &none, &[], None);
         let values: Vec<&str> = extrude.boxes.iter().map(|b| b.value.as_str()).collect();
         assert_eq!(values, ["F1:bottom", "Along Z, 30 mm, 3 levels", "F1:top"]);
         assert_eq!(extrude.boxes[0].note.as_deref(), Some("found from the part"));
         assert!(!extrude.boxes[0].picked && extrude.boxes[0].lit == Lit::Accent);
-        let picked = hex_card(Some(&plate()), &params(json!({"method": "extrude", "body": "Plate", "source": "F1:bottom"})), &mm, &none, None);
+        let picked = hex_card(Some(&plate()), &params(json!({"method": "extrude", "body": "Plate", "source": "F1:bottom"})), &mm, &none, &[], None);
         assert!(picked.boxes[0].picked && picked.boxes[0].note.as_deref() == Some("chosen"));
-        let sweep = hex_card(Some(&plate()), &params(json!({"method": "sweep"})), &mm, &none, None);
+        let sweep = hex_card(Some(&plate()), &params(json!({"method": "sweep"})), &mm, &none, &[], None);
         assert_eq!(sweep.boxes[0].value, "Not found");
         assert_eq!(sweep.boxes[0].note.as_deref(), Some("Sweep: no two faces are joined by four-sided side faces."));
         assert_eq!((sweep.boxes[0].hint, sweep.boxes[1].value.as_str()), (Some("Click a face to choose"), "Waits for the source face"));
         assert_eq!(sweep.waits, Some("Pick the source face, or choose another method."));
-        let mapped = hex_card(Some(&plate()), &params(json!({"method": "mapped"})), &mm, &none, None);
+        let mapped = hex_card(Some(&plate()), &params(json!({"method": "mapped"})), &mm, &none, &[], None);
         assert_eq!((mapped.sphere, mapped.waits), (Some(false), Some("Choose another method.")));
         // One sentence per method, of what it needs; the engine's paragraph is not shown.
         let five = FaceWords::from_iter((0..5).map(|i| (("Plate".to_string(), format!("F{i}")), face_word(i, None))));
-        let mapped = hex_card(Some(&plate()), &params(json!({"method": "mapped"})), &mm, &five, None);
+        let mapped = hex_card(Some(&plate()), &params(json!({"method": "mapped"})), &mm, &five, &[], None);
         assert_eq!(mapped.boxes[0].note.as_deref(), Some("Mapped: needs six four-sided faces; this part has 5 faces."));
-        let revolve = hex_card(Some(&plate()), &params(json!({"method": "revolve"})), &mm, &none, None);
+        let revolve = hex_card(Some(&plate()), &params(json!({"method": "revolve"})), &mm, &none, &[], None);
         assert_eq!(revolve.boxes[0].note.as_deref(), Some("Revolve: no axis this part turns about."));
-        let picked_sweep = hex_card(Some(&plate()), &params(json!({"method": "sweep", "body": "Plate", "source": "F1:bottom"})), &mm, &none, None);
+        let picked_sweep =
+            hex_card(Some(&plate()), &params(json!({"method": "sweep", "body": "Plate", "source": "F1:bottom"})), &mm, &none, &[], None);
         assert_eq!(picked_sweep.boxes[0].note.as_deref(), Some("Sweep: no face is joined to F1:bottom by four-sided side faces."));
         assert_eq!(picked_sweep.boxes[1].note, None, "said once, in the Source box");
         let broken = hex_card(
@@ -1478,16 +1495,17 @@ mod tests {
             &params(json!({"method": "revolve", "axis": "E1"})),
             &mm,
             &none,
+            &[],
             None,
         );
         assert_eq!((broken.boxes[0].value.as_str(), broken.boxes[0].picked), ("E1", true));
         assert!(broken.waits.is_some());
-        assert_eq!(hex_card(None, &params(json!({"bodies": []})), &mm, &none, None), HexCard::default());
+        assert_eq!(hex_card(None, &params(json!({"bodies": []})), &mm, &none, &[], None), HexCard::default());
         // Nothing fits: what to do instead, with the tools to do it.
         let bracket = Ok(json!({"bodies": [{"body": "Bracket", "automatic": null, "methods": {
             "extrude": {"why": "-"}, "sweep": {"why": "-"}, "revolve": {"why": "-"}, "mapped": {"why": "-"},
         }}]}));
-        let none_fit = hex_card(Some(&bracket), &params(json!({})), &mm, &none, None);
+        let none_fit = hex_card(Some(&bracket), &params(json!({})), &mm, &none, &[], None);
         assert_eq!(none_fit.boxes[0].value, "No single hex method fits this part.");
         assert_eq!(none_fit.boxes[0].note.as_deref(), Some(NO_FIT));
         assert_eq!(none_fit.boxes[0].extra, Extra::Links(&NO_FIT_TOOLS));
@@ -1495,7 +1513,7 @@ mod tests {
         assert!(none_fit.waits.is_some() && none_fit.open_as.is_none());
         // Faces in words, with their persistent names behind them.
         let words = FaceWords::from([(("Plate".to_string(), "F1:bottom".to_string()), face_word(2, Some("bottom")))]);
-        let named = hex_card(Some(&plate()), &params(json!({"method": "extrude"})), &mm, &words, None);
+        let named = hex_card(Some(&plate()), &params(json!({"method": "extrude"})), &mm, &words, &[], None);
         assert_eq!((named.boxes[0].value.as_str(), named.boxes[0].raw.as_deref()), ("Face 3 · bottom", Some("F1:bottom")));
         assert_eq!(face_word(0, None), "Face 1");
         let Ok(reply) = plate() else { panic!("the plate") };
@@ -1517,7 +1535,7 @@ mod tests {
         };
         let sized = reply(json!({"section": "size", "quads": 8, "layers": 24, "hexes": 192, "length": 100.0, "layer_size": 4.1, "drawn": true}));
         let extrude = params(json!({"method": "extrude"}));
-        let card = hex_card(Some(&sized), &extrude, &mm, &none, None);
+        let card = hex_card(Some(&sized), &extrude, &mm, &none, &[], None);
         let text: Vec<(&str, Option<&str>)> = card.boxes.iter().map(|b| (b.value.as_str(), b.note.as_deref())).collect();
         assert_eq!(
             text,
@@ -1529,6 +1547,12 @@ mod tests {
         );
         assert_eq!(card.run_label.as_deref(), Some("Mesh 192 hexes"));
         assert!(matches!(card.boxes[1].extra, Extra::Layers { held: None, shown: Some(24) }));
+        // A seed on an edge along the extrusion gives the count; one on a cap's edge does not.
+        let along = [("Beam".to_string(), "F2:side|F3:side".to_string())];
+        let seeded = hex_card(Some(&sized), &extrude, &mm, &none, &along, None);
+        assert_eq!(seeded.boxes[1].note.as_deref(), Some("from the edge seed, 4.1 mm each"));
+        let across = [("Beam".to_string(), "F2:side|F6:end".to_string())];
+        assert_eq!(hex_card(Some(&sized), &extrude, &mm, &none, &across, None).boxes[1].note.as_deref(), Some("from the size, 4.1 mm each"));
         assert_eq!((card.boxes[2].slot, card.boxes[2].hint), (Some(Slot::Surface), Some("Click a surface to extrude up to it")));
         let Ok(r) = &sized else { panic!("the reply") };
         assert_eq!(run_as(r, &extrude), None, "the size's grid runs as mesh.hex.generate");
@@ -1536,7 +1560,7 @@ mod tests {
             "run": {"command": "mesh.hex.extrude", "params": {"source": [{"body": "Beam", "face": "F6:end"}], "layers": 10}}}));
         let p =
             params(json!({"method": "extrude", "body": "Beam", "layers": 10, "tolerance": 0.1, "to_surface": [{"body": "Wall", "face": "F9:wall"}]}));
-        let card = hex_card(Some(&kept), &p, &mm, &none, None);
+        let card = hex_card(Some(&kept), &p, &mm, &none, &[], None);
         assert_eq!(card.boxes[0].note.as_deref(), Some("your 2D mesh: 36 quads, kept"));
         assert_eq!((card.boxes[1].value.as_str(), card.boxes[1].note.as_deref()), ("10 along X", Some("a count, 10 mm each")));
         assert_eq!((card.boxes[2].value.as_str(), card.boxes[2].picked), ("Wall: F9:wall", true));
@@ -1553,13 +1577,13 @@ mod tests {
         assert_eq!(detect_params(&extrude), Some(params(json!({"grid": true}))));
         // Too fine to draw; a grid that cannot be made holds Run.
         let fine = reply(json!({"section": "size", "quads": 30000, "layers": 2, "hexes": 60000, "drawn": false}));
-        let note = hex_card(Some(&fine), &extrude, &mm, &none, None).boxes[0].note.clone();
+        let note = hex_card(Some(&fine), &extrude, &mm, &none, &[], None).boxes[0].note.clone();
         assert_eq!(note.as_deref(), Some("30000 quads from the size · edge seeds change it · too fine to draw"));
         let along = reply(
             json!({"why": "`F2:side` runs along the extrusion, so the layers never reach it: pick a face across the direction", "slot": "to_surface"}),
         );
         let words = FaceWords::from([(("Beam".to_string(), "F2:side".to_string()), face_word(1, Some("top")))]);
-        let refused = hex_card(Some(&along), &extrude, &mm, &words, None);
+        let refused = hex_card(Some(&along), &extrude, &mm, &words, &[], None);
         assert_eq!(refused.boxes[0].note.as_deref(), Some("found from the part"), "the source is fine");
         assert_eq!(
             refused.boxes[2].note.as_deref(),
@@ -1567,7 +1591,7 @@ mod tests {
         );
         assert!(refused.waits.is_some());
         let broken =
-            hex_card(Some(&reply(json!({"why": "the path of section node 3 does not reach the target surface"}))), &extrude, &mm, &none, None);
+            hex_card(Some(&reply(json!({"why": "the path of section node 3 does not reach the target surface"}))), &extrude, &mm, &none, &[], None);
         assert!(broken.waits.is_some() && broken.run_label.is_none(), "{broken:?}");
         assert_eq!(broken.boxes[0].note.as_deref(), Some("the path of section node 3 does not reach the target surface"));
     }
@@ -1584,12 +1608,12 @@ mod tests {
             {"body": "Ball", "automatic": "mapped", "methods": {"mapped": {"sides": [], "sphere": true}, "extrude": {"why": "-"}}},
             {"body": "Bar", "automatic": "extrude", "methods": {"extrude": {"source": ["F1"], "target": ["F2"], "levels": 2, "direction": [0.0, 0.0, 1.0]}}},
         ]}));
-        let auto = hex_card(Some(&reply), &params(json!({})), &mm, &none, Some("4.1 mm"));
+        let auto = hex_card(Some(&reply), &params(json!({})), &mm, &none, &[], Some("4.1 mm"));
         assert_eq!(auto.boxes.len(), 1);
         assert_eq!(auto.boxes[0].value, "Block: Mapped block, 4.1 mm\nBall: Mapped sphere, 4.1 mm\nBar: Extrude along Z, 2 levels");
         assert_eq!((auto.boxes[0].note.as_deref(), auto.waits, auto.open_as.as_deref()), (None, None, None));
         let two = Ok(json!({"bodies": reply.as_ref().unwrap()["bodies"].as_array().unwrap()[..2].to_vec()}));
-        let mapped = hex_card(Some(&two), &params(json!({"method": "mapped"})), &mm, &none, None);
+        let mapped = hex_card(Some(&two), &params(json!({"method": "mapped"})), &mm, &none, &[], None);
         assert_eq!(mapped.boxes[0].value, "Block: 6 sides, 4 edges each ✓\nBall: one spherical face ✓");
         assert_eq!(mapped.shapes, [("Block".to_string(), false), ("Ball".to_string(), true)]);
         assert_eq!((mapped.sphere, mapped.waits), (Some(true), None));

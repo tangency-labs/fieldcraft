@@ -3063,6 +3063,15 @@ impl ModelApp {
         self.selected_mesh = true;
     }
 
+    /// The model's edge seeds as (body, edge), what the Hex form's Layers box reads.
+    pub(crate) fn seeded_edges(&self) -> Vec<(String, String)> {
+        let edge = |s: &fieldcraft_model::Seed| match &s.on.entity {
+            fieldcraft_model::Entity::Edge(e) => Some((s.on.body.clone(), e.clone())),
+            _ => None,
+        };
+        self.session.model.seeds().iter().filter_map(edge).collect()
+    }
+
     /// The meshing commands that made the current mesh with their parameters, oldest first: from
     /// the journal, the latest run for each body that still has elements (a remesh replaces an
     /// earlier run, a mirror adds its image). Empty for a mesh no mesher made (imported, built
