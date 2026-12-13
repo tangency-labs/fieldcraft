@@ -178,17 +178,14 @@ fn any() -> Filter {
     Filter::cased("Models, designs, meshes and results", &exts)
 }
 
-// Linux file choosers may match extension globs case-sensitively (for example, part.StP).
-#[cfg(target_os = "linux")]
-fn all_files() -> Filter {
-    Filter::new("All files", &["*"])
+/// "All files", on Linux only: its file choosers may match extension globs case-sensitively
+/// (for example, part.StP).
+fn all_files() -> Option<Filter> {
+    cfg!(target_os = "linux").then(|| Filter::new("All files", &["*"]))
 }
 
 pub(crate) fn deck_filters() -> Vec<Filter> {
-    let mut out = vec![deck()];
-    #[cfg(target_os = "linux")]
-    out.push(all_files());
-    out
+    std::iter::once(deck()).chain(all_files()).collect()
 }
 
 /// The Open picker's filters: everything FieldCraft opens, then each type.
@@ -198,8 +195,7 @@ pub fn open_filters() -> Vec<Filter> {
     out.push(triangles());
     out.push(orphan());
     out.push(external_results());
-    #[cfg(target_os = "linux")]
-    out.push(all_files());
+    out.extend(all_files());
     out
 }
 
@@ -211,8 +207,7 @@ fn filters(kind: Kind) -> Vec<Filter> {
             let mut out = vec![geometry()];
             out.extend(per_format());
             out.push(any());
-            #[cfg(target_os = "linux")]
-            out.push(all_files());
+            out.extend(all_files());
             out
         }
         Kind::Mesh => vec![triangles(), any()],
