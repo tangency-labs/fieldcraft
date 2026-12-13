@@ -162,6 +162,10 @@ fn is_name(f: &Field) -> bool {
     matches!(f.kind, Kind::Text) && matches!(f.key, "name" | "new_name")
 }
 
+/// The share of a row a drop-down per item gives the item's name: the shorter part, as cell
+/// names are, so the choice's longer words show.
+const NAME_SHARE: f32 = 0.4;
+
 /// A field's width: the rest of its row, so every field of a form ends at one edge.
 fn fill(ui: &Ui) -> f32 {
     ui.available_width().max(FIELD_MIN)
@@ -458,6 +462,14 @@ impl Form<'_> {
                 let help = f.help_text(self.cx.units);
                 let new = match self.choice_row(ui, f, value.as_ref(), &path) {
                     Some(picked) => picked,
+                    None if stacked(ui, f, style.label_width) => {
+                        let k = solidcraft_theme::Tokens::get();
+                        let label = ui.label(RichText::new(f.label).size(k.font_small).color(k.text_dim));
+                        if !help.is_empty() {
+                            label.backing_on_hover_text(&help);
+                        }
+                        self.scalar(ui, f, value.as_ref(), &path)
+                    }
                     None => fields::row(ui, &style, f.label, f.required, &help, |ui| self.scalar(ui, f, value.as_ref(), &path)),
                 };
                 if let Some(new) = new {
@@ -806,8 +818,9 @@ impl Form<'_> {
             for (i, n) in names.iter().take(MAX_ROWS).enumerate() {
                 let chosen = current.get(n).and_then(Value::as_str);
                 let selected = options.iter().find(|(v, _)| Some(*v) == chosen).map_or("(default)", |(_, l)| *l);
+                // At the form's width: the item's name, then its choice in the rest.
                 let row = ui.horizontal(|ui| {
-                    let width = (ui.available_width() * 0.5).max(FIELD_MIN);
+                    let width = (ui.available_width() * NAME_SHARE).max(FIELD_MIN);
                     ui.add_sized([width, ui.spacing().interact_size.y], egui::Label::new(n.as_str()).truncate());
                     fields::combo(ui, id.with(i), selected, &labels, fill(ui))
                 });
@@ -1694,6 +1707,23 @@ fn options_fit(ui: &mut Ui, label: &str, labels: &[&str], index: usize, path: &s
     Some(crate::pick_form::options_row(ui, label, labels, &targets, index))
 }
 
+/// Whether field `f` takes the form's whole width under its label, its value column (the width
+/// left of `label_width`) too narrow for it: a drop-down per item (an item's name and its choice),
+/// or a drop-down whose longest choice would be cut there.
+fn stacked(ui: &Ui, f: &Field, label_width: f32) -> bool {
+    match f.kind {
+        Kind::RefChoices(..) => true,
+        Kind::Choice(options) if f.key != "field" => {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            // The drop-down's text sits between its padding and its chevron, a square of its height.
+            let chrome = 2.0 * ui.spacing().button_padding.x + ui.spacing().interact_size.y;
+            let widest = options.iter().map(|(_, l)| crate::elide::width(ui, l, &font)).fold(0.0, f32::max);
+            widest + chrome > ui.available_width() - label_width
+        }
+        _ => false,
+    }
+}
+
 /// A choice drop-down's label and rows for `options` holding `current`. Unset, a choice with a
 /// default runs with it, so it shows the default and offers no other row; an optional one without
 /// a default offers to be left unset, labelled as unset shows (its hint).
@@ -1715,6 +1745,23 @@ pub(crate) mod tests {
     use egui::Color32;
 
     use super::*;
+
+    /// Partitioned's drop-down per cell, and its Other cells choice in a narrow value column, take
+    /// the form's width under their label, so no choice is cut to "(de…".
+    #[test]
+    fn wide_choices_take_the_forms_width() {
+        let Some(cells) = fieldcraft_engine::find_command("mesh.cells").and_then(|c| c.form) else { panic!("the cells form") };
+        let field = |k: &str| cells.iter().find(|f| f.key == k).unwrap_or_else(|| panic!("{k}"));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(380.0, 600.0), |ui| {
+                ui.set_max_width(380.0);
+                assert!(stacked(ui, field("methods"), 170.0));
+                assert!(stacked(ui, field("default"), 280.0), "\"All hex (conforming blocks)\" is cut in a 100 pt column");
+            });
+        });
+        out.textures_delta.clear();
+    }
 
     /// Every command's form draws, with its defaults and with hostile parameters, with and without
     /// items to reference, without panicking, and drawing alone changes nothing.
