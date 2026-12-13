@@ -864,7 +864,11 @@ mod tests {
         let kinds: BTreeSet<&str> = s.model.elements().values().map(|e| e.kind.name()).collect();
         assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["hex8", "pyramid5", "tet4"]);
         let d = s.execute("mesh.check.duplicates", &json!({})).unwrap();
-        assert_eq!(d["counts"], json!({"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0, "shell_free_edges": 0}), "{d}");
+        assert_eq!(
+            d["counts"],
+            json!({"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0, "shell_free_edges": 0, "tied": 0}),
+            "{d}"
+        );
         let q = s.execute("mesh.quality", &json!({})).unwrap();
         assert_eq!(q["invalid"]["count"], 0, "{q}");
     }
@@ -878,7 +882,7 @@ mod tests {
         let duplicates = s.execute("mesh.check.duplicates", &json!({})).unwrap();
         assert_eq!(
             duplicates["counts"],
-            json!({"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0, "shell_free_edges": 0}),
+            json!({"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0, "shell_free_edges": 0, "tied": 0}),
             "{duplicates}"
         );
         let quality = s.execute("mesh.quality", &json!({})).unwrap();

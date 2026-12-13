@@ -234,7 +234,11 @@ mod tests {
         assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["hex8", "pyramid5", "tet4"], "{r}");
         assert!(r["interfaces"].as_array().unwrap().iter().all(|i| i["joined"] != "tied"), "{r}");
         let dup = s.execute("mesh.check.duplicates", &json!({})).unwrap();
-        assert_eq!(dup["counts"], json!({"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0, "shell_free_edges": 0}), "{dup}");
+        assert_eq!(
+            dup["counts"],
+            json!({"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0, "shell_free_edges": 0, "tied": 0}),
+            "{dup}"
+        );
         let q = s.execute("mesh.quality", &json!({})).unwrap();
         assert_eq!(q["invalid"]["count"], 0, "{q}");
         // Tension along the plate, which the dome stiffens locally. (In bending, linear hexahedra

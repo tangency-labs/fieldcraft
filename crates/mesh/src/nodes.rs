@@ -95,6 +95,8 @@ pub struct Duplicates {
     /// Of [`Duplicates::free_edges`], those on 2D and shell elements: the borders of a surface
     /// mesh, its outline and any slot or hole left open inside it.
     pub shell_free_edges: usize,
+    /// Free faces on a tie's main or secondary set: joined by the tie, so not cracks.
+    pub tied: usize,
 }
 
 /// Coincident nodes not merged, duplicate elements, and free faces and edges.
@@ -144,6 +146,11 @@ pub fn duplicates(model: &Model, tol: f64) -> Result<Duplicates> {
     cracks.extend(facing_free_faces(model, &free));
     cracks.sort_unstable();
     cracks.dedup();
+    // Faces a tie joins are declared, not cracks.
+    let tied: BTreeSet<ElementFace> =
+        model.ties().values().flat_map(|t| [&t.main, &t.secondary]).filter_map(|set| model.resolve_set_partial(set)).flat_map(|r| r.faces).collect();
+    let on_ties = free.iter().filter(|(_, f)| tied.contains(f)).count();
+    cracks.retain(|f| !tied.contains(f));
     let shell_facets = facets.len();
     for (_, f) in &free {
         if let Some(e) = model.element(f.element)
@@ -164,7 +171,7 @@ pub fn duplicates(model: &Model, tol: f64) -> Result<Duplicates> {
     }
     let shell_free_edges = edge_count.values().filter(|(n, shell)| *n == 1 && *shell).count();
     let free_edges = edge_count.into_iter().filter(|(_, (n, _))| *n == 1).map(|(e, _)| e).collect();
-    Ok(Duplicates { coincident, elements, free_faces: free.len(), cracks, free_edges, shell_free_edges })
+    Ok(Duplicates { coincident, elements, free_faces: free.len(), cracks, free_edges, shell_free_edges, tied: on_ties })
 }
 
 /// The free faces (corner keys and faces) that lie on another free face facing them and sharing
@@ -420,6 +427,34 @@ mod tests {
         q.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
         let d = duplicates(&q, 1e-9).unwrap();
         assert_eq!((d.free_edges.len(), d.shell_free_edges), (4, 4));
+    }
+
+    /// Two half-cubes beside a cube, their faces on it unmatched, are no cracks once a tie joins
+    /// them: the tie's faces are counted as tied.
+    #[test]
+    fn faces_a_tie_joins_are_not_cracks() {
+        let mut m = cubes(1);
+        let mut label = 8;
+        for (e, y0) in [(2u32, 0.0), (3, 0.5)] {
+            let first = label + 1;
+            for [x, y, z] in [[1., 0., 0.], [2., 0., 0.], [2., 0.5, 0.], [1., 0.5, 0.], [1., 0., 1.], [2., 0., 1.], [2., 0.5, 1.], [1., 0.5, 1.]] {
+                label += 1;
+                m.set_node(label, [x, y0 + y, z]).unwrap();
+            }
+            m.set_element(e, ElementKind::Hex8, (first..first + 8).collect()).unwrap();
+        }
+        let faces = |list: &[(u32, u8)]| fieldcraft_model::Set {
+            faces: list.iter().map(|&(element, face)| ElementFace { element, face }).collect(),
+            ..Default::default()
+        };
+        m.add_set("main", faces(&[(1, 4)])).unwrap();
+        m.add_set("secondary", faces(&[(2, 6), (3, 6)])).unwrap();
+        m.add_tie("t", fieldcraft_model::Tie::new("main", "secondary")).unwrap();
+        let d = duplicates(&m, 1e-9).unwrap();
+        for f in [ElementFace { element: 1, face: 4 }, ElementFace { element: 2, face: 6 }, ElementFace { element: 3, face: 6 }] {
+            assert!(!d.cracks.contains(&f), "{f:?} in {d:?}");
+        }
+        assert_eq!(d.tied, 3, "{d:?}");
     }
 
     /// A regular tetrahedron has no cracks: its faces meet at 70.5°, each one's centre within a
