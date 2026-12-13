@@ -4913,9 +4913,9 @@ mod tests {
         app.run("geometry.open", json!({"path": test_design("hollow-box")})).unwrap();
         let face = app.session.design.as_ref().unwrap().body("Case").unwrap().faces()[0].name.clone();
         let item = selection::Item::Geometry(fieldcraft_model::GeometryRef::face("Case", face.as_str()).unwrap());
+        app.display();
         let words = app.item_words(&item);
         assert!(words.starts_with("Face 1") && words.ends_with(" of Case") && !words.contains(&face), "{words}");
-        app.display();
         let case = app.pick.names.iter().find(|n| n.name == "Case").cloned().unwrap();
         let edge =
             selection::Item::Geometry(fieldcraft_model::GeometryRef::new("Case", fieldcraft_model::Entity::Edge(case.edges[0].clone())).unwrap());
@@ -5542,7 +5542,7 @@ mod tests {
         let err = app.start("deck.write.abaqus").unwrap_err();
         assert_eq!(err, "deck.write cannot run yet. Needs a mesh — Mesh › Tet Mesh");
         assert!(app.dialog.is_none());
-        let status = "Write Solver Deck cannot run yet. Needs a mesh — Mesh › Tet Mesh";
+        let status = "Write Solver Deck cannot run yet: it needs a mesh.";
         assert_eq!(app.status.as_ref().map(|s| (s.error, s.text.as_str())), Some((true, status)));
         // The panel lists what is missing (#323), until the command can run.
         assert_eq!(app.refused.as_ref().map(|u| u.command), Some("deck.write"));

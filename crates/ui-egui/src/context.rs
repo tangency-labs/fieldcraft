@@ -24,7 +24,7 @@ pub const WIDTH: f32 = 310.0;
 pub const FORM_WIDTH: f32 = 280.0;
 
 /// A form card docked in the left column at `bounds`: the kit's card frame on an area of exactly
-/// [`FORM_WIDTH`], as tall as its content up to the column's height. An egui window would take its contents' width (a
+/// [`FORM_WIDTH`], as tall as the column. An egui window would take its contents' width (a
 /// non-resizable window sizes to them), so a row laid out wide on the first frame kept the card
 /// wide; here the contents get the card's width and wrap or elide inside it.
 pub(crate) fn docked_card<R>(
@@ -40,7 +40,7 @@ pub(crate) fn docked_card<R>(
     Some(area.show(ctx, |ui| {
         frame
             .show(ui, |ui| {
-                // Its width is the column's; its height its content's, held to the column.
+                // Its width and height are the column's.
                 ui.set_min_width(inner.x);
                 ui.set_max_size(inner);
                 body(ui)
@@ -560,13 +560,14 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     // The card keeps its id across openings; its fields are keyed by `form_id`.
     let editing = d.edit_index.is_some();
     let title = form_title(d).unwrap_or_default();
-    // The card is as tall as its fields and buttons, held to the column: a longer form scrolls its
+    // The card fills the column (its body takes the room above the buttons); a longer form scrolls its
     // body above the buttons.
     // Run says what it makes when the form knows ("Mesh 192 hexes").
     let run_label =
         hex_card.as_ref().and_then(|c| c.run_label.clone()).or_else(|| mid_card.as_ref().and_then(|c| c.run_label.clone())).filter(|_| !editing);
     let card = kit::Panel::new(&title, egui::Id::unique(FORM), anchor, bounds, side, frame)
         .width(FORM_WIDTH)
+        .body_height(Some(bounds.height()))
         .actions(run_label.as_deref().unwrap_or(action_label(spec.id, editing)), "Cancel");
     let heading = kit::FeatureOptions { icon: spec.id, title: &title, drag_key: "", moved: Vec2::ZERO, docked: anchor, apply_label: None };
     let mut out = (false, kit::Action::None);
@@ -732,8 +733,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                             }
                             clear_picks = true;
                         }
-                        if let Some(edit) = clicks.layers {
-                            edit.apply(&mut obj);
+                        if let Some((key, edit)) = clicks.count {
+                            edit.apply(key, &mut obj);
                             rows_changed = true;
                         }
                         if clicks.open_as

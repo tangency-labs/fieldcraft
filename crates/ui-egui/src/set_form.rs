@@ -525,10 +525,11 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
     let ctx = ui.ctx().clone();
     let side = kit::frame::Side::Left;
     let frame = kit::Panel::feature_frame(&ctx, kit::LayoutMode::current(&ctx), side);
-    // The card is as tall as its fields and buttons, held to the column: a longer form scrolls its
+    // The card fills the column: a longer form scrolls its
     // body above the buttons.
     let card = kit::Panel::new(&title, egui::Id::unique(crate::context::FORM), anchor, bounds, side, frame)
         .width(crate::context::FORM_WIDTH)
+        .body_height(Some(bounds.height()))
         .actions(crate::context::action_label(spec.id, editing), "Cancel");
     let heading = kit::FeatureOptions { icon: spec.id, title: &title, drag_key: "", moved: Vec2::ZERO, docked: anchor, apply_label: None };
     let style = crate::form::style(t, crate::fields::label_width(ui, "Ids", false, false));
