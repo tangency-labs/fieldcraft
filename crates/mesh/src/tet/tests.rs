@@ -706,7 +706,9 @@ mod determinism {
             })
             .fold(f64::INFINITY, f64::min);
         assert!(sj >= 0.3, "min scaled Jacobian {sj}");
-        assert_eq!(fingerprint(&m), 11_252_377_805_886_396_373, "{} tets, {} nodes", m.elements.len(), m.points.len());
+        // Improvement ending by its own rule (Klingner's, the pass cap a bound on work, not 10)
+        // moved it.
+        assert_eq!(fingerprint(&m), 12_644_227_504_025_222_381, "{} tets, {} nodes", m.elements.len(), m.points.len());
     }
 
     /// Listing the triangles, their corners and the vertices in another order, and numbering
