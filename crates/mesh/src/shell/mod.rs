@@ -590,11 +590,16 @@ impl Work<'_> {
         self.lengths.size(mid(self.pt(a), self.pt(b))).min(self.size)
     }
 
-    /// The most edges chain `nodes` may be split into before any is shorter than
-    /// [`COLLAPSE_BELOW`] of its target length.
+    /// The most edges chain `nodes` may be split into beside a freely meshed face: as many as
+    /// keep every edge at least [`COLLAPSE_BELOW`] of its target length, or one more than its
+    /// length field's own count (at least one), the change a free mesh makes itself to a curve's
+    /// count to even its loop ([`crate::size::loop_divisions`]), when that is more. The second
+    /// holds on a chain shorter than an element, which keeps one edge below the collapse length
+    /// between its fixed ends and may still take the one node a grid beside it needs.
     fn most_edges(&self, nodes: &[u32]) -> usize {
-        let room: f64 = nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1])) / (COLLAPSE_BELOW * self.edge_length(w[0], w[1]))).sum();
-        room.floor() as usize
+        let field: f64 = nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1])) / self.edge_length(w[0], w[1])).sum();
+        let room = (field / COLLAPSE_BELOW).floor() as usize;
+        room.max((field.round() as usize).max(1) + 1)
     }
 
     /// Twice this is the least area a triangle may keep.

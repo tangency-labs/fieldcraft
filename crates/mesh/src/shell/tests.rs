@@ -651,6 +651,17 @@ fn a_fine_side_does_not_carry_its_count_across_a_grid() {
     assert!(far <= most, "{far} nodes on the far edge, at most {most}");
 }
 
+/// A chain shorter than an element may take the one node a grid beside it needs; a long one
+/// no more edges than keep each above the collapse length.
+#[test]
+fn a_short_chain_may_take_one_more_edge() {
+    let points = vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.5, 1.0, 0.0], [10.0, 0.0, 0.0]];
+    let target = Tessellation::of_faces(points.clone(), vec![[0, 1, 2]], vec![0], vec![None]);
+    let w = work(points, vec![[0, 1, 2]], &target, 1.0);
+    assert_eq!(w.most_edges(&[0, 1]), 2);
+    assert_eq!(w.most_edges(&[0, 3]), (10.0 / COLLAPSE_BELOW).floor() as usize);
+}
+
 /// The all-quad mesh of `s` at `size`.
 fn quads_of(s: &Soup, size: f64) -> ShellMesh {
     let input = ShellInput {
