@@ -832,6 +832,38 @@ fn a_node_held_by_a_later_lattice_is_taken_into_the_frame() {
     all_right_angles(&m);
 }
 
+/// A submapped L whose node on one side is off the line of the node facing it still makes its
+/// grid: the lattice line between them leans, every corner turning left (a strip whose nodes
+/// facing each other did not lie level once was paved).
+#[test]
+fn a_submapped_line_leans_between_nodes_off_level() {
+    let s = lattice_face(&[0.0, 1.0, 2.0, 3.0, 4.0], &[0.0, 1.0, 2.0, 3.0], &[(0, 0), (1, 0), (2, 0), (3, 0), (0, 1), (1, 1), (0, 2), (1, 2)]);
+    let plane = Some(AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] });
+    let target = Tessellation::of_faces(s.positions.clone(), s.triangles.clone(), s.tri_face.clone(), vec![plane]);
+    let mut w = work(s.positions.clone(), s.triangles.clone(), &target, 1.0);
+    w.classify(DEFAULT_CORNER_ANGLE).unwrap();
+    // The node (3, 1) on the L's inner side y = 1 slides along it, off the line of (3, 0).
+    w.points[8] = [3.3, 1.0, 0.0];
+    let cos_corner = DEFAULT_CORNER_ANGLE.to_radians().cos();
+    let tris: Vec<usize> = (0..w.tris.len()).collect();
+    let r = w.rectilinear(0, &tris, cos_corner).unwrap();
+    let edges = edge_list(&w.tris);
+    let mut curve_of = std::collections::BTreeMap::new();
+    for (a, b, range) in edge_groups(&edges) {
+        if w.is_curve_edge(&edges[range]) {
+            curve_of.insert((a, b), w.edge_curve(a, b));
+        }
+    }
+    let grid = w.submapped_grid(&r, &curve_of, &mut std::collections::BTreeMap::new()).unwrap().unwrap();
+    let n = [0.0, 0.0, 1.0];
+    for (q, _) in &grid {
+        let c = q.map(|v| w.points[v as usize]);
+        for k in 0..4 {
+            assert_eq!(crate::predicates::corner_turn_sign(c[(k + 3) % 4], c[k], c[(k + 1) % 4], n).unwrap(), crate::predicates::Sign::Positive);
+        }
+    }
+}
+
 /// A C-shaped plate (eight corners, two re-entrant, as a bracket's end face) is submapped too.
 #[test]
 fn a_c_shaped_face_is_submapped_with_right_angles() {

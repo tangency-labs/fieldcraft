@@ -267,7 +267,7 @@ impl Work<'_> {
     /// Face `f` (its triangles `tris`) as a [`Rectilinear`], when it is planar and every loop
     /// of it (four corners or more each) has its sides along two directions at right angles:
     /// one loop of six corners or more, or an outline with holes.
-    fn rectilinear(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<Rectilinear> {
+    pub(super) fn rectilinear(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<Rectilinear> {
         if !matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. })) {
             return None;
         }
@@ -1056,7 +1056,14 @@ impl Work<'_> {
 
     /// The submapped grid of `r`: the lattice of its lines and counts inside its loop, on its
     /// boundary nodes and their midpoints (made in `mids`, as the split makes them), or `None`
-    /// when the boundary nodes are not the lattice's or a corner would not turn left.
+    /// when the boundary's counts are not the lattice's or a corner would not turn left.
+    ///
+    /// The lattice is one of indices (Whiteley et al. 1996): each interval between two of `r`'s
+    /// lines takes the count of the boundary segments across it, and each boundary node its
+    /// place in its segment. A point inside takes each coordinate from its own family of lattice
+    /// lines, blended by index between the boundary nodes the line ends on (transfinite
+    /// interpolation along it, Gordon and Hall 1973), so nodes facing each other across the face
+    /// need not lie level: a line between them leans.
     pub(super) fn submapped_grid(
         &mut self,
         r: &Rectilinear,
@@ -1064,11 +1071,12 @@ impl Work<'_> {
         mids: &mut BTreeMap<(u32, u32), u32>,
     ) -> Result<Option<Grid>> {
         let f = r.face;
-        // The boundary nodes with the midpoints, and the curve of each boundary half edge.
-        let mut nodes: Vec<u32> = Vec::new();
+        // Each loop's nodes with the midpoints, and the curve of each boundary half edge.
+        let mut loops: Vec<Vec<u32>> = Vec::with_capacity(r.cycles.len());
         let mut halves: BTreeMap<(u32, u32), Option<u32>> = BTreeMap::new();
         for cycle in &r.cycles {
             let n = cycle.len();
+            let mut nodes = Vec::with_capacity(2 * n);
             for i in 0..n {
                 let (Some(&a), Some(&b)) = (cycle.get(i), cycle.get((i + 1) % n)) else { return Ok(None) };
                 let m = self.midpoint(a, b, f, curve_of, mids)?;
@@ -1077,31 +1085,109 @@ impl Work<'_> {
                 halves.insert((a.min(m), a.max(m)), c);
                 halves.insert((m.min(b), m.max(b)), c);
             }
+            loops.push(nodes);
         }
-        // The lattice: every boundary node's coordinates are lines of it.
-        let uv: Vec<(f64, f64)> = nodes.iter().map(|&v| r.uv(self.pt(v))).collect();
-        let ul = lines(uv.iter().map(|x| x.0).collect(), r.tol);
-        let vl = lines(uv.iter().map(|x| x.1).collect(), r.tol);
-        let (nu, nv) = (ul.len().saturating_sub(1), vl.len().saturating_sub(1));
+        let (us, vs) = (&r.us, &r.vs);
+        // Per interval between two lines, the edges of the boundary segments across it.
+        let mut counts: [Vec<Option<usize>>; 2] = [vec![None; us.len().saturating_sub(1)], vec![None; vs.len().saturating_sub(1)]];
+        // Each loop as runs: (along u, the line it lies on, the lines at its ends, its nodes).
+        let mut runs: Vec<(bool, usize, usize, usize, Vec<u32>)> = Vec::new();
+        for nodes in &loops {
+            let n = nodes.len();
+            // Start at a node on a line of each family (a corner).
+            let Some(start) = (0..n).find(|&i| {
+                nodes.get(i).is_some_and(|&v| {
+                    let (u, w) = r.uv(self.pt(v));
+                    line_of(us, u, r.tol).is_some() && line_of(vs, w, r.tol).is_some()
+                })
+            }) else {
+                return Ok(None);
+            };
+            let mut run: Vec<u32> = Vec::new();
+            for k in 0..=n {
+                let Some(&v) = nodes.get((start + k) % n) else { return Ok(None) };
+                run.push(v);
+                if run.len() < 2 {
+                    continue;
+                }
+                let (Some(&a), Some(&b)) = (run.first(), run.get(1)) else { return Ok(None) };
+                let ((ua, va), (_, vb)) = (r.uv(self.pt(a)), r.uv(self.pt(b)));
+                let along_u = (vb - va).abs() <= r.tol;
+                let (ls, across) = if along_u { (us, vs) } else { (vs, us) };
+                let (u, w) = r.uv(self.pt(v));
+                let x = if along_u { u } else { w };
+                let Some(at) = line_of(ls, x, r.tol) else { continue };
+                // A break: the run ends on a line of its own family.
+                let (x0, y0) = if along_u { (ua, va) } else { (va, ua) };
+                let (Some(from), Some(on)) = (line_of(ls, x0, r.tol), line_of(across, y0, r.tol)) else { return Ok(None) };
+                if from.abs_diff(at) != 1 {
+                    return Ok(None);
+                }
+                let edges = run.len() - 1;
+                let slot = counts[usize::from(!along_u)].get_mut(from.min(at));
+                match slot {
+                    Some(Some(c)) if *c != edges => return Ok(None),
+                    Some(c) => *c = Some(edges),
+                    None => return Ok(None),
+                }
+                runs.push((along_u, on, from, at, std::mem::take(&mut run)));
+                run.push(v);
+            }
+        }
+        // Each line's index in the lattice of the face.
+        let offsets = |c: &[Option<usize>]| -> Option<Vec<usize>> {
+            let mut at = vec![0usize];
+            for x in c {
+                at.push(at.last().copied().unwrap_or(0) + (*x)?);
+            }
+            Some(at)
+        };
+        let (Some(iu), Some(iv)) = (offsets(&counts[0]), offsets(&counts[1])) else { return Ok(None) };
+        let (nu, nv) = (iu.last().copied().unwrap_or(0), iv.last().copied().unwrap_or(0));
         if nu == 0 || nv == 0 || (nu + 1).saturating_mul(nv + 1) > crate::quad::MAX_GRID_NODES {
             return Ok(None);
         }
         let mut on_boundary: BTreeMap<(usize, usize), u32> = BTreeMap::new();
-        for (&v, &(u, w)) in nodes.iter().zip(&uv) {
-            let (Some(i), Some(j)) = (line_of(&ul, u, r.tol), line_of(&vl, w, r.tol)) else { return Ok(None) };
-            if on_boundary.insert((i, j), v).is_some_and(|w| w != v) {
+        for (along_u, on, from, at, nodes) in &runs {
+            let (Some(&k0), Some(&k1)) = (if *along_u { (iu.get(*from), iu.get(*at)) } else { (iv.get(*from), iv.get(*at)) }) else {
                 return Ok(None);
+            };
+            let Some(&fixed) = (if *along_u { iv.get(*on) } else { iu.get(*on) }) else { return Ok(None) };
+            for (k, &v) in nodes.iter().enumerate() {
+                let moving = if k1 >= k0 { k0 + k } else { k0 - k };
+                let key = if *along_u { (moving, fixed) } else { (fixed, moving) };
+                if on_boundary.insert(key, v).is_some_and(|w| w != v) {
+                    return Ok(None);
+                }
             }
         }
-        let cell_inside: Vec<bool> = (0..nv)
-            .flat_map(|j| (0..nu).map(move |i| (i, j)))
-            .map(|(i, j)| match (ul.get(i), ul.get(i + 1), vl.get(j), vl.get(j + 1)) {
+        // Each coarse cell (between two lines each way) inside the face or not.
+        let interval = |ix: &[usize], i: usize| ix.partition_point(|&x| x <= i).saturating_sub(1);
+        let cell_inside = |i: usize, j: usize| -> bool {
+            let (a, b) = (interval(&iu, i), interval(&iv, j));
+            match (us.get(a), us.get(a + 1), vs.get(b), vs.get(b + 1)) {
                 (Some(&u0), Some(&u1), Some(&v0), Some(&v1)) => r.inside(0.5 * (u0 + u1), 0.5 * (v0 + v1)),
                 _ => false,
-            })
-            .collect();
-        let inside = |i: isize, j: isize| -> bool {
-            i >= 0 && j >= 0 && (i as usize) < nu && (j as usize) < nv && cell_inside.get(j as usize * nu + i as usize).copied().unwrap_or(false)
+            }
+        };
+        let inside =
+            |i: isize, j: isize| -> bool { i >= 0 && j >= 0 && (i as usize) < nu && (j as usize) < nv && cell_inside(i as usize, j as usize) };
+        // The boundary nodes on each column and each row, by index along it.
+        let mut columns: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
+        let mut rows: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
+        for (&(i, j), &v) in &on_boundary {
+            let (u, w) = r.uv(self.pt(v));
+            columns.entry(i).or_default().push((j, u));
+            rows.entry(j).or_default().push((i, w));
+        }
+        // A coordinate along a line at index `k`, blended between the boundary nodes on either
+        // side of it.
+        let blend = |hits: Option<&Vec<(usize, f64)>>, k: usize| -> Option<f64> {
+            let hits = hits?;
+            let lo = hits.iter().filter(|h| h.0 < k).max_by_key(|h| h.0)?;
+            let hi = hits.iter().filter(|h| h.0 > k).min_by_key(|h| h.0)?;
+            let t = (k - lo.0) as f64 / (hi.0 - lo.0) as f64;
+            Some(lo.1 + t * (hi.1 - lo.1))
         };
         // Each lattice point an inside cell uses: on the boundary exactly where a cell around it
         // is outside, and then one of the boundary nodes.
@@ -1122,7 +1208,7 @@ impl Work<'_> {
                         ids.insert((i, j), v);
                     }
                     (false, None) => {
-                        let (Some(&u), Some(&w)) = (ul.get(i), vl.get(j)) else { return Ok(None) };
+                        let (Some(u), Some(w)) = (blend(columns.get(&i), j), blend(rows.get(&j), i)) else { return Ok(None) };
                         fresh.insert((i, j), r.at(u, w));
                     }
                     _ => return Ok(None),
