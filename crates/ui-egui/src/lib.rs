@@ -1356,6 +1356,12 @@ impl ModelApp {
             // An earlier "not yet" card concerns another command: the new form replaces it.
             self.refused = None;
             crate::context::opened(self, crate::context::Opened::Form);
+            // A seed tool opened while a mesher's form is open goes over it, which comes back as
+            // it was set up (its method, picks and active pick box) when the tool closes or runs.
+            let back = self
+                .dialog
+                .take_if(|d| mesher_form::is_mesher(d.command) && mesher_form::is_seed_tool(spec.id))
+                .map(|dialog| Box::new(Back { dialog, fill: None }));
             self.dialog = Some(ParamsDialog {
                 command: spec.id,
                 entry: None,
@@ -1365,7 +1371,7 @@ impl ModelApp {
                 touched: Default::default(),
                 attempted: false,
                 opening: self.forms_opened,
-                back: None,
+                back,
                 pending_set: None,
                 picks_seen: None,
                 edit_index: None,
@@ -1513,6 +1519,22 @@ impl ModelApp {
             self.record_ui(fieldcraft_engine::usage::Event::FormCancelled { command: d.command });
         }
         self.dialog = self.dialog.take().and_then(|d| d.back).map(|b| b.dialog);
+        self.resume_form_picks();
+    }
+
+    /// A form back from one opened over it: what it holds picked is the selection again, and
+    /// what the form over it left selected never flows into it.
+    fn resume_form_picks(&mut self) {
+        let Some(params) = self.dialog.as_ref().and_then(|d| serde_json::from_str::<Value>(&d.text).ok()) else { return };
+        let Some(command) = self.dialog.as_ref().map(|d| d.command) else { return };
+        let held = selection::target(command, &params).map(|t| selection::form_picks(t, &params)).unwrap_or_default();
+        if !held.is_empty() {
+            self.select(held, selection::Mode::Replace);
+        }
+        let seen = self.pick.generation;
+        if let Some(d) = self.dialog.as_mut() {
+            d.picks_seen = Some(seen);
+        }
     }
 
     /// The open form's command ran: back to the form it was opened from, with the item it made
@@ -1531,6 +1553,7 @@ impl ModelApp {
             dialog.text = params.to_string();
         }
         self.dialog = Some(dialog);
+        self.resume_form_picks();
     }
 
     /// The open form's command succeeded (here or as a job): a definition it made is the
@@ -4904,6 +4927,47 @@ mod tests {
         let line = crate::mesher_form::size_line(&app);
         assert!(line.global.as_deref().is_some_and(|g| g.starts_with("Global 5")), "{:?}", line.global);
         assert_eq!(app.global_size_params(), json!({"size": 5.0}));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A seed tool opened from the Hex form goes over it; the Hex form comes back with its method,
+    /// picks and active box when the tool closes or runs, and its detection then sees the seed.
+    #[test]
+    fn a_seed_tool_opens_over_the_hex_form_and_keeps_its_setup() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-seed-over-hex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        let bodies = app.run("geometry.bodies", json!({})).unwrap();
+        let (body, face) = (bodies[0]["name"].clone(), bodies[0]["faces"][0]["name"].clone());
+        let edge = json!({"body": body, "edge": bodies[0]["edges"][0]["name"]});
+        app.start("mesh.hex.generate").unwrap();
+        let setup = json!({"method": "extrude", "body": body, "source": face}).to_string();
+        if let Some(d) = app.dialog.as_mut() {
+            d.text = setup.clone();
+        }
+        app.set_hex_slot(selection::Slot::Surface);
+        let opening = app.dialog.as_ref().unwrap().opening;
+        app.start("mesh.seed.edge").unwrap();
+        assert!(app.dialog.as_ref().is_some_and(|d| d.command == "mesh.seed.edge" && d.back.is_some()));
+        app.close_dialog();
+        let d = app.dialog.as_ref().unwrap();
+        assert_eq!((d.command, d.text.as_str(), d.opening), ("mesh.hex.generate", setup.as_str(), opening), "Cancel brings the Hex form back as set");
+        assert_eq!(app.hex_slot(), Some(selection::Slot::Surface));
+        assert!(app.pick.selection.items().iter().any(|i| matches!(i, selection::Item::Geometry(g) if g.entity.name() == face.as_str())));
+        let before = app.session.revision();
+        app.start("mesh.seed.edge").unwrap();
+        if let Some(d) = app.dialog.as_mut() {
+            d.text = json!({"edges": [edge], "count": 6}).to_string();
+        }
+        app.submit_dialog();
+        let d = app.dialog.as_ref().unwrap();
+        assert_eq!((d.command, d.text.as_str()), ("mesh.hex.generate", setup.as_str()), "a run brings it back too");
+        assert_eq!(app.hex_slot(), Some(selection::Slot::Surface));
+        assert!(app.session.revision() > before && app.session.model.seeds().len() == 1);
+        assert!(app.hex_detect().is_some(), "the detection runs again on the seeded model");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
