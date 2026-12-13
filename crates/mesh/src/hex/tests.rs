@@ -149,6 +149,41 @@ fn an_extrusion_preview_counts_the_mesh_it_makes() {
     }
 }
 
+/// A sweep held to a count of layers makes that many, and its preview counts the mesh it makes.
+#[test]
+fn a_sweep_held_to_its_layers_makes_them() {
+    let l = [[0.0, 0.0], [6.0, 0.0], [6.0, 2.0], [2.0, 2.0], [2.0, 6.0], [0.0, 6.0]];
+    let s = prism(&l, 0.0, 2.0);
+    let size = UniformSize(1.0);
+    let held = |layers| HexOptions { method: HexMethod::Sweep, hints: HexHints { layers, ..HexHints::default() }, ..HexOptions::default() };
+    let g = hex_sweep_preview(&s, &[], &size, &held(None)).unwrap();
+    assert_eq!((g.layers, g.hexes), (2, 2 * g.quads.len()), "two layers along 2 at size 1");
+    let g = hex_sweep_preview(&s, &[], &size, &held(Some(5))).unwrap();
+    assert_eq!((g.layers, g.hexes, g.path.len()), (5, 5 * g.quads.len(), 6));
+    assert_eq!(hex_mesh(&s, &[], &size, &held(Some(5))).unwrap().element_count(), g.hexes);
+    assert!(hex_sweep_preview(&s, &[], &size, &held(Some(0))).is_err());
+}
+
+/// A revolution held to a count of segments makes that many; fewer than a quarter turn each
+/// allows are refused.
+#[test]
+fn a_revolution_held_to_its_segments_makes_them() {
+    let (s, faces) = pipe(2.0, 3.0, 4.0, 32);
+    let size = UniformSize(0.5);
+    let held = |segments| HexOptions {
+        method: HexMethod::Revolve,
+        chordal_tolerance: 3.0 * (1.0 - (std::f64::consts::PI / 32.0).cos()),
+        hints: HexHints { segments, ..HexHints::default() },
+        ..HexOptions::default()
+    };
+    let g = hex_revolve_preview(&s, &faces, &size, &held(Some(24))).unwrap();
+    assert_eq!((g.segments, g.hexes), (24, 24 * g.quads.len()));
+    assert!(g.angles.windows(2).all(|w| w[1] > w[0] && w[1] - w[0] <= std::f64::consts::FRAC_PI_2), "{:?}", g.angles);
+    assert_eq!(hex_mesh(&s, &faces, &size, &held(Some(24))).unwrap().element_count(), g.hexes);
+    let e = hex_revolve_preview(&s, &faces, &size, &held(Some(3))).unwrap_err().to_string();
+    assert!(e.contains("quarter turn") && e.contains("at least 4"), "{e}");
+}
+
 #[test]
 fn structured_quality_raises_the_worst_valid_hexes_and_keeps_the_skin_on_its_faces() {
     let surface = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0, 1.0);
