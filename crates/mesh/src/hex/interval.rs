@@ -144,15 +144,19 @@ impl Intervals {
                 *goal = g;
             }
         }
-        self.hold_sums(&fixed);
+        let class: Vec<usize> = (0..n).map(|v| root(&parent, v)).collect();
+        self.hold_sums(&fixed, &class);
     }
 
     /// Spread an exactly seeded side over the side opposite it that several free curves make (an
     /// edge opposite two the blocks cut): their goals apportioned to the seed's count in
     /// proportion to their own goals, by largest remainders (Hamilton's method), each at least
     /// its minimum, so the increments-only assignment starts from counts that add up to the seed
-    /// rather than from more than it, which it could never come down from.
-    fn hold_sums(&mut self, fixed: &[bool]) {
+    /// rather than from more than it, which it could never come down from. Each share goes to
+    /// every free variable tied one to one with its curve (`class`, by root): a piece also
+    /// opposite another side holds that side to it too, else that side's larger count would
+    /// raise it past the seed.
+    fn hold_sums(&mut self, fixed: &[bool], class: &[usize]) {
         let is_fixed = |v: usize| fixed.get(v).copied().unwrap_or(false);
         let equal = self.equal.clone();
         for (a, b) in &equal {
@@ -189,8 +193,11 @@ impl Intervals {
                     }
                 }
                 for (&v, &c) in free.iter().zip(&counts) {
-                    if let Some(g) = self.goals.get_mut(v) {
-                        *g = c as f64;
+                    let root = class.get(v).copied().unwrap_or(v);
+                    for u in (0..self.goals.len()).filter(|&u| !is_fixed(u) && class.get(u).copied().unwrap_or(u) == root) {
+                        if let Some(g) = self.goals.get_mut(u) {
+                            *g = c as f64;
+                        }
                     }
                 }
             }
@@ -395,6 +402,13 @@ mod tests {
         let x = p.solve().unwrap();
         assert_eq!((x[seeded], x[long] + x[short]), (12, 12), "{x:?}");
         assert_eq!((x[long], x[short]), (10, 2), "{x:?}");
+        // The short piece is also opposite another curve whose own goal rounds to 3: that curve
+        // takes the share too, so it does not raise the piece past the seed ("12 against 13").
+        let opposite = p.var(3.1, 1);
+        p.equal.push((vec![short], vec![opposite]));
+        p.hold_tied();
+        let x = p.solve().unwrap();
+        assert_eq!((x[seeded], x[long] + x[short], x[opposite]), (12, 12, x[short]), "{x:?}");
     }
 
     #[test]
