@@ -1321,7 +1321,10 @@ faces and bodies share an edge.
   size, recombined greedily in pairs inside each face, best first by the smaller corner scaled
   Jacobian about the face normal (Lee and Lo 1994, B7.2), then every quadrilateral split into four
   and every leftover triangle into three through its edge midpoints and centre (the Catmull–Clark
-  topology, B7.2). All-quad whatever the recombination found, and conforming wherever the
+  topology, B7.2). A pair is recombined only where its quadrilateral's split is no worse at its
+  worst corner than its two triangles' splits (each element's split corners depend on it alone,
+  so recombining never lowers the split mesh's worst corner; FieldCraft's rule, with no
+  threshold). All-quad whatever the recombination found, and conforming wherever the
   triangles were (each midpoint belongs to its edge, and goes onto its curve or face). Then
   constrained Laplacian smoothing kept only where no corner turns over and the worst scaled
   Jacobian around the node does not drop (Freitag 1997, B7.4), and the exact corner test about the
