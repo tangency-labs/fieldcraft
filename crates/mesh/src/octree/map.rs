@@ -5,8 +5,12 @@
 //! patches come first and the curves are their borders, which keeps every region on the side of
 //! the part it faces:
 //!
-//! 1. **Label.** Each quad takes the patch its outward normal meets first (within two quad
-//!    sizes), or else the patch nearest its centre.
+//! 1. **Label.** Each quad takes the patch that keeps the cell outside it out of the core: its
+//!    corners stepped outward a cell at a time, the first patch crossed or nearer than the core
+//!    offset, the one facing the quad most squarely ([`quad_patch`]). The rule is FieldCraft's
+//!    own, derived from the core test; it restores the property of Gao et al.'s map (§3.3) that a
+//!    curve's image is the edge path closest to the curve, which a ray from the quad's centre broke
+//!    beside a face standing on another.
 //! 2. **Clean.** A quad whose label differs from all its edge neighbours takes their majority
 //!    label; then every patch keeps only its largest connected group of quads, the other
 //!    groups joining the label they border most. Both repeat a bounded number of times.
@@ -22,10 +26,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::geom::{Geometry, closest_on_segment, dist2};
+use super::geom::{Aabb, Geometry, closest_on_segment, closest_on_triangle, dist2};
 use super::smooth::Constraint;
 use super::topo::quad_edges;
-use crate::vec3::{P, cross, norm, sub};
+use crate::vec3::{P, cross, dot, norm, sub};
 
 /// Rounds of label cleaning.
 const CLEAN_ROUNDS: usize = 16;
@@ -44,8 +48,9 @@ pub(crate) struct FeatureMap {
     pub quad_patch: Vec<u32>,
 }
 
-/// Map the feature graph onto `quads` (the core's boundary, outward) over `xyz`.
-pub(crate) fn map_features(g: &Geometry, quads: &[[u32; 4]], xyz: &dyn Fn(u32) -> P) -> Result<FeatureMap, MapFailure> {
+/// Map the feature graph onto `quads` (the core's boundary, outward) over `xyz`; `cell` holds each
+/// quad's cell size and `offset` the core offset ([`super::OctreeOptions::core_offset`]).
+pub(crate) fn map_features(g: &Geometry, quads: &[[u32; 4]], xyz: &dyn Fn(u32) -> P, cell: &[f64], offset: f64) -> Result<FeatureMap, MapFailure> {
     let n = quads.len();
     let centre = |q: usize| {
         let mut c = [0.0; 3];
@@ -66,18 +71,8 @@ pub(crate) fn map_features(g: &Geometry, quads: &[[u32; 4]], xyz: &dyn Fn(u32) -
         }
     }
 
-    // 1. Label: the patch the quad faces (a ray along its outward normal), else the nearest.
-    let mut label: Vec<u32> = (0..n)
-        .map(|q| {
-            let c = centre(q);
-            let p = quads[q].map(xyz);
-            let nrm = cross(sub(p[2], p[0]), sub(p[3], p[1]));
-            let l = norm(nrm);
-            let reach = 2.0 * (norm(sub(p[2], p[0])) + norm(sub(p[3], p[1])));
-            let hit = if l > 0.0 { g.ray(c, nrm.map(|x| x / l), reach, u32::MAX).map(|(t, _)| t) } else { None };
-            hit.or_else(|| g.nearest(c, |_| true).map(|(t, _, _)| t)).and_then(|t| g.tri_patch.get(t as usize).copied()).unwrap_or(0)
-        })
-        .collect();
+    // 1. Label: the patch that blocks the quad's column ([`quad_patch`]).
+    let mut label: Vec<u32> = (0..n).map(|q| quad_patch(g, quads[q].map(xyz), cell.get(q).copied().unwrap_or(0.0), offset)).collect();
 
     // A patch no quad faces (a narrow face the core's boundary passes by) takes the quad
     // nearest to it, which the cleaning keeps.
@@ -271,6 +266,60 @@ pub(crate) fn map_features(g: &Geometry, quads: &[[u32; 4]], xyz: &dyn Fn(u32) -
         }
     }
     Ok(FeatureMap { role, quad_patch: label })
+}
+
+/// The patch a core boundary quad `p` (outward) of cell size `cell` maps to: the one that keeps
+/// the cell outside it out of the core. The quad's corners are stepped outward a cell at a time;
+/// at the first step where one fails the core test (the boundary crossed on the way, or nearer
+/// than `offset` cells), the patches failing it are the candidates and the one facing the quad
+/// most squarely is taken. A quad without a normal, or whose column meets nothing, takes the
+/// patch nearest its centre.
+pub(crate) fn quad_patch(g: &Geometry, p: [P; 4], cell: f64, offset: f64) -> u32 {
+    let centre = [0, 1, 2].map(|k| 0.25 * (p[0][k] + p[1][k] + p[2][k] + p[3][k]));
+    let nearest = || g.nearest(centre, |_| true).and_then(|(t, _, _)| g.tri_patch.get(t as usize).copied()).unwrap_or(0);
+    let nrm = cross(sub(p[2], p[0]), sub(p[3], p[1]));
+    let l = norm(nrm);
+    if !(l > 0.0 && cell.is_finite() && cell > 0.0) {
+        return nearest();
+    }
+    let n = nrm.map(|x| x / l);
+    let floor = offset * cell;
+    // A vertex inside the part crosses the boundary within the part's diagonal.
+    let steps = (norm(sub(g.bounds.hi, g.bounds.lo)) / cell).ceil() + 1.0;
+    let mut k = 1.0;
+    while k <= steps {
+        let reach = k * cell;
+        // (product of the normals, patch) of the best candidate.
+        let mut best: Option<(f64, u32)> = None;
+        for v in p {
+            match g.ray(v, n, reach, u32::MAX) {
+                Some((t, _)) => candidate(g, n, t, &mut best),
+                None => {
+                    let far = [0, 1, 2].map(|i| v[i] + reach * n[i]);
+                    for t in g.overlapping(&Aabb { lo: far.map(|x| x - floor), hi: far.map(|x| x + floor) }) {
+                        let [a, b, c] = g.triangle(t);
+                        if dist2(far, closest_on_triangle(far, a, b, c)) < floor * floor {
+                            candidate(g, n, t, &mut best);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, patch)) = best {
+            return patch;
+        }
+        k += 1.0;
+    }
+    nearest()
+}
+
+/// Keep triangle `t`'s patch in `best` if it faces `n` more squarely (lowest patch on a tie).
+fn candidate(g: &Geometry, n: P, t: u32, best: &mut Option<(f64, u32)>) {
+    let (Some(&m), Some(&patch)) = (g.normals.get(t as usize), g.tri_patch.get(t as usize)) else { return };
+    let facing = dot(n, m);
+    if best.is_none_or(|(f, q)| facing > f || (facing == f && patch < q)) {
+        *best = Some((facing, patch));
+    }
 }
 
 /// The patches around a corner of the part (on either side of the curves that end there).

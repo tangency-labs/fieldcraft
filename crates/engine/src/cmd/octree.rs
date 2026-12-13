@@ -200,6 +200,26 @@ mod tests {
         Session { design: Some(Arc::new(open_design(&plate_design(&plate).unwrap()).unwrap())), ..Session::default() }
     }
 
+    fn bracket() -> Session {
+        let bytes = include_bytes!("../../../../docs/recipes/meshing/p9-bracket-complex.sc");
+        Session { design: Some(Arc::new(open_design(bytes).unwrap())), ..Session::default() }
+    }
+
+    /// The complex bracket meshes at the default size, every element proven valid (its gusset's slope ends on the plate and the wall beside a free side).
+    #[test]
+    #[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+    fn the_complex_bracket_meshes_at_the_default_size() {
+        let mut s = bracket();
+        let r = s.execute("mesh.hex.octree", &json!({"body": "Bracket"})).unwrap();
+        let n = r["bodies"][0]["elements"].as_u64().unwrap();
+        let q = s.execute("mesh.quality", &json!({})).unwrap();
+        assert_eq!(q["valid"].as_u64(), Some(n), "{q}");
+        // The measured 0.08277 truncated: the mesher is deterministic, so less is a change. It is
+        // under RETRY_BELOW (0.1), not yet met at the window's concave corners (the padding there,
+        // open).
+        assert!(r["bodies"][0]["quality"]["min_scaled_jacobian"].as_f64().unwrap() >= 0.082, "{r}");
+    }
+
     #[test]
     fn plate_with_a_hole_meshes_all_hex_and_face_sets_resolve() {
         let mut s = opened();
