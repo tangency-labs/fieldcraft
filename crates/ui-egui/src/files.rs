@@ -273,6 +273,7 @@ pub const BACKGROUND: &[&str] = &[
     "mesh.hex.blocks",
     "mesh.hex.octree",
     "mesh.hex.project",
+    "mesh.hex.extrude",
     "mesh.node.relax",
     "mesh.plan.apply",
     "mesh.cells",
@@ -3384,6 +3385,13 @@ pub(crate) mod tests {
         assert_eq!(
             finished("mesh.tet.generate", "Tet Mesh done", "2.2 s", &tet, &units),
             "3,125 tet4 elements, smallest dihedral angle 36.5° in 2.2 s"
+        );
+        // The Hex form's Extrude to a surface runs as `mesh.hex.extrude`, and says what it made too.
+        let extruded = serde_json::json!({"ok": true, "result": {"body": "Post", "layers": 12, "kind": "hex8", "elements": 480,
+            "quality": {"min_scaled_jacobian": 0.912, "mean_scaled_jacobian": 0.97}}});
+        assert_eq!(
+            finished("mesh.hex.extrude", "Extrude to Surface done", "0.4 s", &extruded, &units),
+            "480 hex8 elements, min scaled Jacobian 0.91 in 0.4 s"
         );
     }
 
