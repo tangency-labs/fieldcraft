@@ -37,7 +37,7 @@ pub(crate) const GOAL_TIE: f64 = 1e-9; // unit-factors: a relative tolerance on 
 /// `g` rounded to the nearest count, a goal within [`GOAL_TIE`] of a half-integer rounding up as
 /// the half-integer itself does: a 25 mm side at size 2 is 13 divisions however its length's
 /// last bits round.
-fn round_goal(g: f64) -> f64 {
+pub(crate) fn round_goal(g: f64) -> f64 {
     let f = g.floor();
     if g - f >= 0.5 - GOAL_TIE * g.max(1.0) { f + 1.0 } else { f }
 }
