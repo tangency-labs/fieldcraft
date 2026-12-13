@@ -1064,7 +1064,23 @@ mod tests {
                 (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt()
             })
             .sum();
-        assert!((junction - std::f64::consts::TAU * 0.1).abs() < 0.002, "junction {junction} m");
+        // Nodes on the rim (the tube's foot, radius 0.1 m at z = 0) and the edges' uses by count.
+        let rim: Vec<(u32, [f64; 3])> = s
+            .model
+            .nodes()
+            .iter()
+            .map(|(&id, n)| (id, n.xyz))
+            .filter(|(_, p)| p[2].abs() < 1e-6 && ((p[0] * p[0] + p[1] * p[1]).sqrt() - 0.1).abs() < 1e-3)
+            .collect();
+        let mut by_uses = std::collections::BTreeMap::new();
+        for n in uses.values() {
+            *by_uses.entry(*n).or_insert(0) += 1;
+        }
+        assert!(
+            (junction - std::f64::consts::TAU * 0.1).abs() < 0.002,
+            "junction {junction} m; edges by their uses {by_uses:?}; {} nodes on the rim: {rim:?}; {r}",
+            rim.len()
+        );
         // Its quality (#1397): all quadrilaterals, none turned over, convex (warp below 180°), most
         // interior vertices regular, edges near the size.
         assert_eq!((r["quads"].clone(), r["triangles"].clone()), (r["elements"].clone(), json!(0)), "{r}");

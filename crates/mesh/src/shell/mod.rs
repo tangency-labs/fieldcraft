@@ -102,6 +102,9 @@ const FLIP_SUBPASSES: usize = 4;
 /// Kobbelt's 4/5): a curve whose edges a grid would make shorter than this is pulled off its
 /// length field.
 const COLLAPSE_BELOW: f64 = 0.8;
+/// The multiple of its target length above which the remesher splits an edge (Botsch and
+/// Kobbelt's 4/3).
+const SPLIT_ABOVE: f64 = 4.0 / 3.0;
 /// Sub-passes of the closing Delaunay flips.
 const DELAUNAY_SUBPASSES: usize = 16;
 /// The largest turn (degrees) of a triangle's normal, against the triangle it replaces, that an
@@ -229,7 +232,8 @@ pub struct ShellReport {
     /// Quadrilateral meshes: faces meshed as mapped grids, and as submapped ones ([`mapped`]).
     pub mapped: usize,
     pub submapped: usize,
-    /// Quadrilateral meshes: faces round one hole meshed as O-grids ([`mapped`]).
+    /// Quadrilateral meshes: faces round one hole meshed as O-grids, and disks as butterflies
+    /// ([`mapped`]).
     pub o_grids: usize,
     /// Edges with one triangle (free edges) and with more than two (junctions).
     pub free_edges: usize,
@@ -238,6 +242,9 @@ pub struct ShellReport {
     pub imprinted: Imprinted,
     /// The sub-pass caps reached, each in the last pass that ran it.
     pub stopped: Stopped,
+    /// Quadrilateral meshes: the faces planned as O-grids, bands or butterflies and left to the
+    /// free method, each with why ([`mapped`]).
+    pub left_out: Vec<(u32, String)>,
 }
 
 /// Which sub-pass caps [`shell_mesh`] reached, each in the
@@ -673,6 +680,14 @@ impl Work<'_> {
         room.max((field.round() as usize).max(1) + 1)
     }
 
+    /// The fewest edges chain `nodes` needs for none to be longer than the remesher keeps (4/3
+    /// of its target length, [`Work::split`]'s rule): a run whose nodes were moved onto a grid's
+    /// held positions takes at least these.
+    fn least_edges(&self, nodes: &[u32]) -> usize {
+        let field: f64 = nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1])) / self.edge_length(w[0], w[1])).sum();
+        ((field / SPLIT_ABOVE).ceil() as usize).max(1)
+    }
+
     /// Twice this is the least area a triangle may keep.
     fn min_area(&self) -> f64 {
         MIN_AREA * self.size * self.size
@@ -887,7 +902,7 @@ impl Work<'_> {
                 .filter(|(a, b, _)| !self.held.contains_key(&(*a, *b)))
                 .filter_map(|(a, b, r)| {
                     let l = dist(self.pt(a), self.pt(b));
-                    let long = 4.0 / 3.0 * self.edge_length(a, b);
+                    let long = SPLIT_ABOVE * self.edge_length(a, b);
                     (l > long).then_some((l, a, b, r))
                 })
                 .collect();
@@ -1091,7 +1106,7 @@ impl Work<'_> {
                 let fits = |from: u32, to: u32, n_from: &[u32], t_from: &[u32]| {
                     let p = self.pt(to);
                     may_go(from, to)
-                        && n_from.iter().all(|&u| u == to || dist(self.pt(u), p) <= 4.0 / 3.0 * self.edge_length(u, to))
+                        && n_from.iter().all(|&u| u == to || dist(self.pt(u), p) <= SPLIT_ABOVE * self.edge_length(u, to))
                         && self.keeps_triangles(from, p, t_from, &edge_tris)
                 };
                 let pair = if fits(a, b, &na, ta) {

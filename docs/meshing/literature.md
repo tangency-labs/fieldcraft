@@ -1352,8 +1352,25 @@ faces and bodies share an edge.
 - **O-grid faces** (`shell::mapped`): a planar face with four corners round one hole without
   corners is cut from each corner towards the hole's centre (the convex-corner cuts of Tam and
   Armstrong 1991) into four transfinite blocks; each arc of
-  the hole takes the count of the side facing it. Faces whose corners are not right angles, and
-  other holes, still use the split.
+  the hole takes the count of the side facing it where it can; where it cannot (a flange's bore against its
+  rim), the block steps its count down in layers by the 1:3 edge-refinement template (a quadrilateral with
+  one edge trisected cut into four through two inner nodes: R. Garimella, *Conformal refinement of
+  unstructured quadrilateral meshes*, 18th IMR, 2009, fig. 1(b), read from LANL's open report LA-UR;
+  R. Schneiders, *Refining quadrilateral and hexahedral element meshes*, 5th Int. Conf. on Numerical Grid
+  Generation, 1996), in the fewest concentric transition rows that fit (a template takes three edges of its
+  row into one), each a whole circle round the ring with its templates evenly along it, the rows evenly
+  between rim and bore and plain mapped bands between them. A round outline round a round hole
+  (an annulus) is the same ring, its corners its circles' quarter nodes; a curved band between
+  two coaxial round loops (a bore's wall) is the same ring along the wall. Every circle's quarter nodes lie
+  on four directions a quarter turn apart from the world axis least along its normal, so coaxial circles
+  share them and the rings, bands and butterflies on them meet node to node. Faces whose corners are not
+  right angles, and other holes, still use the split.
+- **Butterfly faces** (`shell::mapped`): a planar face bounded by one round loop (a disk) is the
+  five-block butterfly of the projection mesher's round sections (B9, `project::topology::Topology::butterfly`,
+  the same inset 0.55): its circle's four quarter nodes, a square with its corners at 0.55
+  of the way from the centre to them, four transfinite blocks between it and the arcs; opposite
+  arcs take equal counts. A loop of held edges (a sweep's cross-section region) is round when its
+  nodes lie on one circle, so cross-sections get butterflies and rings too.
 - **Orientation (cross) field over the shell** (`shell::field`, #1400; the aligned quad
   meshers of #1353 place points along it). Extrinsic 4-RoSy smoothing: neighbouring crosses
   compared in 3D by their best-matching representatives, so the field follows sharp features and

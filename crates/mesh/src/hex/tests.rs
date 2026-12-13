@@ -1732,3 +1732,41 @@ fn a_bar_bent_round_a_corner_sweeps_one_to_one() {
     assert_conforming(&m);
     assert!(m.report.min_scaled_jacobian > 0.5, "{}", m.report.min_scaled_jacobian);
 }
+
+/// A cross-section's round regions on held nodes, a disk of 16 and an annulus of 16 round 16,
+/// come out all quadrilaterals, quad-dominant or all-quad: the butterfly and the mapped ring.
+#[test]
+fn round_section_regions_are_all_quadrilaterals() {
+    let ring = |r: f64, n: usize, ccw: bool| -> Vec<[f64; 2]> {
+        (0..n)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / n as f64 * if ccw { 1.0 } else { -1.0 };
+                [r * a.cos(), r * a.sin()]
+            })
+            .collect()
+    };
+    let opts = crate::quad::QuadOptions::default();
+    for all_quad in [false, true] {
+        let disk = super::section::shell_region(&[ring(3.0, 16, true)], all_quad, &opts).unwrap();
+        assert!(disk.tris.is_empty() && !disk.quads.is_empty(), "disk, all_quad {all_quad}: {} triangles", disk.tris.len());
+        let annulus = super::section::shell_region(&[ring(5.0, 16, true), ring(2.0, 16, false)], all_quad, &opts).unwrap();
+        assert!(annulus.tris.is_empty() && !annulus.quads.is_empty(), "annulus, all_quad {all_quad}: {} triangles", annulus.tris.len());
+    }
+}
+
+/// A cross-section's flange region on held nodes, a rim of 27 elements round a bore of 8 a third
+/// its radius (all-quad, so 54 and 16 nodes with the midpoints): the ring steps down to the bore
+/// by transition templates, all quadrilaterals.
+#[test]
+fn a_held_flange_section_region_is_a_stepped_ring() {
+    let ring = |r: f64, n: usize, ccw: bool| -> Vec<[f64; 2]> {
+        (0..n)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / n as f64 * if ccw { 1.0 } else { -1.0 };
+                [r * a.cos(), r * a.sin()]
+            })
+            .collect()
+    };
+    let m = super::section::shell_region(&[ring(9.0, 54, true), ring(3.0, 16, false)], true, &crate::quad::QuadOptions::default()).unwrap();
+    assert!(m.tris.is_empty() && !m.quads.is_empty(), "{} triangles", m.tris.len());
+}

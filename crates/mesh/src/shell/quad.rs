@@ -142,7 +142,7 @@ impl Work<'_> {
     /// place ([`Self::midpoint`]): a held edge's given midpoint, fixed like a corner; else the
     /// chord's midpoint onto the edge's curve, kept on the chord when the curve is not known, or
     /// onto the face.
-    fn split_point(&self, a: u32, b: u32, face: u32, curve_of: &BTreeMap<(u32, u32), Option<u32>>) -> (P, Place) {
+    pub(super) fn split_point(&self, a: u32, b: u32, face: u32, curve_of: &BTreeMap<(u32, u32), Option<u32>>) -> (P, Place) {
         let key = (a.min(b), a.max(b));
         if let Some(Some(m)) = self.held.get(&key) {
             return (*m, Place::Corner);
@@ -158,11 +158,67 @@ impl Work<'_> {
     /// The centre the split puts in an element on face `face` with corners `corners` and placed
     /// edge midpoints `mids`: the image of its parent's centre under the element's quadratic map,
     /// on the face ([`centre_weights`]); `None` for other than three or four corners.
-    fn split_centre(&self, corners: &[P], mids: &[P], face: u32) -> Option<P> {
+    pub(super) fn split_centre(&self, corners: &[P], mids: &[P], face: u32) -> Option<P> {
         let (wc, wm) = centre_weights(corners.len())?;
         let c = corners.iter().fold([0.0; 3], |s, &p| add(s, p));
         let m = mids.iter().fold([0.0; 3], |s, &p| add(s, p));
         Some(self.on_geometry(Place::Face(face), add(scale(c, wc), scale(m, wm))))
+    }
+
+    /// Which triangle edges (`edges` in `groups`, [`super::edge_list`]) are curve edges, and on
+    /// which curve.
+    pub(super) fn curve_edge_map(
+        &self,
+        edges: &[(u32, u32, u32)],
+        groups: &[(u32, u32, std::ops::Range<usize>)],
+    ) -> BTreeMap<(u32, u32), Option<u32>> {
+        let mut curve_of: BTreeMap<(u32, u32), Option<u32>> = BTreeMap::new();
+        for (a, b, r) in groups {
+            let Some(group) = edges.get(r.clone()) else { continue };
+            if self.is_curve_edge(group) {
+                curve_of.insert((*a, *b), self.edge_curve(*a, *b));
+            }
+        }
+        curve_of
+    }
+
+    /// Whether every corner of the element with `corners` on `face` turns left about the face
+    /// normal there, as it stays (unsplit) or as the split makes its quadrilaterals (midpoints and
+    /// centre placed as the split places them), decided exactly.
+    pub(super) fn element_valid(&self, corners: &[u32], face: u32, curve_of: &BTreeMap<(u32, u32), Option<u32>>) -> Result<bool> {
+        let n = corners.len();
+        let c: Vec<P> = corners.iter().map(|&v| self.pt(v)).collect();
+        let pieces: Vec<Vec<P>> = if self.halve {
+            let m: Vec<P> = (0..n).map(|k| self.split_point(corners[k], corners[(k + 1) % n], face, curve_of).0).collect();
+            let Some(z) = self.split_centre(&c, &m, face) else { return Ok(false) };
+            (0..n).map(|k| vec![c[k], m[k], z, m[(k + n - 1) % n]]).collect()
+        } else {
+            vec![c]
+        };
+        for q in &pieces {
+            let k = q.len();
+            for i in 0..k {
+                let Some(nrm) = self.face_normal_at(face, q[i]) else { return Ok(false) };
+                if corner_turn_sign(q[(i + k - 1) % k], q[i], q[(i + 1) % k], nrm)? != Sign::Positive {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether the element with `corners` on `face` breaks the 20° rule ([`super::POOR_ANGLE`]):
+    /// split, a quadrilateral the split makes of it with η under 2·POOR_ANGLE/180°; unsplit, a
+    /// corner under POOR_ANGLE.
+    pub(super) fn element_poor(&self, corners: &[u32], face: u32, curve_of: &BTreeMap<(u32, u32), Option<u32>>) -> bool {
+        if self.halve {
+            return self.split_eta(corners, face, curve_of) < 2.0 * super::POOR_ANGLE / 180.0;
+        }
+        let n = corners.len();
+        (0..n).any(|k| {
+            let (p, a, b) = (self.pt(corners[k]), self.pt(corners[(k + 1) % n]), self.pt(corners[(k + n - 1) % n]));
+            crate::vec3::angle_deg(sub(a, p), sub(b, p)) < super::POOR_ANGLE
+        })
     }
 
     /// The smallest η of the quadrilaterals the split makes of an element with `corners` on
@@ -262,14 +318,7 @@ impl Work<'_> {
         let edges = edge_list(&self.tris);
         let groups = edge_groups(&edges);
 
-        // Which triangle edges are curve edges, and on which curve.
-        let mut curve_of: BTreeMap<(u32, u32), Option<u32>> = BTreeMap::new();
-        for (a, b, r) in &groups {
-            let Some(group) = edges.get(r.clone()) else { continue };
-            if self.is_curve_edge(group) {
-                curve_of.insert((*a, *b), self.edge_curve(*a, *b));
-            }
-        }
+        let curve_of = self.curve_edge_map(&edges, &groups);
 
         // The mapped grids first: a face whose grid would turn a corner over keeps the
         // triangles' method.
@@ -290,6 +339,11 @@ impl Work<'_> {
         for r in &plans.rings {
             if let Some(g) = self.ring_grid(r, &curve_of, &mut mids)? {
                 grids.push((r.face, g));
+            }
+        }
+        for d in &plans.disks {
+            if let Some(g) = self.disk_grid(d, &curve_of, &mut mids)? {
+                grids.push((d.face, g));
             }
         }
         let o_grids = grids.len() - four_sided - submapped;

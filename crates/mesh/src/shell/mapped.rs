@@ -30,8 +30,40 @@
 //! of medial-axis subdivision (Tam and Armstrong, *2D finite element mesh generation by medial
 //! axis subdivision*, Advances in Engineering Software 13(5–6):313–324, 1991), as the hex
 //! cross-section decomposition cuts round a hole ([`crate::hex`]). A held node goes where each
-//! cut meets the hole, each arc takes its side's count (the larger of the two), every cut the
-//! count of its mean length at the element size, and each block is a transfinite grid.
+//! cut meets the hole, each arc takes its side's count (the larger of the two) where it can, every
+//! cut the count of its mean length at the element size, and each block is a transfinite grid.
+//! Where an arc cannot take its side's count (a flange's bore against its rim), the block steps
+//! its count down by the 1:3 edge-refinement template ([`Work::stepped_ring`]; Garimella, IMR 2009;
+//! Schneiders 1996), two edges per template, in one or a few concentric transition rows, each a
+//! whole circle round the ring, with plain mapped bands between them. A round outline round a round
+//! hole (an annulus) is the same ring, its corners and the hole's cut nodes both circles' quarter
+//! nodes.
+//!
+//! **Quarter nodes.** Each circle a ring, band or butterfly uses holds four nodes, decided once
+//! for all of them: on the four directions a quarter turn apart in the circle's plane from the
+//! world axis least along its normal ([`Work::quarter_frame`]), the node there or its edge split
+//! there. Coaxial circles share the directions, so the faces on a set of coaxial circles (a
+//! flange's faces, its bore's wall, a hub's end) hold the same four nodes on each circle and their
+//! blocks meet node to node.
+//!
+//! The rings, bands and butterflies hold and split nodes on their loops while they are planned;
+//! a plan that does not keep one (each refusal with its reason, [`super::ShellReport::left_out`])
+//! is undone and made again without it, so a face left to the free method and its neighbours keep
+//! the mesh they had.
+//!
+//! **Band.** A curved face between two round loops on one axis (a bore's or a boss's wall) is the
+//! same ring of four blocks between its rims' quarter nodes, which face each other, so each block
+//! runs straight along the wall; the rims take one count where they can, else the blocks step.
+//!
+//! **Butterfly.** A planar face bounded by one round loop (a disk: a pipe end, a cylinder's cap,
+//! a boss's top) is the five-block butterfly of the projection mesher's round sections
+//! ([`crate::project::topology::Topology::butterfly`]): its circle's quarter nodes held, a square in the middle with its corners on the lines from the centre to them at
+//! [`BUTTERFLY_INSET`] of the way, and four blocks between the square's sides and the arcs, each a
+//! transfinite grid; opposite arcs take equal counts, the square's sides theirs.
+//!
+//! A loop is round when its curves meet smoothly ([`Work::round`]), or, every edge of it held (a
+//! sweep's cross-section region, its nodes placed by the caller), when its nodes lie on one
+//! circle.
 //!
 //! Every curve along a mapped or submapped face's sides has its nodes spaced evenly by arc length
 //! between the corners and virtual vertices on it (a move that would fold a triangle is not made).
@@ -50,6 +82,11 @@ use crate::tet::geometry::{AnalyticSurface, closest_on_segment};
 use crate::vec3::{add, cross, dist, dot, norm, scale, sub};
 
 type P = [f64; 3];
+
+/// The butterfly's square has its corners at this fraction of the way from the centre to the
+/// circle: the projection mesher's butterfly inset (`mesh.hex.project`, `inset`,
+/// [`crate::project::topology::Topology::butterfly`]).
+pub(super) const BUTTERFLY_INSET: f64 = 0.55;
 
 /// A boundary node is on a lattice line of a submapped face within this fraction of the element
 /// size: far below the half spacing at which two lattice lines would be confused, far above the
@@ -129,11 +166,60 @@ pub(super) struct Ringed {
     arcs: [Vec<u32>; 4],
 }
 
+/// A planar face bounded by one round loop: a butterfly of five mapped blocks.
+pub(super) struct Disked {
+    pub face: u32,
+    /// The loop's arcs between its four held nodes, each from one to the next in the loop's
+    /// order (the face on their left).
+    arcs: [Vec<u32>; 4],
+    centre: P,
+}
+
+impl Disked {
+    /// Whether opposite arcs have the same number of edges, as the square's sides need.
+    fn balanced(&self) -> bool {
+        self.arcs[0].len() == self.arcs[2].len() && self.arcs[1].len() == self.arcs[3].len()
+    }
+}
+
+/// The working mesh's state the ring and butterfly planning changes, to undo it.
+struct Snapshot {
+    points: Vec<P>,
+    place: Vec<Place>,
+    tris: Vec<[u32; 3]>,
+    face: Vec<u32>,
+    corner_curves: BTreeMap<u32, Vec<u32>>,
+    report: super::ShellReport,
+}
+
+impl Snapshot {
+    fn of(w: &Work) -> Self {
+        Snapshot {
+            points: w.points.clone(),
+            place: w.place.clone(),
+            tris: w.tris.clone(),
+            face: w.face.clone(),
+            corner_curves: w.corner_curves.clone(),
+            report: w.report.clone(),
+        }
+    }
+
+    fn restore(&self, w: &mut Work) {
+        w.points.clone_from(&self.points);
+        w.place.clone_from(&self.place);
+        w.tris.clone_from(&self.tris);
+        w.face.clone_from(&self.face);
+        w.corner_curves.clone_from(&self.corner_curves);
+        w.report = self.report.clone();
+    }
+}
+
 /// The faces [`Work::plan_faces`] meshes as grids.
 pub(super) struct Plans {
     pub sided: Vec<Sided>,
     pub rects: Vec<Rectilinear>,
     pub rings: Vec<Ringed>,
+    pub disks: Vec<Disked>,
 }
 
 /// The values of `xs` sorted, those within `tol` of the one before left out.
@@ -496,29 +582,102 @@ impl Work<'_> {
                 break;
             }
         }
+        // The rings and butterflies hold and split nodes on their loops; a plan that does not
+        // keep one undoes all of that and is made again without it, so a face left to the free
+        // method (and the faces beside it) keeps the mesh it had.
+        let before = Snapshot::of(self);
+        let mut left_out: BTreeMap<u32, &'static str> = BTreeMap::new();
+        let faces = self.face.iter().collect::<BTreeSet<_>>().len();
+        for _ in 0..=faces {
+            let (plans, failed) = self.plan_grids(cos_corner, sided, &mapped, &submapped, &left_out)?;
+            if failed.is_empty() {
+                self.report.left_out = left_out.into_iter().map(|(f, why)| (f, why.to_string())).collect();
+                return Ok(plans);
+            }
+            before.restore(self);
+            left_out.extend(failed);
+            sided = self.four_sided(cos_corner, Some(&mapped));
+        }
+        Err(crate::Error::Failed("the grid plan left out every ring and butterfly and still did not settle".into()))
+    }
+
+    /// The rings, bands and butterflies of the faces not `left_out`, the counts of every grid
+    /// assigned and their runs split to them, and the curves along them spaced: the plans, and
+    /// the ring, band and butterfly faces not kept, each with why (none when the plans stand).
+    fn plan_grids(
+        &mut self,
+        cos_corner: f64,
+        mut sided: Vec<Sided>,
+        mapped: &BTreeSet<u32>,
+        submapped: &BTreeSet<u32>,
+        left_out: &BTreeMap<u32, &'static str>,
+    ) -> Result<(Plans, BTreeMap<u32, &'static str>)> {
+        let taken = |f: &u32| mapped.contains(f) || submapped.contains(f) || left_out.contains_key(f);
+        let mut failed: BTreeMap<u32, &'static str> = BTreeMap::new();
         // Held nodes where the cuts of an O-grid meet its hole.
         let mut ringed: BTreeSet<u32> = BTreeSet::new();
         for (f, tris) in self.face_triangles(None) {
-            if mapped.contains(&f) || submapped.contains(&f) || self.hole_parts(f, &tris, cos_corner).is_none() {
+            if taken(&f) || self.annulus_loops(f, &tris, cos_corner).is_none() {
                 continue;
             }
             if self.ring_virtual(f, cos_corner)? {
                 ringed.insert(f);
+            } else {
+                failed.insert(f, "an O-grid's cut nodes could not be held on its loops");
             }
         }
-        if !submapped.is_empty() || !ringed.is_empty() {
-            sided = self.four_sided(cos_corner, Some(&mapped));
+        // Bands between two round rims: their quarter nodes, the same on a rim a ring shares.
+        for (f, tris) in self.face_triangles(None) {
+            if taken(&f) || ringed.contains(&f) || failed.contains_key(&f) || self.band_parts(f, &tris, cos_corner).is_none() {
+                continue;
+            }
+            if self.band_virtual(f, cos_corner)? {
+                ringed.insert(f);
+            } else {
+                failed.insert(f, "a band's quarter nodes could not be held on its rims");
+            }
         }
-        let mut rects = self.rectilinear_faces(cos_corner, Some(&submapped), &mapped);
+        // The quarter nodes round a disk.
+        let mut disked: BTreeSet<u32> = BTreeSet::new();
+        for (f, tris) in self.face_triangles(None) {
+            if taken(&f) || ringed.contains(&f) || failed.contains_key(&f) {
+                continue;
+            }
+            let Some(cycle) = self.disk_loop(f, &tris, cos_corner) else { continue };
+            if self.hold_quarters(&cycle)?
+                && self.face_triangles(Some(&BTreeSet::from([f]))).remove(&f).is_some_and(|t| self.disk_parts(f, &t, cos_corner).is_some())
+            {
+                disked.insert(f);
+            } else {
+                failed.insert(f, "a butterfly's quarter nodes could not be held on its loop");
+            }
+        }
+        if !failed.is_empty() {
+            return Ok((Plans { sided, rects: Vec::new(), rings: Vec::new(), disks: Vec::new() }, failed));
+        }
+        if !submapped.is_empty() || !ringed.is_empty() || !disked.is_empty() {
+            sided = self.four_sided(cos_corner, Some(mapped));
+        }
+        let mut rects = self.rectilinear_faces(cos_corner, Some(submapped), mapped);
         let mut rings = self.ringed_faces(cos_corner, &ringed);
-        let (dropped, targets) = self.assign_counts(&sided, &rects, &rings);
+        let mut disks = self.disked_faces(cos_corner, &disked);
+        let (dropped, targets) = self.assign_counts(&sided, &rects, &rings, &disks);
+        for f in ringed.iter().chain(&disked) {
+            if !rings.iter().any(|r| r.face == *f) && !disks.iter().any(|d| d.face == *f) {
+                failed.insert(*f, "its held nodes did not make the grid's sides");
+            } else if dropped.contains(f) {
+                failed.insert(*f, "the interval assignment could not give its counts");
+            }
+        }
+        if !failed.is_empty() {
+            return Ok((Plans { sided, rects, rings, disks }, failed));
+        }
         sided.retain(|s| !dropped.contains(&s.face));
         rects.retain(|r| !dropped.contains(&r.face));
-        rings.retain(|r| !dropped.contains(&r.face));
         // Split each run to its count: its longest edges first, as many as it lacks.
         for _ in 0..MAX_SUBPASSES {
             let mut wanted: BTreeSet<(u32, u32)> = BTreeSet::new();
-            for (key, nodes) in self.runs_of(&self.grid_chains(&sided, &rects, &rings)) {
+            for (key, nodes) in self.runs_of(&self.grid_chains(&sided, &rects, &rings, &disks)) {
                 let lack = targets.get(&key).map_or(0, |&t| t.saturating_sub(nodes.len().saturating_sub(1)));
                 let mut edges: Vec<(f64, u32, u32)> =
                     nodes.windows(2).map(|w| (dist(self.pt(w[0]), self.pt(w[1])), w[0].min(w[1]), w[0].max(w[1]))).collect();
@@ -532,30 +691,120 @@ impl Work<'_> {
             let picked: Vec<(u32, u32, std::ops::Range<usize>)> =
                 edge_groups(&edges).into_iter().filter(|(a, b, _)| wanted.contains(&(*a, *b))).collect();
             self.split_apart(&edges, picked.into_iter())?;
-            sided = self.four_sided(cos_corner, Some(&mapped));
-            rects = self.rectilinear_faces(cos_corner, Some(&submapped), &mapped);
+            sided = self.four_sided(cos_corner, Some(mapped));
+            rects = self.rectilinear_faces(cos_corner, Some(submapped), mapped);
             rings = self.ringed_faces(cos_corner, &ringed);
+            disks = self.disked_faces(cos_corner, &disked);
             sided.retain(|s| !dropped.contains(&s.face));
             rects.retain(|r| !dropped.contains(&r.face));
-            rings.retain(|r| !dropped.contains(&r.face));
         }
-        rings.retain(|r| r.sides.iter().zip(&r.arcs).all(|(a, b)| a.len() == b.len()));
+        // A ring or butterfly whose counts did not come out as it needs is not kept: opposite
+        // arcs of a butterfly equal; each block of a ring of unsplit elements (whose edges are
+        // the chains') stepping by an even count, two edges per template.
+        for f in &ringed {
+            if !rings.iter().any(|r| r.face == *f) {
+                failed.insert(*f, "its ring did not survive the splits to its counts");
+            }
+        }
+        for f in &disked {
+            if !disks.iter().any(|d| d.face == *f && d.balanced()) {
+                failed.insert(*f, "its butterfly's opposite arcs did not come out equal");
+            }
+        }
+        if !self.halve {
+            for r in &rings {
+                if r.sides.iter().zip(&r.arcs).any(|(a, b)| (a.len() + b.len()) % 2 != 0) {
+                    failed.insert(r.face, "a block of its unsplit ring steps by an odd count");
+                }
+            }
+        }
+        if !failed.is_empty() {
+            return Ok((Plans { sided, rects, rings, disks }, failed));
+        }
         sided.retain(Sided::balanced);
         // Every interval's segments of the same count.
         rects.retain(|r| {
             self.interval_groups(r).is_some_and(|groups| groups.iter().all(|g| g.iter().all(|seg| seg.len() == g.first().map_or(0, Vec::len))))
         });
-        let chains = self.grid_chains(&sided, &rects, &rings);
+        let chains = self.grid_chains(&sided, &rects, &rings, &disks);
         self.space_curves(&chains);
-        Ok(Plans { sided, rects, rings })
+        // A ring, band or butterfly is kept only when its grid is valid and the elements of the
+        // free faces beside it, on the nodes it held, split and spaced, are too: each grid built
+        // on a trial copy and dropped again, so the planning decides what the meshing will do.
+        let edges = edge_list(&self.tris);
+        let curve_of = self.curve_edge_map(&edges, &edge_groups(&edges));
+        let trial = Snapshot::of(self);
+        let mut mids: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        for r in &rings {
+            if self.ring_grid(r, &curve_of, &mut mids)?.is_none() {
+                failed.insert(r.face, "its grid would turn a corner over");
+            }
+        }
+        for d in &disks {
+            if self.disk_grid(d, &curve_of, &mut mids)?.is_none() {
+                failed.insert(d.face, "its grid would turn a corner over");
+            }
+        }
+        trial.restore(self);
+        let grids: BTreeSet<u32> = sided
+            .iter()
+            .map(|s| s.face)
+            .chain(rects.iter().map(|r| r.face))
+            .chain(rings.iter().map(|r| r.face))
+            .chain(disks.iter().map(|d| d.face))
+            .collect();
+        // The ring, band and butterfly faces each node of their loops belongs to.
+        let mut owners: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        for (face, chain) in rings
+            .iter()
+            .flat_map(|r| r.sides.iter().chain(&r.arcs).map(move |c| (r.face, c)))
+            .chain(disks.iter().flat_map(|d| d.arcs.iter().map(move |c| (d.face, c))))
+        {
+            for &v in chain {
+                owners.entry(v).or_default().insert(face);
+            }
+        }
+        for (t, tri) in self.tris.iter().enumerate() {
+            let Some(&f) = self.face.get(t) else { continue };
+            if grids.contains(&f) {
+                continue;
+            }
+            let near: BTreeSet<u32> = tri.iter().filter_map(|v| owners.get(v)).flatten().copied().collect();
+            if near.is_empty() {
+                continue;
+            }
+            let why = if !self.element_valid(tri, f, &curve_of)? {
+                Some(
+                    "an element of the free face beside it would turn over (a grid it could be if that face's paving were made again round \
+                     its nodes)",
+                )
+            } else if self.element_poor(tri, f, &curve_of) {
+                Some(
+                    "an element of the free face beside it would have a corner within 20 degrees of 0 or 180 (a grid it could be if that \
+                     face's paving were made again round its nodes)",
+                )
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                for g in near {
+                    failed.entry(g).or_insert(why);
+                }
+            }
+        }
+        if !failed.is_empty() {
+            return Ok((Plans { sided, rects, rings, disks }, failed));
+        }
+        Ok((Plans { sided, rects, rings, disks }, BTreeMap::new()))
     }
 
     /// Every chain the grids balance: the sides of the four-sided faces, the segments of the
-    /// submapped ones and the sides and arcs of the O-grids.
-    fn grid_chains(&self, sided: &[Sided], rects: &[Rectilinear], rings: &[Ringed]) -> Vec<Vec<u32>> {
+    /// submapped ones, the sides and arcs of the O-grids and the arcs of the butterflies.
+    fn grid_chains(&self, sided: &[Sided], rects: &[Rectilinear], rings: &[Ringed], disks: &[Disked]) -> Vec<Vec<u32>> {
         let mut chains: Vec<Vec<u32>> = sided.iter().flat_map(|s| s.sides.iter().cloned()).collect();
         chains.extend(rects.iter().filter_map(|r| self.segments(r)).flatten().map(|(_, _, seg)| seg));
         chains.extend(rings.iter().flat_map(|r| r.sides.iter().chain(&r.arcs).cloned()));
+        chains.extend(disks.iter().flat_map(|d| d.arcs.iter().cloned()));
         chains
     }
 
@@ -594,42 +843,66 @@ impl Work<'_> {
 
     /// Interval assignment on the grids' runs (Mitchell, *High fidelity interval assignment*,
     /// 6th IMR, 1997, increments only): each constraint (a four-sided face's opposite sides, a
-    /// submapped face's segments across one interval, an O-grid's side and the arc facing it)
+    /// submapped face's segments across one interval, an O-grid's side and the arc facing it, a
+    /// butterfly's opposite arcs)
     /// raises its shorter chains' runs to the longest's count, one edge at a time to the run
-    /// with the longest edges. A run beside a face meshed freely may rise only to the most edges
+    /// with the longest edges. An O-grid's side and arc are a preference: where the arc cannot
+    /// take the side's count (a flange's bore against its rim), the preference is given up and
+    /// the block steps its count by transition templates ([`Work::ring_grid`]), the face kept. A run beside a face meshed freely may rise only to the most edges
     /// its length field allows before the remesher would collapse them
     /// ([`super::COLLAPSE_BELOW`]), or its count as it is when that is more: the face whose
     /// constraint asks for more is not a grid, and the assignment starts over without it, so a
     /// fine count never runs on through grids into a coarse free mesh. A run between grids is
     /// not bounded: the grid on its other side takes the count. Returns the faces left out and
     /// each run's count.
-    fn assign_counts(&self, sided: &[Sided], rects: &[Rectilinear], rings: &[Ringed]) -> (BTreeSet<u32>, BTreeMap<(u32, u32, u32), usize>) {
-        // Each constraint: its face and the chains (as run keys) whose counts must be equal.
-        let mut constraints: Vec<(u32, Vec<Vec<(u32, u32, u32)>>)> = Vec::new();
+    fn assign_counts(
+        &self,
+        sided: &[Sided],
+        rects: &[Rectilinear],
+        rings: &[Ringed],
+        disks: &[Disked],
+    ) -> (BTreeSet<u32>, BTreeMap<(u32, u32, u32), usize>) {
+        // Each constraint: its face, whether it is a preference (an O-grid's side and arc, whose
+        // block steps its count by transition templates when they differ), and the chains (as run
+        // keys) whose counts it makes equal.
+        let mut constraints: Vec<(u32, bool, Vec<Vec<(u32, u32, u32)>>)> = Vec::new();
         let keys = |chain: &[u32]| self.chain_runs(chain).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
         for s in sided {
             for k in 0..2 {
-                constraints.push((s.face, vec![keys(s.sides[k].as_slice()), keys(s.sides[k + 2].as_slice())]));
+                constraints.push((s.face, false, vec![keys(s.sides[k].as_slice()), keys(s.sides[k + 2].as_slice())]));
             }
         }
         for r in rects {
             for g in self.interval_groups(r).into_iter().flatten() {
-                constraints.push((r.face, g.iter().map(|seg| keys(seg.as_slice())).collect()));
+                constraints.push((r.face, false, g.iter().map(|seg| keys(seg.as_slice())).collect()));
             }
         }
         for r in rings {
             for (a, b) in r.sides.iter().zip(&r.arcs) {
-                constraints.push((r.face, vec![keys(a.as_slice()), keys(b.as_slice())]));
+                constraints.push((r.face, true, vec![keys(a.as_slice()), keys(b.as_slice())]));
             }
         }
-        let runs = self.runs_of(&self.grid_chains(sided, rects, rings));
+        for d in disks {
+            for k in 0..2 {
+                constraints.push((d.face, false, vec![keys(d.arcs[k].as_slice()), keys(d.arcs[k + 2].as_slice())]));
+            }
+        }
+        let runs = self.runs_of(&self.grid_chains(sided, rects, rings, disks));
         // Per run: its length, its count, and its bound when a face beside it is meshed freely.
         let length = |nodes: &[u32]| nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1]))).sum::<f64>();
-        let first: BTreeMap<(u32, u32, u32), usize> = runs.iter().map(|(k, n)| (*k, n.len().saturating_sub(1))).collect();
-        let lengths: BTreeMap<(u32, u32, u32), f64> = runs.iter().map(|(k, n)| (*k, length(n))).collect();
         // A run of held edges keeps its count, whatever lies beside it.
         let held: BTreeSet<(u32, u32, u32)> =
             runs.iter().filter(|(_, n)| n.windows(2).any(|w| self.held.contains_key(&(w[0].min(w[1]), w[0].max(w[1]))))).map(|(k, _)| *k).collect();
+        // Any other starts at its edges, or at the fewest the remesher keeps where nodes held on
+        // it moved and left an edge longer than that (a quarter node of a band's rim).
+        let first: BTreeMap<(u32, u32, u32), usize> = runs
+            .iter()
+            .map(|(k, n)| {
+                let now = n.len().saturating_sub(1);
+                (*k, if held.contains(k) { now } else { now.max(self.least_edges(n)) })
+            })
+            .collect();
+        let lengths: BTreeMap<(u32, u32, u32), f64> = runs.iter().map(|(k, n)| (*k, length(n))).collect();
         let most: BTreeMap<(u32, u32, u32), usize> = runs
             .iter()
             .map(|(k, n)| {
@@ -638,8 +911,10 @@ impl Work<'_> {
             })
             .collect();
         let mut dropped: BTreeSet<u32> = BTreeSet::new();
+        // Preferences given up: the O-grid keeps its face and steps its count instead.
+        let mut relaxed: BTreeSet<usize> = BTreeSet::new();
         let mut count = first.clone();
-        // Each start over leaves out one face or more.
+        // Each start over leaves out one face or more, or gives up one preference.
         'start: for _ in 0..=constraints.len() {
             let grids: BTreeSet<u32> = constraints.iter().map(|c| c.0).filter(|f| !dropped.contains(f)).collect();
             let bounded =
@@ -647,7 +922,7 @@ impl Work<'_> {
             count = first.clone();
             for _ in 0..MAX_SUBPASSES {
                 let mut changed = false;
-                for (face, chains) in constraints.iter().filter(|c| !dropped.contains(&c.0)) {
+                for (ci, (face, soft, chains)) in constraints.iter().enumerate().filter(|(i, c)| !dropped.contains(&c.0) && !relaxed.contains(i)) {
                     let sum = |chain: &[(u32, u32, u32)], count: &BTreeMap<(u32, u32, u32), usize>| {
                         chain.iter().map(|k| count.get(k).copied().unwrap_or(0)).sum::<usize>()
                     };
@@ -671,7 +946,11 @@ impl Work<'_> {
                             *n += 1;
                             changed = true;
                             if bounded(&k) && *n > most.get(&k).copied().unwrap_or(0) {
-                                dropped.insert(*face);
+                                if *soft {
+                                    relaxed.insert(ci);
+                                } else {
+                                    dropped.insert(*face);
+                                }
                                 continue 'start;
                             }
                         }
@@ -686,30 +965,196 @@ impl Work<'_> {
         (dropped, count)
     }
 
-    /// Face `f`'s outline (from its first corner) with its four corners' positions in it, its
-    /// hole loop, the hole's centre and the face normal, when `f` is planar with an outline of
-    /// four corners round one hole with none.
+    /// Face `f`'s outline with its four corners' positions in it, its hole loop, the hole's
+    /// centre and the face normal, when `f` is planar with an outline of four corners, or a round
+    /// one ([`Work::quarters`]), round one round hole.
     fn hole_parts(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<(Vec<u32>, [usize; 4], Vec<u32>, P, P)> {
+        let (outer, hole, round_outer) = self.annulus_loops(f, tris, cos_corner)?;
+        let turns: [usize; 4] = if round_outer { self.quarters(&outer)? } else { self.turning(&outer, cos_corner).try_into().ok()? };
+        let normal = tris.iter().filter_map(|&t| self.tris.get(t)).fold([0.0; 3], |s, t| add(s, self.tri_normal(t)));
+        let ln = norm(normal);
+        // The hole's circle from its curves' own points: its nodes' box is off centre wherever
+        // no node sits on an extreme of the circle.
+        let (centre, _) = self.circle_of(&hole)?;
+        (ln > 0.0).then(|| (outer, turns, hole, centre, scale(normal, 1.0 / ln)))
+    }
+
+    /// Face `f`'s outline and hole, and whether the outline is round, when `f` is planar with
+    /// two loops, the hole round (an annulus's outline is the larger circle).
+    fn annulus_loops(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<(Vec<u32>, Vec<u32>, bool)> {
         if !matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. })) {
             return None;
         }
         let loops = self.boundary_loops(tris)?;
         let [a, b] = loops.as_slice() else { return None };
-        let (outer, hole) = match (self.round(f, a, cos_corner), self.round(f, b, cos_corner)) {
-            (false, true) => (a, b),
-            (true, false) => (b, a),
-            _ => return None,
+        let (outer, hole, round_outer) = match (self.round_loop(f, a, cos_corner), self.round_loop(f, b, cos_corner)) {
+            (false, true) => (a, b, false),
+            (true, false) => (b, a, false),
+            (true, true) => {
+                let size = |c: &[u32]| {
+                    let (lo, hi) = self.loop_box(c);
+                    dist(lo, hi)
+                };
+                if size(a) >= size(b) { (a, b, true) } else { (b, a, true) }
+            }
+            (false, false) => return None,
         };
-        let turns: [usize; 4] = self.turning(outer, cos_corner).try_into().ok()?;
-        let normal = tris.iter().filter_map(|&t| self.tris.get(t)).fold([0.0; 3], |s, t| add(s, self.tri_normal(t)));
-        let ln = norm(normal);
-        // The middle of the hole's box: a circle's centre whatever its polygon's nodes (their
-        // mean leans to where they crowd).
-        let (lo, hi) = hole.iter().map(|&v| self.pt(v)).fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| {
+        Some((outer.clone(), hole.clone(), round_outer))
+    }
+
+    /// The box of `cycle`'s nodes.
+    fn loop_box(&self, cycle: &[u32]) -> (P, P) {
+        cycle.iter().map(|&v| self.pt(v)).fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| {
             ([0, 1, 2].map(|k| lo[k].min(p[k])), [0, 1, 2].map(|k| hi[k].max(p[k])))
-        });
-        let centre = scale(add(lo, hi), 0.5);
-        (ln > 0.0).then(|| (outer.clone(), turns, hole.clone(), centre, scale(normal, 1.0 / ln)))
+        })
+    }
+
+    /// The middle of `cycle`'s box: a circle's centre whatever its polygon's nodes (their mean
+    /// leans to where they crowd).
+    fn loop_centre(&self, cycle: &[u32]) -> P {
+        let (lo, hi) = self.loop_box(cycle);
+        scale(add(lo, hi), 0.5)
+    }
+
+    /// Whether `cycle`, a boundary loop of face `f`, is round: its curves meet smoothly
+    /// ([`Work::round`]), or every edge of it is held and its nodes lie on one circle about
+    /// [`Work::loop_centre`], within [`LATTICE_MATCH`] of the size (a sweep's cross-section
+    /// region, each node a corner of its own held edges, where the polygon's turn at a node says
+    /// nothing of the circle).
+    fn round_loop(&self, f: u32, cycle: &[u32], cos_corner: f64) -> bool {
+        if self.round(f, cycle, cos_corner) {
+            return true;
+        }
+        let n = cycle.len();
+        let held = n >= 4 && (0..n).all(|i| self.held.contains_key(&(cycle[i].min(cycle[(i + 1) % n]), cycle[i].max(cycle[(i + 1) % n]))));
+        if !held {
+            return false;
+        }
+        let c = self.loop_centre(cycle);
+        let radii: Vec<f64> = cycle.iter().map(|&v| dist(self.pt(v), c)).collect();
+        let (lo, hi) = radii.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), &r| (lo.min(r), hi.max(r)));
+        lo > 0.0 && hi - lo <= LATTICE_MATCH * self.size
+    }
+
+    /// The positions in round `cycle` of its four quarter nodes, in the loop's order
+    /// ([`Work::quarter_nodes`]).
+    pub(super) fn quarters(&self, cycle: &[u32]) -> Option<[usize; 4]> {
+        let mut at = self.quarter_nodes(cycle)?;
+        at.sort_unstable();
+        Some(at)
+    }
+
+    /// The quarter directions of round `cycle`'s circle: its centre and its plane's normal
+    /// ([`Work::circle_of`], the normal's largest component positive), and the four directions
+    /// in the plane a quarter turn apart from the world axis least along the normal. Coaxial
+    /// circles share them, so every ring, band and butterfly on a set of coaxial circles holds
+    /// the same four nodes on each.
+    fn quarter_frame(&self, cycle: &[u32]) -> Option<(P, P, [P; 4])> {
+        let (c, n) = self.circle_of(cycle)?;
+        let big = (0..3).max_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs()).then(j.cmp(&i)))?;
+        let n = if n[big] < 0.0 { scale(n, -1.0) } else { n };
+        let least = (0..3).min_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs()).then(i.cmp(&j)))?;
+        let mut x = [0.0; 3];
+        x[least] = 1.0;
+        let e1 = sub(x, scale(n, dot(x, n)));
+        let l = norm(e1);
+        if l <= 0.0 {
+            return None;
+        }
+        let e1 = scale(e1, 1.0 / l);
+        let e2 = cross(n, e1);
+        Some((c, n, [e1, e2, scale(e1, -1.0), scale(e2, -1.0)]))
+    }
+
+    /// The positions in round `cycle` of its four quarter nodes, in the order of the quarter
+    /// directions ([`Work::quarter_frame`]): on each direction, the held node nearest it, within
+    /// half the turn to the next direction. A loop every node of which is held (a
+    /// cross-section's) has the nodes a quarter of it apart by count, `⌊k n / 4⌋` from its first,
+    /// so opposite arcs of an even loop take equal counts. `None` when a direction has no held
+    /// node or two directions share one.
+    fn quarter_nodes(&self, cycle: &[u32]) -> Option<[usize; 4]> {
+        let n = cycle.len();
+        if n < 4 {
+            return None;
+        }
+        if cycle.iter().all(|&v| self.place_of(v) == Place::Corner) {
+            return Some(std::array::from_fn(|k| k * n / 4));
+        }
+        let (c, normal, dirs) = self.quarter_frame(cycle)?;
+        let mut at = [0usize; 4];
+        for (k, d) in dirs.iter().enumerate() {
+            at[k] = (0..n)
+                .filter(|&i| self.place_of(cycle[i]) == Place::Corner)
+                .filter_map(|i| {
+                    let q = sub(self.pt(cycle[i]), c);
+                    let q = sub(q, scale(normal, dot(q, normal)));
+                    let cosine = dot(q, *d) / norm(q).max(f64::MIN_POSITIVE);
+                    (cosine > std::f64::consts::FRAC_1_SQRT_2).then_some((cosine, i))
+                })
+                .max_by(|x, y| x.0.total_cmp(&y.0).then(y.1.cmp(&x.1)))?
+                .1;
+        }
+        (at.iter().collect::<BTreeSet<_>>().len() == 4).then_some(at)
+    }
+
+    /// Hold `cycle`'s four quarter nodes ([`Work::quarter_frame`]): on each direction, the node
+    /// of the edge it crosses nearer to it, moved along its curve onto the direction where no
+    /// triangle round it folds (no node is added: a split would leave a piece shorter than the
+    /// remesher keeps, [`super::COLLAPSE_BELOW`]). A loop every node of which is held already has
+    /// them. `false` where a direction meets no edge.
+    fn hold_quarters(&mut self, cycle: &[u32]) -> Result<bool> {
+        if cycle.iter().all(|&v| self.place_of(v) == Place::Corner) {
+            return Ok(true);
+        }
+        let Some((c, normal, dirs)) = self.quarter_frame(cycle) else { return Ok(false) };
+        let around = self.vertex_tris();
+        for d in dirs {
+            let Some((x, y, p)) = self.facing(cycle, c, normal, d) else { return Ok(false) };
+            let v = if dist(p, self.pt(x)) <= dist(p, self.pt(y)) { x } else { y };
+            if let Place::Curve(curve) = self.place_of(v) {
+                let target = self.on_curve(curve, p);
+                if self.keeps_triangles(v, target, around.of(v), &[])
+                    && let Some(slot) = self.points.get_mut(v as usize)
+                {
+                    *slot = target;
+                }
+            }
+            self.hold(v);
+        }
+        Ok(true)
+    }
+
+    /// Face `f`'s loop when `f` is planar and bounded by one round loop.
+    fn disk_loop(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<Vec<u32>> {
+        if !matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. })) {
+            return None;
+        }
+        let loops = self.boundary_loops(tris)?;
+        let [cycle] = loops.as_slice() else { return None };
+        self.round_loop(f, cycle, cos_corner).then(|| cycle.clone())
+    }
+
+    /// Face `f`'s loop, the positions of its four held nodes ([`Work::quarters`]) and its centre,
+    /// when `f` is planar and bounded by one round loop.
+    fn disk_parts(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<(Vec<u32>, [usize; 4], P)> {
+        let cycle = self.disk_loop(f, tris, cos_corner)?;
+        let at = self.quarters(&cycle)?;
+        let centre = self.loop_centre(&cycle);
+        Some((cycle, at, centre))
+    }
+
+    /// The butterfly faces of `faces`: their arcs between the held nodes.
+    fn disked_faces(&self, cos_corner: f64, faces: &BTreeSet<u32>) -> Vec<Disked> {
+        self.face_triangles(Some(faces))
+            .into_iter()
+            .filter_map(|(f, tris)| {
+                let (cycle, at, centre) = self.disk_parts(f, &tris, cos_corner)?;
+                let n = cycle.len();
+                let chain =
+                    |from: usize, to: usize| -> Vec<u32> { (0..=(to + n - from) % n).filter_map(|j| cycle.get((from + j) % n).copied()).collect() };
+                Some(Disked { face: f, arcs: [0, 1, 2, 3].map(|k| chain(at[k], at[(k + 1) % 4])), centre })
+            })
+            .collect()
     }
 
     /// Whether `cycle`, a boundary loop of face `f`, is a round hole: curves that meet smoothly
@@ -742,10 +1187,16 @@ impl Work<'_> {
                     .collect::<Vec<_>>()
                     .as_slice()
                 {
-                    &[c] => self.curves.get(c as usize).is_some_and(|k| k.closed),
-                    &[a, b] => {
+                    // A node held inside one curve (a ring's or a butterfly's): the curve runs
+                    // on through it.
+                    [c] => self.curves.get(*c as usize).is_some_and(|k| {
                         let p = self.pt(v);
-                        leaving(a, p).zip(leaving(b, p)).is_some_and(|(x, y)| dot(x, y) <= -cos_corner)
+                        let near = LATTICE_MATCH * self.size;
+                        k.closed || k.points.first().zip(k.points.last()).is_some_and(|(a, b)| dist(*a, p) > near && dist(*b, p) > near)
+                    }),
+                    [a, b] => {
+                        let p = self.pt(v);
+                        leaving(*a, p).zip(leaving(*b, p)).is_some_and(|(x, y)| dot(x, y) <= -cos_corner)
                     }
                     _ => false,
                 },
@@ -760,10 +1211,23 @@ impl Work<'_> {
     /// meets its neighbours at other than none or four points.
     fn ring_virtual(&mut self, f: u32, cos_corner: f64) -> Result<bool> {
         let Some(tris) = self.face_triangles(Some(&BTreeSet::from([f]))).remove(&f) else { return Ok(false) };
-        let Some((_, _, hole, _, _)) = self.hole_parts(f, &tris, cos_corner) else { return Ok(false) };
+        let Some((outer, hole, round_outer)) = self.annulus_loops(f, &tris, cos_corner) else { return Ok(false) };
+        // An annulus: both circles' quarter nodes, the same as any band or ring on them holds.
+        if round_outer {
+            if !self.hold_quarters(&outer)? || !self.hold_quarters(&hole)? {
+                return Ok(false);
+            }
+            let Some(tris) = self.face_triangles(Some(&BTreeSet::from([f]))).remove(&f) else { return Ok(false) };
+            return Ok(self.hole_parts(f, &tris, cos_corner).is_some());
+        }
+        if self.hole_parts(f, &tris, cos_corner).is_none() {
+            return Ok(false);
+        }
         match hole.iter().filter(|&&v| self.place_of(v) == Place::Corner).count() {
             0 => {}
             4 => return Ok(true),
+            // A held hole (a cross-section's): each cut takes the node nearest it.
+            n if n == hole.len() => return Ok(true),
             _ => return Ok(false),
         }
         for k in 0..4 {
@@ -803,14 +1267,144 @@ impl Work<'_> {
 
     /// The O-grid faces of `faces`: their outline sides and the hole arcs facing them.
     fn ringed_faces(&self, cos_corner: f64, faces: &BTreeSet<u32>) -> Vec<Ringed> {
-        self.face_triangles(Some(faces)).into_iter().filter_map(|(f, tris)| self.ringed(f, &tris, cos_corner)).collect()
+        self.face_triangles(Some(faces))
+            .into_iter()
+            .filter_map(|(f, tris)| self.ringed(f, &tris, cos_corner).or_else(|| self.banded(f, &tris, cos_corner)))
+            .collect()
+    }
+
+    /// The nodes of a cut from `c` to `h` in `count` steps, its ends exact (the blocks' grids
+    /// match their sides' corners exactly) and, on a curved face, its inner points on the face.
+    fn cut_line(&self, f: u32, c: u32, h: u32, count: usize) -> Vec<P> {
+        let planar = matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. }));
+        let (pc, ph) = (self.pt(c), self.pt(h));
+        (0..=count)
+            .map(|j| match j {
+                0 => pc,
+                _ if j == count => ph,
+                _ => {
+                    let p = add(pc, scale(sub(ph, pc), j as f64 / count as f64));
+                    if planar { p } else { self.on_geometry(Place::Face(f), p) }
+                }
+            })
+            .collect()
+    }
+
+    /// The centre and unit normal of the circle round loop `cycle`, from its curves' own points
+    /// (on the circle, however the loop's nodes are spread or split onto chords): the
+    /// circumcentre of the first point, the point farthest from it and the point farthest from
+    /// the line through those two. `None` when the points are collinear.
+    fn circle_of(&self, cycle: &[u32]) -> Option<(P, P)> {
+        let n = cycle.len();
+        let curves: BTreeSet<u32> = (0..n).filter_map(|i| self.edge_curve(cycle[i], cycle[(i + 1) % n])).collect();
+        let pts: Vec<P> = curves.iter().filter_map(|&c| self.curves.get(c as usize)).flat_map(|c| c.points.iter().copied()).collect();
+        let p0 = *pts.first()?;
+        let far = |key: &dyn Fn(P) -> f64| pts.iter().copied().max_by(|x, y| key(*x).total_cmp(&key(*y)));
+        let p1 = far(&|p| dist(p, p0))?;
+        let u = sub(p1, p0);
+        let p2 = far(&|p| norm(cross(sub(p, p0), u)))?;
+        // Circumcentre of p0, p1, p2.
+        let (a, b) = (sub(p1, p0), sub(p2, p0));
+        let w = cross(a, b);
+        let ww = dot(w, w);
+        if ww <= 0.0 {
+            return None;
+        }
+        let c = add(p0, scale(add(scale(cross(w, a), dot(b, b)), scale(cross(b, w), dot(a, a))), 0.5 / ww));
+        Some((c, scale(w, 1.0 / ww.sqrt())))
+    }
+
+    /// Face `f`'s two rims (the first loop with its four held nodes' positions, [`Work::quarters`],
+    /// and the other), their circles' centres and the unit axis between them, when `f` is a
+    /// curved band between two round loops on one axis, each in a plane across it (a bore's or a
+    /// boss's wall; not a bent pipe's, whose wall the straight cuts would leave).
+    fn band_parts(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<(Vec<u32>, Vec<u32>, P, P, P)> {
+        if matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. })) {
+            return None;
+        }
+        let loops = self.boundary_loops(tris)?;
+        let [a, b] = loops.as_slice() else { return None };
+        if !self.round_loop(f, a, cos_corner) || !self.round_loop(f, b, cos_corner) {
+            return None;
+        }
+        let ((ca, na), (cb, _)) = (self.circle_of(a)?, self.circle_of(b)?);
+        let d = sub(cb, ca);
+        let tol = LATTICE_MATCH * self.size;
+        // The axis: rim `a`'s normal, towards `b`, through both centres.
+        let axis = if dot(na, d) < 0.0 { scale(na, -1.0) } else { na };
+        if dot(d, axis) <= tol || norm(cross(d, axis)) > tol {
+            return None;
+        }
+        let across = |c: &[u32], o: P| c.iter().all(|&v| dot(sub(self.pt(v), o), axis).abs() <= tol);
+        (across(a, ca) && across(b, cb)).then(|| (a.clone(), b.clone(), ca, cb, axis))
+    }
+
+    /// The edge of `cycle` (about `centre`) that the half-plane from the axis `axis` towards
+    /// `towards` crosses: its ends and the crossing point.
+    fn facing(&self, cycle: &[u32], centre: P, axis: P, towards: P) -> Option<(u32, u32, P)> {
+        let d0 = sub(towards, scale(axis, dot(towards, axis)));
+        let l = norm(d0);
+        if l <= 0.0 {
+            return None;
+        }
+        let e1 = scale(d0, 1.0 / l);
+        let e2 = cross(axis, e1);
+        let flat = |v: u32| {
+            let q = sub(self.pt(v), centre);
+            (dot(q, e1), dot(q, e2))
+        };
+        let n = cycle.len();
+        let mut hit = None;
+        for i in 0..n {
+            let (a, b) = (cycle[i], cycle[(i + 1) % n]);
+            let ((xa, ya), (xb, yb)) = (flat(a), flat(b));
+            if (ya > 0.0) != (yb > 0.0) {
+                let t = ya / (ya - yb);
+                if xa + t * (xb - xa) > 0.0 {
+                    hit = Some((a, b, add(self.pt(a), scale(sub(self.pt(b), self.pt(a)), t))));
+                }
+            }
+        }
+        hit
+    }
+
+    /// Hold the quarter nodes of band `f`'s two rims ([`Work::hold_quarters`]): on coaxial rims
+    /// they face each other, so the band's blocks run straight along the wall. `false` where they
+    /// could not be held.
+    fn band_virtual(&mut self, f: u32, cos_corner: f64) -> Result<bool> {
+        let Some(tris) = self.face_triangles(Some(&BTreeSet::from([f]))).remove(&f) else { return Ok(false) };
+        let Some((a, b, ..)) = self.band_parts(f, &tris, cos_corner) else { return Ok(false) };
+        Ok(self.hold_quarters(&a)? && self.hold_quarters(&b)?)
+    }
+
+    /// Face `f` as a band of four blocks: the [`Ringed`] whose sides are its first rim's arcs
+    /// between its quarter nodes and whose arcs are the other rim's between the quarter nodes
+    /// facing them, each block's cuts along the wall.
+    fn banded(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<Ringed> {
+        let (a, b, ..) = self.band_parts(f, tris, cos_corner)?;
+        let (qa, qb) = (self.quarter_nodes(&a)?, self.quarter_nodes(&b)?);
+        // The quarters in rim `a`'s loop order, each with the other rim's on its direction.
+        let mut order = [0usize, 1, 2, 3];
+        order.sort_by_key(|&k| qa[k]);
+        let (at, facing) = (order.map(|k| qa[k]), order.map(|k| qb[k]));
+        let chain = |cycle: &[u32], from: usize, to: usize| -> Vec<u32> {
+            let n = cycle.len();
+            (0..=(to + n - from) % n).filter_map(|j| cycle.get((from + j) % n).copied()).collect()
+        };
+        let sides = [0, 1, 2, 3].map(|k| chain(&a, at[k], at[(k + 1) % 4]));
+        let arcs = [0, 1, 2, 3].map(|k| chain(&b, facing[(k + 1) % 4], facing[k]));
+        // The arcs go once round the other rim: it runs the other way round the axis.
+        if arcs.iter().map(|c| c.len().saturating_sub(1)).sum::<usize>() != b.len() {
+            return None;
+        }
+        Some(Ringed { face: f, sides, arcs })
     }
 
     /// Face `f` as a [`Ringed`]: its hole holds one node on each corner's cut.
     fn ringed(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<Ringed> {
         let (outer, turns, hole, centre, _) = self.hole_parts(f, tris, cos_corner)?;
         let held: Vec<usize> = (0..hole.len()).filter(|&i| hole.get(i).is_some_and(|&v| self.place_of(v) == Place::Corner)).collect();
-        if held.len() != 4 {
+        if held.len() < 4 {
             return None;
         }
         // Each corner's held node: the one nearest its cut.
@@ -831,10 +1425,8 @@ impl Work<'_> {
         };
         let sides = [0, 1, 2, 3].map(|k| chain(&outer, turns[k], turns[(k + 1) % 4]));
         let arcs = [0, 1, 2, 3].map(|k| chain(&hole, at[(k + 1) % 4], at[k]));
-        // An arc holds no other cut's node.
-        if arcs.iter().any(|a| a.iter().skip(1).take(a.len().saturating_sub(2)).any(|&v| self.place_of(v) == Place::Corner)) {
-            return None;
-        }
+        // Other held nodes may lie on the arcs (a seam's, where two curves of the hole meet):
+        // each arc is then several runs.
         Some(Ringed { face: f, sides, arcs })
     }
 
@@ -887,7 +1479,7 @@ impl Work<'_> {
             finals.push(self.grid_chain(chain, f, curve_of, mids)?);
         }
         let (sides, arcs) = finals.split_at(4);
-        if sides.iter().zip(arcs).any(|(s, a)| s.0.len() != a.0.len() || s.0.len() < 2) {
+        if sides.iter().zip(arcs).any(|(s, a)| s.0.len() < 2 || a.0.len() < 2) {
             return Ok(None);
         }
         // The cuts: corner k (side k's start) to the held node at arc k's end, all with one count.
@@ -901,11 +1493,11 @@ impl Work<'_> {
         let mean = ends.iter().map(|&(c, h)| dist(self.pt(c), self.pt(h))).sum::<f64>() / 4.0;
         // The remesh runs at twice the elements' size.
         let count = ((self.per_edge() as f64 * mean / self.size).round() as usize).max(1);
+        if sides.iter().zip(arcs).any(|(s, a)| s.0.len() != a.0.len()) {
+            return self.stepped_ring(f, sides, arcs, &ends, count);
+        }
         // Cut positions; their inner nodes made once the grid is known to be valid.
-        let cut_pos: Vec<Vec<P>> = ends
-            .iter()
-            .map(|&(c, h)| (0..=count).map(|j| add(self.pt(c), scale(sub(self.pt(h), self.pt(c)), j as f64 / count as f64))).collect())
-            .collect();
+        let cut_pos: Vec<Vec<P>> = ends.iter().map(|&(c, h)| self.cut_line(f, c, h, count)).collect();
         // Each block: bottom side k, right cut k + 1, top arc k reversed, left cut k.
         let mut blocks: Vec<(Vec<P>, usize)> = Vec::with_capacity(4);
         for k in 0..4 {
@@ -987,6 +1579,430 @@ impl Work<'_> {
                     out.push((q, [bottom, None, upper, None]));
                 }
             }
+        }
+        Ok(Some(out))
+    }
+
+    /// The butterfly of `d`: a square about its centre with its corners at [`BUTTERFLY_INSET`] of
+    /// the way to the held nodes, four transfinite blocks between the arcs and the square's
+    /// sides, and the square a transfinite grid, on the arcs' nodes and their midpoints (made in
+    /// `mids`, as the split makes them); `None` when opposite arcs differ or a corner would not
+    /// turn left about the face normal.
+    pub(super) fn disk_grid(
+        &mut self,
+        d: &Disked,
+        curve_of: &BTreeMap<(u32, u32), Option<u32>>,
+        mids: &mut BTreeMap<(u32, u32), u32>,
+    ) -> Result<Option<Grid>> {
+        let f = d.face;
+        let mut arcs: Vec<(Vec<u32>, Vec<Option<u32>>)> = Vec::with_capacity(4);
+        for chain in &d.arcs {
+            arcs.push(self.grid_chain(chain, f, curve_of, mids)?);
+        }
+        // Edges along each side of the square: those of the arc it faces.
+        let n: Vec<usize> = arcs.iter().map(|a| a.0.len().saturating_sub(1)).collect();
+        let (Some(&n0), Some(&n1), Some(&n2), Some(&n3)) = (n.first(), n.get(1), n.get(2), n.get(3)) else { return Ok(None) };
+        if n0 != n2 || n1 != n3 || n0 == 0 || n1 == 0 {
+            return Ok(None);
+        }
+        let mut held: Vec<u32> = Vec::with_capacity(4);
+        for a in &arcs {
+            let Some(&h) = a.0.first() else { return Ok(None) };
+            held.push(h);
+        }
+        let corner_pos: Vec<P> =
+            held.iter().map(|&h| self.on_geometry(Place::Face(f), add(d.centre, scale(sub(self.pt(h), d.centre), BUTTERFLY_INSET)))).collect();
+        // Ends exact: the transfinite grids match their sides' corners exactly.
+        let line =
+            |a: P, b: P, m: usize| -> Vec<P> { (0..=m).map(|j| if j == m { b } else { add(a, scale(sub(b, a), j as f64 / m as f64)) }).collect() };
+        let mean = held.iter().zip(&corner_pos).map(|(&h, &c)| dist(self.pt(h), c)).sum::<f64>() / 4.0;
+        // The remesh runs at twice the elements' size.
+        let m = ((self.per_edge() as f64 * mean / self.size).round() as usize).max(1);
+        let at = |v: &[P], k: usize| v.get(k % 4).copied().unwrap_or([f64::NAN; 3]);
+        // Spoke k from held node k to square corner k; square side k from corner k to k + 1.
+        let spokes: Vec<Vec<P>> = (0..4).map(|k| line(self.pt(held[k]), at(&corner_pos, k), m)).collect();
+        let square: Vec<Vec<P>> = (0..4).map(|k| line(at(&corner_pos, k), at(&corner_pos, k + 1), n[k])).collect();
+        // Ring block k: bottom arc k, right spoke k + 1, top square side k, left spoke k.
+        let mut blocks: Vec<Vec<P>> = Vec::with_capacity(5);
+        for k in 0..4 {
+            let bottom: Vec<P> = arcs[k].0.iter().map(|&v| self.pt(v)).collect();
+            blocks.push(transfinite_grid(&bottom, &spokes[(k + 1) % 4], &square[k], &spokes[k])?);
+        }
+        // The square: bottom side 0, right side 1, top side 2 reversed, left side 3 reversed.
+        let rev = |v: &[P]| -> Vec<P> { v.iter().rev().copied().collect() };
+        blocks.push(transfinite_grid(&square[0], &square[1], &rev(&square[2]), &rev(&square[3]))?);
+        let dims: [(usize, usize); 5] = [(n0, m), (n1, m), (n2, m), (n3, m), (n0, n1)];
+        for (pos, &(nu, nv)) in blocks.iter_mut().zip(&dims) {
+            for j in 1..nv {
+                for i in 1..nu {
+                    if let Some(p) = pos.get_mut(j * (nu + 1) + i) {
+                        *p = self.on_geometry(Place::Face(f), *p);
+                    }
+                }
+            }
+            for j in 0..nv {
+                for i in 0..nu {
+                    let c =
+                        [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(a, b)| pos.get(b * (nu + 1) + a).copied().unwrap_or([f64::NAN; 3]));
+                    for q in 0..4 {
+                        let Some(nrm) = self.face_normal_at(f, c[q]) else { return Ok(None) };
+                        if corner_turn_sign(c[(q + 3) % 4], c[q], c[(q + 1) % 4], nrm)? != Sign::Positive {
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
+        }
+        // The shared lines' nodes: the square's corners, the spokes' and the sides' inner nodes.
+        let new_node = |w: &mut Self, p: P| -> Result<u32> {
+            let v = index(w.points.len())?;
+            w.points.push(p);
+            w.place.push(Place::Face(f));
+            Ok(v)
+        };
+        let mut corners: Vec<u32> = Vec::with_capacity(4);
+        for &p in &corner_pos {
+            corners.push(new_node(self, p)?);
+        }
+        let mut spoke_ids: Vec<Vec<u32>> = Vec::with_capacity(4);
+        for (k, spoke) in spokes.iter().enumerate() {
+            let mut ids = vec![held[k]];
+            for &p in spoke.iter().take(m).skip(1) {
+                ids.push(new_node(self, p)?);
+            }
+            ids.push(corners[k]);
+            spoke_ids.push(ids);
+        }
+        let mut side_ids: Vec<Vec<u32>> = Vec::with_capacity(4);
+        for (k, side) in square.iter().enumerate() {
+            let mut ids = vec![corners[k]];
+            for &p in side.iter().take(n[k]).skip(1) {
+                ids.push(new_node(self, p)?);
+            }
+            ids.push(corners[(k + 1) % 4]);
+            side_ids.push(ids);
+        }
+        let mut out = Grid::new();
+        for (b, (pos, &(nu, nv))) in blocks.iter().zip(&dims).enumerate() {
+            let fixed = |i: usize, j: usize| -> Option<u32> {
+                if b < 4 {
+                    match (i, j) {
+                        (_, 0) => arcs[b].0.get(i).copied(),
+                        (_, _) if j == nv => side_ids[b].get(i).copied(),
+                        (0, _) => spoke_ids[b].get(j).copied(),
+                        (_, _) if i == nu => spoke_ids[(b + 1) % 4].get(j).copied(),
+                        _ => None,
+                    }
+                } else {
+                    match (i, j) {
+                        (_, 0) => side_ids[0].get(i).copied(),
+                        (_, _) if i == nu => side_ids[1].get(j).copied(),
+                        (_, _) if j == nv => side_ids[2].get(nu - i).copied(),
+                        (0, _) => side_ids[3].get(nv - j).copied(),
+                        _ => None,
+                    }
+                }
+            };
+            let mut ids = Vec::with_capacity(pos.len());
+            for j in 0..=nv {
+                for i in 0..=nu {
+                    ids.push(match fixed(i, j) {
+                        Some(v) => v,
+                        None => new_node(self, pos.get(j * (nu + 1) + i).copied().unwrap_or([f64::NAN; 3]))?,
+                    });
+                }
+            }
+            for j in 0..nv {
+                for i in 0..nu {
+                    let q = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(a, c)| ids.get(c * (nu + 1) + a).copied().unwrap_or(0));
+                    let bottom = if b < 4 && j == 0 { arcs[b].1.get(i).copied().flatten() } else { None };
+                    out.push((q, [bottom, None, None, None]));
+                }
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// An O-grid whose sides and arcs differ in count: each block between side `k` (bottom) and
+    /// arc `k` (top) in layers, every layer stepping its count down from the finer chain towards
+    /// the coarser by the 1:3 edge-refinement template (a quadrilateral with one edge trisected
+    /// cut into four through two inner nodes: R. Garimella, *Conformal refinement of unstructured
+    /// quadrilateral meshes*, 18th International Meshing Roundtable, 2009, fig. 1(b); R.
+    /// Schneiders, *Refining quadrilateral and hexahedral element meshes*, 5th International
+    /// Conference on Numerical Grid Generation, 1996). The count steps in as few transition rows
+    /// as fit (a template takes three edges of its row into one), each row a whole circle round
+    /// the ring, the rows evenly between the side and the arc with plain mapped bands between
+    /// them, and each row's templates evenly along it. Each step takes two edges, so a block's
+    /// chains must differ by an even count. The layers' nodes are on the block's Coons patch, at
+    /// parameters blending from the finer chain's to the coarser's; the cuts take one count
+    /// `layers` (at least two per transition row and one more). `None` when a block's counts differ by an odd count or a corner
+    /// would not turn left about the face normal.
+    fn stepped_ring(
+        &mut self,
+        f: u32,
+        sides: &[(Vec<u32>, Vec<Option<u32>>)],
+        arcs: &[(Vec<u32>, Vec<Option<u32>>)],
+        ends: &[(u32, u32)],
+        layers: usize,
+    ) -> Result<Option<Grid>> {
+        /// A node of the ring: an existing one, a new one (by its index in `news`), or the inner
+        /// node of cut `k` at level `j`.
+        #[derive(Clone, Copy)]
+        enum Node {
+            Id(u32),
+            New(usize),
+            Cut(usize, usize),
+        }
+        // Per block: its bottom (side) and top (arc, reversed to run as the side does) nodes.
+        let mut chains: Vec<(Vec<u32>, Vec<u32>)> = Vec::with_capacity(4);
+        for k in 0..4 {
+            let (Some(side), Some(arc)) = (sides.get(k), arcs.get(k)) else { return Ok(None) };
+            let top: Vec<u32> = arc.0.iter().rev().copied().collect();
+            let (b, t) = (side.0.len() - 1, top.len() - 1);
+            if (b + t) % 2 != 0 {
+                return Ok(None);
+            }
+            chains.push((side.0.clone(), top));
+        }
+        // The templates of each transition row of one block, its count stepping from its finer
+        // chain (`fine` edges) to its coarser (`coarse`) in `rows` rows of templates, the counts
+        // between in geometric progression, each row taking at most a third of its edges (a
+        // template turns three into one); `None` when they do not fit.
+        let split = |fine: usize, coarse: usize, rows: usize| -> Option<Vec<usize>> {
+            let mut n = fine;
+            let mut out = Vec::with_capacity(rows);
+            for i in 0..rows {
+                let next = if i + 1 == rows {
+                    coarse
+                } else {
+                    let goal = fine as f64 * libm::pow(coarse as f64 / fine as f64, (i + 1) as f64 / rows as f64);
+                    let mut g = (goal.round() as usize).min(n);
+                    if !(n - g).is_multiple_of(2) {
+                        g += 1;
+                    }
+                    g.clamp((n - 2 * (n / 3)).max(coarse), n)
+                };
+                if next > n || !(n - next).is_multiple_of(2) || (n - next) / 2 > n / 3 {
+                    return None;
+                }
+                out.push((n - next) / 2);
+                n = next;
+            }
+            (n == coarse).then_some(out)
+        };
+        // The fewest transition rows every block fits in, the same rows for all four so each row
+        // is a whole circle round the ring.
+        let most_steps = chains.iter().map(|(b, t)| b.len().abs_diff(t.len()) / 2).max().unwrap_or(0);
+        let mut rows_of_steps = 1;
+        let plans: Vec<Vec<usize>> = loop {
+            let plans: Option<Vec<Vec<usize>>> =
+                chains.iter().map(|(b, t)| split((b.len() - 1).max(t.len() - 1), (b.len() - 1).min(t.len() - 1), rows_of_steps)).collect();
+            if let Some(p) = plans {
+                break p;
+            }
+            rows_of_steps += 1;
+            if rows_of_steps > most_steps.max(1) {
+                return Ok(None);
+            }
+        };
+        // The transition rows evenly between the finer chain and the coarser, plain mapped bands
+        // between them.
+        let levels = layers.max(2 * rows_of_steps + 1);
+        let at: Vec<usize> = (0..rows_of_steps).map(|i| (i + 1) * levels / (rows_of_steps + 1)).collect();
+        // The rows of one block (fine indices surviving to each level) and the templates' starts
+        // in each: a transition row's templates evenly along it (a share of the row each, the
+        // template in its middle), the others plain.
+        let steps = |fine: usize, coarse: usize, plan: &[usize]| -> Option<(Vec<Vec<usize>>, Vec<Vec<usize>>)> {
+            let mut rows: Vec<Vec<usize>> = vec![(0..=fine).collect()];
+            let mut starts_by_layer: Vec<Vec<usize>> = Vec::with_capacity(levels);
+            for j in 0..levels {
+                let row = rows.last()?;
+                let n = row.len() - 1;
+                let t = at.iter().position(|&x| x == j).and_then(|i| plan.get(i)).copied().unwrap_or(0);
+                if 3 * t > n {
+                    return None;
+                }
+                let starts: Vec<usize> = (0..t).map(|r| (2 * r * n + n - 3 * t) / (2 * t)).collect();
+                let dropped: BTreeSet<usize> = starts.iter().flat_map(|&p| [p + 1, p + 2]).collect();
+                let next: Vec<usize> = row.iter().enumerate().filter(|(i, _)| !dropped.contains(i)).map(|(_, &x)| x).collect();
+                starts_by_layer.push(starts);
+                rows.push(next);
+            }
+            (rows.last().map(Vec::len) == Some(coarse + 1)).then_some((rows, starts_by_layer))
+        };
+        // Cut positions by level, the held end exact.
+        let cut_pos: Vec<Vec<P>> = ends.iter().map(|&(c, h)| self.cut_line(f, c, h, levels)).collect();
+        // The fraction of arc length at each node of `pts`.
+        let fractions = |pts: &[P]| -> Vec<f64> {
+            let mut acc = vec![0.0];
+            for w in pts.windows(2) {
+                acc.push(acc.last().copied().unwrap_or(0.0) + dist(w[0], w[1]));
+            }
+            let total = acc.last().copied().unwrap_or(0.0);
+            acc.iter().map(|&a| if total > 0.0 { a / total } else { 0.0 }).collect()
+        };
+        // The point at fraction `u` along `pts` (fractions `fr`).
+        let along = |pts: &[P], fr: &[f64], u: f64| -> P {
+            let i = fr.partition_point(|&x| x < u).clamp(1, fr.len().saturating_sub(1).max(1));
+            let (Some(&a), Some(&b), Some(&fa), Some(&fb)) = (pts.get(i - 1), pts.get(i), fr.get(i - 1), fr.get(i)) else {
+                return pts.first().copied().unwrap_or([f64::NAN; 3]);
+            };
+            let t = if fb > fa { (u - fa) / (fb - fa) } else { 0.0 };
+            add(a, scale(sub(b, a), t))
+        };
+        let mut news: Vec<P> = Vec::new();
+        let mut blocks: Vec<Vec<[Node; 4]>> = Vec::with_capacity(4);
+        for (k, (bottom_ids, top_ids)) in chains.iter().enumerate() {
+            let bottom: Vec<P> = bottom_ids.iter().map(|&v| self.pt(v)).collect();
+            let top: Vec<P> = top_ids.iter().map(|&v| self.pt(v)).collect();
+            let (fb, ft) = (fractions(&bottom), fractions(&top));
+            let (p00, p10, p01, p11) = (bottom[0], bottom[bottom.len() - 1], top[0], top[top.len() - 1]);
+            // The block's Coons patch at (u, s), s from the side (0) to the arc (1).
+            let coons = |u: f64, s: f64| -> P {
+                let (b, t) = (along(&bottom, &fb, u), along(&top, &ft, u));
+                let (l, r) = (add(p00, scale(sub(p01, p00), s)), add(p10, scale(sub(p11, p10), s)));
+                let edges = add(add(scale(b, 1.0 - s), scale(t, s)), add(scale(l, 1.0 - u), scale(r, u)));
+                let corners =
+                    add(add(scale(p00, (1.0 - u) * (1.0 - s)), scale(p10, u * (1.0 - s))), add(scale(p01, (1.0 - u) * s), scale(p11, u * s)));
+                sub(edges, corners)
+            };
+            // Canonical frame: the finer chain at level 0.
+            let fine_bottom = bottom_ids.len() >= top_ids.len();
+            let (fine_ids, coarse_ids, fine_fr, coarse_fr) =
+                if fine_bottom { (bottom_ids, top_ids, &fb, &ft) } else { (top_ids, bottom_ids, &ft, &fb) };
+            let (nf, nc) = (fine_ids.len() - 1, coarse_ids.len() - 1);
+            // Rows of fine indices, and the templates' starts in each.
+            let Some((rows, templates)) = plans.get(k).and_then(|plan| steps(nf, nc, plan)) else { return Ok(None) };
+            let Some(last) = rows.last() else { return Ok(None) };
+            if last.len() != coarse_ids.len() {
+                return Ok(None);
+            }
+            // Each fine index's parameter on the coarser chain: its survivors' there, linear
+            // between them.
+            let target = |i: usize| -> f64 {
+                let r = last.partition_point(|&x| x < i);
+                match (last.get(r), r.checked_sub(1).and_then(|q| last.get(q))) {
+                    (Some(&x), _) if x == i => coarse_fr.get(r).copied().unwrap_or(0.0),
+                    (Some(&hi), Some(&lo)) => {
+                        let (ul, uh, u) = (fine_fr[lo], fine_fr[hi], fine_fr[i]);
+                        let w = if uh > ul { (u - ul) / (uh - ul) } else { 0.0 };
+                        let (cl, ch) = (coarse_fr.get(r - 1).copied().unwrap_or(0.0), coarse_fr.get(r).copied().unwrap_or(1.0));
+                        cl + w * (ch - cl)
+                    }
+                    _ => fine_fr.get(i).copied().unwrap_or(0.0),
+                }
+            };
+            // The node at canonical level `j` (half levels for the templates' inner nodes) of fine
+            // index `i`.
+            let mut made: BTreeMap<(usize, usize), Node> = BTreeMap::new();
+            let mut node = |j2: usize, i: usize, news: &mut Vec<P>| -> Node {
+                if let Some(&n) = made.get(&(j2, i)) {
+                    return n;
+                }
+                let level = j2 / 2;
+                let real = if fine_bottom { level } else { levels - level };
+                let n = if j2.is_multiple_of(2) && level == 0 {
+                    Node::Id(fine_ids[i])
+                } else if j2.is_multiple_of(2) && level == levels {
+                    let r = last.partition_point(|&x| x < i);
+                    Node::Id(coarse_ids.get(r).copied().unwrap_or(0))
+                } else if j2.is_multiple_of(2) && (i == 0 || i == nf) {
+                    let cut = if i == 0 { k } else { (k + 1) % 4 };
+                    Node::Cut(cut, real)
+                } else {
+                    let sc = j2 as f64 / (2 * levels) as f64;
+                    let u = (1.0 - sc) * fine_fr[i] + sc * target(i);
+                    news.push(coons(u, if fine_bottom { sc } else { 1.0 - sc }));
+                    Node::New(news.len() - 1)
+                };
+                made.insert((j2, i), n);
+                n
+            };
+            let mut quads: Vec<[Node; 4]> = Vec::new();
+            for (j, (row, starts)) in rows.iter().zip(&templates).enumerate() {
+                let n = row.len() - 1;
+                let (lo, mid, hi) = (2 * j, 2 * j + 1, 2 * j + 2);
+                let mut p = 0;
+                let mut si = 0;
+                while p < n {
+                    let q = if starts.get(si) == Some(&p) {
+                        si += 1;
+                        let [a0, a1, a2, a3] = [row[p], row[p + 1], row[p + 2], row[p + 3]];
+                        let (na0, na1, na2, na3) =
+                            (node(lo, a0, &mut news), node(lo, a1, &mut news), node(lo, a2, &mut news), node(lo, a3, &mut news));
+                        let (pp, qq) = (node(mid, a1, &mut news), node(mid, a2, &mut news));
+                        let (aa, bb) = (node(hi, a0, &mut news), node(hi, a3, &mut news));
+                        p += 3;
+                        vec![[na0, na1, pp, aa], [na1, na2, qq, pp], [na2, na3, bb, qq], [pp, qq, bb, aa]]
+                    } else {
+                        let (a, b) = (row[p], row[p + 1]);
+                        p += 1;
+                        vec![[node(lo, a, &mut news), node(lo, b, &mut news), node(hi, b, &mut news), node(hi, a, &mut news)]]
+                    };
+                    // The finer chain on top turns the canonical frame over: reverse the order.
+                    quads.extend(q.into_iter().map(|c| if fine_bottom { c } else { [c[3], c[2], c[1], c[0]] }));
+                }
+            }
+            blocks.push(quads);
+        }
+        // Inner positions onto the face, then every corner checked before any node is made.
+        for p in news.iter_mut() {
+            *p = self.on_geometry(Place::Face(f), *p);
+        }
+        let pos = |n: Node| -> P {
+            match n {
+                Node::Id(v) => self.pt(v),
+                Node::New(i) => news.get(i).copied().unwrap_or([f64::NAN; 3]),
+                Node::Cut(k, j) => cut_pos.get(k).and_then(|c| c.get(j)).copied().unwrap_or([f64::NAN; 3]),
+            }
+        };
+        for q in blocks.iter().flatten() {
+            let c = q.map(pos);
+            for i in 0..4 {
+                let Some(n) = self.face_normal_at(f, c[i]) else { return Ok(None) };
+                if corner_turn_sign(c[(i + 3) % 4], c[i], c[(i + 1) % 4], n)? != Sign::Positive {
+                    return Ok(None);
+                }
+            }
+        }
+        // The nodes: each cut's inner ones (shared by the blocks either side), then the new ones.
+        let mut cut_ids: Vec<Vec<u32>> = Vec::with_capacity(4);
+        for (k, &(c, h)) in ends.iter().enumerate() {
+            let mut ids = vec![c];
+            for j in 1..levels {
+                let v = index(self.points.len())?;
+                self.points.push(cut_pos.get(k).and_then(|p| p.get(j)).copied().unwrap_or([f64::NAN; 3]));
+                self.place.push(Place::Face(f));
+                ids.push(v);
+            }
+            ids.push(h);
+            cut_ids.push(ids);
+        }
+        let mut new_ids: Vec<u32> = Vec::with_capacity(news.len());
+        for &p in &news {
+            new_ids.push(index(self.points.len())?);
+            self.points.push(p);
+            self.place.push(Place::Face(f));
+        }
+        // The curve of each element edge along a side or an arc.
+        let mut on: BTreeMap<(u32, u32), Option<u32>> = BTreeMap::new();
+        for (ids, halves) in sides.iter().chain(arcs) {
+            for (w, &c) in ids.windows(2).zip(halves) {
+                on.insert((w[0].min(w[1]), w[0].max(w[1])), c);
+            }
+        }
+        let id = |n: Node| -> u32 {
+            match n {
+                Node::Id(v) => v,
+                Node::New(i) => new_ids.get(i).copied().unwrap_or(0),
+                Node::Cut(k, j) => cut_ids.get(k).and_then(|c| c.get(j)).copied().unwrap_or(0),
+            }
+        };
+        let mut out = Grid::new();
+        for q in blocks.iter().flatten() {
+            let v = q.map(id);
+            let tag = |i: usize| on.get(&(v[i].min(v[(i + 1) % 4]), v[i].max(v[(i + 1) % 4]))).copied().flatten();
+            out.push((v, [tag(0), tag(1), tag(2), tag(3)]));
         }
         Ok(Some(out))
     }
