@@ -7,7 +7,11 @@
 //! A linking face has one loop made of a *bottom* chain (the edges it shares with the previous
 //! ring), one *side* edge, a *top* chain and another side edge; its top chains form the next ring.
 //! Rings are followed until every top edge of a loop borders one planar face, the target. Every
-//! face but the source and the target must be used exactly once.
+//! face but the source and the target must be used exactly once. The walk runs on the body's
+//! composite faces ([`super::brep::Brep::composite`]: the virtual topology of Sheffer,
+//! Bercovier, Blacker and Clements, IJCGA 10(3), 2000), so a side made of faces that meet
+//! smoothly along the sweep (a plane, the cylinder of a bend and a plane again) is one linking
+//! face, as the side it is.
 //!
 //! **Intervals** ([`super::interval`]): on each linking face the bottom and top chains have equal
 //! sums and the two sides are equal; the source is mapped when it is a four-cornered single loop,

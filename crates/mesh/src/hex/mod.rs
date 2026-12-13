@@ -262,7 +262,12 @@ pub fn hex_plan(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
         let found = match method {
             HexMethod::Extrude | HexMethod::Revolve => candidate_setups(std::slice::from_ref(&ctx), method)
                 .and_then(|setups| setups.into_iter().next().map(|s| s.found(&brep)).ok_or_else(|| message!["no frame fits"])),
-            HexMethod::Sweep => sweep::find(&ctx).map(|t| t.found(&brep)).map_err(|e| plain(&e)),
+            HexMethod::Sweep => {
+                // Linking faces that meet smoothly along the sweep are one side of it.
+                let joined = Brep::composite(surface, faces)?;
+                let ctx = Ctx::new(&joined, &tree, field, opts)?;
+                sweep::find(&ctx).map(|t| t.found(&joined)).map_err(|e| plain(&e))
+            }
             _ if sphere::recognizes(&ctx) => Ok(Found { sphere: true, ..Found::default() }),
             _ => mapped::recognize(&brep)
                 .map(|cube| Found { sides: cube.faces.iter().flatten().map(|&f| brep.face_tag(f)).collect(), ..Found::default() })
@@ -568,11 +573,18 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                     }
                 }
             }
-            HexMethod::Sweep => match with_refinement(&ctx, method, |refine| sweep::mesh(&ctx, refine)) {
-                Ok(mesh) => return Ok(mesh),
-                Err(e) if stops_dispatch(&e) => return Err(e),
-                Err(e) => last = Some(e),
-            },
+            HexMethod::Sweep => {
+                // Linking faces that meet smoothly along the sweep (a side running straight, round
+                // a bend and straight again) are one side of it: the sweep walks the composite
+                // faces of virtual topology ([`brep`]).
+                let joined = Brep::composite(surface, faces)?;
+                let ctx = Ctx::new(&joined, &tree, field, opts)?;
+                match with_refinement(&ctx, method, |refine| sweep::mesh(&ctx, refine)) {
+                    Ok(mesh) => return Ok(mesh),
+                    Err(e) if stops_dispatch(&e) => return Err(e),
+                    Err(e) => last = Some(e),
+                }
+            }
             _ => match (if sphere::recognizes(&ctx) { sphere::mesh(&ctx) } else { mapped::mesh(&ctx) })
                 .and_then(|raw| finish(&Cells::one(&ctx), raw, method))
             {
