@@ -144,6 +144,57 @@ impl Intervals {
                 *goal = g;
             }
         }
+        self.hold_sums(&fixed);
+    }
+
+    /// Spread an exactly seeded side over the side opposite it that several free curves make (an
+    /// edge opposite two the blocks cut): their goals apportioned to the seed's count in
+    /// proportion to their own goals, by largest remainders (Hamilton's method), each at least
+    /// its minimum, so the increments-only assignment starts from counts that add up to the seed
+    /// rather than from more than it, which it could never come down from.
+    fn hold_sums(&mut self, fixed: &[bool]) {
+        let is_fixed = |v: usize| fixed.get(v).copied().unwrap_or(false);
+        let equal = self.equal.clone();
+        for (a, b) in &equal {
+            for (held, free) in [(a, b), (b, a)] {
+                let mut distinct = free.clone();
+                distinct.sort_unstable();
+                distinct.dedup();
+                if held.is_empty()
+                    || !held.iter().all(|&v| is_fixed(v))
+                    || free.len() < 2
+                    || distinct.len() != free.len()
+                    || free.iter().any(|&v| is_fixed(v))
+                {
+                    continue;
+                }
+                let target: f64 = held.iter().filter_map(|&v| self.goals.get(v)).sum();
+                let goals: Vec<f64> = free.iter().map(|&v| self.goals.get(v).copied().unwrap_or(0.0).max(MIN_GOAL)).collect();
+                let mins: Vec<usize> = free.iter().map(|&v| self.mins.get(v).copied().unwrap_or(1)).collect();
+                let total: f64 = goals.iter().sum();
+                if !(target.is_finite() && target >= mins.iter().sum::<usize>() as f64 && total > 0.0) {
+                    continue;
+                }
+                let quotas: Vec<f64> = goals.iter().map(|g| target * g / total).collect();
+                let mut counts: Vec<usize> = quotas.iter().zip(&mins).map(|(q, &m)| (q.floor() as usize).max(m)).collect();
+                let left = (target as usize).saturating_sub(counts.iter().sum());
+                let mut order: Vec<usize> = (0..free.len()).collect();
+                order.sort_by(|&x, &y| {
+                    let r = |i: usize| quotas.get(i).map_or(0.0, |q| q - q.floor());
+                    r(y).total_cmp(&r(x)).then(x.cmp(&y))
+                });
+                for &i in order.iter().take(left) {
+                    if let Some(c) = counts.get_mut(i) {
+                        *c += 1;
+                    }
+                }
+                for (&v, &c) in free.iter().zip(&counts) {
+                    if let Some(g) = self.goals.get_mut(v) {
+                        *g = c as f64;
+                    }
+                }
+            }
+        }
     }
 
     fn is_fixed(&self, v: usize) -> bool {
@@ -318,6 +369,33 @@ impl Intervals {
 mod tests {
     use super::*;
     use crate::hex::tie::nudge;
+
+    /// A seeded variable opposite two free ones whose goals add up to more than the seed: their
+    /// goals are spread over the seed's count (19 by the size against 12), so the assignment
+    /// holds the seed.
+    #[test]
+    fn a_seed_is_spread_over_a_side_in_pieces() {
+        let mut p = Intervals::default();
+        let seeded = p.var(18.75, 1);
+        let long = p.var(15.6, 1);
+        let short = p.var(3.1, 1);
+        p.seed(
+            seeded,
+            &crate::seeds::EdgeSeed {
+                name: "s".into(),
+                points: Vec::new(),
+                tolerance: 0.0,
+                count: 12,
+                bias: None,
+                constraint: fieldcraft_model::SeedConstraint::Exact,
+            },
+        );
+        p.equal.push((vec![seeded], vec![long, short]));
+        p.hold_tied();
+        let x = p.solve().unwrap();
+        assert_eq!((x[seeded], x[long] + x[short]), (12, 12), "{x:?}");
+        assert_eq!((x[long], x[short]), (10, 2), "{x:?}");
+    }
 
     #[test]
     fn rounds_goals_without_constraints() {
