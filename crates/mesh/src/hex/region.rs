@@ -378,7 +378,7 @@ fn annulus(loops: &[Vec<Q>], size: &dyn SizeField, opts: &QuadOptions) -> Result
         [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, 0.0]
     };
     let h = crate::size::checked_size(size, mid(0))?;
-    let m = (mean_gap / h).round().max(1.0) as usize;
+    let m = ring_count(mean_gap, h, outer);
     let quads_count = n.saturating_mul(m);
     if quads_count > opts.max_elements {
         return Err(Error::Limit(format!("the mesh would have {quads_count} quadrilaterals; the limit is {}", opts.max_elements)));
@@ -392,6 +392,26 @@ fn annulus(loops: &[Vec<Q>], size: &dyn SizeField, opts: &QuadOptions) -> Result
         return Ok(None);
     }
     Ok(Some(QuadMesh { nodes, quads, boundary_nodes: 2 * n, stats: QuadStats::default() }))
+}
+
+/// The rings across a gap of `gap` between a loop `rim` and what lies inside it: the gap over the
+/// element size `h`, or over the rim's own spacing where that is finer (a round rim divided to
+/// its chordal tolerance), so the elements at the rim are about as long across as along it
+/// rather than one ring of thin radial elements. At least one.
+fn ring_count(gap: f64, h: f64, rim: &[Q]) -> usize {
+    let n = rim.len().max(1);
+    let perimeter: f64 = (0..n)
+        .map(|k| {
+            let (a, b) = (rim.get(k).copied().unwrap_or([0.0; 2]), rim.get((k + 1) % n).copied().unwrap_or([0.0; 2]));
+            ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt()
+        })
+        .sum();
+    let spacing = perimeter / n as f64;
+    let along = if spacing > 0.0 { h.min(spacing) } else { h };
+    if !(along > 0.0) {
+        return 1;
+    }
+    (gap / along).round().max(1.0) as usize
 }
 
 /// Rings of quadrilaterals between a closed outer node sequence (counter-clockwise) and an inner
@@ -593,7 +613,7 @@ fn disk_on_axes(outer: &[Q], centre: Q, theta: f64, round: bool, size: &dyn Size
     });
     let mean_gap = gap.sum::<f64>() / n as f64;
     let h = crate::size::checked_size(size, [centre[0], centre[1], 0.0])?;
-    let m = (mean_gap / h).round().max(1.0) as usize;
+    let m = ring_count(mean_gap, h, outer);
     let count = n.saturating_mul(m).saturating_add(q1 * q2);
     if count > opts.max_elements {
         return Err(Error::Limit(format!("the mesh would have {count} quadrilaterals; the limit is {}", opts.max_elements)));
@@ -753,6 +773,27 @@ mod tests {
                 .fold(f64::INFINITY, f64::min);
             assert!(worst > 0.86, "{n} rim nodes: {worst}");
         }
+    }
+
+    /// A round rim divided finer than the size (to its chordal tolerance) gets rings as deep as
+    /// its spacing, not one ring of thin radial elements: no quadrilateral's longest edge is three
+    /// times its shortest.
+    #[test]
+    fn a_finely_divided_rim_gets_several_rings() {
+        let c = circle(5.0, 48, true);
+        let (m, s) = mesh(std::slice::from_ref(&c), &[vec![0]], Scheme::Disk, &UniformSize(4.0), &QuadOptions::default()).unwrap();
+        assert_eq!(s, Scheme::Disk);
+        let ratio = |q: &[u32; 4]| {
+            let e: Vec<f64> = (0..4)
+                .map(|i| {
+                    let (a, b) = (m.nodes[q[i] as usize], m.nodes[q[(i + 1) % 4] as usize]);
+                    ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt()
+                })
+                .collect();
+            e.iter().copied().fold(0.0, f64::max) / e.iter().copied().fold(f64::INFINITY, f64::min)
+        };
+        let worst = m.quads.iter().map(ratio).fold(0.0, f64::max);
+        assert!(worst < 3.0, "{worst}");
     }
 
     #[test]
