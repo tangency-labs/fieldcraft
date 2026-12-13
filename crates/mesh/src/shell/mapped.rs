@@ -557,7 +557,12 @@ impl Work<'_> {
         let turns: [usize; 4] = self.turning(outer, cos_corner).try_into().ok()?;
         let normal = tris.iter().filter_map(|&t| self.tris.get(t)).fold([0.0; 3], |s, t| add(s, self.tri_normal(t)));
         let ln = norm(normal);
-        let centre = scale(hole.iter().fold([0.0; 3], |s, &v| add(s, self.pt(v))), 1.0 / hole.len().max(1) as f64);
+        // The middle of the hole's box: a circle's centre whatever its polygon's nodes (their
+        // mean leans to where they crowd).
+        let (lo, hi) = hole.iter().map(|&v| self.pt(v)).fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| {
+            ([0, 1, 2].map(|k| lo[k].min(p[k])), [0, 1, 2].map(|k| hi[k].max(p[k])))
+        });
+        let centre = scale(add(lo, hi), 0.5);
         (ln > 0.0).then(|| (outer.clone(), turns, hole.clone(), centre, scale(normal, 1.0 / ln)))
     }
 
