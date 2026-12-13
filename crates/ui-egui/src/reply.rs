@@ -1152,23 +1152,24 @@ fn duplicates(ui: &mut egui::Ui, t: &Tokens, v: &Value) {
     keys.extend(counts.into_iter().flat_map(|c| c.keys()).filter(|k| known(k).is_none()).cloned());
     for key in &keys {
         let n = counts.and_then(|c| c.get(key)).and_then(Value::as_u64).unwrap_or(0);
-        let label = known(key).unwrap_or_else(|| key.replace('_', " "));
+        let label = known(key).unwrap_or_else(|| key_label(key));
         kit::row(ui, &label, |ui| kit::text(ui, &n.to_string(), kit::Text::Cell));
     }
     if let Some(n) = v.get("free_faces").and_then(Value::as_u64) {
         kit::row(ui, "Free faces", |ui| kit::text(ui, &n.to_string(), kit::Text::Cell));
     }
-    if let Some(tol) = v.get("tolerance").and_then(Value::as_f64) {
+    let tolerance = v.get("tolerance").and_then(Value::as_f64);
+    if let Some(tol) = tolerance {
         kit::row(ui, "Tolerance", |ui| kit::text(ui, &length(tol), kit::Text::Cell));
     }
     let id = egui::Id::unique("fc_duplicates");
     for key in &keys {
         let Some(list) = v.get(key.as_str()).and_then(Value::as_array).filter(|l| !l.is_empty()) else { continue };
         let total = counts.and_then(|c| c.get(key)).and_then(Value::as_u64).unwrap_or(list.len() as u64);
-        let title = format!("{} ({total})", known(key).unwrap_or_else(|| key.replace('_', " ")));
+        let title = format!("{} ({total})", known(key).unwrap_or_else(|| key_label(key)));
         kit::section(ui, id.with(key), &title, true, |ui| {
             for item in list.iter().take(MAX_ROWS) {
-                kit::text(ui, &finding(key, item, &length), kit::Text::Cell);
+                kit::text(ui, &finding(key, item, &length, tolerance.unwrap_or(0.0)), kit::Text::Cell);
             }
             more(ui, t, list.len());
         });
@@ -1176,12 +1177,14 @@ fn duplicates(ui: &mut egui::Ui, t: &Tokens, v: &Value) {
 }
 
 /// One finding of Check Duplicates' list `key` on one line: "3001 and 38, 0 mm apart" (a
-/// coincident pair, the distance in `length`), "12, 13" (labels), "element 7, face 2".
-fn finding(key: &str, item: &Value, length: &dyn Fn(f64) -> String) -> String {
+/// coincident pair, the distance in `length`, 0 below the check's `tolerance`, where positions
+/// cannot be told apart), "12, 13" (labels), "element 7, face 2".
+fn finding(key: &str, item: &Value, length: &dyn Fn(f64) -> String, tolerance: f64) -> String {
     match (key, item) {
         ("coincident", Value::Array(p)) if p.len() == 3 => {
             let at = |i: usize| p.get(i).and_then(scalar).unwrap_or_default();
-            format!("{} and {}, {} apart", at(0), at(1), length(p.get(2).and_then(Value::as_f64).unwrap_or(0.0)))
+            let apart = p.get(2).and_then(Value::as_f64).unwrap_or(0.0);
+            format!("{} and {}, {} apart", at(0), at(1), length(if apart < tolerance { 0.0 } else { apart }))
         }
         (_, Value::Array(labels)) => labels.iter().filter_map(scalar).collect::<Vec<_>>().join(", "),
         (_, Value::Object(o)) => {
@@ -1191,17 +1194,24 @@ fn finding(key: &str, item: &Value, length: &dyn Fn(f64) -> String) -> String {
     }
 }
 
+/// A reply key as a row label, in sentence case: `shell_free_edges` → "Shell free edges".
+fn key_label(key: &str) -> String {
+    let words = key.replace('_', " ");
+    let mut chars = words.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
 fn value(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, v: &Value, depth: usize) {
     match v {
         Value::Object(m) => {
             for (k, x) in m.iter().filter(|(k, x)| k.as_str() != "summary" && inline(x).is_some()) {
                 let text = inline(x).unwrap_or_default();
-                kit::row(ui, &k.replace('_', " "), |ui| kit::text(ui, &text, kit::Text::Cell));
+                kit::row(ui, &key_label(k), |ui| kit::text(ui, &text, kit::Text::Cell));
             }
             for (k, x) in m.iter().filter(|(_, x)| inline(x).is_none()) {
                 let title = match x {
-                    Value::Array(a) => format!("{} ({})", k.replace('_', " "), a.len()),
-                    _ => k.replace('_', " "),
+                    Value::Array(a) => format!("{} ({})", key_label(k), a.len()),
+                    _ => key_label(k),
                 };
                 kit::section(ui, id.with(k), &title, depth == 0, |ui| {
                     value(ui, t, id.with(k), x, depth + 1);
@@ -1487,9 +1497,11 @@ mod tests {
             assert!(solidcraft_ui_registry::rect_of(&format!("dialog:control:{row}")).is_some(), "{row}");
         }
         let mm = |x: f64| format!("{} mm", crate::describe::quantity(sig3(x)));
-        assert_eq!(finding("coincident", &json!([3001, 38, 0.0]), &mm), "3001 and 38, 0 mm apart");
-        assert_eq!(finding("free_edges", &json!([4, 9]), &mm), "4, 9");
-        assert_eq!(finding("cracks", &json!({"element": 7, "face": 2}), &mm), "element 7, face 2");
+        assert_eq!(finding("coincident", &json!([3001, 38, 0.0]), &mm, 5.39e-5), "3001 and 38, 0 mm apart");
+        assert_eq!(finding("coincident", &json!([3100, 1950, 1.78e-15]), &mm, 5.39e-5), "3100 and 1950, 0 mm apart");
+        assert_eq!(finding("free_edges", &json!([4, 9]), &mm, 5.39e-5), "4, 9");
+        assert_eq!(finding("cracks", &json!({"element": 7, "face": 2}), &mm, 5.39e-5), "element 7, face 2");
+        assert_eq!(key_label("shell_free_edges"), "Shell free edges");
     }
 
     /// A3-18: "Run again" is the kit's ordinary button, as tall and as rounded as the others,
