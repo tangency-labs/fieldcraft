@@ -255,6 +255,32 @@ mod tests {
         assert_eq!(s.model, model);
     }
 
+    fn hollow_box() -> Session {
+        let bytes = include_bytes!("../../../geometry/tests/designs/solidcraft-0.57.0/hollow-box.solidcraft");
+        Session { design: Some(Arc::new(open_design(bytes).unwrap())), ..Session::default() }
+    }
+
+    /// The hollow box's 2 mm walls at the default size (about 2.2 mm, two levels to cells of
+    /// 0.24 mm) plan the shrunk root whose one level reaches the walls' 2/3 mm exactly.
+    #[test]
+    fn the_hollow_box_plans_cells_no_smaller_than_its_walls_need() {
+        let s = hollow_box();
+        let e = super::estimate(&s, &json!({"body": "Case"})).unwrap();
+        let g = &e["bodies"][0]["grid"];
+        let (root, levels, wall) = (g["root_size"].as_f64().unwrap(), g["levels"].as_i64().unwrap(), g["thinnest_wall"].as_f64().unwrap());
+        let finest = root / 3f64.powi(levels as i32);
+        assert!((finest - wall / 3.0).abs() < 1e-6 * wall, "{e}");
+    }
+
+    /// The hollow box meshes valid on the planned root.
+    #[test]
+    #[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+    fn the_hollow_box_meshes_valid() {
+        let mut s = hollow_box();
+        let r = s.execute("mesh.hex.octree", &json!({"body": "Case"})).unwrap();
+        assert!(r["bodies"][0]["quality"]["min_scaled_jacobian"].as_f64().unwrap() > 0.0, "{r}");
+    }
+
     #[test]
     fn hostile_params_are_errors_and_change_nothing() {
         let mut s = opened();
