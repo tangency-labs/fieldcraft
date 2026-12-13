@@ -31,7 +31,7 @@ pub const HEX_DETECT: CommandSpec = CommandSpec {
     id: "mesh.hex.detect",
     label: "Find Hex Methods",
     params: r#"the parameters of mesh.hex.generate (the body or bodies, and `source`, `target`, `direction`, `axis`, `layers`, `bias` and `segments` for one body), with "grid": true (the extrusion's preview below) and, for one body, "to_surface": [{"body", "face"}, …] (the faces an extrusion ends on instead of its opposite caps) — meshes nothing: per body, what each structured method would use, in the order Automatic tries them: `extrude` (its `source` and `target` caps, `direction` and the `length` it spans, `levels`, and with "grid": `grid`: the section's `quads`, the `layers` and the `hexes` the extrusion makes, the mean `length` of its paths and `layer_size`, `section` ("size": meshed from the size, edge seeds and local sizes; "mesh": the 2D mesh already on the source, kept), and, while `drawn` (at most 20000 quads), the section's `nodes` and `quadrilaterals` (node index quadruples), each node's path end `ends` and the layer parameters `fractions` (0 to 1 along every path); `run`, the mesh.hex.extrude command and parameters it runs as when the section is kept or `to_surface` is given (else mesh.hex.generate makes it); or `why` it cannot be made), `sweep` (`source`, `target`, `linking` four-sided faces, `path`: the centre of each layer's cross-section, source to target, as points, and with "grid": `grid`: the source's `quads`, the `layers`, the `hexes` and the `path`, and while `drawn` the source's `nodes` and `quadrilaterals`; or `why`), `revolve` (`axis` {point, direction}, `full_turn`, `levels`, and with "grid": `grid`: the first level's `quads`, the `segments` and the `hexes`, and while `drawn` its `nodes` and `quadrilaterals`, the `axis` {point, direction} and each segment boundary's angle from the first level in radians, `angles`; or `why`), `mapped` (`sides`: six faces, or `sphere`), or for a method that does not fit, `why`; and `automatic`, the method Automatic would use"#,
-    form: Some(super::forms::HEX_GENERATE),
+    form: Some(super::forms::HEX_DETECT),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
     run: hex_detect,
@@ -1020,6 +1020,24 @@ pub(in crate::cmd) mod tests {
         let grid = &r["bodies"][0]["methods"]["extrude"]["grid"];
         assert_eq!(grid["slot"], "to_surface", "{grid}");
         assert!(grid["why"].as_str().unwrap().contains("runs along the extrusion"), "{grid}");
+    }
+
+    /// The command mesh.hex.detect takes every parameter its help documents, `grid` and
+    /// `to_surface` too, as the form's quiet call does.
+    #[test]
+    fn the_detect_command_takes_its_documented_parameters() {
+        let (mut s, _) = super::super::datum::tests::plate();
+        let r = s.execute("mesh.hex.detect", &json!({"body": "Body1", "grid": true})).unwrap();
+        let caps = r["bodies"][0]["methods"]["extrude"]["target"].clone();
+        assert!(r["bodies"][0]["methods"]["extrude"]["grid"]["quads"].as_u64().is_some_and(|q| q > 0), "{r}");
+        let to_surface: Vec<Value> = caps.as_array().unwrap().iter().map(|f| json!({"body": "Body1", "face": f})).collect();
+        let r = s.execute("mesh.hex.detect", &json!({"body": "Body1", "grid": true, "to_surface": to_surface})).unwrap();
+        assert!(r["bodies"][0]["methods"]["extrude"]["grid"]["run"].is_object(), "{r}");
+        let documented = ["body", "size", "order", "method", "tolerance", "source", "layers", "bias", "segments", "grid", "to_surface"];
+        let accepted: Vec<&str> = HEX_DETECT.form.unwrap().iter().map(|f| f.key).collect();
+        for key in documented {
+            assert!(accepted.contains(&key), "{key}: {accepted:?}");
+        }
     }
 
     /// An extrusion's target must lie across the sweep from its source: a side face or the source

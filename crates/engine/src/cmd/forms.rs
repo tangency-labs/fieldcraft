@@ -2241,38 +2241,51 @@ const HEX_DIRECTION: Field =
     text("direction", "Direction").help("The extrusion direction: a straight edge's name, or [x, y, z] in a script.").hint("found by the method");
 const HEX_AXIS: Field = text("axis", "Axis").help("The axis of revolution: a straight edge's name or a datum axis's.").hint("found by the method");
 
-pub const HEX_GENERATE: &[Field] = &[
-    BODY,
-    BODIES,
-    HEX_SIZE,
-    HEX_ORDER,
-    choice(
-        "method",
-        "Method",
-        &[("auto", "Automatic"), ("extrude", "Extrude"), ("sweep", "Sweep"), ("revolve", "Revolve"), ("mapped", "Mapped")],
-    )
-    .help("How to build the hexes. Automatic tries, in order, an extrusion, a sweep, a revolution and a mapped block, and uses the first that fits.")
-    .notes(HEX_METHOD_NOTES)
-    .def("\"auto\""),
-    SPHERE_CUBE_RATIO,
-    HEX_SOURCE,
-    HEX_TARGET,
-    HEX_DIRECTION,
-    HEX_AXIS,
-    int("layers", "Layers", 1, fieldcraft_mesh::hex::MAX_LAYERS as i64)
-        .help("Extrude and Sweep only: the layers along the whole sweep, split at an extrusion's levels or a sweep's stages.")
-        .hint("from the size"),
-    range("bias", "Bias", D::None, 1.0 / fieldcraft_mesh::hex::MAX_BIAS, fieldcraft_mesh::hex::MAX_BIAS)
-        .help("Extrude only: the last layer's thickness over the first's; above 1 the layers grow along the sweep.")
-        .hint("1: even layers"),
-    int("segments", "Segments", 1, fieldcraft_mesh::hex::MAX_LAYERS as i64)
-        .help("Revolve only: the segments round the whole turn, spread evenly and split at its levels; none may turn more than a quarter turn.")
-        .hint("from the size"),
-    TOLERANCE,
-    WELD,
-    WELD_DISTANCE,
-    FEATURE_ANGLE,
-];
+/// The fields of mesh.hex.generate, then `extra`: mesh.hex.detect takes them all and its own.
+macro_rules! hex_generate_fields {
+    ($($extra:expr),* $(,)?) => {
+        &[
+            BODY,
+            BODIES,
+            HEX_SIZE,
+            HEX_ORDER,
+            choice(
+                "method",
+                "Method",
+                &[("auto", "Automatic"), ("extrude", "Extrude"), ("sweep", "Sweep"), ("revolve", "Revolve"), ("mapped", "Mapped")],
+            )
+            .help("How to build the hexes. Automatic tries, in order, an extrusion, a sweep, a revolution and a mapped block, and uses the first that fits.")
+            .notes(HEX_METHOD_NOTES)
+            .def("\"auto\""),
+            SPHERE_CUBE_RATIO,
+            HEX_SOURCE,
+            HEX_TARGET,
+            HEX_DIRECTION,
+            HEX_AXIS,
+            int("layers", "Layers", 1, fieldcraft_mesh::hex::MAX_LAYERS as i64)
+                .help("Extrude and Sweep only: the layers along the whole sweep, split at an extrusion's levels or a sweep's stages.")
+                .hint("from the size"),
+            range("bias", "Bias", D::None, 1.0 / fieldcraft_mesh::hex::MAX_BIAS, fieldcraft_mesh::hex::MAX_BIAS)
+                .help("Extrude only: the last layer's thickness over the first's; above 1 the layers grow along the sweep.")
+                .hint("1: even layers"),
+            int("segments", "Segments", 1, fieldcraft_mesh::hex::MAX_LAYERS as i64)
+                .help("Revolve only: the segments round the whole turn, spread evenly and split at its levels; none may turn more than a quarter turn.")
+                .hint("from the size"),
+            TOLERANCE,
+            WELD,
+            WELD_DISTANCE,
+            FEATURE_ANGLE,
+            $($extra,)*
+        ]
+    };
+}
+
+pub const HEX_GENERATE: &[Field] = hex_generate_fields!();
+
+pub const HEX_DETECT: &[Field] = hex_generate_fields!(
+    flag("grid", "Grid").help("Also preview the extrusion's, sweep's or revolution's grid: its quadrilaterals, layers or segments and hexahedra."),
+    face_rows("to_surface", "Target surface").help("For one body: the faces an extrusion ends on instead of its opposite caps."),
+);
 
 /// What each structured hex method needs of the body, one line each.
 const HEX_METHOD_NOTES: &[(&str, &str)] = &[
