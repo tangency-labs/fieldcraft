@@ -233,6 +233,10 @@ pub struct State {
     pub floating: Vec<Rect>,
     /// Transient cards (`app.dialog`, `app.refused`) drawn this frame, in the left column.
     pub transient: Vec<Rect>,
+    /// Inside another app: the part of the window its own controls leave uncovered (craft-embed's
+    /// `Resize` `clear`). The viewport fills the window, as the host's own view fills its area;
+    /// the panels and the viewport's overlays keep inside this. `None`: all of the window.
+    pub host: Option<Rect>,
 }
 
 impl State {
@@ -312,6 +316,9 @@ impl State {
 
     /// The vertical slice of `available` below top cards / top-docked history and above bottom-docked history.
     pub fn panel_space(&self, mut available: Rect) -> Rect {
+        if let Some(host) = self.host {
+            available = available.intersect(host);
+        }
         for card in &self.cards {
             available.min.y = kit::within(card.bottom(), available.top(), available.bottom());
         }

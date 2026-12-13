@@ -4099,6 +4099,10 @@ impl ModelApp {
     fn shell(&mut self, ui: &mut egui::Ui) {
         context::clear_stale_hover(self);
         self.shell.clear(self.ui.history_dock);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.embedded {
+            self.shell.host = craft_embed::surfaces::clear(ui.ctx());
+        }
         if self.ui.workspace_mode.ribbon() {
             toolbar::toolbar(self, ui);
         }
