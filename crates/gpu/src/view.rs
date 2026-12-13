@@ -43,10 +43,25 @@ pub struct GpuScene {
     pub unlit: bool,
 }
 
+/// What a scene's line widths are measured in: point sizes are always in points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineWidths {
+    /// Physical pixels, as SolidCraft draws its model's lines (its edges 1.3 pixels wide on every
+    /// screen) and the headless pictures draw them: the model's edges and mesh.
+    Pixels,
+    /// Points, scaled by the screen's pixels per point: symbols and highlights, which keep their
+    /// size on screen.
+    Points,
+}
+
 impl GpuScene {
-    /// The scene's triangles, lines and points; widths and sizes scaled by `pixels_per_point`
-    /// (the scene gives them in points).
-    pub fn from_scene(scene: &Scene, pixels_per_point: f32) -> GpuScene {
+    /// The scene's triangles, lines and points; line widths in `widths`, point sizes in points,
+    /// both made physical pixels at `pixels_per_point`.
+    pub fn from_scene(scene: &Scene, pixels_per_point: f32, widths: LineWidths) -> GpuScene {
+        let line_scale = match widths {
+            LineWidths::Pixels => 1.0,
+            LineWidths::Points => pixels_per_point,
+        };
         let mut g = GpuScene { tris: Vec::with_capacity(scene.tris.len() * 3 * TRI_SIZE), unlit: scene.unlit, ..GpuScene::default() };
         for t in &scene.tris {
             // A smooth face's corners carry their own normals; the shader interpolates them.
@@ -62,13 +77,13 @@ impl GpuScene {
             }
         }
         for l in &scene.lines {
-            g.line(l.a.to_f32(), l.b.to_f32(), l.color, l.width as f32 * pixels_per_point);
+            g.line(l.a.to_f32(), l.b.to_f32(), l.color, l.width as f32 * line_scale);
         }
         for p in &scene.points {
             g.line(p.p.to_f32(), p.p.to_f32(), p.color, p.size as f32 * pixels_per_point);
         }
         for l in &scene.on_top {
-            push_line(&mut g.top_lines, l.a.to_f32(), l.b.to_f32(), l.color, 255, l.width as f32 * pixels_per_point);
+            push_line(&mut g.top_lines, l.a.to_f32(), l.b.to_f32(), l.color, 255, l.width as f32 * line_scale);
         }
         g
     }
@@ -737,7 +752,7 @@ mod tests {
             on_top: vec![SceneLine { a: Vec3::ZERO, b: Vec3::X, color: Rgb(1, 1, 1), width: 2.0 }],
             ..Default::default()
         };
-        let g = GpuScene::from_scene(&scene, 2.0);
+        let g = GpuScene::from_scene(&scene, 2.0, LineWidths::Points);
         assert_eq!(g.tris.len(), 3 * TRI_SIZE);
         assert_eq!(g.lines.len(), 2 * LINE_SIZE);
         assert_eq!(g.top_lines.len(), LINE_SIZE);
@@ -747,5 +762,9 @@ mod tests {
         assert_eq!(f32::from_le_bytes([g.lines[60], g.lines[61], g.lines[62], g.lines[63]]), 8.0);
         let f = Frame { view_proj: [[0.0; 4]; 4], back: [0.0; 3], eye: [0.0; 4], size_px: [1.0, 1.0] };
         assert_eq!(uniform_bytes(&f, true).len() as u64, UNIFORM_SIZE);
+        // The model's lines in pixels: the same on every screen; its points still in points.
+        let g = GpuScene::from_scene(&scene, 2.0, LineWidths::Pixels);
+        assert_eq!(f32::from_le_bytes([g.lines[28], g.lines[29], g.lines[30], g.lines[31]]), 1.5);
+        assert_eq!(f32::from_le_bytes([g.lines[60], g.lines[61], g.lines[62], g.lines[63]]), 8.0);
     }
 }

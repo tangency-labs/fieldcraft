@@ -25,7 +25,7 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use fieldcraft_render::{StandardView, Vec3};
 
 use crate::browser::Def;
-use crate::gpu::{Frame, GpuScene, ViewportCallback};
+use crate::gpu::{Frame, GpuScene, LineWidths, ViewportCallback};
 use crate::menu::{self, Target};
 use crate::navigation::{self, NavButton};
 use crate::orbit;
@@ -1081,7 +1081,7 @@ pub(crate) struct GridLine {
     pub colour: fieldcraft_render::Rgb,
     /// 0..1, the fade's and the colour's together.
     pub alpha: f32,
-    /// Points.
+    /// Physical pixels, as SolidCraft draws its grid.
     pub width: f32,
 }
 
@@ -1094,13 +1094,14 @@ pub(crate) fn paint_gpu_from(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::
     if app.viewport.symbols_uploaded != Some(symbols_key)
         && let Ok(mut slot) = app.viewport.symbols_slot.lock()
     {
-        *slot = Some(GpuScene::from_scene(&app.symbols.1, ppp));
+        *slot = Some(GpuScene::from_scene(&app.symbols.1, ppp, LineWidths::Points));
         app.viewport.symbols_uploaded = Some(symbols_key);
     }
     let key = app.scene().0;
     let radius = app.scene.1.radius;
     if app.viewport.uploaded != Some(key) {
-        let g = GpuScene::from_scene(&app.scene.1, ppp);
+        // The model's lines as SolidCraft draws its own: in pixels.
+        let g = GpuScene::from_scene(&app.scene.1, ppp, LineWidths::Pixels);
         if let Ok(mut slot) = app.viewport.slot.lock() {
             *slot = Some(g);
             app.viewport.uploaded = Some(key);
@@ -1123,10 +1124,11 @@ pub(crate) fn paint_gpu_from(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::
         && let Ok(mut slot) = app.viewport.overlay_slot.lock()
     {
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-        let mut g = GpuScene::from_scene(&overlay, ppp);
+        let mut g = GpuScene::from_scene(&overlay, ppp, LineWidths::Points);
         #[cfg(not(target_arch = "wasm32"))]
         for line in grid.iter().flat_map(|(_, lines)| lines) {
-            g.faint_line(line.a.to_f32(), line.b.to_f32(), line.colour, line.alpha, line.width * ppp);
+            // SolidCraft's grid widths are in pixels, as its other model lines.
+            g.faint_line(line.a.to_f32(), line.b.to_f32(), line.colour, line.alpha, line.width);
         }
         *slot = Some(g);
         app.viewport.overlay_uploaded = Some(overlay_key);

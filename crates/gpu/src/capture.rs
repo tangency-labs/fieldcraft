@@ -136,7 +136,7 @@ impl Capturer {
         let drawn = self.offscreen(w, h, |pass| {
             let mut uploaded = [Layer::default(), Layer::default(), Layer::default()];
             for (layer, s) in uploaded.iter_mut().zip(std::iter::once(scene).chain(layers.iter().copied())) {
-                layer.upload(d, q, &GpuScene::from_scene(s, 1.0));
+                layer.upload(d, q, &GpuScene::from_scene(s, 1.0, crate::view::LineWidths::Pixels));
             }
             self.pipelines.write_frame(q, &Frame::of(cam, w as f32, h as f32, scene.radius));
             let [s, y, o] = &uploaded;
