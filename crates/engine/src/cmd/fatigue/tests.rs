@@ -501,6 +501,25 @@ fn the_stress_factor_scales_the_mean_too() {
     assert!(close(r["min_life"]["equivalent_amplitude"].as_f64().unwrap(), 200.0 / 0.75, 1e-9), "{r}");
 }
 
+/// The yield check reads the stress the curve sees: the bar's 200 MPa against S_y = 600 is
+/// below yield at factor 1 and above it at factor 4 (800 MPa local), at constant amplitude R = -1.
+#[test]
+fn the_yield_flag_follows_the_stress_factor() {
+    let mut s = Session::default();
+    bar(&mut s);
+    give_data(&mut s, None);
+    let above = |s: &mut Session, factor: f64| {
+        s.execute(
+            "model.fatigue.set",
+            &json!({"step": "Pull", "loading": {"type": "constant_amplitude", "max": 1, "min": -1}, "measure": "signed_von_mises", "mean_stress": "none", "stress_factor": factor}),
+        )
+        .unwrap();
+        s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap()["nodes"]["above_yield"].as_u64().unwrap()
+    };
+    assert_eq!(above(&mut s, 1.0), 0);
+    assert_eq!(above(&mut s, 4.0), 44);
+}
+
 /// One history, both countings: repeated gives a life in blocks (Basquin's life at 200 MPa for
 /// [0, 1, -1, 0]); once gives its damage and no life (no life field, null life in the reply).
 #[test]

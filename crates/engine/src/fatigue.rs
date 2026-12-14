@@ -169,7 +169,7 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
             continue;
         }
         let m = method::measure(a.measure, t);
-        let vm = fieldcraft_fem::von_mises(t) * peak;
+        let vm = fieldcraft_fem::von_mises(t) * peak * a.stress_factor;
         let mut worst: Option<NodeFatigue> = None;
         for name in materials {
             let Some(f) = data.get(name) else { continue };
