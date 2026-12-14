@@ -298,7 +298,9 @@ pub fn safety_factor(f: &Fatigue, correction: MeanStress, amplitude: f64, mean: 
             let su = strength(f.ultimate_strength)?;
             if amplitude > 0.0 {
                 let x = 2.0 * mean * se / (su * amplitude);
-                0.5 * (su / mean).powi(2) * (amplitude / se) * ((1.0 + x * x).sqrt() - 1.0)
+                // The root of (σm/Su)² n² + (σa/Se) n − 1 = 0, as 2 Se / (σa (1 + √(1 + x²))): the
+                // textbook form has √(1 + x²) − 1, which cancels to 0 for a small mean.
+                2.0 * se / (amplitude * (1.0 + (1.0 + x * x).sqrt()))
             } else {
                 su / mean
             }
@@ -476,6 +478,25 @@ mod tests {
         assert!(life(&f, 600.0).extrapolated);
         let with_limit = Fatigue { endurance_limit: Some(180.0), ..f };
         assert_eq!(life(&with_limit, 170.0).cycles, f64::INFINITY);
+    }
+
+    /// Gerber's safety factor is stable for a mean far below the amplitude. The textbook form
+    /// n = (S_u/σ_m)² (σ_a/S_e)/2 · (√(1+x²) − 1) loses every digit when x² is below the rounding
+    /// error (it gave 0 for σ_m ≤ 1e-6 σ_a, and so for the mean 5.5e-17 of a six-sample sine
+    /// history); the limit as σ_m → 0 is S_e/σ_a, and as σ_a → 0 it is S_u/σ_m.
+    #[test]
+    fn gerber_safety_factor_is_stable_for_a_tiny_mean() {
+        let f = basquin(Some(300.0));
+        let n = |a: f64, m: f64| safety_factor(&f, MeanStress::Gerber, a, m).unwrap().unwrap();
+        for m in [5.55e-17, 1e-12, 1e-6, 1e-5] {
+            assert!(close(n(150.0, m), 2.0, 1e-9), "mean {m}: {}", n(150.0, m));
+        }
+        // From the closed form n = 2 S_e / (σ_a (1 + √(1 + x²))), x = 2 σ_m S_e / (S_u σ_a), at σ_m = 0.01.
+        assert!(close(n(150.0, 0.01), 1.999_999_998_75, 1e-12), "{}", n(150.0, 0.01));
+        // The limit of no amplitude, and a point on Gerber's parabola n σ_a/S_e + (n σ_m/S_u)² = 1.
+        assert!(close(n(1e-12, 200.0), 800.0 / 200.0, 1e-9));
+        let k = n(150.0, 200.0);
+        assert!(close(k * 150.0 / 300.0 + (k * 200.0 / 800.0).powi(2), 1.0, 1e-14));
     }
 
     /// The mean stress corrections against their formulas, and the safety factor's point on each
