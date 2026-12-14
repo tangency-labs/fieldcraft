@@ -358,6 +358,9 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         size,
         lengths: GradedSize::new(size, &[], &[], [0.0; 3], [1.0; 3], fieldcraft_model::sizes::DEFAULT_GROWTH),
         held: Default::default(),
+        held_chains: Default::default(),
+        held_chain: Default::default(),
+        fixed: Default::default(),
         halve: true,
         max_elements: 1000,
         report: ShellReport::default(),
@@ -528,11 +531,6 @@ fn a_reflex_corner_is_measured_inside_the_quadrilateral() {
     assert_eq!(q.eta.unwrap().max, 0.0);
 }
 
-    /// The worst corners improved above `floor`, the node `free` alone free to move.
-        w.improve_worst(&self.quads, &[0; 4], &nbr, &along, &around, 10, floor).unwrap();
-fn a_poor_corner_is_brought_to_the_best_place() {
-        assert!(r.optimized > 0 && !r.stopped.quality, "{r:?}");
-    assert_eq!((p, r.optimized), (g.points, 0));
 /// A cylinder narrower than the element size keeps a curvature angle's elements round it, none
 /// spanning across it (quadrilaterals made at twice the size once wrapped half-way round it).
 #[test]
@@ -962,7 +960,11 @@ fn held_edges_keep_the_nodes_given_on_them() {
         x.sort_by(f64::total_cmp);
         x
     };
-    let held = |mid: bool| rim.iter().map(|e| HeldEdge { ends: *e, mid: mid.then(|| mid_point(e[0], e[1])) }).collect::<Vec<_>>();
+    let held = |mid: bool| {
+        rim.iter()
+            .map(|e| HeldCurve { nodes: e.to_vec(), mids: if mid { vec![mid_point(e[0], e[1])] } else { Vec::new() }, geometry: e.to_vec() })
+            .collect::<Vec<_>>()
+    };
     // Coarser than the held edges: the remesh would merge them.
     let dominant =
         shell_mesh(&input, &ShellOptions { size: 1.5, kind: ShellKind::QuadDominant, held: held(false), ..ShellOptions::default() }).unwrap();
@@ -972,7 +974,7 @@ fn held_edges_keep_the_nodes_given_on_them() {
     assert_eq!(on_bottom(&all), (0..=12).map(|k| f64::from(k) / 2.0).collect::<Vec<_>>());
     assert!(all.triangles.is_empty());
     // An end that is not a point of the surface is refused.
-    let off = vec![HeldEdge { ends: [[0.5, 0.0, 0.0], [1.0, 0.0, 0.0]], mid: None }];
+    let off = vec![HeldCurve { nodes: vec![[0.5, 0.0, 0.0], [1.0, 0.0, 0.0]], mids: Vec::new(), geometry: vec![[0.5, 0.0, 0.0], [1.0, 0.0, 0.0]] }];
     assert!(shell_mesh(&input, &ShellOptions { size: 1.5, kind: ShellKind::QuadDominant, held: off, ..ShellOptions::default() }).is_err());
 }
 
@@ -1367,4 +1369,114 @@ fn a_bolt_hole_near_a_plate_corner_meshes() {
     };
     let m = shell_mesh(&input, &ShellOptions { size: 1.0, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
     assert!(m.triangles.is_empty() && !m.quads.is_empty(), "{:?}", m.report);
+}
+
+/// A four-sided face with a coarse held arc side is mapped: the arc's nodes are not corners.
+#[test]
+fn a_held_arc_side_is_no_corner() {
+    use crate::quad::{QuadOptions, free_tri_mesh};
+    use crate::size::UniformSize;
+    let s = 2.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let bottom = [[-4.0, -4.0], [0.0, -4.0], [4.0, -4.0]];
+    let right = [[4.0, -4.0], [(4.0 + s) / 2.0, (-4.0 - s) / 2.0], [s, -s]];
+    let arc = [[s, -s], [0.0, -2.0], [-s, -s]];
+    let left = [[-s, -s], [(-4.0 - s) / 2.0, (-4.0 - s) / 2.0], [-4.0, -4.0]];
+    let loop8: Vec<[f64; 2]> = [&bottom[..2], &right[..2], &arc[..2], &left[..2]].concat();
+    let soup = free_tri_mesh(&[loop8], &UniformSize(8.0), &QuadOptions::default()).unwrap();
+    let lift = |q: [f64; 2]| [q[0], q[1], 0.0];
+    let positions: Vec<P> = soup.nodes.iter().map(|&q| lift(q)).collect();
+    let tri_face = vec![0u32; soup.triangles.len()];
+    let analytic = [Some(AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] })];
+    let input = ShellInput {
+        positions: &positions,
+        triangles: &soup.triangles,
+        tri_face: &tri_face,
+        weld_distance: 0.0,
+        analytic: &analytic,
+        imprint_distance: 0.0,
+    };
+    // The arc's geometry: 17 points on the circle of radius 2 from -45° to -135°, its ends its nodes.
+    let mut arc_geometry: Vec<P> = (0..=16)
+        .map(|k| {
+            let a = (-45.0 - 90.0 * f64::from(k) / 16.0_f64).to_radians();
+            [2.0 * a.cos(), 2.0 * a.sin(), 0.0]
+        })
+        .collect();
+    arc_geometry[0] = lift(arc[0]);
+    arc_geometry[16] = lift(arc[2]);
+    let on_circle = |deg: f64| [2.0 * deg.to_radians().cos(), 2.0 * deg.to_radians().sin(), 0.0];
+    let side = |nodes: &[[f64; 2]; 3], geometry: Vec<P>, mids: Vec<P>| HeldCurve { nodes: nodes.iter().map(|&q| lift(q)).collect(), mids, geometry };
+    let straight = |nodes: &[[f64; 2]; 3]| nodes.iter().map(|&q| lift(q)).collect::<Vec<P>>();
+    let held = |quad: bool| {
+        let mids = |nodes: &[[f64; 2]; 3]| if quad { (0..2).map(|k| lift(mid2(nodes[k], nodes[k + 1]))).collect() } else { Vec::new() };
+        vec![
+            side(&bottom, straight(&bottom), mids(&bottom)),
+            side(&right, straight(&right), mids(&right)),
+            side(&arc, arc_geometry.clone(), if quad { vec![on_circle(-67.5), on_circle(-112.5)] } else { Vec::new() }),
+            side(&left, straight(&left), mids(&left)),
+        ]
+    };
+    let all: Vec<P> = [bottom, right, arc, left].iter().flatten().map(|&q| lift(q)).collect();
+    let dominant =
+        shell_mesh(&input, &ShellOptions { size: 2.0, kind: ShellKind::QuadDominant, held: held(false), ..ShellOptions::default() }).unwrap();
+    assert_eq!(dominant.report.mapped, 1, "{:?}", dominant.report);
+    assert_eq!(dominant.quads.len(), 4);
+    assert!(dominant.triangles.is_empty());
+    assert!(all.iter().all(|p| dominant.points.contains(p)));
+    let quads = shell_mesh(&input, &ShellOptions { size: 2.0, kind: ShellKind::Quad4, held: held(true), ..ShellOptions::default() }).unwrap();
+    assert_eq!(quads.quads.len(), 16, "{:?}", quads.report);
+    assert_eq!(quads.points.iter().filter(|p| (norm(**p) - 2.0).abs() < 1e-9).count(), 5);
+}
+
+fn mid2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]
+}
+
+/// A unit square of 2 × 2 quadrilaterals on face 0, its bottom side on curve 0, with the middle
+/// node at `centre` and the bottom side's at `(foot, 0)`; its adjacency as `smooth_quads` makes it.
+struct Grid2 {
+    points: Vec<P>,
+    quads: Vec<[u32; 4]>,
+}
+
+impl Grid2 {
+    fn new(centre: [f64; 2], foot: f64) -> Grid2 {
+        let mut points: Vec<P> = (0..9).map(|i| [0.5 * f64::from(i % 3), 0.5 * f64::from(i / 3), 0.0]).collect();
+        points[4] = [centre[0], centre[1], 0.0];
+        points[1] = [foot, 0.0, 0.0];
+        Grid2 { points, quads: vec![[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]] }
+    }
+
+    /// The worst corners improved above `floor`, the node `free` alone free to move.
+    fn improved(&self, free: u32, floor: f64) -> (Vec<P>, ShellReport) {
+        let corners = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let target = Tessellation::of_faces(corners, vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![None]);
+        let mut w = work(self.points.clone(), Vec::new(), &target, 0.5);
+        w.curves = vec![Curve { faces: vec![0], points: vec![[0.0; 3], [1.0, 0.0, 0.0]], closed: false }];
+        w.place[free as usize] = if free == 1 { Place::Curve(0) } else { Place::Face(0) };
+        let edges = [(0, 1), (1, 2), (3, 4), (4, 5), (6, 7), (7, 8), (0, 3), (3, 6), (1, 4), (4, 7), (2, 5), (5, 8)];
+        let nbr = Rows::build(9, || edges.iter().flat_map(|&(a, b)| [(a, b), (b, a)]));
+        let along = Rows::build(9, || [(1, 0), (1, 2)].into_iter());
+        let around = Rows::build(9, || self.quads.iter().enumerate().flat_map(|(e, q)| q.map(|v| (v, e as u32))));
+        w.improve_worst(&self.quads, &[0; 4], &[false; 9], &nbr, &along, &around, 10, floor).unwrap();
+        (w.points, w.report)
+    }
+}
+
+#[test]
+fn a_poor_corner_is_brought_to_the_best_place() {
+    // The middle node towards a corner: at (0.7, 0.7) its patch is valid with a corner of about
+    // 157°, at (0.9, 0.9) one corner is turned over. By symmetry the best place is the middle.
+    for c in [0.7, 0.9] {
+        let (p, r) = Grid2::new([c, c], 0.5).improved(4, 0.5);
+        assert!(dist(p[4], [0.5, 0.5, 0.0]) < 1e-2, "from {c}: {:?}", p[4]);
+        assert!(r.optimized > 0 && !r.stopped.quality, "{r:?}");
+    }
+    // A node on a curve slides along it only.
+    let (p, _) = Grid2::new([0.5, 0.5], 0.9).improved(1, 1.0);
+    assert!((p[1][0] - 0.5).abs() < 1e-2 && p[1][1] == 0.0 && p[1][2] == 0.0, "{:?}", p[1]);
+    // A patch above the floor stays as it is.
+    let g = Grid2::new([0.55, 0.5], 0.5);
+    let (p, r) = g.improved(4, 0.5);
+    assert_eq!((p, r.optimized), (g.points, 0));
 }

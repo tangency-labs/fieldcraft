@@ -36,6 +36,19 @@ use crate::{Error, Result};
 
 type P = [f64; 3];
 
+/// The weights of the corners' and the edge midpoints' sums at an element's centre under its
+/// quadratic map: the six-node triangle's shape functions at (1/3, 1/3) give −1/9 and 4/9, the
+/// eight-node serendipity quadrilateral's at (0, 0) −1/4 and 1/2 (Zienkiewicz, Taylor and Zhu,
+/// *The Finite Element Method: Its Basis and Fundamentals*, 7th ed., 2013, §6.4–6.5). With the
+/// midpoints on the chords both give the corners' mean.
+pub(super) fn centre_weights(n: usize) -> Option<(f64, f64)> {
+    match n {
+        3 => Some((-1.0 / 9.0, 4.0 / 9.0)),
+        4 => Some((-0.25, 0.5)),
+        _ => None,
+    }
+}
+
 /// A quadrilateral whose smallest corner scaled Jacobian is below this is poor, and the nodes
 /// around it are optimized: `sin 30° = 1/2`, on a flat quadrilateral a corner outside 30°–150° (one
 /// tilted against its face's normal scores a little lower), the floor proposed on
@@ -51,18 +64,6 @@ type Patch = (bool, f64);
 /// Whether patch `a` is better than `b`: valid beats invalid, then the higher worst score.
 fn better(a: Patch, b: Patch) -> bool {
     (a.0 && !b.0) || (a.0 == b.0 && a.1 > b.1)
-}
-/// The weights of the corners' and the edge midpoints' sums at an element's centre under its
-/// quadratic map: the six-node triangle's shape functions at (1/3, 1/3) give −1/9 and 4/9, the
-/// eight-node serendipity quadrilateral's at (0, 0) −1/4 and 1/2 (Zienkiewicz, Taylor and Zhu,
-/// *The Finite Element Method: Its Basis and Fundamentals*, 7th ed., 2013, §6.4–6.5). With the
-/// midpoints on the chords both give the corners' mean.
-pub(super) fn centre_weights(n: usize) -> Option<(f64, f64)> {
-    match n {
-        3 => Some((-1.0 / 9.0, 4.0 / 9.0)),
-        4 => Some((-0.25, 0.5)),
-        _ => None,
-    }
 }
 
 /// One element before the split: its corners (counterclockwise seen from its face's side) and
@@ -548,7 +549,7 @@ impl Work<'_> {
                 if (v as usize).is_multiple_of(super::GRAIN) {
                     fieldcraft_model::progress::check()?;
                 }
-                if still.get(v as usize) == Some(&true) {
+                if still.get(v as usize) == Some(&true) || self.fixed.contains(&v) {
                     continue;
                 }
                 let place = self.place_of(v);
@@ -578,7 +579,7 @@ impl Work<'_> {
                 }
             }
         }
-        self.improve_worst(quads, quad_face, &nbr, &along, &around, sweeps, POOR_QUAD)
+        self.improve_worst(quads, quad_face, still, &nbr, &along, &around, sweeps, POOR_QUAD)
     }
 
     /// The quadrilaterals `incident` to a node, each corner against its face's normal there, where
@@ -601,12 +602,14 @@ impl Work<'_> {
     }
 
     /// Optimization-based smoothing of the nodes whose worst corner scores below `floor`, at most
-    /// `sweeps` sweeps in node order: each by [`Work::best_place`]. The report counts the moves
-    /// and says when the cap came before a sweep with none.
+    /// `sweeps` sweeps in node order: each by [`Work::best_place`]. Nodes marked `still` (a
+    /// triangle's, in a quad-dominant mesh) and held nodes stay. The report counts the moves and
+    /// says when the cap came before a sweep with none.
     pub(super) fn improve_worst(
         &mut self,
         quads: &[[u32; 4]],
         quad_face: &[u32],
+        still: &[bool],
         nbr: &Rows,
         along: &Rows,
         around: &Rows,
@@ -620,6 +623,9 @@ impl Work<'_> {
             for v in 0..n {
                 if (v as usize).is_multiple_of(super::GRAIN) {
                     fieldcraft_model::progress::check()?;
+                }
+                if still.get(v as usize) == Some(&true) || self.fixed.contains(&v) {
+                    continue;
                 }
                 if let Some(p) = self.best_place(v, quads, quad_face, nbr.of(v), along.of(v), around.of(v), floor)?
                     && let Some(x) = self.points.get_mut(v as usize)

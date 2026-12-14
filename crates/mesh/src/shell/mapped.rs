@@ -240,6 +240,20 @@ fn line_of(ls: &[f64], x: f64, tol: f64) -> Option<usize> {
     ls.get(i).filter(|&&l| (l - x).abs() <= tol).map(|_| i)
 }
 
+/// The arc length along the polyline `poly` (cumulative lengths `along`) of the foot of `p` on
+/// its nearest segment.
+fn curve_arc(poly: &[P], along: &[f64], p: P) -> f64 {
+    let mut best = (f64::INFINITY, 0.0);
+    for (k, w) in poly.windows(2).enumerate() {
+        let q = closest_on_segment(p, w[0], w[1]);
+        let d = dist(p, q);
+        if d < best.0 {
+            best = (d, along.get(k).copied().unwrap_or(0.0) + dist(w[0], q));
+        }
+    }
+    best.1
+}
+
 /// A mapped grid's quadrilaterals, each with the curve of its element edges 1–4 on the face's
 /// boundary (`None` inside the face or on no known curve).
 pub(super) type Grid = Vec<([u32; 4], [Option<u32>; 4])>;
@@ -322,6 +336,36 @@ impl Work<'_> {
         (vertices.len() + tris.len() + loops.len() == uses.len() + 2).then_some(loops)
     }
 
+    /// The first point of curve `c`'s polyline strictly between `from` and `to` along it (the
+    /// way from `from` to `to` is the shorter round a closed curve), else `to`: the direction a
+    /// curve leaves a corner, on its own geometry. `None` for no such curve.
+    pub(super) fn next_towards(&self, c: u32, from: P, to: P) -> Option<P> {
+        let curve = self.curves.get(c as usize)?;
+        let mut poly = curve.points.clone();
+        let ring = curve.closed || (poly.len() > 2 && poly.first() == poly.last());
+        if curve.closed
+            && let Some(&p0) = poly.first()
+        {
+            poly.push(p0);
+        }
+        let mut along = vec![0.0];
+        for w in poly.windows(2) {
+            along.push(along.last().copied().unwrap_or(0.0) + dist(w[0], w[1]));
+        }
+        let total = along.last().copied().unwrap_or(0.0);
+        let (s0, s1) = (curve_arc(&poly, &along, from), curve_arc(&poly, &along, to));
+        let forward = if ring { (s1 - s0).rem_euclid(total) <= 0.5 * total } else { s1 >= s0 };
+        let span = if ring { if forward { (s1 - s0).rem_euclid(total) } else { (s0 - s1).rem_euclid(total) } } else { (s1 - s0).abs() };
+        let tol = LATTICE_MATCH * self.size;
+        let ahead = |s: f64| {
+            let d = if forward { s - s0 } else { s0 - s };
+            if ring { d.rem_euclid(total) } else { d }
+        };
+        let best =
+            poly.iter().zip(&along).map(|(&p, &s)| (ahead(s), p)).filter(|&(d, _)| d > tol && d < span - tol).min_by(|x, y| x.0.total_cmp(&y.0));
+        Some(best.map_or(to, |b| b.1))
+    }
+
     /// The positions in `cycle` of its corners: corner vertices where the loop turns by more
     /// than the corner angle (its cosine `cos_corner`).
     fn turning(&self, cycle: &[u32], cos_corner: f64) -> Vec<usize> {
@@ -329,7 +373,10 @@ impl Work<'_> {
         (0..n)
             .filter(|&i| {
                 let (a, p, b) = (cycle[(i + n - 1) % n], cycle[i], cycle[(i + 1) % n]);
-                let (d1, d2) = (sub(self.pt(p), self.pt(a)), sub(self.pt(b), self.pt(p)));
+                // Measured along the curves: a held curve's geometry, not its coarse chord.
+                let towards = |q: u32| self.edge_curve(p, q).and_then(|c| self.next_towards(c, self.pt(p), self.pt(q))).unwrap_or(self.pt(q));
+                let (ta, tb) = (towards(a), towards(b));
+                let (d1, d2) = (sub(self.pt(p), ta), sub(tb, self.pt(p)));
                 let l = norm(d1) * norm(d2);
                 self.place_of(p) == Place::Corner && !(l > 0.0 && dot(d1, d2) >= cos_corner * l)
             })
@@ -1068,8 +1115,8 @@ impl Work<'_> {
 
     /// The positions in round `cycle` of its four quarter nodes, in the order of the quarter
     /// directions ([`Work::quarter_frame`]): on each direction, the held node nearest it, within
-    /// half the turn to the next direction. A loop every node of which is held (a
-    /// cross-section's) has the nodes a quarter of it apart by count, `⌊k n / 4⌋` from its first,
+    /// half the turn to the next direction. A loop every node of which is fixed (a
+    /// cross-section's, [`super::ShellOptions::held`]) has the nodes a quarter of it apart by count, `⌊k n / 4⌋` from its first,
     /// so opposite arcs of an even loop take equal counts. `None` when a direction has no held
     /// node or two directions share one.
     fn quarter_nodes(&self, cycle: &[u32]) -> Option<[usize; 4]> {
@@ -1077,7 +1124,7 @@ impl Work<'_> {
         if n < 4 {
             return None;
         }
-        if cycle.iter().all(|&v| self.place_of(v) == Place::Corner) {
+        if cycle.iter().all(|v| self.fixed.contains(v)) {
             return Some(std::array::from_fn(|k| k * n / 4));
         }
         let (c, normal, dirs) = self.quarter_frame(cycle)?;
@@ -1100,10 +1147,19 @@ impl Work<'_> {
     /// Hold `cycle`'s four quarter nodes ([`Work::quarter_frame`]): on each direction, the node
     /// of the edge it crosses nearer to it, moved along its curve onto the direction where no
     /// triangle round it folds (no node is added: a split would leave a piece shorter than the
-    /// remesher keeps, [`super::COLLAPSE_BELOW`]). A loop every node of which is held already has
-    /// them. `false` where a direction meets no edge.
+    /// remesher keeps, [`super::COLLAPSE_BELOW`]). A loop every node of which is fixed holds
+    /// the nodes a quarter of it apart by count. `false` where a direction meets no edge.
     fn hold_quarters(&mut self, cycle: &[u32]) -> Result<bool> {
-        if cycle.iter().all(|&v| self.place_of(v) == Place::Corner) {
+        if cycle.iter().all(|v| self.fixed.contains(v)) {
+            let n = cycle.len();
+            if n < 4 {
+                return Ok(false);
+            }
+            for k in 0..4 {
+                if let Some(&v) = cycle.get(k * n / 4) {
+                    self.hold(v);
+                }
+            }
             return Ok(true);
         }
         let Some((c, normal, dirs)) = self.quarter_frame(cycle) else { return Ok(false) };
@@ -1111,7 +1167,9 @@ impl Work<'_> {
         for d in dirs {
             let Some((x, y, p)) = self.facing(cycle, c, normal, d) else { return Ok(false) };
             let v = if dist(p, self.pt(x)) <= dist(p, self.pt(y)) { x } else { y };
-            if let Place::Curve(curve) = self.place_of(v) {
+            if let Place::Curve(curve) = self.place_of(v)
+                && !self.fixed.contains(&v)
+            {
                 let target = self.on_curve(curve, p);
                 if self.keeps_triangles(v, target, around.of(v), &[])
                     && let Some(slot) = self.points.get_mut(v as usize)
@@ -1223,11 +1281,24 @@ impl Work<'_> {
         if self.hole_parts(f, &tris, cos_corner).is_none() {
             return Ok(false);
         }
+        // A fixed hole (a cross-section's): each cut holds the node nearest it.
+        if hole.iter().all(|v| self.fixed.contains(v)) {
+            let Some((outer, turns, hole, centre, _)) = self.hole_parts(f, &tris, cos_corner) else { return Ok(false) };
+            for k in turns {
+                let Some(c) = outer.get(k).map(|&v| self.pt(v)) else { return Ok(false) };
+                let nearest = hole.iter().copied().min_by(|&x, &y| {
+                    let d = |v: u32| dist(self.pt(v), closest_on_segment(self.pt(v), c, centre));
+                    d(x).total_cmp(&d(y)).then(x.cmp(&y))
+                });
+                if let Some(v) = nearest {
+                    self.hold(v);
+                }
+            }
+            return Ok(true);
+        }
         match hole.iter().filter(|&&v| self.place_of(v) == Place::Corner).count() {
             0 => {}
             4 => return Ok(true),
-            // A held hole (a cross-section's): each cut takes the node nearest it.
-            n if n == hole.len() => return Ok(true),
             _ => return Ok(false),
         }
         for k in 0..4 {
@@ -2061,18 +2132,7 @@ impl Work<'_> {
         for w in poly.windows(2) {
             along.push(along.last().copied().unwrap_or(0.0) + dist(w[0], w[1]));
         }
-        // A point's arc length: at its foot on the nearest segment.
-        let arc = |p: P| -> f64 {
-            let mut best = (f64::INFINITY, 0.0);
-            for (k, w) in poly.windows(2).enumerate() {
-                let q = closest_on_segment(p, w[0], w[1]);
-                let d = dist(p, q);
-                if d < best.0 {
-                    best = (d, along.get(k).copied().unwrap_or(0.0) + dist(w[0], q));
-                }
-            }
-            best.1
-        };
+        let arc = |p: P| curve_arc(&poly, &along, p);
         let (s0, mut s1) = (arc(self.pt(first)), arc(self.pt(last)));
         let m = run.len().saturating_sub(1);
         let total = along.last().copied().unwrap_or(0.0);
@@ -2087,7 +2147,7 @@ impl Work<'_> {
             return;
         }
         for (i, &v) in run.iter().enumerate().take(m).skip(1) {
-            if self.place_of(v) != Place::Curve(c) {
+            if self.place_of(v) != Place::Curve(c) || self.fixed.contains(&v) {
                 continue;
             }
             let mut s = s0 + (s1 - s0) * i as f64 / m as f64;

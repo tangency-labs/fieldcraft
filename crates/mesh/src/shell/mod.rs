@@ -48,7 +48,9 @@
 //! et al. 1996), on the same side nodes, so it conforms with its neighbours as the split does.
 //! Quad-dominant ([`ShellKind::QuadDominant`]): the triangles are remeshed at the size and
 //! recombined in pairs the same way, not split, and the grids are drawn on the side nodes themselves.
-//! Held edges ([`ShellOptions::held`]) keep the nodes a caller placed on a curve.
+//! Held curves ([`ShellOptions::held`]) keep the nodes a caller placed on a curve: never moved,
+//! none added between them; their ends are corners, the nodes inside follow the curve, whose
+//! given geometry measures a corner's turn at its ends.
 //!
 //! **Measures.** [`shell_quality`] gives the element counts, the spreads of corner angle, scaled
 //! Jacobian, warp and η, the share of regular interior vertices (d4) and the size efficiency τ of
@@ -146,19 +148,39 @@ pub struct ShellOptions {
     /// recombined in pairs and split), or quadrilaterals with triangles where no pair makes a good
     /// one (recombined at the size, not split).
     pub kind: ShellKind,
-    /// Input edges kept as they are: their ends are corners that never move, and they are never
-    /// split, so a mesh keeps the nodes a caller placed on a curve (a swept section's boundary,
-    /// divided as its neighbours need). With [`ShellKind::Quad4`], an edge's `mid` is the node
-    /// the split puts on it. An edge that is not one of the surface's curve edges is refused.
-    pub held: Vec<HeldEdge>,
+    /// Curves kept as they are ([`HeldCurve`]), so a mesh keeps the nodes a caller placed on a
+    /// curve (a swept section's boundary, divided as its neighbours need). An edge between two
+    /// consecutive nodes that is not one of the surface's curve edges is refused.
+    pub held: Vec<HeldCurve>,
 }
 
-/// An input edge [`shell_mesh`] keeps ([`ShellOptions::held`]): its ends (input points) and,
-/// for quadrilaterals, its midpoint node.
+/// A curve [`shell_mesh`] keeps as given ([`ShellOptions::held`]).
 #[derive(Debug, Clone, PartialEq)]
-pub struct HeldEdge {
-    pub ends: [P; 2],
-    pub mid: Option<P>,
+pub struct HeldCurve {
+    /// Its nodes in order (input points, two or more; first == last for a closed curve): never
+    /// moved, no node added between them. Its ends are corners; the nodes inside are not.
+    pub nodes: Vec<P>,
+    /// With [`ShellKind::Quad4`], the node the split puts on each edge (one fewer than `nodes`);
+    /// else empty.
+    pub mids: Vec<P>,
+    /// The curve from its first node to its last (two points or more): a corner's turn at its
+    /// ends is measured along it.
+    pub geometry: Vec<P>,
+}
+
+/// A held curve on the working mesh: its nodes (vertices) and its geometry.
+#[derive(Debug, Clone)]
+struct HeldChain {
+    nodes: Vec<u32>,
+    geometry: Vec<P>,
+}
+
+/// The held curves on the working mesh: each edge (low, high) with the node the split puts on
+/// it, the chains, and each edge's chain.
+struct Held {
+    edges: std::collections::BTreeMap<(u32, u32), Option<P>>,
+    chains: Vec<HeldChain>,
+    chain_of: std::collections::BTreeMap<(u32, u32), usize>,
 }
 
 /// The elements of a shell mesh.
@@ -417,6 +439,10 @@ struct Work<'a> {
     lengths: GradedSize,
     /// The held edges ([`ShellOptions::held`]) by vertices (low, high), with their midpoints.
     held: std::collections::BTreeMap<(u32, u32), Option<P>>,
+    /// The held curves, each edge's curve, and every node of them (never moved or removed).
+    held_chains: Vec<HeldChain>,
+    held_chain: std::collections::BTreeMap<(u32, u32), usize>,
+    fixed: std::collections::BTreeSet<u32>,
     /// Whether the quadrilateral stage splits every element (all quadrilaterals) or keeps the
     /// recombined ones and the triangles left.
     halve: bool,
@@ -586,7 +612,8 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
             format!(" cover the surface, more than the {} elements allowed: mesh coarser or allow more", options.max_elements)
         ]));
     }
-    let held = held_edges(&options.held, &points, &tris, &tface)?;
+    let Held { edges: held, chains: held_chains, chain_of: held_chain } = held_curves(&options.held, &points, &tris, &tface)?;
+    let fixed = held_chains.iter().flat_map(|c| c.nodes.iter().copied()).collect();
     let target = Tessellation::of_faces(points.clone(), tris.clone(), tface.clone(), input.analytic.to_vec());
     let lengths = length_field(remesh, size, options.growth, &points, &tris, &tface, input.analytic);
     let mut w = Work {
@@ -600,6 +627,9 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
         size: remesh,
         lengths,
         held,
+        held_chains,
+        held_chain,
+        fixed,
         halve: options.kind == ShellKind::Quad4,
         max_elements: options.max_elements,
         report: ShellReport { imprinted, ..ShellReport::default() },
@@ -623,11 +653,11 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     }
 }
 
-/// The held edges by their vertices (low, high) on `points` after welding, each with its
-/// midpoint: an end must be one of the points exactly, and the edge one of the triangles' curve
-/// edges (a free edge, or one between two faces).
-fn held_edges(held: &[HeldEdge], points: &[P], tris: &[[u32; 3]], face: &[u32]) -> Result<std::collections::BTreeMap<(u32, u32), Option<P>>> {
-    let mut out = std::collections::BTreeMap::new();
+/// The held curves on `points` after welding: every node must be one of the points exactly, and
+/// each edge between consecutive nodes one of the triangles' curve edges (a free edge, or one
+/// between two faces).
+fn held_curves(held: &[HeldCurve], points: &[P], tris: &[[u32; 3]], face: &[u32]) -> Result<Held> {
+    let mut out = Held { edges: Default::default(), chains: Vec::new(), chain_of: Default::default() };
     if held.is_empty() {
         return Ok(out);
     }
@@ -646,14 +676,34 @@ fn held_edges(held: &[HeldEdge], points: &[P], tris: &[[u32; 3]], face: &[u32]) 
         }
     }
     for h in held {
-        let [Some(&a), Some(&b)] = h.ends.map(|p| at.get(&key(&p))) else {
-            return Err(Error::invalid(crate::message!["a held edge's end is not a point of the surface, at ", crate::message::point(h.ends[0])]));
-        };
-        let e = (a.min(b), a.max(b));
-        if !curve.contains(&e) {
-            return Err(Error::invalid(crate::message!["a held edge is not a curve edge of the surface, at ", crate::message::point(h.ends[0])]));
+        if h.nodes.len() < 2 || h.geometry.len() < 2 {
+            return Err(Error::Invalid(format!(
+                "a held curve needs two nodes and two points of geometry or more, got {} and {}",
+                h.nodes.len(),
+                h.geometry.len()
+            )));
         }
-        out.insert(e, h.mid);
+        if !h.mids.is_empty() && h.mids.len() + 1 != h.nodes.len() {
+            return Err(Error::Invalid(format!("a held curve of {} nodes has {} midpoints", h.nodes.len(), h.mids.len())));
+        }
+        let mut ids = Vec::with_capacity(h.nodes.len());
+        for p in &h.nodes {
+            let Some(&v) = at.get(&key(p)) else {
+                return Err(Error::invalid(crate::message!["a held edge's end is not a point of the surface, at ", crate::message::point(*p)]));
+            };
+            ids.push(v);
+        }
+        let chain = out.chains.len();
+        for (k, w) in ids.windows(2).enumerate() {
+            let e = (w[0].min(w[1]), w[0].max(w[1]));
+            if !curve.contains(&e) {
+                let at = h.nodes.get(k).copied().unwrap_or([0.0; 3]);
+                return Err(Error::invalid(crate::message!["a held edge is not a curve edge of the surface, at ", crate::message::point(at)]));
+            }
+            out.edges.insert(e, h.mids.get(k).copied());
+            out.chain_of.insert(e, chain);
+        }
+        out.chains.push(HeldChain { nodes: ids, geometry: h.geometry.clone() });
     }
     Ok(out)
 }
@@ -742,10 +792,22 @@ impl Work<'_> {
                 _ => corner[v] = true,
             }
         }
-        // A held edge's ends are corners: it is a curve of its own, never moved.
-        for &(a, b) in self.held.keys() {
-            for v in [a, b] {
-                if let Some(c) = corner.get_mut(v as usize) {
+        // A held curve runs on through its inner nodes (where its two edges border the same
+        // faces); its ends are corners (after the inner nodes, so an end wins).
+        for ch in &self.held_chains {
+            let closed = ch.nodes.len() > 2 && ch.nodes.first() == ch.nodes.last();
+            let inner = if closed { ch.nodes.get(..ch.nodes.len() - 1) } else { ch.nodes.get(1..ch.nodes.len() - 1) };
+            for &v in inner.unwrap_or(&[]) {
+                if let (Some([e1, e2]), Some(c)) = (at.get(v as usize).map(Vec::as_slice), corner.get_mut(v as usize))
+                    && faces_of(*e1) == faces_of(*e2)
+                {
+                    *c = false;
+                }
+            }
+        }
+        for ch in self.held_chains.iter().filter(|ch| ch.nodes.first() != ch.nodes.last()) {
+            for v in [ch.nodes.first(), ch.nodes.last()].into_iter().flatten() {
+                if let Some(c) = corner.get_mut(*v as usize) {
                     *c = true;
                 }
             }
@@ -802,6 +864,29 @@ impl Work<'_> {
             } else {
                 for v in [start, end] {
                     self.corner_curves.entry(v).or_default().push(curve);
+                }
+            }
+            // A whole held curve: its own geometry, run the way the chaining went.
+            let held = curve_edges
+                .get(first as usize)
+                .and_then(|(a, b, _)| self.held_chain.get(&(*a.min(b), *a.max(b))))
+                .and_then(|&c| self.held_chains.get(c));
+            if let Some(ch) = held {
+                let ring = ch.nodes.first() == ch.nodes.last();
+                let whole = if closed {
+                    ring
+                } else {
+                    !ring && [ch.nodes.first(), ch.nodes.last()].contains(&Some(&start)) && [ch.nodes.first(), ch.nodes.last()].contains(&Some(&end))
+                };
+                if whole {
+                    let mut g = ch.geometry.clone();
+                    if ch.nodes.first() != Some(&start) {
+                        g.reverse();
+                    }
+                    if closed && g.len() > 2 && g.first() == g.last() {
+                        g.pop();
+                    }
+                    points = g;
                 }
             }
             self.curves.push(Curve { faces, points, closed });
@@ -1056,6 +1141,9 @@ impl Work<'_> {
                 let edge_tris: Vec<u32> = group.iter().map(|e| e.2).collect();
                 // Which end goes: one that may move onto the other.
                 let may_go = |from: u32, to: u32| -> bool {
+                    if self.fixed.contains(&from) {
+                        return false;
+                    }
                     match self.place_of(from) {
                         Place::Corner => false,
                         Place::Face(_) => !curve_edge,
@@ -1186,6 +1274,19 @@ impl Work<'_> {
                 ((a.min(b), a.max(b)), m)
             })
             .collect();
+        self.held_chain = std::mem::take(&mut self.held_chain)
+            .into_iter()
+            .map(|((a, b), c)| {
+                let (a, b) = (renumber(a), renumber(b));
+                ((a.min(b), a.max(b)), c)
+            })
+            .collect();
+        for ch in &mut self.held_chains {
+            for v in &mut ch.nodes {
+                *v = renumber(*v);
+            }
+        }
+        self.fixed = std::mem::take(&mut self.fixed).into_iter().map(renumber).collect();
         Ok(())
     }
 
@@ -1313,6 +1414,9 @@ impl Work<'_> {
         let this = &*self;
         let moves = fieldcraft_parallel::map_grained(n, GRAIN, |v| {
             let v = v as u32;
+            if this.fixed.contains(&v) {
+                return None;
+            }
             let place = this.place_of(v);
             let list = match place {
                 Place::Corner => return None,

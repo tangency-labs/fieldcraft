@@ -131,7 +131,7 @@ pub(crate) struct RegionMesh {
 /// quadrilaterals (`all_quad`: every loop's count even, each other point the midpoint the shell's
 /// split holds) or quad-dominant (quadrilaterals and triangles).
 pub(crate) fn shell_region(loops: &[Vec<Q>], all_quad: bool, opts: &QuadOptions) -> Result<RegionMesh> {
-    use crate::shell::{HeldEdge, ShellInput, ShellKind, ShellOptions, shell_mesh};
+    use crate::shell::{HeldCurve, ShellInput, ShellKind, ShellOptions, shell_mesh};
     use crate::tet::geometry::AnalyticSurface;
     let lift = |q: Q| [q[0], q[1], 0.0];
     let plane = [Some(AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] })];
@@ -140,14 +140,14 @@ pub(crate) fn shell_region(loops: &[Vec<Q>], all_quad: bool, opts: &QuadOptions)
     if all_quad && loops.iter().any(|l| l.len() % 2 != 0) {
         return Err(Error::Failed("an all-quadrilateral section needs even loops".into()));
     }
-    let mut held: Vec<HeldEdge> = Vec::new();
+    let mut held: Vec<HeldCurve> = Vec::new();
     let (mut spacing, mut edges) = (0.0, 0usize);
     for l in loops {
         let n = l.len();
         for i in (0..n).step_by(step) {
             let (Some(&a), Some(&b)) = (l.get(i), l.get((i + step) % n)) else { continue };
-            let mid = if all_quad { l.get((i + 1) % n).map(|&m| lift(m)) } else { None };
-            held.push(HeldEdge { ends: [lift(a), lift(b)], mid });
+            let mids = if all_quad { l.get((i + 1) % n).map(|&m| vec![lift(m)]).unwrap_or_default() } else { Vec::new() };
+            held.push(HeldCurve { nodes: vec![lift(a), lift(b)], mids, geometry: vec![lift(a), lift(b)] });
         }
         for i in 0..n {
             let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
