@@ -158,7 +158,9 @@ fn refusal_toast(app: &mut ModelApp, ui: &egui::Ui, content: Rect) -> bool {
         .collect();
     let extras = kit::toast::Extras { close: Some("toast:status:close"), ..Default::default() };
     let text = crate::refusal_text(&u);
-    if let Some(toast) = kit::toast::show(ui, toast_room(app, content), kit::toast::Place::Corner, text, kit::toast::Lead::Dot(true), &actions, extras) {
+    if let Some(toast) =
+        kit::toast::show(ui, toast_room(app, content), kit::toast::Place::Corner, text, kit::toast::Lead::Dot(true), &actions, extras)
+    {
         app.place("toast", toast.rect);
         if toast.closed {
             app.refused = None;
@@ -230,7 +232,10 @@ pub(crate) fn beside_card(app: &ModelApp, rect: Rect) -> Rect {
         let inner = rect.intersect(host);
         content = Rect::from_min_max(
             pos2(inner.left() + if inner.left() > rect.left() { gap } else { 0.0 }, inner.top() + if inner.top() > rect.top() { gap } else { 0.0 }),
-            pos2(inner.right() - if inner.right() < rect.right() { gap } else { 0.0 }, inner.bottom() - if inner.bottom() < rect.bottom() { gap } else { 0.0 }),
+            pos2(
+                inner.right() - if inner.right() < rect.right() { gap } else { 0.0 },
+                inner.bottom() - if inner.bottom() < rect.bottom() { gap } else { 0.0 },
+            ),
         );
         if !content.is_positive() {
             content = inner;

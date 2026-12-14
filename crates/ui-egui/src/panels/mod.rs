@@ -1092,7 +1092,12 @@ impl PanelHost {
         let layout = self.runtime.layout().layout();
         let Ok(sec) = layout.containing(&inst) else { return Ok(()) };
         let Some(column) = sec.column.clone().filter(|_| sec.location.zone().side() && !sec.collapsed) else { return Ok(()) };
-        let shared = layout.sections.iter().filter(|s| s.column.as_ref() == Some(&column) && layout.instance(&s.active).is_ok_and(|p| p.requested_open)).count() > 1;
+        let shared = layout
+            .sections
+            .iter()
+            .filter(|s| s.column.as_ref() == Some(&column) && layout.instance(&s.active).is_ok_and(|p| p.requested_open))
+            .count()
+            > 1;
         let Some(fitted) = self.fitted.get_mut(slot) else { return Ok(()) };
         if *fitted == Some((drawn, shared)) {
             return Ok(());

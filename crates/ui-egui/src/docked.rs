@@ -26,7 +26,10 @@ use crate::ModelApp;
 
 /// FieldCraft's tool sets: its workspaces, by their names in lower case.
 pub fn tool_sets() -> Vec<ToolSet> {
-    Workspace::ALL.into_iter().map(|w| ToolSet { id: w.label().to_lowercase(), name: w.label().to_owned(), description: w.about().to_owned() }).collect()
+    Workspace::ALL
+        .into_iter()
+        .map(|w| ToolSet { id: w.label().to_lowercase(), name: w.label().to_owned(), description: w.about().to_owned() })
+        .collect()
 }
 
 /// The parts of FieldCraft's interface a host can show in its own window.
@@ -247,7 +250,12 @@ impl ModelApp {
         self.host_fov = (view.fov > 0.0).then_some(view.fov);
         self.cam.fov = view.fov;
         self.ui.style = style_of(view.style);
-        self.host_grid = Some(HostGrid { shown: view.grid.shown, follows_view: view.grid.follows_view, plane: grid_plane_of(view.grid.plane), bounds: view.grid.bounds });
+        self.host_grid = Some(HostGrid {
+            shown: view.grid.shown,
+            follows_view: view.grid.follows_view,
+            plane: grid_plane_of(view.grid.plane),
+            bounds: view.grid.bounds,
+        });
         // What FieldCraft shows now is the host's view: only a change from it goes back.
         self.host_view = Some(self.view_like(&view));
     }
@@ -311,7 +319,11 @@ impl ModelApp {
         cam.roll = self.cam.roll;
         cam.distance = self.cam.distance / k;
         cam.fov = self.cam.fov;
-        let plane = if follows_view { solidcraft_viewport::grid::grid_plane(cam.to_frame(cam.back()), last) } else { solidcraft_viewport::grid::GridPlane::Ground };
+        let plane = if follows_view {
+            solidcraft_viewport::grid::grid_plane(cam.to_frame(cam.back()), last)
+        } else {
+            solidcraft_viewport::grid::GridPlane::Ground
+        };
         self.host_grid = Some(HostGrid { plane, ..self.host_grid? });
         // The picture's far plane, where it cuts the grid: the host's, from the box its picture keeps
         // in view, at this camera; FieldCraft's own clipping when the host gave none.
@@ -344,7 +356,13 @@ impl ModelApp {
         layout.for_each_piece(half_height, |piece| {
             let [r, g, b, a] = blend(tokens.grid, tokens.grid_major, piece.major);
             let colour = fieldcraft_render::Rgb(r, g, b);
-            lines.push(crate::viewport::GridLine { a: world(piece.a), b: world(piece.b), colour, alpha: piece.alpha * f32::from(a) / 255.0, width: piece.width });
+            lines.push(crate::viewport::GridLine {
+                a: world(piece.a),
+                b: world(piece.b),
+                colour,
+                alpha: piece.alpha * f32::from(a) / 255.0,
+                width: piece.width,
+            });
         });
         Some((key, lines))
     }

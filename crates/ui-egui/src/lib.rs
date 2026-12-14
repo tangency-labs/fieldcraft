@@ -34,6 +34,8 @@ pub mod context;
 pub mod control;
 pub mod describe;
 pub mod dock;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod docked;
 mod document;
 pub mod elide;
 mod external_results;
@@ -46,8 +48,6 @@ pub mod form;
 pub mod frame;
 pub mod framing;
 pub mod gpu;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod docked;
 pub mod i18n;
 pub mod icons;
 pub mod inbox;

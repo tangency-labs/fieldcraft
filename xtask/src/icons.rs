@@ -479,7 +479,11 @@ fn chroma(lab: [f64; 3]) -> f64 {
 
 /// The most chromatic neutral role (the greys, ink, guide and the gap): a colour above it is coloured.
 fn neutral_chroma() -> f64 {
-    ROLES.iter().filter(|(name, _)| !name.starts_with("active-") && !name.starts_with("component-")).map(|(_, src)| chroma(oklab(src))).fold(0.0, f64::max)
+    ROLES
+        .iter()
+        .filter(|(name, _)| !name.starts_with("active-") && !name.starts_with("component-"))
+        .map(|(_, src)| chroma(oklab(src)))
+        .fold(0.0, f64::max)
 }
 
 fn snap_limit() -> f64 {

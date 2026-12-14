@@ -139,22 +139,22 @@ impl ModelApp {
             // Window: how the app runs, inside another app or not.
             docked: _,
             #[cfg(not(target_arch = "wasm32"))]
-            host_save: _,
+                host_save: _,
             // The host's choice of workspaces shown together outlives the document.
             together: _,
             #[cfg(not(target_arch = "wasm32"))]
-            host_runs: _,
+                host_runs: _,
             #[cfg(not(target_arch = "wasm32"))]
-            host_design: _,
+                host_design: _,
             // The view shared with the host outlives the document.
             #[cfg(not(target_arch = "wasm32"))]
-            host_view: _,
+                host_view: _,
             host_fov: _,
             // The host's look outlives the document.
             #[cfg(not(target_arch = "wasm32"))]
-            host_look: _,
+                host_look: _,
             #[cfg(not(target_arch = "wasm32"))]
-            host_grid: _,
+                host_grid: _,
             custom_titlebar: _,
             integrated_titlebar: _,
             palette_text: _,
