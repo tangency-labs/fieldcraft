@@ -154,9 +154,9 @@ static: about 5 s to open and 7 s to solve.
 
 The mesh needs one datum. A datum plane on the symmetry plane (`Sym`, y = 0) partitions the
 crank (`Half`); `mesh.hex.generate` extrudes the half `CrankArm/a` (hex20 of 3 mm), its
-cross-section meshed by the quadrilateral shell mesher inside the mesher (nothing is added to
-the model): each region of the cross-section mapped, submapped, O-gridded or paved, on curve
-counts interval assignment shares across the levels, with no seeds.
+cross-section cut into blocks and meshed by the quadrilateral shell mesher inside the mesher
+(nothing is added to the model): each region of the cross-section mapped, submapped, O-gridded
+or paved, on curve counts interval assignment shares across the levels, with no seeds.
 `mesh.mirror` reflects the half onto `CrankArm/b`: 8 664 hex20 elements, all valid, scaled
 Jacobian min 0.37 (at the corners where the root arcs meet the bosses 20° off tangent), mean
 0.91. Before the mesher cut blocks itself the same crank took seven partitions and eleven exact

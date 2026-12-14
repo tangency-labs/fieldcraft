@@ -52,6 +52,10 @@
 //! none added between them; their ends are corners, the nodes inside follow the curve, whose
 //! given geometry measures a corner's turn at its ends.
 //!
+//! **Blocks.** [`blocks`] gives a planar face's block cuts (a window and a bore apart, a frame round
+//! a round hole, an O-grid's cuts, a right-angled face's lattice): `mesh.shell` splits the B-rep's
+//! faces with the first two, a swept section lays them into its arrangement as curves.
+//!
 //! **Measures.** [`shell_quality`] gives the element counts, the spreads of corner angle, scaled
 //! Jacobian, warp and η, the share of regular interior vertices (d4) and the size efficiency τ of
 //! a finished mesh ([`measure`]).

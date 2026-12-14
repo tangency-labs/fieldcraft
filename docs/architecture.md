@@ -191,9 +191,11 @@ Three checks keep the pin current:
    (`fieldcraft-mesh::size`) sets interior sizes and edge divisions, with even counts per loop.
    Mapped and swept hex build on these face meshes (`fieldcraft-mesh::hex`, `mesh.hex.generate`):
    the B-rep topology is recovered from the face-tagged surface; a body is extruded (straight
-   multi-level sweep: the levels' outlines imprinted into one cross-section, each region meshed
-   by the quadrilateral shell mesher on the curve counts interval assignment gives, its nodes
-   held (mapped, submapped, O-gridded or paved as the shell mesher plans it), then stacked), revolved (the same in a rotating
+   multi-level sweep: the levels' outlines imprinted into one cross-section, its regions cut
+   into blocks by the quadrilateral mesher's block rules (`shell::blocks`) before interval
+   assignment, each region meshed by the quadrilateral shell mesher on the curve counts interval
+   assignment gives, its curves held (mapped, submapped, ringed, butterflied or paved as the
+   shell mesher plans it), then stacked), revolved (the same in a rotating
    frame), swept one-to-one through rings of linking faces (least-squares affine layers, Roca and
    Sarrate 2010), or mapped as a logical cube (Gordon and Thiel 1982); interval assignment
    couples the counts of shared curves. Nodes on analytic faces (`Shape::face_surfaces`) are

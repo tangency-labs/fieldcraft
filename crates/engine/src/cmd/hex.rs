@@ -20,7 +20,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_GENERATE: CommandSpec = CommandSpec {
     id: "mesh.hex.generate",
     label: "Hex Mesh",
-    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, all in one step; default: every body of the open design; several bodies are meshed at one size and joined where their faces touch; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the joint bounding-box diagonal of the bodies meshed), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "method": "auto" (default) | "swept" (any sweep) | "extrude" | "sweep" | "revolve" | "mapped", "sphere_cube_ratio": 0.5 (inner cube corner distance from centre divided by sphere radius, strictly between 0 and 1, for mapped spheres), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of that diagonal), and, for one body, what the method is held to: "source": "F2:top" (the face a sweep starts from; for an extrusion, a planar cap whose normal is the direction), "target": "F2:start" (the face a sweep ends on: for an extrusion, a planar face across the sweep from the source, facing along the direction; a side face or the source itself is refused, and the methods that take no faces (revolve, mapped) are not tried), "direction": an edge name or [x, y, z] (the extrusion direction), "axis": a straight edge's name or a datum axis's (the axis of revolution), and, with "method": "extrude" or "sweep", "layers": 24 (the layers along the whole sweep, 1 to 10000, split at an extrusion's levels or a sweep's stages; default from the size), with "method": "extrude", "bias": 2.0 (the last layer's thickness over the first's, 0.001 to 1000; default 1), and with "method": "revolve", "segments": 36 (the segments round the whole turn, 1 to 10000, spread evenly and split at its levels, none more than a quarter turn; default from the size and the tolerance); a face, direction, axis or count the method cannot use, or a count an exact edge seed sets otherwise, is an error that says why} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with structured hexahedra: multi-level sweeps along a direction or around an axis (their cross-section meshed by the quadrilateral shell mesher on curve counts shared across the levels: four-sided regions mapped, right-angled ones submapped, a hole in four sides an O-grid, the rest paved; nothing is added to the model), one-to-one sweeps through linking faces, or mapped blocks (including a seven-block mesh on a body bounded by one spherical face). Boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name; `weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate), so sets by geometry resolve. Edge seeds (mesh.seed.edge) set the counts and spacing of their edges: exact seeds are held, and seeds that cannot all hold (opposite sides of a mapped face, the layers between two levels) are an error naming them. Size controls (mesh.size.set) set the division counts and spacing of the other edges through the graded size field (a structured mesh carries a count across its block, so a control refines the whole layer or row it lies in). Reports per body the method, counts, quality and `size`; with several bodies, the edges on faces that touch another body's take one division count across the bodies (one interval assignment: edges that coincide alike, an edge tiled by equal edges of other bodies as many as they have together; free seeds each body's own counts may still raise), `shared_edges` their number, `interfaces` (each pair of touching faces, found on the tessellations as interaction.bond.find finds them: `merged`, with the nodes merged, where the element faces of one face are element faces of the other node for node; `apart`, with `why`, where no element face of either lies on the other's (they meet along an edge); else `not conforming`) and `warnings` (per pair of bodies whose touching faces do not match, so the mesh is cracked there). A body no structured method fits is an error that says why"#,
+    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, all in one step; default: every body of the open design; several bodies are meshed at one size and joined where their faces touch; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the joint bounding-box diagonal of the bodies meshed), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "method": "auto" (default) | "swept" (any sweep) | "extrude" | "sweep" | "revolve" | "mapped", "sphere_cube_ratio": 0.5 (inner cube corner distance from centre divided by sphere radius, strictly between 0 and 1, for mapped spheres), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of that diagonal), and, for one body, what the method is held to: "source": "F2:top" (the face a sweep starts from; for an extrusion, a planar cap whose normal is the direction), "target": "F2:start" (the face a sweep ends on: for an extrusion, a planar face across the sweep from the source, facing along the direction; a side face or the source itself is refused, and the methods that take no faces (revolve, mapped) are not tried), "direction": an edge name or [x, y, z] (the extrusion direction), "axis": a straight edge's name or a datum axis's (the axis of revolution), and, with "method": "extrude" or "sweep", "layers": 24 (the layers along the whole sweep, 1 to 10000, split at an extrusion's levels or a sweep's stages; default from the size), with "method": "extrude", "bias": 2.0 (the last layer's thickness over the first's, 0.001 to 1000; default 1), and with "method": "revolve", "segments": 36 (the segments round the whole turn, 1 to 10000, spread evenly and split at its levels, none more than a quarter turn; default from the size and the tolerance); a face, direction, axis or count the method cannot use, or a count an exact edge seed sets otherwise, is an error that says why} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with structured hexahedra: multi-level sweeps along a direction or around an axis (their cross-section cut into blocks by the quadrilateral mesher's block rules (a hole split from a window, a square frame round a round hole, an O-grid's cuts, a right-angled region's lattice) and meshed by the quadrilateral shell mesher on curve counts shared across the levels: four-sided regions mapped, right-angled ones submapped, a hole in four sides an O-grid, a ring or a disk a ring or a butterfly, the rest paved; nothing is added to the model), one-to-one sweeps through linking faces, or mapped blocks (including a seven-block mesh on a body bounded by one spherical face). Boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name; `weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate), so sets by geometry resolve. Edge seeds (mesh.seed.edge) set the counts and spacing of their edges: exact seeds are held, and seeds that cannot all hold (opposite sides of a mapped face, the layers between two levels) are an error naming them. Size controls (mesh.size.set) set the division counts and spacing of the other edges through the graded size field (a structured mesh carries a count across its block, so a control refines the whole layer or row it lies in). Reports per body the method, counts, quality and `size`; with several bodies, the edges on faces that touch another body's take one division count across the bodies (one interval assignment: edges that coincide alike, an edge tiled by equal edges of other bodies as many as they have together; free seeds each body's own counts may still raise), `shared_edges` their number, `interfaces` (each pair of touching faces, found on the tessellations as interaction.bond.find finds them: `merged`, with the nodes merged, where the element faces of one face are element faces of the other node for node; `apart`, with `why`, where no element face of either lies on the other's (they meet along an edge); else `not conforming`) and `warnings` (per pair of bodies whose touching faces do not match, so the mesh is cracked there). A body no structured method fits is an error that says why"#,
     form: Some(super::forms::HEX_GENERATE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -996,6 +996,66 @@ pub(super) fn tag_faces(
 pub(in crate::cmd) mod tests {
     use super::*;
     use fieldcraft_geometry::sample::Plate;
+
+    /// A session with the meshing recipe `bytes` open.
+    fn recipe(bytes: &[u8]) -> Session {
+        Session { design: Some(std::sync::Arc::new(fieldcraft_geometry::open_design(bytes).unwrap())), ..Session::default() }
+    }
+
+    /// `mesh.hex.generate` at size 4 on `body` of the recipe `bytes` with `params`: the body's
+    /// description and smallest scaled Jacobian.
+    fn part(bytes: &[u8], body: &str, params: Value) -> Vec<(String, f64)> {
+        let mut s = recipe(bytes);
+        let mut p = json!({"body": body, "size": 4});
+        if let (Some(p), Some(extra)) = (p.as_object_mut(), params.as_object()) {
+            p.extend(extra.clone());
+        }
+        let r = s.execute("mesh.hex.generate", &p).unwrap();
+        let b = &r["bodies"][0];
+        vec![(b["description"].as_str().unwrap_or_default().to_string(), b["quality"]["min_scaled_jacobian"].as_f64().unwrap_or(0.0))]
+    }
+
+    /// p1's extruded L: its section cut on its lattice into three mapped blocks.
+    #[test]
+    fn p1_s_section_is_three_mapped_blocks() {
+        for (text, sj) in part(include_bytes!("../../../../docs/recipes/meshing/p1-extrude-l.sc"), "LPrism", json!({"method": "extrude"})) {
+            assert!(text.contains("3 regions (3 structured, 0 free)"), "{text}");
+            assert!(sj > 0.99, "{sj}: {text}");
+        }
+    }
+
+    /// p2's extrusion through levels: every region of its section structured, no wedges.
+    #[test]
+    fn p2_s_sections_are_structured() {
+        for (text, sj) in part(include_bytes!("../../../../docs/recipes/meshing/p2-extrude-levels.sc"), "Step", json!({"method": "extrude"})) {
+            assert!(text.contains("0 free") && !text.contains("wedge6"), "{text}");
+            assert!(sj > 0.99, "{sj}: {text}");
+        }
+    }
+
+    /// p4's revolved flange: its section's three regions rectangles, so each hexahedron's worst
+    /// corner is the half segment's turn, cos(π/48).
+    #[test]
+    fn p4_s_section_is_three_rectangles() {
+        let segments = 48.0;
+        for (text, sj) in
+            part(include_bytes!("../../../../docs/recipes/meshing/p4-revolve-flange.sc"), "Flange", json!({"method": "revolve", "segments": 48}))
+        {
+            assert!(text.contains("3 regions (3 structured, 0 free)"), "{text}");
+            assert!(sj >= (std::f64::consts::PI / segments).cos() - 1e-6, "{sj}: {text}");
+        }
+    }
+
+    /// p8's plate with a window and a bore: the window's half on its lattice, the bore in a square
+    /// frame of four O-grid blocks, rectangles round them; 0.7071 is the O-grid's 45° at the
+    /// frame's corners.
+    #[test]
+    fn p8_s_section_is_sixteen_blocks() {
+        for (text, sj) in part(include_bytes!("../../../../docs/recipes/meshing/p8-plate-holes.sc"), "Plate", json!({"method": "extrude"})) {
+            assert!(text.contains("16 regions (16 structured, 0 free)"), "{text}");
+            assert!(sj >= 0.70, "{sj}: {text}");
+        }
+    }
 
     /// A target surface along the extrusion (the plate's sides, its hole) is refused up front in
     /// the target's words; its caps are across it.

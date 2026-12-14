@@ -1183,14 +1183,22 @@ record or the publisher; the others are cited by venue only.
   shorter than the other two together). The centre is the mean of the split nodes; the interior is then
   smoothed (`quad::smooth`) and every quadrilateral checked; a fold falls back to the free mesher.
 
-**B8.6b Automatic cross-section decomposition (medial-axis subdivision).** **Verdict: reference
-(was built on for the blocks of 2.5D bodies; the shell mesher's planner replaced it).**
+**B8.6b Automatic cross-section decomposition (medial-axis subdivision, virtual geometry).** **Verdict: BUILD
+ON (the blocks of 2.5D bodies, `shell::blocks`).**
 - **Citations.** Tam and Armstrong 1991 (B8.6a): a region is subdivided at its concave features and the
-  branches of its medial axis into simple primitives. Li, Armstrong, McKeag 1997 (B8.6a): the primitives.
-  Whiteley et al. 1996 (B8.6): vertex classification.
-- **Use.** Was `hex::decompose`, which cut the regions of a multi-level sweep's cross-section into
-  structured blocks. Since swept sections come from the shell mesher (`hex::section::shell_section`,
-  whose planner maps, submaps and O-grids each region itself), no cross-section is cut into blocks.
+  branches of its medial axis into simple primitives; a round hole in four corners is an O-grid. Li,
+  Armstrong, McKeag 1997 (B8.6a): the primitives. Whiteley et al. 1996 (B8.6): vertex classification and
+  submapping's virtual edges. A. Sheffer, T. D. Blacker, M. Bercovier. *Virtual topology operators for
+  meshing.* International Journal of Computational Geometry and Applications 10(3):309–331, 2000: cuts as
+  virtual geometry made before interval assignment.
+- **Use.** `shell::blocks` gives a planar face's cuts, one rule a round: a window and a bore apart, a square
+  frame round a round hole (two hole radii from its centre), the O-grid's cuts from four corners to the
+  hole, a right-angled face's lattice lines where the face lies on both sides. `mesh.shell` applies the
+  first two to the B-rep (`split_face`); a multi-level sweep (`hex::layered::prepare`) lays every round's
+  cuts into its cross-section's arrangement as curves before interval assignment (`hex::interval`), so a
+  cut's ends are curve ends with a count on each side, and meshes each region on its held curves with the
+  shell mesher (`hex::section::shell_region`), which maps, submaps, rings or butterflies it. A cut ending
+  inside a curve with a biased seed is not made.
 
 **B8.7 Gordon and Thiel 1982, trivariate transfinite interpolation.** **Verdict: BUILD ON (mapped blocks).**
 - **Citation.** W. J. Gordon, L. C. Thiel. *Transfinite mappings and their application to grid generation.*
