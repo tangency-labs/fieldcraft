@@ -10,4 +10,5 @@ Terminal=false
 StartupNotify=true
 StartupWMClass=io.github.tangencylabs.fieldcraft
 Categories=Science;Engineering;
+MimeType=application/x-fieldcraft;
 Keywords=cae;fea;fem;finite element;mesh;hex;tet;solver;abaqus;nastran;ls-dyna;

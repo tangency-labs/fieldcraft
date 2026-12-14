@@ -2,7 +2,7 @@
 //! points, couplings, point masses, springs and dashpots, boundary conditions, loads, fluid
 //! domains, amplitudes and steps, and the step activity table.
 //!
-//! Each definition's parameters are its JSON form in the model (the same form a `.fieldcraft`
+//! Each definition's parameters are its JSON form in the model (the same form a model
 //! file stores), plus its `name`. `create` fails when the name is taken, `edit` replaces an
 //! existing definition, `delete` refuses while another definition refers to it.
 

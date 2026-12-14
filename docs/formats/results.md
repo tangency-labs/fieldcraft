@@ -2,7 +2,7 @@
 
 The results store holds the results of a solve as a Zarr v3 hierarchy of groups and arrays: each
 array is a named, chunked field (for example the displacement of every node), and each group is a
-step or a part of one. It has two containers: the stored entries of the `.fieldcraft` file under
+step or a part of one. It has two containers: the stored entries of the model file (`.fc`) under
 `results/`, and a folder beside the model. Both hold the same keys and bytes. The layout, the
 commit protocol and the kinds of result are described in later sections.
 

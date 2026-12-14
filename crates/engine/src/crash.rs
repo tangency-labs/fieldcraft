@@ -32,7 +32,7 @@
 //!   the next start puts both into the unclean exit's report.
 //!
 //! Reports are folders `crashes/<time>-<signature>/` holding `report.json`, and when known
-//! `model.fieldcraft`, `replay.json`, `log.txt` and `minidump.dmp`. Nothing is ever sent anywhere.
+//! `model.fc` (`model.fieldcraft` in a report an earlier version wrote), `replay.json`, `log.txt` and `minidump.dmp`. Nothing is ever sent anywhere.
 //!
 //! Adapted from SolidCraft's `crates/engine/src/crash.rs` (MIT OR Apache-2.0), see ATTRIBUTION.md.
 
@@ -71,8 +71,8 @@ const MAX_MESSAGE: usize = 2000;
 const LOG_TAIL_BYTES: usize = 64 << 10;
 /// The report format.
 pub const FORMAT: &str = "fieldcraft-crash/1";
-/// The model file in a report folder.
-pub const MODEL_FILE: &str = "model.fieldcraft";
+/// The model file in a report folder: `model.` and [`fieldcraft_io::EXTENSION`].
+pub const MODEL_FILE: &str = "model.fc";
 /// The minidump of a native crash in a report folder (Windows).
 pub const MINIDUMP_FILE: &str = "minidump.dmp";
 
@@ -637,15 +637,23 @@ pub fn end_session() {
     }
 }
 
-/// A journal and the model copy it starts from.
+/// A journal and the model copy it starts from, under every model extension (a journal an earlier version left has
+/// its copy under that version's).
 fn remove_journal(path: &Path) {
     let _ = fs::remove_file(path);
-    let _ = fs::remove_file(base_copy(path));
+    for ext in fieldcraft_io::MODEL_EXTENSIONS {
+        let _ = fs::remove_file(base_copy_as(path, ext));
+    }
 }
 
 /// Where a journal keeps the model it starts from, when that is no file of its own.
 fn base_copy(journal: &Path) -> PathBuf {
-    journal.with_extension("base.fieldcraft")
+    base_copy_as(journal, fieldcraft_io::EXTENSION)
+}
+
+/// The base copy of `journal` under the model extension `ext`.
+fn base_copy_as(journal: &Path, ext: &str) -> PathBuf {
+    journal.with_extension(format!("base.{ext}"))
 }
 
 /// The panic hook. Returns true when the panic was recorded for a command (which will catch
@@ -1462,10 +1470,14 @@ pub fn read(dir: &Path, id: &str) -> std::result::Result<Value, String> {
     let folder = dir.join(id);
     let mut v = read_report_file(&folder.join("report.json")).ok_or_else(|| format!("no crash report `{id}`"))?;
     v["path"] = json!(folder.to_string_lossy());
-    for (k, f) in [("model_path", MODEL_FILE), ("replay_path", "replay.json"), ("log_path", "log.txt"), ("minidump_path", MINIDUMP_FILE)] {
+    for (k, f) in [("replay_path", "replay.json"), ("log_path", "log.txt"), ("minidump_path", MINIDUMP_FILE)] {
         if folder.join(f).is_file() {
             v[k] = json!(folder.join(f).to_string_lossy());
         }
+    }
+    // A report an earlier version wrote holds its model under that version's extension.
+    if let Some(model) = fieldcraft_io::MODEL_EXTENSIONS.iter().map(|ext| folder.join(format!("model.{ext}"))).find(|p| p.is_file()) {
+        v["model_path"] = json!(model.to_string_lossy());
     }
     Ok(v)
 }

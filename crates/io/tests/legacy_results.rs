@@ -53,12 +53,12 @@ fn fixtures(encoding: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/tests/results").join(encoding)
 }
 
-/// Every `.fieldcraft` fixture of `encoding`, by file name in name order.
+/// Every model fixture of `encoding`, by file name in name order.
 fn fixture_files(encoding: &str) -> Vec<(String, Vec<u8>)> {
     let mut names: Vec<String> = std::fs::read_dir(fixtures(encoding))
         .unwrap_or_else(|e| panic!("{encoding}: {e}"))
         .filter_map(|entry| entry.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
-        .filter(|name| name.ends_with(".fieldcraft"))
+        .filter(|name| fieldcraft_io::is_model_path(Path::new(name)))
         .collect();
     names.sort();
     names

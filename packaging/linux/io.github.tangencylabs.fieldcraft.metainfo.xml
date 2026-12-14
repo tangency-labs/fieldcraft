@@ -40,6 +40,7 @@
   <provides>
     <binary>fieldcraft</binary>
     <binary>fieldcraft-cli</binary>
+    <mediatype>application/x-fieldcraft</mediatype>
   </provides>
   <supports>
     <control>pointing</control>

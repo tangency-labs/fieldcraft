@@ -91,7 +91,7 @@ confirmation.
 - **Solver decks**: written in one consistent system (`deck.write {units}`, default the display
   preset), stated in the header; Nastran gets `PARAM,WTMASS,1.0`, LS-DYNA `*CONTROL_UNITS`.
   Written in a model's old system, a deck is byte-identical to before apart from the unit lines.
-- **Files**: `.fieldcraft` format 3 stores SI (see below).
+- **Files**: model files of format 3 and later store SI (see below).
 - **SolidCraft's own text** (a feature's rebuild error, the kernel's boolean diagnostics, a
   feature's stored `definition`) is passed on as SolidCraft wrote it, in the design's units, and
   marked as SolidCraft's (`SolidCraft: …`).

@@ -194,10 +194,10 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Panel | Capability | Status | Command |
 |---|---|---|---|
 | Model | Model Info — Node and element counts and the model summary | ready | `model.info`, `model.rename` |
-| File | Open Model — Open a .fieldcraft model | ready | `file.open`, `file.new` |
+| File | Open Model — Open a .fc model | ready | `file.open`, `file.new` |
 | File | Samples — Open a sample model, ready to solve | ready | `file.sample` |
-| File | Save — Save the model to its .fieldcraft file | ready | `file.save` |
-| File | Save As — Save the model to a new .fieldcraft file | ready | `file.save_as` |
+| File | Save — Save the model to its .fc file | ready | `file.save` |
+| File | Save As — Save the model to a new .fc file | ready | `file.save_as` |
 | File | Recover — Open a model autosaved by an app that crashed or closed with unsaved changes | ready | `file.recover`, `file.recovery.list`, `file.recovery.discard` |
 | View | Show All — Show every item hidden in the viewport (hide, show and isolate items from the browser) | ready | `view.show_all`, `view.save`, `view.restore`, `view.delete`, `view.list`, `view.image.save`, `view.spacemouse.settings`, `view.spacemouse.set`, `view.spacemouse.button.set`, `view.spacemouse.driver.status`, (`view.hide`), (`view.show`), (`view.isolate`) |
 | View | Section View — Cut the model by a plane and close the cut: the mesh sliced with its field on the plane, the design's bodies capped in their colours | ready | `view.section`, `view.style` |

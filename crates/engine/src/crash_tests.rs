@@ -796,3 +796,28 @@ fn a_diagnostic_path_is_shown_without_the_windows_verbatim_prefix() {
     let homes = [r"C:\Users\Ada".to_string()];
     assert_eq!(shown_path_with(std::path::Path::new(r"\\?\C:\Users\Ada\Dev\crash"), &homes), r"~\Dev\crash");
 }
+
+/// A report's model and a draft's attachment are named with the extension models are saved with.
+#[test]
+fn report_model_files_carry_the_model_extension() {
+    let name = format!("model.{}", fieldcraft_io::EXTENSION);
+    assert_eq!((MODEL_FILE, crate::bug_report::MODEL_FILE), (name.as_str(), name.as_str()));
+}
+
+/// A dead journal goes with its base copy under every model extension: one an earlier version left as
+/// `.base.fieldcraft` does not stay behind.
+#[test]
+fn a_journal_goes_with_its_base_copy_under_every_model_extension() {
+    let d = fresh_dir("base_copies");
+    fs::create_dir_all(&d).unwrap();
+    let journal = d.join("1-2.jsonl");
+    fs::write(&journal, b"{}").unwrap();
+    let copies = [d.join("1-2.base.fc"), d.join("1-2.base.fieldcraft")];
+    for copy in &copies {
+        fs::write(copy, b"model").unwrap();
+    }
+    assert_eq!(base_copy(&journal), copies[0]);
+    remove_journal(&journal);
+    assert!(!journal.exists() && copies.iter().all(|c| !c.exists()), "{:?}", fs::read_dir(&d).unwrap().collect::<Vec<_>>());
+    let _ = fs::remove_dir_all(&d);
+}

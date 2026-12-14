@@ -67,6 +67,8 @@ install_share() {
   # above 512x512, so the Flatpak passes 512; the other packages install every size.
   local share="$1" max="${2:-0}" size file
   install -Dm644 "$ROOT/packaging/linux/$APP_ID.desktop" "$share/applications/$APP_ID.desktop"
+  # The model file's MIME type (application/x-fieldcraft: *.fc, and *.fieldcraft of earlier versions).
+  install -Dm644 "$ROOT/packaging/linux/$APP_ID.mime.xml" "$share/mime/packages/$APP_ID.xml"
   # hicolor icons: <size> <the iconset export of that size>.
   while read -r size file; do
     if [ "$max" -gt 0 ] && [ "$size" -gt "$max" ]; then continue; fi

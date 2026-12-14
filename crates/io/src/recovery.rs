@@ -1,7 +1,7 @@
 //! Autosave storage and crash recovery.
 //!
-//! A running app keeps one entry in the recovery folder: `<id>.fieldcraft` (the model as of the
-//! last autosave), `<id>.json` (its [`Entry`]: the model's own file, when it has one, and when it
+//! A running app keeps one entry in the recovery folder: `<id>.fc` (the model as of the
+//! last autosave; an entry an earlier version left is `<id>.fieldcraft`), `<id>.json` (its [`Entry`]: the model's own file, when it has one, and when it
 //! was autosaved) and `<id>.lock`, which the app holds locked while it runs. An entry whose lock
 //! nobody holds belongs to an app that crashed or closed with unsaved changes: [`orphans`] lists
 //! it for the next launch to offer.
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::fs::{create_dir_all, is_file, list, read_capped, remove as remove_file, write_atomic};
-use crate::{EXTENSION, Error, MAX_FILE_BYTES, Result};
+use crate::{EXTENSION, Error, MAX_FILE_BYTES, MODEL_EXTENSIONS, Result};
 
 /// The recovery folder of the browser build.
 pub const BROWSER_DIR: &str = "/recovery";
@@ -126,6 +126,11 @@ fn valid_id(id: &str) -> bool {
 
 fn file(dir: &Path, id: &str, ext: &str) -> PathBuf {
     dir.join(format!("{id}.{ext}"))
+}
+
+/// The autosaved model of entry `id`: the file it has, by [`MODEL_EXTENSIONS`]; `None` when it has none.
+fn model_file(dir: &Path, id: &str) -> Option<PathBuf> {
+    MODEL_EXTENSIONS.iter().map(|ext| file(dir, id, ext)).find(|p| is_file(p))
 }
 
 /// Entry locks on the desktop: `<id>.lock`, locked while the app runs.
@@ -251,8 +256,7 @@ pub fn orphans(dir: &Path) -> Vec<Entry> {
                 return None;
             }
             let entry = read_entry(&p)?;
-            if !valid_id(&entry.id) || p.file_stem().and_then(|s| s.to_str()) != Some(entry.id.as_str()) || !is_file(&file(dir, &entry.id, EXTENSION))
-            {
+            if !valid_id(&entry.id) || p.file_stem().and_then(|s| s.to_str()) != Some(entry.id.as_str()) || model_file(dir, &entry.id).is_none() {
                 return None;
             }
             // Held by a running app: not an orphan.
@@ -286,7 +290,7 @@ pub fn load(dir: &Path, id: &str) -> Result<(Vec<u8>, Entry)> {
         return Err(missing(id));
     }
     let entry = read_entry(&file(dir, id, "json")).filter(|e| e.id == id).ok_or_else(|| missing(id))?;
-    let bytes = read_capped(&file(dir, id, EXTENSION), MAX_FILE_BYTES)?;
+    let bytes = read_capped(&model_file(dir, id).ok_or_else(|| missing(id))?, MAX_FILE_BYTES)?;
     Ok((bytes, entry))
 }
 
@@ -298,7 +302,7 @@ pub fn remove(dir: &Path, id: &str) -> Result<()> {
     if held(dir, id) {
         return Err(Error::Io(format!("recovered model `{id}` belongs to a running app")));
     }
-    for ext in ["json", EXTENSION, "lock"] {
+    for ext in MODEL_EXTENSIONS.iter().copied().chain(["json", "lock"]) {
         let _ = remove_file(&file(dir, id, ext));
     }
     Ok(())
@@ -356,7 +360,7 @@ impl Slot {
     /// Drop the autosave (nothing is unsaved any more).
     pub fn clear(&mut self) {
         if self.has_entry {
-            for ext in ["json", EXTENSION] {
+            for ext in MODEL_EXTENSIONS.iter().copied().chain(["json"]) {
                 let _ = remove_file(&file(&self.dir, &self.id, ext));
             }
             self.has_entry = false;
@@ -429,6 +433,26 @@ mod tests {
         let entry = Entry { id: id.into(), path: path.map(|p| p.to_string_lossy().to_string()), saved_at, nodes: 0, elements: 0 };
         fs::write(file(d, id, "json"), serde_json::to_vec(&entry).unwrap()).unwrap();
         fs::write(file(d, id, EXTENSION), b"x").unwrap();
+    }
+
+    /// An entry an earlier version left (`<id>.fieldcraft`) is offered, loaded and removed; new autosaves are `<id>.fc`.
+    #[test]
+    fn an_entry_left_with_the_legacy_extension_is_recovered() {
+        let d = dir("legacy");
+        let entry = Entry { id: "7-7-7".into(), path: None, saved_at: unix_now(), nodes: 0, elements: 0 };
+        fs::create_dir_all(&d).unwrap();
+        fs::write(file(&d, "7-7-7", "json"), serde_json::to_vec(&entry).unwrap()).unwrap();
+        fs::write(file(&d, "7-7-7", "fieldcraft"), b"old model").unwrap();
+        assert_eq!(orphans(&d).iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["7-7-7"]);
+        assert_eq!(load(&d, "7-7-7").unwrap().0, b"old model");
+        remove(&d, "7-7-7").unwrap();
+        assert!(!file(&d, "7-7-7", "fieldcraft").exists());
+        let mut a = Slot::new(&d).unwrap();
+        a.write(b"x", None, 0, 0).unwrap();
+        assert_eq!(a.file(), file(&d, a.id(), "fc"));
+        assert!(a.file().is_file());
+        a.clear();
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

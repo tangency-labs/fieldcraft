@@ -1664,7 +1664,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/formats/v1");
         let mut seen = 0;
         for writer in std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()) {
-            for path in std::fs::read_dir(&writer).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "fieldcraft")) {
+            for path in std::fs::read_dir(&writer).unwrap().map(|e| e.unwrap().path()).filter(|p| crate::is_model_path(p)) {
                 let bytes = std::fs::read(&path).unwrap();
                 let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
                 let mut part = |name: &str| {

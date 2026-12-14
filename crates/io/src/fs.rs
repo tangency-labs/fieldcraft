@@ -36,7 +36,7 @@ const MAX_VERSION_BACKUPS: u32 = 1000;
 
 /// The names a copy of the file at `path` may take before a model replaces it, in order:
 /// `<stem>.v<N>.<ext>` for a model of format N, `<stem>.backup.<ext>` for any other file, then
-/// the same with `-2`, `-3`, … (`ext` is the file's own extension, `fieldcraft` when it has none).
+/// the same with `-2`, `-3`, … (`ext` is the file's own extension, [`crate::EXTENSION`] when it has none).
 pub fn version_backup_paths(path: &Path, format: Option<u32>) -> impl Iterator<Item = PathBuf> + '_ {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into());
     let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| crate::EXTENSION.into());
@@ -48,7 +48,7 @@ pub fn version_backup_paths(path: &Path, format: Option<u32>) -> impl Iterator<I
 }
 
 /// What the existing file at `path` is when it is a FieldCraft model or a SolidCraft design,
-/// which no export, deck or picture may replace: by its extension (`.fieldcraft`,
+/// which no export, deck or picture may replace: by its extension (`.fc`, `.fieldcraft`,
 /// `.sc`, `.solidcraft`, STEP or IGES, any case) or by its content (a FieldCraft package with a format tag, a
 /// SolidCraft design's `"format": "solidcraft/…"`). `None` when there is no file or it is
 /// neither.
@@ -57,7 +57,7 @@ pub fn protected_kind(path: &Path) -> Option<&'static str> {
         return None;
     }
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
-    if ext.as_deref() == Some(crate::EXTENSION) || format_of_file(path).is_some() {
+    if crate::is_model_path(path) || format_of_file(path).is_some() {
         return Some("FieldCraft model");
     }
     let head = read_prefix(path, 4096);

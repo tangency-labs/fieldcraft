@@ -47,8 +47,9 @@ modules:
       - install -Dm755 -t /app/bin target/release/fieldcraft target/release/fieldcraft-cli
       - . ./flatpak-build-env.sh && sed "s/@VERSION@/$FIELDCRAFT_VERSION/g; s/@DATE@/$FIELDCRAFT_RELEASE_DATE/g"
         "packaging/linux/$FLATPAK_ID.metainfo.xml" | install -Dm644 /dev/stdin "/app/share/metainfo/$FLATPAK_ID.metainfo.xml"
-      # The desktop entry, icons and docs, as in the other Linux packages; icons up to 512 px, the
-      # largest flatpak-builder exports.
+      # The desktop entry, the model file's MIME type (*.fc and the earlier *.fieldcraft, exported as
+      # share/mime/packages/$FLATPAK_ID.xml), icons and docs, as in the other Linux packages; icons
+      # up to 512 px, the largest flatpak-builder exports.
       - bash -c '. packaging/env.sh && install_share /app/share 512'
     sources:
       - type: dir

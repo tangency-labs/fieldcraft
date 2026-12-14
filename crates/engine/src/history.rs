@@ -73,7 +73,7 @@ impl State {
     }
 }
 
-/// Which document the session is: the `.fieldcraft` file it belongs to and the revision saved
+/// Which document the session is: the model file it belongs to and the revision saved
 /// there ([`Session::is_dirty`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Document {

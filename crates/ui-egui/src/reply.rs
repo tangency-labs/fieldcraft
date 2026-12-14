@@ -112,7 +112,7 @@ pub fn summary_in(command: &str, v: &Value, units: Option<&DisplaySystem>) -> St
 }
 
 /// The sentence a file or history command finishes with, in place of its reply's fields: "Saved
-/// box.fieldcraft (with results)", "Wrote box.k (LS-DYNA, mm-t-s-N-MPa)", "Undid Octree Hex
+/// box.fc (with results)", "Wrote box.k (LS-DYNA, mm-t-s-N-MPa)", "Undid Octree Hex
 /// Mesh". `None` for other commands.
 pub fn sentence(command: &str, v: &Value) -> Option<String> {
     let file = || v.get("path").and_then(Value::as_str).map(crate::files::file_name);

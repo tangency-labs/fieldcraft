@@ -104,7 +104,7 @@ The same part also meshes all-hex automatically with the octree mesher (`mesh.he
   damage, neo-Hookean, Mooney–Rivlin and Yeoh hyperelasticity, thermal properties; fixed, displacement,
   symmetry and temperature conditions; forces, moments, pressure, gravity, centrifugal and heat
   loads; reference points with kinematic and distributing couplings; undo, redo and a
-  text-diffable `.fieldcraft` file.
+  text-diffable `.fc` file.
 - **Solvers:** linear static and frequency (supernodal Cholesky, block Lanczos); nonlinear static
   by Newton–Raphson with automatic increments — large deformation (total Lagrangian) on every
   solid element, follower pressure, finite- and small-strain plasticity sharing one return map

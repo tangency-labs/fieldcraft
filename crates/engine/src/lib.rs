@@ -6,7 +6,7 @@
 //! the geometry are restored and an [`EngineError`] comes back.
 //!
 //! Commands that change the model are journalled and can be undone and redone
-//! (`edit.undo`, `edit.redo`; [`history`]). The session is saved to and opened from `.fieldcraft`
+//! (`edit.undo`, `edit.redo`; [`history`]). The session is saved to and opened from `.fc`
 //! files (`file.save`, `file.open`; [`fieldcraft_io`]) and autosaved for recovery after a crash
 //! ([`autosave`]).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -31,6 +31,7 @@ pub use cmd::spacemouse_driver::use_installed_driver_folder;
 pub use cmd::update::enable_checks as enable_update_checks;
 /// Write an output (a picture, an export) where a user named, never over a model or design.
 pub use fieldcraft_io::fs::write_output;
+pub use fieldcraft_io::{EXTENSION as MODEL_EXTENSION, MODEL_EXTENSIONS, is_model_path};
 pub use fieldcraft_io::{Item as ViewItem, ItemKind};
 pub mod history;
 pub mod linearise;
@@ -365,7 +366,7 @@ pub struct Session {
     /// Each is shared, so the per-command snapshot is cheap.
     pub surfaces: Vec<Arc<TaggedSurface>>,
     /// The files the design and the surfaces were read from, with the hash of what was read:
-    /// what a `.fieldcraft` file records to open them again.
+    /// what a model file records to open them again.
     pub sources: fieldcraft_io::Geometry,
     /// Commands that changed the model, in order (a script that rebuilds it). Undo takes the
     /// last one off; redo puts it back. Its parameters are as they were given: bare numbers in
@@ -382,12 +383,12 @@ pub struct Session {
     pinned_input: Option<fieldcraft_model::DisplaySystem>,
     /// While a journal from before format 3 replays (its header names `model_units`).
     legacy_replay: bool,
-    /// The `.fieldcraft` file the session was opened from or last saved to.
+    /// The model file the session was opened from or last saved to (its own name, `.fieldcraft` included).
     pub path: Option<String>,
     /// The format of the file at `path` when it is older than the one this version writes: the model
     /// was migrated from an older file (`file.open`), or recovered from an autosave of one
     /// (`file.recover`). The first save over that file keeps a copy of it first
-    /// (`<stem>.v<N>.fieldcraft`, [`fieldcraft_io::fs::save_model`]); then it is `None`.
+    /// (`<stem>.v<N>.<ext>`, [`fieldcraft_io::fs::save_model`]); then it is `None`.
     pub migrated_from: Option<u32>,
     /// What migrating that older file changed in what it means ([`fieldcraft_io::ModelFile::notes`]):
     /// shown with the migrated-from note until the first save.

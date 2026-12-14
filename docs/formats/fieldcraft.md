@@ -1,14 +1,17 @@
-# The `.fieldcraft` file (format `fieldcraft/7`)
+# The model file, `.fc` (format `fieldcraft/7`)
 
-A `.fieldcraft` file holds one model: its definition, its mesh, the geometry it is built on, the
+A `.fc` file holds one model: its definition, its mesh, the geometry it is built on, the
 commands that built it and, unless a save leaves them out, its solved results. It is written and read by `fieldcraft-io` (`write`, `read`; bytes in,
 bytes out, so the browser build uses the same code) and by the commands `file.save`,
 `file.save_as` and `file.open`.
 
+Models are saved as `name.fc`. Earlier versions saved them as `name.fieldcraft`: such a file opens as it
+did, and saving it keeps its name.
+
 ## Package
 
 The file is a ZIP package of four parts, then the optional ones, in this order, all stored
-uncompressed (so any unzip tool reads them: `unzip -p bracket.fieldcraft model.json`):
+uncompressed (so any unzip tool reads them: `unzip -p bracket.fc model.json`):
 
 | Part | Content |
 |---|---|
@@ -22,7 +25,7 @@ uncompressed (so any unzip tool reads them: `unzip -p bracket.fieldcraft model.j
 
 The same model gives the same bytes on every platform: entry times are fixed (1980-01-01),
 permissions are fixed, and every map is written in sorted order. To diff two versions with git,
-add `*.fieldcraft diff=fieldcraft` to `.gitattributes` and
+add `*.fc diff=fieldcraft` (and `*.fieldcraft diff=fieldcraft`) to `.gitattributes` and
 `git config diff.fieldcraft.textconv "unzip -p"`; the definition and the journal show line by
 line, the mesh part as binary.
 
@@ -331,9 +334,9 @@ is marked as migrated (`migrated_from` in `file.open`'s reply; the document tab 
 only when there is none or it is positively a model of the current format; anything else (an
 older model it was migrated from, a later one, a damaged one or one whose manifest cannot be
 read, or any other file a Save As picks) is first copied beside it, flushed to disk:
-`<stem>.v<N>.fieldcraft` (`bracket.v1.fieldcraft`) for a model of format N, `<stem>.backup.<ext>`
+`<stem>.v<N>.<ext>` (`bracket.v1.fc`) for a model of format N, `<stem>.backup.<ext>`
 for anything else. The reply reports it as `backup`. The copy never replaces a file: when the
-name is taken, the next free one is used (`bracket.v1-2.fieldcraft`, …), and when no copy can be
+name is taken, the next free one is used (`bracket.v1-2.fc`, …), and when no copy can be
 made the save is refused and the original stays as it was. Later saves replace `<file>.bak` as
 always, but not the copy. The browser build saves by download, which replaces nothing, so it keeps no copy.
 
@@ -349,7 +352,7 @@ folder: `FIELDCRAFT_RECOVERY_DIR` when set; else, in runs driven by automation (
 `FIELDCRAFT_CONTROL_PORT`) and on CI (`CI` set), a temporary folder
 (`fieldcraft-automation/recovery` in the system's temporary folder, beside that run's recent files
 and preferences), so they never add to the user's recoveries; else `FieldCraft/recovery` in the
-per-user data folder. An entry is `<id>.fieldcraft`, `<id>.json` (the model's own path, time,
+per-user data folder. An entry is `<id>.fc` (`<id>.fieldcraft` when an earlier version left it), `<id>.json` (the model's own path, time,
 counts) and `<id>.lock`, held while the app runs. Saving (or undoing back to the saved state)
 drops the autosave. An autosave is written only into the recovery folder, never over the
 model's own file. After a crash, the next launch reports the entries; `file.recovery.list`

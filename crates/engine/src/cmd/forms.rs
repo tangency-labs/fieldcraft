@@ -4234,7 +4234,7 @@ pub const INITIAL_FIELD_MAP: &[Field] = &[
         .help("The solved step to map from: a heat transfer or coupled step's temperatures, or a static step's stresses.")
         .req(),
     path("file", "Source model", false)
-        .help("The .fieldcraft model holding the step and its saved results, on its own mesh; this model when empty.")
+        .help("The .fc model holding the step and its saved results, on its own mesh; this model when empty.")
         .hint("this model"),
     int("frame", "Frame", 0, 1_000_000_000).help("Heat transfer steps: the frame to map; the last when empty.").hint("the last"),
     reference("set", "Target set", C::Set).help("The nodes to map onto; every node of a solid element when empty.").hint("every solid node"),

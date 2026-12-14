@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The FieldCraft model file (a ZIP package, docs/formats/fieldcraft.md): saved as .fc; .fieldcraft is
+     what earlier versions saved, and still opens. Installed as share/mime/packages/<app id>.xml. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-fieldcraft">
+    <comment>FieldCraft model</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.fc"/>
+    <glob pattern="*.fieldcraft"/>
+  </mime-type>
+</mime-info>

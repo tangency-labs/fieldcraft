@@ -72,8 +72,22 @@ pub const FORMAT_VERSION: u32 = 7;
 /// The format tag of the files this version writes: `fieldcraft/<FORMAT_VERSION>`.
 pub const FORMAT: &str = "fieldcraft/7";
 
-/// The file name extension.
-pub const EXTENSION: &str = "fieldcraft";
+/// The file name extension a model is saved with.
+pub const EXTENSION: &str = "fc";
+
+/// The extensions a model opens with: [`EXTENSION`] first, then those earlier versions saved models with (still
+/// opened as models, never written).
+pub const MODEL_EXTENSIONS: &[&str] = &[EXTENSION, "fieldcraft"];
+
+/// Whether `ext` (without its dot, any case) names a model: one of [`MODEL_EXTENSIONS`].
+pub fn is_model_extension(ext: &str) -> bool {
+    MODEL_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// Whether `path`'s extension names a model ([`is_model_extension`]).
+pub fn is_model_path(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(is_model_extension)
+}
 
 /// Largest file read.
 pub const MAX_FILE_BYTES: u64 = 8 << 30;

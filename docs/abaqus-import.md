@@ -27,7 +27,7 @@ flat model data still succeeds unchanged when the base reader can read it; only 
 that the base reader rejects fail the whole read.
 An empty, heading-only or unknown-only file cannot replace the current project. Success
 replaces its mesh/definitions, clears old geometry/results/history/path, and leaves an unsaved
-model. Save it as a new `.fieldcraft` project. The command reply reports the counts of nodes,
+model. Save it as a new `.fc` project. The command reply reports the counts of nodes,
 elements by kind, sets, materials, sections, steps, boundary conditions and loads alongside the
 unit preset, unread keywords and warnings.
 
@@ -52,7 +52,7 @@ Run the built CLI from an empty work directory of your choice, using the recipe'
 fieldcraft-cli run /absolute/path/to/Fieldcraft/tools/abaqus-import/beam.json
 ```
 
-Outputs `abaqus-beam.inp` and `abaqus-imported.fieldcraft` are relative to that work directory;
+Outputs `abaqus-beam.inp` and `abaqus-imported.fc` are relative to that work directory;
 change their `path` fields to choose other locations. Neither generated output is source data.
 The same command list can be replayed through the app's normal command interface. For an
 interactive demonstration, pause before `deck.read`, submit its path/units in Read Abaqus Deck,
