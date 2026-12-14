@@ -562,8 +562,7 @@ pub struct ModelApp {
     preview_cache: monitor::PreviewCache,
     /// The built scene, its key and the box around its datums (they reach beyond the model).
     scene: (Option<u64>, Scene, Aabb3),
-    /// The setup's symbols, a layer of their own drawn at the camera's scale, its key and what
-    /// it drew.
+    /// The symbol layer, with its cache key and what it drew.
     symbols: (Option<u64>, Scene, Drawn),
     /// The symbols of the step a results plot shows, and the model revision and step they are of.
     step_glyphs: (Option<(u64, String)>, Glyphs),
@@ -1577,7 +1576,7 @@ impl ModelApp {
             (d.meshed, d.colors) = fieldcraft_engine::view::body_context(&self.session, &names);
             let was_empty = self.display.1.bounds.is_empty();
             self.display = (Some(self.revision), d);
-            self.glyphs = self.session.glyphs();
+            self.glyphs = self.session.glyphs(&self.display.1, None);
             if was_empty && !self.display.1.bounds.is_empty() {
                 self.reframe = framing::Reframe::merge(self.reframe, framing::Reframe::Fit);
             }
@@ -1664,7 +1663,7 @@ impl ModelApp {
             let colors = theme::Tokens::get(self.ui.dark).palette();
             let bands = self.session.external_bands();
             let (scene, drawn, shown) = fieldcraft_engine::external_view::scene(frame, view, self.ui.style, self.ui.show(), &colors, bands, None);
-            self.external_bounds = drawn.bounds;
+            self.external_bounds = scene::Show { mesh: true, ..self.ui.show() }.extent(&drawn);
             self.external_display_error = shown.failed.into_iter().next();
 
             self.scene = (Some(key), scene, Aabb3::EMPTY);
@@ -1702,9 +1701,10 @@ impl ModelApp {
             }
             let mut datums = Aabb3::EMPTY;
             if show.geometry && self.plot.1.is_none() {
-                datums = scene::datums(&mut s, &self.session, &self.display.1.bounds, self.selected_datum().as_deref(), &t);
+                let extent = show.extent(&self.display.1);
+                datums = scene::datums(&mut s, &self.session, &extent, self.selected_datum().as_deref(), &t);
                 if let Some(d) = self.datum_preview() {
-                    datums.union(scene::datum_preview(&mut s, d, &self.display.1.bounds, &t));
+                    datums.union(scene::datum_preview(&mut s, d, &extent, &t));
                 }
                 if scene::seeds_shown(monitor::active(self)) {
                     scene::seeds(&mut s, &self.session.model, &self.pick.names, &self.display.1, &t);
@@ -1748,7 +1748,7 @@ impl ModelApp {
         };
         let (point, normal) = (Vec3::from(point), Vec3::from(normal));
         let display = &self.display.1;
-        let tol = SECTION_SIDE * display.bounds.diagonal().max(MIN_SECTION_DIAGONAL);
+        let tol = SECTION_SIDE * display.visible_bounds(false, true, false).diagonal().max(MIN_SECTION_DIAGONAL);
         // Per body: whether it has surface points below and above the plane.
         let mut sides = vec![(false, false); self.pick.names.len()];
         for t in &display.surface_tris {
@@ -1974,46 +1974,47 @@ impl ModelApp {
         external.hash(&mut h);
         let plot = self.plot.1.as_ref().map(|p| Arc::as_ptr(p) as usize);
         let show = self.ui.show();
-        (
-            self.revision,
-            show.loads,
-            show.interactions,
-            self.ui.result_symbols,
-            self.ui.dark,
-            theme::revision(),
-            plot,
-            unit.map(|u| u.0),
-            self.highlighted(),
-        )
-            .hash(&mut h);
+        (self.revision, show, self.ui.result_symbols, self.ui.dark, theme::revision(), plot, unit.map(|u| u.0), self.highlighted()).hash(&mut h);
         let key = h.finish();
         if self.symbols.0 != Some(key) {
-            // Over a results plot: only when asked for, and only the shown step's.
-            let step = self.plot.1.as_ref().map(|p| p.view.step.clone());
-            if let Some(step) = step.as_ref().filter(|_| self.ui.result_symbols) {
-                let for_plot = Some((self.revision, step.clone()));
-                if self.step_glyphs.0 != for_plot {
-                    self.step_glyphs = (for_plot, self.session.step_glyphs(step));
-                }
-            }
-            let glyphs = if step.is_some() { &self.step_glyphs.1 } else { &self.glyphs };
+            self.prepare_step_glyphs();
             let t = theme::Tokens::get(self.ui.dark);
-            let drawn = self.plot.1.as_ref().map_or(&self.display.1, |p| &p.display);
+            let (drawn, displayed) = self.displayed_model();
             let mut s = Scene::default();
             let unit = unit.map_or(f64::NAN, |u| u.1);
-            let d = if external || step.is_some() && !self.ui.result_symbols {
-                Drawn::default()
-            } else {
-                scene::symbols(&mut s, glyphs, |n| drawn.node_position(n), show, step.is_some(), unit, self.highlighted(), &t)
-            };
+            let d = self.visible_glyphs().map_or_else(Drawn::default, |glyphs| {
+                scene::symbols(&mut s, glyphs, drawn, show, self.plot.1.is_some(), unit, displayed.extent(drawn), self.highlighted(), &t)
+            });
             self.symbols = (Some(key), s, d);
         }
         (key, &self.symbols.1)
     }
 
-    /// What the scene built last draws, as framing sees it: the model, a results plot's
-    /// (deformed) shape and the reference points. Datums are never framed (#295): they are drawn
-    /// at the model's extent, so framing them would only shrink the part.
+    fn prepare_step_glyphs(&mut self) {
+        if let Some(plot) = self.plot.1.as_ref().filter(|_| self.ui.result_symbols) {
+            let key = (self.revision, plot.view.step.clone());
+            if self.step_glyphs.0.as_ref() != Some(&key) {
+                self.step_glyphs = (Some(key), self.session.glyphs(&self.display.1, Some(&plot.view.step)));
+            }
+        }
+    }
+
+    fn visible_glyphs(&self) -> Option<&Glyphs> {
+        if fieldcraft_engine::external_view::visible(&self.session).is_some() {
+            None
+        } else if self.plot.1.is_some() {
+            self.ui.result_symbols.then_some(&self.step_glyphs.1)
+        } else {
+            Some(&self.glyphs)
+        }
+    }
+
+    fn displayed_model(&self) -> (&DisplayMesh, scene::Show) {
+        let show = self.ui.show();
+        self.plot.1.as_ref().map_or((&self.display.1, show), |p| (&p.display, scene::Show { mesh: true, ..show }))
+    }
+
+    /// A conservative box for clipping, including the undeformed and displaced positions.
     fn drawn_bounds(&self) -> Aabb3 {
         if fieldcraft_engine::external_view::visible(&self.session).is_some() {
             return self.external_bounds;
@@ -2021,17 +2022,26 @@ impl ModelApp {
         let mut bounds = self.display.1.bounds;
         if let Some(p) = &self.plot.1 {
             bounds.union(p.display.bounds);
-            // A fluid step's slice and streamlines fill its domain.
             if let Some(f) = &p.flow {
                 bounds.union(f.bounds());
             }
         }
-        // Reference points are places in the model, framed with it (their symbols are not).
-        for p in self.session.model.reference_points().values() {
-            let p = Vec3::from(p.xyz);
-            if p.is_finite() {
-                bounds.add(p);
-            }
+        bounds
+    }
+
+    /// Whole-model framing and orbit include visible anchors. Datums follow the geometry's extent.
+    fn framing_bounds(&mut self) -> Aabb3 {
+        if fieldcraft_engine::external_view::visible(&self.session).is_some() {
+            return self.external_bounds;
+        }
+        self.prepare_step_glyphs();
+        let (drawn, show) = self.displayed_model();
+        let mut bounds = show.extent(drawn);
+        if let Some(glyphs) = self.visible_glyphs() {
+            bounds.union(glyphs.anchor_bounds(drawn, show.glyphs(), bounds));
+        }
+        if let Some(f) = self.plot.1.as_ref().and_then(|p| p.flow.as_ref()) {
+            bounds.union(f.bounds());
         }
         bounds
     }
@@ -2153,7 +2163,7 @@ impl ModelApp {
     /// target when nothing is).
     pub fn drawn_centre(&mut self) -> Vec3 {
         self.scene();
-        let b = self.drawn_bounds();
+        let b = self.framing_bounds();
         if b.is_empty() || !b.center().is_finite() { self.cam.target } else { b.center() }
     }
 
@@ -2584,7 +2594,7 @@ impl ModelApp {
         // A view asked for replaces one still waiting to be done.
         self.reframe = None;
         self.scene();
-        let b = self.drawn_bounds();
+        let b = self.framing_bounds();
         let (aspect, free) = self.free_part();
         self.cam.fit_in(&b, aspect, free);
     }
@@ -2611,7 +2621,7 @@ impl ModelApp {
         self.reframe = None;
         self.scene();
         // At least an eighth of the model across.
-        let pad = (self.drawn_bounds().diagonal() / 8.0 - b.diagonal()).max(0.0) / 2.0;
+        let pad = (self.framing_bounds().diagonal() / 8.0 - b.diagonal()).max(0.0) / 2.0;
         let d = Vec3::new(pad, pad, pad);
         let (lo, hi) = (b.min - d, b.max + d);
         b.add(lo);
@@ -2633,7 +2643,7 @@ impl ModelApp {
     fn framed(&mut self) -> bool {
         let Some(r) = self.viewport.rect.filter(|r| r.width() > 1.0 && r.height() > 1.0) else { return true };
         self.scene();
-        let b = self.drawn_bounds();
+        let b = self.framing_bounds();
         if b.is_empty() {
             return true;
         }
@@ -2672,9 +2682,32 @@ impl ModelApp {
     /// a standard view moves it. A framing still waiting is dropped.
     pub fn aim_camera(&mut self, aim: &fieldcraft_engine::view::Aim) -> Result<(), String> {
         let (aspect, _) = self.free_part();
-        self.cam = fieldcraft_engine::view::aim(&self.session, aim, self.cam, aspect).map_err(|e| e.to_string())?;
-        // Preparing a newly opened model may itself request a fit. The explicit aim wins.
-        self.display();
+        let external = fieldcraft_engine::external_view::visible(&self.session).is_some();
+        let auto_distance = aim.needs_framing();
+        let needs_display = aim.needs_display() && !external;
+        if !external && (auto_distance || needs_display) {
+            self.display();
+            self.plot();
+        } else if external && auto_distance {
+            self.scene();
+        }
+        let bounds = if auto_distance { self.framing_bounds() } else { Aabb3::EMPTY };
+        let names: Vec<&str> = if needs_display { self.pick.names.iter().map(|n| n.name.as_str()).collect() } else { Vec::new() };
+        let display = needs_display.then(|| {
+            let (drawn, show) = self.displayed_model();
+            fieldcraft_engine::view::CameraDisplay {
+                drawn,
+                base: &self.display.1,
+                show,
+                bodies: &names,
+                grid: self.plot.1.as_ref().and_then(|p| p.result.grid()),
+            }
+        });
+        self.cam = fieldcraft_engine::view::aim_in_view(&self.session, aim, self.cam, aspect, display, bounds).map_err(|e| e.to_string())?;
+        // Preparing the first display can request a fit. The explicit camera takes precedence.
+        if self.display.1.bounds.is_empty() {
+            self.display();
+        }
         self.reframe = None;
         self.viewport.recheck = 0;
         Ok(())
@@ -3605,6 +3638,20 @@ mod tests {
         app.cam.yaw = 1.0;
         app.follow_camera();
         assert_eq!(app.cam.yaw, 1.0);
+    }
+
+    #[test]
+    fn restoring_a_saved_fit_without_a_target_preserves_camera_placement() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.run("view.save", json!({"name": "Turn", "camera": {"yaw": 30, "pitch": 20, "fit": true}})).unwrap();
+        app.cam.target = Vec3::new(0.02, 0.03, 0.04);
+        app.cam.distance = 0.1;
+        let placed = (app.cam.target, app.cam.distance);
+        app.run("view.restore", json!({"name": "Turn"})).unwrap();
+        app.follow_camera();
+        assert_eq!((app.cam.target, app.cam.distance), placed);
+        assert!((app.cam.yaw - 30f64.to_radians()).abs() < 1e-9);
     }
 
     /// A model saved showing a view opens with that view's camera, not the home view (#646).
@@ -4541,6 +4588,123 @@ mod tests {
         (cam.yaw - yaw).abs() < 1e-9 && (cam.pitch - pitch).abs() < 1e-9
     }
 
+    #[test]
+    fn home_and_fit_frame_legacy_planar_elements_until_nodes_are_shown() {
+        let mut session = Session::default();
+        for (label, xyz) in
+            [(1, [0., 0., 0.]), (2, [10., 0., 0.]), (3, [0., 10., 0.]), (4, [-195., -95., 0.]), (5, [205., -95., 0.]), (6, [5., 205., 0.])]
+        {
+            session.model.set_node(label, xyz).unwrap();
+        }
+        let mut nodes_only = ModelApp::new(Session::default());
+        nodes_only.session.model.set_node(1, [10., 20., 30.]).unwrap();
+        nodes_only.fit_view();
+        assert_eq!(nodes_only.cam.target, Vec3::new(10., 20., 30.));
+
+        session.model.set_element(1, fieldcraft_model::ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        let mut app = ModelApp::new(session);
+        app.home_view();
+        let mesh_center = Vec3::new(5., 5., 0.);
+        assert!(app.cam.target.dist(mesh_center) < 1e-9);
+        assert_eq!(app.drawn_centre(), mesh_center);
+        let mesh_distance = app.cam.distance;
+
+        let aim = fieldcraft_engine::view::camera(&json!({"yaw": 45, "pitch": 30, "target": {"center_of": "bbox"}, "fit": true})).unwrap();
+        app.aim_camera(&aim).unwrap();
+        assert_eq!(app.cam.target, mesh_center);
+        assert!(app.cam.distance < 20.0 * mesh_distance);
+
+        app.ui.show_nodes = true;
+        app.fit_view();
+        assert!(app.cam.target.dist(Vec3::new(5., 55., 0.)) < 1e-9);
+        assert!(app.cam.distance > 10. * mesh_distance);
+
+        app.ui.show_nodes = false;
+        app.home_view();
+        assert!(app.cam.target.dist(mesh_center) < 1e-9);
+        assert_eq!(app.cam.distance, mesh_distance);
+    }
+
+    #[test]
+    fn fit_and_orbit_include_a_standalone_constraint_while_shown() {
+        use fieldcraft_model::{BoundaryCondition, ElementKind, Set, Target};
+
+        let mut session = Session::default();
+        for (label, xyz) in [(1, [0., 0., 0.]), (2, [10., 0., 0.]), (3, [0., 10., 0.]), (4, [200., 0., 0.])] {
+            session.model.set_node(label, xyz).unwrap();
+        }
+        session.model.set_element(1, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        session.model.add_set("Tip", Set { nodes: vec![4], ..Set::default() }).unwrap();
+        session.model.add_boundary_condition("Clamp", BoundaryCondition::Fixed { target: Target::Set("Tip".into()) }).unwrap();
+
+        let mut app = ModelApp::new(session);
+        app.fit_view();
+        let centre = Vec3::new(100., 5., 0.);
+        assert!(app.cam.target.dist(centre) < 1e-9);
+        assert_eq!(app.drawn_centre(), centre);
+        let distance = app.cam.distance;
+
+        app.ui.show_loads = false;
+        app.fit_view();
+        let centre = Vec3::new(5., 5., 0.);
+        assert!(app.cam.target.dist(centre) < 1e-9);
+        assert_eq!(app.drawn_centre(), centre);
+        assert!(app.cam.distance < distance);
+    }
+
+    #[test]
+    fn a_named_camera_uses_the_visible_viewport_extent() {
+        use fieldcraft_geometry::tagged_mesh::TaggedSurface;
+
+        let mut s = Session::default();
+        for (label, xyz) in [(1, [100., 0., 0.]), (2, [101., 0., 0.]), (3, [100., 1., 0.])] {
+            s.model.set_node(label, xyz).unwrap();
+        }
+        s.model.set_element(1, fieldcraft_model::ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        s.surfaces.push(Arc::new(TaggedSurface {
+            name: "Local".into(),
+            file: String::new(),
+            mesh: fieldcraft_geometry::SurfaceMesh {
+                positions: vec![[0., 0., 0.], [10., 0., 0.], [0., 10., 0.]],
+                triangles: vec![[0, 1, 2]],
+                tri_face: vec![0],
+                ..Default::default()
+            },
+            faces: 1,
+            original: None,
+        }));
+        let mut app = ModelApp::new(s);
+        let aim = fieldcraft_engine::view::camera(&json!({"yaw": 0, "pitch": 0, "target": {"center_of": "bbox", "bodies": ["Local"]}})).unwrap();
+        app.aim_camera(&aim).unwrap();
+        let with_mesh = app.cam;
+        app.ui.show_mesh = false;
+        app.aim_camera(&aim).unwrap();
+        assert_eq!(app.cam.target, with_mesh.target);
+        assert!(app.cam.distance < with_mesh.distance * 0.1);
+    }
+
+    #[test]
+    fn results_fit_and_camera_follow_the_deformed_mesh_until_nodes_are_shown() {
+        let mut s = Session::default();
+        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.execute("solve.static", &json!({})).unwrap();
+        s.execute("results.deformed", &json!({"step": "Load", "show": true, "scale": "auto"})).unwrap();
+        s.model.set_node(s.model.nodes().last_key_value().unwrap().0 + 1, [200., -100., 0.]).unwrap();
+        let mut app = ModelApp::new(s);
+        app.fit_view();
+        let fitted = app.cam;
+        assert!(fitted.distance < 1.0);
+        assert!(app.plot.1.is_some());
+        assert_ne!(app.drawn_centre(), scene::Show::DEFAULT.extent(&app.display.1).center());
+
+        let aim = fieldcraft_engine::view::camera(&json!({"yaw": 45, "pitch": 30, "target": {"center_of": "bbox"}, "fit": true})).unwrap();
+        app.aim_camera(&aim).unwrap();
+        assert!(app.cam.distance < 1.0);
+        app.ui.show_nodes = true;
+        app.aim_camera(&aim).unwrap();
+        assert!(app.cam.distance > 100.0 * fitted.distance);
+    }
+
     /// Fit and home never frame datums (#295); a hidden datum selected in the browser is drawn,
     /// highlighted, until the selection moves on.
     #[test]
@@ -4614,7 +4778,7 @@ mod tests {
             app.fit_view();
             assert!(app.framed(), "{w}×{h} deformed");
             let view = app.viewport.rect.unwrap();
-            let b = app.drawn_bounds();
+            let b = app.framing_bounds();
             for (k, c) in b.corners().into_iter().enumerate() {
                 let at = crate::viewport::to_screen(&app, c).unwrap();
                 assert!(!legend.contains(at) && view.contains(at), "{w}×{h}: corner {k} at {at:?}, legend {legend:?}");

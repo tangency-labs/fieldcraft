@@ -926,6 +926,11 @@ mod tests {
         let r = call(&mut app, "ui.camera", json!({"yaw": 30, "pitch": 20, "target": [1, 2, 3], "distance": 40}));
         assert!(app.cam.target.dist(fieldcraft_render::Vec3::new(0.001, 0.002, 0.003)) < 1e-15 && (app.cam.distance - 0.04).abs() < 1e-15, "{r}");
         assert_eq!(r["result"]["target"], json!({"x": 1.0, "y": 2.0, "z": 3.0}), "{r}");
+        let placed = (app.cam.target, app.cam.distance);
+        let r = call(&mut app, "ui.camera", json!({"yaw": 0, "pitch": 0, "fit": true}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!((app.cam.target, app.cam.distance), placed);
+        assert_eq!((app.cam.yaw, app.cam.pitch), (0.0, 0.0));
         let r = call(&mut app, "ui.camera", json!({"yaw": 30, "pitch": 20, "target": {"center_of": "mass"}, "fit": true}));
         assert_eq!(r["ok"], true, "{r}");
         assert!(app.cam.target.dist(fieldcraft_render::Vec3::new(0.001, 0.002, 0.003)) > 1e-3 && app.cam.distance < 1e5, "{r}");

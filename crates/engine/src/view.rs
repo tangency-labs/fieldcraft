@@ -156,6 +156,15 @@ pub struct Show {
 impl Show {
     /// Geometry, mesh and the analysis setup, without nodes.
     pub const DEFAULT: Show = Show { geometry: true, mesh: true, nodes: false, loads: true, interactions: true };
+
+    /// The extent of model primitives in these visibility settings.
+    pub fn extent(self, display: &DisplayMesh) -> Aabb3 {
+        display.visible_bounds(self.mesh, self.geometry, self.nodes)
+    }
+
+    pub fn glyphs(self) -> GlyphShow {
+        GlyphShow { loads: self.loads, interactions: self.interactions }
+    }
 }
 
 /// Mesh edge width, geometry edge width, line element width and node size, in points.
@@ -436,7 +445,7 @@ pub struct Shown {
 pub struct Section {
     /// 0, 1, 2: the plane is normal to X, Y, Z.
     pub axis: usize,
-    /// Where the plane crosses the axis; `None` at the middle of the mesh.
+    /// Where the plane crosses the axis; `None` at the middle of the mesh, or of the geometry.
     pub at: Option<f64>,
 }
 
@@ -454,21 +463,21 @@ impl Section {
 
 /// The plane a picture is cut by: `section` when given (in the display units, its near half to
 /// the camera, which looks along `-toward`), else the session's own section (`view.section`).
-/// The middle of an axis section is the mesh's, or the model drawn's without one (`bounds`).
-pub fn section_plane(s: &Session, section: Option<Section>, bounds: &Aabb3, toward: Vec3) -> Option<Plane> {
+/// An axis section defaults to the middle of the mesh, falling back to the displayed geometry.
+pub fn section_plane(s: &Session, section: Option<Section>, display: &DisplayMesh, toward: Vec3) -> Option<Plane> {
     let Some(c) = section else { return s.section };
     let unit = [Vec3::X, Vec3::Y, Vec3::Z].get(c.axis).copied()?;
-    let sign = if unit.dot(toward) < 0.0 { -1.0 } else { 1.0 };
-    let mut middle = Aabb3::EMPTY;
-    for n in s.model.nodes().values() {
-        middle.add(Vec3::from(n.xyz));
-    }
-    if middle.is_empty() {
-        middle = *bounds;
-    }
-    let along = c.at.map(|x| length_si(s, x)).unwrap_or_else(|| middle.center().dot(unit));
-    let origin = middle.center() + unit * (along - middle.center().dot(unit));
-    Plane::new(if origin.is_finite() { origin } else { unit * along }, unit * sign)
+    axis_section(section_bounds(display), unit, c.at.map(|x| length_si(s, x)), unit.dot(toward) < 0.0)
+}
+
+pub(crate) fn section_bounds(display: &DisplayMesh) -> Aabb3 {
+    if display.mesh_bounds.is_empty() { Show::DEFAULT.extent(display) } else { display.mesh_bounds }
+}
+
+pub(crate) fn axis_section(bounds: Aabb3, axis: Vec3, at: Option<f64>, flip: bool) -> Option<Plane> {
+    let centre = if bounds.is_empty() { Vec3::ZERO } else { bounds.center() };
+    let middle = centre.dot(axis);
+    Plane::new(centre + axis * (at.unwrap_or(middle) - middle), if flip { -axis } else { axis })
 }
 
 /// The model's display data with the open design's bodies and the imported surfaces.
@@ -504,6 +513,7 @@ fn display_parts(s: &Session) -> (DisplayMesh, Vec<String>, Vec<String>) {
     for surface in s.surfaces.iter().filter(|x| s.shows(fieldcraft_io::ItemKind::Surface, &x.name)) {
         let positions: Vec<[f64; 3]> = surface.mesh.positions.iter().map(|p| crate::units::geometry_point(*p)).collect();
         d.add_surface(&positions, &surface.mesh.triangles, &surface.mesh.tri_face);
+        bodies.push(surface.name.clone());
     }
     let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
     (d.meshed, d.colors) = body_context(s, &names);
@@ -564,6 +574,8 @@ struct Picture {
     scene: Scene,
     drawn: DisplayMesh,
     bounds: Aabb3,
+    extent: Aabb3,
+    framing_bounds: Aabb3,
     shown: Shown,
     glyphs: Glyphs,
     colors: GlyphColors,
@@ -578,7 +590,7 @@ impl Picture {
     /// own; notes the definitions drawn with a sample. Returns the box around them.
     fn symbols(&mut self, unit: f64, into: &mut Scene) -> Aabb3 {
         let drawn = &self.drawn;
-        let view = GlyphView { show: GlyphShow::ALL, colors: &self.colors, unit, highlight: None };
+        let view = GlyphView { show: Show::DEFAULT.glyphs(), colors: &self.colors, unit, extent: self.extent, highlight: None };
         let d = self.glyphs.draw(|label| drawn.node_position(label), &view, into);
         self.shown.sampled = d.notes;
         d.bounds
@@ -628,6 +640,8 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         return Picture {
             scene,
             bounds: drawn.bounds,
+            extent: Show::DEFAULT.extent(&drawn),
+            framing_bounds: Show::DEFAULT.extent(&drawn),
             shown,
             drawn,
             glyphs: Glyphs::default(),
@@ -637,12 +651,14 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         };
     }
     let (base, failed, bodies) = display_parts(s);
-    let plane = section_plane(s, section, &base.bounds, toward);
+    let extent = Show::DEFAULT.extent(&base);
+    let plane = section_plane(s, section, &base, toward);
     let mut shown = Shown { failed, ..Shown::default() };
     // A result with nothing to draw (a grid solve's result on a hidden body) leaves the model.
     let plot = s.results_view.as_ref().and_then(|v| s.latest_result(&v.step).map(|(r, _)| (v, r))).filter(|(_, r)| r.drawn_in(s));
     // Over a results plot, the symbols of what its step used.
-    let glyphs = plot.map_or_else(|| s.glyphs(), |(v, _)| s.step_glyphs(&v.step));
+    let glyphs = s.glyphs(&base, plot.map(|(v, _)| v.step.as_str()));
+    let anchors = |display, extent| glyphs.anchor_bounds(display, Show::DEFAULT.glyphs(), extent);
     let Some((view, result)) = plot else {
         let mut scene = model_scene(s, &base, p);
         mark(&mut scene, &base, &marked(s), p.marked);
@@ -655,12 +671,14 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             draw_geometry_marks(&mut scene, &base, &drawn, marks, base.tris.is_empty(), p.marked);
         }
         let bounds = base.bounds;
+        let mut framing_bounds = extent;
+        framing_bounds.union(anchors(&base, extent));
         if let Some(plane) = &plane {
             cut_scene(&mut scene, s, &base, Show::DEFAULT, plane, None, p);
         }
         let shows = |n: &str| s.shows(fieldcraft_io::ItemKind::Datum, n);
-        let datums = fieldcraft_render::glyphs::datums(&s.model, &base.bounds, &shows, None, &p.glyphs, &mut scene);
-        return Picture { scene, drawn: base, bounds, shown, glyphs, colors: p.glyphs, datums, bodies };
+        let datums = fieldcraft_render::glyphs::datums(&s.model, &extent, &shows, None, &p.glyphs, &mut scene);
+        return Picture { scene, drawn: base, bounds, extent, framing_bounds, shown, glyphs, colors: p.glyphs, datums, bodies };
     };
     shown.step = Some(view.step.clone());
     let colors = p.glyphs.over_results(p.background.1);
@@ -668,6 +686,8 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         // The part as it is, with the flow drawn through and around it.
         let mut scene = model_scene(s, &base, p);
         let mut bounds = base.bounds;
+        let mut framing_bounds = extent;
+        framing_bounds.union(anchors(&base, extent));
         let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
         if let Ok(fp) = crate::flow::plot_with_surfaces(view, result, &s.traced, s, &base, &names) {
             if let Some(c) = &fp.contour {
@@ -676,8 +696,9 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             }
             crate::flow::draw(&fp, &mut scene, &crate::flow::FlowColors { stops: &p.contour, over: p.contour_over, plain: p.streamline });
             bounds.union(fp.bounds());
+            framing_bounds.union(fp.bounds());
         }
-        return Picture { scene, drawn: base, bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies };
+        return Picture { scene, drawn: base, bounds, extent, framing_bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies };
     }
     // A grid solve's result is drawn on the surface it was sampled on, not on the model's mesh.
     let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
@@ -686,7 +707,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     let pick = view.pick();
     let nodes = result.nodes();
     let u = displacements(result, pick).unwrap_or(&[]);
-    let scale = if !view.deformed { 0.0 } else { shown_scale(view, result, pick, base.bounds.diagonal(), s.units()) };
+    let scale = if !view.deformed { 0.0 } else { shown_scale(view, result, pick, Show::DEFAULT.extent(base).diagonal(), s.units()) };
     shown.scale = scale;
     let factor = scale * deformation_unit(result, s.units());
     let mut drawn = base.displaced(|label| {
@@ -750,7 +771,10 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     }
     let mut bounds = base.bounds;
     bounds.union(drawn.bounds);
-    Picture { scene, drawn, bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies }
+    let extent = Show::DEFAULT.extent(&drawn);
+    let mut framing_bounds = extent;
+    framing_bounds.union(anchors(&drawn, extent));
+    Picture { scene, drawn, bounds, extent, framing_bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies }
 }
 
 /// The scene of the session (the model, or the results view's plot) with the setup's symbols
@@ -758,11 +782,11 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
 pub fn scene(s: &Session, p: &Palette) -> (Scene, Aabb3, Shown) {
     let mut pic = picture(s, p, None, Vec3::Z);
     let mut symbols = Scene::default();
-    let b = pic.symbols(pic.glyphs.model_unit(), &mut symbols);
+    let b = pic.symbols(f64::NAN, &mut symbols);
     let mut scene = pic.scene;
     scene.append(symbols);
-    pic.bounds.union(b);
-    (scene, pic.bounds, pic.shown)
+    pic.framing_bounds.union(b);
+    (scene, pic.framing_bounds, pic.shown)
 }
 
 /// A camera orientation from JSON, `{"yaw": …, "pitch": …, "distance"?: …}`: degrees, and the
@@ -821,7 +845,7 @@ impl Target {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Aim {
     pub at: Orientation,
-    /// `None` keeps the camera's target (the app's `ui.camera`); a picture of its own aims at
+    /// `None` keeps the camera's target; a picture of its own aims at
     /// [`Target::MODEL`].
     pub target: Option<Target>,
     /// Without a distance: the target's bodies fill the frame from this direction. Otherwise the
@@ -1001,56 +1025,61 @@ fn centre_of_mass<'a>(tris: impl Iterator<Item = &'a [Vec3; 3]>) -> Option<Vec3>
     c.is_finite().then_some(c)
 }
 
-impl Picture {
-    /// The point `target` names, and the box around what it frames: the bodies it names, or
-    /// everything drawn.
-    fn aim_point(&self, target: &Target) -> Result<(Vec3, Aabb3)> {
-        let surfaces: Vec<&[Vec3; 3]> = match target.bodies() {
-            Some(names) => {
-                let mut picked = Vec::new();
-                for n in names {
-                    let i = self.bodies.iter().position(|b| b == n).ok_or_else(|| {
-                        EngineError::Params(format!(
-                            "camera: no body `{}` is drawn (drawn: {})",
-                            n.chars().take(80).collect::<String>(),
-                            if self.bodies.is_empty() { "none".into() } else { self.bodies.join(", ") }
-                        ))
-                    })?;
-                    picked.push(u32::try_from(i).unwrap_or(u32::MAX));
-                }
-                self.drawn.surface_tris.iter().filter(|t| picked.contains(&t.body)).map(|t| &t.p).collect()
-            }
-            // What is drawn: the elements' faces over the geometry's.
-            None if !self.drawn.tris.is_empty() => self.drawn.tris.iter().map(|t| &t.p).collect(),
-            None => self.drawn.surface_tris.iter().map(|t| &t.p).collect(),
-        };
-        let mut b = Aabb3::EMPTY;
-        for p in surfaces.iter().flat_map(|t| t.iter()) {
-            b.add(*p);
+/// The point and box of the named bodies' surfaces.
+fn named_target<'a>(target: &Target, names: &[&str], surfaces: impl Iterator<Item = (usize, &'a [Vec3; 3])>, extent: Aabb3) -> Result<(Vec3, Aabb3)> {
+    let mut picked = Vec::new();
+    for name in target.bodies().unwrap_or_default() {
+        let i = names.iter().position(|&b| b == name.as_str()).ok_or_else(|| {
+            EngineError::Params(format!(
+                "camera: no body `{}` is drawn (drawn: {})",
+                name.chars().take(80).collect::<String>(),
+                if names.is_empty() { "none".into() } else { names.join(", ") }
+            ))
+        })?;
+        picked.push(i);
+    }
+    let mut bounds = Aabb3::EMPTY;
+    let surfaces = surfaces.filter(|(body, _)| picked.contains(body)).map(|(_, p)| p).inspect(|tri| {
+        for &p in *tri {
+            bounds.add(p);
         }
-        let framed = if target.bodies().is_some() { b } else { self.bounds };
-        let whole = if b.is_empty() { self.bounds } else { b };
-        let point = match target {
-            Target::Point(p) => *p,
-            Target::Bbox(_) => whole.center(),
-            Target::Mass(_) => centre_of_mass(surfaces.into_iter()).unwrap_or_else(|| whole.center()),
-        };
-        Ok((point, framed))
+    });
+    let mass = if matches!(target, Target::Mass(_)) {
+        centre_of_mass(surfaces)
+    } else {
+        surfaces.for_each(drop);
+        None
+    };
+    let centre = if bounds.is_empty() { extent.center() } else { bounds.center() };
+    Ok((mass.unwrap_or(centre), bounds))
+}
+
+fn model_target(target: &Target, display: &DisplayMesh, show: Show, extent: Aabb3) -> Vec3 {
+    match target {
+        Target::Point(p) => *p,
+        Target::Bbox(_) => extent.center(),
+        Target::Mass(_) => {
+            let centre = if show.mesh && !display.tris.is_empty() {
+                centre_of_mass(display.tris.iter().map(|t| &t.p))
+            } else if show.geometry {
+                centre_of_mass(display.surface_tris.iter().map(|t| &t.p))
+            } else {
+                None
+            };
+            centre.unwrap_or_else(|| extent.center())
+        }
     }
 }
 
-/// `cam` aimed as `aim` says with the picture `pic` and a view `aspect` wide per unit of height:
-/// turned, its field of view set, then (with a target) moved to look at it from `aim`'s distance,
-/// from the distance that fits the target's bodies (`fit`), or from the distance at which the
-/// sphere about the target through the farthest corner of everything drawn fits the view.
-fn aimed(pic: &Picture, aim: &Aim, cam: Camera, aspect: f64) -> Result<Camera> {
-    let mut cam = aimed_upright(pic, aim, cam, aspect)?;
+/// Turn the camera and, with a target, set its pivot and distance.
+fn aimed(aim: &Aim, cam: Camera, aspect: f64, bounds: Aabb3, resolve: impl FnOnce(&Target) -> Result<(Vec3, Aabb3)>) -> Result<Camera> {
+    let mut cam = aimed_upright(aim, cam, aspect, bounds, resolve)?;
     // Turning to an orientation stands the view upright; the roll comes last.
     cam.roll = aim.roll.to_radians();
     Ok(cam)
 }
 
-fn aimed_upright(pic: &Picture, aim: &Aim, mut cam: Camera, aspect: f64) -> Result<Camera> {
+fn aimed_upright(aim: &Aim, mut cam: Camera, aspect: f64, bounds: Aabb3, resolve: impl FnOnce(&Target) -> Result<(Vec3, Aabb3)>) -> Result<Camera> {
     cam.orient(&Orientation { distance: None, ..aim.at });
     if let Some(f) = aim.fov {
         cam.fov = f.to_radians();
@@ -1065,7 +1094,7 @@ fn aimed_upright(pic: &Picture, aim: &Aim, mut cam: Camera, aspect: f64) -> Resu
         cam.orient(&aim.at);
         return Ok(cam);
     };
-    let (point, framed) = pic.aim_point(target)?;
+    let (point, framed) = resolve(target)?;
     if !point.is_finite() {
         return Ok(cam);
     }
@@ -1076,10 +1105,10 @@ fn aimed_upright(pic: &Picture, aim: &Aim, mut cam: Camera, aspect: f64) -> Resu
         // Fitted in the rolled frame, so a rolled picture keeps the bodies in it.
         cam.roll = aim.roll.to_radians();
         cam.fit_about(&framed, aspect);
-    } else if !pic.bounds.is_empty() {
+    } else if !bounds.is_empty() {
         let aspect = if aspect.is_finite() && aspect > fieldcraft_render::ASPECT_RANGE.0 { aspect } else { 1.0 };
-        let radius = pic.bounds.corners().iter().map(|c| c.dist(point)).fold(fieldcraft_render::MIN_SIZE, f64::max)
-            / (1.0 - 2.0 * fieldcraft_render::FIT_MARGIN);
+        let radius =
+            bounds.corners().iter().map(|c| c.dist(point)).fold(fieldcraft_render::MIN_SIZE, f64::max) / (1.0 - 2.0 * fieldcraft_render::FIT_MARGIN);
         // The half height the sphere needs, then the distance that shows it.
         let half = radius / aspect.min(1.0);
         let d = if cam.fov > 0.0 {
@@ -1095,12 +1124,79 @@ fn aimed_upright(pic: &Picture, aim: &Aim, mut cam: Camera, aspect: f64) -> Resu
     Ok(cam)
 }
 
-/// The app's camera `cam` aimed as `aim` says at the session `s` drawn in a view `aspect` wide
-/// per unit of height (the control channel's `ui.camera`); `cam` as it is but turned when `aim`
-/// has no target.
-pub fn aim(s: &Session, aim: &Aim, cam: Camera, aspect: f64) -> Result<Camera> {
-    let pic = picture(s, &Palette::LIGHT, None, cam.back());
-    aimed(&pic, &aim_si(s, aim), cam, aspect)
+/// Aim a camera using the session's headless display.
+pub fn aim(s: &Session, request: &Aim, cam: Camera, aspect: f64) -> Result<Camera> {
+    picture(s, &Palette::LIGHT, None, cam.back()).aim(&aim_si(s, request), cam, aspect)
+}
+
+impl Picture {
+    fn aim(&self, aim: &Aim, cam: Camera, aspect: f64) -> Result<Camera> {
+        aimed(aim, cam, aspect, self.framing_bounds, |target| {
+            if target.bodies().is_some() {
+                let names: Vec<&str> = self.bodies.iter().map(String::as_str).collect();
+                return named_target(target, &names, self.drawn.surface_tris.iter().map(|t| (t.body as usize, &t.p)), self.extent);
+            }
+            Ok((model_target(target, &self.drawn, Show::DEFAULT, self.extent), self.framing_bounds))
+        })
+    }
+}
+
+impl Aim {
+    /// Whether the distance depends on the extent of the whole display.
+    pub fn needs_framing(&self) -> bool {
+        self.fit_box.is_none() && self.at.distance.is_none() && self.target.as_ref().is_some_and(|target| !self.fit || target.bodies().is_none())
+    }
+
+    /// Whether resolving the pivot needs geometry.
+    pub fn needs_display(&self) -> bool {
+        self.fit_box.is_none() && matches!(self.target, Some(Target::Mass(_) | Target::Bbox(_)))
+    }
+}
+
+/// Geometry displayed in a viewport, with its names and optional sampled results.
+pub struct CameraDisplay<'a> {
+    pub drawn: &'a DisplayMesh,
+    pub base: &'a DisplayMesh,
+    pub show: Show,
+    pub bodies: &'a [&'a str],
+    pub grid: Option<&'a crate::results::GridResult>,
+}
+
+/// Aim a viewport camera using its current display and framing bounds.
+pub fn aim_in_view(s: &Session, request: &Aim, cam: Camera, aspect: f64, display: Option<CameraDisplay<'_>>, bounds: Aabb3) -> Result<Camera> {
+    let aim = aim_si(s, request);
+    aimed(&aim, cam, aspect, bounds, |target| {
+        if let Target::Point(p) = target {
+            return Ok((*p, bounds));
+        }
+        let Some(d) = display else {
+            // Imported results own their display in the external renderer.
+            if target.bodies().is_some() {
+                return named_target(target, &[], std::iter::empty(), bounds);
+            }
+            let pic = picture(s, &Palette::LIGHT, None, cam.back());
+            return Ok((model_target(target, &pic.drawn, Show::DEFAULT, pic.extent), bounds));
+        };
+        let extent = d.show.extent(d.drawn);
+        if target.bodies().is_some() {
+            let places: Vec<_> = d.grid.into_iter().flat_map(|g| &g.bodies).map(|name| d.bodies.iter().position(|&b| b == name.as_str())).collect();
+            let sampled = d.grid.into_iter().flat_map(|grid| {
+                let places = &places;
+                d.drawn.tris.iter().filter_map(move |t| {
+                    let body = grid.face_of(t.nodes[0])?.body;
+                    Some((places.get(body).copied().flatten()?, &t.p))
+                })
+            });
+            // CAD remains the named surface of ordinary mesh results. Grid results instead
+            // supply sampled triangles at the current animation pose.
+            let cad = d.base.surface_tris.iter().filter_map(|t| {
+                let body = t.body as usize;
+                (!places.contains(&Some(body))).then_some((body, &t.p))
+            });
+            return named_target(target, d.bodies, cad.chain(sampled), extent);
+        }
+        Ok((model_target(target, d.drawn, d.show, extent), bounds))
+    })
 }
 
 /// A picture ready to draw: the scene (with its background and clipping radius), the setup's
@@ -1128,9 +1224,9 @@ pub fn frame(s: &Session, at: &Orientation, w: usize, h: usize, p: &Palette, sec
     // Framed on the model, then again with its symbols at that camera's size, which reach a
     // little beyond it.
     cam.orient(&Orientation { distance: None, ..*at });
-    cam.fit_in(&pic.bounds, aspect, fieldcraft_render::FULL_VIEW);
+    cam.fit_in(&pic.framing_bounds, aspect, fieldcraft_render::FULL_VIEW);
     let mut symbols = Scene::default();
-    let mut framed = pic.bounds;
+    let mut framed = pic.framing_bounds;
     framed.union(pic.symbols(unit(&cam), &mut symbols));
     cam.fit_in(&framed, aspect, fieldcraft_render::FULL_VIEW);
     cam.orient(at);
@@ -1153,7 +1249,7 @@ pub fn frame_at(s: &Session, aim: &Aim, w: usize, h: usize, p: &Palette, section
     let mut cam = Camera::default();
     cam.orient(&aim.at);
     let mut pic = picture(s, p, section, cam.back());
-    let cam = aimed(&pic, &aim, Camera { fov: 0.0, ..cam }, w as f64 / h.max(1) as f64)?;
+    let cam = pic.aim(&aim, Camera { fov: 0.0, ..cam }, w as f64 / h.max(1) as f64)?;
     let mut symbols = Scene::default();
     let mut bounds = pic.bounds;
     bounds.union(pic.symbols(glyphs::unit_for(&cam, h as f64, glyphs::DEFAULT_SIZE, 1.0).unwrap_or(f64::NAN), &mut symbols));
@@ -1259,6 +1355,107 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn snapshots_frame_legacy_planar_elements_without_orphan_nodes() {
+        let mut s = Session::default();
+        for (label, xyz) in [(1, [0., 0., 0.]), (2, [10., 0., 0.]), (3, [0., 10., 0.])] {
+            s.model.set_node(label, xyz).unwrap();
+        }
+        s.model.set_element(1, fieldcraft_model::ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        s.model.add_load("Weight", fieldcraft_model::Load::Gravity { acceleration: [0., 0., -9.81], set: None }).unwrap();
+        s.model.add_set("Plate", fieldcraft_model::Set { elements: vec![1], ..Default::default() }).unwrap();
+        s.model.add_load("Body", fieldcraft_model::Load::BodyForce { set: "Plate".into(), vector: [1., 0., 0.] }).unwrap();
+        s.model.add_datum("Axis", fieldcraft_model::Datum::Axis { point: [0.; 3], direction: [0., 1., 0.] }).unwrap();
+        let at = Orientation::of(StandardView::Iso);
+        let aim = camera(&json!({"yaw": 45, "pitch": 30, "fit": true})).unwrap();
+        let default_frame = |s: &Session| frame(s, &at, 320, 200, &Palette::LIGHT, None);
+        let aimed_frame = |s: &Session| frame_at(s, &aim, 320, 200, &Palette::LIGHT, None).unwrap();
+        let clean = default_frame(&s);
+        let clean_aimed = aimed_frame(&s);
+        let explicit = camera(&json!({"yaw": 45, "pitch": 30, "target": {"center_of": "bbox"}, "fit": true})).unwrap();
+        let direct = |s: &Session| super::aim(s, &explicit, Camera::default(), 1.6).unwrap();
+        let clean_direct = direct(&s);
+        let clean_symbols = super::scene(&s, &Palette::LIGHT).0.lines;
+        let clean_unit = s.glyphs(&display(&s).0, None).model_unit();
+        // Older planar meshes could save the triangulator's super-triangle as unused nodes.
+        for (label, xyz) in [(4, [-195., -95., 0.]), (5, [205., -95., 0.]), (6, [5., 205., 0.])] {
+            s.model.set_node(label, xyz).unwrap();
+        }
+
+        for (clean, legacy) in [(clean, default_frame(&s)), (clean_aimed, aimed_frame(&s))] {
+            assert_eq!(legacy.cam.target, clean.cam.target);
+            assert_eq!(legacy.cam.distance, clean.cam.distance);
+            assert!(legacy.scene.radius > clean.scene.radius);
+            assert_eq!(legacy.symbols.lines, clean.symbols.lines);
+            assert_eq!(legacy.scene.lines, clean.scene.lines);
+        }
+        let legacy_direct = direct(&s);
+        assert_eq!((legacy_direct.target, legacy_direct.distance), (clean_direct.target, clean_direct.distance));
+        assert_eq!(super::scene(&s, &Palette::LIGHT).0.lines, clean_symbols);
+        assert_eq!(s.glyphs(&display(&s).0, None).model_unit(), clean_unit);
+        let plane = section_plane(&s, Some(Section { axis: 1, at: None }), &display(&s).0, Vec3::Y).unwrap();
+        assert_eq!(plane.origin.y, 5.0);
+        s.execute("view.section", &json!({"plane": "y"})).unwrap();
+        assert_eq!(s.section.unwrap().origin, plane.origin);
+        assert_eq!(s.model.nodes().len(), 6);
+    }
+
+    #[test]
+    fn aimed_snapshots_frame_a_standalone_nodal_load() {
+        use fieldcraft_model::{ElementKind, Load, Set, Target as ModelTarget};
+
+        let mut s = Session::default();
+        for (label, xyz) in [(1, [0., 0., 0.]), (2, [10., 0., 0.]), (3, [0., 10., 0.]), (4, [200., 0., 0.])] {
+            s.model.set_node(label, xyz).unwrap();
+        }
+        s.model.set_element(1, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        s.model.add_set("Tip", Set { nodes: vec![4], ..Set::default() }).unwrap();
+        let aimed = |s: &Session, aim: &Aim| frame_at(s, aim, 320, 200, &Palette::LIGHT, None).unwrap();
+        let explicit = camera(&json!({"yaw": 45, "pitch": 30, "distance": 20})).unwrap();
+        let before = aimed(&s, &explicit).cam;
+        let bbox = camera(&json!({"yaw": 45, "pitch": 30, "target": {"center_of": "bbox"}, "distance": 20})).unwrap();
+        let bbox_before = aimed(&s, &bbox).cam;
+        assert_eq!(bbox_before.target, Vec3::new(5., 5., 0.));
+        s.model
+            .add_load("Push", Load::Force { target: ModelTarget::Set("Tip".into()), vector: [0., 0., -1.], distribution: Default::default() })
+            .unwrap();
+
+        let after = aimed(&s, &explicit).cam;
+        assert_eq!(after.target, before.target);
+        assert_eq!(after.distance, before.distance);
+        let bbox_after = aimed(&s, &bbox).cam;
+        assert_eq!((bbox_after.target, bbox_after.distance), (bbox_before.target, bbox_before.distance));
+        for (target, expected) in [(Value::Null, before.target), (json!({"center_of": "bbox"}), bbox_before.target)] {
+            for fit in [false, true] {
+                let aim = camera(&json!({"yaw": 45, "pitch": 30, "fit": fit, "target": target})).unwrap();
+                let f = aimed(&s, &aim);
+                assert_eq!(f.cam.target, expected);
+                let anchor = Vec3::new(200., 0., 0.);
+                assert!(f.symbols.on_top.iter().any(|line| line.a == anchor || line.b == anchor));
+                let projector = fieldcraft_render::pick::Projector::new(&f.cam, 320., 200., f.scene.radius);
+                let [x, y, z] = projector.screen(anchor).unwrap();
+                assert!((0. ..320.).contains(&x) && (0. ..200.).contains(&y) && (0. ..=1.).contains(&z), "{x}, {y}, {z}");
+            }
+        }
+    }
+
+    #[test]
+    fn solved_fit_uses_the_deformed_extent_without_unused_nodes() {
+        let mut s = Session::default();
+        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.execute("solve.static", &json!({})).unwrap();
+        s.execute("results.deformed", &json!({"step": "Load", "show": true, "scale": "auto"})).unwrap();
+        let request = camera(&json!({"yaw": 45, "pitch": 30, "target": {"center_of": "bbox"}, "fit": true})).unwrap();
+        let fitted = |s: &Session| aim(s, &request, Camera::default(), 1.6).unwrap();
+        let clean = fitted(&s);
+        s.model.set_node(s.model.nodes().last_key_value().unwrap().0 + 1, [200., -100., 0.]).unwrap();
+        let legacy = fitted(&s);
+        assert_eq!((legacy.target, legacy.distance), (clean.target, clean.distance));
+        assert_eq!(picture(&s, &Palette::LIGHT, None, Vec3::Z).shown.step.as_deref(), Some("Load"));
+        s.execute("results.deformed", &json!({"step": "Load", "show": false})).unwrap();
+        assert_ne!(fitted(&s).target, clean.target);
+    }
 
     #[test]
     fn external_contour_range_tracks_the_series_and_component_across_pictures() {
@@ -1425,13 +1622,13 @@ mod tests {
         // An L: a long box and a short one on top of its end.
         let s = boxes(&[([0.0, 0.0, 0.0], [90.0, 10.0, 10.0]), ([0.0, 0.0, 10.0], [10.0, 10.0, 40.0])]);
         let pic = picture(&s, &Palette::LIGHT, None, Vec3::Z);
-        let (mass, _) = pic.aim_point(&Target::MODEL).unwrap();
+        let mass = model_target(&Target::MODEL, &pic.drawn, Show::DEFAULT, pic.extent);
         // Volumes 9000 and 3000: x = (45·9000 + 5·3000)/12000 = 35, z = (5·9000 + 25·3000)/12000 = 10.
         // (The scene is in metres.)
         assert!(mass.dist(Vec3::new(0.035, 0.005, 0.010)) < 1e-12, "{mass:?}");
-        let (bbox, _) = pic.aim_point(&Target::Bbox(None)).unwrap();
+        let bbox = model_target(&Target::Bbox(None), &pic.drawn, Show::DEFAULT, pic.extent);
         assert!(bbox.dist(Vec3::new(0.045, 0.005, 0.020)) < 1e-12, "{bbox:?}");
-        let (point, _) = pic.aim_point(&Target::Point(Vec3::new(1.0, 2.0, 3.0))).unwrap();
+        let point = model_target(&Target::Point(Vec3::new(1.0, 2.0, 3.0)), &pic.drawn, Show::DEFAULT, pic.extent);
         assert_eq!(point, Vec3::new(1.0, 2.0, 3.0));
         // An open surface (one face of a box) has its centre of area.
         let face = [[Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0)], [Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0), Vec3::Y]];
@@ -1615,6 +1812,31 @@ mod tests {
         s.execute("view.section", &json!({"off": true})).unwrap();
         let again: f64 = super::scene(&s, &Palette::LIGHT).0.tris.iter().map(area).sum();
         assert!((again - whole).abs() <= 1e-12 * whole);
+    }
+
+    #[test]
+    fn default_sections_use_the_mesh_with_distant_context_geometry() {
+        use fieldcraft_geometry::{SurfaceMesh, tagged_mesh::TaggedSurface};
+
+        let mut s = boxes(&[([0., 0., 0.], [1000., 1000., 1000.])]);
+        s.surfaces.push(std::sync::Arc::new(TaggedSurface {
+            name: "Context".into(),
+            file: String::new(),
+            mesh: SurfaceMesh {
+                positions: vec![[10000., 0., 0.], [11000., 0., 0.], [10000., 1000., 0.]],
+                triangles: vec![[0, 1, 2]],
+                tri_face: vec![0],
+                ..Default::default()
+            },
+            faces: 1,
+            original: None,
+        }));
+        let (d, _) = display(&s);
+        assert!(Show::DEFAULT.extent(&d).center().x > 1.0);
+        let plane = section_plane(&s, Some(Section { axis: 0, at: None }), &d, Vec3::X).unwrap();
+        assert_eq!(plane.origin.x, 0.5);
+        s.execute("view.section", &json!({"plane": "x"})).unwrap();
+        assert_eq!(s.section.unwrap().origin, plane.origin);
     }
 
     /// Over a contour plot the cap carries the field in the legend's colours, not the elements'.
