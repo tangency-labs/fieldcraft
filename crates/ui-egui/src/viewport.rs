@@ -232,7 +232,10 @@ pub(crate) fn beside_card(app: &ModelApp, rect: Rect) -> Rect {
         let inner = rect.intersect(host);
         content = Rect::from_min_max(
             pos2(inner.left() + if inner.left() > rect.left() { gap } else { 0.0 }, inner.top() + if inner.top() > rect.top() { gap } else { 0.0 }),
-            pos2(inner.right() - if inner.right() < rect.right() { gap } else { 0.0 }, inner.bottom() - if inner.bottom() < rect.bottom() { gap } else { 0.0 }),
+            pos2(
+                inner.right() - if inner.right() < rect.right() { gap } else { 0.0 },
+                inner.bottom() - if inner.bottom() < rect.bottom() { gap } else { 0.0 },
+            ),
         );
         if !content.is_positive() {
             content = inner;
