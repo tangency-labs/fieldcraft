@@ -2206,6 +2206,7 @@ dependencies = [
  "fieldcraft-gpu",
  "fieldcraft-io",
  "fieldcraft-lbm-gpu",
+ "fieldcraft-mcp",
  "fieldcraft-mesh-gpu",
  "fieldcraft-ui-egui",
  "fieldcraft-update",

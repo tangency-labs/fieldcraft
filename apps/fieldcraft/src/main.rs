@@ -11,6 +11,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 // Unsafe code is denied (Cargo.toml): only the Windows exception filter allows it (native_crash.rs).
 
+mod agent_tools;
 mod control_server;
 #[cfg(windows)]
 mod native_crash;

@@ -29,7 +29,7 @@ const MAX_CONNECTIONS: usize = 16;
 /// Lines that are not JSON before the connection is closed, so garbage cannot loop forever.
 const MAX_BAD_LINES: usize = 8;
 /// How long a request waits for the UI thread.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 
@@ -143,6 +143,21 @@ fn read_line(r: &mut impl BufRead, max: usize) -> std::io::Result<Option<Vec<u8>
     }
 }
 
+/// Hand one request to the window and wait for its reply: at most `timeout` for the window to
+/// take it, then however long the job it started runs (the job always answers, even when
+/// cancelled). `None` when the window is gone. Never call it on the window's thread.
+pub fn request(tx: &Sender<ControlRequest>, ctx: &egui::Context, method: String, params: Value, timeout: Duration) -> Option<Value> {
+    // The reply's channel is this thread's: it waits on it, the window only sends.
+    let (rtx, rrx) = channel();
+    tx.send(ControlRequest::new(method, params, rtx)).ok()?;
+    ctx.request_repaint();
+    let r = rrx.recv_timeout(timeout).unwrap_or_else(|_| json!({"ok": false, "error": "timeout"}));
+    if r.get(fieldcraft_ui_egui::control::PENDING).is_none() {
+        return Some(r);
+    }
+    Some(rrx.recv().unwrap_or_else(|_| json!({"ok": false, "error": "the job ended without a reply"})))
+}
+
 fn serve(stream: TcpStream, tx: Sender<ControlRequest>, ctx: egui::Context, timeout: Duration) {
     let Ok(read) = stream.try_clone() else { return };
     let mut out = stream;
@@ -165,19 +180,7 @@ fn serve(stream: TcpStream, tx: Sender<ControlRequest>, ctx: egui::Context, time
                 let id = msg.get("id").cloned().unwrap_or(Value::Null);
                 let method = msg.get("method").and_then(Value::as_str).unwrap_or("").to_string();
                 let params = msg.get("params").cloned().unwrap_or(json!({}));
-                // The reply's channel is this thread's: it waits on it, the window only sends.
-                let (rtx, rrx) = channel();
-                let req = ControlRequest::new(method, params, rtx);
-                if tx.send(req).is_err() {
-                    break;
-                }
-                ctx.request_repaint();
-                let mut r = rrx.recv_timeout(timeout).unwrap_or_else(|_| json!({"ok": false, "error": "timeout"}));
-                // A request waiting for a job (a solve, a mesher): its reply comes when the job
-                // ends, however long it runs; the job always answers, even when cancelled.
-                if r.get(fieldcraft_ui_egui::control::PENDING).is_some() {
-                    r = rrx.recv().unwrap_or_else(|_| json!({"ok": false, "error": "the job ended without a reply"}));
-                }
+                let Some(mut r) = request(&tx, &ctx, method, params, timeout) else { break };
                 if let Some(o) = r.as_object_mut() {
                     o.insert("id".into(), id);
                 }
