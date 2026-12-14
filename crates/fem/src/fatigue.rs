@@ -218,15 +218,15 @@ pub fn life(f: &Fatigue, amplitude: f64) -> Life {
         return Life { cycles: MIN_LIFE, static_failure: true, extrapolated: false };
     }
     let (cycles, extrapolated) = match &f.curve {
-        SnCurve::Basquin { coefficient, exponent } => (0.5 * (amplitude / coefficient).powf(1.0 / exponent), false),
+        SnCurve::Basquin { coefficient, exponent } => (0.5 * libm::pow(amplitude / coefficient, 1.0 / exponent), false),
         SnCurve::Table { points } => {
             // The segment holding the amplitude, else the end segment beyond it.
             let segments: Vec<_> = points.windows(2).filter_map(|w| if let [a, b] = w { Some((*a, *b)) } else { None }).collect();
             let inside = segments.iter().find(|(a, b)| amplitude <= a.amplitude && amplitude >= b.amplitude);
             let pick = inside.or_else(|| if points.first().is_some_and(|p| amplitude > p.amplitude) { segments.first() } else { segments.last() });
             let Some((a, b)) = pick else { return infinite };
-            let slope = (b.cycles / a.cycles).ln() / (b.amplitude / a.amplitude).ln();
-            (a.cycles * (amplitude / a.amplitude).powf(slope), inside.is_none())
+            let slope = libm::log(b.cycles / a.cycles) / libm::log(b.amplitude / a.amplitude);
+            (a.cycles * libm::pow(amplitude / a.amplitude, slope), inside.is_none())
         }
     };
     if !(cycles > MIN_LIFE) {
@@ -330,7 +330,7 @@ impl Point {
     /// log₁₀ of the life for display: a static failure is shown at the shortest life,
     /// [`MIN_LIFE`], and an infinite life stays infinite.
     pub fn log10_life(&self) -> f64 {
-        self.life.max(MIN_LIFE).log10()
+        libm::log10(self.life.max(MIN_LIFE))
     }
 }
 
