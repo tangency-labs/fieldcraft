@@ -68,21 +68,27 @@ impl Cycle {
     }
 }
 
-/// The relative band around a tie of the two extreme principal stresses (pure shear) in which a
-/// state counts as tensile: the sign of a signed measure is that of the principal stress of
-/// largest magnitude, and where the two are nearly equal and opposite, rounding noise or a
-/// fraction of a per cent in a nodal stress would otherwise set it, and with it whether the mean
-/// is tensile. Tension is the conservative side for every correction here.
-pub const SIGN_TIE_BAND: f64 = 1e-3; // unit-factors: a relative tolerance on a sign tie, not a conversion
+/// The size of the tie band in units of the rounding error of the principal stresses: the
+/// principal stresses of [`fieldcraft_fem::principal`](crate::principal) come from a trace, a
+/// determinant and an arccosine of an `f64` tensor, each carrying a few units of
+/// [`f64::EPSILON`] of the largest stress magnitude, so two principal stresses that differ by
+/// no more than 16 of them (a safe margin over those few) are equal as far as the arithmetic
+/// can tell. The count is a bound on the arithmetic of `principal`, not a physical tolerance.
+pub const SIGN_TIE_ULPS: f64 = 16.0;
 
 /// The scalar stress `measure` takes of the stress `t` (xx, yy, zz, xy, xz, yz), signed. The sign
-/// is that of the principal stress of largest magnitude, except that a state whose largest
-/// tensile principal stress is within [`SIGN_TIE_BAND`] (0.1 %) of the largest compressive one in
-/// magnitude, or above it, counts as tensile (so pure shear does, and does not flip with noise).
-/// A state with no tensile principal stress is compressive.
+/// is that of the principal stress of largest magnitude. Where the largest tensile and the largest
+/// compressive principal stress cannot be told apart in magnitude, to within
+/// [`SIGN_TIE_ULPS`] rounding errors of the larger (exact pure shear, whose two principal stresses
+/// the arithmetic returns equal and opposite only to rounding), the state counts as tensile:
+/// tension is the conservative side for every correction here, and without it rounding noise
+/// would set the sign. A state with no tensile principal stress is compressive. A state that
+/// is genuinely, if slightly, compressive-dominant (beyond that band) reads compressive: the
+/// sign is discontinuous at the tie, as it is for any sign of a signed measure.
 pub fn measure(measure: StressMeasure, t: &[f64; 6]) -> f64 {
     let [hi, _, lo] = principal(t);
-    let tensile = hi.abs() >= lo.abs() || (hi > 0.0 && hi >= lo.abs() * (1.0 - SIGN_TIE_BAND));
+    let band = SIGN_TIE_ULPS * f64::EPSILON * hi.abs().max(lo.abs());
+    let tensile = hi.abs() >= lo.abs() || (hi > 0.0 && hi.abs() + band >= lo.abs());
     match measure {
         StressMeasure::SignedVonMises => {
             let v = von_mises(t);
@@ -655,13 +661,14 @@ mod tests {
         assert!(close(measure(StressMeasure::SignedVonMises, &biaxial), -von_mises(&biaxial), 1e-14));
     }
 
-    /// The sign of the signed measures near pure shear does not flip with noise: a shear of 200
-    /// with a normal stress of ±1e-6 (or 0) is tensile on both sides of the tie, so the damage
-    /// from zero load is the same on both (the life was 11.5 times longer for −1e-6 under
-    /// Goodman, and SWT gave none), and a state clearly compressive (σ_xx = −2 against τ = 200,
-    /// ratio 0.99) still is.
+    /// The sign of the signed measures at pure shear does not flip with rounding: a shear of 200
+    /// with a normal stress of a few rounding errors of it (±1e-13, ±5e-14) or none is tensile on
+    /// both sides of the tie, so the damage from zero load is the same on both (it was 11.5 times
+    /// longer for a compressive tie under Goodman, and SWT gave none); a state that is plainly
+    /// compressive-dominant (σ_xx = −2 against τ = 200) reads compressive, and so does one only
+    /// 1e-6 past the tie, which is a physical difference and not noise.
     #[test]
-    fn the_sign_of_a_signed_measure_is_stable_near_pure_shear() {
+    fn the_sign_of_a_signed_measure_is_stable_at_pure_shear() {
         let f = basquin(None);
         let stress = |sxx: f64| [sxx, 0.0, 0.0, 200.0, 0.0, 0.0];
         let from_zero = [Cycle { range: 1.0, mean: 0.5, count: 1.0 }];
@@ -673,11 +680,12 @@ mod tests {
             for c in [MeanStress::Goodman, MeanStress::Swt] {
                 let reference = damage(0.0, m, c);
                 assert!(reference.0 > 0.0 && reference.1 > 0.0, "{m:?} {c:?}: {reference:?}");
-                for sxx in [1e-6, -1e-6, -0.05, 0.05] {
+                for sxx in [1e-13, -1e-13, 5e-14, -5e-14] {
                     let got = damage(sxx, m, c);
-                    assert!(got.0 > 0.0 && close(got.1, reference.1, 1e-2), "{m:?} {c:?} {sxx}: {got:?} against {reference:?}");
+                    assert!(got.0 > 0.0 && close(got.1, reference.1, 1e-9), "{m:?} {c:?} {sxx}: {got:?} against {reference:?}");
                 }
-                assert!(damage(-2.0, m, c).0 < 0.0, "{m:?} {c:?}: past the band the state is compressive");
+                assert!(damage(-1e-6, m, c).0 < 0.0, "{m:?} {c:?}: 1e-6 past the tie is a different state");
+                assert!(damage(-2.0, m, c).0 < 0.0, "{m:?} {c:?}: plainly compressive");
             }
         }
         // An all-compressive state is compressive however close its two largest principal stresses.

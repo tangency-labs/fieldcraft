@@ -108,16 +108,19 @@ From the reference stress σ_ref at a node:
 - `max_abs_principal`: the principal stress of largest magnitude, with its sign (for brittle
   materials, and cracks that grow normal to the largest principal stress).
 
-**The sign rule.** A state counts as tensile when its largest tensile principal stress is at
-least 99.9 % of the largest compressive one in magnitude (`SIGN_TIE_BAND` = 10⁻³ in
-`crates/fem/src/fatigue.rs`), and so does any state whose largest-magnitude principal stress is
-tensile. Pure shear sits exactly on the tie, and a nodal stress never lands exactly there: with a
-strict comparison, rounding noise (1 µMPa in one component of a shear of 200 MPa) flipped the
-sign and moved a Goodman life by a factor of 11.5, and under SWT a node read as compressive from
-zero load has σ_max = 0 and no damage. Tension is the conservative side for every correction here.
-A state with no tensile principal stress is compressive however close its two largest are. The
-rule moves the discontinuity, it does not remove it: a node just outside the band (0.1 %
-compressive) still reads the opposite sign, so a contour near a tie can still show a step, and a
+**The sign rule.** The sign of a signed measure is that of the principal stress of largest
+magnitude. Where the largest tensile and the largest compressive principal stress cannot be told
+apart in magnitude, to within 16 rounding errors (`SIGN_TIE_ULPS` × the double precision epsilon,
+about 3.6·10⁻¹⁵ of the larger; `crates/fem/src/fatigue.rs`), the state counts as tensile. That
+is exact pure shear, whose principal stresses the arithmetic returns equal and opposite only to
+rounding. The band is a bound on the rounding of the principal stress calculation (a trace, a
+determinant and an arccosine, a few rounding errors each), not a physical tolerance. Without it
+rounding noise sets the sign: a Goodman life moved by a factor of 11.5, and under SWT a node read
+as compressive from zero load has σ_max = 0 and no damage. Tension is the conservative side for
+every correction here. A state with no tensile principal stress is compressive however close its
+two largest are. The rule does not remove the discontinuity: a node even slightly past the band
+(1 µMPa of compression on a shear of 200 MPa) reads the opposite sign, so a contour near a tie
+can show a step, and a
 shear-dominated region is read with that sign convention in mind. The sign is a
 convention that carries tension and compression into the mean stress: under proportional loading
 the measure of λ σ_ref is λ times the measure of σ_ref, so the node's stress history is m λ(t)
@@ -245,7 +248,7 @@ without any change to its results part, and follow an edit of the loading or the
 | Tabulated curve: exact at the points; at the geometric mean of two amplitudes the geometric mean of their lives; extended end segments | log-log interpolation | exact to 10⁻¹² | 10⁻¹² | `a_table_interpolates_on_log_log_axes` |
 | Mean stress corrections, σa = 150, σm = 200, S_u = 800, S_y = 600, S_e = 300: σ_ar Goodman 200, Gerber 160, Soderberg 225; n Goodman 4/3, Soderberg 1.2, Gerber's (n σa, n σm) on its parabola | the formulas (Dowling ch. 9; Shigley), by hand | exact to 10⁻¹³ | 10⁻¹³ | `mean_stress_corrections_follow_their_formulas` |
 | SWT, σa = σm = 100 (σ_max = 200): σ_ar = √(200 · 100); σa = 150, σm = 200: √52 500 and n = S_e/√52 500; σ_max ≤ 0: no damage, n infinite; no strength needed; the same bar in Pa and GPa | the formula (Smith, Watson, Topper 1970), by hand | exact to 10⁻¹⁵ (σ_ar, n); 10⁻⁹ in log₁₀ N on the bar | 10⁻⁹ | `mean_stress_corrections_follow_their_formulas`, `a_uniform_bar_reproduces_the_basquin_curve_and_the_mean_stress_corrections`, `fatigue_data_and_replies_follow_the_display_units` |
-| The sign of a signed measure near pure shear: shear 200 with σ_xx = 0, ±10⁻⁶, ±0.05 reads tensile with the same damage (Goodman, SWT; both measures); σ_xx = −2 reads compressive | the sign rule | damage within 1 % | 10⁻² | `the_sign_of_a_signed_measure_is_stable_near_pure_shear` |
+| The sign of a signed measure at pure shear: shear 200 with σ_xx = 0, ±10⁻¹³, ±5·10⁻¹⁴ reads tensile with the same damage (Goodman, SWT; both measures); σ_xx = −10⁻⁶ and −2 read compressive | the sign rule | damage within 10⁻⁹ | 10⁻⁹ | `the_sign_of_a_signed_measure_is_stable_at_pure_shear` |
 | Static overload: a mean of 1000 against S_u = 800 with no cycle gives life 0 and n = 0.8; a peak of 1000 past S_u is a failure under every correction; just under S_u is not; the stress factor scales the mean (σ_ar = 200/0.75) | by hand | exact | 10⁻¹⁵ | `a_static_overload_and_a_peak_at_the_strength_are_failures`, `a_static_overload_is_reported_not_called_safe`, `the_stress_factor_scales_the_mean_too` |
 | A history counted once and repeated: [0, 1, −1, 0] gives N(200) blocks repeated; once gives damage ½/N(200) + 1/N(100) and no life | by hand | exact | 10⁻⁹ | `a_history_counted_once_has_damage_and_no_life` |
 | Editing an assessed step to a procedure that is not linear static is refused; every accepted command leaves a file that opens | — | refusal; round trip | — | `an_assessed_step_cannot_become_a_step_fatigue_cannot_read`, `an_assessment_round_trips_and_belongs_to_a_static_step` |
