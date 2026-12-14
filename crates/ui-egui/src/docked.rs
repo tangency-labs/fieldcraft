@@ -17,7 +17,7 @@
 //!   the model is saved to its file, or, when it has none yet, File › Save As chooses one; the host
 //!   hears how it went.
 
-use craft_dock::document::{answer_save, take_save_request};
+use craft_dock::document::{answer_save, take_save_request, write_failed};
 use craft_dock::protocol::{GridPlane, Part, Role, SaveOutcome, ToolSet, ViewState, VisualStyle};
 use fieldcraft_engine::catalogue::Workspace;
 use serde_json::json;
@@ -167,12 +167,12 @@ impl ModelApp {
     pub(crate) fn take_host_design(&mut self, ctx: &egui::Context) {
         use craft_dock::design::{DesignRequest, answer, take_requests};
         for request in take_requests(ctx) {
-            let (serial, path, bodies, same) = match request {
-                DesignRequest::Opened { serial, path, name: _, bodies } => {
+            let (req, path, bodies, same) = match request {
+                DesignRequest::Opened { req, path, name: _, bodies } => {
                     let same = self.host_design.as_deref() == Some(path.as_str());
-                    (serial, path, bodies, same)
+                    (req, path, bodies, same)
                 }
-                DesignRequest::Changed { serial, path, bodies } => (serial, path, bodies, true),
+                DesignRequest::Changed { req, path, bodies } => (req, path, bodies, true),
                 DesignRequest::Closed => {
                     self.set_status("The design FieldCraft simulates was closed in the host: the geometry is no longer live", false);
                     self.host_design = None;
@@ -191,7 +191,7 @@ impl ModelApp {
                     }
                 }
             }
-            answer(ctx, serial, result);
+            answer(ctx, req, result.map_err(craft_dock::design::unreadable));
         }
     }
 
@@ -202,10 +202,10 @@ impl ModelApp {
             let (reply, replies) = crate::inbox::channel();
             let req = crate::control::ControlRequest::new(run.command, run.params, reply);
             self.serve_control(ctx, &req);
-            self.host_runs.push((run.serial, replies));
+            self.host_runs.push((run.req, replies));
         }
         let mut waiting = Vec::new();
-        for (serial, replies) in std::mem::take(&mut self.host_runs) {
+        for (req, replies) in std::mem::take(&mut self.host_runs) {
             let mut answered = false;
             while let Ok(reply) = replies.try_recv() {
                 if reply.get(crate::control::PENDING).and_then(serde_json::Value::as_bool) == Some(true) {
@@ -214,14 +214,24 @@ impl ModelApp {
                 let result = if reply.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
                     Ok(reply.get("result").cloned().unwrap_or(serde_json::Value::Null))
                 } else {
-                    Err(reply.get("error").and_then(serde_json::Value::as_str).unwrap_or("the command failed").to_owned())
+                    let error = reply.get("error").and_then(serde_json::Value::as_str).unwrap_or("the command failed").to_owned();
+                    // A method FieldCraft does not have is unavailable; one that ran and failed refused.
+                    if reply.get("code").and_then(serde_json::Value::as_str) == Some(crate::control::UNKNOWN_METHOD) {
+                        Err(craft_dock::envelope::Failure::new(
+                            craft_dock::envelope::Class::Unavailable,
+                            craft_dock::protocol::codes::UNKNOWN_COMMAND,
+                            error,
+                        ))
+                    } else {
+                        Err(craft_dock::commands::failed(error))
+                    }
                 };
-                craft_dock::commands::answer(ctx, serial, result);
+                craft_dock::commands::answer(ctx, req, result);
                 answered = true;
                 break;
             }
             if !answered {
-                waiting.push((serial, replies));
+                waiting.push((req, replies));
             }
         }
         self.host_runs = waiting;
@@ -370,12 +380,12 @@ impl ModelApp {
     /// Take the host's look as FieldCraft's own (feature `look`), from the next appearance pass on,
     /// and answer it.
     pub(crate) fn take_host_look(&mut self, ctx: &egui::Context) {
-        let Some((serial, look)) = craft_dock::look::take(ctx) else { return };
+        let Some((req, look)) = craft_dock::look::take(ctx) else { return };
         let result = look_tokens(&look).map(|custom| self.host_look = Some(custom));
         if let Err(reason) = &result {
             log::warn!("the host's look was not taken: {reason}");
         }
-        craft_dock::look::answer(ctx, serial, result);
+        craft_dock::look::answer(ctx, req, result.map_err(craft_dock::look::refused));
     }
 
     /// Show the tool sets the host chose: one is a workspace on its own; several are shown together,
@@ -392,42 +402,44 @@ impl ModelApp {
         }
     }
 
-    /// Take the host's save requests and answer each. Called every pass while docked.
+    /// Take the host's save requests and answer each, and tell the host whether the model has
+    /// unsaved changes (it counts them as its own). Called every pass while docked.
     pub(crate) fn answer_host_saves(&mut self, ctx: &egui::Context) {
+        craft_dock::document::set_modified(ctx, self.session.is_dirty());
         // A Save As started for the host: its chooser has closed, saved or cancelled.
-        if let Some(serial) = self.host_save
+        if let Some(req) = self.host_save
             && self.picker.is_none()
         {
             self.host_save = None;
             let outcome = match self.session.path.clone() {
-                Some(path) if !self.session.is_dirty() => SaveOutcome::Saved { path },
-                _ => SaveOutcome::Cancelled,
+                Some(path) if !self.session.is_dirty() => Ok(SaveOutcome::Saved { path }),
+                _ => Ok(SaveOutcome::Cancelled),
             };
-            answer_save(ctx, serial, outcome);
+            answer_save(ctx, req, outcome);
         }
         while let Some(request) = take_save_request(ctx) {
             let outcome = if let Some(path) = self.session.path.clone() {
                 match self.run("file.save", json!({})) {
                     Ok(_) => {
                         self.recent.add(&path);
-                        SaveOutcome::Saved { path }
+                        Ok(SaveOutcome::Saved { path })
                     }
-                    Err(reason) => SaveOutcome::Failed { reason },
+                    Err(reason) => Err(write_failed(reason)),
                 }
             } else if self.host_save.is_some() || self.picker.is_some() {
-                SaveOutcome::Failed { reason: "a file chooser is already open in FieldCraft".into() }
+                Err(write_failed("a file chooser is already open in FieldCraft"))
             } else if self.has_save_picker() {
                 // The model has no file yet: Save As chooses one, and the answer waits for it.
                 self.save_as();
                 if self.picker.is_some() {
-                    self.host_save = Some(request.serial);
+                    self.host_save = Some(request.req);
                     continue;
                 }
-                SaveOutcome::Failed { reason: "FieldCraft could not open a file chooser".into() }
+                Err(write_failed("FieldCraft could not open a file chooser"))
             } else {
-                SaveOutcome::Failed { reason: "the model has no file yet and no file chooser is available".into() }
+                Err(write_failed("the model has no file yet and no file chooser is available"))
             };
-            answer_save(ctx, request.serial, outcome);
+            answer_save(ctx, request.req, outcome);
         }
     }
 }

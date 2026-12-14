@@ -418,7 +418,8 @@ fn run_docked(args: Args, crashed: Vec<crash::Summary>) -> eframe::Result {
         // Inside SolidCraft, SolidCraft's look: its theme, accent and colour vision mode.
         look: true,
     };
-    craft_dock::eframe_guest::run("FieldCraft", fieldcraft_ui_egui::docked::tool_sets(), guest, creator(args, crashed, MSAA, true))
+    let me = craft_dock::AppInfo::new("FieldCraft", env!("CARGO_PKG_VERSION"));
+    craft_dock::eframe_guest::run(&me, fieldcraft_ui_egui::docked::tool_sets(), guest, creator(args, crashed, MSAA, true))
         .map_err(|e| eframe::Error::AppCreation(Box::new(e)))
 }
 
