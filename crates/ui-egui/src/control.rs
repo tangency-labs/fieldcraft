@@ -229,7 +229,39 @@ fn wait_job(app: &mut ModelApp, req: &ControlRequest) -> Outcome {
     }
 }
 
+/// Answer `req`. A request may carry `roots`, the folders its caller's files are kept to (a docking
+/// host's agent): its commands read and write only inside them, and the window keeps its own access.
 pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
+    let roots = match request_roots(&req.params) {
+        Ok(roots) => roots,
+        Err(e) => return err(e),
+    };
+    within(app, roots, |app| handle_request(app, ctx, req))
+}
+
+/// Run `run` with the session's files kept to `roots`, when given: the window keeps its own
+/// access afterwards (a job started inside keeps the roots it started with).
+pub(crate) fn within<T>(app: &mut ModelApp, roots: Option<fieldcraft_io::roots::Roots>, run: impl FnOnce(&mut ModelApp) -> T) -> T {
+    let Some(roots) = roots else { return run(app) };
+    let own = std::mem::replace(&mut app.session.file_access, roots);
+    let outcome = run(app);
+    app.session.file_access = own;
+    outcome
+}
+
+/// Most folders a request's `roots` name.
+const MAX_ROOTS: usize = 64;
+
+/// A request's `roots`, read and write both kept inside them; `None` without.
+fn request_roots(p: &Value) -> Result<Option<fieldcraft_io::roots::Roots>, String> {
+    let Some(v) = p.get("roots").filter(|v| !v.is_null()) else { return Ok(None) };
+    let bad = || format!("`roots` must be a list of at most {MAX_ROOTS} folders");
+    let list = v.as_array().filter(|a| a.len() <= MAX_ROOTS).ok_or_else(bad)?;
+    let folders = list.iter().map(|f| f.as_str().map(std::path::PathBuf::from)).collect::<Option<Vec<_>>>().ok_or_else(bad)?;
+    fieldcraft_io::roots::Roots::within(&folders).map(Some).map_err(|e| e.to_string())
+}
+
+fn handle_request(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     let p = &req.params;
     let s = |k: &str| p.get(k).and_then(Value::as_str);
     let f = |k: &str| p.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());

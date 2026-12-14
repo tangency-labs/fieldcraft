@@ -226,6 +226,8 @@ pub trait Control {
 pub struct Connected<C> {
     control: C,
     roots: Roots,
+    /// The folders `roots` keep to, sent with each command so the app keeps to them too.
+    within: Option<Vec<PathBuf>>,
 }
 
 /// The app reached over its loopback control socket (`fieldcraft --control PORT`).
@@ -234,7 +236,14 @@ pub type Remote = Connected<Socket>;
 impl<C: Control> Connected<C> {
     /// Tools run on the app behind `control`. File access is the app's own, not confined here.
     pub fn new(control: C) -> Self {
-        Self { control, roots: Roots::default() }
+        Self { control, roots: Roots::default(), within: None }
+    }
+
+    /// Tools run on the app behind `control`, every file they read or write kept inside `folders`
+    /// (a docking host's roots): the app refuses any other path.
+    pub fn within(control: C, folders: Vec<PathBuf>) -> Result<Self, String> {
+        let roots = Roots::within(&folders).map_err(|e| e.to_string())?;
+        Ok(Self { control, roots, within: Some(folders) })
     }
 
     /// One control-channel request: its result, or the app's error.
@@ -345,7 +354,11 @@ fn temp_png() -> PathBuf {
 impl<C: Control> Backend for Connected<C> {
     fn execute(&mut self, command: &str, params: Value) -> Result<Value, String> {
         // `client` lets the app count an agent's commands apart from a script's (docs/privacy.md).
-        self.call("engine.execute", json!({"command": command, "params": params, "client": "mcp"}))
+        let mut request = json!({"command": command, "params": params, "client": "mcp"});
+        if let Some(folders) = &self.within {
+            request["roots"] = json!(folders);
+        }
+        self.call("engine.execute", request)
     }
 
     fn commands(&mut self) -> Result<Value, String> {
