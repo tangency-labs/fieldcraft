@@ -140,17 +140,7 @@ impl Rectilinear {
     /// Whether (u, v) is inside the face: inside its outline and out of its holes (even–odd over
     /// every loop's polygon; never asked on a line).
     fn inside(&self, u: f64, v: f64) -> bool {
-        let mut inside = false;
-        for corners in &self.corners {
-            let n = corners.len();
-            for i in 0..n {
-                let ((u0, v0), (u1, v1)) = (corners[i], corners[(i + 1) % n]);
-                if (v0 > v) != (v1 > v) && u < u0 + (v - v0) * (u1 - u0) / (v1 - v0) {
-                    inside = !inside;
-                }
-            }
-        }
-        inside
+        super::blocks::inside(&self.corners, u, v)
     }
 }
 
@@ -220,18 +210,6 @@ pub(super) struct Plans {
     pub rects: Vec<Rectilinear>,
     pub rings: Vec<Ringed>,
     pub disks: Vec<Disked>,
-}
-
-/// The values of `xs` sorted, those within `tol` of the one before left out.
-fn lines(mut xs: Vec<f64>, tol: f64) -> Vec<f64> {
-    xs.sort_by(f64::total_cmp);
-    let mut out: Vec<f64> = Vec::with_capacity(xs.len());
-    for x in xs {
-        if out.last().is_none_or(|&l| x - l > tol) {
-            out.push(x);
-        }
-    }
-    out
 }
 
 /// The index of the line of `ls` within `tol` of `x`.
@@ -410,47 +388,31 @@ impl Work<'_> {
             return None;
         }
         let normal = tris.iter().filter_map(|&t| self.tris.get(t)).fold([0.0; 3], |s, t| add(s, self.tri_normal(t)));
-        let (first_loop, first_turns) = (loops.first()?, turning.first()?);
-        let origin = self.pt(*first_loop.get(*first_turns.first()?)?);
-        let along = sub(self.pt(*first_loop.get(*first_turns.get(1)?)?), origin);
-        let (ln, la) = (norm(normal), norm(along));
-        if !(ln > 0.0 && la > 0.0) {
-            return None;
-        }
-        let n = scale(normal, 1.0 / ln);
-        let eu = scale(along, 1.0 / la);
-        let ev = cross(n, eu);
         let tol = LATTICE_MATCH * self.size;
-        let mut r = Rectilinear { face: f, cycles: Vec::new(), origin, eu, ev, n, corners: Vec::new(), us: Vec::new(), vs: Vec::new(), tol };
+        let positions: Vec<Vec<P>> = loops.iter().map(|c| c.iter().map(|&v| self.pt(v)).collect()).collect();
+        let axes = super::blocks::axes(&positions, &turning, normal, tol)?;
+        let mut r = Rectilinear {
+            face: f,
+            cycles: Vec::new(),
+            origin: axes.origin,
+            eu: axes.eu,
+            ev: axes.ev,
+            n: axes.n,
+            corners: axes.corners,
+            us: Vec::new(),
+            vs: Vec::new(),
+            tol,
+        };
         for (cycle, turns) in loops.iter().zip(&turning) {
-            let corners: Vec<(f64, f64)> = turns.iter().filter_map(|&i| cycle.get(i)).map(|&v| r.uv(self.pt(v))).collect();
-            // Each side runs along u or along v, and every node of it lies on that line.
-            let k = turns.len();
-            for s in 0..k {
-                let ((u0, v0), (u1, v1)) = (*corners.get(s)?, *corners.get((s + 1) % k)?);
-                let along_u = (v1 - v0).abs() <= tol;
-                if along_u == ((u1 - u0).abs() <= tol) {
-                    return None;
-                }
-                let (from, to) = (*turns.get(s)?, *turns.get((s + 1) % k)?);
-                let len = (to + cycle.len() - from) % cycle.len();
-                for j in 0..=len {
-                    let (u, v) = r.uv(self.pt(*cycle.get((from + j) % cycle.len())?));
-                    if (along_u && (v - v0).abs() > tol) || (!along_u && (u - u0).abs() > tol) {
-                        return None;
-                    }
-                }
-            }
             let first = *turns.first()?;
             r.cycles.push(cycle.get(first..).into_iter().flatten().chain(cycle.get(..first).into_iter().flatten()).copied().collect());
-            r.corners.push(corners);
         }
         // Lattice lines through the corners, and through every other node held on the loops
         // (where a curve of a neighbouring face meets a side: the end of a cut that splits the
         // face beside it), which submapping takes as a vertex of its side.
         let held: Vec<(f64, f64)> = r.cycles.iter().flatten().filter(|&&v| self.place_of(v) == Place::Corner).map(|&v| r.uv(self.pt(v))).collect();
-        r.us = lines(r.corners.iter().flatten().chain(&held).map(|c| c.0).collect(), tol);
-        r.vs = lines(r.corners.iter().flatten().chain(&held).map(|c| c.1).collect(), tol);
+        r.us = super::blocks::lines(r.corners.iter().flatten().chain(&held).map(|c| c.0).collect(), tol);
+        r.vs = super::blocks::lines(r.corners.iter().flatten().chain(&held).map(|c| c.1).collect(), tol);
         Some(r)
     }
 
@@ -1059,8 +1021,7 @@ impl Work<'_> {
     /// The middle of `cycle`'s box: a circle's centre whatever its polygon's nodes (their mean
     /// leans to where they crowd).
     fn loop_centre(&self, cycle: &[u32]) -> P {
-        let (lo, hi) = self.loop_box(cycle);
-        scale(add(lo, hi), 0.5)
+        super::blocks::box_centre(cycle.iter().map(|&v| self.pt(v)))
     }
 
     /// Whether `cycle`, a boundary loop of face `f`, is round: its curves meet smoothly
@@ -1306,22 +1267,9 @@ impl Work<'_> {
             let Some((outer, turns, hole, centre, n)) = self.hole_parts(f, &tris, cos_corner) else { return Ok(false) };
             let Some(c) = outer.get(turns[k]).map(|&v| self.pt(v)) else { return Ok(false) };
             // The hole's edge the cut crosses, in the face's plane.
-            let e1 = sub(c, centre);
-            let e2 = cross(n, e1);
-            let flat = |p: P| (dot(sub(p, centre), e1), dot(sub(p, centre), e2));
-            let mut hit: Option<(u32, u32, f64)> = None;
-            for i in 0..hole.len() {
-                let (Some(&a), Some(&b)) = (hole.get(i), hole.get((i + 1) % hole.len())) else { continue };
-                let ((xa, ya), (xb, yb)) = (flat(self.pt(a)), flat(self.pt(b)));
-                // The cut runs along +e1 from the centre: crossing where y changes sign at x > 0.
-                if (ya > 0.0) != (yb > 0.0) {
-                    let t = ya / (ya - yb);
-                    if xa + t * (xb - xa) > 0.0 {
-                        hit = Some((a, b, t));
-                    }
-                }
-            }
-            let Some((a, b, t)) = hit else { return Ok(false) };
+            let positions: Vec<P> = hole.iter().map(|&v| self.pt(v)).collect();
+            let Some((i, t)) = super::blocks::ray_hit(&positions, centre, c, n) else { return Ok(false) };
+            let (Some(&a), Some(&b)) = (hole.get(i), hole.get((i + 1) % hole.len())) else { return Ok(false) };
             let (pa, pb) = (self.pt(a), self.pt(b));
             let p = add(pa, scale(sub(pb, pa), t));
             let near = LATTICE_MATCH * self.size;
