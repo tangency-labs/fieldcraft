@@ -252,10 +252,10 @@ fn band_meridian(brep: &Brep, face: &Face, frame: &Frame) -> Result<Vec<Q>> {
         .filter_map(|&(e, _)| brep.edges.get(e))
         .map(|edge| frame.coords(brep.point(edge.first())).0)
         .collect();
-    match rims.as_slice() {
-        &[a, b] if straight => Ok(vec![a, b]),
+    match *rims.as_slice() {
+        [a, b] if straight => Ok(vec![a, b]),
         // A disk across the axis: its radius from the axis to its rim.
-        &[a] if face.plane.is_some() => Ok(vec![[a[0], 0.0], a]),
+        [a] if face.plane.is_some() => Ok(vec![[a[0], 0.0], a]),
         _ => Err(Error::Unsupported(format!(
             "face {} goes all round the axis with {} rims and no seam; a revolution needs a seam on it, or a meridian it can draw (a plane, cylinder or cone between two rims)",
             face.id,
