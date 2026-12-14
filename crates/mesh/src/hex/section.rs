@@ -1,6 +1,9 @@
-//! The mesh of a swept cross-section: the scheme of every filled region of the arrangement and its
-//! interval constraints, then, on the assigned counts, the nodes of every curve (shared by the
-//! regions on either side) and each region's elements, from the shell mesher.
+//! The mesh of a swept cross-section: the block cuts of every filled region (the quad mesher's
+//! block rules, [`crate::shell::blocks`], laid into the arrangement as curves before interval
+//! assignment, so a cut's ends are curve ends with a count on each side), the scheme of every
+//! filled region and its interval constraints, then, on the assigned counts, the nodes of every
+//! curve (shared by the regions on either side) and each region's elements, from the shell mesher
+//! on held curves.
 
 use std::collections::HashMap;
 
@@ -11,13 +14,91 @@ use crate::quad::QuadOptions;
 use crate::{Error, Result};
 
 /// A meshed cross-section: its nodes and, per region of the arrangement, its quadrilaterals, its
-/// triangles (a quad-dominant section's) and the scheme that made them (free for regions not
-/// filled).
+/// triangles (a quad-dominant section's) and whether it is one grid.
 pub(crate) struct Section {
     pub nodes: Vec<Q>,
     pub quads: Vec<Vec<[u32; 4]>>,
     pub tris: Vec<Vec<[u32; 3]>>,
-    pub schemes: Vec<Scheme>,
+    /// Per region, how the shell mesher meshed it (none for a region not filled).
+    pub plans: Vec<Option<RegionPlan>>,
+}
+
+/// How the shell mesher meshed a region of a section.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RegionPlan {
+    /// Every element is in a grid (mapped, submapped, a ring or a butterfly): none is free.
+    pub gridded: bool,
+    /// The least scaled Jacobian of its quadrilaterals (1 with none).
+    pub least: f64,
+    /// The grids it planned and left to the free method, each with why.
+    pub left_out: Vec<String>,
+}
+
+impl RegionPlan {
+    /// Region `r`'s plan in a few words: `3 structured 0.98`, `5 free 0.25 (why)`.
+    pub fn describe(&self, r: usize) -> String {
+        let how = if self.gridded { "structured" } else { "free" };
+        let why = if self.left_out.is_empty() { String::new() } else { format!(" ({})", self.left_out.join("; ")) };
+        format!("{r} {how} {:.2}{why}", self.least)
+    }
+}
+
+/// Rounds of block cuts a region can need: its hole split, four frame cuts, its O-grid or lattice.
+pub(crate) const BLOCK_ROUNDS: usize = 1 + 4 + 1;
+
+/// The cuts the quad mesher's block rules make in the filled regions (`used`) of `arr`, one round
+/// ([`crate::shell::blocks::cuts`], corners turning by more than [`region::CORNER_TURN`], at the
+/// element size `size` at a point inside the region), none ending inside a `locked` curve (a
+/// biased seed's: its pieces could not keep the spacing); `tol`: points closer are one.
+pub(crate) fn block_cuts(arr: &Arrangement, used: &[bool], locked: &[bool], size: &dyn Fn(Q) -> f64, tol: f64) -> Result<Vec<Vec<Q>>> {
+    use crate::shell::blocks::{FaceLoops, cuts};
+    let at = |p: usize| arr.points.get(p).copied().unwrap_or([0.0; 2]);
+    let cos_turn = libm::cos(region::CORNER_TURN.to_radians());
+    let mut out = Vec::new();
+    for (r, region) in arr.regions.iter().enumerate() {
+        if !used.get(r).copied().unwrap_or(false) {
+            continue;
+        }
+        let loops: Vec<Vec<[f64; 3]>> = region
+            .loops
+            .iter()
+            .map(|lp| {
+                let mut pts = Vec::new();
+                for &(c, fwd) in lp {
+                    let mut v: Vec<usize> = arr.curves.get(c).map(|x| x.points.clone()).unwrap_or_default();
+                    if !fwd {
+                        v.reverse();
+                    }
+                    v.pop();
+                    pts.extend(v.into_iter().map(|p| {
+                        let q = at(p);
+                        [q[0], q[1], 0.0]
+                    }));
+                }
+                pts
+            })
+            .collect();
+        let h = size(super::layered::interior_point(arr, region)?);
+        if !(h.is_finite() && h > 0.0) {
+            continue;
+        }
+        let region_cuts = cuts(&FaceLoops::of(loops, cos_turn), [0.0, 0.0, 1.0], h, tol);
+        // A cut ending inside a locked curve of the region (not at one of its ends) drops the
+        // region's cuts.
+        let inside_locked = |p: Q| {
+            region.loops.iter().flatten().filter(|&&(c, _)| locked.get(c).copied().unwrap_or(false)).any(|&(c, _)| {
+                let Some(curve) = arr.curves.get(c) else { return false };
+                let (Some(&first), Some(&last)) = (curve.points.first(), curve.points.last()) else { return false };
+                let near_end = super::arrangement::d2(p, at(first)) <= tol * tol || super::arrangement::d2(p, at(last)) <= tol * tol;
+                !near_end && curve.points.windows(2).any(|w| super::arrangement::seg_dist2(p, at(w[0]), at(w[1])).0 <= tol * tol)
+            })
+        };
+        if region_cuts.iter().any(|c| c.iter().any(|p| inside_locked([p[0], p[1]]))) {
+            continue;
+        }
+        out.extend(region_cuts.into_iter().map(|c| c.iter().map(|p| [p[0], p[1]]).collect()));
+    }
+    Ok(out)
 }
 
 /// The scheme of each filled region (`used`), its constraints added to `ia` (one variable per
@@ -70,13 +151,21 @@ pub(crate) fn even_curves(arr: &Arrangement, used: &[bool], ia: &mut Intervals) 
 pub(crate) fn shell_section(
     arr: &Arrangement,
     used: &[bool],
-    schemes: Vec<Scheme>,
     counts: &[usize],
     place: &dyn Fn(usize, usize) -> Result<Vec<Q>>,
     all_quad: bool,
     opts: &QuadOptions,
 ) -> Result<Section> {
     let (mut nodes, curve_nodes) = curve_nodes(arr, counts, place)?;
+    let oriented = |c: usize, fwd: bool| -> Vec<Q> {
+        let mut v: Vec<Q> =
+            arr.curves.get(c).map(|x| x.points.iter().map(|&p| arr.points.get(p).copied().unwrap_or([0.0; 2])).collect()).unwrap_or_default();
+        if !fwd {
+            v.reverse();
+        }
+        v
+    };
+    let mut plans: Vec<Option<RegionPlan>> = vec![None; arr.regions.len()];
     let mut region_quads: Vec<Vec<[u32; 4]>> = vec![Vec::new(); arr.regions.len()];
     let mut region_tris: Vec<Vec<[u32; 3]>> = vec![Vec::new(); arr.regions.len()];
     for (r, region) in arr.regions.iter().enumerate() {
@@ -98,8 +187,26 @@ pub(crate) fn shell_section(
             loops_ids.push(ids);
         }
         let at = |i: u32| nodes.get(i as usize).copied().unwrap_or([0.0; 2]);
-        let loops: Vec<Vec<Q>> = loops_ids.iter().map(|l| l.iter().map(|&i| at(i)).collect()).collect();
+        // Each loop's sides: each curve's nodes as placed and its polyline, the loop's way.
+        let loops: Vec<Vec<Side>> = region
+            .loops
+            .iter()
+            .map(|lp| {
+                lp.iter()
+                    .map(|&(c, fwd)| {
+                        let mut ids: Vec<u32> = curve_nodes.get(c).cloned().unwrap_or_default();
+                        if !fwd {
+                            ids.reverse();
+                        }
+                        Side { nodes: ids.iter().map(|&i| at(i)).collect(), geometry: oriented(c, fwd) }
+                    })
+                    .collect()
+            })
+            .collect();
         let m = shell_region(&loops, all_quad, opts).map_err(|e| region_error(r, e))?;
+        if let Some(slot) = plans.get_mut(r) {
+            *slot = Some(m.plan.clone());
+        }
         // The region's boundary nodes are its loops' ids; the rest are new.
         let mut local: Vec<u32> = loops_ids.concat();
         for q in m.nodes.iter().skip(local.len()) {
@@ -114,7 +221,7 @@ pub(crate) fn shell_section(
             slot.extend(m.tris.iter().map(|t| t.map(map)));
         }
     }
-    Ok(Section { nodes, quads: region_quads, tris: region_tris, schemes })
+    Ok(Section { nodes, quads: region_quads, tris: region_tris, plans })
 }
 
 /// A planar region's mesh from [`shell_region`]: its nodes, the loops' points first in their
@@ -123,32 +230,52 @@ pub(crate) struct RegionMesh {
     pub nodes: Vec<Q>,
     pub quads: Vec<[u32; 4]>,
     pub tris: Vec<[u32; 3]>,
+    pub plan: RegionPlan,
 }
 
-/// The planar region inside `loops` (the outer one counterclockwise, the holes clockwise) meshed
-/// by the shell mesher ([`crate::shell`]) on the loops' points, held as given, its inside paved,
-/// mapped, submapped or O-gridded as the shell mesher plans it, at the loops' mean spacing. All
-/// quadrilaterals (`all_quad`: every loop's count even, each other point the midpoint the shell's
-/// split holds) or quad-dominant (quadrilaterals and triangles).
-pub(crate) fn shell_region(loops: &[Vec<Q>], all_quad: bool, opts: &QuadOptions) -> Result<RegionMesh> {
+/// One side of a region's loop: a curve's nodes as placed, along the loop, and the curve itself
+/// the same way.
+pub(crate) struct Side {
+    pub nodes: Vec<Q>,
+    pub geometry: Vec<Q>,
+}
+
+/// The planar region inside `loops` (each a loop's sides; the outer one counterclockwise, the
+/// holes clockwise) meshed by the shell mesher ([`crate::shell`]) on the sides as held curves
+/// (their nodes as given, their geometry measuring the corners, which turn by more than
+/// [`region::CORNER_TURN`]), its inside paved, mapped, submapped, ringed or butterflied as the
+/// shell mesher plans it, at the loops' mean spacing. All quadrilaterals (`all_quad`: every side's
+/// count even, each other node the midpoint the shell's split holds) or quad-dominant
+/// (quadrilaterals and triangles).
+pub(crate) fn shell_region(sides: &[Vec<Side>], all_quad: bool, opts: &QuadOptions) -> Result<RegionMesh> {
     use crate::shell::{HeldCurve, ShellInput, ShellKind, ShellOptions, shell_mesh};
     use crate::tet::geometry::AnalyticSurface;
-    let lift = |q: Q| [q[0], q[1], 0.0];
+    // Every point as the triangulator snaps it into the exact predicates' domain (a negative zero,
+    // or a magnitude below it, is zero), so the held curves' nodes are the soup's points bit for
+    // bit.
+    let snap = |q: Q| q.map(crate::predicates::snap_to_domain);
+    let lift = |q: Q| {
+        let [x, y] = snap(q);
+        [x, y, 0.0]
+    };
     let plane = [Some(AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] })];
-    // The loops the shell meshes: every point, or every other one (the rest its midpoints).
+    // The loops' points: their sides' nodes, each side's last left to the next.
+    let loops: Vec<Vec<Q>> =
+        sides.iter().map(|l| l.iter().flat_map(|s| s.nodes.iter().take(s.nodes.len().saturating_sub(1)).copied()).collect()).collect();
+    // The curves the shell holds: every node, or every other one (the rest its midpoints).
     let step = if all_quad { 2 } else { 1 };
-    if all_quad && loops.iter().any(|l| l.len() % 2 != 0) {
+    if all_quad && sides.iter().flatten().any(|s| s.nodes.len() % 2 == 0) {
         return Err(Error::Failed("an all-quadrilateral section needs even loops".into()));
     }
     let mut held: Vec<HeldCurve> = Vec::new();
+    for s in sides.iter().flatten() {
+        let nodes: Vec<[f64; 3]> = s.nodes.iter().step_by(step).map(|&q| lift(q)).collect();
+        let mids: Vec<[f64; 3]> = if all_quad { s.nodes.iter().skip(1).step_by(2).map(|&q| lift(q)).collect() } else { Vec::new() };
+        held.push(HeldCurve { nodes, mids, geometry: s.geometry.iter().map(|&q| lift(q)).collect() });
+    }
     let (mut spacing, mut edges) = (0.0, 0usize);
-    for l in loops {
+    for l in &loops {
         let n = l.len();
-        for i in (0..n).step_by(step) {
-            let (Some(&a), Some(&b)) = (l.get(i), l.get((i + step) % n)) else { continue };
-            let mids = if all_quad { l.get((i + 1) % n).map(|&m| vec![lift(m)]).unwrap_or_default() } else { Vec::new() };
-            held.push(HeldCurve { nodes: vec![lift(a), lift(b)], mids, geometry: vec![lift(a), lift(b)] });
-        }
         for i in 0..n {
             let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
             spacing += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
@@ -170,11 +297,25 @@ pub(crate) fn shell_region(loops: &[Vec<Q>], all_quad: bool, opts: &QuadOptions)
         imprint_distance: 0.0,
     };
     let kind = if all_quad { ShellKind::Quad4 } else { ShellKind::QuadDominant };
-    let m = shell_mesh(&input, &ShellOptions { size, kind, held, max_elements: opts.max_elements, ..ShellOptions::default() })?;
+    let m = shell_mesh(
+        &input,
+        &ShellOptions { size, kind, held, corner_angle: region::CORNER_TURN, max_elements: opts.max_elements, ..ShellOptions::default() },
+    )?;
+    let grids = m.report.mapped + m.report.submapped + m.report.o_grids;
+    let least = m
+        .quads
+        .iter()
+        .map(|q| crate::quality::shape::quad_scaled_jacobian(q.map(|v| m.points.get(v as usize).copied().unwrap_or([0.0; 3]))))
+        .fold(1.0, f64::min);
+    let plan = RegionPlan {
+        gridded: grids > 0 && m.report.free_elements == 0,
+        least,
+        left_out: m.report.left_out.iter().map(|(_, why)| why.clone()).collect(),
+    };
     // The shell's points: the loops' points where they are exactly, else new after them.
     let mut known: HashMap<[u64; 2], u32> = HashMap::new();
     for (i, q) in loops.iter().flatten().enumerate() {
-        known.insert(q.map(f64::to_bits), u32::try_from(i).map_err(|_| Error::Limit("the region has too many points".into()))?);
+        known.insert(snap(*q).map(f64::to_bits), u32::try_from(i).map_err(|_| Error::Limit("the region has too many points".into()))?);
     }
     let mut nodes: Vec<Q> = loops.concat();
     let mut local: Vec<u32> = Vec::with_capacity(m.points.len());
@@ -190,7 +331,7 @@ pub(crate) fn shell_region(loops: &[Vec<Q>], all_quad: bool, opts: &QuadOptions)
         local.push(id);
     }
     let map = |v: u32| local.get(v as usize).copied().unwrap_or(0);
-    Ok(RegionMesh { nodes, quads: m.quads.iter().map(|q| q.map(map)).collect(), tris: m.triangles.iter().map(|t| t.map(map)).collect() })
+    Ok(RegionMesh { nodes, quads: m.quads.iter().map(|q| q.map(map)).collect(), tris: m.triangles.iter().map(|t| t.map(map)).collect(), plan })
 }
 
 /// The nodes of every curve on the counts `counts` (`place` as for [`shell_section`]), curve ends

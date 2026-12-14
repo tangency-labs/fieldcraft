@@ -17,6 +17,9 @@ use crate::{Error, Result};
 
 pub(crate) type Q = [f64; 2];
 
+/// The tag of a block cut ([`super::section::block_cuts`]): no wall lies behind it.
+pub(crate) const CUT: usize = usize::MAX;
+
 /// The most segments one arrangement may hold.
 pub(crate) const MAX_SEGMENTS: usize = 2_000_000;
 /// The most rounds of splitting (each round settles every T-junction and crossing found).

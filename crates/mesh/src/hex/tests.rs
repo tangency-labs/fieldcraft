@@ -1747,9 +1747,9 @@ fn round_section_regions_are_all_quadrilaterals() {
     };
     let opts = crate::quad::QuadOptions::default();
     for all_quad in [false, true] {
-        let disk = super::section::shell_region(&[ring(3.0, 16, true)], all_quad, &opts).unwrap();
+        let disk = super::section::shell_region(&[closed(ring(3.0, 16, true))], all_quad, &opts).unwrap();
         assert!(disk.tris.is_empty() && !disk.quads.is_empty(), "disk, all_quad {all_quad}: {} triangles", disk.tris.len());
-        let annulus = super::section::shell_region(&[ring(5.0, 16, true), ring(2.0, 16, false)], all_quad, &opts).unwrap();
+        let annulus = super::section::shell_region(&[closed(ring(5.0, 16, true)), closed(ring(2.0, 16, false))], all_quad, &opts).unwrap();
         assert!(annulus.tris.is_empty() && !annulus.quads.is_empty(), "annulus, all_quad {all_quad}: {} triangles", annulus.tris.len());
     }
 }
@@ -1767,6 +1767,30 @@ fn a_held_flange_section_region_is_a_stepped_ring() {
             })
             .collect()
     };
-    let m = super::section::shell_region(&[ring(9.0, 54, true), ring(3.0, 16, false)], true, &crate::quad::QuadOptions::default()).unwrap();
+    let m = super::section::shell_region(&[closed(ring(9.0, 54, true)), closed(ring(3.0, 16, false))], true, &crate::quad::QuadOptions::default())
+        .unwrap();
     assert!(m.tris.is_empty() && !m.quads.is_empty(), "{} triangles", m.tris.len());
+}
+
+/// A loop of points as one closed side, its polyline its own nodes.
+fn closed(mut pts: Vec<[f64; 2]>) -> Vec<super::section::Side> {
+    if let Some(&p0) = pts.first() {
+        pts.push(p0);
+    }
+    vec![super::section::Side { nodes: pts.clone(), geometry: pts }]
+}
+
+/// An extruded L's section is cut on its lattice into three mapped blocks.
+#[test]
+fn an_extruded_l_section_is_three_mapped_blocks() {
+    let l = [[0.0, 0.0], [60.0, 0.0], [60.0, 10.0], [10.0, 10.0], [10.0, 60.0], [0.0, 60.0]];
+    let s = prism(&l, 0.0, 30.0);
+    for elements in [SweepElements::HexDominant, SweepElements::HexOnly] {
+        let opts = HexOptions { method: HexMethod::Extrude, elements, ..HexOptions::default() };
+        let m = hex_mesh(&s, &[], &UniformSize(4.0), &opts).unwrap();
+        let text = m.report.description.to_string();
+        assert!(text.contains("3 regions (3 structured, 0 free)"), "{elements:?}: {text}");
+        assert!(m.report.min_scaled_jacobian > 0.99, "{elements:?}: {}", m.report.min_scaled_jacobian);
+        check(&m, 33000.0);
+    }
 }

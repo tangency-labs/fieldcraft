@@ -995,22 +995,23 @@ mod tests {
             s.execute("geometry.open", &json!({"path": path})).unwrap();
             (dir, s)
         };
-        let quality = |s: &mut Session, method: &str| -> crate::Result<f64> {
+        let quality = |s: &mut Session, method: &str| -> crate::Result<(f64, Value)> {
             let r = s.execute("mesh.hex.generate", &json!({"body": "CrankArm", "size": 3, "method": method}))?;
             assert_eq!(r["bodies"][0]["method"], method, "{r}");
-            Ok(r["bodies"][0]["quality"]["min_scaled_jacobian"].as_f64().unwrap())
+            Ok((r["bodies"][0]["quality"]["min_scaled_jacobian"].as_f64().unwrap(), r["bodies"][0]["description"].clone()))
         };
         // The script up to the arm's extrusion: the profile alone.
         let end = CRANK_ARM.find("{\"command\": \"solid.cylinder\"").unwrap();
         let profile = format!("{}]}}", CRANK_ARM[..end].trim_end().trim_end_matches(','));
         let (_dir, mut s) = session(&profile);
         let (sweep, extrude) = (quality(&mut s, "sweep").unwrap(), quality(&mut s, "extrude").unwrap());
-        assert!(sweep > 0.3 && sweep > 0.95 * extrude, "sweep {sweep}, extrude {extrude}");
+        assert!(sweep.0 > 0.3 && sweep.0 > 0.95 * extrude.0, "sweep {sweep:?}, extrude {extrude:?}");
 
         let (_dir, mut s) = session(CRANK_ARM);
         let e = quality(&mut s, "sweep").unwrap_err().to_string();
         assert!(e.contains("is parallel to the source and only part of the ring reaches it") && e.contains("method `extrude`"), "{e}");
-        assert!(quality(&mut s, "extrude").unwrap() > 0.35);
+        let extrude = quality(&mut s, "extrude").unwrap();
+        assert!(extrude.0 > 0.35, "{extrude:?}");
     }
 
     /// `file.sample NAME`, checked clean: ready, no errors or warnings.
@@ -1295,7 +1296,14 @@ mod tests {
             let q = s.execute("mesh.quality", &json!({})).unwrap();
             assert_eq!(q["valid"].as_u64().unwrap() as usize, elements, "{q}");
             let metric = |m: &str, k: &str| q["metrics"][m][k].as_f64().unwrap();
-            assert!(metric("scaled_jacobian", "min") >= 0.37, "{q}");
+            // The worst element's id, kind and corners (mm), to place it in the crank.
+            let worst = q["metrics"]["scaled_jacobian"]["worst"].as_u64().and_then(|id| u32::try_from(id).ok());
+            let at = worst.and_then(|id| s.model.element(id)).map(|e| {
+                let corners: Vec<[f64; 3]> =
+                    e.nodes.iter().filter_map(|&n| s.model.node(n)).map(|n| crate::units::to_geometry_point(n.xyz)).collect();
+                (e.kind.name(), corners)
+            });
+            assert!(metric("scaled_jacobian", "min") >= 0.37, "worst {worst:?} {at:?}: {q}");
             assert!(metric("edge_ratio", "max") <= 10.0, "{q}");
             let members = |set: &str| s.model.sets().get(set).map_or(Vec::new(), |x| x.geometry.iter().map(|g| g.body.clone()).collect::<Vec<_>>());
             for set in ["spindle", "pedal"] {

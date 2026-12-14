@@ -17,12 +17,21 @@
 //! dimensional geometries*, Proc. 7th International Meshing Roundtable, 1998). Which intervals a
 //! region fills is decided by the inside test at its centre ([`super::geom::Inside`]).
 //!
+//! **Blocks.** The filled regions are cut by the quad mesher's block rules
+//! ([`crate::shell::blocks`]: a hole split, a frame round a round hole, an O-grid's cuts, a
+//! right-angled region's lattice), a round at a time, and the arrangement is laid out again with
+//! the cuts, so they are curves with counts like the others (virtual geometry before interval
+//! assignment: Sheffer, Blacker, Bercovier, *Virtual topology operators for meshing*,
+//! International Journal of Computational Geometry and Applications 10(3):309–331, 2000; Tam and
+//! Armstrong 1991; Whiteley et al. 1996). A cut may not end inside a curve whose seed has a bias.
+//!
 //! **Meshing.** Interval assignment ([`super::interval`]) gives every curve its count so that
 //! every region's scheme fits (four-sided regions with opposite sides equal, three-sided ones the
 //! triangle primitive, rings and disks for O-grids, the rest even loops; every curve even for an
 //! all-quadrilateral section); each level interval gets its own layer count. Each region is meshed
-//! by the shell mesher on those curve nodes, held ([`super::section::shell_section`]: its planner
-//! maps, submaps and O-grids where it can and paves the rest). Each region's quads are stacked
+//! by the shell mesher on its curves, held with their nodes and geometry
+//! ([`super::section::shell_section`]: its planner maps, submaps, rings and butterflies where it
+//! can and paves the rest; a region it makes one grid counts as structured). Each region's quads are stacked
 //! through its intervals; shared curves and levels share nodes, so the hexahedra conform. Nodes of curves on analytic walls are projected onto them; in a revolution, the
 //! rotated nodes then lie exactly on every surface of revolution.
 
@@ -33,7 +42,7 @@ use super::arrangement::{self, Arrangement, Q};
 use super::brep::{Brep, Face};
 use super::geom::{Inside, Surface, add, dist, scale, unit};
 use super::interval::Intervals;
-use super::region::{self, Scheme};
+use super::region;
 use super::section;
 use super::{Ctx, Raw};
 use crate::message;
@@ -580,9 +589,31 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
     let ends: Vec<f64> = if frame.periodic() { rest.iter().copied().chain(std::iter::once(first_level + TAU)).collect() } else { rest.to_vec() };
     let intervals: Vec<(f64, f64)> = levels.iter().copied().zip(ends).collect();
     let mut inside = Occupants::new(ctxs, tol);
-    // The regions as the part divides them: the shell mesher plans each one's blocks itself.
-    let arr = arrangement::build(&vertices, &polylines, tol, coincide)?;
-    let (filled, used) = occupancy(&arr, frame, &intervals, &mut inside)?;
+    let mut arr = arrangement::build(&vertices, &polylines, tol, coincide)?;
+    let (mut filled, mut used) = occupancy(&arr, frame, &intervals, &mut inside)?;
+    // The filled regions cut into blocks by the quad mesher's block rules, a round at a time, the
+    // arrangement laid out again with the cuts, so they are curves with counts like the others.
+    let h_ref = levels.first().copied().unwrap_or(0.0);
+    for round in 0..=section::BLOCK_ROUNDS {
+        let locked = biased_curves(ctxs, frame, h_ref, &intervals, setup.h_tol, &arr);
+        let cuts = section::block_cuts(&arr, &used, &locked, &|q| ctx.field.size(frame.point(q, h_ref)), tol)?;
+        if cuts.is_empty() {
+            break;
+        }
+        if round == section::BLOCK_ROUNDS {
+            return Err(Error::Failed("the cross-section's blocks did not settle".into()));
+        }
+        let before = polylines.len();
+        polylines.extend(cuts.into_iter().map(|c| (c, arrangement::CUT)));
+        let next = arrangement::build(&vertices, &polylines, tol, coincide)?;
+        // A cut that divides nothing leaves its region on both its sides: none is kept.
+        if slits(&next) > slits(&arr) {
+            polylines.truncate(before);
+            break;
+        }
+        arr = next;
+        (filled, used) = occupancy(&arr, frame, &intervals, &mut inside)?;
+    }
     Ok(Prepared { setup, arr, intervals, filled, used, offsets })
 }
 
@@ -594,7 +625,8 @@ pub(crate) struct Layout {
     region_quads: Vec<Vec<[u32; 4]>>,
     /// Each region's triangles (a hex-dominant section's), stacked into wedges.
     region_tris: Vec<Vec<[u32; 3]>>,
-    schemes: Vec<Scheme>,
+    /// Per region, how the shell mesher meshed it.
+    plans: Vec<Option<section::RegionPlan>>,
     /// The layers of each level interval, and the first of them in `heights`.
     layers: Vec<usize>,
     first_layer: Vec<usize>,
@@ -718,8 +750,8 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
         };
         Ok(pts3.iter().map(|p| frame.coords(wall.and_then(|s| s.project(*p)).unwrap_or(*p)).0).collect())
     };
-    let section::Section { nodes: nodes2, quads: region_quads, tris: region_tris, schemes } =
-        section::shell_section(arr, used, schemes, &counts, &place, all_quad, &ctx.opts.quad)?;
+    let section::Section { nodes: nodes2, quads: region_quads, tris: region_tris, plans, .. } =
+        section::shell_section(arr, used, &counts, &place, all_quad, &ctx.opts.quad)?;
     // Layer coordinates.
     let mut heights: Vec<f64> = Vec::new();
     let mut first_layer: Vec<usize> = Vec::with_capacity(intervals.len());
@@ -766,7 +798,7 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
         });
     // The shell mesher smooths the section itself.
     let improvement = None;
-    Ok(Layout { nodes2, region_quads, region_tris, schemes, layers, first_layer, heights, count, planar_section, improvement })
+    Ok(Layout { nodes2, region_quads, region_tris, plans, layers, first_layer, heights, count, planar_section, improvement })
 }
 
 /// The layers an extrusion is held to ([`super::HexHints::layers`] and `bias`), or the segments
@@ -893,7 +925,7 @@ fn first_level(prepared: &Prepared, layout: &Layout) -> Result<Level> {
 pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Raw, Vec<u32>)> {
     let Prepared { setup, filled, used, .. } = prepared;
     let frame = &setup.frame;
-    let Layout { nodes2, region_quads, region_tris, schemes, layers, first_layer, heights, count, planar_section, improvement } =
+    let Layout { nodes2, region_quads, region_tris, plans, layers, first_layer, heights, count, planar_section, improvement } =
         layout(ctxs, prepared, refine)?;
     let total_layers = heights.len();
     // A revolution's section nodes on its axis: one node for every layer.
@@ -969,7 +1001,9 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     // The cells of the elements in their order: the hexahedra's, then the others'.
     cells.extend(other_cells);
     let filled_regions = used.iter().filter(|&&u| u).count();
-    let structured = schemes.iter().zip(used.iter()).filter(|(s, u)| **u && **s != Scheme::Free).count();
+    let planned: Vec<(usize, &section::RegionPlan)> =
+        plans.iter().zip(used.iter()).enumerate().filter_map(|(r, (p, &u))| p.as_ref().filter(|_| u).map(|p| (r, p))).collect();
+    let structured = planned.iter().filter(|(_, p)| p.gridded).count();
     let bodies = if ctxs.len() > 1 { format!(" ({} cells together)", ctxs.len()) } else { String::new() };
     let spans = ctxs.first().map_or(1, |c| setup.found(c.brep).levels);
     let mut description = frame.describe().then(message![format!(
@@ -983,6 +1017,11 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
         total_layers.saturating_sub(usize::from(!frame.periodic())),
         if total_layers == 2 { "" } else { "s" },
     )]);
+    // Each region's plan and its section's least scaled Jacobian, when some region is free.
+    if structured < planned.len() {
+        let each: Vec<String> = planned.iter().map(|(r, p)| p.describe(*r)).collect();
+        description = description.then(message![format!("; regions (plan, least scaled Jacobian of the section): {}", each.join(", "))]);
+    }
     if let Some(status) = improvement {
         description = description.then(message!["; "]).then(status);
     }
@@ -1238,6 +1277,28 @@ impl<'a> Occupants<'a> {
             }
         }
         Ok(None)
+    }
+}
+
+/// The regions of `arr` whose loops use one curve twice (a slit: a cut that divides nothing).
+fn slits(arr: &Arrangement) -> usize {
+    arr.regions
+        .iter()
+        .filter(|r| {
+            let mut seen = std::collections::BTreeSet::new();
+            r.loops.iter().flatten().any(|&(c, _)| !seen.insert(c))
+        })
+        .count()
+}
+
+/// Which curves of `arr` carry a biased edge seed (a block cut may not end inside them: its pieces
+/// could not keep the seed's spacing).
+fn biased_curves(ctxs: &[Ctx], frame: &Frame, h_ref: f64, intervals: &[(f64, f64)], h_tol: f64, arr: &Arrangement) -> Vec<bool> {
+    let curves: Vec<Vec<P>> =
+        arr.curves.iter().map(|cv| cv.points.iter().map(|&p| frame.point(arr.points.get(p).copied().unwrap_or([0.0; 2]), h_ref)).collect()).collect();
+    match Seeds::of(ctxs, frame, h_ref, intervals, h_tol, &curves) {
+        Ok(seeds) => seeds.curves.iter().map(|s| s.is_some_and(|(seed, _)| seed.bias.is_some())).collect(),
+        Err(_) => vec![false; arr.curves.len()],
     }
 }
 

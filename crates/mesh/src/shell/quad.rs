@@ -351,6 +351,7 @@ impl Work<'_> {
         let mapped: BTreeSet<u32> = grids.iter().map(|g| g.0).collect();
 
         let (elements, recombined) = self.recombine(&edges, &groups, &mapped, &curve_of)?;
+        self.report.free_elements = elements.len();
         let count = elements.iter().map(|e| e.corners.len()).sum::<usize>() + grids.iter().map(|g| g.1.len()).sum::<usize>();
         if count > self.max_elements {
             return Err(Error::Limit(format!(

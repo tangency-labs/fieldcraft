@@ -250,14 +250,17 @@ pub struct ShellReport {
     pub poor: usize,
     /// Quadrilateral meshes: triangle pairs recombined before the split.
     pub recombined: usize,
-    /// Quadrilateral meshes: node moves made to improve a worst corner outside 30°–150°.
-    pub optimized: usize,
     /// Quadrilateral meshes: faces meshed as mapped grids, and as submapped ones ([`mapped`]).
     pub mapped: usize,
     pub submapped: usize,
     /// Quadrilateral meshes: faces round one hole meshed as O-grids, and disks as butterflies
     /// ([`mapped`]).
     pub o_grids: usize,
+    /// Quadrilateral meshes: the elements the free method made outside the grids (recombined
+    /// pairs and triangles left), before the split; none when every face is a grid.
+    pub free_elements: usize,
+    /// Quadrilateral meshes: node moves made to improve a worst corner outside 30°–150°.
+    pub optimized: usize,
     /// Edges with one triangle (free edges) and with more than two (junctions).
     pub free_edges: usize,
     pub junction_edges: usize,

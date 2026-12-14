@@ -332,6 +332,8 @@ fn with_chart<T>(ctx: &Ctx, topo: &Topology, f: impl FnOnce(&Source) -> Result<T
 /// the source.
 struct Layers {
     nodes: Nodes,
+    /// Each B-rep edge's nodes, first to last.
+    edge_nodes: Vec<Vec<u32>>,
     rings_by_layer: Vec<Vec<Vec<u32>>>,
     n_layers: usize,
 }
@@ -355,7 +357,7 @@ pub(crate) fn path(ctx: &Ctx, topo: &Topology) -> Result<Vec<P>> {
 pub(crate) fn grid(ctx: &Ctx, topo: &Topology) -> Result<super::SweepGrid> {
     with_chart(ctx, topo, |chart| {
         let l = layers(ctx, topo, 0, chart)?;
-        let Section { mesh, ring0, .. } = section(ctx, chart, &l.nodes, &l.rings_by_layer)?;
+        let Section { mesh, ring0, .. } = section(ctx, topo, chart, &l)?;
         let boundary: Vec<u32> = ring0.concat();
         let mut nodes: Vec<P> = boundary.iter().map(|&i| l.nodes.get(i)).collect();
         for p in mesh.nodes.iter().skip(boundary.len()) {
@@ -528,7 +530,7 @@ fn layers(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Lay
     if n_layers == 0 || rings_by_layer.iter().any(|l| l.len() != n_layers + 1) {
         return Err(Error::Failed("the rings have different numbers of layers".into()));
     }
-    Ok(Layers { nodes, rings_by_layer, n_layers })
+    Ok(Layers { nodes, edge_nodes, rings_by_layer, n_layers })
 }
 
 /// The source's mesh ([`section`]).
@@ -541,13 +543,33 @@ struct Section {
 }
 
 /// The source's mesh on the layer-0 rings, which run as the source's loops do: the shell mesher's
-/// ([`super::section::shell_region`]), all quadrilaterals for a hex-only sweep (or hex20),
-/// quad-dominant otherwise.
-fn section(ctx: &Ctx, chart: &Source, nodes: &Nodes, rings_by_layer: &[Vec<Vec<u32>>]) -> Result<Section> {
+/// ([`super::section::shell_region`]) on the source's edges as held curves (each edge's nodes and
+/// its own polyline, so a corner's turn is measured on the edge), all quadrilaterals for a
+/// hex-only sweep (or hex20), quad-dominant otherwise.
+fn section(ctx: &Ctx, topo: &Topology, chart: &Source, layers: &Layers) -> Result<Section> {
+    let Layers { nodes, edge_nodes, rings_by_layer, .. } = layers;
     let ring0: Vec<Vec<u32>> = rings_by_layer.iter().map(|l| l.first().cloned().unwrap_or_default()).collect();
     let loops2: Vec<Vec<[f64; 2]>> =
         ring0.iter().map(|r| chart.plane(&r.iter().map(|&i| nodes.get(i)).collect::<Vec<_>>())).collect::<Result<_>>()?;
-    let mesh = super::section::shell_region(&loops2, all_quad(ctx), &ctx.opts.quad)?;
+    // Each loop's sides: the first stage's linking faces' bottom edges, the way the ring runs
+    // (against each face's bottom).
+    let mut sides: Vec<Vec<super::section::Side>> = Vec::with_capacity(ring0.len());
+    for (stages, ring) in topo.rings.iter().zip(&ring0) {
+        let uses: Vec<(usize, bool)> = stages.first().into_iter().flatten().flat_map(|l| l.bottom.iter().rev().map(|&(e, fwd)| (e, !fwd))).collect();
+        let mut loop_sides = Vec::with_capacity(uses.len());
+        let mut ids: Vec<u32> = Vec::new();
+        for &u in &uses {
+            let chain_ids = chain(edge_nodes, &[u]);
+            ids.extend(chain_ids.iter().take(chain_ids.len().saturating_sub(1)));
+            let points: Vec<P> = chain_ids.iter().map(|&i| nodes.get(i)).collect();
+            loop_sides.push(super::section::Side { nodes: chart.plane(&points)?, geometry: chart.plane(&ctx.brep.edge_points(u.0, u.1))? });
+        }
+        if &ids != ring {
+            return Err(Error::Failed("the source's ring does not run along its edges".into()));
+        }
+        sides.push(loop_sides);
+    }
+    let mesh = super::section::shell_region(&sides, all_quad(ctx), &ctx.opts.quad)?;
     Ok(Section { mesh, ring0, loops2 })
 }
 
@@ -559,8 +581,9 @@ fn all_quad(ctx: &Ctx) -> bool {
 
 fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Raw> {
     let brep = ctx.brep;
-    let Layers { mut nodes, rings_by_layer, n_layers } = layers(ctx, topo, refine, chart)?;
-    let Section { mesh, ring0, loops2 } = section(ctx, chart, &nodes, &rings_by_layer)?;
+    let built = layers(ctx, topo, refine, chart)?;
+    let Section { mesh, ring0, loops2 } = section(ctx, topo, chart, &built)?;
+    let Layers { mut nodes, rings_by_layer, n_layers, .. } = built;
     let n_boundary = ring0.iter().map(Vec::len).sum::<usize>();
     let interior2: Vec<[f64; 2]> = mesh.nodes.iter().skip(n_boundary).copied().collect();
     let count = (mesh.quads.len() + mesh.tris.len()).saturating_mul(n_layers);

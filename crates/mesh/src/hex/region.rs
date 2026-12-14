@@ -29,6 +29,10 @@ type Q = [f64; 2];
 /// on a threshold is smooth, neither a corner nor reflex: that keeps the slot's intended O-grid.
 pub(crate) const ANGLE_TOLERANCE: f64 = 1e-9; // unit-factors: an angle in radians
 
+/// The turn (degrees) past which a section's boundary has a corner, as the shell mesher measures
+/// it on the region it meshes: 180° less [`is_corner`]'s 135°.
+pub(crate) const CORNER_TURN: f64 = 45.0; // degrees
+
 /// A corner: an interior angle clearly below 135° (exactly 135° is not one).
 pub(crate) fn is_corner(angle: f64) -> bool {
     angle < 0.75 * PI - ANGLE_TOLERANCE

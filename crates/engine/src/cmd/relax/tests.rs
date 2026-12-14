@@ -442,8 +442,9 @@ fn mesh_and_strong_relaxation_are_the_same_bits_everywhere() {
     // SolidCraft v0.40's kernel tessellates the plate (its hole one face, its seam a vertex on
     // the hole's rim) otherwise. Dividing the hex mesh's curves along their exact curves (the
     // hole's rim nodes at even angles) moved it again, and the analysis tessellation
-    // (`solidcore_tess::mesh`) moved it once more.
-    assert_eq!(one, 0x6ddc_452e_c2ef_69f3, "fingerprint {one:#018x}");
+    // (`solidcore_tess::mesh`) moved it once more. The plate's extrusion section is now cut into
+    // blocks (a frame round the hole, its O-grid) and meshed on held curves, which moved it again.
+    assert_eq!(one, 0xaa0e_985f_109e_ed55, "fingerprint {one:#018x}");
 }
 
 /// A mesher's result depends on the stored model alone: relaxing, undoing and relaxing again
