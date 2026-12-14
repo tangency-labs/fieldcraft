@@ -1474,7 +1474,16 @@ faces and bodies share an edge.
   coordinates, an exact constrained Delaunay triangulation per face in its conformal chart on
   the face's curve nodes (B7.3, Lévy et al. 2002 for the chart), greedy pairing best first by
   the smallest corner scaled Jacobian (Lee and Lo 1994, B7.2; the optimal matching of #1398 is
-  to replace it), and the exact corner check. The later upgrade with fewer singularities,
+  to replace it), and the exact corner check. Leftover triangles (#1486): lattice points the
+  field puts within half the size of each other are merged at their mean, as the paper's
+  extraction merges the points that land on one lattice point; a gap of the triangulation gets
+  its missing lattice point (the position field rounded there) before any circumcentre; and the
+  triangles greedy pairing strands are paired along augmenting paths of at most two
+  quadrilaterals (`shell::repair`; C. Berge, *Two theorems in graph theory*, PNAS 43(9):842–844,
+  1957, DOI [10.1073/pnas.43.9.842](https://doi.org/10.1073/pnas.43.9.842): a matching is
+  maximum exactly when no augmenting path is left), with a Lawson flip (1977, above) of the
+  diagonal between two left side by side where that opens one; no new quadrilateral is worse
+  than the pairing's worst. The later upgrade with fewer singularities,
   J. Huang, Y. Zhou, M. Nießner, J. R. Shewchuk, L. J. Guibas, *QuadriFlow*, CGF 37(5):147–160,
   2018, DOI [10.1111/cgf.13498](https://doi.org/10.1111/cgf.13498), is not in it.
 

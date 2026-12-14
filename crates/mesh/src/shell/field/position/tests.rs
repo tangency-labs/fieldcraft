@@ -231,3 +231,11 @@ fn a_spacing_below_the_coordinates_rounding_is_refused_not_infinite() {
         assert!(f.position.positions.iter().flatten().all(|c| c.is_finite()), "{:?}", f.position.positions);
     }
 }
+
+#[test]
+fn a_square_s_lattice_closes_round_every_triangle() {
+    let (points, tris, curves) = square();
+    let f = fields(&input(&points, &tris, &curves), &FieldOptions::default(), 0.25).unwrap();
+    let singular: Vec<_> = tris.iter().filter(|t| f.position_singular(&points, **t)).collect();
+    assert!(singular.is_empty(), "{singular:?}");
+}

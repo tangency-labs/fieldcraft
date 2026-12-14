@@ -12,16 +12,22 @@
 //!    lattice coordinates ([`Fields::triangle_coordinates`]) span a triangle of the plane; the
 //!    integer points in it are lattice points, placed in 3D and in the face's chart by their
 //!    barycentric coordinates there. A point nearer the face's boundary than [`CLEARANCE`] of the
-//!    size, or nearer a point already kept (in the triangles' order, so the copies two triangles
-//!    give of a point on their edge become one), is dropped. The paper's own extraction (§3.8)
-//!    is not used: by its authors' account it can be non-manifold, its boundaries are soft and
-//!    it is not deterministic.
+//!    size is dropped (the boundary's own row is its curve nodes, which stay where they are).
+//!    Points within the clearance of each other are one lattice point, put at their mean: in the
+//!    triangles' order, each joins the nearest group (ties to the first made), so the copies the
+//!    triangles around an edge or a vertex give of a point become one, and so do two points the
+//!    field puts too close, where keeping the first would leave the cell beside it distorted
+//!    (#1486). The paper's own extraction (§3.8) is not used: by its authors' account it can be
+//!    non-manifold, its boundaries are soft and it is not deterministic.
 //! 4. **Per face, in its chart:** the face's triangles flattened by the least squares conformal
 //!    map of [`crate::quad::curved`] (Lévy, Petitjean, Ray, Maillot, SIGGRAPH 2002), the exact
 //!    constrained Delaunay triangulation of its boundary nodes ([`crate::quad::cdt`]: Shewchuk's
 //!    predicates) with the lattice points inserted, gaps where the lattice has none (around a
 //!    singularity) filled by Delaunay refinement (Ruppert 1995) only where a triangle is wider
-//!    than half a cell ([`Cdt::fill_gaps`]), each new node lifted onto the face.
+//!    than half a cell ([`Cdt::fill_gaps`]), each new node lifted onto the face. A gap gets its
+//!    missing lattice point, the position field rounded there through the size's triangle under
+//!    it, where that point lies in the gap and clears its neighbours and the boundary; the
+//!    circumcentre only where none does, then the centroid, and the report counts each.
 //!
 //! **Triangles left.** Around a round hole or an edge the rows follow, each ring of the lattice is
 //! longer than the one inside it, and a lattice of one spacing ends rows to keep up: each end is
@@ -31,7 +37,10 @@
 //!    the smallest corner scaled Jacobian about the face normal (Lee and Lo 1994). The default
 //!    method's Blossom-Quad matching ([`Work::recombine`]) stays its own: triangles cut from a
 //!    near-square lattice have an obvious partner. A pair whose worst corner
-//!    is further from square than [`MIN_QUAD_QUALITY`] stays two triangles (quad-dominant).
+//!    is further from square than [`MIN_QUAD_QUALITY`] stays two triangles (quad-dominant). Then
+//!    the triangles left are paired along short augmenting paths, a diagonal between two of them
+//!    flipped where that opens one ([`super::repair`]), and each one left is counted by its cause
+//!    ([`Leftover`]).
 //! 6. **Exact checks.** Every corner of every quadrilateral turns left about its face's normal,
 //!    and every triangle faces its face, decided exactly; a face whose triangulation fails that,
 //!    that cannot be flattened (a closed tube), that shares a node inside it with another face
@@ -50,7 +59,8 @@ use super::field::{FieldInput, FieldOptions};
 use super::quad::CurveOf;
 use super::{Place, ShellMesh, Work, edge_groups, edge_list, exact, index};
 use crate::predicates::{Sign, orient2d_finite};
-use crate::quad::cdt::Cdt;
+use crate::quad::cdt::{Cdt, Fill};
+use crate::quad::curved::locate::barycentric;
 use crate::quad::curved::{Chart, CurvedFace};
 use crate::quad::domain;
 use crate::tet::geometry::closest_on_segment;
@@ -90,6 +100,26 @@ pub struct LatticeReport {
     /// Nodes from the lattice, and those refinement added where it left gaps.
     pub lattice_points: usize,
     pub steiner_points: usize,
+    /// Lattice points the position field put within [`CLEARANCE`] of each other from triangles
+    /// with no vertex in common, merged into one at their mean (the copies one lattice point
+    /// gets from the triangles around a vertex or an edge are not counted), and those dropped:
+    /// within the clearance of the boundary but of none of its nodes, or refused by the
+    /// triangulation as crowded.
+    pub merged_points: usize,
+    pub dropped_points: usize,
+    /// Of the Steiner points, those that are a gap's missing lattice point, and the others: at
+    /// a circumcentre because no lattice point fitted, or at a centroid because neither did.
+    pub filled_points: usize,
+    pub circumcentres: usize,
+    pub centroids: usize,
+    /// After the pairing, triangle pairs paired along an augmenting path (two triangles fewer
+    /// each), and the diagonal flips kept for them ([`super::repair`]); `repair_stopped` when its
+    /// round cap was reached while the last round still paired some.
+    pub repaired: usize,
+    pub flips: usize,
+    pub repair_stopped: bool,
+    /// The triangles left, by cause.
+    pub leftover: Leftover,
     /// Faces meshed from the lattice, and faces whose triangles of the size were paired instead
     /// (they cannot be flattened, they share a node inside them with another face, their lattice
     /// triangulation did not pass the exact checks, or it would have passed the element limit).
@@ -103,12 +133,103 @@ pub struct LatticeReport {
     pub stopped: usize,
 }
 
-/// One face's lattice triangulation: its new nodes (on the face) and its triangles, whose
-/// corners number the shell's nodes, then the new nodes from `base` on.
+/// The triangles left in a field-aligned mesh, each counted once, under the first cause in this
+/// order that it has. The first three are the steps that can leave one (#1486); the fourth is a
+/// pair the pairing turned down.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Leftover {
+    /// In or next to a singularity of the orientation or position field: within [`NEXT_TO`] of
+    /// the size a triangle of the size's mesh the orientation field turns around, round which the
+    /// position field's whole steps do not close, or whose lattice coordinates fold or tear.
+    pub singular: usize,
+    /// With a corner on a Steiner point (a gap's lattice point, circumcentre or centroid).
+    pub steiner: usize,
+    /// With a corner on a merged lattice point, or next to a dropped one.
+    pub merged: usize,
+    /// Sharing an edge with another triangle left.
+    pub adjacent: usize,
+    /// None of these.
+    pub other: usize,
+}
+
+/// Leftover triangles next to a place: their centroid within this many sizes of it. Neighbours of
+/// a cell of a square lattice, by an edge or a corner, have their centres 1 and √2 sizes from
+/// its centre; this takes both, with room for a cell the field distorts.
+pub const NEXT_TO: f64 = 1.5;
+
+/// Where a node of the field method's mesh came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    /// A node of the size's mesh: a boundary node, or one of a face that kept its triangles.
+    Size,
+    /// A lattice point: one triangle's, or the copies the triangles around a vertex or an edge
+    /// gave of it.
+    Lattice,
+    /// Lattice points from triangles with no vertex in common, merged.
+    Merged,
+    /// A point refinement put in a gap: its missing lattice point, its circumcentre or its centroid.
+    Steiner,
+}
+
+/// What the classification of the triangles left needs: every node's origin, and the places of
+/// the fields' singularities and of the dropped lattice points.
+pub(super) struct Causes {
+    pub origin: Vec<Origin>,
+    pub singular: Vec<P>,
+    pub dropped: Vec<P>,
+}
+
+/// One face's lattice triangulation: its new nodes (on the face) and their origins, its
+/// triangles, whose corners number the shell's nodes, then the new nodes from `base` on, and
+/// what happened to its lattice points.
 struct FaceMesh {
     nodes: Vec<P>,
+    origin: Vec<Origin>,
     triangles: Vec<[u32; 3]>,
     lattice_points: usize,
+    merged_points: usize,
+    /// The gaps' points, by kind ([`Fill`]).
+    filled_points: usize,
+    circumcentres: usize,
+    centroids: usize,
+    /// Places of the lattice points dropped, and centroids of the size's triangles whose lattice
+    /// coordinates fold or tear (the position field's singularities).
+    dropped: Vec<P>,
+    torn: Vec<P>,
+}
+
+/// A lattice point candidate: its place on the face and in the chart, and the size's triangle
+/// that gave it.
+struct Candidate {
+    p: P,
+    uv: [f64; 2],
+    from: [u32; 3],
+}
+
+/// Candidates within [`CLEARANCE`] of each other, one lattice point: the sums of their places,
+/// their count, and which vertices of the first one's triangle all their triangles have.
+struct Cluster {
+    p: P,
+    uv: [f64; 2],
+    count: usize,
+    first: [u32; 3],
+    common: u8,
+}
+
+impl Cluster {
+    fn mean(&self) -> P {
+        scale(self.p, 1.0 / self.count as f64)
+    }
+
+    fn mean_uv(&self) -> [f64; 2] {
+        let n = self.count as f64;
+        [self.uv[0] / n, self.uv[1] / n]
+    }
+
+    /// Members from triangles with no vertex in common: two lattice points, not copies of one.
+    fn merged(&self) -> bool {
+        self.count > 1 && self.common == 0
+    }
 }
 
 impl Work<'_> {
@@ -147,6 +268,17 @@ impl Work<'_> {
             stopped: f.cross.report.stopped + f.position.report.stopped,
             ..LatticeReport::default()
         };
+        // The fields' singularities: where the orientation field turns around a triangle, or the
+        // position field's whole steps do not close round it.
+        let mut causes = Causes { origin: vec![Origin::Size; self.points.len()], singular: Vec::new(), dropped: Vec::new() };
+        for (i, (&tri, &s)) in self.tris.iter().zip(&singular).enumerate() {
+            if i.is_multiple_of(super::GRAIN) {
+                fieldcraft_model::progress::check()?;
+            }
+            if s || f.position_singular(&self.points, tri) {
+                causes.singular.push(exact::centroid(tri.map(|v| self.pt(v))));
+            }
+        }
 
         // Each face's triangles, faces ascending.
         let mut by_face: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
@@ -166,9 +298,17 @@ impl Work<'_> {
                     report.faces += 1;
                     report.lattice_points += m.lattice_points;
                     report.steiner_points += m.nodes.len().saturating_sub(m.lattice_points);
-                    for p in m.nodes {
+                    report.merged_points += m.merged_points;
+                    report.filled_points += m.filled_points;
+                    report.circumcentres += m.circumcentres;
+                    report.centroids += m.centroids;
+                    report.dropped_points += m.dropped.len();
+                    causes.dropped.extend(m.dropped);
+                    causes.singular.extend(m.torn);
+                    for (p, o) in m.nodes.into_iter().zip(m.origin) {
                         self.points.push(p);
                         self.place.push(Place::Face(face));
+                        causes.origin.push(o);
                     }
                     tri_face.extend(std::iter::repeat_n(face, m.triangles.len()));
                     tris.extend(m.triangles);
@@ -192,7 +332,7 @@ impl Work<'_> {
         }
         self.tris = tris;
         self.face = tri_face;
-        self.pair_and_finish(&curve_of, report)
+        self.pair_and_finish(&curve_of, report, &causes)
     }
 
     /// One face's lattice triangulation, or `None` when the face keeps its own triangles (it
@@ -247,8 +387,12 @@ impl Work<'_> {
             return Err(Error::Failed("the face's boundary lost a node".into()));
         }
 
-        // Lattice points, in the triangles' order, each with its place in the chart.
-        let mut candidates: Vec<(P, [f64; 2])> = Vec::new();
+        // Lattice points, in the triangles' order, each with its place in the chart; per triangle
+        // its lattice coordinates where they map it (for a gap's lattice point), and the places of
+        // those that fold.
+        let mut candidates: Vec<Candidate> = Vec::new();
+        let mut coordinates: Vec<Option<[[f64; 2]; 3]>> = vec![None; triangles.len()];
+        let mut torn: Vec<P> = Vec::new();
         for (i, (&t, local_tri)) in list.iter().zip(&triangles).enumerate() {
             if i.is_multiple_of(super::GRAIN) {
                 fieldcraft_model::progress::check()?;
@@ -263,10 +407,16 @@ impl Work<'_> {
                 return Err(Error::Failed("a node of the face has no place in the chart".into()));
             };
             let uv = [qa, qb, qc];
-            lattice_points(lc, x, uv, h, &mut candidates);
+            if lattice_points(lc, x, uv, h, tri, &mut candidates) {
+                if let Some(slot) = coordinates.get_mut(i) {
+                    *slot = Some(lc);
+                }
+            } else {
+                torn.push(exact::centroid(x));
+            }
         }
 
-        // Kept: away from the boundary and from each other.
+        // The boundary, for the clearance from it.
         let mut segments: Grid = Grid::new(h);
         let segs: Vec<(P, P)> = loops
             .iter()
@@ -280,20 +430,69 @@ impl Work<'_> {
                 return Ok(None);
             }
         }
-        let mut kept_grid = Grid::new(h);
-        let mut kept: Vec<(P, [f64; 2])> = Vec::new();
         let gap = CLEARANCE * h;
-        for (i, (p, uv)) in candidates.into_iter().enumerate() {
+        // Whether `p` is within the clearance of the boundary, and of one of its nodes: that
+        // node's own lattice point (the boundary's row, which the curve nodes are), nearer it than
+        // halfway to the next.
+        let near_boundary = |p: P| {
+            let (mut near, mut on_node) = (false, false);
+            for (a, b) in segments.near(p).filter_map(|k| segs.get(k)) {
+                near |= dist(p, closest_on_segment(p, *a, *b)) < gap;
+                on_node |= dist(p, *a) < gap || dist(p, *b) < gap;
+            }
+            (near, on_node)
+        };
+
+        // Candidates within the clearance of each other are one lattice point, at their mean
+        // (Jakob et al. 2015: the extraction merges the points the position field puts at one
+        // lattice point), each joining the cluster whose mean is nearest, ties to the first made.
+        // A cluster is indexed at every cube its mean has been in, so the cubes around a candidate
+        // (within the size of it) reach every cluster whose mean is within the clearance.
+        let mut dropped: Vec<P> = Vec::new();
+        let mut cluster_grid = Grid::new(h);
+        let mut clusters: Vec<Cluster> = Vec::new();
+        for (i, c) in candidates.into_iter().enumerate() {
             if i.is_multiple_of(super::GRAIN) {
                 fieldcraft_model::progress::check()?;
             }
-            let near_boundary = segments.near(p).any(|k| segs.get(k).is_some_and(|&(a, b)| dist(p, closest_on_segment(p, a, b)) < gap));
-            let near_kept = kept_grid.near(p).any(|k| kept.get(k).is_some_and(|q| dist(p, q.0) < gap));
-            if near_boundary || near_kept {
-                continue;
+            match near_boundary(c.p) {
+                (true, false) => {
+                    dropped.push(c.p);
+                    continue;
+                }
+                (true, true) => continue,
+                _ => {}
             }
-            kept_grid.insert_box(p, p, kept.len());
-            kept.push((p, uv));
+            let mut best: Option<(f64, usize)> = None;
+            for k in cluster_grid.near(c.p) {
+                let Some(cl) = clusters.get(k) else { continue };
+                let d = dist(c.p, cl.mean());
+                if d < gap && best.is_none_or(|(e, j)| d < e || (d == e && k < j)) {
+                    best = Some((d, k));
+                }
+            }
+            match best.and_then(|(_, k)| Some(k).zip(clusters.get_mut(k))) {
+                Some((k, cl)) => {
+                    let before = cluster_grid.key(cl.mean());
+                    cl.p = add(cl.p, c.p);
+                    cl.uv = [cl.uv[0] + c.uv[0], cl.uv[1] + c.uv[1]];
+                    cl.count += 1;
+                    for (j, v) in cl.first.iter().enumerate() {
+                        if !c.from.contains(v) {
+                            cl.common &= !(1 << j);
+                        }
+                    }
+                    // The mean moved into another cube: the cluster is found from there too.
+                    let mean = cl.mean();
+                    if cluster_grid.key(mean) != before {
+                        cluster_grid.insert_box(mean, mean, k);
+                    }
+                }
+                None => {
+                    cluster_grid.insert_box(c.p, c.p, clusters.len());
+                    clusters.push(Cluster { p: c.p, uv: c.uv, count: 1, first: c.from, common: 0b111 });
+                }
+            }
         }
 
         // The exact triangulation in the chart: boundary nodes, lattice points, then gaps refined.
@@ -304,19 +503,41 @@ impl Work<'_> {
         // A triangulation that fails (a chart too distorted for it) keeps the face's triangles.
         let Some(mut cdt) = within_budget(Cdt::build(&region, storage))? else { return Ok(None) };
         cdt.limit_inside(budget);
-        let mut lattice_points = 0;
-        for (i, &(_, uv)) in kept.iter().enumerate() {
+        // The origin of each point that went in, in order.
+        let mut inserted: Vec<Origin> = Vec::new();
+        for (i, cl) in clusters.iter().enumerate() {
             if i.is_multiple_of(super::GRAIN) {
                 fieldcraft_model::progress::check()?;
             }
+            let p = cl.mean();
+            // The mean of points that each clear the boundary may not.
+            if cl.count > 1 && near_boundary(p).0 {
+                dropped.push(p);
+                continue;
+            }
+            let uv = cl.mean_uv();
             // The chart's scale turns the kept points' distance on the face into its lengths.
             let Some((_, s)) = soft(chart.to_face(uv))? else { return Ok(None) };
             match within_budget(cdt.insert_point(uv, CROWDED * CLEARANCE * h * s))? {
-                Some(true) => lattice_points += 1,
-                Some(false) => {}
+                Some(true) => inserted.push(if cl.merged() { Origin::Merged } else { Origin::Lattice }),
+                Some(false) => dropped.push(p),
                 None => return Ok(None),
             }
         }
+        let lattice_points = inserted.len();
+        let merged_points = inserted.iter().filter(|o| **o == Origin::Merged).count();
+
+        // A gap's lattice point: the position field rounded where the gap is, through the size's
+        // triangle there (the one the gap's place is least outside of), its lattice coordinates
+        // extended linearly by the cell or so to the point. None in a triangle whose lattice folds.
+        let lattice_point_at = |c: [f64; 2]| -> Option<[f64; 2]> {
+            let (t, l) = chart.locate(c).ok()?;
+            let lc = coordinates.get(t).copied().flatten()?;
+            let [Some(a), Some(b), Some(d)] = triangles.get(t)?.map(|v| chart.vertex(v)) else { return None };
+            let at = combine(lc, l);
+            let q = combine([a, b, d], barycentric(lc, [at[0].round(), at[1].round()])?);
+            (q[0].is_finite() && q[1].is_finite()).then_some(q)
+        };
         let failure: std::cell::RefCell<Option<Error>> = std::cell::RefCell::new(None);
         // The size where refinement asks; a cancel or a point off the chart stops it (NaN) and
         // is reported after.
@@ -333,21 +554,27 @@ impl Work<'_> {
                 }
             }
         };
-        let refined = cdt.fill_gaps(&size);
+        // A gap's point keeps the clearance from the boundary that the lattice's points keep.
+        let clear = |p: &crate::predicates::Point2, _: f64| chart.to_face(p.coords()).is_ok_and(|(q, _)| !near_boundary(q).0);
+        let refined = cdt.fill_gaps(&size, &clear, &lattice_point_at);
         if let Some(e) = failure.into_inner() {
             soft::<()>(Err(e))?;
             return Ok(None);
         }
-        if within_budget(refined)?.is_none() {
-            return Ok(None);
-        }
+        let Some(filled) = within_budget(refined)? else { return Ok(None) };
         let tri = cdt.into_triangulation();
 
         // Region points are the boundary nodes; the points after them are new nodes, numbered
-        // from `base` in the order the triangles meet them.
+        // from `base` in the order the triangles meet them. The k-th point inserted is a lattice
+        // point, then the gaps' points.
         let n = region.pts.len();
+        let origin_of = |v: usize| -> Origin {
+            let k = tri.inserted.get(v).copied().flatten().map_or(usize::MAX, |k| k as usize);
+            inserted.get(k).copied().unwrap_or(Origin::Steiner)
+        };
         let mut new_id: Vec<u32> = vec![u32::MAX; tri.pts.len().saturating_sub(n)];
         let mut nodes: Vec<P> = Vec::new();
+        let mut origin: Vec<Origin> = Vec::new();
         let mut out = Vec::with_capacity(tri.tris.len());
         for (i, t) in tri.tris.iter().enumerate() {
             if i.is_multiple_of(super::GRAIN) {
@@ -364,34 +591,40 @@ impl Work<'_> {
                         let (p, _) = chart.to_face(q)?;
                         *slot = base.checked_add(index(nodes.len())?).ok_or_else(|| Error::Limit("too many nodes".into()))?;
                         nodes.push(self.on_geometry(Place::Face(face), p));
+                        origin.push(origin_of(v as usize));
                     }
                     *slot
                 };
             }
             out.push(g);
         }
+        let count = |kind: Fill| filled.iter().filter(|f| **f == kind).count();
+        let (filled_points, circumcentres, centroids) = (count(Fill::Lattice), count(Fill::Circumcentre), count(Fill::Centroid));
         // Every triangle faces its face, exactly; else the face keeps its own triangles.
         let pt = |v: u32| -> P { if v < base { self.pt(v) } else { nodes.get((v - base) as usize).copied().unwrap_or([0.0; 3]) } };
         for (i, t) in out.iter().enumerate() {
             if i.is_multiple_of(super::GRAIN) {
                 fieldcraft_model::progress::check()?;
             }
-            let x = t.map(pt);
-            let c = exact::centroid(x);
-            let Some(nrm) = self.target.face_normal(face, c) else { return Ok(None) };
-            if exact::facing(x, add(c, scale(nrm, h))) != Sign::Positive {
+            if self.facing_face(t.map(pt), face) != Some(Sign::Positive) {
                 return Ok(None);
             }
         }
-        Ok(Some(FaceMesh { nodes, triangles: out, lattice_points }))
+        Ok(Some(FaceMesh { nodes, origin, triangles: out, lattice_points, merged_points, filled_points, circumcentres, centroids, dropped, torn }))
     }
 
-    /// Pair the triangles into quadrilaterals inside each face, check, measure and number the
-    /// mesh: quadrilaterals first, then the triangles left.
-    fn pair_and_finish(mut self, curve_of: &CurveOf, report: LatticeReport) -> Result<ShellMesh> {
+    /// Pair the triangles into quadrilaterals inside each face, repair the pairing where
+    /// triangles are left ([`super::repair`]), sort those left by cause, then check, measure and
+    /// number the mesh: quadrilaterals first, then the triangles left.
+    fn pair_and_finish(mut self, curve_of: &CurveOf, mut report: LatticeReport, causes: &Causes) -> Result<ShellMesh> {
         fieldcraft_model::progress::check()?;
         let edges = edge_list(&self.tris);
-        let (pairs, used) = self.pair_triangles(&edges, &edge_groups(&edges), |q| q >= MIN_QUAD_QUALITY)?;
+        let groups = edge_groups(&edges);
+        let (mut pairing, floor) = self.greedy_pairing(&edges, &groups, MIN_QUAD_QUALITY)?;
+        let (repaired, nbr) = self.repair_pairing(&mut pairing, &edges, &groups, floor)?;
+        (report.repaired, report.flips, report.repair_stopped) = (repaired.pairs, repaired.flips, repaired.stopped);
+        let (pairs, used) = (pairing.pairs(), pairing.used());
+        report.leftover = self.classify_leftovers(&used, &nbr, causes)?;
         fieldcraft_model::progress::check()?;
         // Quadrilaterals in the order of their first triangle, then the triangles left in theirs.
         let mut chosen: Vec<(u32, [u32; 4])> = pairs.iter().map(|&(t1, t2, quad)| (t1.min(t2), quad)).collect();
@@ -460,6 +693,48 @@ impl Work<'_> {
     }
 }
 
+impl Work<'_> {
+    /// The triangles `used` leaves, counted by cause ([`Leftover`]); `nbr` gives the triangles
+    /// they may pair with, across each edge.
+    fn classify_leftovers(&self, used: &[bool], nbr: &[[u32; 3]], causes: &Causes) -> Result<Leftover> {
+        let reach = NEXT_TO * self.size;
+        let grid_of = |places: &[P]| {
+            let mut g = Grid::new(reach);
+            for (k, &p) in places.iter().enumerate() {
+                g.insert_box(p, p, k);
+            }
+            g
+        };
+        let (singular, dropped) = (grid_of(&causes.singular), grid_of(&causes.dropped));
+        // The grid's cubes are `reach` wide, so the 27 around a point hold all within it.
+        let near = |g: &Grid, places: &[P], c: P| g.near(c).any(|k| places.get(k).is_some_and(|&p| dist(p, c) <= reach));
+        let left = |u: u32| u != u32::MAX && !used.get(u as usize).copied().unwrap_or(true);
+        let origin = |v: u32| causes.origin.get(v as usize).copied().unwrap_or(Origin::Size);
+        let mut out = Leftover::default();
+        for (i, (t, &u)) in self.tris.iter().zip(used).enumerate() {
+            if i.is_multiple_of(super::GRAIN) {
+                fieldcraft_model::progress::check()?;
+            }
+            if u {
+                continue;
+            }
+            let c = exact::centroid(t.map(|v| self.pt(v)));
+            if near(&singular, &causes.singular, c) {
+                out.singular += 1;
+            } else if t.iter().any(|&v| origin(v) == Origin::Steiner) {
+                out.steiner += 1;
+            } else if t.iter().any(|&v| origin(v) == Origin::Merged) || near(&dropped, &causes.dropped, c) {
+                out.merged += 1;
+            } else if nbr.get(i).is_some_and(|n| n.iter().any(|&u| left(u))) {
+                out.adjacent += 1;
+            } else {
+                out.other += 1;
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// A step whose failure means only that this face keeps its own triangles: `None` for the
 /// errors of geometry the method cannot take (a face that cannot be flattened, loops that cross,
 /// a triangulation that fails); limits, cancelling and every other error stop the mesh.
@@ -473,17 +748,35 @@ fn soft<T>(r: Result<T>) -> Result<Option<T>> {
 
 /// The field method's pairing and measures.
 impl Work<'_> {
+    /// The quadrilateral of triangles `t1` and `t2` across their edge `a`–`b` and its quality
+    /// (the smallest corner scaled Jacobian), when `keep` accepts that and every corner turns left
+    /// exactly. Two triangles wound the same way along the edge are no pair: the quadrilateral
+    /// would turn the second over.
+    pub(super) fn quad_of(&self, t1: u32, t2: u32, a: u32, b: u32, keep: &impl Fn(f64) -> bool) -> Result<Option<(f64, [u32; 4])>> {
+        let (Some(x), Some(y)) = (self.tris.get(t1 as usize), self.tris.get(t2 as usize)) else { return Ok(None) };
+        // Turn the first triangle to run u → v → c1 along the shared edge; the second runs
+        // v → u → c2, and the quadrilateral u, c2, v, c1 keeps both orientations.
+        let Some(k) = (0..3).find(|&k| (x[k] == a && x[(k + 1) % 3] == b) || (x[k] == b && x[(k + 1) % 3] == a)) else { return Ok(None) };
+        let (u, v, c1) = (x[k], x[(k + 1) % 3], x[(k + 2) % 3]);
+        let Some(c2) = (0..3).find(|&k| y[k] == v && y[(k + 1) % 3] == u).map(|k| y[(k + 2) % 3]) else { return Ok(None) };
+        let quad = [u, c2, v, c1];
+        let f = self.face.get(t1 as usize).copied().unwrap_or(0);
+        let Some(n) = self.quad_normal(quad, f) else { return Ok(None) };
+        let q = self.quad_quality(quad, n);
+        Ok((keep(q) && self.quad_valid(quad, n)?).then_some((q, quad)))
+    }
+
     /// Greedy recombination: every edge inside a face whose two triangles make a quadrilateral
     /// of quality `keep` accepts and whose corners all turn left exactly, best first (ties by
     /// edge), each triangle used once (the default method pairs by Blossom-Quad's matching,
-    /// [`Work::recombine`]). The pairs `(t1, t2, quad)` in the order taken, and which
+    /// [`Work::recombine`]). The pairs `(t1, t2, quad, quality)` in the order taken, and which
     /// triangles they use.
     pub(super) fn pair_triangles(
         &self,
         edges: &[(u32, u32, u32)],
         groups: &[(u32, u32, std::ops::Range<usize>)],
         keep: impl Fn(f64) -> bool,
-    ) -> Result<(Vec<(u32, u32, [u32; 4])>, Vec<bool>)> {
+    ) -> Result<(Vec<(u32, u32, [u32; 4], f64)>, Vec<bool>)> {
         let mut candidates: Vec<(f64, u32, u32, u32, u32, [u32; 4])> = Vec::new();
         for (i, (a, b, r)) in groups.iter().enumerate() {
             if i.is_multiple_of(super::GRAIN) {
@@ -494,33 +787,21 @@ impl Work<'_> {
                 continue;
             }
             let (Some(&(_, _, t1)), Some(&(_, _, t2))) = (group.first(), group.get(1)) else { continue };
-            let (Some(x), Some(y)) = (self.tris.get(t1 as usize), self.tris.get(t2 as usize)) else { continue };
-            // Turn the first triangle to run u → v → c1 along the shared edge; the second runs
-            // v → u → c2, and the quadrilateral u, c2, v, c1 keeps both orientations.
-            let Some(k) = (0..3).find(|&k| (x[k] == *a && x[(k + 1) % 3] == *b) || (x[k] == *b && x[(k + 1) % 3] == *a)) else { continue };
-            let (u, v, c1) = (x[k], x[(k + 1) % 3], x[(k + 2) % 3]);
-            // Two triangles wound the same way along the edge are no pair: the quadrilateral would
-            // turn the second over.
-            let Some(c2) = (0..3).find(|&k| y[k] == v && y[(k + 1) % 3] == u).map(|k| y[(k + 2) % 3]) else { continue };
-            let quad = [u, c2, v, c1];
-            let f = self.face.get(t1 as usize).copied().unwrap_or(0);
-            let Some(n) = self.quad_normal(quad, f) else { continue };
-            let q = self.quad_quality(quad, n);
-            if keep(q) && self.quad_valid(quad, n)? {
+            if let Some((q, quad)) = self.quad_of(t1, t2, *a, *b, &keep)? {
                 candidates.push((q, *a, *b, t1, t2, quad));
             }
         }
         candidates.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
         let mut used = vec![false; self.tris.len()];
         let mut pairs = Vec::new();
-        for &(_, _, _, t1, t2, quad) in &candidates {
+        for &(q, _, _, t1, t2, quad) in &candidates {
             let (i, j) = (t1 as usize, t2 as usize);
             if used.get(i).copied().unwrap_or(true) || used.get(j).copied().unwrap_or(true) {
                 continue;
             }
             used[i] = true;
             used[j] = true;
-            pairs.push((t1, t2, quad));
+            pairs.push((t1, t2, quad, q));
         }
         Ok((pairs, used))
     }
@@ -641,47 +922,50 @@ fn boundary_loops(triangles: &[[u32; 3]], n: usize, is_curve: impl Fn(u32, u32) 
     (!loops.is_empty()).then_some(loops)
 }
 
-/// The lattice points in one triangle: its corners' lattice coordinates `lc`, its points `x` and
-/// its places in the chart `uv`; each integer point inside, by its barycentric coordinates there,
-/// pushed in row order. A triangle whose coordinates fold, or whose area in cells is far from its
-/// 3D area's, gives none (the lattice tears inside it).
-fn lattice_points(lc: [[f64; 2]; 3], x: [P; 3], uv: [[f64; 2]; 3], h: f64, out: &mut Vec<(P, [f64; 2])>) {
+/// The point of triangle `w` with barycentric coordinates `l`.
+fn combine(w: [[f64; 2]; 3], l: [f64; 3]) -> [f64; 2] {
+    [l[0] * w[0][0] + l[1] * w[1][0] + l[2] * w[2][0], l[0] * w[0][1] + l[1] * w[1][1] + l[2] * w[2][1]]
+}
+
+/// The lattice points in one triangle `from` of the size's mesh: its corners' lattice coordinates
+/// `lc`, its points `x` and its places in the chart `uv`; each integer point inside, by its
+/// barycentric coordinates there, pushed in row order. False, with none, for a triangle whose
+/// coordinates fold or whose area in cells is far from its 3D area's (the lattice tears inside
+/// it: a singularity of the position field).
+fn lattice_points(lc: [[f64; 2]; 3], x: [P; 3], uv: [[f64; 2]; 3], h: f64, from: [u32; 3], out: &mut Vec<Candidate>) -> bool {
     let [a, b, c] = lc;
     let det = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     let area = 0.5 * norm(cross(sub(x[1], x[0]), sub(x[2], x[0]))) / (h * h);
     // Folded or flat, exactly; the rounded determinant only measures the area.
     if !matches!(orient2d_finite(a, b, c), Ok(Sign::Positive)) || !(det > 0.0 && 0.5 * det <= AREA_RATIO * area && AREA_RATIO * 0.5 * det >= area) {
-        return;
+        return false;
     }
     let lo = [a[0].min(b[0]).min(c[0]).ceil(), a[1].min(b[1]).min(c[1]).ceil()];
     let hi = [a[0].max(b[0]).max(c[0]).floor(), a[1].max(b[1]).max(c[1]).floor()];
     if !(lo[0].is_finite() && lo[1].is_finite() && hi[0].is_finite() && hi[1].is_finite()) {
-        return;
+        return false;
     }
     let (i0, i1, j0, j1) = (lo[0] as i64, hi[0] as i64, lo[1] as i64, hi[1] as i64);
     // No whole column or row: no points, however many of the other it spans (the cap below
     // would count none).
     if i0 > i1 || j0 > j1 {
-        return;
+        return true;
     }
-    let count = |from: i64, to: i64| to.saturating_sub(from).saturating_add(1);
+    let count = |lo: i64, hi: i64| hi.saturating_sub(lo).saturating_add(1);
     if count(i0, i1).saturating_mul(count(j0, j1)) > MAX_CELLS_PER_TRIANGLE {
-        return;
+        return false;
     }
     for j in j0..=j1 {
         for i in i0..=i1 {
-            let q = [i as f64, j as f64];
-            let l1 = ((q[0] - a[0]) * (c[1] - a[1]) - (q[1] - a[1]) * (c[0] - a[0])) / det;
-            let l2 = ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])) / det;
-            let l0 = 1.0 - l1 - l2;
+            let Some([l0, l1, l2]) = barycentric(lc, [i as f64, j as f64]) else { continue };
             if l0 < -INSIDE || l1 < -INSIDE || l2 < -INSIDE {
                 continue;
             }
             let p = add(add(scale(x[0], l0), scale(x[1], l1)), scale(x[2], l2));
-            let w = [l0 * uv[0][0] + l1 * uv[1][0] + l2 * uv[2][0], l0 * uv[0][1] + l1 * uv[1][1] + l2 * uv[2][1]];
-            out.push((p, w));
+            out.push(Candidate { p, uv: combine(uv, [l0, l1, l2]), from });
         }
     }
+    true
 }
 
 /// Items in cubes of a fixed size (sorted, so a query visits them in a fixed order).

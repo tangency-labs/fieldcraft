@@ -80,12 +80,13 @@ mod mapped;
 mod measure;
 pub mod overlap;
 mod quad;
+mod repair;
 mod segments;
 #[cfg(test)]
 mod tests;
 
 pub use imprint::Imprinted;
-pub use lattice::LatticeReport;
+pub use lattice::{LatticeReport, Leftover};
 pub use measure::{PERCENTILES, ShellQuality, Spread, shell_quality};
 
 use segments::Segments;
@@ -1958,6 +1959,14 @@ impl Work<'_> {
         })
     }
 
+    /// How the triangle at `x` faces face `face`, decided exactly: its orientation about the
+    /// face's normal at its centroid (`None` where the face has none).
+    fn facing_face(&self, x: [P; 3], face: u32) -> Option<Sign> {
+        let c = exact::centroid(x);
+        let n = self.target.face_normal(face, c)?;
+        Some(exact::facing(x, add(c, scale(n, self.size))))
+    }
+
     /// Fails on the first triangle (in order) that is turned over against its face, has no area
     /// seen from it, or has no face normal to be checked against: the face's normal at the
     /// triangle's centroid, from the input tessellation (oriented as its nearest input triangle)
@@ -1968,11 +1977,11 @@ impl Work<'_> {
         let check = |t: usize| {
             let Some(tri) = this.tris.get(t) else { return Some((None, [0.0; 3])) };
             let x = tri.map(|v| this.pt(v));
-            let c = exact::centroid(x);
             let f = this.face.get(t).copied().unwrap_or(u32::MAX);
-            let Some(n) = this.target.face_normal(f, c) else { return Some((None, c)) };
-            let sign = exact::facing(x, add(c, scale(n, this.size)));
-            (sign != Sign::Positive).then_some((Some(sign), c))
+            match this.facing_face(x, f) {
+                Some(Sign::Positive) => None,
+                sign => Some((sign, exact::centroid(x))),
+            }
         };
         // In blocks of many tasks, cancellable between them; the first one wrong is the same.
         let block = 64 * GRAIN;

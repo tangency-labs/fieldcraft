@@ -371,5 +371,47 @@ impl Fields {
     }
 }
 
+impl Fields {
+    /// Whether the position field has a singularity in triangle `tri` (Jakob et al. 2015, §3.3):
+    /// the whole steps that match its corners' lattices pair by pair do not add up to none around
+    /// it. Seen from each corner in turn ([`Fields::triangle_coordinates`]), its corners'
+    /// coordinates are then not one triangle turned by quarter turns: an edge differs by a whole
+    /// step. More than half a step, midway between agreeing and the least such jump, counts.
+    pub(crate) fn position_singular(&self, points: &[P], tri: [u32; 3]) -> bool {
+        // Each view's edge vectors, the edges taken in the order of `tri`.
+        let view = |r: usize| -> Option<[[f64; 2]; 3]> {
+            let c = self.triangle_coordinates(points, [tri[r], tri[(r + 1) % 3], tri[(r + 2) % 3]])?;
+            let mut at = [[0.0; 2]; 3];
+            for (k, x) in c.into_iter().enumerate() {
+                if let Some(slot) = at.get_mut((r + k) % 3) {
+                    *slot = x;
+                }
+            }
+            Some(std::array::from_fn(|i| {
+                let (a, b) = (at[i], at[(i + 1) % 3]);
+                [b[0] - a[0], b[1] - a[1]]
+            }))
+        };
+        let Some(first) = view(0) else { return false };
+        (1..3).filter_map(view).any(|e| {
+            // The quarter turn that best maps this view onto the first, and how far it is off.
+            let off = (0..4)
+                .map(|k| {
+                    (0..3)
+                        .map(|i| {
+                            let mut v = e[i];
+                            for _ in 0..k {
+                                v = [-v[1], v[0]];
+                            }
+                            (v[0] - first[i][0]).abs().max((v[1] - first[i][1]).abs())
+                        })
+                        .fold(0.0, f64::max)
+                })
+                .fold(f64::INFINITY, f64::min);
+            !(off <= 0.5)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests;
