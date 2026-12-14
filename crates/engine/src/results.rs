@@ -573,7 +573,7 @@ impl Field {
             Field::Electric(e) => e.label(),
             Field::Harmonic(h) => h.label(),
             Field::Magnetic(m) => m.label(),
-            Field::FatigueLogLife => "Fatigue life, log₁₀ of cycles (blocks of a repeating history)",
+            Field::FatigueLogLife => "Fatigue life, log10 of cycles (blocks of a repeating history)",
             Field::FatigueDamage => "Fatigue damage per cycle (per block of a history)",
             Field::FatigueSafetyFactor => "Fatigue safety factor against the endurance limit",
         }
@@ -1651,6 +1651,15 @@ pub fn view_json(v: &ResultsView, r: Option<&StepResult>, display: &DisplaySyste
 
 #[cfg(test)]
 mod tests {
+    /// The legend and caption of a headless picture are drawn with a bitmap font that has only
+    /// ASCII glyphs and draws anything else as `?`, so every field label is plain ASCII.
+    #[test]
+    fn every_field_label_is_ascii() {
+        for f in Field::ALL {
+            assert!(f.label().is_ascii(), "{}: the label {:?} has a non-ASCII character", f.id(), f.label());
+        }
+    }
+
     #[test]
     fn factor_of_safety_infinity_is_not_a_finite_marker() {
         let labels = [1, 2, 3];
