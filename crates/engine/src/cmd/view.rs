@@ -131,16 +131,8 @@ fn section(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let flip = o.get("flip").and_then(Value::as_bool).unwrap_or(false);
         let unit = [Vec3::X, Vec3::Y, Vec3::Z].get(axis).copied().unwrap_or(Vec3::Z);
-        let mut middle = fieldcraft_render::Aabb3::EMPTY;
-        for n in s.model.nodes().values() {
-            middle.add(Vec3::from(n.xyz));
-        }
-        if middle.is_empty() {
-            middle = crate::view::display(s).0.bounds;
-        }
-        let centre = if middle.is_empty() { Vec3::ZERO } else { middle.center() };
-        let along = at.unwrap_or_else(|| centre.dot(unit));
-        Plane::new(centre + unit * (along - centre.dot(unit)), if flip { -unit } else { unit })
+        let bounds = crate::view::section_bounds(&crate::view::display(s).0);
+        crate::view::axis_section(bounds, unit, at, flip)
     } else {
         let (Some(origin), Some(normal)) = (triple("origin")?, triple("normal")?) else {
             return Err(EngineError::Params("give one of `plane` (x, y or z), `origin` and `normal`, or `off`".into()));
@@ -203,24 +195,13 @@ pub(crate) fn forget_missing(s: &mut Session) {
 }
 
 impl Session {
-    /// The analysis setup's symbols, without the definitions the view hides.
-    pub fn glyphs(&self) -> fieldcraft_render::glyphs::Glyphs {
-        self.glyphs_of(None)
-    }
-
-    /// The symbols of what solved step `step` used, over its results: its own boundary
-    /// conditions and loads (none for a frequency step, which has no loads) and its own initial
-    /// velocities and rigid walls; the interactions as always. Without the view's hidden items.
-    pub fn step_glyphs(&self, step: &str) -> fieldcraft_render::glyphs::Glyphs {
-        self.glyphs_of(Some(step))
-    }
-
-    fn glyphs_of(&self, step: Option<&str>) -> fieldcraft_render::glyphs::Glyphs {
+    /// Visible symbols for the analysis setup, or those used by the given results step.
+    pub fn glyphs(&self, display: &fieldcraft_render::DisplayMesh, step: Option<&str>) -> fieldcraft_render::glyphs::Glyphs {
         use fieldcraft_model::Procedure;
         use fieldcraft_render::glyphs::Definition;
         let step = step.map(|name| self.model.step(name));
         let frequency = matches!(step, Some(Some(s)) if matches!(s.procedure, Procedure::Frequency { .. }));
-        fieldcraft_render::glyphs::Glyphs::from_model_hiding(&self.model, &|definition, name| {
+        fieldcraft_render::glyphs::Glyphs::from_display_hiding(&self.model, display, &|definition, name| {
             let (kind, used) = match definition {
                 Definition::BoundaryCondition => (ItemKind::BoundaryCondition, step.map(|s| s.is_some_and(|s| s.boundary_conditions.contains(name)))),
                 Definition::Load => (ItemKind::Load, step.map(|s| !frequency && s.is_some_and(|s| s.loads.contains(name)))),
