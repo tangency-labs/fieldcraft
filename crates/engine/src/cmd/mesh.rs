@@ -681,7 +681,10 @@ fn member_create(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             next_node = next_node.checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
             let t = i as f64 / count as f64;
-            let xyz = std::array::from_fn(|k| a[k] * (1.0 - t) + b[k] * t);
+            // From the start along the member: an axis on which the ends agree keeps their value
+            // exactly, and each coordinate moves only towards the end, so a node that does not
+            // advance lands on the one before it or on the end.
+            let xyz = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
             if s.model.node(last).is_some_and(|n| n.xyz == xyz) || xyz == b {
                 return Err(EngineError::Params("member divisions are too fine for its coordinates".into()));
             }
@@ -1217,6 +1220,27 @@ mod tests {
         assert_eq!(r["nodes"], json!([4, 7, 5]));
         assert_eq!(s.model.node(7).unwrap().xyz, [1.0 + f64::EPSILON, 0.0, 0.0]);
         assert_eq!(s.model.node(5).unwrap().xyz, [1.0 + 2.0 * f64::EPSILON, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_member_keeps_the_coordinates_its_ends_share() {
+        let mut s = Session::default();
+        s.model.set_node(1, [0.0, 0.1, 0.3]).unwrap();
+        s.model.set_node(2, [4.0, 0.1, 0.3]).unwrap();
+        let r = s.execute("mesh.member.create", &json!({"start": 1, "end": 2, "divisions": 7, "kind": "beam2"})).unwrap();
+        let nodes: Vec<u32> = serde_json::from_value(r["nodes"].clone()).unwrap();
+        let x: Vec<f64> = nodes.iter().map(|n| s.model.node(*n).unwrap().xyz[0]).collect();
+        for n in &nodes {
+            let xyz = s.model.node(*n).unwrap().xyz;
+            assert_eq!((xyz[1], xyz[2]), (0.1, 0.3), "node {n}");
+        }
+        assert!(x.windows(2).all(|w| w[0] < w[1]), "{x:?}");
+        // Ends one step apart on one axis: the first internal node cannot leave the start.
+        s.model.set_node(3, [0.001, 0.0003333333333333333, 0.0006666666666666666]).unwrap();
+        s.model.set_node(4, [0.0010000000000000002, 0.0003333333333333333, 0.0006666666666666666]).unwrap();
+        let before = (s.model.nodes().len(), s.model.elements().len());
+        assert!(s.execute("mesh.member.create", &json!({"start": 3, "end": 4, "divisions": 3, "kind": "rod2"})).is_err());
+        assert_eq!((s.model.nodes().len(), s.model.elements().len()), before);
     }
 
     #[test]
