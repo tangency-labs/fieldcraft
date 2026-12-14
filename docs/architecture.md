@@ -236,8 +236,8 @@ Three checks keep the pin current:
    `shell::field::position` adds Instant Meshes' position field on the same hierarchy (curves
    as hard isolines, corners as lattice points), and `shell::lattice` turns it into a
    quad-dominant mesh (`"method": "field"`, option D of #1353): the lattice points of each face
-   triangulated exactly in its conformal chart on the face's curve nodes (each curve first divided into equal segments of about the size, its nodes lattice points), paired into
-   quadrilaterals and checked exactly; a face with no chart keeps its triangles, paired.
+   triangulated exactly in its conformal chart on the face's curve nodes (each curve first divided into equal segments of about the size, its nodes lattice points; points the field puts within half the size merged at their mean, a gap given its missing lattice point), paired into
+   quadrilaterals (`shell::repair` pairs the triangles greedy pairing strands along short augmenting paths) and checked exactly; a face with no chart keeps its triangles, paired. The reply counts the triangles left by cause.
 7. **Quality.** Scaled Jacobian, aspect ratio, dihedral angles; every generated mesh is checked
    for valid Jacobians and conserved volume before it reaches the model. Validity is one
    criterion shared with both solvers (`fieldcraft_model::admissible_jacobian`: normalized

@@ -1776,10 +1776,123 @@ fn triangles_wound_alike_along_their_edge_are_not_paired() {
     let pairs = |second: [u32; 3]| {
         let w = work(points.clone(), vec![[0, 1, 2], second], &target, 1.0);
         let edges = edge_list(&w.tris);
-        w.pair_triangles(&edges, &edge_groups(&edges), |_| true).unwrap().0
+        w.pair_triangles(&edges, &edge_groups(&edges), |_| true).unwrap().0.into_iter().map(|(a, b, q, _)| (a, b, q)).collect::<Vec<_>>()
     };
     // The second runs 1 → 0 along the shared edge: a pair that keeps both windings.
     assert_eq!(pairs([1, 0, 3]), vec![(0, 1, [0, 3, 1, 2])]);
     // Both run 0 → 1: the same quadrilateral would turn the second over.
     assert!(pairs([0, 1, 3]).is_empty());
+}
+
+impl Soup {
+    /// A square plate of half side `half` about the origin with a round hole of radius `r`: `n`
+    /// rays from the hole (a multiple of 8, so rays reach the corners) and `m` rings out to the
+    /// sides, on `face`.
+    fn plate_with_hole(&mut self, half: f64, r: f64, n: usize, m: usize, face: u32) {
+        let base = self.positions.len() as u32;
+        for k in 0..n {
+            let a = std::f64::consts::TAU * k as f64 / n as f64;
+            let (c, s) = (a.cos(), a.sin());
+            let side = half / c.abs().max(s.abs());
+            for j in 0..=m {
+                let rho = r + (side - r) * j as f64 / m as f64;
+                self.positions.push([rho * c, rho * s, 0.0]);
+            }
+        }
+        let id = |k: usize, j: usize| base + ((k % n) * (m + 1) + j) as u32;
+        for k in 0..n {
+            for j in 0..m {
+                self.triangles.push([id(k, j), id(k + 1, j + 1), id(k + 1, j)]);
+                self.triangles.push([id(k, j), id(k, j + 1), id(k + 1, j + 1)]);
+                self.tri_face.extend([face, face]);
+            }
+        }
+    }
+}
+
+/// The triangles of `m` that share an edge with another triangle of the same face.
+fn triangles_side_by_side(m: &ShellMesh) -> usize {
+    let edges = edge_list(&m.triangles);
+    let mut beside = std::collections::BTreeSet::new();
+    for (_, _, r) in edge_groups(&edges) {
+        if let Some(&[(_, _, t1), (_, _, t2)]) = edges.get(r)
+            && m.tri_face[t1 as usize] == m.tri_face[t2 as usize]
+        {
+            beside.extend([t1, t2]);
+        }
+    }
+    beside.len()
+}
+
+/// A hole whose circumference is 32 sizes (a multiple of 4: the rows round it can stay regular),
+/// 15 sizes from the sides: every triangle left has one of the causes a step of the method can
+/// leave (a singularity of the fields, a Steiner point or a merged lattice point), none is beside
+/// another inside its face and none has no cause. #1486 wants them only in the rings round the
+/// hole and none beside another at all; #1498 tracks both.
+#[test]
+fn a_plate_with_a_hole_has_triangles_only_where_a_step_of_the_method_leaves_them() {
+    let r = 16.0 / std::f64::consts::PI;
+    let mut s = Soup::default();
+    s.plate_with_hole(20.0, r, 64, 8, 0);
+    let m = s.mesh_with(&[None], &field_method(1.0)).unwrap();
+    let l = m.report.lattice.clone().unwrap();
+    assert_eq!((l.faces, l.fallback_faces), (1, 0), "{l:?}");
+    let left = l.leftover;
+    assert_eq!(left.singular + left.steiner + left.merged + left.adjacent + left.other, m.triangles.len(), "{l:?}");
+    assert_eq!((left.adjacent, left.other), (0, 0), "{l:?}");
+    // #1486 wants none side by side; 11 still are (#1498).
+    assert!(triangles_side_by_side(&m) <= 11, "{l:?}");
+    // #1486 wants none away from the hole's rings; some still are, each next to a singularity of
+    // the fields (#1498), so no place is asserted.
+    // Most of the plate is quadrilaterals, and the same on 1 and 4 threads.
+    assert!(m.quads.len() > 20 * m.triangles.len(), "{} quads, {} triangles: {l:?}", m.quads.len(), m.triangles.len());
+    let run = || s.mesh_with(&[None], &field_method(1.0)).unwrap();
+    assert_eq!(fieldcraft_parallel::with_threads(1, run), fieldcraft_parallel::with_threads(4, run));
+}
+
+/// Two halves of a unit square are the best pair, and a triangle on either side has only them as
+/// neighbours: greedy pairing takes the square and strands both. The path through it pairs them
+/// (#1486). A 34° rhombus elsewhere is the worst quadrilateral, below the two new ones (sin 39°).
+#[test]
+fn triangles_greedy_pairing_strands_are_paired_along_a_path() {
+    let (c, s) = (34f64.to_radians().cos(), 34f64.to_radians().sin());
+    let points = vec![
+        [-1.0, 0.2, 0.0],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [2.0, 0.8, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [11.0, 0.0, 0.0],
+        [11.0 + c, s, 0.0],
+        [10.0 + c, s, 0.0],
+    ];
+    let tris = vec![[0, 1, 4], [1, 5, 4], [1, 2, 5], [3, 5, 2], [6, 7, 8], [6, 8, 9]];
+    let target = Tessellation::of_faces(points.clone(), tris.clone(), vec![0; 6], vec![None]);
+    let mut w = work(points, tris, &target, 1.0);
+    let (pairing, done) = greedy_then_repaired(&mut w, [false, true, true, false, true, true]);
+    assert_eq!((done.pairs, done.flips), (1, 0));
+    let pairs: Vec<(u32, u32)> = pairing.pairs().iter().map(|&(a, b, _)| (a, b)).collect();
+    assert_eq!(pairs, [(0, 1), (2, 3), (4, 5)]);
+    assert_eq!(pairing.used(), [true; 6]);
+    // Without the rhombus the square is the worst quadrilateral, so the path would lower it: kept
+    // as it is.
+    let points = vec![[-1.0, 0.2, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.8, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]];
+    let tris = vec![[0, 1, 4], [1, 5, 4], [1, 2, 5], [3, 5, 2]];
+    let target = Tessellation::of_faces(points.clone(), tris.clone(), vec![0; 4], vec![None]);
+    let mut w = work(points, tris, &target, 1.0);
+    let (pairing, done) = greedy_then_repaired(&mut w, [false, true, true, false]);
+    assert_eq!(done.pairs, 0);
+    assert_eq!(pairing.used(), [false, true, true, false]);
+}
+
+/// `w`'s greedy pairing, which uses the triangles `greedy` says, then repaired.
+fn greedy_then_repaired<const N: usize>(w: &mut Work, greedy: [bool; N]) -> (repair::Pairing, repair::Repaired) {
+    let edges = edge_list(&w.tris);
+    let groups = edge_groups(&edges);
+    let (mut pairing, floor) = w.greedy_pairing(&edges, &groups, lattice::MIN_QUAD_QUALITY).unwrap();
+    assert_eq!(pairing.used(), greedy);
+    let (done, _) = w.repair_pairing(&mut pairing, &edges, &groups, floor).unwrap();
+    (pairing, done)
 }

@@ -697,3 +697,48 @@ fn a_cancelled_command_stops_the_triangulation_of_the_boundary() {
     let built = fieldcraft_model::progress::scoped(Some(progress), || cdt::Cdt::build(&r, 1000).map(|_| ()));
     assert!(matches!(built, Err(Error::Model(fieldcraft_model::Error::Cancelled))), "{built:?}");
 }
+
+/// A 2 × 2 square whose boundary nodes are the lattice points of spacing 1 on it: the missing
+/// point in the middle is a gap (the four midpoints round it lie on a circle of radius 1).
+fn square_with_a_gap() -> cdt::Cdt {
+    let ring = vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [2.0, 2.0], [1.0, 2.0], [0.0, 2.0], [0.0, 1.0]];
+    cdt::Cdt::build(&domain::region(&[ring]).unwrap(), 1000).unwrap()
+}
+
+#[test]
+fn a_gap_gets_its_lattice_point_and_otherwise_its_circumcentre() {
+    use cdt::Fill;
+    let anywhere = |_: &crate::predicates::Point2, _: f64| true;
+    // The lattice point nearest the gap's circumcentre: the middle, a lattice point.
+    let mut cdt = square_with_a_gap();
+    let nearest = |c: [f64; 2]| Some([c[0].round(), c[1].round()]);
+    assert_eq!(cdt.fill_gaps(&UniformSize(1.0), &anywhere, &nearest).unwrap(), [Fill::Lattice]);
+    let t = cdt.into_triangulation();
+    assert_eq!((t.pts.len(), t.tris.len()), (9, 8));
+    assert_eq!(t.pts[8], [1.0, 1.0]);
+    // The new point was the first inserted after the boundary's eight.
+    assert_eq!(t.inserted, [None, None, None, None, None, None, None, None, Some(0)]);
+    // No lattice point, or one outside the gap's circumcircle: the circumcentre, the middle too,
+    // counted as such.
+    let middle = |p: [f64; 2]| (p[0] - 1.0).abs() < 1e-12 && (p[1] - 1.0).abs() < 1e-12;
+    for lattice in [None, Some([5.0, 5.0])] {
+        let mut cdt = square_with_a_gap();
+        assert_eq!(cdt.fill_gaps(&UniformSize(1.0), &anywhere, &|_| lattice).unwrap(), [Fill::Circumcentre]);
+        let t = cdt.into_triangulation();
+        assert_eq!(t.pts.len(), 9);
+        assert!(middle(t.pts[8]), "{:?}", t.pts[8]);
+    }
+    // A lattice point off the circumcentre but inside the circle goes where the lattice says.
+    let mut cdt = square_with_a_gap();
+    assert_eq!(cdt.fill_gaps(&UniformSize(1.0), &anywhere, &|_| Some([0.9, 1.1])).unwrap(), [Fill::Lattice]);
+    assert_eq!(cdt.into_triangulation().pts[8], [0.9, 1.1]);
+    // The caller's clearance refuses the lattice point: the circumcentre goes in. Refusing
+    // everything leaves the gap.
+    let mut cdt = square_with_a_gap();
+    let not_there = |p: &crate::predicates::Point2, _: f64| p.coords() != [0.9, 1.1];
+    assert_eq!(cdt.fill_gaps(&UniformSize(1.0), &not_there, &|_| Some([0.9, 1.1])).unwrap(), [Fill::Circumcentre]);
+    assert!(middle(cdt.into_triangulation().pts[8]));
+    let mut cdt = square_with_a_gap();
+    assert_eq!(cdt.fill_gaps(&UniformSize(1.0), &|_, _| false, &nearest).unwrap(), []);
+    assert_eq!(cdt.into_triangulation().pts.len(), 8);
+}
