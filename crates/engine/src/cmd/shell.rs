@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use fieldcraft_geometry::SurfaceMesh;
+use fieldcraft_mesh::shell::blocks;
 use fieldcraft_mesh::shell::{
     DEFAULT_CORNER_ANGLE, DEFAULT_MAX_ELEMENTS, DEFAULT_PASSES, MAX_PASSES, ShellInput, ShellKind, ShellOptions, ShellQuality, Spread, shell_mesh,
     shell_quality,
@@ -295,10 +296,10 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         "max_angle": r.max_angle,
         "poor": r.poor,
         "recombined": r.recombined,
-        "optimized": r.optimized,
         "mapped": r.mapped,
         "submapped": r.submapped,
         "o_grids": r.o_grids,
+        "optimized": r.optimized,
         "quads": measured.quads,
         "triangles": measured.triangles,
         "quality": quality_reply(&measured),
@@ -307,7 +308,6 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         "imprinted": {"vertices": r.imprinted.vertices, "edges": r.imprinted.edges, "left": r.imprinted.left, "scanned": r.imprinted.scanned},
         "stitched": {"merged": stitched.merged, "split": stitched.split, "open_before": stitched.open_before, "open_after": stitched.open_after},
         "stopped": {"split": r.stopped.split, "collapse": r.stopped.collapse, "flip": r.stopped.flip, "delaunay": r.stopped.delaunay, "quality": r.stopped.quality},
-        "stopped": {"split": r.stopped.split, "collapse": r.stopped.collapse, "flip": r.stopped.flip, "delaunay": r.stopped.delaunay},
         "virtual_splits": virtual_splits,
         "free_curves": free,
         "warnings": warnings,
@@ -318,7 +318,7 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
 /// `shape` with each planar face that has four corners, a hole with four corners and a round
 /// hole (a plate with a window and a bore) split between the two holes along a line of its
 /// outline's frame, so the quadrilateral mesher can submap the window's half; then each face with
-/// one round hole in four corners split round it by [`frame_cuts`], so the hole is an O-grid in
+/// one round hole in four corners split round it by [`blocks::frame_cuts`], so the hole is an O-grid in
 /// a square frame and the rest rectangles (each a face the mesher maps:
 /// [`fieldcraft_mesh::shell`]); the faces' original names by index of the split shape (every
 /// piece keeps the face's), and the splits made. The shape is
@@ -338,7 +338,7 @@ fn split_for_blocks(
     for (f, name) in shape.faces().iter().map(|f| f.name.clone()).enumerate() {
         let Ok(tag) = u32::try_from(f) else { break };
         let Some(Some(fieldcraft_mesh::tet::geometry::AnalyticSurface::Plane { normal, .. })) = surfaces.get(f) else { continue };
-        let Some((point, along)) = block_cut(&mesh, tag, *normal, corner_angle) else { continue };
+        let Some((point, along)) = face_loops(&mesh, tag, corner_angle).and_then(|f| blocks::block_cut(&f, *normal)) else { continue };
         let b = out.faces().len();
         out = out.split_face(&format!("blocks{f}"), &name, point, along)?;
         if out.faces().len() > b {
@@ -355,7 +355,7 @@ fn split_for_blocks(
     for f in 0..surfaces.len().min(out.faces().len()) {
         let Ok(tag) = u32::try_from(f) else { break };
         let Some(Some(fieldcraft_mesh::tet::geometry::AnalyticSurface::Plane { normal, .. })) = surfaces.get(f) else { continue };
-        let Some(frame) = frame_cuts(&mesh, tag, *normal, corner_angle, size) else { continue };
+        let Some(frame) = face_loops(&mesh, tag, corner_angle).and_then(|f| blocks::frame_cuts(&f, *normal, size)) else { continue };
         let original = names.get(f).cloned().unwrap_or_default();
         // The piece with the hole, which each cut splits again.
         let mut hole = f;
@@ -433,16 +433,10 @@ fn unit3(a: P3) -> Option<P3> {
     (l > 0.0).then(|| a.map(|c| c / l))
 }
 
-/// A planar face's boundary loops from its tessellation, the widest (its outline) first, each
-/// with its corners: where it turns by more than `corner_angle` degrees, as the mesher finds them.
-struct FaceLoops {
-    loops: Vec<Vec<P3>>,
-    corners: Vec<Vec<P3>>,
-}
-
-/// The loops of face `tag` of `mesh`: its triangles' edges whose reverse is not one of them,
-/// chained; `None` where two loops touch at a vertex.
-fn face_loops(mesh: &SurfaceMesh, tag: u32, corner_angle: f64) -> Option<FaceLoops> {
+/// The loops of face `tag` of `mesh` ([`blocks::FaceLoops`]): its triangles' edges whose reverse
+/// is not one of them, chained, with their corners where they turn by more than `corner_angle`
+/// degrees; `None` where two loops touch at a vertex.
+fn face_loops(mesh: &SurfaceMesh, tag: u32, corner_angle: f64) -> Option<blocks::FaceLoops> {
     let at = |v: u32| mesh.positions.get(v as usize).copied();
     let mut directed: std::collections::BTreeSet<(u32, u32)> = std::collections::BTreeSet::new();
     for (t, _) in mesh.triangles.iter().zip(&mesh.tri_face).filter(|(_, g)| **g == tag) {
@@ -472,126 +466,7 @@ fn face_loops(mesh: &SurfaceMesh, tag: u32, corner_angle: f64) -> Option<FaceLoo
         }
         loops.push(cycle);
     }
-    let cos_corner = corner_angle.to_radians().cos();
-    let corners = |cycle: &[P3]| -> Vec<P3> {
-        let k = cycle.len();
-        (0..k)
-            .filter_map(|i| {
-                let (p, q, r) = (*cycle.get((i + k - 1) % k)?, *cycle.get(i)?, *cycle.get((i + 1) % k)?);
-                let (a, b) = (unit3(sub3(q, p))?, unit3(sub3(r, q))?);
-                (dot3(a, b) < cos_corner).then_some(q)
-            })
-            .collect()
-    };
-    let span = |cycle: &[P3]| {
-        let (lo, hi) = cycle.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| {
-            ([0, 1, 2].map(|k| lo[k].min(p[k])), [0, 1, 2].map(|k| hi[k].max(p[k])))
-        });
-        dot3(sub3(hi, lo), sub3(hi, lo))
-    };
-    loops.sort_by(|a, b| span(b).total_cmp(&span(a)));
-    let corners = loops.iter().map(|l| corners(l)).collect();
-    Some(FaceLoops { loops, corners })
-}
-
-/// The outline's frame of a face of loops `f` with normal `n`: its first corner and the unit
-/// directions along its first side and across it, when the outline has four corners.
-fn outline_frame(f: &FaceLoops, n: P3) -> Option<(P3, P3, P3)> {
-    let [c0, c1, _, _] = f.corners.first()?.as_slice() else { return None };
-    let u = unit3(sub3(*c1, *c0))?;
-    let nn = unit3(n)?;
-    Some((*c0, u, [u[1] * nn[2] - u[2] * nn[1], u[2] * nn[0] - u[0] * nn[2], u[0] * nn[1] - u[1] * nn[0]]))
-}
-
-/// The extent of `cycle` along unit `d` from `origin`.
-fn range_along(cycle: &[P3], origin: P3, d: P3) -> (f64, f64) {
-    cycle.iter().map(|p| dot3(sub3(*p, origin), d)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)))
-}
-
-/// The plane between the right-angled hole and the round hole of face `tag` of `mesh` (normal
-/// `n`), when the face is a four-cornered outline with those two holes, separated along a side
-/// of the outline: a point on it and its normal (along that side).
-fn block_cut(mesh: &SurfaceMesh, tag: u32, n: [f64; 3], corner_angle: f64) -> Option<([f64; 3], [f64; 3])> {
-    let f = face_loops(mesh, tag, corner_angle)?;
-    // The outline (the widest loop) and its four corners, the window's four, the bore's none.
-    let ([_, first, second], [_, one, other]) = (f.loops.as_slice(), f.corners.as_slice()) else { return None };
-    let (window, bore) = match (one.len(), other.len()) {
-        (4, 0) => (first, second),
-        (0, 4) => (second, first),
-        _ => return None,
-    };
-    let (c0, u, v) = outline_frame(&f, n)?;
-    // Each hole's extent along u and v from the first corner; the holes apart along one of them,
-    // the cut half-way between the window and the bore's O-grid frame ([`frame_cuts`]) where they
-    // are apart, so the frame stays square round the bore; else half-way between the holes.
-    for d in [u, v] {
-        let ((w0, w1), (h0, h1)) = (range_along(window, c0, d), range_along(bore, c0, d));
-        let (centre, radius) = (0.5 * (h0 + h1), 0.5 * (h1 - h0));
-        let (f0, f1) = (centre - FRAME_RADII * radius, centre + FRAME_RADII * radius);
-        let (b0, b1) = if w1 < f0 || f1 < w0 { (f0, f1) } else { (h0, h1) };
-        let gap = if w1 < b0 {
-            Some(0.5 * (w1 + b0))
-        } else if b1 < w0 {
-            Some(0.5 * (b1 + w0))
-        } else {
-            None
-        };
-        if let Some(t) = gap {
-            return Some(([0, 1, 2].map(|k| c0[k] + t * d[k]), d));
-        }
-    }
-    None
-}
-
-/// How far from a round hole's centre its O-grid's frame lies, in hole radii: the band of rings
-/// between the hole and the frame is then as wide as the hole's radius, the O-grid round a hole
-/// of medial-axis subdivision (Tam and Armstrong 1991), and the rest of the face is rectangles.
-const FRAME_RADII: f64 = 2.0;
-
-/// The planes that put a square frame round the round hole of face `tag` of `mesh` (normal
-/// `n`), when the face is a four-cornered outline with that one hole: along the outline's sides,
-/// [`FRAME_RADII`] hole radii from its centre, each with whether the hole lies on the plane's
-/// positive side. A plane the outline does not leave an element's room beyond (`size`) is left
-/// out: the frame's side is then the outline's.
-fn frame_cuts(mesh: &SurfaceMesh, tag: u32, n: [f64; 3], corner_angle: f64, size: f64) -> Option<Frame> {
-    let f = face_loops(mesh, tag, corner_angle)?;
-    let ([outline, hole], [four, none]) = (f.loops.as_slice(), f.corners.as_slice()) else { return None };
-    if four.len() != 4 || !none.is_empty() {
-        return None;
-    }
-    let (c0, u, v) = outline_frame(&f, n)?;
-    let mut cuts = Vec::new();
-    let mut middle = [0.0; 2];
-    let mut radius = 0.0f64;
-    for (k, d) in [u, v].into_iter().enumerate() {
-        let ((h0, h1), (o0, o1)) = (range_along(hole, c0, d), range_along(outline, c0, d));
-        let (centre, r) = (0.5 * (h0 + h1), 0.5 * (h1 - h0));
-        if let Some(m) = middle.get_mut(k) {
-            *m = centre;
-        }
-        radius = radius.max(r);
-        for (t, positive) in [(centre - FRAME_RADII * r, true), (centre + FRAME_RADII * r, false)] {
-            if t - o0 > size && o1 - t > size {
-                cuts.push(([0, 1, 2].map(|k| c0[k] + t * d[k]), d, positive));
-            }
-        }
-    }
-    let centre = [0, 1, 2].map(|k| c0[k] + middle[0] * u[k] + middle[1] * v[k]);
-    // A whole frame is a square centred on the hole: its corners lie on the diagonals.
-    let diagonals = (cuts.len() == 4).then(|| [unit3([0, 1, 2].map(|k| u[k] + v[k])), unit3([0, 1, 2].map(|k| u[k] - v[k]))]);
-    let diagonals = diagonals.and_then(|[a, b]| Some([a?, b?]));
-    (!cuts.is_empty()).then_some(Frame { cuts, centre, radius, normal: unit3(n)?, diagonals })
-}
-
-/// A round hole's O-grid frame ([`frame_cuts`]): the cuts, each with whether the hole lies on
-/// its positive side, the hole's centre, radius and axis (the face's normal), and the frame's
-/// diagonals when it is whole.
-struct Frame {
-    cuts: Vec<(P3, P3, bool)>,
-    centre: P3,
-    radius: f64,
-    normal: P3,
-    diagonals: Option<[P3; 2]>,
+    Some(blocks::FaceLoops::of(loops, libm::cos(corner_angle.to_radians())))
 }
 
 /// The reply's `quality`: the spreads, the interior and regular vertices with d4, and τ.

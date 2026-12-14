@@ -64,6 +64,7 @@
 //! reaching the model (docs/architecture.md, Quality). Every loop is bounded: passes, sub-passes,
 //! and the element count ([`ShellOptions::max_elements`]); the report says which stopped early.
 
+pub mod blocks;
 mod exact;
 pub mod field;
 mod imprint;
