@@ -106,6 +106,7 @@ impl ModelApp {
             synthetic: _,
             passes_undrawn: _,
             synthetic_mods: _,
+            control_secondary: _,
             synthetic_drops: _,
             control_rx: _,
             shots: _,

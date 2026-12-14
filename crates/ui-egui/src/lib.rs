@@ -724,6 +724,9 @@ pub struct ModelApp {
     /// window) counts, [`ModelApp::ui`] resets it.
     pub(crate) passes_undrawn: u32,
     synthetic_mods: egui::Modifiers,
+    /// The primary button went down with Control on macOS: until it comes up, it is the secondary
+    /// button ([`ModelApp::control_click_is_secondary`]).
+    control_secondary: bool,
     /// This frame's input holds events the control channel injected: what they click opens no
     /// browser ([`ModelApp::open_link`]).
     driven: bool,
@@ -937,6 +940,7 @@ impl ModelApp {
             synthetic: Vec::new(),
             passes_undrawn: 0,
             synthetic_mods: egui::Modifiers::default(),
+            control_secondary: false,
             driven: false,
             synthetic_drops: Vec::new(),
             control_rx: None,
@@ -3838,6 +3842,7 @@ impl ModelApp {
     /// began (the OS may keep that release from the app, X11; see the kit's window chrome).
     pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         titlebar::release_press_taken_by_os(ctx, raw);
+        self.control_click_is_secondary(raw, cfg!(target_os = "macos"));
         self.driven = !self.synthetic.is_empty();
         let Some(first) = self.synthetic.first() else { return };
         let n = match first {
@@ -3860,6 +3865,31 @@ impl ModelApp {
         }
         let n = n.min(self.synthetic.len());
         raw.events.extend(self.synthetic.drain(..n));
+    }
+
+    /// On a Mac (`mac`), a click with Control held is the secondary click, as everywhere on the
+    /// platform (Apple, Human Interface Guidelines, "Pointing devices": Control-click opens a
+    /// context menu): the primary press with Control, and its release, reach the window as the
+    /// secondary button. Command stays the key that adds to a selection.
+    fn control_click_is_secondary(&mut self, raw: &mut egui::RawInput, mac: bool) {
+        if !mac {
+            return;
+        }
+        for event in &mut raw.events {
+            let egui::Event::PointerButton { button, pressed, modifiers, .. } = event else { continue };
+            if *button != egui::PointerButton::Primary {
+                continue;
+            }
+            if *pressed {
+                self.control_secondary = modifiers.ctrl && !modifiers.mac_cmd;
+            }
+            if self.control_secondary {
+                *button = egui::PointerButton::Secondary;
+                if !*pressed {
+                    self.control_secondary = false;
+                }
+            }
+        }
     }
 
     /// Lay out the whole window.
@@ -5007,6 +5037,38 @@ mod tests {
 
     /// Partition from its form asks before it drops the mesh of a body it cuts, as a mesher asks;
     /// Cancel keeps the form and the mesh; the command from a script cuts without asking.
+    #[test]
+    fn a_control_click_on_a_mac_is_the_secondary_click() {
+        let at = egui::pos2(10.0, 10.0);
+        let ctrl = egui::Modifiers { ctrl: true, ..Default::default() };
+        let cmd = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
+        let click =
+            |modifiers| [true, false].map(|pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers });
+        let buttons = |raw: &egui::RawInput| -> Vec<egui::PointerButton> {
+            raw.events.iter().filter_map(|e| if let egui::Event::PointerButton { button, .. } = e { Some(*button) } else { None }).collect()
+        };
+        let mut app = ModelApp::new(Session::default());
+        // Control: press and release are the secondary button, on a Mac only.
+        let mut raw = egui::RawInput { events: click(ctrl).to_vec(), ..Default::default() };
+        app.control_click_is_secondary(&mut raw, true);
+        assert_eq!(buttons(&raw), [egui::PointerButton::Secondary; 2]);
+        let mut raw = egui::RawInput { events: click(ctrl).to_vec(), ..Default::default() };
+        app.control_click_is_secondary(&mut raw, false);
+        assert_eq!(buttons(&raw), [egui::PointerButton::Primary; 2]);
+        // Command (adding to a selection) and a plain click stay primary.
+        for m in [cmd, egui::Modifiers::default()] {
+            let mut raw = egui::RawInput { events: click(m).to_vec(), ..Default::default() };
+            app.control_click_is_secondary(&mut raw, true);
+            assert_eq!(buttons(&raw), [egui::PointerButton::Primary; 2], "{m:?}");
+        }
+        // A release in a later frame, after Control came up, still ends the secondary press.
+        let mut raw = egui::RawInput { events: vec![click(ctrl)[0].clone()], ..Default::default() };
+        app.control_click_is_secondary(&mut raw, true);
+        let mut raw = egui::RawInput { events: vec![click(egui::Modifiers::default())[1].clone()], ..Default::default() };
+        app.control_click_is_secondary(&mut raw, true);
+        assert_eq!(buttons(&raw), [egui::PointerButton::Secondary]);
+    }
+
     #[test]
     fn a_partition_over_a_mesh_asks_first() {
         let mut app = ModelApp::new(Session::default());
