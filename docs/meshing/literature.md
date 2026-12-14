@@ -946,9 +946,8 @@ That ordering and the budget are also our own; no paper prescribes them.
   boundaries, and uses the original tagged surfaces and trim curves for boundary moves. To raise
   the minimum, it moves corners of the elements at that minimum, including ties within roundoff,
   and checks all their incident elements. The final mesh must improve the minimum scaled Jacobian
-  and pass the certified validity, tiling and volume checks again. General source-to-target sweeps
-  keep their least-squares placement because the loft corpus case gains less than 0.001 from
-  volume relaxation at roughly three times the structured meshing cost.
+  and pass the certified validity, tiling and volume checks again. General source-to-target sweeps use least-squares
+  placement. The loft transition uses a section O-grid collar (B8.4).
 
 ### B7. Planar quadrilateral meshing
 
@@ -1129,6 +1128,13 @@ record or the publisher; the others are cited by venue only.
 - **Use.** Each layer's interior nodes from the source mesh by the least-squares affine map of the source
   ring onto the layer's ring (`hex::sweep::Affine`). Related: Roca, Sarrate, Huerta, *A new least-squares
   approximation of affine mappings for sweep algorithms*, Eng. Comput. 26(3):327–337, 2010.
+- When a four-cornered section sweeps to a smooth parallel cap, one ring of quads around
+  the transfinite section (B7.1) gives each formerly paired boundary edge its own quad.
+  The ring reuses the section O-grid connectivity and puts an inward edge at each corner.
+  Its inner loop is a scaled copy with a perimeter-weighted mean normal gap of one local
+  element size. Boundary node correspondence and least-squares placement carry this topology
+  along the sweep. If the ring cannot be constructed or the result fails certification, the
+  original sweep is tried.
 
 **B8.5 Interval assignment: Tam and Armstrong 1993; Mitchell 1997/2021.** **Verdict: BUILD ON.**
 - **Citations.** T. K. H. Tam, C. G. Armstrong. *Finite element mesh control by integer programming.* IJNME
