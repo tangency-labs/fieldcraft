@@ -2,7 +2,8 @@
 
 `fieldcraft --control PORT` (or `FIELDCRAFT_CONTROL_PORT=PORT`) listens on `127.0.0.1:PORT` for
 JSON lines. Each request is one line `{"id": …, "method": "…", "params": {…}}`; each reply is one
-line `{"id": …, "ok": true, "result": …}` or `{"id": …, "ok": false, "error": "…"}`. Requests are
+line `{"id": …, "ok": true, "result": …}` or `{"id": …, "ok": false, "error": "…"}`; a method
+there is none of adds `"code": "unknown_method"`. Requests are
 handled on the UI thread between frames; pointer and keyboard input is injected as real egui
 events, one pointer event per frame. The protocol has the same shape as SolidCraft's.
 

@@ -793,16 +793,16 @@ pub struct ModelApp {
     /// bar is not drawn, the host chooses the workspace and may show the ribbon in its own, and the
     /// host's File › Save saves the model too ([`docked`]).
     pub docked: bool,
-    /// The host's save waiting for a Save As chooser, by its serial.
+    /// The host's save waiting for a Save As chooser, by its request id.
     #[cfg(not(target_arch = "wasm32"))]
-    host_save: Option<u32>,
+    host_save: Option<u64>,
     /// Inside a host that shows several of FieldCraft's workspaces as one of its own (SolidCraft's
     /// Simulation workspace): those workspaces, whose tabs share one tab row. Empty on its own,
     /// where each workspace shows its own tabs. The host's, for this session.
     pub(crate) together: Vec<Workspace>,
-    /// The host's commands whose reply comes later (a job, a screenshot), by serial.
+    /// The host's commands whose reply comes later (a job, a screenshot), by request id.
     #[cfg(not(target_arch = "wasm32"))]
-    host_runs: Vec<(u32, crate::inbox::Inbox<Value>)>,
+    host_runs: Vec<(u64, crate::inbox::Inbox<Value>)>,
     /// The host's design file this model's geometry was opened from.
     #[cfg(not(target_arch = "wasm32"))]
     host_design: Option<String>,
