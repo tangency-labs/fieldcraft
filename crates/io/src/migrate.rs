@@ -57,7 +57,7 @@ pub struct Parts {
 type Step = fn(&mut Parts) -> Result<()>;
 
 /// `STEPS[i]` takes format `i + 1` to `i + 2`.
-const STEPS: [Step; FORMAT_VERSION as usize - 1] = [v1_to_v2, v2_to_v3::v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6];
+const STEPS: [Step; FORMAT_VERSION as usize - 1] = [v1_to_v2, v2_to_v3::v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7];
 
 /// The format version a manifest declares, checked before anything else in it is read: a later
 /// format than this version reads is [`Error::Version`] (naming the program that wrote it), a
@@ -159,6 +159,13 @@ fn v5_to_v6(parts: &mut Parts) -> Result<()> {
     set_format(parts, 6)
 }
 
+/// Format 6 → 7. The results move from `results.bin` into the packed `results/` entries with the
+/// manifest's aggregate. A format 6 file keeps its `results.bin` (read as it was written), so only
+/// the tag changes here.
+fn v6_to_v7(parts: &mut Parts) -> Result<()> {
+    set_format(parts, 7)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -258,6 +265,15 @@ mod tests {
         let mut expected = p.clone();
         expected.manifest["format"] = json!("fieldcraft/6");
         step(&mut p, 5).unwrap();
+        assert_eq!(p, expected);
+    }
+
+    #[test]
+    fn v6_to_v7_changes_only_the_tag() {
+        let mut p = parts("fieldcraft/6");
+        let mut expected = p.clone();
+        expected.manifest["format"] = json!("fieldcraft/7");
+        step(&mut p, 6).unwrap();
         assert_eq!(p, expected);
     }
 

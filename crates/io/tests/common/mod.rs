@@ -1,6 +1,8 @@
 //! Helpers the io tests share. Each test binary compiles this module and uses part of it.
 #![allow(dead_code)]
 
+pub mod legacy;
+
 /// Floats JSON cannot hold: a quiet NaN with a payload, a signalling NaN, and both infinities.
 pub const ODD: [f64; 4] = [f64::from_bits(0x7ff8_0000_dead_beef), f64::from_bits(0x7ff0_0000_0000_0001), f64::INFINITY, f64::NEG_INFINITY];
 

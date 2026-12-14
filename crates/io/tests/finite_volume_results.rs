@@ -1,8 +1,10 @@
 //! The results part keeps a finite-volume fluid step (kind 8): it round-trips, an older part still
 //! reads, and a damaged one is refused as hostile input.
 
+mod common;
+
 use fieldcraft_fv::result::{ForceGroup, FvFrame, FvHistory, FvResult, FvStats, MonitorSeries, ProbeHistory, Reference, StopReason};
-use fieldcraft_io::results::{self, Decoded, Solved, SolvedRef, StoredRef};
+use fieldcraft_io::results::{self, Solved, SolvedRef, StoredRef, legacy::Decoded};
 
 /// A finite-volume result of three cells, two frames, one force group and one probe.
 fn fv_result() -> FvResult {
@@ -41,7 +43,7 @@ fn fv_result() -> FvResult {
 
 /// A results part of one step whose result of `kind` is `payload`, with the current magic.
 fn part(name: &str, kind: u8, payload: &[u8]) -> Vec<u8> {
-    let mut out = results::MAGIC.to_vec();
+    let mut out = results::legacy::MAGIC.to_vec();
     out.extend_from_slice(&1u32.to_le_bytes());
     out.extend_from_slice(&(name.len() as u64).to_le_bytes());
     out.extend_from_slice(name.as_bytes());
@@ -56,15 +58,15 @@ fn part(name: &str, kind: u8, payload: &[u8]) -> Vec<u8> {
 #[test]
 fn a_finite_volume_result_round_trips() {
     let want = fv_result();
-    let bytes = results::encode(&[("Flow", StoredRef { definition: [3; 32], result: SolvedRef::FluidFv(&want) })]).unwrap();
+    let bytes = common::legacy::encode(&[("Flow", StoredRef { definition: [3; 32], result: SolvedRef::FluidFv(&want) })]).unwrap();
     let kind_at = 12 + 8 + "Flow".len() + 32;
     assert_eq!(bytes[kind_at], 8, "a finite-volume result is kind 8");
-    let Decoded::Results(opened) = results::decode(&bytes).unwrap() else { panic!("results") };
+    let Decoded::Results(opened) = results::legacy::decode(&bytes).unwrap() else { panic!("results") };
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0].definition, [3; 32]);
     let Solved::FluidFv(back) = &opened[0].result else { panic!("a finite-volume result") };
     assert_eq!(**back, want);
-    let again = results::encode(&[("Flow", StoredRef { definition: [3; 32], result: opened[0].result.as_ref() })]).unwrap();
+    let again = common::legacy::encode(&[("Flow", StoredRef { definition: [3; 32], result: opened[0].result.as_ref() })]).unwrap();
     assert_eq!(again, bytes);
 }
 
@@ -75,13 +77,19 @@ fn a_damaged_finite_volume_result_is_refused() {
     let mut short = fv_result();
     short.frames[1].pressure.pop();
     let payload = fieldcraft_io::codec::encode(&short).unwrap();
-    let e = results::decode(&part("Flow", 8, &payload)).unwrap_err().to_string();
+    let e = results::legacy::decode(&part("Flow", 8, &payload)).unwrap_err().to_string();
     assert!(e.contains("`Flow`") && e.contains("2 pressures"), "{e}");
 
     let whole = part("Flow", 8, &fieldcraft_io::codec::encode(&fv_result()).unwrap());
     for cut in 0..whole.len() {
-        assert!(results::decode(&whole[..cut]).is_err(), "cut at {cut}");
+        assert!(results::legacy::decode(&whole[..cut]).is_err(), "cut at {cut}");
     }
-    let refused = results::encode(&[("Flow", StoredRef { definition: [3; 32], result: SolvedRef::FluidFv(&short) })]).unwrap_err();
+    // What reading refuses is not saved.
+    let extras = fieldcraft_io::Extras {
+        results: vec![("Flow", StoredRef { definition: [3; 32], result: SolvedRef::FluidFv(&short) })],
+        ..Default::default()
+    };
+    let model = fieldcraft_model::Model::default();
+    let refused = fieldcraft_io::write_with(&model, &Default::default(), &[], &Default::default(), &Default::default(), &extras).unwrap_err();
     assert!(refused.to_string().contains("2 pressures"), "{refused}");
 }
