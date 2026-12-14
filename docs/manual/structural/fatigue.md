@@ -66,7 +66,7 @@ S = A N^b converts by σf′ = A / 2^b, with the same b.
 | | `{"type": "history", "factors": […], "counting"?: "repeated"}` | — | one block of 2 to 100 000 load factors, rainflow counted: `repeated` (the block repeats; every cycle closes) or `once` (the history happens once; ranges left at the end count as half cycles) |
 | `measure` | `signed_von_mises`, `max_abs_principal` | — | the scalar stress read at each node ([Stress measures](#stress-measures)) |
 | `mean_stress` | `none`, `goodman`, `gerber`, `soderberg`, `swt` | — | the mean stress correction ([Mean stress](#mean-stress)) |
-| `stress_factor` | above 0, at most 100 | 1 | multiplies the whole stress history, amplitude and mean, before the curve and the strengths are read |
+| `stress_factor` | above 0, at most 100 | 1 | multiplies the whole stress history, amplitude and mean, before the curve and the strengths (the ultimate-strength check and the `above_yield` flag) are read |
 
 Load factors are at most 10⁹ in magnitude. The method and the correction have no default: they
 are the engineer's choice.
@@ -266,6 +266,11 @@ without any change to its results part, and follow an edit of the loading or the
 
 ## Limitations
 
+- **No damage below the endurance limit.** With an endurance limit, a cycle whose equivalent
+  amplitude is at or below it does no damage, in a counted history as well as at constant
+  amplitude (Miner's original rule). For a spectrum with many small cycles near the limit that is
+  unconservative: design practice often continues the curve below the knee (Haibach's modified
+  Miner rule). Leave the endurance limit out to keep the curve falling at every life.
 - **Stress-life only.** No strain-life (ε-N, Coffin–Manson, Morrow, and the strain form of
   Smith–Watson–Topper; the `swt` correction here is its stress-life form) and no
   Neuber or Glinka notch plasticity: where the peak stress yields, the elastic stress the method
