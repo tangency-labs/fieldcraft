@@ -1144,16 +1144,14 @@ pub fn displacements(r: &StepResult, pick: Pick) -> Result<&[[f64; 3]]> {
     }
 }
 
-/// A field's value at every node of the result, in [`StepResult::nodes`] order. `model` gives
-/// the element connectivity an explicit frame's element stresses are averaged over.
-pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> Result<Vec<f64>> {
-    let unavailable = || EngineError::Params(format!("{} is not available for step `{}`", field.label(), r.step()));
+/// The nonlinear static frame `field` is read from at `pick`: `None` for the final state.
+fn saved_frame(r: &StepResult, field: Field, pick: Pick) -> Result<Option<&fieldcraft_solver::nonlinear::Frame>> {
     // A nonlinear static step's frame keeps its own stress and plastic strain (when the step's
     // output requests them) and contact state, as long as the step's frames had room for them
     // (nonlinear::MAX_FIELD_VALUES); without the field asked for only the
     // complete final frame may use the final solved fields. A frame cap may truncate the
     // history, so its last saved frame alone is not proof of the final state.
-    let mut frame_fields: Option<&fieldcraft_solver::nonlinear::Frame> = None;
+    let mut frame_fields = None;
     if (field.is_stress() || field.is_contact() || field == Field::PlasticStrain)
         && let Kind::Static(s) = r.kind()
         && let (Some(k), Some(h)) = (pick.frame, &s.nonlinear)
@@ -1176,28 +1174,58 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
             )));
         }
     }
-    let component = |f: fn(&[f64; 3]) -> f64| -> Result<Vec<f64>> { Ok(displacements(r, pick)?.iter().map(f).collect()) };
-    let stresses = || -> Result<std::borrow::Cow<'_, [[f64; 6]]>> {
-        match r.kind() {
-            Kind::Static(s) => Ok(std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()))),
-            Kind::Frequency(_)
-            | Kind::Buckling(_)
-            | Kind::Fluid(_)
-            | Kind::FluidFv(_)
-            | Kind::Heat(_)
-            | Kind::Cavity(_)
-            | Kind::Harmonic(_)
-            | Kind::Magnetostatic(_)
-            | Kind::Driven(_) => Err(unavailable()),
-            Kind::Explicit(e) => {
-                let f = frame(e, pick)?;
-                if f.stress.is_empty() {
-                    return Err(unavailable());
-                }
-                Ok(std::borrow::Cow::Owned(nodal_average(model, &e.nodes, &e.elements, &f.stress)))
+    Ok(frame_fields)
+}
+
+/// The stress at every node of a static or explicit result, from `frame_fields` when given.
+fn nodal_stresses<'a>(
+    model: &Model,
+    r: &'a StepResult,
+    field: Field,
+    pick: Pick,
+    frame_fields: Option<&'a fieldcraft_solver::nonlinear::Frame>,
+) -> Result<std::borrow::Cow<'a, [[f64; 6]]>> {
+    let unavailable = || EngineError::Params(format!("{} is not available for step `{}`", field.label(), r.step()));
+    match r.kind() {
+        Kind::Static(s) => Ok(std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()))),
+        Kind::Frequency(_)
+        | Kind::Buckling(_)
+        | Kind::Fluid(_)
+        | Kind::FluidFv(_)
+        | Kind::Heat(_)
+        | Kind::Cavity(_)
+        | Kind::Harmonic(_)
+        | Kind::Magnetostatic(_)
+        | Kind::Driven(_) => Err(unavailable()),
+        Kind::Explicit(e) => {
+            let f = frame(e, pick)?;
+            if f.stress.is_empty() {
+                return Err(unavailable());
             }
+            Ok(std::borrow::Cow::Owned(nodal_average(model, &e.nodes, &e.elements, &f.stress)))
         }
-    };
+    }
+}
+
+/// What a factor of safety between the nodes is made of: the nodal stresses and each element's
+/// yield strength. Errors as the factor of safety field does.
+pub(crate) fn stresses_and_yields<'a>(
+    model: &Model,
+    r: &'a StepResult,
+    pick: Pick,
+) -> Result<(std::borrow::Cow<'a, [[f64; 6]]>, std::collections::BTreeMap<u32, f64>)> {
+    let field = Field::SafetyFactor;
+    let stress = nodal_stresses(model, r, field, pick, saved_frame(r, field, pick)?)?;
+    Ok((stress, element_yields(model, r.nodes())?))
+}
+
+/// A field's value at every node of the result, in [`StepResult::nodes`] order. `model` gives
+/// the element connectivity an explicit frame's element stresses are averaged over.
+pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> Result<Vec<f64>> {
+    let unavailable = || EngineError::Params(format!("{} is not available for step `{}`", field.label(), r.step()));
+    let frame_fields = saved_frame(r, field, pick)?;
+    let component = |f: fn(&[f64; 3]) -> f64| -> Result<Vec<f64>> { Ok(displacements(r, pick)?.iter().map(f).collect()) };
+    let stresses = || nodal_stresses(model, r, field, pick, frame_fields);
     let each = |f: &dyn Fn(&[f64; 6]) -> f64| -> Result<Vec<f64>> { Ok(stresses()?.iter().map(f).collect()) };
     let principal = |k: usize| each(&|t| fieldcraft_fem::principal(t).get(k).copied().unwrap_or(f64::NAN));
     match field {
@@ -1293,23 +1321,25 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
 /// Design, failures resulting from static loading). At a shared node, use the least
 /// yield strength of its incident elements with the same averaged nodal stress.
 fn safety_factors(model: &Model, nodes: &[u32], stress: &[[f64; 6]]) -> Result<Vec<f64>> {
-    if nodes.len() != stress.len() || stress.is_empty() {
-        return Err(EngineError::Params("factor of safety requires saved nodal stresses".into()));
-    }
-    let mut yields = vec![f64::NAN; nodes.len()];
+    let yields = node_yields(model, nodes, stress)?;
+    Ok(yields.into_iter().zip(stress).map(|(y, t)| y / fieldcraft_fem::von_mises(t)).collect())
+}
+
+/// Each element's yield strength by its section (the least of several). Refuses a material
+/// without one on an element with a result node.
+fn element_yields(model: &Model, nodes: &[u32]) -> Result<std::collections::BTreeMap<u32, f64>> {
+    let mut yields = std::collections::BTreeMap::new();
     let mut missing = std::collections::BTreeSet::new();
     for section in model.sections().values() {
         let set = model.resolve_set(&section.set)?;
         let strength = model.material(&section.material).and_then(|m| m.strength);
         for label in set.elements {
             let Some(element) = model.element(label) else { continue };
-            for node in &element.nodes {
-                let Some(yield_at_node) = nodes.binary_search(node).ok().and_then(|i| yields.get_mut(i)) else { continue };
-                if let Some(strength) = strength {
-                    *yield_at_node = yield_at_node.min(strength.yield_strength);
-                } else {
-                    missing.insert(section.material.as_str());
-                }
+            if let Some(strength) = strength {
+                let least = yields.entry(label).or_insert(strength.yield_strength);
+                *least = least.min(strength.yield_strength);
+            } else if element.nodes.iter().any(|n| nodes.binary_search(n).is_ok()) {
+                missing.insert(section.material.as_str());
             }
         }
     }
@@ -1319,7 +1349,23 @@ fn safety_factors(model: &Model, nodes: &[u32], stress: &[[f64; 6]]) -> Result<V
             missing.into_iter().collect::<Vec<_>>().join(", ")
         )));
     }
-    Ok(yields.into_iter().zip(stress).map(|(y, t)| y / fieldcraft_fem::von_mises(t)).collect())
+    Ok(yields)
+}
+
+/// The least yield strength of the elements at each node; NaN at a node of no section.
+fn node_yields(model: &Model, nodes: &[u32], stress: &[[f64; 6]]) -> Result<Vec<f64>> {
+    if nodes.len() != stress.len() || stress.is_empty() {
+        return Err(EngineError::Params("factor of safety requires saved nodal stresses".into()));
+    }
+    let mut yields = vec![f64::NAN; nodes.len()];
+    for (label, strength) in element_yields(model, nodes)? {
+        for node in model.element(label).into_iter().flat_map(|e| &e.nodes) {
+            if let Some(least) = nodes.binary_search(node).ok().and_then(|i| yields.get_mut(i)) {
+                *least = least.min(strength);
+            }
+        }
+    }
+    Ok(yields)
 }
 
 /// A contact field at every node of a static result (`nodes`, from `contacts`, the final state's
@@ -1807,6 +1853,8 @@ mod tests {
         let stress = [[100e6, 0., 0., 0., 0., 0.], [100e6, 0., 0., 0., 0., 0.], [0.; 6]];
         let factors = safety_factors(&model, &[1, 2, 3], &stress).unwrap();
         assert_eq!(factors, vec![4.0, 2.0, f64::INFINITY]);
+        // Between the nodes an element yields at its own strength, the shared node's included.
+        assert_eq!(element_yields(&model, &[1, 2, 3]).unwrap().into_iter().collect::<Vec<_>>(), [(1, 400e6), (2, 200e6)]);
         let mut weak = model.material("Weak").unwrap().clone();
         weak.strength = None;
         model.replace_material("Weak", weak).unwrap();

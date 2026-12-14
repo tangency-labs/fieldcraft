@@ -167,7 +167,11 @@ For a solved static mesh, the dimensionless yield safety factor is the explicitl
 material yield strength divided by the recovered nodal von Mises stress. At a node shared by
 different materials, the smallest incident yield strength is used with that averaged stress.
 A zero stress gives an infinite factor. The report includes the minimum factor and node label;
-an infinite maximum is reported as "infinity" and drawn above the finite legend range.
+an infinite maximum is reported as "infinity" and drawn above the finite legend range. A path
+plot (`results.path`) interpolates the six nodal stress components at each station and divides
+the containing element's yield strength by the von Mises stress of that tensor, so it can differ
+from the yield strength over an interpolated von Mises plot, and from the contour at a node
+shared by different materials.
 
 ```json
 {"command": "results.contour", "params": {"step": "Load", "field": "safety_factor", "range": {"max": 10}}}
