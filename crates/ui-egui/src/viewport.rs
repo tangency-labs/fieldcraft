@@ -1086,7 +1086,7 @@ pub(crate) struct GridLine {
 }
 
 /// The 3D picture into `rect`, from FieldCraft's own camera or, inside another app's view (its
-/// `Layer3d`, [`crate::embedded`]), from `frame`, that app's camera.
+/// `Layer3d`, [`crate::docked`]), from `frame`, that app's camera.
 pub(crate) fn paint_gpu_from(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::Painter, rect: Rect, frame: Option<Frame>) {
     let ppp = ui.ctx().pixels_per_point();
     // The symbols first: the scene's clipping radius holds them.
@@ -1112,7 +1112,7 @@ pub(crate) fn paint_gpu_from(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::
     // Inside a host that shares its view, FieldCraft's own viewport draws the host's workspace
     // grid, with the overlay's lines: it follows the camera, so it has its own key.
     #[cfg(not(target_arch = "wasm32"))]
-    let grid = if frame.is_none() && app.embedded { app.host_grid_lines() } else { None };
+    let grid = if frame.is_none() && app.docked { app.host_grid_lines() } else { None };
     #[cfg(not(target_arch = "wasm32"))]
     let overlay_key = grid.as_ref().map_or(overlay_key, |(key, _)| {
         use std::hash::{Hash, Hasher};

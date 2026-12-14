@@ -375,9 +375,9 @@ fn main() -> eframe::Result {
     // module on Windows, and on every system the startup step the app was in.
     #[cfg(windows)]
     native_crash::install();
-    if craft_embed::is_embedded() {
-        crash::phase("embedded");
-        return run_embedded(args, crashed);
+    if craft_dock::is_docked() {
+        crash::phase("docked");
+        return run_docked(args, crashed);
     }
     crash::phase("window");
     match eframe::run_native("FieldCraft", options(MSAA), creator(args.clone(), crashed.clone(), MSAA, false)) {
@@ -393,32 +393,32 @@ fn main() -> eframe::Result {
     }
 }
 
-/// Started by another app to run inside its window (craft-embed, RFC 0005): the same app as the
+/// Started by another app to run inside its window (craft-dock, RFC 0005): the same app as the
 /// window's, drawn into the host's panel as the window draws (egui at one sample with no depth;
 /// the viewport offscreen at [`MSAA`] with its own depth), on the device the window would ask
 /// for. The host's GPU is the window's adapter here; the host already draws on it.
-fn run_embedded(args: Args, crashed: Vec<crash::Summary>) -> eframe::Result {
+fn run_docked(args: Args, crashed: Vec<crash::Summary>) -> eframe::Result {
     let device = match options(MSAA).wgpu_options.wgpu_setup {
         egui_wgpu::WgpuSetup::CreateNew(create) => Some(create.device_descriptor),
         egui_wgpu::WgpuSetup::Existing(_) => None,
     };
-    let guest = craft_embed::eframe_guest::Options {
+    let guest = craft_dock::eframe_guest::Options {
         renderer: egui_wgpu::RendererOptions { msaa_samples: 1, depth_stencil_format: None, ..Default::default() },
         device,
         // SolidCraft's File › Save saves the model too, and SolidCraft may show the ribbon in its own
-        // (`fieldcraft_ui_egui::embedded`).
+        // (`fieldcraft_ui_egui::docked`).
         document: true,
-        parts: fieldcraft_ui_egui::embedded::parts(),
-        // SolidCraft's control channel runs FieldCraft's commands through it (`app.embed.run`).
+        parts: fieldcraft_ui_egui::docked::parts(),
+        // SolidCraft's control channel runs FieldCraft's commands through it (`app.dock.run`).
         commands: true,
-        // SolidCraft's open design is the geometry (`fieldcraft_ui_egui::embedded`).
+        // SolidCraft's open design is the geometry (`fieldcraft_ui_egui::docked`).
         design: true,
         // One view of the design in both apps: SolidCraft's camera, style and grid.
         view: true,
         // Inside SolidCraft, SolidCraft's look: its theme, accent and colour vision mode.
         look: true,
     };
-    craft_embed::eframe_guest::run("FieldCraft", fieldcraft_ui_egui::embedded::tool_sets(), guest, creator(args, crashed, MSAA, true))
+    craft_dock::eframe_guest::run("FieldCraft", fieldcraft_ui_egui::docked::tool_sets(), guest, creator(args, crashed, MSAA, true))
         .map_err(|e| eframe::Error::AppCreation(Box::new(e)))
 }
 
@@ -471,10 +471,10 @@ fn options(samples: u16) -> eframe::NativeOptions {
 }
 
 /// The app, made once the window and its graphics device are up, its viewport drawn at `samples`.
-/// `embedded`: the app runs inside another app's window (`run_embedded`), which owns the window,
+/// `docked`: the app runs inside another app's window (`run_docked`), which owns the window,
 /// the title bar, the 3D mouse, updates and usage reporting; the guest keeps its autosave, crash
 /// reports, termination signals and a control port its launch names (RFC 0005).
-fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16, embedded: bool) -> eframe::AppCreator<'static> {
+fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16, docked: bool) -> eframe::AppCreator<'static> {
     Box::new(move |cc| {
         crash::phase("app setup");
         let mut session = Session::default();
@@ -486,7 +486,7 @@ fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16, embedded: boo
         // The workspace mode is asked once on a person's first start, never under automation.
         app.ask_workspace_mode = args.control.is_none();
         // Anonymous usage: asked once, recorded only when the user agreed (docs/privacy.md).
-        let usage = match usage::host(args.control.is_some()).filter(|_| !embedded) {
+        let usage = match usage::host(args.control.is_some()).filter(|_| !docked) {
             Some(host) => {
                 let recorder = host.recorder.clone();
                 app = app.with_usage(host);
@@ -495,21 +495,21 @@ fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16, embedded: boo
             None => None,
         };
         // Updates (docs/updates.md): checked at most daily when on, installed only on a click.
-        fieldcraft_engine::enable_update_checks(!embedded);
+        fieldcraft_engine::enable_update_checks(!docked);
         // The 3Dconnexion driver profile that view.spacemouse.driver.status reads is the
         // installed one only here, and never in a run driven by automation (`--control`),
         // which keeps out of the user's saved state.
         if args.control.is_none() {
             fieldcraft_engine::use_installed_driver_folder();
         }
-        if !embedded {
+        if !docked {
             app = app.with_updates(update::host(cc.egui_ctx.clone(), args.control.is_some()));
             // The 3D mouse (SpaceMouse), read directly over HID; nothing happens without one.
             app = app.with_spacemouse(&cc.egui_ctx);
         }
-        app.embedded = embedded;
-        app.custom_titlebar = CUSTOM_TITLEBAR && !embedded;
-        app.integrated_titlebar = cfg!(target_os = "macos") && !embedded;
+        app.docked = docked;
+        app.custom_titlebar = CUSTOM_TITLEBAR && !docked;
+        app.integrated_titlebar = cfg!(target_os = "macos") && !docked;
         if let Some(rs) = &cc.wgpu_render_state {
             // The viewport draws offscreen at `samples` ([`msaa_adapter`] chose an adapter that takes them).
             let samples = u32::from(samples);

@@ -179,7 +179,7 @@ fn state(app: &ModelApp, c: &Capability) -> State {
 pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
     let t = Tokens::get(app.ui.dark);
     #[cfg(not(target_arch = "wasm32"))]
-    if embedded_ribbon(app, ui, &t) {
+    if docked_ribbon(app, ui, &t) {
         return;
     }
     let mut start: Option<&'static str> = None;
@@ -227,7 +227,7 @@ fn ribbon_tabs(app: &ModelApp) -> Vec<Tab> {
 }
 
 /// The ribbon's tabs and panels in `r`: the ribbon card's contents, in FieldCraft's window or, inside
-/// another app that shows FieldCraft's ribbon in its own ([`embedded_ribbon`]), on their own;
+/// another app that shows FieldCraft's ribbon in its own ([`docked_ribbon`]), on their own;
 /// `search`: with the command search at the tab row's end (the host's search is the one there).
 /// Returns the command a button started.
 fn ribbon_body(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, t: &Tokens, search: bool) -> Option<&'static str> {
@@ -431,18 +431,18 @@ fn ribbon_body(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, t: &Tokens, searc
     start
 }
 
-/// Inside another Craft app that shows FieldCraft's ribbon in its own ribbon (craft-embed feature
+/// Inside another Craft app that shows FieldCraft's ribbon in its own ribbon (craft-dock feature
 /// `surfaces`, RFC 0005): the ribbon is drawn on its own, there, and FieldCraft's window shows no
 /// cards: the host's workspace switcher and tabs choose what it shows. Returns false when the host
 /// does not show it, and the window draws its cards as usual.
 #[cfg(not(target_arch = "wasm32"))]
-fn embedded_ribbon(app: &mut ModelApp, ui: &egui::Ui, t: &Tokens) -> bool {
-    if !app.embedded {
+fn docked_ribbon(app: &mut ModelApp, ui: &egui::Ui, t: &Tokens) -> bool {
+    if !app.docked {
         return false;
     }
     let ctx = ui.ctx().clone();
     let mut start = None;
-    let shown = craft_embed::surfaces::show(&ctx, craft_embed::protocol::Role::Ribbon, |ui| {
+    let shown = craft_dock::surfaces::show(&ctx, craft_dock::protocol::Role::Ribbon, |ui| {
         let r = ui.max_rect();
         ui.painter().rect_filled(r, 0.0, t.toolbar);
         start = ribbon_body(app, ui, r, t, false);

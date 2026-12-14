@@ -47,7 +47,7 @@ pub mod frame;
 pub mod framing;
 pub mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod embedded;
+pub mod docked;
 pub mod i18n;
 pub mod icons;
 pub mod inbox;
@@ -787,8 +787,8 @@ pub struct ModelApp {
     imported_document: Option<u64>,
     /// FieldCraft runs inside another Craft app's window (RFC 0005), which owns the menu: the app
     /// bar is not drawn, the host chooses the workspace and may show the ribbon in its own, and the
-    /// host's File › Save saves the model too ([`embedded`]).
-    pub embedded: bool,
+    /// host's File › Save saves the model too ([`docked`]).
+    pub docked: bool,
     /// The host's save waiting for a Save As chooser, by its serial.
     #[cfg(not(target_arch = "wasm32"))]
     host_save: Option<u32>,
@@ -805,7 +805,7 @@ pub struct ModelApp {
     /// The view shared with the host (feature `view`), as FieldCraft would report it now: taken
     /// from the host or last reported to it. A change from it is the user's, and goes back.
     #[cfg(not(target_arch = "wasm32"))]
-    host_view: Option<craft_embed::protocol::ViewState>,
+    host_view: Option<craft_dock::protocol::ViewState>,
     /// The host's perspective angle (radians), which the view takes instead of FieldCraft's own.
     pub(crate) host_fov: Option<f64>,
     /// The look of the app FieldCraft runs inside (feature `look`), which FieldCraft takes as its
@@ -815,7 +815,7 @@ pub struct ModelApp {
     /// The workspace grid the host shows (feature `view`): none on its own, where FieldCraft
     /// draws no grid.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) host_grid: Option<embedded::HostGrid>,
+    pub(crate) host_grid: Option<docked::HostGrid>,
     /// The window draws its own title bar and caption buttons (Windows, Linux).
     pub custom_titlebar: bool,
     /// The title bar runs under the macOS traffic lights.
@@ -1000,7 +1000,7 @@ impl ModelApp {
             last_error: None,
             held: None,
             imported_document: None,
-            embedded: false,
+            docked: false,
             #[cfg(not(target_arch = "wasm32"))]
             host_save: None,
             together: Vec::new(),
@@ -3580,7 +3580,7 @@ impl ModelApp {
         self.now = ctx.input(|i| i.time);
         self.passes_undrawn = self.passes_undrawn.saturating_add(1);
         #[cfg(not(target_arch = "wasm32"))]
-        if self.embedded {
+        if self.docked {
             self.take_host_tool_sets(ctx);
             self.take_host_look(ctx);
             self.take_host_design(ctx);
@@ -3933,7 +3933,7 @@ impl ModelApp {
         let _lang = crate::i18n::scope(&self.prefs.language);
         // Inside another app: the 3D layer it lays over its own view, when it shows one.
         #[cfg(not(target_arch = "wasm32"))]
-        if self.embedded {
+        if self.docked {
             let ctx = ui.ctx().clone();
             self.host_layer(&ctx);
         }
@@ -3952,7 +3952,7 @@ impl ModelApp {
         #[cfg(not(target_arch = "wasm32"))]
         let had_refused = self.refused.is_some();
         // Inside another app its own bar is the menu.
-        if !self.embedded {
+        if !self.docked {
             appbar::app_bar(self, ui);
         }
         status_bar::show(self, ui);
@@ -4070,8 +4070,8 @@ impl ModelApp {
         context::clear_stale_hover(self);
         self.shell.clear(self.ui.history_dock);
         #[cfg(not(target_arch = "wasm32"))]
-        if self.embedded {
-            self.shell.host = craft_embed::surfaces::clear(ui.ctx());
+        if self.docked {
+            self.shell.host = craft_dock::surfaces::clear(ui.ctx());
         }
         if self.ui.workspace_mode.ribbon() {
             toolbar::toolbar(self, ui);
@@ -4293,7 +4293,7 @@ impl ModelApp {
     }
 
     /// Answer one control request: from the control channel, or from the host FieldCraft runs inside
-    /// (craft-embed feature `commands`, [`embedded`]), which takes the same path.
+    /// (craft-dock feature `commands`, [`docked`]), which takes the same path.
     pub(crate) fn serve_control(&mut self, ctx: &egui::Context, req: &ControlRequest) {
         // The MCP server says so; anything else on the channel is a script.
         let origin = match req.params.get("client").and_then(Value::as_str) {
@@ -4445,7 +4445,7 @@ impl ModelApp {
     /// shown step's kind is left out (scripts still get its refusal).
     pub fn listed(&self, id: &str) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.embedded && embedded::host_owns(id, self.host_design.is_some()) {
+        if self.docked && docked::host_owns(id, self.host_design.is_some()) {
             return false;
         }
         if self.ui.workspace != Workspace::Results {

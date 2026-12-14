@@ -1347,7 +1347,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "craft-embed"
+name = "craft-dock"
 version = "0.63.0"
 source = "git+https://github.com/tangency-labs/solidcraft?rev=4eae65ceff72663214ae4ffc0a035851b7851f6a#4eae65ceff72663214ae4ffc0a035851b7851f6a"
 dependencies = [
@@ -2195,7 +2195,7 @@ checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 name = "fieldcraft"
 version = "0.10.1"
 dependencies = [
- "craft-embed",
+ "craft-dock",
  "eframe",
  "egui",
  "embed-resource",
@@ -2548,7 +2548,7 @@ dependencies = [
 name = "fieldcraft-ui-egui"
 version = "0.10.1"
 dependencies = [
- "craft-embed",
+ "craft-dock",
  "egui",
  "egui-wgpu",
  "fieldcraft-decks",

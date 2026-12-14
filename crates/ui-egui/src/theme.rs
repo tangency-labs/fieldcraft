@@ -854,7 +854,7 @@ pub fn apply_appearance(ctx: &egui::Context, settings: &AppearanceSettings, syst
     apply_appearance_in(ctx, settings, system_dark, None)
 }
 
-/// [`apply_appearance`] inside another app that gives FieldCraft its look (`host`, craft-embed
+/// [`apply_appearance`] inside another app that gives FieldCraft its look (`host`, craft-dock
 /// feature `look`: the host's kit tokens as it resolved them, its colour vision mode in them): that
 /// look takes the place of the Appearance page's theme and colour vision, as a theme file's would,
 /// and FieldCraft's own colours keep theirs. The interface scale and the window are still the
