@@ -56,6 +56,7 @@ What a guest keeps and what it leaves to the host:
 | Termination signals | kept | `kill` still closes it cleanly |
 | Window title bar, monitors | none | the host owns the window |
 | Application bar (File, Settings, Help) | none | the host's bar is the menu |
+| Start page | none | the host's Home is the start; with no design from the host the model is empty, as the host's |
 | Workspace switcher | the host's | the host decides what of FieldCraft it shows |
 
 What the host decides, and what FieldCraft does for it (`crates/ui-egui/src/docked.rs`; the

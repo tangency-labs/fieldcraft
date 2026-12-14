@@ -68,8 +68,13 @@ enum Action {
 }
 
 impl ModelApp {
-    /// Show the start page over the open model (the application bar's Home).
+    /// Show the start page over the open model (the application bar's Home). Docked inside another
+    /// app it never shows: the host's Home is the start, and the model mirrors the host's design,
+    /// empty while the host has none (RFC 0005).
     pub fn open_start(&mut self) {
+        if self.docked {
+            return;
+        }
         self.start_page.over = Some(self.over());
         self.start_page.section = Section::Start;
         self.start_page.recoverable = None;
@@ -576,6 +581,20 @@ mod tests {
         let mut cantilever = Session::default();
         cantilever.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
         assert_eq!(app.session.model.steps(), cantilever.model.steps(), "the cantilever is open");
+    }
+
+    /// Docked, the launch shows no start page of its own: with no design from the host the
+    /// workspace is up with an empty model, as the host's is.
+    #[test]
+    fn a_docked_launch_shows_the_workspace() {
+        let mut drive = Drive::new();
+        let mut app = ModelApp::new(Session::default());
+        app.docked = true;
+        app.launch_start();
+        drive.frame(&mut app, vec![]);
+        drive.frame(&mut app, vec![]);
+        assert!(!app.start_shown() && !shown(&app) && app.layout.contains_key("viewport"), "{:?}", app.layout.keys());
+        assert_eq!(app.session.model.steps(), Session::default().model.steps(), "the model is a new one");
     }
 
     /// New starts an empty model and shows it; Open… without a file chooser opens the open form
