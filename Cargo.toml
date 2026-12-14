@@ -78,7 +78,7 @@ egui = "0.37"
 eframe = { version = "0.37", default-features = false }
 egui-wgpu = "0.37"
 # the wgpu egui-wgpu uses, for the offscreen viewport (crates/gpu); backends come per target there
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
 pollster = "1.0"
 # SolidCraft's UI kit, the token contract it draws from and SolidCraft's look (its icons, glyphs,
 # interface faces and built-in themes): the desktop UI draws with them. Under the SolidCraft Brand
