@@ -201,8 +201,17 @@ impl StepResult {
                 d.bounds.add(p);
             }
         }
+        d.update_mesh_bounds();
+        d.node_bounds = fieldcraft_render::Aabb3::EMPTY;
+        for n in &d.nodes {
+            d.node_bounds.add(n.p);
+        }
         (d.bodies, d.colors) = (base.bodies, base.colors.clone());
         d.meshed = (0..base.bodies as usize).map(|k| bodies.get(k).is_some_and(|b| g.bodies.iter().any(|own| own == b))).collect();
+        d.surface_bounds = (0..)
+            .zip(&base.surface_bounds)
+            .map(|(body, &bounds)| if d.is_context(body) { bounds } else { fieldcraft_render::Aabb3::EMPTY })
+            .collect();
         d.surface_tris = base.surface_tris.iter().filter(|t| d.is_context(t.body)).copied().collect();
         let edges = base.surface_edges.iter().zip(&base.surface_edge_bodies).filter(|(_, b)| d.is_context(**b));
         (d.surface_edges, d.surface_edge_bodies) = edges.map(|(e, b)| (*e, *b)).unzip();

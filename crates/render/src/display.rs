@@ -126,6 +126,10 @@ pub struct DisplayMesh {
     /// the mesh.
     pub colors: Vec<Option<[u8; 3]>>,
     pub bounds: Aabb3,
+    /// Bounds of each kind of drawable geometry, cached as the display is built.
+    pub mesh_bounds: Aabb3,
+    pub node_bounds: Aabb3,
+    pub surface_bounds: Vec<Aabb3>,
 }
 
 /// The faces drawn of an element, as positions in its node list ([`ElementKind::faces`]: the
@@ -248,6 +252,31 @@ pub(crate) fn centre(p: &[Vec3]) -> Vec3 {
 }
 
 impl DisplayMesh {
+    /// Visible mesh, geometry and nodes. A node-only model can still be framed with nodes off.
+    pub fn visible_bounds(&self, mesh: bool, geometry: bool, nodes: bool) -> Aabb3 {
+        let mut bounds = if mesh { self.mesh_bounds } else { Aabb3::EMPTY };
+        if geometry {
+            let mesh_faces = mesh && !self.tris.is_empty();
+            for (body, &surface) in (0..).zip(&self.surface_bounds) {
+                if !mesh_faces || self.is_context(body) {
+                    bounds.union(surface);
+                }
+            }
+        }
+        if nodes || self.mesh_bounds.is_empty() && self.surface_bounds.iter().all(Aabb3::is_empty) {
+            bounds.union(self.node_bounds);
+        }
+        bounds
+    }
+
+    /// Recompute the mesh extent after moving or filtering drawing primitives.
+    pub fn update_mesh_bounds(&mut self) {
+        self.mesh_bounds = Aabb3::EMPTY;
+        for p in self.tris.iter().flat_map(|t| t.p).chain(self.edges.iter().flat_map(|e| e.p)).chain(self.lines.iter().flat_map(|l| [l.a, l.b])) {
+            self.mesh_bounds.add(p);
+        }
+    }
+
     pub fn from_model(model: &Model) -> DisplayMesh {
         DisplayMesh::from_model_hiding(model, &std::collections::BTreeSet::new())
     }
@@ -271,6 +300,7 @@ impl DisplayMesh {
             let p = Vec3::from(n.xyz);
             out.nodes.push(DisplayNode { label, p });
             out.bounds.add(p);
+            out.node_bounds.add(p);
         }
         // Element edges on geometry edges (by their corner nodes): the mesh's feature lines.
         let classification = model.classification();
@@ -319,6 +349,7 @@ impl DisplayMesh {
             let p = Vec3::from(xyz);
             out.nodes.push(DisplayNode { label, p });
             out.bounds.add(p);
+            out.node_bounds.add(p);
         }
 
         let face_count =
@@ -460,6 +491,7 @@ impl DisplayMesh {
             let feature = features.binary_search(&corners).is_ok();
             Some(DisplayEdge { p: [pos(a)?, pos(b)?], nodes: [a, b], corners: [corners.0, corners.1], feature })
         }));
+        self.update_mesh_bounds();
     }
 
     /// Add a triangulated geometry surface: `positions`, counter-clockwise `triangles` seen from
@@ -497,12 +529,14 @@ impl DisplayMesh {
         let vertex = |i: u32| vertex.get(i as usize).copied().unwrap_or(i);
         // (low vertex, high vertex, face) per triangle side; a side alone, or sides on
         // different faces, make an edge to draw.
+        let mut bounds = Aabb3::EMPTY;
         let mut sides: Vec<(u32, u32, u32)> = Vec::with_capacity(triangles.len().saturating_mul(3));
         for (t, &[i0, i1, i2]) in triangles.iter().enumerate() {
             let (Some(a), Some(b), Some(c)) = (pos(i0), pos(i1), pos(i2)) else { continue };
             let Some(normal) = (b - a).cross(c - a).normalized() else { continue };
             for p in [a, b, c] {
                 self.bounds.add(p);
+                bounds.add(p);
             }
             let face = tri_face.get(t).copied().unwrap_or(u32::MAX);
             let normals = match (normal_at(i0), normal_at(i1), normal_at(i2)) {
@@ -525,6 +559,7 @@ impl DisplayMesh {
                 self.surface_edge_bodies.push(self.bodies);
             }
         }
+        self.surface_bounds.push(bounds);
         self.bodies = self.bodies.saturating_add(1);
     }
 
@@ -620,8 +655,10 @@ impl DisplayMesh {
             ..Default::default()
         };
         for n in &out.nodes {
-            out.bounds.add(n.p);
+            out.node_bounds.add(n.p);
         }
+        out.bounds = out.node_bounds;
+        out.update_mesh_bounds();
         // The bodies drawn beside the mesh stay where they are.
         out.surface_tris = self.surface_tris.iter().filter(|t| self.is_context(t.body)).copied().collect();
         for (e, b) in self.surface_edges.iter().zip(&self.surface_edge_bodies).filter(|(_, b)| self.is_context(**b)) {
@@ -633,6 +670,7 @@ impl DisplayMesh {
                 out.bounds.add(p);
             }
         }
+        out.surface_bounds = (0..).zip(&self.surface_bounds).map(|(b, &bounds)| if self.is_context(b) { bounds } else { Aabb3::EMPTY }).collect();
         (out.bodies, out.meshed, out.colors) = (self.bodies, self.meshed.clone(), self.colors.clone());
         out
     }
@@ -641,6 +679,29 @@ impl DisplayMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_extent_tracks_mesh_nodes_and_context_surfaces() {
+        let mut m = Model::default();
+        for (label, xyz) in [(1, [0., 0., 0.]), (2, [1., 0., 0.]), (3, [0., 1., 0.]), (4, [100., 0., 0.])] {
+            m.set_node(label, xyz).unwrap();
+        }
+        m.set_element(1, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        let mut display = DisplayMesh::from_model(&m);
+        for x in [50., 10.] {
+            display.add_surface(&[[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]], &[[0, 1, 2]], &[]);
+        }
+        display.meshed = vec![true, false];
+        assert_eq!(display.visible_bounds(true, true, false).max.x, 11.);
+        assert_eq!(display.visible_bounds(false, true, false).max.x, 51.);
+        assert_eq!(display.visible_bounds(true, false, true).max.x, 100.);
+        assert!(display.visible_bounds(false, false, false).is_empty());
+
+        let moved = display.displaced(|_| Some(Vec3::Z));
+        let shown = moved.visible_bounds(true, true, false);
+        assert_eq!((shown.max.x, shown.min.z, shown.max.z), (11., 0., 1.));
+        assert_eq!(moved.visible_bounds(true, false, false).min.z, 1.);
+    }
 
     /// `nx × ny × nz` unit hex8 cells.
     fn block(nx: u32, ny: u32, nz: u32) -> Model {
