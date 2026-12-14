@@ -1853,6 +1853,55 @@ mod tests {
     }
 
     #[test]
+    fn a_path_plot_keeps_infinite_factors_of_safety() {
+        let mut s = Session::default();
+        let commands = json!([
+            {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+            {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex8", "corners": [[0,0,0],[100,0,0],[100,10,0],[0,10,0],[0,0,10],[100,0,10],[100,10,10],[0,10,10]], "divisions": [2,1,1], "faces": {"6": "x0", "4": "x1", "3": "y0", "1": "z0"}}},
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
+            {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Bar", "face": "x0"}]}},
+            {"command": "model.set.create", "params": {"name": "x1", "geometry": [{"body": "Bar", "face": "x1"}]}},
+            {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Bar", "face": "y0"}]}},
+            {"command": "model.set.create", "params": {"name": "z0", "geometry": [{"body": "Bar", "face": "z0"}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.material.strength", "params": {"name": "Steel", "yield": 235}},
+            {"command": "model.section.create", "params": {"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "symx", "type": "symmetry", "target": {"set": "x0"}, "plane": "x"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "symy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "symz", "type": "symmetry", "target": {"set": "z0"}, "plane": "z"}},
+            {"command": "model.reference_point.create", "params": {"name": "RP", "xyz": [100,5,5]}},
+            {"command": "model.coupling.create", "params": {"name": "end", "reference_point": "RP", "set": "x1", "kind": "distributing", "dofs": [1,2,3]}},
+            {"command": "model.load.create", "params": {"name": "pull", "type": "force", "target": {"reference_point": "RP"}, "vector": [1000,0,0]}},
+            {"command": "model.step.create", "params": {"name": "Tension", "procedure": {"type": "static"}, "boundary_conditions": ["symx","symy","symz"], "loads": ["pull"]}},
+            {"command": "solve.static", "params": {"step": "Tension"}},
+            {"command": "model.step.create", "params": {"name": "Rest", "procedure": {"type": "static"}, "boundary_conditions": ["symx","symy","symz"], "loads": []}},
+            {"command": "solve.static", "params": {"step": "Rest"}}
+        ]);
+        for command in commands.as_array().unwrap() {
+            s.execute(command["command"].as_str().unwrap(), &command["params"]).unwrap();
+        }
+        let points = json!([[1, 5, 5], [99, 5, 5]]);
+        // Uniform stress F/A = 10 MPa: the factor 235 / 10 all along.
+        let loaded = s.execute("results.path", &json!({"step": "Tension", "field": "safety_factor", "points": points, "samples": 9})).unwrap();
+        for v in loaded["values"].as_array().unwrap() {
+            assert!((v.as_f64().unwrap() - 23.5).abs() < 1e-6, "{loaded}");
+        }
+        // Unloaded: no stress anywhere, an infinite factor at every station, not a gap.
+        let dir = crate::tests::TempDir::new();
+        let file = dir.path().join("path-safety.csv");
+        let rest = s
+            .execute(
+                "results.path",
+                &json!({"step": "Rest", "field": "safety_factor", "points": points, "samples": 9, "path": file.to_str().unwrap()}),
+            )
+            .unwrap();
+        assert_eq!(rest["values"], json!(vec!["infinity"; 9]), "{rest}");
+        assert!(rest["elements"].as_array().unwrap().iter().all(|e| e.is_u64()), "{rest}");
+        let csv = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(csv.lines().skip(1).filter(|row| row.ends_with(",infinity")).count(), 9, "{csv}");
+    }
+
+    #[test]
     fn factor_of_safety_uniaxial_tension() {
         let mut s = Session::default();
         let commands = json!([

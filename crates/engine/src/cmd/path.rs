@@ -12,7 +12,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
 pub const PATH: CommandSpec = CommandSpec {
     id: "results.path",
     label: "Path Plot",
-    params: r#"{"step":"Load","field":"stress_xx","points":[[20,5,20],[80,5,20]],"samples":101,"frame":null,"mode":null,"path":"top-fibre.csv"} — interpolate the existing nodal scalar field with the containing solid element's shape functions along 2 to 1000 reference-coordinate polyline points, at equally spaced arc-length stations (2 to 10000 samples, default 101). Supports tet4/tet10/wedge6/pyramid5/pyramid13/hex8/hex20, including curved quadratic geometry; shell, beam, rod and 2D elements in the model are left out. Outside elements gives null, never nearest-node values; unresolved inverse searches are errors. Shared faces use the lowest element label. Stale results, unavailable intermediate fields and categorical contact_status are refused. The fatigue fields of a linear static step with a fatigue assessment (fatigue_log_life, fatigue_damage, fatigue_safety_factor) plot too. Nonlinear stored frames give displacements, and stress and contact fields where the step saved them; temperature requires omitted/null frame. `frame` is from 0 and `mode` from 1; omitted/null frame selects the final state, and omitted/null mode selects mode 1. Optional CSV is distance,x,y,z,value in the same display units as the reply, with empty values at gaps. Replies {step,field,distance,xyz,values,elements,units}. The index is cached per exact result/definition; caps are 500000 mesh elements, 2000000 result nodes, 96 MiB index allocations, 4096 candidates per station, 2000000 total BVH visits, 14000000 separately capped construction basis/enclosure work units and 4000000 query basis/enclosure work units. Construction and sampling report progress and support cancellation."#,
+    params: r#"{"step":"Load","field":"stress_xx","points":[[20,5,20],[80,5,20]],"samples":101,"frame":null,"mode":null,"path":"top-fibre.csv"} — interpolate the existing nodal scalar field with the containing solid element's shape functions along 2 to 1000 reference-coordinate polyline points, at equally spaced arc-length stations (2 to 10000 samples, default 101). Supports tet4/tet10/wedge6/pyramid5/pyramid13/hex8/hex20, including curved quadratic geometry; shell, beam, rod and 2D elements in the model are left out. Outside elements gives null, never nearest-node values; unresolved inverse searches are errors. Shared faces use the lowest element label. Stale results, unavailable intermediate fields and categorical contact_status are refused. The fatigue fields of a linear static step with a fatigue assessment (fatigue_log_life, fatigue_damage, fatigue_safety_factor) plot too. Nonlinear stored frames give displacements, and stress and contact fields where the step saved them; temperature requires omitted/null frame. `frame` is from 0 and `mode` from 1; omitted/null frame selects the final state, and omitted/null mode selects mode 1. Optional CSV is distance,x,y,z,value in the same display units as the reply, with empty values at gaps; an infinite factor of safety (an unstressed point) is \"infinity\" in the reply and the CSV. Replies {step,field,distance,xyz,values,elements,units}. The index is cached per exact result/definition; caps are 500000 mesh elements, 2000000 result nodes, 96 MiB index allocations, 4096 candidates per station, 2000000 total BVH visits, 14000000 separately capped construction basis/enclosure work units and 4000000 query basis/enclosure work units. Construction and sampling report progress and support cancellation."#,
     form: Some(super::forms::RESULTS_PATH),
     kind: CommandKind::Session,
     requires: &[crate::requirement::Requirement::Result],
@@ -188,14 +188,20 @@ fn path(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .map(|v| {
             v.map(|v| {
+                // An unstressed point's factor of safety is infinite: kept, and written as "infinity".
+                if v == f64::INFINITY && field == Field::SafetyFactor {
+                    return Ok(v);
+                }
                 let shown = field.shown(&result, v, s.units());
                 if shown.is_finite() { Ok(shown) } else { Err(EngineError::invalid("field", "displayed field value overflows the selected units")) }
             })
             .transpose()
         })
         .collect::<Result<Vec<_>>>()?;
+    let json_values: Vec<Value> =
+        values.iter().map(|v| v.map_or(Value::Null, |v| if v == f64::INFINITY { json!("infinity") } else { json!(v) })).collect();
     let shown_mode = plot.mode;
-    let mut reply = json!({"step":step,"field":field.id(),"frame":pick.frame,"mode":shown_mode,"distance":distance,"xyz":xyz,"values":values,"elements":plot.elements,
+    let mut reply = json!({"step":step,"field":field.id(),"frame":pick.frame,"mode":shown_mode,"distance":distance,"xyz":xyz,"values":json_values,"elements":plot.elements,
         "units":{"distance":s.units().symbol(Quantity::Length),"xyz":s.units().symbol(Quantity::Length),"value":field.unit(&result,s.units())},
         "field_title":field.title(&result,s.units()),"configuration":"reference","samples":samples});
     if let Some(infinite) = &infinite {
@@ -209,8 +215,8 @@ fn path(s: &mut Session, p: &Value) -> Result<Value> {
             .zip(&values)
             .enumerate()
             .map(|(i, ((d, p), value))| {
-                let mut row =
-                    vec![Cell::Number(*d), Cell::Number(p[0]), Cell::Number(p[1]), Cell::Number(p[2]), value.map_or(Cell::Empty, Cell::Number)];
+                let value = value.map_or(Cell::Empty, |v| if v == f64::INFINITY { Cell::Text("infinity".into()) } else { Cell::Number(v) });
+                let mut row = vec![Cell::Number(*d), Cell::Number(p[0]), Cell::Number(p[1]), Cell::Number(p[2]), value];
                 if let Some(infinite) = &infinite {
                     // 1 where the life is infinite (the value is then blank), 0 where it is not.
                     row.push(infinite.get(i).copied().flatten().map_or(Cell::Empty, |b| Cell::Number(if b { 1.0 } else { 0.0 })));
