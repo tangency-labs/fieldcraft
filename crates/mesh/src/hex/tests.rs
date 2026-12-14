@@ -1794,3 +1794,59 @@ fn an_extruded_l_section_is_three_mapped_blocks() {
         check(&m, 33000.0);
     }
 }
+
+/// A quarter torus of round bar (bend radius 20, bar radius 5, its wall in four quarters round
+/// the bar, its ends two caps) sweeps from cap to cap with its section carried rigidly round the
+/// bend: every layer's worst scaled Jacobian is the first layer's within 0.02 (the layers differ
+/// only by where the tessellation's chords fall).
+#[test]
+fn a_bent_bar_keeps_its_section_round_the_bend() {
+    let (rb, r, nphi, nalpha) = (20.0, 5.0, 24usize, 32usize);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let mut g = Revolved { pts: Vec::new(), tris: Vec::new(), tags: Vec::new() };
+    for i in 0..=nphi {
+        let phi = quarter * i as f64 / nphi as f64;
+        for j in 0..nalpha {
+            let a = angle(j, nalpha);
+            let rho = rb + r * a.cos();
+            g.pts.push([rho * phi.cos(), rho * phi.sin(), r * a.sin()]);
+        }
+    }
+    let id = |i: usize, j: usize| (i * nalpha + j % nalpha) as u32;
+    let (c0, c1) = (g.pts.len() as u32, g.pts.len() as u32 + 1);
+    g.pts.push([rb, 0.0, 0.0]);
+    g.pts.push([0.0, rb, 0.0]);
+    for i in 0..nphi {
+        for j in 0..nalpha {
+            let (phi, a) = (quarter * (i as f64 + 0.5) / nphi as f64, std::f64::consts::TAU * (j as f64 + 0.5) / nalpha as f64);
+            let out = [a.cos() * phi.cos(), a.cos() * phi.sin(), a.sin()];
+            g.tri([id(i, j), id(i + 1, j), id(i + 1, j + 1)], out);
+            g.tri([id(i, j), id(i + 1, j + 1), id(i, j + 1)], out);
+            let face = (4 * j / nalpha) as u32;
+            g.tags.extend([face, face]);
+        }
+    }
+    for j in 0..nalpha {
+        g.tri([c0, id(0, j), id(0, j + 1)], [0.0, -1.0, 0.0]);
+        g.tri([c1, id(nphi, j), id(nphi, j + 1)], [-1.0, 0.0, 0.0]);
+        g.tags.extend([4, 5]);
+    }
+    let s = g.surface(&[]);
+    let opts = HexOptions { method: HexMethod::Sweep, elements: SweepElements::HexOnly, ..HexOptions::default() };
+    let size = UniformSize(2.0);
+    let m = hex_mesh(&s, &[], &size, &opts).unwrap();
+    assert_eq!(m.report.method, HexMethod::Sweep, "{}", m.report.description);
+    let layers = hex_sweep_preview(&s, &[], &size, &opts).unwrap().layers;
+    // Each hexahedron's layer, by its centre's angle round the bend.
+    let mut worst = vec![f64::INFINITY; layers];
+    for e in 0..m.element_count() {
+        let xyz: Vec<P> = m.element(e).unwrap().iter().map(|&v| m.nodes[v as usize]).collect();
+        let c = xyz.iter().fold([0.0; 3], |s, p| [s[0] + p[0] / 8.0, s[1] + p[1] / 8.0, s[2] + p[2] / 8.0]);
+        let layer = ((c[1].atan2(c[0]) / quarter * layers as f64).floor() as usize).min(layers - 1);
+        let sj = crate::quality::element_quality(ElementKind::Hex8, &xyz).unwrap().get(crate::quality::Metric::ScaledJacobian).unwrap();
+        worst[layer] = worst[layer].min(sj);
+    }
+    for (j, &w) in worst.iter().enumerate() {
+        assert!(w >= worst[0] - 0.02, "layer {j}: {w} against the first layer's {}: {worst:?}", worst[0]);
+    }
+}

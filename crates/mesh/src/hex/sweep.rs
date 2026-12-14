@@ -22,8 +22,12 @@
 //! ([`super::section::shell_region`]): all quadrilaterals for a hex-only sweep (or hex20),
 //! quad-dominant otherwise, its triangles sweeping into wedges.
 //!
-//! **Placement.** Edge nodes lie on both faces of their edge; each linking face gets the
-//! transfinite grid of its four sides (Gordon and Hall 1973) projected onto its surface. The
+//! **Placement.** Edge nodes lie on both faces of their edge. Each linking face's rows follow the
+//! stage's path (the mean of its side nodes at every layer) with its rotation-minimising frames
+//! (Wang, Jüttler, Zheng and Liu 2008, [`StagePath`]): its bottom row carried rigidly to the
+//! layer, the misfit at the row's two side nodes spread along it, projected onto the face, so a
+//! section that does not change along a bend keeps its shape in every layer; the transfinite
+//! grid of its four sides (Gordon and Hall 1973), projected, where the path stops. The
 //! interior nodes of each layer follow from the source mesh by the least-squares affine map that
 //! carries the source boundary ring onto the layer's ring (Roca and Sarrate, *An automatic and
 //! general least-squares projection procedure for sweep meshing*, Engineering with Computers
@@ -492,6 +496,13 @@ fn layers(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Lay
         }
         edge_nodes.push(ids);
     }
+    // Each stage's path: the mean of the outer loop's side nodes at every layer, with its
+    // rotation-minimising frames.
+    let paths: Vec<Option<StagePath>> = topo
+        .rings
+        .first()
+        .map(|stages| stages.iter().map(|ring| StagePath::of(ring.iter().map(|l| chain(&edge_nodes, &[l.right])).collect(), &nodes)).collect())
+        .unwrap_or_default();
     // Linking-face grids and the ring of every layer: rings_by_layer[loop][layer].
     let mut rings_by_layer: Vec<Vec<Vec<u32>>> = Vec::with_capacity(topo.rings.len());
     for stages in &topo.rings {
@@ -500,7 +511,7 @@ fn layers(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Lay
             let n_side = ring.first().map_or(0, |l| chain(&edge_nodes, &[l.right]).len().saturating_sub(1));
             let mut rows: Vec<Vec<u32>> = vec![Vec::new(); n_side + 1];
             for l in ring {
-                let grid = face_grid(ctx, &mut nodes, &edge_nodes, l)?;
+                let grid = face_grid(ctx, &mut nodes, &edge_nodes, l, paths.get(k).and_then(Option::as_ref))?;
                 if grid.len() != n_side + 1 {
                     return Err(Error::Failed(format!("linking face {} has sides of different lengths", brep.face_tag(l.face))));
                 }
@@ -668,7 +679,7 @@ fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<R
 
 /// The transfinite grid of a linking face projected onto it: `grid[j][i]`, `i` along the bottom
 /// as the front runs, `j` from bottom to top.
-fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link) -> Result<Vec<Vec<u32>>> {
+fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link, path: Option<&StagePath>) -> Result<Vec<Vec<u32>>> {
     // The face traverses bottom → right → top → left; the front runs against its bottom.
     let mut bottom = chain(edge_nodes, &l.bottom);
     bottom.reverse();
@@ -680,6 +691,15 @@ fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link) ->
     let grid = transfinite_grid(&pts(&bottom), &pts(&right), &pts(&top), &pts(&left))
         .map_err(|e| Error::Failed(format!("linking face {}: {e}", ctx.brep.face_tag(l.face))))?;
     let (nu, nv) = (bottom.len().saturating_sub(1), right.len().saturating_sub(1));
+    // The bottom row's arc-length fractions.
+    let fractions: Vec<f64> = {
+        let mut acc = vec![0.0];
+        for w in bottom.windows(2) {
+            acc.push(acc.last().copied().unwrap_or(0.0) + dist(nodes.get(w[0]), nodes.get(w[1])));
+        }
+        let total = acc.last().copied().unwrap_or(0.0);
+        acc.iter().map(|&a| if total > 0.0 { a / total } else { 0.0 }).collect()
+    };
     let mut out = Vec::with_capacity(nv + 1);
     for j in 0..=nv {
         let mut row = Vec::with_capacity(nu + 1);
@@ -693,7 +713,20 @@ fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link) ->
             } else if i == nu {
                 right.get(j).copied()
             } else {
-                let p = grid.get(j * (nu + 1) + i).copied().unwrap_or([0.0; 3]);
+                let tfi = grid.get(j * (nu + 1) + i).copied().unwrap_or([0.0; 3]);
+                // Along a path: the bottom row's node carried to layer j, the misfit at the
+                // row's two sides spread along it; else the transfinite grid's.
+                let p = match path {
+                    Some(path) => {
+                        let at = |ids: &[u32], k: usize| ids.get(k).map(|&v| nodes.get(v)).unwrap_or([0.0; 3]);
+                        let (b0, bn) = (at(&bottom, 0), at(&bottom, nu));
+                        let miss_l = sub(at(&left, j), path.carry(0, j, b0));
+                        let miss_r = sub(at(&right, j), path.carry(0, j, bn));
+                        let u = fractions.get(i).copied().unwrap_or(0.0);
+                        add(path.carry(0, j, at(&bottom, i)), add(scale(miss_l, 1.0 - u), scale(miss_r, u)))
+                    }
+                    None => tfi,
+                };
                 Some(nodes.add(project_to_face(ctx, l.face, p).unwrap_or(p)))
             };
             row.push(id.ok_or_else(|| Error::Failed("grid side".into()))?);
@@ -701,6 +734,100 @@ fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link) ->
         out.push(row);
     }
     Ok(out)
+}
+
+/// A stage's path through its layers and the rigid motions along it: the mean `a[j]` of the outer
+/// loop's side nodes at layer `j`, its tangents (central differences inside; at the ends, the
+/// next tangent reflected in the end chord, exact on a circular arc), and its
+/// rotation-minimising frames by the double reflection method (Wang, Jüttler, Zheng and Liu,
+/// *Computation of rotation minimizing frames*, ACM Transactions on Graphics 27(1):2, 2008).
+/// A point of the stage's bottom section is carried to layer `j` by the frame's rotation about
+/// the path: a section that does not change along the path keeps its shape in every layer, where
+/// a blend of the stage's bottom and top (the transfinite grid) shears it round a bend.
+struct StagePath {
+    a: Vec<P>,
+    /// Per layer, the rotation from the bottom's frame to the layer's, as its rows.
+    rot: Vec<[P; 3]>,
+}
+
+impl StagePath {
+    /// The path of a stage whose outer loop's sides are `sides` (each a side edge's nodes, bottom
+    /// to top); `None` with fewer than three layers' points or where the path stops (two equal
+    /// points, a zero tangent).
+    fn of(sides: Vec<Vec<u32>>, nodes: &Nodes) -> Option<StagePath> {
+        let n = sides.first()?.len();
+        if n < 3 || sides.iter().any(|s| s.len() != n) {
+            return None;
+        }
+        let a: Vec<P> = (0..n)
+            .map(|j| {
+                scale(sides.iter().fold([0.0; 3], |acc, s| add(acc, s.get(j).map(|&v| nodes.get(v)).unwrap_or([0.0; 3]))), 1.0 / sides.len() as f64)
+            })
+            .collect();
+        let unit = |v: P| {
+            let l = dot(v, v).sqrt();
+            (l > 0.0 && l.is_finite()).then(|| scale(v, 1.0 / l))
+        };
+        let reflect = |v: P, d: P| sub(scale(d, 2.0 * dot(v, d)), v);
+        let mut t: Vec<P> = Vec::with_capacity(n);
+        for j in 0..n {
+            let prev = if j == 0 { 0 } else { j - 1 };
+            let next = (j + 1).min(n - 1);
+            t.push(unit(sub(*a.get(next)?, *a.get(prev)?))?);
+        }
+        // The ends: the next tangent reflected in the end chord.
+        let first = reflect(*t.get(1)?, unit(sub(*a.get(1)?, *a.first()?))?);
+        let last = reflect(*t.get(n - 2)?, unit(sub(*a.get(n - 1)?, *a.get(n - 2)?))?);
+        t[0] = unit(first)?;
+        t[n - 1] = unit(last)?;
+        // The first frame: any direction across the first tangent.
+        let t0 = t[0];
+        let axis = if t0[0].abs() <= t0[1].abs() && t0[0].abs() <= t0[2].abs() {
+            [1.0, 0.0, 0.0]
+        } else if t0[1].abs() <= t0[2].abs() {
+            [0.0, 1.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let mut r: Vec<P> = vec![unit(sub(axis, scale(t0, dot(axis, t0))))?];
+        for j in 0..n - 1 {
+            let (ri, ti, tn) = (r[j], t[j], t[j + 1]);
+            let v1 = sub(a[j + 1], a[j]);
+            let c1 = dot(v1, v1);
+            if !(c1 > 0.0) {
+                return None;
+            }
+            let rl = sub(ri, scale(v1, 2.0 * dot(v1, ri) / c1));
+            let tl = sub(ti, scale(v1, 2.0 * dot(v1, ti) / c1));
+            let v2 = sub(tn, tl);
+            let c2 = dot(v2, v2);
+            let rn = if c2 > 0.0 { sub(rl, scale(v2, 2.0 * dot(v2, rl) / c2)) } else { rl };
+            r.push(unit(rn)?);
+        }
+        let frame = |j: usize| -> [P; 3] {
+            let (tj, rj) = (t[j], r[j]);
+            [tj, rj, crate::vec3::cross(tj, rj)]
+        };
+        let f0 = frame(0);
+        // R = F_j F_0^T, the frames as columns: R v = Σ_k F_j[k] (F_0[k] · v).
+        let rot = (0..n)
+            .map(|j| {
+                let fj = frame(j);
+                std::array::from_fn(|row| std::array::from_fn(|col| (0..3).map(|k| fj[k][row] * f0[k][col]).sum::<f64>()))
+            })
+            .collect();
+        Some(StagePath { a, rot })
+    }
+
+    /// Point `p` of layer `from`'s section carried rigidly to layer `to`.
+    fn carry(&self, from: usize, to: usize, p: P) -> P {
+        let (Some(&af), Some(&at), Some(rf), Some(rt)) = (self.a.get(from), self.a.get(to), self.rot.get(from), self.rot.get(to)) else { return p };
+        // Back to the bottom's frame (the transpose), then on to layer `to`.
+        let d = sub(p, af);
+        let back: P = std::array::from_fn(|col| (0..3).map(|row| rf[row][col] * d[row]).sum::<f64>());
+        let on: P = std::array::from_fn(|row| dot(rt[row], back));
+        add(at, on)
+    }
 }
 
 /// `x ≈ c + M s`: the least-squares affine map from the source plane into space.
