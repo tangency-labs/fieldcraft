@@ -49,6 +49,7 @@ mod arrangement;
 mod brep;
 mod cells;
 mod decompose;
+mod decompose_fillets;
 mod extrude_to;
 pub(crate) mod geom;
 mod interval;
@@ -437,6 +438,24 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
         }
         if let Some(e) = last {
             reasons.push(message![format!("{}: ", method.name())].then(plain(&e)));
+        }
+    }
+    if opts.method == HexMethod::Auto {
+        fieldcraft_model::progress::check()?;
+        match decompose_fillets::mesh(&ctx) {
+            Ok(None) => {}
+            Ok(Some(raw)) => match finish(&Cells::one(&ctx), raw, HexMethod::Auto) {
+                Ok(mesh) if mesh.report.min_scaled_jacobian >= decompose_fillets::MIN_QUALITY => return Ok(mesh),
+                Ok(mesh) => reasons.push(message![format!(
+                    "decompose: smallest scaled Jacobian {:.3} is below {:.3}",
+                    mesh.report.min_scaled_jacobian,
+                    decompose_fillets::MIN_QUALITY
+                )]),
+                Err(e) if stops_dispatch(&e) => return Err(e),
+                Err(e) => reasons.push(message!["decompose: "].then(plain(&e))),
+            },
+            Err(e) if stops_dispatch(&e) => return Err(e),
+            Err(e) => reasons.push(message!["decompose: "].then(plain(&e))),
         }
     }
     Err(Error::Measured(
