@@ -932,6 +932,9 @@ That ordering and the budget are also our own; no paper prescribes them.
   radius ratio and aspect ratio; with Klingner–Shewchuk's volume–length measure (A3.6).
 - **Knupp 2001.** *Algebraic mesh quality metrics.* SIAM J. Sci. Comput. 23(1):193–218. Corner-Jacobian scaled Jacobian and
   shape metrics for hexes, wedges and quads.
+- **Stimpson, Ernst, Knupp, Pébay, Thompson 2007.** *The Verdict Geometric Quality Library.* SAND2007-1751. The wedge's
+  and the pyramid's scaled Jacobians are divided by their value on the ideal element (the right prism of an equilateral
+  triangle: sin 60°), so it scores 1 like a cube.
 
 **B6.7 Structured hex quality optimisation (implemented in `fieldcraft-mesh::hex`).**
 

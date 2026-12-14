@@ -228,14 +228,15 @@ fn wedges() {
     let q = element_quality(ElementKind::Wedge6, &right).unwrap();
     assert!(close(q.size, 0.5));
     assert_eq!(q.validity(), Some(Validity::Valid));
-    assert!(close(metric(&q, Metric::ScaledJacobian), 0.5_f64.sqrt()));
+    // sin 45° over the equilateral prism's sin 60°.
+    assert!(close(metric(&q, Metric::ScaledJacobian), 0.5_f64.sqrt() * 2.0 / 3.0_f64.sqrt()));
     assert!(close(metric(&q, Metric::JacobianRatio), 1.0));
     assert!(close(metric(&q, Metric::EdgeRatio), 2.0_f64.sqrt()));
 
     let h = 3.0_f64.sqrt() / 2.0;
     let equilateral = [[0., 0., 0.], [1., 0., 0.], [0.5, h, 0.], [0., 0., 1.], [1., 0., 1.], [0.5, h, 1.]];
     let q = element_quality(ElementKind::Wedge6, &equilateral).unwrap();
-    assert!(close(metric(&q, Metric::ScaledJacobian), h));
+    assert!(close(metric(&q, Metric::ScaledJacobian), 1.0));
 
     let upside_down: Vec<[f64; 3]> = right.iter().map(|p| [p[0], p[1], -p[2]]).collect();
     let q = element_quality(ElementKind::Wedge6, &upside_down).unwrap();

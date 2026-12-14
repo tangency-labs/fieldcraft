@@ -216,13 +216,16 @@ pub(crate) fn quad_axes(p: [P; 4]) -> (f64, f64) {
 }
 
 /// Wedge scaled Jacobian: the smallest determinant of the three unit edge vectors at a corner,
-/// taken in right-handed order (1 for a right prism on a right-angled corner, sin 60° ≈ 0.866 on
-/// an equilateral triangle).
+/// taken in right-handed order, divided by its value sin 60° = √3/2 on the right prism of an
+/// equilateral triangle, so that prism scores 1 (Stimpson, Ernst, Knupp, Pébay and Thompson, *The
+/// Verdict Geometric Quality Library*, SAND2007-1751, 2007). A triangle's smallest corner is at most
+/// 60°, so no wedge scores above 1.
 pub(crate) fn wedge_scaled_jacobian(p: [P; 6]) -> f64 {
-    [(0, 1, 2, 3), (1, 2, 0, 4), (2, 0, 1, 5), (3, 5, 4, 0), (4, 3, 5, 1), (5, 4, 3, 2)]
+    let worst = [(0, 1, 2, 3), (1, 2, 0, 4), (2, 0, 1, 5), (3, 5, 4, 0), (4, 3, 5, 1), (5, 4, 3, 2)]
         .map(|(o, a, b, c)| corner_det(sub(p[a], p[o]), sub(p[b], p[o]), sub(p[c], p[o])))
         .iter()
-        .fold(f64::INFINITY, |m, &x| m.min(x))
+        .fold(f64::INFINITY, |m, &x| m.min(x));
+    worst * 2.0 / 3.0_f64.sqrt()
 }
 
 /// Pyramid scaled Jacobian: the smallest determinant of the unit edge vectors at the four base
