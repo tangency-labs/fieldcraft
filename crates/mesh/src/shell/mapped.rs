@@ -344,6 +344,37 @@ impl Work<'_> {
         Some(best.map_or(to, |b| b.1))
     }
 
+    /// The direction curve edge `v`–`q` leaves `v` in, on its curve: the three-point one-sided
+    /// difference over the curve's next two polyline points towards `q` (exact on a parabola;
+    /// Fornberg, *Generation of finite difference formulas on arbitrarily spaced grids*, Math.
+    /// Comp. 51:699–706, 1988), so a coarse arc's chord does not read as a turn. Off a curve, the
+    /// edge itself.
+    pub(super) fn leaves(&self, v: u32, q: u32) -> P {
+        let (pv, pq) = (self.pt(v), self.pt(q));
+        let Some(c) = self.edge_curve(v, q) else { return sub(pq, pv) };
+        let p1 = self.next_towards(c, pv, pq).unwrap_or(pq);
+        let p2 = self.next_towards(c, p1, pq).unwrap_or(pq);
+        let (a, b) = (dist(p1, pv), dist(p2, p1));
+        if b == 0.0 || a == 0.0 {
+            return sub(p1, pv);
+        }
+        let (w0, w1, w2) = (-(2.0 * a + b) / (a * (a + b)), (a + b) / (a * b), -a / (b * (a + b)));
+        add(add(scale(pv, w0), scale(p1, w1)), scale(p2, w2))
+    }
+
+    /// Whether an element corner at `v` on the edges to `prev` and `next` sits on two boundary
+    /// edges where the boundary turns by under the 20° rule ([`super::POOR_ANGLE`]): inside a
+    /// curve, or at a corner node its curves leave nearly straight. Such an element is straight
+    /// at `v` once its edges are curved (Dey, O'Bara and Shephard, *Towards curvilinear meshing in
+    /// 3D: the case of quadratic simplices*, CAD 33(3):199–209, 2001).
+    pub(super) fn flat_ear(&self, prev: u32, v: u32, next: u32, curve_of: &BTreeMap<(u32, u32), Option<u32>>) -> bool {
+        let on = |a: u32, b: u32| curve_of.contains_key(&(a.min(b), a.max(b)));
+        on(prev, v)
+            && on(v, next)
+            && (matches!(self.place_of(v), Place::Curve(_))
+                || 180.0 - crate::vec3::angle_deg(self.leaves(v, prev), self.leaves(v, next)) < super::POOR_ANGLE)
+    }
+
     /// The positions in `cycle` of its corners: corner vertices where the loop turns by more
     /// than the corner angle (its cosine `cos_corner`).
     fn turning(&self, cycle: &[u32], cos_corner: f64) -> Vec<usize> {
@@ -668,6 +699,9 @@ impl Work<'_> {
             sided = self.four_sided(cos_corner, Some(mapped));
         }
         let mut rects = self.rectilinear_faces(cos_corner, Some(submapped), mapped);
+        // A mapped or submapped face left out is meshed freely, as a ring left out is.
+        sided.retain(|s| !left_out.contains_key(&s.face));
+        rects.retain(|r| !left_out.contains_key(&r.face));
         let mut rings = self.ringed_faces(cos_corner, &ringed);
         let mut disks = self.disked_faces(cos_corner, &disked);
         let (dropped, targets) = self.assign_counts(&sided, &rects, &rings, &disks);
@@ -704,8 +738,8 @@ impl Work<'_> {
             rects = self.rectilinear_faces(cos_corner, Some(submapped), mapped);
             rings = self.ringed_faces(cos_corner, &ringed);
             disks = self.disked_faces(cos_corner, &disked);
-            sided.retain(|s| !dropped.contains(&s.face));
-            rects.retain(|r| !dropped.contains(&r.face));
+            sided.retain(|s| !dropped.contains(&s.face) && !left_out.contains_key(&s.face));
+            rects.retain(|r| !dropped.contains(&r.face) && !left_out.contains_key(&r.face));
         }
         // A ring or butterfly whose counts did not come out as it needs is not kept: opposite
         // arcs of a butterfly equal; each block of a ring of unsplit elements (whose edges are
@@ -744,14 +778,40 @@ impl Work<'_> {
         let curve_of = self.curve_edge_map(&edges, &edge_groups(&edges));
         let trial = Snapshot::of(self);
         let mut mids: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        // Its own elements keep the 20° rule (Remacle et al.'s, as the free faces beside it do).
+        const POOR_GRID: &str = "an element of its grid would have a corner within 20 degrees of 0 or 180";
+        let poor = |w: &Self, g: &Grid| g.iter().any(|(q, _)| crate::quality::shape::quad_eta(q.map(|v| w.pt(v))) < 2.0 * super::POOR_ANGLE / 180.0);
+        // In the meshing's order (mapped, submapped, rings, butterflies): the mid nodes are shared.
+        for s in &sided {
+            if self.mapped_grid(s, &curve_of, &mut mids)?.is_some_and(|g| poor(self, &g)) {
+                failed.insert(s.face, POOR_GRID);
+            }
+        }
+        for r in &rects {
+            if self.submapped_grid(r, &curve_of, &mut mids)?.is_some_and(|g| poor(self, &g)) {
+                failed.insert(r.face, POOR_GRID);
+            }
+        }
         for r in &rings {
-            if self.ring_grid(r, &curve_of, &mut mids)?.is_none() {
-                failed.insert(r.face, "its grid would turn a corner over");
+            match self.ring_grid(r, &curve_of, &mut mids)? {
+                None => {
+                    failed.insert(r.face, "its grid would turn a corner over");
+                }
+                Some(g) if poor(self, &g) => {
+                    failed.insert(r.face, POOR_GRID);
+                }
+                Some(_) => {}
             }
         }
         for d in &disks {
-            if self.disk_grid(d, &curve_of, &mut mids)?.is_none() {
-                failed.insert(d.face, "its grid would turn a corner over");
+            match self.disk_grid(d, &curve_of, &mut mids)? {
+                None => {
+                    failed.insert(d.face, "its grid would turn a corner over");
+                }
+                Some(g) if poor(self, &g) => {
+                    failed.insert(d.face, POOR_GRID);
+                }
+                Some(_) => {}
             }
         }
         trial.restore(self);

@@ -363,19 +363,66 @@ pub fn lattice_cuts(f: &FaceLoops, n: P, tol: f64) -> Option<Vec<[P; 2]>> {
 
 /// The cuts the block rules make in one face of loops `f` (normal `n`, element size `size`), one
 /// rule at a time: its hole split ([`block_cut`]), else its next frame cut ([`frame_cuts`]), else
-/// its O-grid's cuts ([`ring_cuts`]), else its lattice ([`lattice_cuts`]). `tol`: two lattice lines
-/// closer are one.
+/// its O-grid's cuts ([`ring_cuts`]), else its lattice ([`lattice_cuts`]); only those that meet the
+/// loops steeply ([`meets_steeply`]). `tol`: two lattice lines closer are one.
 pub fn cuts(f: &FaceLoops, n: P, size: f64, tol: f64) -> Vec<[P; 2]> {
+    let steep = |c: &[P; 2]| meets_steeply(f, c, tol);
     if let Some((point, normal)) = block_cut(f, n) {
-        return chord(f, n, point, normal);
+        return chord(f, n, point, normal).into_iter().filter(steep).collect();
     }
-    if let Some(&(point, normal, _)) = frame_cuts(f, n, size).as_ref().and_then(|fr| fr.cuts.first()) {
-        return chord(f, n, point, normal);
+    // The next frame cut whose chord meets the outline steeply.
+    if let Some(frame) = frame_cuts(f, n, size) {
+        for &(point, normal, _) in &frame.cuts {
+            let pieces = chord(f, n, point, normal);
+            if !pieces.is_empty() && pieces.iter().all(steep) {
+                return pieces;
+            }
+        }
     }
     if let Some(c) = ring_cuts(f, n) {
-        return c;
+        return c.into_iter().filter(steep).collect();
     }
-    lattice_cuts(f, n, tol).unwrap_or_default()
+    lattice_cuts(f, n, tol).unwrap_or_default().into_iter().filter(steep).collect()
+}
+
+/// Whether cut `c` meets the loops of `f` at its ends at no less than [`super::POOR_ANGLE`] to
+/// them on either side: a cut along a tapered side, within the 20° rule of it, leaves a corner no
+/// element can keep. An end on a loop's node is measured against both its sides; `tol`: points
+/// closer are one.
+pub fn meets_steeply(f: &FaceLoops, c: &[P; 2], tol: f64) -> bool {
+    let shallow = |end: P, other: P| {
+        let d = sub(other, end);
+        f.loops.iter().any(|cycle| {
+            let k = cycle.len();
+            (0..k).any(|i| {
+                let (Some(&a), Some(&b), Some(&before)) = (cycle.get(i), cycle.get((i + 1) % k), cycle.get((i + k - 1) % k)) else {
+                    return false;
+                };
+                let near = |p: P, q: P| dot(sub(p, q), sub(p, q)) <= tol * tol;
+                // The directions the loop leaves `end` in: to both sides of the node it is at, or
+                // both ways along the segment it lies inside (a node at the segment's far end is
+                // the next segment's).
+                let leaving: Vec<P> = if near(end, a) {
+                    vec![sub(b, a), sub(before, a)]
+                } else if !near(end, b) && near(end, closest_on(end, a, b)) {
+                    vec![sub(b, end), sub(a, end)]
+                } else {
+                    Vec::new()
+                };
+                leaving.into_iter().any(|t| crate::vec3::angle_deg(d, t) < super::POOR_ANGLE)
+            })
+        })
+    };
+    let [a, b] = *c;
+    !shallow(a, b) && !shallow(b, a)
+}
+
+/// The point of segment `a`–`b` nearest `p`.
+fn closest_on(p: P, a: P, b: P) -> P {
+    let ab = sub(b, a);
+    let l = dot(ab, ab);
+    let t = if l > 0.0 { (dot(sub(p, a), ab) / l).clamp(0.0, 1.0) } else { 0.0 };
+    add(a, scale(ab, t))
 }
 
 #[cfg(test)]

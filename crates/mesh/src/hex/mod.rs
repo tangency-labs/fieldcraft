@@ -642,6 +642,10 @@ pub(crate) struct Raw {
     pub description: Message,
     /// Prisms optimise their common section, so their volume nodes stay in straight columns.
     pub optimize_volume: bool,
+    /// Where a hexahedron edge's mid node goes before it is projected onto the B-rep (an edge
+    /// over a section's curve, on the curve), by its two nodes, the smaller first; elsewhere the
+    /// edge's middle.
+    pub edge_mids: HashMap<(u32, u32), P>,
 }
 
 /// Refinements of the cross-section curves tried when a face mesher fails (each halves them).
@@ -1062,7 +1066,7 @@ fn preserves_boundary_tags(cells: &Cells, hexes: &[[u32; 8]], boundary: &[Bounda
 /// boundary (a free internal face: cells that do not conform there), and the mesh boundary must
 /// be a closed 2-manifold of quadrilaterals (every edge on exactly two).
 fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
-    let Raw { mut nodes, hexes, others, mut description, optimize_volume } = raw;
+    let Raw { mut nodes, hexes, others, mut description, optimize_volume, edge_mids } = raw;
     let first = cells.ctxs.first().ok_or_else(|| Error::Failed("no cell to finish".into()))?;
     let opts = first.opts;
     let count = hexes.len() + others.len();
@@ -1159,7 +1163,7 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
     let kind = if opts.quadratic { ElementKind::Hex20 } else { ElementKind::Hex8 };
     let mut connectivity: Vec<u32> = Vec::with_capacity(hexes.len() * kind.node_count() + others.iter().map(|o| o.1.len()).sum::<usize>());
     if opts.quadratic {
-        let mids = mid_edge_nodes(cells, &mut nodes, &hexes, &skin)?;
+        let mids = mid_edge_nodes(cells, &mut nodes, &hexes, &skin, &edge_mids)?;
         for (h, m) in hexes.iter().zip(&mids) {
             connectivity.extend_from_slice(h);
             connectivity.extend_from_slice(m);
@@ -1435,8 +1439,15 @@ fn project_alternating(faces: &[(&Ctx, usize)], tol: f64, p: P) -> P {
 }
 
 /// Mid-edge nodes of every hexahedron (Hex20 order: positions 8..20), shared between elements
-/// (of any cell); boundary edges get theirs on the B-rep faces of the boundary quads around them.
-fn mid_edge_nodes(cells: &Cells, nodes: &mut Vec<P>, hexes: &[[u32; 8]], skin: &[Skin]) -> Result<Vec<[u32; 12]>> {
+/// (of any cell), each at its edge's place in `edge_mids` or its middle; boundary edges then get
+/// theirs on the B-rep faces of the boundary quads around them.
+fn mid_edge_nodes(
+    cells: &Cells,
+    nodes: &mut Vec<P>,
+    hexes: &[[u32; 8]],
+    skin: &[Skin],
+    edge_mids: &HashMap<(u32, u32), P>,
+) -> Result<Vec<[u32; 12]>> {
     // B-rep faces (cell, face) at each boundary edge.
     let mut edge_faces: HashMap<(u32, u32), Vec<(usize, usize)>> = HashMap::new();
     for b in skin {
@@ -1465,7 +1476,7 @@ fn mid_edge_nodes(cells: &Cells, nodes: &mut Vec<P>, hexes: &[[u32; 8]], skin: &
                 Some(&id) => id,
                 None => {
                     let (a, b) = (nodes.get(i as usize).copied().unwrap_or([0.0; 3]), nodes.get(j as usize).copied().unwrap_or([0.0; 3]));
-                    let p = scale(add(a, b), 0.5);
+                    let p = edge_mids.get(&key).copied().unwrap_or_else(|| scale(add(a, b), 0.5));
                     let p = match edge_faces.get(&key) {
                         Some(fs) => {
                             let pairs: Vec<(&Ctx, usize)> = fs.iter().filter_map(|&(c, f)| cells.ctxs.get(c).map(|ctx| (ctx, f))).collect();

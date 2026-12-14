@@ -627,6 +627,8 @@ pub(crate) struct Layout {
     region_tris: Vec<Vec<[u32; 3]>>,
     /// Per region, how the shell mesher meshed it.
     plans: Vec<Option<section::RegionPlan>>,
+    /// The middles of the section's element edges along its curves, on them, with the curve.
+    mids: HashMap<(u32, u32), (Q, usize)>,
     /// The layers of each level interval, and the first of them in `heights`.
     layers: Vec<usize>,
     first_layer: Vec<usize>,
@@ -655,9 +657,30 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
             .map(|cv| cv.points.iter().map(|&p| frame.point(arr.points.get(p).copied().unwrap_or([0.0; 2]), h_ref)).collect())
             .unwrap_or_default()
     };
+    // Where a curve's floor leaves its pieces under the collapse length, the size around it is
+    // its spacing growing by the model's growth (Persson 2006; Borouchaki, Hecht and Frey 1998),
+    // so no held edge is much shorter than its neighbours.
+    let mut bound: Vec<(P, f64)> = Vec::new();
+    let mut in_regions = std::collections::BTreeSet::new();
+    for (region, _) in arr.regions.iter().zip(used.iter()).filter(|(_, u)| **u) {
+        for &(c, _) in region.loops.iter().flatten() {
+            if !in_regions.insert(c) {
+                continue;
+            }
+            let poly = curve3d(c);
+            let floor = super::curve_floor(&poly, ctx.opts.chordal_tolerance);
+            let ideal = crate::size::ideal_divisions(ctx.field, &poly)?;
+            if ideal < crate::shell::COLLAPSE_BELOW * floor as f64 {
+                let len: f64 = poly.windows(2).map(|w| dist(w[0], w[1])).sum();
+                bound.extend(poly.iter().map(|&p| (p, len / floor as f64)));
+            }
+        }
+    }
+    let growth = fieldcraft_model::sizes::DEFAULT_GROWTH;
+    let graded = |p: P| bound.iter().fold(ctx.field.size(p), |h, &(x, s)| h.min(s + growth * dist(p, x)));
     let fine = f64::from(1u32 << refine.min(8));
     for c in 0..arr.curves.len() {
-        let (goal, min) = super::curve_goal(ctx.field, &curve3d(c), ctx.opts.chordal_tolerance)?;
+        let (goal, min) = super::curve_goal(&graded, &curve3d(c), ctx.opts.chordal_tolerance)?;
         ia.var(goal * fine, min);
     }
     let schemes = section::schemes(arr, used, &mut ia);
@@ -746,11 +769,11 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
         };
         let pts3 = match spacing.get(c).copied().flatten() {
             Some((seed, rev)) => crate::seeds::place(&curve, &seed.fractions(n, rev))?,
-            None => divide_polyline(ctx.field, &curve, n)?,
+            None => divide_polyline(&graded, &curve, n)?,
         };
         Ok(pts3.iter().map(|p| frame.coords(wall.and_then(|s| s.project(*p)).unwrap_or(*p)).0).collect())
     };
-    let section::Section { nodes: nodes2, quads: region_quads, tris: region_tris, plans, .. } =
+    let section::Section { nodes: nodes2, quads: region_quads, tris: region_tris, plans, mids } =
         section::shell_section(arr, used, &counts, &place, all_quad, &ctx.opts.quad)?;
     // Layer coordinates.
     let mut heights: Vec<f64> = Vec::new();
@@ -798,7 +821,7 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
         });
     // The shell mesher smooths the section itself.
     let improvement = None;
-    Ok(Layout { nodes2, region_quads, region_tris, plans, layers, first_layer, heights, count, planar_section, improvement })
+    Ok(Layout { nodes2, region_quads, region_tris, plans, mids, layers, first_layer, heights, count, planar_section, improvement })
 }
 
 /// The layers an extrusion is held to ([`super::HexHints::layers`] and `bias`), or the segments
@@ -925,7 +948,7 @@ fn first_level(prepared: &Prepared, layout: &Layout) -> Result<Level> {
 pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Raw, Vec<u32>)> {
     let Prepared { setup, filled, used, .. } = prepared;
     let frame = &setup.frame;
-    let Layout { nodes2, region_quads, region_tris, plans, layers, first_layer, heights, count, planar_section, improvement } =
+    let Layout { nodes2, region_quads, region_tris, plans, mids, layers, first_layer, heights, count, planar_section, improvement } =
         layout(ctxs, prepared, refine)?;
     let total_layers = heights.len();
     // A revolution's section nodes on its axis: one node for every layer.
@@ -950,6 +973,21 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     };
     let mut hexes: Vec<[u32; 8]> = Vec::with_capacity(count);
     let mut cells: Vec<u32> = Vec::with_capacity(count);
+    let mut edge_mids: HashMap<(u32, u32), P> = HashMap::new();
+    // Each section curve's wall surface, where it is exact: a column's mid nodes lie on it in
+    // every layer, as the projection puts the boundary ones (the tessellated curve is a chord
+    // of it).
+    let wall: Vec<Option<super::geom::Surface>> = prepared
+        .arr
+        .curves
+        .iter()
+        .map(|c| {
+            c.tags.iter().find_map(|&tag| {
+                let (body, f) = prepared.face(ctxs, tag)?;
+                ctxs.get(body)?.brep.faces.get(f)?.snap
+            })
+        })
+        .collect();
     let (mut others, mut other_cells): (Vec<(ElementKind, Vec<u32>)>, Vec<u32>) = (Vec::new(), Vec::new());
     // The elements that close on a revolution's axis.
     let mut closed = 0usize;
@@ -965,6 +1003,19 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
                     let t = q.map(|v| node(v, j + 1, &mut nodes));
                     match closing_quad(axis, b, t) {
                         Closing::Hex(h) => {
+                            // A section edge along a curve keeps its middle on the curve in every
+                            // layer, so a quadratic column follows the curve.
+                            for k in 0..4 {
+                                let (v, w) = (q[k], q[(k + 1) % 4]);
+                                let Some(&(m, curve)) = mids.get(&(v.min(w), v.max(w))) else { continue };
+                                let surface = wall.get(curve).copied().flatten();
+                                for (ids, layer) in [(&b, j), (&t, j + 1)] {
+                                    let (x, y) = (ids[k], ids[(k + 1) % 4]);
+                                    let layer = if frame.periodic() { layer % total_layers.max(1) } else { layer };
+                                    let p = frame.point(m, heights.get(layer).copied().unwrap_or(0.0));
+                                    edge_mids.insert((x.min(y), x.max(y)), surface.and_then(|s| s.project(p)).unwrap_or(p));
+                                }
+                            }
                             hexes.push(h);
                             cells.push(cell);
                         }
@@ -1028,7 +1079,7 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     if closed > 0 {
         description = description.then(message![format!("; {closed} elements close on the axis (the axis needs wedges)")]);
     }
-    Ok((Raw { nodes, hexes, others, description, optimize_volume: !planar_section }, cells))
+    Ok((Raw { nodes, hexes, others, description, optimize_volume: !planar_section, edge_mids }, cells))
 }
 
 /// A section element revolved through one segment: a hexahedron, or the element it closes into

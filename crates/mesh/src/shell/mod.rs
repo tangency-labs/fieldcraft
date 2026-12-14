@@ -108,7 +108,7 @@ const FLIP_SUBPASSES: usize = 4;
 /// The fraction of its target length below which the remesher collapses an edge (Botsch and
 /// Kobbelt's 4/5): a curve whose edges a grid would make shorter than this is pulled off its
 /// length field.
-const COLLAPSE_BELOW: f64 = 0.8;
+pub(crate) const COLLAPSE_BELOW: f64 = 0.8;
 /// The multiple of its target length above which the remesher splits an edge (Botsch and
 /// Kobbelt's 4/3).
 const SPLIT_ABOVE: f64 = 4.0 / 3.0;
@@ -265,6 +265,9 @@ pub struct ShellReport {
     pub free_elements: usize,
     /// Quadrilateral meshes: node moves made to improve a worst corner outside 30°–150°.
     pub optimized: usize,
+    /// Quad-dominant meshes: the flips and moves that lifted a triangle's corner under
+    /// [`POOR_ANGLE`] before the recombination.
+    pub unslivered: usize,
     /// Edges with one triangle (free edges) and with more than two (junctions).
     pub free_edges: usize,
     pub junction_edges: usize,
@@ -292,12 +295,15 @@ pub struct Stopped {
     /// Quadrilateral meshes: the moves that improve the worst corners; a few corners may be
     /// further from square than they could be.
     pub quality: bool,
+    /// Quad-dominant meshes: the flips and moves that lift triangle corners under
+    /// [`POOR_ANGLE`]; a few may be left.
+    pub slivers: bool,
 }
 
 impl Stopped {
     /// Whether any cap was reached.
     pub fn any(&self) -> bool {
-        self.split || self.collapse || self.flip || self.delaunay || self.quality
+        self.split || self.collapse || self.flip || self.delaunay || self.quality || self.slivers
     }
 }
 
@@ -467,16 +473,18 @@ struct Work<'a> {
 /// has one, else the turn of the normal between an edge's two triangles over the distance between
 /// their centroids (as [`crate::tet::geometry::curvature_radii`]). Lengths are the elements':
 /// quadrilaterals halve the remesh's edges, so its samples and growth are scaled by
-/// `remesh / size`.
+/// `remesh / size`. `held`: remesh lengths sampled along the held curves, so a region's inside is
+/// the graded extension of its boundary's spacing (Persson 2006). `surface`: its points,
+/// triangles and each triangle's face.
 fn length_field(
     remesh: f64,
     size: f64,
     growth: f64,
-    points: &[P],
-    tris: &[[u32; 3]],
-    face: &[u32],
+    surface: (&[P], &[[u32; 3]], &[u32]),
     analytic: &[Option<AnalyticSurface>],
+    held: &[(P, f64)],
 ) -> GradedSize {
+    let (points, tris, face) = surface;
     let scale_up = remesh / size;
     let per_radius = crate::tet::DEFAULT_CURVATURE_ANGLE * scale_up;
     let floor = crate::tet::DEFAULT_MIN_SIZE * remesh;
@@ -521,6 +529,7 @@ fn length_field(
     let (lo, hi) = points
         .iter()
         .fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| ([0, 1, 2].map(|k| lo[k].min(p[k])), [0, 1, 2].map(|k| hi[k].max(p[k]))));
+    samples.extend_from_slice(held);
     GradedSize::new(remesh, &samples, &[], lo, hi, growth * scale_up)
 }
 
@@ -623,7 +632,17 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     let Held { edges: held, chains: held_chains, chain_of: held_chain } = held_curves(&options.held, &points, &tris, &tface)?;
     let fixed = held_chains.iter().flat_map(|c| c.nodes.iter().copied()).collect();
     let target = Tessellation::of_faces(points.clone(), tris.clone(), tface.clone(), input.analytic.to_vec());
-    let lengths = length_field(remesh, size, options.growth, &points, &tris, &tface, input.analytic);
+    // Each held edge shorter than the remesh length, at its ends and middle.
+    let held_lengths: Vec<(P, f64)> = held
+        .keys()
+        .filter_map(|&(a, b)| {
+            let (pa, pb) = (points.get(a as usize).copied()?, points.get(b as usize).copied()?);
+            let l = dist(pa, pb);
+            (l > 0.0 && l < remesh).then_some([(pa, l), (pb, l), (mid(pa, pb), l)])
+        })
+        .flatten()
+        .collect();
+    let lengths = length_field(remesh, size, options.growth, (&points, &tris, &tface), input.analytic, &held_lengths);
     let mut w = Work {
         points,
         place: Vec::new(),
@@ -1365,16 +1384,9 @@ impl Work<'_> {
                 if edges.get(edges.partition_point(|e| (e.0, e.1) < key)).is_some_and(|e| (e.0, e.1) == key) {
                     continue;
                 }
-                let (n1, n2) = (self.tri_normal(&tri1), self.tri_normal(&tri2));
-                let old = add(scale(n1, 1.0 / norm(n1).max(f64::MIN_POSITIVE)), scale(n2, 1.0 / norm(n2).max(f64::MIN_POSITIVE)));
                 let new1 = [c, u, d];
                 let new2 = [c, d, v];
-                let (m1, m2) = (self.tri_normal(&new1), self.tri_normal(&new2));
-                let kept = |n: P| 0.5 * norm(n) > self.min_area() && dot(n, old) > FOLD_COSINE * norm(n) * norm(old);
-                // ...and neither new triangle turns over against either one it replaces (exactly).
-                let at = |t: &[u32; 3]| t.map(|x| self.pt(x));
-                let turned = [new1, new2].iter().any(|m| [tri1, tri2].iter().any(|o| !exact::same_facing(at(o), at(m))));
-                if !kept(m1) || !kept(m2) || turned || dot(m1, m2) <= FOLD_COSINE * norm(m1) * norm(m2) {
+                if !self.flip_keeps(tri1, tri2, new1, new2) {
                     continue;
                 }
                 for x in [u, v, c, d] {
@@ -1404,6 +1416,134 @@ impl Work<'_> {
         } else {
             self.report.stopped.flip = capped;
         }
+    }
+
+    /// Whether triangles `new1` and `new2` may replace `tri1` and `tri2` (a flip of their shared
+    /// edge): each keeps area and turns by at most [`FOLD_ANGLE`] from the pair's normal, they do
+    /// not fold against each other, and neither turns over against either one it replaces
+    /// (exactly).
+    fn flip_keeps(&self, tri1: [u32; 3], tri2: [u32; 3], new1: [u32; 3], new2: [u32; 3]) -> bool {
+        let (n1, n2) = (self.tri_normal(&tri1), self.tri_normal(&tri2));
+        let old = add(scale(n1, 1.0 / norm(n1).max(f64::MIN_POSITIVE)), scale(n2, 1.0 / norm(n2).max(f64::MIN_POSITIVE)));
+        let (m1, m2) = (self.tri_normal(&new1), self.tri_normal(&new2));
+        let kept = |n: P| 0.5 * norm(n) > self.min_area() && dot(n, old) > FOLD_COSINE * norm(n) * norm(old);
+        let at = |t: &[u32; 3]| t.map(|x| self.pt(x));
+        let turned = [new1, new2].iter().any(|m| [tri1, tri2].iter().any(|o| !exact::same_facing(at(o), at(m))));
+        kept(m1) && kept(m2) && !turned && dot(m1, m2) > FOLD_COSINE * norm(m1) * norm(m2)
+    }
+
+    /// The least corner (degrees) of the triangle on positions `p`.
+    fn least_corner(p: [P; 3]) -> f64 {
+        (0..3).map(|k| crate::vec3::angle_deg(sub(p[(k + 1) % 3], p[k]), sub(p[(k + 2) % 3], p[k]))).fold(180.0, f64::min)
+    }
+
+    /// Lift every triangle corner under [`POOR_ANGLE`], the 20° rule the recombination keeps
+    /// (Remacle et al. 2012): such a triangle is a cap (a corner near 180°) or a needle (a short
+    /// edge; Shewchuk, *What is a good linear finite element?*, 2002). It is flipped across the
+    /// edge opposite its largest corner where that raises the least corner of the two triangles,
+    /// else a vertex of it free on its face moves to the middle of its neighbours where that
+    /// raises the least corner round it. A triangle every vertex of which is held stays. Bounded
+    /// by [`MAX_SUBPASSES`] rounds ([`Stopped::slivers`] when it ends with work left), each
+    /// counted in [`ShellReport::unslivered`].
+    fn unsliver(&mut self) {
+        self.report.stopped.slivers = false;
+        let corner = |w: &Self, t: &[u32; 3]| Self::least_corner(t.map(|v| w.pt(v)));
+        for _ in 0..MAX_SUBPASSES {
+            let slivers: Vec<usize> = (0..self.tris.len()).filter(|&t| self.tris.get(t).is_some_and(|x| corner(self, x) < POOR_ANGLE)).collect();
+            if slivers.is_empty() {
+                return;
+            }
+            let around = self.vertex_tris();
+            let mut locked = vec![false; self.points.len()];
+            let is_locked = |l: &[bool], v: u32| l.get(v as usize) != Some(&false);
+            let mut changed = 0;
+            for t in slivers {
+                let Some(&tri) = self.tris.get(t) else { continue };
+                if tri.iter().any(|&v| is_locked(&locked, v)) || corner(self, &tri) >= POOR_ANGLE {
+                    continue;
+                }
+                // The cap's flip: the edge u–v opposite the largest corner, at c.
+                let p = tri.map(|v| self.pt(v));
+                let k = (0..3)
+                    .max_by(|&i, &j| {
+                        let a = |i: usize| crate::vec3::angle_deg(sub(p[(i + 1) % 3], p[i]), sub(p[(i + 2) % 3], p[i]));
+                        a(i).total_cmp(&a(j))
+                    })
+                    .unwrap_or(0);
+                let (c, u, v) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
+                let face = self.face.get(t).copied();
+                let others: Vec<u32> =
+                    around.of(u).iter().copied().filter(|&o| o as usize != t && self.tris.get(o as usize).is_some_and(|x| x.contains(&v))).collect();
+                let flipped = match others.as_slice() {
+                    [t2] if self.face.get(*t2 as usize).copied() == face && !self.held.contains_key(&(u.min(v), u.max(v))) => {
+                        let tri2 = self.tris.get(*t2 as usize).copied().unwrap_or(tri);
+                        let d = tri2.iter().copied().find(|&x| x != u && x != v).unwrap_or(c);
+                        let exists = around.of(c).iter().any(|&o| self.tris.get(o as usize).is_some_and(|x| x.contains(&d)));
+                        let (new1, new2) = ([c, u, d], [c, d, v]);
+                        let gains = corner(self, &new1).min(corner(self, &new2)) > corner(self, &tri).min(corner(self, &tri2));
+                        if d != c && !exists && !is_locked(&locked, d) && gains && self.flip_keeps(tri, tri2, new1, new2) {
+                            if let Some(x) = self.tris.get_mut(t) {
+                                *x = new1;
+                            }
+                            if let Some(x) = self.tris.get_mut(*t2 as usize) {
+                                *x = new2;
+                            }
+                            for x in [u, v, c, d] {
+                                if let Some(l) = locked.get_mut(x as usize) {
+                                    *l = true;
+                                }
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if flipped {
+                    changed += 1;
+                    continue;
+                }
+                // The needle's move: a vertex free on its face, to the middle of its neighbours.
+                for &w in &tri {
+                    let place = self.place_of(w);
+                    if !matches!(place, Place::Face(_)) || self.fixed.contains(&w) {
+                        continue;
+                    }
+                    let ring = around.of(w);
+                    let mut near: Vec<u32> = ring.iter().filter_map(|&o| self.tris.get(o as usize)).flatten().copied().filter(|&x| x != w).collect();
+                    near.sort_unstable();
+                    near.dedup();
+                    if near.is_empty() || near.iter().any(|&x| is_locked(&locked, x)) {
+                        continue;
+                    }
+                    let mean = scale(near.iter().fold([0.0; 3], |s, &x| add(s, self.pt(x))), 1.0 / near.len() as f64);
+                    let to = self.on_geometry(place, mean);
+                    let least = |at: &dyn Fn(u32) -> P| {
+                        ring.iter().filter_map(|&o| self.tris.get(o as usize)).map(|x| Self::least_corner(x.map(at))).fold(180.0, f64::min)
+                    };
+                    let before = least(&|x| self.pt(x));
+                    let after = least(&|x| if x == w { to } else { self.pt(x) });
+                    if after > before && self.keeps_triangles(w, to, ring, &[]) {
+                        if let Some(slot) = self.points.get_mut(w as usize) {
+                            *slot = to;
+                        }
+                        for x in near.iter().copied().chain([w]) {
+                            if let Some(l) = locked.get_mut(x as usize) {
+                                *l = true;
+                            }
+                        }
+                        changed += 1;
+                        break;
+                    }
+                }
+            }
+            self.report.unslivered += changed;
+            if changed == 0 {
+                return;
+            }
+        }
+        self.report.stopped.slivers = true;
     }
 
     /// Move each vertex towards its neighbours' average in its tangent plane (along its curve

@@ -21,6 +21,10 @@ pub(crate) struct Section {
     pub tris: Vec<Vec<[u32; 3]>>,
     /// Per region, how the shell mesher meshed it (none for a region not filled).
     pub plans: Vec<Option<RegionPlan>>,
+    /// The middle of each element edge along a curve (its two nodes, the smaller first), on the
+    /// curve's polyline, and the curve: where a quadratic element's mid-edge node goes in every
+    /// layer (onto the curve's wall where that has an exact surface).
+    pub mids: HashMap<(u32, u32), (Q, usize)>,
 }
 
 /// How the shell mesher meshed a region of a section.
@@ -51,7 +55,7 @@ pub(crate) const BLOCK_ROUNDS: usize = 1 + 4 + 1;
 /// element size `size` at a point inside the region), none ending inside a `locked` curve (a
 /// biased seed's: its pieces could not keep the spacing); `tol`: points closer are one.
 pub(crate) fn block_cuts(arr: &Arrangement, used: &[bool], locked: &[bool], size: &dyn Fn(Q) -> f64, tol: f64) -> Result<Vec<Vec<Q>>> {
-    use crate::shell::blocks::{FaceLoops, cuts};
+    use crate::shell::blocks::{FaceLoops, cuts, meets_steeply};
     let at = |p: usize| arr.points.get(p).copied().unwrap_or([0.0; 2]);
     let cos_turn = libm::cos(region::CORNER_TURN.to_radians());
     let mut out = Vec::new();
@@ -82,7 +86,33 @@ pub(crate) fn block_cuts(arr: &Arrangement, used: &[bool], locked: &[bool], size
         if !(h.is_finite() && h > 0.0) {
             continue;
         }
-        let region_cuts = cuts(&FaceLoops::of(loops, cos_turn), [0.0, 0.0, 1.0], h, tol);
+        let face = FaceLoops::of(loops, cos_turn);
+        // A piece of loop shorter than the remesher keeps (4/5 of the size, Botsch and Kobbelt
+        // 2004) cannot hold an element edge: a cut ending that near an end of the curve it lands
+        // on takes the end, where the cut then stays inside the region.
+        let curves: Vec<Vec<Q>> =
+            region.loops.iter().flatten().filter_map(|&(c, _)| arr.curves.get(c)).map(|cv| cv.points.iter().map(|&p| at(p)).collect()).collect();
+        let reach = crate::shell::COLLAPSE_BELOW * h;
+        let xy = |p: [f64; 3]| [p[0], p[1]];
+        let lift = |q: Q| [q[0], q[1], 0.0];
+        let snap = |end: Q| {
+            let on: Vec<Q> = curves
+                .iter()
+                .filter(|poly| poly.windows(2).any(|w| super::arrangement::seg_dist2(end, w[0], w[1]).0 <= tol * tol))
+                .flat_map(|poly| [poly.first().copied(), poly.last().copied()])
+                .flatten()
+                .collect();
+            snap_end(end, &on, tol, reach)
+        };
+        let loops2: Vec<Vec<Q>> = face.loops.iter().map(|l| l.iter().map(|&p| xy(p)).collect()).collect();
+        let region_cuts: Vec<[[f64; 3]; 2]> = cuts(&face, [0.0, 0.0, 1.0], h, tol)
+            .into_iter()
+            .map(|c| {
+                let snapped = c.map(|p| lift(snap(xy(p))));
+                if inside_loops(&loops2, xy(snapped[0]), xy(snapped[1]), tol) { snapped } else { c }
+            })
+            .filter(|c| super::arrangement::d2(xy(c[0]), xy(c[1])) > tol * tol && meets_steeply(&face, c, tol))
+            .collect();
         // A cut ending inside a locked curve of the region (not at one of its ends) drops the
         // region's cuts.
         let inside_locked = |p: Q| {
@@ -99,6 +129,57 @@ pub(crate) fn block_cuts(arr: &Arrangement, used: &[bool], locked: &[bool], size
         out.extend(region_cuts.into_iter().map(|c| c.iter().map(|p| [p[0], p[1]]).collect()));
     }
     Ok(out)
+}
+
+/// Whether segment `a`–`b` stays inside the loops `loops` between its ends: it crosses no loop
+/// segment and passes through no loop point (decided exactly; its own ends, on the loops, are
+/// apart).
+fn inside_loops(loops: &[Vec<Q>], a: Q, b: Q, tol: f64) -> bool {
+    use super::arrangement::{d2, seg_dist2, sign};
+    use crate::predicates::Sign;
+    let near_end = |p: Q| d2(p, a) <= tol * tol || d2(p, b) <= tol * tol;
+    loops.iter().all(|cycle| {
+        let n = cycle.len();
+        (0..n).all(|i| {
+            let (Some(&p), Some(&q)) = (cycle.get(i), cycle.get((i + 1) % n)) else { return true };
+            if !near_end(p) && seg_dist2(p, a, b).0 <= tol * tol {
+                return false;
+            }
+            if near_end(p) || near_end(q) {
+                return true;
+            }
+            let side = |x: Q, y: Q, z: Q| sign(x, y, z).unwrap_or(Sign::Zero);
+            let opposite = |s: Sign, t: Sign| (s == Sign::Positive && t == Sign::Negative) || (s == Sign::Negative && t == Sign::Positive);
+            !(opposite(side(a, b, p), side(a, b, q)) && opposite(side(p, q, a), side(p, q, b)))
+        })
+    })
+}
+
+/// The edge of `loops` (consecutive points, each loop closed) that `p` lies on strictly between
+/// its ends, decided exactly.
+fn on_loop_edge(loops: &[Vec<Q>], p: Q) -> Result<Option<(Q, Q)>> {
+    use crate::predicates::Sign;
+    for cycle in loops {
+        let n = cycle.len();
+        for i in 0..n {
+            let (Some(&a), Some(&b)) = (cycle.get(i), cycle.get((i + 1) % n)) else { continue };
+            let ab = [b[0] - a[0], b[1] - a[1]];
+            let (along_a, along_b) = ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1], (b[0] - p[0]) * ab[0] + (b[1] - p[1]) * ab[1]);
+            if along_a > 0.0 && along_b > 0.0 && crate::predicates::orient2d_finite(a, b, p)? == Sign::Zero {
+                return Ok(Some((a, b)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// `p`, or the nearest of `ends` when it lies nearer than `reach` (`p` when it is within `tol` of
+/// one already).
+fn snap_end(p: Q, ends: &[Q], tol: f64, reach: f64) -> Q {
+    match ends.iter().map(|&e| (super::arrangement::d2(p, e), e)).min_by(|x, y| x.0.total_cmp(&y.0)) {
+        Some((d, e)) if d > tol * tol && d < reach * reach => e,
+        _ => p,
+    }
 }
 
 /// The scheme of each filled region (`used`), its constraints added to `ia` (one variable per
@@ -157,6 +238,16 @@ pub(crate) fn shell_section(
     opts: &QuadOptions,
 ) -> Result<Section> {
     let (mut nodes, curve_nodes) = curve_nodes(arr, counts, place)?;
+    let mut mids: HashMap<(u32, u32), (Q, usize)> = HashMap::new();
+    for (c, ids) in curve_nodes.iter().enumerate() {
+        let poly: Vec<Q> =
+            arr.curves.get(c).map(|x| x.points.iter().map(|&p| arr.points.get(p).copied().unwrap_or([0.0; 2])).collect()).unwrap_or_default();
+        for w in ids.windows(2) {
+            let (Some(a), Some(b)) = (nodes.get(w[0] as usize), nodes.get(w[1] as usize)) else { continue };
+            let chord = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+            mids.insert((w[0].min(w[1]), w[0].max(w[1])), (on_polyline(&poly, chord), c));
+        }
+    }
     let oriented = |c: usize, fwd: bool| -> Vec<Q> {
         let mut v: Vec<Q> =
             arr.curves.get(c).map(|x| x.points.iter().map(|&p| arr.points.get(p).copied().unwrap_or([0.0; 2])).collect()).unwrap_or_default();
@@ -221,7 +312,18 @@ pub(crate) fn shell_section(
             slot.extend(m.tris.iter().map(|t| t.map(map)));
         }
     }
-    Ok(Section { nodes, quads: region_quads, tris: region_tris, plans })
+    Ok(Section { nodes, quads: region_quads, tris: region_tris, plans, mids })
+}
+
+/// The point of polyline `poly` nearest `p` (`p` itself for an empty one).
+fn on_polyline(poly: &[Q], p: Q) -> Q {
+    poly.windows(2)
+        .map(|w| {
+            let (d, t) = super::arrangement::seg_dist2(p, w[0], w[1]);
+            (d, [w[0][0] + t * (w[1][0] - w[0][0]), w[0][1] + t * (w[1][1] - w[0][1])])
+        })
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map_or(p, |x| x.1)
 }
 
 /// A planar region's mesh from [`shell_region`]: its nodes, the loops' points first in their
@@ -286,6 +388,19 @@ pub(crate) fn shell_region(sides: &[Vec<Side>], all_quad: bool, opts: &QuadOptio
     let size = if edges > 0 { spacing / edges as f64 } else { 0.0 };
     let coarse: Vec<Vec<Q>> = loops.iter().map(|l| l.iter().copied().step_by(step).collect()).collect();
     let soup = crate::quad::free_tri_mesh(&coarse, &crate::size::UniformSize(size * step as f64), opts)?;
+    // The soup's boundary is the loops' points, and no free point of it lies on a held edge
+    // (decided exactly): a curve's division points are loop vertices, never free points.
+    if soup.boundary_nodes != coarse.iter().map(Vec::len).sum::<usize>() {
+        return Err(Error::Failed("a cross-section region's triangulation dropped a point of its loops".into()));
+    }
+    for p in soup.nodes.iter().skip(soup.boundary_nodes) {
+        if let Some((a, b)) = on_loop_edge(&coarse, *p)? {
+            return Err(Error::Failed(format!(
+                "a free point of a cross-section region, ({:.6}, {:.6}), lies on its held edge from ({:.6}, {:.6}) to ({:.6}, {:.6})",
+                p[0], p[1], a[0], a[1], b[0], b[1]
+            )));
+        }
+    }
     let positions: Vec<[f64; 3]> = soup.nodes.iter().map(|&q| lift(q)).collect();
     let tri_face = vec![0u32; soup.triangles.len()];
     let input = ShellInput {
@@ -374,5 +489,46 @@ fn region_error(r: usize, e: Error) -> Error {
     match e {
         Error::Limit(m) => Error::Limit(m),
         other => Error::Failed(format!("cross-section region {r}: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A cut ending 0.59 mm from a loop vertex at size 3 ends on the vertex.
+    #[test]
+    fn a_cut_end_near_a_loop_vertex_takes_it() {
+        let ends = [[53.0, 7.0], [125.0, 7.0]];
+        let reach = crate::shell::COLLAPSE_BELOW * 3.0;
+        assert_eq!(super::snap_end([53.59, 7.0], &ends, 1e-9, reach), [53.0, 7.0]);
+        // Farther than the collapse length, and on the vertex already: kept.
+        assert_eq!(super::snap_end([56.0, 7.0], &ends, 1e-9, reach), [56.0, 7.0]);
+        assert_eq!(super::snap_end([53.0, 7.0], &ends, 1e-9, reach), [53.0, 7.0]);
+    }
+
+    /// A point on a loop's edge between its ends is found exactly; one beside it or at an end is not.
+    #[test]
+    fn a_point_on_a_held_edge_is_found() {
+        let square = vec![vec![[0.0, 0.0], [3.0, 0.0], [3.0, 3.0], [0.0, 3.0]]];
+        assert_eq!(super::on_loop_edge(&square, [1.0, 0.0]).unwrap(), Some(([0.0, 0.0], [3.0, 0.0])));
+        assert_eq!(super::on_loop_edge(&square, [1.0, 1e-12]).unwrap(), None);
+        assert_eq!(super::on_loop_edge(&square, [3.0, 0.0]).unwrap(), None);
+    }
+
+    /// A cut snapped along a round hole stays a cut only while it keeps out of the hole.
+    #[test]
+    fn a_snapped_cut_that_crosses_its_region_is_seen() {
+        let outer = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let hole: Vec<[f64; 2]> = (0..16)
+            .map(|k| {
+                let a = -std::f64::consts::TAU * f64::from(k) / 16.0;
+                [5.0 + 2.0 * a.cos(), 5.0 + 2.0 * a.sin()]
+            })
+            .collect();
+        let loops = vec![outer, hole.clone()];
+        // From the corner to the hole's nearest point: inside. To its far point: through the hole.
+        let near = hole[6];
+        let far = hole[14];
+        assert!(super::inside_loops(&loops, [0.0, 0.0], near, 1e-9), "{near:?}");
+        assert!(!super::inside_loops(&loops, [0.0, 0.0], far, 1e-9), "{far:?}");
     }
 }

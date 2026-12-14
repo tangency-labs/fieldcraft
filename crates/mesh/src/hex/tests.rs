@@ -168,6 +168,24 @@ fn an_extruded_l_takes_its_section_from_the_shell_mesher() {
     assert!(m.report.min_scaled_jacobian > 0.3, "{}", m.report.min_scaled_jacobian);
 }
 
+/// A curve shorter than an element grades its neighbours' divisions (a 0.9 mm root arc once sat beside 4 mm edges).
+#[test]
+fn a_short_curve_grades_its_neighbours_divisions() {
+    // A 30 mm square with one corner cut by a 0.85 mm chamfer, extruded at 3 mm.
+    let outline = [[0.0, 0.0], [29.4, 0.0], [30.0, 0.6], [30.0, 30.0], [0.0, 30.0]];
+    let s = prism(&outline, 0.0, 6.0);
+    let opts = HexOptions { method: HexMethod::Extrude, ..HexOptions::default() };
+    let m = hex_mesh(&s, &[], &UniformSize(3.0), &opts).unwrap();
+    // The side y = 0 at the bottom: its last piece before the chamfer is graded from the
+    // chamfer's 0.85 mm (0.85 + 0.3 x gives about 1.2 mm), not the size's 3 mm.
+    let mut xs: Vec<f64> = m.nodes.iter().filter(|p| p[1].abs() < 1e-9 && p[2].abs() < 1e-9).map(|p| p[0]).collect();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let last = xs.windows(2).last().map(|w| w[1] - w[0]).unwrap();
+    assert!(last < 2.0, "the piece beside the chamfer is {last} mm: {xs:?}");
+    assert!(m.report.min_scaled_jacobian > 0.3, "{}", m.report.description);
+}
+
 /// A sweep held to a count of layers makes that many, and its preview counts the mesh it makes.
 #[test]
 fn a_sweep_held_to_its_layers_makes_them() {
@@ -224,8 +242,14 @@ fn structured_quality_raises_the_worst_valid_hexes_and_keeps_the_skin_on_its_fac
         let opts = HexOptions { quadratic, ..HexOptions::default() };
         let ctx = Ctx::new(&brep, &tree, &UniformSize(0.5), &opts).unwrap();
         let run = || {
-            let raw =
-                Raw { nodes: nodes.clone(), hexes: hexes.clone(), others: Vec::new(), description: message!["skewed cube"], optimize_volume: true };
+            let raw = Raw {
+                nodes: nodes.clone(),
+                hexes: hexes.clone(),
+                others: Vec::new(),
+                description: message!["skewed cube"],
+                optimize_volume: true,
+                edge_mids: std::collections::HashMap::new(),
+            };
             finish(&Cells::one(&ctx), raw, HexMethod::Mapped).unwrap()
         };
         let m = run();
@@ -258,7 +282,14 @@ fn structured_quality_rejects_crossing_a_composite_member_seam() {
     let layer = [[0.0, 0.0], [0.7, 0.0], [2.0, 0.0], [0.0, 0.125], [1.0, 0.125], [2.0, 0.125]];
     let nodes: Vec<_> = [0.0, 1.0].into_iter().flat_map(|z| layer.map(|[x, y]| [x, y, z])).collect();
     let hexes = vec![[0, 1, 4, 3, 6, 7, 10, 9], [1, 2, 5, 4, 7, 8, 11, 10]];
-    let raw = Raw { nodes, hexes: hexes.clone(), others: Vec::new(), description: message!["split prism"], optimize_volume: false };
+    let raw = Raw {
+        nodes,
+        hexes: hexes.clone(),
+        others: Vec::new(),
+        description: message!["split prism"],
+        optimize_volume: false,
+        edge_mids: std::collections::HashMap::new(),
+    };
     let mesh = finish(&cells, raw, HexMethod::Mapped).unwrap();
     assert!(mesh.boundary.iter().any(|b| b.element == 0 && b.face == 3 && b.brep_face == 2));
     assert!(mesh.boundary.iter().any(|b| b.element == 1 && b.face == 3 && b.brep_face == 3));
@@ -297,6 +328,7 @@ fn wedges_finish_as_elements_of_their_own() {
             others: vec![(ElementKind::Wedge6, vec![0, 1, 2, 4, 5, 6]), (ElementKind::Wedge6, vec![0, 2, 3, 4, 6, 7])],
             description: message!["two wedges"],
             optimize_volume: true,
+            edge_mids: std::collections::HashMap::new(),
         }
     };
     let opts = HexOptions::default();
@@ -1848,5 +1880,118 @@ fn a_bent_bar_keeps_its_section_round_the_bend() {
     }
     for (j, &w) in worst.iter().enumerate() {
         assert!(w >= worst[0] - 0.02, "layer {j}: {w} against the first layer's {}: {worst:?}", worst[0]);
+    }
+}
+
+/// A held side of a section region: its nodes, and its geometry (its nodes when straight).
+fn held_side(nodes: Vec<[f64; 2]>, geometry: Option<Vec<[f64; 2]>>) -> super::section::Side {
+    let geometry = geometry.unwrap_or_else(|| nodes.clone());
+    super::section::Side { nodes, geometry }
+}
+
+/// `n` pieces of the counter-clockwise arc about `c` from `from` to `to`, and its geometry of 17
+/// points: its ends are `from` and `to` exactly, the points its neighbouring sides share.
+fn held_arc(c: [f64; 2], from: [f64; 2], to: [f64; 2], n: usize) -> super::section::Side {
+    let r = (from[0] - c[0]).hypot(from[1] - c[1]);
+    let a0 = (from[1] - c[1]).atan2(from[0] - c[0]);
+    let mut a1 = (to[1] - c[1]).atan2(to[0] - c[0]);
+    if a1 <= a0 {
+        a1 += std::f64::consts::TAU;
+    }
+    let points = |count: usize| -> Vec<[f64; 2]> {
+        (0..=count)
+            .map(|k| match k {
+                0 => from,
+                k if k == count => to,
+                k => {
+                    let a = a0 + (a1 - a0) * k as f64 / count as f64;
+                    [c[0] + r * a.cos(), c[1] + r * a.sin()]
+                }
+            })
+            .collect()
+    };
+    held_side(points(n), Some(points(16)))
+}
+
+/// The smallest corner (degrees) of the polygon `p`.
+fn least_corner(p: &[[f64; 2]]) -> f64 {
+    let n = p.len();
+    (0..n)
+        .map(|k| {
+            let (a, b, c) = (p[(k + n - 1) % n], p[k], p[(k + 1) % n]);
+            let (u, v) = ([a[0] - b[0], a[1] - b[1]], [c[0] - b[0], c[1] - b[1]]);
+            let cos = (u[0] * v[0] + u[1] * v[1]) / ((u[0] * u[0] + u[1] * u[1]).sqrt() * (v[0] * v[0] + v[1] * v[1]).sqrt());
+            cos.clamp(-1.0, 1.0).acos().to_degrees()
+        })
+        .fold(180.0, f64::min)
+}
+
+/// A free region beside a held fillet of short edges has no corner under 20° (uniform inside lengths once left needles on them).
+#[test]
+fn a_free_region_beside_short_held_edges_keeps_the_20_degree_rule() {
+    // A 30 mm square whose corner at the origin is a fillet of radius 1.5 in four 0.585 mm pieces;
+    // its sides graded from them by 0.3 per unit length up to 3 mm, the rest in equal pieces
+    // nearest 3 mm.
+    let mut d = vec![0.0f64];
+    while let Some(&last) = d.last() {
+        let step = 0.585 + 0.3 * last;
+        if step >= 3.0 {
+            break;
+        }
+        d.push(last + step);
+    }
+    let last = *d.last().unwrap();
+    let pieces = ((28.5 - last) / 3.0).round() as usize;
+    d.extend((1..pieces).map(|k| last + (28.5 - last) * k as f64 / pieces as f64));
+    d.push(28.5);
+    let bottom: Vec<[f64; 2]> = d.iter().map(|&x| [1.5 + x, 0.0]).collect();
+    let left: Vec<[f64; 2]> = d.iter().rev().map(|&y| [0.0, 1.5 + y]).collect();
+    let right: Vec<[f64; 2]> = (0..=10).map(|k| [30.0, 3.0 * f64::from(k)]).collect();
+    let top: Vec<[f64; 2]> = (0..=10).map(|k| [30.0 - 3.0 * f64::from(k), 30.0]).collect();
+    let sides = vec![
+        held_side(bottom, None),
+        held_side(right, None),
+        held_side(top, None),
+        held_side(left, None),
+        held_arc([1.5, 1.5], [0.0, 1.5], [1.5, 0.0], 4),
+    ];
+    let m = super::section::shell_region(&[sides], false, &crate::quad::QuadOptions::default()).unwrap();
+    for t in &m.tris {
+        let p = t.map(|v| m.nodes[v as usize]);
+        assert!(least_corner(&p) >= crate::shell::POOR_ANGLE, "a triangle {p:?} has a corner of {}°", least_corner(&p));
+    }
+}
+/// A slot's corner arc keeps an inside edge at its middle node (a quad with two edges on the arc once folded hex20).
+#[test]
+fn a_slot_corner_arc_keeps_an_inside_edge_at_its_middle_node() {
+    // The crank's pocket: x 48 to 130, y -7 to 7, corners of radius 5, counter-clockwise.
+    let line = |a: [f64; 2], b: [f64; 2], n: usize| {
+        held_side((0..=n).map(|k| [a[0] + (b[0] - a[0]) * k as f64 / n as f64, a[1] + (b[1] - a[1]) * k as f64 / n as f64]).collect(), None)
+    };
+    let centres = [[125.0, -2.0], [125.0, 2.0], [53.0, 2.0], [53.0, -2.0]];
+    let sides = vec![
+        line([53.0, -7.0], [125.0, -7.0], 24),
+        held_arc(centres[0], [125.0, -7.0], [130.0, -2.0], 4),
+        line([130.0, -2.0], [130.0, 2.0], 2),
+        held_arc(centres[1], [130.0, 2.0], [125.0, 7.0], 4),
+        line([125.0, 7.0], [53.0, 7.0], 24),
+        held_arc(centres[2], [53.0, 7.0], [48.0, 2.0], 4),
+        line([48.0, 2.0], [48.0, -2.0], 2),
+        held_arc(centres[3], [48.0, -2.0], [53.0, -7.0], 4),
+    ];
+    let m = super::section::shell_region(&[sides], true, &crate::quad::QuadOptions::default()).unwrap();
+    assert!(m.tris.is_empty() && !m.quads.is_empty());
+    for q in &m.quads {
+        let p = q.map(|v| m.nodes[v as usize]);
+        for c in centres {
+            let on = p.iter().filter(|x| (((x[0] - c[0]).powi(2) + (x[1] - c[1]).powi(2)).sqrt() - 5.0).abs() < 1e-9).count();
+            assert!(on < 3, "a quadrilateral {p:?} has {on} nodes on the arc about {c:?}");
+        }
+        // Valid: every corner turns left.
+        for k in 0..4 {
+            let (a, b, c) = (p[(k + 3) % 4], p[k], p[(k + 1) % 4]);
+            let turn = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+            assert!(turn > 0.0, "a quadrilateral {p:?} turns over at corner {k}");
+        }
     }
 }

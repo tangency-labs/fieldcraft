@@ -1012,8 +1012,9 @@ fn a_pair_with_a_nearly_straight_corner_is_not_recombined_for_the_split() {
 }
 
 /// A pair on a circle whose corner there is 149.5° between its chords: the split pushes the
-/// two midpoints beside it onto the arc and opens that corner to 164.75°, so the all-quad split
-/// keeps the two triangles; quad-dominant, unsplit, takes the quadrilateral (p4's worst element).
+/// two midpoints beside it onto the arc and opens that corner to 164.75°, and the corner sits on
+/// two pieces of one arc, straight once the edges follow it ([`Work::flat_ear`]): neither the
+/// all-quad split nor quad-dominant takes the quadrilateral (p4's worst element).
 #[test]
 fn a_pair_whose_split_opens_a_corner_on_a_convex_curve_is_not_recombined_for_the_split() {
     let at = |deg: f64| [deg.to_radians().cos(), deg.to_radians().sin(), 0.0];
@@ -1021,7 +1022,7 @@ fn a_pair_whose_split_opens_a_corner_on_a_convex_curve_is_not_recombined_for_the
     let points = vec![at(90.0 - step), at(90.0), at(90.0 + step), [0.0, 0.2, 0.0]];
     let tris = vec![[0, 1, 3], [1, 2, 3]];
     let target = Tessellation::of_faces(points.clone(), tris.clone(), vec![0; 2], vec![None]);
-    for (halve, pairs) in [(false, 1), (true, 0)] {
+    for halve in [false, true] {
         let mut w = work(points.clone(), tris.clone(), &target, 1.0);
         w.halve = halve;
         w.curves = vec![Curve { faces: vec![0], points: (0..=180).map(|k| at(30.0 + 120.0 * f64::from(k) / 180.0)).collect(), closed: false }];
@@ -1032,7 +1033,7 @@ fn a_pair_whose_split_opens_a_corner_on_a_convex_curve_is_not_recombined_for_the
         let edges = edge_list(&w.tris);
         let groups = edge_groups(&edges);
         let (_, count) = w.recombine(&edges, &groups, &Default::default(), &curve_of).unwrap();
-        assert_eq!(count, pairs, "halve {halve}");
+        assert_eq!(count, 0, "halve {halve}");
     }
 }
 

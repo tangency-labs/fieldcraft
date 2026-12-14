@@ -239,5 +239,12 @@ pub(crate) fn mesh(ctx: &Ctx) -> Result<Raw> {
             }
         }
     }
-    Ok(Raw { nodes, hexes, others: Vec::new(), description: crate::message![format!("mapped block of {ni} × {nj} × {nk}")], optimize_volume: true })
+    Ok(Raw {
+        nodes,
+        hexes,
+        others: Vec::new(),
+        description: crate::message![format!("mapped block of {ni} × {nj} × {nk}")],
+        optimize_volume: true,
+        edge_mids: std::collections::HashMap::new(),
+    })
 }

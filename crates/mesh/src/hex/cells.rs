@@ -819,7 +819,11 @@ impl Builder<'_, '_, '_> {
             if shared == 1 { "" } else { "s" }
         )];
         let nodes = std::mem::take(&mut self.nodes);
-        Ok((Raw { nodes, hexes, others: Vec::new(), description, optimize_volume: true }, element_cell, blocks))
+        Ok((
+            Raw { nodes, hexes, others: Vec::new(), description, optimize_volume: true, edge_mids: std::collections::HashMap::new() },
+            element_cell,
+            blocks,
+        ))
     }
 
     /// The nodes of edge `e` from vertex `u`.

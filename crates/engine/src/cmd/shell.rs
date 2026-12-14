@@ -307,7 +307,7 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         "junction_edges": r.junction_edges,
         "imprinted": {"vertices": r.imprinted.vertices, "edges": r.imprinted.edges, "left": r.imprinted.left, "scanned": r.imprinted.scanned},
         "stitched": {"merged": stitched.merged, "split": stitched.split, "open_before": stitched.open_before, "open_after": stitched.open_after},
-        "stopped": {"split": r.stopped.split, "collapse": r.stopped.collapse, "flip": r.stopped.flip, "delaunay": r.stopped.delaunay, "quality": r.stopped.quality},
+        "stopped": {"split": r.stopped.split, "collapse": r.stopped.collapse, "flip": r.stopped.flip, "delaunay": r.stopped.delaunay, "quality": r.stopped.quality, "slivers": r.stopped.slivers},
         "virtual_splits": virtual_splits,
         "free_curves": free,
         "warnings": warnings,

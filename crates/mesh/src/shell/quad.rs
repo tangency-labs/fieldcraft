@@ -241,7 +241,9 @@ impl Work<'_> {
     /// of nothing or of a straight angle, η ≥ 2·POOR_ANGLE/180°. For the all-quad split the η
     /// of a pair is the smallest of the four quadrilaterals the split makes of it, and a pair is
     /// worth that less the same of the two triangles' own splits, so the matching also chooses
-    /// which triangles stay unpaired. The unmatched triangles stay triangles. Returns
+    /// which triangles stay unpaired. No pair makes a quadrilateral with a corner on two
+    /// boundary edges where the boundary does not turn ([`Work::flat_ear`]). The unmatched
+    /// triangles stay triangles. Returns
     /// the elements (quadrilaterals, then the triangles in order) and the number recombined.
     pub(super) fn recombine(
         &self,
@@ -269,6 +271,9 @@ impl Work<'_> {
             let (u, v, c1) = (x[k], x[(k + 1) % 3], x[(k + 2) % 3]);
             let Some(c2) = y.iter().copied().find(|&w| w != u && w != v) else { continue };
             let quad = [u, c2, v, c1];
+            if (0..4).any(|k| self.flat_ear(quad[(k + 3) % 4], quad[k], quad[(k + 1) % 4], curve_of)) {
+                continue;
+            }
             let f = self.face.get(t1 as usize).copied().unwrap_or(0);
             let Some(n) = self.quad_normal(quad, f) else { continue };
             if self.quad_quality(quad, n) <= 0.0 || !self.quad_valid(quad, n)? {
@@ -309,12 +314,46 @@ impl Work<'_> {
         Ok((elements, recombined))
     }
 
+    /// A triangle with two boundary edges at a vertex where the boundary does not turn
+    /// ([`Work::flat_ear`]) has its third edge split, up to [`super::MAX_SUBPASSES`] rounds (the
+    /// splits skip edges sharing a triangle with another). A triangle whose three edges are all
+    /// curve edges is left.
+    fn open_ears(&mut self) -> Result<()> {
+        for _ in 0..super::MAX_SUBPASSES {
+            let edges = edge_list(&self.tris);
+            let groups = edge_groups(&edges);
+            let curve_of = self.curve_edge_map(&edges, &groups);
+            let mut wanted: BTreeSet<(u32, u32)> = BTreeSet::new();
+            for t in &self.tris {
+                for k in 0..3 {
+                    let (prev, v, next) = (t[(k + 2) % 3], t[k], t[(k + 1) % 3]);
+                    let key = (prev.min(next), prev.max(next));
+                    if !curve_of.contains_key(&key) && self.flat_ear(prev, v, next, &curve_of) {
+                        wanted.insert(key);
+                    }
+                }
+            }
+            if wanted.is_empty() {
+                return Ok(());
+            }
+            let picked: Vec<(u32, u32, std::ops::Range<usize>)> = groups.into_iter().filter(|(a, b, _)| wanted.contains(&(*a, *b))).collect();
+            self.split_apart(&edges, picked.into_iter())?;
+        }
+        Ok(())
+    }
+
     /// Map the four-sided faces, recombine and split the rest, smooth and check: the all-quad
     /// shell mesh.
     pub(super) fn quadrangulate(mut self, sweeps: usize, corner_angle: f64) -> Result<ShellMesh> {
         fieldcraft_model::progress::stage("shell: quadrilaterals", None, "");
         fieldcraft_model::progress::check()?;
         self.compact()?;
+        // Quad-dominant meshes keep the triangles the pairing leaves: none with a corner under
+        // the 20° rule.
+        if !self.halve {
+            self.unsliver();
+        }
+        self.open_ears()?;
         let plans = self.plan_faces(corner_angle)?;
         let edges = edge_list(&self.tris);
         let groups = edge_groups(&edges);

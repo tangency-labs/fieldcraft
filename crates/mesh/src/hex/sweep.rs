@@ -674,7 +674,7 @@ fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<R
     )];
     // General sweeps keep the least-squares placement. The loft corpus case gains
     // less than 0.001 in minimum scaled Jacobian for about three times the hex time.
-    Ok(Raw { nodes: nodes.xyz, hexes, others, description, optimize_volume: false })
+    Ok(Raw { nodes: nodes.xyz, hexes, others, description, optimize_volume: false, edge_mids: std::collections::HashMap::new() })
 }
 
 /// The transfinite grid of a linking face projected onto it: `grid[j][i]`, `i` along the bottom

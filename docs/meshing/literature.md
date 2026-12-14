@@ -1199,6 +1199,12 @@ ON (the blocks of 2.5D bodies, `shell::blocks`).**
   cut's ends are curve ends with a count on each side, and meshes each region on its held curves with the
   shell mesher (`hex::section::shell_region`), which maps, submaps, rings or butterflies it. A cut ending
   inside a curve with a biased seed is not made.
+- **Graded section sizes.** P.-O. Persson. *Mesh size functions for implicit geometries and PDE-based
+  gradient limiting.* Engineering with Computers 22:95–109, 2006: `h(x) = min_y (h0(y) + g |x − y|)`.
+  H. Borouchaki, F. Hecht, P. J. Frey. *Mesh gradation control.* IJNME 43:1143–1165, 1998. Where a curve's
+  chord and turn floor leaves its pieces under the collapse length, the section's interval assignment
+  divides the curves round it by its spacing growing by the model's growth (`hex::layered::layout`), so no
+  held edge is much shorter than its neighbours.
 
 **B8.7 Gordon and Thiel 1982, trivariate transfinite interpolation.** **Verdict: BUILD ON (mapped blocks).**
 - **Citation.** W. J. Gordon, L. C. Thiel. *Transfinite mappings and their application to grid generation.*

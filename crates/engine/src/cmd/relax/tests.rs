@@ -443,8 +443,9 @@ fn mesh_and_strong_relaxation_are_the_same_bits_everywhere() {
     // the hole's rim) otherwise. Dividing the hex mesh's curves along their exact curves (the
     // hole's rim nodes at even angles) moved it again, and the analysis tessellation
     // (`solidcore_tess::mesh`) moved it once more. The plate's extrusion section is now cut into
-    // blocks (a frame round the hole, its O-grid) and meshed on held curves, which moved it again.
-    assert_eq!(one, 0xaa0e_985f_109e_ed55, "fingerprint {one:#018x}");
+    // blocks (a frame round the hole, its O-grid) and meshed on held curves, which moved it again,
+    // and grading the section's curve divisions moved it once more (taken on Linux CI).
+    assert_eq!(one, 0x229f_26af_8a06_3899, "fingerprint {one:#018x}");
 }
 
 /// A mesher's result depends on the stored model alone: relaxing, undoing and relaxing again
