@@ -431,8 +431,11 @@ fn graph(ui: &mut egui::Ui, distance: &[f64], values: &[Option<f64>], unit: &str
             flush(&mut line);
             continue;
         };
-        if let (Some(x), Some(Some(y))) = (distance.get(i), values.get(i)) {
-            line.push(at(*x, *y));
+        match (distance.get(i), values.get(i)) {
+            (Some(x), Some(Some(y))) if y.is_finite() => line.push(at(*x, *y)),
+            // An infinite value (an unstressed point's factor of safety) is off the axis: a gap.
+            (_, Some(Some(_))) => flush(&mut line),
+            _ => {}
         }
     }
     flush(&mut line);

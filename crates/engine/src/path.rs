@@ -407,6 +407,17 @@ impl Index {
         if values.len() != result.nodes().len() {
             return Err(error("the selected field does not have one value per result node"));
         }
+        // The factor of safety Sy / σ is infinite where the part is unstressed, and interpolated
+        // as itself it would make a whole element undefined. Its reciprocal, the utilisation σ / Sy,
+        // is finite and goes with the stress: in an element of one material, the factor at a point
+        // is Sy over the von Mises stress interpolated there, as the von Mises path gives it.
+        let utilisation: Vec<f64>;
+        let values = if field == Field::SafetyFactor {
+            utilisation = values.iter().map(|n| n.recip()).collect();
+            &utilisation
+        } else {
+            values
+        };
         let (distance, xyz) = stations(&points, samples)?;
         let mut plot = Plot {
             step: result.step().into(),
@@ -424,7 +435,8 @@ impl Index {
         let nodes = result.nodes();
         for at in self.locate_all(model, &plot.xyz, |label, len, location| Self::scalar(model, nodes, values, label, len, location))? {
             plot.elements.push(at.as_ref().map(|(label, _, _)| *label));
-            plot.values.push(at.as_ref().and_then(|(_, _, value)| *value));
+            let value = at.as_ref().and_then(|(_, _, value)| *value);
+            plot.values.push(if field == Field::SafetyFactor { value.map(|u| if u > 0.0 { u.recip() } else { f64::INFINITY }) } else { value });
             plot.natural.push(at.map(|(_, location, _)| location.natural));
         }
         Ok(plot)
