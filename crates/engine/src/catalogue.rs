@@ -995,10 +995,10 @@ pub static CATALOGUE: &[Capability] = &[
     // Renaming starts from a definition's item menu (Rename…); the search finds it here too.
     ready_more("model.info", "Model Info", Tools, "Model", "Node and element counts and the model summary", &["model.rename"]),
     // New starts from the File menu; the search finds it here too.
-    ready_more("file.open", "Open Model", Tools, "File", "Open a .fieldcraft model", &["file.new"]),
+    ready_more("file.open", "Open Model", Tools, "File", "Open a .fc model", &["file.new"]),
     ready("file.sample", "Samples", Tools, "File", "Open a sample model, ready to solve"),
-    ready("file.save", "Save", Tools, "File", "Save the model to its .fieldcraft file"),
-    ready("file.save_as", "Save As", Tools, "File", "Save the model to a new .fieldcraft file"),
+    ready("file.save", "Save", Tools, "File", "Save the model to its .fc file"),
+    ready("file.save_as", "Save As", Tools, "File", "Save the model to a new .fc file"),
     ready_more(
         "file.recover",
         "Recover",

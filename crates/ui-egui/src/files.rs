@@ -24,7 +24,7 @@ use fieldcraft_geometry::formats::{self, Source};
 use fieldcraft_model::progress::Progress;
 
 pub use fieldcraft_engine::OpenFileKind as Kind;
-use fieldcraft_engine::Session;
+use fieldcraft_engine::{MODEL_EXTENSION, MODEL_EXTENSIONS, Session, is_model_path};
 use serde_json::{Value, json};
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::prefs_appearance::{AppearanceSettings, UI_SCALE};
@@ -130,7 +130,7 @@ pub(crate) struct PendingPicker {
 }
 
 fn model() -> Filter {
-    Filter::new("FieldCraft model", &["fieldcraft"])
+    Filter::new("FieldCraft model", MODEL_EXTENSIONS)
 }
 fn orphan() -> Filter {
     Filter::cased("Orphan mesh (Gmsh MSH 4.1)", &["msh"])
@@ -172,7 +172,7 @@ fn triangles() -> Filter {
 
 /// Everything FieldCraft opens: a model, then every format of the table, then the orphan mesh.
 fn any() -> Filter {
-    let mut exts = vec!["fieldcraft"];
+    let mut exts = MODEL_EXTENSIONS.to_vec();
     exts.extend(formats::formats().iter().flat_map(|f| f.extensions.iter().copied()));
     exts.extend(["msh", "vtu", "pvtu", "pvd"]);
     Filter::cased("Models, designs, meshes and results", &exts)
@@ -679,9 +679,9 @@ fn serialize_within_limit(prefs: &Prefs) -> Result<Option<Vec<u8>>, serde_json::
 /// A command running in the background on a copy of the session: a file opening, a solve, a
 /// mesher started from its form.
 pub struct Loading {
-    /// What the window shows while it runs ("Opening beam.fieldcraft").
+    /// What the window shows while it runs ("Opening beam.fc").
     pub title: String,
-    /// The status when it succeeded ("Opened beam.fieldcraft").
+    /// The status when it succeeded ("Opened beam.fc").
     done: String,
     /// The file it opens, for the recent list.
     recent: Option<String>,
@@ -829,7 +829,7 @@ pub struct Opened {
 /// What waits for an answer about unsaved changes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Replace {
-    /// A `.fieldcraft` file.
+    /// A model file.
     File(String),
     /// An Abaqus model-data import with its explicit input-unit choice.
     Deck(Value),
@@ -910,6 +910,12 @@ fn model_name(session: &Session) -> String {
         Some(stem) => stem.to_string(),
         None => session.sample.map_or_else(|| "Untitled".to_string(), |label| format!("{label} (sample)")),
     }
+}
+
+/// `path` as a model's file: as it is when it names a model (a `.fieldcraft` file keeps its name), else with
+/// [`MODEL_EXTENSION`] added (some pickers leave it off).
+fn model_path(path: String) -> String {
+    if is_model_path(Path::new(&path)) { path } else { format!("{path}.{MODEL_EXTENSION}") }
 }
 
 /// `path` with `ext` added when it has no extension of that name (some pickers leave it off).
@@ -1098,7 +1104,7 @@ impl ModelApp {
                 true
             }
             PickerAction::Save { mut params, next } => {
-                params["path"] = json!(with_extension(path, "fieldcraft"));
+                params["path"] = json!(model_path(path));
                 let saved = self.run("file.save_as", params).is_ok();
                 self.saved_to_recent(saved);
                 if saved && let Some(next) = next {
@@ -1137,7 +1143,7 @@ impl ModelApp {
         model_name(&self.session)
     }
 
-    /// What is running in the background ("Opening beam.fieldcraft", "Solving"), if anything.
+    /// What is running in the background ("Opening beam.fc", "Solving"), if anything.
     pub fn busy(&self) -> Option<&str> {
         self.loading.as_ref().map(|l| l.title.as_str())
     }
@@ -1351,7 +1357,7 @@ impl ModelApp {
         let Some(kind) = Kind::of(path) else {
             self.set_status(
                 format!(
-                    "{path}: FieldCraft opens .fieldcraft models, .sc/.solidcraft designs, STEP/IGES geometry, .3mf tagged meshes, .msh orphan meshes, and .vtu/.pvtu/.pvd results"
+                    "{path}: FieldCraft opens .fc (and .fieldcraft) models, .sc/.solidcraft designs, STEP/IGES geometry, .3mf tagged meshes, .msh orphan meshes, and .vtu/.pvtu/.pvd results"
                 ),
                 true,
             );
@@ -1668,7 +1674,7 @@ impl ModelApp {
             return false;
         }
         self.pick_file(
-            FilePicker::Save { name: format!("{}.fieldcraft", self.model_name()), filters: vec![model()] },
+            FilePicker::Save { name: format!("{}.{MODEL_EXTENSION}", self.model_name()), filters: vec![model()] },
             PickerAction::Save { params, next },
         )
     }
@@ -1935,7 +1941,7 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
         let fraction = app.loading.as_ref().and_then(|l| l.progress.snapshot().fraction());
         let text = match app.loading.as_ref() {
             Some(l) => l.line(),
-            None => "Drop to open: .fieldcraft models, .sc/.solidcraft designs, STEP/IGES geometry, .3mf tagged meshes, .msh orphan meshes".into(),
+            None => "Drop to open: .fc models, .sc/.solidcraft designs, STEP/IGES geometry, .3mf tagged meshes, .msh orphan meshes".into(),
         };
         let mut cancel = false;
         // A notification surface (the kit's Toast), independent of the workspace layout, with the
@@ -2974,6 +2980,7 @@ pub(crate) mod tests {
 
     #[test]
     fn file_types_dispatch_to_their_command() {
+        assert_eq!(Kind::of("a/b.fc"), Some(Kind::Model));
         assert_eq!(Kind::of("a/b.fieldcraft"), Some(Kind::Model));
         assert_eq!(Kind::of("B.SOLIDCRAFT"), Some(Kind::Design));
         assert_eq!(Kind::of("Bracket.sc"), Some(Kind::Design));
@@ -2996,16 +3003,39 @@ pub(crate) mod tests {
         }
         assert_eq!(Kind::of("part.unknown"), None);
         assert_eq!(Kind::of("noext"), None);
-        assert_eq!(with_extension("a/b".into(), "fieldcraft"), "a/b.fieldcraft");
-        assert_eq!(with_extension("a/b.FIELDCRAFT".into(), "fieldcraft"), "a/b.FIELDCRAFT");
+        assert_eq!(with_extension("a/b".into(), "vol"), "a/b.vol");
+        assert_eq!(with_extension("a/b.VOL".into(), "vol"), "a/b.VOL");
+        // A model is saved as `.fc`; a path that already names a model, `.fieldcraft` included, keeps its name.
+        assert_eq!(model_path("a/b".into()), "a/b.fc");
+        assert_eq!(model_path("a/b.step".into()), "a/b.step.fc");
+        for kept in ["a/b.fc", "a/b.FC", "a/b.fieldcraft", "a/b.FIELDCRAFT"] {
+            assert_eq!(model_path(kept.into()), kept);
+        }
     }
 
     #[test]
     fn open_filters_follow_the_format_table() {
         let any = &open_filters()[0];
-        for e in
-            ["fieldcraft", "sc", "solidcraft", "step", "IGES", "fcstd", "3dm", "stl", "STL", "obj", "ply", "3mf", "glb", "msh", "vtu", "pvtu", "pvd"]
-        {
+        for e in [
+            "fc",
+            "fieldcraft",
+            "sc",
+            "solidcraft",
+            "step",
+            "IGES",
+            "fcstd",
+            "3dm",
+            "stl",
+            "STL",
+            "obj",
+            "ply",
+            "3mf",
+            "glb",
+            "msh",
+            "vtu",
+            "pvtu",
+            "pvd",
+        ] {
             assert!(any.extensions.iter().any(|x| x == e), "{e}");
         }
         assert!(filters(Kind::Mesh)[0].extensions.iter().any(|x| x == "stl"));
@@ -3070,7 +3100,7 @@ pub(crate) mod tests {
     #[test]
     fn the_pickers_open_and_save_models() {
         let dir = temp("models");
-        let saved = dir.join("beam.fieldcraft").to_string_lossy().to_string();
+        let saved = dir.join("beam.fc").to_string_lossy().to_string();
         let mut first = ModelApp::new(Session::default());
         first.run_script(&fieldcraft_engine::sample::script()).unwrap();
         // Save As through the save picker: the extension is added, the file becomes the model's.
@@ -3078,7 +3108,7 @@ pub(crate) mod tests {
         first.services.pick_save = Some(Box::new(move |name: &str, f: &[Filter]| {
             assert_eq!(
                 (name, f.first().map(|f| f.extensions.iter().map(String::as_str).collect::<Vec<_>>())),
-                ("Untitled.fieldcraft", Some(vec!["fieldcraft"]))
+                ("Untitled.fc", Some(vec!["fc", "fieldcraft"]))
             );
             Some(bare.clone())
         }));
@@ -3094,12 +3124,12 @@ pub(crate) mod tests {
         app.start("file.open").unwrap();
         assert!(app.dialog.is_none(), "a picker, not the form");
         assert_eq!(offered.borrow()[0][0], model(), "Open Model offers models first");
-        assert_eq!(app.busy(), Some("Opening beam.fieldcraft"));
+        assert_eq!(app.busy(), Some("Opening beam.fc"));
         app.wait_loaded();
         assert_eq!(app.session.model.elements().len(), first.session.model.elements().len());
         assert_eq!(app.session.path.as_deref(), Some(saved.as_str()));
         assert_eq!(app.recent.paths, vec![saved.clone()]);
-        assert_eq!(app.status.as_ref().map(|s| (s.text.as_str(), s.error)), Some(("Opened beam.fieldcraft", false)));
+        assert_eq!(app.status.as_ref().map(|s| (s.text.as_str(), s.error)), Some(("Opened beam.fc", false)));
         // Save goes to the model's own file without asking.
         app.services.pick_save = Some(Box::new(|_: &str, _: &[Filter]| -> Option<String> { panic!("Save asked for a file") }));
         app.run("mesh.node.add", serde_json::json!({"label": 99999, "xyz": [0, 0, 0]})).unwrap();
@@ -3472,8 +3502,8 @@ pub(crate) mod tests {
         assert_eq!(again.paths.iter().filter(|p| *p == "/m/3.fieldcraft").count(), 1);
         std::fs::write(&file, b"{not json").unwrap();
         assert!(Recent::load(Some(file.clone())).paths.is_empty());
-        std::fs::write(&file, br#"["/x/a.fieldcraft", "/x/b.exe", ""]"#).unwrap();
-        assert_eq!(Recent::load(Some(file)).paths, vec!["/x/a.fieldcraft".to_string()]);
+        std::fs::write(&file, br#"["/x/a.fieldcraft", "/x/b.exe", "/x/c.fc", ""]"#).unwrap();
+        assert_eq!(Recent::load(Some(file)).paths, vec!["/x/a.fieldcraft".to_string(), "/x/c.fc".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

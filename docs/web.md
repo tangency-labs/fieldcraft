@@ -44,14 +44,14 @@ The browser has no file system the app can reach, so files live in the page
 |---|---|
 | File › Open, a native picker | The browser's file picker; pick a model together with the design and meshes it refers to |
 | Drag and drop | Drop files on the page; drop a model together with its geometry files |
-| Save, Save As | The `.fieldcraft` file is downloaded (each save downloads it again) |
+| Save, Save As | The `.fc` file is downloaded (each save downloads it again) |
 | Write Deck | The deck is downloaded |
 | Autosave to the recovery folder, File › Recover… | Autosaves are kept in the browser's local storage; a page closed or crashed with unsaved changes offers them at the next visit (File › Recover…) |
 | Leaving with unsaved changes asks first | The browser's "leave site?" prompt |
 | Recent files | This visit's files only |
 | Help › Check for Updates installs a new release (docs/updates.md) | A new deployment shows **Reload to update** in the status bar |
 
-A `.fieldcraft` model refers to its design and meshes by path. Paths in the model's own folder
+A `.fc` model refers to its design and meshes by path. Paths in the model's own folder
 are stored relative to it, so picking or dropping the model with those files opens them again; a
 model whose geometry is elsewhere opens without it and says so in a message in the view.
 

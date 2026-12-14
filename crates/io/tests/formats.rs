@@ -27,7 +27,7 @@ fn fixtures(n: u32) -> Vec<Fixture> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/formats").join(format!("v{n}"));
     let mut out = Vec::new();
     for writer in std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()) {
-        for path in std::fs::read_dir(&writer).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "fieldcraft")) {
+        for path in std::fs::read_dir(&writer).unwrap().map(|e| e.unwrap().path()).filter(|p| fieldcraft_io::is_model_path(p)) {
             let recorded = serde_json::from_slice(&std::fs::read(path.with_extension("read.json")).unwrap()).unwrap();
             out.push(Fixture { writer: writer.file_name().unwrap().to_string_lossy().into_owned(), path, recorded });
         }

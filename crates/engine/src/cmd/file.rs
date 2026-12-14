@@ -1,4 +1,4 @@
-//! Files: open and save `.fieldcraft` models, and recover autosaved ones.
+//! Files: open and save `.fc` models (and open the `.fieldcraft` ones of earlier versions), and recover autosaved ones.
 //!
 //! A saved model refers to its design and imported meshes by path and content hash; opening it
 //! opens them again. Paths inside the model file's folder are stored relative to it, so a folder
@@ -26,7 +26,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session, next_revisio
 /// table ([`fieldcraft_geometry::formats`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenFileKind {
-    /// A `.fieldcraft` model replaces the session (`file.open`).
+    /// A model (`.fc`, or `.fieldcraft` from an earlier version) replaces the session (`file.open`).
     Model,
     /// A SolidCraft design or B-rep CAD file (STEP, IGES; FreeCAD and Rhino in native builds)
     /// becomes the geometry (`geometry.open`).
@@ -48,8 +48,9 @@ impl OpenFileKind {
             Some(Source::Triangles) => return Some(OpenFileKind::Mesh),
             None => {}
         }
-        match Path::new(path).extension()?.to_str()?.to_ascii_lowercase().as_str() {
-            "fieldcraft" => Some(OpenFileKind::Model),
+        let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            model if fieldcraft_io::is_model_extension(model) => Some(OpenFileKind::Model),
             "msh" => Some(OpenFileKind::Orphan),
             "vtu" | "pvtu" | "pvd" => Some(OpenFileKind::Results),
             _ => None,
@@ -81,7 +82,7 @@ pub const NEW: CommandSpec = CommandSpec {
 pub const OPEN: CommandSpec = CommandSpec {
     id: "file.open",
     label: "Open Model",
-    params: r#"{"path": "bracket.fieldcraft"} — opens the model, its mesh and its journal, and opens its design and imported meshes again from their files (one that is missing or changed is listed in `warnings`; the model still opens), shows the saved view it was saved showing (`view`: its name, the camera the hosts aim at, `pending` until its step is solved) and its saved results (`results` lists each step's, `stale` when it was solved from another definition than the model's: kept and shown as stale, with a warning each); unsaved changes of the current model are discarded and the undo history starts empty. A file of an older format is migrated as it is read (`migrated_from` in the reply; what migrating changed in what it means, such as a mesh of the design in a model of metres, leads `warnings`) and nothing is written; a later format is refused. Names the design no longer has (a SolidCraft that names a face otherwise): a face the mesh lies on is found again by where the mesh is, its edges and vertices through their faces, and every definition follows (`renamed`, and a warning each; the model is then changed, to save); what is not found again is listed in `warnings`, to pick again, and in `stale` (as geometry.open's: `mesh_bodies`, `sets`, `seeds` and `references` [{owner, reference, why}]); `mismatched` lists mesh faces that lie on another face of the design than their name's (a name SolidCraft now gives another face)"#,
+    params: r#"{"path": "bracket.fc"} — opens the model (a `.fieldcraft` file from an earlier version opens the same way), its mesh and its journal, and opens its design and imported meshes again from their files (one that is missing or changed is listed in `warnings`; the model still opens), shows the saved view it was saved showing (`view`: its name, the camera the hosts aim at, `pending` until its step is solved) and its saved results (`results` lists each step's, `stale` when it was solved from another definition than the model's: kept and shown as stale, with a warning each); unsaved changes of the current model are discarded and the undo history starts empty. A file of an older format is migrated as it is read (`migrated_from` in the reply; what migrating changed in what it means, such as a mesh of the design in a model of metres, leads `warnings`) and nothing is written; a later format is refused. Names the design no longer has (a SolidCraft that names a face otherwise): a face the mesh lies on is found again by where the mesh is, its edges and vertices through their faces, and every definition follows (`renamed`, and a warning each; the model is then changed, to save); what is not found again is listed in `warnings`, to pick again, and in `stale` (as geometry.open's: `mesh_bodies`, `sets`, `seeds` and `references` [{owner, reference, why}]); `mismatched` lists mesh faces that lie on another face of the design than their name's (a name SolidCraft now gives another face)"#,
     form: Some(super::forms::FILE_OPEN),
     kind: CommandKind::Session,
     requires: &[],
@@ -91,7 +92,7 @@ pub const OPEN: CommandSpec = CommandSpec {
 pub const SAVE: CommandSpec = CommandSpec {
     id: "file.save",
     label: "Save Model",
-    params: r#"{"path"?: "bracket.fieldcraft", "results"?: true, "geometry"?: "refer" | "embed"} — saves to `path`, else to the file the model was opened from or last saved to; written atomically, the previous version kept as `<file>.bak`. The file keeps every solved step's latest result with the definition it was solved from and any imported VTU/PVD frames (`results: false` leaves them out: a smaller file, and one that diffs by its text parts). `"geometry": "embed"` also keeps a copy of the design and imported meshes inside the file (`geometry/<file>`, opened when a referenced file is missing: whoever gets the file gets the geometry too), `"refer"` only the references (the default, unless the model's file embeds them); the reply's `contents` says what the file holds. A file there that is not a model of the current format (one this model was migrated from, a later or damaged one, any other file) is first copied to `<stem>.v<N>.fieldcraft` (`<stem>.backup.<ext>` when it is not a model), never replaced later (`backup` in the reply)"#,
+    params: r#"{"path"?: "bracket.fc", "results"?: true, "geometry"?: "refer" | "embed"} — saves to `path`, else to the file the model was opened from or last saved to; written atomically, the previous version kept as `<file>.bak`. The file keeps every solved step's latest result with the definition it was solved from and any imported VTU/PVD frames (`results: false` leaves them out: a smaller file, and one that diffs by its text parts). `"geometry": "embed"` also keeps a copy of the design and imported meshes inside the file (`geometry/<file>`, opened when a referenced file is missing: whoever gets the file gets the geometry too), `"refer"` only the references (the default, unless the model's file embeds them); the reply's `contents` says what the file holds. A file there that is not a model of the current format (one this model was migrated from, a later or damaged one, any other file) is first copied to `<stem>.v<N>.<ext>` (`<stem>.backup.<ext>` when it is not a model), never replaced later (`backup` in the reply)"#,
     form: Some(super::forms::FILE_SAVE),
     kind: CommandKind::Session,
     requires: &[],
@@ -101,7 +102,7 @@ pub const SAVE: CommandSpec = CommandSpec {
 pub const SAVE_AS: CommandSpec = CommandSpec {
     id: "file.save_as",
     label: "Save Model As",
-    params: r#"{"path": "bracket.fieldcraft", "results"?: true, "geometry"?: "refer" | "embed"} — saves to a new file, which becomes the model's file (`results`, `geometry` and a file there that is not a model of the current format as file.save)"#,
+    params: r#"{"path": "bracket.fc", "results"?: true, "geometry"?: "refer" | "embed"} — saves to a new file, which becomes the model's file (`results`, `geometry` and a file there that is not a model of the current format as file.save)"#,
     form: Some(super::forms::FILE_SAVE_AS),
     kind: CommandKind::Session,
     requires: &[],
@@ -276,7 +277,7 @@ pub struct Keep {
 }
 
 impl Session {
-    /// The bytes of the `.fieldcraft` file holding this session's model, mesh, journal and view
+    /// The bytes of the model file holding this session's model, mesh, journal and view
     /// without result data (for example, in a bug report), with geometry paths inside
     /// `base` (the folder the file goes to) stored relative to it.
     pub fn file_bytes(&self, base: Option<&Path>) -> Result<Vec<u8>> {
@@ -517,7 +518,7 @@ fn summary(s: &Session, warnings: &[String]) -> Value {
     })
 }
 
-/// Replace the session with a `.fieldcraft` file's content; `path` is its own file (geometry
+/// Replace the session with a model file's content; `path` is its own file (geometry
 /// paths are relative to its folder), `saved` whether that file holds this content (else the
 /// content is an autosave of it). Nothing is written.
 fn load(s: &mut Session, bytes: &[u8], path: Option<String>, saved: bool) -> Result<Value> {
@@ -791,6 +792,33 @@ mod tests {
         assert_eq!(OpenFileKind::of("run.VtU").unwrap().command(), "results.import.vtu");
     }
 
+    /// A `.fieldcraft` file from an earlier version opens as a model, and saving it keeps its own name; `.fc` and
+    /// `.fieldcraft` are both models whatever their case.
+    #[test]
+    fn a_legacy_fieldcraft_file_opens_and_keeps_its_name() {
+        for path in ["a.fc", "a.FC", "a.fieldcraft", "a.FieldCraft"] {
+            assert_eq!(OpenFileKind::of(path), Some(OpenFileKind::Model), "{path}");
+        }
+        assert_eq!(OpenFileKind::of("a.fcstd").map(OpenFileKind::command), Some("geometry.open"));
+        let d = dir("legacy-extension");
+        let mut s = Session::default();
+        defined(&mut s);
+        let saved = d.join("beam.fc");
+        s.execute("file.save_as", &json!({"path": saved})).unwrap();
+        let legacy = d.join("beam.fieldcraft");
+        std::fs::copy(&saved, &legacy).unwrap();
+        let mut opened = Session::default();
+        opened.execute("file.open", &json!({"path": legacy})).unwrap();
+        assert_eq!(opened.model.nodes(), s.model.nodes());
+        opened.execute("mesh.node.add", &json!({"label": 9, "xyz": [2, 0, 0]})).unwrap();
+        let r = opened.execute("file.save", &json!({})).unwrap();
+        let legacy = legacy.to_string_lossy().into_owned();
+        assert_eq!((r["path"].as_str(), opened.path.as_deref()), (Some(legacy.as_str()), Some(legacy.as_str())));
+        let back = fieldcraft_io::read(&std::fs::read(&legacy).unwrap()).unwrap();
+        assert_eq!(back.model.nodes().len(), s.model.nodes().len() + 1, "the change is in the file it was opened from");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     fn defined(s: &mut Session) {
         for (i, c) in [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]].iter().enumerate() {
             s.execute("mesh.node.add", &json!({"label": i + 1, "xyz": c})).unwrap();
@@ -1039,7 +1067,7 @@ mod tests {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../io/tests/formats/v1").join(writer);
         for e in std::fs::read_dir(src).unwrap() {
             let p = e.unwrap().path();
-            if p.extension().is_some_and(|x| x == "fieldcraft" || x == "solidcraft") {
+            if fieldcraft_io::is_model_path(&p) || p.extension().is_some_and(|x| x == "solidcraft") {
                 std::fs::copy(&p, d.join(p.file_name().unwrap())).unwrap();
             }
         }
@@ -1107,7 +1135,7 @@ mod tests {
     fn format_1_models_of(writer: &str) {
         let d = v1_fixtures("v1-open", writer);
         let before = contents(&d);
-        let models: Vec<PathBuf> = before.iter().filter(|f| f.0.ends_with(".fieldcraft")).map(|f| d.join(&f.0)).collect();
+        let models: Vec<PathBuf> = before.iter().filter(|f| fieldcraft_io::is_model_path(Path::new(&f.0))).map(|f| d.join(&f.0)).collect();
         assert!(models.len() >= 6, "{writer}");
         for path in &models {
             let mut s = Session::default();
@@ -1170,7 +1198,7 @@ mod tests {
         for writer in V1_WRITERS {
             let d = v1_fixtures("v1-replay", writer);
             let mut models: Vec<PathBuf> =
-                std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "fieldcraft")).collect();
+                std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()).filter(|p| fieldcraft_io::is_model_path(p)).collect();
             models.sort();
             for original in &models {
                 for system in SYSTEMS {

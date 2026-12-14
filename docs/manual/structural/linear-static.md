@@ -87,7 +87,7 @@ temperature–displacement steps start from them; other procedures leave them ou
   released into deformation; a self-equilibrated σ₀ held by the supports moves nothing.
 
 `model.initial_field.map` fills a field from a solved step (a heat transfer step's frame or a
-coupled step's temperatures, a static step's stresses) of this model or of another `.fieldcraft`
+coupled step's temperatures, a static step's stresses) of this model or of another `.fc`
 file on another mesh. `fieldcraft_fem::transfer::Locator` finds the source's solid element
 holding each target node by a bucket grid and Newton's method on the isoparametric map, and
 interpolates by that element's shape functions (consistent interpolation; de Boer, van Zuijlen &

@@ -44,6 +44,31 @@
   <true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key>
   <true/>
+  <!-- The model file's type: saved as .fc; .fieldcraft is what earlier versions saved, and still opens.
+       No CFBundleDocumentTypes yet: the app opens files from its arguments only, not from the
+       open-documents event a double-click sends, so it does not claim the type. -->
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>@APP_ID@.model</string>
+      <key>UTTypeDescription</key>
+      <string>FieldCraft model</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+        <string>public.content</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>fc</string>
+          <string>fieldcraft</string>
+        </array>
+      </dict>
+    </dict>
+  </array>
   <key>NSHumanReadableCopyright</key>
   <string>Copyright © FieldCraft contributors. MIT OR Apache-2.0.</string>
 </dict>

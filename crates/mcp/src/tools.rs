@@ -167,14 +167,14 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "open",
             "Open a file",
-            "Open by extension: a .fieldcraft model (file.open: replaces the model; its design and meshes open again), a \
+            "Open by extension: a .fc model (or a .fieldcraft one from an earlier version; file.open: replaces the model; its design and meshes open again), a \
              SolidCraft design or CAD file (STEP, IGES, FreeCAD, Rhino) (geometry.open: its bodies become the geometry; `model` \"keep\", the default, \
              keeps the mesh and definitions for a reopen after an edit, \"new\" starts a new model; the reply's `related` \
              and `stale` say what no longer resolves on another part) or a triangle mesh (3MF, STL, OBJ, PLY, glTF) (geometry.import.mesh: \
              added as a surface), or a .msh orphan mesh (mesh.import.orphan).",
             obj(
                 json!({
-                    "path": string("Path to a .fieldcraft model, a SolidCraft design, a CAD file (STEP, IGES, FreeCAD, Rhino), a triangle mesh (3MF, STL, OBJ, PLY, glTF), or a .msh orphan mesh"),
+                    "path": string("Path to a .fc (or .fieldcraft) model, a SolidCraft design, a CAD file (STEP, IGES, FreeCAD, Rhino), a triangle mesh (3MF, STL, OBJ, PLY, glTF), or a .msh orphan mesh"),
                     "model": {"type": "string", "enum": ["keep", "new"], "description": "For a design or CAD file: keep the current model (default) or start a new one"},
                 }),
                 &["path"],
@@ -185,7 +185,7 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "save",
             "Save the model",
-            "Save the model as a .fieldcraft file (file.save): to `path`, or to the file it came from.",
+            "Save the model as a .fc file (file.save): to `path`, or to the file it came from.",
             obj(json!({"path": string("Path to save to (default: the model's file)")}), &[]),
             false,
             false,
@@ -510,7 +510,7 @@ fn dispatch(b: &mut dyn Backend, name: &str, a: &Map<String, Value>) -> Result<V
         "open" => {
             let path = str_arg(a, "path").ok_or("`path` is required")?;
             let kind = fieldcraft_engine::OpenFileKind::of(path)
-                .ok_or("open: expected a .fieldcraft model, a SolidCraft design, a CAD file (STEP, IGES, FreeCAD, Rhino), a triangle mesh (3MF, STL, OBJ, PLY, glTF) or a .msh orphan mesh")?;
+                .ok_or("open: expected a .fc model, a SolidCraft design, a CAD file (STEP, IGES, FreeCAD, Rhino), a triangle mesh (3MF, STL, OBJ, PLY, glTF) or a .msh orphan mesh")?;
             let command = kind.command();
             let mut params = json!({"path": path});
             if let Some(model) = a.get("model").filter(|m| !m.is_null()) {

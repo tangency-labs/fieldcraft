@@ -374,6 +374,20 @@ fn mesh_pyramid13_round_trips_without_changing_existing_kind_codes() {
     assert_eq!(decoded, model);
 }
 
+/// A model is saved as `.fc`; `.fc` and the earlier `.fieldcraft` name a model in any case, nothing else does.
+#[test]
+fn model_paths_are_fc_and_the_legacy_fieldcraft() {
+    use std::path::Path;
+    assert_eq!(fieldcraft_io::EXTENSION, "fc");
+    assert_eq!(fieldcraft_io::MODEL_EXTENSIONS, ["fc", "fieldcraft"]);
+    for model in ["a.fc", "a.FC", "dir/b.Fc", "a.fieldcraft", "a.FIELDCRAFT", "a.v6.fieldcraft"] {
+        assert!(fieldcraft_io::is_model_path(Path::new(model)), "{model}");
+    }
+    for other in ["a", "fc", "a.fcstd", "a.f", "a.sc", "a.solidcraft", "a.fc.json", "a.fieldcraft.bak", ".fc"] {
+        assert!(!fieldcraft_io::is_model_path(Path::new(other)), "{other}");
+    }
+}
+
 #[test]
 fn prior_results_version_is_detected_without_decoding_it() {
     use fieldcraft_io::results::{self, legacy::Decoded};

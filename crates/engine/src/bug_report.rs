@@ -22,8 +22,8 @@ pub const ISSUE_URL: &str = "https://github.com/tangency-labs/fieldcraft/issues/
 pub const MAX_URL: usize = 7000;
 /// The session file a draft attaches.
 pub const SESSION_FILE: &str = "fieldcraft-session.json";
-/// The model file a draft attaches.
-pub const MODEL_FILE: &str = "model.fieldcraft";
+/// The model file a draft attaches: `model.` and [`fieldcraft_io::EXTENSION`].
+pub const MODEL_FILE: &str = "model.fc";
 /// Backtrace frames a crash's draft quotes.
 const FRAMES: usize = 12;
 /// A field's text is cut at this many bytes.

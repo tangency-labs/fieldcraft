@@ -7,7 +7,7 @@ Open a `.vtu` grid, a single-piece `.pvtu` index, or a `.pvd` time collection wi
 1. Write the solution as a serial VTK unstructured grid. VTU files carry no length unit. Choose the source length unit when importing, or use the default of meters. FieldCraft converts grid coordinates to SI and applies the same conversion to any point vector you select as displacement. Contour arrays retain their original sample values and units. Each field needs a name and a tuple for every point or every cell, according to its association.
 2. For a transient analysis, write one grid per output time and a PVD that lists the grids in strictly increasing time order, in seconds. Opening the PVD uses those times. Opening a standalone grid gives one frame at time zero. Use the frame slider to inspect a time step. Playback starts at the selected frame and stops at the last. The selected arrays must exist in each frame that playback will visit. The color scale for a selected field and component spans the series.
 3. Choose a field in the results panel. For a vector, choose its magnitude or a Cartesian component. To show deformation, choose a two- or three-component **point** field under **Displacement**. A scale of 1 shows the physical displacement, 0 shows the reference shape, and 10 magnifies displacement tenfold. Color and displacement can come from different arrays.
-4. Save the project as a `.fieldcraft` file. All frames, their meshes, their arrays and the selected view travel with it. You can move the project or reopen it after deleting the solver output. Saving with `"results": false` omits saved result data.
+4. Save the project as a `.fc` file. All frames, their meshes, their arrays and the selected view travel with it. You can move the project or reopen it after deleting the solver output. Saving with `"results": false` omits saved result data.
 
 For example, an NGSolve script that already has a solved displacement `u` and a scalar field `temperature` can create a writer with `VTKOutput(ma=mesh, coefs=[u, temperature], names=["u", "temperature"], filename="solution", subdivision=1)`. Call its `Do(time=t)` after each solve. Subdivision can add visualization points, and neighboring cells can sample different values at coincident points. FieldCraft preserves those samples and each frame's coordinates. The same workflow works with other programs that produce the supported VTU layout. [NGSolve VTK output](https://docu.ngsolve.org/latest/i-tutorials/appendix-vtk/vtk.html)
 
@@ -19,7 +19,7 @@ This script selects the second frame and saves the project.
 [
   {"command":"results.import.vtu","params":{"path":"solution.pvd","unit":"m"}},
   {"command":"results.external.view","params":{"frame":1,"association":"point","field":"temperature","displacement":"u","scale":10}},
-  {"command":"file.save_as","params":{"path":"solution.fieldcraft"}}
+  {"command":"file.save_as","params":{"path":"solution.fc"}}
 ]
 ```
 

@@ -15,7 +15,7 @@ What a bug report carries:
 
 | Always (you can edit it) | Only with **Share my session** | Only with **Include the model file** as well |
 |---|---|---|
-| the version and OS, what happened (the last error by default), for a crash its message, place and backtrace top; your home folder is shown as `~` | the commands that built the model (`fieldcraft-session.json`, replayable with `fieldcraft-cli run`); they can name your files | the model (`model.fieldcraft`), which you attach yourself |
+| the version and OS, what happened (the last error by default), for a crash its message, place and backtrace top; your home folder is shown as `~` | the commands that built the model (`fieldcraft-session.json`, replayable with `fieldcraft-cli run`); they can name your files | the model (`model.fc`), which you attach yourself |
 
 The form shows exactly what will be filled in before you click **Open GitHub Issue**. GitHub
 refuses long new-issue links, so a session that does not fit goes out as a file instead: it is
@@ -99,7 +99,7 @@ error stream.
   `control ui.capture`), `startup_phase` (`{step, ms}`: the step a run that never drew its first
   frame died in), `native` (Windows: what the exception filter caught), `base`, `count`,
   `first_seen`, `last_seen`, `notes`; `system.environment` names the renderer, GPU and driver
-- `model.fieldcraft`: the model the replay starts from
+- `model.fc` (`model.fieldcraft` in a report an earlier version wrote): the model the replay starts from
 - `replay.json`: `{"commands": [{command, params}, …]}`
 - `log.txt`: the crashed run's lines of the log
 - `minidump.dmp` (Windows, a crash in native code): open it with WinDbg or Visual Studio

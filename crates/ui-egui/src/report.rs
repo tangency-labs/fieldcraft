@@ -450,7 +450,7 @@ mod tests {
         let d = app.set_report(&json!({"share_session": true})).unwrap();
         assert!(d["url"].as_str().unwrap().contains("mesh.node.add"), "{d}");
         let d = app.set_report(&json!({"include_model": true})).unwrap();
-        assert_eq!(d["attachments"][0]["name"], "model.fieldcraft", "{d}");
+        assert_eq!(d["attachments"][0]["name"], "model.fc", "{d}");
         // The model goes only with the session.
         let d = app.set_report(&json!({"share_session": false})).unwrap();
         assert_eq!(d["attachments"], json!([]), "{d}");
