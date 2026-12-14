@@ -233,7 +233,7 @@ pub struct State {
     pub floating: Vec<Rect>,
     /// Transient cards (`app.dialog`, `app.refused`) drawn this frame, in the left column.
     pub transient: Vec<Rect>,
-    /// Inside another app: the part of the window its own controls leave uncovered (craft-embed's
+    /// Inside another app: the part of the window its own controls leave uncovered (craft-dock's
     /// `Resize` `clear`). The viewport fills the window, as the host's own view fills its area;
     /// the panels and the viewport's overlays keep inside this. `None`: all of the window.
     pub host: Option<Rect>,

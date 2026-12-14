@@ -105,10 +105,10 @@ solidcraft-panel-layout = { git = "https://github.com/tangency-labs/solidcraft",
 # docs/adr/0001-libraries.md): FieldCraft runs inside SolidCraft and shows SolidCraft in a panel.
 # Owner exception (jyviko, tangency-labs/fieldcraft#1476, 2026-12-11) to the release-tag rule
 # (docs/architecture.md, "SolidCraft pin"): on this branch every SolidCraft crate, this one
-# included, comes from one commit of SolidCraft's `embed` branch, where the protocol is being
+# included, comes from one commit of SolidCraft's `dock` branch, where the protocol is being
 # built, so both apps speak the same protocol and read the same design format (a design SolidCraft
-# writes is FieldCraft's geometry). They move to the release tag once `embed` merges.
-craft-embed = { git = "https://github.com/tangency-labs/solidcraft", rev = "4eae65ceff72663214ae4ffc0a035851b7851f6a" }
+# writes is FieldCraft's geometry). They move to the release tag once `dock` merges.
+craft-dock = { git = "https://github.com/tangency-labs/solidcraft", rev = "4eae65ceff72663214ae4ffc0a035851b7851f6a" }
 # native file pickers (the desktop app only; the UI crate takes them as services)
 rfd = "0.17"
 # The installed fonts, for a character the interface's faces lack (the desktop only, #991; MIT,

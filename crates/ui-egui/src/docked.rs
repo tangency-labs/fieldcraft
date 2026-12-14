@@ -1,4 +1,4 @@
-//! FieldCraft inside another Craft app (craft-embed, RFC 0005): what the host decides for it.
+//! FieldCraft inside another Craft app (craft-dock, RFC 0005): what the host decides for it.
 //!
 //! - Tool sets: FieldCraft's workspaces (Mesh, Model, Results) are its tool sets; the host's choice
 //!   shows that workspace, whose ribbon the host shows in its own ([`crate::toolbar`]).
@@ -8,17 +8,17 @@
 //! - 3D layer: over the host's own view, FieldCraft draws its results (once it has some) from the
 //!   host's camera on a transparent background: the results on the design.
 //! - Commands: the host runs FieldCraft's control-channel methods (`engine.execute`, `job.status`,
-//!   `ui.inspect`, …) through the embedding channel, served exactly as the control channel serves
+//!   `ui.inspect`, …) through the docking channel, served exactly as the control channel serves
 //!   them, so one control layer drives both apps.
 //! - What the host owns leaves FieldCraft's ribbon ([`host_owns`]): Save and Save As (the host's
 //!   File › Save saves the model), and, while the host gives the design, every way of bringing
 //!   geometry or another model in.
-//! - Save: the host's File › Save saves the model too. The host asks (`craft_embed::document`);
+//! - Save: the host's File › Save saves the model too. The host asks (`craft_dock::document`);
 //!   the model is saved to its file, or, when it has none yet, File › Save As chooses one; the host
 //!   hears how it went.
 
-use craft_embed::document::{answer_save, take_save_request};
-use craft_embed::protocol::{GridPlane, Part, Role, SaveOutcome, ToolSet, ViewState, VisualStyle};
+use craft_dock::document::{answer_save, take_save_request};
+use craft_dock::protocol::{GridPlane, Part, Role, SaveOutcome, ToolSet, ViewState, VisualStyle};
 use fieldcraft_engine::catalogue::Workspace;
 use serde_json::json;
 
@@ -89,7 +89,7 @@ const MILLIMETRES_PER_METRE: f32 = 1000.0;
 
 /// The frame FieldCraft draws its scene with to lay it over the host's view: the host's camera,
 /// taking metres, over a `w` × `h` pixel layer.
-fn host_frame(camera: &craft_embed::protocol::Camera, w: f32, h: f32) -> crate::gpu::Frame {
+fn host_frame(camera: &craft_dock::protocol::Camera, w: f32, h: f32) -> crate::gpu::Frame {
     let mul = |a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]| {
         let mut out = [[0.0f32; 4]; 4];
         for (c, column) in out.iter_mut().enumerate() {
@@ -126,7 +126,7 @@ pub(crate) struct HostGrid {
 /// The host's look (feature `look`) as the kit's tokens: its colours by name over the kit's own
 /// dark or light (SolidCraft's), a name FieldCraft's kit does not have ignored, a colour that does
 /// not read refused with its name.
-pub(crate) fn look_tokens(look: &craft_embed::protocol::Look) -> Result<solidcraft_theme::Custom, String> {
+pub(crate) fn look_tokens(look: &craft_dock::protocol::Look) -> Result<solidcraft_theme::Custom, String> {
     use solidcraft_ui_kit::theme_files;
     let mut tokens = if look.dark { solidcraft_theme::Tokens::dark() } else { solidcraft_theme::Tokens::light() };
     for (name, colors) in &look.colors {
@@ -144,9 +144,9 @@ impl ModelApp {
     /// Draw the 3D layer the host lays over its view, while it shows it: the results, once there
     /// are some, from the host's camera; nothing before, so the host's design stays as it is.
     pub(crate) fn host_layer(&mut self, ctx: &egui::Context) {
-        let camera = craft_embed::surfaces::camera(ctx);
+        let camera = craft_dock::surfaces::camera(ctx);
         let results = self.session.results_view.is_some();
-        craft_embed::surfaces::show(ctx, Role::Layer3d, |ui| {
+        craft_dock::surfaces::show(ctx, Role::Layer3d, |ui| {
             let (Some(camera), true) = (camera, results) else { return };
             let rect = ui.max_rect();
             let ppp = ui.ctx().pixels_per_point();
@@ -162,7 +162,7 @@ impl ModelApp {
 
     /// Open the host's design as the geometry and answer, for each design message.
     pub(crate) fn take_host_design(&mut self, ctx: &egui::Context) {
-        use craft_embed::design::{DesignRequest, answer, take_requests};
+        use craft_dock::design::{DesignRequest, answer, take_requests};
         for request in take_requests(ctx) {
             let (serial, path, bodies, same) = match request {
                 DesignRequest::Opened { serial, path, name: _, bodies } => {
@@ -195,7 +195,7 @@ impl ModelApp {
     /// Run the host's commands as control requests, and answer each when its reply comes: at once,
     /// or when its job ends (an interim "pending" reply is not an answer).
     pub(crate) fn run_host_commands(&mut self, ctx: &egui::Context) {
-        for run in craft_embed::commands::take_runs(ctx) {
+        for run in craft_dock::commands::take_runs(ctx) {
             let (reply, replies) = crate::inbox::channel();
             let req = crate::control::ControlRequest::new(run.command, run.params, reply);
             self.serve_control(ctx, &req);
@@ -213,7 +213,7 @@ impl ModelApp {
                 } else {
                     Err(reply.get("error").and_then(serde_json::Value::as_str).unwrap_or("the command failed").to_owned())
                 };
-                craft_embed::commands::answer(ctx, serial, result);
+                craft_dock::commands::answer(ctx, serial, result);
                 answered = true;
                 break;
             }
@@ -230,7 +230,7 @@ impl ModelApp {
     /// Show the host's view (feature `view`): its camera, projection, visual style and grid, so
     /// FieldCraft's viewport shows the design as the host's did. Lengths come in the host's unit.
     pub(crate) fn take_host_view(&mut self, ctx: &egui::Context) {
-        let Some(view) = craft_embed::view::take(ctx) else {
+        let Some(view) = craft_dock::view::take(ctx) else {
             self.report_host_view(ctx);
             return;
         };
@@ -258,7 +258,7 @@ impl ModelApp {
         let Some(last) = self.host_view else { return };
         let now = self.view_like(&last);
         if now != last {
-            craft_embed::view::report(ctx, now);
+            craft_dock::view::report(ctx, now);
             self.host_view = Some(now);
         }
     }
@@ -352,18 +352,18 @@ impl ModelApp {
     /// Take the host's look as FieldCraft's own (feature `look`), from the next appearance pass on,
     /// and answer it.
     pub(crate) fn take_host_look(&mut self, ctx: &egui::Context) {
-        let Some((serial, look)) = craft_embed::look::take(ctx) else { return };
+        let Some((serial, look)) = craft_dock::look::take(ctx) else { return };
         let result = look_tokens(&look).map(|custom| self.host_look = Some(custom));
         if let Err(reason) = &result {
             log::warn!("the host's look was not taken: {reason}");
         }
-        craft_embed::look::answer(ctx, serial, result);
+        craft_dock::look::answer(ctx, serial, result);
     }
 
     /// Show the tool sets the host chose: one is a workspace on its own; several are shown together,
     /// their tabs in one row (`together`), starting on the first.
     pub(crate) fn take_host_tool_sets(&mut self, ctx: &egui::Context) {
-        let Some(enabled) = craft_embed::tool_sets::take_requested(ctx) else { return };
+        let Some(enabled) = craft_dock::tool_sets::take_requested(ctx) else { return };
         let shown: Vec<Workspace> = Workspace::ALL.into_iter().filter(|w| enabled.iter().any(|id| w.label().eq_ignore_ascii_case(id))).collect();
         // Several sets: the host shows them as one workspace, their tabs in one row.
         self.together = if shown.len() > 1 { shown.clone() } else { Vec::new() };
@@ -374,7 +374,7 @@ impl ModelApp {
         }
     }
 
-    /// Take the host's save requests and answer each. Called every pass while embedded.
+    /// Take the host's save requests and answer each. Called every pass while docked.
     pub(crate) fn answer_host_saves(&mut self, ctx: &egui::Context) {
         // A Save As started for the host: its chooser has closed, saved or cancelled.
         if let Some(serial) = self.host_save
@@ -422,7 +422,7 @@ mod look_tests {
     /// colour that does not read refuses the look.
     #[test]
     fn the_hosts_colours_become_the_kits() {
-        let look = |accent: &str| craft_embed::protocol::Look {
+        let look = |accent: &str| craft_dock::protocol::Look {
             dark: true,
             colors: [("accent".to_owned(), vec![accent.to_owned()]), ("not_a_token".to_owned(), vec!["#000000ff".to_owned()])].into_iter().collect(),
         };

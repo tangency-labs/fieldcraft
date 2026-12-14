@@ -2,28 +2,28 @@
 
 - **Status:** proposed, open for comment
 - **Discussion:** [#1476](https://github.com/tangency-labs/fieldcraft/issues/1476)
-- **Protocol:** [SolidCraft `docs/embedding-protocol.md`](https://github.com/tangency-labs/solidcraft/pull/30800),
+- **Protocol:** [SolidCraft `docs/docking-protocol.md`](https://github.com/tangency-labs/solidcraft/pull/30800),
   discussed on [solidcraft#30799](https://github.com/tangency-labs/solidcraft/issues/30799)
 - **Scope:** FieldCraft running as a guest inside SolidCraft, FieldCraft showing SolidCraft in a
   panel, and the dependency that makes both possible
 - **Out of scope here:** the protocol itself (one copy, in SolidCraft), and the copy through the CPU
   for machines where the two apps cannot share a GPU, which is ruled out
 
-This RFC proposes how FieldCraft takes part in embedding. One app (the **guest**) runs as its own
+This RFC proposes how FieldCraft takes part in docking. One app (the **guest**) runs as its own
 process and draws its whole interface into GPU textures that the other app (the **host**) shows in
-a panel. The shared crate, `craft-embed`, and its protocol live in SolidCraft. This RFC covers only
+a panel. The shared crate, `craft-dock`, and its protocol live in SolidCraft. This RFC covers only
 what FieldCraft adds.
 
 ## 1. The dependency
 
-FieldCraft takes `craft-embed` from SolidCraft by git tag, beside the crates it already takes from
+FieldCraft takes `craft-dock` from SolidCraft by git tag, beside the crates it already takes from
 there (`Cargo.toml`: the egui crates, winit, `solidcraft-ui-kit`, `solidcraft-theme`,
 `solidcraft-look`, at `v0.57.0` today). All of them move to a new tag together. The two apps then
 draw with the same egui and wgpu, although the protocol does not need it: its input uses W3C key
 names, not egui types.
 
-`craft-embed` is a dependency of `apps/fieldcraft` and `crates/ui-egui` only. It builds for the
-native targets; on `wasm32-unknown-unknown` the embedding code is left out (`cfg`), so the browser
+`craft-dock` is a dependency of `apps/fieldcraft` and `crates/ui-egui` only. It builds for the
+native targets; on `wasm32-unknown-unknown` the docking code is left out (`cfg`), so the browser
 build is unchanged. It brings `ash` (Linux), `windows` (Windows) and `objc2-metal` (macOS), which
 are already in the tree through wgpu-hal, and one new crate, `postcard` (MIT OR Apache-2.0), for the
 messages. `cargo deny` and docs/adr/0001-libraries.md are checked for it.
@@ -32,7 +32,7 @@ messages. `cargo deny` and docs/adr/0001-libraries.md are checked for it.
 
 `apps/fieldcraft/src/main.rs` builds the app in `creator(cc)` and runs it with
 `eframe::run_native` at `MSAA` 4 and `DEPTH_BITS` 24. When the environment has
-`CRAFT_EMBED_CHANNEL`, `main` runs the same `creator` on `craft-embed`'s guest runner instead:
+`CRAFT_DOCK_CHANNEL`, `main` runs the same `creator` on `craft-dock`'s guest runner instead:
 
 - The runner opens the GPU the host names, builds an `egui_wgpu::RenderState` on it with the shared
   texture format, and gives it to `creator` in an `eframe::CreationContext`. `ModelApp::set_wgpu`
@@ -58,8 +58,8 @@ What a guest keeps and what it leaves to the host:
 | Application bar (File, Settings, Help) | none | the host's bar is the menu |
 | Workspace switcher | the host's | the host decides what of FieldCraft it shows |
 
-What the host decides, and what FieldCraft does for it (`crates/ui-egui/src/embedded.rs`; the
-protocol's features in SolidCraft's `docs/embedding-protocol.md`):
+What the host decides, and what FieldCraft does for it (`crates/ui-egui/src/docked.rs`; the
+protocol's features in SolidCraft's `docs/docking-protocol.md`):
 
 - **Tool sets** (`tool_sets`): FieldCraft's workspaces, `mesh`, `model` and `results`, each with its
   workspace's line as the description. The host's choice shows that workspace; no new mode is added.
@@ -74,18 +74,18 @@ protocol's features in SolidCraft's `docs/embedding-protocol.md`):
   and shows alone the `bodies` the host names (an assembly's part).
 - **Save** (`document`): the host's File › Save saves the model, to its file or through Save As.
 - **Commands** (`commands`): the host runs FieldCraft's control-channel methods through the
-  embedding channel, served as the control channel serves them; SolidCraft's `app.embed.run`.
+  docking channel, served as the control channel serves them; SolidCraft's `app.dock.run`.
 
 ## 3. FieldCraft as a host
 
-A command, `app.embed.open { app: "solidcraft", tool_sets?: [...] }`, and `app.embed.close`, so the
+A command, `app.dock.open { app: "solidcraft", tool_sets?: [...] }`, and `app.dock.close`, so the
 menu and the agent share one path. The menu item is Geometry › Edit in SolidCraft.
 
 - The panel is one of `crates/ui-egui`'s panels, so it docks, floats and moves to another monitor as
   the others do. A panel on another monitor sends that monitor's scale (`DisplayChanged`).
-- `craft-embed`'s panel widget shows the latest frame, forwards the pointer and keyboard, and asks
+- `craft-dock`'s panel widget shows the latest frame, forwards the pointer and keyboard, and asks
   for frames only while the panel is visible.
-- The command finds SolidCraft (`craft-embed`'s lookup: an environment variable, then the folder of
+- The command finds SolidCraft (`craft-dock`'s lookup: an environment variable, then the folder of
   FieldCraft's own executable, then the platform's installed location). When SolidCraft is missing,
   the command is refused with that reason.
 - When the guest stops, the panel says why and offers to start it again.
@@ -104,7 +104,7 @@ and SolidCraft's saves send `DesignChanged` back.
 
 ## 5. Verification
 
-- `craft-embed`'s two-process test runs on the CI's Linux runner (lavapipe). A FieldCraft test
+- `craft-dock`'s two-process test runs on the CI's Linux runner (lavapipe). A FieldCraft test
   starts the FieldCraft binary as a guest, asks for one frame, and checks that it arrives at the
   panel's size and is not blank.
 - A change to `crates/gpu` or `crates/ui-egui`'s drawing says in its PR which real GPU it ran on,
@@ -115,8 +115,8 @@ and SolidCraft's saves send `DesignChanged` back.
 
 ## 6. Order
 
-1. SolidCraft: protocol review, then `craft-embed` version 2 (solidcraft#30800).
+1. SolidCraft: protocol review, then `craft-dock` version 2 (solidcraft#30800).
 2. FieldCraft: the dependency (§1), then the guest (§2). The guest can be tested from
-   `craft-embed`'s stand-in host before SolidCraft hosts anything.
+   `craft-dock`'s stand-in host before SolidCraft hosts anything.
 3. FieldCraft: the host (§3), once SolidCraft can run as a guest.
 4. Both: the same design (§4).
