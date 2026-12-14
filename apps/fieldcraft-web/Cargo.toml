@@ -22,6 +22,8 @@ serde_json = { workspace = true }
 log = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# Docked in a host's page: the bootstrap, the port and the session (src/dock.rs).
+craft-dock = { workspace = true }
 # `wgpu` pulls egui-wgpu's defaults: WebGPU plus the WebGL2 fallback.
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit"] }
 # `file-handle-inner`: a picked file's size, checked before it is read.

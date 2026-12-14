@@ -118,7 +118,20 @@ pub fn start() {
                         app.set_status(format!("{recoverable} autosaved model(s) can be recovered: File › Recover…"), false);
                     }
                     let deploy = crate::deploy::Watch::start();
-                    Ok(Box::new(Shell { app, inbox, store, autosaver, autosaved_at: 0.0, storage_error: false, sent_at: 0.0, usage, deploy }))
+                    // In a host's frame: the docking's port and token, asked of the host.
+                    let dock = crate::dock::start();
+                    Ok(Box::new(Shell {
+                        app,
+                        inbox,
+                        store,
+                        autosaver,
+                        autosaved_at: 0.0,
+                        storage_error: false,
+                        sent_at: 0.0,
+                        usage,
+                        deploy,
+                        _dock: dock,
+                    }))
                 }),
             )
             .await;
@@ -229,6 +242,8 @@ struct Shell {
     usage: Option<std::sync::Arc<fieldcraft_engine::usage::Recorder>>,
     /// Looks for a new deployment of the app.
     deploy: crate::deploy::Watch,
+    /// Docked in a host's page: the docking, kept for as long as the page runs.
+    _dock: Option<crate::dock::Dock>,
 }
 
 impl Shell {
