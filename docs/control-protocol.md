@@ -21,6 +21,11 @@ thread has not answered within 60 seconds gets `{"ok": false, "error": "timeout"
 mesher or an open is a job, answered when it ends however long it runs: see [Jobs](#jobs)). Numbers are
 checked and clamped (drag steps, wheel lines, window size); `ui.render` refuses an image size out of range.
 
+Any request may carry `roots`, a list of at most 64 existing folders: the engine commands it runs
+read and write files only inside them and refuse any other path, as the MCP server's `--automation-read-root` and
+`--automation-write-root` do; the window keeps its own access for everything else. A docking host
+sends its agent's roots this way (FieldCraft's tools served in the app).
+
 ## Engine
 
 | Method | Params | Result |

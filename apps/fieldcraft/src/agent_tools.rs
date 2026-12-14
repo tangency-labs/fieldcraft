@@ -3,15 +3,16 @@
 //! control channel runs it, for a host that offers them to its own agents.
 #![cfg_attr(not(test), expect(dead_code, reason = "served by the docking layer's `mcp` feature (docs/docking-protocol.md, Agents)"))]
 
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
-use fieldcraft_mcp::tools::InvalidParams;
 use fieldcraft_ui_egui::ControlRequest;
 use serde_json::Value;
 
 use crate::control_server;
 
 /// The window's control dispatcher, reached through the inbox it serves.
+#[derive(Clone)]
 struct Window {
     tx: Sender<ControlRequest>,
     ctx: egui::Context,
@@ -28,15 +29,24 @@ impl fieldcraft_mcp::Control for Window {
     }
 }
 
+/// Why a call did not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The tool's schema refuses the arguments.
+    InvalidParams(String),
+    /// The roots are not folders that can be read.
+    Roots(String),
+}
+
 /// FieldCraft's MCP tools on this app. A call waits for the window's answer, so it is made off
-/// the window's thread.
-pub struct AgentTools(fieldcraft_mcp::Connected<Window>);
+/// the window's thread; calls may run at once.
+pub struct AgentTools(Window);
 
 impl AgentTools {
     /// Tools whose requests go to the window through `tx`, the sender of the inbox it serves
     /// (`ModelApp::with_control`); `ctx` wakes it.
     pub fn new(tx: Sender<ControlRequest>, ctx: egui::Context) -> Self {
-        AgentTools(fieldcraft_mcp::Connected::new(Window { tx, ctx }))
+        AgentTools(Window { tx, ctx })
     }
 
     /// Every tool (MCP `Tool`s), as FieldCraft's MCP server lists them.
@@ -44,10 +54,15 @@ impl AgentTools {
         fieldcraft_mcp::tools::tool_definitions()
     }
 
-    /// Run tool `name` as FieldCraft's MCP server runs it: the MCP `CallToolResult`, or the
-    /// arguments refused by the tool's schema.
-    pub fn call(&mut self, name: &str, arguments: &Value) -> Result<Value, InvalidParams> {
-        fieldcraft_mcp::tools::call(&mut self.0, name, arguments)
+    /// Run tool `name` as FieldCraft's MCP server runs it: the MCP `CallToolResult`. With
+    /// `roots`, every file it reads or writes is kept inside those folders, and a path outside is
+    /// refused (the result's error).
+    pub fn call(&self, name: &str, arguments: &Value, roots: Option<Vec<PathBuf>>) -> Result<Value, Refusal> {
+        let mut backend = match roots {
+            Some(folders) => fieldcraft_mcp::Connected::within(self.0.clone(), folders).map_err(Refusal::Roots)?,
+            None => fieldcraft_mcp::Connected::new(self.0.clone()),
+        };
+        fieldcraft_mcp::tools::call(&mut backend, name, arguments).map_err(|e| Refusal::InvalidParams(e.0))
     }
 }
 
@@ -60,6 +75,8 @@ mod tests {
 
     /// The window answers the tools: the listing is the MCP server's, a call changes the model,
     /// a picture comes back as an image, and arguments the schema refuses never reach the window.
+    /// Within roots, a file outside them is refused and one inside is written; a root that is not
+    /// a folder refuses the call.
     #[test]
     fn tools_run_on_the_window() {
         let (tx, rx) = std::sync::mpsc::channel::<ControlRequest>();
@@ -75,16 +92,35 @@ mod tests {
             }
             served
         });
-        let mut tools = AgentTools::new(tx, egui::Context::default());
+        let tools = AgentTools::new(tx, egui::Context::default());
         assert_eq!(tools.tools(), fieldcraft_mcp::tools::tool_definitions());
-        let r = tools.call("batch", &json!({"commands": fieldcraft_engine::sample::script()})).unwrap();
+        let r = tools.call("batch", &json!({"commands": fieldcraft_engine::sample::script()}), None).unwrap();
         assert_ne!(r["isError"], true, "{r}");
-        let r = tools.call("screenshot", &json!({"source": "model", "width": 120, "height": 80})).unwrap();
+        let r = tools.call("screenshot", &json!({"source": "model", "width": 120, "height": 80}), None).unwrap();
         assert_eq!(r["content"][0]["type"], "image", "{r}");
         assert_eq!(r["content"][0]["mimeType"], "image/png", "{r}");
         assert!(r["content"][0]["data"].as_str().is_some_and(|png| !png.is_empty()), "{r}");
-        assert!(tools.call("screenshot", &json!({"source": "nowhere"})).is_err());
-        assert!(tools.call("no_such_tool", &Value::Null).is_err());
+        assert!(matches!(tools.call("screenshot", &json!({"source": "nowhere"}), None), Err(Refusal::InvalidParams(_))));
+        assert!(matches!(tools.call("no_such_tool", &Value::Null, None), Err(Refusal::InvalidParams(_))));
+
+        let dir = std::env::temp_dir().join(format!("fieldcraft-agent-roots-{}", std::process::id()));
+        let (inside, outside) = (dir.join("inside"), dir.join("outside"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let save = |folder: &std::path::Path| {
+            let path = folder.join("model.fieldcraft");
+            tools.call("save", &json!({"path": path.to_string_lossy()}), Some(vec![inside.clone()])).unwrap()
+        };
+        let refused = save(&outside);
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(refused.to_string().contains("outside the write root"), "{refused}");
+        assert!(!outside.join("model.fieldcraft").exists());
+        let saved = save(&inside);
+        assert_ne!(saved["isError"], true, "{saved}");
+        assert!(inside.join("model.fieldcraft").exists());
+        assert!(matches!(tools.call("inspect_model", &json!({}), Some(vec![dir.join("missing")])), Err(Refusal::Roots(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+
         drop(tools);
         let served = window.join().unwrap();
         assert!(served > 0);
