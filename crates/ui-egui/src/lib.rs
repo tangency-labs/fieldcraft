@@ -52,6 +52,7 @@ pub mod host_commands;
 pub mod i18n;
 pub mod icons;
 pub mod inbox;
+pub mod keys;
 pub mod links;
 pub mod menu;
 mod mesher_form;
@@ -817,7 +818,10 @@ pub struct ModelApp {
     /// The look of the app FieldCraft runs inside (feature `look`), which FieldCraft takes as its
     /// own: its colours over the kit's dark or light. `None` on its own, or before the host sends one.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) host_look: Option<solidcraft_theme::Custom>,
+    pub(crate) host_look: Option<theme::HostLook>,
+    /// The keys of the actions FieldCraft shares with a host: its own, or while docked the host's
+    /// (feature `keys`, [`keys`]).
+    pub(crate) keys: keys::Keys,
     /// The workspace grid the host shows (feature `view`): none on its own, where FieldCraft
     /// draws no grid.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1020,6 +1024,7 @@ impl ModelApp {
             host_fov: None,
             #[cfg(not(target_arch = "wasm32"))]
             host_look: None,
+            keys: keys::Keys::default(),
             #[cfg(not(target_arch = "wasm32"))]
             host_grid: None,
             custom_titlebar: false,
@@ -3591,6 +3596,7 @@ impl ModelApp {
             self.undocked_host = craft_dock::undock::host(ctx);
             self.take_host_tool_sets(ctx);
             self.take_host_look(ctx);
+            self.take_host_keys(ctx);
             self.take_host_design(ctx);
             self.take_host_view(ctx);
             self.answer_host_saves(ctx);
@@ -3598,6 +3604,10 @@ impl ModelApp {
         if self.docked || self.host_commands {
             self.publish_catalogue(ctx);
             self.run_host_commands(ctx);
+        }
+        // On its own again, FieldCraft's own keys come back.
+        if !self.docked {
+            self.keys.clear_host();
         }
         self.apply_appearance(ctx);
         self.drain_control(ctx);
@@ -3812,9 +3822,10 @@ impl ModelApp {
         }
     }
 
-    /// Undo (Ctrl/Cmd+Z), redo (Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y), open (Ctrl/Cmd+O), save
-    /// (Ctrl/Cmd+S), save as (Ctrl/Cmd+Shift+S) and delete the browser's selection (Delete),
-    /// unless a text field has the keyboard (it undoes its own typing).
+    /// The keys of the actions FieldCraft shares with a host ([`keys::Action`]): undo, redo, new,
+    /// open, save, save as, delete the browser's selection, the views and the command search,
+    /// unless a text field has the keyboard (it undoes its own typing). Docked, each runs from the
+    /// host's keys, and a command the host owns does nothing.
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.memory(|m| m.focused()).is_some_and(|id| !browser::has_keyboard_focus(ctx, id)) {
             return;
@@ -3823,25 +3834,17 @@ impl ModelApp {
         if self.settings.open {
             return;
         }
-        let shortcut = |modifiers, key| egui::KeyboardShortcut::new(modifiers, key);
-        let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
         // The file's keys work on the start page too.
-        let (save_as, save, open, new) = ctx.input_mut(|i| {
-            // Shift first: the plain shortcut matches it too.
-            let save_as = i.consume_shortcut(&shortcut(shift, egui::Key::S));
-            let save = i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::S));
-            let open = i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::O));
-            (save_as, save, open, i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::N)))
-        });
-        // What the host owns is its own, its keys included.
-        if save_as && !self.host_owns("file.save_as") {
+        let [save_as, save, open, new] =
+            [keys::Action::SaveAs, keys::Action::Save, keys::Action::Open, keys::Action::New].map(|a| self.pressed(ctx, a));
+        if save_as {
             self.save_as();
-        } else if save && !self.host_owns("file.save") {
+        } else if save {
             self.save();
         }
-        if open && !self.host_owns("file.open") {
+        if open {
             self.open_dialog(None);
-        } else if new && !self.host_owns("file.new") {
+        } else if new {
             self.new_model();
         }
         // The workspace's keys act on what it shows: the start page hides it, and Esc there is
@@ -3867,15 +3870,8 @@ impl ModelApp {
         {
             self.clear_picks();
         }
-        let shortcut = |modifiers, key| egui::KeyboardShortcut::new(modifiers, key);
-        let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-        // Shift first: the plain shortcut matches it too.
         if self.prompt.is_none() {
-            let (redo, undo) = ctx.input_mut(|i| {
-                let redo =
-                    i.consume_shortcut(&shortcut(shift, egui::Key::Z)) || i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::Y));
-                (redo, i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::Z)))
-            });
+            let (redo, undo) = (self.pressed(ctx, keys::Action::Redo), self.pressed(ctx, keys::Action::Undo));
             if redo {
                 let _ = self.run("edit.redo", json!({}));
             } else if undo {
@@ -3885,21 +3881,45 @@ impl ModelApp {
         // Delete (or Backspace) deletes the definition selected in the browser, after asking.
         if self.prompt.is_none()
             && let Some((kind, name)) = self.selected.clone()
-            && ctx
-                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
+            && self.pressed(ctx, keys::Action::Delete)
         {
             self.ask_delete(kind, &name);
         }
-        // The command search: S (as in SolidCraft), Cmd/Ctrl+K, or a click on the ribbon's field
-        // last frame.
-        let search = std::mem::take(&mut self.search_opening)
-            || ctx.input_mut(|i| {
-                i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::K)) || i.consume_key(egui::Modifiers::NONE, egui::Key::S)
-            });
+        // The views: the home view and the standard views (none has a key of FieldCraft's own).
+        if self.pressed(ctx, keys::Action::Home) {
+            self.home_view();
+        }
+        for view in StandardView::ALL {
+            if self.pressed(ctx, keys::Action::View(view)) {
+                self.set_view(view);
+            }
+        }
+        // The command search: its keys, or a click on the ribbon's field last frame.
+        let search = std::mem::take(&mut self.search_opening) || self.pressed(ctx, keys::Action::Search);
         if search {
             self.ui.palette = true;
             self.ui.menu = None;
         }
+    }
+
+    /// Whether one of `action`'s keys was pressed this frame (and taken) for FieldCraft to run. Docked,
+    /// a key of an action whose command the host owns is the host's: it goes to the host
+    /// (`keys.pressed`), which runs the action, and FieldCraft does not.
+    pub(crate) fn pressed(&self, ctx: &egui::Context, action: keys::Action) -> bool {
+        if !self.keys.consume(ctx, action) {
+            return false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.host_owns_action(action) {
+            craft_dock::keys::press(ctx, action.id());
+            return false;
+        }
+        true
+    }
+
+    /// Whether the host FieldCraft is docked in owns `action`'s command ([`docked::host_owns`]).
+    pub(crate) fn host_owns_action(&self, action: keys::Action) -> bool {
+        action.command().is_some_and(|id| self.host_owns(id))
     }
 
     /// Whether the window draws its frames, so injected pointer input reaches its widgets: not
@@ -4197,7 +4217,7 @@ impl ModelApp {
             self.system_dark = theme == egui::Theme::Dark;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let host = self.host_look.as_ref();
+        let host = self.host_look.as_ref().filter(|_| self.docked);
         #[cfg(target_arch = "wasm32")]
         let host = None;
         let applied = theme::apply_appearance_in(ctx, &self.appearance, self.system_dark, host);
@@ -6601,6 +6621,58 @@ mod tests {
         draw(&mut app, vec![]);
         assert!(!app.start_shown(), "one Esc goes Back");
         assert!(!app.pick.selection.is_empty(), "the hidden selection is still there");
+    }
+
+    /// Docked, Undo runs from the key the host gave it (SolidCraft's user rebound it to Alt+U) and
+    /// no longer from FieldCraft's own Ctrl+Z; Save, which the host owns, goes to the host
+    /// (`keys.pressed`) and runs nothing here; the host hears which actions FieldCraft follows.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn docked_undo_follows_the_hosts_key() {
+        use craft_dock::keys::actions;
+        use craft_dock::protocol::Chord;
+        let mut app = ModelApp::new(Session::default());
+        app.docked = true;
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        let ctx = egui::Context::default();
+        let draw = |app: &mut ModelApp, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            });
+            out.textures_delta.clear();
+        };
+        let bindings = [
+            (actions::UNDO.to_owned(), vec![Chord { key: "u".into(), alt: true, ..Chord::default() }]),
+            (actions::SAVE.to_owned(), vec![Chord { key: "s".into(), command: true, ..Chord::default() }]),
+        ]
+        .into();
+        assert_eq!(craft_dock::handoff::give(&ctx, 7, craft_dock::handoff::ToApp::Keys(bindings)), None);
+        draw(&mut app, vec![]);
+        let answers = craft_dock::handoff::answers(&ctx);
+        let taken: craft_dock::protocol::KeysTaken = serde_json::from_value(answers[0].1.clone().expect("answered")).expect("reads");
+        assert_eq!((answers[0].0, taken.applied), (7, vec![actions::UNDO.to_owned()]));
+        assert!(taken.refused.contains_key(actions::SAVE), "{:?}", taken.refused);
+        app.run("model.reference_point.create", serde_json::json!({"name": "RP", "xyz": [0, 0, 0]})).unwrap();
+        let made = |app: &ModelApp| app.session.model.reference_points().contains_key("RP");
+        assert!(made(&app));
+        let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        for event in [press(egui::Key::Z, egui::Modifiers::COMMAND), press(egui::Key::S, egui::Modifiers::COMMAND)] {
+            draw(&mut app, vec![event]);
+            draw(&mut app, vec![]);
+        }
+        assert!(made(&app), "FieldCraft's own Ctrl+Z no longer undoes");
+        assert!(app.session.path.is_none() && app.dialog.is_none(), "the host's Save key is the host's: FieldCraft runs nothing");
+        assert_eq!(craft_dock::keys::pressed(&ctx), vec![actions::SAVE.to_owned()], "the host is asked to save");
+        draw(&mut app, vec![press(egui::Key::U, egui::Modifiers { alt: true, ..egui::Modifiers::NONE })]);
+        draw(&mut app, vec![]);
+        assert!(!made(&app), "the host's Alt+U undoes");
     }
 
     /// The results probe closes: Esc, a click on its close button and Clear selection close it,
