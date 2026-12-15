@@ -222,8 +222,9 @@ jobs:
             cache: oracle-macos
     runs-on: ${{ matrix.os }}
     # Caches are saved on main only, so a dry run from another branch builds cold: about
-    # 110 minutes of compiling on macos-15 before the cases run (v0.10.1 dry run).
-    timeout-minutes: 180
+    # 110 minutes of compiling on macos-15 before the cases run (v0.10.1 dry run). The whole job
+    # took 2 h 57 min in the v0.11.0 dry run and ran past 3 hours in the next.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@1.99.1  # the version in rust-toolchain.toml
@@ -242,9 +243,11 @@ jobs:
     # The secrets' environment: `release` on main and for a nightly only (the version job).
     environment: ${{ needs.version.outputs.environment }}
     runs-on: macos-15
-    # A cold release build with thin LTO (every dry run from a branch other than main) ran past
-    # two hours in the v0.10.1 dry run; a warm one takes about 90 minutes.
-    timeout-minutes: 180
+    # A cold release build with thin LTO (every dry run from a branch other than main) took
+    # 153 minutes in the v0.10.1 dry run; a warm one takes about 90 minutes. In the v0.11.0 dry run
+    # (SolidCraft v0.65 brings wasmtime and cranelift) compiling reached fieldcraft-cli after
+    # 123 minutes, where v0.10.1 had taken 81, and the 3-hour limit cut it off.
+    timeout-minutes: 300
     outputs:
       signing: ${{ steps.package.outputs.signing }}
     env:
@@ -436,7 +439,10 @@ jobs:
     # The secrets' environment: `release` on main and for a nightly only (the version job).
     environment: ${{ needs.version.outputs.environment }}
     runs-on: windows-latest
-    timeout-minutes: 150
+    # The cold release build took 87 minutes in the v0.10.1 dry run. In the v0.11.0 dry run it
+    # reached fieldcraft-cli after 39 minutes and was still compiling when the 150-minute limit
+    # cut it off.
+    timeout-minutes: 240
     env:
       FIELDCRAFT_VERSION: ${{ needs.version.outputs.version }}
     steps:
