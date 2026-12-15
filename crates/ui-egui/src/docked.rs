@@ -87,6 +87,41 @@ fn grid_plane_of(plane: GridPlane) -> solidcraft_viewport::grid::GridPlane {
     }
 }
 
+/// A host's run of one of FieldCraft's commands, waiting for its reply.
+pub(crate) struct HostRun {
+    /// The host's request.
+    req: u64,
+    command: &'static str,
+    replies: crate::inbox::Inbox<serde_json::Value>,
+    /// The host cancelled it and its job was stopped: its failed reply is the cancel's.
+    cancelled: bool,
+}
+
+/// FieldCraft's catalogue for a host, but for whether each command can run now: its engine
+/// commands, a solve or a mesher long (a job), each made once.
+fn catalogue() -> &'static [(&'static fieldcraft_engine::CommandSpec, craft_dock::commands::CommandSpec)] {
+    static CATALOGUE: std::sync::OnceLock<Vec<(&'static fieldcraft_engine::CommandSpec, craft_dock::commands::CommandSpec)>> =
+        std::sync::OnceLock::new();
+    CATALOGUE.get_or_init(|| {
+        fieldcraft_engine::commands()
+            .iter()
+            .map(|spec| {
+                let offered = craft_dock::commands::CommandSpec {
+                    name: spec.id.to_owned(),
+                    title: spec.label.to_owned(),
+                    description: spec.params.to_owned(),
+                    params: spec.form.map_or_else(|| json!({"type": "object"}), fieldcraft_engine::schema::json_schema),
+                    result: json!({}),
+                    effect: craft_dock::commands::Effect::Work,
+                    long: crate::files::is_long(spec.id),
+                    enabled: craft_dock::commands::Enabled::YES,
+                };
+                (spec, offered)
+            })
+            .collect()
+    })
+}
+
 /// FieldCraft's model is in metres; the host's camera takes millimetres.
 const MILLIMETRES_PER_METRE: f32 = 1000.0;
 
@@ -195,44 +230,74 @@ impl ModelApp {
         }
     }
 
-    /// Run the host's commands as control requests, and answer each when its reply comes: at once,
-    /// or when its job ends (an interim "pending" reply is not an answer).
+    /// FieldCraft's catalogue for the host (feature `commands`): every engine command, each enabled
+    /// as the session now allows. The runner tells the host only when it changes.
+    pub(crate) fn publish_catalogue(&self, ctx: &egui::Context) {
+        let catalogue = catalogue()
+            .iter()
+            .map(|(spec, offered)| craft_dock::commands::CommandSpec {
+                enabled: match self.session.availability(spec) {
+                    Ok(()) => craft_dock::commands::Enabled::YES,
+                    Err(unavailable) => craft_dock::commands::Enabled::no(unavailable.lines()),
+                },
+                ..offered.clone()
+            })
+            .collect();
+        craft_dock::commands::publish(ctx, catalogue);
+    }
+
+    /// Run the host's runs of FieldCraft's commands, as its own buttons and scripts run them
+    /// (`engine.execute`), and answer each when its reply comes: at once, or when its job ends,
+    /// saying how far the job is on the way. A run the host cancels stops its job.
     pub(crate) fn run_host_commands(&mut self, ctx: &egui::Context) {
-        for run in craft_dock::commands::take_runs(ctx) {
+        use craft_dock::commands;
+        use craft_dock::envelope::{Class, Failure};
+        for run in commands::take_runs(ctx) {
+            let Some(spec) = fieldcraft_engine::find_command(&run.command) else {
+                commands::answer(ctx, run.req, Err(commands::unknown(&run.command)));
+                continue;
+            };
+            if let Err(unavailable) = self.session.availability(spec) {
+                let failure = Failure::new(Class::Unavailable, craft_dock::protocol::codes::COMMAND_DISABLED, unavailable.to_string());
+                commands::answer(ctx, run.req, Err(failure));
+                continue;
+            }
             let (reply, replies) = crate::inbox::channel();
-            let req = crate::control::ControlRequest::new(run.command, run.params, reply);
+            let params = json!({"command": spec.id, "params": run.params});
+            let req = crate::control::ControlRequest::new("engine.execute".to_owned(), params, reply);
             self.serve_control(ctx, &req);
-            self.host_runs.push((run.req, replies));
+            self.host_runs.push(HostRun { req: run.req, command: spec.id, replies, cancelled: false });
+        }
+        for req in commands::take_cancels(ctx) {
+            let Some(run) = self.host_runs.iter_mut().find(|run| run.req == req) else { continue };
+            // Only a job is still running; its reply comes as it stops.
+            if self.loading.as_ref().is_some_and(|loading| loading.command == run.command) {
+                run.cancelled = true;
+                self.cancel_loading();
+            }
         }
         let mut waiting = Vec::new();
-        for (req, replies) in std::mem::take(&mut self.host_runs) {
-            let mut answered = false;
-            while let Ok(reply) = replies.try_recv() {
-                if reply.get(crate::control::PENDING).and_then(serde_json::Value::as_bool) == Some(true) {
-                    continue;
-                }
-                let result = if reply.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
-                    Ok(reply.get("result").cloned().unwrap_or(serde_json::Value::Null))
-                } else {
-                    let error = reply.get("error").and_then(serde_json::Value::as_str).unwrap_or("the command failed").to_owned();
-                    // A method FieldCraft does not have is unavailable; one that ran and failed refused.
-                    if reply.get("code").and_then(serde_json::Value::as_str) == Some(crate::control::UNKNOWN_METHOD) {
-                        Err(craft_dock::envelope::Failure::new(
-                            craft_dock::envelope::Class::Unavailable,
-                            craft_dock::protocol::codes::UNKNOWN_COMMAND,
-                            error,
-                        ))
-                    } else {
-                        Err(craft_dock::commands::failed(error))
+        for run in std::mem::take(&mut self.host_runs) {
+            let reply = std::iter::from_fn(|| run.replies.try_recv().ok())
+                .find(|reply| reply.get(crate::control::PENDING).and_then(serde_json::Value::as_bool) != Some(true));
+            let Some(reply) = reply else {
+                if let Some(loading) = self.loading.as_ref().filter(|loading| loading.command == run.command) {
+                    let state = loading.progress.snapshot();
+                    if let Some(fraction) = state.fraction() {
+                        commands::progress(ctx, run.req, fraction, Some(1.0), Some(state.line()));
                     }
-                };
-                craft_dock::commands::answer(ctx, req, result);
-                answered = true;
-                break;
-            }
-            if !answered {
-                waiting.push((req, replies));
-            }
+                }
+                waiting.push(run);
+                continue;
+            };
+            let result = if reply.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+                Ok(reply.get("result").cloned().unwrap_or(serde_json::Value::Null))
+            } else if run.cancelled {
+                Err(Failure::cancelled())
+            } else {
+                Err(commands::failed(reply.get("error").and_then(serde_json::Value::as_str).unwrap_or("the command failed")))
+            };
+            commands::answer(ctx, run.req, result);
         }
         self.host_runs = waiting;
         if !self.host_runs.is_empty() {

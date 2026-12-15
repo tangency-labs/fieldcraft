@@ -1,7 +1,6 @@
 //! Programmatic control of the running app (agents, tests). The desktop app reads JSON lines
 //! from its socket and hands each request here; replies are `{"ok": true, "result": …}` or
-//! `{"ok": false, "error": "…"}`, with `"code": "unknown_method"` for a method there is none of.
-//! docs/control-protocol.md lists the methods.
+//! `{"ok": false, "error": "…"}`. docs/control-protocol.md lists the methods.
 //!
 //! Requests are untrusted input: numbers are checked and clamped, and nothing here panics.
 //! Adapted from SolidCraft's `crates/ui-egui/src/control.rs` (MIT OR Apache-2.0), see
@@ -58,9 +57,6 @@ pub enum Outcome {
 fn ok(v: Value) -> Outcome {
     Outcome::Done(json!({"ok": true, "result": v}))
 }
-
-/// The `code` of the reply to a method there is none of.
-pub(crate) const UNKNOWN_METHOD: &str = "unknown_method";
 
 fn err(e: impl std::fmt::Display) -> Outcome {
     Outcome::Done(json!({"ok": false, "error": e.to_string()}))
@@ -813,7 +809,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ok(Value::Null)
         }
-        other => Outcome::Done(json!({"ok": false, "error": format!("unknown method `{other}`"), "code": UNKNOWN_METHOD})),
+        other => err(format!("unknown method `{other}`")),
     }
 }
 

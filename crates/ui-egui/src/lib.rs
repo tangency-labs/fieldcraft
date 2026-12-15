@@ -796,9 +796,9 @@ pub struct ModelApp {
     /// Simulation workspace): those workspaces, whose tabs share one tab row. Empty on its own,
     /// where each workspace shows its own tabs. The host's, for this session.
     pub(crate) together: Vec<Workspace>,
-    /// The host's commands whose reply comes later (a job, a screenshot), by request id.
+    /// The host's runs of FieldCraft's commands whose reply comes later (a job).
     #[cfg(not(target_arch = "wasm32"))]
-    host_runs: Vec<(u64, crate::inbox::Inbox<Value>)>,
+    host_runs: Vec<crate::docked::HostRun>,
     /// The host's design file this model's geometry was opened from.
     #[cfg(not(target_arch = "wasm32"))]
     host_design: Option<String>,
@@ -3586,6 +3586,7 @@ impl ModelApp {
             self.take_host_design(ctx);
             self.take_host_view(ctx);
             self.answer_host_saves(ctx);
+            self.publish_catalogue(ctx);
             self.run_host_commands(ctx);
         }
         self.apply_appearance(ctx);
