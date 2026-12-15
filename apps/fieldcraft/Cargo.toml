@@ -68,6 +68,15 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Threading",
 ] }
 
+# tests/dock_undock.rs plays the host: its own GPU device.
+[dev-dependencies]
+pollster = { workspace = true }
+
+# Its guest runs on the main thread, as a window's event loop needs: a harness of its own.
+[[test]]
+name = "dock_undock"
+harness = false
+
 [build-dependencies]
 # The Windows executable's icon resource (build.rs).
 embed-resource = "3.0.12"

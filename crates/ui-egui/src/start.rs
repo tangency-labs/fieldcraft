@@ -68,11 +68,17 @@ enum Action {
 }
 
 impl ModelApp {
+    /// Whether FieldCraft has a start page of its own: not inside another app (docked, or in a
+    /// window of its own beside it), whose Home is the start.
+    pub fn has_start_page(&self) -> bool {
+        !self.docked
+    }
+
     /// Show the start page over the open model (the application bar's Home). Docked inside another
     /// app it never shows: the host's Home is the start, and the model mirrors the host's design,
     /// empty while the host has none (RFC 0005).
     pub fn open_start(&mut self) {
-        if self.docked {
+        if !self.has_start_page() {
             return;
         }
         self.start_page.over = Some(self.over());
