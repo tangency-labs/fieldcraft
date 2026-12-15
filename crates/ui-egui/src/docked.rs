@@ -509,7 +509,6 @@ impl ModelApp {
     /// Take the host's save requests and answer each, and tell the host whether the model has
     /// unsaved changes (it counts them as its own). Called every pass while docked.
     pub(crate) fn answer_host_saves(&mut self, ctx: &egui::Context) {
-        craft_dock::document::set_modified(ctx, self.session.is_dirty());
         // A Save As started for the host: its chooser has closed, saved or cancelled.
         if let Some(req) = self.host_save
             && self.picker.is_none()
@@ -526,6 +525,8 @@ impl ModelApp {
                 answer_save(ctx, request.req, outcome);
             }
         }
+        // After this pass's saves: a save answered here goes out with the state it left.
+        craft_dock::document::set_modified(ctx, self.session.is_dirty());
     }
 
     /// The host's save request `req`: to the model's file, or, with none yet, through Save As,
