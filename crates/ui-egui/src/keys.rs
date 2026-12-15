@@ -204,7 +204,8 @@ mod tests {
     fn takes(keys: &Keys, action: Action, event: egui::Event) -> bool {
         let ctx = egui::Context::default();
         let mut taken = false;
-        let _ = ctx.run_ui(egui::RawInput { events: vec![event], ..Default::default() }, |ui| taken = keys.consume(ui.ctx(), action));
+        let mut out = ctx.run_ui(egui::RawInput { events: vec![event], ..Default::default() }, |ui| taken = keys.consume(ui.ctx(), action));
+        out.textures_delta.clear();
         taken
     }
 

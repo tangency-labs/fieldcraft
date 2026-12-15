@@ -3908,10 +3908,19 @@ impl ModelApp {
         }
     }
 
-    /// Whether one of `action`'s keys was pressed this frame (and taken). Docked, an action whose
-    /// command the host owns runs from the host's own keys, not FieldCraft's: its key is left alone.
+    /// Whether one of `action`'s keys was pressed this frame (and taken) for FieldCraft to run. Docked,
+    /// a key of an action whose command the host owns is the host's: it goes to the host
+    /// (`keys.pressed`), which runs the action, and FieldCraft does not.
     pub(crate) fn pressed(&self, ctx: &egui::Context, action: keys::Action) -> bool {
-        !self.host_owns_action(action) && self.keys.consume(ctx, action)
+        if !self.keys.consume(ctx, action) {
+            return false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.host_owns_action(action) {
+            craft_dock::keys::press(ctx, action.id());
+            return false;
+        }
+        true
     }
 
     /// Whether the host FieldCraft is docked in owns `action`'s command ([`docked::host_owns`]).
@@ -6696,8 +6705,8 @@ mod tests {
     }
 
     /// Docked, Undo runs from the key the host gave it (SolidCraft's user rebound it to Alt+U) and
-    /// no longer from FieldCraft's own Ctrl+Z; Save, which the host owns, is left to the host (which
-    /// keeps its key); the host hears which actions FieldCraft follows.
+    /// no longer from FieldCraft's own Ctrl+Z; Save, which the host owns, goes to the host
+    /// (`keys.pressed`) and runs nothing here; the host hears which actions FieldCraft follows.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn docked_undo_follows_the_hosts_key() {
@@ -6741,6 +6750,7 @@ mod tests {
         }
         assert!(made(&app), "FieldCraft's own Ctrl+Z no longer undoes");
         assert!(app.session.path.is_none() && app.dialog.is_none(), "the host's Save key is the host's: FieldCraft runs nothing");
+        assert_eq!(craft_dock::keys::pressed(&ctx), vec![actions::SAVE.to_owned()], "the host is asked to save");
         draw(&mut app, vec![press(egui::Key::U, egui::Modifiers { alt: true, ..egui::Modifiers::NONE })]);
         draw(&mut app, vec![]);
         assert!(!made(&app), "the host's Alt+U undoes");
