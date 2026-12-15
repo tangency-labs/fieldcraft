@@ -797,10 +797,8 @@ pub(crate) mod tests {
         assert!(hidden.lines.iter().all(|l| l.color != rgb(t.mesh_edge)), "no element edges");
     }
 
-    /// A grid solve's result is drawn on the surface it was sampled on, not on the model's mesh
-    /// (here none): a 20 × 10 × 10 mm block hanging from its end in gravity, solved on a grid.
-    #[test]
-    fn a_grid_result_is_drawn_on_its_own_surface() {
+    /// A 20 × 10 × 10 mm block of the open design, hanging from its end in gravity, with no mesh.
+    pub(crate) fn hanging_block() -> Session {
         let recipe = r#"{"commands": [
             {"command": "sketch.create", "params": {"plane": "XY", "name": "Profile"}},
             {"command": "sketch.line", "params": {"points": [[0, 0], [20, 0], [20, 10], [0, 10]], "closed": true}},
@@ -828,6 +826,13 @@ pub(crate) mod tests {
             {"command": "model.step.create", "params": {"name": "Hang", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp"], "loads": ["Weight"]}},
         ]))
         .unwrap();
+        s
+    }
+
+    /// A grid solve's result is drawn on the surface it was sampled on, not on the model's mesh.
+    #[test]
+    fn a_grid_result_is_drawn_on_its_own_surface() {
+        let mut s = hanging_block();
         s.execute("solve.static.grid", &json!({"cell_size": 5, "degree": 2, "max_dofs": 4000})).unwrap();
         s.execute("results.contour", &json!({"step": "Hang", "field": "von_mises"})).unwrap();
         s.execute("results.deformed", &json!({"show": false})).unwrap();

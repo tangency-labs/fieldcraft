@@ -335,6 +335,27 @@ has none, and the triangles at it are drawn in the colour of a missing value.
   edit of a command older than the undo history keeps replays the model from the start, which
   builds the design again: that leaves it stale too.
 
+### In the app
+
+When the solve ends, the results display opens on the result, and the panel shows the reply's
+summary:
+
+- the step, the body and its material (with several bodies, a table of them with their cell
+  sizes and unknowns);
+- the two peaks, each with the point it is at and the face it is on in the words the forms name
+  a face by ("Face 3 · end"), and for the stress how much of its cell holds material, since a
+  peak in a cell that is mostly empty is the least resolved;
+- the applied force and the reaction, and the reaction of each supported face;
+- the cell size, the degree, the levels and the rounds the solve ran with, the unknowns, what it
+  was solved by, the volume the cells integrate beside the volume of the body, and the strain
+  energy;
+- the bonds with the area each joins, and the warnings, which say what the solver did other
+  than what was asked.
+
+Everything else of the reply is under Details. The summary's card is above the results card and
+takes the height that card leaves of their column: its first rows in a high window, and in a low
+one its header alone.
+
 ## Verification
 
 | Case | Reference | Tolerance | Test |
@@ -395,6 +416,7 @@ meshing corpus under its own weight (`corpus.rs`); the iteration (`iteration.rs`
 | `crates/engine/src/cmd/static_grid/sampled.rs` | the refined triangulation and the values at its points (`refine`, `read`), read by the threads (`each`), the surface drawn (`display`) |
 | `crates/engine/src/results.rs` | the result kept (`GridResult`, `GRID_LABELS`), and the refusal of commands that read a mesh (`StepResult::on_mesh`, `Want::Mesh` in `cmd/results.rs`) |
 | `crates/engine/src/cmd/forms.rs`, `crates/engine/src/units.rs` | the form `SOLVE_STATIC_GRID`; the units of the reply (`STATIC_GRID`) |
+| `crates/ui-egui/src/reply.rs` | the summary in the panel (`solve_summary`, `grid_tables`) |
 | `crates/fcm/src/solve.rs` | `solve`, `Options`, `Stats`, `Solution`, `Support`, `Load`, the limits |
 | `crates/fcm/src/grid.rs`, `reach.rs`, `inside.rs` | the grid, cut cells by exact predicates, inside or outside |
 | `crates/fcm/src/refine.rs`, `space.rs`, `legendre.rs` | divided cells, the conforming basis, the shape functions |

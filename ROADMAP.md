@@ -151,8 +151,8 @@ In progress, in this order of landing:
     `crates/fcm`): its result kept as the step's and drawn on the body's surface (done); several
     bodies in one solve, held by bonded and sliding bonds (`interaction.bond`) that
     `interaction.bond.find` proposes where they touch, round faces sliding across their own
-    surface, checked on the compound cylinder (`compound-cylinder-grid`) (done); then the form's
-    summary of the reply.
+    surface, checked on the compound cylinder (`compound-cylinder-grid`) (done); in the app, the
+    reply's summary in the panel when the solve ends (done).
 
 ## Gap review (2026-10-14)
 
