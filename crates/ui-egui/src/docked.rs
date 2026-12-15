@@ -87,14 +87,13 @@ fn grid_plane_of(plane: GridPlane) -> solidcraft_viewport::grid::GridPlane {
     }
 }
 
-/// A host's run of one of FieldCraft's commands, waiting for its reply.
+/// A host's run of one of FieldCraft's long commands: the job it started, waiting for its end.
 pub(crate) struct HostRun {
     /// The host's request.
     req: u64,
-    command: &'static str,
+    /// The job's number ([`ModelApp::start_job`]).
+    job: u64,
     replies: crate::inbox::Inbox<serde_json::Value>,
-    /// The host cancelled it and its job was stopped: its failed reply is the cancel's.
-    cancelled: bool,
 }
 
 /// FieldCraft's catalogue for a host, but for whether each command can run now: its engine
@@ -112,7 +111,11 @@ fn catalogue() -> &'static [(&'static fieldcraft_engine::CommandSpec, craft_dock
                     description: spec.params.to_owned(),
                     params: spec.form.map_or_else(|| json!({"type": "object"}), fieldcraft_engine::schema::json_schema),
                     result: json!({}),
-                    effect: craft_dock::commands::Effect::Work,
+                    effect: match fieldcraft_engine::effect::of(spec.id) {
+                        fieldcraft_engine::effect::Effect::Reads => craft_dock::commands::Effect::Read,
+                        fieldcraft_engine::effect::Effect::Works => craft_dock::commands::Effect::Work,
+                        fieldcraft_engine::effect::Effect::WritesFile => craft_dock::commands::Effect::Export,
+                    },
                     long: crate::files::is_long(spec.id),
                     enabled: craft_dock::commands::Enabled::YES,
                 };
@@ -246,56 +249,66 @@ impl ModelApp {
         craft_dock::commands::publish(ctx, catalogue);
     }
 
-    /// Run the host's runs of FieldCraft's commands, as its own buttons and scripts run them
-    /// (`engine.execute`), and answer each when its reply comes: at once, or when its job ends,
-    /// saying how far the job is on the way. A run the host cancels stops its job.
+    /// Run the host's runs of FieldCraft's commands, as its own buttons and scripts run them. The
+    /// runner gives only commands of the catalogue that could run when asked. A short one answers
+    /// at once; a long one starts its job, says how far the job is each pass, stops it when the
+    /// host cancels, and answers when it ends.
     pub(crate) fn run_host_commands(&mut self, ctx: &egui::Context) {
         use craft_dock::commands;
-        use craft_dock::envelope::{Class, Failure};
+        use craft_dock::envelope::Failure;
         for run in commands::take_runs(ctx) {
-            let Some(spec) = fieldcraft_engine::find_command(&run.command) else {
-                commands::answer(ctx, run.req, Err(commands::unknown(&run.command)));
-                continue;
+            // Recorded as the host's caller is: a person, a script, or an agent.
+            let origin = match run.origin {
+                Some(commands::Origin::Ui) => fieldcraft_engine::usage::Origin::Ui,
+                Some(commands::Origin::Agent) => fieldcraft_engine::usage::Origin::Mcp,
+                Some(commands::Origin::Script) | None => fieldcraft_engine::usage::Origin::Script,
             };
-            if let Err(unavailable) = self.session.availability(spec) {
-                let failure = Failure::new(Class::Unavailable, craft_dock::protocol::codes::COMMAND_DISABLED, unavailable.to_string());
-                commands::answer(ctx, run.req, Err(failure));
+            if !crate::files::is_long(&run.command) {
+                let result = self.with_origin(origin, |app| app.run(&run.command, run.params)).map_err(commands::failed);
+                commands::answer(ctx, run.req, result);
                 continue;
             }
-            let (reply, replies) = crate::inbox::channel();
-            let params = json!({"command": spec.id, "params": run.params});
-            let req = crate::control::ControlRequest::new("engine.execute".to_owned(), params, reply);
-            self.serve_control(ctx, &req);
-            self.host_runs.push(HostRun { req: run.req, command: spec.id, replies, cancelled: false });
+            match self.with_origin(origin, |app| app.start_job(&run.command, run.params)) {
+                Ok(job) => {
+                    let (reply, replies) = crate::inbox::channel();
+                    if let Some(loading) = self.loading.as_mut().filter(|loading| loading.job == Some(job)) {
+                        loading.waiters.push(reply);
+                    }
+                    self.host_runs.push(HostRun { req: run.req, job, replies });
+                }
+                Err(reason) => commands::answer(ctx, run.req, Err(commands::failed(reason))),
+            }
         }
         for req in commands::take_cancels(ctx) {
-            let Some(run) = self.host_runs.iter_mut().find(|run| run.req == req) else { continue };
-            // Only a job is still running; its reply comes as it stops.
-            if self.loading.as_ref().is_some_and(|loading| loading.command == run.command) {
-                run.cancelled = true;
+            let Some(run) = self.host_runs.iter().find(|run| run.req == req) else { continue };
+            // Stopped, its job answers its waiters as cancelled.
+            if self.loading.as_ref().is_some_and(|loading| loading.job == Some(run.job)) {
                 self.cancel_loading();
             }
         }
         let mut waiting = Vec::new();
         for run in std::mem::take(&mut self.host_runs) {
-            let reply = std::iter::from_fn(|| run.replies.try_recv().ok())
-                .find(|reply| reply.get(crate::control::PENDING).and_then(serde_json::Value::as_bool) != Some(true));
-            let Some(reply) = reply else {
-                if let Some(loading) = self.loading.as_ref().filter(|loading| loading.command == run.command) {
-                    let state = loading.progress.snapshot();
-                    if let Some(fraction) = state.fraction() {
-                        commands::progress(ctx, run.req, fraction, Some(1.0), Some(state.line()));
+            let Ok(reply) = run.replies.try_recv() else {
+                match self.loading.as_ref().filter(|loading| loading.job == Some(run.job)) {
+                    Some(loading) => {
+                        let state = loading.progress.snapshot();
+                        if let Some(fraction) = state.fraction() {
+                            commands::progress(ctx, run.req, fraction, Some(1.0), Some(state.line()));
+                        }
+                        waiting.push(run);
                     }
+                    // Its job is gone without a reply (another replaced it): it ended unanswered.
+                    None => commands::answer(ctx, run.req, Err(commands::failed("its job ended without an answer"))),
                 }
-                waiting.push(run);
                 continue;
             };
-            let result = if reply.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+            let field = |key: &str| reply.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+            let result = if field("ok") {
                 Ok(reply.get("result").cloned().unwrap_or(serde_json::Value::Null))
-            } else if run.cancelled {
+            } else if field("cancelled") {
                 Err(Failure::cancelled())
             } else {
-                Err(commands::failed(reply.get("error").and_then(serde_json::Value::as_str).unwrap_or("the command failed")))
+                Err(commands::failed(reply.get("error").and_then(serde_json::Value::as_str).unwrap_or("the job failed")))
             };
             commands::answer(ctx, run.req, result);
         }
