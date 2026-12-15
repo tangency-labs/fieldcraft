@@ -4478,20 +4478,6 @@ impl ModelApp {
         !self.docked || self.undocked_host.is_some()
     }
 
-    /// Whether `id` is the host's to offer inside a host, not FieldCraft's: its menus, bar and keys
-    /// leave it out (docked or in a window of its own beside the host).
-    pub(crate) fn host_owns(&self, id: &str) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.docked && docked::host_owns(id, self.host_design.is_some())
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = id;
-            false
-        }
-    }
-
     /// Whether the ribbon lists `id`: in the Results workspace a command that does not fit the
     /// shown step's kind is left out (scripts still get its refusal).
     pub fn listed(&self, id: &str) -> bool {

@@ -158,11 +158,17 @@ pub(crate) fn outdated(model: &Model, design: &fieldcraft_geometry::Design) -> R
     Ok(out)
 }
 
-/// After mesher `id` ran with `p`: each body it filled that the open design has keeps the
+/// The bodies command `id` fills with `p`, when it is a mesher: worked out before it runs, as
+/// the replacement is (after it, a mirror's images are bodies of the mesh too).
+pub(crate) fn filled_bodies(s: &Session, id: &str, p: &Value) -> Option<Result<Vec<String>>> {
+    MESHERS.iter().find(|(m, _)| *m == id).map(|(_, targets)| targets(s, p))
+}
+
+/// After a mesher filled `bodies` ([`filled_bodies`]): each that the open design has keeps the
 /// content digest of the geometry its mesh was made from ([`outdated`] compares against it).
-pub(crate) fn after_mesher(s: &mut Session, id: &str, p: &Value) -> Result<()> {
-    let (Some((_, targets)), Some(design)) = (MESHERS.iter().find(|(m, _)| *m == id), s.design.clone()) else { return Ok(()) };
-    let bodies = targets(s, p)?;
+pub(crate) fn after_mesher(s: &mut Session, bodies: Option<Result<Vec<String>>>) -> Result<()> {
+    let (Some(bodies), Some(design)) = (bodies, s.design.clone()) else { return Ok(()) };
+    let bodies = bodies?;
     let meshed: BTreeSet<String> = s.model.classification().meshed_bodies().into_iter().map(str::to_string).collect();
     for body in bodies.iter().filter(|b| meshed.contains(*b)) {
         if let Some(shape) = design.body(body) {
