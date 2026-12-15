@@ -150,7 +150,7 @@ impl Keys {
         ctx.input_mut(|input| {
             let at = input.events.iter().position(|event| match event {
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                    shortcuts.iter().any(|s| s.logical_key == *key && modifiers.matches_exact(s.modifiers))
+                    shortcuts.iter().any(|s| s.logical_key == *key && solidcraft_ui_kit::exact_modifiers(*modifiers, s.modifiers))
                 }
                 _ => false,
             });
@@ -215,6 +215,8 @@ mod tests {
         let mut keys = Keys::default();
         assert!(takes(&keys, Action::Undo, press(Key::Z, COMMAND)));
         assert!(!takes(&keys, Action::Undo, press(Key::Z, COMMAND_SHIFT)), "Shift+Z is redo's, not undo's");
+        let mac_cmd_ctrl = Modifiers { mac_cmd: true, command: true, ctrl: true, ..Modifiers::NONE };
+        assert!(!takes(&keys, Action::Undo, press(Key::Z, mac_cmd_ctrl)), "Control besides Command is another shortcut");
         assert!(takes(&keys, Action::Redo, press(Key::Z, COMMAND_SHIFT)));
         let alt = Modifiers { alt: true, ..Modifiers::NONE };
         keys.set_host([(Action::Undo, vec![KeyboardShortcut::new(alt, Key::U)])]);

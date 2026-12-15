@@ -6610,8 +6610,8 @@ mod tests {
     }
 
     /// Docked, Undo runs from the key the host gave it (SolidCraft's user rebound it to Alt+U) and
-    /// no longer from FieldCraft's own Ctrl+Z; Save, which the host owns, does nothing from its
-    /// key; the host hears which actions FieldCraft follows.
+    /// no longer from FieldCraft's own Ctrl+Z; Save, which the host owns, is left to the host (which
+    /// keeps its key); the host hears which actions FieldCraft follows.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn docked_undo_follows_the_hosts_key() {
@@ -6654,7 +6654,7 @@ mod tests {
             draw(&mut app, vec![]);
         }
         assert!(made(&app), "FieldCraft's own Ctrl+Z no longer undoes");
-        assert!(app.session.path.is_none() && app.dialog.is_none(), "the host's Save key saves nothing here");
+        assert!(app.session.path.is_none() && app.dialog.is_none(), "the host's Save key is the host's: FieldCraft runs nothing");
         draw(&mut app, vec![press(egui::Key::U, egui::Modifiers { alt: true, ..egui::Modifiers::NONE })]);
         draw(&mut app, vec![]);
         assert!(!made(&app), "the host's Alt+U undoes");
