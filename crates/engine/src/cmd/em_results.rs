@@ -27,6 +27,7 @@ pub const SPARAMETERS: CommandSpec = CommandSpec {
     params: r#"{"step": "Sweep"} — a solved driven step's S-matrix per frequency (hertz): S[q][p] (the wave leaving port q when port p is driven, normalised to unit power of each port's mode, reference planes at the ports) as `s` ([re, im]), `db` (20 log₁₀ |S|) and `phase` (degrees), with the ports' numbers and modes. Writing a Touchstone file (`path`, `format`) is not supported yet: the file declares a reference impedance, and these S-parameters are normalised to each port's mode, not to an impedance. `step` is the driven step shown, or the first solved, when empty. Replies {step, stale, ports, modes, points}"#,
     form: Some(super::forms::RESULTS_SPARAMETERS),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result],
     run: sparameters,
 };
@@ -37,6 +38,7 @@ pub const PORT_MODES: CommandSpec = CommandSpec {
     params: r#"{"step": "Sweep"} — a solved driven step's ports: each port's mode, the broad and narrow sides of its rectangle, its cutoff and the next mode's cutoff, and per frequency each mode's propagation constant `beta` ([re, im]: real above cutoff, negative imaginary below) and `guide_wavelength` (2π / Re β, null below cutoff). Replies {step, stale, ports, points}"#,
     form: Some(super::forms::RESULTS_PORT_MODES),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result],
     run: port_modes,
 };
@@ -47,6 +49,7 @@ pub const FAR_FIELD: CommandSpec = CommandSpec {
     params: r#"{"step": "Radiate"} — the far field a driven step's sources gave, as solve.driven computed it with `far_field`: per frequency the `power` out through the Huygens box and per direction `theta` and `phi` (degrees), `e_theta` and `e_phi` (r e^{jkr} E, [re, im], V), `directivity`, `directivity_db` (dBi) and, for one plane wave, the bistatic `cross_section`; `peak` is the direction of largest directivity among those asked for. Refused for a step solved without `far_field`. Replies {step, stale, points}"#,
     form: Some(super::forms::RESULTS_FAR_FIELD),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result],
     run: far_field,
 };

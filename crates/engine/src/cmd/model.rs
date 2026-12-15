@@ -8,8 +8,16 @@ use super::{listed, name};
 use crate::requirement::Requirement;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
-pub const INFO: CommandSpec =
-    CommandSpec { id: "model.info", label: "Model Info", params: "{}", form: Some(&[]), kind: CommandKind::Model, requires: &[], run: info };
+pub const INFO: CommandSpec = CommandSpec {
+    id: "model.info",
+    label: "Model Info",
+    params: "{}",
+    form: Some(&[]),
+    kind: CommandKind::Model,
+    effect: crate::Effect::Reads,
+    requires: &[],
+    run: info,
+};
 
 pub const UNITS: CommandSpec = CommandSpec {
     id: "model.units",
@@ -17,12 +25,21 @@ pub const UNITS: CommandSpec = CommandSpec {
     params: r#"{"system": "mm-t-s-N-MPa|m-kg-s-N-Pa|mm-kg-ms-kN-GPa|mm-g-ms-N-MPa|in-lbf-s-psi|default", "temperature"?: "°C|K|°F" (temperature differences and per-degree units follow it), "overrides": {"energy": "J", "angle": "deg", …}} — the units this model is shown and typed in (bare numbers of later commands are in them); `default` follows the user's setting. Stored values never change: every quantity is stored in SI. `unspecified` (older models) reads as mm-t-s-N-MPa"#,
     form: Some(super::forms::UNITS),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: units,
 };
 
-pub const CHECK: CommandSpec =
-    CommandSpec { id: "model.check", label: "Check Model", params: "{}", form: Some(&[]), kind: CommandKind::Model, requires: &[], run: check };
+pub const CHECK: CommandSpec = CommandSpec {
+    id: "model.check",
+    label: "Check Model",
+    params: "{}",
+    form: Some(&[]),
+    kind: CommandKind::Model,
+    effect: crate::Effect::Works,
+    requires: &[],
+    run: check,
+};
 
 pub const SET_RESOLVE: CommandSpec = CommandSpec {
     id: "model.set.resolve",
@@ -30,6 +47,7 @@ pub const SET_RESOLVE: CommandSpec = CommandSpec {
     params: r#"{"name": "root"} — the set's nodes, elements and element faces on the current mesh (the first 100 of each); fails naming every member that is not on the mesh"#,
     form: Some(super::forms::SET_RESOLVE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Set],
     run: set_resolve,
 };

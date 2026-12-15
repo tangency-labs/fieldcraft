@@ -12,6 +12,7 @@ pub const LIST: CommandSpec = CommandSpec {
     params: r#"{"family"?: "steel|stainless|cast_iron|aluminium|copper|titanium|fluid"} — list the fixed cited catalogue, with properties in display units, temperature curves (cited points, linear between them), conditions and unavailable properties. Read-only. Strengths are informational, never selected plasticity or failure criteria."#,
     form: Some(super::forms::MATERIAL_LIBRARY_LIST),
     kind: CommandKind::Model,
+    effect: crate::Effect::Reads,
     requires: &[],
     run: list,
 };
@@ -22,6 +23,7 @@ pub const ADD: CommandSpec = CommandSpec {
     params: r#"{"entry": "EN10025-S235|EN10025-S275|EN10025-S355|EN10025-S460N|EN10083-C45-QT|EN10083-42CrMo4-QT|ASME-SA106-B|ASME-SA516-70|API5L-X52|API5L-X65|ASME-SA387-11-Cl2|ASME-SA387-22-Cl2|EN10088-14301|EN10088-14401|ASME-SA312-TP304|ASME-SA312-TP316L|EN1561-GJL-250|EN1563-GJS-400-15|AA5083-H111|AA6061-T6|AA6063-T6|AA6082-T6|AA7075-T6|AA2024-T3|Cu-ETP-R240|CuZn37-R350|Ti6Al4V-annealed|air", "name"?: "Steel" (default: entry id), "reference_temperature"?: 20 (default 20 °C; bare numbers in display units, or a value with its unit), "temperature"?: 20 (default 20 °C: where temperature-dependent properties give their constants)} — create an isotropic material (a Newtonian fluid for air) from cited properties, refusing duplicate names. Temperature curves are saved with the material: heat transfer follows its conductivity, specific heat and density curves, a fluid step with heat its viscosity curve; other solvers use the constants taken at `temperature`, with a warning when it lies outside a curve (the end value is taken). The stress-free temperature is your modelling choice. Missing data stays absent; strength data is reported but never applied as plasticity/damage/failure criteria."#,
     form: Some(super::forms::MATERIAL_LIBRARY),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: add,
 };

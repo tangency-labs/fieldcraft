@@ -101,6 +101,7 @@ pub const CLEAR: crate::CommandSpec = crate::CommandSpec {
     params: r#"{"bodies"?: ["Body1/a"]} — removes the meshes of the bodies (their elements and the nodes only they use; sets that listed them are named as `stale_sets`, results solved on them are cleared); without `bodies`, of every body the open design no longer has because its partitions changed since it was meshed (model.check lists them; none: nothing changes). Reports what went as `replaced`"#,
     form: Some(super::forms::CLEAR_MESH),
     kind: crate::CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[crate::requirement::Requirement::Mesh],
     run: clear_meshes,
 };

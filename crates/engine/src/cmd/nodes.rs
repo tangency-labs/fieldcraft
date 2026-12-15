@@ -26,6 +26,7 @@ pub const MERGE: CommandSpec = CommandSpec {
     params: r#"{"tolerance"?: length (default a millionth of the mesh's bounding-box diagonal), "set"?: "Name" (only the set's nodes and those of its elements and faces), "keep"?: "lowest" (default) | "highest"} — equivalences coincident nodes: every node within the distance of another becomes that one (the lowest or highest label of each group survives, keeping its position) in every element, set and geometry tag, and is removed. A merge that would put two nodes of one element together (collapsing it) is left out and listed under `refused`; the rest are made. Reports `merged`, the `pairs` [node, survivor] (the first 1000) and `refused`"#,
     form: Some(super::forms::NODE_MERGE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Mesh],
     run: merge,
 };
@@ -36,6 +37,7 @@ pub const DUPLICATES: CommandSpec = CommandSpec {
     params: r#"{"tolerance"?: length (default a millionth of the mesh's bounding-box diagonal)} — checks the mesh for what was not merged or does not join, changing nothing: `coincident` nodes within the distance of another ([node, other, distance]), `duplicate_elements` (groups on the same nodes), `free_faces` (faces of solid elements no other element shares: the skin), `cracks` (free faces lying on another free face that faces them: parts that touch without sharing nodes, whether their nodes coincide or their meshes do not match; faces a tie joins are not cracks, `counts.tied` counts them) and `free_edges` (edges of the skin and of 2D elements on one facet only: open borders; `counts.shell_free_edges` those on shell elements, a surface mesh's outline and any slot left open in it). Lists hold the first 1000; `counts` has the totals"#,
     form: Some(super::forms::CHECK_DUPLICATES),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Mesh],
     run: check_duplicates,
 };
@@ -46,6 +48,7 @@ pub const RENUMBER: CommandSpec = CommandSpec {
     params: r#"{"what"?: "both" (default) | "nodes" | "elements", "by"?: "compact" (default: in label order) | "bandwidth" (nodes in reverse Cuthill–McKee order, elements by their lowest new node label) | "body" (body by body, by name; within a body in label order), "start"?: 1, "offset"?: n (instead of `by` and `start`: add n to every label)} — gives nodes and elements new labels from `start` up (or shifted by `offset`), every set, geometry tag and step following, so boundary conditions and loads stay on the same entities and decks write the new labels. Refused, changing nothing, when a label would leave 1..=99999999 or a node would take a reference point's label. Reports the counts renumbered, the label ranges and the bandwidth before and after"#,
     form: Some(super::forms::RENUMBER),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Mesh],
     run: renumber,
 };

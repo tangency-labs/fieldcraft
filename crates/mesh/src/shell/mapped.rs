@@ -248,7 +248,7 @@ impl Work<'_> {
         let loops = self.boundary_loops(tris)?;
         let [cycle] = loops.as_slice() else { return None };
         let n = cycle.len();
-        let corners = self.turning(&cycle, cos_corner);
+        let corners = self.turning(cycle, cos_corner);
         let [c0, c1, c2, c3] = corners.as_slice() else { return None };
         let side = |from: usize, to: usize| -> Vec<u32> {
             let len = (to + n - from) % n;
@@ -722,10 +722,10 @@ impl Work<'_> {
                     .collect::<Vec<_>>()
                     .as_slice()
                 {
-                    &[c] => self.curves.get(c as usize).is_some_and(|k| k.closed),
-                    &[a, b] => {
+                    [c] => self.curves.get(*c as usize).is_some_and(|k| k.closed),
+                    [a, b] => {
                         let p = self.pt(v);
-                        leaving(a, p).zip(leaving(b, p)).is_some_and(|(x, y)| dot(x, y) <= -cos_corner)
+                        leaving(*a, p).zip(leaving(*b, p)).is_some_and(|(x, y)| dot(x, y) <= -cos_corner)
                     }
                     _ => false,
                 },

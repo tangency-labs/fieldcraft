@@ -74,6 +74,7 @@ pub const NEW: CommandSpec = CommandSpec {
     params: r#"{} — starts an empty model in place of the current one: no design, mesh, definitions, results or journal; unsaved changes are discarded (the window asks first) and the undo history starts empty"#,
     form: Some(&[]),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: new_model,
 };
@@ -84,6 +85,7 @@ pub const OPEN: CommandSpec = CommandSpec {
     params: r#"{"path": "bracket.fieldcraft"} — opens the model, its mesh and its journal, and opens its design and imported meshes again from their files (one that is missing or changed is listed in `warnings`; the model still opens), shows the saved view it was saved showing (`view`: its name, the camera the hosts aim at, `pending` until its step is solved) and its saved results (`results` lists each step's, `stale` when it was solved from another definition than the model's: kept and shown as stale, with a warning each); unsaved changes of the current model are discarded and the undo history starts empty. A file of an older format is migrated as it is read (`migrated_from` in the reply; what migrating changed in what it means, such as a mesh of the design in a model of metres, leads `warnings`) and nothing is written; a later format is refused. Names the design no longer has (a SolidCraft that names a face otherwise): a face the mesh lies on is found again by where the mesh is, its edges and vertices through their faces, and every definition follows (`renamed`, and a warning each; the model is then changed, to save); what is not found again is listed in `warnings`, to pick again, and in `stale` (as geometry.open's: `mesh_bodies`, `sets`, `seeds` and `references` [{owner, reference, why}]); `mismatched` lists mesh faces that lie on another face of the design than their name's (a name SolidCraft now gives another face)"#,
     form: Some(super::forms::FILE_OPEN),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: open,
 };
@@ -94,6 +96,7 @@ pub const SAVE: CommandSpec = CommandSpec {
     params: r#"{"path"?: "bracket.fieldcraft", "results"?: true, "geometry"?: "refer" | "embed"} — saves to `path`, else to the file the model was opened from or last saved to; written atomically, the previous version kept as `<file>.bak`. The file keeps every solved step's latest result with the definition it was solved from and any imported VTU/PVD frames (`results: false` leaves them out: a smaller file, and one that diffs by its text parts). `"geometry": "embed"` also keeps a copy of the design and imported meshes inside the file (`geometry/<file>`, opened when a referenced file is missing: whoever gets the file gets the geometry too), `"refer"` only the references (the default, unless the model's file embeds them); the reply's `contents` says what the file holds. A file there that is not a model of the current format (one this model was migrated from, a later or damaged one, any other file) is first copied to `<stem>.v<N>.fieldcraft` (`<stem>.backup.<ext>` when it is not a model), never replaced later (`backup` in the reply)"#,
     form: Some(super::forms::FILE_SAVE),
     kind: CommandKind::Session,
+    effect: crate::Effect::WritesFile,
     requires: &[],
     run: save,
 };
@@ -104,6 +107,7 @@ pub const SAVE_AS: CommandSpec = CommandSpec {
     params: r#"{"path": "bracket.fieldcraft", "results"?: true, "geometry"?: "refer" | "embed"} — saves to a new file, which becomes the model's file (`results`, `geometry` and a file there that is not a model of the current format as file.save)"#,
     form: Some(super::forms::FILE_SAVE_AS),
     kind: CommandKind::Session,
+    effect: crate::Effect::WritesFile,
     requires: &[],
     run: save_as,
 };
@@ -114,6 +118,7 @@ pub const RECOVERY_LIST: CommandSpec = CommandSpec {
     params: r#"{"dir"?: "…"} — models autosaved by apps that crashed or closed with unsaved changes, newest first, each with its id, path, saved_at, age (seconds) and node and element counts (default folder: FIELDCRAFT_RECOVERY_DIR, a temporary folder in runs driven by automation, else the per-user data folder)"#,
     form: Some(super::forms::RECOVERY_LIST),
     kind: CommandKind::Session,
+    effect: crate::Effect::Reads,
     requires: &[],
     run: recovery_list,
 };
@@ -124,6 +129,7 @@ pub const RECOVER: CommandSpec = CommandSpec {
     params: r#"{"id": "…", "dir"?: "…"} — opens an autosaved model (an id from file.recovery.list) with its original file path, as unsaved changes; the autosave stays until file.recovery.discard"#,
     form: Some(super::forms::RECOVER),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: recover,
 };
@@ -134,6 +140,7 @@ pub const RECOVERY_DISCARD: CommandSpec = CommandSpec {
     params: r#"{"id": "…"} or {"all": true}; "dir"?: "…" — deletes autosaves of apps that are no longer running"#,
     form: Some(super::forms::RECOVERY_DISCARD),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: recovery_discard,
 };
@@ -144,6 +151,7 @@ pub const SAMPLE: CommandSpec = CommandSpec {
     params: r#"{"name": "cantilever"} — opens a sample model (fieldcraft_engine::sample; the list is in docs/examples.md) in place of the current one, unsaved changes discarded; every sample but `parts` is ready to solve (solve.run)"#,
     form: Some(super::forms::SAMPLE),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: open_sample,
 };

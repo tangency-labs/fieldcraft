@@ -18,6 +18,7 @@ pub const EXPORT: CommandSpec = CommandSpec {
     params: r#"{"path": "named.step"} — writes the current placed CAD bodies to a STEP file before or after meshing. Body and face references in model.set.create sets supply the solid and boundary names; every selected face receives the set name. Other bodies and faces keep their CAD names. Mesh, edge and vertex members do not supply names. A missing body or face or two different set names for the same entity stop the export. An existing CAD file is protected; choose a new STEP file name."#,
     form: Some(super::forms::EXPORT_STEP),
     kind: CommandKind::Session,
+    effect: crate::Effect::WritesFile,
     requires: &[Requirement::Design],
     run: export,
 };

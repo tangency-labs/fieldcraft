@@ -26,6 +26,7 @@ pub const FORCES: CommandSpec = CommandSpec {
     params: r#"{"step": "Flow", "walls": ["walls"], "from": 20.0} — a finite-volume fluid step's force on each wall group (`walls`, default all), from the time `from` (default the end of the start-up ramp, or the first history time when the case no longer builds; `from_rule` says which). Per group: `force` (the last sample, N), `c_d` and `c_l` (mean, rms; c_l also its amplitude (max − min)/2) against ½ρU²LD over the samples from `from`, and `strouhal` (value f·L/U, frequency, periods, window, power) from the lift's strongest line below the Nyquist frequency and the domain's acoustic limit c/(4d), d the mesh's diagonal (`fieldcraft_fv::shedding`), with c_d's statistics over its whole periods (`window`); `power` is the share of the lift's variance in the line; null when the lift does not shed: `shedding` says "none" and `why` gives the reason. Without a force reference the coefficients and the Strouhal number are null and `coefficients` says why. Refuses a result that is not a finite-volume step or is stale"#,
     form: Some(super::forms::FLUID_FORCES),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result, Requirement::FluidFvResult],
     run: forces,
 };

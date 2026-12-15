@@ -41,6 +41,7 @@ pub const UNDO: CommandSpec = CommandSpec {
     params: r#"{"count"?: 1} — takes back the last command that changed the model (or reverts the last `edit.journal.step` edit when at its post-edit state); `count` takes back that many, as far as the history reaches"#,
     form: Some(super::forms::COUNT),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: |s, p| repeat(s, p, Session::undo),
 };
@@ -51,6 +52,7 @@ pub const REDO: CommandSpec = CommandSpec {
     params: r#"{"count"?: 1} — runs the last undone command's change (or undone `edit.journal.step` edit) again; `count` redoes that many, as far as there are undone commands"#,
     form: Some(super::forms::COUNT),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: |s, p| repeat(s, p, Session::redo),
 };
@@ -61,6 +63,7 @@ pub const ROLL: CommandSpec = CommandSpec {
     params: r#"{"to": 0} — rolls the journal marker 1-to-1 to `to` steps within the reachable undo/redo range without triggering edit-level undo/redo"#,
     form: Some(super::forms::ROLL),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: roll_history,
 };
@@ -88,6 +91,7 @@ pub const JOURNAL_STEP: CommandSpec = CommandSpec {
     params: r#"{"index": 0, "params": {...}} — replaces the parameters of journal step `index` (0-based, in the session's input units: display units interactively, or the script header's units inside a script) and atomically replays downstream steps `[index..]`; refused unless the unmodified replay reproduces the session exactly, or when the edit leaves a step that changes nothing. The reply's `warnings` come from the replayed steps (such as a missing file read from its embedded copy)"#,
     form: Some(super::forms::EDIT_JOURNAL_STEP),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: edit_journal_step,
 };

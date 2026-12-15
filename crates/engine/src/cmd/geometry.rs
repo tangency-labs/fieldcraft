@@ -28,6 +28,7 @@ pub const OPEN: CommandSpec = CommandSpec {
     params: r#"{"path": "part.solidcraft", "model"?: "keep"} — opens a SolidCraft design (.sc, .solidcraft, .solvecraft) or imports a CAD file through SolidCraft as a base feature (STEP .step/.stp, IGES .iges/.igs, and FreeCAD .fcstd and Rhino .3dm in native builds: what SolidCraft's format table reads as B-rep) and makes its placed bodies the geometry; a triangle file is refused (geometry.import.mesh imports it as surfaces, never volume-meshed). When `path` is allowed by the session's folder roots, the file is not found on disk, and `path` matches a design copy embedded in the opened model, that embedded copy is opened instead with a warning in `warnings`. `model`: "keep" (default) keeps the mesh and every definition, so opening the same design again after an edit picks up the change and sets follow their persistent face names; "new" starts a new model with the design (no mesh, sets, materials, sections, BCs, loads or steps; the unit system stays; the model is untitled until saved, and undo restores the previous file). The reply's `related` is false when the model (before the open) refers to bodies (mesh tags, set geometry) and the design has none of them, or refers to none but has a mesh or definitions and its design (if any) shares no body with this one, and `stale` lists what no longer resolves: `mesh_bodies` (bodies the mesh is tagged with that the design lacks) `sets` (sets naming a body or face it lacks) and `seeds` (seeds on edges or faces it lacks), and `references` every definition naming a face, edge or vertex of a body the design has but not that entity ({owner, reference, why}). Such a name is first looked for again as file.open does (`renamed`, `mismatched`). `errors` lists the features that failed to rebuild with the `bodies` each may change, `surface_bodies` the bodies that are surfaces (open by design, enclosing no volume: a midsurface model for shell elements, mesh.shell, which tet and hex meshes cannot fill), and `warnings` says each in one line. One undo step"#,
     form: Some(super::forms::OPEN_DESIGN),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: open,
 };
@@ -38,6 +39,7 @@ pub const BODIES: CommandSpec = CommandSpec {
     params: "{} — the open design's bodies: measures, persistent face names (by face index) and edges (persistent name `<face>|<face>`, `~k` when several separate the same faces, and length) and vertices (persistent name `<face>|<face>|<face>` after the faces that meet there, `~k` when several touch the same faces, and point). A body SolidCraft cannot tessellate is listed with its measures and faces, no edges or vertices, and `error` saying why",
     form: Some(&[]),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[], // No design is an answer too: no bodies.
     run: bodies,
 };
@@ -48,6 +50,7 @@ pub const FEATURES: CommandSpec = CommandSpec {
     params: r#"{"body"?: "Base" (default: every body)} — the features of the SolidCraft timeline that built each body of the open design, in order (read-only): each feature's `id` (`F<id>` in persistent names), `name`, `type` (extrude, box, cylinder, hole, shell, fillet, combine, pattern, mirror, split, …), `operation` (new_body, join, cut, intersect), `values` (its numeric inputs evaluated: lengths in the display units, radians, counts), `placement` (a primitive's corner, base or centre), `direction` (an extrude's along the sketch normal, a cylinder's axis, a hole's drilling direction), `two_sided`, `sketch` (plane origin, axes and normal, and the profiles used: lines, arcs and circles in sketch coordinates, holes, curve ids), `transforms` (pattern and mirror copies, 4×4 row-major), `targets` and `tools`, the stored `definition`, the persistent `faces` and `edges` of the body it made, and `error` when it failed to rebuild. A partition cell is described by the body it was cut from"#,
     form: Some(super::forms::FEATURES),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Design],
     run: features,
 };
@@ -58,6 +61,7 @@ pub const CENTRE: CommandSpec = CommandSpec {
     params: r#"{"geometry": [{"body": "Body1", "face": "F3:hole"} | {"body", "edge"} | {"body", "vertex"}], "nodes": [labels]} — the point a reference point or datum point goes at for what is picked: a vertex's point; the mean of nodes; the centre of a hole (cylindrical faces on one axis, or circular edges on one circle: the axis point at their mid-depth, the circle's centre); otherwise the area centroid of the faces and the length centroid of the edges. Replies `point` and `from` (`vertex`, `nodes`, `circle`, `centroid`)"#,
     form: Some(super::forms::CENTRE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: centre,
 };
@@ -68,6 +72,7 @@ pub const CHECK: CommandSpec = CommandSpec {
     params: r#"{"body"?: "Body1" (default: every body of the open design), "size"?: length (the target element size; default a twentieth of the smallest checked body's bounding-box diagonal), "short_edge": 0.3, "small_face": 0.1, "sliver": 0.3, "gap": 0.3 (fractions of the size, 0..=10), "parallel_angle": 10 (degrees, 0..=60)} — before meshing, finds what is small against the size (read-only): `short_edge` edges shorter than short_edge × size, `small_face` faces with area below small_face × size², `sliver_face` faces narrower (2 × area / perimeter) than sliver × size, and `near_faces` pairs of faces within parallel_angle of parallel that are closer than gap × size without touching (a gap between bodies or cells, an overlap, or a wall thinner than the gap; faces within twice the tessellation tolerance touch). Replies `size`, `counts` per kind, `summary`, and `findings` (by kind, worst first, at most 1000; `truncated` says when more were found), each with `kind`, `body`, `edge`, `faces` (persistent names; near faces: the second on `other_body`), `value` (a length; an area for `small_face`), `limit` and `at` (a point on it). `mark` (default true): the viewport and pictures mark the findings in the marker colour (their faces, short edges as lines, and a dot at each `at`) until the design changes or a check with `mark: false` or nothing found"#,
     form: Some(super::forms::GEOMETRY_CHECK),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Design],
     run: check,
 };
@@ -78,6 +83,7 @@ pub const TESSELLATE: CommandSpec = CommandSpec {
     params: r#"{"body": "Body1", "tolerance"?: 0.05 (default 1e-3 of the body's bounding-box diagonal)} — triangulates the body's boundary within the chordal tolerance; reports triangles per face"#,
     form: Some(super::forms::TESSELLATE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Design],
     run: tessellate,
 };
@@ -88,6 +94,7 @@ pub const IMPORT_MESH: CommandSpec = CommandSpec {
     params: r#"{"path": "part.stl", "unit"?: "in"} — adds a triangle file as surfaces, for display, reference and fluid obstacles (they are never volume-meshed: mesh the CAD file instead): each build item of a 3MF package, whose triangles keep their B-rep face tags (docs/formats/tagged-mesh.md), or each mesh of an STL, OBJ, PLY or glTF file (one face each). When `path` is allowed by the session's folder roots, the file is not found on disk, and `path` matches a mesh copy embedded in the opened model, that embedded copy is opened instead with a warning in `warnings`. `unit` (a length unit of the form's list: micrometres, millimetres, centimetres, metres, inches or feet, by symbol such as µm, in or m; default millimetres) is the unit of a file that states none (STL, OBJ, PLY, a 3MF without one) and is kept with the model, so opening it again reads the file alike; a 3MF that states its unit, and glTF (metres by its specification), are read in their own, and a `unit` for them is an error. An STL is binary of exactly 84 + 50·n bytes for its header's n triangles, or ASCII; every coordinate must be a finite number. Replies the `surfaces` added, the `unit` read in and the bounding box's `size` in the display units (what shows a wrong unit), and passes on what the reader said that left nothing out; a reader that left geometry out (an OBJ line, a PLY face, a glTF part or placement past its caps) refuses the file"#,
     form: Some(super::forms::IMPORT_MESH),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: import_mesh,
 };

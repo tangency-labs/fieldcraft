@@ -54,8 +54,8 @@ enum Grant {
     None,
     /// Granted anywhere.
     Anywhere,
-    /// Granted inside this resolved folder.
-    Within(PathBuf),
+    /// Granted inside any of these resolved folders.
+    Within(Vec<PathBuf>),
 }
 
 /// `path` as a user reads it, without the Windows verbatim prefix [`std::fs::canonicalize`] adds
@@ -93,14 +93,21 @@ impl Roots {
     /// Each root must be an existing folder; it is resolved (links followed) once, here.
     pub fn new(read: Option<&Path>, write: Option<&Path>) -> Result<Roots> {
         let grant = |p: Option<&Path>, access: Access| -> Result<Grant> {
-            Ok(p.map(|p| resolve_root(p, access)).transpose()?.map_or(Grant::None, Grant::Within))
+            Ok(p.map(|p| resolve_root(p, access)).transpose()?.map_or(Grant::None, |root| Grant::Within(vec![root])))
         };
         Ok(Roots { confined: Some([grant(read, Access::Read)?, grant(write, Access::Write)?]) })
     }
 
     /// Reads anywhere, writes only inside `write` (an existing folder, resolved here).
     pub fn writes_within(write: &Path) -> Result<Roots> {
-        Ok(Roots { confined: Some([Grant::Anywhere, Grant::Within(resolve_root(write, Access::Write)?)]) })
+        Ok(Roots { confined: Some([Grant::Anywhere, Grant::Within(vec![resolve_root(write, Access::Write)?])]) })
+    }
+
+    /// Reads and writes only inside `folders` (each an existing folder, resolved here): a docking
+    /// host's roots for one call. No folder grants no access.
+    pub fn within(folders: &[PathBuf]) -> Result<Roots> {
+        let resolved = |access| folders.iter().map(|f| resolve_root(f, access)).collect::<Result<Vec<_>>>().map(Grant::Within);
+        Ok(Roots { confined: Some([resolved(Access::Read)?, resolved(Access::Write)?]) })
     }
 
     /// Whether any access is confined.
@@ -108,10 +115,13 @@ impl Roots {
         self.confined.is_some()
     }
 
-    /// The root of `access`, when confined to one.
+    /// The root of `access`, when confined to one folder.
     pub fn root(&self, access: Access) -> Option<&Path> {
         match self.confined.as_ref()?.get(access as usize)? {
-            Grant::Within(root) => Some(root),
+            Grant::Within(roots) => match roots.as_slice() {
+                [root] => Some(root),
+                _ => None,
+            },
             Grant::None | Grant::Anywhere => None,
         }
     }
@@ -124,14 +134,20 @@ impl Roots {
         let shown = path.display();
         let root = match roots.get(access as usize) {
             Some(Grant::Anywhere) => return Ok(path.to_path_buf()),
-            Some(Grant::Within(root)) => root,
+            Some(Grant::Within(roots)) => roots,
             Some(Grant::None) | None => {
                 return Err(Error::Refused(format!("automation filesystem access is not granted: {} authority is absent: {shown}", access.name())));
             }
         };
         let resolved = resolve(path).map_err(|why| Error::Refused(format!("automation path rejected: {why}: {shown}")))?;
-        if !resolved.starts_with(root) {
-            return Err(Error::Refused(format!("automation path rejected: outside the {} root {}: {shown}", access.name(), root.display())));
+        if !root.iter().any(|root| resolved.starts_with(root)) {
+            let shown_roots: Vec<String> = root.iter().map(|r| r.display().to_string()).collect();
+            let noun = if root.len() == 1 { "root" } else { "roots" };
+            return Err(Error::Refused(format!(
+                "automation path rejected: outside the {} {noun} {}: {shown}",
+                access.name(),
+                shown_roots.join(", ")
+            )));
         }
         Ok(resolved)
     }
@@ -271,6 +287,25 @@ mod tests {
         assert_eq!(r.check(&d.0.join("x.inp"), Access::Write).unwrap(), d.0.join("x.inp"));
         assert_eq!(r.root(Access::Write), Some(d.0.as_path()));
         assert_eq!(r.root(Access::Read), None);
+    }
+
+    /// Within several folders, reads and writes go in any of them and nowhere else.
+    #[test]
+    fn within_keeps_to_any_of_its_folders() {
+        let d = Dir::new("within");
+        let (a, b, c) = (d.0.join("a"), d.0.join("b"), d.0.join("c"));
+        for folder in [&a, &b, &c] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let r = Roots::within(&[a.clone(), b.clone()]).unwrap();
+        for access in [Access::Read, Access::Write] {
+            assert!(r.check(&a.join("x"), access).is_ok());
+            assert!(r.check(&b.join("x"), access).is_ok());
+            let e = r.check(&c.join("x"), access).unwrap_err().to_string();
+            assert!(e.contains("roots"), "{e}");
+        }
+        assert!(Roots::within(&[d.0.join("missing")]).is_err());
+        assert!(Roots::within(&[]).unwrap().check(&a.join("x"), Access::Read).is_err(), "no folder grants nothing");
     }
 
     #[cfg(unix)]

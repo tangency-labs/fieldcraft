@@ -19,6 +19,7 @@ pub const SETTINGS: CommandSpec = CommandSpec {
     params: r#"{} — the 3D mouse (SpaceMouse) settings in effect: enabled, full_scale (raw counts of a firm push), speed, dead_zone, curve, gain / invert / muted per channel (pan_x, pan_y, zoom, rot_x, rot_y, rot_z), lock, dominant, dominance_threshold, mapping, smoothing and buttons (the choices made per button number, {"1": "fit"}); view.spacemouse.set and view.spacemouse.button.set change them"#,
     form: Some(&[]),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: settings,
 };
@@ -29,6 +30,7 @@ pub const SET: CommandSpec = CommandSpec {
     params: r#"{"enabled"?: true, "full_scale"?: 350, "speed"?: 1, "dead_zone"?: 0.05, "curve"?: 0.4, "gain"?: {"pan_x"?: 1, "pan_y"?: 1, "zoom"?: 1, "rot_x"?: 1, "rot_y"?: 1, "rot_z"?: 1}, "invert"?: {"zoom"?: true, …}, "muted"?: {"rot_z"?: true, …}, "lock"?: "none" | "rotation_only" | "pan_only", "dominant"?: "off" | "soft" | "strongest", "dominance_threshold"?: 0.5, "mapping"?: "physical" | "tilt_turns", "smoothing"?: {"enabled"?: true, "min_cutoff_hz"?: 2, "beta"?: 4, "derivative_cutoff_hz"?: 1}, "reset"?: true} — changes the 3D mouse settings: only the fields given (`reset` first puts every setting back to its default). Everything is checked before anything changes. They are the user's preferences, not the model's: the desktop app keeps them and applies them to the device at once (`enabled: false` closes the device). Replies with the settings now in effect"#,
     form: Some(super::forms::SPACEMOUSE_SET),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: set,
 };
@@ -39,6 +41,7 @@ pub const BUTTON_SET: CommandSpec = CommandSpec {
     params: r#"{"button"?: 1, "action"?: "default" | "none" | "menu" | "fit" | "view_front" | "view_back" | "view_top" | "view_bottom" | "view_left" | "view_right" | "view_iso" | "rotation_lock" | "pan_lock", "reset"?: true} — what pressing a 3D mouse button does: `button` (1 to 32, as the device numbers it) with its `action`, `default` going back to what the device does by default; `reset` first puts every button back to its default; with neither, nothing changes. A choice is kept for that button number on any device. Everything is checked before anything changes; the desktop app applies it at once (the menu action opens the 3D mouse menu in the window when the button is pressed, never from a command). Replies with the settings now in effect, `buttons` holding the choices"#,
     form: Some(super::forms::SPACEMOUSE_BUTTON_SET),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: button_set,
 };

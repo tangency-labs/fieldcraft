@@ -26,6 +26,7 @@ pub const SAVE: CommandSpec = CommandSpec {
     params: r#"{"name": "Airflow clip", "view": "Cutaway", "step"?: "Flow", "frames"?: "all" | [from, to], "fps"?: 12, "hold"?: {"each": 2, "last": 16}, "size"?: [1280, 720], "caption"?: "AIO radiator · fan air", "legend"?: true, "time_label"?: true, "format"?: "png-sequence"} — keeps how a saved view becomes a clip, saved with the model (a render of that name is replaced): the step whose frames it plays (the view's by default), which frames (from 0, inclusive), the frame rate, how many clip frames each picture and the last one show, the picture size in pixels (the caption bar adds its height under it), a caption, the contour legend and the frame's time under the picture; `format` is png-sequence, numbered PNG pictures with the ffmpeg command line that encodes them (FieldCraft bundles no video encoder). View state, outside the definition"#,
     form: Some(super::forms::RENDER_SAVE),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: save,
 };
@@ -36,6 +37,7 @@ pub const DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "Airflow clip"} — deletes a saved render"#,
     form: Some(super::forms::RENDER_NAME),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: delete,
 };
@@ -46,6 +48,7 @@ pub const EXPORT: CommandSpec = CommandSpec {
     params: r#"{"render": "Airflow clip", "path": "clip.mp4"} — draws a saved render offscreen, picture by picture: its view's camera and results display at each frame, with the caption, the legend and the time under it, and writes them as numbered PNG pictures beside `path` (`clip_00000.png`, `clip_00001.png`, …; each picture repeated for its hold, so the sequence plays at the render's frame rate). FieldCraft bundles no video encoder: the reply's `ffmpeg` is the command line that encodes the sequence as `path` (an .mp4 or .gif; `<stem>.mp4` otherwise). The session's own display and camera are left as they were. Replies {render, pictures, files, first, size, fps, renderer, ffmpeg}"#,
     form: Some(super::forms::EXPORT_ANIMATION),
     kind: CommandKind::Session,
+    effect: crate::Effect::WritesFile,
     requires: &[Requirement::Result],
     run: export,
 };

@@ -49,6 +49,7 @@ pub const RIGID_WALL: CommandSpec = CommandSpec {
     params: r#"{"step": "Impact" (an explicit dynamics step; default: the model's only one), "set": "front" (the nodes the wall stops), "point": [x, y, z] (on the wall), "normal": [nx, ny, nz] (toward the side the nodes stay on), "friction": {"static": 0.3, "kinetic": 0.2, "decay": 10} (Coulomb; default frictionless)} — a fixed rigid plane the set's nodes cannot pass, added to the step's rigid walls (the same list as model.step.create's `rigid_walls`). Replies the step and the wall's index in it"#,
     form: Some(super::forms::RIGID_WALL),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Step, Requirement::Set],
     run: rigid_wall,
 };
@@ -59,6 +60,7 @@ pub const RIGID_WALL_DELETE: CommandSpec = CommandSpec {
     params: r#"{"step": "Impact", "index": 0} — removes a rigid wall from an explicit dynamics step (its index in the step's `rigid_walls`, from 0)"#,
     form: Some(super::forms::RIGID_WALL_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Step],
     run: rigid_wall_delete,
 };
@@ -69,6 +71,7 @@ pub const RIGID_WALL_EDIT: CommandSpec = CommandSpec {
     params: r#"{"step": "Impact" (default: the model's only explicit dynamics step), "index": 0 (the wall's place in the step's `rigid_walls`, from 0), "set"?: "front", "point"?: [x, y, z], "normal"?: [nx, ny, nz], "friction"?: {"static": 0.3, "kinetic": 0.2, "decay": 10} | null (frictionless)} — changes a rigid wall of an explicit dynamics step: the parameters given replace the wall's, the rest stay (see interaction.rigid_wall)"#,
     form: Some(super::forms::RIGID_WALL_EDIT),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Step],
     run: rigid_wall_edit,
 };
@@ -175,6 +178,7 @@ pub const PAIR: CommandSpec = CommandSpec {
     ),
     form: Some(super::forms::CONTACT_PAIR),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Set],
     run: |s: &mut Session, p: &Value| {
         let n = name(p)?;
@@ -194,6 +198,7 @@ pub const GENERAL: CommandSpec = CommandSpec {
     ),
     form: Some(super::forms::CONTACT_GENERAL),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: |s: &mut Session, p: &Value| {
         let n = name(p)?;
@@ -212,6 +217,7 @@ pub const EDIT: CommandSpec = CommandSpec {
     params: r#"{"name": "impact", "surfaces": {"type": "pair", "main": "plate", "secondary": "ball"} | {"type": "general", "surface": "skin" (optional)}, "friction": {…}, "penalty_scale": 1, "initial_penetration": "adjust|refuse"} — replaces the contact of that name (the model's form; see interaction.contact.pair)"#,
     form: Some(super::forms::CONTACT_EDIT),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Contact],
     run: |s: &mut Session, p: &Value| {
         let n = name(p)?;
@@ -229,6 +235,7 @@ pub const DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "impact"}"#,
     form: Some(super::forms::CONTACT_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Contact],
     run: |s: &mut Session, p: &Value| {
         s.model.remove_contact(name(p)?)?;
@@ -251,6 +258,7 @@ pub const TIE: CommandSpec = CommandSpec {
     params: r#"{"name": "glue", "main": "plate" (a set of element faces), "secondary": "rib" (another), "position_tolerance": 0.1 (optional: how far a secondary node may lie from the main surface and still be tied; default half the main element's thickness)} — bonds the secondary surface to the main one across non-matching meshes: each secondary node follows the main surface under it (dual mortar constraints in the implicit analyses; a constant stress crosses the tie exactly); fails if the name is taken"#,
     form: Some(super::forms::TIE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Set],
     run: |s: &mut Session, p: &Value| {
         let n = name(p)?;
@@ -265,6 +273,7 @@ pub const TIE_EDIT: CommandSpec = CommandSpec {
     params: r#"{"name": "glue", "main": "plate", "secondary": "rib", "position_tolerance": 0.1} — replaces the tie of that name (see interaction.tie)"#,
     form: Some(super::forms::TIE_EDIT),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Tie],
     run: |s: &mut Session, p: &Value| {
         let n = name(p)?;
@@ -279,6 +288,7 @@ pub const TIE_DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "glue"}"#,
     form: Some(super::forms::TIE_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Tie],
     run: |s: &mut Session, p: &Value| {
         s.model.remove_tie(name(p)?)?;
@@ -302,6 +312,7 @@ pub const BOND: CommandSpec = CommandSpec {
     params: r#"{"name": "press_fit", "first": "shaft_seat" (a set of faces of one body of the design), "second": "hub_bore" (a set of faces of another body), "grip": "bonded" | "sliding" (default bonded: the faces share every component of their displacement, as if glued; sliding: only the component across the faces, so the bodies slide on each other without friction and neither part nor press in), "tolerance": 0.01 (optional: how far apart the faces may be and still count as touching, at most the smallest cell of either body; default twice the larger chordal tolerance of the two bodies' triangulations)} — holds two bodies to each other where those faces lie on each other, in the grid solve of several bodies (solve.static.grid); the mesh solvers and the decks refuse a model with a bond (a tie joins meshes); fails if the name is taken"#,
     form: Some(super::forms::BOND),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Set],
     run: |s: &mut Session, p: &Value| {
         let n = name(p)?;
@@ -316,6 +327,7 @@ pub const BOND_EDIT: CommandSpec = CommandSpec {
     params: r#"{"name": "press_fit", "first": "shaft_seat", "second": "hub_bore", "grip": "sliding", "tolerance": 0.01} — replaces the bond of that name (see interaction.bond)"#,
     form: Some(super::forms::BOND_EDIT),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Bond],
     run: |s: &mut Session, p: &Value| {
         let n = name(p)?;
@@ -330,6 +342,7 @@ pub const BOND_DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "press_fit"}"#,
     form: Some(super::forms::BOND_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Bond],
     run: |s: &mut Session, p: &Value| {
         s.model.remove_bond(name(p)?)?;
@@ -346,6 +359,7 @@ pub const FIND: CommandSpec = CommandSpec {
     ),
     form: Some(super::forms::CONTACT_FIND),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Mesh],
     run: find,
 };

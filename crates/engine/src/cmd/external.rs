@@ -18,6 +18,7 @@ pub const IMPORT: CommandSpec = CommandSpec {
     params: r#"{"path":"solution.vtu" | "solution.pvtu" | "series.pvd","unit"?:"m"} — replace the imported results with a visualization grid or time series. VTU carries no units. Set the length unit of coordinates and displacement vectors (default: meters). The editable model and its solved steps are kept. Saving the project embeds the imported frames by default."#,
     form: Some(super::forms::IMPORT_VTU),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: import,
 };
@@ -28,6 +29,7 @@ pub const VIEW: CommandSpec = CommandSpec {
     params: r#"{"frame"?:0,"association"?:"point"|"cell","field"?:"temperature","component"?:"value"|"magnitude"|"x"|"y"|"z","displacement"?:"u","scale"?:1,"show"?:true} — select an imported frame, contour or point displacement. An empty field or displacement name clears that selection. Returns the selected frame's time and available arrays."#,
     form: Some(super::forms::EXTERNAL_VIEW),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::ExternalResults],
     run: view,
 };

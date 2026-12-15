@@ -14,6 +14,7 @@ pub const LIST: CommandSpec = CommandSpec {
     params: r#"{"component"?: "Block", "visible_only"?: false, "include_suppressed"?: true} — list part and sub-assembly instances placed from the open design's SolidCraft occurrences or STEP assembly, with each instance's unique `id`, `occurrence_path`, `name`, hierarchical `path`, `component`, `parent`, rigid `transform` (4×4 row-major, translations in the display length unit), `origin`, local `axes`, mapped `bodies`, and `visible`/`suppressed` state"#,
     form: Some(super::forms::ASSEMBLY_INSTANCE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: list,
 };
@@ -24,6 +25,7 @@ pub const SET: CommandSpec = CommandSpec {
     params: r#"{"name": "LeftBlock", "instance"?: "Block:1", "component"?: "Block", "include_children"?: true, "include_hidden"?: false} — create a named geometry set holding the active bodies of one instance (`instance`, by id, hierarchical path or unique display name; `include_children` includes descendant instances of a sub-assembly) or every active instance of a `component`. Hidden instances are left out unless `include_hidden` is true"#,
     form: Some(super::forms::ASSEMBLY_INSTANCE_SET),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: create_set,
 };
@@ -34,6 +36,7 @@ pub const RENAME: CommandSpec = CommandSpec {
     params: r#"{"instance"?: "Jaw:2", "component"?: "Jaw", "to": "Left jaw"} — give exactly one of `instance` (by id, hierarchical path or unique display name) or `component`. An instance's display name (and the hierarchical `path` of it and its descendants) becomes `to`; its id never changes, so sets made from it keep working. A component is renamed on every instance placed from it. `to` is refused when empty, too long, holding a control character (or `/` for an instance), or already used by another instance (or component)"#,
     form: Some(super::forms::ASSEMBLY_INSTANCE_RENAME),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: rename,
 };

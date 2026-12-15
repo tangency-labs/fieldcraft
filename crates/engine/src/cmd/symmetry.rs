@@ -23,6 +23,7 @@ pub const SYMMETRY: CommandSpec = CommandSpec {
     params: r#"{"name": "Sym", "datum": "Mid" (a datum plane, any orientation), "set"?: "cut" (default: a new set of the same name holding every face of the open design's bodies on the plane, e.g. a partition's cut faces), "bodies"?: ["Part/a"] (only their faces)} — a symmetry boundary condition on the plane: zero displacement normal to it and zero rotation about the axes in it, so half a symmetric part (loaded symmetrically, with half the load) is solved as a half. Add it to the steps (model.step.activate). Reports the plane as "x", "y", "z" or its unit normal"#,
     form: Some(super::forms::SYMMETRY),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::DatumPlane],
     run: symmetry,
 };

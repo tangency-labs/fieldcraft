@@ -23,6 +23,7 @@ pub const STITCH: CommandSpec = CommandSpec {
     params: r#"{"name": "Gaps", "surface": "Mesh1" (an imported surface, by name), "tolerance": 0.05 (a length)} — closes the gaps of an imported surface under the tolerance, so it is watertight (as a fluid obstacle needs; mesh.surface.check confirms it): points on open edges closer than it become one point (triangles that collapse go), and a point on an open edge within it of the inside of another open edge splits that edge's triangle (a T-junction). Edges that are not open are never touched, so a closed surface is unchanged; triangles keep their face tags. Kept in the model and applied again, in order, whenever the surface is imported or the model opened (the file is not changed). Replies the open edges before and after (`open_before`, `open_after`: 0 means closed), the points `merged`, the triangles `split` and `removed`; a mesh of the surface (one a model saved before volume meshing needed a B-rep may hold) goes (`replaced`). A surface the session lacks is an error. One undo step"#,
     form: Some(super::forms::STITCH),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Geometry],
     run: stitch,
 };
@@ -33,6 +34,7 @@ pub const STITCH_DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "Gaps"} — removes a stitch: the surface is stitched again by the ones left (as read when none); a mesh of the surface (from a model saved before volume meshing needed a B-rep) goes (`replaced`)"#,
     form: Some(super::forms::STITCH_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Stitch],
     run: delete,
 };

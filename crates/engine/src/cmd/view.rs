@@ -22,6 +22,7 @@ pub const HIDE: CommandSpec = CommandSpec {
     ),
     form: Some(super::forms::VIEW_ITEMS),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: |s, p| change(s, p, Change::Hide),
 };
@@ -35,6 +36,7 @@ pub const SHOW: CommandSpec = CommandSpec {
     ),
     form: Some(super::forms::VIEW_ITEMS),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: |s, p| change(s, p, Change::Show),
 };
@@ -48,6 +50,7 @@ pub const ISOLATE: CommandSpec = CommandSpec {
     ),
     form: Some(super::forms::VIEW_ITEMS),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: |s, p| change(s, p, Change::Isolate),
 };
@@ -58,6 +61,7 @@ pub const SHOW_ALL: CommandSpec = CommandSpec {
     params: "{}",
     form: Some(&[]),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: |s, _| {
         s.view.hidden.clear();
@@ -78,6 +82,7 @@ pub const SECTION: CommandSpec = CommandSpec {
     ),
     form: Some(super::forms::VIEW_SECTION),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: section,
 };
@@ -88,6 +93,7 @@ pub const STYLE: CommandSpec = CommandSpec {
     params: r#"{"style": "shaded_edges" | "shaded" | "wireframe"} — how pictures (MCP screenshots, view.image.save headless, fieldcraft-cli snapshot) draw the model: shaded with element edges (the default), shaded without them, or element edges only. View state: not saved, no edit"#,
     form: Some(super::forms::VIEW_STYLE),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: |s, p| {
         let style: crate::view::Style = super::req(p, "style")?;

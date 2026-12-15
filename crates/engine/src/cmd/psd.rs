@@ -17,6 +17,7 @@ pub const PSD: CommandSpec = CommandSpec {
     params: r#"{"step": "Modes", "direction": [1, 0, 0], "damping": 0.02, "psd": [[1.0, 1.0], [100.0, 1.0]], "interpolation": "log_log", "max_modes": 10, "nodes": [2], "max_result_values": 50000000} — computes 1σ and 3σ RMS relative displacement and von Mises stress of a solved frequency step under a one-sided base-acceleration PSD by modal superposition with cross-modal correlation (Miles 1954; Crandall & Mark 1963; Segalman et al. 2000). `direction` is the base-excitation vector (normalized); `damping` is the uniform critical damping ratio ζ ∈ (0, 1) (or `modal_damping` array per mode); `psd` is ascending `[frequency, spectral_density]` pairs in the session's display units or with explicit units (e.g. `"0.04 G²/Hz"`); `interpolation` is `"log_log"` (default) or `"linear"`; optional `nodes` returns per-node 1σ/3σ displacements and stresses (a shell node reports the surface, top or bottom, with the larger RMS von Mises stress; a model with beam elements is refused); `max_result_values` caps the modal stresses held (modes × surfaces × nodes × 6). A query: not journalled"#,
     form: Some(super::forms::SOLVE_PSD),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result],
     run: run_psd,
 };

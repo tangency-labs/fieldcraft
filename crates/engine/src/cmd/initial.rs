@@ -28,6 +28,7 @@ pub const MAP: CommandSpec = CommandSpec {
     params: r#"{"name": "Residual", "quantity": "temperature" | "stress", "step": "Cool", "file": "moulding.fieldcraft", "frame": 12, "set": "part", "tolerance": 0.5} — interpolates step `step`'s nodal temperature (a heat transfer step's frame, the last when `frame` is left out, or a coupled temperature–displacement step's) or nodal stress (a static step's) from the model in `file` (its saved results, solved from its current definition; this model's when `file` is left out) onto this model's nodes (those of `set`, or every node of a solid element), by the shape functions of the source element holding each node: the temperature static steps measure thermal strain from, or the residual stress they start from. Nodes outside the source mesh by at most `tolerance` (a length; a quarter of the source's mean element size by default) take the value at the closest point; nodes farther out get none. Replaces a field of that name. Replies with the counts mapped `inside` and `nearby`, `unmapped`, and the largest distance"#,
     form: Some(super::forms::INITIAL_FIELD_MAP),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Mesh],
     run: map,
 };
@@ -38,6 +39,7 @@ pub const DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "Residual"} — removes the initial field"#,
     form: Some(super::forms::INITIAL_FIELD_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: |s: &mut Session, p: &Value| {
         s.model.remove_initial_field(name(p)?)?;

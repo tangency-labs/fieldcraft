@@ -34,6 +34,7 @@ pub const STATUS: CommandSpec = CommandSpec {
     params: r#"{} — whether the 3Dconnexion driver (3DxWare, Windows) is installed and whether its profile for FieldCraft leaves the 3D mouse buttons to FieldCraft. Replies `status`: "not_installed" (no 3DxWare Cfg folder, or not Windows), "no_profile" (the driver runs its default Menu and Fit on the buttons FieldCraft also reads), "profile_leaves_buttons_to_fieldcraft" (fieldcraft.xml disables them) or "profile_other" (a fieldcraft.xml exists that is not ours or does not disable them), with `installed`, `supported` and, when the driver is there, the profile's `path`. Reads only; a query, not journalled"#,
     form: Some(&[]),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: status,
 };

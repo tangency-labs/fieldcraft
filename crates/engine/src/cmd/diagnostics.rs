@@ -16,6 +16,7 @@ pub const CRASH_REPORTS: CommandSpec = CommandSpec {
     params: r#"{"limit"?: 20, "dir"?: "…"} — local crash reports and ordinary solver diagnostics, newest first: id, kind (command_panic, recovered_panic, panic, unclean_exit, solver_error), time, message, command, count, version, path and whether it can be replayed (default folder: FIELDCRAFT_CRASH_DIR, a temporary folder in runs driven by automation, else the per-user data folder). Solver diagnostics contain no copied model or replay and do not announce an application crash"#,
     form: Some(super::forms::CRASH_REPORTS),
     kind: CommandKind::Session,
+    effect: crate::Effect::Reads,
     requires: &[],
     run: crash_reports,
 };
@@ -26,6 +27,7 @@ pub const CRASH_REPORT: CommandSpec = CommandSpec {
     params: r#"{"id": "20261014-101500-…", "dir"?: "…"} — one local report: a crash's backtrace, command, recent commands and attachment paths, or a solver diagnostic's error, command parameters, model size, observed progress and backend context; unavailable fields remain null"#,
     form: Some(super::forms::CRASH_REPORT),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: crash_report,
 };
@@ -36,6 +38,7 @@ pub const CRASH_REPORTS_DELETE: CommandSpec = CommandSpec {
     params: r#"{"id": "20261014-101500-…"} or {"all": true}; "dir"?: "…" — deletes one crash report, or all of them, from this computer: how many were deleted"#,
     form: Some(super::forms::CRASH_REPORTS_DELETE),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: crash_reports_delete,
 };
@@ -46,6 +49,7 @@ pub const BUG_REPORT: CommandSpec = CommandSpec {
     params: r#"{"title"?: "…", "observed"?: "what happened", "crash"?: "<crash report id>", "share_session"?: false, "include_model"?: false} — drafts a GitHub bug report: the issue link (the bug form filled with the version, the OS, what happened and, for a crash, where), and the files to attach. Only with share_session does it carry the model's commands, and only with include_model as well the model file. Nothing is sent: the desktop app's Help › Report a Bug shows the draft and opens the link when the user asks"#,
     form: Some(super::forms::BUG_REPORT),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: bug_report_draft,
 };
@@ -56,6 +60,7 @@ pub const CRASH_TEST: CommandSpec = CommandSpec {
     params: r#"{"mode": "panic|recovered|abort"} — crashes on purpose to check that crash reports work (only with FIELDCRAFT_CRASH_TEST=1): panic, an internal error in this command; recovered, one caught inside it; abort, the app ends at once (reported at its next start)"#,
     form: Some(super::forms::CRASH_TEST),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: crash_test,
 };

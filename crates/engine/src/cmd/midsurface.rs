@@ -23,6 +23,7 @@ pub const MIDSURFACE: CommandSpec = CommandSpec {
     params: r#"{"name": "Mid", "body": "Bracket" (a solid), "max_thickness"?: 4 (a length: the thickest wall looked for; default: what takes in every clear wall of the body), "walls"?: [{"a": "F1:+z", "b": "F1:-z"}] (the walls to build, each by its two faces; default: every wall that is clear), "review"?: false (true: the walls that need a decision too)} — turns a thin-walled solid into surfaces for shell meshes: one halfway through each wall, extended or trimmed to meet where walls join, as the surface body `<body>/<name>`. It takes the solid's place in the design (and that of the cells partitions cut the solid into), so mesh.shell, and any command on every body, gets the shells and not the solid too. The walls are flat (parallel or drafted) or cylindrical pairs of faces; geometry.midsurface.propose lists them and says which need a decision. Holes through a wall are kept: take small ones out first with geometry.defeature (one it can only take out virtually stays). Each face is named `mid:<a>&<b>` after its wall's faces (its pieces `…#0`, `…#1`). Kept in the model by persistent face names and built again whenever the design is opened; a wall that is gone, or thicker than `max_thickness`, is listed with the design's errors and the solid stays. The same name again replaces it. The body's mesh goes (`replaced`); sets naming the solid are `stale_sets`; face merges and splits on the solid wait until it is back, and those on the surface body apply (partitions do not cut it: geometry.face.split splits its faces). Replies `body`, `solid`, `area`, `sheets` ([{a, b, faces, place (where it lies on the surface body: bottom, top, side or end; null when curved), thickness, thinnest, thickest, draft in degrees, filled_over (the area of openings that do not go straight through that it is filled over)}]), `thicknesses` ([{thickness, geometry}]: the faces of each thickness as model.set.create takes them, one set and shell section each; a drafted wall's is its mean), `uncovered` (the solid's faces no surface stands for: [{face, reason, gap}], as the proposal lists them, or wall_not_chosen, or rim of a wall not built) and `warnings`. One undo step; geometry.midsurface.delete brings the solid back"#,
     form: Some(super::forms::MIDSURFACE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Design],
     run: midsurface,
 };
@@ -33,6 +34,7 @@ pub const MIDSURFACE_DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "Mid"} — removes a midsurface: the solid (and its partition cells) is back in the design, with its face merges and splits; the surface body's mesh goes (`replaced`), and sets naming its faces are `stale_sets`"#,
     form: Some(super::forms::MIDSURFACE_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Midsurface],
     run: delete,
 };
@@ -43,6 +45,7 @@ pub const MIDSURFACE_PROPOSE: CommandSpec = CommandSpec {
     params: r#"{"body": "Bracket", "max_thickness"?: 4 (a length; default: what takes in every clear wall of the body)} — lists the walls of a solid that geometry.midsurface can build (read-only): pairs of flat or cylindrical faces that face each other across material. Replies `walls` ([{a, b, thickness, thinnest, thickest, draft (degrees), area, coverage (the share of the smaller face the two overlap on), aspect (span over thickness), round, clear, notes}]: `clear` when nothing needs a decision, else `notes` say what does, in SolidCraft's words (a length without a unit is in the design's own)), `uncovered`, the faces in no wall ([{face, reason, gap}]: not_plane_or_cylinder, out_of_range (thicker than `max_thickness`), too_thin, no_overlap, too_steep, unchecked or no_facing_face), `rims` (how many faces are the thin ends of walls, which the surfaces stand for), `max_thickness` as used, and `summary`. The walls it lists, as {a, b}, are what geometry.midsurface takes as `walls`"#,
     form: Some(super::forms::MIDSURFACE_PROPOSE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Design],
     run: propose,
 };
