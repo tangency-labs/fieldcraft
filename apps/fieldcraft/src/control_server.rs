@@ -14,8 +14,9 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
 use fieldcraft_ui_egui::ControlRequest;
@@ -33,24 +34,27 @@ pub const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 
-pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
-    let (tx, rx) = channel::<ControlRequest>();
+/// Wakes the window to take a request: its context's repaint, or a docked guest's waker.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// Listen on `port`, handing each request to the window's inbox through `tx` and waking it with
+/// `wake`.
+pub fn start(port: u16, tx: Sender<ControlRequest>, wake: Wake) {
     let listener = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("fieldcraft: control server failed to bind 127.0.0.1:{port}: {e}");
-            return rx;
+            return;
         }
     };
     eprintln!("fieldcraft: control server listening on 127.0.0.1:{port}");
     awake::hold();
-    listen(listener, tx, ctx, REPLY_TIMEOUT);
-    rx
+    listen(listener, tx, wake, REPLY_TIMEOUT);
 }
 
 /// Accept connections on `listener` on a thread of their own, each served on its own thread;
 /// a request no one answers within `timeout` gets a timeout reply.
-fn listen(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context, timeout: Duration) {
+fn listen(listener: TcpListener, tx: Sender<ControlRequest>, wake: Wake, timeout: Duration) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             if OPEN.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
@@ -60,9 +64,9 @@ fn listen(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context,
                 continue;
             }
             let tx = tx.clone();
-            let ctx = ctx.clone();
+            let wake = Arc::clone(&wake);
             std::thread::spawn(move || {
-                serve(stream, tx, ctx, timeout);
+                serve(stream, tx, wake, timeout);
                 OPEN.fetch_sub(1, Ordering::Relaxed);
             });
         }
@@ -146,11 +150,11 @@ fn read_line(r: &mut impl BufRead, max: usize) -> std::io::Result<Option<Vec<u8>
 /// Hand one request to the window and wait for its reply: at most `timeout` for the window to
 /// take it, then however long the job it started runs (the job always answers, even when
 /// cancelled). `None` when the window is gone. Never call it on the window's thread.
-pub fn request(tx: &Sender<ControlRequest>, ctx: &egui::Context, method: String, params: Value, timeout: Duration) -> Option<Value> {
+pub fn request(tx: &Sender<ControlRequest>, wake: &dyn Fn(), method: String, params: Value, timeout: Duration) -> Option<Value> {
     // The reply's channel is this thread's: it waits on it, the window only sends.
     let (rtx, rrx) = channel();
     tx.send(ControlRequest::new(method, params, rtx)).ok()?;
-    ctx.request_repaint();
+    wake();
     let r = rrx.recv_timeout(timeout).unwrap_or_else(|_| json!({"ok": false, "error": "timeout"}));
     if r.get(fieldcraft_ui_egui::control::PENDING).is_none() {
         return Some(r);
@@ -158,7 +162,7 @@ pub fn request(tx: &Sender<ControlRequest>, ctx: &egui::Context, method: String,
     Some(rrx.recv().unwrap_or_else(|_| json!({"ok": false, "error": "the job ended without a reply"})))
 }
 
-fn serve(stream: TcpStream, tx: Sender<ControlRequest>, ctx: egui::Context, timeout: Duration) {
+fn serve(stream: TcpStream, tx: Sender<ControlRequest>, wake: Wake, timeout: Duration) {
     let Ok(read) = stream.try_clone() else { return };
     let mut out = stream;
     let mut reader = BufReader::new(read);
@@ -180,7 +184,7 @@ fn serve(stream: TcpStream, tx: Sender<ControlRequest>, ctx: egui::Context, time
                 let id = msg.get("id").cloned().unwrap_or(Value::Null);
                 let method = msg.get("method").and_then(Value::as_str).unwrap_or("").to_string();
                 let params = msg.get("params").cloned().unwrap_or(json!({}));
-                let Some(mut r) = request(&tx, &ctx, method, params, timeout) else { break };
+                let Some(mut r) = request(&tx, wake.as_ref(), method, params, timeout) else { break };
                 if let Some(o) = r.as_object_mut() {
                     o.insert("id".into(), id);
                 }
@@ -199,6 +203,8 @@ fn serve(stream: TcpStream, tx: Sender<ControlRequest>, ctx: egui::Context, time
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::Receiver;
+
     use super::*;
 
     /// A request longer than the cap is refused instead of allocated.
@@ -230,7 +236,7 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = channel();
-        listen(listener, tx, egui::Context::default(), timeout);
+        listen(listener, tx, Arc::new(|| {}), timeout);
         (port, rx)
     }
 
