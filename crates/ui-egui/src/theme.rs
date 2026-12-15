@@ -826,6 +826,14 @@ fn own_theme(ctx: &egui::Context, settings: &AppearanceSettings, system_dark: bo
     AppliedAppearance { dark, restyled }
 }
 
+/// The look of the app FieldCraft is docked in (craft-dock feature `look`): its palette, and its
+/// icon colours (`None`: the built-in ones).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostLook {
+    pub custom: kit_theme::Custom,
+    pub icons: Option<kit_icons::Palette>,
+}
+
 /// The host's look put into effect as [`own_theme`] puts FieldCraft's in: its tokens as the kit's
 /// palette, dark or light as it is, and no colour vision mode of FieldCraft's on top (the host's is
 /// in its colours already).
@@ -862,22 +870,20 @@ pub fn apply_appearance(ctx: &egui::Context, settings: &AppearanceSettings, syst
 /// look takes the place of the Appearance page's theme and colour vision, as a theme file's would,
 /// and FieldCraft's own colours keep theirs. The interface scale and the window are still the
 /// page's.
-pub fn apply_appearance_in(
-    ctx: &egui::Context,
-    settings: &AppearanceSettings,
-    system_dark: bool,
-    host: Option<&kit_theme::Custom>,
-) -> AppliedAppearance {
+pub fn apply_appearance_in(ctx: &egui::Context, settings: &AppearanceSettings, system_dark: bool, host: Option<&HostLook>) -> AppliedAppearance {
     install_look();
     let settings = known(settings);
     let file = themes::theme_file_in_effect(&settings, &[], None, system_dark).filter(|_| host.is_none());
     let applied = match (host, file) {
-        (Some(host), _) => host_theme(ctx, &settings, host),
+        (Some(host), _) => host_theme(ctx, &settings, &host.custom),
         (None, Some(_)) => themes::apply_appearance(ctx, &settings, &[], None, system_dark, |_| BTreeMap::new()),
         (None, None) => own_theme(ctx, &settings, system_dark),
     };
     let dark = applied.dark;
-    let icons = kit_icons::set_theme_palette(theme_icons(dark, file));
+    let icons = kit_icons::set_theme_palette(match host {
+        Some(host) => host.icons.map(|icons| (dark, icons)),
+        None => theme_icons(dark, file),
+    });
     let themed = host.is_some() || file.is_some() || settings.color_vision != kit_theme::ColorVision::Off;
     let live = themed.then(|| (dark, Tokens::own(dark).with_theme(&kit_theme::Tokens::get())));
     let live_changed = set_live(live);

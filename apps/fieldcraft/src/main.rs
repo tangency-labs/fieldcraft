@@ -426,6 +426,8 @@ fn run_docked(args: Args, crashed: Vec<crash::Summary>) -> eframe::Result {
         undock: true,
         // SolidCraft's agents call FieldCraft's MCP tools (`dock_tools`).
         mcp: true,
+        // Inside SolidCraft, SolidCraft's keys for the actions both apps have.
+        keys: true,
     };
     let me = craft_dock::AppInfo::new("FieldCraft", env!("CARGO_PKG_VERSION"));
     craft_dock::eframe_guest::run(&me, fieldcraft_ui_egui::docked::tool_sets(), guest, creator(args, crashed, MSAA, true))

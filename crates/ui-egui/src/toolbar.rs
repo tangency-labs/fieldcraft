@@ -235,7 +235,7 @@ fn ribbon_body(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, t: &Tokens, searc
     {
         let host = kit::Container::new(ui.ctx(), kit::Surface::Chrome);
         // Tabs: the kit's tab row, in the main accent, with the command search at its end.
-        let search_key = crate::appbar::shortcut("K");
+        let search_key = app.keys.label(crate::keys::Action::Search);
         // A tab none of whose entries applies to the shown step is left out; the active tab moves
         // to the first one left.
         let tabs: Vec<Tab> = ribbon_tabs(app).into_iter().filter(|t| catalogue::tab_entries(*t).iter().any(|c| app.listed(c.id))).collect();
@@ -250,7 +250,7 @@ fn ribbon_body(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, t: &Tokens, searc
             active: app.ui.tab.id(),
             add: None,
             menu_open_from: &|_| false,
-            search_width: if search { kit::CommandSearch::closed_width(ui.ctx(), Some(&search_key)) } else { 0.0 },
+            search_width: if search { kit::CommandSearch::closed_width(ui.ctx(), (!search_key.is_empty()).then_some(&search_key)) } else { 0.0 },
             buttons: Vec::new(),
             floating: host.floating(),
             underline: None,
@@ -469,11 +469,13 @@ fn search_field(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, key: &str) {
     let geometry = kit::SearchFieldGeometry { height: rect.height(), radius: kit::CommandSearch::field_radius(0.0, false), progress: 0.0 };
     let mut field = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("fc_ribbon_search"));
     let mut empty = String::new();
-    kit::CommandSearch::field(&mut field, &mut empty, false, false, false, geometry, Some(key), 0);
+    kit::CommandSearch::field(&mut field, &mut empty, false, false, false, geometry, (!key.is_empty()).then_some(key), 0);
     let resp = ui.interact(rect, ui.scope_id().with("fc_ribbon_search_open"), egui::Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Search commands"));
     // Opened next frame (`ModelApp::logic`): this frame has drawn the field here already.
-    if resp.backing_on_hover_text(format!("Search commands (S or {key})")).clicked() {
+    let keys = app.keys.labels(crate::keys::Action::Search);
+    let tip = if keys.is_empty() { "Search commands".to_owned() } else { format!("Search commands ({})", keys.join(" or ")) };
+    if resp.backing_on_hover_text(tip).clicked() {
         app.search_opening = true;
         ui.ctx().request_repaint();
     }
