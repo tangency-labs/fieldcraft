@@ -12,12 +12,15 @@
 //!
 //! The tree lists only what the model has: a node shows once it holds an item ([`holds`]), so an
 //! empty model shows none; the setup's progress and the next step to take are the Stages dock's
-//! and the Study card's, so the rows carry no status marks. The card is as tall as its rows.
+//! and the Study card's, so the rows carry no status marks. A mesh out of date is the one
+//! warning: the kit's warning mark on Mesh and on each body mesh whose geometry changed since it
+//! was made. The card is as tall as its rows.
 //!
 //! Rows are the kit's tree rows (`solidcraft_ui_kit::tree_row`), as SolidCraft's browser draws
 //! them; the motion arrow on a moving boundary condition's icon is FieldCraft's own.
 
 use egui::{Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use fieldcraft_engine::progress::{GEOMETRY_CHANGED, Stage, Status};
 use fieldcraft_engine::schema::Collection;
 use fieldcraft_model::{ElementKind, Model};
 use serde::Serialize;
@@ -725,6 +728,9 @@ struct Row<'a> {
     dim: bool,
     /// The top-level node the row is (`browser:node:<node>` in the kit's registry).
     node: Option<&'a str>,
+    /// The kit's warning mark at the row's end, saying this as the row's tooltip: a mesh out of
+    /// date.
+    warning: Option<&'a kit::StatusTip>,
 }
 
 /// What happened on a row.
@@ -846,6 +852,8 @@ fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row, tree
         dim: row.dim,
         swatch: if row.icon.is_none() { row.swatch } else { None },
         count: if row.eye.is_some() || centred.is_some() { "" } else { row.note.as_deref().unwrap_or("") },
+        status: row.warning.map(|_| kit::Status::Warning),
+        status_tip: row.warning,
         ..Default::default()
     };
     let r = kit::tree_row(ui, id, &kit_row);
@@ -1128,9 +1136,12 @@ pub(crate) struct MeshRow {
     label: String,
     kind: Option<ElementKind>,
     count: usize,
+    /// The body's geometry changed since its mesh was made ([`fieldcraft_engine::Session::outdated_meshes`]).
+    outdated: bool,
 }
 
-fn mesh_rows(model: &Model) -> Vec<MeshRow> {
+/// The mesh rows of `model`, those of the `outdated` bodies marked so.
+fn mesh_rows(model: &Model, outdated: &BTreeSet<String>) -> Vec<MeshRow> {
     let tags = model.classification();
     let mut bodies = BTreeMap::<&str, BTreeMap<ElementKind, usize>>::new();
     let mut unassigned = BTreeMap::new();
@@ -1150,11 +1161,17 @@ fn mesh_rows(model: &Model) -> Vec<MeshRow> {
             _ => None,
         };
         let names: Vec<_> = kinds.iter().map(|k| k.name()).collect();
-        rows.push(MeshRow { body: Some(body.to_string()), label: format!("{} · {body}", names.join(" + ")), kind, count: counts.values().sum() });
+        rows.push(MeshRow {
+            body: Some(body.to_string()),
+            label: format!("{} · {body}", names.join(" + ")),
+            kind,
+            count: counts.values().sum(),
+            outdated: outdated.contains(body),
+        });
     }
     for kind in ElementKind::ALL {
         if let Some(&count) = unassigned.get(&kind) {
-            rows.push(MeshRow { body: None, label: kind.name().to_string(), kind: Some(kind), count });
+            rows.push(MeshRow { body: None, label: kind.name().to_string(), kind: Some(kind), count, outdated: false });
         }
     }
     rows
@@ -1313,19 +1330,32 @@ fn document_name(session: &fieldcraft_engine::Session) -> String {
     stem.or(session.sample).unwrap_or("Untitled").to_string()
 }
 
+/// A warning mark's tooltip: `warning` alone.
+fn warning_tip(warning: String) -> kit::StatusTip {
+    kit::StatusTip { head: String::new(), error: None, warning: Some(warning), tail: String::new() }
+}
+
 /// The mesh rows of the model as it is, kept until the model changes.
 fn fresh_mesh_rows(app: &mut ModelApp) -> Arc<[MeshRow]> {
     let revision = app.session.revision();
     if app.mesh_rows.0 != Some(revision) {
-        app.mesh_rows = (Some(revision), mesh_rows(&app.session.model).into());
+        // A comparison that failed is the Mesh stage's to say (its detail); no body is marked.
+        let outdated: BTreeSet<String> = match app.session.outdated_meshes() {
+            Ok(bodies) => bodies.into_iter().collect(),
+            Err(_) => BTreeSet::new(),
+        };
+        app.mesh_rows = (Some(revision), mesh_rows(&app.session.model, &outdated).into());
     }
     Arc::clone(&app.mesh_rows.1)
 }
 
 /// The parts and assemblies Geometry lists, from the kept mesh rows when they are the model's.
 pub(crate) fn parts_of(app: &ModelApp) -> Parts {
-    let rows: Arc<[MeshRow]> =
-        if app.mesh_rows.0 == Some(app.session.revision()) { Arc::clone(&app.mesh_rows.1) } else { mesh_rows(&app.session.model).into() };
+    let rows: Arc<[MeshRow]> = if app.mesh_rows.0 == Some(app.session.revision()) {
+        Arc::clone(&app.mesh_rows.1)
+    } else {
+        mesh_rows(&app.session.model, &BTreeSet::new()).into()
+    };
     let (meshes, loose) = body_meshes(&rows);
     let session = &app.session;
     let design = session.design.as_deref();
@@ -1438,7 +1468,8 @@ fn part_rows(app: &mut ModelApp, ui: &mut egui::Ui, parts: &Parts, tree: &mut Tr
 }
 
 /// A meshed part's row under Mesh: its elements; a one-body part's row is its body mesh's item.
-fn part_mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, part: &parts::Node, mesh: PartMesh, tree: &mut Tree) {
+/// It is marked out of date when `outdated` says so ([`GEOMETRY_CHANGED`]).
+fn part_mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, part: &parts::Node, mesh: PartMesh, outdated: Option<&kit::StatusTip>, tree: &mut Tree) {
     let t = Tokens::get(app.ui.dark);
     let row = Row {
         depth: 2,
@@ -1448,6 +1479,7 @@ fn part_mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, part: &parts::Node, mesh
         icon: mesh.kind.is_none().then_some("mesh.tet.generate"),
         note: Some(fieldcraft_engine::thousands(mesh.count)),
         dim: part.dim,
+        warning: outdated,
         ..Default::default()
     };
     let id = egui::Id::unique(("fc_row_part_mesh", &part.key));
@@ -1500,6 +1532,14 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     }
     // Mesh.
     if holds(app, "mesh") {
+        // Out of date (the Mesh stage's detail says why), and per body when its geometry changed.
+        let stage_tip = app
+            .setup_stages()
+            .iter()
+            .find(|st| st.stage == Stage::Mesh && st.status == Status::Outdated)
+            .map(|st| warning_tip(st.detail.clone().unwrap_or_default()));
+        let changed_tip = warning_tip(GEOMETRY_CHANGED.to_string());
+        let rows = Arc::clone(&app.mesh_rows.1);
         let r = draw_row(
             app,
             ui,
@@ -1511,6 +1551,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 icon: Some("mesh.tet.generate"),
                 label: "Mesh",
                 node: Some("mesh"),
+                warning: stage_tip.as_ref(),
                 ..Default::default()
             },
             tree,
@@ -1547,17 +1588,19 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 for part in parts.part_rows() {
                     if let Some(mesh) = part.mesh {
                         covered.extend(part.bodies.iter().cloned());
-                        part_mesh_row(app, ui, part, mesh, tree);
+                        let outdated = rows.iter().any(|m| m.outdated && m.body.as_ref().is_some_and(|b| part.bodies.contains(b)));
+                        part_mesh_row(app, ui, part, mesh, outdated.then_some(&changed_tip), tree);
                     }
                 }
             }
-            for mesh in Arc::clone(&app.mesh_rows.1).iter().filter(|m| m.body.as_ref().is_none_or(|b| !covered.contains(b))) {
+            for mesh in rows.iter().filter(|m| m.body.as_ref().is_none_or(|b| !covered.contains(b))) {
                 let row = Row {
                     depth: 2,
                     label: &mesh.label,
                     swatch: mesh.kind.map(|kind| t.element(kind)),
                     icon: mesh.kind.is_none().then_some("geometry.import.mesh"),
                     note: Some(mesh.count.to_string()),
+                    warning: mesh.outdated.then_some(&changed_tip),
                     ..Default::default()
                 };
                 if let Some(body) = &mesh.body {
@@ -1878,7 +1921,7 @@ pub(crate) mod tests {
         let region = model.geometry_tag(&fieldcraft_model::GeometryRef::body("Core").unwrap()).unwrap();
         model.tag_element(1, region).unwrap();
         model.tag_element(2, region).unwrap();
-        let rows = mesh_rows(&model);
+        let rows = mesh_rows(&model, &BTreeSet::new());
         let [mixed, loose] = rows.as_slice() else { panic!("expected a body mesh and an untagged kind") };
         assert_eq!((mixed.body.as_deref(), mixed.label.as_str(), mixed.count), (Some("Core"), "pyramid5 + hex8 · Core", 2));
         assert_eq!(mixed.kind, None);

@@ -25,7 +25,7 @@ const SAME_AXIS: f64 = 1e-6; // unit-factors: relative to the body's size
 pub const OPEN: CommandSpec = CommandSpec {
     id: "geometry.open",
     label: "Open Design",
-    params: r#"{"path": "part.solidcraft", "model"?: "keep"} — opens a SolidCraft design (.sc, .solidcraft, .solvecraft) or imports a CAD file through SolidCraft as a base feature (STEP .step/.stp, IGES .iges/.igs, and FreeCAD .fcstd and Rhino .3dm in native builds: what SolidCraft's format table reads as B-rep) and makes its placed bodies the geometry; a triangle file is refused (geometry.import.mesh imports it as surfaces, never volume-meshed). When `path` is allowed by the session's folder roots, the file is not found on disk, and `path` matches a design copy embedded in the opened model, that embedded copy is opened instead with a warning in `warnings`. `model`: "keep" (default) keeps the mesh and every definition, so opening the same design again after an edit picks up the change and sets follow their persistent face names; "new" starts a new model with the design (no mesh, sets, materials, sections, BCs, loads or steps; the unit system stays; the model is untitled until saved, and undo restores the previous file). The reply's `related` is false when the model (before the open) refers to bodies (mesh tags, set geometry) and the design has none of them, or refers to none but has a mesh or definitions and its design (if any) shares no body with this one, and `stale` lists what no longer resolves: `mesh_bodies` (bodies the mesh is tagged with that the design lacks) `sets` (sets naming a body or face it lacks) and `seeds` (seeds on edges or faces it lacks), and `references` every definition naming a face, edge or vertex of a body the design has but not that entity ({owner, reference, why}). Such a name is first looked for again as file.open does (`renamed`, `mismatched`). `errors` lists the features that failed to rebuild with the `bodies` each may change, `surface_bodies` the bodies that are surfaces (open by design, enclosing no volume: a midsurface model for shell elements, mesh.shell, which tet and hex meshes cannot fill), and `warnings` says each in one line. One undo step"#,
+    params: r#"{"path": "part.solidcraft", "model"?: "keep"} — opens a SolidCraft design (.sc, .solidcraft, .solvecraft) or imports a CAD file through SolidCraft as a base feature (STEP .step/.stp, IGES .iges/.igs, and FreeCAD .fcstd and Rhino .3dm in native builds: what SolidCraft's format table reads as B-rep) and makes its placed bodies the geometry; a triangle file is refused (geometry.import.mesh imports it as surfaces, never volume-meshed). When `path` is allowed by the session's folder roots, the file is not found on disk, and `path` matches a design copy embedded in the opened model, that embedded copy is opened instead with a warning in `warnings`. `model`: "keep" (default) keeps the mesh and every definition, so opening the same design again after an edit picks up the change and sets follow their persistent face names; "new" starts a new model with the design (no mesh, sets, materials, sections, BCs, loads or steps; the unit system stays; the model is untitled until saved, and undo restores the previous file). The reply's `related` is false when the model (before the open) refers to bodies (mesh tags, set geometry) and the design has none of them, or refers to none but has a mesh or definitions and its design (if any) shares no body with this one, and `stale` lists what no longer resolves: `mesh_bodies` (bodies the mesh is tagged with that the design lacks), `mesh_outdated` (meshed bodies the design has whose geometry changed since their mesh was made: remesh them to see the change; model.check and the Mesh stage say so too), `sets` (sets naming a body or face it lacks) and `seeds` (seeds on edges or faces it lacks), and `references` every definition naming a face, edge or vertex of a body the design has but not that entity ({owner, reference, why}). Such a name is first looked for again as file.open does (`renamed`, `mismatched`). `errors` lists the features that failed to rebuild with the `bodies` each may change, `surface_bodies` the bodies that are surfaces (open by design, enclosing no volume: a midsurface model for shell elements, mesh.shell, which tet and hex meshes cannot fill), and `warnings` says each in one line. One undo step"#,
     form: Some(super::forms::OPEN_DESIGN),
     kind: CommandKind::Model,
     effect: crate::Effect::Works,
@@ -136,7 +136,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         let cut = super::datum::partitioned(&opened, &s.model)?;
         super::names::reconcile(&mut s.model, None, &opened, cut)?
     };
-    let mut fit = fit(s, &design);
+    let mut fit = fit(s, &design)?;
     let surface_bodies: Vec<String> = design.bodies.iter().filter(|b| super::hex::is_surface_body(b)).map(|b| b.name.clone()).collect();
     if new_model {
         let mut model = Model::default();
@@ -149,6 +149,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         // (undo brings the old file back with the old model).
         s.set_document(Default::default());
         fit.mesh_bodies.clear();
+        fit.mesh_outdated.clear();
         fit.sets.clear();
         fit.seeds.clear();
     }
@@ -203,6 +204,8 @@ struct Fit {
     related: bool,
     /// Bodies the mesh is tagged with that neither the design nor a surface has.
     mesh_bodies: Vec<String>,
+    /// Meshed bodies whose geometry in the design is not what their mesh was made from.
+    mesh_outdated: Vec<String>,
     /// Sets naming a body or a face that is not there.
     sets: Vec<String>,
     /// Seeds on an edge or a face the design lacks.
@@ -211,18 +214,24 @@ struct Fit {
 
 /// The `stale` object of geometry.open and file.open: what of the model the design does not have.
 fn stale_json(fit: &Fit, names: &super::names::Report) -> Value {
-    json!({"mesh_bodies": fit.mesh_bodies, "sets": fit.sets, "seeds": fit.seeds, "references": names.json()["references"]})
+    json!({
+        "mesh_bodies": fit.mesh_bodies,
+        "mesh_outdated": fit.mesh_outdated,
+        "sets": fit.sets,
+        "seeds": fit.seeds,
+        "references": names.json()["references"],
+    })
 }
 
 /// file.open's `stale` (see [`stale_json`]), for the session it opened.
-pub(super) fn opened_stale(s: &Session, names: &super::names::Report) -> Value {
-    match s.design.as_deref() {
-        Some(design) => stale_json(&fit(s, design), names),
-        None => stale_json(&Fit { related: true, mesh_bodies: Vec::new(), sets: Vec::new(), seeds: Vec::new() }, names),
-    }
+pub(super) fn opened_stale(s: &Session, names: &super::names::Report) -> Result<Value> {
+    Ok(match s.design.as_deref() {
+        Some(design) => stale_json(&fit(s, design)?, names),
+        None => stale_json(&Fit { related: true, mesh_bodies: Vec::new(), mesh_outdated: Vec::new(), sets: Vec::new(), seeds: Vec::new() }, names),
+    })
 }
 
-fn fit(s: &Session, design: &Design) -> Fit {
+fn fit(s: &Session, design: &Design) -> Result<Fit> {
     let has = |body: &str| design.body(body).is_some() || s.surfaces.iter().any(|t| t.name == body);
     let resolves = |r: &GeometryRef| match (&r.entity, design.body(&r.body)) {
         (Entity::Face(face), Some(b)) => b.faces().iter().any(|f| &f.name == face),
@@ -240,9 +249,10 @@ fn fit(s: &Session, design: &Design) -> Fit {
     } else {
         referenced.iter().any(|b| has(b))
     };
-    Fit {
+    Ok(Fit {
         related,
         mesh_bodies: tagged.into_iter().filter(|b| !has(b)).map(str::to_string).collect(),
+        mesh_outdated: super::replace::outdated(&s.model, design)?,
         sets: s.model.sets().iter().filter(|(_, set)| !set.geometry.iter().all(resolves)).map(|(n, _)| n.clone()).collect(),
         seeds: s
             .model
@@ -251,7 +261,7 @@ fn fit(s: &Session, design: &Design) -> Fit {
             .filter(|seed| !super::seeds::resolves(design, &seed.on).unwrap_or(false))
             .map(|seed| seed.on.to_string())
             .collect(),
-    }
+    })
 }
 
 fn bodies(s: &mut Session, _: &Value) -> Result<Value> {

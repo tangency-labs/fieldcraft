@@ -329,6 +329,28 @@ impl Shape {
         })
     }
 
+    /// The SHA-256 of the body's B-rep record as JSON: its topology and geometry, item for item in
+    /// the kernel's canonical order, without colour, appearance or history (what SolidCraft's
+    /// `Body::same_content` compares, hashed as SolidCraft hashes import records). Two bodies with
+    /// one digest are the same shape in the same place; face names and merges are not in it.
+    pub fn content_digest(&self) -> Result<[u8; 32]> {
+        use sha2::Digest as _;
+        /// Hashes what is written to it.
+        struct HashWriter(sha2::Sha256);
+        impl std::io::Write for HashWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut h = HashWriter(sha2::Sha256::new());
+        guard("content digest", || serde_json::to_writer(&mut h, self.body.record()).map_err(|e| KernelError::Invalid(format!("body record: {e}"))))?;
+        Ok(h.0.finalize().into())
+    }
+
     /// Triangulate the boundary within `tolerance` (chordal deviation, mm). Triangles are tagged
     /// by face index ([`Shape::faces`]): merged faces are one face, without the edges between
     /// their B-rep faces.
