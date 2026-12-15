@@ -119,19 +119,8 @@ pub fn start() {
                     }
                     let deploy = crate::deploy::Watch::start();
                     // In a host's frame: the docking's port and token, asked of the host.
-                    let dock = crate::dock::start();
-                    Ok(Box::new(Shell {
-                        app,
-                        inbox,
-                        store,
-                        autosaver,
-                        autosaved_at: 0.0,
-                        storage_error: false,
-                        sent_at: 0.0,
-                        usage,
-                        deploy,
-                        _dock: dock,
-                    }))
+                    let dock = crate::dock::start(cc.egui_ctx.clone());
+                    Ok(Box::new(Shell { app, inbox, store, autosaver, autosaved_at: 0.0, storage_error: false, sent_at: 0.0, usage, deploy, dock }))
                 }),
             )
             .await;
@@ -243,7 +232,7 @@ struct Shell {
     /// Looks for a new deployment of the app.
     deploy: crate::deploy::Watch,
     /// Docked in a host's page: the docking, kept for as long as the page runs.
-    _dock: Option<crate::dock::Dock>,
+    dock: Option<crate::dock::Dock>,
 }
 
 impl Shell {
@@ -292,6 +281,20 @@ impl Shell {
         self.store.sync_removals();
     }
 
+    /// The host asked FieldCraft to end: keep the work for recovery, as a forced quit does, then
+    /// answer; the host then removes the page.
+    fn close_if_asked(&mut self) {
+        let Some(req) = self.dock.as_ref().and_then(crate::dock::Dock::close_asked) else { return };
+        if let Some(a) = &mut self.autosaver
+            && let Err(e) = a.save(&self.app.session)
+        {
+            log::warn!("autosave: {e}");
+        }
+        if let Some(dock) = &self.dock {
+            dock.closed(req);
+        }
+    }
+
     fn autosave(&mut self, ctx: &egui::Context) {
         let Some(a) = &mut self.autosaver else { return };
         if self.app.now - self.autosaved_at >= AUTOSAVE_SECONDS {
@@ -309,6 +312,7 @@ impl eframe::App for Shell {
         self.open_arrived();
         self.app.logic(ctx);
         self.autosave(ctx);
+        self.close_if_asked();
         if let Some(recorder) = &self.usage
             && self.app.now - self.sent_at >= crate::usage::INTERVAL
         {
