@@ -49,6 +49,13 @@ struct Row {
     failed: bool,
 }
 
+/// Whether the part's recipe lists the `midsurface` corpus category.
+fn is_midsurface(part: &std::path::Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(part.join("recipe.json")) else { return false };
+    let Ok(recipe) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+    recipe["corpus"]["categories"].as_array().is_some_and(|c| c.iter().any(|v| v == "midsurface"))
+}
+
 fn run(surface: &BoundarySurface, clamped: u32, cell: f64, degree: usize, refine: usize, gaps: usize) -> Result<(Solution, f64), String> {
     let supports = [Support { face: clamped, fixed: [true; 3], value: [0.0; 3] }];
     let loads = [Load::Gravity { acceleration: [0.0, 0.0, -GRAVITY] }];
@@ -75,6 +82,9 @@ fn every_corpus_part_solves_under_its_own_weight() {
         }
     }
     parts.sort();
+    // Surface-body parts (the `midsurface` category) have no volume to solve: the testkit's volume stages skip them too.
+    let (surface_parts, parts): (Vec<_>, Vec<_>) = parts.into_iter().partition(|part| is_midsurface(part));
+    let skipped: Vec<String> = surface_parts.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
     let mut rows: Vec<Row> = Vec::new();
     // The bodies with cells divided where the surface is curved, with more cells again where
     // gaps end, and with cells that hold separate pieces of material.
@@ -223,6 +233,7 @@ fn every_corpus_part_solves_under_its_own_weight() {
             }
         }
     }
+    println!("\nskipped as surface bodies (category midsurface): {}", skipped.join(", "));
     let failed: Vec<&Row> = rows.iter().filter(|r| r.failed).collect();
     println!("\n{} bodies, {} with a failure or a check:", rows.len(), failed.len());
     for row in &failed {
