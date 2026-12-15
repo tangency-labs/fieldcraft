@@ -1473,12 +1473,33 @@ fn part_mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, part: &parts::Node, mesh
         [body] => item_row(app, ui, id, row, Target::Mesh(body.clone()), tree),
         _ => {
             draw_row(app, ui, id, &row, tree);
+            // Each body's mesh below, with its own menu (Delete Mesh, quality, export).
+            for mesh in Arc::clone(&app.mesh_rows.1).iter().filter(|m| m.body.as_ref().is_some_and(|b| part.bodies.contains(b))) {
+                mesh_row(app, ui, mesh, 3, tree);
+            }
         }
     }
 }
 
-fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
+/// A mesh's row at `depth`: a body's mesh with its menu, or the elements of one kind on no body.
+fn mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, mesh: &MeshRow, depth: usize, tree: &mut Tree) {
     let t = Tokens::get(app.ui.dark);
+    let row = Row {
+        depth,
+        label: &mesh.label,
+        swatch: mesh.kind.map(|kind| t.element(kind)),
+        icon: mesh.kind.is_none().then_some("geometry.import.mesh"),
+        note: Some(mesh.count.to_string()),
+        ..Default::default()
+    };
+    if let Some(body) = &mesh.body {
+        item_row(app, ui, egui::Id::unique(("fc_row_body_mesh", body)), row, Target::Mesh(body.clone()), tree);
+    } else {
+        draw_row(app, ui, egui::Id::unique(("fc_row_kind", &mesh.label)), &row, tree);
+    }
+}
+
+fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     let open = |app: &ModelApp, key: &str| app.tree_open.contains(key);
     fresh_mesh_rows(app);
     let parts = parts_of(app);
@@ -1559,7 +1580,8 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
             if r.eye {
                 app.ui.show_nodes = !app.ui.show_nodes;
             }
-            // Several parts: one row per meshed part; the bodies they cover are not listed again.
+            // Several parts: one row per meshed part, its bodies' meshes below it (a part of one
+            // body is its mesh); the bodies they cover are not listed again.
             let mut covered = BTreeSet::new();
             if parts.parts > 1 {
                 for part in parts.part_rows() {
@@ -1570,19 +1592,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 }
             }
             for mesh in Arc::clone(&app.mesh_rows.1).iter().filter(|m| m.body.as_ref().is_none_or(|b| !covered.contains(b))) {
-                let row = Row {
-                    depth: 2,
-                    label: &mesh.label,
-                    swatch: mesh.kind.map(|kind| t.element(kind)),
-                    icon: mesh.kind.is_none().then_some("geometry.import.mesh"),
-                    note: Some(mesh.count.to_string()),
-                    ..Default::default()
-                };
-                if let Some(body) = &mesh.body {
-                    item_row(app, ui, egui::Id::unique(("fc_row_body_mesh", body)), row, Target::Mesh(body.clone()), tree);
-                } else {
-                    draw_row(app, ui, egui::Id::unique(("fc_row_kind", &mesh.label)), &row, tree);
-                }
+                mesh_row(app, ui, mesh, 2, tree);
             }
             // Seeds on edges and faces: a click selects the seed (its properties on the right) and its
             // edge or face in the viewport; a double click or the menu edits or deletes it.
@@ -2291,6 +2301,48 @@ pub(crate) mod tests {
         settle(&mut app, &ctx, size);
         let form = app.dialog.as_ref().map(|d| (d.command, serde_json::from_str::<Value>(&d.text).unwrap_or_default()));
         assert_eq!(form.as_ref().map(|(c, p)| (*c, p["instance"].clone())), Some(("assembly.instance.rename", json!("1/3"))), "{form:?}");
+    }
+
+    /// Two parts, one of two meshed bodies: under Mesh, the part's row has each body's mesh below
+    /// it, with the menu that deletes it.
+    #[test]
+    fn a_multi_body_parts_mesh_lists_its_bodies() {
+        let mut model = Model::default();
+        let place = |id: &str, component: &str, bodies: &[&str]| fieldcraft_model::PartInstance {
+            id: id.into(),
+            occurrence_path: Vec::new(),
+            name: format!("{component}:1"),
+            path: String::new(),
+            component: component.into(),
+            parent: None,
+            transform: fieldcraft_model::PartInstance::IDENTITY_TRANSFORM,
+            bodies: bodies.iter().map(|b| b.to_string()).collect(),
+            visible: true,
+            suppressed: false,
+        };
+        for (k, body) in ["J1", "J2", "K"].into_iter().enumerate() {
+            let x = 2.0 * k as f64;
+            let corners = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]];
+            let first = 8 * k as u32 + 1;
+            for (i, c) in corners.into_iter().enumerate() {
+                model.set_node(first + i as u32, [c[0] + x, c[1], c[2]]).unwrap();
+            }
+            let label = k as u32 + 1;
+            model.set_element(label, ElementKind::Hex8, (first..first + 8).collect()).unwrap();
+            let region = model.geometry_tag(&fieldcraft_model::GeometryRef::body(body).unwrap()).unwrap();
+            model.tag_element(label, region).unwrap();
+        }
+        model.set_instances(vec![place("1", "Jaw", &["J1", "J2"]), place("2", "Base", &["K"])]).unwrap();
+        let mut session = Session::default();
+        session.model = model;
+        let mut app = ModelApp::new(session);
+        app.tree_open.insert("mesh".into());
+        let ctx = egui::Context::default();
+        settle(&mut app, &ctx, vec2(1400.0, 900.0));
+        let texts = row_texts();
+        for body in ["hex8 · J1", "hex8 · J2"] {
+            assert!(texts.iter().any(|t| t == body), "{body}: {texts:?}");
+        }
     }
 
     /// The cantilever sample (a bar part, meshed) is one meshed part named after the sample.
