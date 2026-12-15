@@ -142,8 +142,9 @@ pub(crate) fn look_tokens(look: &craft_dock::protocol::Look) -> Result<crate::th
 }
 
 /// The host's keys (feature `keys`) as FieldCraft's: each action FieldCraft has runs from the
-/// host's keys instead of its own, unless the host owns its command (`owned`); the answer lists
-/// the actions taken and, with why, the rest.
+/// host's keys instead of its own. The answer lists the actions taken and, with why, the rest: one
+/// FieldCraft has no command for, one none of whose keys it can read, one whose command the host
+/// owns now (`owned`; whether the host owns it is checked again at each press, [`ModelApp::pressed`]).
 pub(crate) fn host_keys(
     bindings: &craft_dock::protocol::Bindings,
     owned: impl Fn(crate::keys::Action) -> bool,
@@ -151,13 +152,20 @@ pub(crate) fn host_keys(
     let mut keys = Vec::new();
     let mut taken = craft_dock::protocol::KeysTaken::default();
     for (id, chords) in bindings {
-        match crate::keys::Action::of_id(id) {
-            None => drop(taken.refused.insert(id.clone(), "FieldCraft has no command for it".to_owned())),
-            Some(action) if owned(action) => drop(taken.refused.insert(id.clone(), "the host's own command runs it".to_owned())),
-            Some(action) => {
-                keys.push((action, chords.iter().filter_map(craft_dock::input::shortcut_of).collect()));
-                taken.applied.push(id.clone());
-            }
+        let Some(action) = crate::keys::Action::of_id(id) else {
+            taken.refused.insert(id.clone(), "FieldCraft has no command for it".to_owned());
+            continue;
+        };
+        let read: Vec<egui::KeyboardShortcut> = chords.iter().filter_map(craft_dock::input::shortcut_of).collect();
+        if read.is_empty() && !chords.is_empty() {
+            taken.refused.insert(id.clone(), format!("none of its keys reads: {chords:?}"));
+            continue;
+        }
+        keys.push((action, read));
+        if owned(action) {
+            taken.refused.insert(id.clone(), "the host's own command runs it".to_owned());
+        } else {
+            taken.applied.push(id.clone());
         }
     }
     (keys, taken)
@@ -481,7 +489,7 @@ mod keys_tests {
     use crate::keys::Action;
 
     /// The host's keys replace FieldCraft's for the actions it has; an action it has no command
-    /// for, or whose command the host owns, is refused with why.
+    /// for, whose command the host owns, or none of whose keys reads, is refused with why.
     #[test]
     fn the_hosts_keys_are_taken_for_fieldcrafts_actions() {
         let alt_u = Chord { key: "u".into(), alt: true, ..Chord::default() };
@@ -493,9 +501,20 @@ mod keys_tests {
         .into();
         let (keys, taken) = host_keys(&bindings, |action| action == Action::Save);
         let alt = egui::Modifiers { alt: true, ..egui::Modifiers::NONE };
-        assert_eq!(keys, vec![(Action::Undo, vec![egui::KeyboardShortcut::new(alt, egui::Key::U)])]);
+        let save = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+        assert_eq!(keys, vec![(Action::Save, vec![save]), (Action::Undo, vec![egui::KeyboardShortcut::new(alt, egui::Key::U)])]);
         assert_eq!(taken.applied, vec![actions::UNDO.to_owned()]);
         assert_eq!(taken.refused.keys().map(String::as_str).collect::<Vec<_>>(), vec![actions::SAVE, actions::SELECT_ALL]);
+    }
+
+    /// An action none of whose keys reads is refused; one whose keys were taken away has none.
+    #[test]
+    fn an_action_with_no_key_that_reads_is_refused() {
+        let bindings =
+            [(actions::REDO.to_owned(), vec![Chord { key: "NoSuchKey".into(), ..Chord::default() }]), (actions::UNDO.to_owned(), Vec::new())].into();
+        let (keys, taken) = host_keys(&bindings, |_| false);
+        assert_eq!(keys, vec![(Action::Undo, Vec::new())]);
+        assert_eq!((taken.applied, taken.refused.contains_key(actions::REDO)), (vec![actions::UNDO.to_owned()], true));
     }
 
     /// Every action FieldCraft has is one of the protocol's.
