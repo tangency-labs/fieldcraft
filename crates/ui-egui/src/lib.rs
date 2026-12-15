@@ -3605,9 +3605,11 @@ impl ModelApp {
         let _lang = crate::i18n::scope(&self.prefs.language);
         self.now = ctx.input(|i| i.time);
         self.passes_undrawn = self.passes_undrawn.saturating_add(1);
+        if self.docked || self.host_commands {
+            self.undocked_host = craft_dock::undock::host(ctx);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.docked {
-            self.undocked_host = craft_dock::undock::host(ctx);
             self.take_host_tool_sets(ctx);
             self.take_host_design(ctx);
             self.take_host_view(ctx);

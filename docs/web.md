@@ -84,6 +84,13 @@ frame-ancestors <host origins>`, which GitHub Pages cannot send: until FieldCraf
 a host that sets headers, any site can frame the page, though only an accepted host gets the
 port.
 
+The host can move FieldCraft into a browser window of its own and back ("Session › Undocking"):
+the new page, opened by the host, asks its opener instead of its parent, and the page it leaves
+sends it the model (with its results) and the page's files over a channel the host brokers. The
+undo history does not move: it starts fresh in the new window, and the status line says so. A
+job running in the page (a solve, a mesh) keeps FieldCraft where it is until it ends. Closing
+FieldCraft's own window ends its docking; the work stays in that window's autosave.
+
 ## Requirements
 
 A current Chrome, Edge, Firefox or Safari with WebGPU or WebGL2 and graphics acceleration turned

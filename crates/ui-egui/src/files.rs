@@ -1601,6 +1601,21 @@ impl ModelApp {
         Ok(self.jobs)
     }
 
+    /// Open the model another page of this app moved here with its docking session (the host's
+    /// `undock.out` or `undock.in`): `bytes` from [`Session::moving_bytes`], through the loader
+    /// `file.recover` uses, with its file `path` and whether it was `saved`. Its undo history stays
+    /// with the page it left: here it starts empty, which the status line says.
+    pub fn open_moved(&mut self, bytes: &[u8], path: Option<String>, saved: bool) -> Result<(), String> {
+        self.ensure_idle()?;
+        let mut session = self.session.empty_like();
+        let reply = session.open_bytes(bytes, path, saved).map_err(|e| e.to_string())?;
+        let prebuilt = Box::new(Prebuilt::of(&session, &self.bodies.0));
+        self.close_start();
+        let done = "Undo history starts fresh in the new window".to_string();
+        self.take_opened(Opened { command: "file.recover", session: Box::new(session), prebuilt, reply, done, recent: None, form: None });
+        Ok(())
+    }
+
     /// Recover an autosaved model (`file.recover`) in the background.
     pub fn recover(&mut self, id: &str) {
         self.prompt = None;
