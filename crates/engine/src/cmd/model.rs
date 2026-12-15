@@ -11,7 +11,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const INFO: CommandSpec = CommandSpec {
     id: "model.info",
     label: "Model Info",
-    params: "{}",
+    params: "{} — node and element counts by kind, the display units, the definitions by kind, and `mesh_outdated`: the meshed bodies whose geometry in the open design changed since their mesh was made (remesh them to see the change)",
     form: Some(&[]),
     kind: CommandKind::Model,
     effect: crate::Effect::Reads,
@@ -61,6 +61,7 @@ fn info(s: &mut Session, _: &Value) -> Result<Value> {
         "display_units": s.units().label(),
         "own_units": s.model.display_units().is_some(),
         "definitions": definitions,
+        "mesh_outdated": s.outdated_meshes()?,
     }))
 }
 

@@ -125,7 +125,11 @@ fn stages_lane(app: &mut ModelApp, ui: &mut egui::Ui, lane: Rect, pill: bool) ->
     for s in shown(&all) {
         let at = Rect::from_min_size(pos2(x, y - STAGE_CHIP / 2.0), Vec2::splat(STAGE_CHIP));
         let icon = fieldcraft_engine::catalogue::entry_of(s.command).map_or(FALLBACK_ICON, |c| c.id);
-        let tip = format!("{} · {}", name(s), s.place);
+        // A stage out of date says why (its detail), as its badge asks.
+        let tip = match (s.status, &s.detail) {
+            (Status::Outdated, Some(why)) => why.clone(),
+            _ => format!("{} · {}", name(s), s.place),
+        };
         let mut chip = left.new_child(egui::UiBuilder::new().id_salt(("fc_dock_stage", s.label)).max_rect(at));
         let r = crate::components::stage_chip(&mut chip, icon, s.status, &tip);
         solidcraft_ui_registry::publish_handle(&format!("dock:stage:{}", s.label), r.rect.center());
