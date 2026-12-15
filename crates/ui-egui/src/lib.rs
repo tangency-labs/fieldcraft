@@ -758,6 +758,9 @@ pub struct ModelApp {
     /// The host asks the first start's workspace mode question (the desktop app; never tests or
     /// scripts).
     pub ask_workspace_mode: bool,
+    /// The user chose [`UiState::workspace_mode`] (the first start's question, Settings): the
+    /// preferences save it, and the first start does not ask again.
+    workspace_mode_chosen: bool,
     /// Settings (the kit's Preferences window, [`settings`]): open, the page shown, its search and
     /// the snapshot Cancel puts back.
     pub(crate) settings: solidcraft_ui_kit::prefs_window::State<settings::Snapshot>,
@@ -957,6 +960,7 @@ impl ModelApp {
             usage: None,
             consent_asked: false,
             ask_workspace_mode: false,
+            workspace_mode_chosen: false,
             settings: Default::default(),
             settings_edited: Default::default(),
             updates: None,
@@ -1024,6 +1028,7 @@ impl ModelApp {
         self.ui.history_open = self.prefs.history_open;
         self.ui.legend_anchor = self.prefs.legend_anchor;
         self.ui.workspace_mode = self.prefs.workspace_mode.unwrap_or_default();
+        self.workspace_mode_chosen = self.prefs.workspace_mode.is_some();
         // The theme the window opens in; one that follows the system is corrected at the first
         // frame, once the window says how the system is.
         self.appearance = self.prefs.appearance();
@@ -4027,6 +4032,10 @@ impl ModelApp {
         self.shell.clear(self.ui.history_dock);
         if self.ui.workspace_mode.ribbon() {
             toolbar::toolbar(self, ui);
+        } else {
+            // No ribbon this frame: none of its controls is anywhere (`ui.toolbar`).
+            self.toolbar_rects.clear();
+            self.panel_rects.clear();
         }
         let rest = ui.available_rect_before_wrap();
         let prepared = self.with_panels(|app, panels| panels.prepare(app, ui, rest)).unwrap_or(false);
@@ -4166,7 +4175,7 @@ impl ModelApp {
             || u.history_dock != p.history_dock
             || u.history_open != p.history_open
             || u.legend_anchor != p.legend_anchor
-            || p.workspace_mode.is_some_and(|m| m != u.workspace_mode)
+            || (self.workspace_mode_chosen && p.workspace_mode != Some(u.workspace_mode))
             || (!self.pointer_held && self.appearance != p.appearance());
         if !panel_dirty && !ui_changed {
             self.prefs_retry = None;
@@ -4187,7 +4196,7 @@ impl ModelApp {
         next.history_dock = self.ui.history_dock;
         next.history_open = self.ui.history_open;
         next.legend_anchor = self.ui.legend_anchor;
-        next.workspace_mode = self.prefs.workspace_mode.map(|_| self.ui.workspace_mode);
+        next.workspace_mode = self.workspace_mode_chosen.then_some(self.ui.workspace_mode);
         if !self.pointer_held {
             next.set_appearance(self.appearance.clone());
         }

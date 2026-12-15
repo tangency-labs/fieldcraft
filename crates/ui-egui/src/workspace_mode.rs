@@ -13,20 +13,21 @@ use crate::theme::Tokens;
 const OPTION_WIDTH: f32 = 220.0;
 
 impl ModelApp {
-    /// Use `mode` and keep it as the user's choice. Agentic hides the browser (it opens again from
-    /// View or `ui.set`); the other modes show it.
+    /// Use `mode` and keep it as the user's choice: the preferences save it (and keep trying
+    /// while a save fails). Agentic hides the browser (it opens again from View or `ui.set`); the
+    /// other modes show it.
     pub fn set_workspace_mode(&mut self, mode: WorkspaceMode) {
         if self.ui.workspace_mode != mode {
             self.ui.show_tree = mode != WorkspaceMode::Agentic;
         }
         self.ui.workspace_mode = mode;
-        self.prefs.workspace_mode = Some(mode);
+        self.workspace_mode_chosen = true;
         self.save_prefs();
     }
 
     /// Whether the first start's question is up: the host asked for it and no mode is chosen yet.
     pub fn asks_workspace_mode(&self) -> bool {
-        self.ask_workspace_mode && self.prefs.workspace_mode.is_none()
+        self.ask_workspace_mode && !self.workspace_mode_chosen
     }
 }
 
@@ -111,6 +112,50 @@ mod tests {
         assert_eq!((app.prefs.workspace_mode, app.ui.show_tree), (Some(WorkspaceMode::Agentic), false));
         app.set_workspace_mode(WorkspaceMode::Icons);
         assert_eq!((app.prefs.workspace_mode, app.ui.show_tree), (Some(WorkspaceMode::Icons), true));
+    }
+
+    /// Mixed chosen at the first start (the default already) is saved: the next run does not ask.
+    #[test]
+    fn the_default_mode_chosen_is_kept() {
+        use std::{cell::RefCell, rc::Rc};
+        type Kept = Rc<RefCell<Option<Vec<u8>>>>;
+        let services = |kept: &Kept| {
+            let (load, save) = (kept.clone(), kept.clone());
+            let store = crate::files::PrefsStore {
+                load: Box::new(move || load.borrow().clone()),
+                save: Box::new(move |b| {
+                    *save.borrow_mut() = Some(b.to_vec());
+                    Ok(())
+                }),
+            };
+            crate::files::Services { prefs: Some(store), ..Default::default() }
+        };
+        let kept = Kept::default();
+        let mut app = ModelApp::new(Session::default()).with_services(services(&kept));
+        app.ask_workspace_mode = true;
+        assert!(app.asks_workspace_mode());
+        app.set_workspace_mode(WorkspaceMode::Mixed);
+        let mut next = ModelApp::new(Session::default()).with_services(services(&kept));
+        next.ask_workspace_mode = true;
+        assert!(!next.asks_workspace_mode(), "the choice was saved");
+        assert_eq!(next.ui.workspace_mode, WorkspaceMode::Mixed);
+    }
+
+    /// Agentic hides the ribbon: `ui.toolbar` has none of its controls once it is gone.
+    #[test]
+    fn a_hidden_ribbon_leaves_no_controls() {
+        let ctx = egui::Context::default();
+        let mut app = ModelApp::new(Session::default());
+        let frame = |app: &mut ModelApp| {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut app);
+        assert!(!app.toolbar_rects.is_empty() && !app.panel_rects.is_empty());
+        app.set_workspace_mode(WorkspaceMode::Agentic);
+        frame(&mut app);
+        assert!(app.toolbar_rects.is_empty() && app.panel_rects.is_empty());
     }
 
     /// The first start asks only when the host asked for it and nothing is chosen yet.
