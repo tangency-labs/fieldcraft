@@ -138,8 +138,8 @@ impl ModelApp {
             imported_document: _,
             // Window: how the app runs, inside another app or not.
             docked: _,
-            #[cfg(not(target_arch = "wasm32"))]
-                host_save: _,
+            host_save: _,
+            host_saves: _,
             // The host's choice of workspaces shown together outlives the document.
             together: _,
             // The host's runs of FieldCraft's commands, and whether it runs them, outlive the

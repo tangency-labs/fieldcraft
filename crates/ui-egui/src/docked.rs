@@ -16,12 +16,11 @@
 //!   docked ([`crate::host_look`]).
 //! - Keys: the host's keys for the actions both apps have replace FieldCraft's own while docked
 //!   ([`crate::host_look`], [`crate::keys`]); an action whose command the host owns is the host's.
-//! - Save: the host's File › Save saves the model too. The host asks (`craft_dock::document`);
+//! - Save: the host's File › Save saves the model too ([`crate::host_save`]). The host asks (`craft_dock::document`);
 //!   the model is saved to its file, or, when it has none yet, File › Save As chooses one; the host
 //!   hears how it went.
 
-use craft_dock::document::{answer_save, take_save_request, write_failed};
-use craft_dock::protocol::{GridPlane, Part, Role, SaveOutcome, ToolSet, ViewState, VisualStyle};
+use craft_dock::protocol::{GridPlane, Part, Role, ToolSet, ViewState, VisualStyle};
 use fieldcraft_engine::catalogue::Workspace;
 use serde_json::json;
 
@@ -46,13 +45,10 @@ pub fn parts() -> Vec<Part> {
 /// The ribbon entries that bring geometry or another model in: the host's design is the geometry.
 const IMPORT: &[&str] = &["geometry.open", "geometry.import.mesh", "file.open", "file.new", "file.sample", "deck.read"];
 
-/// The ribbon entries that save: the host's File › Save saves the model.
-const SAVE: &[&str] = &["file.save", "file.save_as"];
-
 /// Whether ribbon entry `id` is the host's to offer, not FieldCraft's, inside a host; `design`: the
 /// host gives the design.
 pub(crate) fn host_owns(id: &str, design: bool) -> bool {
-    SAVE.contains(&id) || (design && IMPORT.contains(&id))
+    crate::host_save::SAVE.contains(&id) || (design && IMPORT.contains(&id))
 }
 
 /// The grid's minor colour blended towards its major one by `major` (0..1), unmultiplied RGBA, as
@@ -329,47 +325,6 @@ impl ModelApp {
             && let Some(&first) = shown.first()
         {
             self.ui.select_workspace(first);
-        }
-    }
-
-    /// Take the host's save requests and answer each, and tell the host whether the model has
-    /// unsaved changes (it counts them as its own). Called every pass while docked.
-    pub(crate) fn answer_host_saves(&mut self, ctx: &egui::Context) {
-        craft_dock::document::set_modified(ctx, self.session.is_dirty());
-        // A Save As started for the host: its chooser has closed, saved or cancelled.
-        if let Some(req) = self.host_save
-            && self.picker.is_none()
-        {
-            self.host_save = None;
-            let outcome = match self.session.path.clone() {
-                Some(path) if !self.session.is_dirty() => Ok(SaveOutcome::Saved { path }),
-                _ => Ok(SaveOutcome::Cancelled),
-            };
-            answer_save(ctx, req, outcome);
-        }
-        while let Some(request) = take_save_request(ctx) {
-            let outcome = if let Some(path) = self.session.path.clone() {
-                match self.run("file.save", json!({})) {
-                    Ok(_) => {
-                        self.recent.add(&path);
-                        Ok(SaveOutcome::Saved { path })
-                    }
-                    Err(reason) => Err(write_failed(reason)),
-                }
-            } else if self.host_save.is_some() || self.picker.is_some() {
-                Err(write_failed("a file chooser is already open in FieldCraft"))
-            } else if self.has_save_picker() {
-                // The model has no file yet: Save As chooses one, and the answer waits for it.
-                self.save_as();
-                if self.picker.is_some() {
-                    self.host_save = Some(request.req);
-                    continue;
-                }
-                Err(write_failed("FieldCraft could not open a file chooser"))
-            } else {
-                Err(write_failed("the model has no file yet and no file chooser is available"))
-            };
-            answer_save(ctx, request.req, outcome);
         }
     }
 }

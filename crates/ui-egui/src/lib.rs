@@ -50,6 +50,7 @@ pub mod framing;
 pub mod gpu;
 pub mod host_commands;
 mod host_look;
+mod host_save;
 pub mod i18n;
 pub mod icons;
 pub mod inbox;
@@ -793,8 +794,10 @@ pub struct ModelApp {
     /// host's File › Save saves the model too ([`docked`]).
     pub docked: bool,
     /// The host's save waiting for a Save As chooser, by its request id.
-    #[cfg(not(target_arch = "wasm32"))]
     host_save: Option<u64>,
+    /// In a host's page: the host saves FieldCraft's work with its own (craft-dock feature
+    /// `document` agreed), so it owns Save and Save As.
+    pub host_saves: bool,
     /// Inside a host that shows several of FieldCraft's workspaces as one of its own (SolidCraft's
     /// Simulation workspace): those workspaces, whose tabs share one tab row. Empty on its own,
     /// where each workspace shows its own tabs. The host's, for this session.
@@ -1008,8 +1011,8 @@ impl ModelApp {
             held: None,
             imported_document: None,
             docked: false,
-            #[cfg(not(target_arch = "wasm32"))]
             host_save: None,
+            host_saves: false,
             together: Vec::new(),
             host_runs: Vec::new(),
             host_commands: false,
@@ -3591,11 +3594,11 @@ impl ModelApp {
             self.take_host_tool_sets(ctx);
             self.take_host_design(ctx);
             self.take_host_view(ctx);
-            self.answer_host_saves(ctx);
         }
         if self.docked || self.host_commands {
             self.take_host_look(ctx);
             self.take_host_keys(ctx);
+            self.answer_host_saves(ctx);
             self.publish_catalogue(ctx);
             self.run_host_commands(ctx);
         } else {
@@ -3909,14 +3912,9 @@ impl ModelApp {
         true
     }
 
-    /// Whether the host FieldCraft is docked in owns `action`'s command ([`docked::host_owns`]).
+    /// Whether the host FieldCraft has owns `action`'s command ([`ModelApp::host_owns`]).
     pub(crate) fn host_owns_action(&self, action: keys::Action) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.docked {
-            return action.command().is_some_and(|id| docked::host_owns(id, self.host_design.is_some()));
-        }
-        let _ = action;
-        false
+        action.command().is_some_and(|id| self.host_owns(id))
     }
 
     /// Whether the window draws its frames, so injected pointer input reaches its widgets: not
@@ -4470,8 +4468,7 @@ impl ModelApp {
     /// Whether the ribbon lists `id`: in the Results workspace a command that does not fit the
     /// shown step's kind is left out (scripts still get its refusal).
     pub fn listed(&self, id: &str) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.docked && docked::host_owns(id, self.host_design.is_some()) {
+        if self.host_owns(id) {
             return false;
         }
         if self.ui.workspace != Workspace::Results {
