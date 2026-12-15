@@ -25,68 +25,68 @@
       "value": 82
     },
     "shell_quad4.angle_max_deg": {
-      "band": 1.4280424647889467e-7,
-      "value": 142.80324647889466
+      "band": 9.000100000000033e-8,
+      "value": 90.00000000000033
     },
     "shell_quad4.angle_min_deg": {
-      "band": 4.123295444231696e-8,
-      "value": 41.231954442316955
+      "band": 9.000099999999968e-8,
+      "value": 89.99999999999967
     },
     "shell_quad4.angle_p5_deg": {
-      "band": 6.53552674761919e-8,
-      "value": 65.3542674761919
+      "band": 9.000100000000001e-8,
+      "value": 90.0
     },
     "shell_quad4.angle_p95_deg": {
-      "band": 1.1529982882639616e-7,
-      "value": 115.29882882639615
+      "band": 9.000100000000001e-8,
+      "value": 90.0
     },
     "shell_quad4.area_vs_solidcraft": {
       "band": 1e-9,
-      "value": 1.2856700789696345e-15
+      "value": -2.6765313462186025e-14
     },
     "shell_quad4.d4": {
-      "band": 9.321693390692219e-10,
-      "value": 0.9311693390692217
+      "band": 1.0010000000000002e-9,
+      "value": 1.0
     },
     "shell_quad4.efficiency": {
-      "band": 8.932007970783233e-10,
-      "value": 0.8922007970783233
+      "band": 9.32005625576454e-10,
+      "value": 0.9310056255764537
     },
     "shell_quad4.elements": {
       "band": 0,
-      "value": 2784
+      "value": 2560
     },
     "shell_quad4.eta_mean": {
-      "band": 8.061502808724679e-10,
-      "value": 0.8051502808724679
+      "band": 1.0010000000000002e-9,
+      "value": 1.0
     },
     "shell_quad4.eta_min": {
-      "band": 4.1429726134561487e-10,
-      "value": 0.41329726134561484
+      "band": 1.0009999999999964e-9,
+      "value": 0.9999999999999963
     },
     "shell_quad4.interior_vertices": {
       "band": 0,
-      "value": 2557
+      "value": 2333
     },
     "shell_quad4.nodes": {
       "band": 0,
-      "value": 2841
+      "value": 2617
     },
     "shell_quad4.quads": {
       "band": 0,
-      "value": 2784
+      "value": 2560
     },
     "shell_quad4.regular_vertices": {
       "band": 0,
-      "value": 2381
+      "value": 2333
     },
     "shell_quad4.scaled_jacobian_mean": {
-      "band": 9.419285262867086e-10,
-      "value": 0.9409285262867084
+      "band": 1.0010000000000002e-9,
+      "value": 1.0
     },
     "shell_quad4.scaled_jacobian_min": {
-      "band": 6.05553981116106e-10,
-      "value": 0.6045539811161059
+      "band": 1.0010000000000002e-9,
+      "value": 1.0
     },
     "shell_quad4.triangles": {
       "band": 0,

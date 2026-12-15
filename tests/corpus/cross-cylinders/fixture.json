@@ -4,43 +4,6 @@
     "linux-x86_64": {
       "stages": {},
       "values": {}
-    },
-    "macos-aarch64": {
-      "stages": {},
-      "values": {
-        "cdt.tets": {
-          "band": 0,
-          "value": 9917
-        },
-        "quality.max_dihedral_deg": {
-          "band": 1.362351823424184e-7,
-          "value": 136.2341823424184
-        },
-        "quality.min_dihedral_deg": {
-          "band": 3.1633649047476284e-8,
-          "value": 31.63264904747628
-        },
-        "quality.min_radius_ratio": {
-          "band": 3.164447136712989e-10,
-          "value": 0.3154447136712989
-        },
-        "quality.slivers_cdt": {
-          "band": 0,
-          "value": 5678
-        },
-        "quality.tets": {
-          "band": 0,
-          "value": 9819
-        },
-        "surface.enclosed_mm3": {
-          "band": 0.0000321731000847869,
-          "value": 32173.099084786896
-        },
-        "surface.enclosed_vs_exact": {
-          "band": 1e-9,
-          "value": -0.005953183704620982
-        }
-      }
     }
   },
   "stages": {
@@ -48,7 +11,7 @@
     "build": "ok",
     "cdt": "ok",
     "hex": "no: not supported yet",
-    "octree": "no: meshing failed",
+    "octree": "ok",
     "quality": "ok",
     "surface": "ok"
   },
@@ -97,17 +60,33 @@
       "band": 0,
       "value": 9919
     },
+    "octree.hexes": {
+      "band": 0,
+      "value": 28608
+    },
+    "octree.mean_sj": {
+      "band": 9.245474544942234e-10,
+      "value": 0.9235474544942234
+    },
+    "octree.min_sj": {
+      "band": 1.27486804685115e-10,
+      "value": 0.126486804685115
+    },
+    "octree.volume_mm3": {
+      "band": 0.0000321273900729811,
+      "value": 32127.389072981092
+    },
     "quality.max_dihedral_deg": {
-      "band": 1.3835447094326696e-7,
-      "value": 138.35347094326696
+      "band": 1.3450216478537118e-7,
+      "value": 134.50116478537117
     },
     "quality.min_dihedral_deg": {
-      "band": 3.564359194422951e-8,
-      "value": 35.64259194422951
+      "band": 3.732819867067579e-8,
+      "value": 37.327198670675784
     },
     "quality.min_radius_ratio": {
-      "band": 3.24335983639107e-10,
-      "value": 0.323335983639107
+      "band": 3.640850501665845e-10,
+      "value": 0.3630850501665845
     },
     "quality.slivers": {
       "band": 0,
@@ -119,7 +98,7 @@
     },
     "quality.tets": {
       "band": 0,
-      "value": 9923
+      "value": 10836
     },
     "surface.enclosed_mm3": {
       "band": 0.000032173541854023,

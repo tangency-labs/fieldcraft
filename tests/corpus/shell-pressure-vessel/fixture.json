@@ -25,116 +25,116 @@
       "value": 3915
     },
     "shell_quad4.angle_max_deg": {
-      "band": 1.4523116423917142e-7,
-      "value": 145.23016423917142
+      "band": 1.4745611434719625e-7,
+      "value": 147.45511434719623
     },
     "shell_quad4.angle_min_deg": {
-      "band": 3.3784959062629475e-8,
-      "value": 33.78395906262947
+      "band": 3.8794650312797097e-8,
+      "value": 38.79365031279709
     },
     "shell_quad4.angle_p5_deg": {
-      "band": 6.224174373176267e-8,
-      "value": 62.24074373176266
+      "band": 6.319044712048175e-8,
+      "value": 63.189447120481745
     },
     "shell_quad4.angle_p95_deg": {
-      "band": 1.1824917014493296e-7,
-      "value": 118.24817014493296
+      "band": 1.173738137497143e-7,
+      "value": 117.3728137497143
     },
     "shell_quad4.area_vs_solidcraft": {
       "band": 1e-9,
-      "value": -0.002299971466255213
+      "value": -0.0015858263500067916
     },
     "shell_quad4.d4": {
-      "band": 9.091364829396327e-10,
-      "value": 0.9081364829396326
+      "band": 9.223810316139767e-10,
+      "value": 0.9213810316139767
     },
     "shell_quad4.efficiency": {
-      "band": 8.671437867513829e-10,
-      "value": 0.8661437867513828
+      "band": 8.364834518339912e-10,
+      "value": 0.8354834518339912
     },
     "shell_quad4.elements": {
       "band": 0,
-      "value": 2463
+      "value": 2618
     },
     "shell_quad4.eta_mean": {
-      "band": 7.379385288709099e-10,
-      "value": 0.7369385288709099
+      "band": 7.729387739517173e-10,
+      "value": 0.7719387739517172
     },
     "shell_quad4.eta_min": {
-      "band": 3.763773229181052e-10,
-      "value": 0.3753773229181052
+      "band": 3.6260984058670857e-10,
+      "value": 0.36160984058670853
     },
     "shell_quad4.interior_vertices": {
       "band": 0,
-      "value": 2286
+      "value": 2404
     },
     "shell_quad4.nodes": {
       "band": 0,
-      "value": 2502
+      "value": 2660
     },
     "shell_quad4.quads": {
       "band": 0,
-      "value": 2463
+      "value": 2618
     },
     "shell_quad4.regular_vertices": {
       "band": 0,
-      "value": 2076
+      "value": 2215
     },
     "shell_quad4.scaled_jacobian_mean": {
-      "band": 9.053425605451257e-10,
-      "value": 0.9043425605451256
+      "band": 9.250392679700785e-10,
+      "value": 0.9240392679700784
     },
     "shell_quad4.scaled_jacobian_min": {
-      "band": 5.570249222982293e-10,
-      "value": 0.5560249222982293
+      "band": 5.37966146780177e-10,
+      "value": 0.536966146780177
     },
     "shell_quad4.triangles": {
       "band": 0,
       "value": 0
     },
     "shell_quad4.warp_max_deg": {
-      "band": 4.8767225502973205e-8,
-      "value": 48.7662255029732
+      "band": 2.818420004089281e-8,
+      "value": 28.183200040892807
     },
     "shell_quad4.warp_p95_deg": {
-      "band": 7.818518831677409e-9,
-      "value": 7.8175188316774085
+      "band": 7.965230841662352e-9,
+      "value": 7.964230841662352
     },
     "shell_tri3.angle_max_deg": {
-      "band": 1.1508564839703447e-7,
-      "value": 115.08464839703447
+      "band": 1.1225813691069441e-7,
+      "value": 112.2571369106944
     },
     "shell_tri3.angle_min_deg": {
-      "band": 2.5001841093929873e-8,
-      "value": 25.00084109392987
+      "band": 2.6240686866537815e-8,
+      "value": 26.239686866537813
     },
     "shell_tri3.angle_p5_deg": {
-      "band": 4.79916538020344e-8,
-      "value": 47.990653802034394
+      "band": 4.7725000893851045e-8,
+      "value": 47.72400089385104
     },
     "shell_tri3.angle_p95_deg": {
-      "band": 7.318504563730068e-8,
-      "value": 73.18404563730067
+      "band": 7.35793123513779e-8,
+      "value": 73.57831235137789
     },
     "shell_tri3.area_vs_solidcraft": {
       "band": 1e-9,
-      "value": -0.0012540082424295515
+      "value": -0.0010141209730965238
     },
     "shell_tri3.efficiency": {
-      "band": 9.065334216080726e-10,
-      "value": 0.9055334216080726
+      "band": 8.796986123468136e-10,
+      "value": 0.8786986123468136
     },
     "shell_tri3.elements": {
       "band": 0,
-      "value": 4678
+      "value": 5000
     },
     "shell_tri3.interior_vertices": {
       "band": 0,
-      "value": 2162
+      "value": 2302
     },
     "shell_tri3.nodes": {
       "band": 0,
-      "value": 2376
+      "value": 2541
     },
     "shell_tri3.quads": {
       "band": 0,
@@ -146,7 +146,7 @@
     },
     "shell_tri3.triangles": {
       "band": 0,
-      "value": 4678
+      "value": 5000
     }
   }
 }

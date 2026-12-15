@@ -1,6 +1,27 @@
 {
   "note": "The corpus part's accepted results, written by `cargo xtask corpus --bless` (docs/meshing/corpus.md). A stage whose outcome changes, or a value outside its band, fails the corpus run and CI's heavy job. `platforms` lists what each platform blessed measured differently.",
   "platforms": {
+    "linux-x86_64": {
+      "stages": {},
+      "values": {
+        "quality.max_dihedral_deg": {
+          "band": 1.3566436063378057e-7,
+          "value": 135.66336063378057
+        },
+        "quality.min_dihedral_deg": {
+          "band": 3.789736635150438e-8,
+          "value": 37.896366351504376
+        },
+        "quality.min_radius_ratio": {
+          "band": 3.627156520917349e-10,
+          "value": 0.3617156520917349
+        },
+        "quality.tets": {
+          "band": 0,
+          "value": 15971
+        }
+      }
+    },
     "macos-aarch64": {
       "stages": {},
       "values": {}

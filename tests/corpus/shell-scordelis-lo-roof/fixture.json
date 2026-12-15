@@ -25,80 +25,80 @@
       "value": 516
     },
     "shell_quad4.angle_max_deg": {
-      "band": 1.3631564158008592e-7,
-      "value": 136.31464158008592
+      "band": 9.013329036430052e-8,
+      "value": 90.13229036430052
     },
     "shell_quad4.angle_min_deg": {
-      "band": 4.834844051442891e-8,
-      "value": 48.347440514428904
+      "band": 8.986215928552956e-8,
+      "value": 89.86115928552955
     },
     "shell_quad4.angle_p5_deg": {
-      "band": 6.34132421687943e-8,
-      "value": 63.412242168794286
+      "band": 8.995209257364097e-8,
+      "value": 89.95109257364096
     },
     "shell_quad4.angle_p95_deg": {
-      "band": 1.1856276083751587e-7,
-      "value": 118.56176083751586
+      "band": 9.00495785771845e-8,
+      "value": 90.04857857718449
     },
     "shell_quad4.area_vs_solidcraft": {
       "band": 1e-9,
-      "value": -0.00015521709742774242
+      "value": -0.00009232963546461191
     },
     "shell_quad4.d4": {
-      "band": 8.767990867579909e-10,
-      "value": 0.8757990867579909
+      "band": 1.0010000000000002e-9,
+      "value": 1.0
     },
     "shell_quad4.efficiency": {
-      "band": 8.341409664211169e-10,
-      "value": 0.8331409664211169
+      "band": 8.684520681070582e-10,
+      "value": 0.8674520681070582
     },
     "shell_quad4.elements": {
       "band": 0,
-      "value": 1159
+      "value": 1088
     },
     "shell_quad4.eta_mean": {
-      "band": 7.551276313243587e-10,
-      "value": 0.7541276313243587
+      "band": 1.000846035970728e-9,
+      "value": 0.9998460359707279
     },
     "shell_quad4.eta_min": {
-      "band": 4.863928713323787e-10,
-      "value": 0.48539287133237863
+      "band": 9.99457325394773e-10,
+      "value": 0.9984573253947728
     },
     "shell_quad4.interior_vertices": {
       "band": 0,
-      "value": 1095
+      "value": 1023
     },
     "shell_quad4.nodes": {
       "band": 0,
-      "value": 1225
+      "value": 1155
     },
     "shell_quad4.quads": {
       "band": 0,
-      "value": 1159
+      "value": 1088
     },
     "shell_quad4.regular_vertices": {
       "band": 0,
-      "value": 959
+      "value": 1023
     },
     "shell_quad4.scaled_jacobian_mean": {
-      "band": 9.168396519760677e-10,
-      "value": 0.9158396519760676
+      "band": 1.0009972987016556e-9,
+      "value": 0.9999972987016553
     },
     "shell_quad4.scaled_jacobian_min": {
-      "band": 6.916456728790468e-10,
-      "value": 0.6906456728790468
+      "band": 1.0008899002949412e-9,
+      "value": 0.9998899002949411
     },
     "shell_quad4.triangles": {
       "band": 0,
       "value": 0
     },
     "shell_quad4.warp_max_deg": {
-      "band": 4.38280203519695e-9,
-      "value": 4.38180203519695
+      "band": 1.68158012221102e-9,
+      "value": 1.68058012221102
     },
     "shell_quad4.warp_p95_deg": {
-      "band": 2.6888446072216646e-9,
-      "value": 2.6878446072216646
+      "band": 7.649856332111332e-10,
+      "value": 0.7639856332111331
     },
     "shell_tri3.angle_max_deg": {
       "band": 1.1341292451195308e-7,
