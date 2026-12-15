@@ -659,9 +659,9 @@ mod keys_tests {
         let (keys, taken) = host_keys(&bindings, |action| action == Action::Save);
         let alt = egui::Modifiers { alt: true, ..egui::Modifiers::NONE };
         let save = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
-        assert_eq!(keys, vec![(Action::Save, vec![save]), (Action::Undo, vec![egui::KeyboardShortcut::new(alt, egui::Key::U)])]);
+        assert_eq!(keys, vec![(Action::Undo, vec![egui::KeyboardShortcut::new(alt, egui::Key::U)]), (Action::Save, vec![save])]);
         assert_eq!(taken.applied, vec![actions::UNDO.to_owned()]);
-        assert_eq!(taken.refused.keys().map(String::as_str).collect::<Vec<_>>(), vec![actions::SAVE, actions::SELECT_ALL]);
+        assert_eq!(taken.refused.keys().map(String::as_str).collect::<Vec<_>>(), vec![actions::SELECT_ALL, actions::SAVE]);
     }
 
     /// An action none of whose keys reads is refused; one whose keys were taken away has none.
