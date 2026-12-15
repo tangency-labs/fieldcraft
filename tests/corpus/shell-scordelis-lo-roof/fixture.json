@@ -101,40 +101,40 @@
       "value": 0.7639856332111331
     },
     "shell_tri3.angle_max_deg": {
-      "band": 1.1341292451195308e-7,
-      "value": 113.41192451195307
+      "band": 1.1340710185682284e-7,
+      "value": 113.40610185682283
     },
     "shell_tri3.angle_min_deg": {
-      "band": 2.6757172724988603e-8,
-      "value": 26.756172724988602
+      "band": 2.675987801762443e-8,
+      "value": 26.758878017624426
     },
     "shell_tri3.angle_p5_deg": {
-      "band": 4.806215901558844e-8,
-      "value": 48.06115901558844
+      "band": 4.7727336112522585e-8,
+      "value": 47.72633611252258
     },
     "shell_tri3.angle_p95_deg": {
-      "band": 7.339169031091828e-8,
-      "value": 73.39069031091827
+      "band": 7.34092195221239e-8,
+      "value": 73.4082195221239
     },
     "shell_tri3.area_vs_solidcraft": {
       "band": 1e-9,
-      "value": -0.00010665607353238464
+      "value": -0.00010751225315084582
     },
     "shell_tri3.efficiency": {
-      "band": 9.012250760622797e-10,
-      "value": 0.9002250760622796
+      "band": 8.996556083391404e-10,
+      "value": 0.8986556083391404
     },
     "shell_tri3.elements": {
       "band": 0,
-      "value": 2088
+      "value": 2092
     },
     "shell_tri3.interior_vertices": {
       "band": 0,
-      "value": 981
+      "value": 983
     },
     "shell_tri3.nodes": {
       "band": 0,
-      "value": 1109
+      "value": 1111
     },
     "shell_tri3.quads": {
       "band": 0,
@@ -146,7 +146,7 @@
     },
     "shell_tri3.triangles": {
       "band": 0,
-      "value": 2088
+      "value": 2092
     }
   }
 }
