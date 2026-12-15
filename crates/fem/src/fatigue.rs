@@ -252,7 +252,7 @@ pub fn life(f: &Fatigue, amplitude: f64) -> Life {
             let mut segments = points.windows(2).filter_map(|w| if let [a, b] = w { Some((a, b)) } else { None });
             let inside = segments.clone().find(|(a, b)| amplitude <= a.amplitude && amplitude >= b.amplitude);
             let above = points.first().is_some_and(|p| amplitude > p.amplitude);
-            let pick = inside.or_else(|| if above { segments.next() } else { segments.last() });
+            let pick = inside.or_else(|| if above { segments.next() } else { segments.next_back() });
             let Some((a, b)) = pick else { return infinite };
             // How far along the segment, on log axes.
             let along = log_ratio(amplitude, a.amplitude) / log_ratio(b.amplitude, a.amplitude);
