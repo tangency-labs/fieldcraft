@@ -524,29 +524,88 @@ impl ModelApp {
             answer_save(ctx, req, outcome);
         }
         while let Some(request) = take_save_request(ctx) {
-            let outcome = if let Some(path) = self.session.path.clone() {
-                match self.run("file.save", json!({})) {
-                    Ok(_) => {
-                        self.recent.add(&path);
-                        Ok(SaveOutcome::Saved { path })
-                    }
-                    Err(reason) => Err(write_failed(reason)),
-                }
-            } else if self.host_save.is_some() || self.picker.is_some() {
-                Err(write_failed("a file chooser is already open in FieldCraft"))
-            } else if self.has_save_picker() {
-                // The model has no file yet: Save As chooses one, and the answer waits for it.
-                self.save_as();
-                if self.picker.is_some() {
-                    self.host_save = Some(request.req);
-                    continue;
-                }
-                Err(write_failed("FieldCraft could not open a file chooser"))
-            } else {
-                Err(write_failed("the model has no file yet and no file chooser is available"))
-            };
-            answer_save(ctx, request.req, outcome);
+            if let Some(outcome) = self.save_for_host(request.req) {
+                answer_save(ctx, request.req, outcome);
+            }
         }
+    }
+
+    /// The host's save request `req`: to the model's file, or, with none yet, through Save As,
+    /// whose chooser answers it later (`None`).
+    fn save_for_host(&mut self, req: u64) -> Option<Result<SaveOutcome, craft_dock::envelope::Failure>> {
+        let outcome = if let Some(path) = self.session.path.clone() {
+            match self.run("file.save", json!({})) {
+                Ok(_) => {
+                    self.recent.add(&path);
+                    Ok(SaveOutcome::Saved { path })
+                }
+                Err(reason) => Err(write_failed(reason)),
+            }
+        } else if self.host_save.is_some() || self.picker.is_some() {
+            Err(write_failed("a file chooser is already open in FieldCraft"))
+        } else if self.has_save_picker() {
+            // The model has no file yet: Save As chooses one, and the answer waits for it.
+            self.save_as();
+            if self.picker.is_some() {
+                self.host_save = Some(req);
+                return None;
+            }
+            Err(write_failed("FieldCraft could not open a file chooser"))
+        } else {
+            Err(write_failed("the model has no file yet and no file chooser is available"))
+        };
+        Some(outcome)
+    }
+}
+
+#[cfg(test)]
+mod host_save_tests {
+    use craft_dock::commands::{Origin, RunRequest};
+
+    use super::*;
+    use crate::files::tests::temp;
+
+    /// The host's run of `command` with `params`, answered or its job ended.
+    fn host_run(app: &mut ModelApp, ctx: &egui::Context, command: &str, params: serde_json::Value) {
+        let run = RunRequest { req: 1, command: command.into(), params, origin: Some(Origin::Ui), roots: None };
+        app.run_host_command(ctx, run);
+        app.wait_loaded();
+    }
+
+    /// A model the host saved as a file, then saves again: written to that file, no chooser.
+    #[test]
+    fn a_host_save_as_makes_the_models_file_for_the_hosts_save() {
+        let dir = temp("host-save-as");
+        let path = dir.join("host.fieldcraft").to_string_lossy().into_owned();
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.services.pick_save = Some(Box::new(|_: &str, _: &[crate::files::Filter]| -> Option<String> { panic!("a file chooser opened") }));
+        let ctx = egui::Context::default();
+        host_run(&mut app, &ctx, "file.save_as", json!({"path": path}));
+        assert_eq!(app.session.path.as_deref(), Some(path.as_str()));
+        std::fs::remove_file(&path).unwrap();
+        let saved = app.save_for_host(2);
+        assert!(matches!(&saved, Some(Ok(SaveOutcome::Saved { path: to })) if *to == path), "{saved:?}");
+        assert!(std::path::Path::new(&path).is_file(), "the host's save wrote the model's file");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A model the host opened from a file, then saves: written to that file, no chooser.
+    #[test]
+    fn a_host_open_makes_the_models_file_for_the_hosts_save() {
+        let dir = temp("host-open");
+        let path = dir.join("opened.fieldcraft").to_string_lossy().into_owned();
+        let mut first = ModelApp::new(fieldcraft_engine::Session::default());
+        first.run("file.save_as", json!({"path": path})).unwrap();
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.services.pick_save = Some(Box::new(|_: &str, _: &[crate::files::Filter]| -> Option<String> { panic!("a file chooser opened") }));
+        let ctx = egui::Context::default();
+        host_run(&mut app, &ctx, "file.open", json!({"path": path}));
+        assert_eq!(app.session.path.as_deref(), Some(path.as_str()));
+        std::fs::remove_file(&path).unwrap();
+        let saved = app.save_for_host(2);
+        assert!(matches!(&saved, Some(Ok(SaveOutcome::Saved { path: to })) if *to == path), "{saved:?}");
+        assert!(std::path::Path::new(&path).is_file(), "the host's save wrote the model's file");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
