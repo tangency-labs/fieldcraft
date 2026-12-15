@@ -575,8 +575,9 @@ impl Session {
             let shown = self.units().clone();
             let mut reply = self
                 .in_frame(&target, |s| {
+                    let filled = cmd::replace::filled_bodies(s, id, &converted);
                     (spec.run)(s, &converted)
-                        .and_then(|v| cmd::replace::after_mesher(s, id, &converted).map(|()| v))
+                        .and_then(|v| cmd::replace::after_mesher(s, filled).map(|()| v))
                         .and_then(|v| cmd::relax::after_remesh(s, id, v))
                 })
                 .map_err(|e| e.shown(&target, &shown))?;

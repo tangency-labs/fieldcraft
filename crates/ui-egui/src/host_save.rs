@@ -14,8 +14,9 @@ use crate::ModelApp;
 pub(crate) const SAVE: &[&str] = &["file.save", "file.save_as"];
 
 impl ModelApp {
-    /// Whether ribbon entry `id` is the host's to offer, not FieldCraft's: docked
-    /// ([`crate::docked::host_owns`]), or in a host's page that saves FieldCraft's work with its own
+    /// Whether ribbon entry `id` is the host's to offer, not FieldCraft's: its menus, bar and keys
+    /// leave it out. Docked, or in a window of its own beside the host
+    /// ([`crate::docked::host_owns`]); or in a host's page that saves FieldCraft's work with its own
     /// (Save and Save As).
     pub(crate) fn host_owns(&self, id: &str) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
