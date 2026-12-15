@@ -228,8 +228,8 @@ pub(crate) fn order_row(ui: &mut egui::Ui, fields: &[Field], params: &mut Map<St
 }
 
 /// The Advanced fold's header, closed by default and kept per opening (`form`); returns whether
-/// it is open.
-pub(crate) fn advanced_fold(ui: &mut egui::Ui, form: Id) -> bool {
+/// it is open. While `keep_open`, a click does not close it.
+pub(crate) fn advanced_fold(ui: &mut egui::Ui, form: Id, keep_open: bool) -> bool {
     let k = solidcraft_theme::Tokens::get();
     let id = form.with("advanced_open");
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
@@ -243,7 +243,7 @@ pub(crate) fn advanced_fold(ui: &mut egui::Ui, form: Id) -> bool {
         k.form_ink,
     );
     solidcraft_ui_registry::publish_target("form:advanced", rect);
-    if response.clicked() {
+    if response.clicked() && !(open && keep_open) {
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
     }
