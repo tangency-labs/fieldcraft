@@ -119,6 +119,10 @@ fn bar(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, content: Rect) {
     let (save_tip, undo_tip, redo_tip) =
         (format!("Save ({})", shortcut("S")), format!("Undo ({})", shortcut("Z")), format!("Redo ({})", shortcut("Shift+Z")));
     let version = format!("v{}", crate::VERSION);
+    // In a window of its own beside the app that docks it: the way back in, as its first action.
+    let dock_tip = app.undocked_host.as_deref().map(|host| format!("Dock in {host}"));
+    // Inside a host, Save is the host's.
+    let save = !app.host_owns("file.save");
     let url = release_notes();
     let button = |id, icon, tip, enabled, wide_only| BarButton { id, icon, tip, enabled, narrow: true, wide_only };
     let chrome = |id, icon, tip| BarButton { id, icon, tip, enabled: true, narrow: false, wide_only: false };
@@ -128,14 +132,17 @@ fn bar(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, content: Rect) {
         mark: &mark,
         name: "FieldCraft",
         leading: None,
-        home: chrome("home", "home", "Start: new, open, recent files and samples"),
+        home: app.has_start_page().then(|| chrome("home", "home", "Start: new, open, recent files and samples")),
         file: "File",
+        file_enabled: true,
         file_open: app.ui.menu.as_deref() == Some("file"),
-        actions: vec![
-            button("save", "save", &save_tip, !busy, false),
-            button("undo", "undo", &undo_tip, can_undo && !busy, true),
-            button("redo", "redo", &redo_tip, can_redo && !busy, true),
-        ],
+        actions: dock_tip
+            .as_deref()
+            .map(|tip| button("dock", "window_here", tip, true, false))
+            .into_iter()
+            .chain(save.then(|| button("save", "save", &save_tip, !busy, false)))
+            .chain([button("undo", "undo", &undo_tip, can_undo && !busy, true), button("redo", "redo", &redo_tip, can_redo && !busy, true)])
+            .collect(),
         quick: 1,
         help: chrome("help", "help", "Help: navigation, keys, updates, about"),
         settings: chrome("settings", "settings", "Settings: units, the window, privacy and updates"),
@@ -156,9 +163,17 @@ fn bar(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, content: Rect) {
     let offered = update_pill_label(app).map(|(full, _)| update_pill_width(ui, &full).ceil());
     let mut out = app_bar::show_with_offers(ui, &data, r, content, app_bar::Offers { update: offered, managed: None });
     // The kit's buttons, where it published them this frame (`ui.inspect`'s layout).
-    for region in
-        ["app_bar:home", "app_bar:file", "app_bar:save", "app_bar:undo", "app_bar:redo", "app_bar:help", "app_bar:settings", "app_bar:report"]
-    {
+    for region in [
+        "app_bar:home",
+        "app_bar:file",
+        "app_bar:dock",
+        "app_bar:save",
+        "app_bar:undo",
+        "app_bar:redo",
+        "app_bar:help",
+        "app_bar:settings",
+        "app_bar:report",
+    ] {
         if let Some(rect) = solidcraft_ui_registry::rect_of(region) {
             app.place(region, rect);
         }
@@ -217,6 +232,9 @@ fn bar(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, content: Rect) {
                     let _ = app.run("edit.redo", json!({}));
                 }
                 "settings" => app.open_settings(),
+                // The other app decides (it docks FieldCraft back, or not).
+                #[cfg(not(target_arch = "wasm32"))]
+                "dock" => craft_dock::undock::ask(ui.ctx(), true),
                 other => log::warn!("unhandled app bar button action: {other}"),
             },
             BarAction::Help { .. } => app.toggle_menu("help"),

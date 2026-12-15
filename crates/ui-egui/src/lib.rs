@@ -789,6 +789,9 @@ pub struct ModelApp {
     /// bar is not drawn, the host chooses the workspace and may show the ribbon in its own, and the
     /// host's File › Save saves the model too ([`docked`]).
     pub docked: bool,
+    /// The host's name while FieldCraft runs in a window of its own beside it (craft-dock feature
+    /// `undock`): its own bar shows again, with the way back in. Read each pass from the runner.
+    pub undocked_host: Option<String>,
     /// The host's save waiting for a Save As chooser, by its request id.
     #[cfg(not(target_arch = "wasm32"))]
     host_save: Option<u64>,
@@ -1001,6 +1004,7 @@ impl ModelApp {
             held: None,
             imported_document: None,
             docked: false,
+            undocked_host: None,
             #[cfg(not(target_arch = "wasm32"))]
             host_save: None,
             together: Vec::new(),
@@ -3581,6 +3585,7 @@ impl ModelApp {
         self.passes_undrawn = self.passes_undrawn.saturating_add(1);
         #[cfg(not(target_arch = "wasm32"))]
         if self.docked {
+            self.undocked_host = craft_dock::undock::host(ctx);
             self.take_host_tool_sets(ctx);
             self.take_host_look(ctx);
             self.take_host_design(ctx);
@@ -3823,14 +3828,15 @@ impl ModelApp {
             let open = i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::O));
             (save_as, save, open, i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::N)))
         });
-        if save_as {
+        // What the host owns is its own, its keys included.
+        if save_as && !self.host_owns("file.save_as") {
             self.save_as();
-        } else if save {
+        } else if save && !self.host_owns("file.save") {
             self.save();
         }
-        if open {
+        if open && !self.host_owns("file.open") {
             self.open_dialog(None);
-        } else if new {
+        } else if new && !self.host_owns("file.new") {
             self.new_model();
         }
         // The workspace's keys act on what it shows: the start page hides it, and Esc there is
@@ -3952,8 +3958,9 @@ impl ModelApp {
         let had_dialog = self.dialog.is_some();
         #[cfg(not(target_arch = "wasm32"))]
         let had_refused = self.refused.is_some();
-        // Inside another app its own bar is the menu.
-        if !self.docked {
+        // Inside another app its own bar is the menu; in a window of its own beside it, its bar is
+        // back, with the way into the other app.
+        if !self.docked || self.undocked_host.is_some() {
             appbar::app_bar(self, ui);
         }
         status_bar::show(self, ui);
@@ -4442,11 +4449,24 @@ const SECTION_SIDE: f64 = 1e-6; // unit-factors: relative to the model's diagona
 const MIN_SECTION_DIAGONAL: f64 = 1e-9; // unit-factors: a floor in metres (SI)
 
 impl ModelApp {
+    /// Whether `id` is the host's to offer inside a host, not FieldCraft's: its menus, bar and keys
+    /// leave it out (docked or in a window of its own beside the host).
+    pub(crate) fn host_owns(&self, id: &str) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.docked && docked::host_owns(id, self.host_design.is_some())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = id;
+            false
+        }
+    }
+
     /// Whether the ribbon lists `id`: in the Results workspace a command that does not fit the
     /// shown step's kind is left out (scripts still get its refusal).
     pub fn listed(&self, id: &str) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.docked && docked::host_owns(id, self.host_design.is_some()) {
+        if self.host_owns(id) {
             return false;
         }
         if self.ui.workspace != Workspace::Results {

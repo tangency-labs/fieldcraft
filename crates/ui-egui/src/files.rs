@@ -2293,16 +2293,19 @@ pub fn file_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
     let key = |k: &str| crate::appbar::shortcut(k);
     let row = |ui: &mut egui::Ui, id: &str, label: &str, right: Option<&str>| crate::frame::menu_row(ui, id, label, right, true).clicked();
     let mut act: Option<Box<dyn FnOnce(&mut ModelApp)>> = None;
-    if row(ui, "file.new", "New", Some(&key("N"))) {
+    // Inside a host, what it owns stays out of the menu (docs: docking, Commands the host owns).
+    let listed = |id: &str| !app.host_owns(id);
+    if listed("file.new") && row(ui, "file.new", "New", Some(&key("N"))) {
         act = Some(Box::new(|app| app.new_model()));
     }
-    if row(ui, "file.open", "Open…", Some(&key("O"))) {
+    if listed("file.open") && row(ui, "file.open", "Open…", Some(&key("O"))) {
         act = Some(Box::new(|app| app.open_dialog(None)));
     }
-    if row(ui, "file.sample", "Samples…", None) {
+    if listed("file.sample") && row(ui, "file.sample", "Samples…", None) {
         act = Some(Box::new(|app| app.prompt = Some(Prompt::Samples)));
     }
-    if !app.recent.paths.is_empty() {
+    // A recent file is opened as Open opens one.
+    if listed("file.open") && !app.recent.paths.is_empty() {
         crate::frame::menu_heading(ui, "Recent");
         for (i, p) in app.recent.paths.iter().take(6).enumerate() {
             let name = file_name(p);
@@ -2313,33 +2316,36 @@ pub fn file_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
         }
     }
     crate::frame::menu_separator(ui);
-    if row(ui, "file.save", "Save", Some(&key("S"))) {
+    if listed("file.save") && row(ui, "file.save", "Save", Some(&key("S"))) {
         act = Some(Box::new(|app| {
             app.save();
         }));
     }
-    if row(ui, "file.save_as", "Save As…", Some(&key("Shift+S"))) {
+    if listed("file.save_as") && row(ui, "file.save_as", "Save As…", Some(&key("Shift+S"))) {
         act = Some(Box::new(|app| {
             app.save_as();
         }));
     }
-    let packed = crate::frame::menu_row(
-        ui,
-        "file.save_packed",
-        "Save With Geometry Embedded…",
-        None,
-        app.session.design.is_some() || !app.session.surfaces.is_empty(),
-    )
-    .backing_on_hover_text(
-        "Save As, with a copy of the design and imported meshes inside the file, so it opens anywhere: whoever you send it to gets your geometry too",
-    );
-    if packed.clicked() {
-        act = Some(Box::new(|app| {
-            app.save_packed();
-        }));
+    // A Save As of its own: the host's when Save As is.
+    if listed("file.save_as") {
+        let packed = crate::frame::menu_row(
+            ui,
+            "file.save_packed",
+            "Save With Geometry Embedded…",
+            None,
+            app.session.design.is_some() || !app.session.surfaces.is_empty(),
+        )
+        .backing_on_hover_text(
+            "Save As, with a copy of the design and imported meshes inside the file, so it opens anywhere: whoever you send it to gets your geometry too",
+        );
+        if packed.clicked() {
+            act = Some(Box::new(|app| {
+                app.save_packed();
+            }));
+        }
     }
     crate::frame::menu_separator(ui);
-    if row(ui, "deck.read", "Read Deck…", None) {
+    if listed("deck.read") && row(ui, "deck.read", "Read Deck…", None) {
         act = Some(Box::new(|app| {
             let _ = app.start("deck.read");
         }));
