@@ -141,8 +141,8 @@ impl ModelApp {
             docked: _,
             // Where the host has FieldCraft is the session's, not the document's.
             undocked_host: _,
-            #[cfg(not(target_arch = "wasm32"))]
-                host_save: _,
+            host_save: _,
+            host_saves: _,
             // The host's choice of workspaces shown together outlives the document.
             together: _,
             // The host's runs of FieldCraft's commands, and whether it runs them, outlive the
@@ -156,8 +156,7 @@ impl ModelApp {
                 host_view: _,
             host_fov: _,
             // The host's look outlives the document.
-            #[cfg(not(target_arch = "wasm32"))]
-                host_look: _,
+            host_look: _,
             // The host's keys outlive the document.
             keys: _,
             #[cfg(not(target_arch = "wasm32"))]

@@ -312,6 +312,8 @@ impl Shell {
 impl eframe::App for Shell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.open_arrived();
+        // The host saves FieldCraft's work with its own while its session runs with `document`.
+        self.app.host_saves = self.dock.as_ref().is_some_and(crate::dock::Dock::host_saves);
         self.app.logic(ctx);
         self.autosave(ctx);
         if let Some(dock) = &self.dock {
