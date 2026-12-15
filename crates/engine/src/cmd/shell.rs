@@ -470,7 +470,7 @@ fn face_loops(mesh: &SurfaceMesh, tag: u32, corner_angle: f64) -> Option<FaceLoo
         }
         loops.push(cycle);
     }
-    let cos_corner = corner_angle.to_radians().cos();
+    let cos_corner = libm::cos(corner_angle.to_radians());
     let corners = |cycle: &[P3]| -> Vec<P3> {
         let k = cycle.len();
         (0..k)

@@ -36,7 +36,8 @@ pub(crate) fn docked_card<R>(
 ) -> Option<egui::InnerResponse<R>> {
     let frame = card.positioned_frame(ctx);
     let inner = (Vec2::new(FORM_WIDTH, bounds.height()) - frame.total_margin().sum()).max(Vec2::ZERO);
-    let area = egui::Area::new(id).order(egui::Order::Middle).fixed_pos(bounds.min).constrain(false);
+    // The kit's card host, kept at the window layer as the card's form is.
+    let area = kit::Container::new(ctx, kit::Surface::Panel).area(id).order(egui::Order::Middle).fixed_pos(bounds.min).constrain(false);
     Some(area.show(ctx, |ui| {
         frame
             .show(ui, |ui| {

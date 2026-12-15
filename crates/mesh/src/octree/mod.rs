@@ -460,7 +460,7 @@ fn figures(v: f64) -> f64 {
     if v == 0.0 || !v.is_finite() {
         return v;
     }
-    let scale = 10f64.powi(FIGURES - 1 - v.abs().log10().floor() as i32);
+    let scale = 10f64.powi(FIGURES - 1 - libm::log10(v.abs()).floor() as i32);
     (v * scale).round() / scale
 }
 
