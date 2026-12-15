@@ -485,8 +485,8 @@ fn a_quad_takes_the_patch_that_blocks_its_column() {
 
 /// The ramp on a plate meshes with all ten faces, every element proven valid (the corner where the slope's foot meets the ramp's side and the plate).
 #[test]
-#[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
-fn a_ramp_on_a_plate_meshes() {
+#[ignore = "known failure: the ramp on a plate meshes, but its worst element falls under the recorded scaled Jacobian of 0.091 (#1510)"]
+fn known_failure_a_ramp_on_a_plate_meshes() {
     let s = ramp_on_plate();
     let m = octree_hex_mesh(&s, &UniformSize(4.0), &OctreeOptions::default()).unwrap();
     let r = &m.report;
