@@ -21,6 +21,7 @@ pub const FACES_MERGE: CommandSpec = CommandSpec {
     params: r#"{"name": "Fillet", "faces": [{"body": "Base", "face": "F3:blend#0"}, {"body": "Base", "face": "F3:blend#1"}]} — makes two or more adjacent faces of one body one face for meshing only (virtual topology): the meshers, the checks and the viewport take them as one face `merge:<name>`, without the edges between them (an edge they leave in pieces along a neighbour is one edge), on the surface they share (none when they lie on different surfaces: the projection mesher and node relaxation keep to each B-rep piece's own surface, the other meshers to the tessellation). The design's B-rep is not changed. A face name also selects the pieces a partition cut it into, and may be a face an earlier merge made. The model keeps the merge and applies it again, by persistent face names, whenever the design is opened (after the partitions: on a body they cut, in each cell where its faces, or their pieces, touch); one that no longer applies (a face gone, faces that no longer touch) is listed with the design's errors. The body loses its mesh (`replaced`; remesh it); sets naming the merged faces no longer resolve (`stale_sets`: name `merge:<name>` instead). Faces on several bodies, faces that do not touch along an edge, or a face the body lacks are an error. One undo step"#,
     form: Some(super::forms::FACES_MERGE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Design],
     run: merge,
 };
@@ -31,6 +32,7 @@ pub const FACES_MERGE_DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "Fillet"} — removes a face merge: its faces are separate faces again (a later merge that names `merge:<name>` no longer applies and is listed with the design's errors); the body loses its mesh (`replaced`)"#,
     form: Some(super::forms::FACES_MERGE_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::FaceMerge],
     run: delete,
 };
@@ -41,6 +43,7 @@ pub const FACE_ABSORB: CommandSpec = CommandSpec {
     params: r#"{"name": "Sliver", "face": {"body": "Base", "face": "F4:side#2"}, "into"?: "F1:+z" (default: the neighbour it shares the longest edges with)} | {"name"?: "Absorb", "from_check": true} — absorbs a tiny or sliver face into a neighbour for meshing only (virtual topology, as geometry.faces.merge): the meshers, the checks and the viewport take the two as one face that keeps the neighbour's name, so sets on the neighbour still select it and the tiny face no longer drives the mesh. The B-rep is not changed. `from_check`: every small and sliver face the last geometry.check found (and marked) on the open design, each into its best neighbour, as `<name>-1`, `<name>-2`, … in the check's order (a face already absorbed by an earlier one is `skipped`). Kept in the model and applied again by persistent names whenever the design is opened (delete one with geometry.faces.merge.delete); the bodies lose their meshes (`replaced`); sets naming an absorbed face are `stale_sets`. Replies `absorbed` ([{name, body, face, into}]) and `skipped`. One undo step"#,
     form: Some(super::forms::FACE_ABSORB),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Design],
     run: absorb,
 };
@@ -51,6 +54,7 @@ pub const FACE_SPLIT: CommandSpec = CommandSpec {
     params: r#"{"name": "Band", "face": {"body": "Base", "face": "F1:+z"}, "datum": "Mid" (a datum plane)} — splits a face along the curve where a datum plane crosses it, for meshing only (virtual topology; partitions cut whole bodies): the meshers, the checks and the viewport take it as two faces on its surface, `split:<name>:a` on the plane's negative side and `split:<name>:b` on the other, with the cut as an edge between them (a row of nodes along it; seed it like any edge), and the face's edges cut where the plane crosses them. The B-rep is not changed. Applied after the face merges, by persistent names, whenever the design is opened (a merge cannot name a split face); moving the datum moves the cut, and the datum cannot be deleted while a split uses it. The body loses its mesh (`replaced`); sets naming the face no longer resolve (`stale_sets`). A plane that does not cross the face is an error. Delete with geometry.face.split.delete. One undo step"#,
     form: Some(super::forms::FACE_SPLIT),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Design, Requirement::DatumPlane],
     run: split,
 };
@@ -61,6 +65,7 @@ pub const FACE_SPLIT_DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "Band"} — removes a face split: the face is one face again; the body loses its mesh (`replaced`)"#,
     form: Some(super::forms::FACE_SPLIT_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::FaceSplit],
     run: split_delete,
 };

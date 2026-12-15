@@ -24,6 +24,7 @@ pub const IMPORT_ORPHAN: CommandSpec = CommandSpec {
     params: r#"{"path": "part.msh", "unmatched": "refuse" | "shell" (default refuse)} — imports ASCII Gmsh MSH 4.1, preserving node/element tags; the file has no unit declaration, so its coordinates use the current input length unit (`coordinate_unit` in the reply). Replaces the whole mesh and its geometry tags while keeping geometry and model definitions; refuses existing geometry/label sets, node-specific step limits, reference-point label collisions and physical-set name collisions rather than silently retargeting them (import into a new model or remove those selections first). Physical volumes become element sets, surfaces matching volume faces become face sets (an internal surface selects both adjacent element faces), curves become edge sets and physical points become node sets. Surface-only meshes keep their surface elements. Unmatched volume-boundary surfaces refuse unless `unmatched: shell` explicitly keeps intentional shells; unmatched curves still refuse. Supports rod2/rod3, tri3/tri6, quad4/quad8, tet4/tet10, wedge6, hex8/hex20. Refuses binary, partitioned, unsupported types and invalid physical names. Replies nodes, elements by kind, sets with membership counts, skipped_sections, replaced mesh counts, and results made stale. One undo step"#,
     form: Some(super::forms::IMPORT_ORPHAN),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: super::orphan::import,
 };
@@ -34,6 +35,7 @@ pub const NODE_ADD: CommandSpec = CommandSpec {
     params: r#"{"label": 1, "xyz": [x, y, z]} — adds the node, or moves it if the label exists"#,
     form: Some(super::forms::NODE_ADD),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: node_add,
 };
@@ -44,6 +46,7 @@ pub const NODE_REMOVE: CommandSpec = CommandSpec {
     params: r#"{"label": 1} — only a node no element uses"#,
     form: Some(super::forms::LABEL),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Nodes],
     run: node_remove,
 };
@@ -54,6 +57,7 @@ pub const ELEMENT_ADD: CommandSpec = CommandSpec {
     params: r#"{"label": 1, "kind": "rod2|beam2|beam3|tri3|tri6|quad4|quad8|tet4|tet10|wedge6|pyramid5|pyramid13|hex8|hex20", "nodes": [labels]} — adds or replaces"#,
     form: Some(super::forms::ELEMENT_ADD),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Nodes],
     run: element_add,
 };
@@ -74,6 +78,7 @@ pub const ELEMENT_REMOVE: CommandSpec = CommandSpec {
     params: r#"{"label": 1}"#,
     form: Some(super::forms::LABEL),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Mesh],
     run: element_remove,
 };
@@ -84,6 +89,7 @@ pub const QUALITY: CommandSpec = CommandSpec {
     params: r#"{"elements": [labels] (optional, default all), "bins": 10 (1..=1000)} — certified validity (det J > 0 everywhere), volume, and min/max/mean/worst/histogram per metric (angles in degrees, a concave quadrilateral's reflex corner over 180°; histograms over each metric's fixed range, out-of-range values in the end bins)"#,
     form: Some(super::forms::QUALITY),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Mesh],
     run: quality_report,
 };
@@ -94,6 +100,7 @@ pub const QUALITY_MARK: CommandSpec = CommandSpec {
     params: r#"{"limits"?: {"scaled_jacobian": 0.2, "min_dihedral": 10, "max_dihedral": 165, "aspect_ratio": 10, "min_angle": 15, "max_angle": 165} (the defaults; given limits are merged over them, null drops one; any metric of mesh.quality may be limited: a floor for those where higher is better, a ceiling for max_dihedral, aspect_ratio, edge_ratio, max_angle, skew and warp; angles in degrees; a quadrilateral's reflex corner measures over 180°, 360° less the angle between its edges, so `max_angle` marks every concave quadrilateral), "elements"?: [labels] (default all)} — after meshing, marks the elements that fail a limit (and every solid not proven valid) as the element set `quality_marked`, replaced on every run and removed when none fail; the viewport and `fieldcraft-cli snapshot` draw its elements in the marker colour. Replies `summary`, `measured`, `marked`, `invalid`, the `limits` used and `elements` (worst first: not valid, then lowest scaled Jacobian; at most 1000, `truncated` says when more): each `label`, `kind`, `body`, `at` (its centroid), `valid` and `failed` ({metric, value, limit} per limit it fails). One undo step"#,
     form: Some(super::forms::QUALITY_MARK),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Mesh],
     run: quality_mark,
 };
@@ -104,6 +111,7 @@ pub const VERIFY: CommandSpec = CommandSpec {
     params: r#"{"set": "web", "bins": 10 (1..=1000), "limits"?: {…} (as mesh.quality.mark: its defaults, given limits merged over them, null drops one), "mark"?: false} — after meshing, verifies the elements of one set: the set's elements; for a set with none, the elements its element faces and edges belong to (a face set verifies the elements on the face); for a set with only nodes, every element using one of them. Fails when the set does not exist, names members that are not on the mesh, or reaches no element. Replies what mesh.quality does for those elements (`summary`, `measured`, `skipped`, `valid`, `invalid`, `undetermined`, `volume`, `area`, `metrics`), with `set`, `by` (elements, faces or nodes: how the set reached them), `checked` (the elements verified), the `limits` used, `failing` (how many fail a limit or are not proven valid) and `elements` (the failing ones worst first, as mesh.quality.mark lists them; at most 100, `truncated` says when more). `mark: true` also keeps the failing elements as the element set `quality_marked` (replaced, removed when none fail), drawn in the marker colour: one undo step. Without it the model is not changed"#,
     form: Some(super::forms::VERIFY),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Mesh, Requirement::Set],
     run: verify,
 };
@@ -114,6 +122,7 @@ pub const EXPORT_STL: CommandSpec = CommandSpec {
     params: r#"{"path": "skin.stl", "set": "top", "format": "binary|ascii"} — writes the mesh's outer surface as STL: every solid element face no other solid shares, and the top side (face 1) of every shell; `set` (optional) writes only that set's element faces instead; `format` defaults to binary. Quadrilaterals are split in two, normals point out of the elements, and coordinates are rounded to single precision (STL stores f32). Replies {path, triangles, bytes}"#,
     form: Some(super::forms::EXPORT_STL),
     kind: CommandKind::Session,
+    effect: crate::Effect::WritesFile,
     requires: &[Requirement::Mesh],
     run: export_stl,
 };
@@ -124,6 +133,7 @@ pub const EXPORT_VOL: CommandSpec = CommandSpec {
     params: r#"{"path": "part.vol", "materials"?: ["core", "air"], "boundaries"?: ["outer", "joint"]} — writes a linear XY Tri3/Quad4 or 3D Tet4/Hex8 mesh in meters. A path without an extension receives .vol. The optional materials list names element sets that partition the mesh into domains. With no list, each cell takes its section material name, CAD body name, or default, in that order. Boundary sets name exterior or shared edges in 2D and faces in 3D. Other boundaries use qualified CAD names, default or interface. Replies {path, dimension, points, cells, facets, coordinate_unit, domains: [{number, name, source}]}. Source is element_set, section_material, cad_body, or unassigned."#,
     form: Some(super::forms::EXPORT_VOL),
     kind: CommandKind::Session,
+    effect: crate::Effect::WritesFile,
     requires: &[Requirement::Mesh],
     run: export_vol,
 };
@@ -134,6 +144,7 @@ pub const DELAUNAY_POINTS: CommandSpec = CommandSpec {
     params: r#"{"points": [[x, y, z], ...] (at most 20000)} — the exact Delaunay tetrahedralization (a debugging report; the model is not changed): {"dimension", "vertices", "duplicates": [[point, kept point], ...], "tets": [[i, j, k, l], ...]} with 0-based point indices in tet4 order; collinear or coplanar points give no tets"#,
     form: Some(super::forms::DELAUNAY_POINTS),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: delaunay_points,
 };
@@ -161,6 +172,7 @@ pub const SURFACE_CHECK: CommandSpec = CommandSpec {
     params: r#"{"body": "Body1", "tolerance"?: 0.05 (default 1e-3 of the body's bounding-box diagonal)} or {"surface": 0}, optional "weld": 1e-9 (0 or 1e-15..=1e-3 of the bounding-box diagonal), "weld_distance": length (default: the surface's own, twice SolidCraft's linear tolerance for a tessellated body, 0 for an imported mesh), "feature_angle": 45 (degrees, (0, 180]) — welds the tessellated body or imported surface and checks it can bound a volume mesh: closed, manifold, outward, no self-intersections; reports shells, genus, volume and feature edges (a design body's faces with exact surfaces have no sharp edges inside), or the located defects; for a design body also `reversed_facets` (per face: `face`, `triangles`, `worst_angle` in degrees, `at`), the faces whose tessellation has triangles facing the other way from the face, a defect of the kernel's tessellation, each also a `warnings` entry (a warning: the surface is still checked)"#,
     form: Some(super::forms::SURFACE_CHECK),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Geometry],
     run: surface_check,
 };
@@ -171,6 +183,7 @@ pub const TET_GENERATE: CommandSpec = CommandSpec {
     params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, all in one step at one size and tolerance from their joint bounding-box diagonal (the given or global size, else a twentieth of it; 1e-3 of it), and joined where their faces touch: where one face of a touching pair covers the other whole, the bodies' skins are remeshed together at the size so both bodies take one triangulation of it, frozen in both meshes (`shared`: `faces`, the pairs shared, and `refused`, each pair that was not and why), and the nodes there are merged; touching faces whose element faces do not match node for node are listed in `interfaces` as not conforming with a warning (mesh.cells ties them), and those whose tessellations touch but whose element faces do not lie on each other as `apart`, with why; default: every body of the open design; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the body's bounding-box diagonal, of the bodies' joint one for several), "weld": 1e-9 (fraction of the bounding-box diagonal, 0 or 1e-15..=1e-3), "weld_distance": length (default the surface's own: twice the kernel linear tolerance for a design body; the larger of this and weld times the diagonal is used), "feature_angle": 45 (degrees), optional "size": length (target edge length; default the global size (mesh.size.global), else a twentieth of the bounding-box diagonal), "order": "linear" | "quadratic" (tet4 or tet10; quadratic mid-edge nodes lie on the B-rep faces), "quality": true (false: the raw constrained Delaunay tetrahedralization), "quality_target": 40 (degrees: tetrahedra whose smallest dihedral-angle sine is at least sin of this are left alone by improvement, 5..=60), "curvature_angle": 22.5 (degrees per element along curved boundary, 0 for none, at most 90), "grading": 0.3 (largest size change per unit length, 0.05..=2; default the model's growth rate, mesh.size.growth), "max_passes": 200 (improvement passes, 0..=200: a bound on the work; improvement ends by itself after three passes that raise neither the worst quality at all nor a thresholded mean by 1e-4), "max_points": 1000000 (1..=20000000), "max_steiner": 50000 (0..=10000000), "max_tets": 5000000 (1..=50000000) — the constrained Delaunay tetrahedralization of the welded boundary (every boundary triangle a union of tet faces), refined to the size field with its boundary vertices on the B-rep faces, smoothed and improved (Delaunay refinement, ODT smoothing, Klingner–Shewchuk improvement), with a quality report. Replaces the mesh of each body it meshes (its elements and the nodes only they use; other bodies' meshes stay; the reply's `replaced`, `stale_sets` and `results_cleared` say what went), adds the elements and their nodes (labels after the largest existing ones), tags the elements with the body and each boundary element face with its geometry face, and fails, changing nothing, if a surface is invalid or a mesh does not pass the validity gate. An open-edge failure suggests mesh.surface.check and an explicit weld_distance or weld only for a confirmed small seam: keep it below features to preserve; the default does not cover every boolean retry displacement, and welding does not repair inconsistent face orientation. Edge seeds (mesh.seed.edge) divide their edges at the seeded nodes, and the size field grades from them; size controls (mesh.size.set) refine it, graded at the model's growth rate (mesh.size.growth) unless `grading` is given. Reports the totals and, under `bodies`, each body's counts, size, quality report (its `unsnapped` counts the boundary nodes left off their exact face or curve, where moving one would spoil an element, and `snap_gap` is the furthest of them) and `seeds` (per seeded edge, the mesh edges along it)"#,
     form: Some(super::forms::TET),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Design],
     run: tet_generate,
 };
@@ -523,6 +536,7 @@ pub const PLANAR: CommandSpec = CommandSpec {
     params: r#"{"size": 1.0 (default the global size, mesh.size.global, else 1/25 of the region's bounding-box diagonal), "kind": "quad4|quad8|tri3|tri6" (default quad4), and either "polygon": [[x, y], ...] with optional "holes": [[[x, y], ...], ...] and "name": "Plane" (the body name its tags use), or "body": "Body1", "face": "F2:top", "tolerance": 0.05 (a planar face of an open design, parallel to XY); optional "max_elements": 1000000 (1..=4000000)} — meshes the planar region with 2D elements in the XY plane (a face at z = c is meshed at z = 0) for plane stress, plane strain or axisymmetric sections (x the radius, Y the axis): free quadrilaterals (or constrained Delaunay triangles) of about `size`, mid-side nodes on the boundary for quadratic kinds. Replaces the body's mesh (as mesh.tet.generate), then adds nodes and elements after the largest existing labels and tags them: the elements with the face (polygon: face `area` of body `name`), the boundary element edges with edges named after the neighbouring face of the body (polygon: `e1`, `e2`, … side by side, the outer loop then each hole, and vertices `v1`, … at the corners), so sets on those edges carry loads and boundary conditions"#,
     form: Some(super::forms::PLANAR),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: planar,
 };

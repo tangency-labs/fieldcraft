@@ -17,6 +17,7 @@ pub const DEFORMED: CommandSpec = CommandSpec {
     params: r#"{"step": "Load", "show": true, "scale": "auto"} — shows a solved step's deformed shape (`show: false` the undeformed mesh); `scale` is a factor (0 draws the undeformed shape, so a sequence from 0 swings it out) or "auto" (the largest displacement drawn a tenth of the model's size); `step` defaults to the step shown or the first solved one"#,
     form: Some(super::forms::DEFORMED),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result, Requirement::DisplacementResult],
     run: deformed,
 };
@@ -27,6 +28,7 @@ pub const CONTOUR: CommandSpec = CommandSpec {
     params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
     form: Some(super::forms::CONTOUR),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result],
     run: contour,
 };
@@ -37,6 +39,7 @@ pub const MODES: CommandSpec = CommandSpec {
     params: r#"{"step": "Modes", "mode": 1} — shows a mode shape of a solved frequency step (from 1) and lists every mode's frequency"#,
     form: Some(super::forms::MODES),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result, Requirement::ModalResult],
     run: modes,
 };
@@ -47,6 +50,7 @@ pub const ANIMATE: CommandSpec = CommandSpec {
     params: r#"{"on": true} — plays a visible imported PVD by its recorded times, or animates native shape and contours: a mode swings through positive and negative amplitudes, a linear static result interpolates a proportional load from zero to full and back with a fixed legend; absolute temperatures are unchanged. Nonlinear steps play their converged increments, each with its own stress and contact fields; explicit or fluid steps play their recorded fields in order"#,
     form: Some(super::forms::ANIMATE),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::AnimationSource],
     run: animate,
 };
@@ -57,6 +61,7 @@ pub const FRAME: CommandSpec = CommandSpec {
     params: r#"{"step": "Impact", "frame": 3, "time": 0.002} — shows a field frame of a solved explicit or fluid step, by index from 0 or the frame nearest a time (neither: the last), or of a nonlinear static step (one per converged increment, `time` its load factor), or a harmonic step's frequency (one frame per frequency of its sweep, by `frame`; the reply's `frames` lists them). The shape and recorded contours follow the frame: a nonlinear frame's stresses and contact pressure, gap, status, shear and slip are those of its own converged increment (a frame keeps its stress only when the step's `output` requests stress, and frames past the step's field cap, 30 million values, keep displacements only, showing no stress or contact contours; the complete final frame always has the final fields)"#,
     form: Some(super::forms::FRAME),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result],
     run: frame,
 };
@@ -67,6 +72,7 @@ pub const REACTIONS: CommandSpec = CommandSpec {
     params: r#"{"step": "Load", "sets": ["root"], "about": [0, 0, 0], "frame": 3} — reaction force and moment (about the point) summed over each node set, and over the whole model; `sets` (none or empty) defaults to the sets the step's boundary conditions hold; `frame` (nonlinear static steps, from 0 as in results.frame; default the final state) reads the reactions of that converged increment and adds its `load_factor` (solve.history gives every frame's sums at once). A step solved on a grid (solve.static.grid) keeps the force of each supported face: each set (of faces of the solved body) sums its faces' forces with their count as `faces`, with no moment, and `about` and `frame` are refused"#,
     form: Some(super::forms::REACTIONS),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result, Requirement::StressResult],
     run: reactions,
 };
@@ -77,6 +83,7 @@ pub const EXPORT_VTU: CommandSpec = CommandSpec {
     params: r#"{"step": "Load", "path": "out.vtu" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary"} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity and pressure per frame; `.pvd` frames). Replies {files, bytes, points, cells}"#,
     form: Some(super::forms::EXPORT_VTU),
     kind: CommandKind::Session,
+    effect: crate::Effect::WritesFile,
     requires: &[Requirement::Result],
     run: export_vtu,
 };
@@ -87,6 +94,7 @@ pub const EXPORT_CSV: CommandSpec = CommandSpec {
     params: r#"{"what": "probe" | "reactions", "path": "tip.csv", "step": "Load", …} — writes probe or reaction results as a CSV file (RFC 4180, a header line, numbers in shortest round-trip form); the other parameters are solve.probe's (`nodes`, `at` or `set`, `mode`, `frame`) or results.reactions' (`sets`, `about`). Probe: a row per node with node, x, y, z and the quantities the step has; reactions: a row per set, a total row and an applied row. Replies with the path, rows, columns, step and units"#,
     form: Some(super::forms::EXPORT_CSV),
     kind: CommandKind::Session,
+    effect: crate::Effect::WritesFile,
     requires: &[Requirement::Result],
     run: export_csv,
 };
@@ -97,6 +105,7 @@ pub const SLICE: CommandSpec = CommandSpec {
     params: r#"{"step": "Flow", "field": "velocity" | "pressure" | "temperature", "axis": "x" | "y" | "z" | "none", "position": 20 | "auto", "frame": 10} — shows a fluid step's field (velocity magnitude, gauge pressure or temperature when its frames carry heat, banded with the legend as results.contour sets it) on a slice through the domain normal to `axis`, at `position` along it (inside the domain; "auto" or left out with a new axis: the symmetry plane along `axis` (its first cell layer, the low one when both faces are symmetry), else the domain's middle); "none" hides the slice; `frame` from 0 (left out: the one shown, at first the last); what is left out stays as shown. A fluid step is first shown with velocity on a slice normal to the horizontal axis across the flow, on its symmetry plane when the domain has one along that axis, else through the middle. The reply's `contour.range` (and the legend's Max/Min) is the max over interior fluid cells; the open-boundary layers are excluded, convective outlets too, because a wake reaching a uniform pressure outlet distorts the last layer"#,
     form: Some(super::forms::SLICE),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result, Requirement::FluidResult],
     run: slice,
 };
@@ -107,6 +116,7 @@ pub const SURFACE: CommandSpec = CommandSpec {
     params: r#"{"step": "Flow", "show": true, "field"?: "velocity" | "pressure" | "temperature" | "wall_heat_flux", "frame"?: 10} — colours a fluid step's obstacles (the part drawn) by the field shown, read in the fluid cells beside them; `wall_heat_flux` is signed power received by each obstacle face divided by its complete tessellated area, in model power/area units (positive into the wall); histories interpolate at the shown frame without extrapolation; recorded adiabatic faces are zero, missing histories remain uncoloured; no slice is drawn for this surface-only field. `show: false` draws the part in its own colours"#,
     form: Some(super::forms::FLOW_SURFACE),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result, Requirement::FluidResult],
     run: surface,
 };
@@ -117,6 +127,7 @@ pub const STREAMLINES: CommandSpec = CommandSpec {
     params: r#"{"step": "Flow", "show": true, "field"?: "velocity" | "pressure" | "temperature", "count": 64, "max_steps": 4000, "seeds": [[x, y, z], …], "line": {"from": [x, y, z], "to": [x, y, z]}, "frame": 10} — streamlines of a fluid step, traced downstream through its velocity field (trilinear between the cells, midpoint rule, half-cell steps) and coloured by speed or temperature when that field is selected (plain for pressure): from `seeds` (at most 2000 points), from `count` points evenly along `line`, or else from `count` seeds (1 to 2000, default 64) on the inlet face upstream of the obstacles; each at most `max_steps` steps (1 to 100000, default 4000), 2 000 000 points in all; `show: false` hides them; `frame` as for results.slice. Replies with the view and `traced`: the streamlines, their points, the seeds and how many started none (outside the fluid)"#,
     form: Some(super::forms::STREAMLINES),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Result, Requirement::FlowResult],
     run: streamlines,
 };
@@ -127,6 +138,7 @@ pub const VIEW_SAVE: CommandSpec = CommandSpec {
     params: r#"{} — saves the shown finite-volume vorticity range into its step as `vorticity_range`, a multiple of U/D (the reference's speed over its length), so the range follows unit and size changes; the shown upper bound is taken (a lower bound left must be its negative). A model edit: undo restores the step's range"#,
     form: Some(&[]),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::ResultsShown],
     run: view_save,
 };
@@ -137,6 +149,7 @@ pub const CLEAR: CommandSpec = CommandSpec {
     params: "{} — back to the model: hides the deformed shape, contours and modes",
     form: Some(&[]),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[Requirement::ResultsShown],
     run: clear,
 };

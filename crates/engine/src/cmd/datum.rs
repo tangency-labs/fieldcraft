@@ -30,6 +30,7 @@ pub const DATUM_PLANE: CommandSpec = CommandSpec {
     params: r#"{"name": "Mid", "by": {"type": "offset", "plane": "yz" | "zx" | "xy", "offset": 15} | {"type": "three_points", "a": [x, y, z], "b": […], "c": […]} | {"type": "point_normal", "point": [x, y, z], "normal": [nx, ny, nz]} | {"type": "datum_points", "a": "P1", "b": "P2", "c": "P3"} | {"type": "normal_to_axis", "axis": "Spindle", "point"?: "P1"}} — a named datum plane (model coordinates): a principal plane moved along its normal (yz: normal +x, zx: normal +y, xy: normal +z), through three points or three datum points (normal (b − a) × (c − a)), through a point with a normal, or normal to a datum axis through a datum point (the axis's point by default). Partitions (geometry.partition) cut by it; shown in the viewport"#,
     form: Some(super::forms::DATUM_PLANE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: datum_plane,
 };
@@ -40,6 +41,7 @@ pub const DATUM_AXIS: CommandSpec = CommandSpec {
     params: r#"{"name": "Spindle", "by": {"type": "principal", "axis": "x" | "y" | "z", "through"?: [x, y, z] (default the origin)} | {"type": "two_points", "a": [x, y, z], "b": […]} | {"type": "point_direction", "point": [x, y, z], "direction": [dx, dy, dz]} | {"type": "datum_points", "a": "P1", "b": "P2"}} — a named datum axis, shown in the viewport"#,
     form: Some(super::forms::DATUM_AXIS),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: datum_axis,
 };
@@ -50,6 +52,7 @@ pub const DATUM_POINT: CommandSpec = CommandSpec {
     params: r#"{"name": "P1", "by": {"type": "coordinates", "point": [x, y, z]} | {"type": "vertex", "body": "Body1", "vertex": "F1:top|F2:side:l1|F2:side:l2"} | {"type": "edge", "body": "Body1", "edge": "F1:top|F2:side", "fraction"?: 0.5} | {"type": "face_centre", "body": "Body1", "face": "F2:top"} | {"type": "axis_plane", "axis": "Spindle", "plane": "Mid"}} — a named datum point, shown in the viewport as a small cross: at coordinates, at a vertex of the open design (its persistent name, as geometry.bodies lists it and Select: Vertices picks it) or of the mesh (as its geometry tags name it), a fraction along an edge of the open design (0.5: its midpoint), at the area centre of a face of the open design, or where a datum axis crosses a datum plane. Datum planes and axes can be made through datum points"#,
     form: Some(super::forms::DATUM_POINT),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: datum_point,
 };
@@ -60,6 +63,7 @@ pub const DATUM_EDIT: CommandSpec = CommandSpec {
     params: r#"{"name": "Mid", "by": …} — redefines a datum plane (the parameters of geometry.datum); the partitions that cut by it cut again"#,
     form: Some(super::forms::DATUM_PLANE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::DatumPlane],
     run: |s, p| datum_edit(s, p, "plane"),
 };
@@ -70,6 +74,7 @@ pub const DATUM_AXIS_EDIT: CommandSpec = CommandSpec {
     params: r#"{"name": "Spindle", "by": …} — redefines a datum axis (the parameters of geometry.datum.axis)"#,
     form: Some(super::forms::DATUM_AXIS),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::DatumAxis],
     run: |s, p| datum_edit(s, p, "axis"),
 };
@@ -80,6 +85,7 @@ pub const DATUM_POINT_EDIT: CommandSpec = CommandSpec {
     params: r#"{"name": "P1", "by": …} — redefines a datum point (the parameters of geometry.datum.point); planes and axes made through it stay where they are"#,
     form: Some(super::forms::DATUM_POINT),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::DatumPoint],
     run: |s, p| datum_edit(s, p, "point"),
 };
@@ -90,6 +96,7 @@ pub const DATUM_DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "Mid", "cascade"?: false} — deletes a datum plane, axis or point; one a partition cuts by is refused (naming the partitions), unless `cascade` deletes those partitions too (their cells lose their meshes: `replaced`)"#,
     form: Some(super::forms::DATUM_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Datum],
     run: datum_delete,
 };
@@ -100,6 +107,7 @@ pub const PARTITION: CommandSpec = CommandSpec {
     params: r#"{"name": "Half", "datum": "Mid", "bodies"?: ["Body1"] (default: every body the plane divides; a body earlier partitions cut stands for its cells)} — cuts bodies of the open design into cells by a datum plane, in memory (the design file is not changed); the model keeps the partition and applies it again whenever the design is opened, after the partitions before it. A cut body `B` becomes the cells `B/a` (on the plane's negative side) and `B/b` (several pieces on a side: `B/a1`, `B/a2`, …). The two faces of the cut are paired by name: `partition:<name>:a` on the cells on the negative side, `partition:<name>:b` on the positive side (`…#0`, `…#1` where a cell has several); every other face keeps the persistent name of the face it is a piece of (`<face>#k` for several pieces on one cell), so sets by face name still select it. Reports the cells made and the cut faces named, and `warnings` when a cell has a wall thinner than the mesh's default tolerance, the plane is tangent to a round face (a fillet cut along the face it rounds: a cusp), or a cell's boundary does not tessellate into one a mesher takes (a cut through existing edges or vertices, such as a hole's axis), naming the plane, the cell and where; a body it cuts loses its mesh (`replaced`, as a mesher reports it; remesh the cells); a plane that divides no body, a listed body it does not divide, or a body the kernel fails to cut (its message) is an error"#,
     form: Some(super::forms::PARTITION),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Design, Requirement::DatumPlane],
     run: partition,
 };
@@ -110,6 +118,7 @@ pub const DATUM_SUPPRESS: CommandSpec = CommandSpec {
     params: r#"{"name": "Mid", "suppressed"?: true} — keeps the datum but leaves it out of the model (false brings it back): it cannot be an input to another datum, a partition, a mirror or a symmetry while suppressed, and the partitions that cut by it stop cutting (the design is cut again without them)"#,
     form: Some(super::forms::DATUM_SUPPRESS),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Datum],
     run: datum_suppress,
 };
@@ -120,6 +129,7 @@ pub const PARTITION_SUPPRESS: CommandSpec = CommandSpec {
     params: r#"{"name": "Half", "suppressed"?: true} — keeps the partition but leaves it out (false brings it back): the design is cut again without it, so its cells merge back into the bodies they came from and lose their meshes (`replaced`)"#,
     form: Some(super::forms::PARTITION_SUPPRESS),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Partition],
     run: partition_suppress,
 };
@@ -130,6 +140,7 @@ pub const PARTITION_DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "Half"} — removes a partition; the design is cut again by the ones left, and the cells that are gone lose their meshes (`replaced`)"#,
     form: Some(super::forms::PARTITION_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Partition],
     run: partition_delete,
 };

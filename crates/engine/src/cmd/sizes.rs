@@ -34,6 +34,7 @@ pub const SIZE_GLOBAL: CommandSpec = CommandSpec {
     params: r#"{"size": 5 (a length)} — the model's element size: every mesher (mesh.tet.generate, mesh.hex.*, mesh.hex.octree, mesh.shell, mesh.cells, mesh.planar) meshes at it when its own `size` is not given, refined by edge seeds and local sizes (mesh.size.set). A mesher's `size` still wins for its run. Saved with the model; mesh.size.global.clear removes it"#,
     form: Some(super::forms::SIZE_GLOBAL),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: size_global,
 };
@@ -44,6 +45,7 @@ pub const SIZE_GLOBAL_CLEAR: CommandSpec = CommandSpec {
     params: "{} — removes the model's element size: a mesher run without `size` takes its own default again",
     form: Some(&[]),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::GlobalSize],
     run: size_global_clear,
 };
@@ -54,6 +56,7 @@ pub const SIZE_SET: CommandSpec = CommandSpec {
     params: r#"{"name": "Hole", "size": 0.5, and one of "faces": [{"body": "Body1", "face": "F3"}, …] (persistent face names, geometry.bodies; a name without its `#k` number takes every piece), "bodies": ["Body1", …], "box": {"min": [x, y, z], "max": [x, y, z]}, "sphere": {"center": [x, y, z], "radius": r}} — adds the size control `name`, or replaces it: elements of about `size` on those faces, in those bodies, in the box or in the sphere. Every mesher honours it: the size at a point is the smallest of the mesher's size and, over the controls, a control's size plus the growth rate (mesh.size.growth) times the distance to its region, so elements grow away from it gradually. A control finer than the mesher's size refines; a coarser one changes nothing, except on whole bodies, where it is the body's size in place of the mesher's `size` (meshers that mesh several bodies together, mesh.hex.blocks and mesh.cells, take it as a control on the body's surface). Saved with the model; mesh.size.list shows it"#,
     form: Some(super::forms::SIZE_SET),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: size_set,
 };
@@ -64,6 +67,7 @@ pub const SIZE_GROWTH: CommandSpec = CommandSpec {
     params: r#"{"rate": 0.3 (0.05..=2; omitted or null: back to the default, 0.3)} — the size field's growth rate: the largest change of element size per unit length away from a size control or an edge seed. mesh.tet.generate's `grading` overrides it for one run"#,
     form: Some(super::forms::SIZE_GROWTH),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: size_growth,
 };
@@ -74,6 +78,7 @@ pub const SIZE_CLEAR: CommandSpec = CommandSpec {
     params: r#"{"names"?: ["Hole", …]} — removes these size controls, or every one"#,
     form: Some(super::forms::SIZE_CLEAR),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::SizeControl],
     run: size_clear,
 };
@@ -84,6 +89,7 @@ pub const SIZE_LIST: CommandSpec = CommandSpec {
     params: "{} — the size controls by name, each with its region and size and, for faces and bodies, what it covers in the open design (`stale`: names the design no longer has), and the growth rate",
     form: Some(&[]),
     kind: CommandKind::Model,
+    effect: crate::Effect::Reads,
     requires: &[],
     run: size_list,
 };

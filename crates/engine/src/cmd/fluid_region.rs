@@ -20,6 +20,7 @@ pub const FLUID_REGION_BOUNDARY: CommandSpec = CommandSpec {
     params: r#"{"region": "Wake", "faces": [{"body": "Wake", "face": "left"}], "condition": {"type": "inflow", "velocity": [u, v, w], "gust": 0.05 (optional)} | {"type": "outflow", "pressure": 0} | {"type": "wall"} | {"type": "moving_wall", "velocity": [u, v, w]} | {"type": "rotating_wall", "spin": [x, y, z], "about": [x, y, z]}} — gives those faces the condition; they leave the rows that named them (a row left empty is dropped)"#,
     form: Some(super::forms::FLUID_REGION_BOUNDARY),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::FluidRegion],
     run: fluid_region_boundary,
 };
@@ -39,6 +40,7 @@ pub const FLUID_REGION_CHECK: CommandSpec = CommandSpec {
     params: r#"{"step": "Flow" (a finite-volume step), "region": "Wake" (the first finite-volume step that names it), or {} (the first finite-volume step)} — the case's cells, patches, time step, start-up, memory and the dimensionless numbers the solver will meet; a case that cannot be built is a reply with `ok` false and its reason, not an error. Dimensional numbers are in `values` (SI in the model, converted for the reply) and a row with `of` names its key there."#,
     form: Some(super::forms::FLUID_REGION_CHECK),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::FluidRegion],
     run: fluid_region_check,
 };

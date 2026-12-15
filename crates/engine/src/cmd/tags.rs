@@ -15,6 +15,7 @@ pub const TAG: CommandSpec = CommandSpec {
     params: r#"{"geometry": {"body": "Body1"} | {"body", "face"} | {"body", "edge"} | {"body", "vertex"}, "elements": [labels] (filling a body, face or edge), "faces": [{"element": 1, "face": 3}] (on a face), "edges": [{"element": 1, "edge": 2}] (on an edge), "nodes": [labels] (on a vertex)} — records where the mesh lies on the geometry, so sets named by geometry resolve"#,
     form: Some(super::forms::TAG),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Mesh],
     run: tag,
 };
@@ -25,6 +26,7 @@ pub const TAG_CLEAR: CommandSpec = CommandSpec {
     params: "{}",
     form: Some(&[]),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Mesh],
     run: tag_clear,
 };

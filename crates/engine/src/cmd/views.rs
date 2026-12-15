@@ -23,6 +23,7 @@ pub const SAVE: CommandSpec = CommandSpec {
     params: r#"{"name": "Cutaway", "camera"?: {"yaw": -70, "pitch": 18, "distance"?: 300, "target"?: [x, y, z] | {"center_of": "mass" | "bbox", "bodies"?}, "fit"?: true, "box"?: {"min": [x, y, z], "max": [x, y, z]}, "fov"?: 0, "roll"?: 0}, "results"?: true} — keeps the camera (ui.camera's parameters, and `box`: the direction of view fitted to that box in model units, centred on it, in place of `target` and `distance`; by default the one last aimed in this session: the app's viewport, or the last MCP picture's) and what the results display shows (`results: false` the camera only) as a named view, saved with the model and shown when it opens (it becomes the current view; a view of that name is replaced). Each part is stored in the parameter shape of the command that sets it (results.deformed, results.modes, results.frame, results.contour, results.slice, results.surface, results.streamlines), with `units` naming the system its bare numbers are in; view state, outside the definition and its results' hash"#,
     form: Some(super::forms::VIEW_SAVE),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: save,
 };
@@ -33,6 +34,7 @@ pub const RESTORE: CommandSpec = CommandSpec {
     params: r#"{"name": "Cutaway"} — shows a saved view: runs its results commands in turn and aims the camera (the reply's `camera`, in the display units; the app's viewport and MCP pictures follow it); it becomes the current view. A view of a step not solved yet is shown once it is (`pending`); what no longer applies (a field the step has not) comes back in `warnings`"#,
     form: Some(super::forms::VIEW_NAME),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: restore,
 };
@@ -43,6 +45,7 @@ pub const DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "Cutaway"} — deletes a saved view (refused while a render starts from it, results.render.delete)"#,
     form: Some(super::forms::VIEW_NAME),
     kind: CommandKind::Session,
+    effect: crate::Effect::Works,
     requires: &[],
     run: delete,
 };
@@ -53,6 +56,7 @@ pub const LIST: CommandSpec = CommandSpec {
     params: r#"{} — the saved views (each as stored), the current one and the renders"#,
     form: Some(&[]),
     kind: CommandKind::Session,
+    effect: crate::Effect::Reads,
     requires: &[],
     run: list,
 };

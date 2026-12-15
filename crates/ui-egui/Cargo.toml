@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 fieldcraft-model = { workspace = true }
 fieldcraft-engine = { workspace = true }
+# The folders a control request's caller is kept to (`control::handle`).
+fieldcraft-io = { workspace = true }
 fieldcraft-render = { workspace = true }
 fieldcraft-explicit = { workspace = true }
 fieldcraft-geometry = { workspace = true }

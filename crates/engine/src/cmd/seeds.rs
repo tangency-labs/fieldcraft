@@ -25,6 +25,7 @@ pub const SEED_EDGE: CommandSpec = CommandSpec {
     params: r#"{"edges": [{"body": "Body1", "edge": "F2:side:hi|F2:top"}, …], "count": 8 | "size": 2.5, "bias"?: {"ratio": 4, "toward": "start" | "end" | "both"}, "constraint"?: "exact" (default) | "min" | "free"} — seeds design edges (persistent edge names, geometry.bodies): `count` divisions, or `size` (the edge's length over it, rounded up). `bias` grades the elements geometrically, the largest `ratio` times the smallest, small at the edge's start, end or both ends. `constraint`: "exact" keeps the count (a mesher whose other edges cannot match refuses, naming the conflicting edges), "min" keeps at least it, "free" makes it a goal. Replaces a seed the edge had; an edge name without its `~k` number seeds every edge of that name. A seed on an edge wins over the seeds of the faces it bounds (mesh.seed.face). The hex meshers (sweep, mapped, blocks, cells) use the counts and spacing; the tet mesher uses the spacing on the edge and grades its size field from it"#,
     form: Some(super::forms::SEED_EDGE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Design],
     run: seed_edge,
 };
@@ -35,6 +36,7 @@ pub const SEED_FACE: CommandSpec = CommandSpec {
     params: r#"{"faces": [{"body": "Body1", "face": "F2:top"}, …], "count": 8 | "size": 2.5, "bias"?: {"ratio": 4, "toward": "both"}, "constraint"?: "exact" (default) | "min" | "free"} — seeds every edge bounding design faces (persistent face names, geometry.bodies; a name without its `#k` number takes every piece) as mesh.seed.edge seeds one: `count` divisions on each edge, or `size` (each edge's length over it, rounded up); `bias` grades toward both ends of each edge only (an edge's start and end are its own curve's: seed the edge for a one-sided grading); `constraint` as mesh.seed.edge's. Resolved by the face's name each time a mesher runs, so it follows the design through edits that keep the name. A seed on an edge wins over a face's, also across bodies on an edge they share (a partition's cut); of two seeded faces sharing an edge, the one giving it more divisions wins. The reply and mesh.seed.list give each edge's count and, where another seed of its body decides it, `overridden_by` (that seed and its count). Replaces a seed the face had. A size control on a face (mesh.size.set) sets a graded element size over the face instead"#,
     form: Some(super::forms::SEED_FACE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Design],
     run: seed_face,
 };
@@ -45,6 +47,7 @@ pub const SEED_CLEAR: CommandSpec = CommandSpec {
     params: r#"{"edges"?: [{"body", "edge"}, …], "faces"?: [{"body", "face"}, …]} — removes the seeds on these edges and faces (by the names they were seeded with), or, with neither, every seed"#,
     form: Some(super::forms::SEED_CLEAR),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Seed],
     run: seed_clear,
 };
@@ -55,6 +58,7 @@ pub const SEED_LIST: CommandSpec = CommandSpec {
     params: "{} — the seeds on edges and faces, each with the edges of the open design it seeds, their lengths and the count it gives each (a face seed's edges with `overridden_by` where another seed decides them; `stale`: the design has no such edge or face)",
     form: Some(&[]),
     kind: CommandKind::Model,
+    effect: crate::Effect::Reads,
     requires: &[],
     run: seed_list,
 };

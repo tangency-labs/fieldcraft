@@ -1712,6 +1712,8 @@ impl ModelApp {
         // The window's preferences outlive a background job that started before a change.
         session.default_units = self.session.default_units.clone();
         session.spacemouse = self.session.spacemouse;
+        // A job run within a caller's roots (`control::handle`) leaves the window its own access.
+        session.file_access = self.session.file_access.clone();
         let result = self.result_on_show();
         let old = std::mem::replace(&mut self.session, session);
         off_thread("fieldcraft drop".into(), move || drop(old));

@@ -37,6 +37,7 @@ macro_rules! definition_commands {
             params: concat!($doc, " — fails if the name is taken"),
             form: Some($form),
             kind: CommandKind::Model,
+            effect: crate::Effect::Works,
             requires: $requires,
             run: |s: &mut Session, p: &Value| {
                 let n = name(p)?;
@@ -50,6 +51,7 @@ macro_rules! definition_commands {
             params: concat!($doc, " — replaces the existing definition of that name"),
             form: Some($form),
             kind: CommandKind::Model,
+            effect: crate::Effect::Works,
             requires: &[Requirement::$exists],
             run: |s: &mut Session, p: &Value| {
                 let n = name(p)?;
@@ -63,6 +65,7 @@ macro_rules! definition_commands {
             params: r#"{"name": "…"} — refused while another definition refers to it"#,
             form: Some($delete_form),
             kind: CommandKind::Model,
+            effect: crate::Effect::Works,
             requires: &[Requirement::$exists],
             run: |s: &mut Session, p: &Value| {
                 s.model.$remove(name(p)?)?;
@@ -98,6 +101,7 @@ macro_rules! attached_definition_commands {
             params: concat!($doc, " — fails if the name is taken"),
             form: Some($form),
             kind: CommandKind::Model,
+            effect: crate::Effect::Works,
             requires: $requires,
             run: |s: &mut Session, p: &Value| {
                 let n = name(p)?;
@@ -113,6 +117,7 @@ macro_rules! attached_definition_commands {
             params: concat!($doc, " — replaces the existing definition of that name"),
             form: Some($form),
             kind: CommandKind::Model,
+            effect: crate::Effect::Works,
             requires: &[Requirement::$exists],
             run: |s: &mut Session, p: &Value| {
                 let n = name(p)?;
@@ -130,6 +135,7 @@ macro_rules! attached_definition_commands {
             params: r#"{"name": "…"} — refused while another definition refers to it"#,
             form: Some($delete_form),
             kind: CommandKind::Model,
+            effect: crate::Effect::Works,
             requires: &[Requirement::$exists],
             run: |s: &mut Session, p: &Value| {
                 s.model.$remove(name(p)?)?;
@@ -145,6 +151,7 @@ pub const MATERIAL_PHASE_CHANGE: CommandSpec = CommandSpec {
     params: r#"{"name": "Aluminium", "phase_change": {"latent_heat": 3.97e11, "solidus": 655, "liquidus": 660} | null} — the latent heat released between the liquidus and the solidus (equal for a pure substance; null removes it); needs the material's specific heat. A fluid domain of the material melts and freezes, and stops flowing where it has frozen"#,
     form: Some(super::forms::MATERIAL_PHASE_CHANGE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Material],
     run: |s: &mut Session, p: &Value| {
         change_material(s, p, |m, p| {
@@ -225,6 +232,7 @@ pub const MATERIAL_PLASTICITY: CommandSpec = CommandSpec {
     params: r#"{"name": "Steel", "plastic": {"type": "bilinear", "yield_stress": 250, "hardening_modulus": 1000, "hardening": "isotropic|kinematic"} | {"type": "table", "points": [{"strain": 0, "stress": 250}, {"strain": 0.1, "stress": 300}]} | {"type": "johnson_cook", "a": 792, "b": 510, "n": 0.26, "c": 0.014, "m": 1.03, "reference_strain_rate": 1, "room_temperature": 294, "melt_temperature": 1793, "specific_heat": 4.77e8, "taylor_quinney": 0.9} | null} — von Mises plasticity of an isotropic material (null removes it); explicit dynamics uses it, the linear solver the elastic constants alone"#,
     form: Some(super::forms::MATERIAL_PLASTICITY),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Material],
     run: |s: &mut Session, p: &Value| {
         change_material(s, p, |m, p| {
@@ -240,6 +248,7 @@ pub const MATERIAL_PVT: CommandSpec = CommandSpec {
     params: r#"{"name": "PP", "pvt": {"type": "tait", "melt": {"b1": 1.23e-3, "b2": 9.0e-7, "b3": 8.0e7, "b4": 4.5e-3}, "solid": {"b1": 1.14e-3, "b2": 4.0e-7, "b3": 1.5e8, "b4": 3.5e-3}, "b5": 400, "b6": 2.5e-7, "b7": 5.0e-5, "b8": 0.1, "b9": 4.0e-8} | null} — specific volume against temperature and pressure by the modified two-domain Tait equation, v = v0 (1 − 0.0894 ln(1 + p/B)) + vt with v0 = b1 + b2 (T − b5), B = b3 exp(−b4 (T − b5)) per domain (melt above T_t = b5 + b6 p, solid at and below), vt = b7 exp(b8 (T − b5) − b9 p) in the solid (b7–b9 default 0: an amorphous polymer); null removes it. Numbers in the display units (b1, b7 specific volume; b2 per degree; b3 pressure; b4, b8 per degree; b5 temperature; b6 temperature per pressure; b9 per pressure), or with their unit. Evaluate it with model.material.specific_volume"#,
     form: Some(super::forms::MATERIAL_PVT),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Material],
     run: |s: &mut Session, p: &Value| {
         change_material(s, p, |m, p| {
@@ -255,6 +264,7 @@ pub const MATERIAL_SPECIFIC_VOLUME: CommandSpec = CommandSpec {
     params: r#"{"name": "PP", "temperature": 200, "pressure": 50} — a material's specific volume and density at a temperature and pressure (pressure default 0): from its PVT behaviour (`model`: "tait", with the transition temperature at that pressure and the `domain`, melt or solid), else its constant density (`model`: "constant"); refused for a state outside the Tait equation's range"#,
     form: Some(super::forms::MATERIAL_SPECIFIC_VOLUME),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Material],
     run: |s: &mut Session, p: &Value| {
         let n = name(p)?;
@@ -288,6 +298,7 @@ pub const MATERIAL_DAMAGE: CommandSpec = CommandSpec {
     params: r#"{"name": "Steel", "damage": {"type": "johnson_cook", "d1": 0.05, "d2": 3.44, "d3": -2.12, "d4": 0.002, "d5": 0.61} | null, "erosion": {"plastic_strain": 1.0} | null} — damage to failure and element erosion of a plastic material (each key optional; null removes it); a failed element is eroded in explicit dynamics"#,
     form: Some(super::forms::MATERIAL_DAMAGE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Material],
     run: |s: &mut Session, p: &Value| {
         change_material(s, p, |m, p| {
@@ -331,6 +342,7 @@ pub const SECTION_COMPUTE: CommandSpec = CommandSpec {
     params: r#"{"outline": [[y, z], ...], "holes": [[[y, z], ...], ...], "size": 1.0, "max_elements": 400000} — the properties of a beam section given by its outline, in the section's local axes (y along local 1, the profile's width; z along local 2, its height): the outer loop and optional holes, each three or more points in order round it (either way; a last point repeating the first is dropped). Exact by Green's theorem: `area`, `centroid`, the second moments about the centroid `iy` = ∫ z² dA, `iz` = ∫ y² dA and `iyz` = ∫ y z dA, and `principal` {`angle` from local 1 to the major axis, `i11` ≥ `i22`}. From Saint-Venant's warping function, solved on quadratic triangles of about `size`: the torsion constant `torsion` (J, from above), the `shear_centre` (Trefftz) and the warping constant `warping` (I_w, about the shear centre). `mesh` is the mesh solved; `convergence` is how much a solve on twice the size differs (`torsion` relative, `warping` and `shear_centre` absolute). A doubly symmetric section's numbers are a `general` profile's (its shear areas are not computed yet). Changes nothing in the model. Refusals name loop 0 (the outline) or loop k (hole k) and the point: fewer than three points, a crossing, touching or overlapping edge, a repeated point, a hole outside the outline or inside another hole; `max_elements` caps the finer mesh (4..=4000000)"#,
     form: Some(super::forms::SECTION_COMPUTE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: section_compute,
 };
@@ -604,6 +616,7 @@ pub const FLUID_BOUNDARY: CommandSpec = CommandSpec {
     params: r#"{"domain": "Flow", "at": "x_min" (a box face) | {"body": "Body1", "face": "F2:top"} (an obstacle face), "condition": {"type": "velocity", "velocity": [u, v, w], "profile": "uniform|parabolic"} | {"type": "pressure", "pressure": 0, "outflow": "uniform|convective|characteristic", "sigma": 0.25 (characteristic only)} | {"type": "wall"} | {"type": "moving_wall", "velocity": [u, v, w]} | {"type": "slip"} | {"type": "symmetry"} (a symmetry plane: slip flow, and its thermal condition set adiabatic for the fluid and the solids it cuts) | {"type": "periodic"}} — sets one boundary's condition (obstacle faces take walls and moving walls); the reply's `warnings` name the inputs that are not symmetric about the domain's symmetry planes"#,
     form: Some(super::forms::FLUID_BOUNDARY),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::FluidDomain],
     run: fluid_boundary,
 };
@@ -627,6 +640,7 @@ pub const FLUID_THERMAL_BOUNDARY: CommandSpec = CommandSpec {
     params: r#"{"domain": "Flow", "at": "x_min" (a box face) | {"body": "Body1", "face": "F2:top"} (an obstacle face), "condition": {"type": "temperature", "value": 80} | {"type": "flux", "value": 1000 (heat per area into the fluid)} | {"type": "adiabatic"}} — sets one boundary's thermal condition; the domain needs `thermal` settings (model.fluid_domain.edit)"#,
     form: Some(super::forms::FLUID_THERMAL_BOUNDARY),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::FluidDomain],
     run: fluid_thermal_boundary,
 };
@@ -645,6 +659,7 @@ pub const FLUID_COMPONENT_LIMIT: CommandSpec = CommandSpec {
     params: r#"{"domain": "Flow", "body": "Die" (a conducting solid of the domain), "limit": 95 (the highest temperature it may reach, a junction or case limit; left out, none)} — sets one conducting solid's temperature limit; the fluid solve reports each solid's peak, its margin to the limit and whether it passes, and whether every component does (`components_ok`)"#,
     form: Some(super::forms::FLUID_COMPONENT_LIMIT),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::FluidDomain],
     run: fluid_component_limit,
 };
@@ -663,6 +678,7 @@ pub const FLUID_ABSORBING_LAYER: CommandSpec = CommandSpec {
     params: r#"{"domain": "Flow", "face": "x_max", "width": 0.5 (a whole number of spacings from the face into the box), "reflection": 0.01 (the fraction of a wave's amplitude it may send back, above 0 and below 1), "reference_velocity": [u, v, w] (pressure faces only: the far-field velocity it pulls toward), "remove": true (clears the face's layer; the other keys are then left out)} — an absorbing layer next to a velocity or pressure face (Xu & Sagaut 2013): the layer is stored in the model, but the fluid solve refuses a domain that has one (not supported yet), so no solve runs it yet; the cells inside it are not physical flow"#,
     form: Some(super::forms::FLUID_ABSORBING_LAYER),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::FluidDomain],
     run: fluid_absorbing_layer,
 };
@@ -686,6 +702,7 @@ pub const FLUID_REFINE: CommandSpec = CommandSpec {
     params: r#"{"domain": "Flow", "level": 1 (1: half the domain's spacing, 2: a quarter, …; one box per level, each inside the level above), "min": [x, y, z], "max": [x, y, z] (the box, on cell faces of the level above; each face on the domain box's face or at least 2 cells of the level above inside it), "remove": true (removes that level's box; min and max are then left out)} — a box of finer cells (ratio 2 per level, the time step halved with the spacing; Qi, Klimach & Roller 2019); the fluid solve refuses a refined domain as not supported yet"#,
     form: Some(super::forms::FLUID_REFINE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::FluidDomain],
     run: fluid_refine,
 };
@@ -709,6 +726,7 @@ pub const FLUID_ACTUATOR_DISK: CommandSpec = CommandSpec {
     params: r#"{"domain": "Flow", "name": "Rotor", "center": [x, y, z], "axis": [nx, ny, nz] (thrust direction, normalised by the solver), "radius": R (outer radius > 0), "hub_radius": 0 (optional inner cutout, 0 <= hub_radius < radius), "thickness": h (axial disk thickness > 0), "thrust": T (total axial thrust force along axis; negative opposes axis), "torque": 0 (optional shaft swirl torque about axis, right-hand rule), "remove": true (removes the named actuator disk; the other keys are then left out)} — adds, replaces or removes a cylindrical actuator-disk momentum-source zone on a fluid domain for propeller and rotor downwash simulation (Guo et al. 2002 discrete forcing; CPU backend)"#,
     form: Some(super::forms::FLUID_ACTUATOR_DISK),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::FluidDomain],
     run: fluid_actuator_disk,
 };
@@ -740,6 +758,7 @@ pub const STEP_CREATE: CommandSpec = CommandSpec {
     params: r#"{"name": "Bend", "procedure": {"type": "static"} | {"type": "nonlinear_static", "continues_from": "Preload" (optional: an earlier nonlinear static step to continue from, carrying its displacements, stresses, plastic history and contact state), "nonlinear_geometry": true, "initial_increment": 0.1, "min_increment": 1e-5, "max_increment": 1.0 (fractions of the step), "max_increments": 100, "max_iterations": 16 (per increment), "tolerances": {"force": 1e-6, "displacement": 1e-5, "energy": 1e-10}, "line_search": false, "load_path": [[0, 0], [0.5, 1], [1, 0]] (optional: the load factor against the step fraction, piecewise linear from [0, 0] to fraction 1; increments end at its points), "load_paths": {"preload": [[0, 0], [0.5, 1], [1, 1]], "service": [[0, 0], [0.5, 0], [1, 1]]} (optional, not with load_path: single loads of the step on their own paths, the rest ramping from 0 to 1; not for temperature and heat loads or follower pressures)} (for an independent step the loads and prescribed displacements are the load factor times their values, it ramps from 0 to 1 without a load path; a step with `continues_from` starts from the predecessor's end state: a load or prescribed displacement it keeps stays at the predecessor's achieved value, a newly active one ramps from zero to its value, a removed one ramps down from the achieved value to zero, and a removed temperature field returns to the material's reference temperature) | {"type": "frequency", "modes": 10, "min_hz": 0, "max_hz": 500} | {"type": "harmonic", "start_hz": 10, "stop_hz": 200, "points": 50 (default 1; with 1, start_hz = stop_hz), "spacing": "linear|log" (default linear), "damping": {"alpha": 0 (mass-proportional; 1/s in SI), "beta": 0 (stiffness-proportional; s in SI), "structural": 0 (η, the stiffness's loss factor)}, "phases": [{"load": "push", "phase": 1.5708 (radians in SI)}] (optional: a load of the step not listed has phase 0)} (numbers in the active display system `model.units`; the steady-state response to the step's loads acting as F cos(ωt + phase), solved directly at each frequency by solve.harmonic; the boundary conditions hold at zero) | {"type": "buckle", "modes": 5, "shift"?: 0} | {"type": "heat_transfer", "transient"?: {"end_time": 10, "increment": 0.5, "theta": 1, "initial_temperature": 20}} (steady without `transient`) | {"type": "coupled_temperature_displacement"} (steady heat and the static equilibrium of its thermal strains) | {"type": "fluid", "domain": "Flow", "end_time": 1.0 | "steps": 1000, "time_step": (default: chosen for Mach 0.087 and τ ≤ 1), "frames": 10, "vorticity_range": 2 (optional: the saved vorticity contour range, ± this multiple of U/D, the reference speed over its length; none is the automatic range), "collision": "trt" (default) | "regularized" (recursive regularised: stable with τ close to ½) | "mrt" (multiple relaxation times, d'Humières et al. 2002, with Malaspinas & Sagaut's rates; refused below τ 0.50354, lattice viscosity 1.1801e-3, where it is linearly unstable at rest) | "hrr" (hybrid recursive regularised, Jacob, Malaspinas & Sagaut 2018: the regularised collision's stress blended with the finite-difference strain rate's, σ P + (1 − σ)(−2ρ c_s² τ S), a hyperviscosity that damps the shortest waves), "walls": "halfway" (default: every obstacle wall halfway between a fluid cell and a solid one, a staircase on curved walls) | "interpolated" (each link into an obstacle bounces back where the obstacle's surface crosses it, Bouzidi, Firdaouss & Lallemand 2001: curved walls second order; not mass conservative; the box's faces, thin walls and heat stay halfway; links with the surface nearer than half a link and no fluid cell behind them keep halfway and are reported in `wall_links`; the linear interpolation's wall moves with τ, so keep τ ≤ 1; not with a wall model or a free surface; on the CPU and the GPU) | "interpolated_quadratic" (the same crossings, the characteristic read from three nodes in line, Bouzidi et al.'s quadratic interpolation; a link on a moving wall or without the fluid cells in line keeps the linear form, counted in `wall_links` and warned; the same refusals; on the CPU and the GPU), "magic": 0.1875 (the two-relaxation-time Λ), "trace_bulk_one": false (hrr only, refused with another collision: relaxes the non-equilibrium density mode at the bulk rate 1 in every cell, bulk viscosity 1/9 lattice units; for steady and low-Mach flows, not for aeroacoustics or compressible transients; CPU and GPU), "sigma": 0.99 (hrr's σ, above 0 and at most 1, default 0.99; 1 is "regularized"; or "dynamic": per cell and step from the turbulence model's eddy viscosity so that the hyperviscous dissipation matches it (Jacob et al. eqs. 48–50), the model then not in τ; needs `turbulence`), "inlet_ramp": 2.0 (optional: the time over which every velocity face rises from the initial field to its velocity, as ½ (1 − cos(π t / T)); it rises from the initial field, which keeps the start from sending a pressure wave of ρ c_s U, 2/Ma dynamic pressures, through the box: with T₀ = 4 L / c_s for a box of length L between the velocity face and the pressure face, a ramp of m T₀ leaves a residual pressure coefficient of about (4/π)(2/Ma) |cos(π m)| / |4m² − 1| in the fundamental, so the time is chosen against the tolerance needed (the manual states the envelope)), "turbulence": {"type": "smagorinsky", "constant": 0.1, "prandtl": 0.9, "van_driest": 26, "wall_model": "musker"} | {"type": "vreman", "constant": 0.18, "prandtl": 0.9, "wall_model": "musker"} | {"type": "spalart_allmaras", "prandtl": 0.9, "inflow_ratio": 3 (ν̃/ν at inflows and initially, 0 to 100), "wall_model": "spalart_allmaras_bounce" (optional)} (optional: Spalart–Allmaras (1994) in its negative form (Allmaras et al. 2012), a Reynolds-averaged eddy viscosity ν̃ f_v1 from ν̃ transported on the lattice cells with each cell's exact wall distance, replacing a subgrid model; its only wall model is its own law; the dynamic σ and interpolated walls are refused as not supported yet, and no van_driest; on the GPU heat, fans and porous zones are refused too (`backend: "cpu"` runs them); Smagorinsky's subgrid eddy viscosity (C Δx)² |S|, C above 0 and at most 0.5; or Vreman's (Vreman 2004), c √(B_β / α:α) from the finite-difference velocity gradient α with c = 2.5 C_s², `constant` C_s above 0 and at most 0.5, zero in laminar shear, no van_driest; with heat the turbulent diffusivity ν_t / Pr_t, Pr_t 0.1 to 10, default 0.9; van_driest (optional, none by default) damps the length scale near no-slip walls, C Δx (1 − exp(−y⁺/A⁺)) with A⁺ its value from 1 to 100, 26 is usual, y⁺ from each wall cell's friction velocity by Spalding's law; wall_model "musker" (optional, none by default) rebuilds each fluid cell next to a no-slip wall from Musker's boundary-layer profile sampled at the second cell (Malaspinas & Sagaut 2014), for grids whose first cell lies above the viscous sublayer (y⁺ 30 to 100); or "spalding_bounce" is Han, Ooka & Kikumoto's wall-function bounce as their eq. 14 states it (2021): the outermost cell layer at each plane no-slip box face at rest is the wall (through its centres: a channel 2δ wide is 2δ + Δx high), bounces back and sends into the fluid the specular images of its incoming diagonals less Spalding's stress at the node one cell above (the box periodic along its walls; no obstacles, moving walls or heat); or "spalart_allmaras_bounce", the same on-node wall with the Spalart–Allmaras model's own constant-stress law (Spalart & Allmaras, AIAA-92-0439, eqs. 7–9: u⁺ the integral of 1/(1 + κy⁺ f_v1(κy⁺)), ν̃ = κ u_τ y at the first interior node; `spalart_allmaras` turbulence only); or "spalding_bounce_matched" (the same wall with Spalding's law read four cells from the wall and Malaspinas & Sagaut's mixing-length eddy viscosity on the three rows below; the same restrictions, no van_driest, the box at least 9 cells across its walls); "spalding_bounce_halfway", our halfway variant, reflects the populations at plane no-slip box faces at rest and gives each wall the stress of Spalding's law at its wall cells' own velocity, exactly (a moving wall is refused; Han et al.'s channel is not reproduced with it: its "mrt" run is void, below the collision's stability bound, docs/verification.md); it lets the fluid's own τ go down to 0.5001 (0.50354 with "mrt"); the reply's eddy_viscosity_ratio is the largest ν_t / ν; the subgrid models, van_driest, the wall models, hrr and its dynamic σ run on the CPU and the GPU, Spalart–Allmaras within the refusals above), "steady": {"tolerance": 1e-3, "window": (flow time the change is measured over, sampled 8 times; default a twentieth of the step), "min_time": 0, "divergence": (optional relative change that stops the run as diverged), "monitors": [{"type": "mass_flow", "face": "x_max"} | {"type": "force", "faces": ["x_min", {"body": "Body1", "face": "F3"}]} | {"type": "heat", "faces": […]} | {"type": "mean_temperature"}], "averaging": {"start": 0.5} (optional, for a turbulent flow that never stops fluctuating: from this flow time on, each quantity's running mean is what must settle, the start-up before it never counts, and solve.fluid's `stop.averages` reports each one's mean, root mean square about it and extremes)} (optional: stop once the velocity residual, the temperature residual with heat, and every monitor vary by less than the tolerance (relative change per window) for two windows in a row; end_time / steps is then the most it runs)} | {"type": "explicit_dynamic", "end_time": 0.001, "dt_scale": 0.9, "max_increments": 10000000, "output_interval", "history_interval", "history_nodes": "set", "initial_velocities": [{"set", "velocity": [vx, vy, vz]}], "rigid_walls": [{"set", "point", "normal", "friction": {"static": 0.3, "kinetic": 0.2, "decay": 10} (Coulomb; default frictionless)}], "hourglass": {"type": "viscous|stiffness", "coefficient": 0.1}, "bulk_viscosity": {"linear": 0.06, "quadratic": 1.5}, "mass_scaling": {"target_increment": 1e-6, "set": "…" (optional, default every element)} (opt-in: elements below the target increment get the density that reaches it; the added mass is reported)} | {"type": "implicit_dynamic", "end_time": 0.1, "increment": 1e-4, "hht_alpha": 0 (−1/3 to 0: 0 is Newmark's average acceleration, which damps no mode; below 0 the HHT-α method damps the modes the increment does not resolve), "damping": {"alpha": 0 (mass-proportional, 1/s), "beta": 0 (stiffness-proportional, s)} (Rayleigh, besides the dashpots), "output_interval" (default a twentieth of the step), "history_interval" (default a thousandth), "history_nodes": "set", "initial_velocities": [{"set", "velocity": [vx, vy, vz]}]} (linear transient dynamics, solved by solve.implicit_dynamic in ⌈end_time / increment⌉ equal increments: the step's loads act in full from t = 0⁺, the boundary conditions hold at zero, the model starts undeformed), "output": ["displacement", "reaction_force", "stress", "strain"] (default by procedure), "boundary_conditions": [names], "loads": [names] (active in this step; an independent step starts undeformed and nothing carries over from another step), "before": "step" (default: last)}"#,
     form: Some(super::forms::STEP_CREATE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: step_create,
 };
@@ -750,6 +769,7 @@ pub const STEP_EDIT: CommandSpec = CommandSpec {
     params: r#"{"name": "Bend", "procedure", "output", "boundary_conditions", "loads"} — as model.step.create; what is left out keeps its value"#,
     form: Some(super::forms::STEP_EDIT),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Step],
     run: step_edit,
 };
@@ -760,6 +780,7 @@ pub const STEP_DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "Bend"}"#,
     form: Some(super::forms::STEP_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Step],
     run: |s, p| s.model.remove_step(name(p)?).map(|_| Value::Null).map_err(Into::into),
 };
@@ -770,6 +791,7 @@ pub const STEP_ACTIVATE: CommandSpec = CommandSpec {
     params: r#"{"step": "Bend", "boundary_conditions": [names], "loads": [names], "active": true} — switches the listed items on (or off with false) in that step only"#,
     form: Some(super::forms::STEP_ACTIVATE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Step],
     run: step_activate,
 };
@@ -780,6 +802,7 @@ pub const RENAME: CommandSpec = CommandSpec {
     params: r#"{"kind": "set" | "material" | "section" | "step" | "boundary_condition" | "load" | "reference_point" | "coupling" | "contact" | "tie" | "point_mass" | "spring" | "connector" | "fluid_domain" | "datum" | "amplitude", "from": "end", "to": "Tip"} — renames the definition and every reference to it (sets in sections, couplings, contacts, ties, discrete elements, boundary conditions, loads and explicit steps; materials in sections and fluid domains; reference points; boundary conditions and loads in the steps they are active in; steps in imperfections; fluid domains in fluid steps; datum planes in partitions). A name already taken is refused; the viewport's hidden items follow the new name"#,
     form: Some(super::forms::RENAME),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: rename,
 };
@@ -837,6 +860,7 @@ pub const ACTIVITY: CommandSpec = CommandSpec {
     params: "{}",
     form: Some(&[]),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: |s, _| Ok(activity(&s.model)),
 };

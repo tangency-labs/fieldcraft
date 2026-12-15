@@ -23,6 +23,7 @@ pub const REMOTE: CommandSpec = CommandSpec {
     params: r#"{"name": "Remote", "set": "pad" (the region that follows the point: element faces or nodes), "values": [u1, u2, u3, ur1, ur2, ur3] (the point's translations along X, Y, Z and rotations about them; null leaves one free), "xyz"?: [x, y, z] (the remote point; default the centroid of the region's nodes), "reference_point"?: "RP" (an existing point instead of `xyz`), "behavior"?: "rigid" (default: the region moves rigidly with the point, a kinematic coupling) | "deformable" (the point follows the region's best rigid fit and the region stays free to deform, a distributing coupling)} — makes the reference point `name` (unless one is given), the coupling `name` and the displacement boundary condition `name` on the point, and reports their names; add the boundary condition to the steps (model.step.activate)"#,
     form: Some(super::forms::REMOTE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Set],
     run: remote,
 };

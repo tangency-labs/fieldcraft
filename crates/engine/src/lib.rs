@@ -18,6 +18,7 @@ pub mod catalogue;
 pub mod cmd;
 pub mod crash;
 pub mod effect;
+pub use effect::Effect;
 pub mod external_view;
 pub mod flow;
 pub mod fv;
@@ -244,6 +245,8 @@ pub struct CommandSpec {
     /// (the form is then the JSON text alone).
     pub form: Option<&'static [schema::Field]>,
     pub kind: CommandKind,
+    /// What it may change beyond the model.
+    pub effect: Effect,
     /// What the session must hold before the command can run ([`requirement`]): checked by
     /// [`Session::execute`], and by the UI to grey the command with the missing pieces named.
     pub requires: &'static [requirement::Requirement],
