@@ -571,3 +571,45 @@ fn a_path_marks_where_the_life_is_infinite() {
     let r = s.execute("results.path", &path).unwrap();
     assert!(r["values"][0].is_number() && r["infinite_life"][0] == json!(false), "{r}");
 }
+
+/// A node two materials share takes a static failure in one of them before a larger damage summed in
+/// the other, and is above yield when either material is, whichever is read first.
+#[test]
+fn a_shared_node_keeps_the_worse_materials_failure_and_yield() {
+    let curve = |coefficient: f64| json!({"type": "basquin", "coefficient": coefficient, "exponent": -0.5});
+    // `first` and `second` are read in the order of the names; the node at x = 5 belongs to both.
+    let shared = |first: Value, second: Value, loading: Value| {
+        let mut s = Session::default();
+        bar(&mut s);
+        s.run_script(&json!([
+            {"command": "model.set.create", "params": {"name": "near", "elements": [1, 2, 3, 4, 5]}},
+            {"command": "model.set.create", "params": {"name": "half", "elements": [6, 7, 8, 9, 10]}},
+            {"command": "model.section.edit", "params": {"name": "bar", "set": "near", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.material.create", "params": {"name": "Z", "elastic": {"type": "isotropic", "young": 200000, "poisson": 0}, "density": 7.85e-9}},
+            {"command": "model.section.create", "params": {"name": "second", "set": "half", "material": "Z", "kind": {"type": "solid"}}},
+            {"command": "model.set.create", "params": {"name": "shared", "nodes": [6]}},
+            {"command": "solve.static", "params": {"step": "Pull"}},
+            {"command": "model.material.fatigue", "params": {"name": "Steel", "fatigue": first}},
+            {"command": "model.material.fatigue", "params": {"name": "Z", "fatigue": second}},
+        ]))
+        .unwrap();
+        assess(&mut s, loading, "none");
+        s.execute("results.fatigue", &json!({"step": "Pull", "set": "shared"})).unwrap()
+    };
+    // At 200 MPa: past an ultimate strength of 180 (damage 2), and three cycles of 0.6 cycles' life
+    // each (damage 4.96) in a material with no strength.
+    let (fails, wears) = (json!({"curve": curve(2000.0), "ultimate_strength": 180}), json!({"curve": curve(220.0)}));
+    let three = json!({"type": "history", "factors": [-1, 1, -1, 1, -1, 1], "counting": "repeated"});
+    for (a, b, name) in [(&fails, &wears, "Steel"), (&wears, &fails, "Z")] {
+        let r = shared(a.clone(), b.clone(), three.clone());
+        assert_eq!((&r["nodes"]["assessed"], &r["nodes"]["static_failures"]), (&json!(1), &json!(1)), "{r}");
+        assert_eq!((&r["min_life"]["life"], &r["min_life"]["material"]), (&json!(0.0), &json!(name)), "{r}");
+        assert!(close(r["min_life"]["strength_factor"].as_f64().unwrap(), 0.9, 1e-9) && r["min_life"]["safety_factor"].is_null(), "{r}");
+    }
+    // Above yield in the material with the smaller damage.
+    let (yields, wears) = (json!({"curve": curve(2000.0), "yield_strength": 100}), json!({"curve": curve(400.0)}));
+    for (a, b, name) in [(&yields, &wears, "Z"), (&wears, &yields, "Steel")] {
+        let r = shared(a.clone(), b.clone(), json!({"type": "stress_ratio", "ratio": -1}));
+        assert_eq!((&r["nodes"]["above_yield"], &r["min_life"]["material"]), (&json!(1), &json!(name)), "{r}");
+    }
+}

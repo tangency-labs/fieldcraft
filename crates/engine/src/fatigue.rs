@@ -121,6 +121,12 @@ fn node_materials(model: &Model) -> Result<(BTreeMap<u32, Vec<&str>>, Vec<String
     Ok((out.into_iter().map(|(n, m)| (n, m.into_iter().collect())).collect(), warnings))
 }
 
+/// Whether `a` is worse than `b`: a static failure is worse than any fatigue life, whatever the
+/// damage summed over the cycles; between two alike, the larger damage.
+pub(crate) fn worse(a: &method::Point, b: &method::Point) -> bool {
+    (a.static_failure && !b.static_failure) || (a.static_failure == b.static_failure && a.damage > b.damage)
+}
+
 /// The fatigue assessment of `r`'s step evaluated at its nodes (all of them, or those at the
 /// indices `only` into [`StepResult::nodes`]; the others get `None`).
 pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result<Evaluation> {
@@ -168,24 +174,28 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
         if t.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        let m = method::measure(a.measure, t);
+        let (m, tie) = (method::measure(a.measure, t), method::sign_tie(t));
         let vm = fieldcraft_fem::von_mises(t) * peak * a.stress_factor;
         let mut worst: Option<NodeFatigue> = None;
         for name in materials {
             let Some(f) = data.get(name) else { continue };
-            let p = method::assess(f, a.mean_stress, a.stress_factor, m, &cycles, extent)
+            let p = method::assess(f, a.mean_stress, a.stress_factor, (m, tie), &cycles, extent)
                 .map_err(|e| EngineError::Params(format!("material `{name}`: {e}")))?;
             let above_yield = f.yield_strength.is_some_and(|y| vm > y);
             let node = NodeFatigue { point: p, material: name.to_string(), reference: m, above_yield };
             worst = Some(match worst {
                 Some(w) => {
-                    let sf = match (w.point.safety_factor, p.safety_factor) {
+                    let least = |a: Option<f64>, b: Option<f64>| match (a, b) {
                         (Some(a), Some(b)) => Some(a.min(b)),
                         (a, b) => a.or(b),
                     };
-                    let mut keep = if p.damage > w.point.damage { node } else { w };
+                    let sf = least(w.point.safety_factor, p.safety_factor);
+                    let strength = least(w.point.strength_factor, p.strength_factor);
+                    let above_yield = w.above_yield || above_yield;
+                    let mut keep = if worse(&p, &w.point) { node } else { w };
                     keep.point.safety_factor = sf;
-                    keep.above_yield |= above_yield;
+                    keep.point.strength_factor = strength;
+                    keep.above_yield = above_yield;
                     keep
                 }
                 None => node,

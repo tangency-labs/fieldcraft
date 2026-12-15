@@ -87,8 +87,7 @@ pub const SIGN_TIE_ULPS: f64 = 16.0;
 /// sign is discontinuous at the tie, as it is for any sign of a signed measure.
 pub fn measure(measure: StressMeasure, t: &[f64; 6]) -> f64 {
     let [hi, _, lo] = principal(t);
-    let band = SIGN_TIE_ULPS * f64::EPSILON * hi.abs().max(lo.abs());
-    let tensile = hi.abs() >= lo.abs() || (hi > 0.0 && hi.abs() + band >= lo.abs());
+    let tensile = hi.abs() >= lo.abs() || tied(hi, lo);
     match measure {
         StressMeasure::SignedVonMises => {
             let v = von_mises(t);
@@ -104,6 +103,22 @@ pub fn measure(measure: StressMeasure, t: &[f64; 6]) -> f64 {
     }
 }
 
+/// Whether the largest tensile and the largest compressive principal stress cannot be told apart in
+/// magnitude ([`SIGN_TIE_ULPS`]).
+fn tied(hi: f64, lo: f64) -> bool {
+    let band = SIGN_TIE_ULPS * f64::EPSILON * hi.abs().max(lo.abs());
+    hi > 0.0 && lo < 0.0 && (hi.abs() - lo.abs()).abs() <= band
+}
+
+/// Whether the stress `t` is at the tie of the sign rule of [`measure`]: pure shear, to rounding.
+/// There the sign means nothing: the reversed stress is pure shear too, and reads tensile as well,
+/// because its two planes of largest principal stress have changed places. [`assess`] then takes
+/// each cycle on the plane where its mean is tensile.
+pub fn sign_tie(t: &[f64; 6]) -> bool {
+    let [hi, _, lo] = principal(t);
+    tied(hi, lo)
+}
+
 /// The peaks and valleys of `series`, in order: a point between two others on a monotonic run
 /// is dropped, and repeated values are kept once. The first and last points are kept.
 pub fn reversals(series: &[f64]) -> Vec<f64> {
@@ -111,7 +126,8 @@ pub fn reversals(series: &[f64]) -> Vec<f64> {
     for &x in series {
         match out.as_mut_slice() {
             [.., last] if *last == x => {}
-            [.., a, b] if (*b - *a) * (x - *b) > 0.0 => *b = x,
+            // Compared, not multiplied: the product of two tiny steps rounds to 0.
+            [.., a, b] if (*a < *b && *b < x) || (*a > *b && *b > x) => *b = x,
             _ => out.push(x),
         }
     }
@@ -213,6 +229,12 @@ pub struct Life {
     pub extrapolated: bool,
 }
 
+/// ln(x / y) for positive `x` and `y`, from their difference when they are close: there the quotient
+/// rounds to a few units around 1, and its logarithm keeps few digits or none.
+fn log_ratio(x: f64, y: f64) -> f64 {
+    if x < 2.0 * y && y < 2.0 * x { libm::log1p((x - y) / y) } else { libm::log(x / y) }
+}
+
 /// The cycles to failure the curve of `f` gives at the equivalent fully reversed amplitude
 /// `amplitude` (≥ 0).
 pub fn life(f: &Fatigue, amplitude: f64) -> Life {
@@ -227,12 +249,14 @@ pub fn life(f: &Fatigue, amplitude: f64) -> Life {
         SnCurve::Basquin { coefficient, exponent } => (0.5 * libm::pow(amplitude / coefficient, 1.0 / exponent), false),
         SnCurve::Table { points } => {
             // The segment holding the amplitude, else the end segment beyond it.
-            let segments: Vec<_> = points.windows(2).filter_map(|w| if let [a, b] = w { Some((*a, *b)) } else { None }).collect();
-            let inside = segments.iter().find(|(a, b)| amplitude <= a.amplitude && amplitude >= b.amplitude);
-            let pick = inside.or_else(|| if points.first().is_some_and(|p| amplitude > p.amplitude) { segments.first() } else { segments.last() });
+            let mut segments = points.windows(2).filter_map(|w| if let [a, b] = w { Some((a, b)) } else { None });
+            let inside = segments.clone().find(|(a, b)| amplitude <= a.amplitude && amplitude >= b.amplitude);
+            let above = points.first().is_some_and(|p| amplitude > p.amplitude);
+            let pick = inside.or_else(|| if above { segments.next() } else { segments.last() });
             let Some((a, b)) = pick else { return infinite };
-            let slope = libm::log(b.cycles / a.cycles) / libm::log(b.amplitude / a.amplitude);
-            (a.cycles * libm::pow(amplitude / a.amplitude, slope), inside.is_none())
+            // How far along the segment, on log axes.
+            let along = log_ratio(amplitude, a.amplitude) / log_ratio(b.amplitude, a.amplitude);
+            (a.cycles * libm::pow(b.cycles / a.cycles, along), inside.is_none())
         }
     };
     if !(cycles > MIN_LIFE) {
@@ -316,9 +340,12 @@ pub struct Point {
     /// Blocks (cycles of a constant amplitude loading) to failure, 1 / damage: infinite with
     /// no damage, and 0 for a static failure (see [`Point::static_failure`]).
     pub life: f64,
-    /// The safety factor against the endurance limit (its worst cycle's); `None` without an
-    /// endurance limit.
+    /// The safety factor against the endurance limit (its worst cycle's, at most
+    /// [`Point::strength_factor`]); `None` without an endurance limit.
     pub safety_factor: Option<f64>,
+    /// The ultimate strength over the history's peak stress where the peak reaches it (so at most
+    /// 1), whether or not the material has an endurance limit; `None` elsewhere.
+    pub strength_factor: Option<f64>,
     /// The governing cycle (the one with the largest equivalent amplitude): its stress
     /// amplitude (the stress factor applied), mean and equivalent fully reversed amplitude
     /// (infinite for a static failure).
@@ -328,7 +355,7 @@ pub struct Point {
     /// A static failure: some cycle's equivalent amplitude is beyond the curve's static end or its
     /// mean is past the strength, or the history's peak stress reaches the ultimate strength
     /// (checked whenever the material has one, whatever the correction). The life is then 0,
-    /// the damage at least 1/[`MIN_LIFE`] and the safety factor at most 1.
+    /// the damage at least 1/[`MIN_LIFE`] and the safety factor, where there is one, at most 1.
     pub static_failure: bool,
     /// Some cycle was read on an extended end segment of a tabulated curve.
     pub extrapolated: bool,
@@ -347,9 +374,11 @@ impl Point {
 /// history whose smallest and largest load factors are `extent` (min, max), with every stress,
 /// amplitude and mean alike, multiplied by `stress_factor` (the result is linear in the load).
 /// The peak tensile stress `stress_factor · m · λ` over the history is checked against the
-/// ultimate strength when the material has one. A measure that is not a finite number is an
-/// error.
-pub fn assess(f: &Fatigue, correction: MeanStress, stress_factor: f64, m: f64, cycles: &[Cycle], extent: (f64, f64)) -> Result<Point> {
+/// ultimate strength when the material has one. `tie` says the reference stress is pure shear
+/// ([`sign_tie`]): its sign means nothing, so every cycle's mean, and the peak, are taken as tensile
+/// whichever way the load acts, and a load factor and its negative give the same result. A measure
+/// that is not a finite number is an error.
+pub fn assess(f: &Fatigue, correction: MeanStress, stress_factor: f64, (m, tie): (f64, bool), cycles: &[Cycle], extent: (f64, f64)) -> Result<Point> {
     check(f, correction).map_err(Error::Invalid)?;
     if !m.is_finite() {
         return Err(Error::Invalid(format!("the stress measure {m} is not a finite number")));
@@ -358,6 +387,7 @@ pub fn assess(f: &Fatigue, correction: MeanStress, stress_factor: f64, m: f64, c
         damage: 0.0,
         life: f64::INFINITY,
         safety_factor: f.endurance_limit.map(|_| f64::INFINITY),
+        strength_factor: None,
         amplitude: 0.0,
         mean: 0.0,
         equivalent: -1.0,
@@ -366,7 +396,7 @@ pub fn assess(f: &Fatigue, correction: MeanStress, stress_factor: f64, m: f64, c
     };
     for c in cycles {
         let amplitude = stress_factor * 0.5 * c.range * m.abs();
-        let mean = stress_factor * c.mean * m;
+        let mean = stress_factor * if tie { (c.mean * m).abs() } else { c.mean * m };
         let (equivalent, life) = match equivalent_amplitude(f, correction, amplitude, mean)? {
             Some(e) => (e, life(f, e)),
             None => (f64::INFINITY, Life { cycles: MIN_LIFE, static_failure: true, extrapolated: false }),
@@ -387,14 +417,18 @@ pub fn assess(f: &Fatigue, correction: MeanStress, stress_factor: f64, m: f64, c
     // The peak tensile stress of the history against the ultimate strength: a static overload
     // needs no cycle (a constant load has none), and a cycle with a small mean can still peak
     // past the strength.
-    let peak = stress_factor * (m * extent.0).max(m * extent.1);
+    let peak = stress_factor * if tie { (m * extent.0).abs().max((m * extent.1).abs()) } else { (m * extent.0).max(m * extent.1) };
     if let Some(su) = f.ultimate_strength
         && peak >= su
     {
         out.static_failure = true;
-        out.damage = out.damage.max(1.0 / MIN_LIFE);
         let n = su / peak;
-        out.safety_factor = Some(out.safety_factor.map_or(n, |s| s.min(n)));
+        out.strength_factor = Some(n);
+        out.safety_factor = out.safety_factor.map(|s| s.min(n));
+    }
+    // However it was found: half a cycle at the shortest life would add only half of this.
+    if out.static_failure {
+        out.damage = out.damage.max(1.0 / MIN_LIFE);
     }
     out.life = if out.static_failure {
         0.0
@@ -645,22 +679,22 @@ mod tests {
         let cycles = rainflow_repeated(&history);
         assert_eq!(cycles, [Cycle { range: 2.0, mean: 0.0, count: 3.0 }, Cycle { range: 1.0, mean: 0.0, count: 5.0 }]);
         let m = 400.0;
-        let p = assess(&f, MeanStress::Goodman, 1.0, m, &cycles, (-1.0, 1.0)).unwrap();
+        let p = assess(&f, MeanStress::Goodman, 1.0, (m, false), &cycles, (-1.0, 1.0)).unwrap();
         let big = 0.5 * (400.0f64 / 1000.0).powf(-10.0);
         let small = 0.5 * (200.0f64 / 1000.0).powf(-10.0);
         let hand = 3.0 / big + 5.0 / small;
         assert!(close(p.damage, hand, 1e-12) && close(p.life, 1.0 / hand, 1e-12), "{p:?}");
         assert_eq!((p.amplitude, p.mean, p.equivalent), (400.0, 0.0, 400.0));
         // The stress factor scales every amplitude (not the mean).
-        let k = assess(&f, MeanStress::Goodman, 1.5, m, &cycles, (-1.0, 1.0)).unwrap();
+        let k = assess(&f, MeanStress::Goodman, 1.5, (m, false), &cycles, (-1.0, 1.0)).unwrap();
         let hand = 3.0 / life(&f, 600.0).cycles + 5.0 / life(&f, 300.0).cycles;
         assert!(close(k.damage, hand, 1e-12));
         // A constant amplitude cycle: the damage of one cycle is 1/N.
-        let one = assess(&f, MeanStress::Uncorrected, 1.0, -m, &[Cycle { range: 2.0, mean: 0.0, count: 1.0 }], (-1.0, 1.0)).unwrap();
+        let one = assess(&f, MeanStress::Uncorrected, 1.0, (-m, false), &[Cycle { range: 2.0, mean: 0.0, count: 1.0 }], (-1.0, 1.0)).unwrap();
         assert!(close(one.life, big, 1e-12));
         assert_eq!(one.safety_factor, None);
         // No cycles: no damage.
-        assert_eq!(assess(&f, MeanStress::Goodman, 1.0, m, &[], (-1.0, 1.0)).unwrap().life, f64::INFINITY);
+        assert_eq!(assess(&f, MeanStress::Goodman, 1.0, (m, false), &[], (-1.0, 1.0)).unwrap().life, f64::INFINITY);
     }
 
     /// The measures of simple stress states: uniaxial tension and compression keep their sign,
@@ -695,7 +729,7 @@ mod tests {
         let from_zero = [Cycle { range: 1.0, mean: 0.5, count: 1.0 }];
         let damage = |sxx: f64, m: StressMeasure, c: MeanStress| {
             let v = measure(m, &stress(sxx));
-            (v, assess(&f, c, 1.0, v, &from_zero, (0.0, 1.0)).unwrap().damage)
+            (v, assess(&f, c, 1.0, (v, sign_tie(&stress(sxx))), &from_zero, (0.0, 1.0)).unwrap().damage)
         };
         for m in [StressMeasure::SignedVonMises, StressMeasure::MaxAbsPrincipal] {
             for c in [MeanStress::Goodman, MeanStress::Swt] {
@@ -720,48 +754,98 @@ mod tests {
     fn a_static_overload_and_a_peak_at_the_strength_are_failures() {
         let f = basquin(Some(300.0));
         // No cycles (max = min): a mean of 1000 against S_u = 800.
-        let p = assess(&f, MeanStress::Goodman, 1.0, 1000.0, &[], (1.0, 1.0)).unwrap();
+        let p = assess(&f, MeanStress::Goodman, 1.0, (1000.0, false), &[], (1.0, 1.0)).unwrap();
         assert!(p.static_failure && p.life == 0.0 && p.damage >= 2.0, "{p:?}");
         assert!(close(p.safety_factor.unwrap(), 0.8, 1e-15), "{p:?}");
-        // Without an endurance limit the static factor is still reported; just under the strength is none.
-        let p = assess(&basquin(None), MeanStress::Swt, 1.0, 800.0, &[], (1.0, 1.0)).unwrap();
-        assert!(p.static_failure && p.safety_factor == Some(1.0), "{p:?}");
-        assert!(!assess(&f, MeanStress::Goodman, 1.0, 799.0, &[], (1.0, 1.0)).unwrap().static_failure);
+        // Without an endurance limit there is no safety factor against one, and the strength over the
+        // peak is still reported; just under the strength is no failure.
+        let p = assess(&basquin(None), MeanStress::Swt, 1.0, (800.0, false), &[], (1.0, 1.0)).unwrap();
+        assert!(p.static_failure && p.safety_factor.is_none() && p.strength_factor == Some(1.0), "{p:?}");
+        assert!(!assess(&f, MeanStress::Goodman, 1.0, (799.0, false), &[], (1.0, 1.0)).unwrap().static_failure);
         // σ_a = 900, σ_m = 100 (peak 1000, past S_u = 800), whatever the correction.
         for corr in [MeanStress::Uncorrected, MeanStress::Goodman, MeanStress::Gerber, MeanStress::Soderberg, MeanStress::Swt] {
             let c = [Cycle { range: 2.0, mean: 1.0 / 9.0, count: 1.0 }];
-            let p = assess(&f, corr, 1.0, 900.0, &c, (-1.0 + 1.0 / 9.0, 1.0 + 1.0 / 9.0)).unwrap();
+            let p = assess(&f, corr, 1.0, (900.0, false), &c, (-1.0 + 1.0 / 9.0, 1.0 + 1.0 / 9.0)).unwrap();
             assert!(p.static_failure && p.life == 0.0, "{corr:?}: {p:?}");
         }
         // Peak below the strength: no static failure, a finite life.
         let c = [Cycle { range: 2.0, mean: 0.0, count: 1.0 }];
-        let ok = assess(&f, MeanStress::Goodman, 1.0, 350.0, &c, (-1.0, 1.0)).unwrap();
+        let ok = assess(&f, MeanStress::Goodman, 1.0, (350.0, false), &c, (-1.0, 1.0)).unwrap();
         assert!(!ok.static_failure && ok.life > 0.0 && ok.life.is_finite(), "{ok:?}");
         // The shortest life is shown at half a cycle, not at minus infinity.
-        let failed = assess(&f, MeanStress::Goodman, 1.0, 1000.0, &[], (1.0, 1.0)).unwrap();
+        let failed = assess(&f, MeanStress::Goodman, 1.0, (1000.0, false), &[], (1.0, 1.0)).unwrap();
         assert!(close(failed.log10_life(), 0.5f64.log10(), 1e-15));
         // The stress factor multiplies amplitude and mean alike: R = 0 at 200, factor 2, Goodman:
         // σ_a = σ_m = 200, σ_ar = 200 / (1 − 200/800) = 266.67 (amplitude only gave 228.6).
         let r0 = [Cycle { range: 1.0, mean: 0.5, count: 1.0 }];
-        let k = assess(&f, MeanStress::Goodman, 2.0, 200.0, &r0, (0.0, 1.0)).unwrap();
+        let k = assess(&f, MeanStress::Goodman, 2.0, (200.0, false), &r0, (0.0, 1.0)).unwrap();
         assert!((k.mean - 200.0).abs() < 1e-12 && (k.amplitude - 200.0).abs() < 1e-12, "{k:?}");
         assert!(close(k.equivalent, 200.0 / 0.75, 1e-14), "{k:?}");
+    }
+
+    /// Pure shear reversed is pure shear: a pulse from zero load does the same damage whichever way
+    /// it acts, under every correction, and its peak is checked the same. A state off the tie keeps
+    /// its sign.
+    #[test]
+    fn a_load_and_its_reverse_are_the_same_at_pure_shear() {
+        let f = basquin(Some(50.0));
+        let shear = [0.0, 0.0, 0.0, 200.0, 0.0, 0.0];
+        assert!(sign_tie(&shear) && sign_tie(&shear.map(|x| -x)));
+        assert!(!sign_tie(&[200.0, 0.0, 0.0, 0.0, 0.0, 0.0]) && !sign_tie(&[-1e-6, 0.0, 0.0, 200.0, 0.0, 0.0]) && !sign_tie(&[0.0; 6]));
+        let pulse = |to: f64| ([Cycle { range: 1.0, mean: 0.5 * to, count: 1.0 }], (to.min(0.0), to.max(0.0)));
+        for measure_of in [StressMeasure::SignedVonMises, StressMeasure::MaxAbsPrincipal] {
+            let m = measure(measure_of, &shear);
+            for c in [MeanStress::Uncorrected, MeanStress::Goodman, MeanStress::Gerber, MeanStress::Soderberg, MeanStress::Swt] {
+                let of = |to: f64, k: f64, tie: bool| {
+                    let (cycles, extent) = pulse(to);
+                    assess(&f, c, k, (m, tie), &cycles, extent).unwrap()
+                };
+                let (forward, back) = (of(1.0, 1.0, true), of(-1.0, 1.0, true));
+                assert_eq!(forward, back, "{measure_of:?} {c:?}");
+                assert!(forward.damage > 0.0 && forward.mean > 0.0, "{measure_of:?} {c:?}: {forward:?}");
+                assert!(of(-1.0, 5.0, true).static_failure, "the peak past the strength is found for a negative factor");
+                assert!(of(-1.0, 1.0, false).mean < 0.0, "off the tie the sign stays");
+            }
+        }
+    }
+
+    /// A static failure in half a cycle (a history counted once) has the damage of one found any
+    /// other way, at least 2.
+    #[test]
+    fn a_static_failure_in_half_a_cycle_has_the_full_damage() {
+        let f = Fatigue { ultimate_strength: None, ..basquin(None) };
+        let p = assess(&f, MeanStress::Uncorrected, 1.0, (4000.0, false), &rainflow(&[0.0, 1.0]), (0.0, 1.0)).unwrap();
+        assert!(p.static_failure && p.damage == 2.0 && p.life == 0.0, "{p:?}");
+    }
+
+    /// A monotonic run is one range however small its steps, and a table with two points a rounding
+    /// error or two apart still interpolates between their lives.
+    #[test]
+    fn tiny_steps_and_close_table_points_keep_their_digits() {
+        assert_eq!(reversals(&[0.0, 1e-170, 2e-170]), [0.0, 2e-170]);
+        assert_eq!(reversals(&[0.0, -1e-170, -2e-170, 1e-170]), [0.0, -2e-170, 1e-170]);
+        let (hi, lo) = (650_000_000.0f64, 649_999_999.999_999_8f64);
+        let mid = 649_999_999.999_999_9f64;
+        assert!(hi > mid && mid > lo, "three neighbouring numbers");
+        let curve = SnCurve::Table { points: vec![SnPoint { cycles: 1e3, amplitude: hi }, SnPoint { cycles: 1e6, amplitude: lo }] };
+        let f = Fatigue { curve, ..basquin(None) };
+        assert!(close(life(&f, mid).cycles, 1e3 * 1e3f64.sqrt(), 1e-6), "{:?}", life(&f, mid));
     }
 
     /// Static failures and hostile numbers give a defined result, never a panic or NaN damage.
     #[test]
     fn static_failures_and_hostile_values_stay_defined() {
         let f = basquin(Some(300.0));
-        let p = assess(&f, MeanStress::Goodman, 1.0, 900.0, &[Cycle { range: 1.0, mean: 1.0, count: 1.0 }], (0.5, 1.5)).unwrap();
+        let p = assess(&f, MeanStress::Goodman, 1.0, (900.0, false), &[Cycle { range: 1.0, mean: 1.0, count: 1.0 }], (0.5, 1.5)).unwrap();
         assert!(p.static_failure && p.damage == 2.0 && p.life == 0.0 && p.equivalent == f64::INFINITY, "{p:?}");
         let reversed = [Cycle { range: 2.0, mean: 0.0, count: 1.0 }];
         for m in [f64::NAN, f64::INFINITY, -f64::INFINITY] {
-            assert!(assess(&f, MeanStress::Uncorrected, 1.0, m, &reversed, (-1.0, 1.0)).is_err(), "{m}");
+            assert!(assess(&f, MeanStress::Uncorrected, 1.0, (m, false), &reversed, (-1.0, 1.0)).is_err(), "{m}");
         }
-        let huge = assess(&f, MeanStress::Uncorrected, 1.0, 1e300, &reversed, (-1.0, 1.0)).unwrap();
+        let huge = assess(&f, MeanStress::Uncorrected, 1.0, (1e300, false), &reversed, (-1.0, 1.0)).unwrap();
         assert!(huge.static_failure && huge.damage == 2.0, "{huge:?}");
-        assert!(assess(&basquin(None), MeanStress::Soderberg, 1.0, 1.0, &[], (-1.0, 1.0)).is_ok());
+        assert!(assess(&basquin(None), MeanStress::Soderberg, 1.0, (1.0, false), &[], (-1.0, 1.0)).is_ok());
         let bare = Fatigue { yield_strength: None, ..basquin(None) };
-        assert!(assess(&bare, MeanStress::Soderberg, 1.0, 1.0, &[], (-1.0, 1.0)).is_err(), "checked even without cycles");
+        assert!(assess(&bare, MeanStress::Soderberg, 1.0, (1.0, false), &[], (-1.0, 1.0)).is_err(), "checked even without cycles");
     }
 }

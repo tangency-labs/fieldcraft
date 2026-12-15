@@ -127,6 +127,11 @@ the measure of λ σ_ref is λ times the measure of σ_ref, so the node's stress
 with m the measure of σ_ref. The von Mises stress itself is never negative; the sign decides only
 whether a mean is tensile or compressive.
 
+At the tie itself that identity does not hold: pure shear reversed is pure shear, and both read
+tensile, because the two planes of largest principal stress change places. So at a node in pure
+shear every cycle is taken on the plane where its mean is tensile, σm = K · |m λ̄|, and the peak is
+the largest K · |m λ|: a load factor of −1 does the same damage as +1.
+
 ### Cycles
 
 A constant amplitude cycle between factors λ_max and λ_min has the range Δλ = λ_max − λ_min and
@@ -145,7 +150,7 @@ and means times m: the history is counted once, and each node reads its own m. A
 cycle's stress amplitude and mean are
 
 ```text
-σa = K · |m| Δλ / 2,   σm = m λ̄            (K the stress factor)
+σa = K · |m| Δλ / 2,   σm = K · m λ̄        (K the stress factor)
 ```
 
 ### Mean stress
@@ -192,8 +197,10 @@ failure**, and so is a **peak stress at or above the ultimate strength**: the la
 stress of the history, stress factor · m · λ_max (or λ_min for a negative m), is checked against
 S_u wherever the material has one, whatever the correction and even for a load with no cycle at
 all (a constant load, max = min). A static failure has life 0 (the field draws it at half a cycle,
-log₁₀ 0.5), damage at least 2 and a safety factor at most 1 (S_u divided by the peak), and is
-counted in `results.fatigue` (`static_failures`) with a warning. A material without an ultimate
+log₁₀ 0.5) and damage at least 2, also when it happens in a half cycle of a history counted `once`.
+Its safety factor is at most 1 when the material has an endurance limit, and there is none without
+one. Where the peak reaches S_u, the node's entry also gives `strength_factor`, S_u divided by the
+peak, with or without an endurance limit. A static failure is counted in `results.fatigue` (`static_failures`) with a warning. A material without an ultimate
 strength gets no static check: the reply says `static_check: false` and a warning names it (SWT
 with no strengths, for example, has none). Compressive peaks are not checked.
 
@@ -215,19 +222,20 @@ and failure is predicted at D = 1. What the life means depends on the loading:
   `life`), and `fatigue_log_life` is refused; use `fatigue_damage`, or `repeated` for a life.
 
 A node on the boundary of two materials with fatigue data takes the
-worse of them.
+worse of them: a static failure before any fatigue life, then the larger damage. It is above the
+yield strength if it is above either material's.
 
 ## Output
 
 | Field | Meaning | Where it has no value |
 |---|---|---|
-| `fatigue_log_life` | log₁₀ of the life: cycles for a constant amplitude loading, blocks for a history counted `repeated` (not available for `once`); infinite below the endurance limit (in `results.contour` drawn in the top band and left out of the legend's range; in `results.path` the interpolated value is null and the reply's `infinite_life` is true there, with a matching CSV column, null in both outside the part) | nodes of no element whose material has fatigue data |
+| `fatigue_log_life` | log₁₀ of the life: cycles for a constant amplitude loading, blocks for a history counted `repeated` (not available for `once`); infinite below the endurance limit (in `results.contour` drawn in the top band and left out of the legend's range; in `results.path` the interpolated value is null and the reply's `infinite_life` is true there, with a matching CSV column, null in both outside the part; a point between a node of finite and one of infinite life has no life either, and `infinite_life` is true there only when the nodes of infinite life have at least half of the weight, so a null life with `infinite_life` false inside the part is such a boundary, or a node without fatigue data) | nodes of no element whose material has fatigue data |
 | `fatigue_damage` | the Miner damage of one cycle or block (0 below the endurance limit) | as above |
-| `fatigue_safety_factor` | the safety factor against the endurance limit | as above, and every node when no material in use has an endurance limit (the field is refused) |
+| `fatigue_safety_factor` | the safety factor against the endurance limit | as above, and nodes of materials without an endurance limit (with none in use the field is refused) |
 
 The life is shown on a log scale because it spans orders of magnitude: a linear legend would put
 every node but the hot spot in one band. The numbers are pure (no unit). `solve.probe` adds a
-`fatigue` entry to each node of the step: `life`, `log10_life`, `damage`, `safety_factor`,
+`fatigue` entry to each node of the step: `life`, `log10_life`, `damage`, `safety_factor`, `strength_factor`,
 `material`, the governing cycle's `stress_amplitude`, `mean_stress` and `equivalent_amplitude`
 (stresses in the display units), and the flags `static_failure`, `above_yield` and
 `extrapolated` (an infinite life reads `"infinite"`). `results.fatigue` gives the counted

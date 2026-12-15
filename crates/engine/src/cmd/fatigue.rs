@@ -77,6 +77,7 @@ fn node_json(n: &NodeFatigue, stress_of: &dyn Fn(f64) -> f64, life: bool) -> Val
         "log10_life": if life { number(n.point.log10_life()) } else { Value::Null },
         "damage": n.point.damage,
         "safety_factor": n.point.safety_factor.map(number),
+        "strength_factor": n.point.strength_factor,
         "material": n.material,
         "stress_amplitude": stress(n.point.amplitude),
         "mean_stress": stress(n.point.mean),
@@ -135,9 +136,10 @@ fn summary(model: &fieldcraft_model::Model, step: &str, a: &FatigueAssessment, e
     let assessed: Vec<(u32, &NodeFatigue)> = e.nodes.iter().filter_map(|(l, n)| n.as_ref().map(|n| (*l, n))).collect();
     let count = |f: &dyn Fn(&NodeFatigue) -> bool| assessed.iter().filter(|(_, n)| f(n)).count();
     let xyz = |label: u32| model.node(label).map(|n| shown_all(Quantity::Length, n.xyz, display));
-    // Least life (largest damage; the lowest label on a tie), then least safety factor.
+    // Least life (a static failure, then the largest damage; the lowest label on a tie), then least
+    // safety factor.
     let worst = assessed.iter().filter(|(_, n)| n.point.damage > 0.0).fold(None, |best: Option<&(u32, &NodeFatigue)>, x| match best {
-        Some(b) if b.1.point.damage >= x.1.point.damage => best,
+        Some(b) if !crate::fatigue::worse(&x.1.point, &b.1.point) => best,
         _ => Some(x),
     });
     let min_life = worst.map(|(l, n)| {
@@ -160,7 +162,7 @@ fn summary(model: &fieldcraft_model::Model, step: &str, a: &FatigueAssessment, e
     }
     if failures > 0 {
         warnings.push(format!(
-            "{failures} node(s) are static failures (an amplitude at or beyond the curve's end, a mean at or past the strength of the correction, or a peak stress at or above the ultimate strength): life 0, safety factor at most 1, damage at least 2"
+            "{failures} node(s) are static failures (an amplitude at or beyond the curve's end, a mean at or past the strength of the correction, or a peak stress at or above the ultimate strength): life 0, damage at least 2, safety factor (with an endurance limit) at most 1"
         ));
     }
     if extrapolated > 0 {
