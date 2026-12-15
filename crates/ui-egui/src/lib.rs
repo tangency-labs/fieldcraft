@@ -2733,7 +2733,8 @@ impl ModelApp {
     fn pick_index(&mut self) -> Arc<selection::Index> {
         self.display();
         if self.pick.index.0 != Some(self.revision) {
-            self.pick.index = (Some(self.revision), Arc::new(selection::Index::new(&self.session.model, &self.display.1)));
+            let hidden = self.session.hidden_elements();
+            self.pick.index = (Some(self.revision), Arc::new(selection::Index::new(&self.session.model, &self.display.1, &hidden)));
         }
         self.pick.index.1.clone()
     }
@@ -3238,7 +3239,7 @@ impl ModelApp {
     }
 
     /// Drop selected nodes, elements and element faces the model no longer has (after an edit,
-    /// an undo or a remesh); geometry stays selected by name.
+    /// an undo or a remesh), and a set filter whose set is gone; geometry stays selected by name.
     fn check_selection(&mut self) {
         if self.pick.checked == Some(self.revision) {
             return;
@@ -3255,6 +3256,10 @@ impl ModelApp {
         });
         if self.pick.selection.len() != before {
             self.pick.generation = self.pick.generation.wrapping_add(1);
+        }
+        // A deleted set no longer limits the picks.
+        if self.pick.tool.in_set.as_deref().is_some_and(|set| model.set(set).is_none()) {
+            self.pick.tool.in_set = None;
         }
     }
 
