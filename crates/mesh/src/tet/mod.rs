@@ -74,7 +74,7 @@ const SLIVER: f64 = 1e-6; // unit-factors: a normalized quality
 /// thin walls, seeds and size controls). It is the pipeline's own default since its first
 /// version and has no published source; the structured meshers' 1/25 is a separate default, and
 /// the frozen tet oracle fixtures (`cdt-cylinder`, `cdt-stepped-block`) mesh at this one.
-pub const DEFAULT_ELEMENTS_ACROSS: f64 = 20.0; // unit-factors: elements across the diagonal
+pub const DEFAULT_ELEMENTS_ACROSS: f64 = 20.0;
 
 /// The default [`QualityOptions::curvature_angle`]: 22.5° per element along curved boundary, the
 /// angle of Frey and George's geometric size map `h = θ ρ` (*Mesh Generation*, 2nd ed., 2008).
@@ -82,7 +82,7 @@ pub const DEFAULT_CURVATURE_ANGLE: f64 = std::f64::consts::PI / 8.0;
 
 /// The default [`QualityOptions::min_size`]: the curvature size never falls below this fraction
 /// of the global size.
-pub const DEFAULT_MIN_SIZE: f64 = 0.02; // unit-factors: a fraction of the global size
+pub const DEFAULT_MIN_SIZE: f64 = 0.02;
 
 /// Element order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
