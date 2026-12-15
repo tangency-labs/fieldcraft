@@ -38,8 +38,8 @@ same registry. `file.sample {name}` opens a sample (`parts`, `cantilever`, `impa
 `solve.run {}` solves every step; the Results workspace comes up when a result appears (a static step with its contours on the undeformed shape: `results.deformed {}` shows the deformed shape). The
 ribbon follows the commands run here, as it does for scripts, MCP, the command search and the
 browser: a command that changes the model or the results display brings the tab where its
-toolbar entry lives (Mesh for `mesh.*`, Materials, Loads, Interactions, Steps… for `model.*`, Solve,
-Results), as a click there would. Queries (`model.check`, `mesh.quality`…) and the Tools tab's
+toolbar entry lives (Mesh for `mesh.*`; Materials, Loads, Interactions, Steps… for `model.*`; Steps
+for `solve.static`; View for `results.contour`), as a click there would. Queries (`model.check`, `mesh.quality`…) and the Tools tab's
 commands (files, undo, `model.info`) leave the ribbon where it is.
 
 ## UI
