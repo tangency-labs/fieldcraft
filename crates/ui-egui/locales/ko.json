@@ -33,6 +33,7 @@
   "ui.agent_chat_models_heading": "AI 모델",
   "ui.agent_chat_provider_models": "AI 모델 {count}개",
   "ui.cancel": "취소",
+  "ui.clear": "지우기",
   "ui.close": "닫기",
   "color.edit": "클릭하여 색상 편집",
   "ui.copy": "복사",

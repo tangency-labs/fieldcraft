@@ -33,6 +33,7 @@
   "ui.agent_chat_models_heading": "Modèles",
   "ui.agent_chat_provider_models": "{count} modèles",
   "ui.cancel": "Annuler",
+  "ui.clear": "Effacer",
   "ui.close": "Fermer",
   "color.edit": "Cliquer pour modifier la couleur",
   "ui.copy": "Copier",

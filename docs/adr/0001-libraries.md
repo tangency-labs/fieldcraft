@@ -207,7 +207,7 @@ models that come from ABC, GrabCAD or Siemens NX; HexMe's Gmsh-made models are a
 Thingi10K is not used either (owner decision 2026-10-13: authoring tools unrecorded). **The test
 corpus is our own:** parts built with SolidCraft (scripts or designs authored in SolidCraft,
 committed as their recipes so the geometry is regenerated, not stored) and analytic shapes.
-Recipes are SolidCraft command scripts run through `solidcraft-engine` (same pinned commit), a
+Recipes are SolidCraft command scripts run through `solidcraft-engine` and `solidcraft-engine-app` (same pinned commit), a
 dependency of `fieldcraft-geometry` only behind its non-default `scripts` feature, which the test
 tooling (`fieldcraft-testkit`) enables; the shipped library opens designs without it.
 
