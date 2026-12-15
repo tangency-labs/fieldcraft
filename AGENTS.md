@@ -186,7 +186,10 @@ section 1, which is where they change.
   (`.github/workflows/heavy.yml`, also on dispatch) and before every release (`release.yml`). An ignored
   test of an hour or more is named `nightly_*` (the last path segment): the heavy run skips it, and the
   `Nightly tests` workflow (`.github/workflows/nightly-tests.yml`) runs `cargo xtask test --nightly` nightly and
-  on dispatch, apart from the CI run, with a faster representative left in heavy. The oracle's `nightly` cases
+  on dispatch, apart from the CI run, with a faster representative left in heavy. A known failure is an
+  ignored test named `known_failure_<name>` whose ignore reason starts `known failure:` and names its open
+  issue: the heavy and release runs skip it (and print how many), `cargo xtask test --known-failures` runs
+  them, and the test is renamed back when the issue is fixed. The oracle's `nightly` cases
   (`cargo xtask oracle --nightly`, in the CI run) are not these tests. Hostile-input tests run commands on sessions with small
   work caps (`Session::limits`) so refusals are instant; never lower the production caps for a
   test.

@@ -40,13 +40,15 @@ commands:
                   --no-build stages target/book-src only
   licences        write THIRD-PARTY-LICENSES.txt (the licences of every shipped crate; the
                   release workflow runs it before packaging, the file is not committed)
-  test [--heavy|--nightly] [-p CRATE]... [CARGO ARGS] [-- TEST ARGS]
+  test [--heavy|--nightly|--known-failures] [-p CRATE]... [CARGO ARGS] [-- TEST ARGS]
                   build the tests with the ci profile, then run every test binary at once;
                   --heavy runs only the ignored tests instead (heavy verification and corpus
                   tests, and the benchmarks) but the nightly ones, and the doc tests alongside:
                   the monthly heavy run; -p limits the build and the run to those crates
                   (repeatable); --nightly runs only the ignored tests named nightly_* (the
-                  last path segment; an hour or more each): the Nightly tests workflow.
+                  last path segment; an hour or more each): the Nightly tests workflow;
+                  --known-failures runs only the ignored tests named known_failure_* (each
+                  names its open issue), which the heavy run skips and counts.
                   Test args after -- narrow a heavy or nightly run to the tests whose path
                   contains one of them
   corpus [--part NAME]... [--bless NAME|all]... [--jobs N] [--no-write]
@@ -98,6 +100,7 @@ fn main() -> ExitCode {
             let (tier, rest) = match rest.split_first() {
                 Some((&"--heavy", after)) => (test::Tier::Heavy, after),
                 Some((&"--nightly", after)) => (test::Tier::Nightly, after),
+                Some((&"--known-failures", after)) => (test::Tier::KnownFailure, after),
                 _ => (test::Tier::Gate, &rest[..]),
             };
             test::split_args(rest).and_then(|a| {

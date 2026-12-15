@@ -13,10 +13,12 @@ use crate::{cargo, root};
 pub enum Tier {
     /// The tests that are not ignored: the trunk gate.
     Gate,
-    /// The ignored tests but the nightly ones: the monthly heavy run.
+    /// The ignored tests but the nightly and known-failure ones: the monthly heavy run and the release check.
     Heavy,
     /// The ignored tests named `nightly_*` (an hour or more each): the nightly-tests workflow.
     Nightly,
+    /// The ignored tests named `known_failure_*` (each names its open issue): on demand only.
+    KnownFailure,
 }
 
 /// A test is in the nightly tier when it is ignored and the last segment of its path starts with this.
@@ -25,6 +27,15 @@ pub const NIGHTLY_TEST_PREFIX: &str = "nightly_";
 /// Whether a test path (`module::name`) is in the nightly tier.
 pub fn is_nightly(path: &str) -> bool {
     path.rsplit("::").next().unwrap_or(path).starts_with(NIGHTLY_TEST_PREFIX)
+}
+
+/// A test is in the known-failure tier when it is ignored and the last segment of its path starts
+/// with this; its ignore reason starts `known failure:` and names the open issue.
+pub const KNOWN_FAILURE_TEST_PREFIX: &str = "known_failure_";
+
+/// Whether a test path (`module::name`) is in the known-failure tier.
+pub fn is_known_failure(path: &str) -> bool {
+    path.rsplit("::").next().unwrap_or(path).starts_with(KNOWN_FAILURE_TEST_PREFIX)
 }
 
 /// The test paths in libtest's `--list --ignored` output: the lines that end in `: test`.
@@ -39,8 +50,9 @@ pub fn select(tier: Tier, ignored: &[String], filters: &[&str]) -> Vec<String> {
         .iter()
         .filter(|path| match tier {
             Tier::Gate => false,
-            Tier::Heavy => !is_nightly(path),
+            Tier::Heavy => !is_nightly(path) && !is_known_failure(path),
             Tier::Nightly => is_nightly(path),
+            Tier::KnownFailure => is_known_failure(path),
         })
         .filter(|path| filters.is_empty() || filters.iter().any(|f| path.contains(*f)))
         .cloned()
@@ -84,7 +96,9 @@ pub fn run(tier: Tier, packages: &[&str], cargo_args: &[&str], test_args: &[&str
         }
         Tier::Heavy => {
             let mut jobs = Vec::new();
+            let mut skipped = 0;
             for b in &bins {
+                skipped += selected(b, Tier::KnownFailure, test_args)?.len();
                 let names = selected(b, Tier::Heavy, test_args)?;
                 if names.is_empty() {
                     continue;
@@ -94,10 +108,11 @@ pub fn run(tier: Tier, packages: &[&str], cargo_args: &[&str], test_args: &[&str
                 jobs.push((b.label.clone(), c));
             }
             jobs.extend(side);
+            println!("skipped {skipped} known failures (cargo xtask test --known-failures runs them)");
             parallel(jobs)
         }
-        Tier::Nightly => {
-            let mut failed = nightly(&bins, test_args)?;
+        Tier::Nightly | Tier::KnownFailure => {
+            let mut failed = one_by_one(&bins, tier, test_args)?;
             failed.extend(parallel(side));
             failed
         }
@@ -132,13 +147,13 @@ fn parallel(jobs: Vec<(String, Command)>) -> Vec<String> {
     failed
 }
 
-/// Run the nightly tests one process each, in order, streaming their output, and print each name
+/// Run the tests of `tier` (nightly or known failures) one process each, in order, streaming their output, and print each name
 /// as it starts so a timeout shows the test that was running. Every test runs even after one fails;
 /// returns the failed paths.
-fn nightly(bins: &[TestBin], filters: &[&str]) -> Result<Vec<String>, String> {
+fn one_by_one(bins: &[TestBin], tier: Tier, filters: &[&str]) -> Result<Vec<String>, String> {
     let mut failed = Vec::new();
     for b in bins {
-        for path in selected(b, Tier::Nightly, filters)? {
+        for path in selected(b, tier, filters)? {
             println!("start {:<44} {path}", b.label);
             let t0 = Instant::now();
             let mut c = binary(b);
@@ -271,6 +286,23 @@ mod tests {
         assert!(!is_nightly("lid_nightly_check"));
         assert!(!is_nightly("nightly_cases::x"));
         assert!(!is_nightly("tests::a_nightly_b"));
+    }
+
+    #[test]
+    fn the_known_failure_tier_is_the_last_path_segment() {
+        assert!(is_known_failure("sample::known_failure_x"));
+        assert!(is_known_failure("known_failure_x"));
+        assert!(!is_known_failure("known_failure_cases::x"));
+        assert!(!is_known_failure("tests::a_known_failure_b"));
+    }
+
+    #[test]
+    fn heavy_skips_known_failures_and_their_tier_runs_only_them() {
+        let ignored: Vec<String> = ["a::slow", "a::known_failure_x", "a::nightly_long"].map(String::from).to_vec();
+        assert_eq!(select(Tier::Heavy, &ignored, &[]), ["a::slow"]);
+        assert_eq!(select(Tier::KnownFailure, &ignored, &[]), ["a::known_failure_x"]);
+        assert_eq!(select(Tier::KnownFailure, &ignored, &["zzz"]), Vec::<String>::new());
+        assert_eq!(select(Tier::Nightly, &ignored, &[]), ["a::nightly_long"]);
     }
 
     #[test]
