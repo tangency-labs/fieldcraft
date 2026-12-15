@@ -2428,7 +2428,7 @@ checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
 name = "fieldcraft"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2454,7 +2454,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-cli"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-engine",
  "fieldcraft-fv-gpu",
@@ -2471,7 +2471,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-decks"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-model",
  "libm",
@@ -2481,7 +2481,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-engine"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-decks",
  "fieldcraft-explicit",
@@ -2512,7 +2512,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-explicit"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-fem",
  "fieldcraft-model",
@@ -2524,7 +2524,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-fcm"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-fem",
  "fieldcraft-geometry",
@@ -2539,7 +2539,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-fcm-step"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-fcm",
  "fieldcraft-fem",
@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-fem"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-model",
  "libm",
@@ -2563,7 +2563,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-fv"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-mesh",
  "fieldcraft-model",
@@ -2576,7 +2576,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-fv-gpu"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-fv",
  "fieldcraft-gpu",
@@ -2589,7 +2589,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-geometry"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-model",
  "log",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-gpu"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-render",
  "log",
@@ -2622,7 +2622,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-io"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "fieldcraft-explicit",
@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-lbm"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-mesh",
  "fieldcraft-model",
@@ -2659,7 +2659,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-lbm-gpu"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-gpu",
  "fieldcraft-lbm",
@@ -2674,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-mcp"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-engine",
  "fieldcraft-geometry",
@@ -2687,7 +2687,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-mesh"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-model",
  "fieldcraft-parallel",
@@ -2701,7 +2701,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-mesh-gpu"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-gpu",
  "fieldcraft-mesh",
@@ -2711,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-model"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "libm",
  "serde",
@@ -2721,14 +2721,14 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-parallel"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "rayon",
 ]
 
 [[package]]
 name = "fieldcraft-render"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-model",
  "png",
@@ -2738,7 +2738,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-solver"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-fem",
  "fieldcraft-mesh",
@@ -2752,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-spacemouse"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2760,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-spacemouse-hid"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "async-hid",
  "futures-lite",
@@ -2771,7 +2771,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-testkit"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "fieldcraft-engine",
  "fieldcraft-geometry",
@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-ui-egui"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -2814,7 +2814,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-update"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "flate2",
  "log",
@@ -2831,7 +2831,7 @@ dependencies = [
 
 [[package]]
 name = "fieldcraft-web"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "base64 0.23.1",
  "eframe",
@@ -9513,7 +9513,7 @@ checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "xtask"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "proc-macro2",
  "serde_json",
