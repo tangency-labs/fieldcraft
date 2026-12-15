@@ -1,26 +1,24 @@
 //! FieldCraft's MCP tools served by the running app itself: the MCP server's own table and
 //! checks (`fieldcraft_mcp::tools`), each tool run against the window's control dispatcher as the
 //! control channel runs it, for a host that offers them to its own agents.
-#![cfg_attr(not(test), expect(dead_code, reason = "served by the docking layer's `mcp` feature (docs/docking-protocol.md, Agents)"))]
-
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use fieldcraft_ui_egui::ControlRequest;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::control_server;
+use crate::control_server::{self, Wake};
 
 /// The window's control dispatcher, reached through the inbox it serves.
 #[derive(Clone)]
 struct Window {
     tx: Sender<ControlRequest>,
-    ctx: egui::Context,
+    wake: Wake,
 }
 
 impl fieldcraft_mcp::Control for Window {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        control_server::request(&self.tx, &self.ctx, method.to_owned(), params, control_server::REPLY_TIMEOUT)
+        control_server::request(&self.tx, self.wake.as_ref(), method.to_owned(), params, control_server::REPLY_TIMEOUT)
             .ok_or_else(|| "the FieldCraft window is closed".to_owned())
     }
 
@@ -44,9 +42,22 @@ pub struct AgentTools(Window);
 
 impl AgentTools {
     /// Tools whose requests go to the window through `tx`, the sender of the inbox it serves
-    /// (`ModelApp::with_control`); `ctx` wakes it.
-    pub fn new(tx: Sender<ControlRequest>, ctx: egui::Context) -> Self {
-        AgentTools(Window { tx, ctx })
+    /// (`ModelApp::with_control`); `wake` wakes it.
+    pub fn new(tx: Sender<ControlRequest>, wake: Wake) -> Self {
+        AgentTools(Window { tx, wake })
+    }
+
+    /// Stops the window's running job, which a call may be waiting for (`job.cancel`): returns at
+    /// once, so it may run on any thread.
+    pub fn job_stopper(&self) -> impl Fn() + Send + Sync + 'static {
+        let Window { tx, wake } = self.0.clone();
+        move || {
+            // Nobody waits for the reply: the call that waited for the job gets its end.
+            let (reply, _) = std::sync::mpsc::channel();
+            if tx.send(ControlRequest::new("job.cancel", json!({}), reply)).is_ok() {
+                wake();
+            }
+        }
     }
 
     /// Every tool (MCP `Tool`s), as FieldCraft's MCP server lists them.
@@ -92,7 +103,7 @@ mod tests {
             }
             served
         });
-        let tools = AgentTools::new(tx, egui::Context::default());
+        let tools = AgentTools::new(tx, std::sync::Arc::new(|| {}));
         assert_eq!(tools.tools(), fieldcraft_mcp::tools::tool_definitions());
         let r = tools.call("batch", &json!({"commands": fieldcraft_engine::sample::script()}), None).unwrap();
         assert_ne!(r["isError"], true, "{r}");
