@@ -708,6 +708,8 @@ pub struct Loading {
     /// Control-channel requests waiting for its reply (`engine.execute` of a long command,
     /// `job.wait`): each gets the command's result, or why it has none.
     pub waiters: Vec<Sender<Value>>,
+    /// The number [`ModelApp::start_job`] gave it; `None` for a job the window started itself.
+    pub job: Option<u64>,
 }
 
 impl Loading {
@@ -1244,7 +1246,8 @@ impl ModelApp {
         let (rx, pending) = spawn(base, command, params, progress.clone(), self.bodies.0.clone());
         self.set_status(format!("{title}…"), false);
         let started = web_time::Instant::now();
-        self.loading = Some(Loading { title, done, recent, form: None, rx, pending, shown: false, command, progress, started, waiters: Vec::new() });
+        self.loading =
+            Some(Loading { title, done, recent, form: None, rx, pending, shown: false, command, progress, started, waiters: Vec::new(), job: None });
         true
     }
 
@@ -1586,6 +1589,9 @@ impl ModelApp {
             return Err(self.busy().map_or_else(|| "busy".to_string(), |b| format!("{b}: wait for it or cancel it")));
         }
         self.jobs = self.jobs.wrapping_add(1);
+        if let Some(loading) = self.loading.as_mut() {
+            loading.job = Some(self.jobs);
+        }
         Ok(self.jobs)
     }
 

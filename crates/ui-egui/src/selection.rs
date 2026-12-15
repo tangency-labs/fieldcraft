@@ -1294,7 +1294,7 @@ pub fn with_hex_picks(params: &Value, selection: &Selection, slot: Slot, source:
     let (now, source) = (held(slot.key()), held("source"));
     let taken = |n: &str| Some(n) == now.as_deref() || (slot == Slot::Target && Some(n) == source.as_deref());
     let on_body: Vec<&str> = picks.iter().filter(|(b, _)| *b == body).map(|(_, n)| n.as_str()).collect();
-    let pick = on_body.iter().find(|n| !taken(**n)).or(on_body.first()).map(|n| n.to_string())?;
+    let pick = on_body.iter().find(|n| !taken(n)).or(on_body.first()).map(|n| n.to_string())?;
     out.remove("bodies");
     out.insert("body".into(), json!(body));
     out.insert(slot.key().into(), json!(pick));
