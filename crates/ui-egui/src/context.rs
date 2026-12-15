@@ -650,7 +650,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                         show_uncovered = clicks.show_uncovered;
                     }
                     if picks_shown && let Some(lines) = &picked_lines {
-                        clear_picks |= crate::set_form::picked_frame(ui, lines, "form:picked", None);
+                        clear_picks |= crate::set_form::picked_frame(ui, lines, "form:picked");
                     }
                     if size_line.is_some() {
                         rows_changed |= crate::mesher_form::order_row(ui, fields, &mut obj);
