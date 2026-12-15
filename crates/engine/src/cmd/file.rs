@@ -296,6 +296,21 @@ impl Session {
         self.package_bytes(None, Keep::default(), self.external_results())
     }
 
+    /// The bytes that carry this session's whole model to another page of the app (a docking host
+    /// moves its session there, craft-dock feature `undock`): its `.fieldcraft` file with the
+    /// results and imported frames, geometry by reference. [`Session::open_bytes`] reads them.
+    pub fn moving_bytes(&self) -> Result<Vec<u8>> {
+        self.file_bytes_with(None, Keep { results: true, geometry: false })
+    }
+
+    /// Replace this session with a `.fieldcraft` file's content held in memory, through the loader
+    /// `file.open` and `file.recover` use: `path` is its own file (geometry paths are relative to
+    /// its folder), `saved` whether nothing in it is unsaved (its file, when it has one, holds it).
+    /// The undo history starts empty. Replies as `file.open` does.
+    pub fn open_bytes(&mut self, bytes: &[u8], path: Option<String>, saved: bool) -> Result<Value> {
+        load(self, bytes, path, saved)
+    }
+
     /// [`Session::file_bytes`], keeping what `keep` says.
     pub fn file_bytes_with(&self, base: Option<&Path>, keep: Keep) -> Result<Vec<u8>> {
         self.package_bytes(base, keep, if keep.results { self.external_results() } else { None })
@@ -806,6 +821,29 @@ mod tests {
         }
         s.execute("mesh.element.add", &json!({"label": 1, "kind": "tet4", "nodes": [1, 2, 3, 4]})).unwrap();
         s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}})).unwrap();
+    }
+
+    /// A solved model read back from its moving bytes is the same model with its results, as unsaved
+    /// as it was, with an empty undo history.
+    #[test]
+    fn a_model_opens_from_its_moving_bytes_as_it_was() {
+        let mut s = Session::default();
+        s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
+        s.execute("solve.run", &json!({})).unwrap();
+        s.execute("mesh.node.add", &json!({"label": 10_000, "xyz": [0, 0, 0]})).unwrap();
+        let bytes = s.moving_bytes().unwrap();
+        let mut moved = Session::default();
+        let reply = moved.open_bytes(&bytes, Some("/files/beam.fieldcraft".into()), !s.is_dirty()).unwrap();
+        assert_eq!(reply["path"], json!("/files/beam.fieldcraft"));
+        assert_eq!(moved.execute("model.info", &json!({})).unwrap(), s.execute("model.info", &json!({})).unwrap());
+        assert_eq!(moved.journal.len(), s.journal.len());
+        assert_eq!(moved.result_steps().count(), s.result_steps().count());
+        assert!(moved.result_steps().count() > 0, "the results move with the model");
+        assert!(moved.is_dirty(), "unsaved work stays unsaved");
+        assert!(moved.execute("edit.undo", &json!({})).is_err(), "the undo history starts empty");
+        let mut clean = Session::default();
+        clean.open_bytes(&bytes, None, true).unwrap();
+        assert!(!clean.is_dirty(), "a model with nothing unsaved opens with nothing to save");
     }
 
     /// `file.new` empties the model, its journal and its undo history, and has nothing to save.

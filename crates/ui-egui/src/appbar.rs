@@ -233,7 +233,6 @@ fn bar(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, content: Rect) {
                 }
                 "settings" => app.open_settings(),
                 // The other app decides (it docks FieldCraft back, or not).
-                #[cfg(not(target_arch = "wasm32"))]
                 "dock" => craft_dock::undock::ask(ui.ctx(), true),
                 other => log::warn!("unhandled app bar button action: {other}"),
             },

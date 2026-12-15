@@ -53,6 +53,13 @@ impl Autosaver {
         Ok(true)
     }
 
+    /// The work went to another instance of the app (a docking host moved its session to another
+    /// page): the entry goes, and the lock is released.
+    pub fn discard(mut self) {
+        self.slot.clear();
+        self.slot.close();
+    }
+
     /// The app is closing: a last autosave, then the lock is released. Unsaved work stays in the
     /// recovery folder for the next launch to offer.
     pub fn close(mut self, s: &Session) -> Result<()> {

@@ -122,7 +122,20 @@ pub fn start() {
                     let dock = crate::dock::start(cc.egui_ctx.clone());
                     // Docked in a host's page, the host runs FieldCraft's commands.
                     app.host_commands = dock.is_some();
-                    Ok(Box::new(Shell { app, inbox, store, autosaver, autosaved_at: 0.0, storage_error: false, sent_at: 0.0, usage, deploy, dock }))
+                    let moved_away = Rc::new(Cell::new(false));
+                    Ok(Box::new(Shell {
+                        app,
+                        inbox,
+                        store,
+                        autosaver,
+                        autosaved_at: 0.0,
+                        storage_error: false,
+                        sent_at: 0.0,
+                        usage,
+                        deploy,
+                        dock,
+                        moved_away,
+                    }))
                 }),
             )
             .await;
@@ -235,6 +248,9 @@ struct Shell {
     deploy: crate::deploy::Watch,
     /// Docked in a host's page: the docking, kept for as long as the page runs.
     dock: Option<crate::dock::Dock>,
+    /// The host moved the session, and the model with it, to another page: this one keeps nothing
+    /// and is about to go.
+    moved_away: Rc<Cell<bool>>,
 }
 
 impl Shell {
@@ -297,7 +313,63 @@ impl Shell {
         }
     }
 
+    /// The host moves the session to another page: the model and the page's files go there, unless
+    /// a job is running. A session that moved here: its model opens.
+    fn move_if_asked(&mut self) {
+        let Some(dock) = &self.dock else { return };
+        if let Some(req) = dock.move_asked() {
+            match self.leaving() {
+                Ok(moved) => {
+                    let away = Rc::clone(&self.moved_away);
+                    dock.leave(req, moved, move || {
+                        // The host removes or closes this page at the answer: nothing to ask before leaving.
+                        UNSAVED.with(|u| u.set(false));
+                        away.set(true);
+                    });
+                }
+                Err(why) => {
+                    self.app.set_status(format!("FieldCraft did not move: {why}"), true);
+                    dock.refuse_move(req, why);
+                }
+            }
+        }
+        let Some((arrived, reply)) = dock.arrived() else { return };
+        let opened = arrived.and_then(|moved| {
+            for (path, bytes) in moved.files {
+                fieldcraft_io::fs::insert(Path::new(&path), bytes).map_err(|e| format!("{path}: {e}"))?;
+            }
+            self.app.open_moved(&moved.model, moved.path, moved.saved)
+        });
+        if let Err(why) = &opened {
+            self.app.set_status(format!("The model did not move here: {why}"), true);
+        }
+        reply.taken(opened);
+    }
+
+    /// What moves with the session: the model, and the page's files it may refer to.
+    fn leaving(&self) -> Result<crate::dock::Moved, String> {
+        if let Some(busy) = self.app.busy() {
+            return Err(format!("{busy}: wait for it or cancel it, then move FieldCraft"));
+        }
+        let session = &self.app.session;
+        let model = session.moving_bytes().map_err(|e| e.to_string())?;
+        let mut files = Vec::new();
+        for path in fieldcraft_io::fs::list(Path::new(FILES_DIR)) {
+            let bytes =
+                fieldcraft_io::fs::read_capped(&path, fieldcraft_io::memory::MAX_TOTAL_BYTES).map_err(|e| format!("{}: {e}", path.display()))?;
+            files.push((path.to_string_lossy().into_owned(), bytes));
+        }
+        Ok(crate::dock::Moved { model, path: session.path.clone(), saved: !session.is_dirty(), files })
+    }
+
     fn autosave(&mut self, ctx: &egui::Context) {
+        if self.moved_away.get() {
+            // The work is the other page's now: its entry here would offer it for recovery twice.
+            if let Some(a) = self.autosaver.take() {
+                a.discard();
+            }
+            return;
+        }
         let Some(a) = &mut self.autosaver else { return };
         if self.app.now - self.autosaved_at >= AUTOSAVE_SECONDS {
             self.autosaved_at = self.app.now;
@@ -316,8 +388,9 @@ impl eframe::App for Shell {
         self.app.host_saves = self.dock.as_ref().is_some_and(crate::dock::Dock::host_saves);
         self.app.logic(ctx);
         self.autosave(ctx);
+        self.move_if_asked();
         if let Some(dock) = &self.dock {
-            dock.pump();
+            dock.pump(ctx);
         }
         self.close_if_asked();
         if let Some(recorder) = &self.usage
@@ -326,7 +399,7 @@ impl eframe::App for Shell {
             self.sent_at = self.app.now;
             crate::usage::send(recorder);
         }
-        UNSAVED.with(|u| u.set(self.app.session.is_dirty() && !self.app.session.journal.is_empty()));
+        UNSAVED.with(|u| u.set(self.app.session.is_dirty() && !self.app.session.journal.is_empty() && !self.moved_away.get()));
         if self.app.now - self.deploy.looked_at >= crate::deploy::INTERVAL || self.app.now < self.deploy.looked_at {
             self.deploy.looked_at = self.app.now;
             self.deploy.look();
@@ -361,6 +434,10 @@ impl eframe::App for Shell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
+        // While the model moves to another page, nothing done here would go with it.
+        if self.moved_away.get() || self.dock.as_ref().is_some_and(crate::dock::Dock::leaving) {
+            egui::Modal::new(egui::Id::unique("fieldcraft_moving")).show(ui.ctx(), |ui| ui.label("Moving FieldCraft…"));
+        }
         // Once a frame, after everything that writes: autosaves, saves and decks.
         self.hand_out_writes();
     }
