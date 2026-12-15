@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     #[ignore = "known failure: the merged rim keeps its old seam vertex and the graded divisions land on it, 10 nodes on the seams (#1504)"]
-    fn the_hex_mesher_meshes_a_merged_face_as_one() {
+    fn known_failure_the_hex_mesher_meshes_a_merged_face_as_one() {
         // Before, the swept O-grid round the hole had a node column on each seam, and after the
         // merge one on the seam where the closed rim's chain started (#512). The rim's start is
         // no curve end now: the seams are lines like any other round the hole. The square plate's

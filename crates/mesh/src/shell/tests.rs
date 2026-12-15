@@ -927,7 +927,7 @@ fn a_plate_with_a_round_hole_is_an_o_grid() {
 /// held nodes are corners: it is still the round hole of an O-grid.
 #[test]
 #[ignore = "known failure: at size 1.2 the plate's hole is meshed free, no O-grid (#1504)"]
-fn a_coarse_round_hole_is_still_an_o_grid() {
+fn known_failure_a_coarse_round_hole_is_still_an_o_grid() {
     let m = plane_quads(&plate_with_round_hole(), 1.2);
     assert_eq!(m.report.o_grids, 1, "{:?}", m.report);
     assert!(m.triangles.is_empty() && !m.quads.is_empty());
