@@ -343,8 +343,9 @@ impl Model {
     }
 
     /// Rename the display name of instance `key` (id, path or unique name) to `to`, and the
-    /// hierarchical `path` of it and its descendants. The id never changes. Refuses a name
-    /// another instance already has; the model is unchanged on error.
+    /// hierarchical `path` of it and its descendants (by parent links: another instance with the
+    /// same path keeps its own). The id never changes. Refuses a name another instance already
+    /// has; the model is unchanged on error.
     pub fn rename_instance(&mut self, key: &str, to: &str) -> Result<()> {
         check_text("instance name", to, false)?;
         if to.contains('/') {
@@ -356,8 +357,9 @@ impl Model {
             return Err(Error::Invalid(format!("an instance named `{to}` already exists")));
         }
         let new_path = old_path.strip_suffix(old_name.as_str()).map(|prefix| format!("{prefix}{to}"));
+        let subtree: BTreeSet<&str> = self.instance_subtree(&id).into_iter().map(|i| i.id.as_str()).collect();
         let mut next = self.instances.clone();
-        for inst in &mut next {
+        for inst in next.iter_mut().filter(|i| subtree.contains(i.id.as_str())) {
             if inst.id == id {
                 inst.name = to.to_string();
             }
@@ -491,6 +493,16 @@ mod tests {
         m.set_instances(vec![root, b1, b2, leaf]).unwrap();
         let sub_ids: Vec<&str> = m.instance_subtree("r/2").into_iter().map(|i| i.id.as_str()).collect();
         assert_eq!(sub_ids, vec!["r/2", "r/2/1"]);
+    }
+
+    /// Two instances saved with one path: a rename by id renames that instance's path only.
+    #[test]
+    fn a_rename_by_id_leaves_another_instance_on_the_same_path() {
+        let mut m = Model::default();
+        m.set_instances(vec![inst("1/2", "Jaw:1", None, 0.0, &["J1"]), inst("1/3", "Jaw:1", None, 0.1, &["J2"])]).unwrap();
+        m.rename_instance("1/2", "Left").unwrap();
+        let paths: Vec<(&str, &str)> = m.instances().iter().map(|i| (i.id.as_str(), i.path.as_str())).collect();
+        assert_eq!(paths, vec![("1/2", "Left"), ("1/3", "Jaw:1")]);
     }
 
     /// The bottom row is exact, and rotation rounding of a deep placement chain stays accepted while a 1e-9 drift does not.
