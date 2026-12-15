@@ -23,6 +23,8 @@ neg_cmp_op_on_partial_ord = "allow"
 # Running inside another Craft app's window (RFC 0005).
 craft-dock = { workspace = true }
 fieldcraft-engine = { workspace = true }
+# Its MCP tools, served in the app for a host that docks it (src/agent_tools.rs).
+fieldcraft-mcp = { workspace = true }
 fieldcraft-lbm-gpu = { workspace = true }
 fieldcraft-fv-gpu = { workspace = true }
 fieldcraft-mesh-gpu = { workspace = true }

@@ -1,6 +1,7 @@
 //! Where tool calls end up: an in-process headless session, or a running app's control channel
 //! (docs/control-protocol.md: `engine.execute`, `engine.commands`, `ui.view`, `ui.camera`,
-//! `ui.render`, `ui.capture`, `ui.select`, `ui.selection`).
+//! `ui.render`, `ui.capture`, `ui.select`, `ui.selection`), reached over its loopback socket or,
+//! inside the app, through its own dispatcher ([`Control`]).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -211,20 +212,69 @@ impl Backend for Headless {
     }
 }
 
-/// A running FieldCraft app reached through its loopback control channel
-/// (`fieldcraft --control PORT`).
-pub struct Remote {
+/// A running app's control channel: one request in, its reply line out
+/// (`{"ok": true, "result": …}` or `{"ok": false, "error": …}`, docs/control-protocol.md).
+pub trait Control {
+    /// Send `method` with `params` and wait for the app's reply; `Err` when it never got one.
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, String>;
+    /// Where the app is, for the client's instructions.
+    fn describe(&self) -> String;
+}
+
+/// A running FieldCraft app driven through its control channel ([`Control`]): the user watches
+/// its window.
+pub struct Connected<C> {
+    control: C,
+    roots: Roots,
+    /// The folders `roots` keep to, sent with each command so the app keeps to them too.
+    within: Option<Vec<PathBuf>>,
+}
+
+/// The app reached over its loopback control socket (`fieldcraft --control PORT`).
+pub type Remote = Connected<Socket>;
+
+impl<C: Control> Connected<C> {
+    /// Tools run on the app behind `control`. File access is the app's own, not confined here.
+    pub fn new(control: C) -> Self {
+        Self { control, roots: Roots::default(), within: None }
+    }
+
+    /// Tools run on the app behind `control`, every file they read or write kept inside `folders`
+    /// (a docking host's roots): the app refuses any other path.
+    pub fn within(control: C, folders: Vec<PathBuf>) -> Result<Self, String> {
+        let roots = Roots::within(&folders).map_err(|e| e.to_string())?;
+        Ok(Self { control, roots, within: Some(folders) })
+    }
+
+    /// One control-channel request: its result, or the app's error.
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let v = self.control.request(method, params)?;
+        if v.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(v.get("result").cloned().unwrap_or(Value::Null))
+        } else {
+            Err(v.get("error").and_then(Value::as_str).unwrap_or("error").to_string())
+        }
+    }
+}
+
+impl Remote {
+    pub fn connect(addr: &str) -> std::io::Result<Self> {
+        Socket::connect(addr).map(Connected::new)
+    }
+}
+
+/// The app's loopback control socket.
+pub struct Socket {
     addr: String,
     conn: Option<(BufReader<TcpStream>, TcpStream)>,
     next_id: u64,
-    roots: Roots,
 }
 
 static SHOT: AtomicU64 = AtomicU64::new(0);
 
-impl Remote {
+impl Socket {
     pub fn connect(addr: &str) -> std::io::Result<Self> {
-        let mut r = Self { addr: addr.to_string(), conn: None, next_id: 1, roots: Roots::default() };
+        let mut r = Self { addr: addr.to_string(), conn: None, next_id: 1 };
         r.reconnect()?;
         Ok(r)
     }
@@ -275,9 +325,10 @@ impl Remote {
         }
         Ok(reply)
     }
+}
 
-    /// One control-channel request.
-    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+impl Control for Socket {
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
         let line = json!({"id": id, "method": method, "params": params}).to_string();
@@ -286,12 +337,11 @@ impl Remote {
             // One retry on a fresh connection (the app may have restarted).
             Err(_) => self.roundtrip(&line).map_err(|e| format!("FieldCraft at {}: {e}", self.addr))?,
         };
-        let v: Value = serde_json::from_str(&reply).map_err(|e| format!("bad reply from the app: {e}"))?;
-        if v.get("ok").and_then(Value::as_bool) == Some(true) {
-            Ok(v.get("result").cloned().unwrap_or(Value::Null))
-        } else {
-            Err(v.get("error").and_then(Value::as_str).unwrap_or("error").to_string())
-        }
+        serde_json::from_str(&reply).map_err(|e| format!("bad reply from the app: {e}"))
+    }
+
+    fn describe(&self) -> String {
+        format!("connected to the FieldCraft app at {} (the user watches its window)", self.addr)
     }
 }
 
@@ -301,10 +351,14 @@ fn temp_png() -> PathBuf {
     std::env::temp_dir().join(format!("fieldcraft-mcp-{}-{n}.png", std::process::id()))
 }
 
-impl Backend for Remote {
+impl<C: Control> Backend for Connected<C> {
     fn execute(&mut self, command: &str, params: Value) -> Result<Value, String> {
         // `client` lets the app count an agent's commands apart from a script's (docs/privacy.md).
-        self.call("engine.execute", json!({"command": command, "params": params, "client": "mcp"}))
+        let mut request = json!({"command": command, "params": params, "client": "mcp"});
+        if let Some(folders) = &self.within {
+            request["roots"] = json!(folders);
+        }
+        self.call("engine.execute", request)
     }
 
     fn commands(&mut self) -> Result<Value, String> {
@@ -361,6 +415,6 @@ impl Backend for Remote {
     }
 
     fn describe(&self) -> String {
-        format!("connected to the FieldCraft app at {} (the user watches its window)", self.addr)
+        self.control.describe()
     }
 }

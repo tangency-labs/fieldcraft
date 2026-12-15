@@ -4,8 +4,11 @@
 //! lifecycle, tools, resources and prompts. Every tool runs engine commands (the same ones the UI,
 //! scripts, the CLI and the control channel run) and never opens a dialog. A tool call is served
 //! by a [`Backend`]: an in-process headless session ([`Headless`], pictures drawn with the CPU
-//! rasterizer) or a running app reached through its control channel ([`Remote`],
-//! docs/control-protocol.md), so a person can watch the agent work.
+//! rasterizer) or a running app reached through its control channel ([`Connected`]: over its
+//! loopback socket, [`Remote`], or inside the app through its own dispatcher;
+//! docs/control-protocol.md), so a person can watch the agent work. [`tools::tool_definitions`]
+//! and [`tools::call`] serve the same tools without the JSON-RPC framing, to a host that offers
+//! them to its own agents.
 //!
 //! The server treats its input as hostile: a message line is capped at [`MAX_LINE`] bytes and
 //! answered with an error past it, a JSON-RPC batch at [`MAX_BATCH_MESSAGES`] messages, a
@@ -24,7 +27,7 @@ pub mod tools;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::register_drawer;
-pub use backend::{Backend, Headless, Picture, PictureRequest, Remote, picture_report};
+pub use backend::{Backend, Connected, Control, Headless, Picture, PictureRequest, Remote, Socket, picture_report};
 pub use server::{MAX_BATCH_MESSAGES, MAX_LINE, PROTOCOL_VERSION, SUPPORTED_VERSIONS, Server};
 
 use fieldcraft_io::roots::Roots;

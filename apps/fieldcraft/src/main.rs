@@ -11,12 +11,16 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 // Unsafe code is denied (Cargo.toml): only the Windows exception filter allows it (native_crash.rs).
 
+mod agent_tools;
 mod control_server;
+mod dock_tools;
 #[cfg(windows)]
 mod native_crash;
 mod terminate;
 mod update;
 mod usage;
+
+use std::sync::Arc;
 
 use eframe::{egui_wgpu, wgpu};
 use fieldcraft_engine::autosave::{self, Autosaver};
@@ -420,6 +424,8 @@ fn run_docked(args: Args, crashed: Vec<crash::Summary>) -> eframe::Result {
         // SolidCraft can open it in a window of its own and take it back, its model, selection,
         // undo and running job kept; undocked it shows its own bar, with "Dock in SolidCraft".
         undock: true,
+        // SolidCraft's agents call FieldCraft's MCP tools (`dock_tools`).
+        mcp: true,
     };
     let me = craft_dock::AppInfo::new("FieldCraft", env!("CARGO_PKG_VERSION"));
     craft_dock::eframe_guest::run(&me, fieldcraft_ui_egui::docked::tool_sets(), guest, creator(args, crashed, MSAA, true))
@@ -535,8 +541,24 @@ fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16, docked: bool)
         }) {
             log::warn!("termination signals: {e}");
         }
-        if let Some(port) = args.control {
-            app = app.with_control(control_server::start(port, cc.egui_ctx.clone()));
+        // The window's control inbox: the control port's requests and, docked, the host's agents'
+        // tool calls. Docked, the guest's waker wakes the window; otherwise its context does.
+        if args.control.is_some() || docked {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wake: control_server::Wake = match craft_dock::eframe_guest::waker(&cc.egui_ctx) {
+                Some(waker) => Arc::new(move || waker.wake()),
+                None => {
+                    let ctx = cc.egui_ctx.clone();
+                    Arc::new(move || ctx.request_repaint())
+                }
+            };
+            if let Some(port) = args.control {
+                control_server::start(port, tx.clone(), Arc::clone(&wake));
+            }
+            if docked {
+                dock_tools::serve(&cc.egui_ctx, tx, wake);
+            }
+            app = app.with_control(rx);
         }
         if let Some(name) = &args.sample {
             app.open_sample(name);

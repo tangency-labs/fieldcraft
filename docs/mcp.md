@@ -25,6 +25,12 @@ instead (a note goes to stderr). stdout carries only protocol messages; errors g
 Bridged screenshots are written to a temporary file by the app and read back by the server, so
 both must run on the same computer.
 
+The app serves the same tools itself, with the same schemas, checks and results, to a host that
+docks it and offers them to its own agents (`fieldcraft_mcp::tools::{tool_definitions, call}` on
+the window's control dispatcher, `apps/fieldcraft/src/agent_tools.rs`; SolidCraft's
+docs/docking-protocol.md, Agents). A call carries the host agent's roots: its files stay inside
+them, and a path outside is refused.
+
 ### Claude Code
 
 Use the CLI from your installation:

@@ -447,6 +447,27 @@ pub(crate) fn check_arguments(name: &str, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// A tool call refused before it ran: an unknown tool, or arguments its schema does not take
+/// (JSON-RPC `-32602`, invalid params).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidParams(pub String);
+
+impl std::fmt::Display for InvalidParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// `tools/call` without the JSON-RPC framing: `arguments` (absent as `null`) checked against tool
+/// `name`'s schema, then the tool run on `b`. The MCP `CallToolResult`; a tool's own failure is a
+/// result with `isError: true`.
+pub fn call(b: &mut dyn Backend, name: &str, arguments: &Value) -> Result<Value, InvalidParams> {
+    let empty = json!({});
+    let arguments = if arguments.is_null() { &empty } else { arguments };
+    check_arguments(name, arguments).map_err(InvalidParams)?;
+    Ok(call_tool(b, name, arguments))
+}
+
 /// A tool result: one text block and the error flag.
 fn text_result(v: &Value, is_error: bool) -> Value {
     let text = match v {
