@@ -153,8 +153,7 @@ impl ModelApp {
                 host_view: _,
             host_fov: _,
             // The host's look outlives the document.
-            #[cfg(not(target_arch = "wasm32"))]
-                host_look: _,
+            host_look: _,
             // The host's keys outlive the document.
             keys: _,
             #[cfg(not(target_arch = "wasm32"))]

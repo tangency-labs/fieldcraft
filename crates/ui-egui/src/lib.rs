@@ -49,6 +49,7 @@ pub mod frame;
 pub mod framing;
 pub mod gpu;
 pub mod host_commands;
+mod host_look;
 pub mod i18n;
 pub mod icons;
 pub mod inbox;
@@ -814,7 +815,6 @@ pub struct ModelApp {
     pub(crate) host_fov: Option<f64>,
     /// The look of the app FieldCraft runs inside (feature `look`), which FieldCraft takes as its
     /// own: its colours over the kit's dark or light. `None` on its own, or before the host sends one.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) host_look: Option<theme::HostLook>,
     /// The keys of the actions FieldCraft shares with a host: its own, or while docked the host's
     /// (feature `keys`, [`keys`]).
@@ -1018,7 +1018,6 @@ impl ModelApp {
             #[cfg(not(target_arch = "wasm32"))]
             host_view: None,
             host_fov: None,
-            #[cfg(not(target_arch = "wasm32"))]
             host_look: None,
             keys: keys::Keys::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -3590,18 +3589,17 @@ impl ModelApp {
         #[cfg(not(target_arch = "wasm32"))]
         if self.docked {
             self.take_host_tool_sets(ctx);
-            self.take_host_look(ctx);
-            self.take_host_keys(ctx);
             self.take_host_design(ctx);
             self.take_host_view(ctx);
             self.answer_host_saves(ctx);
         }
         if self.docked || self.host_commands {
+            self.take_host_look(ctx);
+            self.take_host_keys(ctx);
             self.publish_catalogue(ctx);
             self.run_host_commands(ctx);
-        }
-        // On its own again, FieldCraft's own keys come back.
-        if !self.docked {
+        } else {
+            // On its own again, FieldCraft's own keys come back.
             self.keys.clear_host();
         }
         self.apply_appearance(ctx);
@@ -3904,7 +3902,6 @@ impl ModelApp {
         if !self.keys.consume(ctx, action) {
             return false;
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if self.host_owns_action(action) {
             craft_dock::keys::press(ctx, action.id());
             return false;
@@ -4215,10 +4212,7 @@ impl ModelApp {
         if let Some(theme) = ctx.system_theme() {
             self.system_dark = theme == egui::Theme::Dark;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let host = self.host_look.as_ref().filter(|_| self.docked);
-        #[cfg(target_arch = "wasm32")]
-        let host = None;
+        let host = self.host_look.as_ref().filter(|_| self.docked || self.host_commands);
         let applied = theme::apply_appearance_in(ctx, &self.appearance, self.system_dark, host);
         self.ui.dark = applied.dark;
         self.shown_dark = applied.dark;
