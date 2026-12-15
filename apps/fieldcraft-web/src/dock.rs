@@ -2,7 +2,7 @@
 //! "Transport › Web"): in a host's `iframe`, the page asks its parent for the docking's port and
 //! token, takes them only from a host origin it accepts, and says hello over the port.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_dock::protocol::{AnyHostNote, AnyHostRequest, IFRAME};
@@ -28,12 +28,30 @@ type Session = PageSession<AnyHostRequest, AnyHostNote, ()>;
 pub struct Dock {
     _bootstrap: GuestBootstrap,
     /// The session over the port the host handed over.
-    _session: Rc<RefCell<Option<Session>>>,
+    session: Rc<RefCell<Option<Session>>>,
+    /// The host's `session.close`, waiting for the app to keep its work.
+    close: Rc<Cell<Option<u64>>>,
+}
+
+impl Dock {
+    /// The host asked FieldCraft to end (`session.close`): keep the work, then call
+    /// [`Dock::closed`] with this request.
+    pub fn close_asked(&self) -> Option<u64> {
+        self.close.take()
+    }
+
+    /// The work is kept: answer the host's `session.close` `req`, after which it removes the page.
+    pub fn closed(&self, req: u64) {
+        let answered = self.session.borrow().as_ref().and_then(|session| session.with_peer(|peer| peer.answer(req, Ok(serde_json::json!({})))));
+        if let Some(Err(e)) = answered {
+            log::warn!("dock: session.close was not answered: {e}");
+        }
+    }
 }
 
 /// Ask the framing page for the docking's port; `None` when the page is not framed (FieldCraft
-/// on its own) or cannot ask.
-pub fn start() -> Option<Dock> {
+/// on its own) or cannot ask. `ctx` is woken when the host asks the app something.
+pub fn start(ctx: egui::Context) -> Option<Dock> {
     if !GuestBootstrap::framed() {
         return None;
     }
@@ -46,16 +64,23 @@ pub fn start() -> Option<Dock> {
     };
     let session = Rc::new(RefCell::new(None));
     let held = Rc::clone(&session);
+    let close = Rc::new(Cell::new(None));
+    let asked = Rc::clone(&close);
     let bootstrap = GuestBootstrap::ask(hosts, move |(tx, rx), token| {
         let features = FEATURES.iter().map(|(name, version)| ((*name).to_owned(), *version)).collect();
         let app = AppInfo::new("FieldCraft", env!("CARGO_PKG_VERSION"));
         // The session puts the token in the hello.
         let hello = Hello { protocol: PROTOCOL, app, features, token: None, fields: Default::default() };
-        let on = |_: &mut _, event| match event {
+        let on = move |_: &mut _, event| match event {
             Event::Welcome(welcome) => log::info!("dock: docked in {}", welcome.app),
+            Event::Inbound(Inbound::Close { req }) => {
+                asked.set(Some(req));
+                ctx.request_repaint();
+            }
             Event::Inbound(Inbound::Ended { reason, .. }) => log::info!("dock: the session ended: {reason}"),
-            // The web presentation's own messages come with its feature.
-            Event::Inbound(_) => {}
+            // The web presentation's own messages come with its feature; this side asks nothing
+            // with a timeout.
+            Event::Inbound(_) | Event::Expired(_) => {}
         };
         let started = Session::guest(tx, rx, (), hello, token, on, |e| log::warn!("dock: not docked: {e}"));
         match started {
@@ -64,7 +89,7 @@ pub fn start() -> Option<Dock> {
         }
     });
     match bootstrap {
-        Ok(bootstrap) => Some(Dock { _bootstrap: bootstrap, _session: session }),
+        Ok(bootstrap) => Some(Dock { _bootstrap: bootstrap, session, close }),
         Err(e) => {
             log::warn!("dock: could not ask the framing page: {e}");
             None
