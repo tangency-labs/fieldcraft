@@ -3784,17 +3784,20 @@ pub const SOLVE_STATIC_GRID: &[Field] = &[
         .hint("every body with a section"),
     above_zero("cell_size", "Cell size", D::Length)
         .help("The size of the grid's cubic cells; a twentieth of the body's bounding-box diagonal when empty. Smaller cells resolve more and cost more.")
-        .hint("automatic"),
+        .hint("automatic")
+        .picture("grid.cell_size"),
     int("degree", "Degree", 1, GRID_DEGREES).help("The polynomial degree of the shape functions of every cell. A higher degree resolves more on the same cells.").def("3"),
     choice("basis", "Shape functions", &[("tensor", "Full"), ("trunk", "Reduced")])
         .help("Full: every product of the polynomials along the three axes. Reduced: those of total degree up to the degree only, with fewer unknowns a cell and less accuracy degree for degree.")
         .def("\"tensor\""),
     int("refine", "Refinement levels", 0, GRID_LEVELS)
         .help("How often a cell is halved where the surface in it is curved more tightly than its degree resolves: at fillets and holes.")
-        .def("1"),
+        .def("1")
+        .picture("grid.refine"),
     int("adapt", "Adaptive rounds", 0, GRID_LEVELS)
         .help("Rounds of solving, dividing the cells the solution is least resolved in, and solving again. Each round is a whole solve.")
-        .def("0"),
+        .def("0")
+        .picture("grid.adapt"),
     range("settle", "Settled within", D::None, 0.0, 1.0)
         .help("The adaptive rounds end once one changes the strain energy U by no more than this: √|ΔU/U|. At 0 every round runs but one that changes nothing.")
         .def("0"),
@@ -3809,7 +3812,8 @@ pub const SOLVE_STATIC_GRID: &[Field] = &[
         .def("\"auto\""),
     above_zero("tolerance", "Chordal tolerance", D::Length)
         .help("How far the triangles of the body's surface may lie from its curved faces. When empty, fine enough for the smallest cells: facets a fifth of them where the surface is curved as tightly as those cells resolve.")
-        .hint("automatic"),
+        .hint("automatic")
+        .picture("grid.tolerance"),
     points("at", "Points", D::Length, fieldcraft_fcm_step::MAX_AT).help("Points of the body at which the reply gives the displacement and the stress."),
     MAX_DOFS,
     MAX_FACTOR,

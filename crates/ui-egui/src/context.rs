@@ -1222,6 +1222,54 @@ mod tests {
         }
     }
 
+    /// Resting on the grid form's Cell size or on its help icon shows its picture; on Step, which has none, no picture.
+    #[test]
+    fn a_pictured_field_shows_its_picture_in_the_help() {
+        let ctx = egui::Context::default();
+        let mut app = ModelApp::new(crate::results::tests::hanging_block());
+        app.start(crate::reply::GRID_SOLVE).unwrap();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let mut time = 0.0;
+        // The pointer moved to `to` and left there for three seconds, longer than a help waits to
+        // open; where each text of the last frame is.
+        let mut rest = |app: &mut ModelApp, to: Option<egui::Pos2>| {
+            let mut texts = Vec::new();
+            for moved in to.into_iter().map(|at| vec![egui::Event::PointerMoved(at)]).chain(std::iter::repeat_n(Vec::new(), 30)) {
+                time += 0.1;
+                let mut out =
+                    ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events: moved, ..Default::default() }, |ui| app.ui(ui));
+                out.textures_delta.clear();
+                let shapes: Vec<egui::Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+                texts = crate::components::test_support::flat(&shapes)
+                    .into_iter()
+                    .filter_map(|s| {
+                        if let egui::Shape::Text(t) = s {
+                            Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2())))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<(String, egui::Rect)>>();
+            }
+            texts
+        };
+        let texts = rest(&mut app, None);
+        let at = |label: &str| texts.iter().find(|(t, _)| t == label).map(|(_, p)| *p).unwrap_or_else(|| panic!("no {label} in {texts:?}"));
+        let pictures = || solidcraft_ui_registry::rects("form:picture:").into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert!(pictures().is_empty(), "no picture before a help opens: {:?}", pictures());
+        rest(&mut app, Some(at("Cell size").center()));
+        assert_eq!(pictures(), ["form:picture:grid.cell_size"]);
+        let picture = solidcraft_ui_registry::rect_of("form:picture:grid.cell_size").expect("the picture's room");
+        assert!(screen.contains_rect(picture) && picture.width() > 100.0, "{picture:?}");
+        rest(&mut app, Some(screen.center()));
+        assert!(pictures().is_empty(), "the help closes away from the row: {:?}", pictures());
+        // The help icon follows the label, in the middle of the room its marks take.
+        rest(&mut app, Some(at("Cell size").right_center() + egui::vec2(crate::fields::marks_width(false, true) / 2.0, 0.0)));
+        assert_eq!(pictures(), ["form:picture:grid.cell_size"], "on the help icon");
+        rest(&mut app, Some(at("Step").center()));
+        assert!(pictures().is_empty(), "Step's help is words alone: {:?}", pictures());
+    }
+
     /// One frame of a 1280 × 800 window with `events`; what it draws.
     fn frame(app: &mut ModelApp, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
         let raw = egui::RawInput {

@@ -53,6 +53,10 @@ pub struct Field {
     /// alternatives, which a form draws as one row of options under it, then the chosen field
     /// alone. Form-only: the command stays the judge of a script that gives several.
     pub one_of: &'static str,
+    /// The name of a picture in the help: a small diagram of what the setting does, which a form
+    /// draws with the help's words where the field is one value with its label beside it (not for
+    /// a row of options, a list or a group). Empty for none. Form-only.
+    pub picture: &'static str,
 }
 
 /// Numbers inside a JSON value: (JSON pointer pattern, dimension). A `*` segment matches any key
@@ -609,7 +613,21 @@ impl Dim {
 // ---- Building fields (const, so schemas are static tables) ----
 
 const fn field(key: &'static str, label: &'static str, kind: Kind) -> Field {
-    Field { key, label, kind, required: false, clearable: false, default: None, hint: "", help: "", notes: &[], numbers: &[], adds: "", one_of: "" }
+    Field {
+        key,
+        label,
+        kind,
+        required: false,
+        clearable: false,
+        default: None,
+        hint: "",
+        help: "",
+        notes: &[],
+        numbers: &[],
+        adds: "",
+        one_of: "",
+        picture: "",
+    }
 }
 
 impl Field {
@@ -649,6 +667,10 @@ impl Field {
     /// One of the alternatives under row `row` ([`Field::one_of`]).
     pub const fn one_of(self, row: &'static str) -> Field {
         Field { one_of: row, ..self }
+    }
+    /// The picture in its help ([`Field::picture`]).
+    pub const fn picture(self, picture: &'static str) -> Field {
+        Field { picture, ..self }
     }
     /// The note for this option value (the default when `None`).
     pub fn note(&self, value: Option<&str>) -> Option<&'static str> {

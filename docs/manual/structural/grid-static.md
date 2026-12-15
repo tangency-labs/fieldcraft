@@ -341,6 +341,10 @@ The form shows the step, the body or the bodies, the cell size and the adaptive 
 other parameters are under Advanced, folded until it is opened; a script, the command line and
 the control channel take every parameter as before.
 
+The help of the cell size, the adaptive rounds, the refinement levels and the chordal tolerance
+shows a small picture of what the setting does with its words, on resting on the field's name
+or on its help icon. The pictures are drawn by the app in the theme's colours and are no files.
+
 When the solve ends, the results display opens on the result, and the panel shows the reply's
 summary:
 
@@ -420,7 +424,7 @@ meshing corpus under its own weight (`corpus.rs`); the iteration (`iteration.rs`
 | `crates/engine/src/cmd/static_grid/sampled.rs` | the refined triangulation and the values at its points (`refine`, `read`), read by the threads (`each`), the surface drawn (`display`) |
 | `crates/engine/src/results.rs` | the result kept (`GridResult`, `GRID_LABELS`), and the refusal of commands that read a mesh (`StepResult::on_mesh`, `Want::Mesh` in `cmd/results.rs`) |
 | `crates/engine/src/cmd/forms.rs`, `crates/engine/src/units.rs` | the form `SOLVE_STATIC_GRID`; the units of the reply (`STATIC_GRID`) |
-| `crates/ui-egui/src/context.rs`, `reply.rs` | what the form folds under Advanced (`tuning`); the summary in the panel (`solve_summary`, `grid_tables`) |
+| `crates/ui-egui/src/context.rs`, `pictures.rs`, `reply.rs` | what the form folds under Advanced (`tuning`); the pictures in the help; the summary in the panel (`solve_summary`, `grid_tables`) |
 | `crates/fcm/src/solve.rs` | `solve`, `Options`, `Stats`, `Solution`, `Support`, `Load`, the limits |
 | `crates/fcm/src/grid.rs`, `reach.rs`, `inside.rs` | the grid, cut cells by exact predicates, inside or outside |
 | `crates/fcm/src/refine.rs`, `space.rs`, `legendre.rs` | divided cells, the conforming basis, the shape functions |

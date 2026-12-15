@@ -63,6 +63,7 @@ pub mod panels;
 mod parts;
 pub mod path_panel;
 mod pick_form;
+mod pictures;
 pub mod privacy;
 pub mod reply;
 pub mod report;
