@@ -519,6 +519,8 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     }
                 }
                 app.follow_section_kind();
+                // New Set's members are the selection: the given ones become it.
+                crate::set_form::load(app);
             }
             // The form's Target row: the viewport's selection into the parameters.
             if b("use_selection")
@@ -1245,6 +1247,29 @@ mod tests {
         // `ui.select` with a definition still selects in the browser; `clear` empties the viewport's.
         assert_eq!(call_in(&mut app, &ctx, "ui.select", json!({"clear": true}))["result"]["count"], 0);
         frame(&mut app, &ctx);
+    }
+
+    /// New Set over the control channel: its members are the ones `ui.dialog` gives, a draw in
+    /// between keeps them, and a submit with nothing picked is refused with why, as Create waits.
+    #[test]
+    fn new_sets_members_follow_ui_dialog() {
+        let ctx = egui::Context::default();
+        let mut session = Session::default();
+        session.model = crate::selection::tests::bar(2, 1, 1);
+        let mut app = ModelApp::new(session);
+        call_in(&mut app, &ctx, "ui.start", json!({"command": "model.set.create"}));
+        frame(&mut app, &ctx);
+        let r = call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "End"}, "submit": true}));
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].as_str().is_some_and(|e| e.contains("Pick what the set holds")), "{r}");
+        call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "End", "nodes": [1]}}));
+        frame(&mut app, &ctx);
+        call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "End", "nodes": [2]}}));
+        frame(&mut app, &ctx);
+        assert_eq!(app.pick.selection.items().iter().cloned().collect::<Vec<_>>(), vec![crate::selection::Item::Node(2)]);
+        let r = call_in(&mut app, &ctx, "ui.dialog", json!({"submit": true}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(app.session.model.set("End").map(|s| s.nodes.clone()), Some(vec![2]));
     }
 
     #[test]

@@ -1701,7 +1701,9 @@ impl ModelApp {
     }
 
     /// The open form's command and parameters; parameters that are not JSON are the form's error.
+    /// New Set's members are the picks as they are now ([`set_form::sync`]).
     pub(crate) fn dialog_params(&mut self) -> Result<(&'static str, Value), String> {
+        set_form::sync(self);
         let Some(d) = self.dialog.as_mut() else { return Err("no command form is open".into()) };
         match serde_json::from_str::<Value>(&d.text) {
             Ok(params) => {
