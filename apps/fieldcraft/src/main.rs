@@ -417,6 +417,9 @@ fn run_docked(args: Args, crashed: Vec<crash::Summary>) -> eframe::Result {
         view: true,
         // Inside SolidCraft, SolidCraft's look: its theme, accent and colour vision mode.
         look: true,
+        // SolidCraft can open it in a window of its own and take it back, its model, selection,
+        // undo and running job kept; undocked it shows its own bar, with "Dock in SolidCraft".
+        undock: true,
     };
     let me = craft_dock::AppInfo::new("FieldCraft", env!("CARGO_PKG_VERSION"));
     craft_dock::eframe_guest::run(&me, fieldcraft_ui_egui::docked::tool_sets(), guest, creator(args, crashed, MSAA, true))

@@ -139,6 +139,8 @@ impl ModelApp {
             imported_document: _,
             // Window: how the app runs, inside another app or not.
             docked: _,
+            // Where the host has FieldCraft is the session's, not the document's.
+            undocked_host: _,
             #[cfg(not(target_arch = "wasm32"))]
                 host_save: _,
             // The host's choice of workspaces shown together outlives the document.
