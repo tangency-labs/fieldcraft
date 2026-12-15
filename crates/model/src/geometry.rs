@@ -218,6 +218,10 @@ pub struct Classification {
     elements: BTreeMap<u32, ElementTags>,
     /// Node → the geometry vertex it lies on.
     nodes: BTreeMap<u32, u32>,
+    /// Body → the content digest of the geometry its mesh was made from, set by the mesher that
+    /// made it and dropped with the body's mesh. Files do not carry it: it needs a format of its own.
+    #[serde(skip)]
+    made_from: BTreeMap<String, [u8; 32]>,
 }
 
 /// A [`Classification`] as stored, before its tags are checked against the mesh.
@@ -252,6 +256,17 @@ impl Classification {
 
     pub fn is_empty(&self) -> bool {
         self.elements.is_empty() && self.nodes.is_empty()
+    }
+
+    /// Body → the content digest of the geometry its mesh was made from ([`Model::set_made_from`]).
+    pub fn made_from(&self) -> &BTreeMap<String, [u8; 32]> {
+        &self.made_from
+    }
+
+    /// The bodies at least one tagged element fills (its region is the body or one of its faces
+    /// or edges).
+    pub fn meshed_bodies(&self) -> BTreeSet<&str> {
+        self.elements.values().filter_map(|t| t.region.and_then(|r| self.entity(r))).map(|e| e.body.as_str()).collect()
     }
 
     /// No entity interned and nothing tagged (left out of a model's JSON form).
@@ -296,6 +311,11 @@ impl Classification {
 
     /// The entity `from` becomes `to`, keeping its tag (the caller checked `to` is not interned).
     pub(crate) fn rename_entity(&mut self, from: &GeometryRef, to: &GeometryRef) {
+        if from.entity == Entity::Body
+            && let Some(digest) = self.made_from.remove(&from.body)
+        {
+            self.made_from.insert(to.body.clone(), digest);
+        }
         if let Some(tag) = self.index.remove(from) {
             if let Some(e) = self.entities.get_mut(tag as usize) {
                 *e = to.clone();
@@ -438,7 +458,14 @@ impl Model {
             self.nodes.remove(n);
             self.classification.forget_node(*n);
         }
+        self.classification.made_from.remove(body);
         mesh
+    }
+
+    /// Record that the mesh of `body` was made from geometry of content digest `digest`
+    /// ([`Classification::made_from`]); a remesh replaces it.
+    pub fn set_made_from(&mut self, body: &str, digest: [u8; 32]) {
+        self.classification.made_from.insert(body.to_string(), digest);
     }
 
     /// Drop every geometry tag (before a remesh writes new ones).

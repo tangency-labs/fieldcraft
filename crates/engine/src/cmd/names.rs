@@ -728,7 +728,7 @@ mod tests {
         let moved = renamed(&r);
         assert!(moved.contains(&("F9:face:4".into(), "F9:section".into())), "{r}");
         assert!(moved.contains(&("F2:side:l4|F9:face:4".into(), "F2:side:l4|F9:section".into())), "{r}");
-        assert_eq!(r["stale"], json!({"mesh_bodies": [], "sets": [], "seeds": [], "references": []}), "{r}");
+        assert_eq!(r["stale"], json!({"mesh_bodies": [], "mesh_outdated": [], "sets": [], "seeds": [], "references": []}), "{r}");
         assert_eq!(r["mismatched"], json!([]), "{r}");
         let warnings = r["warnings"].to_string();
         assert!(warnings.contains("`F9:face:4` of body `Bracket.1` is now `F9:section`"), "{warnings}");
