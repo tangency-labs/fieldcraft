@@ -125,9 +125,6 @@ fn catalogue() -> &'static [(&'static fieldcraft_engine::CommandSpec, craft_dock
     })
 }
 
-/// FieldCraft's model is in metres; the host's camera takes millimetres.
-const MILLIMETRES_PER_METRE: f32 = 1000.0;
-
 /// The frame FieldCraft draws its scene with to lay it over the host's view: the host's camera,
 /// taking metres, over a `w` × `h` pixel layer.
 fn host_frame(camera: &craft_dock::protocol::Camera, w: f32, h: f32) -> crate::gpu::Frame {
@@ -140,7 +137,8 @@ fn host_frame(camera: &craft_dock::protocol::Camera, w: f32, h: f32) -> crate::g
         }
         out
     };
-    let s = MILLIMETRES_PER_METRE;
+    // FieldCraft's model is in metres; the host's camera takes the geometry frame's millimetres.
+    let s = fieldcraft_engine::units::to_geometry_length(1.0) as f32;
     let metres = [[s, 0.0, 0.0, 0.0], [0.0, s, 0.0, 0.0], [0.0, 0.0, s, 0.0], [0.0, 0.0, 0.0, 1.0]];
     let v = &camera.view;
     let view_proj = mul(&camera.projection, &mul(v, &metres));
