@@ -5,7 +5,7 @@ use std::io::{BufRead, Write};
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
-use crate::tools::{call_tool, check_arguments, tool_definitions};
+use crate::tools::{call, tool_definitions};
 
 /// The newest protocol revision spoken; offered when the client asks for one not known.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -198,12 +198,8 @@ impl Server {
             "tools/list" => Ok(json!({"tools": tool_definitions()})),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).ok_or((INVALID_PARAMS, "missing tool `name`".to_string()))?;
-                let args = match params.get("arguments") {
-                    None | Some(Value::Null) => json!({}),
-                    Some(a) => a.clone(),
-                };
-                check_arguments(name, &args).map_err(|e| (INVALID_PARAMS, e))?;
-                Ok(call_tool(self.backend.as_mut(), name, &args))
+                let args = params.get("arguments").unwrap_or(&Value::Null);
+                call(self.backend.as_mut(), name, args).map_err(|e| (INVALID_PARAMS, e.0))
             }
             "resources/list" => {
                 let mut resources = vec![

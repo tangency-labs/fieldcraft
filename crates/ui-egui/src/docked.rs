@@ -278,12 +278,7 @@ impl ModelApp {
                     continue;
                 }
             };
-            // Its files kept to its caller's roots; the window keeps its own access (a job's too).
-            let own = roots.map(|roots| std::mem::replace(&mut self.session.file_access, roots));
-            self.run_host_command(ctx, run);
-            if let Some(own) = own {
-                self.session.file_access = own;
-            }
+            crate::control::within(self, roots, |app| app.run_host_command(ctx, run));
         }
         for req in commands::take_cancels(ctx) {
             let Some(run) = self.host_runs.iter().find(|run| run.req == req) else { continue };
