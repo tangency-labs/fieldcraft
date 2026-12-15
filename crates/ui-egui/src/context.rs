@@ -850,11 +850,11 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         }
     });
     let (closed, action) = out;
-    let waits = not_ready(running.as_deref(), invalid, &missing);
-    let ready = waits.is_none();
+    let ready = not_ready(running.as_deref(), invalid, &missing).is_none();
     if let Some(d) = app.dialog.as_mut() {
         d.attempted |= attempted;
-        d.drawn = Some((drawn_text, waits));
+        // The fields' readiness: a running job is read live ([`ModelApp::run_waits`]).
+        d.drawn = Some((drawn_text, not_ready(None, invalid, &missing)));
     }
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let cancel = closed || (action == kit::Action::Cancel && !(escape && escape_elsewhere));
@@ -922,7 +922,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
 
 /// Why a form's Run is greyed: a `running` job, `invalid` fields that hold no value, or what is
 /// `missing`; `None` when it can run.
-fn not_ready(running: Option<&str>, invalid: usize, missing: &str) -> Option<String> {
+pub(crate) fn not_ready(running: Option<&str>, invalid: usize, missing: &str) -> Option<String> {
     match running {
         Some(job) => Some(format!("{job} is running: wait for it or cancel it")),
         None if invalid > 0 => Some(format!("{missing}\nA field holds something that is not a value").trim().to_string()),
