@@ -140,6 +140,38 @@ pub(crate) fn stale(model: &Model, design: &fieldcraft_geometry::Design) -> Vec<
         .collect()
 }
 
+/// The meshed bodies whose geometry in `design` is not what their mesh was made from (its
+/// content digest differs from the one the mesher recorded), in name order. A body the design
+/// lacks is [`stale`] or the open's `stale.mesh_bodies`, not this; a mesh with no recorded
+/// digest (a block, an imported deck, a model read from a file) is never out of date.
+pub(crate) fn outdated(model: &Model, design: &fieldcraft_geometry::Design) -> Result<Vec<String>> {
+    let c = model.classification();
+    let meshed = c.meshed_bodies();
+    let mut out = Vec::new();
+    for (body, made_from) in c.made_from().iter().filter(|(b, _)| meshed.contains(b.as_str())) {
+        if let Some(shape) = design.body(body)
+            && shape.content_digest()? != *made_from
+        {
+            out.push(body.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// After mesher `id` ran with `p`: each body it filled that the open design has keeps the
+/// content digest of the geometry its mesh was made from ([`outdated`] compares against it).
+pub(crate) fn after_mesher(s: &mut Session, id: &str, p: &Value) -> Result<()> {
+    let (Some((_, targets)), Some(design)) = (MESHERS.iter().find(|(m, _)| *m == id), s.design.clone()) else { return Ok(()) };
+    let bodies = targets(s, p)?;
+    let meshed: BTreeSet<String> = s.model.classification().meshed_bodies().into_iter().map(str::to_string).collect();
+    for body in bodies.iter().filter(|b| meshed.contains(*b)) {
+        if let Some(shape) = design.body(body) {
+            s.model.set_made_from(body, shape.content_digest()?);
+        }
+    }
+    Ok(())
+}
+
 /// The bodies a meshing command fills, from its parameters, without meshing anything.
 pub type Targets = fn(&Session, &Value) -> Result<Vec<String>>;
 
@@ -551,5 +583,69 @@ mod tests {
         assert!(s.model.elements().values().all(|e| e.kind.dimension() == 2));
         s.execute("edit.undo", &json!({})).unwrap();
         assert!(s.result("Load").is_some(), "undo brings the solved state back");
+    }
+
+    /// The bodies `model.info` lists as meshed on geometry that changed since.
+    fn outdated_listed(s: &mut Session) -> Value {
+        s.execute("model.info", &json!({})).unwrap()["mesh_outdated"].clone()
+    }
+
+    /// A plate meshed, its design reopened unchanged then wider: unchanged it is current; wider,
+    /// its mesh is out of date (in the open's `stale`, model.info and the Mesh stage) until a
+    /// remesh, and undoing the remesh makes it out of date again.
+    #[test]
+    fn a_mesh_is_out_of_date_once_its_body_changes_until_remeshed() {
+        use crate::progress::{GEOMETRY_CHANGED, Stage, Status};
+        let plate = fieldcraft_geometry::sample::Plate::default();
+        let (_dir, path) = crate::tests::sample_design_file(&plate);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        s.execute("mesh.tet.generate", &json!({"body": "Body1", "size": 5})).unwrap();
+        let mesh = |s: &Session| s.progress().into_iter().find(|st| st.stage == Stage::Mesh).map(|st| (st.status, st.detail));
+
+        let same = s.execute("geometry.open", &json!({"path": path, "model": "keep"})).unwrap();
+        assert_eq!(same["stale"]["mesh_outdated"], json!([]), "{same}");
+        assert_eq!(outdated_listed(&mut s), json!([]));
+        assert_eq!(mesh(&s), Some((Status::Done, None)));
+
+        std::fs::write(&path, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate { width: 60.0, ..plate }).unwrap())
+            .unwrap();
+        let wider = s.execute("geometry.open", &json!({"path": path, "model": "keep"})).unwrap();
+        assert_eq!(wider["stale"]["mesh_outdated"], json!(["Body1"]), "{wider}");
+        assert_eq!(outdated_listed(&mut s), json!(["Body1"]));
+        assert_eq!(mesh(&s), Some((Status::Outdated, Some(GEOMETRY_CHANGED.to_string()))));
+
+        s.execute("mesh.tet.generate", &json!({"body": "Body1", "size": 5})).unwrap();
+        assert_eq!(outdated_listed(&mut s), json!([]));
+        assert_eq!(mesh(&s), Some((Status::Done, None)));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(outdated_listed(&mut s), json!(["Body1"]));
+    }
+
+    /// Two occurrences of one block meshed, then the second moved: only the moved body's mesh
+    /// is out of date.
+    #[test]
+    fn only_the_body_that_changed_is_out_of_date() {
+        let dir = crate::tests::TempDir::new();
+        let path = dir.path().join("pair.step");
+        std::fs::write(&path, fieldcraft_geometry::sample::step_assembly(10.0).unwrap()).unwrap();
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        s.execute("mesh.tet.generate", &json!({"size": 1})).unwrap();
+        let centroids = |s: &mut Session| -> Vec<(String, Value)> {
+            let bodies = s.execute("geometry.bodies", &json!({})).unwrap();
+            bodies.as_array().unwrap().iter().map(|b| (b["name"].as_str().unwrap().to_string(), b["centroid"].clone())).collect()
+        };
+        let before = centroids(&mut s);
+        assert_eq!(before.len(), 2);
+        assert!(s.model.classification().meshed_bodies().len() == 2, "both bodies meshed");
+
+        std::fs::write(&path, fieldcraft_geometry::sample::step_assembly(15.0).unwrap()).unwrap();
+        let r = s.execute("geometry.open", &json!({"path": path, "model": "keep"})).unwrap();
+        let after = centroids(&mut s);
+        let moved: Vec<&str> = before.iter().zip(&after).filter(|(b, a)| b != a).map(|(b, _)| b.0.as_str()).collect();
+        assert_eq!(moved.len(), 1, "{before:?} {after:?}");
+        assert_eq!(r["stale"]["mesh_outdated"], json!(moved), "{r}");
+        assert_eq!(outdated_listed(&mut s), json!(moved));
     }
 }

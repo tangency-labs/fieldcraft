@@ -24,6 +24,8 @@ solidcraft-engine = { workspace = true, optional = true }
 solidcraft-engine-app = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The body content digest (Shape::content_digest), the hash FieldCraft's files use.
+sha2 = { workspace = true }
 
 [features]
 # Build designs from SolidCraft command scripts (`script_design`): the test corpus and tooling.

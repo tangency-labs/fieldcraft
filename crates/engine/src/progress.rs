@@ -99,7 +99,7 @@ pub enum Status {
     /// Not done, and not needed for this model.
     Optional,
     /// Done, but what it was made from changed since (`detail` says what): a mesh made before
-    /// its seeds or partitions changed.
+    /// its geometry, seeds or partitions changed.
     Outdated,
 }
 
@@ -178,11 +178,36 @@ impl Session {
     }
 }
 
+/// Why a body's mesh is out of date when its geometry changed since it was meshed
+/// ([`Session::outdated_meshes`]).
+pub const GEOMETRY_CHANGED: &str = "The geometry changed since this mesh was made: remesh to see the change";
+
 impl Session {
-    /// Why the mesh no longer matches what steers it: seeds, partitions or the datums they cut
-    /// by changed after the last mesher ran (the journal says what ran when). `None` when it
-    /// matches, or no mesher made it.
+    /// Why the mesh no longer matches what it was made from, a reason a line: the geometry of a
+    /// meshed body changed ([`GEOMETRY_CHANGED`]), or seeds, sizes, partitions or the datums they
+    /// cut by changed after the last mesher ran. `None` when it matches, or no mesher made it.
     pub fn mesh_outdated(&self) -> Option<String> {
+        let geometry = match self.outdated_meshes() {
+            Ok(bodies) if bodies.is_empty() => None,
+            Ok(_) => Some(GEOMETRY_CHANGED.to_string()),
+            Err(e) => Some(format!("The geometry under the mesh could not be compared with what it was made from ({e})")),
+        };
+        let reasons: Vec<String> = geometry.into_iter().chain(self.steering_changed()).collect();
+        (!reasons.is_empty()).then(|| reasons.join("\n"))
+    }
+
+    /// The meshed bodies whose geometry in the open design changed since their mesh was made, in
+    /// name order; none without a design.
+    pub fn outdated_meshes(&self) -> crate::Result<Vec<String>> {
+        match self.design.as_deref() {
+            Some(design) => crate::cmd::replace::outdated(&self.model, design),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// What steers the mesh and changed after the last mesher ran (the journal says what ran
+    /// when), in one sentence; `None` when nothing did, or no mesher ran.
+    fn steering_changed(&self) -> Option<String> {
         let mesher = self.last_mesher_index()?;
         let (command, _) = self.journal.get(mesher)?;
         let mut changed = Vec::new();
