@@ -39,11 +39,13 @@ png = { workspace = true }
 # too (Settings › 3D Mouse, view.spacemouse.*), it only has no device to apply them to.
 fieldcraft-spacemouse = { workspace = true }
 
+# Inside another Craft app (RFC 0005), as its own process or as a page in the host's: the host's
+# save reaches the model (host_save, desktop), and the host runs FieldCraft's commands.
+craft-dock = { workspace = true }
+
 # The installed fonts for the characters the interface's faces lack (`fonts`), and the 3D mouse's
 # HID device layer: the desktop only; the browser build has none of them.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# Inside another Craft app (RFC 0005): the host's save reaches the model (host_save).
-craft-dock = { workspace = true }
 fontdb = { workspace = true }
 skrifa = { workspace = true }
 fieldcraft-spacemouse-hid = { workspace = true }

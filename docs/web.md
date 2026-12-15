@@ -72,6 +72,18 @@ model whose geometry is elsewhere opens without it and says so in a message in t
   (unsaved work is in the autosave).
 - **Download size**: about 26 MB of WebAssembly (10 MB compressed), loaded once per release.
 
+## Docked in SolidCraft's page
+
+In an `iframe` of an accepted host page (SolidCraft's web app, `https://app.solidcraft.io`), the
+page asks its parent for the docking's port and token and speaks the docking protocol over it
+(SolidCraft's `docs/docking-protocol.md`, "Transport › Web"); a message from any other window or
+origin is ignored. A build for a local pair of servers accepts other hosts with
+`FIELDCRAFT_DOCK_HOSTS` (space-separated origins, set when building); the page's own address never
+adds one. The protocol asks that the page be served with `Content-Security-Policy:
+frame-ancestors <host origins>`, which GitHub Pages cannot send: until FieldCraft is served from
+a host that sets headers, any site can frame the page, though only an accepted host gets the
+port.
+
 ## Requirements
 
 A current Chrome, Edge, Firefox or Safari with WebGPU or WebGL2 and graphics acceleration turned
