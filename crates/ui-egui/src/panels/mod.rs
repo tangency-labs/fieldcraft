@@ -587,6 +587,11 @@ impl PanelHost {
         if !self.omitted_native.contains(PANEL_HISTORY) {
             let _ = self.ensure_open(PANEL_HISTORY, show_timeline, true);
         }
+        // Study cannot be closed: a layout saved with it closed (a Results panel closed before it
+        // became Study's tab) opens it where it was.
+        if !self.omitted_native.contains(PANEL_STUDY) {
+            let _ = self.ensure_open(PANEL_STUDY, true, true);
+        }
         // The top dock draws its own card; the bottom one is the History section.
         if self.history_dock == HistoryDock::Bottom
             && let Err(err) = self.fit_dock(app.ui.history_open)
@@ -1422,6 +1427,27 @@ mod tests {
         let panels = host.inspect_panels(&app);
         let insp = panels.iter().find(|p| p["id"] == "inspector").unwrap();
         assert_eq!(insp["has_content"], json!(true));
+    }
+
+    /// A v0.10.1 layout saved with Results closed opens Study, the panel that took its place
+    /// and cannot be closed.
+    #[test]
+    fn a_closed_results_panel_comes_back_as_study() {
+        let mut saved: serde_json::Value = serde_json::from_str(include_str!("testdata/layout-v0.10.1.json")).unwrap();
+        saved["layout"]["sections"].as_array_mut().unwrap().retain(|s| s["id"] != "sec-results");
+        for instance in saved["layout"]["instances"].as_array_mut().unwrap().iter_mut().filter(|i| i["id"] == "results") {
+            instance["requested_open"] = serde_json::json!(false);
+        }
+        let raw = crate::files::RawJson::from_json_string(saved.to_string()).unwrap();
+        let host = PanelHost::from_prefs(&Prefs { panel_layout: Some(raw), ..Prefs::default() }, false).unwrap();
+        assert!(!host.is_open(PANEL_STUDY), "saved closed");
+        let mut app = ModelApp::new(Session::default());
+        app.panels = Some(host);
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+        out.textures_delta.clear();
+        assert!(app.panels.as_ref().unwrap().is_open(PANEL_STUDY));
     }
 
     #[test]
