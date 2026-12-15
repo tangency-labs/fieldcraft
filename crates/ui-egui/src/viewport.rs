@@ -755,7 +755,7 @@ fn navigate(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, rect: 
     if !response.dragged() {
         app.viewport.drag = None;
     }
-    if response.double_clicked() || (response.hovered() && ui.input(|i| i.key_pressed(egui::Key::F) && i.modifiers.is_none())) {
+    if response.double_clicked() || (response.hovered() && app.pressed(ui.ctx(), crate::keys::Action::Fit)) {
         app.fit_view();
     }
     if response.double_clicked_by(egui::PointerButton::Middle) {

@@ -153,14 +153,14 @@ pub fn popup(app: &mut ModelApp, ctx: &egui::Context) {
     let field_bounds = field_rect(screen, field);
     let width = field_bounds.width();
     let at = field_bounds.min;
-    let key = crate::appbar::shortcut("K");
+    let key = app.keys.label(crate::keys::Action::Search);
     // An anchored popup host over the ribbon's field.
     let host = kit::Container::new(ctx, kit::Surface::Popup);
     let shown = host.area(egui::Id::unique("fc_search")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 0.0;
         let geometry = kit::SearchFieldGeometry { height: field.height(), radius: kit::CommandSearch::field_radius(1.0, false), progress: 1.0 };
-        kit::CommandSearch::field(ui, &mut app.palette_text, false, true, true, geometry, Some(&key), MAX_QUERY);
+        kit::CommandSearch::field(ui, &mut app.palette_text, false, true, true, geometry, (!key.is_empty()).then_some(&key), MAX_QUERY);
         // Enter while the search is open, as SolidCraft's search reads it: the field holds the focus
         // (it asks for it every frame), so its own lost-focus never reports the key.
         let entered = ui.input(|i| i.key_pressed(egui::Key::Enter));

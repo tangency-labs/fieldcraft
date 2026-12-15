@@ -313,7 +313,7 @@ pub fn body(app: &mut ModelApp, ui: &mut egui::Ui) -> f32 {
 fn ask_field(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
     let k = solidcraft_theme::Tokens::get();
     let (rect, ask) = ui.allocate_exact_size(egui::vec2(ui.available_width(), k.control_height), egui::Sense::click());
-    let key = crate::appbar::shortcut("K");
+    let key = app.keys.label(crate::keys::Action::Search);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let border = if ask.hovered() { t.accent } else { t.border };
@@ -324,7 +324,11 @@ fn ask_field(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
     }
     ask.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, ASK));
     app.place("study:ask", rect);
-    if ask.on_hover_cursor(egui::CursorIcon::Text).backing_on_hover_text(format!("Search commands ({key})")).clicked() {
+    if ask
+        .on_hover_cursor(egui::CursorIcon::Text)
+        .backing_on_hover_text(if key.is_empty() { "Search commands".to_owned() } else { format!("Search commands ({key})") })
+        .clicked()
+    {
         app.search_opening = true;
         ui.ctx().request_repaint();
     }
