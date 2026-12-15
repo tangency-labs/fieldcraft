@@ -59,6 +59,13 @@ pub fn label_galley(ui: &Ui, label: &str, color: Color32, wrap: f32) -> std::syn
 /// column wraps onto [`LABEL_LINES`] lines; the marks always follow it inside the column.
 /// Hovering the label or the icon shows the label and `help`.
 pub fn row<R>(ui: &mut Ui, s: &Style, label: &str, required: bool, help: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    pictured_row(ui, s, label, required, help, "", add)
+}
+
+/// A [`row`] whose help shows the picture named `picture` ([`crate::pictures`]; none when empty):
+/// above the words on hovering the label, and in a tip of its own beside the kit's on hovering the
+/// icon, whose words are the kit's to draw. A click on the icon opens the kit's words alone.
+pub fn pictured_row<R>(ui: &mut Ui, s: &Style, label: &str, required: bool, help: &str, picture: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
         let ink = solidcraft_theme::Tokens::get().dialog_label;
         let galley = label_galley(ui, label, ink, s.label_width - marks_width(required, !help.is_empty()));
@@ -66,7 +73,14 @@ pub fn row<R>(ui: &mut Ui, s: &Style, label: &str, required: bool, help: &str, a
         let text_rect = egui::Align2::LEFT_CENTER.anchor_size(rect.left_center(), galley.size());
         let tip = if help.is_empty() { label.to_string() } else { format!("{label}\n{help}") };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
-        response.backing_on_hover_text(&tip);
+        if picture.is_empty() {
+            response.backing_on_hover_text(&tip);
+        } else {
+            response.backing_on_hover_ui(|ui| {
+                crate::pictures::show(ui, picture);
+                ui.label(tip.as_str());
+            });
+        }
         // The marks sit after the label's last line.
         let last = galley.rows.last().map_or(egui::Rect::ZERO, |r| r.rect());
         let mark_y = text_rect.top() + last.center().y;
@@ -84,7 +98,10 @@ pub fn row<R>(ui: &mut Ui, s: &Style, label: &str, required: bool, help: &str, a
             // its place.
             let mut mark_ui =
                 ui.new_child(egui::UiBuilder::new().max_rect(mark).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)));
-            kit::help_icon(&mut mark_ui, &tip);
+            let icon = kit::help_icon(&mut mark_ui, &tip);
+            if !picture.is_empty() {
+                icon.backing_on_hover_ui(|ui| crate::pictures::show(ui, picture));
+            }
         }
         add(ui)
     })

@@ -470,7 +470,7 @@ impl Form<'_> {
                         }
                         self.scalar(ui, f, value.as_ref(), &path)
                     }
-                    None => fields::row(ui, &style, f.label, f.required, &help, |ui| self.scalar(ui, f, value.as_ref(), &path)),
+                    None => fields::pictured_row(ui, &style, f.label, f.required, &help, f.picture, |ui| self.scalar(ui, f, value.as_ref(), &path)),
                 };
                 if let Some(new) = new {
                     match new {

@@ -152,8 +152,8 @@ In progress, in this order of landing:
     bodies in one solve, held by bonded and sliding bonds (`interaction.bond`) that
     `interaction.bond.find` proposes where they touch, round faces sliding across their own
     surface, checked on the compound cylinder (`compound-cylinder-grid`) (done); in the app, the
-    reply's summary in the panel when the solve ends and a form of its common settings with the
-    rest under Advanced (done).
+    reply's summary in the panel when the solve ends, a form of its common settings with the
+    rest under Advanced, and pictures in the help of four settings (done).
 
 ## Gap review (2026-10-14)
 
