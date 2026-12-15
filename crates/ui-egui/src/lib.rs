@@ -819,9 +819,10 @@ pub struct ModelApp {
     /// draws no grid.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) host_grid: Option<docked::HostGrid>,
-    /// The window draws its own title bar and caption buttons (Windows, Linux).
+    /// Its window draws its own title bar, caption buttons and resize zones (Windows, Linux),
+    /// whenever FieldCraft has a window of its own ([`ModelApp::has_own_window`]).
     pub custom_titlebar: bool,
-    /// The title bar runs under the macOS traffic lights.
+    /// Its window's title bar runs under the macOS traffic lights, likewise.
     pub integrated_titlebar: bool,
     /// The command search's query.
     pub palette_text: String,
@@ -3960,7 +3961,7 @@ impl ModelApp {
         let had_refused = self.refused.is_some();
         // Inside another app its own bar is the menu; in a window of its own beside it, its bar is
         // back, with the way into the other app.
-        if !self.docked || self.undocked_host.is_some() {
+        if self.has_own_window() {
             appbar::app_bar(self, ui);
         }
         status_bar::show(self, ui);
@@ -3992,7 +3993,7 @@ impl ModelApp {
         if !self.capturing {
             self.with_panels(|app, panels| panels.finish_cross_viewport_sync(app, ui.ctx(), had_dialog, had_refused, had_native_commands));
         }
-        if self.custom_titlebar {
+        if self.custom_titlebar && self.has_own_window() {
             titlebar::resize_zones(ui);
         }
         self.save_prefs();
@@ -4449,6 +4450,12 @@ const SECTION_SIDE: f64 = 1e-6; // unit-factors: relative to the model's diagona
 const MIN_SECTION_DIAGONAL: f64 = 1e-9; // unit-factors: a floor in metres (SI)
 
 impl ModelApp {
+    /// Whether FieldCraft has a window of its own: on its own, or beside the app that docks it
+    /// (craft-dock feature `undock`). Inside the host's panel the host's window is its frame.
+    pub fn has_own_window(&self) -> bool {
+        !self.docked || self.undocked_host.is_some()
+    }
+
     /// Whether `id` is the host's to offer inside a host, not FieldCraft's: its menus, bar and keys
     /// leave it out (docked or in a window of its own beside the host).
     pub(crate) fn host_owns(&self, id: &str) -> bool {

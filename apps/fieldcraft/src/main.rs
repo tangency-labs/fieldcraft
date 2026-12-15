@@ -402,7 +402,8 @@ fn main() -> eframe::Result {
 /// the viewport offscreen at [`MSAA`] with its own depth), on the device the window would ask
 /// for. The host's GPU is the window's adapter here; the host already draws on it.
 fn run_docked(args: Args, crashed: Vec<crash::Summary>) -> eframe::Result {
-    let device = match options(MSAA).wgpu_options.wgpu_setup {
+    let alone = options(MSAA);
+    let device = match alone.wgpu_options.wgpu_setup {
         egui_wgpu::WgpuSetup::CreateNew(create) => Some(create.device_descriptor),
         egui_wgpu::WgpuSetup::Existing(_) => None,
     };
@@ -426,6 +427,9 @@ fn run_docked(args: Args, crashed: Vec<crash::Summary>) -> eframe::Result {
         undock: true,
         // SolidCraft's agents call FieldCraft's MCP tools (`dock_tools`).
         mcp: true,
+        // Undocked, its window is the one it has on its own: the same title bar, app id, icon and
+        // sizes (`options`).
+        window: alone.viewport,
     };
     let me = craft_dock::AppInfo::new("FieldCraft", env!("CARGO_PKG_VERSION"));
     craft_dock::eframe_guest::run(&me, fieldcraft_ui_egui::docked::tool_sets(), guest, creator(args, crashed, MSAA, true))
@@ -518,8 +522,9 @@ fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16, docked: bool)
             app = app.with_spacemouse(&cc.egui_ctx);
         }
         app.docked = docked;
-        app.custom_titlebar = CUSTOM_TITLEBAR && !docked;
-        app.integrated_titlebar = cfg!(target_os = "macos") && !docked;
+        // Its window's title bar, whenever it has a window of its own: on its own, or undocked.
+        app.custom_titlebar = CUSTOM_TITLEBAR;
+        app.integrated_titlebar = cfg!(target_os = "macos");
         if let Some(rs) = &cc.wgpu_render_state {
             // The viewport draws offscreen at `samples` ([`msaa_adapter`] chose an adapter that takes them).
             let samples = u32::from(samples);
