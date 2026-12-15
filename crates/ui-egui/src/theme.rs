@@ -826,9 +826,6 @@ fn own_theme(ctx: &egui::Context, settings: &AppearanceSettings, system_dark: bo
     AppliedAppearance { dark, restyled }
 }
 
-/// The host's look put into effect as [`own_theme`] puts FieldCraft's in: its tokens as the kit's
-/// palette, dark or light as it is, and no colour vision mode of FieldCraft's on top (the host's is
-/// in its colours already).
 /// The look of the app FieldCraft is docked in (craft-dock feature `look`): its palette, and its
 /// icon colours (`None`: the built-in ones).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -837,6 +834,9 @@ pub struct HostLook {
     pub icons: Option<kit_icons::Palette>,
 }
 
+/// The host's look put into effect as [`own_theme`] puts FieldCraft's in: its tokens as the kit's
+/// palette, dark or light as it is, and no colour vision mode of FieldCraft's on top (the host's is
+/// in its colours already).
 fn host_theme(ctx: &egui::Context, settings: &AppearanceSettings, host: &kit_theme::Custom) -> AppliedAppearance {
     let dark = host.dark;
     let changed = kit_theme::set_custom(Some(*host));
