@@ -142,8 +142,10 @@ impl ModelApp {
                 host_save: _,
             // The host's choice of workspaces shown together outlives the document.
             together: _,
-            #[cfg(not(target_arch = "wasm32"))]
-                host_runs: _,
+            // The host's runs of FieldCraft's commands, and whether it runs them, outlive the
+            // document.
+            host_runs: _,
+            host_commands: _,
             #[cfg(not(target_arch = "wasm32"))]
                 host_design: _,
             // The view shared with the host outlives the document.
