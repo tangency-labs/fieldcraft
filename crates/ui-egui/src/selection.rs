@@ -374,6 +374,9 @@ pub struct Index {
     edge_tag: BTreeMap<(u32, u32), u32>,
     /// Nodes on geometry vertices, and the vertex's tag.
     vertices: Vec<(u32, u32)>,
+    /// Per drawn element edge ([`edge_key`]), the element edges of the shown elements on those
+    /// corners, by element label: each is a name of the one edge.
+    edge_owners: BTreeMap<(u32, u32), Vec<ElementEdge>>,
 }
 
 /// An edge's key, whichever way round its corner nodes come.
@@ -381,19 +384,20 @@ fn edge_key(a: u32, b: u32) -> (u32, u32) {
     (a.min(b), a.max(b))
 }
 
-/// For each corner-node key, the element edge with those corners of the lowest element label.
-fn element_edges(model: &Model, keys: &BTreeSet<(u32, u32)>) -> BTreeMap<(u32, u32), ElementEdge> {
-    let mut out = BTreeMap::new();
+/// For each corner-node key, the element edges with those corners of the elements not `hidden`,
+/// by element label.
+fn element_edges(model: &Model, hidden: &BTreeSet<u32>, keys: &BTreeSet<(u32, u32)>) -> BTreeMap<(u32, u32), Vec<ElementEdge>> {
+    let mut out: BTreeMap<(u32, u32), Vec<ElementEdge>> = BTreeMap::new();
     if keys.is_empty() {
         return out;
     }
-    for (&element, e) in model.elements() {
+    for (&element, e) in model.elements().iter().filter(|(l, _)| !hidden.contains(l)) {
         for (i, local) in e.kind.edges().iter().enumerate() {
             let corner = |k: usize| local.get(k).and_then(|&n| e.nodes.get(n)).copied();
             let (Some(a), Some(b), Ok(edge)) = (corner(0), corner(1), u8::try_from(i + 1)) else { continue };
             let key = edge_key(a, b);
             if keys.contains(&key) {
-                out.entry(key).or_insert(ElementEdge { element, edge });
+                out.entry(key).or_default().push(ElementEdge { element, edge });
             }
         }
     }
@@ -401,7 +405,8 @@ fn element_edges(model: &Model, keys: &BTreeSet<(u32, u32)>) -> BTreeMap<(u32, u
 }
 
 impl Index {
-    pub fn new(model: &Model, display: &DisplayMesh) -> Index {
+    /// The index of `display`, drawn from `model` without its `hidden` elements.
+    pub fn new(model: &Model, display: &DisplayMesh, hidden: &BTreeSet<u32>) -> Index {
         let c = model.classification();
         let dimension = |tag: u32| c.entity(tag).map(|e| e.entity.dimension());
         let tags = |element: u32| c.elements().get(&element);
@@ -424,7 +429,9 @@ impl Index {
             }
         }
         let vertices = c.nodes().iter().filter(|(_, t)| dimension(**t) == Some(0)).map(|(n, t)| (*n, *t)).collect();
-        Index { face_tag, region_tag, line_tag, edge_tag, vertices }
+        let keys: BTreeSet<(u32, u32)> = display.edges.iter().map(|e| edge_key(e.corners[0], e.corners[1])).collect();
+        let edge_owners = element_edges(model, hidden, &keys);
+        Index { face_tag, region_tag, line_tag, edge_tag, vertices, edge_owners }
     }
 }
 
@@ -487,6 +494,44 @@ impl Picker<'_> {
     fn drawn(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
         let e = self.display.tris.iter().filter(|_| self.elements).map(|t| t.p);
         e.chain(self.display.surface_tris.iter().filter(|_| self.geometry).map(|t| t.p))
+    }
+
+    /// The shown element edge of the lowest label on `corners`.
+    fn lowest_owner(&self, corners: [u32; 2]) -> Option<ElementEdge> {
+        self.index.edge_owners.get(&edge_key(corners[0], corners[1]))?.first().copied()
+    }
+
+    /// The corner key of element edge `e`.
+    fn corners_of(&self, e: ElementEdge) -> Option<(u32, u32)> {
+        let nodes = self.model.edge_nodes(e)?;
+        Some(edge_key(*nodes.first()?, *nodes.get(1)?))
+    }
+
+    /// `items` with each element edge as every shown element's edge on its corners, by label.
+    pub fn every_owner(&self, items: Vec<Item>) -> Vec<Item> {
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            match item {
+                Item::Edge(e) => match self.corners_of(e).and_then(|k| self.index.edge_owners.get(&k)) {
+                    Some(owners) => out.extend(owners.iter().copied().map(Item::Edge)),
+                    None => out.push(Item::Edge(e)),
+                },
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    /// `items` with one element edge per corner pair: the first of each.
+    pub fn lowest_owners(&self, items: Vec<Item>) -> Vec<Item> {
+        let mut seen = BTreeSet::new();
+        items
+            .into_iter()
+            .filter(|item| match item {
+                Item::Edge(e) => self.corners_of(*e).is_none_or(|k| seen.insert(k)),
+                _ => true,
+            })
+            .collect()
     }
 
     /// How far a point may lie behind the first face along its ray and still be on it.
@@ -607,8 +652,7 @@ impl Picker<'_> {
                     Some((i, distance, e.p[0] + (e.p[1] - e.p[0]) * k))
                 });
                 let e = self.display.edges.get(self.nearest_visible(proj, near.collect(), EDGE_RADIUS)?)?;
-                let key = edge_key(e.corners[0], e.corners[1]);
-                element_edges(self.model, &BTreeSet::from([key])).get(&key).copied().map(Item::Edge)
+                self.lowest_owner(e.corners).map(Item::Edge)
             }
             Filter::Nodes => {
                 let near = self.display.nodes.iter().enumerate().filter_map(|(i, n)| Some((i, screen(n.p)?, n.p))).collect();
@@ -708,11 +752,9 @@ impl Picker<'_> {
                 }
             }
             Filter::ElementEdges => {
-                let keys: BTreeSet<(u32, u32)> = self.display.edges.iter().map(|e| edge_key(e.corners[0], e.corners[1])).collect();
-                let named = element_edges(self.model, &keys);
                 for e in &self.display.edges {
-                    if let Some(edge) = named.get(&edge_key(e.corners[0], e.corners[1])) {
-                        piece(Item::Edge(*edge), &e.p, (e.p[0] + e.p[1]) * 0.5);
+                    if let Some(edge) = self.lowest_owner(e.corners) {
+                        piece(Item::Edge(edge), &e.p, (e.p[0] + e.p[1]) * 0.5);
                     }
                 }
             }
@@ -1669,7 +1711,7 @@ pub(crate) mod tests {
     impl Scene3 {
         pub(in crate::selection) fn new(model: Model) -> Scene3 {
             let display = DisplayMesh::from_model(&model);
-            let index = Index::new(&model, &display);
+            let index = Index::new(&model, &display, &BTreeSet::new());
             Scene3 { model, display, index }
         }
         pub(in crate::selection) fn picker(&self) -> Picker<'_> {
@@ -1778,7 +1820,7 @@ pub(crate) mod tests {
             edge_lengths: Vec::new(),
         }];
         let model = Model::default();
-        let index = Index::new(&model, &display);
+        let index = Index::new(&model, &display, &BTreeSet::new());
         let p = Picker { display: &display, names: &names, model: &model, index: &index, elements: false, geometry: true, curves: true };
         let mut cam = Camera::default();
         cam.set_view(StandardView::Top);
