@@ -124,6 +124,7 @@ impl ModelApp {
             usage: _,
             consent_asked: _,
             ask_workspace_mode: _,
+            workspace_mode_chosen: _,
             updates: _,
             reload: _,
             setup: _,
