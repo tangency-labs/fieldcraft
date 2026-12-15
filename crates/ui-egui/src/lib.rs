@@ -48,6 +48,7 @@ pub mod form;
 pub mod frame;
 pub mod framing;
 pub mod gpu;
+pub mod host_commands;
 pub mod i18n;
 pub mod icons;
 pub mod inbox;
@@ -801,8 +802,10 @@ pub struct ModelApp {
     /// where each workspace shows its own tabs. The host's, for this session.
     pub(crate) together: Vec<Workspace>,
     /// The host's runs of FieldCraft's commands whose reply comes later (a job).
-    #[cfg(not(target_arch = "wasm32"))]
-    host_runs: Vec<crate::docked::HostRun>,
+    host_runs: Vec<crate::host_commands::HostRun>,
+    /// A host runs FieldCraft's commands (feature `commands`): docked on the desktop, or in a
+    /// host's page, whose app sets it.
+    pub host_commands: bool,
     /// The host's design file this model's geometry was opened from.
     #[cfg(not(target_arch = "wasm32"))]
     host_design: Option<String>,
@@ -1009,8 +1012,8 @@ impl ModelApp {
             #[cfg(not(target_arch = "wasm32"))]
             host_save: None,
             together: Vec::new(),
-            #[cfg(not(target_arch = "wasm32"))]
             host_runs: Vec::new(),
+            host_commands: false,
             #[cfg(not(target_arch = "wasm32"))]
             host_design: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -3597,6 +3600,8 @@ impl ModelApp {
             self.take_host_design(ctx);
             self.take_host_view(ctx);
             self.answer_host_saves(ctx);
+        }
+        if self.docked || self.host_commands {
             self.publish_catalogue(ctx);
             self.run_host_commands(ctx);
         }

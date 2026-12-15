@@ -120,6 +120,8 @@ pub fn start() {
                     let deploy = crate::deploy::Watch::start();
                     // In a host's frame: the docking's port and token, asked of the host.
                     let dock = crate::dock::start(cc.egui_ctx.clone());
+                    // Docked in a host's page, the host runs FieldCraft's commands.
+                    app.host_commands = dock.is_some();
                     Ok(Box::new(Shell { app, inbox, store, autosaver, autosaved_at: 0.0, storage_error: false, sent_at: 0.0, usage, deploy, dock }))
                 }),
             )
@@ -312,6 +314,9 @@ impl eframe::App for Shell {
         self.open_arrived();
         self.app.logic(ctx);
         self.autosave(ctx);
+        if let Some(dock) = &self.dock {
+            dock.pump();
+        }
         self.close_if_asked();
         if let Some(recorder) = &self.usage
             && self.app.now - self.sent_at >= crate::usage::INTERVAL
