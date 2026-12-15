@@ -178,17 +178,14 @@ fn any() -> Filter {
     Filter::cased("Models, designs, meshes and results", &exts)
 }
 
-// Linux file choosers may match extension globs case-sensitively (for example, part.StP).
-#[cfg(target_os = "linux")]
-fn all_files() -> Filter {
-    Filter::new("All files", &["*"])
+/// "All files", on Linux only: its file choosers may match extension globs case-sensitively
+/// (for example, part.StP).
+fn all_files() -> Option<Filter> {
+    cfg!(target_os = "linux").then(|| Filter::new("All files", &["*"]))
 }
 
 pub(crate) fn deck_filters() -> Vec<Filter> {
-    let mut out = vec![deck()];
-    #[cfg(target_os = "linux")]
-    out.push(all_files());
-    out
+    std::iter::once(deck()).chain(all_files()).collect()
 }
 
 /// The Open picker's filters: everything FieldCraft opens, then each type.
@@ -198,8 +195,7 @@ pub fn open_filters() -> Vec<Filter> {
     out.push(triangles());
     out.push(orphan());
     out.push(external_results());
-    #[cfg(target_os = "linux")]
-    out.push(all_files());
+    out.extend(all_files());
     out
 }
 
@@ -211,8 +207,7 @@ fn filters(kind: Kind) -> Vec<Filter> {
             let mut out = vec![geometry()];
             out.extend(per_format());
             out.push(any());
-            #[cfg(target_os = "linux")]
-            out.push(all_files());
+            out.extend(all_files());
             out
         }
         Kind::Mesh => vec![triangles(), any()],
@@ -278,6 +273,7 @@ pub const BACKGROUND: &[&str] = &[
     "mesh.hex.blocks",
     "mesh.hex.octree",
     "mesh.hex.project",
+    "mesh.hex.extrude",
     "mesh.node.relax",
     "mesh.plan.apply",
     "mesh.cells",
@@ -411,9 +407,14 @@ pub struct Prefs {
     /// Where History docks.
     #[serde(deserialize_with = "known_or_default")]
     pub history_dock: crate::shell::HistoryDock,
+    /// History open as the dock's second lane.
+    pub history_open: bool,
     /// Where the results legend sits.
     #[serde(deserialize_with = "known_or_default")]
     pub legend_anchor: crate::shell::LegendAnchor,
+    /// The workspace mode; `None` until the first start asks.
+    #[serde(deserialize_with = "known_or_default")]
+    pub workspace_mode: Option<crate::shell::WorkspaceMode>,
     /// The title bar shows the Donate and the Discord pills ([`crate::links`]).
     pub show_donate_button: bool,
     pub show_discord_button: bool,
@@ -567,7 +568,9 @@ impl Default for Prefs {
             browser_eye_left: false,
             status_bar: false,
             history_dock: crate::shell::HistoryDock::default(),
+            history_open: false,
             legend_anchor: crate::shell::LegendAnchor::default(),
+            workspace_mode: None,
             show_donate_button: true,
             show_discord_button: true,
             color_vision: appearance.color_vision,
@@ -749,54 +752,16 @@ impl Loading {
     }
 }
 
-/// What the status bar says when job `command` finished: its `done` text with the time it took,
-/// and for a mesher the elements made, their worst quality and, for the octree mesher, how deep
-/// it refined and for which wall (lengths in `units`, the reply's).
+/// What the status bar says when job `command` finished: the sentence its reply makes
+/// ([`crate::reply::known`]: a mesher's elements and their worst quality, a file written) with
+/// the time it took, in the reply's units.
 fn finished(command: &str, done: &str, took: &str, reply: &Value, units: &fieldcraft_model::DisplaySystem) -> String {
-    let r = &reply["result"];
-    let bodies = || r["bodies"].as_array().into_iter().flatten();
-    // The element kind: the reply's, else the one its bodies share.
-    let kind = r["kind"].as_str().or_else(|| {
-        let mut kinds = bodies().filter_map(|b| b["kind"].as_str());
-        let first = kinds.next()?;
-        kinds.all(|k| k == first).then_some(first)
-    });
-    match (r["elements"].as_u64(), kind) {
-        (Some(n), Some(kind)) if BACKGROUND.contains(&command) => {
-            let least = |f: &dyn Fn(&Value) -> Option<f64>| bodies().filter_map(f).reduce(f64::min);
-            let mut q = match (least(&|b| b["quality"]["mesh"]["min_dihedral"].as_f64()), least(&|b| b["quality"]["min_scaled_jacobian"].as_f64())) {
-                (Some(d), _) => format!(", smallest dihedral angle {d:.1}°"),
-                (None, Some(j)) => format!(", smallest scaled Jacobian {}", fieldcraft_model::units::format_number(sig3(j))),
-                _ => String::new(),
-            };
-            let levels = bodies().filter_map(|b| b["grid"]["levels"].as_u64()).max();
-            if let Some(levels) = levels {
-                let wall = least(&|b| b["grid"]["thinnest_wall"].as_f64())
-                    .map(|w| {
-                        format!(
-                            " (thinnest wall {} {})",
-                            fieldcraft_model::units::format_number(sig3(w)),
-                            units.symbol(fieldcraft_model::units::Quantity::Length)
-                        )
-                    })
-                    .unwrap_or_default();
-                q.push_str(&format!(", {levels} octree levels{wall}"));
-            }
-            let n = fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
-            format!("{done}: {n} {kind}{q} in {took} — Mesh › Quality checks them")
-        }
-        _ if command == "edit.journal.step" || (is_long(command) && !opens(command)) => format!("{done} in {took}"),
-        _ => done.to_string(),
+    let line = (BACKGROUND.contains(&command) && !opens(command)).then(|| crate::reply::known(command, &reply["result"], units)).flatten();
+    match line {
+        Some(line) => format!("{line} in {took}"),
+        None if command == "edit.journal.step" || (is_long(command) && !opens(command)) => format!("{done} in {took}"),
+        None => done.to_string(),
     }
-}
-
-/// `v` to three significant digits.
-fn sig3(v: f64) -> f64 {
-    if v == 0.0 || !v.is_finite() {
-        return v;
-    }
-    let scale = 10f64.powi(2 - v.abs().log10().floor() as i32);
-    (v * scale).round() / scale
 }
 
 /// What the window says while a sample opens, and once it has.
@@ -862,9 +827,10 @@ pub enum Prompt {
     Recover,
     /// The samples to open (`file.sample`).
     Samples,
-    /// A mesher's form would replace the mesh of bodies that have one: Replace runs it, Cancel
-    /// leaves the form open.
-    ReplaceMesh(fieldcraft_engine::Replacement),
+    /// A mesher's form, or a command that cuts the design again, would replace the mesh of bodies
+    /// that have one: Replace runs the command held (`None`: the open form), Cancel leaves the
+    /// form open or runs nothing.
+    ReplaceMesh(fieldcraft_engine::Replacement, Option<(String, Value)>),
     /// A design (its path) has none of the bodies the model's mesh and sets are on: start a new
     /// model with it, or keep the model. The opened session waits in [`ModelApp::held`].
     Design(String),
@@ -904,18 +870,130 @@ pub enum Answer {
 }
 
 /// The file name a model is saved under by default.
-/// The document's name: its file's, else the sample it was opened as ("Cantilever (sample)").
+/// The document's name: its file's, else the sample it was opened as ("Cantilever (sample)"),
+/// else the design it was made from.
 fn model_name(session: &Session) -> String {
-    match session.path.as_deref().and_then(|p| Path::new(p).file_stem()).and_then(|s| s.to_str()) {
-        Some(stem) => stem.to_string(),
-        None => session.sample.map_or_else(|| "Untitled".to_string(), |label| format!("{label} (sample)")),
-    }
+    let stem = |p: &str| Path::new(p).file_stem().and_then(|s| s.to_str()).map(str::to_string);
+    session
+        .path
+        .as_deref()
+        .and_then(stem)
+        .or_else(|| session.sample.map(|label| format!("{label} (sample)")))
+        .or_else(|| session.sources.design.as_ref().and_then(|d| stem(d.path())))
+        .unwrap_or_else(|| "Untitled".to_string())
 }
 
 /// `path` as a model's file: as it is when it names a model (a `.fieldcraft` file keeps its name), else with
 /// [`MODEL_EXTENSION`] added (some pickers leave it off).
 fn model_path(path: String) -> String {
     if is_model_path(Path::new(&path)) { path } else { format!("{path}.{MODEL_EXTENSION}") }
+}
+
+/// What a command that cuts the design again would take away, asked as a mesher asks before it
+/// replaces a mesh: the meshes of the bodies Partition may cut (those it lists, a body earlier
+/// partitions cut standing for its cells, or every body), of the cells suppressing a partition
+/// (or its datum) merges back, and of the bodies unsuppressing one cuts again. `None` when
+/// `command` is none of these, changes nothing, or no such body has a mesh.
+fn recut_replacement(session: &Session, command: &str, params: &Value) -> Option<fieldcraft_engine::Replacement> {
+    use fieldcraft_model::{BodyMesh, ElementKind};
+    let model = &session.model;
+    let design = session.design.as_deref()?;
+    let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+    let suppress = params.get("suppressed").and_then(Value::as_bool).unwrap_or(true);
+    // The bodies a partition listing `listed` may cut (every body when it lists none).
+    let cut_by = |listed: &[String], body: &str| {
+        listed.is_empty() || listed.iter().any(|b| body == b || body.strip_prefix(b.as_str()).is_some_and(|rest| rest.starts_with('/')))
+    };
+    // The cells partition `p` made, which merge back when it stops cutting.
+    let cells_of = |p: &str, body: &str| {
+        design
+            .cuts
+            .iter()
+            .filter(|c| c.name == p)
+            .flat_map(|c| &c.split)
+            .any(|x| body.strip_prefix(x.as_str()).is_some_and(|rest| rest.starts_with('/')))
+    };
+    let partitions = model.partitions();
+    let by_datum = || partitions.iter().filter(|p| p.datum == name && !p.suppressed);
+    // Which bodies lose their meshes, and what the question says of one and of several.
+    let (lost, one, many): (Box<dyn Fn(&str) -> bool + '_>, String, String) = match command {
+        "geometry.partition" => {
+            let listed: Vec<String> = params
+                .get("bodies")
+                .and_then(Value::as_array)
+                .map(|b| b.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            (Box::new(move |b| cut_by(&listed, b)), "partitioning cuts it into cells".into(), "partitioning cuts them into cells".into())
+        }
+        "geometry.partition.suppress" => {
+            let p = partitions.iter().find(|p| p.name == name)?;
+            if p.suppressed == suppress || model.datum_suppressed(&p.datum) {
+                return None;
+            }
+            if suppress {
+                let p = p.name.clone();
+                (
+                    Box::new(move |b| cells_of(&p, b)),
+                    format!("suppressing {name} merges it back into its body"),
+                    format!("suppressing {name} merges them back into their bodies"),
+                )
+            } else {
+                let listed = p.bodies.clone();
+                (Box::new(move |b| cut_by(&listed, b)), format!("{name} cuts it into cells again"), format!("{name} cuts them into cells again"))
+            }
+        }
+        "geometry.datum.suppress" => {
+            if model.datum_suppressed(name) == suppress || by_datum().next().is_none() {
+                return None;
+            }
+            if suppress {
+                let names: Vec<String> = by_datum().map(|p| p.name.clone()).collect();
+                (
+                    Box::new(move |b| names.iter().any(|p| cells_of(p, b))),
+                    format!("suppressing {name} merges it back into its body"),
+                    format!("suppressing {name} merges them back into their bodies"),
+                )
+            } else {
+                let lists: Vec<Vec<String>> = by_datum().map(|p| p.bodies.clone()).collect();
+                (
+                    Box::new(move |b| lists.iter().any(|l| cut_by(l, b))),
+                    format!("{name} cuts it into cells again"),
+                    format!("{name} cuts them into cells again"),
+                )
+            }
+        }
+        _ => return None,
+    };
+    let (mut meshed, mut removed) = (Vec::new(), BodyMesh::default());
+    for body in design.bodies.iter().map(|b| b.name.as_str()).filter(|b| lost(b)) {
+        let mesh = model.body_mesh(body);
+        let mut counts: std::collections::BTreeMap<ElementKind, usize> = std::collections::BTreeMap::new();
+        for e in mesh.elements.iter().filter_map(|l| model.element(*l)) {
+            *counts.entry(e.kind).or_default() += 1;
+        }
+        if counts.is_empty() {
+            continue;
+        }
+        let kinds: Vec<String> = counts.iter().map(|(k, n)| format!("{} {}", fieldcraft_engine::thousands(*n), k.name())).collect();
+        meshed.push(format!("{body} ({})", kinds.join(", ")));
+        removed.elements.extend(mesh.elements);
+        removed.nodes.extend(mesh.nodes);
+    }
+    let question = match meshed.as_slice() {
+        [] => return None,
+        [body] => format!("{body} has a mesh; {one} to mesh again. Replace it?"),
+        bodies => format!("{} have meshes; {many} to mesh again. Replace them?", bodies.join(", ")),
+    };
+    let mut warnings = Vec::new();
+    let stale = model.sets_using(&removed);
+    if !stale.is_empty() {
+        warnings.push(format!("Sets that list its nodes or elements by label ({}) will name labels of the old mesh.", stale.join(", ")));
+    }
+    let results: Vec<&str> = session.solved_steps().collect();
+    if !results.is_empty() {
+        warnings.push(format!("The results of {} will be cleared.", results.join(", ")));
+    }
+    Some(fieldcraft_engine::Replacement { question, warnings })
 }
 
 /// `path` with `ext` added when it has no extension of that name (some pickers leave it off).
@@ -1181,21 +1259,60 @@ impl ModelApp {
     /// command succeeds and shows the error when it fails.
     /// A mesher that would replace a body's mesh asks first ([`Prompt::ReplaceMesh`]).
     pub fn submit_dialog(&mut self) {
+        if let Some(why) = self.run_waits() {
+            if let Some(d) = self.dialog.as_mut() {
+                d.attempted = true;
+                d.error = Some(why);
+            }
+            return;
+        }
         if let Some(edit_index) = self.dialog.as_ref().and_then(|d| d.edit_index) {
             self.submit_journal_edit(edit_index);
             return;
         }
-        let Ok((command, mut params)) = self.dialog_params() else { return };
+        let Ok((command, mut params)) = self.form_command() else { return };
         if command == "deck.read" && self.has_unsaved_work() {
             self.freeze_deck_units(command, &mut params);
             self.prompt = Some(Prompt::Unsaved(Replace::Deck(params)));
             return;
         }
-        if let Some(r) = fieldcraft_engine::replacement(&self.session, command, &params) {
-            self.prompt = Some(Prompt::ReplaceMesh(r));
+        if let Some(r) = self.replacement(command, &params) {
+            self.prompt = Some(Prompt::ReplaceMesh(r, None));
             return;
         }
         self.submit_now();
+    }
+
+    /// Why the open form's Run is greyed (`None`: it can run): as the form was last drawn with
+    /// its parameters, else (they changed since, from the control channel) what the Hex form's
+    /// detection says of them.
+    pub fn run_waits(&mut self) -> Option<String> {
+        let d = self.dialog.as_ref()?;
+        if let Some((text, why)) = &d.drawn
+            && *text == d.text
+        {
+            return why.clone();
+        }
+        let params = serde_json::from_str::<Value>(&d.text).ok()?;
+        let detected = self.hex_detect()?;
+        let (words, seeded, size) = (self.face_words(), self.seeded_edges(), crate::mesher_form::size_line(self).each);
+        crate::mesher_form::hex_card(Some(&detected), params.as_object()?, self.session.units(), &words, &seeded, size.as_deref())
+            .waits
+            .map(str::to_string)
+    }
+
+    /// What `command` would take away of the model's meshes, to ask before it runs.
+    fn replacement(&self, command: &str, params: &Value) -> Option<fieldcraft_engine::Replacement> {
+        recut_replacement(&self.session, command, params).or_else(|| fieldcraft_engine::replacement(&self.session, command, params))
+    }
+
+    /// Run `command` from a menu, asking first when it would replace a mesh ([`Prompt::ReplaceMesh`]).
+    pub fn run_or_ask(&mut self, command: &str, params: Value) -> Result<Value, String> {
+        if let Some(r) = self.replacement(command, &params) {
+            self.prompt = Some(Prompt::ReplaceMesh(r, Some((command.to_string(), params))));
+            return Ok(Value::Null);
+        }
+        self.run(command, params)
     }
 
     pub(crate) fn check_journal_edit_fresh(&mut self, index: usize) -> Result<(), String> {
@@ -1251,14 +1368,18 @@ impl ModelApp {
         }
     }
 
-    /// Answer [`Prompt::ReplaceMesh`]: run the form (replacing the mesh), or leave it open.
+    /// Answer [`Prompt::ReplaceMesh`]: run the form or the command held (replacing the mesh), or
+    /// leave the form open.
     pub fn answer_replace_mesh(&mut self, replace: bool) {
-        if !matches!(self.prompt, Some(Prompt::ReplaceMesh(_))) {
-            return;
-        }
-        self.prompt = None;
-        if replace {
-            self.submit_now();
+        let Some(Prompt::ReplaceMesh(_, then)) = self.prompt.take_if(|p| matches!(p, Prompt::ReplaceMesh(..))) else { return };
+        match (replace, then) {
+            (false, _) => {}
+            (true, None) => self.submit_now(),
+            (true, Some((command, params))) => {
+                if let Err(e) = self.run(&command, params) {
+                    self.set_status(e, true);
+                }
+            }
         }
     }
 
@@ -1269,7 +1390,7 @@ impl ModelApp {
             let _ = self.run_dialog();
             return;
         }
-        let Ok((command, params)) = self.dialog_params() else { return };
+        let Ok((command, params)) = self.form_command() else { return };
         self.submit_background(command, params);
     }
 
@@ -1296,11 +1417,25 @@ impl ModelApp {
             }
             _ => (label.clone(), format!("{label} done")),
         };
-        let opening = self.dialog.as_ref().map(|d| d.opening);
+        // The form's own command, which may differ from the one it runs (`ModelApp::routed`).
+        let form = self.dialog.as_ref().map(|d| (d.command, d.opening));
         if self.begin_job(command, params, title, done, path)
             && let Some(l) = self.loading.as_mut()
         {
-            l.form = opening.map(|o| (command, o));
+            l.form = form;
+        }
+    }
+
+    /// Run the last mesher again as it ran (the Activity card's Remesh), in the background when
+    /// its form runs it there.
+    pub(crate) fn remesh(&mut self) -> Result<(), String> {
+        let (command, params) = self.session.last_mesher().ok_or_else(|| "no mesher has run yet".to_string())?;
+        let spec = fieldcraft_engine::find_command(&command).ok_or_else(|| format!("unknown command `{command}`"))?;
+        if BACKGROUND.contains(&spec.id) {
+            self.submit_background(spec.id, params);
+            Ok(())
+        } else {
+            self.run(spec.id, params).map(|_| ())
         }
     }
 
@@ -1443,10 +1578,15 @@ impl ModelApp {
         let title = if spec.id.starts_with("solve.") { "Solving".to_string() } else { label.clone() };
         let steps = self.session.model.steps().len();
         let sample = || params.get("name").and_then(Value::as_str).and_then(fieldcraft_engine::sample::find);
+        // A file opens as a dropped one does ("Opened plate.sc").
+        let file = kind_of_command(spec.id).zip(params.get("path").and_then(Value::as_str)).map(|(kind, path)| {
+            let (doing, done) = verbs(kind);
+            (format!("{doing} {}", file_name(path)), format!("{done} {}", file_name(path)))
+        });
         let (title, done) = match spec.id {
             "file.sample" if let Some(sample) = sample() => sample_job(sample),
             "solve.run" => (title, format!("Solved {steps} step{}", if steps == 1 { "" } else { "s" })),
-            _ => (title, format!("{label} done")),
+            _ => file.unwrap_or_else(|| (title, format!("{label} done"))),
         };
         if !self.begin_job(spec.id, params, title, done, None) {
             return Err(self.busy().map_or_else(|| "busy".to_string(), |b| format!("{b}: wait for it or cancel it")));
@@ -1510,7 +1650,8 @@ impl ModelApp {
                     self.form_done();
                 }
                 let done = reply.get("path").and_then(Value::as_str).map_or(l.done, |p| format!("Wrote {}", file_name(p)));
-                self.set_status(done, false);
+                self.set_status(done.clone(), false);
+                self.record(l.command, crate::command_label(l.command), done, crate::components::Tone::Ok, crate::study::Follow::Nothing);
             }
             Some(Ok((reply, Product::Session(session, prebuilt)))) => {
                 let opened = Opened { command: l.command, session, prebuilt, reply, done: l.done, recent: l.recent, form: l.form };
@@ -1529,13 +1670,19 @@ impl ModelApp {
                 }
             }
             Some(Err(e)) => {
+                let e = self.in_words(&e);
                 let what = l.recent.as_deref().map_or_else(|| l.title.clone(), file_name);
                 self.set_status(format!("{what}: {e}"), true);
+                self.record(l.command, crate::command_label(l.command), e.clone(), crate::components::Tone::Error, crate::study::Follow::Nothing);
                 if let Some(d) = self.dialog.as_mut().filter(|d| l.form == Some((d.command, d.opening))) {
                     d.error = Some(e);
                 }
             }
-            None => self.set_status(format!("{}: stopped unexpectedly", l.title), true),
+            None => {
+                let line = format!("{}: stopped unexpectedly", l.title);
+                self.set_status(line.clone(), true);
+                self.record(l.command, crate::command_label(l.command), line, crate::components::Tone::Error, crate::study::Follow::Nothing);
+            }
         }
         self.open_queued();
         self.loading.is_some()
@@ -1559,6 +1706,7 @@ impl ModelApp {
         // The window's preferences outlive a background job that started before a change.
         session.default_units = self.session.default_units.clone();
         session.spacemouse = self.session.spacemouse;
+        let result = self.result_on_show();
         let old = std::mem::replace(&mut self.session, session);
         off_thread("fieldcraft drop".into(), move || drop(old));
         self.model_changed();
@@ -1573,6 +1721,13 @@ impl ModelApp {
         }
         let warnings: Vec<&str> = o.reply.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
         let mut done = o.done;
+        // An opened design says what it holds, then what of the model no longer resolves.
+        if o.command == "geometry.open"
+            && let Some(held) = crate::message::opened(&o.reply)
+        {
+            let stale = o.reply.get("stale").map(stale_note).unwrap_or_default();
+            done = format!("{done}: {held}{stale}");
+        }
         if o.command == "deck.read" {
             self.imported_document = Some(self.session.opened());
             done = format!("Read Abaqus Deck: {} unread keywords (details in the panel)", o.reply["unknown_count"]);
@@ -1588,11 +1743,18 @@ impl ModelApp {
         if o.command == "file.sample" && !self.session.model.steps().is_empty() {
             done.push_str(" — Solve shows its results");
         }
-        if warnings.is_empty() {
-            self.set_status(done, false);
-        } else {
-            self.set_status(format!("{done} — {}", warnings.join("; ")), true);
+        let tone = crate::message::tone(o.command, &o.reply);
+        if !warnings.is_empty() {
+            done = format!("{done} — {}", warnings.join("; "));
         }
+        let done = self.in_words(&done);
+        if tone == crate::components::Tone::Warning {
+            self.set_warning(done.clone());
+        } else {
+            self.set_status(done.clone(), false);
+        }
+        self.open_solved(o.command, result);
+        self.record(o.command, crate::command_label(o.command), done, tone, crate::study::Follow::Stage);
     }
 
     /// Answer [`Prompt::Design`]: a new model with the design (opened again, in the background),
@@ -1602,11 +1764,7 @@ impl ModelApp {
         self.prompt = None;
         let Some(opened) = self.held.take() else { return };
         match answer {
-            DesignAnswer::Keep => {
-                let stale = opened.reply.get("stale").map(stale_note).unwrap_or_default();
-                let done = format!("{}{stale}", opened.done);
-                self.take_opened(Opened { done, ..opened });
-            }
+            DesignAnswer::Keep => self.take_opened(opened),
             DesignAnswer::New => {
                 let name = file_name(&path);
                 self.begin_job(
@@ -1911,7 +2069,8 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
     let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
     // A fluid run is never the centred toast: its summary strip shows while the Results card does not show its monitor.
     let monitored = crate::monitor::active(app);
-    let card_open = app.panels.as_ref().is_some_and(|p| p.is_open(crate::panels::PANEL_RESULTS));
+    let card_open =
+        app.panels.as_ref().is_some_and(|p| p.is_open(crate::panels::PANEL_STUDY)) && crate::study::shown_tab(app) == crate::study::Tab::Results;
     let summary = crate::monitor::strip_shown(monitored, card_open).then(|| fluid_summary(app)).flatten();
     if let Some(line) = &summary {
         let k = solidcraft_theme::Tokens::get();
@@ -1982,7 +2141,7 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
     }
     // However the Replace mesh prompt closed (its buttons, the control channel), its next
     // opening starts at the top.
-    if !matches!(app.prompt, Some(Prompt::ReplaceMesh(_))) {
+    if !matches!(app.prompt, Some(Prompt::ReplaceMesh(..))) {
         ctx.data_mut(|d| d.remove::<bool>(egui::Id::unique("fc_replace_mesh_scroll")));
     }
     match app.prompt.clone() {
@@ -2039,7 +2198,7 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
                 None => {}
             }
         }
-        Some(Prompt::ReplaceMesh(r)) => {
+        Some(Prompt::ReplaceMesh(r, _)) => {
             // Each time the prompt opens its text starts at the top, whatever an earlier one was
             // scrolled to.
             let scroll = egui::Id::unique("fc_replace_mesh_scroll");
@@ -2963,7 +3122,7 @@ pub(crate) mod tests {
             output.textures_delta.clear();
         }
         assert!(!app.start_shown());
-        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::Results);
+        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::View);
         assert!(app.layout.contains_key("context:results"));
         assert!(app.session.model.elements().is_empty());
         assert!(app.has_unsaved_work());
@@ -3091,7 +3250,7 @@ pub(crate) mod tests {
         app.wait_loaded();
         assert_eq!(app.session.model, before);
         assert_eq!(app.session.journal, journal);
-        assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("label-based set `selection`")));
+        assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("label-based set selection")));
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
     }
@@ -3297,17 +3456,25 @@ pub(crate) mod tests {
              "grid": {"levels": 4, "thinnest_wall": 2.0}}]}});
         assert_eq!(
             finished("mesh.hex.octree", "Octree Hex Mesh done", "1 min 10 s", &octree, &units),
-            "Octree Hex Mesh done: 154,710 hex8, smallest scaled Jacobian 0.381, 4 octree levels (thinnest wall 2 mm) in 1 min 10 s — Mesh › Quality checks them"
+            "154,710 hex8 elements, min scaled Jacobian 0.38, 4 octree levels (thinnest wall 2 mm) in 1 min 10 s"
         );
         let tet =
             serde_json::json!({"ok": true, "result": {"elements": 3125, "kind": "tet4", "bodies": [{"quality": {"mesh": {"min_dihedral": 36.54}}}]}});
         assert_eq!(
             finished("mesh.tet.generate", "Tet Mesh done", "2.2 s", &tet, &units),
-            "Tet Mesh done: 3,125 tet4, smallest dihedral angle 36.5° in 2.2 s — Mesh › Quality checks them"
+            "3,125 tet4 elements, smallest dihedral angle 36.5° in 2.2 s"
+        );
+        // The Hex form's Extrude to a surface runs as `mesh.hex.extrude`, and says what it made too.
+        let extruded = serde_json::json!({"ok": true, "result": {"body": "Post", "layers": 12, "kind": "hex8", "elements": 480,
+            "quality": {"min_scaled_jacobian": 0.912, "mean_scaled_jacobian": 0.97}}});
+        assert_eq!(
+            finished("mesh.hex.extrude", "Extrude to Surface done", "0.4 s", &extruded, &units),
+            "480 hex8 elements, min scaled Jacobian 0.91 in 0.4 s"
         );
     }
 
-    /// A file opened from its form reads as a dropped one does: "Opened plate.solidcraft" (A4-6).
+    /// A file opened from its form reads as a dropped one does, with what it holds: "Opened
+    /// plate.solidcraft: 1 body" (A4-6).
     #[test]
     fn a_file_opened_from_its_form_says_which() {
         let dir = temp("form-open");
@@ -3316,7 +3483,7 @@ pub(crate) mod tests {
         let mut app = ModelApp::new(Session::default());
         app.submit_background("geometry.open", serde_json::json!({"path": path}));
         app.wait_loaded();
-        assert_eq!(app.status.as_ref().map(|s| s.text.as_str()), Some("Opened plate.solidcraft"));
+        assert_eq!(app.status.as_ref().map(|s| s.text.as_str()), Some("Opened plate.solidcraft: 1 body"));
         assert_eq!(app.recent.paths, vec![path.clone()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3327,7 +3494,7 @@ pub(crate) mod tests {
     fn a_save_and_a_deck_say_what_they_wrote() {
         let dir = temp("sentences");
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let status = |app: &ModelApp| app.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
         let model = dir.join("beam.fieldcraft").to_string_lossy().to_string();
         app.run("file.save_as", serde_json::json!({"path": model})).unwrap();
@@ -3352,8 +3519,20 @@ pub(crate) mod tests {
         app.start_job("geometry.open", serde_json::json!({"path": path, "model": "new"})).unwrap();
         app.wait_loaded();
         assert!(app.session.design.is_some() && app.session.model.elements().is_empty());
-        assert_eq!(app.ui.workspace, Workspace::Prepare);
+        assert_eq!(app.ui.workspace, Workspace::Mesh);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A solve run as a background job from the Model workspace opens Results, Study on its Results tab.
+    #[test]
+    fn a_background_solve_opens_results() {
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        app.ui.select_workspace(Workspace::Model);
+        app.start_job("solve.run", serde_json::json!({})).unwrap();
+        app.wait_loaded();
+        assert_eq!((app.ui.workspace, crate::study::shown_tab(&app)), (Workspace::Results, crate::study::Tab::Results));
     }
 
     #[test]
@@ -3428,7 +3607,7 @@ pub(crate) mod tests {
         let dir = temp("decks");
         let target = dir.join("cantilever").to_string_lossy().to_string();
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let t = target.clone();
         app.services.pick_save = Some(Box::new(move |name: &str, f: &[Filter]| {
             assert_eq!((name, f.first().map(|f| f.extensions.iter().map(String::as_str).collect::<Vec<_>>())), ("Untitled.inp", Some(vec!["inp"])));
@@ -3528,7 +3707,7 @@ pub(crate) mod tests {
         app.wait_loaded();
         assert!(app.status.as_ref().is_some_and(|s| s.text.starts_with("Solved 2 steps in ")), "{:?}", app.status);
         app.logic(&egui::Context::default());
-        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::Results);
+        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::View);
         assert!(app.plot().is_some());
         // Over unsaved changes, opening a sample asks first.
         app.run("mesh.node.add", serde_json::json!({"label": 900000, "xyz": [0, 0, 0]})).unwrap();
@@ -3624,10 +3803,10 @@ pub(crate) mod tests {
         assert_eq!(app.busy(), Some("Generate Tet Mesh"), "meshing runs off the window thread");
         app.wait_loaded();
         assert!(app.dialog.is_none(), "the form closes when it succeeded: {:?}", app.status);
-        // The status sums up the mesh made: elements, worst angle, time, where to check it.
+        // The status leads with the mesh made: elements, worst angle, time.
         let status = app.status.clone().unwrap();
         assert!(
-            !status.error && status.text.starts_with("Generate Tet Mesh done: ") && status.text.contains(" tet4, smallest dihedral angle "),
+            !status.error && status.text.contains(" tet4 elements, smallest dihedral angle ") && status.text.contains("° in "),
             "{}",
             status.text
         );
@@ -3638,7 +3817,7 @@ pub(crate) mod tests {
         // Meshing the meshed body again asks first (#267); Cancel keeps the form and the mesh.
         app.start("mesh.tet.generate").unwrap();
         app.submit_dialog();
-        let Some(Prompt::ReplaceMesh(r)) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
+        let Some(Prompt::ReplaceMesh(r, _)) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
         let tets = counts.first().map_or(0, |c| c.1);
         assert!(r.question.starts_with("Body1 already has a mesh (") && r.question.ends_with(" tet4). Replace it?"), "{r:?}");
         assert!(tets > 999 && r.question.contains(','), "thousands are separated: {r:?}");

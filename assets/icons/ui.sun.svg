@@ -1,8 +1,15 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>ui.sun</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M8 12 C8 9.791 9.791 8 12 8 C14.209 8 16 9.791 16 12 C16 14.209 14.209 16 12 16 C9.791 16 8 14.209 8 12 Z" fill="#f0b44a" stroke="#f0b44a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M12 2.5 L12 4.5 M12 19.5 L12 21.5 M2.5 12 L4.5 12 M19.5 12 L21.5 12 M5.3 5.3 L6.7 6.7 M17.3 17.3 L18.7 18.7 M5.3 18.7 L6.7 17.3 M17.3 6.7 L18.7 5.3" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <circle cx="32.005" cy="31.982" r="11" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M49.005 31.982 L57.005 31.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M44.025 44.002 L49.685 49.662" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 48.982 L32.005 56.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M19.985 44.002 L14.325 49.662" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M15.005 31.982 L7.005 31.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M19.985 19.962 L14.325 14.302" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 14.982 L32.005 6.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M44.025 19.962 L49.685 14.302" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

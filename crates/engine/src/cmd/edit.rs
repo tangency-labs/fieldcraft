@@ -303,10 +303,10 @@ pub(crate) fn prepare_from_start_session(s: &Session, undo_budget: Option<usize>
         && s.sources.design.is_none()
         && s.design.is_some()
         && !s.journal.iter().any(|(c, _)| c == "geometry.open")
-        && let Some(recipe) = crate::sample::SAMPLES.iter().find(|x| x.label == label).and_then(|x| x.design)
+        && let Some(sample) = crate::sample::SAMPLES.iter().find(|x| x.label == label)
+        && let Some(design) = sample.open_design()?
     {
-        let bytes = fieldcraft_geometry::script_design(recipe)?;
-        work.design = Some(Arc::new(fieldcraft_geometry::open_design(&bytes)?));
+        work.design = Some(Arc::new(design));
     }
     Ok(work)
 }
@@ -460,7 +460,12 @@ fn same_design(a: &Option<Arc<fieldcraft_geometry::Design>>, b: &Option<Arc<fiel
     match (a.as_deref(), b.as_deref()) {
         (None, None) => Ok(true),
         (Some(a), Some(b)) => {
-            if a.name != b.name || a.errors != b.errors || a.cuts != b.cuts || a.defeat_report() != b.defeat_report() {
+            if a.name != b.name
+                || a.errors != b.errors
+                || a.cuts != b.cuts
+                || a.defeat_report() != b.defeat_report()
+                || a.midsurfaces() != b.midsurfaces()
+            {
                 return Ok(false);
             }
             if !same_shapes(&a.bodies, &b.bodies)? {

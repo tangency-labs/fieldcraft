@@ -132,15 +132,36 @@ pub struct Extruded {
     pub gate: GateReport,
 }
 
-/// Extrude the section `spec` up to its target surface. See the module docs.
-pub fn extrude_to_surface(spec: &ExtrudeSpec, geometry: &dyn Geometry) -> Result<Extruded> {
-    let n_src = spec.nodes.len();
-    check(spec)?;
-    let tol = spec.tolerance;
-    let ex = Extrusion { g: geometry, targets: spec.targets, tol };
-    let boundary = section_boundary(spec.quads)?;
+/// Where an extrusion's straight paths end and how its layers divide them ([`extrude_plan`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtrudePlan {
+    /// Per section node, where its straight path meets the target.
+    pub ends: Vec<P>,
+    /// The layer parameters along every path, `0 = t_0 < … < t_n = 1`.
+    pub fractions: Vec<f64>,
+}
 
-    // Path directions.
+/// The paths and layers [`extrude_to_surface`] would stack `spec` along, without making the
+/// hexahedra: each node's straight path up to the target and the layer parameters, within the
+/// element limit. With `sides`, the extrusion then moves its boundary nodes onto them.
+pub fn extrude_plan(spec: &ExtrudeSpec, geometry: &dyn Geometry) -> Result<ExtrudePlan> {
+    check(spec)?;
+    let ex = Extrusion { g: geometry, targets: spec.targets, tol: spec.tolerance };
+    let paths = paths(spec, &ex)?;
+    Ok(ExtrudePlan { ends: paths.straight, fractions: paths.ts })
+}
+
+/// Each section node's path direction and straight end, the layers and their parameters.
+struct Paths {
+    dirs: Vec<P>,
+    straight: Vec<P>,
+    n: usize,
+    ts: Vec<f64>,
+}
+
+/// The paths of `spec` (checked) and their layers, within the element limit.
+fn paths(spec: &ExtrudeSpec, ex: &Extrusion) -> Result<Paths> {
+    let n_src = spec.nodes.len();
     let dirs: Vec<P> = match spec.path {
         ExtrudePath::Direction(d) => {
             let d = unit(d).ok_or_else(|| Error::Invalid("the direction has no length".into()))?;
@@ -148,6 +169,43 @@ pub fn extrude_to_surface(spec: &ExtrudeSpec, geometry: &dyn Geometry) -> Result
         }
         ExtrudePath::Normal => ex.normals(spec)?,
     };
+    let mut straight = Vec::with_capacity(n_src);
+    for (i, (&s, &d)) in spec.nodes.iter().zip(&dirs).enumerate() {
+        let (e, _) = ex.hit(s, d, true).ok_or_else(|| {
+            Error::failed(crate::message![
+                format!("the path of section node {i} from "),
+                crate::message::point(s),
+                " along ",
+                format!("({:.4}, {:.4}, {:.4})", d[0], d[1], d[2]),
+                " does not reach the target surface"
+            ])
+        })?;
+        straight.push(e);
+    }
+    let mean_length = spec.nodes.iter().zip(&straight).map(|(s, e)| dist(*s, *e)).sum::<f64>() / n_src as f64;
+    let n = match spec.layers {
+        ExtrudeLayers::Count(n) => n,
+        ExtrudeLayers::Size(h) => ((mean_length / h).round() as usize).max(1),
+    };
+    if n == 0 || n > MAX_LAYERS {
+        return Err(Error::Invalid(format!("{n} layers; an extrusion has 1 to {MAX_LAYERS}")));
+    }
+    let count = spec.quads.len().saturating_mul(n);
+    if count > spec.max_elements {
+        return Err(Error::Limit(format!("the extrusion would have {count} hexahedra; the limit is {}", spec.max_elements)));
+    }
+    Ok(Paths { dirs, straight, n, ts: parameters(n, spec.bias) })
+}
+
+/// Extrude the section `spec` up to its target surface. See the module docs.
+pub fn extrude_to_surface(spec: &ExtrudeSpec, geometry: &dyn Geometry) -> Result<Extruded> {
+    let n_src = spec.nodes.len();
+    check(spec)?;
+    let tol = spec.tolerance;
+    let ex = Extrusion { g: geometry, targets: spec.targets, tol };
+    let boundary = section_boundary(spec.quads)?;
+    let Paths { dirs, straight, n, ts } = paths(spec, &ex)?;
+    let count = spec.quads.len().saturating_mul(n);
 
     // Each side node's side faces.
     let mut side_faces: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -166,20 +224,7 @@ pub fn extrude_to_surface(spec: &ExtrudeSpec, geometry: &dyn Geometry) -> Result
         }
     }
 
-    // Straight ends, and the boundary's ends on the sides.
-    let mut straight = Vec::with_capacity(n_src);
-    for (i, (&s, &d)) in spec.nodes.iter().zip(&dirs).enumerate() {
-        let (e, _) = ex.hit(s, d, true).ok_or_else(|| {
-            Error::failed(crate::message![
-                format!("the path of section node {i} from "),
-                crate::message::point(s),
-                " along ",
-                format!("({:.4}, {:.4}, {:.4})", d[0], d[1], d[2]),
-                " does not reach the target surface"
-            ])
-        })?;
-        straight.push(e);
-    }
+    // The boundary's ends on the sides.
     let mut ends: BTreeMap<u32, P> = BTreeMap::new();
     for (&v, faces) in &side_faces {
         let e = at(&straight, v)?;
@@ -189,21 +234,6 @@ pub fn extrude_to_surface(spec: &ExtrudeSpec, geometry: &dyn Geometry) -> Result
                 .ok_or_else(|| Error::failed(crate::message!["the side faces and the target surface do not meet near ", crate::message::point(e)]))?,
         );
     }
-
-    // Layer parameters.
-    let mean_length = spec.nodes.iter().zip(&straight).map(|(s, e)| dist(*s, *e)).sum::<f64>() / n_src as f64;
-    let n = match spec.layers {
-        ExtrudeLayers::Count(n) => n,
-        ExtrudeLayers::Size(h) => ((mean_length / h).round() as usize).max(1),
-    };
-    if n == 0 || n > MAX_LAYERS {
-        return Err(Error::Invalid(format!("{n} layers; an extrusion has 1 to {MAX_LAYERS}")));
-    }
-    let count = spec.quads.len().saturating_mul(n);
-    if count > spec.max_elements {
-        return Err(Error::Limit(format!("the extrusion would have {count} hexahedra; the limit is {}", spec.max_elements)));
-    }
-    let ts = parameters(n, spec.bias);
 
     // Interior correction weights, in the plane across the mean direction.
     let correct = !side_faces.is_empty();

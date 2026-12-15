@@ -123,6 +123,22 @@ impl Model {
         Ok(())
     }
 
+    /// The model's element size (`mesh.size.global`): the size a mesher starts from when its own
+    /// `size` is not given, refined by seeds and size controls; `None` when not set.
+    pub fn global_size(&self) -> Option<f64> {
+        self.global_size
+    }
+
+    /// Set the model's element size (positive and finite), or clear it with `None`.
+    pub fn set_global_size(&mut self, size: Option<f64>) -> Result<()> {
+        if let Some(s) = size {
+            positive("size", s)?;
+            check_coordinates(&[s])?;
+        }
+        self.global_size = size;
+        Ok(())
+    }
+
     /// The size a control on the whole body `body` sets (the smallest, when several do).
     pub fn body_size(&self, body: &str) -> Option<f64> {
         self.size_controls.values().filter(|c| c.bodies().any(|b| b == body)).map(|c| c.size).reduce(f64::min)

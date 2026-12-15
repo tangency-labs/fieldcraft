@@ -1,6 +1,8 @@
-//! Size controls: `mesh.size.set` asks for elements of a size on faces or bodies, in a box or in
-//! a sphere; `mesh.size.growth` sets how fast the size grows away from them; `mesh.size.clear`
-//! removes controls and `mesh.size.list` lists them with what each covers in the open design.
+//! Size controls: `mesh.size.global` sets the model's element size, the one every mesher starts
+//! from when its own `size` is not given; `mesh.size.set` asks for elements of a size on faces or
+//! bodies, in a box or in a sphere; `mesh.size.growth` sets how fast the size grows away from
+//! them; `mesh.size.clear` removes controls and `mesh.size.list` lists them with what each covers
+//! in the open design.
 //! Controls live in the model (`fieldcraft_model::sizes`), are saved with it, and every mesher
 //! reads them through [`Sizing`]: the tetrahedral mesher bakes them into its graded size field,
 //! the structured hex meshers and the octree take the exact graded field
@@ -25,6 +27,26 @@ const MAX_NAMES: usize = 10_000;
 /// The chordal tolerance of the tessellation a face control is resolved on, relative to the
 /// body's diagonal (as the meshers' default).
 const FACE_TOLERANCE: f64 = 1e-3; // unit-factors: relative to the body's diagonal
+
+pub const SIZE_GLOBAL: CommandSpec = CommandSpec {
+    id: "mesh.size.global",
+    label: "Global Size",
+    params: r#"{"size": 5 (a length)} — the model's element size: every mesher (mesh.tet.generate, mesh.hex.*, mesh.hex.octree, mesh.shell, mesh.cells, mesh.planar) meshes at it when its own `size` is not given, refined by edge seeds and local sizes (mesh.size.set). A mesher's `size` still wins for its run. Saved with the model; mesh.size.global.clear removes it"#,
+    form: Some(super::forms::SIZE_GLOBAL),
+    kind: CommandKind::Model,
+    requires: &[],
+    run: size_global,
+};
+
+pub const SIZE_GLOBAL_CLEAR: CommandSpec = CommandSpec {
+    id: "mesh.size.global.clear",
+    label: "Clear Global Size",
+    params: "{} — removes the model's element size: a mesher run without `size` takes its own default again",
+    form: Some(&[]),
+    kind: CommandKind::Model,
+    requires: &[Requirement::GlobalSize],
+    run: size_global_clear,
+};
 
 pub const SIZE_SET: CommandSpec = CommandSpec {
     id: "mesh.size.set",
@@ -116,6 +138,18 @@ fn size_set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(report(s, &name, &control))
 }
 
+fn size_global(s: &mut Session, p: &Value) -> Result<Value> {
+    let size: f64 = opt(p, "size")?.ok_or_else(|| EngineError::Params("`size` is required: the model's element size".into()))?;
+    s.model.set_global_size(Some(size))?;
+    Ok(json!({"size": size}))
+}
+
+fn size_global_clear(s: &mut Session, _: &Value) -> Result<Value> {
+    // Its requirement has refused a model without one.
+    s.model.set_global_size(None)?;
+    Ok(json!({"cleared": true}))
+}
+
 fn size_growth(s: &mut Session, p: &Value) -> Result<Value> {
     let rate: Option<f64> = opt(p, "rate")?;
     s.model.set_size_growth(rate)?;
@@ -150,7 +184,7 @@ fn size_clear(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn size_list(s: &mut Session, _: &Value) -> Result<Value> {
     let controls: serde_json::Map<String, Value> = s.model.size_controls().iter().map(|(n, c)| (n.clone(), report(s, n, c))).collect();
-    Ok(json!({"controls": controls, "growth": s.model.size_growth()}))
+    Ok(json!({"controls": controls, "growth": s.model.size_growth(), "global": s.model.global_size()}))
 }
 
 /// A control's report: its definition and, for faces and bodies, the names each covers in the
@@ -176,6 +210,65 @@ fn covered(design: &Design, r: &GeometryRef) -> Result<Vec<String>> {
 
 fn selects(r: &GeometryRef, body: &str, face: &str) -> bool {
     GeometryRef::new(body.to_string(), Entity::Face(face.to_string())).is_ok_and(|g| r.selects(&g))
+}
+
+/// A mesher's parameters `p` with the model's global size as their `size` when they give none:
+/// the size it meshes at, refined by seeds and size controls as a given size is. A `size` given
+/// wins; with neither, `p` is as given and the mesher takes its own default.
+pub(crate) fn sized(s: &Session, p: &Value) -> Value {
+    let mut out = p.clone();
+    if p.get("size").is_none_or(Value::is_null)
+        && let (Some(global), Some(o)) = (s.model.global_size(), out.as_object_mut())
+    {
+        o.insert("size".into(), json!(global));
+    }
+    out
+}
+
+/// A mesher's element size relative to the bounding-box diagonal of what it meshes, when neither
+/// its `size` nor the global size is given: about 25 elements across the part.
+pub(crate) const DEFAULT_RELATIVE_SIZE: f64 = 1.0 / 25.0;
+
+/// The diagonal of the joint bounding box of `shapes`, in the geometry's units; an error when
+/// they have no extent.
+pub(crate) fn joint_diagonal<'a>(shapes: impl IntoIterator<Item = &'a Shape>) -> Result<f64> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for shape in shapes {
+        let m = shape.measure()?;
+        for k in 0..3 {
+            lo[k] = lo[k].min(m.bbox_min[k]);
+            hi[k] = hi[k].max(m.bbox_max[k]);
+        }
+    }
+    let diagonal = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
+    if diagonal > 0.0 && diagonal.is_finite() { Ok(diagonal) } else { Err(EngineError::Params("the bodies have no extent".into())) }
+}
+
+/// The element size, in SI, mesher `command` with parameters `p` meshes its bodies at (`body` or
+/// `bodies`, else every body of the open design) when neither its `size` nor the global size is
+/// given: the smallest and largest over the bodies. The structured hex meshers and the shell
+/// mesher take [`DEFAULT_RELATIVE_SIZE`] of the bodies' joint diagonal (one size for the run); the
+/// octree takes it of each body's diagonal; the tetrahedral mesher's base size is the diagonal
+/// (each body's, the joint one for several) over [`fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS`],
+/// refined below it at curves and thin walls. An unknown body, or a command with no automatic size, is an error.
+pub fn automatic_size(s: &Session, command: &str, p: &Value) -> Result<(f64, f64)> {
+    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+    let names = super::hex::targets(s, p)?;
+    let shapes = names.iter().map(|n| design.body(n).ok_or_else(|| super::hex::no_body(s, n))).collect::<Result<Vec<&Shape>>>()?;
+    let each = || shapes.iter().map(|b| Ok(b.size()?)).collect::<Result<Vec<f64>>>();
+    let sizes: Vec<f64> = match command {
+        "mesh.hex.generate" | "mesh.hex.sweep" | "mesh.hex.mapped" | "mesh.shell" => {
+            vec![DEFAULT_RELATIVE_SIZE * joint_diagonal(shapes.iter().copied())?]
+        }
+        "mesh.hex.octree" => each()?.into_iter().map(|d| DEFAULT_RELATIVE_SIZE * d).collect(),
+        "mesh.tet.generate" if shapes.len() > 1 => vec![joint_diagonal(shapes.iter().copied())? / fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS],
+        "mesh.tet.generate" => each()?.into_iter().map(|d| d / fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS).collect(),
+        other => return Err(EngineError::Params(format!("`{other}` has no automatic size"))),
+    };
+    let lo = sizes.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = sizes.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let si = crate::units::geometry_length;
+    if lo > 0.0 && hi.is_finite() { Ok((si(lo), si(hi))) } else { Err(EngineError::Params("the bodies have no extent".into())) }
 }
 
 /// The model's size controls resolved on the open design, as the meshers take them.
@@ -369,6 +462,32 @@ pub(crate) mod tests {
         assert_eq!(s.model.size_growth(), fieldcraft_model::sizes::DEFAULT_GROWTH);
     }
 
+    /// The global size is set in the display units and stored in SI, listed, saved, undone and
+    /// cleared; clearing needs one.
+    #[test]
+    fn the_global_size_is_set_listed_saved_and_cleared() {
+        let (mut s, dir) = plate();
+        assert!(s.execute("mesh.size.global.clear", &json!({})).is_err(), "nothing to clear");
+        let r = s.execute("mesh.size.global", &json!({"size": 5})).unwrap();
+        assert_eq!(r["size"], 5.0, "{r}");
+        let mm = s.model.global_size().map(crate::units::to_geometry_length);
+        assert!(mm.is_some_and(|g| (g - 5.0).abs() < 1e-9), "{mm:?}");
+        assert_eq!(s.execute("mesh.size.list", &json!({})).unwrap()["global"], 5.0);
+        let file = dir.join("global.fieldcraft");
+        s.execute("file.save", &json!({"path": file.to_str().unwrap()})).unwrap();
+        let mut back = Session::default();
+        back.execute("file.open", &json!({"path": file.to_str().unwrap()})).unwrap();
+        assert_eq!(back.model.global_size(), s.model.global_size());
+        s.execute("mesh.size.global.clear", &json!({})).unwrap();
+        assert_eq!(s.model.global_size(), None);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.model.global_size(), back.model.global_size());
+        for p in [json!({}), json!({"size": 0}), json!({"size": -2}), json!({"size": 1e300}), json!({"size": "big"}), json!({"size": 5, "x": 1})] {
+            assert!(s.execute("mesh.size.global", &p).is_err(), "{p}");
+        }
+        assert_eq!(s.model.global_size(), back.model.global_size(), "a refusal leaves it");
+    }
+
     #[test]
     fn hostile_params_never_panic() {
         let (mut s, _) = plate();
@@ -398,6 +517,44 @@ pub(crate) mod tests {
         }
         assert!(s.execute("mesh.size.clear", &json!({"names": []})).is_err());
         assert!(s.model.size_controls().is_empty());
+    }
+
+    /// A mesher run with no `size` meshes at the global size, and one given wins; a shell mesh
+    /// with neither meshes at the automatic size, 1/25 of the body's diagonal.
+    #[test]
+    fn meshers_take_the_global_size_when_no_size_is_given() {
+        let (mut s, _) = plate();
+        s.execute("mesh.size.global", &json!({"size": 2.5})).unwrap();
+        s.execute("mesh.hex.generate", &json!({"body": "Body1"})).unwrap();
+        let at_global = s.model.elements().len();
+        s.execute("mesh.hex.generate", &json!({"body": "Body1", "size": 2.5})).unwrap();
+        assert_eq!(s.model.elements().len(), at_global, "the global size is the size");
+        s.execute("mesh.hex.generate", &json!({"body": "Body1", "size": 5})).unwrap();
+        assert!(s.model.elements().len() < at_global, "a size given wins");
+        s.execute("mesh.size.global.clear", &json!({})).unwrap();
+        let automatic = s.execute("mesh.shell", &json!({"body": "Body1"})).unwrap()["elements"].as_u64().unwrap();
+        let (lo, hi) = automatic_size(&s, "mesh.shell", &json!({"body": "Body1"})).unwrap();
+        assert_eq!(lo, hi);
+        let given = crate::units::to_geometry_length(lo);
+        let at_size = s.execute("mesh.shell", &json!({"body": "Body1", "size": given})).unwrap()["elements"].as_u64().unwrap();
+        assert_eq!(automatic, at_size, "the automatic size is the size");
+    }
+
+    /// The tet mesher's automatic size, shown before it runs, is the base size it meshes at:
+    /// a box's diagonal over [`fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS`].
+    #[test]
+    fn the_tet_automatic_size_is_its_base_size() {
+        let (_dir, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"length": 30, "width": 20, "height": 10, "corner": [0, 0, 0], "body_name": "Box"}},
+        ]));
+        let (lo, hi) = automatic_size(&s, "mesh.tet.generate", &json!({})).unwrap();
+        assert_eq!(lo, hi);
+        let want = (30.0f64 * 30.0 + 20.0 * 20.0 + 10.0 * 10.0).sqrt() / fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS;
+        assert!((crate::units::to_geometry_length(lo) - want).abs() < 1e-9 * want, "{lo}");
+        let r = s.execute("mesh.tet.generate", &json!({"body": "Box"})).unwrap();
+        let meshed = r["bodies"][0]["size"].as_f64().unwrap();
+        assert!((meshed - want).abs() < 1e-9 * want, "{r}");
+        assert!(automatic_size(&s, "mesh.node.move", &json!({})).is_err());
     }
 
     /// A size-3 box in a size-6 mesh makes the tetrahedra inside it those of a size-3 mesh; a

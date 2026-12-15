@@ -17,16 +17,22 @@
 //! dimensional geometries*, Proc. 7th International Meshing Roundtable, 1998). Which intervals a
 //! region fills is decided by the inside test at its centre ([`super::geom::Inside`]).
 //!
-//! **Blocks.** Regions no structured scheme fits are cut into blocks that fit
-//! ([`super::decompose`]: holes apart, O-grids, cuts from concave corners and fillets), and the
-//! arrangement is laid out again with the cuts, so they are curves like the others.
+//! **Blocks.** The filled regions are cut by the quad mesher's block rules
+//! ([`crate::shell::blocks`]: a hole split, a frame round a round hole, an O-grid's cuts, a
+//! right-angled region's lattice), a round at a time, and the arrangement is laid out again with
+//! the cuts, so they are curves with counts like the others (virtual geometry before interval
+//! assignment: Sheffer, Blacker, Bercovier, *Virtual topology operators for meshing*,
+//! International Journal of Computational Geometry and Applications 10(3):309–331, 2000; Tam and
+//! Armstrong 1991; Whiteley et al. 1996). A cut may not end inside a curve whose seed has a bias.
 //!
 //! **Meshing.** Interval assignment ([`super::interval`]) gives every curve its count so that
-//! every region's scheme fits ([`super::section`]: four-sided regions mapped with opposite sides
-//! equal, three-sided ones the triangle primitive, rings and disks O-grids, the rest even loops
-//! for the free all-quad mesher); each level interval gets its own layer count. Each region's quads are
-//! stacked through its intervals; shared curves and levels share nodes, so the hexahedra
-//! conform. Nodes of curves on analytic walls are projected onto them; in a revolution, the
+//! every region's scheme fits (four-sided regions with opposite sides equal, three-sided ones the
+//! triangle primitive, rings and disks for O-grids, the rest even loops; every curve even for an
+//! all-quadrilateral section); each level interval gets its own layer count. Each region is meshed
+//! by the shell mesher on its curves, held with their nodes and geometry
+//! ([`super::section::shell_section`]: its planner maps, submaps, rings and butterflies where it
+//! can and paves the rest; a region it makes one grid counts as structured). Each region's quads are stacked
+//! through its intervals; shared curves and levels share nodes, so the hexahedra conform. Nodes of curves on analytic walls are projected onto them; in a revolution, the
 //! rotated nodes then lie exactly on every surface of revolution.
 
 use std::collections::HashMap;
@@ -34,20 +40,19 @@ use std::f64::consts::{PI, TAU};
 
 use super::arrangement::{self, Arrangement, Q};
 use super::brep::{Brep, Face};
-use super::decompose;
 use super::geom::{Inside, Surface, add, dist, scale, unit};
 use super::interval::Intervals;
-use super::region::{self, Scheme};
+use super::region;
 use super::section;
 use super::{Ctx, Raw};
 use crate::message;
 use crate::message::Message;
 use crate::predicates::Sign;
 use crate::seeds::EdgeSeed;
-use crate::size::{SizeField, divide_polyline, edge_divisions};
+use crate::size::{divide_polyline, edge_divisions};
 use crate::vec3::{P, cross, dot, norm, sub};
 use crate::{Error, Result};
-use fieldcraft_model::SeedConstraint;
+use fieldcraft_model::{ElementKind, SeedConstraint};
 
 /// The fractions of a step tried in turn.
 const SHRINKS: [f64; 6] = [0.5, 0.25, 0.1, 0.03, 0.01, 1e-3]; // unit-factors: fractions of a step
@@ -159,6 +164,12 @@ fn parallel(a: P, b: P) -> bool {
     norm(cross(a, b)) <= ANGLE_TOL
 }
 
+/// Whether unit normal `n` points along unit direction `d`: a face across the sweep that faces
+/// its far end (an extrusion's target level).
+pub(crate) fn faces_along(n: P, d: P) -> bool {
+    parallel(n, d) && dot(n, d) > 0.0
+}
+
 fn perpendicular_to(a: P, b: P) -> bool {
     dot(a, b).abs() <= ANGLE_TOL
 }
@@ -229,7 +240,8 @@ fn role(brep: &Brep, face: &Face, frame: &Frame, tol: f64) -> std::result::Resul
 /// a full turn, bounded by two rims (circles about the axis) and crossed by no edge, such as a
 /// tube's planar end when the kernel gives it as one annulus without a seam (#895). With no edge
 /// across the sweep to project, its outline is its meridian between the rims, a straight segment
-/// for a plane across the axis or a coaxial cylinder or cone. A band of a curved meridian
+/// for a plane across the axis or a coaxial cylinder or cone, or from the axis to the one rim of
+/// a disk across it. A band of a curved meridian
 /// (sphere, torus) needs its seam, and one without is refused saying so.
 fn band_meridian(brep: &Brep, face: &Face, frame: &Frame) -> Result<Vec<Q>> {
     let straight = face.plane.is_some() || matches!(face.surface, Some(Surface::Cylinder { .. } | Surface::Cone { .. }));
@@ -240,8 +252,10 @@ fn band_meridian(brep: &Brep, face: &Face, frame: &Frame) -> Result<Vec<Q>> {
         .filter_map(|&(e, _)| brep.edges.get(e))
         .map(|edge| frame.coords(brep.point(edge.first())).0)
         .collect();
-    match rims.as_slice() {
-        &[a, b] if straight => Ok(vec![a, b]),
+    match *rims.as_slice() {
+        [a, b] if straight => Ok(vec![a, b]),
+        // A disk across the axis: its radius from the axis to its rim.
+        [a] if face.plane.is_some() => Ok(vec![[a[0], 0.0], a]),
         _ => Err(Error::Unsupported(format!(
             "face {} goes all round the axis with {} rims and no seam; a revolution needs a seam on it, or a meridian it can draw (a plane, cylinder or cone between two rims)",
             face.id,
@@ -354,26 +368,39 @@ fn classify(ctx: &Ctx, frame: &Frame, tol: f64, heights: &mut Vec<f64>) -> Resul
     for f in &brep.faces {
         roles.push(role(brep, f, frame, tol).map_err(Error::Unsupported)?);
     }
-    if frame.periodic() {
-        // A revolved region touching the axis would collapse its elements there.
-        if let Some(p) = brep.surface.points().iter().find(|&&p| frame.coords(p).0[1] <= tol) {
-            return Err(Error::Measured(
-                crate::Kind::Unsupported,
-                crate::message![
-                    "the body reaches the axis of revolution (at ",
-                    crate::message::point(*p),
-                    "); revolved hexahedra would collapse there"
-                ],
-            ));
-        }
+    // A revolved region touching the axis closes its elements there into wedges (pyramids and
+    // tetrahedra from a section's triangles); hex20 cannot, having no 15-node wedge.
+    if frame.periodic()
+        && ctx.opts.quadratic
+        && let Some(p) = brep.surface.points().iter().find(|&&p| frame.coords(p).0[1] <= tol)
+    {
+        return Err(Error::Measured(
+            crate::Kind::Unsupported,
+            crate::message![
+                "the body reaches the axis of revolution (at ",
+                crate::message::point(*p),
+                "): its elements close there into wedges, and there is no 15-node wedge for order 2; mesh with order 1"
+            ],
+        ));
     }
     for (e, edge) in brep.edges.iter().enumerate() {
         let pts: Vec<(Q, f64)> = edge.points.iter().map(|&v| frame.coords(brep.point(v))).collect();
-        let Some(&(q0, h0)) = pts.first() else { continue };
-        let across = pts.iter().all(|&(q, h)| frame.span(q, frame.dh(h, h0)) <= tol);
+        let Some(&(q0, _)) = pts.first() else { continue };
+        // The sweep coordinate of the first point off a revolution's axis (on it, any angle is
+        // the point's).
+        let h0 = pts.iter().find(|&&(q, _)| frame.span(q, 1.0) > tol).or(pts.first()).map_or(0.0, |x| x.1);
+        let at = |h: f64| pts.iter().all(|&(q, hq)| frame.span(q, frame.dh(hq, h)) <= tol);
+        let across = at(h0);
         let along = pts.iter().all(|&(q, _)| dist([q[0], q[1], 0.0], [q0[0], q0[1], 0.0]) <= tol);
+        // An edge through a revolution's axis (a cap's diameter) lies in the half-planes at h0
+        // and h0 + π: across the sweep at both.
+        let opposite = if h0 > 0.0 { h0 - PI } else { h0 + PI };
+        let through =
+            frame.periodic() && pts.iter().all(|&(q, hq)| frame.span(q, frame.dh(hq, h0)) <= tol || frame.span(q, frame.dh(hq, opposite)) <= tol);
         if across {
             heights.push(h0);
+        } else if through {
+            heights.extend([h0, opposite]);
         } else if !along {
             let [f0, f1] = edge.faces.map(|f| brep.face_tag(f));
             return Err(Error::Unsupported(format!("edge {e} between faces {f0} and {f1} runs neither along nor across the sweep")));
@@ -394,18 +421,46 @@ impl Setup {
     pub(crate) fn level_count(&self) -> usize {
         self.levels.len()
     }
-}
 
-/// A size field on the cross-section plane at sweep coordinate `h`.
-pub(crate) struct PlaneField<'a> {
-    pub field: &'a dyn SizeField,
-    pub frame: Frame,
-    pub h: f64,
-}
+    /// How far the sweep reaches, from its lowest level to its highest (a length for an
+    /// extrusion, an angle for a revolution), and the tolerance within which two reaches are one.
+    pub(crate) fn reach(&self) -> (f64, f64) {
+        let reach = match (self.levels.first(), self.levels.last()) {
+            (Some(lo), Some(hi)) => hi - lo,
+            _ => 0.0,
+        };
+        (reach, self.h_tol)
+    }
 
-impl SizeField for PlaneField<'_> {
-    fn size(&self, p: [f64; 3]) -> f64 {
-        self.field.size(self.frame.point([p[0], p[1]], self.h))
+    /// What the frame uses on `brep` (the first body it was made for): the caps at its lowest
+    /// and highest levels, the direction and the length it spans, or the axis and whether the
+    /// body goes all the way round, and the levels.
+    pub(crate) fn found(&self, brep: &Brep) -> super::Found {
+        let roles = self.roles.first().map(Vec::as_slice).unwrap_or_default();
+        let caps: Vec<(f64, u32)> = brep
+            .faces
+            .iter()
+            .zip(roles)
+            .filter(|(_, r)| **r == Role::Cap)
+            .filter_map(|(f, _)| f.vertices.first().map(|&v| (self.frame.coords(brep.point(v)).1, f.id)))
+            .collect();
+        // The spans between the heights caps lie at: a prism's one, a stepped block's two; a
+        // revolution with no meridian faces goes round in one. Levels the B-rep's vertices add
+        // (a seam's, a face's split) divide no span.
+        let mut heights: Vec<f64> = caps.iter().map(|c| c.0).collect();
+        heights.sort_by(f64::total_cmp);
+        heights.dedup_by(|a, b| (*a - *b).abs() <= self.h_tol);
+        let spans = heights.len().saturating_sub(1).max(1);
+        let lo = caps.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+        let hi = caps.iter().map(|c| c.0).fold(f64::NEG_INFINITY, f64::max);
+        let at = |h: f64| caps.iter().filter(|c| (c.0 - h).abs() <= self.h_tol).map(|c| c.1).collect::<Vec<_>>();
+        let (sources, targets) =
+            if caps.is_empty() { (Vec::new(), Vec::new()) } else { (at(lo), if hi - lo > self.h_tol { at(hi) } else { Vec::new() }) };
+        let (direction, axis) = match self.frame {
+            Frame::Translate { d, .. } => (Some((d, if caps.is_empty() { 0.0 } else { hi - lo })), None),
+            Frame::Rotate { o, a, .. } => (None, Some((o, a, caps.is_empty()))),
+        };
+        super::Found { sources, targets, direction, axis, levels: spans, ..super::Found::default() }
     }
 }
 
@@ -450,13 +505,26 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
         let brep = body.brep;
         let roles = setup.roles.get(c).map(Vec::as_slice).unwrap_or(&[]);
         offsets.push(offset);
+        let first_polyline = polylines.len();
         let mut across = vec![false; brep.edges.len()];
         for (e, edge) in brep.edges.iter().enumerate() {
             let pts: Vec<(Q, f64)> = edge.points.iter().map(|&v| frame.coords(brep.point(v))).collect();
-            let Some(&(_, h0)) = pts.first() else { continue };
-            if !pts.iter().all(|&(q, h)| frame.span(q, frame.dh(h, h0)) <= tol) {
+            if pts.is_empty() {
                 continue;
             }
+            // The sweep coordinate of the first point off a revolution's axis (classify's).
+            let h0 = pts.iter().find(|&&(q, _)| frame.span(q, 1.0) > tol).or(pts.first()).map_or(0.0, |x| x.1);
+            let on = |h: f64| move |&(q, hq): &(Q, f64)| frame.span(q, frame.dh(hq, h)) <= tol;
+            let opposite = if h0 > 0.0 { h0 - PI } else { h0 + PI };
+            // Across the sweep at h0; or, through a revolution's axis, its half at h0 and its
+            // half at h0 + π (a cap's diameter: each side's faces lie above one half).
+            let halves: Vec<(Vec<(Q, f64)>, f64)> = if pts.iter().all(on(h0)) {
+                vec![(pts.clone(), h0)]
+            } else if frame.periodic() && pts.iter().all(|x| on(h0)(x) || on(opposite)(x)) {
+                vec![(pts.iter().copied().filter(on(h0)).collect(), h0), (pts.iter().copied().filter(on(opposite)).collect(), opposite)]
+            } else {
+                continue;
+            };
             if let Some(a) = across.get_mut(e) {
                 *a = true;
             }
@@ -467,13 +535,16 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
                 if roles.get(f) != Some(&Role::Wall) {
                     continue;
                 }
-                // The wall's triangle on the edge's first segment: is its third vertex above?
+                // The wall's triangle on the edge's first segment (in the half at h0): is its
+                // third vertex above? A face above one half of a diameter is below the other.
                 let above = brep.third_vertices(e, f).into_iter().any(|v| {
                     let (qc, hc) = frame.coords(brep.point(v));
                     frame.dh(hc, h0) > 0.0 && frame.span(qc, frame.dh(hc, h0)) > tol
                 });
-                if above {
-                    polylines.push((pts.iter().map(|x| x.0).collect(), offset + f));
+                for (k, (half, _)) in halves.iter().enumerate() {
+                    if above == (k == 0) && half.len() >= 2 {
+                        polylines.push((half.iter().map(|x| x.0).collect(), offset + f));
+                    }
                 }
             }
         }
@@ -484,6 +555,17 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
                 if roles.get(f) == Some(&Role::Wall) && !crossed {
                     polylines.push((band_meridian(brep, face, frame)?, offset + f));
                 }
+            }
+        }
+        // A revolution of a body reaching its axis: the axis between the outline's points on it
+        // bounds the section (the half-plane's edge, behind no wall).
+        if frame.periodic() {
+            let on_axis = polylines.iter().skip(first_polyline).flat_map(|(pts, _)| pts.iter()).filter(|q| q[1] <= tol).map(|q| q[0]);
+            let (lo, hi) = on_axis.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| (lo.min(z), hi.max(z)));
+            if hi - lo > tol {
+                let ends = [[lo, 0.0], [hi, 0.0]];
+                vertices.extend(ends);
+                polylines.push((ends.to_vec(), arrangement::CUT));
             }
         }
         // Curve ends: the B-rep vertices and the ends of open edges. A closed edge without a
@@ -509,49 +591,120 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
     let mut inside = Occupants::new(ctxs, tol);
     let mut arr = arrangement::build(&vertices, &polylines, tol, coincide)?;
     let (mut filled, mut used) = occupancy(&arr, frame, &intervals, &mut inside)?;
-    // Cut the filled regions into blocks the structured schemes fit, and lay the arrangement out
-    // again with the cuts.
+    // The filled regions cut into blocks by the quad mesher's block rules, a round at a time, the
+    // arrangement laid out again with the cuts, so they are curves with counts like the others.
     let h_ref = levels.first().copied().unwrap_or(0.0);
-    let plane = PlaneField { field: ctx.field, frame: *frame, h: h_ref };
-    let settings = decompose::Settings { field: &plane, tol, chord: ctx.opts.chordal_tolerance, opts: &ctx.opts.quad };
-    let locked = seeded_curves(ctxs, frame, h_ref, &intervals, setup.h_tol, &arr);
-    let cut_lines = decompose::cuts(&arr, &used, &locked, &settings)?;
-    if !cut_lines.is_empty() {
-        polylines.extend(cut_lines.into_iter().map(|c| (c, decompose::CUT)));
-        arr = arrangement::build(&vertices, &polylines, tol, coincide)?;
+    for round in 0..=section::BLOCK_ROUNDS {
+        let locked = biased_curves(ctxs, frame, h_ref, &intervals, setup.h_tol, &arr);
+        let cuts = section::block_cuts(&arr, &used, &locked, &|q| ctx.field.size(frame.point(q, h_ref)), tol)?;
+        if cuts.is_empty() {
+            break;
+        }
+        if round == section::BLOCK_ROUNDS {
+            return Err(Error::Failed("the cross-section's blocks did not settle".into()));
+        }
+        let before = polylines.len();
+        polylines.extend(cuts.into_iter().map(|c| (c, arrangement::CUT)));
+        let next = arrangement::build(&vertices, &polylines, tol, coincide)?;
+        // A cut that divides nothing leaves its region on both its sides: none is kept.
+        if slits(&next) > slits(&arr) {
+            polylines.truncate(before);
+            break;
+        }
+        arr = next;
         (filled, used) = occupancy(&arr, frame, &intervals, &mut inside)?;
     }
     Ok(Prepared { setup, arr, intervals, filled, used, offsets })
 }
 
-/// Mesh the prepared cross-section, with its curves `2^refine` times finer than the size asks;
-/// with the body (index into `ctxs`) of each hexahedron.
-pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Raw, Vec<u32>)> {
+/// The cross-section's quad mesh and the layers a prepared sweep stacks it in ([`layout`]),
+/// before any hexahedron is made.
+pub(crate) struct Layout {
+    /// The cross-section's nodes, and each region's quadrilaterals (indices into them).
+    nodes2: Vec<Q>,
+    region_quads: Vec<Vec<[u32; 4]>>,
+    /// Each region's triangles (a hex-dominant section's), stacked into wedges.
+    region_tris: Vec<Vec<[u32; 3]>>,
+    /// Per region, how the shell mesher meshed it.
+    plans: Vec<Option<section::RegionPlan>>,
+    /// The middles of the section's element edges along its curves, on them, with the curve.
+    mids: HashMap<(u32, u32), (Q, usize)>,
+    /// The layers of each level interval, and the first of them in `heights`.
+    layers: Vec<usize>,
+    first_layer: Vec<usize>,
+    /// The sweep coordinate of every layer boundary, the first level first.
+    heights: Vec<f64>,
+    /// The hexahedra the mesh has.
+    count: usize,
+    /// A right prism of planar faces: its section's quality carries through the layers.
+    planar_section: bool,
+    improvement: Option<Message>,
+}
+
+/// Lay out the prepared cross-section, with its curves `2^refine` times finer than the size
+/// asks: its quad mesh, each level interval's layers (an extrusion's held count and bias over
+/// them, [`super::HexHints`]), and the hexahedra they make, within the element limit.
+pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<Layout> {
     let ctx = ctxs.first().ok_or_else(|| Error::Failed("no body to sweep".into()))?;
     let Prepared { setup, arr, intervals, filled, used, .. } = prepared;
     let (frame, levels) = (&setup.frame, &setup.levels);
     let h_ref = levels.first().copied().unwrap_or(0.0);
     // Interval assignment over the curves of filled regions, and the layer counts.
     let mut ia = Intervals::default();
-    let plane_field = PlaneField { field: ctx.field, frame: *frame, h: h_ref };
     let curve3d = |c: usize| -> Vec<P> {
         arr.curves
             .get(c)
             .map(|cv| cv.points.iter().map(|&p| frame.point(arr.points.get(p).copied().unwrap_or([0.0; 2]), h_ref)).collect())
             .unwrap_or_default()
     };
+    // Where a curve's floor leaves its pieces under the collapse length, the size around it is
+    // its spacing growing by the model's growth (Persson 2006; Borouchaki, Hecht and Frey 1998),
+    // so no held edge is much shorter than its neighbours.
+    let mut bound: Vec<(P, f64)> = Vec::new();
+    let mut in_regions = std::collections::BTreeSet::new();
+    for (region, _) in arr.regions.iter().zip(used.iter()).filter(|(_, u)| **u) {
+        for &(c, _) in region.loops.iter().flatten() {
+            if !in_regions.insert(c) {
+                continue;
+            }
+            let poly = curve3d(c);
+            let floor = super::curve_floor(&poly, ctx.opts.chordal_tolerance);
+            let ideal = crate::size::ideal_divisions(ctx.field, &poly)?;
+            if ideal < crate::shell::COLLAPSE_BELOW * floor as f64 {
+                let len: f64 = poly.windows(2).map(|w| dist(w[0], w[1])).sum();
+                bound.extend(poly.iter().map(|&p| (p, len / floor as f64)));
+            }
+        }
+    }
+    let growth = fieldcraft_model::sizes::DEFAULT_GROWTH;
+    let graded = |p: P| bound.iter().fold(ctx.field.size(p), |h, &(x, s)| h.min(s + growth * dist(p, x)));
     let fine = f64::from(1u32 << refine.min(8));
     for c in 0..arr.curves.len() {
-        let (goal, min) = super::curve_goal(ctx.field, &curve3d(c), ctx.opts.chordal_tolerance)?;
+        let (goal, min) = super::curve_goal(&graded, &curve3d(c), ctx.opts.chordal_tolerance)?;
         ia.var(goal * fine, min);
     }
     let schemes = section::schemes(arr, used, &mut ia);
+    // All quadrilaterals for a hex-only mesh, and for hex20 (there is no 15-node wedge).
+    let all_quad = ctx.opts.elements == super::SweepElements::HexOnly || ctx.opts.quadratic;
+    if all_quad {
+        section::even_curves(arr, used, &mut ia);
+    }
     let seeds = Seeds::of(ctxs, frame, h_ref, intervals, setup.h_tol, &(0..arr.curves.len()).map(curve3d).collect::<Vec<_>>())?;
     for (c, seed) in seeds.curves.iter().enumerate() {
         if let Some((seed, _)) = seed {
             ia.seed(c, seed);
         }
     }
+    // A seed on an edge cut into several curves holds their sum: a variable of its own, seeded,
+    // equal to theirs together.
+    for (chain, seed) in &seeds.chains {
+        let v = ia.var(seed.count as f64, 1);
+        ia.seed(v, seed);
+        ia.equal.push((vec![v], chain.clone()));
+    }
+    // An exact seed sets the counts of the curves its regions tie to it, and of those opposite
+    // it in several pieces, not the size along them.
+    ia.hold_tied();
     let counts = ia.solve()?;
     // A biased seed's spacing carries across the cross-section's mapped regions to the opposite
     // curves without seeds of their own (#257).
@@ -596,6 +749,7 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
         }
         layers.push(n);
     }
+    let held = held_layers(ctx, frame, intervals, &seeds, &mut layers)?;
     // The cross-section's nodes (curve interiors projected onto analytic walls) and quadrilaterals.
     let place = |c: usize, n: usize| -> Result<Vec<Q>> {
         let wall = arr
@@ -615,20 +769,21 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
         };
         let pts3 = match spacing.get(c).copied().flatten() {
             Some((seed, rev)) => crate::seeds::place(&curve, &seed.fractions(n, rev))?,
-            None => divide_polyline(ctx.field, &curve, n)?,
+            None => divide_polyline(&graded, &curve, n)?,
         };
         Ok(pts3.iter().map(|p| frame.coords(wall.and_then(|s| s.project(*p)).unwrap_or(*p)).0).collect())
     };
-    let section::Section { nodes: mut nodes2, quads: region_quads, schemes } =
-        section::mesh(arr, used, schemes, &counts, &place, &plane_field, &ctx.opts.quad)?;
+    let section::Section { nodes: nodes2, quads: region_quads, tris: region_tris, plans, mids } =
+        section::shell_section(arr, used, &counts, &place, all_quad, &ctx.opts.quad)?;
     // Layer coordinates.
     let mut heights: Vec<f64> = Vec::new();
     let mut first_layer: Vec<usize> = Vec::with_capacity(intervals.len());
     for (k, &(lo, hi)) in intervals.iter().enumerate() {
         first_layer.push(heights.len());
         let n = layers.get(k).copied().unwrap_or(1);
-        let fractions = match seeds.layers.get(k).and_then(Option::as_ref) {
-            Some(l) if l.fractions.len() == n + 1 => l.fractions.clone(),
+        let given = held.get(k).cloned().flatten().or_else(|| seeds.layers.get(k).and_then(Option::as_ref).map(|l| l.fractions.clone()));
+        let fractions = match given {
+            Some(f) if f.len() == n + 1 => f,
             _ => (0..=n).map(|j| j as f64 / n as f64).collect(),
         };
         for f in fractions.iter().take(n) {
@@ -640,18 +795,18 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     {
         heights.push(hi);
     }
-    let total_layers = heights.len();
     // Element budget.
     let mut count = 0usize;
     for (r, quads) in region_quads.iter().enumerate() {
+        let elements = quads.len() + region_tris.get(r).map_or(0, Vec::len);
         for (k, f) in filled.get(r).map(Vec::as_slice).unwrap_or(&[]).iter().enumerate() {
             if f.is_some() {
-                count = count.saturating_add(quads.len().saturating_mul(layers.get(k).copied().unwrap_or(0)));
+                count = count.saturating_add(elements.saturating_mul(layers.get(k).copied().unwrap_or(0)));
             }
         }
     }
     if count > ctx.opts.max_elements {
-        return Err(Error::Limit(format!("the mesh would have {count} hexahedra; the limit is {}", ctx.opts.max_elements)));
+        return Err(Error::Limit(format!("the mesh would have {count} elements; the limit is {}", ctx.opts.max_elements)));
     }
     // The quad map of a right prism is independent of its height, so the section's validity and
     // corner quality carry through the layers. Leave coplanar seams to the face-tagged volume
@@ -664,12 +819,152 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
             let [a, b] = e.faces.map(|i| ctx.brep.faces[i].plane);
             matches!((a, b), (Some((_, n)), Some((_, m))) if !parallel(n, m))
         });
-    let improvement = if planar_section && ctx.opts.seeds.is_empty() { section::improve(&mut nodes2, &region_quads)? } else { None };
+    // The shell mesher smooths the section itself.
+    let improvement = None;
+    Ok(Layout { nodes2, region_quads, region_tris, plans, mids, layers, first_layer, heights, count, planar_section, improvement })
+}
+
+/// The layers an extrusion is held to ([`super::HexHints::layers`] and `bias`), or the segments
+/// a revolution is ([`super::HexHints::segments`]), as each level interval's node fractions, its
+/// entry of `layers` set to their count; none held, `None`s. The count and bias run over the
+/// whole sweep and are split at its levels.
+fn held_layers(ctx: &Ctx, frame: &Frame, intervals: &[(f64, f64)], seeds: &Seeds, layers: &mut [usize]) -> Result<Vec<Option<Vec<f64>>>> {
+    let mut held = vec![None; intervals.len()];
+    let hints = &ctx.opts.hints;
+    let (count, bias, what, unit) = match frame {
+        Frame::Translate { .. } => (hints.layers, hints.bias, "extrusion", "layers"),
+        Frame::Rotate { .. } => (hints.segments, None, "revolution", "segments"),
+    };
+    if count.is_none() && bias.is_none() {
+        return Ok(held);
+    }
+    // An exact seed along the sweep sets the layers; a held count that agrees with it adds
+    // nothing, one that does not is refused with both counts.
+    let seeded: usize = seeds.layers.iter().flatten().map(|l| l.fractions.len().saturating_sub(1)).sum();
+    if let Some(l) = seeds.layers.iter().flatten().find(|l| l.seed.constraint == SeedConstraint::Exact) {
+        return match (count, bias) {
+            (Some(n), None) if n == seeded => Ok(held),
+            (Some(n), None) => Err(Error::Invalid(format!(
+                "the {what} is held to {n} {unit} and the exact edge seed {} to {seeded}: give the {unit} by the seed or by a count, one of them",
+                l.seed.describe()
+            ))),
+            _ => Err(Error::Invalid(format!(
+                "the exact edge seed {} sets the {what}'s {unit} ({seeded}) and their spacing: give the bias on the seed, not on the {what}",
+                l.seed.describe()
+            ))),
+        };
+    }
+    let n = count.unwrap_or_else(|| layers.iter().sum());
+    if !(1..=super::MAX_LAYERS).contains(&n) {
+        return Err(Error::Invalid(format!("{n} {unit}; a {what} has 1 to {}", super::MAX_LAYERS)));
+    }
+    let bias = bias.unwrap_or(1.0);
+    if !(1.0 / super::MAX_BIAS..=super::MAX_BIAS).contains(&bias) {
+        return Err(Error::Invalid(format!("the bias must be from {} to {}", 1.0 / super::MAX_BIAS, super::MAX_BIAS)));
+    }
+    let (Some(&(lo, _)), Some(&(_, hi))) = (intervals.first(), intervals.last()) else { return Ok(held) };
+    let span = hi - lo;
+    let mut bounds: Vec<f64> = intervals.iter().map(|&(l, _)| (l - lo) / span).collect();
+    bounds.push(1.0);
+    let parts = split_over(&super::extrude_to::parameters(n, bias), &bounds).ok_or_else(|| {
+        Error::Invalid(format!("{n} {unit} cannot span the {what}'s {} levels: give at least {}", intervals.len(), intervals.len()))
+    })?;
+    // A segment of a revolution turns by at most a quarter turn ([`super::MAX_CURVE_TURN`]), or
+    // its hexahedra fold back on their neighbours.
+    if let Frame::Rotate { .. } = frame {
+        let turn = parts.iter().zip(intervals).flat_map(|(f, &(l, h))| f.windows(2).map(move |w| (w[1] - w[0]) * (h - l))).fold(0.0, f64::max);
+        if turn > super::MAX_CURVE_TURN {
+            let least = (span / super::MAX_CURVE_TURN).ceil() as usize;
+            return Err(Error::Invalid(format!(
+                "{n} segments turn by {:.1}° each, more than a quarter turn: give at least {least}",
+                turn.to_degrees()
+            )));
+        }
+    }
+    for ((slot, count), part) in held.iter_mut().zip(layers.iter_mut()).zip(parts) {
+        *count = part.len().saturating_sub(1).max(1);
+        *slot = Some(part);
+    }
+    Ok(held)
+}
+
+/// What an extrusion's preview shows ([`super::ExtrudeGrid`]): the quadrilaterals of the regions
+/// it fills from its first level, on that level, and its layer stations.
+pub(crate) fn grid(prepared: &Prepared, layout: &Layout) -> Result<super::ExtrudeGrid> {
+    let Frame::Translate { d, .. } = prepared.setup.frame else { return Err(Error::Unsupported("a revolution is no extrusion".into())) };
+    let (nodes, quads, triangles) = first_level(prepared, layout)?;
+    let base = layout.heights.first().copied().unwrap_or(0.0);
+    let stations = layout.heights.iter().map(|h| h - base).collect();
+    Ok(super::ExtrudeGrid { nodes, quads, triangles, direction: d, stations, hexes: layout.count })
+}
+
+/// What a revolution's preview shows ([`super::RevolveGrid`]): the quadrilaterals of the regions
+/// it fills from its first level, on that level, and its segments' angles.
+pub(crate) fn revolve_grid(prepared: &Prepared, layout: &Layout) -> Result<super::RevolveGrid> {
+    let Frame::Rotate { o, a, .. } = prepared.setup.frame else { return Err(Error::Unsupported("an extrusion is no revolution".into())) };
+    let (nodes, quads, triangles) = first_level(prepared, layout)?;
+    let base = layout.heights.first().copied().unwrap_or(0.0);
+    let angles = layout.heights.iter().map(|h| h - base).collect();
+    Ok(super::RevolveGrid { nodes, quads, triangles, axis: (o, a), angles, segments: layout.layers.iter().sum(), hexes: layout.count })
+}
+
+/// A layered mesh's first level: its nodes, quadrilaterals and triangles.
+type Level = (Vec<P>, Vec<[u32; 4]>, Vec<[u32; 3]>);
+
+/// The quadrilaterals and triangles of the regions a layered mesh fills from its first level, on
+/// that level.
+fn first_level(prepared: &Prepared, layout: &Layout) -> Result<Level> {
+    let frame = prepared.setup.frame;
+    let base = layout.heights.first().copied().unwrap_or(0.0);
+    let mut index: HashMap<u32, u32> = HashMap::new();
+    let (mut nodes, mut quads, mut triangles) = (Vec::new(), Vec::new(), Vec::new());
+    let mut id = |v: u32, nodes: &mut Vec<P>| -> Result<u32> {
+        if let Some(&i) = index.get(&v) {
+            return Ok(i);
+        }
+        let i = u32::try_from(nodes.len()).map_err(|_| Error::Limit("the grid has too many nodes".into()))?;
+        nodes.push(frame.point(layout.nodes2.get(v as usize).copied().unwrap_or([0.0; 2]), base));
+        index.insert(v, i);
+        Ok(i)
+    };
+    for (r, region) in layout.region_quads.iter().enumerate() {
+        if prepared.filled.get(r).and_then(|row| row.first()).copied().flatten().is_none() {
+            continue;
+        }
+        for q in region {
+            let [a, b, c, d] = *q;
+            quads.push([id(a, &mut nodes)?, id(b, &mut nodes)?, id(c, &mut nodes)?, id(d, &mut nodes)?]);
+        }
+        for t in layout.region_tris.get(r).map(Vec::as_slice).unwrap_or(&[]) {
+            let [a, b, c] = *t;
+            triangles.push([id(a, &mut nodes)?, id(b, &mut nodes)?, id(c, &mut nodes)?]);
+        }
+    }
+    Ok((nodes, quads, triangles))
+}
+
+/// Mesh the prepared cross-section, with its curves `2^refine` times finer than the size asks;
+/// with the body (index into `ctxs`) of each hexahedron.
+pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Raw, Vec<u32>)> {
+    let Prepared { setup, filled, used, .. } = prepared;
+    let frame = &setup.frame;
+    let Layout { nodes2, region_quads, region_tris, plans, mids, layers, first_layer, heights, count, planar_section, improvement } =
+        layout(ctxs, prepared, refine)?;
+    let total_layers = heights.len();
+    // A revolution's section nodes on its axis: one node for every layer.
+    let tol = ctxs.first().map_or(0.0, |c| c.tol);
+    let on_axis = |n2: u32| matches!(frame, Frame::Rotate { .. }) && nodes2.get(n2 as usize).is_some_and(|q| q[1] <= tol);
     // Hexahedra, with nodes made as first used.
     let mut nodes: Vec<P> = Vec::new();
     let mut node_at: HashMap<(u32, usize), u32> = HashMap::new();
     let mut node = |n2: u32, layer: usize, nodes: &mut Vec<P>| -> u32 {
-        let layer = if frame.periodic() { layer % total_layers.max(1) } else { layer };
+        let layer = if on_axis(n2) {
+            0
+        } else if frame.periodic() {
+            layer % total_layers.max(1)
+        } else {
+            layer
+        };
         *node_at.entry((n2, layer)).or_insert_with(|| {
             let q = nodes2.get(n2 as usize).copied().unwrap_or([0.0; 2]);
             nodes.push(frame.point(q, heights.get(layer).copied().unwrap_or(0.0)));
@@ -678,27 +973,94 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     };
     let mut hexes: Vec<[u32; 8]> = Vec::with_capacity(count);
     let mut cells: Vec<u32> = Vec::with_capacity(count);
+    let mut edge_mids: HashMap<(u32, u32), P> = HashMap::new();
+    // Each section curve's wall surface, where it is exact: a column's mid nodes lie on it in
+    // every layer, as the projection puts the boundary ones (the tessellated curve is a chord
+    // of it).
+    let wall: Vec<Option<super::geom::Surface>> = prepared
+        .arr
+        .curves
+        .iter()
+        .map(|c| {
+            c.tags.iter().find_map(|&tag| {
+                let (body, f) = prepared.face(ctxs, tag)?;
+                ctxs.get(body)?.brep.faces.get(f)?.snap
+            })
+        })
+        .collect();
+    let (mut others, mut other_cells): (Vec<(ElementKind, Vec<u32>)>, Vec<u32>) = (Vec::new(), Vec::new());
+    // The elements that close on a revolution's axis.
+    let mut closed = 0usize;
     for (r, quads) in region_quads.iter().enumerate() {
+        let tris = region_tris.get(r).map(Vec::as_slice).unwrap_or(&[]);
         for (k, f) in filled.get(r).map(Vec::as_slice).unwrap_or(&[]).iter().enumerate() {
             let Some(cell) = *f else { continue };
             let (s, n) = (first_layer.get(k).copied().unwrap_or(0), layers.get(k).copied().unwrap_or(0));
             for q in quads {
+                let axis = q.map(on_axis);
                 for j in s..s + n {
                     let b = q.map(|v| node(v, j, &mut nodes));
                     let t = q.map(|v| node(v, j + 1, &mut nodes));
-                    hexes.push([b[0], b[1], b[2], b[3], t[0], t[1], t[2], t[3]]);
-                    cells.push(cell);
+                    match closing_quad(axis, b, t) {
+                        Closing::Hex(h) => {
+                            // A section edge along a curve keeps its middle on the curve in every
+                            // layer, so a quadratic column follows the curve.
+                            for k in 0..4 {
+                                let (v, w) = (q[k], q[(k + 1) % 4]);
+                                let Some(&(m, curve)) = mids.get(&(v.min(w), v.max(w))) else { continue };
+                                let surface = wall.get(curve).copied().flatten();
+                                for (ids, layer) in [(&b, j), (&t, j + 1)] {
+                                    let (x, y) = (ids[k], ids[(k + 1) % 4]);
+                                    let layer = if frame.periodic() { layer % total_layers.max(1) } else { layer };
+                                    let p = frame.point(m, heights.get(layer).copied().unwrap_or(0.0));
+                                    edge_mids.insert((x.min(y), x.max(y)), surface.and_then(|s| s.project(p)).unwrap_or(p));
+                                }
+                            }
+                            hexes.push(h);
+                            cells.push(cell);
+                        }
+                        Closing::Other(kind, ids) => {
+                            others.push((kind, ids));
+                            other_cells.push(cell);
+                            closed += 1;
+                        }
+                        Closing::Corner(k) => {
+                            let at = q.get(k).and_then(|&v| nodes2.get(v as usize)).copied().unwrap_or([0.0; 2]);
+                            return Err(Error::Unsupported(format!(
+                                "a section element touches the axis at one corner only, at ({:.6}, {:.6}) in the section: its revolution would collapse one edge",
+                                at[0], at[1]
+                            )));
+                        }
+                    }
+                }
+            }
+            // A triangle stacks into wedges, as a quadrilateral into hexahedra; one closing on the
+            // axis into a tetrahedron or a pyramid.
+            for tri in tris {
+                let axis = tri.map(on_axis);
+                for j in s..s + n {
+                    let b = tri.map(|v| node(v, j, &mut nodes));
+                    let t = tri.map(|v| node(v, j + 1, &mut nodes));
+                    let element = closing_triangle(axis, b, t);
+                    closed += usize::from(element.0 != ElementKind::Wedge6);
+                    others.push(element);
+                    other_cells.push(cell);
                 }
             }
         }
     }
+    // The cells of the elements in their order: the hexahedra's, then the others'.
+    cells.extend(other_cells);
     let filled_regions = used.iter().filter(|&&u| u).count();
-    let structured = schemes.iter().zip(used.iter()).filter(|(s, u)| **u && **s != Scheme::Free).count();
+    let planned: Vec<(usize, &section::RegionPlan)> =
+        plans.iter().zip(used.iter()).enumerate().filter_map(|(r, (p, &u))| p.as_ref().filter(|_| u).map(|p| (r, p))).collect();
+    let structured = planned.iter().filter(|(_, p)| p.gridded).count();
     let bodies = if ctxs.len() > 1 { format!(" ({} cells together)", ctxs.len()) } else { String::new() };
+    let spans = ctxs.first().map_or(1, |c| setup.found(c.brep).levels);
     let mut description = frame.describe().then(message![format!(
         "{bodies}: {} level{}, {} region{} ({} structured, {} free), {} layer{}",
-        levels.len(),
-        if levels.len() == 1 { "" } else { "s" },
+        spans,
+        if spans == 1 { "" } else { "s" },
         filled_regions,
         if filled_regions == 1 { "" } else { "s" },
         structured,
@@ -706,10 +1068,64 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
         total_layers.saturating_sub(usize::from(!frame.periodic())),
         if total_layers == 2 { "" } else { "s" },
     )]);
+    // Each region's plan and its section's least scaled Jacobian, when some region is free.
+    if structured < planned.len() {
+        let each: Vec<String> = planned.iter().map(|(r, p)| p.describe(*r)).collect();
+        description = description.then(message![format!("; regions (plan, least scaled Jacobian of the section): {}", each.join(", "))]);
+    }
     if let Some(status) = improvement {
         description = description.then(message!["; "]).then(status);
     }
-    Ok((Raw { nodes, hexes, description, optimize_volume: !planar_section }, cells))
+    if closed > 0 {
+        description = description.then(message![format!("; {closed} elements close on the axis (the axis needs wedges)")]);
+    }
+    Ok((Raw { nodes, hexes, others, description, optimize_volume: !planar_section, edge_mids }, cells))
+}
+
+/// A section element revolved through one segment: a hexahedron, or the element it closes into
+/// on the axis, or the corner where it touches the axis at one node only (no element closes so).
+enum Closing {
+    Hex([u32; 8]),
+    Other(ElementKind, Vec<u32>),
+    Corner(usize),
+}
+
+/// Quadrilateral `b` (one segment's start) and `t` (its end) as an element; `axis` marks its
+/// corners on the axis (one node for both). An edge on the axis closes it into a wedge whose
+/// triangles are its two other edges' sweeps: the hexahedron `b ++ t` with its axis face
+/// collapsed, its faces kept in their orientation.
+fn closing_quad(axis: [bool; 4], b: [u32; 4], t: [u32; 4]) -> Closing {
+    match axis.iter().filter(|&&a| a).count() {
+        0 => Closing::Hex([b[0], b[1], b[2], b[3], t[0], t[1], t[2], t[3]]),
+        2 => {
+            // The axis edge as (k, k + 1): the wedge [a, d, d', b, c, c'] of quadrilateral a b c d.
+            let Some(k) = (0..4).find(|&k| axis[k] && axis[(k + 1) % 4]) else { return Closing::Corner(0) };
+            let at = |i: usize| (k + i) % 4;
+            Closing::Other(ElementKind::Wedge6, vec![b[at(0)], b[at(3)], t[at(3)], b[at(1)], b[at(2)], t[at(2)]])
+        }
+        _ => Closing::Corner(axis.iter().position(|&a| a).unwrap_or(0)),
+    }
+}
+
+/// Triangle `b` (one segment's start) and `t` (its end) as an element: a wedge, or on the axis
+/// (`axis` marks its corners there) a tetrahedron (an edge on it) or a pyramid (a corner on it):
+/// the wedge `b ++ t` with its collapsed faces gone, its faces kept in their orientation.
+fn closing_triangle(axis: [bool; 3], b: [u32; 3], t: [u32; 3]) -> (ElementKind, Vec<u32>) {
+    let on: Vec<usize> = (0..3).filter(|&k| axis[k]).collect();
+    match on.as_slice() {
+        [k] => {
+            // Corner a on the axis, b and c off: the pyramid on the sweep of b c, its apex a.
+            let (a, p, q) = (*k, (k + 1) % 3, (k + 2) % 3);
+            (ElementKind::Pyramid5, vec![b[p], t[p], t[q], b[q], b[a]])
+        }
+        [_, _] => {
+            // The edge a b on the axis, c off: the tetrahedron a b c c'.
+            let c = (0..3).find(|k| !axis[*k]).unwrap_or(2);
+            let (a, bb) = ((c + 1) % 3, (c + 2) % 3);
+            (ElementKind::Tet4, vec![b[a], b[bb], b[c], t[c]])
+        }
+        _ => (ElementKind::Wedge6, vec![b[0], b[1], b[2], t[0], t[1], t[2]]),
+    }
 }
 
 /// The edge seeds as a layered mesh takes them: on the cross-section's curves (seeds of edges
@@ -719,6 +1135,9 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
 struct Seeds<'s> {
     curves: Vec<Option<(&'s EdgeSeed, bool)>>,
     layers: Vec<Option<LayerSeed<'s>>>,
+    /// Seeds across the sweep whose edge the cross-section divides into several curves (cut by
+    /// its blocks' decomposition): the curves, and the seed their counts add up to.
+    chains: Vec<(Vec<usize>, &'s EdgeSeed)>,
 }
 
 /// A seed's layers in one level interval: its nodes there, as fractions from the interval's
@@ -771,7 +1190,7 @@ fn split_over(nodes: &[f64], bounds: &[f64]) -> Option<Vec<Vec<f64>>> {
 
 impl<'s> Seeds<'s> {
     fn of(ctxs: &'s [Ctx], frame: &Frame, h_ref: f64, intervals: &[(f64, f64)], h_tol: f64, curves: &[Vec<P>]) -> Result<Seeds<'s>> {
-        let mut out = Seeds { curves: vec![None; curves.len()], layers: vec![None; intervals.len()] };
+        let mut out = Seeds { curves: vec![None; curves.len()], layers: vec![None; intervals.len()], chains: Vec::new() };
         for ctx in ctxs {
             out.add(ctx, frame, h_ref, intervals, h_tol, curves)?;
         }
@@ -814,8 +1233,13 @@ impl<'s> Seeds<'s> {
                         }
                         *slot = Some((seed, r));
                     }
-                    None if exact => return Err(unsupported(seed, "is not one curve of the swept cross-section")),
-                    None => {}
+                    // The cross-section's blocks may cut the edge into several curves: the
+                    // seed's count is theirs together.
+                    None => match chain_of(&projected, curves, stol) {
+                        Some(chain) => out.chains.push((chain, seed)),
+                        None if exact => return Err(unsupported(seed, "is not one curve of the swept cross-section")),
+                        None => {}
+                    },
                 }
                 continue;
             }
@@ -860,6 +1284,19 @@ impl<'s> Seeds<'s> {
     }
 }
 
+/// The curves of `curves` that lie on `seed`'s polyline within `tol` and together run its whole
+/// length: an edge the cross-section's blocks cut into several curves. `None` for fewer than two
+/// such curves, or ones that leave part of it out.
+fn chain_of(seed: &EdgeSeed, curves: &[Vec<P>], tol: f64) -> Option<Vec<usize>> {
+    let tol = tol + seed.tolerance;
+    let length = |poly: &[P]| poly.windows(2).map(|w| crate::vec3::dist(w[0], w[1])).sum::<f64>();
+    let on: Vec<usize> = (0..curves.len())
+        .filter(|&c| curves.get(c).is_some_and(|poly| poly.len() >= 2 && poly.iter().all(|&p| crate::seeds::distance_to(&seed.points, p) <= tol)))
+        .collect();
+    let covered: f64 = on.iter().filter_map(|&c| curves.get(c)).map(|poly| length(poly)).sum();
+    (on.len() >= 2 && (covered - length(&seed.points)).abs() <= tol * on.len() as f64).then_some(on)
+}
+
 /// The bodies swept together, for inside tests: each body's test and bounding box.
 struct Occupants<'a> {
     bodies: Vec<(Inside<'a>, P, P)>,
@@ -894,6 +1331,28 @@ impl<'a> Occupants<'a> {
     }
 }
 
+/// The regions of `arr` whose loops use one curve twice (a slit: a cut that divides nothing).
+fn slits(arr: &Arrangement) -> usize {
+    arr.regions
+        .iter()
+        .filter(|r| {
+            let mut seen = std::collections::BTreeSet::new();
+            r.loops.iter().flatten().any(|&(c, _)| !seen.insert(c))
+        })
+        .count()
+}
+
+/// Which curves of `arr` carry a biased edge seed (a block cut may not end inside them: its pieces
+/// could not keep the seed's spacing).
+fn biased_curves(ctxs: &[Ctx], frame: &Frame, h_ref: f64, intervals: &[(f64, f64)], h_tol: f64, arr: &Arrangement) -> Vec<bool> {
+    let curves: Vec<Vec<P>> =
+        arr.curves.iter().map(|cv| cv.points.iter().map(|&p| frame.point(arr.points.get(p).copied().unwrap_or([0.0; 2]), h_ref)).collect()).collect();
+    match Seeds::of(ctxs, frame, h_ref, intervals, h_tol, &curves) {
+        Ok(seeds) => seeds.curves.iter().map(|s| s.is_some_and(|(seed, _)| seed.bias.is_some())).collect(),
+        Err(_) => vec![false; arr.curves.len()],
+    }
+}
+
 /// Which body fills each region of the arrangement in each level interval (inside tests at the
 /// region's centre, mid-interval), and which regions any body fills.
 fn occupancy(arr: &Arrangement, frame: &Frame, intervals: &[(f64, f64)], inside: &mut Occupants) -> Result<(Vec<Vec<Option<u32>>>, Vec<bool>)> {
@@ -914,16 +1373,6 @@ fn occupancy(arr: &Arrangement, frame: &Frame, intervals: &[(f64, f64)], inside:
         return Err(Error::Unsupported("no region of the cross-section lies inside the body".into()));
     }
     Ok((filled, used))
-}
-
-/// Which curves of `arr` carry an edge seed (a cut may not end inside them).
-fn seeded_curves(ctxs: &[Ctx], frame: &Frame, h_ref: f64, intervals: &[(f64, f64)], h_tol: f64, arr: &Arrangement) -> Vec<bool> {
-    let curves: Vec<Vec<P>> =
-        arr.curves.iter().map(|cv| cv.points.iter().map(|&p| frame.point(arr.points.get(p).copied().unwrap_or([0.0; 2]), h_ref)).collect()).collect();
-    match Seeds::of(ctxs, frame, h_ref, intervals, h_tol, &curves) {
-        Ok(seeds) => seeds.curves.iter().map(Option::is_some).collect(),
-        Err(_) => vec![false; arr.curves.len()],
-    }
 }
 
 /// A point well inside a region: off the middle of one of its outer edges, inside the outer

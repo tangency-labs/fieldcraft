@@ -68,7 +68,7 @@ fn point_segment(p: P, a: P, b: P) -> f64 {
 }
 
 /// The distance from `p` to a polyline.
-pub(crate) fn distance_to(poly: &[P], p: P) -> f64 {
+pub fn distance_to(poly: &[P], p: P) -> f64 {
     point_polyline(p, poly)
 }
 

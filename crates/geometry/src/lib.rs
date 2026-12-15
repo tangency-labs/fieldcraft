@@ -25,7 +25,9 @@ pub mod face_split;
 pub mod features;
 pub mod formats;
 pub mod instances;
+pub mod midsurface;
 pub mod partition;
+pub mod places;
 pub mod sample;
 #[cfg(feature = "scripts")]
 mod script;
@@ -37,7 +39,7 @@ pub mod virtual_faces;
 pub use design::{DESIGN_FORMAT, Design, FeatureError, MAX_DESIGN_BYTES, design_file_limit, is_exchange_file, open_design, open_geometry};
 pub use edges::{EDGE_TOLERANCE, Edge, Vertex};
 pub use features::{BodyFeatures, Curve, FeatureNode, ProfileGeometry, SketchGeometry};
-pub use fieldcraft_model::PartInstance;
+pub use fieldcraft_model::{Midsurface, PartInstance};
 pub use partition::{Cut, CutReport};
 pub use virtual_faces::Merge;
 pub mod tagged_mesh;
@@ -52,6 +54,9 @@ pub enum Error {
     Invalid(String),
     #[error("the geometry operation failed: {0}")]
     Failed(String),
+    /// Valid, but beyond what FieldCraft or SolidCraft builds yet; the message says why.
+    #[error("not supported yet: {0}")]
+    Unsupported(String),
     /// A design saved by a SolidCraft newer than the one FieldCraft is built with
     /// ([`open_design`]): FieldCraft needs updating, not SolidCraft.
     #[error("this design was saved by a newer SolidCraft (format {format}); this FieldCraft reads up to {reads}. Update FieldCraft to open it")]
@@ -69,6 +74,17 @@ impl From<KernelError> for Error {
             KernelError::Invalid(m) => Error::Invalid(m),
             other => Error::Failed(other.to_string()),
         }
+    }
+}
+
+/// The mesher's error as the kernel's, variant for variant as SolidCraft maps it (its own
+/// conversion is private): too many vertices is a size refusal, a caught panic is internal.
+fn tess_error(e: solidcore_tess::TessError) -> KernelError {
+    match e {
+        solidcore_tess::TessError::Invalid(m) => KernelError::Invalid(m),
+        solidcore_tess::TessError::Failed(m) => KernelError::Failed(m),
+        solidcore_tess::TessError::Internal(m) => KernelError::Internal(m),
+        e @ solidcore_tess::TessError::TooManyVertices { .. } => KernelError::TooLarge(e.to_string()),
     }
 }
 
@@ -211,24 +227,28 @@ impl Shape {
     /// to place it (on a curved face the centroid lies off the surface, inside its curvature).
     pub fn face_centre(&self, name: &str) -> Result<[f64; 3]> {
         let face = self.face_index(name).ok_or_else(|| Error::Invalid(format!("body `{}` has no face `{name}`", self.name)))?;
+        let centre = self.face_centres(self.faces.len())?.get(face as usize).copied().flatten();
+        centre.ok_or_else(|| Error::Failed(format!("face `{name}` of body `{}` has no area", self.name)))
+    }
+
+    /// The area centroids of the `count` faces, as [`Shape::face_centre`] finds one (`None` for a
+    /// face without area).
+    pub(crate) fn face_centres(&self, count: usize) -> Result<Vec<Option<[f64; 3]>>> {
         let mesh = self.tessellate((self.size()? * edges::EDGE_TOLERANCE).max(1e-4))?;
-        let (mut sum, mut area) = ([0.0; 3], 0.0);
-        for (t, _) in mesh.triangles.iter().zip(&mesh.tri_face).filter(|(_, f)| **f == face) {
+        let mut sums = vec![([0.0; 3], 0.0); count];
+        for (t, &face) in mesh.triangles.iter().zip(&mesh.tri_face) {
             let corner = |i: u32| mesh.positions.get(i as usize).copied();
             let (Some(a), Some(b), Some(c)) = (corner(t[0]), corner(t[1]), corner(t[2])) else { continue };
+            let Some((sum, area)) = sums.get_mut(face as usize) else { continue };
             let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
             let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
             let w = 0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
             for (k, s) in sum.iter_mut().enumerate() {
                 *s += w * (a[k] + b[k] + c[k]) / 3.0;
             }
-            area += w;
+            *area += w;
         }
-        if area > 0.0 && area.is_finite() {
-            Ok(sum.map(|s| s / area))
-        } else {
-            Err(Error::Failed(format!("face `{name}` of body `{}` has no area", self.name)))
-        }
+        Ok(sums.into_iter().map(|(sum, area): ([f64; 3], f64)| (area > 0.0 && area.is_finite()).then(|| sum.map(|s| s / area))).collect())
     }
 
     /// The analytic surface each face belongs to, by face index (the [`SurfaceMesh::tri_face`]
@@ -344,7 +364,7 @@ impl Shape {
         let record = self.body.record();
         let spec = solidcore_tess::MeshSpec { chord: tolerance, size: None, min_angle: TESS_MIN_ANGLE };
         let size = self.body.size();
-        let (plan, stats) = guard("tessellate", || solidcore_tess::mesh(record, &spec, size, None).map_err(KernelError::from))?;
+        let (plan, stats) = guard("tessellate", || solidcore_tess::mesh(record, &spec, size, None).map_err(tess_error))?;
         let name = |face: usize| {
             let v = if self.face_map.is_empty() { Some(face) } else { self.face_map.get(face).map(|&v| v as usize) };
             v.and_then(|v| self.faces.get(v)).map_or_else(|| format!("#{face}"), |f| format!("`{}`", f.name))
@@ -374,7 +394,7 @@ impl Shape {
                 name(f.face),
             )));
         }
-        let (m, refused) = guard("tessellate", || plan.welded().map_err(KernelError::from))?;
+        let (m, refused) = guard("tessellate", || plan.welded().map_err(tess_error))?;
         if let Some(f) = refused.first() {
             return Err(Error::Failed(format!(
                 "SolidCraft could not triangulate {} of the faces of body `{}` (face {} first: {})",
@@ -419,7 +439,7 @@ impl Shape {
             return Ok((self.tessellate(tolerance.chord)?, Vec::new()));
         }
         let record = self.body.record();
-        let (plan, _) = guard("tessellate", || solidcore_tess::plan(record, &tolerance, size).map_err(KernelError::from))?;
+        let (plan, _) = guard("tessellate", || solidcore_tess::plan(record, &tolerance, size).map_err(tess_error))?;
         // A face the planner or the evaluator refuses is left out of the picture: the rest of the
         // body is still drawn, as SolidCraft draws it.
         let (m, _) = plan.evaluate();

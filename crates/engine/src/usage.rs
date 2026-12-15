@@ -504,7 +504,7 @@ mod tests {
     fn nothing_is_queued_without_consent_or_recorder() {
         let r = Arc::new(Recorder::new());
         let mut s = Session { origin: Some(Origin::Ui), usage: Some(Arc::clone(&r)), ..Default::default() };
-        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         r.record(Event::AppStarted);
         assert_eq!(r.queued(), 0);
         assert!(r.take_batch().is_none());
@@ -524,7 +524,7 @@ mod tests {
         std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
         let mut s = Session { origin: Some(Origin::Script), usage: Some(Arc::clone(&r)), ..Default::default() };
         s.execute("geometry.open", &json!({"path": design.to_string_lossy()})).unwrap();
-        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         s.execute("model.material.create", &json!({"name": "Secret alloy 7", "elastic": {"young": 123456.75, "poisson": 0.3125}})).ok();
         s.execute("solve.run", &json!({})).unwrap();
         s.execute("results.contour", &json!({"field": "von_mises"})).unwrap();

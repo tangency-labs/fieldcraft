@@ -1,6 +1,7 @@
 //! Unstructured all-hexahedral meshing (`mesh.hex.octree`) of the open design's bodies.
 
-use fieldcraft_mesh::octree::{OctreeHexMesh, OctreeOptions, octree_hex_mesh_exact};
+use fieldcraft_mesh::octree::{OctreeEstimate, OctreeHexMesh, OctreeOptions, octree_estimate, octree_hex_mesh_exact};
+use fieldcraft_mesh::size::RegionSize;
 use fieldcraft_mesh::surface::BoundarySurface;
 use fieldcraft_mesh::tet::geometry::Tessellation;
 use fieldcraft_model::{ElementKind, GeometryRef, MAX_ELEMENTS};
@@ -8,13 +9,14 @@ use serde_json::{Value, json};
 
 use super::hex::{Input, inputs, number, tag_faces};
 use super::mesh::optional_count;
+use super::sizes::DEFAULT_RELATIVE_SIZE;
 use crate::requirement::Requirement;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
 pub const HEX_OCTREE: CommandSpec = CommandSpec {
     id: "mesh.hex.octree",
     label: "Octree Hex Mesh",
-    params: r#"{"body": "Body1" (default: every body of the open design; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size in the interior, a length; default 1/25 of the bounding-box diagonal), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal), "max_depth": 4 (the most refinement levels below the size, each a third, 0..=5; the levels the part's thinnest wall, narrowest face and smallest local size (mesh.size.set) need are found before meshing, and a part that needs more levels or more than max_elements cells fails at once, naming them), "max_elements": 2000000 (1..=10000000; default the session limit), "attempts": 4 (builds, refining where one failed, 1..=8), "max_sweeps": 300 (optimiser sweeps, 0..=10000), and the boundary options of mesh.tet.generate ("weld", "weld_distance", "feature_angle")} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with an unstructured all-hex8 mesh of any part: an adaptive 3-refinement grid (root cells at `size`, refined where the size controls ask for smaller elements) with conforming transition templates, a core inside the part, two boundary layers that capture every B-rep face boundary and sharp edge, and untangling. Every element is proven valid; boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name), so sets by geometry resolve. Reports per body the elements, quality, volume and grid statistics (root cell size, levels, the thinnest wall and narrowest face, cells per level after refinement and after closure)"#,
+    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both, as in mesh.hex.generate; default: every body of the open design; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size in the interior, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal), "max_depth": 4 (the most refinement levels below the size, each a third, 0..=5; the levels the part's thinnest wall, narrowest face and smallest local size (mesh.size.set) need are found before meshing, and a part that needs more levels or more than max_elements cells fails at once, naming them), "max_elements": 2000000 (1..=10000000; default the session limit; a mesh whose planned grids hold more elements is refused before anything is meshed, with the estimate per body), "attempts": 4 (builds, refining where one failed, 1..=8), "max_sweeps": 300 (optimiser sweeps, 0..=10000), and the boundary options of mesh.tet.generate ("weld", "weld_distance", "feature_angle")} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with an unstructured all-hex8 mesh of any part: an adaptive 3-refinement grid (root cells at `size`, refined where the size controls ask for smaller elements) with conforming transition templates, a core inside the part, two boundary layers that capture every B-rep face boundary and sharp edge, and untangling. Every element is proven valid; boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name), so sets by geometry resolve. Reports per body the elements, quality, volume and grid statistics (root cell size, levels, the thinnest wall and narrowest face, cells per level after refinement and after closure)"#,
     form: Some(super::forms::HEX_OCTREE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -24,8 +26,6 @@ pub const HEX_OCTREE: CommandSpec = CommandSpec {
 /// Smallest element size, relative to the bounding-box diagonal (the grid's cell count grows
 /// with the cube of its inverse).
 const MIN_RELATIVE_SIZE: f64 = 1e-3; // unit-factors: relative to the bounding-box diagonal
-/// Default element size, relative to the bounding-box diagonal.
-const DEFAULT_RELATIVE_SIZE: f64 = 1.0 / 25.0;
 /// Caps on the options.
 const MAX_DEPTH: u64 = 5;
 const MAX_ATTEMPTS: u64 = 8;
@@ -34,21 +34,34 @@ const MAX_HEX_ELEMENTS: u64 = 10_000_000;
 /// The session default of `max_elements` ([`crate::Limits::max_hex_elements`]).
 pub(crate) const DEFAULT_MAX_ELEMENTS: usize = 2_000_000;
 
-fn hex_octree(s: &mut Session, p: &Value) -> Result<Value> {
-    let size = number(p, "size")?;
+/// One body ready for the octree: its boundary surface, the exact faces and curves its boundary
+/// vertices go onto (a design body's), and its size field.
+struct Prepared {
+    input: Input,
+    surface: BoundarySurface,
+    exact: Option<Tessellation>,
+    field: RegionSize,
+}
+
+/// The options `p` gives (the session's `max_elements` by default).
+fn options(s: &Session, p: &Value) -> Result<OctreeOptions> {
     let defaults = OctreeOptions::default();
-    let options = OctreeOptions {
+    Ok(OctreeOptions {
         max_depth: u8::try_from(optional_count(p, "max_depth", u64::from(defaults.max_depth), 0..=MAX_DEPTH)?).unwrap_or(defaults.max_depth),
         max_elements: optional_count(p, "max_elements", s.limits.max_hex_elements as u64, 1..=MAX_HEX_ELEMENTS)?.min(MAX_ELEMENTS),
         attempts: optional_count(p, "attempts", defaults.attempts as u64, 1..=MAX_ATTEMPTS)?,
         max_sweeps: optional_count(p, "max_sweeps", defaults.max_sweeps as u64, 0..=MAX_SWEEPS)?,
         ..defaults
-    };
-    let bodies = inputs(s, p)?;
+    })
+}
+
+/// The bodies `p` names, each [`Prepared`] at the size `p` gives (the global size, else
+/// [`DEFAULT_RELATIVE_SIZE`] of its diagonal; its body control's in place of either).
+fn prepare(s: &Session, p: &Value) -> Result<Vec<Prepared>> {
+    let size = number(p, "size")?;
     let sizing = super::sizes::sizing(s)?;
-    let mut meshes: Vec<(Input, OctreeHexMesh)> = Vec::with_capacity(bodies.len());
-    let mut total = 0usize;
-    for b in bodies {
+    let mut out = Vec::new();
+    for b in inputs(s, p)? {
         if !(b.diagonal > 0.0 && b.diagonal.is_finite()) {
             return Err(EngineError::Params(format!("body `{}` has no extent", b.name)));
         }
@@ -66,11 +79,68 @@ fn hex_octree(s: &mut Session, p: &Value) -> Result<Value> {
             .smooth_inside(&super::mesh::smooth_faces(&analytic));
         // A design body's boundary vertices go onto its exact faces and curves.
         let exact = shape.map(|shape| Tessellation::new(&surface, analytic.clone()).with_pieces(&surface, super::mesh::pieces(shape, &b.pieces)));
-        let left = OctreeOptions { max_elements: options.max_elements.saturating_sub(total).max(1), ..options.clone() };
         let field = sizing.field(&b.name, h)?;
-        let mesh = octree_hex_mesh_exact(&surface, exact.as_ref(), &field, &left).map_err(|e| EngineError::of_body(&b.name, e))?;
+        out.push(Prepared { input: b, surface, exact, field });
+    }
+    Ok(out)
+}
+
+/// The planned grid of each body and the elements it holds ([`octree_estimate`]), in the order
+/// of `bodies`.
+fn estimates(bodies: &[Prepared], options: &OctreeOptions) -> Result<Vec<OctreeEstimate>> {
+    bodies
+        .iter()
+        .map(|b| octree_estimate(&b.surface, b.exact.as_ref(), &b.field, options).map_err(|e| EngineError::of_body(&b.input.name, e)))
+        .collect()
+}
+
+/// About how many elements the octree mesh of `params` (typed in the session's input units)
+/// will have, per body and in all, against its `max_elements`: the planned grids, worked out on a
+/// copy of the model in the geometry's frame without meshing; nothing is journalled, undone or
+/// reported, for a form's live display. A plan past the limits is the error meshing gives.
+pub fn estimate(s: &Session, params: &Value) -> Result<Value> {
+    let framed = crate::units::geometry_session(s)?;
+    let params = crate::units::geometry_params(s, HEX_OCTREE.id, params)?;
+    let p = &super::sizes::sized(&framed, &params);
+    let options = options(&framed, p)?;
+    let bodies = prepare(&framed, p)?;
+    let found = estimates(&bodies, &options)?;
+    let mut reply = json!({
+        "elements": found.iter().map(|e| e.elements).sum::<usize>(),
+        "max_elements": options.max_elements,
+        "bodies": bodies.iter().zip(&found).map(|(b, e)| json!({"body": b.input.name, "elements": e.elements, "grid": grid(e)})).collect::<Vec<_>>(),
+    });
+    crate::units::convert_reply(HEX_OCTREE.id, &mut reply, crate::units::geometry(), s.units())?;
+    Ok(reply)
+}
+
+/// An estimate's grid, as the reply's `grid` names it.
+fn grid(e: &OctreeEstimate) -> Value {
+    json!({"cells": e.grid_cells, "root_size": e.root_size, "levels": e.levels, "thinnest_wall": finite(e.thinnest_wall), "narrowest_patch": finite(e.narrowest_patch)})
+}
+
+fn hex_octree(s: &mut Session, p: &Value) -> Result<Value> {
+    let p = &super::sizes::sized(s, p);
+    let options = options(s, p)?;
+    let bodies = prepare(s, p)?;
+    // Refused before anything is meshed when the planned grids hold more than `max_elements`.
+    let found = estimates(&bodies, &options)?;
+    let total: usize = found.iter().map(|e| e.elements).sum();
+    if total > options.max_elements {
+        let each: Vec<String> = bodies.iter().zip(&found).map(|(b, e)| format!("`{}` {}", b.input.name, e.elements)).collect();
+        return Err(EngineError::Params(format!(
+            "the octree mesh would have about {total} elements ({}), more than `max_elements` ({}): give a larger size, or raise `max_elements`",
+            each.join(", "),
+            options.max_elements
+        )));
+    }
+    let mut meshes: Vec<(Input, OctreeHexMesh)> = Vec::with_capacity(bodies.len());
+    let mut total = 0usize;
+    for b in bodies {
+        let left = OctreeOptions { max_elements: options.max_elements.saturating_sub(total).max(1), ..options.clone() };
+        let mesh = octree_hex_mesh_exact(&b.surface, b.exact.as_ref(), &b.field, &left).map_err(|e| EngineError::of_body(&b.input.name, e))?;
         total += mesh.hexes.len();
-        meshes.push((b, mesh));
+        meshes.push((b.input, mesh));
     }
     // Replace the bodies' meshes (replace.rs); other bodies and the definitions stay.
     let mut model = s.model.clone();
@@ -130,6 +200,26 @@ mod tests {
         Session { design: Some(Arc::new(open_design(&plate_design(&plate).unwrap()).unwrap())), ..Session::default() }
     }
 
+    fn bracket() -> Session {
+        let bytes = include_bytes!("../../../../docs/recipes/meshing/p9-bracket-complex.sc");
+        Session { design: Some(Arc::new(open_design(bytes).unwrap())), ..Session::default() }
+    }
+
+    /// The complex bracket meshes at the default size, every element proven valid (its gusset's slope ends on the plate and the wall beside a free side).
+    #[test]
+    #[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+    fn the_complex_bracket_meshes_at_the_default_size() {
+        let mut s = bracket();
+        let r = s.execute("mesh.hex.octree", &json!({"body": "Bracket"})).unwrap();
+        let n = r["bodies"][0]["elements"].as_u64().unwrap();
+        let q = s.execute("mesh.quality", &json!({})).unwrap();
+        assert_eq!(q["valid"].as_u64(), Some(n), "{q}");
+        // The measured 0.08277 truncated: the mesher is deterministic, so less is a change. It is
+        // under RETRY_BELOW (0.1), not yet met at the window's concave corners (the padding there,
+        // open).
+        assert!(r["bodies"][0]["quality"]["min_scaled_jacobian"].as_f64().unwrap() >= 0.082, "{r}");
+    }
+
     #[test]
     fn plate_with_a_hole_meshes_all_hex_and_face_sets_resolve() {
         let mut s = opened();
@@ -156,6 +246,64 @@ mod tests {
             assert!(set["faces"]["count"].as_u64().unwrap() > 0, "face {name}: {set}");
             s.execute("model.set.delete", &json!({"name": "f"})).unwrap();
         }
+    }
+
+    /// The estimate is worked out without meshing or a step, and a run whose planned grid holds
+    /// more elements than `max_elements` is refused up front, naming the estimate.
+    #[test]
+    fn the_element_estimate_refuses_a_mesh_past_the_cap() {
+        let mut s = opened();
+        let params = json!({"body": "Body1", "size": 5.0, "max_depth": 2});
+        let before = (s.revision(), s.journal.len());
+        let e = super::estimate(&s, &params).unwrap();
+        assert_eq!((s.revision(), s.journal.len()), before, "the estimate leaves no step");
+        let n = e["elements"].as_u64().unwrap();
+        assert!(n > 0 && e["bodies"][0]["elements"] == n, "{e}");
+        let r = s.execute("mesh.hex.octree", &params).unwrap();
+        let meshed = r["bodies"][0]["elements"].as_u64().unwrap();
+        assert!(meshed > 0, "{r}");
+        let model = s.model.clone();
+        // Below the estimate: refused before meshing (by the estimate, or by the plan itself when
+        // its grid cells alone pass the cap).
+        let cells = e["bodies"][0]["grid"]["cells"].as_u64().unwrap();
+        let capped = json!({"body": "Body1", "size": 5.0, "max_depth": 2, "max_elements": n - 1});
+        let refused = s.execute("mesh.hex.octree", &capped).unwrap_err().to_string();
+        // The estimate names the parameter; the plan says how many cells are allowed.
+        let (estimate, plan) = ("`max_elements`".to_string(), format!("{} cells are allowed", n - 1));
+        assert!(refused.contains(&estimate) || refused.contains(&plan), "{refused}: neither {estimate:?} nor {plan:?} (estimate {e})");
+        if cells < n {
+            assert!(
+                refused.contains(&format!("about {n} elements")),
+                "{refused}: the estimate's {cells} grid cells are under its {n} elements ({e})"
+            );
+        }
+        assert_eq!(s.model, model);
+    }
+
+    fn hollow_box() -> Session {
+        let bytes = include_bytes!("../../../geometry/tests/designs/solidcraft-0.57.0/hollow-box.solidcraft");
+        Session { design: Some(Arc::new(open_design(bytes).unwrap())), ..Session::default() }
+    }
+
+    /// The hollow box's 2 mm walls at the default size (about 2.2 mm, two levels to cells of
+    /// 0.24 mm) plan the shrunk root whose one level reaches the walls' 2/3 mm exactly.
+    #[test]
+    fn the_hollow_box_plans_cells_no_smaller_than_its_walls_need() {
+        let s = hollow_box();
+        let e = super::estimate(&s, &json!({"body": "Case"})).unwrap();
+        let g = &e["bodies"][0]["grid"];
+        let (root, levels, wall) = (g["root_size"].as_f64().unwrap(), g["levels"].as_i64().unwrap(), g["thinnest_wall"].as_f64().unwrap());
+        let finest = root / 3f64.powi(levels as i32);
+        assert!((finest - wall / 3.0).abs() < 1e-6 * wall, "{e}");
+    }
+
+    /// The hollow box meshes valid on the planned root.
+    #[test]
+    #[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+    fn the_hollow_box_meshes_valid() {
+        let mut s = hollow_box();
+        let r = s.execute("mesh.hex.octree", &json!({"body": "Case"})).unwrap();
+        assert!(r["bodies"][0]["quality"]["min_scaled_jacobian"].as_f64().unwrap() > 0.0, "{r}");
     }
 
     #[test]

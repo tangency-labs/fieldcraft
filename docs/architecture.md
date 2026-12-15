@@ -67,7 +67,7 @@ A native open runs on the same background job as opening a SolidCraft design.
 
 `solidcraft-*` come from https://github.com/tangency-labs/solidcraft (formerly
 bherbruck/solidcraft, which redirects there), pinned in the workspace `Cargo.toml` by
-`tag = "v0.57.0"` (SolidCraft's release, which contains the relicence 615a4adc1f) on every SolidCraft git line: the `solidcraft-*` and `solidcore-*` crates
+`tag = "v0.65.0"` (SolidCraft's release, which contains the relicence 615a4adc1f) on every SolidCraft git line: the `solidcraft-*` and `solidcore-*` crates
 and the patches. They must all name the same commit, so they resolve to one; `Cargo.lock` records
 it. A bare commit needs an explicit owner exception, recorded beside the
 pin. The pin lines and the comments there name the tag, so a repin changes them together
@@ -96,7 +96,7 @@ reads up to 27, SolidCraft 0.17 and 0.18 save 28; the pin after 0.40.1 reads up 
 SolidCraft 0.41.0 saves, and 0.42.0 saves 57; SolidCraft 0.50.0 saves 69, and the post-0.50.0 pin
 reads up to 70 and dropped `.solvecraft` from `solidcraft_io::DESIGN_EXTS`; the v0.54.0 pin read up
 to 77, which SolidCraft 0.54.0 saves, so it opened the designs of 0.51 and 0.52 that #1198 found
-refused; the v0.57.0 pin reads up to 81, which SolidCraft 0.57.0 saves).
+refused; the v0.57.0 pin read up to 81, which SolidCraft 0.57.0 saves, and the v0.65.0 pin reads up to 92, which SolidCraft 0.65.0 saves).
 
 A newer pin can also name the same geometry otherwise: SolidCraft 0.16 names the pieces of a
 split face from their history (`F9:face:4` became `F9:section`), so a model saved before names
@@ -191,10 +191,11 @@ Three checks keep the pin current:
    (`fieldcraft-mesh::size`) sets interior sizes and edge divisions, with even counts per loop.
    Mapped and swept hex build on these face meshes (`fieldcraft-mesh::hex`, `mesh.hex.generate`):
    the B-rep topology is recovered from the face-tagged surface; a body is extruded (straight
-   multi-level sweep: the levels' outlines imprinted into one cross-section, cut automatically
-   into blocks (holes apart, O-grids, cuts from concave corners and fillets chosen by the quality
-   of the blocks they leave), regions mapped, triangle primitives, O-gridded or free-meshed, then
-   stacked), revolved (the same in a rotating
+   multi-level sweep: the levels' outlines imprinted into one cross-section, its regions cut
+   into blocks by the quadrilateral mesher's block rules (`shell::blocks`) before interval
+   assignment, each region meshed by the quadrilateral shell mesher on the curve counts interval
+   assignment gives, its curves held (mapped, submapped, ringed, butterflied or paved as the
+   shell mesher plans it), then stacked), revolved (the same in a rotating
    frame), swept one-to-one through rings of linking faces (least-squares affine layers, Roca and
    Sarrate 2010), or mapped as a logical cube (Gordon and Thiel 1982); interval assignment
    couples the counts of shared curves. Nodes on analytic faces (`Shape::face_surfaces`) are
@@ -221,6 +222,13 @@ Three checks keep the pin current:
    measures the finished mesh (`shell::shell_quality`): quad and triangle counts, the spreads of
    corner angle, scaled Jacobian, warp and η, the share of regular interior vertices (d4) and
    the size efficiency τ, which the shell corpus freezes (Test corpus).
+   A thin-walled solid becomes such a midsurface model with `geometry.midsurface`
+   (`fieldcraft-geometry::midsurface`): SolidCraft pairs the faces of its walls and builds the
+   surfaces halfway between them, joined where walls meet; FieldCraft names each after its wall's
+   two faces (`mid:<a>&<b>`), puts them in the solid's place and reports each wall's thickness.
+   The model keeps the walls by persistent face names, and the surfaces are built again whenever
+   the design is opened, after the defeatures and partitions and before the face merges and
+   splits.
    `shell::field` computes a cross (4-RoSy) orientation field over the whole finished mesh, across
    faces and bodies, for the aligned quad meshers to come (#1353): extrinsic smoothing (Jakob et
    al. 2015) on a multiresolution hierarchy, curve tangents as hard constraints, colour phases

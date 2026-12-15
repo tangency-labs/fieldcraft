@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use fieldcraft_geometry::SurfaceMesh;
+use fieldcraft_mesh::shell::blocks;
 use fieldcraft_mesh::shell::{
     DEFAULT_CORNER_ANGLE, DEFAULT_MAX_ELEMENTS, DEFAULT_PASSES, MAX_PASSES, ShellInput, ShellKind, ShellOptions, ShellQuality, Spread, shell_mesh,
     shell_quality,
@@ -22,13 +23,16 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
 pub const SHELL: CommandSpec = CommandSpec {
     id: "mesh.shell",
-    label: "Shell Mesh",
-    params: r#"{"size": 5.0, "kind"?: "tri3" (default) | "quad4" (all quadrilaterals: the triangles remeshed at twice the size, recombined in pairs and split once, so every element is a quadrilateral of about `size`), "body"?: "Body1" (default: every body of the design, meshed together), "tolerance"?: 0.25 (chordal tolerance of the tessellation the mesh follows, at most size/4; default the smaller of size/20 and 1e-3 of each body's diagonal, no finer than 1e-5 of it), "corner_angle"?: 30 (degrees: where a face boundary turns more, a node stays at the turn), "passes"?: 8 (1..=50), "max_elements"?: 1000000 (1..=20000000)} — meshes the faces of the bodies with tri3 or quad4 shell elements of about `size` for shell sections: surface bodies (a midsurface model: surface extrudes, revolves and patches) or the skin of a solid. The bodies are meshed together, so where two of them share an edge (a split face, or bodies stitched edge to edge within twice the tolerance) they share its nodes; where three or more faces meet at an edge (a T-junction) the mesh conforms too. Each element is tagged with its face, and each element edge on a face boundary with the body's B-rep edge, so sets on faces, edges and whole bodies carry sections, loads and boundary conditions. An edge of one body that lies on another body's face (a leg trimmed against a wall the wall is not split for) is imprinted on that face within twice the tolerance, so they meet in a T-junction too. Replaces the bodies' meshes. Replies the element and node counts, the passes, splits, collapses and flips made, the smallest and largest corner angles, the poor elements (an angle below 20°), `quads` and `triangles`, `quality` (the spread {min, mean, p1, p5, p50, p95, p99, max} of every element corner angle in degrees (`corner_angle`) and, over the quadrilaterals, of each one's smallest corner scaled Jacobian, its warp in degrees (the angle between the two triangles on a diagonal, the larger diagonal) and η (1 − its worst corner's distance from 90°, over 90°), null without quadrilaterals; the `interior_vertices` (every element edge at them inside one face), the `regular_vertices` among them (exactly four quadrilaterals around), `d4` their share, and `efficiency` τ: exp of the mean over the `edges` of l − 1 below the size and 1/l − 1 above it, l an edge's length over the size, so 1 when every edge is the size), the node moves that improved a quadrilateral's corner outside 30°–150° (`optimized`), the free and junction edges, the edges imprinted (`imprinted`, with the `scanned` searches that compared every triangle of a face's input triangle) and stitched (`stitched`), and `stopped`: which of the remeshing's capped sub-passes (`split`, `collapse`, `flip`, `delaunay`) still had work when their cap was reached in the last pass (the mesh is valid; mesh again with more passes for a finer finish), and whether the moves that improve the worst corners did (`quality`). A mesh with an element turned over against its face, or with no area, is refused"#,
+    label: "Surface Mesh",
+    params: r#"{"size": 5.0 (default the global size, mesh.size.global, else 1/25 of the bodies' joint bounding-box diagonal), "kind"?: "tri3" (default) | "quad4" (all quadrilaterals: the triangles remeshed at twice the size, recombined in pairs and split once, so every element is a quadrilateral of about `size`; a face with four sides (four corners where its boundary turns by more than `corner_angle`) whose opposite sides take equal counts is a mapped grid instead, by transfinite interpolation on the same side nodes, and a planar face whose corners are all right angles in one frame (an L, T, C or U) a submapped one: cut by the lines through its corners into rectangles of equal counts across each line, holes with right-angled corners included; a planar face with four corners round one round hole an O-grid: four mapped blocks between its sides and the hole, cut from its corners towards the hole's centre; a planar face with four corners, a hole with four corners and a round hole is first split virtually between the holes, along a side of its outline, so one half is submapped and the other an O-grid; a planar face with four corners round one round hole is split along its sides two hole radii from the hole's centre, so the hole is an O-grid inside a square frame and the rest rectangles, and the hole's cylindrical wall in quarters on the frame's diagonals, so both rims are divided alike; the pieces keep the face's name, and `virtual_splits` counts the splits; a mesh with free edges warns of them in `warnings`, naming the B-rep edges in `free_curves`: an open outline, or a slot where faces were meant to meet), "body"?: "Body1" (default: every body of the design, meshed together), "tolerance"?: 0.25 (chordal tolerance of the tessellation the mesh follows, at most size/4; default the smaller of size/20 and 1e-3 of each body's diagonal, no finer than 1e-5 of it), "corner_angle"?: 30 (degrees: where a face boundary turns more, a node stays at the turn), "passes"?: 8 (1..=50), "max_elements"?: 1000000 (1..=20000000)} — meshes the faces of the bodies with tri3 or quad4 shell elements of about `size` for shell sections: surface bodies (a midsurface model: surface extrudes, revolves and patches) or the skin of a solid. The bodies are meshed together, so where two of them share an edge (a split face, or bodies stitched edge to edge within twice the tolerance) they share its nodes; where three or more faces meet at an edge (a T-junction) the mesh conforms too. Each element is tagged with its face, and each element edge on a face boundary with the body's B-rep edge, so sets on faces, edges and whole bodies carry sections, loads and boundary conditions. An edge of one body that lies on another body's face (a leg trimmed against a wall the wall is not split for) is imprinted on that face within twice the tolerance, so they meet in a T-junction too. Replaces the bodies' meshes. Replies the element and node counts, the passes, splits, collapses and flips made, the smallest and largest corner angles, the poor elements (an angle below 20°), `quads` and `triangles`, `mapped`, `submapped` and `o_grids` (the faces meshed as mapped, submapped and O-grid blocks), `quality` (the spread {min, mean, p1, p5, p50, p95, p99, max} of every element corner angle in degrees (`corner_angle`) and, over the quadrilaterals, of each one's smallest corner scaled Jacobian, its warp in degrees (the angle between the two triangles on a diagonal, the larger diagonal) and η (1 − its worst corner's distance from 90°, over 90°), null without quadrilaterals; the `interior_vertices` (every element edge at them inside one face), the `regular_vertices` among them (exactly four quadrilaterals around), `d4` their share, and `efficiency` τ: exp of the mean over the `edges` of l − 1 below the size and 1/l − 1 above it, l an edge's length over the size, so 1 when every edge is the size), the node moves that improved a quadrilateral's corner outside 30°–150° (`optimized`), the free and junction edges, the edges imprinted (`imprinted`, with the `scanned` searches that compared every triangle of a face's input triangle) and stitched (`stitched`), and `stopped`: which of the remeshing's capped sub-passes (`split`, `collapse`, `flip`, `delaunay`) still had work when their cap was reached in the last pass (the mesh is valid; mesh again with more passes for a finer finish), and whether the moves that improve the worst corners did (`quality`). A mesh with an element turned over against its face, or with no area, is refused"#,
     form: Some(super::forms::SHELL),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
     run: shell,
 };
+
+/// Free curves a warning names before it counts the rest.
+const MAX_NAMED_FREE: usize = 12;
 
 /// Most elements a shell mesh may have.
 pub(super) const MAX_SHELL_ELEMENTS: u64 = 20_000_000;
@@ -42,16 +46,30 @@ const TOLERANCE_OF_SIZE: f64 = 0.05; // a fraction of the element size
 const MAX_TOLERANCE_OF_SIZE: f64 = 0.25; // a fraction of the element size
 
 fn shell(s: &mut Session, p: &Value) -> Result<Value> {
-    let size = p
-        .get("size")
-        .and_then(Value::as_f64)
-        .filter(|v| *v > 0.0 && v.is_finite() && *v <= fieldcraft_model::MAX_COORD)
-        .ok_or_else(|| super::wrong(p, "size", ProblemKind::NotPositive))?;
+    let p = &super::sizes::sized(s, p);
+    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+    let names = super::replace::body_or_all(s, p)?;
+    if names.is_empty() || names.len() > super::hex::MAX_BODIES {
+        return Err(EngineError::Params(format!("{} bodies to mesh; meshing takes 1 to {}", names.len(), super::hex::MAX_BODIES)));
+    }
+    let size = match p.get("size").filter(|v| !v.is_null()) {
+        // The bodies are meshed in one piece: the automatic size is of their joint extent.
+        None => {
+            let shapes = names.iter().map(|n| design.body(n).ok_or_else(|| super::hex::no_body(s, n))).collect::<Result<Vec<_>>>()?;
+            super::sizes::DEFAULT_RELATIVE_SIZE * super::sizes::joint_diagonal(shapes)?
+        }
+        Some(v) => v
+            .as_f64()
+            .filter(|v| *v > 0.0 && v.is_finite() && *v <= fieldcraft_model::MAX_COORD)
+            .ok_or_else(|| super::wrong(p, "size", ProblemKind::NotPositive))?,
+    };
     let options = ShellOptions {
         size,
         corner_angle: number_in(p, "corner_angle", DEFAULT_CORNER_ANGLE, 1.0..=180.0)?,
         passes: optional_count(p, "passes", DEFAULT_PASSES as u64, 1..=MAX_PASSES as u64)?,
         max_elements: optional_count(p, "max_elements", DEFAULT_MAX_ELEMENTS as u64, 1..=MAX_SHELL_ELEMENTS)?,
+        growth: s.model.size_growth(),
+        held: Vec::new(),
         kind: match p.get("kind") {
             None => ShellKind::Tri3,
             Some(v) => match v.as_str() {
@@ -69,11 +87,6 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
             "`tolerance` must be at most a quarter of `size`: twice it is also how far bodies are stitched and imprinted, and a larger reach joins what the mesh keeps apart".into(),
         ));
     }
-    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
-    let names = super::replace::body_or_all(s, p)?;
-    if names.is_empty() || names.len() > super::hex::MAX_BODIES {
-        return Err(EngineError::Params(format!("{} bodies to mesh; meshing takes 1 to {}", names.len(), super::hex::MAX_BODIES)));
-    }
     // The remesher does not hold edge seeds yet: refuse them rather than ignore them.
     if let Some(seed) = s.model.seeds().iter().find(|seed| names.contains(&seed.on.body)) {
         return Err(EngineError::Mesh(fieldcraft_mesh::Error::Unsupported(format!(
@@ -82,8 +95,11 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         ))));
     }
     let mut inputs: Vec<Input> = Vec::with_capacity(names.len());
+    // Each body as meshed: split for blocks (quadrilaterals), else as the design has it.
+    let mut shapes: Vec<fieldcraft_geometry::Shape> = Vec::with_capacity(names.len());
     let mut analytic = Vec::new();
     let mut largest = 0.0f64;
+    let mut virtual_splits = 0usize;
     for name in &names {
         let shape = design.body(name).ok_or_else(|| super::hex::no_body(s, name))?;
         let tol = match tolerance {
@@ -103,11 +119,20 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         largest = largest.max(tol);
-        let input = super::hex::shape_input(shape, Some(tol)).map_err(|e| EngineError::context(format!("body `{name}`"), e))?;
-        let mut surfaces = super::mesh::analytic_surfaces(shape);
+        // A planar face with a right-angled hole and a round one is split between them, for
+        // quadrilaterals only: a submapped half and an O-grid half; the halves keep its name.
+        let (shape, original, splits) = match options.kind {
+            ShellKind::Quad4 | ShellKind::QuadDominant => split_for_blocks(shape, tol, options.corner_angle, size)?,
+            ShellKind::Tri3 => (shape.clone(), shape.faces().iter().map(|f| f.name.clone()).collect(), 0),
+        };
+        virtual_splits += splits;
+        let mut input = super::hex::shape_input(&shape, Some(tol)).map_err(|e| EngineError::context(format!("body `{name}`"), e))?;
+        let mut surfaces = super::mesh::analytic_surfaces(&shape);
         surfaces.resize(input.face_names.len(), None);
         analytic.extend(surfaces);
+        input.face_names = original;
         inputs.push(input);
+        shapes.push(shape);
     }
     // One surface of all the bodies, faces numbered across them.
     let mut soup = SurfaceMesh::default();
@@ -176,12 +201,17 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         s.model.tag_element(label, tag)?;
     }
     // Element edges on curves, with the B-rep edge of the element's own body they lie on.
-    let edge_names: Vec<Vec<String>> =
-        inputs.iter().map(|i| design.body(&i.name).map(|shape| shape.edge_names(&i.mesh)).unwrap_or_default()).collect();
+    let edge_names: Vec<Vec<String>> = inputs.iter().zip(&shapes).map(|(i, shape)| shape.edge_names(&i.mesh)).collect();
     let mut edge_tags: BTreeMap<(u32, usize), Option<u32>> = BTreeMap::new();
     for &(t, k, c) in &mesh.curve_edges {
         let Some(&g) = element_face.get(t as usize) else { continue };
         let Some(&(b, _)) = owner.get(g as usize) else { continue };
+        // The cut between the halves of a face split for blocks lies inside that face.
+        let named: std::collections::BTreeSet<Option<(&str, &str)>> =
+            mesh.curves.get(c as usize).map(|curve| curve.faces.iter().map(|&h| face_name(h)).collect()).unwrap_or_default();
+        if named.len() == 1 && mesh.curves.get(c as usize).is_some_and(|curve| curve.faces.len() == 2) {
+            continue;
+        }
         let tag = if let Some(t) = edge_tags.get(&(c, b)) {
             *t
         } else {
@@ -195,6 +225,57 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(tag) = tag {
             s.model.tag_element_edge(first_element + t, k, tag)?;
         }
+    }
+    // The surface's free curves (one face along them), named by their B-rep edges: a slot where
+    // another free curve runs beside it closer than an element (two faces meant to meet that do
+    // not, a gap the mesh cannot span), else an open rim of the surface's outline.
+    let free_curves: Vec<(u32, u32)> = mesh
+        .curves
+        .iter()
+        .enumerate()
+        .filter_map(|(c, curve)| Some((u32::try_from(c).ok()?, *curve.faces.as_slice().first().filter(|_| curve.faces.len() == 1)?)))
+        .collect();
+    // Beside along its length: its quarter, middle and three-quarter points all near one other
+    // free curve (a neighbour on the outline meets it only at an end).
+    let beside = |c: u32| {
+        let Some(k) = mesh.curves.get(c as usize) else { return false };
+        let n = k.points.len();
+        let probes: Vec<[f64; 3]> = [n / 4, n / 2, 3 * n / 4].iter().filter_map(|&i| k.points.get(i).copied()).collect();
+        !probes.is_empty()
+            && free_curves.iter().any(|&(o, _)| {
+                o != c && mesh.curves.get(o as usize).is_some_and(|other| probes.iter().all(|&p| polyline_distance(&other.points, p) <= size))
+            })
+    };
+    let (mut free, mut slots): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for &(c, g) in &free_curves {
+        let Some(&(b, _)) = owner.get(g as usize) else { continue };
+        let body = inputs.get(b).map_or("?", |i| i.name.as_str());
+        let name = match brep_edge(&mesh, c, b, &owner, &inputs, &edge_names, 2.0 * largest) {
+            Some(edge) => format!("`{edge}` of `{body}`"),
+            None => format!("a curve of face `{}` of `{body}`", face_name(g).map_or("?", |(_, f)| f)),
+        };
+        if beside(c) {
+            slots.push(name.clone());
+        }
+        free.push(name);
+    }
+    free.sort();
+    free.dedup();
+    slots.sort();
+    slots.dedup();
+    let listed = |names: &[String]| {
+        let shown: Vec<&str> = names.iter().take(MAX_NAMED_FREE).map(String::as_str).collect();
+        let more = names.len().saturating_sub(shown.len());
+        format!("{}{}", shown.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
+    };
+    let mut warnings: Vec<String> = Vec::new();
+    if !slots.is_empty() {
+        warnings.push(format!(
+            "the mesh has slots: free edges along {}, each beside another, where faces were meant to meet and do not (check them with mesh.check.duplicates)",
+            listed(&slots)
+        ));
+    } else if !free.is_empty() {
+        warnings.push(format!("the mesh has {} free element edges, all on the surface's open rims: {}", mesh.report.free_edges, listed(&free)));
     }
     let r = &mesh.report;
     let reply = json!({
@@ -215,6 +296,9 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         "max_angle": r.max_angle,
         "poor": r.poor,
         "recombined": r.recombined,
+        "mapped": r.mapped,
+        "submapped": r.submapped,
+        "o_grids": r.o_grids,
         "optimized": r.optimized,
         "quads": measured.quads,
         "triangles": measured.triangles,
@@ -223,9 +307,166 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         "junction_edges": r.junction_edges,
         "imprinted": {"vertices": r.imprinted.vertices, "edges": r.imprinted.edges, "left": r.imprinted.left, "scanned": r.imprinted.scanned},
         "stitched": {"merged": stitched.merged, "split": stitched.split, "open_before": stitched.open_before, "open_after": stitched.open_after},
-        "stopped": {"split": r.stopped.split, "collapse": r.stopped.collapse, "flip": r.stopped.flip, "delaunay": r.stopped.delaunay, "quality": r.stopped.quality},
+        "stopped": {"split": r.stopped.split, "collapse": r.stopped.collapse, "flip": r.stopped.flip, "delaunay": r.stopped.delaunay, "quality": r.stopped.quality, "slivers": r.stopped.slivers},
+        "virtual_splits": virtual_splits,
+        "free_curves": free,
+        "warnings": warnings,
     });
     Ok(cleared.report(s, reply))
+}
+
+/// `shape` with each planar face that has four corners, a hole with four corners and a round
+/// hole (a plate with a window and a bore) split between the two holes along a line of its
+/// outline's frame, so the quadrilateral mesher can submap the window's half; then each face with
+/// one round hole in four corners split round it by [`blocks::frame_cuts`], so the hole is an O-grid in
+/// a square frame and the rest rectangles (each a face the mesher maps:
+/// [`fieldcraft_mesh::shell`]); the faces' original names by index of the split shape (every
+/// piece keeps the face's), and the splits made. The shape is
+/// tessellated within `tol` to read the faces' loops; corners turn by more than `corner_angle`
+/// degrees, as the mesher finds them.
+fn split_for_blocks(
+    shape: &fieldcraft_geometry::Shape,
+    tol: f64,
+    corner_angle: f64,
+    size: f64,
+) -> Result<(fieldcraft_geometry::Shape, Vec<String>, usize)> {
+    let mut names: Vec<String> = shape.faces().iter().map(|f| f.name.clone()).collect();
+    let mesh = shape.tessellate(tol)?;
+    let surfaces = super::mesh::analytic_surfaces(shape);
+    let mut out = shape.clone();
+    let mut splits = 0;
+    for (f, name) in shape.faces().iter().map(|f| f.name.clone()).enumerate() {
+        let Ok(tag) = u32::try_from(f) else { break };
+        let Some(Some(fieldcraft_mesh::tet::geometry::AnalyticSurface::Plane { normal, .. })) = surfaces.get(f) else { continue };
+        let Some((point, along)) = face_loops(&mesh, tag, corner_angle).and_then(|f| blocks::block_cut(&f, *normal)) else { continue };
+        let b = out.faces().len();
+        out = out.split_face(&format!("blocks{f}"), &name, point, along)?;
+        if out.faces().len() > b {
+            names.push(name);
+            splits += 1;
+        }
+    }
+    // Each face with one round hole in a four-cornered outline: a square frame round the hole,
+    // its O-grid inside and rectangles round it.
+    let mesh = out.tessellate(tol)?;
+    let surfaces = super::mesh::analytic_surfaces(&out);
+    // The hole walls already split round a frame (a through hole's wall is round both ends').
+    let mut walls: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    for f in 0..surfaces.len().min(out.faces().len()) {
+        let Ok(tag) = u32::try_from(f) else { break };
+        let Some(Some(fieldcraft_mesh::tet::geometry::AnalyticSurface::Plane { normal, .. })) = surfaces.get(f) else { continue };
+        let Some(frame) = face_loops(&mesh, tag, corner_angle).and_then(|f| blocks::frame_cuts(&f, *normal, size)) else { continue };
+        let original = names.get(f).cloned().unwrap_or_default();
+        // The piece with the hole, which each cut splits again.
+        let mut hole = f;
+        for (k, &(point, normal, positive)) in frame.cuts.iter().enumerate() {
+            let Some(piece) = out.faces().get(hole).map(|face| face.name.clone()) else { break };
+            let b = out.faces().len();
+            out = out.split_face(&format!("frame{f}-{k}"), &piece, point, normal)?;
+            if out.faces().len() > b {
+                names.push(original.clone());
+                splits += 1;
+                if positive {
+                    hole = b;
+                }
+            }
+        }
+        // The hole's wall, a cylinder round it, split along the frame's diagonals: four mapped
+        // quarters between the rims, so the O-grids at its two ends, which meet it there, divide
+        // its rims alike and its quadrilaterals run straight between them.
+        let Some([d1, d2]) = frame.diagonals else { continue };
+        let wall = (0..surfaces.len()).find(|&g| {
+            !walls.contains(&g)
+                && matches!(surfaces.get(g), Some(Some(fieldcraft_mesh::tet::geometry::AnalyticSurface::Cylinder { origin, axis, radius }))
+                    if unit3(*axis).is_some_and(|a| {
+                        let across = [a[1] * frame.normal[2] - a[2] * frame.normal[1], a[2] * frame.normal[0] - a[0] * frame.normal[2], a[0] * frame.normal[1] - a[1] * frame.normal[0]];
+                        let off = sub3(frame.centre, *origin);
+                        let along = dot3(off, a);
+                        let gap = sub3(off, a.map(|c| c * along));
+                        dot3(across, across).sqrt() <= f64::EPSILON.sqrt() && dot3(gap, gap).sqrt() <= 2.0 * tol && (radius - frame.radius).abs() <= 2.0 * tol
+                    }))
+        });
+        let Some(g) = wall else { continue };
+        walls.insert(g);
+        let original = names.get(g).cloned().unwrap_or_default();
+        let cross = |d: P3| {
+            unit3([
+                frame.normal[1] * d[2] - frame.normal[2] * d[1],
+                frame.normal[2] * d[0] - frame.normal[0] * d[2],
+                frame.normal[0] * d[1] - frame.normal[1] * d[0],
+            ])
+        };
+        let (Some(m1), Some(m2)) = (cross(d1), cross(d2)) else { continue };
+        let Some(first) = out.faces().get(g).map(|face| face.name.clone()) else { continue };
+        let b = out.faces().len();
+        out = out.split_face(&format!("wall{g}-0"), &first, frame.centre, m1)?;
+        if out.faces().len() <= b {
+            continue;
+        }
+        names.push(original.clone());
+        splits += 1;
+        for (k, half) in [g, b].into_iter().enumerate() {
+            let Some(piece) = out.faces().get(half).map(|face| face.name.clone()) else { continue };
+            let before = out.faces().len();
+            out = out.split_face(&format!("wall{g}-1-{k}"), &piece, frame.centre, m2)?;
+            if out.faces().len() > before {
+                names.push(original.clone());
+                splits += 1;
+            }
+        }
+    }
+    Ok((out, names, splits))
+}
+
+type P3 = [f64; 3];
+
+fn sub3(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot3(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn unit3(a: P3) -> Option<P3> {
+    let l = dot3(a, a).sqrt();
+    (l > 0.0).then(|| a.map(|c| c / l))
+}
+
+/// The loops of face `tag` of `mesh` ([`blocks::FaceLoops`]): its triangles' edges whose reverse
+/// is not one of them, chained, with their corners where they turn by more than `corner_angle`
+/// degrees; `None` where two loops touch at a vertex.
+fn face_loops(mesh: &SurfaceMesh, tag: u32, corner_angle: f64) -> Option<blocks::FaceLoops> {
+    let at = |v: u32| mesh.positions.get(v as usize).copied();
+    let mut directed: std::collections::BTreeSet<(u32, u32)> = std::collections::BTreeSet::new();
+    for (t, _) in mesh.triangles.iter().zip(&mesh.tri_face).filter(|(_, g)| **g == tag) {
+        directed.extend([(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]);
+    }
+    let mut next: BTreeMap<u32, u32> = BTreeMap::new();
+    for &(a, b) in &directed {
+        if !directed.contains(&(b, a)) && next.insert(a, b).is_some() {
+            return None;
+        }
+    }
+    let mut loops: Vec<Vec<P3>> = Vec::new();
+    let mut seen: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    for &start in next.keys() {
+        if !seen.insert(start) {
+            continue;
+        }
+        let mut cycle = vec![at(start)?];
+        let mut v = start;
+        for _ in 0..next.len() {
+            v = *next.get(&v)?;
+            if v == start {
+                break;
+            }
+            seen.insert(v);
+            cycle.push(at(v)?);
+        }
+        loops.push(cycle);
+    }
+    Some(blocks::FaceLoops::of(loops, libm::cos(corner_angle.to_radians())))
 }
 
 /// The reply's `quality`: the spreads, the interior and regular vertices with d4, and τ.
@@ -526,8 +767,8 @@ mod tests {
     #[test]
     fn hostile_params_are_refused() {
         let (_dir, mut s) = cup();
+        // No size is not hostile: the shell takes the global or automatic size.
         for bad in [
-            json!({}),
             json!({"size": 0}),
             json!({"size": -1}),
             json!({"size": "big"}),
@@ -629,6 +870,53 @@ mod tests {
         assert!((uz + 0.3024).abs() < 0.02 * 0.3024, "{uz} on {elements} quadrilaterals");
     }
 
+    /// The cup's open rim is a free curve: the mesh says so, naming it; a closed box's skin has
+    /// none and says nothing.
+    #[test]
+    fn free_edges_are_warned_of_and_named() {
+        let (_dir, mut s) = cup();
+        let r = s.execute("mesh.shell", &json!({"size": 20, "kind": "quad4"})).unwrap();
+        let warnings = r["warnings"].as_array().unwrap();
+        assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("free element edges") && w.contains("open rims"))), "{r}");
+        assert!(!r["free_curves"].as_array().unwrap().is_empty(), "{r}");
+        let (_dir, mut s) = design(json!([{"command": "solid.box", "params": {"length": 20, "width": 10, "height": 10, "body_name": "Box"}}]));
+        let r = s.execute("mesh.shell", &json!({"size": 4})).unwrap();
+        assert_eq!((&r["warnings"], &r["free_curves"]), (&json!([]), &json!([])), "{r}");
+    }
+
+    /// A plate with a rectangular window and a round bore: each of its big faces is split
+    /// between them, the window's half submapped and the bore's an O-grid in a square frame, and
+    /// every element is on a face of the design.
+    #[test]
+    fn a_plate_with_a_window_and_a_bore_is_split_into_blocks() {
+        let (_dir, mut s) = design(json!([
+            {"command": "solid.box", "params": {"length": 100, "width": 60, "height": 5, "body_name": "Plate"}},
+            {"command": "solid.box", "params": {"length": 25, "width": 20, "height": 5, "corner": [15, 20, 0], "operation": "cut"}},
+            {"command": "solid.cylinder", "params": {"diameter": 16, "height": 5, "base": [70, 30, 0], "axis": "Z", "operation": "cut", "targets": ["Plate"]}},
+        ]));
+        let r = s.execute("mesh.shell", &json!({"size": 4, "kind": "quad4"})).unwrap();
+        // The top and the bottom each split between the window and the bore's frame, the bore's
+        // half again round the square frame centred on the bore, and the bore's wall in quarters
+        // on the frame's diagonals: the window's half submapped, the frame an O-grid, the rest
+        // and the wall's quarters mapped; no wedge-shaped fans, on the wall either.
+        assert_eq!(r["virtual_splits"], 2 + 2 * 4 + 3, "{r}");
+        assert!(r["o_grids"].as_u64().unwrap() >= 2 && r["submapped"].as_u64().unwrap() >= 2, "{r}");
+        let q = &r["quality"];
+        assert!(q["scaled_jacobian"]["min"].as_f64().unwrap() > 0.3 && q["corner_angle"]["min"].as_f64().unwrap() > 30.0, "{q}");
+        // Every element is tagged with a face of the design: the halves keep their face's name.
+        let shape = s.design.as_deref().unwrap().body("Plate").unwrap();
+        let names: Vec<String> = shape.faces().iter().map(|f| f.name.clone()).collect();
+        let c = s.model.classification();
+        let regions: Vec<u32> = c.elements().values().filter_map(|t| t.region).collect();
+        assert_eq!(regions.len(), s.model.elements().len());
+        for t in regions {
+            match c.entities().get(t as usize).map(|r| &r.entity) {
+                Some(fieldcraft_model::Entity::Face(f)) => assert!(names.contains(f), "{f}"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn quad_shells_are_all_quadrilaterals_and_conform_across_bodies() {
         let (_dir, mut s) = cup();
@@ -651,7 +939,23 @@ mod tests {
                 (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt()
             })
             .sum();
-        assert!((junction - std::f64::consts::TAU * 0.1).abs() < 0.002, "junction {junction} m");
+        // Nodes on the rim (the tube's foot, radius 0.1 m at z = 0) and the edges' uses by count.
+        let rim: Vec<(u32, [f64; 3])> = s
+            .model
+            .nodes()
+            .iter()
+            .map(|(&id, n)| (id, n.xyz))
+            .filter(|(_, p)| p[2].abs() < 1e-6 && ((p[0] * p[0] + p[1] * p[1]).sqrt() - 0.1).abs() < 1e-3)
+            .collect();
+        let mut by_uses = std::collections::BTreeMap::new();
+        for n in uses.values() {
+            *by_uses.entry(*n).or_insert(0) += 1;
+        }
+        assert!(
+            (junction - std::f64::consts::TAU * 0.1).abs() < 0.002,
+            "junction {junction} m; edges by their uses {by_uses:?}; {} nodes on the rim: {rim:?}; {r}",
+            rim.len()
+        );
         // Its quality (#1397): all quadrilaterals, none turned over, convex (warp below 180°), most
         // interior vertices regular, edges near the size.
         assert_eq!((r["quads"].clone(), r["triangles"].clone()), (r["elements"].clone(), json!(0)), "{r}");

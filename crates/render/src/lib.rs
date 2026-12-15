@@ -24,6 +24,6 @@ pub use camera::{ASPECT_RANGE, Camera, FIT_MARGIN, FULL_VIEW, MIN_SIZE, Mat4, Or
 pub use display::{DisplayEdge, DisplayLine, DisplayMesh, DisplayNode, DisplayTri, SurfaceCurve, SurfaceTri};
 pub use raster::{
     Canvas, LABEL_OFFSET, MAX_DIM, MAX_PIXELS, MAX_PRIMITIVES, RenderError, Rgb, Scene, SceneFill, SceneLabel, SceneLine, ScenePoint, SceneTri,
-    draw_labels, fit_size, png, render, render_layers, render_layers_png, render_png, shade,
+    draw_labels, fit_size, png, render, render_layers, render_layers_png, render_layers_unlabelled, render_png, shade,
 };
 pub use vec::{Aabb3, Vec3};

@@ -74,6 +74,7 @@ mod blocks;
 mod decompose;
 mod pillow;
 
+use super::sizes::DEFAULT_RELATIVE_SIZE;
 use crate::requirement::Requirement;
 use crate::schema::ProblemKind;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
@@ -102,8 +103,6 @@ fn show_for(s: &Session) -> impl Fn(Quantity, f64) -> String + use<> {
 pub const DEFAULT_MAX_ELEMENTS: usize = 300_000;
 /// The most a plan may aim at.
 const MAX_ELEMENTS: usize = 5_000_000;
-/// Element size by default, as a fraction of the body's bounding-box diagonal (as the meshers).
-const DEFAULT_RELATIVE_SIZE: f64 = 1.0 / 25.0;
 /// The finest tessellation a plan asks for, as a fraction of the diagonal (as the meshers take).
 const MIN_RELATIVE_TOLERANCE: f64 = 1e-5;
 /// The share of the body's volume the chords of its curved faces may cost at the plan's size: a
@@ -185,7 +184,7 @@ fn curvature_size(surfaces: &[Option<FaceSurface>], mesh: &fieldcraft_geometry::
 pub const PLAN: CommandSpec = CommandSpec {
     id: "mesh.plan",
     label: "Mesh Plan",
-    params: r#"{"body": "Base", "name"?: "Plan-Base", "size"?: length (largest element size; default 1/25 of the body's diagonal), "layers"?: 2 (elements through the thinnest wall: a shell's thickness, a plate's; 1..=10), "max_elements"?: 300000 (the size grows past the walls' when more would be needed)} — the body's hex-meshing plan derived from the features that built it (geometry.features), saved in the model under `name` (replacing a plan of that name); nothing is meshed (mesh.plan.apply). The plan: the sweep `direction` (and every direction the mapped features are prismatic along), the element `size`, `tolerance` and `layers`; per mapped feature its `template` (sweep of an extrude's profile along its stored direction, block for a box, butterfly for a cylinder or a circular boss, o_grid for a hole or a circular cut, layers through a shell's thickness, imprint of a join, cut or combine tool's cross-section, copy for a pattern or mirror, partition for a split body) and the `faces` it made (the projection targets); the `rings` round the body's circles (o_grid or butterfly: centre, axis, radius, half-side of the square `frame`, the cylindrical `faces` they project onto); the partition `cuts` the frames and imprints need (each with its feature and reason, never on a face of the body); the `mesher` (cells when there are cuts, else sweep); the `copies` (the other bodies a pattern or mirror made from it); the features it does not map with the reason (`unmapped`: fillets, chamfers, revolves, sweeps and lofts are step 3; a feature not prismatic along the sweep needs projection blocking, #399) and `notes`; with unmapped features that the sweep cannot mesh, a `decomposition` proposal (not saved): the partition `cuts` (point, normal) that box those features' faces into one cell, one element size clear of them, inside the body and clear of its faces (`open_sides` where no such cut fits), the boxed `tet_region`, an upper bound of its share of the volume, and the `commands` that make the cuts and mesh the cells with mesh.cells (the boxed cell tet, joined to the hex cells by pyramids)"#,
+    params: r#"{"body": "Base", "name"?: "Plan-Base", "size"?: length (largest element size; default the global size (mesh.size.global), else 1/25 of the body's diagonal), "layers"?: 2 (elements through the thinnest wall: a shell's thickness, a plate's; 1..=10), "max_elements"?: 300000 (the size grows past the walls' when more would be needed)} — the body's hex-meshing plan derived from the features that built it (geometry.features), saved in the model under `name` (replacing a plan of that name); nothing is meshed (mesh.plan.apply). The plan: the sweep `direction` (and every direction the mapped features are prismatic along), the element `size`, `tolerance` and `layers`; per mapped feature its `template` (sweep of an extrude's profile along its stored direction, block for a box, butterfly for a cylinder or a circular boss, o_grid for a hole or a circular cut, layers through a shell's thickness, imprint of a join, cut or combine tool's cross-section, copy for a pattern or mirror, partition for a split body) and the `faces` it made (the projection targets); the `rings` round the body's circles (o_grid or butterfly: centre, axis, radius, half-side of the square `frame`, the cylindrical `faces` they project onto); the partition `cuts` the frames and imprints need (each with its feature and reason, never on a face of the body); the `mesher` (cells when there are cuts, else sweep); the `copies` (the other bodies a pattern or mirror made from it); the features it does not map with the reason (`unmapped`: fillets, chamfers, revolves, sweeps and lofts are step 3; a feature not prismatic along the sweep needs projection blocking, #399) and `notes`; with unmapped features that the sweep cannot mesh, a `decomposition` proposal (not saved): the partition `cuts` (point, normal) that box those features' faces into one cell, one element size clear of them, inside the body and clear of its faces (`open_sides` where no such cut fits), the boxed `tet_region`, an upper bound of its share of the volume, and the `commands` that make the cuts and mesh the cells with mesh.cells (the boxed cell tet, joined to the hex cells by pyramids)"#,
     form: Some(super::forms::MESH_PLAN),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -231,14 +230,15 @@ fn unit(v: V3) -> Option<V3> {
 }
 
 /// Parallel or opposite, within 1e-6 of a radian.
-fn parallel(a: V3, b: V3) -> bool {
+pub(super) fn parallel(a: V3, b: V3) -> bool {
     match (unit(a), unit(b)) {
         (Some(a), Some(b)) => dot(a, b).abs() > 1.0 - SAME_DIRECTION,
         _ => false,
     }
 }
 
-fn perpendicular(a: V3, b: V3) -> bool {
+/// At right angles, within 1e-6 of a radian.
+pub(super) fn perpendicular(a: V3, b: V3) -> bool {
     match (unit(a), unit(b)) {
         (Some(a), Some(b)) => dot(a, b).abs() < SAME_DIRECTION,
         _ => false,
@@ -856,6 +856,7 @@ fn plan_shape<'a>(design: &'a Design, body: &str) -> Option<&'a Shape> {
 pub(crate) fn build(design: &Design, body: &str, size: Option<f64>, layers: u32, max_elements: usize, show: Show) -> Result<MeshPlan> {
     let length = |v: f64| show(Quantity::Length, v);
     let shape = plan_shape(design, body).ok_or_else(|| EngineError::Params(format!("no body `{body}` in the design")))?;
+    let void = void_note(shape, body)?;
     let source = design.source_of(body).unwrap_or(body);
     let is_cell = source != body;
     let graph = design.features(Some(source))?;
@@ -1131,8 +1132,24 @@ pub(crate) fn build(design: &Design, body: &str, size: Option<f64>, layers: u32,
         }
         None => plan.notes.extend(frame_notes),
     }
+    // A plan is advice: a body with a void is described, its first note saying why no
+    // structured hex mesher fills it and which meshers do.
+    if let Some(note) = void {
+        plan.notes.insert(0, note);
+    }
     plan.check()?;
     Ok(plan)
+}
+
+/// Why a plan of `body` (`shape`) cannot be applied when the body has a void (more than one
+/// shell): every mesher a plan proposes (sweep, cells, projection blocking) fills one shell.
+fn void_note(shape: &Shape, body: &str) -> Result<Option<String>> {
+    let shells = shape.shells()?;
+    Ok((shells > 1).then(|| {
+        format!(
+            "body `{body}` has {shells} shells (a void inside it): a mesh plan sweeps or blocks a body of one shell, and no structured hex mesher fills a void; mesh it with Octree (mesh.hex.octree) or Tet (mesh.tet.generate)"
+        )
+    }))
 }
 
 /// The block layout of `plan` for the projection mesher, when the plan has rings or blends
@@ -1168,6 +1185,7 @@ fn layout_of(design: &Design, plan: &MeshPlan, show: Show) -> Result<Option<std:
 }
 
 fn plan(s: &mut Session, p: &Value) -> Result<Value> {
+    let p = &super::sizes::sized(s, p);
     let body: String = super::req(p, "body")?;
     let size: Option<f64> = super::opt(p, "size")?;
     if size.is_some_and(|v| !(v.is_finite() && v > 0.0)) {
@@ -1226,6 +1244,16 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(EngineError::Params("`plan` must be a saved plan's name or a plan object".into())),
     };
+    let replaced = |b: &&String| s.design.as_deref().is_some_and(|d| d.midsurface_stands_for(b));
+    if let Some(body) = std::iter::once(&plan.body).chain(&plan.copies).find(replaced) {
+        return Err(EngineError::Params(format!(
+            "mesh plan `{name}`: a midsurface stands for body `{body}`: mesh its surfaces (mesh.shell), or delete the midsurface (geometry.midsurface.delete)"
+        )));
+    }
+    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+    if let Some(note) = plan_shape(design, &plan.body).map(|shape| void_note(shape, &plan.body)).transpose()?.flatten() {
+        return Err(EngineError::Params(format!("mesh plan `{name}`: {note}")));
+    }
     let symmetry: bool = super::opt(p, "symmetry")?.unwrap_or(true);
     let corners: bool = super::opt(p, "corners")?.unwrap_or(true);
     let symmetric = if symmetry { apply_symmetric(s, &name, &plan, corners)? } else { None };
@@ -1307,7 +1335,7 @@ pub(crate) fn plan_bodies(s: &Session, p: &Value) -> Result<Vec<String>> {
     };
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let sources: Vec<&str> = std::iter::once(plan.body.as_str()).chain(plan.copies.iter().map(String::as_str)).collect();
-    Ok(design.bodies.iter().filter(|b| design.source_of(&b.name).is_some_and(|x| sources.contains(&x))).map(|b| b.name.clone()).collect())
+    Ok(design.bodies.iter().filter(|b| design.cell_source(&b.name).is_some_and(|x| sources.contains(&x))).map(|b| b.name.clone()).collect())
 }
 
 /// Move a mesher's `replaced` and `stale_sets` (replace.rs) into `into`, which reports them once
@@ -1348,7 +1376,8 @@ fn apply_one(s: &mut Session, name: &str, plan: &MeshPlan) -> Result<Value> {
     let cuts: Vec<&PlanCut> = plan.cuts.iter().collect();
     let (cleared, made, skipped) = cut(s, name, &plan.body, &cuts, tolerance)?;
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
-    let cells: Vec<String> = design.bodies.iter().filter(|b| design.source_of(&b.name) == Some(plan.body.as_str())).map(|b| b.name.clone()).collect();
+    let cells: Vec<String> =
+        design.bodies.iter().filter(|b| design.cell_source(&b.name) == Some(plan.body.as_str())).map(|b| b.name.clone()).collect();
     // No fallback to a coarser plan: a cell the hex meshers cannot take is the error, with the
     // cuts that made it, so the plan is edited rather than quietly paved.
     let mesh = if cells.len() > 1 {
@@ -1529,7 +1558,7 @@ fn apply_symmetric(s: &mut Session, name: &str, plan: &MeshPlan, corners: bool) 
     let cells: Vec<(String, V3)> = design
         .bodies
         .iter()
-        .filter(|b| design.source_of(&b.name) == Some(plan.body.as_str()))
+        .filter(|b| design.cell_source(&b.name) == Some(plan.body.as_str()))
         .filter_map(|b| b.measure().ok().map(|m| (b.name.clone(), std::array::from_fn(|k| 0.5 * (m.bbox_min[k] + m.bbox_max[k])))))
         .collect();
     let fundamental = cells.iter().find(|(_, mid)| planes.iter().all(|(a, c)| dot(*mid, *a) < *c)).map(|(n, _)| n.clone());
@@ -1556,7 +1585,8 @@ fn apply_symmetric(s: &mut Session, name: &str, plan: &MeshPlan, corners: bool) 
     };
     // The cells now (the corner copy cuts the body further).
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
-    let cells: Vec<String> = design.bodies.iter().filter(|b| design.source_of(&b.name) == Some(plan.body.as_str())).map(|b| b.name.clone()).collect();
+    let cells: Vec<String> =
+        design.bodies.iter().filter(|b| design.cell_source(&b.name) == Some(plan.body.as_str())).map(|b| b.name.clone()).collect();
     let meshed_first = meshed.clone();
     for (a, c) in &planes {
         fieldcraft_model::progress::stage("Plan: mirroring the cell", None, "");
@@ -1833,7 +1863,7 @@ fn corner_meshes(
     let fundamental: Vec<(String, f64)> = design
         .bodies
         .iter()
-        .filter(|b| design.source_of(&b.name) == Some(plan.body.as_str()))
+        .filter(|b| design.cell_source(&b.name) == Some(plan.body.as_str()))
         .filter_map(|b| b.measure().ok().map(|m| (b.name.clone(), std::array::from_fn::<f64, 3, _>(|k| 0.5 * (m.bbox_min[k] + m.bbox_max[k])))))
         .filter(|(_, mid)| sym.iter().all(|cut| dot(*mid, cut.normal) < dot(cut.point, cut.normal)))
         .map(|(n, mid)| (n, dot(mid, a)))
@@ -1981,7 +2011,7 @@ fn apply_projection(s: &mut Session, name: &str, plan: &MeshPlan, tolerance: f64
     // Partitions of the user's that cut the body leave cells, each meshed on its own.
     if design.body(&plan.body).is_none() {
         let cells: Vec<&str> =
-            design.bodies.iter().filter(|b| design.source_of(&b.name) == Some(plan.body.as_str())).map(|b| b.name.as_str()).collect();
+            design.bodies.iter().filter(|b| design.cell_source(&b.name) == Some(plan.body.as_str())).map(|b| b.name.as_str()).collect();
         return Err(EngineError::Params(format!(
             "mesh plan `{name}`: body `{}` is cut into the cells {cells:?} by partitions; plan and apply a cell (mesh.plan {{\"body\": \"{}\"}}), or delete the partitions",
             plan.body,
@@ -2082,7 +2112,7 @@ fn cut(
             })
             .collect();
         if failed.is_empty() {
-            let bad = design.bodies.iter().filter(|b| design.source_of(&b.name) == Some(body)).find_map(|cell| {
+            let bad = design.bodies.iter().filter(|b| design.cell_source(&b.name) == Some(body)).find_map(|cell| {
                 let why = super::datum::unmeshable(cell, Some(tolerance), &display).err()?;
                 // The latest of the plan's cuts that bound the cell.
                 let latest = live.iter().rev().find(|n| cell.faces().iter().any(|f| f.name.starts_with(&format!("partition:{n}:"))))?;
@@ -2288,6 +2318,36 @@ mod tests {
         assert_eq!(plan["rings"][0]["kind"], "butterfly");
         apply(&mut s, &plan, 0.5);
         volume_matches(&mut s);
+    }
+
+    /// A box with a closed void inside has two shells: the plan is made, its first note saying
+    /// why no structured hex mesher fills it and proposing Octree and Tet; applying it refuses.
+    #[test]
+    fn a_body_with_a_void_is_planned_for_octree_or_tet() {
+        let (_d, mut s) = open(json!([
+            {"command": "solid.box", "params": {"length": 40, "width": 30, "height": 22, "body_name": "Hollow"}},
+            {"command": "solid.box", "params": {"corner": [5, 5, 5], "length": 30, "width": 20, "height": 12, "operation": "cut", "targets": ["Hollow"]}},
+        ]));
+        assert_eq!(s.design.as_deref().unwrap().body("Hollow").unwrap().shells().unwrap(), 2);
+        let r = s.execute("mesh.plan", &json!({"body": "Hollow"})).unwrap();
+        let note = r["notes"][0].as_str().unwrap_or_default();
+        assert!(note.contains("2 shells") && note.contains("mesh.hex.octree") && note.contains("mesh.tet.generate"), "{r}");
+        assert_eq!(s.model.mesh_plans().len(), 1, "{r}");
+        let model = s.model.clone();
+        let e = s.execute("mesh.plan.apply", &json!({"plan": r["name"]})).unwrap_err().to_string();
+        assert!(e.contains("2 shells") && e.contains("mesh.hex.octree"), "{e}");
+        assert!(s.model.nodes().is_empty() && s.model == model);
+    }
+
+    /// With no `size`, a plan takes the global size as its largest element size.
+    #[test]
+    fn a_plan_takes_the_global_size() {
+        let (_d, mut s) = open(json!([{"command": "solid.box", "params": {"length": 40, "width": 30, "height": 20, "body_name": "Block"}}]));
+        s.execute("mesh.size.global", &json!({"size": 2.5})).unwrap();
+        let plan = s.execute("mesh.plan", &json!({"body": "Block"})).unwrap();
+        assert!((plan["size"].as_f64().unwrap() - 2.5).abs() < 1e-9, "{plan}");
+        let plan = s.execute("mesh.plan", &json!({"body": "Block", "size": 4})).unwrap();
+        assert_eq!(plan["size"], 4.0, "a size given wins: {plan}");
     }
 
     #[test]

@@ -27,6 +27,8 @@ use fieldcraft_render::{DisplayMesh, Rgb, Scene, SceneLine, ScenePoint, SceneTri
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod tools;
+
 /// Most items a selection holds; a box or a list beyond it is cut there (and says so).
 pub const MAX_SELECTION: usize = 100_000;
 /// How far (pixels) from a node or vertex, and from an edge, a click still picks it.
@@ -35,7 +37,7 @@ const EDGE_RADIUS: f64 = 6.0;
 /// The nearest candidates on screen whose visibility is checked with a ray of their own.
 const VISIBILITY_CHECKS: usize = 16;
 /// Width of a highlighted edge and size of a highlighted node (points).
-const EDGE_WIDTH: f64 = 4.0;
+pub(crate) const EDGE_WIDTH: f64 = 4.0;
 const NODE_SIZE: f64 = 9.0;
 /// Width of the outline around highlighted faces (points).
 const OUTLINE_WIDTH: f64 = 2.5;
@@ -58,11 +60,15 @@ pub enum Filter {
     Nodes,
     ElementFaces,
     Elements,
+    ElementEdges,
 }
 
 impl Filter {
-    pub const ALL: [Filter; 7] =
-        [Filter::Faces, Filter::Edges, Filter::Vertices, Filter::Bodies, Filter::Nodes, Filter::ElementFaces, Filter::Elements];
+    /// The geometry kinds, then the mesh kinds, in the order the pickers list them.
+    pub const GEOMETRY: [Filter; 4] = [Filter::Bodies, Filter::Faces, Filter::Edges, Filter::Vertices];
+    pub const MESH: [Filter; 4] = [Filter::Nodes, Filter::Elements, Filter::ElementFaces, Filter::ElementEdges];
+    pub const ALL: [Filter; 8] =
+        [Filter::Bodies, Filter::Faces, Filter::Edges, Filter::Vertices, Filter::Nodes, Filter::Elements, Filter::ElementFaces, Filter::ElementEdges];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -73,6 +79,16 @@ impl Filter {
             Filter::Nodes => "Nodes",
             Filter::ElementFaces => "Element faces",
             Filter::Elements => "Elements",
+            Filter::ElementEdges => "Element edges",
+        }
+    }
+
+    /// The label on a selector segment.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Filter::ElementFaces => "El. faces",
+            Filter::ElementEdges => "El. edges",
+            f => f.label(),
         }
     }
 
@@ -88,6 +104,7 @@ impl Filter {
             Item::Node(_) => Filter::Nodes,
             Item::Element(_) => Filter::Elements,
             Item::Face(_) => Filter::ElementFaces,
+            Item::Edge(_) => Filter::ElementEdges,
         }
     }
 
@@ -96,9 +113,19 @@ impl Filter {
         matches!(self, Filter::Faces | Filter::Edges | Filter::Vertices | Filter::Bodies)
     }
 
-    /// Whether a box drag selects with this filter.
-    pub fn boxes(self) -> bool {
-        matches!(self, Filter::Nodes | Filter::ElementFaces | Filter::Elements)
+    /// The same kind on the other side: a body's elements, a face's element faces, an edge's
+    /// element edges, a vertex's nodes, and back.
+    pub fn counterpart(self) -> Filter {
+        match self {
+            Filter::Bodies => Filter::Elements,
+            Filter::Faces => Filter::ElementFaces,
+            Filter::Edges => Filter::ElementEdges,
+            Filter::Vertices => Filter::Nodes,
+            Filter::Elements => Filter::Bodies,
+            Filter::ElementFaces => Filter::Faces,
+            Filter::ElementEdges => Filter::Edges,
+            Filter::Nodes => Filter::Vertices,
+        }
     }
 }
 
@@ -109,6 +136,7 @@ pub enum Item {
     Node(u32),
     Element(u32),
     Face(ElementFace),
+    Edge(ElementEdge),
 }
 
 impl Item {
@@ -119,6 +147,7 @@ impl Item {
             Item::Node(n) => format!("node {n}"),
             Item::Element(e) => format!("element {e}"),
             Item::Face(f) => format!("element {} face {}", f.element, f.face),
+            Item::Edge(e) => format!("element {} edge {}", e.element, e.edge),
         }
     }
 
@@ -130,6 +159,7 @@ impl Item {
             Item::Node(n) => json!({"node": n}),
             Item::Element(e) => json!({"element": e}),
             Item::Face(f) => json!(f),
+            Item::Edge(e) => json!(e),
         }
     }
 }
@@ -224,6 +254,7 @@ impl Selection {
                 Item::Node(n) => set.nodes.push(*n),
                 Item::Element(e) => set.elements.push(*e),
                 Item::Face(f) => set.faces.push(*f),
+                Item::Edge(e) => set.edges.push(*e),
             }
         }
         // A set's JSON form leaves out its empty lists.
@@ -239,6 +270,7 @@ impl Selection {
                 Item::Node(_) => "node",
                 Item::Element(_) => "element",
                 Item::Face(_) => "element face",
+                Item::Edge(_) => "element edge",
             };
             *counts.entry(kind).or_default() += 1;
         }
@@ -255,11 +287,10 @@ impl Selection {
     }
 }
 
-/// The members a selection is made of: a set definition's (`geometry`, `nodes`, `elements`,
-/// `faces`; element edges cannot be picked yet).
-const MEMBERS: [&str; 4] = ["geometry", "nodes", "elements", "faces"];
+/// The members a selection is made of: a set definition's.
+const MEMBERS: [&str; 5] = ["geometry", "nodes", "elements", "faces", "edges"];
 
-/// Read set members (`geometry`, `nodes`, `elements`, `faces`, as [`Selection::params`] writes
+/// Read set members (`geometry`, `nodes`, `elements`, `faces`, `edges`, as [`Selection::params`] writes
 /// them) as items, checked as `model.set.create` checks a set. Each list holds at most
 /// [`MAX_SELECTION`] entries.
 pub fn items_from_params(p: &Value) -> Result<Vec<Item>, String> {
@@ -286,6 +317,7 @@ pub fn items_from_params(p: &Value) -> Result<Vec<Item>, String> {
     items.extend(set.nodes.into_iter().map(Item::Node));
     items.extend(set.elements.into_iter().map(Item::Element));
     items.extend(set.faces.into_iter().map(Item::Face));
+    items.extend(set.edges.into_iter().map(Item::Edge));
     Ok(items)
 }
 
@@ -344,6 +376,25 @@ pub struct Index {
 /// An edge's key, whichever way round its corner nodes come.
 fn edge_key(a: u32, b: u32) -> (u32, u32) {
     (a.min(b), a.max(b))
+}
+
+/// For each corner-node key, the element edge with those corners of the lowest element label.
+fn element_edges(model: &Model, keys: &BTreeSet<(u32, u32)>) -> BTreeMap<(u32, u32), ElementEdge> {
+    let mut out = BTreeMap::new();
+    if keys.is_empty() {
+        return out;
+    }
+    for (&element, e) in model.elements() {
+        for (i, local) in e.kind.edges().iter().enumerate() {
+            let corner = |k: usize| local.get(k).and_then(|&n| e.nodes.get(n)).copied();
+            let (Some(a), Some(b), Ok(edge)) = (corner(0), corner(1), u8::try_from(i + 1)) else { continue };
+            let key = edge_key(a, b);
+            if keys.contains(&key) {
+                out.entry(key).or_insert(ElementEdge { element, edge });
+            }
+        }
+    }
+    out
 }
 
 impl Index {
@@ -504,6 +555,17 @@ impl Picker<'_> {
         GeometryRef::body(name).ok()
     }
 
+    /// The geometry `resolve` names on the first drawn surface along the ray; where that is an
+    /// element face with no geometry tag (a mesh made without the design's tags), the design's own
+    /// triangle along the same ray, drawn or not.
+    fn on_geometry(&self, o: Vec3, d: Vec3, resolve: impl Fn(Surface) -> Option<GeometryRef>) -> Option<GeometryRef> {
+        let first = self.surface(o, d)?;
+        resolve(first).or_else(|| match first {
+            Surface::Element(..) => resolve(self.display.hit_surface(o, d).map(|h| Surface::Geometry(h.index, h.t))?),
+            Surface::Geometry(..) => None,
+        })
+    }
+
     /// What is under pixel `at` with `filter`.
     pub fn pick(&self, proj: &Projector, at: [f64; 2], filter: Filter) -> Option<Item> {
         if !(at[0].is_finite() && at[1].is_finite()) {
@@ -512,8 +574,8 @@ impl Picker<'_> {
         let (o, d) = proj.ray(at[0], at[1]);
         let screen = |p: Vec3| proj.screen(p).map(|s| ((s[0] - at[0]).powi(2) + (s[1] - at[1]).powi(2)).sqrt());
         match filter {
-            Filter::Faces => self.geometry_face(self.surface(o, d)?).map(Item::Geometry),
-            Filter::Bodies => self.body(self.surface(o, d)?).map(Item::Geometry),
+            Filter::Faces => self.on_geometry(o, d, |s| self.geometry_face(s)).map(Item::Geometry),
+            Filter::Bodies => self.on_geometry(o, d, |s| self.body(s)).map(Item::Geometry),
             Filter::ElementFaces => match self.surface(o, d)? {
                 Surface::Element(i, _) => {
                     let t = self.display.tris.get(i)?;
@@ -534,6 +596,16 @@ impl Picker<'_> {
                     Surface::Element(i, _) => self.display.tris.get(i).map(|t| Item::Element(t.element)),
                     Surface::Geometry(..) => None,
                 }
+            }
+            Filter::ElementEdges => {
+                let near = self.display.edges.iter().enumerate().filter_map(|(i, e)| {
+                    let (sa, sb) = (proj.screen(e.p[0])?, proj.screen(e.p[1])?);
+                    let (distance, k) = segment_distance(at, [sa[0], sa[1]], [sb[0], sb[1]]);
+                    Some((i, distance, e.p[0] + (e.p[1] - e.p[0]) * k))
+                });
+                let e = self.display.edges.get(self.nearest_visible(proj, near.collect(), EDGE_RADIUS)?)?;
+                let key = edge_key(e.corners[0], e.corners[1]);
+                element_edges(self.model, &BTreeSet::from([key])).get(&key).copied().map(Item::Edge)
             }
             Filter::Nodes => {
                 let near = self.display.nodes.iter().enumerate().filter_map(|(i, n)| Some((i, screen(n.p)?, n.p))).collect();
@@ -582,50 +654,111 @@ impl Picker<'_> {
         }
     }
 
-    /// The visible nodes, element faces or elements (with `filter`) inside the screen box
-    /// `rect` ([x0, y0, x1, y1], any two opposite corners), sorted; other filters select
-    /// nothing. ([`Selection::apply`] keeps at most [`MAX_SELECTION`].)
-    pub fn pick_box(&self, proj: &Projector, rect: [f64; 4], filter: Filter) -> Vec<Item> {
-        if !filter.boxes() || !rect.iter().all(|v| v.is_finite()) {
+    /// What `filter` picks inside the screen box `rect` ([x0, y0, x1, y1], any two opposite
+    /// corners), sorted: a node or vertex whose point is inside; an element face, element or
+    /// element edge whose drawn pieces are all inside; a geometry face, body or edge whose every
+    /// drawn piece is inside. Unless `through`, only what is visible counts (a point, or a piece's
+    /// centre, in front of every drawn face). ([`Selection::apply`] keeps at most
+    /// [`MAX_SELECTION`].)
+    pub fn pick_box(&self, proj: &Projector, rect: [f64; 4], filter: Filter, through: bool) -> Vec<Item> {
+        if !rect.iter().all(|v| v.is_finite()) {
             return Vec::new();
         }
         let (x0, x1, y0, y1) = (rect[0].min(rect[2]), rect[0].max(rect[2]), rect[1].min(rect[3]), rect[1].max(rect[3]));
         let inside = |p: Vec3| proj.screen(p).is_some_and(|s| (x0..=x1).contains(&s[0]) && (y0..=y1).contains(&s[1]));
-        let Some(depth) = DepthMap::new(proj, self.drawn()) else { return Vec::new() };
-        let mut out = BTreeSet::new();
-        let mut add = |item: Item| {
-            out.insert(item);
+        let depth = if through { None } else { DepthMap::new(proj, self.drawn()) };
+        if !through && depth.is_none() {
+            return Vec::new();
+        }
+        let seen = |p: Vec3| depth.as_ref().is_none_or(|d| d.visible(p));
+        // Per item: every drawn piece inside, and some piece seen.
+        let mut found: BTreeMap<Item, (bool, bool)> = BTreeMap::new();
+        let mut piece = |item: Item, points: &[Vec3], centre: Vec3| {
+            let e = found.entry(item).or_insert((true, false));
+            e.0 &= points.iter().all(|p| inside(*p));
+            e.1 |= seen(centre);
         };
+        let tri_centre = |p: &[Vec3; 3]| (p[0] + p[1] + p[2]) * (1.0 / 3.0);
+        let elements = self.display.tris.iter().enumerate().filter(|_| self.elements);
         match filter {
             Filter::Nodes => {
-                for n in self.display.nodes.iter().filter(|n| inside(n.p) && depth.visible(n.p)) {
-                    add(Item::Node(n.label));
+                for n in &self.display.nodes {
+                    piece(Item::Node(n.label), &[n.p], n.p);
                 }
             }
             Filter::ElementFaces | Filter::Elements => {
                 let faces = filter == Filter::ElementFaces;
-                for t in self.display.tris.iter().filter(|_| self.elements) {
-                    let centre = (t.p[0] + t.p[1] + t.p[2]) * (1.0 / 3.0);
-                    if t.p.iter().all(|p| inside(*p)) && depth.visible(centre) {
-                        add(if faces {
-                            let dir = proj.screen(centre).map_or(Vec3::ZERO, |s| proj.ray(s[0], s[1]).1);
-                            Item::Face(ElementFace { element: t.element, face: t.seen_face(dir) })
-                        } else {
-                            Item::Element(t.element)
-                        });
-                    }
+                for (_, t) in elements {
+                    let centre = tri_centre(&t.p);
+                    let item = if faces {
+                        let dir = proj.screen(centre).map_or(Vec3::ZERO, |s| proj.ray(s[0], s[1]).1);
+                        Item::Face(ElementFace { element: t.element, face: t.seen_face(dir) })
+                    } else {
+                        Item::Element(t.element)
+                    };
+                    piece(item, &t.p, centre);
                 }
                 if !faces {
                     for l in &self.display.lines {
-                        if inside(l.a) && inside(l.b) && depth.visible((l.a + l.b) * 0.5) {
-                            add(Item::Element(l.element));
-                        }
+                        piece(Item::Element(l.element), &[l.a, l.b], (l.a + l.b) * 0.5);
                     }
                 }
             }
-            _ => {}
+            Filter::ElementEdges => {
+                let keys: BTreeSet<(u32, u32)> = self.display.edges.iter().map(|e| edge_key(e.corners[0], e.corners[1])).collect();
+                let named = element_edges(self.model, &keys);
+                for e in &self.display.edges {
+                    if let Some(edge) = named.get(&edge_key(e.corners[0], e.corners[1])) {
+                        piece(Item::Edge(*edge), &e.p, (e.p[0] + e.p[1]) * 0.5);
+                    }
+                }
+            }
+            Filter::Faces | Filter::Bodies => {
+                let item = |s: Surface| if filter == Filter::Faces { self.geometry_face(s) } else { self.body(s) };
+                for (i, t) in elements {
+                    if let Some(g) = item(Surface::Element(i, 0.0)) {
+                        piece(Item::Geometry(g), &t.p, tri_centre(&t.p));
+                    }
+                }
+                for (i, t) in self.display.surface_tris.iter().enumerate().filter(|_| self.geometry) {
+                    if let Some(g) = item(Surface::Geometry(i, 0.0)) {
+                        piece(Item::Geometry(g), &t.p, tri_centre(&t.p));
+                    }
+                }
+            }
+            Filter::Edges => {
+                for c in self.display.curves.iter().filter(|_| self.curves) {
+                    if let Some(g) = self.names.get(c.body as usize).and_then(|b| b.edge(c.edge)) {
+                        piece(Item::Geometry(g), &[c.a, c.b], (c.a + c.b) * 0.5);
+                    }
+                }
+                for e in &self.display.edges {
+                    if let Some(g) = self.index.edge_tag.get(&edge_key(e.corners[0], e.corners[1])).and_then(|t| self.entity(*t)) {
+                        piece(Item::Geometry(g.clone()), &e.p, (e.p[0] + e.p[1]) * 0.5);
+                    }
+                }
+                for (l, t) in self.display.lines.iter().zip(&self.index.line_tag) {
+                    if let Some(g) = t.and_then(|t| self.entity(t)) {
+                        piece(Item::Geometry(g.clone()), &[l.a, l.b], (l.a + l.b) * 0.5);
+                    }
+                }
+            }
+            Filter::Vertices => {
+                for body in self.names.iter().filter(|_| self.curves) {
+                    for (name, p) in &body.vertices {
+                        if let Some(g) = body.vertex(name) {
+                            piece(Item::Geometry(g), &[*p], *p);
+                        }
+                    }
+                }
+                for (n, t) in &self.index.vertices {
+                    if let (Some(p), Some(g)) = (self.display.node_position(*n), self.entity(*t)) {
+                        piece(Item::Geometry(g.clone()), &[p], p);
+                    }
+                }
+            }
         }
-        out.into_iter().collect()
+        found.into_iter().filter(|(_, (all, any))| *all && *any).map(|(item, _)| item).collect()
     }
 
     /// The selection and the hovered item drawn over the scene: their faces in `selected` (or
@@ -733,9 +866,10 @@ impl Picker<'_> {
                 }
             }
         }
-        if m.edges {
+        if m.edges || !m.element_edges.is_empty() {
             for e in &self.display.edges {
-                if on(self.index.edge_tag.get(&edge_key(e.corners[0], e.corners[1])).copied()) {
+                let key = edge_key(e.corners[0], e.corners[1]);
+                if m.element_edges.contains(&key) || (m.edges && on(self.index.edge_tag.get(&key).copied())) {
                     s.lines.push(SceneLine { a: e.p[0], b: e.p[1], color, width: EDGE_WIDTH });
                 }
             }
@@ -794,6 +928,8 @@ struct Marks {
     nodes: BTreeSet<u32>,
     elements: BTreeSet<u32>,
     faces: BTreeSet<ElementFace>,
+    /// Element edges, by their corner nodes ([`edge_key`]).
+    element_edges: BTreeSet<(u32, u32)>,
 }
 
 impl Marks {
@@ -828,6 +964,13 @@ impl Marks {
                 Item::Face(f) => {
                     m.faces.insert(*f);
                 }
+                Item::Edge(e) => {
+                    if let Some(n) = p.model.edge_nodes(*e)
+                        && let (Some(&a), Some(&b)) = (n.first(), n.get(1))
+                    {
+                        m.element_edges.insert(edge_key(a, b));
+                    }
+                }
             }
         }
         if !m.bodies.is_empty() {
@@ -839,7 +982,7 @@ impl Marks {
     }
 
     fn is_empty(&self) -> bool {
-        self.refs.is_empty() && self.nodes.is_empty() && self.elements.is_empty() && self.faces.is_empty()
+        self.refs.is_empty() && self.nodes.is_empty() && self.elements.is_empty() && self.faces.is_empty() && self.element_edges.is_empty()
     }
 }
 
@@ -864,12 +1007,23 @@ pub enum Target {
     /// The selected bodies (or the bodies of the selected faces, edges and vertices) as the
     /// `bodies` list (the cells of a partitioned mesh).
     Bodies,
+    /// The one body picked (or the body of a picked face, edge or vertex) as `body`: the solid a
+    /// midsurface is made of, the body a surface check checks. Its form shows the body in a box
+    /// of its own, not as a selection.
+    Body,
+    /// The face picked as `face: {body, face}` (the face a split cuts, the face an absorption
+    /// takes out); for an absorption, a second face of the same body is the one it goes `into`.
+    Face,
     /// The selected faces as an extrusion's `source` while it has none, then as its
     /// `to_surface`: pick the source face, then the target surface.
     ExtrudeFaces,
     /// The selected geometry faces as `faces: [{body, face}]`, in place of a sphere or labels
     /// (the faces Relax Nodes relaxes, the faces a local size refines).
     Faces,
+    /// What a hex method is held to ([`with_hex_picks`]): a face as its `source` (a sweep's
+    /// `target` once it has one), an edge as an extrusion's `direction` or a revolution's
+    /// `axis`, all on one `body`; picked bodies alone as `bodies`.
+    HexMethod,
 }
 
 /// Where command `id`'s form takes the selection, if it does. `params` (the form's current
@@ -881,8 +1035,25 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
         "model.reference_point.create" | "model.reference_point.edit" => Some(Target::Position),
         "geometry.datum.point" | "geometry.datum.point.edit" => Some(Target::DatumPoint),
         "mesh.cells" => Some(Target::Bodies),
+        "geometry.midsurface" => Some(Target::Body),
+        "mesh.surface.check" if params.get("surface").is_none_or(Value::is_null) => Some(Target::Body),
+        "geometry.faces.merge" => Some(Target::Faces),
+        "geometry.face.split" => Some(Target::Face),
+        "geometry.face.absorb" if params.get("from_check") != Some(&Value::Bool(true)) => Some(Target::Face),
         "mesh.hex.extrude" => Some(Target::ExtrudeFaces),
-        "mesh.node.relax" | "mesh.size.set" | "mesh.seed.face" => Some(Target::Faces),
+        "mesh.node.relax" | "mesh.seed.face" => Some(Target::Faces),
+        "mesh.size.set" => match SizeRegion::of(params) {
+            SizeRegion::Faces => Some(Target::Faces),
+            SizeRegion::Bodies => Some(Target::Bodies),
+            SizeRegion::Box | SizeRegion::Sphere => None,
+        },
+        "mesh.hex.generate" if !hex_slots(params).is_empty() => Some(Target::HexMethod),
+        // A mesher on picked bodies (its Bodies row on Picked); on every body it takes no picks.
+        "mesh.hex.generate" | "mesh.tet.generate" | "mesh.hex.octree" | "mesh.shell"
+            if ["body", "bodies"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null())) =>
+        {
+            Some(Target::Bodies)
+        }
         "model.boundary_condition.create" | "model.boundary_condition.edit" => Some(Target::TargetSet),
         "model.section.create" | "model.section.edit" | "model.coupling.create" | "model.coupling.edit" | "interaction.rigid_wall" => {
             Some(Target::Set)
@@ -895,12 +1066,65 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
     }
 }
 
+/// The one region a local size (`mesh.size.set`) refines, by the key its parameters hold: faces
+/// (also while none is given), bodies, a box or a sphere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeRegion {
+    Faces,
+    Bodies,
+    Box,
+    Sphere,
+}
+
+impl SizeRegion {
+    pub const ALL: [SizeRegion; 4] = [SizeRegion::Faces, SizeRegion::Bodies, SizeRegion::Box, SizeRegion::Sphere];
+
+    /// The parameter that holds this region.
+    pub fn key(self) -> &'static str {
+        match self {
+            SizeRegion::Faces => "faces",
+            SizeRegion::Bodies => "bodies",
+            SizeRegion::Box => "box",
+            SizeRegion::Sphere => "sphere",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SizeRegion::Faces => "Faces",
+            SizeRegion::Bodies => "Bodies",
+            SizeRegion::Box => "Box",
+            SizeRegion::Sphere => "Sphere",
+        }
+    }
+
+    /// The region `params` holds: the first of bodies, box and sphere present, else faces.
+    pub fn of(params: &Value) -> SizeRegion {
+        [SizeRegion::Bodies, SizeRegion::Box, SizeRegion::Sphere]
+            .into_iter()
+            .find(|r| params.get(r.key()).is_some_and(|v| !v.is_null()))
+            .unwrap_or(SizeRegion::Faces)
+    }
+}
+
 /// The filter command `id`'s form picks with, when its target is one kind of entity: edges for
-/// edge seeds, and the vertex, edge or face a datum point is defined on.
-pub fn form_filter(id: &str, params: &Value) -> Option<Filter> {
-    match target(id, params) {
-        Some(Target::Edges) => return Some(Filter::Edges),
-        Some(Target::ExtrudeFaces) => return Some(Filter::Faces),
+/// edge seeds, faces for face seeds, an extrusion and a local size on faces, bodies for cells and
+/// a local size on bodies, the vertex, edge or face a datum point is defined on, and what the Hex
+/// form's active pick `slot` takes.
+pub fn form_filter(id: &str, params: &Value, slot: Option<Slot>) -> Option<Filter> {
+    match (target(id, params), id) {
+        (Some(Target::Edges), _) => return Some(Filter::Edges),
+        (Some(Target::ExtrudeFaces | Target::Face), _) | (Some(Target::Faces), "mesh.seed.face" | "mesh.size.set" | "geometry.faces.merge") => {
+            return Some(Filter::Faces);
+        }
+        (Some(Target::Bodies | Target::Body), _) => return Some(Filter::Bodies),
+        (Some(Target::HexMethod), _) => {
+            let picking_bodies = params.get("bodies").and_then(Value::as_array).is_some_and(Vec::is_empty);
+            return match slot.or_else(|| hex_default_slot(params)) {
+                _ if picking_bodies => Some(Filter::Bodies),
+                slot => slot.map(Slot::filter),
+            };
+        }
         _ => {}
     }
     match id {
@@ -911,6 +1135,191 @@ pub fn form_filter(id: &str, params: &Value) -> Option<Filter> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// The picks form parameters `params` already hold for `target`, as items: the design edges,
+/// faces or bodies they name. Empty for a set target (a set is not a pick) and for anything that
+/// does not read as geometry.
+pub fn form_picks(target: Target, params: &Value) -> Vec<Item> {
+    let geometry = match target {
+        Target::Edges => params.get("edges").cloned(),
+        Target::Faces => params.get("faces").cloned(),
+        Target::Bodies => Some(picked_bodies(params)),
+        Target::Face => {
+            let mut held: Vec<Value> = params.get("face").filter(|f| f.is_object()).cloned().into_iter().collect();
+            if let (Some(body), Some(into)) = (params.pointer("/face/body").and_then(Value::as_str), params.get("into").and_then(Value::as_str)) {
+                held.push(json!({"body": body, "face": into}));
+            }
+            Some(Value::Array(held))
+        }
+        Target::HexMethod => {
+            let body = params.get("body").and_then(Value::as_str);
+            let name = |k: &str| params.get(k).and_then(Value::as_str).filter(|n| !n.is_empty());
+            let mut held: Vec<Value> = Vec::new();
+            if let Some(b) = body {
+                held.extend(["source", "target"].into_iter().filter_map(name).map(|f| json!({"body": b, "face": f})));
+                held.extend(["direction", "axis"].into_iter().filter_map(name).map(|e| json!({"body": b, "edge": e})));
+            }
+            held.extend(params.get("to_surface").and_then(Value::as_array).into_iter().flatten().cloned());
+            Some(if held.is_empty() { picked_bodies(params) } else { Value::Array(held) })
+        }
+        _ => None,
+    };
+    geometry.and_then(|g| items_from_params(&json!({"geometry": g})).ok()).unwrap_or_default()
+}
+
+/// The bodies `params` name (`bodies`, `body`) as geometry.
+fn picked_bodies(params: &Value) -> Value {
+    let mut names: Vec<&str> =
+        params.get("bodies").and_then(Value::as_array).map(|n| n.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    names.extend(params.get("body").and_then(Value::as_str));
+    Value::Array(names.into_iter().map(|b| json!({"body": b})).collect())
+}
+
+/// A box of the Hex form that takes a pick from the view: the active one decides what the view
+/// picks and where a pick goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// The face a sweep or an extrusion starts from.
+    Source,
+    /// The face a sweep ends on.
+    Target,
+    /// A revolution's axis, a straight edge.
+    Axis,
+    /// The surfaces an extrusion ends on instead of its opposite face: faces of any body.
+    Surface,
+}
+
+impl Slot {
+    /// The parameter it fills.
+    pub fn key(self) -> &'static str {
+        match self {
+            Slot::Source => "source",
+            Slot::Target => "target",
+            Slot::Axis => "axis",
+            Slot::Surface => "to_surface",
+        }
+    }
+
+    /// What the view picks for it: faces for a face or a surface, edges for an axis.
+    pub fn filter(self) -> Filter {
+        match self {
+            Slot::Source | Slot::Target | Slot::Surface => Filter::Faces,
+            Slot::Axis => Filter::Edges,
+        }
+    }
+}
+
+/// The slots of the method the Hex form's `params` choose, in order; none for Automatic and
+/// Mapped, which hold to nothing picked.
+pub fn hex_slots(params: &Value) -> &'static [Slot] {
+    match params.get("method").and_then(Value::as_str) {
+        Some("extrude") => &[Slot::Source, Slot::Surface],
+        Some("sweep") => &[Slot::Source, Slot::Target],
+        Some("revolve") => &[Slot::Axis],
+        _ => &[],
+    }
+}
+
+/// Whether `params` hold something under `slot`.
+fn holds(params: &Value, slot: Slot) -> bool {
+    params.get(slot.key()).is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.is_empty()))
+}
+
+/// The slot the method starts on: an extrusion's source, a sweep's source (its target once it
+/// holds a source), a revolution's axis.
+pub fn hex_default_slot(params: &Value) -> Option<Slot> {
+    match hex_slots(params) {
+        [Slot::Source, Slot::Target] if holds(params, Slot::Source) => Some(Slot::Target),
+        slots => slots.first().copied(),
+    }
+}
+
+/// The slot active once `filled` took a pick: the next of the method's slots that holds nothing,
+/// else `filled`.
+pub fn next_slot(params: &Value, filled: Slot) -> Slot {
+    let slots = hex_slots(params);
+    let after = slots.iter().position(|s| *s == filled).map_or(0, |i| i + 1);
+    slots.get(after..).unwrap_or_default().iter().copied().find(|s| !holds(params, *s)).unwrap_or(filled)
+}
+
+/// The Hex form's parameters with the selection's pick in the active `slot`, on the picked
+/// entity's body (the old picks go when it is another body): a face for the source or target, an
+/// edge for the axis; the pick not already held there, and never a target that is
+/// the source. An extrusion's target surfaces are the faces picked on any body but its `source`
+/// (body and face: held, or found from the part). Bodies picked alone become `bodies`. `None`
+/// when the selection holds nothing the slot takes.
+pub fn with_hex_picks(params: &Value, selection: &Selection, slot: Slot, source: Option<(&str, &str)>) -> Option<Value> {
+    if hex_slots(params).is_empty() {
+        return None;
+    }
+    let named = |kind: &str| -> Vec<(String, String)> {
+        selection
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                Item::Geometry(g) if g.entity.kind() == kind => g.entity.name().map(|n| (g.body.clone(), n.to_string())),
+                _ => None,
+            })
+            .collect()
+    };
+    let (faces, edges) = (named("face"), named("edge"));
+    let mut out = params.as_object().cloned().unwrap_or_default();
+    if faces.is_empty() && edges.is_empty() {
+        let bodies = bodies(selection)?;
+        for key in ["body", "source", "target", "direction", "axis", "to_surface"] {
+            out.remove(key);
+        }
+        out.insert("bodies".into(), json!(bodies));
+        return Some(Value::Object(out));
+    }
+    if slot == Slot::Surface {
+        let surfaces: Vec<Value> =
+            faces.iter().filter(|(b, f)| source != Some((b.as_str(), f.as_str()))).map(|(b, f)| json!({"body": b, "face": f})).collect();
+        if surfaces.is_empty() {
+            return None;
+        }
+        out.insert(slot.key().into(), Value::Array(surfaces));
+        return Some(Value::Object(out));
+    }
+    let picks = if slot.filter() == Filter::Faces { faces } else { edges };
+    let body = picks.first()?.0.clone();
+    if out.get("body").and_then(Value::as_str).is_some_and(|b| b != body) {
+        for key in ["source", "target", "direction", "axis"] {
+            out.remove(key);
+        }
+    }
+    let held = |key: &str| out.get(key).and_then(Value::as_str).map(str::to_string);
+    let (now, source) = (held(slot.key()), held("source"));
+    let taken = |n: &str| Some(n) == now.as_deref() || (slot == Slot::Target && Some(n) == source.as_deref());
+    let on_body: Vec<&str> = picks.iter().filter(|(b, _)| *b == body).map(|(_, n)| n.as_str()).collect();
+    let pick = on_body.iter().find(|n| !taken(n)).or(on_body.first()).map(|n| n.to_string())?;
+    out.remove("bodies");
+    out.insert("body".into(), json!(body));
+    out.insert(slot.key().into(), json!(pick));
+    // A sweep's target is never its source.
+    if out.get("target").is_some_and(|t| out.get("source") == Some(t)) {
+        out.remove("target");
+    }
+    Some(Value::Object(out))
+}
+
+/// Why the selection holds nothing the Hex form's `slot` takes ([`with_hex_picks`] gave `None`
+/// with the method's `source`), the faces by name in backticks: the source picked as an
+/// extrusion's target, an edge for a face, a face for an axis.
+pub fn hex_pick_refusal(selection: &Selection, slot: Slot, source: Option<(&str, &str)>) -> String {
+    let picked_source = selection.items().iter().any(|i| match i {
+        Item::Geometry(g) if g.entity.kind() == "face" => source == Some((g.body.as_str(), g.entity.name().unwrap_or_default())),
+        _ => false,
+    });
+    match slot {
+        Slot::Surface => match source.filter(|_| picked_source) {
+            Some((_, face)) => format!("`{face}` is the source face: pick the surface the extrusion ends on"),
+            None => "pick the face the extrusion ends on (Select: Faces)".into(),
+        },
+        Slot::Axis => "an axis is a straight edge or a datum axis: pick one (Select: Edges)".into(),
+        Slot::Source | Slot::Target => "pick a face (Select: Faces)".into(),
     }
 }
 
@@ -967,6 +1376,30 @@ pub fn with_faces(params: &Value, selection: &Selection) -> Option<Value> {
     Some(Value::Object(out))
 }
 
+/// `params` with the picked face (one click picks one; of several, the last in the selection's
+/// order) as `face: {body, face}`. With `into` (an absorption), a face
+/// picked while `face` holds another of the same body is the face it goes `into`; otherwise a new
+/// face replaces the old and its `into`. `None` when no face is picked.
+pub fn with_face(params: &Value, selection: &Selection, into: bool) -> Option<Value> {
+    let (body, face) = selection.items().iter().rev().find_map(|i| match i {
+        Item::Geometry(g) if matches!(g.entity, Entity::Face(_)) => g.entity.name().map(|n| (g.body.clone(), n.to_string())),
+        _ => None,
+    })?;
+    let mut out = params.as_object().cloned().unwrap_or_default();
+    let held = |k: &str| params.pointer(&format!("/face/{k}")).and_then(Value::as_str);
+    match (held("body"), held("face")) {
+        (Some(b), Some(f)) if b == body && f == face => {}
+        (Some(b), Some(_)) if into && b == body => {
+            out.insert("into".into(), json!(face));
+        }
+        _ => {
+            out.insert("face".into(), json!({"body": body, "face": face}));
+            out.remove("into");
+        }
+    }
+    Some(Value::Object(out))
+}
+
 /// The one selected design entity of `kind` (`face`, `edge` or `vertex`), of `body` when given,
 /// as its body and persistent name: what a name field's Pick fills in (a face of a set's
 /// geometry row, the face an absorption goes into). `None` when none, or more than one, is
@@ -1020,7 +1453,16 @@ pub fn with_set(params: &Value, target: Target, set: &str) -> Value {
         Target::Set => {
             out.insert("set".into(), json!(set));
         }
-        Target::Members | Target::Edges | Target::Position | Target::DatumPoint | Target::Bodies | Target::ExtrudeFaces | Target::Faces => {}
+        Target::Members
+        | Target::Edges
+        | Target::Position
+        | Target::DatumPoint
+        | Target::Bodies
+        | Target::Body
+        | Target::Face
+        | Target::ExtrudeFaces
+        | Target::Faces
+        | Target::HexMethod => {}
     }
     Value::Object(out)
 }
@@ -1118,7 +1560,7 @@ pub fn fresh_set_name(model: &Model, base: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use fieldcraft_model::ElementKind;
     use fieldcraft_render::{Camera, StandardView};
 
@@ -1163,7 +1605,7 @@ mod tests {
     /// `nx × ny × nz` unit hex8 cells, the faces at x = nx tagged as face `end` of body `Bar`, the
     /// solids as the body, the edge along x = nx, z = nz as edge `top` and the corner node at
     /// (nx, 0, 0) as vertex `v`.
-    fn bar(nx: u32, ny: u32, nz: u32) -> Model {
+    pub(crate) fn bar(nx: u32, ny: u32, nz: u32) -> Model {
         let mut m = Model::default();
         let id = |i: u32, j: u32, k: u32| 1 + i + j * (nx + 1) + k * (nx + 1) * (ny + 1);
         for k in 0..=nz {
@@ -1209,32 +1651,32 @@ mod tests {
         m
     }
 
-    struct Scene3 {
-        model: Model,
-        display: DisplayMesh,
-        index: Index,
+    pub(in crate::selection) struct Scene3 {
+        pub(in crate::selection) model: Model,
+        pub(in crate::selection) display: DisplayMesh,
+        pub(in crate::selection) index: Index,
     }
 
     impl Scene3 {
-        fn new(model: Model) -> Scene3 {
+        pub(in crate::selection) fn new(model: Model) -> Scene3 {
             let display = DisplayMesh::from_model(&model);
             let index = Index::new(&model, &display);
             Scene3 { model, display, index }
         }
-        fn picker(&self) -> Picker<'_> {
+        pub(in crate::selection) fn picker(&self) -> Picker<'_> {
             Picker { display: &self.display, names: &[], model: &self.model, index: &self.index, elements: true, geometry: false, curves: false }
         }
     }
 
     /// A front-on view of the bar's end (looking along −x from +x), 400 × 300 pixels.
-    fn end_view(d: &DisplayMesh) -> Projector {
+    pub(in crate::selection) fn end_view(d: &DisplayMesh) -> Projector {
         let mut cam = Camera::default();
         cam.set_view(StandardView::Right);
         cam.fit(&d.bounds);
         Projector::new(&cam, 400.0, 300.0, d.bounds.diagonal())
     }
 
-    fn pixel(p: &Projector, at: Vec3) -> [f64; 2] {
+    pub(in crate::selection) fn pixel(p: &Projector, at: Vec3) -> [f64; 2] {
         let s = p.screen(at).unwrap();
         [s[0], s[1]]
     }
@@ -1282,19 +1724,19 @@ mod tests {
         let at = pixel(&proj, Vec3::new(4.0, 1.0, 1.0));
         let front = 1 + 4 + 5 + 15;
         assert_eq!(p.pick(&proj, at, Filter::Nodes), Some(Item::Node(front)));
-        let items = p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::Nodes);
+        let items = p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::Nodes, false);
         assert_eq!(items.len(), 3 * 3, "the end's nodes only: {items:?}");
         assert!(items.contains(&Item::Node(front)));
         // Element faces and elements in the box: the end's eight cells.
-        let faces = p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::ElementFaces);
+        let faces = p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::ElementFaces, false);
         assert_eq!(faces.len(), 4);
         assert!(faces.iter().all(|f| matches!(f, Item::Face(ElementFace { face: 4, .. }))));
-        let elements = p.pick_box(&proj, [400.0, 300.0, 0.0, 0.0], Filter::Elements);
+        let elements = p.pick_box(&proj, [400.0, 300.0, 0.0, 0.0], Filter::Elements, false);
         assert_eq!(elements, vec![Item::Element(4), Item::Element(8), Item::Element(12), Item::Element(16)]);
-        // Filters without boxes, empty and hostile boxes.
-        assert_eq!(p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::Faces), vec![]);
-        assert_eq!(p.pick_box(&proj, [5.0, 5.0, 6.0, 6.0], Filter::Nodes), vec![]);
-        assert_eq!(p.pick_box(&proj, [f64::NAN, 0.0, 1.0, 1.0], Filter::Nodes), vec![]);
+        // Geometry in the box: the end face, whole; empty and hostile boxes.
+        assert_eq!(p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::Faces, false), vec![Item::Geometry(GeometryRef::face("Bar", "end").unwrap())]);
+        assert_eq!(p.pick_box(&proj, [5.0, 5.0, 6.0, 6.0], Filter::Nodes, false), vec![]);
+        assert_eq!(p.pick_box(&proj, [f64::NAN, 0.0, 1.0, 1.0], Filter::Nodes, false), vec![]);
     }
 
     #[test]
@@ -1304,7 +1746,8 @@ mod tests {
         let proj = Projector::new(&Camera::default(), 400.0, 300.0, 1.0);
         for f in Filter::ALL {
             assert_eq!(p.pick(&proj, [200.0, 150.0], f), None);
-            assert_eq!(p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], f), vec![]);
+            assert_eq!(p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], f, false), vec![]);
+            assert_eq!(p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], f, true), vec![]);
         }
         assert!(p.overlay(&Selection::default(), None, Rgb(1, 2, 3), Rgb(4, 5, 6)).tris.is_empty());
     }
@@ -1413,7 +1856,7 @@ mod tests {
     #[test]
     fn an_extrusion_takes_its_source_then_its_target_surface() {
         assert_eq!(target("mesh.hex.extrude", &json!({})), Some(Target::ExtrudeFaces));
-        assert_eq!(form_filter("mesh.hex.extrude", &json!({})), Some(Filter::Faces));
+        assert_eq!(form_filter("mesh.hex.extrude", &json!({}), None), Some(Filter::Faces));
         let mut s = Selection::default();
         s.apply([Item::Geometry(GeometryRef::face("Post", "F1:-z").unwrap()), Item::Node(4)], Mode::Replace);
         let form = with_extrude_faces(&json!({"layers": 4, "source": [{"body": "", "face": ""}]}), &s).unwrap();
@@ -1427,6 +1870,88 @@ mod tests {
         assert_eq!(extrude_key(&json!({"source_set": "Section"})), "to_surface");
         s.apply([Item::Node(4)], Mode::Replace);
         assert!(with_extrude_faces(&form, &s).is_none(), "no face selected");
+    }
+
+    /// The geometry forms take their picks straight in: Merge Faces its faces, Split Face its
+    /// face, Absorb its face then the neighbour it goes into, Check Surface and Midsurface a body.
+    #[test]
+    fn geometry_forms_take_their_picks() {
+        let face = |b: &str, f: &str| Item::Geometry(GeometryRef::face(b, f).unwrap());
+        assert_eq!(target("geometry.faces.merge", &json!({})), Some(Target::Faces));
+        assert_eq!(form_filter("geometry.faces.merge", &json!({}), None), Some(Filter::Faces));
+        assert_eq!(target("geometry.face.split", &json!({})), Some(Target::Face));
+        assert_eq!(target("geometry.face.absorb", &json!({"from_check": true})), None);
+        assert_eq!(target("mesh.surface.check", &json!({})), Some(Target::Body));
+        assert_eq!(target("mesh.surface.check", &json!({"surface": 0})), None);
+        assert_eq!(form_filter("mesh.surface.check", &json!({}), None), Some(Filter::Bodies));
+        let mut s = Selection::default();
+        s.apply([face("Plate", "F3:top")], Mode::Replace);
+        let held = with_face(&json!({"name": "A"}), &s, true).unwrap();
+        assert_eq!(held, json!({"name": "A", "face": {"body": "Plate", "face": "F3:top"}}));
+        s.apply([face("Plate", "F4:side")], Mode::Replace);
+        let into = with_face(&held, &s, true).unwrap();
+        assert_eq!(into["into"], "F4:side", "{into}");
+        assert_eq!(form_picks(Target::Face, &into).len(), 2);
+        let split = with_face(&held, &s, false).unwrap();
+        assert_eq!((split["face"]["face"].as_str(), split.get("into")), (Some("F4:side"), None), "a split takes the new face");
+        s.apply([face("Other", "F1")], Mode::Replace);
+        let moved = with_face(&into, &s, true).unwrap();
+        assert_eq!((moved["face"]["body"].as_str(), moved.get("into")), (Some("Other"), None), "another body starts again");
+        s.apply([Item::Node(1)], Mode::Replace);
+        assert!(with_face(&into, &s, true).is_none());
+    }
+
+    /// The Hex form's active pick slot decides what the view picks and where a pick lands; the next
+    /// empty slot becomes active, and a pick on another body starts again on it.
+    #[test]
+    fn a_hex_method_takes_its_picks_into_the_active_slot() {
+        let face = |b: &str, f: &str| Item::Geometry(GeometryRef::face(b, f).unwrap());
+        let edge = |b: &str, e: &str| Item::Geometry(GeometryRef::new(b, Entity::Edge(e.into())).unwrap());
+        let id = "mesh.hex.generate";
+        assert_eq!(target(id, &json!({"method": "auto"})), None);
+        assert_eq!(target(id, &json!({"method": "mapped", "bodies": []})), Some(Target::Bodies));
+        assert_eq!(target(id, &json!({"method": "sweep"})), Some(Target::HexMethod));
+        // Defaults: an extrusion's source, a revolution's axis, a sweep's target once it has a source.
+        let extrude = json!({"method": "extrude"});
+        assert_eq!(form_filter(id, &extrude, None), Some(Filter::Faces));
+        assert_eq!(form_filter(id, &json!({"method": "revolve"}), None), Some(Filter::Edges));
+        assert_eq!(form_filter(id, &json!({"method": "sweep", "bodies": []}), None), Some(Filter::Bodies));
+        assert_eq!(hex_default_slot(&json!({"method": "sweep", "source": "F1:in"})), Some(Slot::Target));
+        // Under Extrude, the source, then the target surfaces: faces of any body but the source.
+        assert_eq!(form_filter(id, &extrude, Some(Slot::Surface)), Some(Filter::Faces));
+        let mut s = Selection::default();
+        s.apply([edge("Rod", "F2:end|F2:side"), face("Rod", "F2:end")], Mode::Replace);
+        let form = with_hex_picks(&extrude, &s, Slot::Source, None).unwrap();
+        assert_eq!(form, json!({"method": "extrude", "body": "Rod", "source": "F2:end"}));
+        assert_eq!(next_slot(&extrude, Slot::Source), Slot::Surface);
+        let source = Some(("Rod", "F2:end"));
+        assert!(with_hex_picks(&form, &s, Slot::Surface, source).is_none(), "the source is no target");
+        assert!(with_hex_picks(&extrude, &s, Slot::Surface, source).is_none(), "nor is the source found from the part");
+        assert_eq!(hex_pick_refusal(&s, Slot::Surface, source), "`F2:end` is the source face: pick the surface the extrusion ends on");
+        s.apply([face("Wall", "F7:inner")], Mode::Add);
+        let form = with_hex_picks(&form, &s, Slot::Surface, source).unwrap();
+        assert_eq!(form, json!({"method": "extrude", "body": "Rod", "source": "F2:end", "to_surface": [{"body": "Wall", "face": "F7:inner"}]}));
+        assert!(form_picks(Target::HexMethod, &form).contains(&face("Wall", "F7:inner")));
+        // A sweep: source, then target; the target is never the source.
+        let sweep = json!({"method": "sweep", "bodies": []});
+        s.apply([face("Pipe", "F1:in")], Mode::Replace);
+        let form = with_hex_picks(&sweep, &s, Slot::Source, None).unwrap();
+        assert_eq!(form, json!({"method": "sweep", "body": "Pipe", "source": "F1:in"}));
+        assert_eq!(next_slot(&form, Slot::Source), Slot::Target);
+        s.apply([face("Pipe", "F1:out")], Mode::Add);
+        let form = with_hex_picks(&form, &s, Slot::Target, None).unwrap();
+        assert_eq!((form["source"].clone(), form["target"].clone()), (json!("F1:in"), json!("F1:out")));
+        // On another body the old picks go.
+        s.apply([face("Rod", "F2:end")], Mode::Replace);
+        assert_eq!(with_hex_picks(&form, &s, Slot::Source, None).unwrap(), json!({"method": "sweep", "body": "Rod", "source": "F2:end"}));
+        assert!(with_hex_picks(&form, &s, Slot::Axis, None).is_none(), "an axis takes no face");
+        assert!(hex_pick_refusal(&s, Slot::Axis, None).starts_with("an axis is a straight edge"));
+        assert!(with_hex_picks(&json!({"method": "auto"}), &s, Slot::Source, None).is_none(), "Automatic takes no pick");
+        // Bodies alone go to the Bodies row; the picks the form holds are selected on opening.
+        s.apply([Item::Geometry(GeometryRef::body("Rod").unwrap())], Mode::Replace);
+        assert_eq!(with_hex_picks(&extrude, &s, Slot::Source, None).unwrap(), json!({"method": "extrude", "bodies": ["Rod"]}));
+        let held = json!({"method": "extrude", "body": "Rod", "source": "F2:end", "direction": "F2:end|F2:side"});
+        assert_eq!(form_picks(Target::HexMethod, &held), vec![face("Rod", "F2:end"), edge("Rod", "F2:end|F2:side")]);
     }
 
     #[test]
@@ -1471,9 +1996,9 @@ mod tests {
         assert_eq!(target("model.section.edit", &json!({})), Some(Target::Set));
         assert_eq!(target("model.coupling.create", &json!({})), Some(Target::Set));
         assert_eq!(target("mesh.node.add", &json!({})), None);
-        assert_eq!(form_filter("mesh.seed.edge", &json!({})), Some(Filter::Edges));
-        assert_eq!(form_filter("geometry.datum.point", &json!({"by": {"type": "vertex"}})), Some(Filter::Vertices));
-        assert_eq!(form_filter("model.load.create", &json!({})), None);
+        assert_eq!(form_filter("mesh.seed.edge", &json!({}), None), Some(Filter::Edges));
+        assert_eq!(form_filter("geometry.datum.point", &json!({"by": {"type": "vertex"}}), None), Some(Filter::Vertices));
+        assert_eq!(form_filter("model.load.create", &json!({}), None), None);
         assert_eq!(with_set(&json!({"name": "fix"}), Target::TargetSet, "fix-set"), json!({"name": "fix", "target": {"set": "fix-set"}}));
         assert_eq!(with_set(&json!({"name": "web"}), Target::Set, "web-set"), json!({"name": "web", "set": "web-set"}));
         let mut m = Model::default();

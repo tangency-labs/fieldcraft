@@ -1,8 +1,13 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>model.material.damage</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M4 3 L20 3 L20 21 L4 21 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M8 3 L11 9 L9 12 L13 16 L12 21" fill="none" stroke="#4f9ce8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 4.982 L55.385 18.482 L32.005 31.982 L8.625 18.482 Z" fill="#e2e8ef"/>
+      <path d="M8.625 18.482 L32.005 31.982 L32.005 58.982 L8.625 45.482 Z" fill="#b8c3cf"/>
+      <path d="M55.385 18.482 L32.005 31.982 L32.005 58.982 L55.385 45.482 Z" fill="#8e9faf"/>
+      <path d="M32.005 31.982 L8.625 18.482 M32.005 31.982 L55.385 18.482 M32.005 31.982 L32.005 58.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M19.885 31.332 L18.699 33.988 L16.923 35.7 L13.955 38.545 L12.18 40.634 L15.141 44.243 L13.366 46.332" fill="none" stroke="#236ead" stroke-width="2"/>
+      <path d="M21.319 51.919 L20.532 49.211 L18.515 46.432 L21.143 42.96 L21.134 40.33 L16.76 39.362 L16.751 36.732" fill="none" stroke="#236ead" stroke-width="2"/>
+      <path d="M32.005 4.982 L55.385 18.482 L55.385 45.482 L32.005 58.982 L8.625 45.482 L8.625 18.482 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

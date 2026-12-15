@@ -44,7 +44,9 @@
 //!    Jacobians alone do not prove a trilinear hexahedron valid, J. Marschner et al., CGF 39(5),
 //!    2020); elements that are not are repaired locally first. A failure in 4–8 names where the
 //!    grid is too coarse; the leaves there are split once more and the mesh is rebuilt, at most
-//!    [`OctreeOptions::attempts`] times, and a rebuild may not grow the grid more than
+//!    [`OctreeOptions::attempts`] times and only while each rebuild fails at fewer elements than
+//!    the one before (refining where it failed is the cure, and one that does not reduce them
+//!    shows it is not), and a rebuild may not grow the grid more than
 //!    [`RETRY_GROWTH`] times (Gao et al. 2019, §3.3). A valid mesh with elements under
 //!    [`RETRY_BELOW`] is rebuilt the same way, the grid split where elements are under
 //!    [`REFINE_BELOW`], and the rebuild is kept only while it raises the smallest scaled
@@ -287,6 +289,49 @@ pub fn octree_hex_mesh_exact(
     rebuilt(options.attempts, &cap, &mut |hints, max_leaves| ctx.build(hints, max_leaves))
 }
 
+/// What the octree mesh of a part will be, worked out before meshing it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OctreeEstimate {
+    /// The elements of the planned grid's conforming hexahedra that are not wholly outside the
+    /// part: the core and the cells its two boundary layers take the place of, so about the
+    /// elements of the mesh.
+    pub elements: usize,
+    /// Grid leaves after balance and closure, the root cells' edge, and the deepest level.
+    pub grid_cells: usize,
+    pub root_size: f64,
+    pub levels: u8,
+    /// The thinnest wall and the narrowest patch the grid was planned for (`∞` when none).
+    pub thinnest_wall: f64,
+    pub narrowest_patch: f64,
+}
+
+/// The grid [`octree_hex_mesh_exact`] plans for `surface` and the elements it holds, without
+/// building the mesh: the plan's refinement, balance and closure and the conforming templates,
+/// none of the layers, fitting or gate. A plan past the options' levels or cells is the same
+/// error meshing gives.
+pub fn octree_estimate(
+    surface: &BoundarySurface,
+    exact: Option<&Tessellation>,
+    field: &dyn SizeField,
+    options: &OctreeOptions,
+) -> Result<OctreeEstimate> {
+    check_options(options)?;
+    let g = Geometry::new(surface, options.sharp_angle, options.blade_angle)?.with_exact(exact);
+    let thickness = triangle_thickness(&g, field);
+    let ctx = plan(&g, field, options, &thickness)?;
+    let tree = ctx.closed.borrow_mut().take().ok_or_else(|| Error::Failed("the octree plan kept no grid".into()))?;
+    let lattice = tree.mesh(&|k| ctx.outside(k))?;
+    let levels = tree.level_counts().iter().rposition(|&c| c > 0).and_then(|l| u8::try_from(l).ok()).unwrap_or(0);
+    Ok(OctreeEstimate {
+        elements: lattice.hexes.len(),
+        grid_cells: tree.leaf_count(),
+        root_size: ctx.h,
+        levels,
+        thinnest_wall: ctx.needs.wall,
+        narrowest_patch: ctx.needs.patch,
+    })
+}
+
 /// Run `build` (with the points to refine at and the most grid leaves `cap` allows for the
 /// attempt) up to `attempts` times: again after a failure it names the cure for, and again after
 /// a valid mesh with poor elements while each rebuild raises the smallest scaled Jacobian. Once a
@@ -297,6 +342,11 @@ fn rebuilt(attempts: usize, cap: &dyn Fn(usize) -> usize, build: &mut dyn FnMut(
     let mut retries: Vec<Message> = Vec::new();
     // A valid mesh with poor elements, kept while a rebuild refined there is tried.
     let mut best: Option<Box<OctreeHexMesh>> = None;
+    // Whether the last build failed on its elements (not on the grid cap), and how many failed
+    // in each such build.
+    let mut on_elements = false;
+    let mut failing: Vec<usize> = Vec::new();
+    let mut stuck = false;
     for attempt in 0..attempts {
         fieldcraft_model::progress::check()?;
         let cap = cap(attempt);
@@ -305,6 +355,7 @@ fn rebuilt(attempts: usize, cap: &dyn Fn(usize) -> usize, build: &mut dyn FnMut(
             Err(e @ Error::Model(fieldcraft_model::Error::Cancelled)) => return Err(e),
             Err(e) if attempt > 0 && e.is_limit() => {
                 retries.push(message![format!("refining for another build needs more than {cap} grid cells (")].then(e.detail()).then(message![")"]));
+                on_elements = false;
                 break;
             }
             Err(e) if best.is_some() => {
@@ -327,6 +378,14 @@ fn rebuilt(attempts: usize, cap: &dyn Fn(usize) -> usize, build: &mut dyn FnMut(
             }
             Attempt::Retry(r) => {
                 retries.push(r.why);
+                on_elements = true;
+                // A rebuild refines where the build before failed; one that fails as often again
+                // shows refining there does not cure it, and the next would not either.
+                stuck = failing.last().is_some_and(|&before| r.at.len() >= before);
+                failing.push(r.at.len());
+                if stuck {
+                    break;
+                }
                 hints.splice(0..0, r.at);
             }
         }
@@ -335,7 +394,19 @@ fn rebuilt(attempts: usize, cap: &dyn Fn(usize) -> usize, build: &mut dyn FnMut(
     if let Some(b) = best {
         return Ok(kept(b, retries.len(), retries));
     }
-    Err(Error::failed(message![format!("octree hex meshing failed after {} builds: ", retries.len())].then(Message::join(retries, "; "))))
+    // Each build refined where the one before failed, so the last reason is where it stands.
+    let builds = retries.len();
+    let Some(last) = retries.pop() else { return Err(Error::Failed("octree hex meshing made no build".into())) };
+    Err(Error::failed(if on_elements {
+        let counts: Vec<String> = failing.iter().map(usize::to_string).collect();
+        let cured = if stuck { ", refining where they were not reducing them" } else { "" };
+        last.then(message![format!(
+            " after {builds} tries ({} failing in turn{cured}); try a smaller size or Tet (mesh.tet.generate)",
+            counts.join(", ")
+        )])
+    } else {
+        message![format!("octree hex meshing stopped after {builds} tries: ")].then(last)
+    }))
 }
 
 /// The mesh returned after `builds` builds, with why the earlier ones were refined.
@@ -370,14 +441,27 @@ impl Needs {
         if options.thickness_cells > 0.0 && self.wall / options.thickness_cells <= 0.5 * self.patch {
             message![
                 "the part has walls ",
-                length(self.wall),
+                length(figures(self.wall)),
                 format!(" thick, which {} cells across need cells of ", options.thickness_cells),
-                length(self.edge)
+                length(figures(self.edge))
             ]
         } else {
-            message!["the part has a face ", length(self.patch), " wide, which two cells across need cells of ", length(self.edge)]
+            message!["the part has a face ", length(figures(self.patch)), " wide, which two cells across need cells of ", length(figures(self.edge))]
         }
     }
+}
+
+/// Significant figures a measured wall or face width is said with: it is measured on a
+/// tessellation, good to its chordal tolerance, not to the six figures of a number shown bare.
+const FIGURES: i32 = 3;
+
+/// `v` to [`FIGURES`] significant figures.
+fn figures(v: f64) -> f64 {
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    let scale = 10f64.powi(FIGURES - 1 - libm::log10(v.abs()).floor() as i32);
+    (v * scale).round() / scale
 }
 
 /// The levels below a root cell of edge `h` down to cells no larger than `edge` (`None` past
@@ -387,14 +471,16 @@ fn levels_below(h: f64, edge: f64) -> Option<u8> {
 }
 
 /// Choose the grid before building it. An octree's cell sizes are the root size divided by
-/// powers of 3, so the cells across the thinnest wall come out up to 3 times smaller than the
-/// wall needs, and the cells along every wall are counted in cubes of that. The root cells at
-/// the requested size, with the walls refined as deep as they need, come first; when that does
-/// not fit the levels or cells allowed, the root cells are shrunk (by less than 3 times) so that
-/// one level fewer reaches exactly the size the walls need, which puts far fewer cells along
-/// them. When neither fits, meshing fails here, before anything is built, naming the wall, the
-/// levels and the cells each would take. Rebuilds after a failure refine within the levels the
-/// plan reached, and at least one level below [`OctreeOptions::curvature_levels`].
+/// powers of 3, so with the root cells at the requested size the cells across the thinnest wall
+/// come out up to 3 times smaller than the wall needs, and the cells along every wall are counted
+/// in cubes of that. Two roots are planned: the requested size, with the walls refined as deep as
+/// they need, and (when that overshoots the wall size) a root shrunk by less than 3 times so that
+/// one level fewer reaches exactly the size the walls need. Of those that fit the levels and
+/// cells allowed, the one whose conforming hexahedra hold the fewest elements is kept (the
+/// requested size on a tie); choosing by that count is FieldCraft's own. When neither fits,
+/// meshing fails here, before anything is built, naming the wall, the levels and the cells each
+/// would take. Rebuilds after a failure refine within the levels the plan reached, and at least
+/// one level below [`OctreeOptions::curvature_levels`].
 fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOptions, thickness: &'a [f64]) -> Result<Context<'a>> {
     let frame = choose_frame(g);
     let (lo, hi) = frame_box(g, &frame);
@@ -414,10 +500,10 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
                 let n = d.map_or_else(|| format!("more than {}", grid::MAX_LEVEL), |l| l.to_string());
                 return Err(Error::limit(message![
                     "a size of ",
-                    length(finest),
+                    length(figures(finest)),
                     " below the root size ",
-                    length(h),
-                    format!(" needs {n} levels (each a third); `max_depth` is {}: raise it, or use a larger local size", options.max_depth)
+                    length(figures(h)),
+                    format!(" needs {n} refinement levels (each a third); {} are allowed: allow more, or use a larger local size", options.max_depth)
                 ]));
             }
         }
@@ -425,15 +511,17 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
     let needs = Needs::of(g, thickness, options);
     let deep = levels_below(h, needs.edge);
     let mut anchors: Vec<(f64, Option<u8>)> = vec![(h, deep)];
-    if let Some(d) = deep.filter(|&d| d >= 1) {
+    // The shrunk root only when the requested one overshoots the wall size.
+    if let Some(d) = deep.filter(|&d| d >= 1 && h / 3f64.powi(i32::from(d)) < needs.edge * (1.0 - ROUND_OFF)) {
         anchors.push((needs.edge * 3f64.powi(i32::from(d) - 1), Some(d - 1)));
     }
+    // The fewest elements so far, and its plan.
     let mut best: Option<(usize, Context<'a>)> = None;
     let mut refused: Vec<Message> = Vec::new();
     for (root, levels) in anchors {
         let Some(levels) = levels.filter(|&l| l <= options.max_depth) else {
             let n = levels.map_or_else(|| format!("more than {}", grid::MAX_LEVEL), |l| l.to_string());
-            refused.push(message![format!("{n} levels below a size of "), length(root)]);
+            refused.push(message![format!("{n} levels below a size of "), length(figures(root))]);
             continue;
         };
         let ctx = Context::new(g, field, options, thickness, frame, root, (lo, hi), needs)?;
@@ -442,7 +530,6 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
                 let mut closed = tree.clone();
                 match closed.close(CLOSURE_ROUNDS, &|k| ctx.outside(k)) {
                     Ok(()) => {
-                        let n = closed.leaf_count();
                         // Rebuilds refine within the levels the plan reached, and one level
                         // below the curvature levels.
                         let deepest = closed.level_counts().iter().rposition(|&c| c > 0).and_then(|l| u8::try_from(l).ok()).unwrap_or(0);
@@ -450,16 +537,19 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
                         let mut tree = tree;
                         tree.set_depth(depth)?;
                         closed.set_depth(depth)?;
+                        let elements = closed.mesh(&|k| ctx.outside(k))?.hexes.len();
+                        if best.as_ref().is_some_and(|(fewest, _)| *fewest <= elements) {
+                            continue;
+                        }
                         *ctx.refined_cells.borrow_mut() = tree.level_counts();
                         *ctx.refined.borrow_mut() = Some(tree);
                         *ctx.closed.borrow_mut() = Some(closed);
-                        best = Some((n, ctx));
-                        break;
+                        best = Some((elements, ctx));
                     }
                     Err(e) if e.is_limit() => {
                         refused.push(message![
                             format!("{levels} levels below a size of "),
-                            length(root),
+                            length(figures(root)),
                             format!(", {} grid cells refined and more than {} after balancing and closure", tree.leaf_count(), options.max_elements)
                         ]);
                     }
@@ -469,7 +559,7 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
             Refined::Over { level, at_least } => {
                 refused.push(message![
                     format!("{levels} levels below a size of "),
-                    length(root),
+                    length(figures(root)),
                     format!(", more than {at_least} grid cells by level {level}")
                 ]);
             }
@@ -477,15 +567,17 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
     }
     match best {
         Some((_, ctx)) => Ok(ctx),
-        None if needs.edge.is_finite() => Err(Error::limit(needs.reason(options).then(message![": "]).then(Message::join(refused, "; or ")).then(
-            message![format!(
-                "; the limits are {} levels (`max_depth`) and {} cells (`max_elements`); use a smaller size, more levels or cells, or a structured (swept) hex mesh",
+        None if needs.edge.is_finite() => {
+            Err(Error::limit(needs.reason(options).then(message![": "]).then(Message::join(refused, "; or ")).then(message![format!(
+                "; {} refinement levels and {} cells are allowed: use a smaller size, allow more levels or cells, or a structured (swept) hex mesh",
                 options.max_depth, options.max_elements
-            )],
-        ))),
-        None => Err(Error::limit(message!["the grid at a size of ", length(h), " needs "].then(Message::join(refused, "; or ")).then(message![
-            format!("; the limits are {} levels (`max_depth`) and {} cells (`max_elements`)", options.max_depth, options.max_elements)
-        ]))),
+            )])))
+        }
+        None => Err(Error::limit(
+            message!["the grid at a size of ", length(figures(h)), " needs "]
+                .then(Message::join(refused, "; or "))
+                .then(message![format!("; {} refinement levels and {} cells are allowed", options.max_depth, options.max_elements)]),
+        )),
     }
 }
 
@@ -915,7 +1007,9 @@ impl Context<'_> {
         // Feature map, padding and pillows.
         let fmap = {
             let pts = &w.points;
-            match map::map_features(g, &q, &|v| pts.get(v as usize).copied().unwrap_or([0.0; 3])) {
+            // Each quad's cell is its core element's.
+            let cell: Vec<f64> = qb.iter().map(|((owner, _), _)| w.size.get(*owner as usize).copied().unwrap_or(self.h)).collect();
+            match map::map_features(g, &q, &|v| pts.get(v as usize).copied().unwrap_or([0.0; 3]), &cell, self.options.core_offset) {
                 Ok(m) => m,
                 Err(f) => return Ok(Attempt::Retry(Retry { at: f.at, why: f.why })),
             }
@@ -948,7 +1042,7 @@ impl Context<'_> {
         let uncertified = opt.repair_certified(6);
         if !uncertified.is_empty() {
             let at: Vec<P> = uncertified.iter().filter_map(|&e| w.hexes.get(e as usize)).map(|hx| centroid(&opt.points, hx)).collect();
-            let why = format!("{} elements fail the certified validity check", at.len());
+            let why = format!("{} elements came out inverted or flat", at.len());
             return Ok(Attempt::Retry(Retry { at, why: why.into() }));
         }
         w.points = opt.points;
@@ -1078,7 +1172,7 @@ impl Context<'_> {
             checks.push((e as u32 + 1, check));
         }
         if !bad.is_empty() {
-            let why = format!("{} elements fail the certified validity check", bad.len());
+            let why = format!("{} elements came out inverted or flat", bad.len());
             return Ok(Attempt::Retry(Retry { at: bad, why: why.into() }));
         }
         // The volume the mesh's own boundary encloses equals the elements' total exactly when they

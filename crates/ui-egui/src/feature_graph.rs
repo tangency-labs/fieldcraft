@@ -41,11 +41,7 @@ pub struct Feature {
 
 /// `v` to 3 significant figures, as the panel writes numbers.
 fn num(v: f64) -> String {
-    if v == 0.0 || !v.is_finite() {
-        return quantity(v);
-    }
-    let scale = 10f64.powi(2 - v.abs().log10().floor() as i32);
-    quantity((v * scale).round() / scale)
+    quantity(crate::describe::sig3(v))
 }
 
 /// A length with `unit`, the display system's (the reply's numbers are in it).

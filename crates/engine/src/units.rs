@@ -80,6 +80,43 @@ pub fn shown_area(s: &crate::Session, mm2: f64) -> String {
     shown(s.units(), geometry(), Quantity::Area, mm2)
 }
 
+/// `text`, a message of SolidCraft's that writes its lengths and areas in the geometry's units,
+/// with them in the display's: a number (or the first of a range, `2.000 to 3.000`) before the
+/// unit. A length it gives without one stays as it is.
+pub fn kernel_text(s: &crate::Session, text: &str) -> String {
+    let unit = geometry().symbol(Quantity::Length);
+    // What follows the unit, and whether it is an area, when `word` is one.
+    let measured = |word: Option<&&str>| -> Option<(bool, String)> {
+        let rest = word?.strip_prefix(unit)?;
+        let (area, rest) = rest.strip_prefix('²').map_or((false, rest), |r| (true, r));
+        (!rest.starts_with(|c: char| c.is_alphanumeric() || c == '³')).then(|| (area, rest.to_string()))
+    };
+    let shown = |area: bool, v: f64| if area { shown_area(s, v) } else { shown_length(s, v) };
+    let words: Vec<&str> = text.split(' ').collect();
+    let mut out: Vec<String> = Vec::with_capacity(words.len());
+    let mut i = 0;
+    while let Some(word) = words.get(i) {
+        i += 1;
+        let digits = word.trim_start_matches('(');
+        let lead = word.get(..word.len() - digits.len()).unwrap_or_default();
+        let Ok(v) = digits.parse::<f64>() else {
+            out.push((*word).to_string());
+            continue;
+        };
+        if let Some((area, rest)) = measured(words.get(i)) {
+            out.push(format!("{lead}{}{rest}", shown(area, v)));
+            i += 1;
+        } else if let (Some(&"to"), Some(Ok(_)), Some((area, _))) =
+            (words.get(i), words.get(i + 1).map(|w| w.parse::<f64>()), measured(words.get(i + 2)))
+        {
+            out.push(format!("{lead}{}", shown(area, v)));
+        } else {
+            out.push((*word).to_string());
+        }
+    }
+    out.join(" ")
+}
+
 /// The parameters of command `id` written in millimetres (a command a reply proposes to run
 /// next), in `s`'s display system: what running it reads.
 pub(crate) fn geometry_params_shown(s: &crate::Session, id: &str, params: &Value) -> Result<Value> {
@@ -806,6 +843,7 @@ const SIZE_CONTROL: Numbers = &[
     ("/controls/*/region/box/max", Dim::Length),
     ("/controls/*/region/sphere/center", Dim::Length),
     ("/controls/*/region/sphere/radius", Dim::Length),
+    ("/global", Dim::Length),
 ];
 
 /// The replies of the commands that work in the geometry's millimetres ([`Frame::Geometry`]).
@@ -834,6 +872,30 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
     ("geometry.datum.point", DATUM),
     ("geometry.datum.point.edit", DATUM),
     ("geometry.defeature.propose", &[("/candidates/*/size", Dim::Length)]),
+    (
+        "geometry.midsurface",
+        &[
+            ("/max_thickness", Dim::Length),
+            ("/area", Dim::Area),
+            ("/sheets/*/thickness", Dim::Length),
+            ("/sheets/*/thinnest", Dim::Length),
+            ("/sheets/*/thickest", Dim::Length),
+            ("/sheets/*/filled_over", Dim::Area),
+            ("/thicknesses/*/thickness", Dim::Length),
+            ("/uncovered/*/gap", Dim::Length),
+        ],
+    ),
+    (
+        "geometry.midsurface.propose",
+        &[
+            ("/max_thickness", Dim::Length),
+            ("/walls/*/thickness", Dim::Length),
+            ("/walls/*/thinnest", Dim::Length),
+            ("/walls/*/thickest", Dim::Length),
+            ("/walls/*/area", Dim::Area),
+            ("/uncovered/*/gap", Dim::Length),
+        ],
+    ),
     ("mesh.quality", &[("/volume", Dim::Of(Quantity::Volume)), ("/area", Dim::Area)]),
     ("mesh.quality.mark", &[("/elements/*/at", Dim::Length)]),
     ("mesh.verify", &[("/volume", Dim::Of(Quantity::Volume)), ("/area", Dim::Area), ("/elements/*/at", Dim::Length)]),
@@ -844,6 +906,22 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
     ("mesh.tet.generate", MESHED),
     ("mesh.shell", &[("/size", Dim::Length)]),
     ("mesh.hex.generate", MESHED),
+    (
+        "mesh.hex.detect",
+        &[
+            ("/bodies/*/methods/extrude/length", Dim::Length),
+            ("/bodies/*/methods/extrude/grid/nodes", Dim::Length),
+            ("/bodies/*/methods/extrude/grid/ends", Dim::Length),
+            ("/bodies/*/methods/extrude/grid/length", Dim::Length),
+            ("/bodies/*/methods/extrude/grid/layer_size", Dim::Length),
+            ("/bodies/*/methods/revolve/axis/point", Dim::Length),
+            ("/bodies/*/methods/revolve/grid/nodes", Dim::Length),
+            ("/bodies/*/methods/revolve/grid/axis/point", Dim::Length),
+            ("/bodies/*/methods/sweep/path", Dim::Length),
+            ("/bodies/*/methods/sweep/grid/nodes", Dim::Length),
+            ("/bodies/*/methods/sweep/grid/path", Dim::Length),
+        ],
+    ),
     ("mesh.hex.sweep", MESHED),
     ("mesh.hex.mapped", MESHED),
     ("mesh.hex.blocks", MESHED),
@@ -865,6 +943,7 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
     ("mesh.seed.edge", &[("/seeds/*/size", Dim::Length), ("/seeds/*/on/*/length", Dim::Length)]),
     ("mesh.seed.face", &[("/seeds/*/size", Dim::Length), ("/seeds/*/on/*/length", Dim::Length)]),
     ("mesh.seed.list", &[("/*/size", Dim::Length), ("/*/on/*/length", Dim::Length)]),
+    ("mesh.size.global", &[("/size", Dim::Length)]),
     ("mesh.size.set", SIZE_CONTROL),
     ("mesh.size.list", SIZE_CONTROL),
     ("mesh.plan", MESH_PLAN),

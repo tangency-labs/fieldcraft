@@ -468,6 +468,23 @@ impl SizeField for RegionSize {
 
 #[cfg(test)]
 mod tests {
+    /// A strongly graded field divides a polyline into pieces of positive length, its ends exact.
+    #[test]
+    fn a_graded_division_has_positive_pieces_and_exact_ends() {
+        // From 0.1 at the origin, growing by 0.3 per unit length, along a 20 mm bent line.
+        let field = |p: [f64; 3]| 0.1 + 0.3 * (p[0] * p[0] + p[1] * p[1]).sqrt();
+        let line = [[0.0, 0.0, 0.0], [12.0, 0.0, 0.0], [12.0, 8.0, 0.0]];
+        for n in 1..=30 {
+            let pts = divide_polyline(&field, &line, n).unwrap();
+            assert_eq!(pts.len(), n + 1);
+            assert_eq!((pts[0], pts[n]), (line[0], line[2]), "{n}");
+            for w in pts.windows(2) {
+                let l = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+                assert!(l > 0.0, "{n} pieces: a piece of length {l} in {pts:?}");
+            }
+        }
+    }
+
     use super::*;
 
     /// A curve's divisions keep each chord within the tolerance: a circle of radius 5 at the

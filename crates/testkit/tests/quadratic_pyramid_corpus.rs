@@ -40,6 +40,10 @@ fn stepped_block_has_a_valid_conforming_quadratic_transition() {
     let exact = part.volume.unwrap();
     assert!((volume - exact).abs() < VOLUME_TOLERANCE * exact, "{quality}");
     let duplicates = s.execute("mesh.check.duplicates", &json!({})).unwrap();
-    assert_eq!(duplicates["counts"], json!({"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0}), "{duplicates}");
+    assert_eq!(
+        duplicates["counts"],
+        json!({"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0, "shell_free_edges": 0, "tied": 0}),
+        "{duplicates}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

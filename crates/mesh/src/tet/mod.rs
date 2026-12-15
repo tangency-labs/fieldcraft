@@ -69,6 +69,21 @@ const ON_EDGE: f64 = 1e-6; // unit-factors: relative to the size
 /// A tetrahedron of quality below this is a sliver.
 const SLIVER: f64 = 1e-6; // unit-factors: a normalized quality
 
+/// With no size given, the base size is the boundary's bounding-box diagonal over this: about
+/// twenty elements across the part, refined below it where the size field asks (curvature,
+/// thin walls, seeds and size controls). It is the pipeline's own default since its first
+/// version and has no published source; the structured meshers' 1/25 is a separate default, and
+/// the frozen tet oracle fixtures (`cdt-cylinder`, `cdt-stepped-block`) mesh at this one.
+pub const DEFAULT_ELEMENTS_ACROSS: f64 = 20.0;
+
+/// The default [`QualityOptions::curvature_angle`]: 22.5° per element along curved boundary, the
+/// angle of Frey and George's geometric size map `h = θ ρ` (*Mesh Generation*, 2nd ed., 2008).
+pub const DEFAULT_CURVATURE_ANGLE: f64 = std::f64::consts::PI / 8.0;
+
+/// The default [`QualityOptions::min_size`]: the curvature size never falls below this fraction
+/// of the global size.
+pub const DEFAULT_MIN_SIZE: f64 = 0.02;
+
 /// Element order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Order {
@@ -79,7 +94,7 @@ pub enum Order {
 /// Settings of [`quality_mesh`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct QualityOptions {
-    /// Target edge length; `None`: a twentieth of the bounding-box diagonal.
+    /// Target edge length; `None`: the bounding-box diagonal over [`DEFAULT_ELEMENTS_ACROSS`].
     pub size: Option<f64>,
     /// Radians per element along curved boundary (0: no curvature refinement).
     pub curvature_angle: f64,
@@ -122,10 +137,10 @@ impl Default for QualityOptions {
     fn default() -> Self {
         QualityOptions {
             size: None,
-            curvature_angle: std::f64::consts::PI / 8.0,
+            curvature_angle: DEFAULT_CURVATURE_ANGLE,
             proximity: 1.0,
             grading: 0.3,
-            min_size: 0.02,
+            min_size: DEFAULT_MIN_SIZE,
             radius_edge: 2.0,
             rounds: 3,
             odt_passes: 3,
@@ -656,7 +671,7 @@ pub fn quality_mesh(surface: &BoundarySurface, cdt: &TetMesh, analytic: Vec<Opti
     let global = match o.size {
         Some(h) if h > 0.0 && h.is_finite() => h,
         Some(h) => return Err(Error::invalid(crate::message!["size ", crate::message::length(h), " must be a positive number"])),
-        None => measure::dist(lo, hi) / 20.0,
+        None => measure::dist(lo, hi) / DEFAULT_ELEMENTS_ACROSS,
     };
     if !(global > 0.0 && global.is_finite()) {
         return Err(Error::Invalid("the boundary has no extent".into()));

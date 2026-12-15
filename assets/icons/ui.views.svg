@@ -1,9 +1,11 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>ui.views</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M12 3 L20 7.5 L20 16.5 L12 21 L4 16.5 L4 7.5 Z" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M4 7.5 L12 12 L20 7.5 M12 12 L12 21" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M12 3 L20 7.5 L12 12 L4 7.5 Z" fill="#4f9ce8" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 4.982 L55.385 18.482 L32.005 31.982 L8.625 18.482 Z" fill="#b9ddf8"/>
+      <path d="M8.625 18.482 L32.005 31.982 L32.005 58.982 L8.625 45.482 Z" fill="#b8c3cf"/>
+      <path d="M55.385 18.482 L32.005 31.982 L32.005 58.982 L55.385 45.482 Z" fill="#8e9faf"/>
+      <path d="M32.005 31.982 L8.625 18.482 M32.005 31.982 L55.385 18.482 M32.005 31.982 L32.005 58.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 4.982 L55.385 18.482 L55.385 45.482 L32.005 58.982 L8.625 45.482 L8.625 18.482 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

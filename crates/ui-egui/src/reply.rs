@@ -8,6 +8,7 @@ use egui::{RichText, vec2};
 use serde_json::{Map, Value};
 
 use crate::browser::{self, Def};
+use crate::describe::sig3;
 use crate::results::{components, count, number, with_unit};
 use crate::theme::Tokens;
 use crate::{ModelApp, Tab};
@@ -50,65 +51,89 @@ fn unit(q: Quantity, units: Option<&DisplaySystem>) -> Option<String> {
     units.and_then(|d| fieldcraft_engine::results::unit_of(q, d))
 }
 
-/// One line saying what `command` answered: the reply's own `summary`, a sentence for the
-/// commands with a well-known reply, otherwise its top-level numbers and words. Never JSON.
-pub fn summary(command: &str, v: &Value) -> String {
-    summary_in(command, v, None)
+/// One line saying what `command` answered, in `units`: the sentence its reply makes
+/// ([`known`]), else where its details are. Never JSON, never its keys.
+pub fn summary_in(command: &str, v: &Value, units: &DisplaySystem) -> String {
+    known(command, v, units).unwrap_or_else(|| if is_rich(v) { "Details in the panel" } else { "Nothing to report" }.to_string())
 }
 
-/// [`summary`] with the numbers' units in `units`.
-pub fn summary_in(command: &str, v: &Value, units: Option<&DisplaySystem>) -> String {
+/// [`summary_in`] in the default units.
+pub fn summary(command: &str, v: &Value) -> String {
+    summary_in(command, v, &DisplaySystem::default())
+}
+
+/// The sentence `command`'s reply makes: a file or history sentence, a command's own
+/// ([`crate::message`]), the reply's `summary`, a solve's, a well-known query's, else the
+/// sentence its well-known keys make. `None` when it says nothing well known.
+pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> {
+    if let Some(line) = sentence(command, v).or_else(|| crate::message::own(command, v)) {
+        return Some(one_line(&line));
+    }
     if let Some(s) = v.get("summary").and_then(Value::as_str) {
-        return one_line(s);
+        return Some(one_line(s));
     }
     if SOLVES.contains(&command) {
-        return one_line(&solve_line(v, units));
+        return Some(one_line(&solve_line(v, Some(units))));
     }
     let count = |key: &str| v.get(key).map_or(0, |x| x.as_array().map(Vec::len).or_else(|| x.as_object().map(Map::len)).unwrap_or(0));
     let line = match command {
         "model.check" => {
             let (e, w) = (v["errors"].as_u64().unwrap_or(0), v["warnings"].as_u64().unwrap_or(0));
-            if e + w == 0 { "ready to solve, no issues".to_string() } else { format!("{}, {}", plural(e, "error"), plural(w, "warning")) }
+            Some(if e + w == 0 { "ready to solve, no issues".to_string() } else { format!("{}, {}", plural(e, "error"), plural(w, "warning")) })
         }
-        "model.activity" => format!(
+        "model.activity" => Some(format!(
             "{}, {}, {}",
             plural(count("steps") as u64, "step"),
             plural(count("boundary_conditions") as u64, "boundary condition"),
             plural(count("loads") as u64, "load")
-        ),
+        )),
         "geometry.features" => {
             let bodies = v["bodies"].as_array().map(Vec::as_slice).unwrap_or_default();
             let n: usize = bodies.iter().map(|b| b["features"].as_array().map_or(0, Vec::len)).sum();
-            format!(
+            Some(format!(
                 "{} building {}",
                 plural(n as u64, "feature"),
                 if bodies.len() == 1 { "1 body".to_string() } else { format!("{} bodies", bodies.len()) }
-            )
+            ))
         }
-        "geometry.bodies" => match v.as_array().map(Vec::len) {
-            Some(0) => "no bodies (open a design first)".to_string(),
-            Some(n) => plural(n as u64, "body").replace("bodys", "bodies"),
-            None => scalars(v),
-        },
+        "geometry.bodies" => v.as_array().map(Vec::len).map(|n| match n {
+            0 => "no bodies (open a design first)".to_string(),
+            1 => "1 body".to_string(),
+            n => format!("{n} bodies"),
+        }),
         "model.info" => {
             let elements: u64 = v["elements"].as_object().into_iter().flatten().filter_map(|(_, n)| n.as_u64()).sum();
-            format!(
+            Some(format!(
                 "{}, {}, units {}",
                 plural(v["nodes"].as_u64().unwrap_or(0), "node"),
                 plural(elements, "element"),
                 v["display_units"].as_str().unwrap_or("—")
-            )
+            ))
         }
         "interaction.contact.find" => {
-            format!("{} among {}", plural(count("touching") as u64, "touching pair"), plural(v["parts"].as_u64().unwrap_or(0), "part"))
+            Some(format!("{} among {}", plural(count("touching") as u64, "touching pair"), plural(v["parts"].as_u64().unwrap_or(0), "part")))
         }
-        "results.reactions" => match serde_json::from_value::<Vec<f64>>(v["total"]["force"].clone()) {
-            Ok(f) => format!("total reaction force ({})", with_unit(components(&f, 0.0), unit(Quantity::Force, units).as_deref())),
-            Err(_) => scalars(v),
-        },
-        _ => scalars(v),
+        "results.reactions" => serde_json::from_value::<Vec<f64>>(v["total"]["force"].clone())
+            .ok()
+            .map(|f| format!("total reaction force ({})", with_unit(components(&f, 0.0), unit(Quantity::Force, Some(units)).as_deref()))),
+        _ => None,
     };
-    if line.is_empty() { "done".into() } else { one_line(&line) }
+    line.or_else(|| crate::message::general(v, units)).map(|l| one_line(&l))
+}
+
+/// The line a command run from the window leaves, in `units`: what it shows now, else the
+/// sentence its reply makes, else the definition it added, changed or deleted, then its
+/// warnings; a reply that says none of these points to the `panel` its details open in, or says
+/// the command is done.
+pub fn line(command: &str, label: &str, params: &Value, v: &Value, units: &DisplaySystem, panel: bool) -> String {
+    let line = displayed(command, params, v, units)
+        .or_else(|| known(command, v, units))
+        .or_else(|| definition(command, params))
+        .unwrap_or_else(|| if panel { "Details in the panel".to_string() } else { format!("{label} done") });
+    match crate::message::warnings(v) {
+        Some(w) if !line.contains(&w) => one_line(&format!("{line} — {w}")),
+        _ => line,
+    }
 }
 
 /// The sentence a file or history command finishes with, in place of its reply's fields: "Saved
@@ -150,13 +175,13 @@ fn forces_sentence(v: &Value) -> Option<String> {
     Some(format!("Forces averaged from t = {}{rule} on {walls} wall{plural}", with_unit(number(from), unit)))
 }
 
-/// The status line after `command` changed the model or the display, written for the person
-/// rather than from the command's label: "Showing Load deformed ×2", "Mode 2: 1637 Hz", "Added
-/// load Push". Commands without a sentence of their own say "<label> done".
-pub fn done(command: &str, label: &str, params: &Value, v: &Value, units: &DisplaySystem) -> String {
+/// What the results display shows after `command`, written for the person rather than from the
+/// command's label: "Showing Load deformed ×2", "Mode 2: 1637 Hz", "Solved Load". `None` for
+/// commands that change no display.
+fn displayed(command: &str, params: &Value, v: &Value, units: &DisplaySystem) -> Option<String> {
     let view = v.get("view").filter(|x| x.is_object());
     let step = view.and_then(|x| x["step"].as_str()).unwrap_or("the step");
-    let line = match command {
+    match command {
         "results.deformed" if view.is_some_and(|x| x["deformed"] == false) => Some(format!("Showing {step} undeformed")),
         "results.deformed" => {
             let scale = view.and_then(|x| x["scale"].as_f64()).map(|f| format!(" ×{}", crate::describe::quantity(f))).unwrap_or_default();
@@ -219,26 +244,21 @@ pub fn done(command: &str, label: &str, params: &Value, v: &Value, units: &Displ
         "edit.undo" | "edit.redo" | "edit.journal.step" => sentence(command, v),
         c if c.starts_with("solve.") => Some(format!("Solved {step}", step = params["step"].as_str().unwrap_or("the step"))),
         _ => None,
-    };
-    if let Some(line) = line {
-        return line;
     }
-    // A definition added, changed or deleted, by its kind and name.
-    let name = params.get("name").and_then(Value::as_str);
-    let def = Def::ALL
+}
+
+/// A definition added, changed or deleted, by its kind and name: "Added load Push".
+fn definition(command: &str, params: &Value) -> Option<String> {
+    let name = params.get("name").and_then(Value::as_str)?;
+    let (kind, verb) = Def::ALL
         .into_iter()
-        .find_map(|kind| ["create", "edit", "delete"].into_iter().find(|verb| kind.command(verb) == command).map(|verb| (kind, verb)));
-    match (def, name) {
-        (Some((kind, verb)), Some(name)) => {
-            let did = match verb {
-                "create" => "Added",
-                "edit" => "Changed",
-                _ => "Deleted",
-            };
-            format!("{did} {} {name}", kind.label().to_lowercase())
-        }
-        _ => format!("{label} done"),
-    }
+        .find_map(|kind| ["create", "edit", "delete"].into_iter().find(|verb| kind.command(verb) == command).map(|verb| (kind, verb)))?;
+    let did = match verb {
+        "create" => "Added",
+        "edit" => "Changed",
+        _ => "Deleted",
+    };
+    Some(format!("{did} {} {name}", kind.label().to_lowercase()))
 }
 
 /// Whether the reply says more than its summary line, so it is worth the panel.
@@ -254,40 +274,10 @@ fn plural(n: u64, word: &str) -> String {
     if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
 }
 
-/// A scalar as short text.
-fn scalar(v: &Value) -> Option<String> {
-    match v {
-        Value::Bool(b) => Some(if *b { "yes" } else { "no" }.into()),
-        Value::Number(n) => Some(
-            n.as_u64().map(|u| u.to_string()).or_else(|| n.as_i64().map(|i| i.to_string())).unwrap_or_else(|| number(n.as_f64().unwrap_or(f64::NAN))),
-        ),
-        Value::String(s) => Some(s.clone()),
-        _ => None,
-    }
-}
-
-/// The top-level scalars as `key value` pairs (lists as their length).
-fn scalars(v: &Value) -> String {
-    match v {
-        Value::Object(m) => {
-            let parts: Vec<String> = m
-                .iter()
-                .filter_map(|(k, x)| match x {
-                    Value::Array(a) => Some(format!("{} {}", k.replace('_', " "), a.len())),
-                    _ => scalar(x).map(|s| format!("{} {s}", k.replace('_', " "))),
-                })
-                .collect();
-            parts.join(", ")
-        }
-        Value::Array(a) => plural(a.len() as u64, "item"),
-        other => scalar(other).unwrap_or_default(),
-    }
-}
-
 /// `s` on one line of at most [`MAX_LINE`] characters.
 fn one_line(s: &str) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() > MAX_LINE { format!("{}…", s.chars().take(MAX_LINE).collect::<String>()) } else { s }
+    crate::elide::words(&s, MAX_LINE).into_owned()
 }
 
 /// What a click in the panel asks for, done after drawing.
@@ -337,7 +327,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             acts.push(Act::Rerun);
         }
         ui.add_space(4.0);
-        kit::status_line(ui, &summary_in(&reply.command, &reply.value, Some(app.session.units())), kit::StatusTone::Dim);
+        kit::status_line(ui, &summary_in(&reply.command, &reply.value, app.session.units()), kit::StatusTone::Dim);
         ui.add_space(4.0);
         let units = Some(app.session.units());
         match reply.command.as_str() {
@@ -350,6 +340,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             "model.activity" => activity(ui, t, &reply.value),
             "geometry.bodies" => bodies(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
+            "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
             "model.fluid_region.check" => fluid_check(ui, t, &reply.value),
             "geometry.defeature.propose" => defeature_list(ui, t, &reply.value, app.session.units(), &mut acts),
             "geometry.features" => {
@@ -495,7 +486,7 @@ fn defeature_list(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySyste
                     _ => "",
                 };
                 row.cell(|ui| kit::text(ui, &format!("{}{method}", c["category"].as_str().unwrap_or_default()), kit::Text::Cell));
-                let size = format!("{} {}", crate::describe::quantity(sig(c["size"].as_f64().unwrap_or(0.0))), geometry_unit(units, Q::Length));
+                let size = format!("{} {}", crate::describe::quantity(sig3(c["size"].as_f64().unwrap_or(0.0))), geometry_unit(units, Q::Length));
                 row.cell(|ui| kit::text(ui, &size, kit::Text::Cell));
             });
         }
@@ -697,7 +688,7 @@ fn quality_rows(v: &Value, units: &DisplaySystem) -> Vec<(&'static str, String, 
     if undetermined > 0 {
         rows.push(("Undetermined", count(undetermined), false));
     }
-    let measure = |x: f64, q: Q| format!("{} {}", crate::describe::quantity(sig(x)), units.symbol(q));
+    let measure = |x: f64, q: Q| format!("{} {}", crate::describe::quantity(sig3(x)), units.symbol(q));
     if let Some(vol) = v.get("volume").and_then(Value::as_f64).filter(|x| *x > 0.0) {
         rows.push(("Volume", measure(vol, Q::Volume), false));
     }
@@ -904,7 +895,7 @@ fn bodies(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem, acts:
         let corner = |k: usize| -> Option<[f64; 3]> { serde_json::from_value(b["bbox"][k].clone()).ok() };
         let size = corner(0)
             .zip(corner(1))
-            .map(|(lo, hi)| format!("{} × {} × {} {length}", q(sig(hi[0] - lo[0])), q(sig(hi[1] - lo[1])), q(sig(hi[2] - lo[2]))));
+            .map(|(lo, hi)| format!("{} × {} × {} {length}", q(sig3(hi[0] - lo[0])), q(sig3(hi[1] - lo[1])), q(sig3(hi[2] - lo[2]))));
         let id = egui::Id::unique(("fc_reply_body", i));
         if kit::text_button(ui, name, true).backing_on_hover_text("Pick this body in the viewport").clicked() {
             acts.push(Act::Pick(pick(name, fieldcraft_model::Entity::Body)));
@@ -913,10 +904,10 @@ fn bodies(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem, acts:
             kit::row(ui, k, |ui| kit::text(ui, &text, kit::Text::Cell));
         };
         if let Some(v) = b["volume"].as_f64() {
-            row(ui, "Volume", format!("{} {volume}", q(sig(v))));
+            row(ui, "Volume", format!("{} {volume}", q(sig3(v))));
         }
         if let Some(a) = b["area"].as_f64() {
-            row(ui, "Area", format!("{} {area}", q(sig(a))));
+            row(ui, "Area", format!("{} {area}", q(sig3(a))));
         }
         row(ui, "Faces, edges", format!("{}, {}", faces.len(), edges.len()));
         if let Some(size) = size {
@@ -964,21 +955,12 @@ fn body_list(
                     acts.push(Act::Pick(fieldcraft_model::GeometryRef { body: body.to_string(), entity }));
                 }
                 if let Some(l) = length {
-                    ui.label(RichText::new(format!("{} {length_unit}", crate::describe::quantity(sig(l)))).color(t.text_dim));
+                    ui.label(RichText::new(format!("{} {length_unit}", crate::describe::quantity(sig3(l)))).color(t.text_dim));
                 }
             });
         }
         more_than(ui, t, items.len(), MAX_ENTITIES);
     });
-}
-
-/// `v` to 3 significant figures.
-fn sig(v: f64) -> f64 {
-    if v == 0.0 || !v.is_finite() {
-        return v;
-    }
-    let scale = 10f64.powi(2 - v.abs().log10().floor() as i32);
-    (v * scale).round() / scale
 }
 
 fn more_than(ui: &mut egui::Ui, t: &Tokens, n: usize, max: usize) {
@@ -1153,17 +1135,85 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
 }
 
 /// Any reply: objects as labelled rows, lists of objects as tables, nested parts folded.
+/// Check Duplicates' counts, in this order, with their words; a count the reply adds after
+/// these follows by its key.
+const DUPLICATE_COUNTS: [(&str, &str); 4] =
+    [("coincident", "Coincident nodes"), ("duplicate_elements", "Duplicate elements"), ("cracks", "Crack faces"), ("free_edges", "Free edges")];
+
+/// Check Duplicates' report: every count, zero as 0, the free faces and the tolerance, then
+/// each list found, one finding a line (a coincident pair and how far apart, on one line).
+fn duplicates(ui: &mut egui::Ui, t: &Tokens, v: &Value) {
+    let unit = v.pointer("/units/length").and_then(Value::as_str);
+    let length = |x: f64| match unit {
+        Some(u) => format!("{} {u}", crate::describe::quantity(sig3(x))),
+        None => crate::describe::quantity(sig3(x)),
+    };
+    let counts = v.get("counts").and_then(Value::as_object);
+    let known = |k: &str| DUPLICATE_COUNTS.iter().find(|(key, _)| *key == k).map(|(_, label)| (*label).to_string());
+    let mut keys: Vec<String> = DUPLICATE_COUNTS.iter().map(|(k, _)| (*k).to_string()).collect();
+    keys.extend(counts.into_iter().flat_map(|c| c.keys()).filter(|k| known(k).is_none()).cloned());
+    for key in &keys {
+        let n = counts.and_then(|c| c.get(key)).and_then(Value::as_u64).unwrap_or(0);
+        let label = known(key).unwrap_or_else(|| key_label(key));
+        kit::row(ui, &label, |ui| kit::text(ui, &n.to_string(), kit::Text::Cell));
+    }
+    if let Some(n) = v.get("free_faces").and_then(Value::as_u64) {
+        kit::row(ui, "Free faces", |ui| kit::text(ui, &n.to_string(), kit::Text::Cell));
+    }
+    let tolerance = v.get("tolerance").and_then(Value::as_f64);
+    if let Some(tol) = tolerance {
+        kit::row(ui, "Tolerance", |ui| kit::text(ui, &length(tol), kit::Text::Cell));
+    }
+    let id = egui::Id::unique("fc_duplicates");
+    for key in &keys {
+        let Some(list) = v.get(key.as_str()).and_then(Value::as_array).filter(|l| !l.is_empty()) else { continue };
+        let total = counts.and_then(|c| c.get(key)).and_then(Value::as_u64).unwrap_or(list.len() as u64);
+        let title = format!("{} ({total})", known(key).unwrap_or_else(|| key_label(key)));
+        kit::section(ui, id.with(key), &title, true, |ui| {
+            for item in list.iter().take(MAX_ROWS) {
+                kit::text(ui, &finding(key, item, &length, tolerance.unwrap_or(0.0)), kit::Text::Cell);
+            }
+            more(ui, t, list.len());
+        });
+    }
+}
+
+/// One finding of Check Duplicates' list `key` on one line: "3001 and 38, 0 mm apart" (a
+/// coincident pair, the distance in `length`, 0 below the check's `tolerance`, where positions
+/// cannot be told apart), "12, 13" (labels), "element 7, face 2".
+fn finding(key: &str, item: &Value, length: &dyn Fn(f64) -> String, tolerance: f64) -> String {
+    match (key, item) {
+        ("coincident", Value::Array(p)) if p.len() == 3 => {
+            let at = |i: usize| p.get(i).and_then(scalar).unwrap_or_default();
+            let apart = p.get(2).and_then(Value::as_f64).unwrap_or(0.0);
+            format!("{} and {}, {} apart", at(0), at(1), length(if apart < tolerance { 0.0 } else { apart }))
+        }
+        (_, Value::Array(labels)) => labels.iter().filter_map(scalar).collect::<Vec<_>>().join(", "),
+        (_, Value::Object(o)) => {
+            o.iter().map(|(k, x)| format!("{} {}", k.replace('_', " "), scalar(x).unwrap_or_default())).collect::<Vec<_>>().join(", ")
+        }
+        (_, other) => scalar(other).unwrap_or_default(),
+    }
+}
+
+/// A reply key as a row label, in sentence case: `shell_free_edges` → "Shell free edges".
+fn key_label(key: &str) -> String {
+    let words = key.replace('_', " ");
+    let mut chars = words.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
 fn value(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, v: &Value, depth: usize) {
     match v {
         Value::Object(m) => {
             for (k, x) in m.iter().filter(|(k, x)| k.as_str() != "summary" && inline(x).is_some()) {
                 let text = inline(x).unwrap_or_default();
-                kit::row(ui, &k.replace('_', " "), |ui| kit::text(ui, &text, kit::Text::Cell));
+                kit::row(ui, &key_label(k), |ui| kit::text(ui, &text, kit::Text::Cell));
             }
             for (k, x) in m.iter().filter(|(_, x)| inline(x).is_none()) {
                 let title = match x {
-                    Value::Array(a) => format!("{} ({})", k.replace('_', " "), a.len()),
-                    _ => k.replace('_', " "),
+                    Value::Array(a) => format!("{} ({})", key_label(k), a.len()),
+                    _ => key_label(k),
                 };
                 kit::section(ui, id.with(k), &title, depth == 0, |ui| {
                     value(ui, t, id.with(k), x, depth + 1);
@@ -1180,6 +1230,18 @@ fn value(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, v: &Value, depth: usize) {
         other => {
             ui.add(egui::Label::new(inline(other).unwrap_or_else(|| crate::context::value_text(other))).wrap());
         }
+    }
+}
+
+/// A scalar as one cell's text: yes or no, a whole or rounded number, or the string.
+fn scalar(v: &Value) -> Option<String> {
+    match v {
+        Value::Bool(b) => Some(if *b { "yes" } else { "no" }.into()),
+        Value::Number(n) => Some(
+            n.as_u64().map(|u| u.to_string()).or_else(|| n.as_i64().map(|i| i.to_string())).unwrap_or_else(|| number(n.as_f64().unwrap_or(f64::NAN))),
+        ),
+        Value::String(s) => Some(s.clone()),
+        _ => None,
     }
 }
 
@@ -1295,16 +1357,20 @@ mod tests {
         assert_eq!(sentence("edit.undo", &json!({"undone": "mesh.hex.octree", "undo": 0, "redo": 1})).as_deref(), Some("Undid Octree Hex Mesh"));
         assert_eq!(sentence("edit.redo", &json!({"redone": "mesh.hex.octree", "undo": 1, "redo": 0})).as_deref(), Some("Redid Octree Hex Mesh"));
         assert_eq!(
-            done(
+            line(
                 "results.view.save",
                 "Save View",
                 &json!({}),
                 &json!({"step": "Flow", "vorticity_range": 3.0, "bound": 45.2, "units": {"strain_rate": "1/s"}}),
-                &DisplaySystem::default()
+                &DisplaySystem::default(),
+                false
             ),
             "Saved ±3 U/D = ±45.2 1/s into Flow"
         );
-        assert_eq!(done("edit.undo", "Undo", &json!({}), &json!({"undone": "mesh.hex.octree"}), &DisplaySystem::default()), "Undid Octree Hex Mesh");
+        assert_eq!(
+            line("edit.undo", "Undo", &json!({}), &json!({"undone": "mesh.hex.octree"}), &DisplaySystem::default(), false),
+            "Undid Octree Hex Mesh"
+        );
         assert_eq!(sentence("model.info", &json!({})), None);
     }
 
@@ -1405,7 +1471,7 @@ mod tests {
         let units = DisplaySystem::default();
         let rows = quality_rows(&json!({"measured": 3125, "valid": 3125, "volume": 9552.3, "area": 0.0}), &units);
         let text: Vec<(&str, &str)> = rows.iter().map(|(k, v, _)| (*k, v.as_str())).collect();
-        assert_eq!(text, [("Elements", "3,125"), ("Valid", "3,125"), ("Invalid", "0"), ("Volume", "9\u{2009}550 mm³")]);
+        assert_eq!(text, [("Elements", "3,125"), ("Valid", "3,125"), ("Invalid", "0"), ("Volume", "9,550 mm³")]);
     }
 
     /// A3-5: a reply's key/value rows share one value column, sized to its longest key.
@@ -1423,10 +1489,33 @@ mod tests {
             out.textures_delta.clear();
         }
         let left = |row: &str| solidcraft_ui_registry::rect_of(&format!("dialog:control:{row}")).map(|r| r.left());
-        let first = left("nodes").expect("the nodes row");
-        for row in ["elements", "boundary conditions", "steps"] {
+        let first = left("Nodes").expect("the nodes row");
+        for row in ["Elements", "Boundary conditions", "Steps"] {
             assert_eq!(left(row), Some(first), "{row}'s value starts elsewhere");
         }
+    }
+
+    /// Check Duplicates shows every count, zero as 0, and a coincident pair on one line.
+    #[test]
+    fn duplicates_show_every_count_and_a_pair_a_line() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let value = json!({"tolerance": 5.385e-5, "coincident": [[3001, 38, 0.0]], "duplicate_elements": [], "free_faces": 1432, "cracks": [],
+            "free_edges": [], "counts": {"coincident": 20, "duplicate_elements": 0, "cracks": 0, "free_edges": 0}, "units": {"length": "mm"}});
+        app.reply =
+            Some(Reply { command: "mesh.check.duplicates".into(), label: "Check Duplicates".into(), params: json!({}), value, can_rerun: true });
+        let t = Tokens::get(false);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(&mut app, ui, &t));
+        out.textures_delta.clear();
+        for row in ["Coincident nodes", "Duplicate elements", "Crack faces", "Free edges", "Free faces", "Tolerance"] {
+            assert!(solidcraft_ui_registry::rect_of(&format!("dialog:control:{row}")).is_some(), "{row}");
+        }
+        let mm = |x: f64| format!("{} mm", crate::describe::quantity(sig3(x)));
+        assert_eq!(finding("coincident", &json!([3001, 38, 0.0]), &mm, 5.39e-5), "3001 and 38, 0 mm apart");
+        assert_eq!(finding("coincident", &json!([3100, 1950, 1.78e-15]), &mm, 5.39e-5), "3100 and 1950, 0 mm apart");
+        assert_eq!(finding("free_edges", &json!([4, 9]), &mm, 5.39e-5), "4, 9");
+        assert_eq!(finding("cracks", &json!({"element": 7, "face": 2}), &mm, 5.39e-5), "element 7, face 2");
+        assert_eq!(key_label("shell_free_edges"), "Shell free edges");
     }
 
     /// A3-18: "Run again" is the kit's ordinary button, as tall and as rounded as the others,
@@ -1454,15 +1543,15 @@ mod tests {
         assert_eq!(summary("model.activity", &activity), "1 step, 1 boundary condition, 0 loads");
         assert_eq!(summary("geometry.bodies", &json!([])), "no bodies (open a design first)");
         assert_eq!(summary("geometry.bodies", &json!([{}, {}])), "2 bodies");
-        assert_eq!(summary("mesh.info", &json!({"dofs": 945, "modes": [1, 2], "x": {"y": 1}})), "dofs 945, modes 2");
+        assert_eq!(summary("mesh.info", &json!({"dofs": 945, "modes": [1, 2], "x": {"y": 1}})), "Details in the panel");
         let solved = json!({"dofs": 115665, "max_displacement": {"node": 17, "value": 0.0506333}, "max_von_mises": {"node": 3, "value": 1368.07}});
         assert_eq!(
-            summary_in("solve.static", &solved, Some(&DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS))),
+            summary_in("solve.static", &solved, &DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS)),
             "max |U| 0.05063 mm, max Mises 1,368 MPa, 115,665 DOFs"
         );
         assert_eq!(summary("any", &json!({"summary": "a\nb"})), "a b");
-        assert_eq!(summary("any", &json!({})), "done");
-        assert!(summary("any", &json!({"s": "x".repeat(500)})).chars().count() <= MAX_LINE + 1);
+        assert_eq!(summary("any", &json!({})), "Nothing to report");
+        assert!(summary("any", &json!({"summary": "x".repeat(500)})).chars().count() <= MAX_LINE + 1);
     }
 
     #[test]

@@ -40,10 +40,14 @@ pub enum Requirement {
     FaceSplit,
     /// A defeature.
     Defeature,
+    /// A midsurface.
+    Midsurface,
     /// An edge seed.
     Seed,
     /// A size control.
     SizeControl,
+    /// The model's element size (`mesh.size.global`).
+    GlobalSize,
     /// A saved mesh plan.
     MeshPlan,
     /// A relaxation field kept by `mesh.node.relax`.
@@ -159,8 +163,10 @@ impl Requirement {
             Requirement::Stitch => !m.stitches().is_empty(),
             Requirement::FaceSplit => !m.face_splits().is_empty(),
             Requirement::Defeature => !m.defeatures().is_empty(),
+            Requirement::Midsurface => !m.midsurfaces().is_empty(),
             Requirement::Seed => !m.seeds().is_empty(),
             Requirement::SizeControl => !m.size_controls().is_empty(),
+            Requirement::GlobalSize => m.global_size().is_some(),
             Requirement::MeshPlan => !m.mesh_plans().is_empty(),
             Requirement::Relaxation => !m.relaxations().is_empty(),
             Requirement::Nodes => !m.nodes().is_empty(),
@@ -231,8 +237,10 @@ impl Requirement {
             Requirement::Stitch => "a stitch",
             Requirement::FaceSplit => "a face split",
             Requirement::Defeature => "a defeature",
+            Requirement::Midsurface => "a midsurface",
             Requirement::Seed => "a seed",
             Requirement::SizeControl => "a local size",
+            Requirement::GlobalSize => "a global size",
             Requirement::MeshPlan => "a mesh plan",
             Requirement::Relaxation => "a relaxation field",
             Requirement::Nodes => "mesh nodes",
@@ -300,8 +308,10 @@ impl Requirement {
             Requirement::Stitch => "geometry.stitch",
             Requirement::FaceSplit => "geometry.face.split",
             Requirement::Defeature => "geometry.defeature",
+            Requirement::Midsurface => "geometry.midsurface",
             Requirement::Seed => "mesh.seed.edge",
             Requirement::SizeControl => "mesh.size.set",
+            Requirement::GlobalSize => "mesh.size.global",
             Requirement::MeshPlan => "mesh.plan",
             Requirement::Relaxation => "mesh.node.relax",
             Requirement::Nodes => "mesh.node.add",
@@ -341,7 +351,7 @@ impl Requirement {
         }
     }
 
-    /// Where the provider is on the toolbar: "Properties › Material".
+    /// Where the provider is on the toolbar: "Materials › Material".
     pub fn place(self) -> String {
         let id = self.provider();
         match catalogue::entry_of(id) {
@@ -386,6 +396,7 @@ impl crate::schema::Collection {
             C::FaceSplit => Requirement::FaceSplit,
             C::SizeControl => Requirement::SizeControl,
             C::Defeature => Requirement::Defeature,
+            C::Midsurface => Requirement::Midsurface,
             C::InitialField => Requirement::InitialField,
             C::MeshPlan => Requirement::MeshPlan,
             C::Relaxation => Requirement::Relaxation,
@@ -628,6 +639,7 @@ mod tests {
             C::Stitch,
             C::FaceSplit,
             C::Defeature,
+            C::Midsurface,
         ];
         let empty = Session::default();
         for c in all {
@@ -658,7 +670,7 @@ mod tests {
         let e = meshed.execute("solve.run", &json!({})).unwrap_err().to_string();
         assert_eq!(
             e,
-            "solve.run cannot run yet. Needs a material — Properties › Material; Needs a section — Properties › Section; Needs a step — Steps › Step"
+            "solve.run cannot run yet. Needs a material — Materials › Material; Needs a section — Materials › Section; Needs a step — Steps › Step"
         );
 
         // A static step that activates none of the model's boundary conditions and loads is not

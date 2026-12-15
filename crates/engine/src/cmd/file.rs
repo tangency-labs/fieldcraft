@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use fieldcraft_geometry::tagged_mesh;
 use fieldcraft_geometry::triangles::read_surfaces;
-use fieldcraft_geometry::{Design, design_file_limit, open_design, open_geometry};
+use fieldcraft_geometry::{Design, design_file_limit, open_geometry};
 use fieldcraft_io::{Geometry, ModelFile, SourceFile};
 use fieldcraft_model::units::Unit;
 use serde_json::{Value, json};
@@ -163,8 +163,7 @@ fn open_sample(s: &mut Session, p: &Value) -> Result<Value> {
     let names = || crate::sample::SAMPLES.iter().map(|x| x.name).collect::<Vec<_>>().join(", ");
     let sample = crate::sample::find(name).ok_or_else(|| EngineError::Params(format!("no sample `{name}` (samples: {})", names())))?;
     let mut opened = Session::default();
-    if let Some(recipe) = sample.design {
-        let design = open_design(&fieldcraft_geometry::script_design(recipe)?)?;
+    if let Some(design) = sample.open_design()? {
         super::instances::sync_model_instances(&mut opened.model, &design, false)?;
         opened.design = Some(Arc::new(design));
     }
@@ -408,7 +407,7 @@ impl Session {
                 warnings.extend(
                     d.errors
                         .iter()
-                        .filter(|e| e.feature.starts_with("partition ") || e.feature.starts_with("merge "))
+                        .filter(|e| fieldcraft_geometry::virtual_faces::derived(&e.feature))
                         .map(|e| format!("{}: {}", e.feature, e.message)),
                 );
             }
@@ -1226,7 +1225,10 @@ mod tests {
                         }
                     }
                     let mut replayed = Session::default();
-                    replayed.run_script(&script).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    replayed.run_script(&script).unwrap_or_else(|e| {
+                        let steps: Vec<String> = file.journal.iter().enumerate().map(|(k, (c, p))| format!("{}: {c} {p}", k + 1)).collect();
+                        panic!("{what}: {e}\nits journal:\n{}", steps.join("\n"))
+                    });
                     // Bit for bit, but for coordinates a mesher computed after another one on
                     // the same mesh (a relaxation after a tet mesh): it sees the millimetre image
                     // of the stored metres, within an ulp of what 0.7.0 saw.

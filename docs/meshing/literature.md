@@ -648,7 +648,8 @@ new set of refinement templates.** **Verdict: reference.**
 
 **Implemented (`fieldcraft-mesh::octree`, `mesh.hex.octree`, 2026-10).** B1.7 templates on a
 27-tree refined by curvature, thickness and narrow faces; a core cleared by the B1.9 rule; the
-feature map of B1.4 (patches first); padding plus a pillow per patch (B1.4 §3.4); the B6.4 energy
+feature map of B1.4 (patches first; a quad's patch is the one that fails the core test of the cell
+outside it, our own rule); padding plus a pillow per patch (B1.4 §3.4); the B6.4 energy
 with a fitting term (B1.4 §3.5); the certified check of B6.6 with local repair. The dual schemes
 of B1.5 were not adopted (B1.6 finding); concave refined regions are closed by refinement (B1.7
 limit), so curvature refines one level only. Since #85 the levels and root size are chosen before
@@ -931,6 +932,9 @@ That ordering and the budget are also our own; no paper prescribes them.
   radius ratio and aspect ratio; with Klingner–Shewchuk's volume–length measure (A3.6).
 - **Knupp 2001.** *Algebraic mesh quality metrics.* SIAM J. Sci. Comput. 23(1):193–218. Corner-Jacobian scaled Jacobian and
   shape metrics for hexes, wedges and quads.
+- **Stimpson, Ernst, Knupp, Pébay, Thompson 2007.** *The Verdict Geometric Quality Library.* SAND2007-1751. The wedge's
+  and the pyramid's scaled Jacobians are divided by their value on the ideal element (the right prism of an equilateral
+  triangle: sin 60°), so it scores 1 like a cube.
 
 **B6.7 Structured hex quality optimisation (implemented in `fieldcraft-mesh::hex`).**
 
@@ -977,8 +981,16 @@ boundary nodes, so faces sharing an edge share its nodes. DOIs below were checke
   closing.
 - **Blossom-Quad.** J.-F. Remacle, J. Lambrechts, B. Seny, E. Marchandise, A. Johnen, C. Geuzaine. *Blossom-Quad: a
   non-uniform quadrilateral mesh generator using a minimum-cost perfect-matching algorithm.* IJNME 89(9):1102–1119,
-  2012. DOI [10.1002/nme.3279](https://doi.org/10.1002/nme.3279). **Verdict: reference (upgrade path for the
-  matching).** Paper only: the implementation lives in Gmsh, which is GPL and forbidden.
+  2012. DOI [10.1002/nme.3279](https://doi.org/10.1002/nme.3279). **Verdict: BUILD ON (the shell mesher's
+  recombination, `shell::quad`).** Read from the authors' preprint (gmsh.info/doc/preprints/gmsh_quad_preprint.pdf);
+  paper only: the implementation lives in Gmsh, which is GPL and forbidden. Taken: η (eq. 3), the pair cost
+  1 − η and the minimum total cost (eq. 4). Not taken: the extra edges at the boundary with cost 1000 and the
+  edge swaps or vertex duplication that undo them (§5.3); a maximum-cardinality matching leaves the few
+  unpairable triangles as triangles instead, which the split makes quadrilaterals.
+- **Weighted matching.** J. Edmonds, *Paths, trees, and flowers*, Canad. J. Math. 17:449–467, 1965, and *Maximum
+  matching and a polyhedron with 0,1-vertices*, J. Res. NBS 69B:125–130, 1965; Z. Galil, *Efficient algorithms for
+  finding maximum matching in graphs*, ACM Computing Surveys 18(1):23–38, 1986. **Verdict: BUILD ON
+  (`crate::matching`).** The O(n³) primal–dual blossom algorithm on integer weights.
 - **Recombination and split.** C. K. Lee, S. H. Lo. *A new scheme for the generation of a graded quadrilateral
   mesh.* Computers & Structures 52(5):847–857, 1994. DOI
   [10.1016/0045-7949(94)90070-1](https://doi.org/10.1016/0045-7949(94)90070-1). **Verdict: BUILD ON.** Triangles
@@ -1149,7 +1161,10 @@ record or the publisher; the others are cited by venue only.
   boundary was tessellated with: the mesh strays from a curve no further than its tessellation, a
   large circle gets many divisions and a small fillet few. No piece turns by more than a quarter turn,
   so a whole circle in one edge keeps at least four (the sides of an O-grid's block). The floor is a
-  minimum of the assignment (`hex::curve_goal`).
+  minimum of the assignment (`hex::curve_goal`). Bodies meshed apart (`mesh.hex.generate` on several
+  bodies) assign the edges on the faces they touch together first (`hex::shared`): coinciding edges
+  are one variable, and an edge tiled by equal edges of other bodies has `x_e = Σ x_i`, `x_i = x_j`;
+  the counts go to each body's mesher as free seeds.
 
 **B8.6 Whiteley, White, Benzley, Blacker 1996, submapping.** **Verdict: BUILD ON (vertex classification).**
 - **Citation.** M. Whiteley, D. White, S. Benzley, T. Blacker. *Two and three-quarter dimensional meshing
@@ -1171,24 +1186,28 @@ record or the publisher; the others are cited by venue only.
   shorter than the other two together). The centre is the mean of the split nodes; the interior is then
   smoothed (`quad::smooth`) and every quadrilateral checked; a fold falls back to the free mesher.
 
-**B8.6b Automatic cross-section decomposition (medial-axis subdivision).** **Verdict: BUILD ON (blocks
-of 2.5D bodies).**
+**B8.6b Automatic cross-section decomposition (medial-axis subdivision, virtual geometry).** **Verdict: BUILD
+ON (the blocks of 2.5D bodies, `shell::blocks`).**
 - **Citations.** Tam and Armstrong 1991 (B8.6a): a region is subdivided at its concave features and the
-  branches of its medial axis into simple primitives. Li, Armstrong, McKeag 1997 (B8.6a): the primitives.
-  Whiteley et al. 1996 (B8.6): vertex classification.
-- **Use.** `hex::decompose` cuts the regions of a multi-level sweep's cross-section that no structured
-  scheme fits into blocks, before interval assignment (B8.5), so the cuts are curves of the arrangement
-  and their counts are assigned with the rest; nothing reaches the model. Per region: several holes are
-  separated by lines across the gaps between neighbouring holes; a piece with one hole gets an O-grid,
-  the layout (lines from the outer corners towards the hole or along their bisectors, from the hole's
-  corners, or along four directions from the hole) chosen by the score of its pieces; pieces without
-  holes are cut by a two-ply search over lines from concave corners and fillets (bisector, edge
-  extensions, normals of strongly turning curves) and convex corners' bisectors. A short edge
-  extension between two 270° corners takes precedence when it separates a fair block. This keeps
-  a longer cut from splitting the root of a narrow branch and leaving part of it for free meshing.
-  The search scores candidates by meshing their pieces with the corresponding schemes. It prefers
-  fewer free pieces, then less shortfall from 0.9, then fewer pieces. A region's blocks are kept when fair (≥ 0.5) or no worse than its free mesh; cuts never
-  end inside a seeded curve.
+  branches of its medial axis into simple primitives; a round hole in four corners is an O-grid. Li,
+  Armstrong, McKeag 1997 (B8.6a): the primitives. Whiteley et al. 1996 (B8.6): vertex classification and
+  submapping's virtual edges. A. Sheffer, T. D. Blacker, M. Bercovier. *Virtual topology operators for
+  meshing.* International Journal of Computational Geometry and Applications 10(3):309–331, 2000: cuts as
+  virtual geometry made before interval assignment.
+- **Use.** `shell::blocks` gives a planar face's cuts, one rule a round: a window and a bore apart, a square
+  frame round a round hole (two hole radii from its centre), the O-grid's cuts from four corners to the
+  hole, a right-angled face's lattice lines where the face lies on both sides. `mesh.shell` applies the
+  first two to the B-rep (`split_face`); a multi-level sweep (`hex::layered::prepare`) lays every round's
+  cuts into its cross-section's arrangement as curves before interval assignment (`hex::interval`), so a
+  cut's ends are curve ends with a count on each side, and meshes each region on its held curves with the
+  shell mesher (`hex::section::shell_region`), which maps, submaps, rings or butterflies it. A cut ending
+  inside a curve with a biased seed is not made.
+- **Graded section sizes.** P.-O. Persson. *Mesh size functions for implicit geometries and PDE-based
+  gradient limiting.* Engineering with Computers 22:95–109, 2006: `h(x) = min_y (h0(y) + g |x − y|)`.
+  H. Borouchaki, F. Hecht, P. J. Frey. *Mesh gradation control.* IJNME 43:1143–1165, 1998. Where a curve's
+  chord and turn floor leaves its pieces under the collapse length, the section's interval assignment
+  divides the curves round it by its spacing growing by the model's growth (`hex::layered::layout`), so no
+  held edge is much shorter than its neighbours.
 
 **B8.7 Gordon and Thiel 1982, trivariate transfinite interpolation.** **Verdict: BUILD ON (mapped blocks).**
 - **Citation.** W. J. Gordon, L. C. Thiel. *Transfinite mappings and their application to grid generation.*
@@ -1318,8 +1337,9 @@ faces and bodies share an edge.
 - **Poor elements**: the reply counts triangles with an angle below 20°, under the
   arcsin(1/(2√2)) ≈ 20.7° that Delaunay refinement guarantees (Ruppert 1995, B7.3).
 - **Quadrilaterals** (`shell::quad`, `"kind": "quad4"`, #1267): the triangle mesh at twice the
-  size, recombined greedily in pairs inside each face, best first by the smaller corner scaled
-  Jacobian about the face normal (Lee and Lo 1994, B7.2), then every quadrilateral split into four
+  size, recombined in pairs inside each face by a maximum-cardinality minimum-cost matching of the
+  triangles' dual graph, a pair's cost 1 − η of its quadrilateral (Blossom-Quad 2012, B7.2;
+  Edmonds' blossom algorithm in Galil's O(n³) form, `crate::matching`), then every quadrilateral split into four
   and every leftover triangle into three through its edge midpoints and centre (the Catmull–Clark
   topology, B7.2). All-quad whatever the recombination found, and conforming wherever the
   triangles were (each midpoint belongs to its edge, and goes onto its curve or face). Then
@@ -1330,6 +1350,44 @@ faces and bodies share an edge.
   the max–min objective of Freitag 1997 and Freitag and Plassmann 2000, B7.4, as the planar mesher
   does in the plane), and the exact corner test about the face normal. The cross-field point placement of the shell survey (P3.4) can replace the
   recombination later without changing the rest.
+- **Mapped faces** (`shell::mapped`): a face whose triangles form a disk bounded by one loop
+  turning at exactly four corners is the transfinite grid of its four sides (Gordon and Hall 1973,
+  B7.1) on the side nodes the split gives every face, so it conforms with its neighbours. Opposite
+  sides are made equal by giving the shorter the larger count (its longest edges split, carried to
+  the faces on them, until no pair differs), and the curves along mapped sides are spaced evenly by
+  arc length; a grid with a corner turned over about the face normal keeps the split.
+- **Submapped faces** (`shell::mapped`): a planar face bounded by one loop whose corners all turn
+  by right angles in one frame (an L, T, C or U, six corners or more) is cut by the lines through
+  its corners into rectangles, each mapped: M. Whiteley, D. White, S. Benzley, T. Blacker, *Two
+  and three-quarter dimensional meshing facilitators*, Engineering with Computers 12:144–154,
+  1996, DOI [10.1007/BF01198730](https://doi.org/10.1007/BF01198730) (submapping: corners
+  classed by angle, sides in the i and j directions, virtual edges; first presented at the third
+  International Meshing Roundtable, 1994). Read: abstract and reference listings only; the
+  construction here (lattice lines through the corners, a held node where each meets the
+  boundary, equal counts per interval by the larger count) is ours. Holes with right-angled
+  corners are loops of the same lattice.
+- **O-grid faces** (`shell::mapped`): a planar face with four corners round one hole without
+  corners is cut from each corner towards the hole's centre (the convex-corner cuts of Tam and
+  Armstrong 1991) into four transfinite blocks; each arc of
+  the hole takes the count of the side facing it where it can; where it cannot (a flange's bore against its
+  rim), the block steps its count down in layers by the 1:3 edge-refinement template (a quadrilateral with
+  one edge trisected cut into four through two inner nodes: R. Garimella, *Conformal refinement of
+  unstructured quadrilateral meshes*, 18th IMR, 2009, fig. 1(b), read from LANL's open report LA-UR;
+  R. Schneiders, *Refining quadrilateral and hexahedral element meshes*, 5th Int. Conf. on Numerical Grid
+  Generation, 1996), in the fewest concentric transition rows that fit (a template takes three edges of its
+  row into one), each a whole circle round the ring with its templates evenly along it, the rows evenly
+  between rim and bore and plain mapped bands between them. A round outline round a round hole
+  (an annulus) is the same ring, its corners its circles' quarter nodes; a curved band between
+  two coaxial round loops (a bore's wall) is the same ring along the wall. Every circle's quarter nodes lie
+  on four directions a quarter turn apart from the world axis least along its normal, so coaxial circles
+  share them and the rings, bands and butterflies on them meet node to node. Faces whose corners are not
+  right angles, and other holes, still use the split.
+- **Butterfly faces** (`shell::mapped`): a planar face bounded by one round loop (a disk) is the
+  five-block butterfly of the projection mesher's round sections (B9, `project::topology::Topology::butterfly`,
+  the same inset 0.55): its circle's four quarter nodes, a square with its corners at 0.55
+  of the way from the centre to them, four transfinite blocks between it and the arcs; opposite
+  arcs take equal counts. A loop of held edges (a sweep's cross-section region) is round when its
+  nodes lie on one circle, so cross-sections get butterflies and rings too.
 - **Orientation (cross) field over the shell** (`shell::field`, #1400; the aligned quad
   meshers of #1353 place points along it). Extrinsic 4-RoSy smoothing: neighbouring crosses
   compared in 3D by their best-matching representatives, so the field follows sharp features and

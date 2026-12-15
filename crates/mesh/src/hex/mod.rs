@@ -48,7 +48,6 @@
 mod arrangement;
 mod brep;
 mod cells;
-mod decompose;
 mod extrude_to;
 pub(crate) mod geom;
 mod interval;
@@ -57,6 +56,7 @@ mod mapped;
 mod optimize;
 mod region;
 mod section;
+mod shared;
 mod sphere;
 mod sweep;
 mod tie;
@@ -67,8 +67,12 @@ mod tests;
 use std::collections::HashMap;
 
 pub use cells::{Cell, CellsMesh, GROWTH, MAX_CELLS, hex_mesh_cells, hex_mesh_swept_cells};
-pub use extrude_to::{ExtrudeBoundary, ExtrudeLayers, ExtrudePath, ExtrudeRole, ExtrudeSpec, Extruded, MAX_BIAS, MAX_LAYERS, extrude_to_surface};
+pub use extrude_to::{
+    ExtrudeBoundary, ExtrudeLayers, ExtrudePath, ExtrudePlan, ExtrudeRole, ExtrudeSpec, Extruded, MAX_BIAS, MAX_LAYERS, extrude_plan,
+    extrude_to_surface,
+};
 pub use geom::Surface;
+pub use shared::{SharedEdge, shared_counts, shared_seed};
 
 use crate::seeds::EdgeSeed;
 
@@ -76,7 +80,7 @@ use brep::Brep;
 use geom::{TriangleTree, add, dist, scale, unit};
 
 use crate::message;
-use crate::message::Message;
+use crate::message::{Message, face};
 use crate::quad::QuadOptions;
 use crate::quality::{GateOptions, GateReport, Metric, element_quality, validity_gate_checks};
 use crate::size::SizeField;
@@ -109,6 +113,11 @@ pub(crate) fn max_curve_turn(chord: f64) -> f64 {
 /// within [`max_curve_turn`] ([`crate::size::curve_divisions`]; 1 for a straight curve).
 pub(crate) fn curve_floor<const N: usize>(polyline: &[[f64; N]], chord: f64) -> usize {
     crate::size::curve_divisions(polyline, chord, max_curve_turn(chord))
+}
+
+/// An edge's division goal and its floor ([`curve_goal`]), for [`shared_counts`].
+pub fn edge_goal(field: &dyn SizeField, polyline: &[P], chord: f64) -> Result<(f64, usize)> {
+    curve_goal(field, polyline, chord)
 }
 
 /// A curve's division goal and its floor: the goal is its length in units of the size field,
@@ -172,6 +181,257 @@ pub struct HexOptions {
     /// Edge seeds: the B-rep edges they lie on get their counts (exact seeds are held, and a
     /// method that cannot keep them names them) and their spacing.
     pub seeds: Vec<EdgeSeed>,
+    /// What the user holds a method to; unset, the method finds it.
+    pub hints: HexHints,
+    /// What a swept section's elements stack into: hexahedra and wedges, or hexahedra only.
+    pub elements: SweepElements,
+}
+
+/// The elements a swept section (an extrusion's or a revolution's) stacks into
+/// ([`HexOptions::elements`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SweepElements {
+    /// A quad-dominant section ([`crate::shell::ShellKind::QuadDominant`]): its quadrilaterals
+    /// stack into hexahedra and its triangles into wedges.
+    #[default]
+    HexDominant,
+    /// An all-quadrilateral section: hexahedra only, every section curve's count even. Hex20
+    /// meshes always take it (there is no 15-node wedge).
+    HexOnly,
+}
+
+/// What a structured method is held to: the faces, direction or axis the user chose. A body
+/// meshed alone takes them; several bodies swept together find their own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HexHints {
+    /// The B-rep face tag a sweep starts from; for an extrusion, a cap whose normal is the
+    /// direction.
+    pub source: Option<u32>,
+    /// The B-rep face tag a one-to-one sweep must end on.
+    pub target: Option<u32>,
+    /// The extrusion direction.
+    pub direction: Option<P>,
+    /// The axis of revolution: a point on it and its direction.
+    pub axis: Option<(P, P)>,
+    /// An extrusion's layers over its whole sweep, split at its levels, or a one-to-one sweep's
+    /// over its stages: how many (the size's when unset), 1 to [`MAX_LAYERS`].
+    pub layers: Option<usize>,
+    /// An extrusion's last layer's thickness over its first's (uniform when unset), within
+    /// [`MAX_BIAS`] either way.
+    pub bias: Option<f64>,
+    /// A revolution's segments over its whole turn, spread evenly and split at its levels: how
+    /// many (the size's and the chordal tolerance's when unset), 1 to [`MAX_LAYERS`], none
+    /// turning more than a quarter turn.
+    pub segments: Option<usize>,
+}
+
+/// What an extrusion would make, before it is made ([`hex_extrude_preview`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExtrudeGrid {
+    /// The grid on the source level: its nodes, quadrilaterals and triangles (indices into
+    /// `nodes`; a hex-dominant section's triangles stack into wedges).
+    pub nodes: Vec<P>,
+    pub quads: Vec<[u32; 4]>,
+    pub triangles: Vec<[u32; 3]>,
+    /// The unit direction the layers stack along.
+    pub direction: P,
+    /// Each layer boundary's distance from the source along `direction`: 0 first, the sweep's
+    /// length last.
+    pub stations: Vec<f64>,
+    /// The hexahedra the mesh has: every region's quadrilaterals times the layers it fills.
+    pub hexes: usize,
+}
+
+/// What a revolution would make, before it is made ([`hex_revolve_preview`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RevolveGrid {
+    /// The grid on the first level: its nodes, quadrilaterals and triangles (indices into
+    /// `nodes`).
+    pub nodes: Vec<P>,
+    pub quads: Vec<[u32; 4]>,
+    pub triangles: Vec<[u32; 3]>,
+    /// The axis: a point on it and its unit direction (the segments turn counterclockwise about
+    /// it).
+    pub axis: (P, P),
+    /// Each segment boundary's angle (radians) from the first level: 0 first.
+    pub angles: Vec<f64>,
+    pub segments: usize,
+    /// The hexahedra the mesh has: every region's quadrilaterals times the segments it fills.
+    pub hexes: usize,
+}
+
+/// What a one-to-one sweep would make, before it is made ([`hex_sweep_preview`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SweepGrid {
+    /// The source's mesh on it: its nodes, quadrilaterals and triangles (indices into `nodes`).
+    pub nodes: Vec<P>,
+    pub quads: Vec<[u32; 4]>,
+    pub triangles: Vec<[u32; 3]>,
+    pub layers: usize,
+    /// The elements the mesh has: the source's elements times the layers.
+    pub hexes: usize,
+    /// The centre of each layer's ring, source to target.
+    pub path: Vec<P>,
+}
+
+/// What a structured method would use on a body ([`hex_plan`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    /// The faces it starts from (an extrusion's lowest caps, a sweep's source), by B-rep face tag.
+    pub sources: Vec<u32>,
+    /// The faces it ends on (an extrusion's highest caps, a sweep's target).
+    pub targets: Vec<u32>,
+    /// An extrusion's direction and the length it spans along it.
+    pub direction: Option<(P, f64)>,
+    /// A revolution's axis (a point and the direction), and whether it turns all the way round.
+    pub axis: Option<(P, P, bool)>,
+    /// The spans a layered method sweeps through, between the heights its caps lie at: 1 for a
+    /// prism or a revolution all the way round, 2 for a block with one step.
+    pub levels: usize,
+    /// A one-to-one sweep's linking faces, each four-sided.
+    pub linking: usize,
+    /// A one-to-one sweep's path: the centre of each layer's cross-section, source to target.
+    pub path: Vec<P>,
+    /// A mapped block's six sides, two per logical direction.
+    pub sides: Vec<u32>,
+    /// A mapped body bounded by one spherical face.
+    pub sphere: bool,
+}
+
+/// One structured method's plan: what it would use, or why it does not fit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MethodPlan {
+    pub method: HexMethod,
+    pub found: std::result::Result<Found, Message>,
+}
+
+/// What each structured method (extrude, sweep, revolve, mapped, in the order Automatic tries
+/// them) would use on the body, held to `opts.hints`, without meshing: the recognition each
+/// method runs before it places nodes.
+pub fn hex_plan(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dyn SizeField, opts: &HexOptions) -> Result<Vec<MethodPlan>> {
+    if surface.shells().len() != 1 {
+        return Err(Error::Unsupported(format!(
+            "the boundary has {} shells; structured meshing takes one solid without internal voids",
+            surface.shells().len()
+        )));
+    }
+    let brep = Brep::new(surface, faces)?;
+    let tree = TriangleTree::new(surface)?;
+    let ctx = Ctx::new(&brep, &tree, field, opts)?;
+    let mut out = Vec::with_capacity(4);
+    for method in [HexMethod::Extrude, HexMethod::Sweep, HexMethod::Revolve, HexMethod::Mapped] {
+        fieldcraft_model::progress::check()?;
+        let found = match method {
+            HexMethod::Extrude | HexMethod::Revolve => candidate_setups(std::slice::from_ref(&ctx), method)
+                .and_then(|setups| setups.into_iter().next().map(|s| s.found(&brep)).ok_or_else(|| message!["no frame fits"])),
+            HexMethod::Sweep => {
+                // Linking faces that meet smoothly along the sweep are one side of it.
+                let joined = Brep::composite(surface, faces)?;
+                let ctx = Ctx::new(&joined, &tree, field, opts)?;
+                match sweep::find(&ctx) {
+                    Ok(t) => match sweep::path(&ctx, &t) {
+                        Ok(path) => Ok(Found { path, ..t.found(&joined) }),
+                        Err(e @ Error::Model(fieldcraft_model::Error::Cancelled)) => return Err(e),
+                        Err(e) => Err(plain(&e)),
+                    },
+                    Err(e) => Err(plain(&e)),
+                }
+            }
+            _ if sphere::recognizes(&ctx) => Ok(Found { sphere: true, ..Found::default() }),
+            _ => mapped::recognize(&brep)
+                .map(|cube| Found { sides: cube.faces.iter().flatten().map(|&f| brep.face_tag(f)).collect(), ..Found::default() })
+                .map_err(|e| plain(&e)),
+        };
+        out.push(MethodPlan { method, found });
+    }
+    Ok(out)
+}
+
+/// What [`hex_mesh`] would make of the body with the Extrude method, without making it: the frame
+/// and cross-section it meshes first, held to `opts.hints`, the source level's quad grid and the
+/// layer stations. The mesher refines the cross-section of a frame whose first mesh fails the
+/// validity gate; the grid is the first try's.
+pub fn hex_extrude_preview(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dyn SizeField, opts: &HexOptions) -> Result<ExtrudeGrid> {
+    layered_preview(surface, faces, field, opts, HexMethod::Extrude, layered::grid)
+}
+
+/// What [`hex_mesh`] would make of the body with the Revolve method, without making it, as
+/// [`hex_extrude_preview`] does: the first level's quad grid and the segments' angles.
+pub fn hex_revolve_preview(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dyn SizeField, opts: &HexOptions) -> Result<RevolveGrid> {
+    layered_preview(surface, faces, field, opts, HexMethod::Revolve, layered::revolve_grid)
+}
+
+/// The preview `grid` makes of the first frame of `method` (Extrude or Revolve) whose layout
+/// succeeds.
+fn layered_preview<T>(
+    surface: &BoundarySurface,
+    faces: &[Option<Surface>],
+    field: &dyn SizeField,
+    opts: &HexOptions,
+    method: HexMethod,
+    grid: fn(&layered::Prepared, &layered::Layout) -> Result<T>,
+) -> Result<T> {
+    if surface.shells().len() != 1 {
+        return Err(Error::Unsupported(format!(
+            "the boundary has {} shells; structured meshing takes one solid without internal voids",
+            surface.shells().len()
+        )));
+    }
+    check_estimate(&[surface], field, opts)?;
+    let brep = Brep::new(surface, faces)?;
+    let tree = TriangleTree::new(surface)?;
+    let ctx = Ctx::new(&brep, &tree, field, opts)?;
+    let ctxs = std::slice::from_ref(&ctx);
+    let setups = candidate_setups(ctxs, method).map_err(|why| Error::Measured(crate::Kind::Unsupported, why))?;
+    // The first frame's reason, the one the method prefers.
+    let mut first: Option<Error> = None;
+    // The order and the retries of `hex_mesh`: a face mesher that fails retries with the curves
+    // halved; another error moves on to the next frame.
+    for setup in setups {
+        fieldcraft_model::progress::check()?;
+        let prepared = match layered::prepare(ctxs, setup) {
+            Ok(p) => p,
+            Err(e) if stops_dispatch(&e) => return Err(e),
+            Err(e) => {
+                first.get_or_insert(e);
+                continue;
+            }
+        };
+        let mut failed = None;
+        for refine in 0..=MAX_REFINE {
+            fieldcraft_model::progress::check()?;
+            match layered::layout(ctxs, &prepared, refine).and_then(|layout| grid(&prepared, &layout)) {
+                Ok(grid) => return Ok(grid),
+                Err(e) if stops_dispatch(&e) => return Err(e),
+                Err(e) if e.kind() == Some(crate::Kind::Failed) => failed = Some(e),
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        }
+        if let Some(e) = failed {
+            first.get_or_insert(e);
+        }
+    }
+    Err(first.unwrap_or_else(|| Error::Unsupported("no frame fits".into())))
+}
+
+/// What [`hex_mesh`] would make of the body with the Sweep method, without making it: the source
+/// it sweeps from, held to `opts.hints`, with its quad mesh, the layers and the hexahedra.
+pub fn hex_sweep_preview(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dyn SizeField, opts: &HexOptions) -> Result<SweepGrid> {
+    if surface.shells().len() != 1 {
+        return Err(Error::Unsupported(format!(
+            "the boundary has {} shells; structured meshing takes one solid without internal voids",
+            surface.shells().len()
+        )));
+    }
+    check_estimate(&[surface], field, opts)?;
+    let joined = Brep::composite(surface, faces)?;
+    let tree = TriangleTree::new(surface)?;
+    let ctx = Ctx::new(&joined, &tree, field, opts)?;
+    let topo = sweep::find(&ctx)?;
+    sweep::grid(&ctx, &topo)
 }
 
 impl Default for HexOptions {
@@ -184,6 +444,8 @@ impl Default for HexOptions {
             max_elements: 5_000_000,
             quad: QuadOptions::default(),
             seeds: Vec::new(),
+            hints: HexHints::default(),
+            elements: SweepElements::HexDominant,
         }
     }
 }
@@ -215,27 +477,54 @@ pub struct HexReport {
     pub gate: GateReport,
 }
 
-/// An all-hexahedral mesh.
+/// A hexahedral mesh, hex-dominant when a swept section had triangles (their wedges) or a
+/// revolution reaches its axis (the elements that close on it: wedges, pyramids and tetrahedra):
+/// those follow the hexahedra.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HexMesh {
     pub nodes: Vec<[f64; 3]>,
-    /// [`ElementKind::Hex8`] or [`ElementKind::Hex20`].
+    /// The hexahedra's kind: [`ElementKind::Hex8`] or [`ElementKind::Hex20`].
     pub kind: ElementKind,
-    /// Element node indices, `kind.node_count()` per element, in the model's node order.
+    /// Element node indices in the model's node order: `kind.node_count()` per hexahedron, then
+    /// the other elements' in their order.
     pub connectivity: Vec<u32>,
+    /// The kinds of the elements after the hexahedra (linear).
+    pub others: Vec<ElementKind>,
     pub boundary: Vec<BoundaryFace>,
     pub report: HexReport,
 }
 
 impl HexMesh {
+    /// The hexahedra.
+    pub fn hexes(&self) -> usize {
+        let other: usize = self.others.iter().map(|k| k.node_count()).sum();
+        self.connectivity.len().saturating_sub(other) / self.kind.node_count()
+    }
+
     pub fn element_count(&self) -> usize {
-        self.connectivity.len() / self.kind.node_count()
+        self.hexes() + self.others.len()
+    }
+
+    /// The elements of `kind`.
+    pub fn count_of(&self, kind: ElementKind) -> usize {
+        if kind == self.kind { self.hexes() } else { self.others.iter().filter(|&&k| k == kind).count() }
     }
 
     /// The node indices of element `e`.
     pub fn element(&self, e: usize) -> Option<&[u32]> {
-        let n = self.kind.node_count();
-        self.connectivity.get(e * n..(e + 1) * n)
+        let (h, n) = (self.hexes(), self.kind.node_count());
+        if e < h {
+            return self.connectivity.get(e * n..(e + 1) * n);
+        }
+        let i = e - h;
+        let start = h * n + self.others.get(..i)?.iter().map(|k| k.node_count()).sum::<usize>();
+        self.connectivity.get(start..start + self.others.get(i)?.node_count())
+    }
+
+    /// The kind of element `e`.
+    pub fn element_kind(&self, e: usize) -> ElementKind {
+        let h = self.hexes();
+        if e < h { self.kind } else { self.others.get(e - h).copied().unwrap_or(self.kind) }
     }
 }
 
@@ -343,13 +632,20 @@ pub(crate) fn seed_tolerance(opts: &HexOptions, tol: f64) -> f64 {
     4.0 * opts.chordal_tolerance.max(0.0) + 16.0 * tol
 }
 
-/// What a method produces: linear hexahedra in the model's node order.
+/// What a method produces: linear hexahedra, and other linear elements (wedges of a swept
+/// section's triangles; the wedges, pyramids and tetrahedra that close on a revolution's axis),
+/// in the model's node order.
 pub(crate) struct Raw {
     pub nodes: Vec<P>,
     pub hexes: Vec<[u32; 8]>,
+    pub others: Vec<(ElementKind, Vec<u32>)>,
     pub description: Message,
     /// Prisms optimise their common section, so their volume nodes stay in straight columns.
     pub optimize_volume: bool,
+    /// Where a hexahedron edge's mid node goes before it is projected onto the B-rep (an edge
+    /// over a section's curve, on the curve), by its two nodes, the smaller first; elsewhere the
+    /// edge's middle.
+    pub edge_mids: HashMap<(u32, u32), P>,
 }
 
 /// Refinements of the cross-section curves tried when a face mesher fails (each halves them).
@@ -387,19 +683,28 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
         HexMethod::Revolve => &[HexMethod::Revolve],
         HexMethod::Mapped => &[HexMethod::Mapped],
     };
-    let mut reasons: Vec<Message> = Vec::new();
+    // Why each method tried does not fit.
+    let mut reasons: Vec<(HexMethod, Message)> = Vec::new();
+    let faces_held = opts.hints.source.is_some() || opts.hints.target.is_some();
     for &method in methods {
         fieldcraft_model::progress::check()?;
+        // Only a sweep starts from a source face and ends on a target face.
+        if faces_held && matches!(method, HexMethod::Revolve | HexMethod::Mapped) {
+            reasons.push((method, message!["it takes no source or target face"]));
+            continue;
+        }
         let mut last = None;
         match method {
             HexMethod::Extrude | HexMethod::Revolve => {
                 let setups = match candidate_setups(std::slice::from_ref(&ctx), method) {
                     Ok(s) => s,
                     Err(why) => {
-                        reasons.push(message![format!("{}: ", method.name())].then(why));
+                        reasons.push((method, why));
                         continue;
                     }
                 };
+                // The reason given is the first frame's: the one the method prefers (fewest
+                // levels), not whichever it tried last.
                 for setup in setups {
                     fieldcraft_model::progress::check()?;
                     // The cross-section is laid out once per frame; refinement retries reuse it.
@@ -409,7 +714,7 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                             return Err(e);
                         }
                         Err(e) => {
-                            last = Some(e);
+                            last.get_or_insert(e);
                             continue;
                         }
                     };
@@ -418,15 +723,24 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                         Err(e) if stops_dispatch(&e) => {
                             return Err(e);
                         }
-                        Err(e) => last = Some(e),
+                        Err(e) => {
+                            last.get_or_insert(e);
+                        }
                     }
                 }
             }
-            HexMethod::Sweep => match with_refinement(&ctx, method, |refine| sweep::mesh(&ctx, refine)) {
-                Ok(mesh) => return Ok(mesh),
-                Err(e) if stops_dispatch(&e) => return Err(e),
-                Err(e) => last = Some(e),
-            },
+            HexMethod::Sweep => {
+                // Linking faces that meet smoothly along the sweep (a side running straight, round
+                // a bend and straight again) are one side of it: the sweep walks the composite
+                // faces of virtual topology ([`brep`]).
+                let joined = Brep::composite(surface, faces)?;
+                let ctx = Ctx::new(&joined, &tree, field, opts)?;
+                match with_refinement(&ctx, method, |refine| sweep::mesh(&ctx, refine)) {
+                    Ok(mesh) => return Ok(mesh),
+                    Err(e) if stops_dispatch(&e) => return Err(e),
+                    Err(e) => last = Some(e),
+                }
+            }
             _ => match (if sphere::recognizes(&ctx) { sphere::mesh(&ctx) } else { mapped::mesh(&ctx) })
                 .and_then(|raw| finish(&Cells::one(&ctx), raw, method))
             {
@@ -436,13 +750,22 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
             },
         }
         if let Some(e) = last {
-            reasons.push(message![format!("{}: ", method.name())].then(plain(&e)));
+            reasons.push((method, plain(&e)));
         }
     }
-    Err(Error::Measured(
-        crate::Kind::Unsupported,
-        message!["no structured hex method fits this body ("].then(Message::join(reasons, "; ")).then(message![")"]),
-    ))
+    // A method chosen alone says its own reason; several, each one's.
+    let why = match reasons.as_slice() {
+        [(method, why)] if methods.len() == 1 => {
+            let name = method.name();
+            let title: String = name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect();
+            message![format!("{title}: ")].then(why.clone())
+        }
+        _ => {
+            let each = reasons.into_iter().map(|(method, why)| message![format!("{}: ", method.name())].then(why));
+            message!["no structured hex method fits this body ("].then(Message::join(each, "; ")).then(message![")"])
+        }
+    };
+    Err(Error::Measured(crate::Kind::Unsupported, why))
 }
 
 /// Refuse a mesh far beyond the element limit before any work: the solids' volume over the cube
@@ -462,10 +785,17 @@ fn check_estimate(surfaces: &[&BoundarySurface], field: &dyn SizeField, opts: &H
     Ok(())
 }
 
-/// The frames a layered method can try, fewest levels first, or the first reason none fits.
+/// The frames a layered method can try, or the first reason none fits: fewest levels first (an
+/// L prism extrudes through its height in one level, not across its legs in three), then, for an
+/// extrusion, the longest sweep among those (the smallest caps become its source: a beam, one
+/// level every way, runs along its length). Ties keep the order the frames were found in.
 pub(crate) fn candidate_setups(ctxs: &[Ctx], method: HexMethod) -> std::result::Result<Vec<layered::Setup>, Message> {
     let breps: Vec<&Brep> = ctxs.iter().map(|c| c.brep).collect();
-    let frames = if method == HexMethod::Extrude { layered::translations(&breps) } else { layered::rotations(&breps) };
+    let frames = match hinted_frame(ctxs, method)? {
+        Some(frame) => vec![frame],
+        None if method == HexMethod::Extrude => layered::translations(&breps),
+        None => layered::rotations(&breps),
+    };
     let mut fitting: Vec<(usize, usize, layered::Setup)> = Vec::new();
     let mut first_reason = None;
     for (k, f) in frames.into_iter().enumerate() {
@@ -479,8 +809,70 @@ pub(crate) fn candidate_setups(ctxs: &[Ctx], method: HexMethod) -> std::result::
     if fitting.is_empty() {
         return Err(first_reason.unwrap_or_else(|| message![if method == HexMethod::Extrude { "no direction to try" } else { "no axis to try" }]));
     }
-    fitting.sort_by_key(|x| (x.0, x.1));
-    Ok(fitting.into_iter().take(layered::MAX_CANDIDATES).map(|x| x.2).collect())
+    // Fewest levels first; among as many levels, an extrusion takes the longest reach (within the
+    // sweep's tolerance).
+    let mut longest: std::collections::BTreeMap<usize, f64> = std::collections::BTreeMap::new();
+    for (levels, _, setup) in &fitting {
+        let l = longest.entry(*levels).or_insert(f64::NEG_INFINITY);
+        *l = l.max(setup.reach().0);
+    }
+    let mut keyed: Vec<((usize, bool, usize), layered::Setup)> = fitting
+        .into_iter()
+        .map(|(levels, k, setup)| {
+            let (reach, tol) = setup.reach();
+            let short = method == HexMethod::Extrude && longest.get(&levels).is_some_and(|&l| reach < l - tol);
+            ((levels, short, k), setup)
+        })
+        .collect();
+    keyed.sort_by_key(|x| x.0);
+    Ok(keyed.into_iter().take(layered::MAX_CANDIDATES).map(|x| x.1).collect())
+}
+
+/// The one frame a body meshed alone is held to by its hints: an extrusion along the given
+/// direction or the source face's normal, a revolution about the given axis; `None` when the
+/// method is free to find its own.
+fn hinted_frame(ctxs: &[Ctx], method: HexMethod) -> std::result::Result<Option<layered::Frame>, Message> {
+    let [ctx] = ctxs else { return Ok(None) };
+    let hints = &ctx.opts.hints;
+    let origin = ctx.brep.point(0);
+    match method {
+        HexMethod::Extrude => {
+            // A face's outward normal; `what` the extrusion does with it.
+            let normal = |tag: u32, what: &str| match ctx.brep.faces.iter().find(|f| f.id == tag) {
+                Some(f) => f.plane.map(|(_, n)| n).ok_or_else(|| message![face(tag), format!(" is not planar: an extrusion {what} a planar face")]),
+                None => Err(message!["the body has no ", face(tag)]),
+            };
+            let direction = match (hints.direction, hints.source, hints.target) {
+                (Some(d), _, _) => d,
+                // Into the body from the source: its outward normal turned round, so the source is
+                // the sweep's first level.
+                (None, Some(tag), _) => scale(normal(tag, "starts from")?, -1.0),
+                // Out of the body through the target, the sweep's last level.
+                (None, None, Some(tag)) => normal(tag, "ends on")?,
+                (None, None, None) => return Ok(None),
+            };
+            // The target lies across the sweep from the source: it faces along the direction.
+            if let Some(tag) = hints.target {
+                if hints.source == Some(tag) {
+                    return Err(message![face(tag), " is the source: an extrusion ends on a face across the sweep from it"]);
+                }
+                let n = normal(tag, "ends on")?;
+                let along = unit(direction).is_some_and(|d| unit(n).is_some_and(|n| layered::faces_along(n, d)));
+                if !along {
+                    return Err(message![
+                        face(tag),
+                        " is not across the sweep from the source: an extrusion ends on a face that faces along its direction, not on a side face"
+                    ]);
+                }
+            }
+            layered::Frame::translate(origin, direction).map(Some).ok_or_else(|| message!["the direction has no length"])
+        }
+        HexMethod::Revolve => match hints.axis {
+            Some((point, along)) => layered::Frame::rotate(point, along).map(Some).ok_or_else(|| message!["the axis has no direction"]),
+            None => Ok(None),
+        },
+        _ => Ok(None),
+    }
 }
 
 /// Run a method's mesher and [`finish`], and when that fails (a face mesher on a boundary too
@@ -635,9 +1027,14 @@ struct BoundaryMatch {
 }
 
 /// Classify the corner quad by the nearest triangle facing the same way.
-fn classify_boundary(ctx: &Ctx, [a, b, c, d]: [P; 4], e: usize, k: usize) -> Result<BoundaryMatch> {
-    let centre = scale(add(add(a, b), add(c, d)), 0.25);
-    let n = cross(sub(c, a), sub(d, b));
+fn classify_boundary(ctx: &Ctx, points: &[P], e: usize, k: usize) -> Result<BoundaryMatch> {
+    let centre = scale(points.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / points.len().max(1) as f64);
+    // Twice the area vector: of the diagonals for a quadrilateral, of two sides for a triangle.
+    let n = match *points {
+        [a, b, c, d] => cross(sub(c, a), sub(d, b)),
+        [a, b, c] => cross(sub(b, a), sub(c, a)),
+        _ => return Err(Error::Failed(format!("element {e}'s face {} is neither a triangle nor a quadrilateral", k + 1))),
+    };
     let area = 0.5 * dot(n, n).sqrt();
     let Some(normal) = unit(n) else { return Err(Error::Failed(format!("element {e} has a degenerate boundary face"))) };
     let hit = ctx
@@ -660,7 +1057,7 @@ fn preserves_boundary_tags(cells: &Cells, hexes: &[[u32; 8]], boundary: &[Bounda
         let points = corners.map(|i| candidate.get(i).copied());
         let [Some(a), Some(b), Some(c), Some(d)] = points else { return false };
         corners.map(|i| nodes.get(i).copied()) == points
-            || cells.ctx(e).and_then(|ctx| classify_boundary(ctx, [a, b, c, d], e, k)).is_ok_and(|hit| hit.tag == face.brep_face)
+            || cells.ctx(e).and_then(|ctx| classify_boundary(ctx, &[a, b, c, d], e, k)).is_ok_and(|hit| hit.tag == face.brep_face)
     })
 }
 
@@ -669,61 +1066,79 @@ fn preserves_boundary_tags(cells: &Cells, hexes: &[[u32; 8]], boundary: &[Bounda
 /// boundary (a free internal face: cells that do not conform there), and the mesh boundary must
 /// be a closed 2-manifold of quadrilaterals (every edge on exactly two).
 fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
-    let Raw { mut nodes, hexes, mut description, optimize_volume } = raw;
+    let Raw { mut nodes, hexes, others, mut description, optimize_volume, edge_mids } = raw;
     let first = cells.ctxs.first().ok_or_else(|| Error::Failed("no cell to finish".into()))?;
     let opts = first.opts;
-    if hexes.is_empty() {
+    let count = hexes.len() + others.len();
+    if count == 0 {
         return Err(Error::Failed("the method produced no elements".into()));
     }
-    if hexes.len() > opts.max_elements {
-        return Err(Error::Limit(format!("the mesh has {} hexahedra; the limit is {}", hexes.len(), opts.max_elements)));
+    if count > opts.max_elements {
+        return Err(Error::Limit(format!("the mesh has {count} elements; the limit is {}", opts.max_elements)));
     }
-    if !cells.of.is_empty() && cells.of.len() != hexes.len() {
+    if !cells.of.is_empty() && cells.of.len() != count {
         return Err(Error::Failed("a cell is needed for every element".into()));
+    }
+    if opts.quadratic && !others.is_empty() {
+        return Err(Error::Unsupported(
+            "order 2 needs hexahedra only: there is no 15-node wedge; mesh with \"elements\": \"hex_only\" or order 1".into(),
+        ));
     }
     fieldcraft_model::check_coordinates(nodes.as_flattened())?;
     let at = |nodes: &[P], i: u32| nodes.get(i as usize).copied().ok_or_else(|| Error::Failed(format!("node {i} out of range")));
-    // Boundary faces: hex faces used once.
-    let mut uses: HashMap<[u32; 4], u32> = HashMap::with_capacity(hexes.len() * 3);
-    for h in &hexes {
-        for k in 0..6 {
-            let mut key = hex_face(k).map(|i| h.get(i).copied().unwrap_or(0));
-            key.sort_unstable();
-            *uses.entry(key).or_insert(0) += 1;
+    // Every element, the hexahedra first, with its kind.
+    let elems: Vec<(ElementKind, &[u32])> =
+        hexes.iter().map(|h| (ElementKind::Hex8, h.as_slice())).chain(others.iter().map(|(k, ids)| (*k, ids.as_slice()))).collect();
+    // A face by its corners, sorted (a triangle's last slot empty).
+    let key = |corners: &[u32]| {
+        let mut k = [u32::MAX; 4];
+        for (slot, &c) in k.iter_mut().zip(corners) {
+            *slot = c;
+        }
+        k.sort_unstable();
+        k
+    };
+    let face_corners = |kind: ElementKind, ids: &[u32], k: usize| -> Vec<u32> {
+        kind.faces().get(k).map(|f| f.iter().map(|&i| ids.get(i).copied().unwrap_or(0)).collect()).unwrap_or_default()
+    };
+    // Boundary faces: element faces used once.
+    let mut uses: HashMap<[u32; 4], u32> = HashMap::with_capacity(count * 3);
+    for &(kind, ids) in &elems {
+        for k in 0..kind.faces().len() {
+            *uses.entry(key(&face_corners(kind, ids, k))).or_insert(0) += 1;
         }
     }
     if let Some(n) = uses.values().copied().max().filter(|&n| n > 2) {
-        return Err(Error::Failed(format!("a hexahedron face is shared by {n} elements (the mesh is not a manifold)")));
+        return Err(Error::Failed(format!("an element face is shared by {n} elements (the mesh is not a manifold)")));
     }
     // A boundary face lies on another cell's boundary when it is within the deviation of the two
     // tessellations from the surface they share: the classification tolerance on a plane (its
     // triangles lie in it), each tessellation's chordal tolerance more on a curved face.
     let flat = cells.ctxs.iter().map(|c| c.tol).fold(0.0, f64::max);
     let gap = 2.0 * opts.chordal_tolerance + flat;
-    let others = (cells.ctxs.len() > 1).then(|| CellGrid::new(cells.ctxs, gap));
+    let neighbours = (cells.ctxs.len() > 1).then(|| CellGrid::new(cells.ctxs, gap));
     let mut skin: Vec<Skin> = Vec::new();
     let mut boundary = Vec::new();
     let mut fidelity = 0.0;
-    // Boundary edges of the quadrilaterals: each must be on exactly two of them.
+    // Boundary edges of the boundary faces: each must be on exactly two of them.
     let mut rim: HashMap<(u32, u32), u32> = HashMap::new();
-    for (e, h) in hexes.iter().enumerate() {
-        for k in 0..6 {
-            let corners = hex_face(k).map(|i| h.get(i).copied().unwrap_or(0));
-            let mut key = corners;
-            key.sort_unstable();
-            if uses.get(&key) != Some(&1) {
+    for (e, &(kind, ids)) in elems.iter().enumerate() {
+        for k in 0..kind.faces().len() {
+            let corners = face_corners(kind, ids, k);
+            if uses.get(&key(&corners)) != Some(&1) {
                 continue;
             }
-            for m in 0..4 {
-                let (a, b) = (corners[m], corners[(m + 1) % 4]);
+            let m = corners.len();
+            for i in 0..m {
+                let (a, b) = (corners[i], corners[(i + 1) % m]);
                 *rim.entry((a.min(b), a.max(b))).or_insert(0) += 1;
             }
             let ctx = cells.ctx(e)?;
-            let points = [at(&nodes, corners[0])?, at(&nodes, corners[1])?, at(&nodes, corners[2])?, at(&nodes, corners[3])?];
-            let BoundaryMatch { centre, normal, area, distance, brep, tag } = classify_boundary(ctx, points, e, k)?;
+            let points = corners.iter().map(|&i| at(&nodes, i)).collect::<Result<Vec<P>>>()?;
+            let BoundaryMatch { centre, normal, area, distance, brep, tag } = classify_boundary(ctx, &points, e, k)?;
             let cell = cells.cell(e);
             let reach = if ctx.brep.faces.get(brep).is_some_and(|x| x.plane.is_some()) { flat } else { gap };
-            if let Some(grid) = &others {
+            if let Some(grid) = &neighbours {
                 for &o in grid.near(centre) {
                     let Some(other) = cells.ctxs.get(o).filter(|_| o != cell) else { continue };
                     if other.tree.closest_within(centre, reach, &|t| dot(other.tree.normal(t), normal) < -FACING).is_some() {
@@ -746,9 +1161,9 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
         return Err(Error::Failed(format!("the mesh boundary is not closed: the edge between nodes {a} and {b} is on {n} boundary faces")));
     }
     let kind = if opts.quadratic { ElementKind::Hex20 } else { ElementKind::Hex8 };
-    let mut connectivity: Vec<u32> = Vec::with_capacity(hexes.len() * kind.node_count());
+    let mut connectivity: Vec<u32> = Vec::with_capacity(hexes.len() * kind.node_count() + others.iter().map(|o| o.1.len()).sum::<usize>());
     if opts.quadratic {
-        let mids = mid_edge_nodes(cells, &mut nodes, &hexes, &skin)?;
+        let mids = mid_edge_nodes(cells, &mut nodes, &hexes, &skin, &edge_mids)?;
         for (h, m) in hexes.iter().zip(&mids) {
             connectivity.extend_from_slice(h);
             connectivity.extend_from_slice(m);
@@ -758,19 +1173,28 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
             connectivity.extend_from_slice(h);
         }
     }
+    for (_, ids) in &others {
+        connectivity.extend_from_slice(ids);
+    }
+    let kinds: Vec<ElementKind> = others.iter().map(|o| o.0).collect();
     let surface_volume: f64 = cells.ctxs.iter().map(|c| c.brep.surface.volume()).sum();
     let slack = 2.0 * fidelity + crate::quality::VOLUME_TOLERANCE * surface_volume.abs();
-    let mut measured = measure_mesh(&nodes, &connectivity, kind, &boundary, surface_volume, slack).map_err(|e| match e {
+    let mut measured = measure_mesh(&nodes, &connectivity, kind, &kinds, &boundary, surface_volume, slack).map_err(|e| match e {
         Error::Model(_) => e,
         _ => Error::failed(plain(&e).then(message![" ("]).then(description.clone()).then(message![")"])),
     })?;
-    let (candidate, status) =
-        if optimize_volume { optimize::improve(cells, &nodes, &connectivity, kind, &skin, &measured.scores)? } else { (None, None) };
+    // The volume optimiser moves hexahedra's nodes only: a mesh with other elements keeps its
+    // nodes.
+    let (candidate, status) = if optimize_volume && others.is_empty() {
+        optimize::improve(cells, &nodes, &connectivity, kind, &skin, &measured.scores)?
+    } else {
+        (None, None)
+    };
     if let Some(candidate) = candidate {
         // Apply the original CAD-fidelity allowance to the new mesh too. A relocation may not
         // increase the permitted volume error by changing the approximation of the skin.
         if preserves_boundary_tags(cells, &hexes, &boundary, &nodes, &candidate)
-            && let Some(after) = measured.improvement(measure_mesh(&candidate, &connectivity, kind, &boundary, surface_volume, slack))?
+            && let Some(after) = measured.improvement(measure_mesh(&candidate, &connectivity, kind, &[], &boundary, surface_volume, slack))?
         {
             nodes = candidate;
             measured = after;
@@ -785,12 +1209,12 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
         method,
         description,
         min_scaled_jacobian: measured.min(),
-        mean_scaled_jacobian: measured.scores.iter().sum::<f64>() / hexes.len() as f64,
+        mean_scaled_jacobian: measured.scores.iter().sum::<f64>() / count as f64,
         volume: measured.gate.volume,
         surface_volume,
         gate: measured.gate,
     };
-    Ok(HexMesh { nodes, kind, connectivity, boundary, report })
+    Ok(HexMesh { nodes, kind, connectivity, others: kinds, boundary, report })
 }
 
 struct Measured {
@@ -817,6 +1241,7 @@ fn measure_mesh(
     nodes: &[P],
     connectivity: &[u32],
     kind: ElementKind,
+    others: &[ElementKind],
     boundary: &[BoundaryFace],
     surface_volume: f64,
     slack: f64,
@@ -824,21 +1249,29 @@ fn measure_mesh(
     let coords = |ids: &[u32]| -> Result<Vec<P>> {
         ids.iter().map(|&i| nodes.get(i as usize).copied().ok_or_else(|| Error::Failed(format!("node {i} out of range")))).collect()
     };
-    let elements = connectivity.chunks_exact(kind.node_count());
+    // The hexahedra (`kind`), then the other elements (`others`).
+    let split = connectivity.len().saturating_sub(others.iter().map(|k| k.node_count()).sum());
+    let (hex_ids, mut rest) = connectivity.split_at(split);
+    let mut elements: Vec<(ElementKind, &[u32])> = hex_ids.chunks_exact(kind.node_count()).map(|ids| (kind, ids)).collect();
+    for &k in others {
+        let (ids, tail) = rest.split_at(k.node_count().min(rest.len()));
+        elements.push((k, ids));
+        rest = tail;
+    }
     // The volume the mesh's own boundary encloses: equal to the elements' total exactly when they
     // tile it without overlapping.
     let mut enclosed = 0.0;
     for b in boundary {
-        let ids = elements.clone().nth(b.element as usize).ok_or_else(|| Error::Failed("boundary face without an element".into()))?;
-        let local = kind.faces().get(b.face as usize - 1).copied().unwrap_or(&[]);
+        let &(k, ids) = elements.get(b.element as usize).ok_or_else(|| Error::Failed("boundary face without an element".into()))?;
+        let local = k.faces().get(b.face as usize - 1).copied().unwrap_or(&[]);
         let face = coords(&local.iter().filter_map(|&i| ids.get(i).copied()).collect::<Vec<_>>())?;
         enclosed += face_flux(&face);
     }
     // One certified pass: every element's quality, with its Jacobian check for the gate.
     let mut scores = Vec::with_capacity(elements.len());
     let mut checks = Vec::with_capacity(elements.len());
-    for (e, ids) in elements.enumerate() {
-        let q = element_quality(kind, &coords(ids)?)?;
+    for (e, &(k, ids)) in elements.iter().enumerate() {
+        let q = element_quality(k, &coords(ids)?)?;
         scores.push(q.get(Metric::ScaledJacobian).unwrap_or(-1.0));
         checks.push((e as u32 + 1, q.jacobian.ok_or_else(|| Error::Failed("an element was not certified".into()))?));
     }
@@ -861,9 +1294,13 @@ fn measure_mesh(
     Ok(Measured { scores, gate })
 }
 
-/// `∫ x n_x dA` over a quad4 or quad8 face (outward normal): its contribution to the enclosed
-/// volume. The 3 × 3 Gauss rule integrates it exactly (degree at most 5 per direction).
+/// `∫ x n_x dA` over a tri3, quad4 or quad8 face (outward normal): its contribution to the
+/// enclosed volume. A flat triangle's is its centroid's `x` times its area vector's `x`; the
+/// 3 × 3 Gauss rule integrates a quadrilateral's exactly (degree at most 5 per direction).
 pub(crate) fn face_flux(face: &[P]) -> f64 {
+    if let [a, b, c] = *face {
+        return (a[0] + b[0] + c[0]) / 3.0 * 0.5 * cross(sub(b, a), sub(c, a))[0];
+    }
     const G: [(f64, f64); 3] = [(-0.774_596_669_241_483_4, 5.0 / 9.0), (0.0, 8.0 / 9.0), (0.774_596_669_241_483_4, 5.0 / 9.0)];
     let mut sum = 0.0;
     for (r, wr) in G {
@@ -1002,8 +1439,15 @@ fn project_alternating(faces: &[(&Ctx, usize)], tol: f64, p: P) -> P {
 }
 
 /// Mid-edge nodes of every hexahedron (Hex20 order: positions 8..20), shared between elements
-/// (of any cell); boundary edges get theirs on the B-rep faces of the boundary quads around them.
-fn mid_edge_nodes(cells: &Cells, nodes: &mut Vec<P>, hexes: &[[u32; 8]], skin: &[Skin]) -> Result<Vec<[u32; 12]>> {
+/// (of any cell), each at its edge's place in `edge_mids` or its middle; boundary edges then get
+/// theirs on the B-rep faces of the boundary quads around them.
+fn mid_edge_nodes(
+    cells: &Cells,
+    nodes: &mut Vec<P>,
+    hexes: &[[u32; 8]],
+    skin: &[Skin],
+    edge_mids: &HashMap<(u32, u32), P>,
+) -> Result<Vec<[u32; 12]>> {
     // B-rep faces (cell, face) at each boundary edge.
     let mut edge_faces: HashMap<(u32, u32), Vec<(usize, usize)>> = HashMap::new();
     for b in skin {
@@ -1032,7 +1476,7 @@ fn mid_edge_nodes(cells: &Cells, nodes: &mut Vec<P>, hexes: &[[u32; 8]], skin: &
                 Some(&id) => id,
                 None => {
                     let (a, b) = (nodes.get(i as usize).copied().unwrap_or([0.0; 3]), nodes.get(j as usize).copied().unwrap_or([0.0; 3]));
-                    let p = scale(add(a, b), 0.5);
+                    let p = edge_mids.get(&key).copied().unwrap_or_else(|| scale(add(a, b), 0.5));
                     let p = match edge_faces.get(&key) {
                         Some(fs) => {
                             let pairs: Vec<(&Ctx, usize)> = fs.iter().filter_map(|&(c, f)| cells.ctxs.get(c).map(|ctx| (ctx, f))).collect();

@@ -21,13 +21,14 @@ log = { workspace = true }
 zip = { workspace = true }
 quick-xml = { workspace = true }
 solidcraft-engine = { workspace = true, optional = true }
+solidcraft-engine-app = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
 [features]
 # Build designs from SolidCraft command scripts (`script_design`): the test corpus and tooling.
 # Off by default; the library itself only opens designs.
-scripts = ["dep:solidcraft-engine"]
+scripts = ["dep:solidcraft-engine", "dep:solidcraft-engine-app"]
 
 [[example]]
 # Compiles a SolidCraft recipe into a design (tools/cooling); needs the script interpreter.

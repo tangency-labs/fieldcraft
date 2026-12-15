@@ -163,6 +163,7 @@ fn bar(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, content: Rect) {
             app.place(region, rect);
         }
     }
+    crate::links::paint_borders(ui, &app.prefs);
     for link in crate::links::LINKS {
         for region in [link.region, link.hide_region] {
             if let Some(rect) = solidcraft_ui_registry::rect_of(region) {
@@ -687,9 +688,26 @@ mod tests {
         for (a, b) in [(tab, donate), (donate, discord), (discord, report)] {
             assert!(a.right() <= b.left(), "{a:?} before {b:?}: tab {tab:?} donate {donate:?} discord {discord:?} report {report:?}");
         }
-        for (pill, fill) in [(donate, app_bar::brand::KOFI), (discord, app_bar::brand::DISCORD)] {
+        for (pill, fill) in [(donate, crate::links::tinted(app_bar::brand::KOFI)), (discord, crate::links::tinted(app_bar::brand::DISCORD))] {
             let painted = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == fill && r.rect.contains_rect(pill)));
             assert!(painted, "{pill:?} is not filled with {fill:?}");
+        }
+        // One border round the whole pill, its × included: the rect the kit fills.
+        for (pill, hide, colour) in [
+            (donate, region(&app, "app_bar:donate:hide"), app_bar::brand::KOFI),
+            (discord, region(&app, "app_bar:discord:hide"), app_bar::brand::DISCORD),
+        ] {
+            let fill = crate::links::tinted(colour);
+            let whole = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == fill && r.rect.contains_rect(pill) => Some(r.rect),
+                _ => None,
+            });
+            let whole = whole.unwrap_or(egui::Rect::NOTHING);
+            assert!(whole.contains_rect(hide), "the pill {whole:?} holds its × {hide:?}");
+            let bordered = out.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.color == colour && r.stroke.width > 0.0 && (r.rect.min - whole.min).length() < 0.5 && (r.rect.max - whole.max).length() < 0.5)
+            });
+            assert!(bordered, "{whole:?} has no border in {colour:?}");
         }
         let (tx, _rx) = std::sync::mpsc::channel();
         let crate::control::Outcome::Done(reply) = crate::control::handle(&mut app, &ctx, &crate::ControlRequest::new("ui.inspect", json!({}), tx))

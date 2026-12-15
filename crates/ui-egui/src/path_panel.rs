@@ -503,7 +503,7 @@ mod tests {
 
     fn app() -> ModelApp {
         let mut session = Session::default();
-        session.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        session.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         session.execute("solve.static", &json!({"step":"Load"})).unwrap();
         ModelApp::new(session)
     }

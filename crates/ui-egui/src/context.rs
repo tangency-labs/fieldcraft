@@ -1,13 +1,14 @@
-//! Transient right-side cards (`app.dialog` command forms and `app.refused` "not yet" notices)
-//! plus Inspector content helpers hosted inside `panel_runtime`.
+//! The command form in the left column (`app.dialog`) plus Inspector content helpers hosted
+//! inside `panel_runtime`. A command that cannot run yet (`app.refused`) is a toast over the view
+//! (`viewport::status_toast`), not a card.
 //!
 //! Persistent contextual panels (`inspector` showing `reply`, `selected`, `selected_seed`,
 //! `selected_mesh`; `results` showing plot controls) live in `panel_runtime`'s `Zone::Right`
-//! (`panels::PanelHost`). Transient forms and refused notices render above `panel_runtime` at
-//! `right_dock_left - SHELL_GAP` when at least `MIN_VIEWPORT_WIDTH` remains for the 3D viewport,
-//! or overlap `Zone::Right` at `space.right()` on narrow windows.
+//! (`panels::PanelHost`). While a transient card is open it takes the browser's place: the
+//! browser leaves the left column ([`takes_left_column`]) and the cards fill it, from under the
+//! ribbon to above the bottom dock; the view's content starts beside them.
 
-use egui::{Rect, RichText, Vec2, pos2, vec2};
+use egui::{Rect, RichText, Vec2, pos2};
 use serde_json::Value;
 
 use crate::browser::Def;
@@ -16,14 +17,40 @@ use crate::{ModelApp, selection};
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::BackingTooltipExt as _;
 
-/// The cards' width.
+/// The Inspector card's width.
 pub const WIDTH: f32 = 310.0;
 
-/// Minimum horizontal 3D viewport clearance preserved before transient cards overlap `Zone::Right`.
-const MIN_VIEWPORT_WIDTH: f32 = 320.0;
+/// The left column's width while a form stands in it (the approved "Where a form opens" screen).
+pub const FORM_WIDTH: f32 = 280.0;
+
+/// A form card docked in the left column at `bounds`: the kit's card frame on an area of exactly
+/// [`FORM_WIDTH`], as tall as the column. An egui window would take its contents' width (a
+/// non-resizable window sizes to them), so a row laid out wide on the first frame kept the card
+/// wide; here the contents get the card's width and wrap or elide inside it.
+pub(crate) fn docked_card<R>(
+    ctx: &egui::Context,
+    card: &kit::Panel<'_>,
+    id: egui::Id,
+    bounds: Rect,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    let frame = card.positioned_frame(ctx);
+    let inner = (Vec2::new(FORM_WIDTH, bounds.height()) - frame.total_margin().sum()).max(Vec2::ZERO);
+    let area = kit::Container::new(ctx, kit::Surface::Panel).area(id).order(egui::Order::Middle).fixed_pos(bounds.min).constrain(false);
+    Some(area.show(ctx, |ui| {
+        frame
+            .show(ui, |ui| {
+                // Its width and height are the column's.
+                ui.set_min_width(inner.x);
+                ui.set_max_size(inner);
+                body(ui)
+            })
+            .inner
+    }))
+}
 
 /// The form card's region in `ui.inspect`'s layout.
-const FORM: &str = "context:form";
+pub(crate) const FORM: &str = "context:form";
 
 /// Clear stale form and feature-graph hover highlights before panels draw (Step 1 of `ModelApp::shell`).
 pub(crate) fn clear_stale_hover(app: &mut ModelApp) {
@@ -59,7 +86,8 @@ pub(crate) fn clear_inspector_top(app: &mut ModelApp) {
         Some(Info::Properties(..)) => app.select_definition(None),
         Some(Info::Seed(_)) => app.selected_seed = None,
         Some(Info::Mesh) => app.selected_mesh = false,
-        Some(Info::Refused) | None => {}
+        Some(Info::Part(_)) => app.clear_selection(),
+        None => {}
     }
 }
 
@@ -84,7 +112,19 @@ fn inspector_selection(app: &ModelApp) -> Option<Info> {
     if app.selected_mesh {
         return Some(Info::Mesh);
     }
-    None
+    part_card(app).map(Info::Part)
+}
+
+/// The Selection card of the part, instance or assembly whose bodies are exactly the view's
+/// selection, if any.
+fn part_card(app: &ModelApp) -> Option<crate::parts::Card> {
+    let selected = crate::browser::selected_bodies(app);
+    if selected.is_empty() {
+        return None;
+    }
+    let parts = crate::browser::parts_of(app);
+    let node = crate::parts::selected_node(&parts, &selected)?;
+    Some(crate::parts::card(node, &app.session.model, app.session.units()))
 }
 
 /// Secondary persistent inspector item shown beneath a report when Results is not open (for
@@ -109,8 +149,11 @@ pub(crate) fn panel_body_margin(k: &solidcraft_theme::Tokens) -> egui::Margin {
 
 /// Render the active `inspector` panel body inside `panel_runtime`, stacking a secondary
 /// selection card beneath an active report when Results is not open.
-pub(crate) fn inspector_body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, outer: Rect, preview_geometry: bool) {
-    let Some(item) = inspector_top(app) else { return };
+/// The Inspector card's body: one item, or the top item over a second one. Returns the height one
+/// item's content took, which the card follows; `None` for two items, which share the card's
+/// registered height.
+pub(crate) fn inspector_body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, outer: Rect, preview_geometry: bool) -> Option<f32> {
+    let item = inspector_top(app)?;
     let k = solidcraft_theme::Tokens::get();
     let margin = panel_body_margin(&k);
     let secondary = inspector_secondary(app);
@@ -153,72 +196,57 @@ pub(crate) fn inspector_body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, 
             app.place(item.key(), top_outer);
             app.place(second.key(), bottom_outer);
         }
-        return;
+        return None;
     }
     if !preview_geometry {
         app.place(item.key(), outer);
     }
     let salt = item.key();
-    egui::ScrollArea::vertical().id_salt(salt).min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
+    let shown = egui::ScrollArea::vertical().id_salt(salt).min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = k.form_gap_y;
             body(app, ui, t, &item);
         });
     });
+    Some(shown.content_size.y)
 }
 
-/// Whether there is a transient card (`dialog` or `refused`) or persistent inspector item active.
+/// Whether there is a form or a persistent inspector item active.
 pub fn has_context(app: &mut ModelApp) -> bool {
-    app.dialog.is_some() || app.refused.is_some() || inspector_active(app) || app.plot().is_some()
+    app.dialog.is_some() || inspector_active(app) || app.plot().is_some()
 }
 
-/// A transient card shown in the right rail above `panel_runtime`.
-enum Transient {
-    Refused,
-    Form,
-}
-
-impl Transient {
-    fn key(&self) -> &'static str {
-        match self {
-            Transient::Refused => "context:refused",
-            Transient::Form => FORM,
-        }
-    }
-}
-
-/// Card contents shared across Inspector and transient refused notices.
+/// The Inspector's card contents.
 enum Info {
-    /// A command that cannot run yet.
-    Refused,
     Reply,
     /// The definition selected in the browser.
     Properties(Def, String),
     Seed(fieldcraft_model::GeometryRef),
     Mesh,
+    /// The part whose bodies are the view's selection.
+    Part(crate::parts::Card),
 }
 
 impl Info {
     fn key(&self) -> &'static str {
         match self {
-            Info::Refused => "context:refused",
             Info::Reply => "context:reply",
             Info::Properties(..) => "context:properties",
             Info::Seed(_) => "context:seed",
             Info::Mesh => "context:mesh",
+            Info::Part(_) => "context:part",
         }
     }
 
     /// Its header's icon and title.
     fn heading(&self, app: &ModelApp) -> (String, String) {
         match self {
-            Info::Refused => {
-                app.refused.as_ref().map(|u| (u.command.to_string(), format!("{}: not yet", crate::command_label(u.command)))).unwrap_or_default()
-            }
             Info::Reply => app.reply.as_ref().map(|r| (r.command.clone(), r.label.clone())).unwrap_or_default(),
-            Info::Properties(kind, name) => (kind.icon().to_string(), format!("{}: {name}", kind.label())),
+            // The name leads: a header too narrow for both cuts the kind, which its icon also says.
+            Info::Properties(kind, name) => (kind.icon().to_string(), format!("{name} · {}", kind.label().to_lowercase())),
             Info::Seed(_) => ("mesh.seed.edge".into(), "Seed".into()),
             Info::Mesh => ("mesh.tet.generate".into(), "Mesh".into()),
+            Info::Part(card) => ("assembly.instance".into(), card.title.clone()),
         }
     }
 }
@@ -259,106 +287,85 @@ pub(crate) fn mark_selected(app: &mut ModelApp, selected: Option<(Def, String)>)
     app.selected = selected;
 }
 
-/// The column the transient cards cover: [`WIDTH`] wide, ending at the cards' right edge `right`.
-fn form_column(right: f32, space: Rect) -> Rect {
-    Rect::from_min_max(pos2(right - WIDTH, space.top()), pos2(right, space.bottom()))
+/// The form's primary button, named after the action: Create for `*.create`, Apply when editing a
+/// step or running `*.edit`, Run otherwise.
+pub(crate) fn action_label(command: &str, editing: bool) -> &'static str {
+    if editing || command.ends_with(".edit") {
+        "Apply"
+    } else if command == "mesh.size.global" {
+        "Set"
+    } else if command.ends_with(".create") {
+        "Create"
+    } else {
+        "Run"
+    }
 }
 
-/// Draw transient cards (`app.refused` stacked above `app.dialog`) above `panel_runtime` in Step 4 of
-/// `ModelApp::shell`. Anchors beside `Zone::Right` when at least `MIN_VIEWPORT_WIDTH` remains for
-/// the 3D viewport, and overlaps `Zone::Right` at `space.right()` on narrow windows.
+/// Whether a form is open: it stands in the left column and the browser gives it its place.
+pub(crate) fn takes_left_column(app: &ModelApp) -> bool {
+    app.dialog.is_some()
+}
+
+/// Whether the open form takes the view's selection (a set's members, picks that flow into its
+/// parameters, a point's Target row): the Select bar slims to one line while it is open.
+pub(crate) fn form_picks(app: &ModelApp) -> bool {
+    app.dialog.as_ref().is_some_and(|d| selection::target(d.command, &serde_json::from_str(&d.text).unwrap_or(Value::Null)).is_some())
+}
+
+/// The open form's title: its command's label, or `Edit <label> (Step n)` when it edits a History
+/// step.
+pub(crate) fn form_title(d: &crate::ParamsDialog) -> Option<String> {
+    let label = fieldcraft_engine::find_command(d.command)?.label;
+    Some(match d.edit_index {
+        Some(index) => format!("Edit {} (Step {})", label.trim_start_matches("Edit "), index + 1),
+        None => label.to_string(),
+    })
+}
+
+/// The left column the transient cards fill in the panel space `space`: [`FORM_WIDTH`] wide, a
+/// shell `gap` in from its left and top, down to its bottom (the kit's card ends a gap above).
+fn form_column(space: Rect, gap: f32) -> Rect {
+    let min = pos2(space.left() + gap, space.top() + gap).min(space.max);
+    Rect::from_min_max(min, pos2(kit::within(min.x + FORM_WIDTH, min.x, space.right()), space.bottom()))
+}
+
+/// Draw the open form (`app.dialog`) in the left column in Step 4 of `ModelApp::shell`; the
+/// browser has left it this frame ([`takes_left_column`]). The form fills the column with its
+/// buttons at its foot, and the view's content starts beside the column.
 pub fn panel(app: &mut ModelApp, ui: &mut egui::Ui) {
     clear_stale_hover(app);
-    let mut shown = Vec::new();
-    if app.refused.is_some() {
-        shown.push(Transient::Refused);
-    }
-    if app.dialog.is_some() {
-        shown.push(Transient::Form);
-    }
-    if shown.is_empty() {
+    if app.dialog.is_none() {
         return;
     }
     let t = Tokens::get(app.ui.dark);
     let ctx = ui.ctx().clone();
     let gap = kit::Container::new(&ctx, kit::Surface::Panel).gap();
     let space = app.shell.panel_space(ui.available_rect_before_wrap());
-    let area = Rect::from_min_max(space.min + vec2(gap, gap), space.max.max(space.min + vec2(gap, gap)));
-    let (left_dock, right_dock) = app.shell.side_bounds(space);
-    let preferred_right =
-        if right_dock - left_dock >= MIN_VIEWPORT_WIDTH + WIDTH + 2.0 * gap { (right_dock - gap).min(space.right()) } else { space.right() };
-    let right = kit::Panel::new("", egui::Id::NULL, pos2(preferred_right, area.top()), space, kit::frame::Side::Right, egui::Frame::NONE)
-        .width(WIDTH)
-        .bounded_anchor(&ctx)
-        .x;
-    // The cards start below a folded side card's header strip they would stand over.
-    let column = form_column(right, space);
-    let mut area = area;
-    area.min.y = kit::within(app.shell.below_folded(column, area.top(), gap), area.top(), area.bottom());
-    let mut drawn: Vec<Rect> = Vec::new();
-    for card in &shown {
-        let bounds = match drawn.last() {
-            Some(previous) => kit::Panel::stack_next_bounds(area, *previous),
-            None if shown.len() > 1 => kit::Panel::stack_first_bounds(area),
-            None => area,
-        };
-        let anchor = pos2(right, bounds.top());
-        let rect = match card {
-            Transient::Form => form(app, ui, &t, bounds, anchor),
-            Transient::Refused => Some(info_card(app, &ctx, &t, &Info::Refused, bounds, anchor)),
-        };
-        if let Some(rect) = rect {
-            app.place(card.key(), rect);
-            app.shell.add_transient(rect);
-            drawn.push(rect);
-        }
+    let mut column = form_column(space, gap);
+    // The cards start below a short side card (a folded strip) they would stand over.
+    column.min.y = kit::within(app.shell.below_short(column, column.top(), gap), column.top(), column.bottom());
+    app.shell.record_form_column(Rect::from_min_max(column.min, pos2(column.right(), column.bottom() - gap)));
+    if let Some(rect) = form(app, ui, &t, column, column.left_top()) {
+        app.place(FORM, rect);
+        app.shell.add_transient(rect);
+        app.place("context", rect);
     }
-    if let Some(all) = drawn.into_iter().reduce(|a, b| a.union(b)) {
-        app.place("context", all);
+    // A card closed this frame: the browser takes the column back on the next one.
+    if !takes_left_column(app) {
+        ctx.request_repaint();
     }
 }
 
-/// The width inside a card's body margins, where a form's fields are laid out (the tests draw
-/// fields at it).
-#[cfg(test)]
+/// The width inside a card's border and body margins, where a form's fields are laid out (the
+/// tests draw fields at it). Fields wider than this would widen the card past [`FORM_WIDTH`].
 pub(crate) fn inner_width() -> f32 {
-    WIDTH - 2.0 * solidcraft_theme::Tokens::get().space_12
-}
-
-/// A transient info card (`app.refused`) on the kit's floating card (`Order::Middle`), its top
-/// right corner at `anchor` and held to `bounds`. Returns where it was drawn.
-fn info_card(app: &mut ModelApp, ctx: &egui::Context, t: &Tokens, card: &Info, bounds: Rect, anchor: egui::Pos2) -> Rect {
-    let k = solidcraft_theme::Tokens::get();
-    let key = card.key();
-    let side = kit::frame::Side::Right;
-    let frame = kit::Panel::feature_frame(ctx, kit::LayoutMode::current(ctx), side);
-    let panel = kit::Panel::new(key, egui::Id::unique(("fc_card", key)), anchor, bounds, side, frame).width(WIDTH);
-    let gap = kit::Container::new(ctx, kit::Surface::Feature).gap();
-    let room = (bounds.bottom() - gap - panel.bounded_anchor(ctx).y - panel.positioned_frame(ctx).total_margin().sum().y).max(0.0);
-    let (icon, title) = card.heading(app);
-    let mut closed = false;
-    let shown = panel.window(ctx).show(ctx, |ui| {
-        ui.set_max_height(room);
-        ui.spacing_mut().item_spacing.y = 0.0;
-        kit::panel::header(ui, &icon, &title, || closed = true);
-        egui::ScrollArea::vertical().id_salt(key).min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, |ui| {
-            egui::Frame::NONE.inner_margin(egui::Margin::same(k.space_12 as i8)).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = k.form_gap_y;
-                body(app, ui, t, card);
-            });
-        });
-        kit::Container::finish_content(ui, panel.positioned_frame(ui.ctx()));
-    });
-    if closed {
-        close(app, card);
-    }
-    shown.map_or(Rect::NOTHING, |r| r.response.rect)
+    let t = solidcraft_theme::Tokens::get();
+    FORM_WIDTH - 2.0 * (t.space_12 + t.primary_border(t.dialog_border).width)
 }
 
 /// A card's body.
 fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, card: &Info) {
     match card {
-        Info::Refused => refused(app, ui, t),
         Info::Properties(kind, name) => {
             if let Some(rows) = property_rows(app, *kind, name) {
                 properties(app, ui, *kind, name, &rows);
@@ -366,37 +373,49 @@ fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, card: &Info) {
         }
         Info::Seed(edge) => seed_card(app, ui, edge.clone()),
         Info::Mesh => mesh_card(app, ui, t),
+        Info::Part(card) => {
+            let rows: Vec<(String, String)> = card.rows.iter().map(|(name, value)| ((*name).to_string(), value.clone())).collect();
+            property_grid(ui, "fc_part_card", &rows);
+        }
         Info::Reply => crate::reply::show(app, ui, t),
     }
+}
+
+/// The tuning fields command `id`'s form folds under Advanced (a mesher's and Midsurface's are
+/// their own): the check's fractions, the tessellation's tolerance and weld, the histogram's bins,
+/// a relaxation's reach and passes.
+fn tuning(id: &str) -> &'static [&'static str] {
+    match id {
+        "geometry.check" => &["short_edge", "small_face", "sliver", "gap", "parallel_angle"],
+        "mesh.surface.check" => &["tolerance", "weld", "weld_distance", "feature_angle"],
+        "geometry.tessellate" => &["tolerance"],
+        "mesh.quality" | "mesh.verify" => &["bins"],
+        "mesh.node.relax" => &["below", "reach", "guards", "iterations", "falloff"],
+        _ => &[],
+    }
+}
+
+/// What the Global Size form says under its field.
+const GLOBAL_SIZE_NOTE: &str = "Every mesher starts from this size. Edge seeds and local sizes refine it where they are; a size given to a mesher in a script still wins for its run.";
+
+/// `out` with what another part of the same form did (`more`).
+fn merge(out: &mut crate::form::Outcome, more: crate::form::Outcome) {
+    out.changed |= more.changed;
+    out.invalid += more.invalid;
+    out.create = out.create.take().or(more.create);
+    out.browse = out.browse.take().or(more.browse);
+    out.hover_body = out.hover_body.take().or(more.hover_body);
+    out.touched.extend(more.touched);
 }
 
 /// What a card's close button does.
 fn close(app: &mut ModelApp, card: &Info) {
     match card {
-        Info::Refused => app.refused = None,
         Info::Properties(..) => app.select_definition(None),
         Info::Seed(_) => app.selected_seed = None,
         Info::Mesh => app.selected_mesh = false,
+        Info::Part(_) => app.clear_selection(),
         Info::Reply => app.reply = None,
-    }
-}
-
-/// A command that cannot run yet: what it misses, each with a button that starts the command
-/// that provides it (as the browser's ghost rows do).
-fn refused(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
-    let Some(u) = app.refused.clone() else { return };
-    ui.label(RichText::new("It needs:").color(t.text_dim));
-    let mut start = None;
-    for fieldcraft_engine::requirement::Missing(r) in &u.missing {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("• {}", r.what())).color(t.text));
-            if kit::button(ui, format!("{}…", r.place()), kit::Button::Normal).backing_on_hover_text(crate::command_label(r.provider())).clicked() {
-                start = Some(r.provider());
-            }
-        });
-    }
-    if let Some(command) = start {
-        let _ = app.start(command);
     }
 }
 
@@ -406,10 +425,20 @@ fn refused(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
 /// in the header, by the kit's Dialog buttons preference). Never JSON, never the command's id: the
 /// parameters' JSON is for scripts, MCP and the control channel. OK runs it; while a job runs (this form's mesher, a solve) OK
 /// waits for it and the card shows it as its compute status.
-/// A command that applies to part of the model (a set, a boundary condition, a load, a section, a
-/// coupling) has a Target row that takes the viewport's selection. Returns where it was drawn.
+/// A command that applies to part of the model (seeds, local sizes, cells, a boundary condition,
+/// a load, a section, a coupling) takes the view's picks as they are made: the card shows them in
+/// a picked box with Clear, and Run waits with a plain hint until it has them. A point (reference
+/// or datum) is placed at the picks by its Target row's button. Returns where it was drawn.
 fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor: egui::Pos2) -> Option<Rect> {
-    let selected = (!app.pick.selection.is_empty()).then(|| app.pick.selection.summary());
+    if app.dialog.as_ref().is_some_and(|d| crate::set_form::is_set_form(d.command)) {
+        return crate::set_form::show(app, ui, t, bounds, anchor);
+    }
+    // The picked box's lines, for a form the picks flow into.
+    let picked_lines = (!app.pick.selection.is_empty()).then(|| crate::set_form::picked_lines(app));
+    let mut clear_picks = false;
+    // A mesher on the ribbon: the size it will use, from Seed › Global Size.
+    let size_line = app.dialog.as_ref().is_some_and(|d| crate::mesher_form::is_mesher(d.command)).then(|| crate::mesher_form::size_line(app));
+    let mut open_global = false;
     let running = app.busy().map(str::to_string);
     let relax_note = app.relax_note().or_else(|| app.node_move_note());
     let fluid_note = app.fluid_note();
@@ -430,6 +459,35 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let can_save = app.has_save_picker();
     let can_open = app.has_open_picker();
     let mut browse = false;
+    // The Hex form: what each method would use, looked up once per model and form state.
+    let hex = app.dialog.as_ref().is_some_and(|d| d.command == "mesh.hex.generate");
+    let detected = if hex { app.hex_detect() } else { None };
+    let seeded = if hex { app.seeded_edges() } else { Vec::new() };
+    // The Midsurface form: the walls of its solid, looked up once per model and form state.
+    let mid = app.dialog.as_ref().is_some_and(|d| d.command == crate::midsurface_form::COMMAND);
+    let proposed = if mid { app.midsurface_proposal() } else { None };
+    // Forms that show picked faces name them in words.
+    let named = app.dialog.as_ref().is_some_and(|d| {
+        matches!(
+            d.command,
+            "geometry.faces.merge" | "geometry.face.split" | "geometry.face.absorb" | "geometry.datum.point" | "geometry.datum.point.edit"
+        )
+    });
+    let words = if hex || mid || named { app.face_words() } else { std::sync::Arc::default() };
+    // A datum point's pick in words, as the hover label says it (by its name before it is drawn).
+    let at_words = app
+        .dialog
+        .as_ref()
+        .and_then(|d| serde_json::from_str::<Value>(&d.text).ok())
+        .and_then(|p| crate::pick_form::picked_at(p.as_object()?))
+        .map(|g| (app.place_words(&g).unwrap_or_else(|| g.entity.name().unwrap_or_default().to_string()), g));
+    let surfaces = !app.session.surfaces.is_empty();
+    let warm = t.warm;
+    let mut show_uncovered = false;
+    let active_slot = app.hex_slot();
+    let refusal = app.hex_refusal();
+    let mut chosen_slot = None;
+    let mut start_tool: Option<&'static str> = None;
     let session = &app.session;
     let selection = &app.pick.selection;
     // The set Use selection will make on OK is offered with the others.
@@ -448,181 +506,355 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     // The form's widgets are its own, keyed by this opening: the keyboard focus and typed text of
     // the form it replaces (egui drops focus from a widget no longer drawn) never land here.
     let form_id = egui::Id::unique(("fc_form", spec.id, d.opening));
-    let params = serde_json::from_str::<Value>(&d.text).unwrap_or(Value::Null);
+    let drawn_text = d.text.clone();
+    let params = serde_json::from_str::<Value>(&drawn_text).unwrap_or(Value::Null);
     // What is missing or wrong, by the fields' labels: OK waits for it.
     let problems = match (spec.form, params.as_object()) {
         (Some(fields), Some(obj)) => crate::form::messages(fields, obj),
         _ => Vec::new(),
     };
-    let missing = problems.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");
-    let (mut invalid, mut create, mut hover_body, mut use_selection, mut switch_step) = (0, None, None, false, None);
+    let target = selection::target(spec.id, &params);
+    let no_params = serde_json::Map::new();
+    let given = params.as_object().unwrap_or(&no_params);
+    let by_size = crate::pick_form::by_size(ui, form_id, spec.form.unwrap_or(&[]), given);
+    let mut hidden = crate::pick_form::hidden(spec.id, target, given);
+    if size_line.is_some() {
+        hidden.extend(crate::mesher_form::hidden_main(spec.form.unwrap_or(&[])));
+    }
+    if mid {
+        hidden.extend(crate::midsurface_form::hidden_main());
+    }
+    let tuned = tuning(spec.id);
+    hidden.extend(tuned);
+    let chosen = crate::pick_form::chosen(spec.id, given);
+    let hex_card = hex.then(|| {
+        crate::mesher_form::hex_card(detected.as_deref(), given, &units, &words, &seeded, size_line.as_ref().and_then(|l| l.each.as_deref()))
+    });
+    let mid_card = mid.then(|| crate::midsurface_form::card(proposed.as_deref(), given, &units, &words));
+    // Run waits for the picks with a plain hint; the fields the card draws itself say nothing.
+    let waits = crate::pick_form::waits(spec.id, target, given, by_size)
+        .or_else(|| size_line.as_ref().and_then(|_| crate::mesher_form::waits(given)))
+        .or_else(|| hex_card.as_ref().and_then(|c| c.waits))
+        .or_else(|| mid_card.as_ref().filter(|_| proposed.is_some()).and_then(|c| c.waits))
+        .map(str::to_string)
+        .or_else(|| spec.form.and_then(|fields| crate::form::one_of_waits(ui, form_id, fields, given)));
+    let others =
+        problems.iter().filter(|(path, _)| !crate::pick_form::said_by_card(path, &hidden)).map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");
+    let missing = waits.as_deref().into_iter().chain((!others.is_empty()).then_some(others.as_str())).collect::<Vec<_>>().join("\n");
+    let picks_shown = matches!(
+        target,
+        Some(
+            selection::Target::Edges
+                | selection::Target::Faces
+                | selection::Target::Bodies
+                | selection::Target::ExtrudeFaces
+                | selection::Target::Set
+                | selection::Target::TargetSet
+        )
+    );
+    let divides = crate::pick_form::divides(spec.id);
+    let (mut invalid, mut create, mut hover_body, mut switch_step) = (0, None, None, None);
     let ctx = ui.ctx().clone();
-    let side = kit::frame::Side::Right;
+    let side = kit::frame::Side::Left;
     let frame = kit::Panel::feature_frame(&ctx, kit::LayoutMode::current(&ctx), side);
     // The card keeps its id across openings; its fields are keyed by `form_id`.
     let editing = d.edit_index.is_some();
-    let title = match d.edit_index {
-        Some(index) => format!("Edit {} (Step {})", spec.label, index + 1),
-        None => spec.label.to_string(),
-    };
-    let card = kit::Panel::new(&title, egui::Id::unique(FORM), anchor, bounds, side, frame).width(WIDTH);
+    let title = form_title(d).unwrap_or_default();
+    // The card fills the column (its body takes the room above the buttons); a longer form scrolls its
+    // body above the buttons.
+    // Run says what it makes when the form knows ("Mesh 192 hexes").
+    let run_label =
+        hex_card.as_ref().and_then(|c| c.run_label.clone()).or_else(|| mid_card.as_ref().and_then(|c| c.run_label.clone())).filter(|_| !editing);
+    let card = kit::Panel::new(&title, egui::Id::unique(FORM), anchor, bounds, side, frame)
+        .width(FORM_WIDTH)
+        .body_height(Some(bounds.height()))
+        .actions(run_label.as_deref().unwrap_or(action_label(spec.id, editing)), "Cancel");
     let heading = kit::FeatureOptions { icon: spec.id, title: &title, drag_key: "", moved: Vec2::ZERO, docked: anchor, apply_label: None };
     let mut out = (false, kit::Action::None);
     let mut attempted = false;
-    let shown = card.window(&ctx).show(&ctx, |ui| {
-    out = card.feature(ui, heading, false, missing.is_empty(), |ui| {
-        if let Some(target) = selection::target(spec.id, &params) {
-            kit::section_heading(ui, "Target");
-            ui.vertical(|ui| {
-                let tip = match target {
-                    selection::Target::Members => "The selection becomes the set's members (geometry by name, the mesh by label)",
-                    selection::Target::Set | selection::Target::TargetSet if editing => {
-                        "Names an existing set matching the selection (cannot create a new set while editing a History step)"
-                    }
-                    selection::Target::Set | selection::Target::TargetSet => {
-                        "Names a set of the selection here: an existing set with the same members, or a new one made on OK"
-                    }
-                    selection::Target::Edges => "The selected design edges (Select: Edges) become the edges seeded",
-                    selection::Target::Position => {
-                        "Puts the point at what is selected: a vertex or node, the centre of a hole (its faces or rim), or the centroid of faces and edges"
-                    }
-                    selection::Target::DatumPoint => {
-                        "Puts the point on what is selected: a vertex, an edge's midpoint, a face's centre, or the centre of a hole or of several items"
-                    }
-                    selection::Target::Bodies => "The selected bodies (Select: Bodies), or the bodies of the selected faces, become the cells",
-                    selection::Target::ExtrudeFaces => "Pick the source face and use it, then pick the target surface and use it",
-                    selection::Target::Faces => {
-                        "The selected design faces (Shift-click to pick, Select: Faces) become the form's faces, in place of a sphere"
-                    }
+    let shown = docked_card(&ctx, &card, egui::Id::unique(FORM), bounds, |ui| {
+        out = card.feature(ui, heading, false, missing.is_empty(), |ui| {
+            // The rows lay out within the card's width: a wide row wraps or elides, never widens it.
+            ui.set_max_width(inner_width());
+            // A point goes where the view's picks are, as they are made.
+            if let Some(point @ (selection::Target::Position | selection::Target::DatumPoint)) = target {
+                let hint = if point == selection::Target::Position {
+                    "Click a vertex, a node, a hole's faces or rim, or faces and edges for their centre."
+                } else {
+                    "Click a vertex, an edge (its midpoint), a face (its centre) or a hole's rim."
                 };
-                let button = match target {
-                    selection::Target::ExtrudeFaces if selection::extrude_key(&params) == "source" => "Use as source",
-                    selection::Target::ExtrudeFaces => "Use as target surface",
-                    _ => "Use selection",
-                };
-                use_selection = kit::button(ui, button, kit::Button::Enabled(selected.is_some())).backing_on_hover_text(tip).clicked();
-                match &selected {
-                    Some(text) => ui.add(egui::Label::new(RichText::new(text).color(t.pick_selected)).wrap()),
-                    None => ui.add(egui::Label::new(RichText::new("Pick in the viewport, or choose below").color(t.text_dim)).wrap()),
-                };
-            });
-        }
-        kit::section_heading(ui, "Parameters");
-        // The typed fields edit the parameters' object (every command has a form, and the form
-        // and the control channel only ever store an object).
-        match (spec.form, params.as_object().cloned()) {
-            (Some(fields), Some(mut obj)) => {
-                let refused = d.refused.as_ref().map(|(k, p)| (k.as_str(), p.as_str()));
-                let step = obj.get("step").and_then(Value::as_str);
-                let field_choices = (spec.id == "results.contour")
-                    .then(|| fieldcraft_engine::results::Field::form_choices(session, step))
-                    .flatten()
-                    .map(|(ids, _)| ids.into_iter().map(String::from).collect::<Vec<_>>());
-                ui.data_mut(|d| {
-                    let id = egui::Id::unique(crate::form::FIELD_CHOICES);
-                    match field_choices {
-                        Some(ids) => {
-                            d.insert_temp(id, ids);
-                        }
-                        None => {
-                            d.remove::<Vec<String>>(id);
+                kit::status_line(ui, hint, kit::StatusTone::Dim);
+            }
+            // The typed fields edit the parameters' object (every command has a form, and the form
+            // and the control channel only ever store an object).
+            match (spec.form, params.as_object().cloned()) {
+                (Some(fields), Some(mut obj)) => {
+                    // A one-of choice is a row of options, then the picks, then the fields.
+                    let mut rows_changed = false;
+                    if spec_id == "mesh.size.set" {
+                        rows_changed |= crate::pick_form::region_row(ui, &mut obj);
+                    }
+                    if spec_id == "geometry.face.absorb" {
+                        rows_changed |= crate::pick_form::absorb_row(ui, &mut obj);
+                    }
+                    if spec_id == "mesh.surface.check" && surfaces {
+                        rows_changed |= crate::pick_form::surface_row(ui, &mut obj);
+                    }
+                    // What the picks put in a one-pick form, in words, with Clear.
+                    let word = |body: &str, face: &str| words.get(&(body.to_string(), face.to_string())).cloned().unwrap_or_else(|| face.to_string());
+                    if target == Some(selection::Target::Face) {
+                        let face = obj.get("face").and_then(|f| Some((f.get("body")?.as_str()?.to_string(), f.get("face")?.as_str()?.to_string())));
+                        let absorb = spec_id == "geometry.face.absorb";
+                        let (value, note) = match &face {
+                            Some((b, f)) => {
+                                let into = obj.get("into").and_then(Value::as_str).map(|i| format!("into {}", word(b, i)));
+                                let note = match (absorb, into) {
+                                    (true, Some(into)) => into,
+                                    (true, None) => "into the neighbour sharing the longest edges; click a neighbour to choose".into(),
+                                    (false, _) => format!("on {b}"),
+                                };
+                                (word(b, f), Some(note))
+                            }
+                            None => ("Not picked".to_string(), Some("Click the face in the view".to_string())),
+                        };
+                        if crate::pick_form::held_box(ui, "Face", &value, note.as_deref(), face.is_some(), "form:face") {
+                            rows_changed |= obj.remove("face").is_some() | obj.remove("into").is_some();
+                            clear_picks = true;
                         }
                     }
-                });
-                let cx = crate::form::Context {
-                    units: &units,
-                    names: &|c| {
-                        let mut names = session.names(c);
-                        if c == fieldcraft_engine::schema::Collection::Set
-                            && let Some(p) = &pending
-                            && !names.contains(p)
+                    if target == Some(selection::Target::Body) && spec_id != crate::midsurface_form::COMMAND {
+                        let body = obj.get("body").and_then(Value::as_str).filter(|b| !b.is_empty());
+                        let note = if body.is_some() { "Click another body to change" } else { "Click the body in the view" };
+                        crate::pick_form::held_box(ui, "Body", body.unwrap_or("Not picked"), Some(note), false, "form:body");
+                    }
+                    if let Some((at, g)) = &at_words {
+                        let at = if matches!(g.entity, fieldcraft_model::Entity::Face(_)) { format!("Centre of {at}") } else { at.clone() };
+                        if crate::pick_form::held_box(ui, "At", &at, Some(&format!("on {}", g.body)), true, "form:at") {
+                            obj.insert("by".into(), serde_json::json!({"type": "coordinates"}));
+                            rows_changed = true;
+                            clear_picks = true;
+                        }
+                    }
+                    if size_line.is_some() {
+                        rows_changed |= crate::mesher_form::bodies_row(ui, &mut obj);
+                        // The mesher meshes at the global size: a size from an earlier run would win.
+                        rows_changed |= obj.remove("size").is_some();
+                    }
+                    if let Some(card) = &mid_card {
+                        let body = obj.get("body").and_then(Value::as_str).filter(|b| !b.is_empty());
+                        let clicks = crate::midsurface_form::boxes(ui, card, body, form_id, t.accent_ink, warm);
+                        if let Some(i) = clicks.toggled {
+                            crate::midsurface_form::toggle(card, i, &mut obj);
+                            rows_changed = true;
+                        }
+                        show_uncovered = clicks.show_uncovered;
+                    }
+                    if picks_shown && let Some(lines) = &picked_lines {
+                        clear_picks |= crate::set_form::picked_frame(ui, lines, "form:picked", None);
+                    }
+                    if size_line.is_some() {
+                        rows_changed |= crate::mesher_form::order_row(ui, fields, &mut obj);
+                    }
+                    let refused = d.refused.as_ref().map(|(k, p)| (k.as_str(), p.as_str()));
+                    let step = obj.get("step").and_then(Value::as_str);
+                    let field_choices = (spec.id == "results.contour")
+                        .then(|| fieldcraft_engine::results::Field::form_choices(session, step))
+                        .flatten()
+                        .map(|(ids, _)| ids.into_iter().map(String::from).collect::<Vec<_>>());
+                    ui.data_mut(|d| {
+                        let id = egui::Id::unique(crate::form::FIELD_CHOICES);
+                        match field_choices {
+                            Some(ids) => {
+                                d.insert_temp(id, ids);
+                            }
+                            None => {
+                                d.remove::<Vec<String>>(id);
+                            }
+                        }
+                    });
+                    let cx = crate::form::Context {
+                        units: &units,
+                        names: &|c| {
+                            let mut names = session.names(c);
+                            if c == fieldcraft_engine::schema::Collection::Set
+                                && let Some(p) = &pending
+                                && !names.contains(p)
+                            {
+                                names.push(p.clone());
+                            }
+                            names
+                        },
+                        salt: form_id,
+                        touched: &d.touched,
+                        attempted: d.attempted,
+                        refused,
+                        problems: &problems,
+                        picked: picked.clone(),
+                        selection: Some(selection),
+                        browse_path,
+                        allow_create: !editing,
+                        hidden: &hidden,
+                        chosen: &chosen,
+                    };
+                    // An edge seed's Constraint row sits between its division and its bias.
+                    let (first, rest) = match fields.iter().position(|f| f.key == "bias").filter(|_| divides) {
+                        Some(i) => fields.split_at(i),
+                        None => (fields, &[][..]),
+                    };
+                    let mut out = crate::form::show(ui, t, &cx, first, &mut obj);
+                    if divides {
+                        rows_changed |= crate::pick_form::constraint_row(ui, fields, &mut obj);
+                    }
+                    if !rest.is_empty() {
+                        merge(&mut out, crate::form::show(ui, t, &cx, rest, &mut obj));
+                    }
+                    if hex {
+                        rows_changed |= crate::mesher_form::method_changed(&mut obj, crate::mesher_form::chosen(given));
+                    }
+                    // The Hex form's method: what it uses, under the Method row; Mapped's Shape row
+                    // first, with a sphere's ratio under Sphere.
+                    if let Some(card) = &hex_card {
+                        if let Some((sphere, picked)) = crate::mesher_form::shape_row(ui, card, form_id) {
+                            if picked && !sphere {
+                                rows_changed |= obj.remove("sphere_cube_ratio").is_some();
+                            }
+                            if sphere {
+                                let ratio: Vec<&str> = fields.iter().map(|f| f.key).filter(|k| *k != "sphere_cube_ratio").collect();
+                                let cx = crate::form::Context { hidden: &ratio, picked: cx.picked.clone(), ..cx };
+                                merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
+                            }
+                        }
+                        let clicks = crate::mesher_form::hex_boxes(ui, card, active_slot, refusal.as_ref(), t.accent, t.accent_ink);
+                        chosen_slot = clicks.slot.or(chosen_slot);
+                        start_tool = clicks.start.or(start_tool);
+                        if let Some(keys) = clicks.clear {
+                            for key in keys {
+                                rows_changed |= obj.remove(*key).is_some();
+                            }
+                            clear_picks = true;
+                        }
+                        if let Some((key, edit)) = clicks.count {
+                            edit.apply(key, &mut obj);
+                            rows_changed = true;
+                        }
+                        if clicks.open_as
+                            && let (Some(method), Some(Ok(reply))) = (&card.open_as, detected.as_deref())
                         {
-                            names.push(p.clone());
+                            crate::mesher_form::open_as(reply, &mut obj, method);
+                            rows_changed = true;
                         }
-                        names
-                    },
-                    salt: form_id,
-                    touched: &d.touched,
-                    attempted: d.attempted,
-                    refused,
-                    problems: &problems,
-                    picked: picked.clone(),
-                    selection: Some(selection),
-                    browse_path,
-                    allow_create: !editing,
-                };
-                let out = crate::form::show(ui, t, &cx, fields, &mut obj);
-                invalid = out.invalid;
-                create = out.create;
-                hover_body = out.hover_body;
-                if out.browse.is_some() {
-                    browse = true;
+                    }
+                    if let Some(line) = &size_line {
+                        open_global |= crate::mesher_form::size_box(ui, line, t.accent_ink);
+                    }
+                    // The tuning fields, under the Advanced fold: what it leaves out.
+                    let folded: Option<Vec<&str>> = if mid {
+                        Some(crate::midsurface_form::hidden_advanced(fields))
+                    } else if size_line.is_some() {
+                        Some(crate::mesher_form::hidden_advanced(fields))
+                    } else if fields.iter().any(|f| tuned.contains(&f.key)) {
+                        Some(fields.iter().map(|f| f.key).filter(|k| !tuned.contains(k)).collect())
+                    } else {
+                        None
+                    };
+                    if let Some(left_out) = folded
+                        && crate::mesher_form::advanced_fold(ui, form_id)
+                    {
+                        let cx = crate::form::Context { hidden: &left_out, ..cx };
+                        merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
+                    }
+                    invalid = out.invalid;
+                    create = out.create;
+                    hover_body = out.hover_body;
+                    if out.browse.is_some() {
+                        browse = true;
+                    }
+                    if out.changed || rows_changed {
+                        // A load's region stays when its type moves the set between target and `set`.
+                        let old = serde_json::from_str(&d.text).unwrap_or(Value::Null);
+                        d.text = crate::selection::carry_region(d.command, &old, &Value::Object(obj)).to_string();
+                        d.error = None;
+                        d.refused = None;
+                    }
+                    d.touched.extend(out.touched);
                 }
-                if out.changed {
-                    // A load's region stays when its type moves the set between target and `set`.
-                    let old = serde_json::from_str(&d.text).unwrap_or(Value::Null);
-                    d.text = crate::selection::carry_region(d.command, &old, &Value::Object(obj)).to_string();
-                    d.error = None;
-                    d.refused = None;
+                _ => {
+                    kit::status_line(ui, "These parameters do not fit this form: cancel it and start the command again", kit::StatusTone::Error);
                 }
-                d.touched.extend(out.touched);
             }
-            _ => {
-                kit::status_line(ui, "These parameters do not fit this form: cancel it and start the command again", kit::StatusTone::Error);
+            if let Some(e) = &d.error {
+                kit::status_line(ui, e, kit::StatusTone::Error);
+            } else {
+                // Each problem is said once: under its field once it is edited or Run was tried,
+                // else here. Run waits with a plain hint: the picks first, then the fields to fill in.
+                let unshown: Vec<(String, String)> =
+                    problems.iter().filter(|(path, _)| path.is_empty() || !(d.attempted || d.touched.contains(path))).cloned().collect();
+                let to_fill = crate::pick_form::to_fill(&unshown, given, &hidden);
+                if let Some(hint) = waits.clone().or(to_fill) {
+                    kit::status_line(ui, &hint, kit::StatusTone::Dim);
+                }
+                let rest = unshown
+                    .iter()
+                    .filter(|(path, _)| !crate::pick_form::said_by_card(path, &hidden))
+                    .map(|(_, m)| m.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if d.attempted && !rest.is_empty() {
+                    kit::status_line(ui, &rest, kit::StatusTone::Error);
+                }
             }
-        }
-        if let Some(e) = &d.error {
-            kit::status_line(ui, e, kit::StatusTone::Error);
-        } else if d.attempted && !missing.is_empty() {
-            kit::status_line(ui, &missing, kit::StatusTone::Error);
-        }
-        if let Some(note) = &relax_note {
-            kit::status_line(ui, note, kit::StatusTone::Dim);
-        }
-        if let Some((note, problem)) = &fluid_note {
-            kit::status_line(ui, note, kit::StatusTone::Dim);
-            if let Some(problem) = problem {
-                kit::status_line(ui, problem, kit::StatusTone::Error);
+            if spec_id == "mesh.size.global" {
+                kit::status_line(ui, GLOBAL_SIZE_NOTE, kit::StatusTone::Dim);
             }
-        }
-        for step in &contact_linear_steps {
-            let note = format!(
-                "Contact needs a nonlinear static step: change step `{step}`'s procedure (one increment is enough for small sliding)."
-            );
-            kit::check_status_line(ui, &format!("fc_contact_linear:{step}"), &format!("Step `{step}` is linear static"), kit::CheckStatus::Warning);
-            kit::status_line(ui, &note, kit::StatusTone::Dim);
-            if kit::button(ui, format!("Switch `{step}` to nonlinear static"), kit::Button::Enabled(running.is_none()))
-                .backing_on_hover_text("Change this step's procedure to nonlinear static (small sliding, one increment)")
-                .clicked()
-            {
-                switch_step = Some(step.clone());
+            if let Some(note) = &relax_note {
+                kit::status_line(ui, note, kit::StatusTone::Dim);
             }
+            if let Some((note, problem)) = &fluid_note {
+                kit::status_line(ui, note, kit::StatusTone::Dim);
+                if let Some(problem) = problem {
+                    kit::status_line(ui, problem, kit::StatusTone::Error);
+                }
+            }
+            for step in &contact_linear_steps {
+                let note =
+                    format!("Contact needs a nonlinear static step: change step `{step}`'s procedure (one increment is enough for small sliding).");
+                kit::check_status_line(
+                    ui,
+                    &format!("fc_contact_linear:{step}"),
+                    &format!("Step `{step}` is linear static"),
+                    kit::CheckStatus::Warning,
+                );
+                kit::status_line(ui, &note, kit::StatusTone::Dim);
+                if kit::button(ui, format!("Switch `{step}` to nonlinear static"), kit::Button::Enabled(running.is_none()))
+                    .backing_on_hover_text("Change this step's procedure to nonlinear static (small sliding, one increment)")
+                    .clicked()
+                {
+                    switch_step = Some(step.clone());
+                }
+            }
+            // Read after the fields are drawn: a field holding something that is not a value, or
+            // a running job, keeps OK greyed (the kit's `applying`).
+            kit::ComputeStatus {
+                text: running.as_ref().map(|job| format!("{job} is running")),
+                busy: running.is_some(),
+                applying: running.is_some() || invalid > 0,
+            }
+        });
+        // The greyed OK says why it waits; a click on it shows every problem, beside its field.
+        if let Some(not_ready) = not_ready(running.as_deref(), invalid, &missing)
+            && let Some(ok) = solidcraft_ui_registry::rect_of("dialog:ok")
+        {
+            let waits = ui.interact(ok, form_id.with("ok_waits"), egui::Sense::click());
+            attempted = running.is_none() && waits.clicked();
+            waits.backing_on_hover_text(not_ready);
         }
-        // Read after the fields are drawn: a field holding something that is not a value, or
-        // a running job, keeps OK greyed (the kit's `applying`).
-        kit::ComputeStatus {
-            text: running.as_ref().map(|job| format!("{job} is running")),
-            busy: running.is_some(),
-            applying: running.is_some() || invalid > 0,
-        }
-    });
-    // The greyed OK says why it waits; a click on it shows every problem, beside its field.
-    let ready = invalid == 0 && missing.is_empty() && running.is_none();
-    if !ready && let Some(ok) = solidcraft_ui_registry::rect_of("dialog:ok") {
-        let not_ready = match &running {
-            Some(job) => format!("{job} is running: wait for it or cancel it"),
-            None if invalid > 0 => format!("{missing}\nA field holds something that is not a value").trim().to_string(),
-            None => missing.clone(),
-        };
-        let waits = ui.interact(ok, form_id.with("ok_waits"), egui::Sense::click());
-        attempted = running.is_none() && waits.clicked();
-        waits.backing_on_hover_text(not_ready);
-    }
     });
     let (closed, action) = out;
-    let ready = invalid == 0 && missing.is_empty() && running.is_none();
-    if attempted && let Some(d) = app.dialog.as_mut() {
-        d.attempted = true;
+    let waits = not_ready(running.as_deref(), invalid, &missing);
+    let ready = waits.is_none();
+    if let Some(d) = app.dialog.as_mut() {
+        d.attempted |= attempted;
+        d.drawn = Some((drawn_text, waits));
     }
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let cancel = closed || (action == kit::Action::Cancel && !(escape && escape_elsewhere));
@@ -638,6 +870,38 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         }
         None => {}
     }
+    if clear_picks {
+        app.clear_selection();
+    }
+    if let Some(slot) = chosen_slot {
+        app.set_hex_slot(slot, None);
+    }
+    // "Show them ›" lights the faces no midsurface stands for as a hover does.
+    if mid {
+        let uncovered = |card: &crate::midsurface_form::MidCard| -> Vec<selection::Item> {
+            card.uncovered
+                .iter()
+                .filter_map(|u| fieldcraft_model::GeometryRef::face(card.body.as_str(), u.face.as_str()).ok())
+                .map(selection::Item::Geometry)
+                .collect()
+        };
+        let items = mid_card.as_ref().map(uncovered).unwrap_or_default();
+        if show_uncovered {
+            app.set_feature_hover(items);
+        } else if !items.is_empty() && app.pick.feature_hover == items {
+            app.set_feature_hover(Vec::new());
+        }
+    }
+    if open_global {
+        let params = app.global_size_params();
+        app.open_form_over("mesh.size.global", params);
+        return shown.map(|r| r.response.rect);
+    }
+    // A link to another tool (a part no single hex method fits): it takes the form's place.
+    if let Some(command) = start_tool {
+        let _ = app.start(command);
+        return shown.map(|r| r.response.rect);
+    }
     if cancel {
         app.close_dialog();
     } else if let Some(step) = switch_step {
@@ -652,13 +916,18 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         app.create_from_form(collection, path);
     } else if action == kit::Action::Ok && ready {
         app.submit_dialog();
-    } else if use_selection
-        && let Err(e) = app.use_selection_in_dialog()
-        && let Some(d) = app.dialog.as_mut()
-    {
-        d.error = Some(e);
     }
     shown.map(|r| r.response.rect)
+}
+
+/// Why a form's Run is greyed: a `running` job, `invalid` fields that hold no value, or what is
+/// `missing`; `None` when it can run.
+fn not_ready(running: Option<&str>, invalid: usize, missing: &str) -> Option<String> {
+    match running {
+        Some(job) => Some(format!("{job} is running: wait for it or cancel it")),
+        None if invalid > 0 => Some(format!("{missing}\nA field holds something that is not a value").trim().to_string()),
+        None => (!missing.is_empty()).then(|| missing.to_string()),
+    }
 }
 
 /// The selected definition's fields as (label, text) in its form's words and units, read again only
@@ -670,7 +939,15 @@ fn property_rows(app: &mut ModelApp, kind: Def, name: &str) -> Option<std::sync:
     {
         return Some(rows.clone());
     }
-    let rows = crate::describe::rows(&app.session.model, kind, name, app.session.units())?;
+    // A built midsurface reads as what it made; one the design cannot build, as its parameters.
+    let made = (kind == Def::Midsurface).then(|| fieldcraft_engine::cmd::midsurface_summary(&app.session, name).ok()).flatten();
+    // A datum reads as it was made ("Offset from YZ by 15 mm"), when the history says.
+    let datum = (kind == Def::Datum).then(|| app.datum_made(name)).flatten();
+    let rows = match (made, datum) {
+        (Some(v), _) => crate::midsurface_form::summary_rows(&v),
+        (None, Some((command, params))) => crate::describe::command_rows(&command, params.as_object()?, app.session.units()),
+        (None, None) => crate::describe::rows(&app.session.model, kind, name, app.session.units())?,
+    };
     let rows = std::sync::Arc::new(rows);
     app.properties = Some((key, rows.clone()));
     Some(rows)
@@ -692,7 +969,7 @@ fn properties(app: &mut ModelApp, ui: &mut egui::Ui, kind: Def, name: &str, rows
             .backing_on_hover_text(format!("Delete this {} (Delete key)", kind.label().to_lowercase()))
             .clicked();
     });
-    if edit && let Some((command, params)) = kind.edit(&app.session.model, name, app.session.units()) {
+    if edit && let Some((command, params)) = app.def_edit(kind, name) {
         app.open_form(&command, params);
     } else if delete {
         app.ask_delete(kind, name);
@@ -802,7 +1079,7 @@ pub(crate) fn value_text(v: &Value) -> String {
         }
         _ => s,
     };
-    if s.chars().count() > MAX { format!("{}…", s.chars().take(MAX).collect::<String>()) } else { s }
+    crate::elide::words(&s, MAX).into_owned()
 }
 
 /// Lists longer than this show their length and first items.
@@ -842,9 +1119,21 @@ fn words(v: &Value, depth: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use egui::vec2;
     use serde_json::json;
 
     use super::*;
+
+    /// Every field a form folds under Advanced is one of its command's.
+    #[test]
+    fn folded_tuning_fields_are_the_commands() {
+        for id in ["geometry.check", "mesh.surface.check", "geometry.tessellate", "mesh.quality", "mesh.verify", "mesh.node.relax"] {
+            let fields = fieldcraft_engine::find_command(id).and_then(|c| c.form).unwrap_or_default();
+            for key in tuning(id) {
+                assert!(fields.iter().any(|f| f.key == *key), "{id}: {key}");
+            }
+        }
+    }
 
     /// One frame of a 1280 × 800 window with `events`.
     fn frame(app: &mut ModelApp, ctx: &egui::Context, events: Vec<egui::Event>) {
@@ -873,7 +1162,8 @@ mod tests {
         let cancel = solidcraft_ui_registry::rect_of("dialog:cancel").expect("the kit's Cancel");
         assert!(panel.contains_rect(footer) && footer.contains_rect(ok) && footer.contains_rect(cancel), "{panel:?} {footer:?} {ok:?}");
         assert_eq!(solidcraft_ui_registry::count_of("dialog:ok:enabled"), Some(0.0), "nothing named yet: OK waits");
-        assert!(solidcraft_ui_registry::rects("dialog:status:").is_empty(), "problems wait for an edit or a try");
+        let lines = || solidcraft_ui_registry::rects("dialog:status:").into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert!(lines().iter().all(|k| k.contains("Fill in")), "only the plain hint waits for an edit or a try: {:?}", lines());
         let click = |at: egui::Pos2, app: &mut ModelApp| {
             let button =
                 |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -884,7 +1174,7 @@ mod tests {
         };
         click(ok.center(), &mut app);
         assert!(app.dialog.as_ref().is_some_and(|d| d.attempted), "the click on the greyed OK was a try");
-        assert!(!solidcraft_ui_registry::rects("dialog:status:").is_empty(), "what is missing, as the kit's status line");
+        assert!(lines().iter().all(|k| !k.contains(": ")), "each problem is said once, under its field: {:?}", lines());
         let cancel = solidcraft_ui_registry::rect_of("dialog:cancel").expect("the kit's Cancel");
         click(cancel.center(), &mut app);
         assert!(app.dialog.is_none(), "Cancel closes the form");
@@ -912,7 +1202,7 @@ mod tests {
         let (axis, results) = (app.layout["axis_view"], app.layout["context:results"]);
         assert!(axis.right() <= results.left(), "open: compass {axis:?} beside {results:?}");
         let bar_open = app.layout.get("selection_bar").copied().expect("the selection bar is drawn");
-        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_RESULTS, true)).expect("panels").expect("fold");
+        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_STUDY, true)).expect("panels").expect("fold");
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
         assert_eq!(app.layout["selection_bar"].top(), bar_open.top(), "folding Results does not move the selection bar");
         let (axis, strip, view) = (app.layout["axis_view"], app.layout["context:results"], app.layout["viewport"]);
@@ -940,14 +1230,15 @@ mod tests {
         assert_eq!((after.top(), after.bottom()), (before.top(), before.bottom()));
     }
 
-    /// The cards' column ends at their right edge, so a strip in the dock column beside it is not covered.
+    /// The form column is the panel space's left column, a gap in, [`FORM_WIDTH`] wide and down to
+    /// its bottom; a window narrower than that gives the column what there is, never more.
     #[test]
-    fn the_form_column_ends_at_the_cards_right_edge() {
+    fn the_form_column_is_the_left_column() {
         let space = Rect::from_min_max(pos2(0.0, 100.0), pos2(1280.0, 700.0));
-        let column = form_column(1270.0, space);
-        assert_eq!((column.left(), column.right()), (1270.0 - WIDTH, 1270.0));
-        let strip_beside = Rect::from_min_size(pos2(1270.0 + 4.0, 165.0), vec2(WIDTH, 32.0));
-        assert!(!column.intersects(strip_beside));
+        let column = form_column(space, 7.0);
+        assert_eq!((column.left(), column.right(), column.top(), column.bottom()), (7.0, 7.0 + FORM_WIDTH, 107.0, 700.0));
+        let narrow = Rect::from_min_max(pos2(0.0, 100.0), pos2(200.0, 700.0));
+        assert!(narrow.contains_rect(form_column(narrow, 7.0)));
     }
 
     /// A transient form beside a folded Results card starts below its header strip.
@@ -955,8 +1246,8 @@ mod tests {
     fn a_form_stays_below_a_folded_results_strip() {
         let ctx = egui::Context::default();
         let mut app = with_results();
-        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_RESULTS, true)).expect("panels").expect("fold");
-        app.start("model.material.create").unwrap();
+        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_STUDY, true)).expect("panels").expect("fold");
+        app.start(RESULTS_FORM).unwrap();
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
         let (form, strip) = (app.layout["context:form"], app.layout["context:results"]);
         assert!(!form.intersects(strip), "form {form:?} over folded strip {strip:?}");
@@ -996,15 +1287,15 @@ mod tests {
         assert_eq!(app.ui.legend_anchor, crate::shell::LegendAnchor::default());
     }
 
-    /// The right side places persistent Results in `Zone::Right` and the transient form side-by-side
-    /// beside it, each inside the viewport between the ribbon and History, while the viewport
-    /// reaches the window's right edge.
+    /// The right side places persistent Results in `Zone::Right` and the form in the left column,
+    /// each inside the viewport between the ribbon and History, while the viewport reaches the
+    /// window's right edge.
     #[test]
     fn the_right_side_is_floating_cards() {
         let ctx = egui::Context::default();
         let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
         app.run("results.deformed", json!({"step": "Load"})).unwrap();
-        app.start("model.material.create").unwrap();
+        app.start(RESULTS_FORM).unwrap();
         for _ in 0..3 {
             frame(&mut app, &ctx, vec![]);
         }
@@ -1020,7 +1311,7 @@ mod tests {
             assert!(c.top() >= ribbon.bottom() + gap - 0.5 && c.bottom() <= history.top() - gap + 0.5, "card {i}: {c:?}, {ribbon:?} {history:?}");
         }
         assert!((results.right() - (view.right() - gap)).abs() < 1.0, "Results docked at right gap: {results:?} {view:?}");
-        assert!((form.right() - (results.left() - gap)).abs() < 1.0, "Form placed side-by-side left of Results: {form:?} {results:?}");
+        assert!(form.right() <= results.left(), "Form in the left column, left of Results: {form:?} {results:?}");
         let form_indent = solidcraft_ui_registry::rect_of("dialog:body:viewport").expect("the form's body").left() - form.left()
             + solidcraft_theme::Tokens::get().space_12;
         let step_indent = solidcraft_ui_registry::rect_of("dialog:label:Step").expect("the Results card's Step row").left() - results.left();
@@ -1029,7 +1320,7 @@ mod tests {
 
     /// The right cards' regions as `ui.inspect` names them, top down.
     const CARDS: [&str; 7] =
-        ["context:refused", "context:form", "context:reply", "context:properties", "context:seed", "context:mesh", "context:results"];
+        ["context:form", "context:reply", "context:properties", "context:seed", "context:mesh", "context:part", "context:results"];
 
     /// The right cards drawn last frame, top down.
     fn drawn(app: &ModelApp) -> Vec<(&'static str, Rect)> {
@@ -1041,10 +1332,17 @@ mod tests {
     /// The cards lie in the room between the ribbon and History, one under the other, each with
     /// its whole header.
     fn in_the_room(app: &ModelApp, cards: &[(&str, Rect)]) {
+        stacked_in_the_room(app, cards);
+        for (key, card) in cards {
+            assert!(card.height() >= kit::header_height(), "{key}'s header is cut: {card:?}");
+        }
+    }
+
+    /// The cards lie in the room between the ribbon and History, one under the other.
+    fn stacked_in_the_room(app: &ModelApp, cards: &[(&str, Rect)]) {
         let (ribbon, history) = (app.layout["ribbon"], app.layout["timeline"]);
         for (key, card) in cards {
             assert!(card.top() >= ribbon.bottom() - 0.5 && card.bottom() <= history.top() + 0.5, "{key} {card:?} between {ribbon:?} and {history:?}");
-            assert!(card.height() >= kit::header_height(), "{key}'s header is cut: {card:?}");
         }
         for pair in cards.windows(2) {
             assert!(pair[1].1.top() >= pair[0].1.bottom(), "they overlap: {cards:?}");
@@ -1073,26 +1371,84 @@ mod tests {
     }
 
     /// Both persistent Zone::Right cards and transient right-side form stay inside the room
-    /// between ribbon and History, without overlapping each other in a standard window.
+    /// between ribbon and History, without overlapping each other. In a standard window both
+    /// cards have their whole headers; in a short one the card picked last (Results) takes its
+    /// height and the other folds to its panel header, as SolidCraft's panel kit gives a shared
+    /// column to the card sized last.
     #[test]
     fn two_cards_at_most_the_active_one_then_results() {
         for height in [800.0, 420.0] {
             let ctx = egui::Context::default();
             let mut app = everything();
-            app.start("model.load.create").expect("New Load");
+            app.start(RESULTS_FORM).expect("Save Render");
             frames_at(&mut app, &ctx, vec2(1280.0, height), 3);
             let form = app.layout["context:form"];
             in_the_room(&app, &[("context:form", form)]);
             let right_cards: Vec<_> = drawn(&app).into_iter().filter(|(k, _)| *k != "context:form").collect();
             assert!(!right_cards.is_empty(), "at least one Zone::Right panel at {height}");
-            in_the_room(&app, &right_cards);
             for (k, r) in &right_cards {
                 assert!(form.right() <= r.left() + 0.5, "form beside {k} at {height}: {form:?} {r:?}");
             }
+            let keys: Vec<_> = right_cards.iter().map(|(k, _)| *k).collect();
+            assert_eq!(keys, ["context:properties", "context:results"], "at {height}");
             if height >= 800.0 {
-                let keys: Vec<_> = right_cards.iter().map(|(k, _)| *k).collect();
-                assert_eq!(keys, ["context:properties", "context:results"]);
+                in_the_room(&app, &right_cards);
+            } else {
+                stacked_in_the_room(&app, &right_cards);
+                let (properties, results) = (app.layout["context:properties"], app.layout["context:results"]);
+                let folded = kit::panel_runtime::HostMetrics::default().header_height;
+                assert!((properties.height() - folded).abs() < 0.5, "Properties folds to its header: {properties:?}");
+                assert!(results.height() >= kit::header_height(), "Results, picked last, keeps its whole header: {results:?}");
             }
+        }
+    }
+
+    /// A form's primary button is Create, Apply or Run after its command.
+    #[test]
+    fn a_forms_action_is_named_after_it() {
+        assert_eq!(action_label("model.material.create", false), "Create");
+        assert_eq!(action_label("model.material.create", true), "Apply");
+        assert_eq!(action_label("model.material.edit", false), "Apply");
+        assert_eq!(action_label("solve.static", false), "Run");
+    }
+
+    /// Picking a part instance's body shows its Selection card in the Inspector, row by row.
+    #[test]
+    fn a_picked_part_shows_its_card() {
+        let place = |id: &str, name: &str, component: &str, parent: Option<&str>, bodies: &[&str]| fieldcraft_model::PartInstance {
+            id: id.into(),
+            occurrence_path: Vec::new(),
+            name: name.into(),
+            path: String::new(),
+            component: component.into(),
+            parent: parent.map(str::to_string),
+            transform: [1.0, 0.0, 0.0, 0.04, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            bodies: bodies.iter().map(|b| b.to_string()).collect(),
+            visible: true,
+            suppressed: false,
+        };
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let jaws = vec![
+            place("1", "Clamp:1", "Clamp", None, &[]),
+            place("1/2", "Jaw:1", "Jaw", Some("1"), &["J1"]),
+            place("1/3", "Jaw:2", "Jaw", Some("1"), &["J2"]),
+        ];
+        app.session.model.set_instances(jaws).unwrap();
+        assert!(inspector_heading(&app).is_none());
+        let body = fieldcraft_model::GeometryRef::body("J2").unwrap();
+        app.select([selection::Item::Geometry(body)], selection::Mode::Replace);
+        assert_eq!(inspector_heading(&app).map(|(_, title)| title).as_deref(), Some("Jaw:2 · part instance"));
+        // A definition's name leads its heading, so a narrow header keeps it.
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210e9, "poisson": 0.3}})).unwrap();
+        app.select_definition(Some((Def::Material, "Steel".into())));
+        assert_eq!(inspector_heading(&app).map(|(_, title)| title).as_deref(), Some("Steel · material"));
+        app.select_definition(None);
+        app.select([selection::Item::Geometry(fieldcraft_model::GeometryRef::body("J2").unwrap())], selection::Mode::Replace);
+        let ctx = egui::Context::default();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
+        assert!(app.layout.contains_key("context:part"), "{:?}", app.layout.keys());
+        for row in ["Part", "In", "Position", "Rotation", "Bodies", "Mesh", "Section"] {
+            assert!(solidcraft_ui_registry::rect_of(&format!("dialog:row:{row}")).is_some(), "row {row}");
         }
     }
 
@@ -1106,7 +1462,7 @@ mod tests {
         app.run("results.deformed", json!({"step": "Load"})).expect("results");
         frames_at(&mut app, &ctx, vec2(1280.0, 420.0), 3);
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
-        app.start("model.load.create").expect("New Load");
+        app.start(RESULTS_FORM).expect("Save Render");
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
         let results = app.layout["context:results"];
         let step = solidcraft_ui_registry::rect_of("dialog:row:Step").expect("the Results card's Step row");
@@ -1134,6 +1490,10 @@ mod tests {
         frames_at(app, ctx, vec2(1280.0, 800.0), 3);
         drawn(app).iter().map(|c| c.0).collect()
     }
+
+    /// A form of the Results workspace (Save Render, with a Name field): opened over results,
+    /// they stay drawn beside it.
+    const RESULTS_FORM: &str = "results.render.save";
 
     /// The solved cantilever with its results up.
     fn with_results() -> ModelApp {
@@ -1165,7 +1525,7 @@ mod tests {
     fn a_selection_leaves_an_open_form() {
         let ctx = egui::Context::default();
         let mut app = with_results();
-        app.start("model.load.create").expect("New Load");
+        app.start(RESULTS_FORM).expect("Save Render");
         assert_eq!(shown(&mut app, &ctx), ["context:form", "context:results"]);
         app.select_definition(steel());
         assert_eq!(shown(&mut app, &ctx), ["context:form", "context:properties", "context:results"]);
@@ -1180,7 +1540,7 @@ mod tests {
         let mut app = with_results();
         app.select_definition(steel());
         assert_eq!(shown(&mut app, &ctx), ["context:properties", "context:results"]);
-        app.start("model.load.create").expect("New Load");
+        app.start(RESULTS_FORM).expect("Save Render");
         assert_eq!(shown(&mut app, &ctx), ["context:form", "context:properties", "context:results"]);
         assert_eq!(app.selected, steel(), "the definition stays selected");
     }
@@ -1200,10 +1560,10 @@ mod tests {
     fn a_reply_leaves_an_open_form_and_what_was_typed_in_it() {
         let ctx = egui::Context::default();
         let mut app = with_results();
-        app.start("model.load.create").expect("New Load");
+        app.start(RESULTS_FORM).expect("Save Render");
         assert_eq!(shown(&mut app, &ctx), ["context:form", "context:results"]);
         let opening = app.dialog.as_ref().map(|d| d.opening).expect("the form");
-        let name = egui::Id::unique(("fc_form", egui::Id::unique(("fc_form", "model.load.create", opening)), "name"));
+        let name = egui::Id::unique(("fc_form", egui::Id::unique(("fc_form", RESULTS_FORM, opening)), "name"));
         ctx.memory_mut(|m| m.request_focus(name));
         frame(&mut app, &ctx, vec![]);
         frame(&mut app, &ctx, vec![egui::Event::Text("Push".into())]);
@@ -1333,18 +1693,19 @@ mod tests {
         assert!(rest.first().is_some_and(|r| report.contains_rect(*r)), "the row shown stays in view: {rest:?} in {report:?}");
     }
 
-    /// The newest card leads: a selection after a "not yet" card takes its place, and the "not
-    /// yet" card closes (review of pr/ux-right-cards 8da16a22: it kept the first place).
+    /// A command that cannot run yet is a toast over the view, not a card; a selection after it
+    /// closes it.
     #[test]
-    fn a_selection_after_a_refused_card_takes_its_place() {
+    fn a_refusal_is_a_toast_and_a_selection_closes_it() {
         let ctx = egui::Context::default();
         let mut app = with_results();
         let refused = fieldcraft_engine::find_command("results.xy").and_then(|spec| fieldcraft_engine::Session::default().availability(spec).err());
         app.refuse(refused.expect("XY Plot cannot run on an empty model"));
-        assert_eq!(shown(&mut app, &ctx), ["context:refused", "context:results"]);
+        assert_eq!(shown(&mut app, &ctx), ["context:results"]);
+        assert!(app.layout.contains_key("toast"), "the refusal's toast");
         app.select_definition(steel());
         assert_eq!(shown(&mut app, &ctx), ["context:properties", "context:results"]);
-        assert!(app.refused.is_none(), "the \"not yet\" card is closed");
+        assert!(app.refused.is_none(), "the refusal is closed");
     }
 
     /// A transient form stays fixed where it opened, and persistent panels restore at identical
@@ -1366,49 +1727,131 @@ mod tests {
         assert_eq!(drawn(&app), before, "another context draws them in the same place");
     }
 
-    /// On a 1440×900 window with docked Zone::Right panels, a transient form places side-by-side
-    /// at `right_dock_left - SHELL_GAP`, preserving >= 320 pt for the 3D viewport.
+    /// On a 1440×900 window the form takes the left column in the browser's place, and the view's
+    /// content starts a gap right of it.
     #[test]
-    fn wide_window_places_transient_form_side_by_side_with_right_dock() {
+    fn wide_window_places_the_form_in_the_left_column() {
         let ctx = egui::Context::default();
         let mut app = with_results();
-        app.start("model.material.create").unwrap();
+        app.start(RESULTS_FORM).unwrap();
         frames_at(&mut app, &ctx, vec2(1440.0, 900.0), 3);
         let form = app.layout["context:form"];
-        let results = app.layout["context:results"];
-        let left_dock = app.shell.left_dock_right.unwrap_or(0.0);
-        let right_dock = app.shell.right_dock_left.expect("Zone::Right docked");
         let gap = kit::Container::new(&ctx, kit::Surface::Panel).gap();
-        assert!((form.right() - (right_dock - gap)).abs() < 1.0, "{form:?} beside {results:?}");
-        assert!(form.left() - left_dock >= MIN_VIEWPORT_WIDTH - 1.0, "viewport clearance preserved: {form:?} left_dock={left_dock}");
+        assert!(!app.layout.contains_key("browser"), "the browser gives the form its place");
+        assert!(form.left() <= 2.0 * gap && (form.width() - FORM_WIDTH).abs() < 1.0, "{form:?}");
+        assert_eq!(app.shell.left_column_right, Some(form.right()));
+        let content = crate::viewport::beside_card(&app, app.layout["viewport"]);
+        assert!((content.left() - (form.right() + gap)).abs() < 1.0, "{content:?} beside {form:?}");
     }
 
-    /// On a narrow 960×600 window, a transient form overlaps `Zone::Right` at the right edge
-    /// rather than squeezing the 3D viewport below 320 pt.
+    /// The left column with a form, `gap` from the window's chrome: from the browser's left edge,
+    /// [`FORM_WIDTH`] wide, from under the ribbon to above History; the view's content beside it.
+    fn in_the_left_column(app: &ModelApp, gap: f32, form: Rect) {
+        let (ribbon, history, view) = (app.layout["ribbon"], app.layout["timeline"], app.layout["viewport"]);
+        assert!(form.left() <= 2.0 * gap && (form.width() - FORM_WIDTH).abs() < 1.0, "{form:?}");
+        assert!((form.top() - (ribbon.bottom() + gap)).abs() <= gap, "under the ribbon: {form:?} {ribbon:?}");
+        assert!((form.bottom() - (history.top() - gap)).abs() < 1.0, "the column's full height: {form:?} above {history:?}");
+        let content = crate::viewport::beside_card(app, view);
+        assert!(!content.intersects(form), "the view's content {content:?} clear of {form:?}");
+        let (ok, cancel) = (solidcraft_ui_registry::rect_of("dialog:ok"), solidcraft_ui_registry::rect_of("dialog:cancel"));
+        for button in [ok, cancel] {
+            let button = button.expect("the form's buttons");
+            assert!(form.contains_rect(button) && form.bottom() - button.bottom() < kit::header_height(), "at its foot: {button:?} in {form:?}");
+        }
+    }
+
+    /// A command's form, and the set form, open in the browser's place: the left column's full
+    /// height with its buttons at its foot, the view's content beside it; the browser comes back
+    /// where it was on Cancel and after Create.
     #[test]
-    fn narrow_window_overlaps_right_dock_to_preserve_viewport_floor() {
+    fn a_form_opens_in_the_browsers_place() {
+        let ctx = egui::Context::default();
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let _ = app.run_script(&fieldcraft_engine::sample::cantilever_mesh());
+        // The size `click` draws at.
+        let size = vec2(1280.0, 800.0);
+        frames_at(&mut app, &ctx, size, 2);
+        let browser = app.layout["browser"];
+        let gap = kit::Container::new(&ctx, kit::Surface::Panel).gap();
+        for command in ["model.material.create", "model.set.create"] {
+            app.start(command).unwrap();
+            frames_at(&mut app, &ctx, size, 3);
+            assert!(!app.layout.contains_key("browser"), "{command}: the browser gives way");
+            let form = app.layout["context:form"];
+            assert!((form.left() - browser.left()).abs() < 1.0 && (form.top() - browser.top()).abs() < 1.0, "{command}: {form:?} at {browser:?}");
+            in_the_left_column(&app, gap, form);
+            let cancel = solidcraft_ui_registry::rect_of("dialog:cancel").expect("Cancel");
+            click(&mut app, &ctx, cancel.center());
+            frames_at(&mut app, &ctx, size, 2);
+            assert!(app.dialog.is_none(), "{command}: Cancel closes it");
+            assert_eq!(app.layout.get("browser"), Some(&browser), "{command}: the browser is back where it was");
+        }
+        app.start("model.set.create").unwrap();
+        app.select([selection::Item::Node(1)], selection::Mode::Replace);
+        let mut params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        params["name"] = json!("Root");
+        app.dialog.as_mut().unwrap().text = params.to_string();
+        frames_at(&mut app, &ctx, size, 2);
+        app.run_dialog().expect("Create");
+        frames_at(&mut app, &ctx, size, 2);
+        assert!(app.dialog.is_none() && app.session.model.set("Root").is_some(), "Create made the set and closed the form");
+        // The new set adds a row: the card is back at its place, taller.
+        let back = app.layout.get("browser").copied().expect("the browser is back after Create");
+        assert_eq!((back.left_top(), back.width()), (browser.left_top(), browser.width()));
+    }
+
+    /// On a narrow 960×600 window the form still takes the left column, never the view's content.
+    #[test]
+    fn narrow_window_keeps_the_form_in_the_left_column() {
         let ctx = egui::Context::default();
         let mut app = with_results();
         app.start("model.material.create").unwrap();
         frames_at(&mut app, &ctx, vec2(960.0, 600.0), 3);
         let form = app.layout["context:form"];
-        let right_dock = app.shell.right_dock_left.expect("Zone::Right docked");
-        assert!(form.right() > right_dock, "overlaps Zone::Right on 960×600: {form:?} vs {right_dock}");
+        let gap = kit::Container::new(&ctx, kit::Surface::Panel).gap();
+        in_the_left_column(&app, gap, form);
     }
 
-    /// When both `app.refused` and `app.dialog` are active, `app.refused` stacks above `app.dialog`
-    /// without overlapping.
+    /// At a 1240 pt window with results up and the set form picking, nothing overlaps: the form,
+    /// the slim Select bar, the compass, the Study card and the legend.
     #[test]
-    fn dual_refused_and_form_stack_without_overlap() {
+    fn nothing_overlaps_at_a_1240_window() {
+        let ctx = egui::Context::default();
+        let mut app = with_results();
+        app.start("model.set.create").unwrap();
+        // The set form brings its Geometry tab; back on Results it keeps picking over the plot.
+        app.ui.select_workspace(fieldcraft_engine::catalogue::Workspace::Results);
+        frames_at(&mut app, &ctx, vec2(1240.0, 800.0), 4);
+        assert!(crate::viewport::picking_line(&app).is_some(), "the bar is the slim one");
+        let names = ["context:form", "selection_bar", "axis_view", "study", "legend"];
+        let drawn: Vec<(&str, Rect)> =
+            names.iter().map(|n| (*n, app.layout.get(*n).copied().unwrap_or_else(|| panic!("{n} is drawn: {:?}", app.layout.keys())))).collect();
+        for (i, (a, ra)) in drawn.iter().enumerate() {
+            for (b, rb) in &drawn[i + 1..] {
+                assert!(!ra.intersects(*rb), "{a} {ra:?} over {b} {rb:?}");
+            }
+        }
+        let content = crate::viewport::beside_card(&app, app.layout["viewport"]);
+        let (bar, line) = (app.layout["selection_bar"], app.layout["selection_bar:picking"]);
+        assert!(content.contains_rect(bar) && bar.contains_rect(line), "the slim bar is whole in the view's content: {bar:?} {line:?} {content:?}");
+    }
+
+    /// A refusal while a form is open leaves the form whole in the left column: the refusal is a
+    /// toast, not a card stacked over it.
+    #[test]
+    fn a_refusal_beside_a_form_leaves_the_form_whole() {
         let ctx = egui::Context::default();
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
         app.start("model.material.create").unwrap();
+        let before = {
+            frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
+            app.layout["context:form"]
+        };
         let refused = fieldcraft_engine::find_command("results.xy").and_then(|spec| fieldcraft_engine::Session::default().availability(spec).err());
         app.refuse(refused.expect("XY Plot cannot run on an empty model"));
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
-        let refused_rect = app.layout["context:refused"];
-        let form_rect = app.layout["context:form"];
-        assert!(refused_rect.bottom() <= form_rect.top(), "refused above form: {refused_rect:?} {form_rect:?}");
+        assert_eq!(app.layout["context:form"], before, "the form keeps its place");
+        assert!(!app.layout.contains_key("context:refused"), "no refusal card");
     }
 
     /// New Load beside Results: its header, OK and Cancel show whole in its card, and its fields
@@ -1434,28 +1877,6 @@ mod tests {
                 "{body:?} in {form:?}"
             );
         }
-    }
-
-    /// The Target row's note sits under its button on a line of its own, never wrapped beside
-    /// it (A3-10).
-    #[test]
-    fn the_target_note_is_under_its_button() {
-        let ctx = egui::Context::default();
-        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
-        app.start("model.set.create").unwrap();
-        frame(&mut app, &ctx, vec![]);
-        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
-        let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
-        out.textures_delta.clear();
-        let rect = |text: &str| {
-            out.shapes.iter().find_map(|c| match &c.shape {
-                egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.rect.translate(t.pos.to_vec2())),
-                _ => None,
-            })
-        };
-        let button = rect("Use selection").expect("the button");
-        let note = rect("Pick in the viewport, or choose below").expect("the note, on one line");
-        assert!(note.top() >= button.bottom(), "{note:?} beside {button:?}");
     }
 
     /// A card's values start at one column, after its longest name (A3-5).
@@ -1499,7 +1920,7 @@ mod tests {
     /// shown as JSON text (owner, 2026-11-15).
     fn json_or_ids_shown(forms: impl IntoIterator<Item = (&'static fieldcraft_engine::CommandSpec, serde_json::Map<String, Value>)>) -> Vec<String> {
         let mut session = fieldcraft_engine::Session::default();
-        session.run_script(&fieldcraft_engine::sample::cantilever()).expect("the cantilever sample");
+        session.run_script(&fieldcraft_engine::sample::cantilever_mesh()).expect("the cantilever sample");
         let ids: Vec<&str> = fieldcraft_engine::commands().iter().map(|c| c.id).collect();
         let mut seen = Vec::new();
         let ctx = egui::Context::default();
@@ -1590,7 +2011,7 @@ mod tests {
     fn contact_dialog_offers_one_click_switch_to_nonlinear_static() {
         let ctx = egui::Context::default();
         let mut s = fieldcraft_engine::Session::default();
-        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let mut app = ModelApp::new(s);
         app.start("interaction.contact.pair").unwrap();
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
@@ -1617,7 +2038,7 @@ mod tests {
     fn model_check_offers_one_click_switch_to_nonlinear_static() {
         let ctx = egui::Context::default();
         let mut s = fieldcraft_engine::Session::default();
-        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let mut app = ModelApp::new(s);
         app.run("interaction.contact.general", json!({"name": "all"})).unwrap();
         app.run("model.check", json!({})).unwrap();

@@ -10,7 +10,7 @@
 //! Appearance is the kit's page ([`kit::prefs_appearance_page`]): [`ModelApp`] is its
 //! [`AppearanceHost`], with the settings kept in FieldCraft's preferences under the kit's keys
 //! ([`Prefs::appearance`]). FieldCraft offers what it puts into effect ([`APPEARANCE_OFFERED`]):
-//! the theme (Light and Dark are FieldCraft's teal ones, then SolidCraft's built-in theme files),
+//! the theme (Light and Dark are FieldCraft's own, then SolidCraft's built-in theme files),
 //! the interface scale and colour vision; not the interface font (it has no font
 //! chooser), and no theme file import (it keeps no theme files) or theme options. SolidCraft's
 //! Layout and Graphics pages are CAD pages FieldCraft has no counterpart for.
@@ -32,7 +32,7 @@ use solidcraft_ui_text::tr;
 
 use crate::ModelApp;
 use crate::files::Prefs;
-use crate::shell::HistoryDock;
+use crate::shell::{HistoryDock, WorkspaceMode};
 
 /// The prefix of every name the window publishes (`prefs:window`, `prefs:page:General`, …): the
 /// kit's settings helpers publish theirs under `prefs:` too.
@@ -273,6 +273,8 @@ pub struct Snapshot {
     units: DisplaySystem,
     language: String,
     history_dock: HistoryDock,
+    #[serde(default)]
+    workspace_mode: WorkspaceMode,
     browser_float: bool,
     browser_eye_left: bool,
     status_bar: bool,
@@ -296,6 +298,7 @@ impl Snapshot {
             units: app.prefs.units.clone(),
             language: app.prefs.language.clone(),
             history_dock: app.ui.history_dock,
+            workspace_mode: app.ui.workspace_mode,
             browser_float: app.ui.browser_float,
             browser_eye_left: app.ui.browser_eye_left,
             status_bar: app.ui.status_bar,
@@ -316,6 +319,9 @@ impl Snapshot {
         }
         if app.prefs.language != self.language {
             app.set_language(self.language.clone());
+        }
+        if app.ui.workspace_mode != self.workspace_mode {
+            app.set_workspace_mode(self.workspace_mode);
         }
         let edited = std::mem::take(&mut app.settings_edited);
         if let Some(base) = edited.history_dock {
@@ -375,6 +381,7 @@ impl Host for ModelApp {
             && self.settings_edited.browser_eye_left.is_none_or(|base| now.browser_eye_left == base)
             && self.settings_edited.status_bar.is_none_or(|base| now.status_bar == base)
             && self.settings_edited.appearance.matches(&now.appearance)
+            && now.workspace_mode == snapshot.workspace_mode
             && now.usage_sharing == snapshot.usage_sharing
             && now.usage_automation == snapshot.usage_automation
             && now.update_check == snapshot.update_check
@@ -751,6 +758,16 @@ fn general(ui: &mut egui::Ui, app: &mut ModelApp) {
                 let _ = app.reset_panel_layout();
             }
         });
+        kit::settings_section(ui, "workspace", tr("settings.workspace"), |ui| {
+            let options: Vec<&str> = WorkspaceMode::ALL.iter().map(|m| m.label()).collect();
+            let mut selected = WorkspaceMode::ALL.iter().position(|m| *m == app.ui.workspace_mode).unwrap_or(0);
+            let label = tr("settings.workspace_mode");
+            let changed = kit::row(ui, label, |ui| kit::settings_segments(ui, label, &mut selected, &options));
+            if changed && let Some(mode) = WorkspaceMode::ALL.get(selected) {
+                app.set_workspace_mode(*mode);
+            }
+            note(ui, "settings.workspace_mode_hint");
+        });
     });
 }
 
@@ -761,6 +778,9 @@ fn general_defaults(app: &mut ModelApp) {
     }
     if app.prefs.language != d.language {
         app.set_language(d.language);
+    }
+    if app.ui.workspace_mode != WorkspaceMode::default() {
+        app.set_workspace_mode(WorkspaceMode::default());
     }
     if app.ui.history_dock != d.history_dock {
         record_history_dock_baseline(app);
@@ -887,7 +907,7 @@ fn appearance_defaults(app: &mut ModelApp) {
 /// FieldCraft's side of the kit's Appearance page. The settings are kept in its preferences
 /// ([`Prefs::appearance`]) once no pointer is held, and take effect at the next frame
 /// ([`crate::theme::apply_appearance`]):
-/// FieldCraft's teal Light and Dark, SolidCraft's built-in theme files from its look,
+/// FieldCraft's Light and Dark, SolidCraft's built-in theme files from its look,
 /// colour vision and the interface scale. It keeps no theme files of its own (no Import, Export or
 /// Remove: `theme_files_offered` stays false), edits no theme options (`has_theme_options` stays
 /// false) and has no font chooser (`ui_font` is not offered).

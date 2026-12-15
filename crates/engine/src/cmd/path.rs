@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn actual_cantilever_top_fibre_tracks_euler_bernoulli_and_exact_nodes() {
         let mut s = Session::default();
-        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         s.execute("solve.static", &json!({"step":"Load"})).unwrap();
         let reply = s.execute("results.path", &json!({"step":"Load","field":"stress_xx","points":[[20,5,20],[80,5,20]],"samples":101})).unwrap();
         for (point, value) in reply["xyz"].as_array().unwrap().iter().zip(reply["values"].as_array().unwrap()) {

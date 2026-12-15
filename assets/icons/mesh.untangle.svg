@@ -1,9 +1,19 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>mesh.untangle</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 4 L11 11 L11 4 L3 11 Z" fill="none" stroke="#dde2ea" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M8 14 L12 18 M8.93 17.1 L12 18 L11.1 14.93" fill="none" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M13 12 L21 12 L21 20 L13 20 Z" fill="#2d4e70" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M5.805 16.982 L23.805 16.982 L5.805 46.982 L23.805 46.982 Z" fill="#b9ddf8" opacity="0.6"/>
+      <path d="M5.805 16.982 L23.805 16.982 L5.805 46.982 L23.805 46.982 Z" fill="none" stroke="#6f879c" stroke-width="2.2" stroke-dasharray="3 3"/>
+      <circle cx="5.805" cy="16.982" r="2.8" fill="#b8c3cf" stroke="#34465b" stroke-width="1.6"/>
+      <circle cx="23.805" cy="16.982" r="2.8" fill="#b8c3cf" stroke="#34465b" stroke-width="1.6"/>
+      <circle cx="5.805" cy="46.982" r="2.8" fill="#b8c3cf" stroke="#34465b" stroke-width="1.6"/>
+      <circle cx="23.805" cy="46.982" r="2.8" fill="#b8c3cf" stroke="#34465b" stroke-width="1.6"/>
+      <path d="M26.805 31.982 L32.305 31.982" fill="none" stroke="#236ead" stroke-width="3"/>
+      <path d="M36.805 31.982 L30.805 35.702 L30.805 28.262 Z" fill="#236ead" stroke="#236ead" stroke-width="1.4"/>
+      <path d="M39.805 16.982 L57.805 16.982 L57.805 46.982 L39.805 46.982 Z" fill="#b9ddf8" stroke="#236ead" stroke-width="2.8"/>
+      <path d="M43.005 16.982 C43.005 17.831 42.668 18.645 42.067 19.245 C41.467 19.845 40.653 20.182 39.805 20.182 C38.956 20.182 38.142 19.845 37.542 19.245 C36.942 18.645 36.605 17.831 36.605 16.982 C36.605 15.215 38.037 13.782 39.805 13.782 C41.572 13.782 43.005 15.215 43.005 16.982 Z" fill="#236ead" stroke="#34465b" stroke-width="1.6"/>
+      <path d="M61.005 16.982 C61.005 17.831 60.668 18.645 60.067 19.245 C59.467 19.845 58.653 20.182 57.805 20.182 C56.956 20.182 56.142 19.845 55.542 19.245 C54.942 18.645 54.605 17.831 54.605 16.982 C54.605 15.215 56.037 13.782 57.805 13.782 C59.572 13.782 61.005 15.215 61.005 16.982 Z" fill="#236ead" stroke="#34465b" stroke-width="1.6"/>
+      <path d="M61.005 46.982 C61.005 47.831 60.668 48.645 60.067 49.245 C59.467 49.845 58.653 50.182 57.805 50.182 C56.956 50.182 56.142 49.845 55.542 49.245 C54.942 48.645 54.605 47.831 54.605 46.982 C54.605 46.133 54.942 45.319 55.542 44.719 C56.142 44.119 56.956 43.782 57.805 43.782 C58.653 43.782 59.467 44.119 60.067 44.719 C60.668 45.319 61.005 46.133 61.005 46.982 Z" fill="#236ead" stroke="#34465b" stroke-width="1.6"/>
+      <path d="M43.005 46.982 C43.005 47.831 42.668 48.645 42.067 49.245 C41.467 49.845 40.653 50.182 39.805 50.182 C38.956 50.182 38.142 49.845 37.542 49.245 C36.942 48.645 36.605 47.831 36.605 46.982 C36.605 46.133 36.942 45.319 37.542 44.719 C38.142 44.119 38.956 43.782 39.805 43.782 C40.653 43.782 41.467 44.119 42.067 44.719 C42.668 45.319 43.005 46.133 43.005 46.982 Z" fill="#236ead" stroke="#34465b" stroke-width="1.6"/>
+    </g>
   </g>
 </svg>

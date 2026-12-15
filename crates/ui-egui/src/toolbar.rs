@@ -2,8 +2,9 @@
 //! from the capability catalogue (`fieldcraft_engine::catalogue`), drawn by the kit's ribbon
 //! (`solidcraft_ui_kit::ribbon`) as SolidCraft's is.
 //!
-//! Each panel shows its ready entries as labelled buttons (up to [`MAX_BUTTONS`]; a panel with
-//! none ready shows its first entry, greyed with its milestone) over its label. The label opens
+//! Each panel shows its entries, ready and coming soon (greyed, with their milestone), as labelled
+//! buttons over its label: all of them up to [`MAX_BUTTONS`], else the first [`SHOWN_WITH_MORE`]
+//! and a More button that opens the drop-down. The label opens
 //! the panel's drop-down, which lists every entry of the panel: ready ones with their related
 //! commands (edit, delete…) under them, coming-soon ones greyed with their milestone. When the
 //! window is too narrow the kit's fitting narrows the buttons, hands them to the drop-down,
@@ -25,14 +26,20 @@ use crate::theme::Tokens;
 
 /// The ribbon card's height: the tab row, then the panels with their buttons' labels (the kit's;
 /// SolidCraft's `RIBBON_HEIGHT`).
-pub const CARD_HEIGHT: f32 = TABS_HEIGHT + ribbon::GROUP_HEIGHT + 1.0;
+pub const fn card_height() -> f32 {
+    TABS_HEIGHT + ribbon::GROUP_HEIGHT + 1.0
+}
 /// The band the cards take under the app bar: the kit's shell gap above them, then the cards.
 /// What is below them (the browser card) starts its own gap under them.
-pub const HEIGHT: f32 = kit::SHELL_GAP + CARD_HEIGHT;
+pub const fn height() -> f32 {
+    kit::SHELL_GAP + card_height()
+}
 /// The tab row's height (the kit's).
 const TABS_HEIGHT: f32 = ribbon::TAB_ROW_HEIGHT;
-/// Most buttons a panel shows; the rest are in its drop-down.
-pub const MAX_BUTTONS: usize = 4;
+/// Most entries a panel shows as buttons: the design's longest group, Materials, shows 9.
+pub const MAX_BUTTONS: usize = 9;
+/// Buttons a longer panel shows before its More button.
+pub const SHOWN_WITH_MORE: usize = 8;
 /// The workspace switcher card's width (SolidCraft's `WORKSPACE_WIDTH`).
 const WORKSPACE_WIDTH: f32 = 88.0;
 /// Room a group's label needs beside its text: the drop-down arrow and the group's insets.
@@ -73,22 +80,41 @@ pub enum Fit {
     Menu,
 }
 
-/// The buttons a panel shows: its ready entries (at most [`MAX_BUTTONS`]), or its first entry
-/// when none is ready yet.
+/// The buttons a panel shows: every entry up to [`MAX_BUTTONS`], else its first [`SHOWN_WITH_MORE`]
+/// (the rest are in the drop-down, opened by the More button).
 pub fn buttons(entries: &'static [Capability]) -> Vec<&'static Capability> {
     buttons_of(entries, |_| true)
 }
 
 /// [`buttons`] among the entries `listed` accepts.
 fn buttons_of(entries: &'static [Capability], listed: impl Fn(&str) -> bool) -> Vec<&'static Capability> {
-    let ready: Vec<_> = entries.iter().filter(|c| listed(c.id) && c.command().is_some()).take(MAX_BUTTONS).collect();
-    if ready.is_empty() { entries.iter().find(|c| listed(c.id)).into_iter().collect() } else { ready }
+    let all: Vec<_> = entries.iter().filter(|c| !c.row_only && listed(c.id)).collect();
+    let shown = if all.len() <= MAX_BUTTONS { all.len() } else { SHOWN_WITH_MORE };
+    all.into_iter().take(shown).collect()
 }
 
 /// The key of a panel's drop-down in [`crate::UiState::menu`]: `<tab>/<panel>`.
 pub fn panel_key(tab: Tab, panel: &str) -> String {
     format!("{}/{panel}", tab.id())
 }
+
+/// The empty icon master a coming-soon entry without art draws (no icon, as the design shows it).
+const NO_ICON: &str = "ui.blank";
+
+/// The icon a button draws: the entry's own, or [`NO_ICON`] for a coming-soon entry (its greyed
+/// label and milestone badge say what it will be).
+fn icon_of(c: &Capability) -> &'static str {
+    if c.milestone().is_some() { NO_ICON } else { c.id }
+}
+
+/// The id of panel `key`'s More button, which opens its drop-down.
+fn more_id(key: &str) -> String {
+    format!("{key}{MORE_SUFFIX}")
+}
+
+/// The label of a panel's More button, and what ends its id.
+const MORE_LABEL: &str = "More";
+const MORE_SUFFIX: &str = "#more";
 
 /// The kit's ribbon icon's side (it is centred across the button).
 const ICON_SIDE: f32 = 26.0;
@@ -102,8 +128,8 @@ fn badge_rect(whole: Rect, size: egui::Vec2) -> Rect {
     Rect::from_min_size(pos2(left, whole.top() + k.space_2), size)
 }
 
-/// A milestone badge ("M5") on the button `whole` ([`badge_rect`]).
-fn badge(p: &egui::Painter, t: &Tokens, whole: Rect, m: &str) {
+/// A milestone badge ("M5") on the button `whole` ([`badge_rect`]); returns where it went.
+fn badge(p: &egui::Painter, t: &Tokens, whole: Rect, m: &str) -> Rect {
     let k = solidcraft_theme::Tokens::get();
     let text = p.layout_no_wrap(m.to_string(), FontId::proportional(k.font_badge), t.text_dim);
     let pad = k.space_2;
@@ -111,6 +137,7 @@ fn badge(p: &egui::Painter, t: &Tokens, whole: Rect, m: &str) {
     p.rect_filled(r, k.radius_sm, t.panel_header);
     p.rect_stroke(r, k.radius_sm, k.primary_border(t.border), egui::StrokeKind::Inside);
     p.galley(r.min + vec2(pad, 0.0), text, t.text_dim);
+    r
 }
 
 /// Widest a button grows to show its label whole: twice the kit's widest.
@@ -144,7 +171,7 @@ fn state(app: &ModelApp, c: &Capability) -> State {
     let missing = app.unavailable(c.id);
     State {
         enabled: c.command().is_some() && missing.is_none(),
-        running: app.dialog.as_ref().is_some_and(|d| c.command() == Some(d.command)),
+        running: app.dialog.as_ref().is_some_and(|d| d.entry.unwrap_or(d.command) == c.id),
         tip: Unavailable::tip(&c.tooltip(), missing.as_ref()),
     }
 }
@@ -157,7 +184,7 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
     // available space is the window below the application bar, which the viewport fills.
     let host = kit::Container::new(ui.ctx(), kit::Surface::Chrome);
     let available = ui.available_rect_before_wrap();
-    let cards = kit::Cards::new(available, kit::LayoutMode::current(ui.ctx()), CARD_HEIGHT, WORKSPACE_WIDTH);
+    let cards = kit::Cards::new(available, kit::LayoutMode::current(ui.ctx()), card_height(), WORKSPACE_WIDTH);
     // The band the cards take, from the application bar down to the cards' bottom.
     let band = Rect::from_min_max(available.min, pos2(available.right(), cards.ribbon.bottom()));
     let frame = host.frame(ui.ctx(), t.toolbar, kit::frame::Side::Left);
@@ -221,19 +248,25 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
         let panels: Vec<&'static [Capability]> = catalogue::panels(tab).filter(|p| p.iter().any(|c| app.listed(c.id))).collect();
         let shown: Vec<Vec<&'static Capability>> = panels.iter().map(|p| buttons_of(p, |id| app.listed(id))).collect();
         let keys: Vec<String> = panels.iter().map(|p| panel_key(tab, p.first().map_or("", |c| c.panel))).collect();
+        let more_ids: Vec<String> = keys.iter().map(|k| more_id(k)).collect();
         let states: Vec<Vec<State>> = panels.iter().map(|p| p.iter().map(|c| state(app, c)).collect()).collect();
         let painter = ui.painter().clone();
         let groups = panels
             .iter()
             .zip(&shown)
             .zip(keys.iter().zip(&states))
-            .map(|((entries, shown), (key, states))| {
+            .zip(&more_ids)
+            .map(|(((entries, shown), (key, states)), more_id)| {
                 let panel = entries.first().map_or("", |c| c.panel);
                 let of = |c: &Capability| entries.iter().position(|e| e.id == c.id).and_then(|i| states.get(i));
                 // A group is as wide as its buttons; its label (and its arrow) must fit under them,
                 // so a short group's buttons widen to its label ("Boundary Conditions" over one
                 // button would run into the next group's label).
-                let widths: Vec<f32> = shown.iter().map(|c| button_width(&painter, c.label)).collect();
+                let has_more = shown.len() < entries.iter().filter(|c| !c.row_only && app.listed(c.id)).count();
+                let mut widths: Vec<f32> = shown.iter().map(|c| button_width(&painter, c.button_label())).collect();
+                if has_more {
+                    widths.push(button_width(&painter, MORE_LABEL));
+                }
                 let k = solidcraft_theme::Tokens::get();
                 let label = painter.layout_no_wrap(panel.to_string(), kit::type_face::semibold(k.font_caption), k.text_dim).size().x;
                 let need = label + LABEL_ROOM;
@@ -250,9 +283,9 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
                         .map(|(c, width)| ribbon::Button {
                             id: c.id,
                             run: c.id,
-                            label: c.label,
+                            label: c.button_label(),
                             name: c.label,
-                            icon: c.id,
+                            icon: icon_of(c),
                             size: ribbon::ButtonSize { width: width + extra, min_width: ribbon::BUTTON_MIN_WIDTH + extra },
                             enabled: of(c).is_some_and(|s| s.enabled),
                             planned: false,
@@ -262,6 +295,24 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
                             app_paints: false,
                             covers: &[],
                         })
+                        .chain(has_more.then(|| ribbon::Button {
+                            id: more_id,
+                            run: more_id,
+                            label: MORE_LABEL,
+                            name: MORE_LABEL,
+                            icon: NO_ICON,
+                            size: ribbon::ButtonSize {
+                                width: widths.last().copied().unwrap_or_default() + extra,
+                                min_width: ribbon::BUTTON_MIN_WIDTH + extra,
+                            },
+                            enabled: true,
+                            planned: false,
+                            pressed: false,
+                            exit: false,
+                            split: None,
+                            app_paints: false,
+                            covers: &[],
+                        }))
                         .collect(),
                     cells: Vec::new(),
                     commands: entries.iter().map(|c| c.id).filter(|id| app.listed(id)).collect(),
@@ -321,9 +372,15 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
         for action in &out.actions {
             match action {
                 // A disabled button's click starts nothing: its tooltip already says why.
-                ribbon::Action::Run { id, .. } => {
-                    start = panels.iter().flat_map(|p| p.iter()).find(|c| c.id == id && state(app, c).enabled).map(|c| c.id)
-                }
+                ribbon::Action::Run { id, .. } => match more_ids.iter().position(|m| m == id) {
+                    Some(group) => {
+                        if let Some(key) = keys.get(group) {
+                            app.toggle_menu(key);
+                            opened = Some(group);
+                        }
+                    }
+                    None => start = panels.iter().flat_map(|p| p.iter()).find(|c| c.id == id && state(app, c).enabled).map(|c| c.id),
+                },
                 ribbon::Action::Section { group } | ribbon::Action::Open { group } => {
                     if let Some(key) = keys.get(*group) {
                         app.toggle_menu(key);
@@ -374,9 +431,8 @@ fn search_field(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, key: &str) {
 /// FieldCraft's ([`Workspace::about`] and its tabs, `crate::theme`'s catalogue).
 pub fn workspace_ids(w: Workspace) -> (&'static str, &'static str) {
     match w {
-        Workspace::Prepare => ("workspace.prepare.about", "workspace.prepare.tabs"),
+        Workspace::Mesh => ("workspace.mesh.about", "workspace.mesh.tabs"),
         Workspace::Model => ("workspace.model.about", "workspace.model.tabs"),
-        Workspace::Analysis => ("workspace.analysis.about", "workspace.analysis.tabs"),
         Workspace::Results => ("workspace.results.about", "workspace.results.tabs"),
     }
 }
@@ -491,7 +547,7 @@ fn rows(app: &ModelApp, entries: &'static [Capability]) -> Vec<Row> {
                 icon: "",
                 note: String::new(),
                 enabled: missing.is_none(),
-                tip: Unavailable::tip(id, missing.as_ref()),
+                tip: Unavailable::tip(crate::command_label(id), missing.as_ref()),
                 entry: false,
             });
         }
@@ -597,17 +653,57 @@ mod tests {
     }
 
     #[test]
-    fn panels_show_their_ready_entries_or_their_first_one() {
+    fn panels_show_every_entry_up_to_the_longest_group_then_the_first_few() {
         for tab in Tab::ALL {
             for p in catalogue::panels(tab) {
                 let b = buttons(p);
-                assert!(!b.is_empty() && b.len() <= MAX_BUTTONS, "{tab:?}");
-                if p.iter().any(|c| c.command().is_some()) {
-                    assert!(b.iter().all(|c| c.command().is_some()));
-                }
+                let on_buttons: Vec<&Capability> = p.iter().filter(|c| !c.row_only).collect();
+                let want = if on_buttons.len() <= MAX_BUTTONS { on_buttons.len() } else { SHOWN_WITH_MORE };
+                assert_eq!(b.len(), want, "{tab:?} {}", p[0].panel);
+                assert!(b.iter().zip(&on_buttons).all(|(c, e)| c.id == e.id), "catalogue order");
             }
         }
         assert_eq!(panel_key(Tab::Loads, "Loads"), "loads/Loads");
+    }
+
+    /// A coming-soon entry draws the empty master, whether it has art or not; a ready one its own icon.
+    #[test]
+    fn a_planned_entry_draws_no_icon() {
+        for planned in ["results.vectors", "mesh.size.adapt"] {
+            let c = catalogue::find(planned).unwrap();
+            assert!(c.milestone().is_some(), "{planned} is planned");
+            assert_eq!(icon_of(c), NO_ICON, "{planned}");
+        }
+        assert!(!crate::icons::SET.resolve(NO_ICON).placeholder, "the empty master exists");
+        let ready = catalogue::find("mesh.size.growth").unwrap();
+        assert_eq!(icon_of(ready), ready.id);
+    }
+
+    /// The Icons workspace's ribbon names its buttons, ready and planned alike.
+    #[test]
+    fn the_icons_ribbon_names_its_buttons() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.ui.workspace_mode = crate::shell::WorkspaceMode::Icons;
+        app.ui.select_tab(Tab::Materials);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            texts = crate::components::test_support::texts(&crate::components::test_support::frame(&ctx, 1600.0, vec![], |ui| toolbar(&mut app, ui)));
+        }
+        let label = |id: &str| catalogue::find(id).map_or("", |c| c.button_label());
+        assert!(texts.iter().any(|t| t == label("model.material.eos")), "{texts:?}");
+        assert!(texts.iter().any(|t| t == label("model.material.plasticity")), "ready buttons are named too: {texts:?}");
+    }
+
+    /// The Run group shows Solve and Check; the planned solvers are rows of its drop-down only.
+    #[test]
+    fn the_run_group_is_solve_and_check() {
+        let run = catalogue::panels(Tab::Steps).find(|p| p.first().is_some_and(|c| c.panel == "Run")).unwrap_or_default();
+        assert_eq!(buttons(run).iter().map(|c| c.id).collect::<Vec<_>>(), ["solve.run", "model.check"]);
+        let app = ModelApp::new(fieldcraft_engine::Session::default());
+        let rows: Vec<&str> = rows(&app, run).iter().filter(|r| r.entry).map(|r| r.id).collect();
+        assert!(rows.contains(&"solve.blast") && rows.contains(&"solve.fsi"), "{rows:?}");
     }
 
     /// Every ribbon label shows whole on its button while the toolbar has room (A3-2).
@@ -619,8 +715,8 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
             for c in catalogue::CATALOGUE.iter() {
-                if !label_whole(painter, c.label, button_width(painter, c.label)) {
-                    cut.push(c.label);
+                if !label_whole(painter, c.button_label(), button_width(painter, c.button_label())) {
+                    cut.push(c.button_label());
                 }
             }
             assert!(!label_whole(painter, "Fluid Measurements", ribbon::BUTTON_MAX_WIDTH), "the kit's widest cuts it");
@@ -635,7 +731,7 @@ mod tests {
     fn a_drop_down_is_the_kits_menu_under_its_panel_label() {
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
         app.ui.select_tab(Tab::Mesh);
-        let key = panel_key(Tab::Mesh, "Tet");
+        let key = panel_key(Tab::Mesh, "Volume");
         app.ui.menu = Some(key.clone());
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, true);
@@ -648,10 +744,10 @@ mod tests {
         run(&mut app, Vec::new());
         run(&mut app, Vec::new());
         let menu = app.layout.get("toolbar_dropdown").copied().unwrap_or_else(|| panic!("drop-down not drawn"));
-        let label = app.panel_rects.iter().find(|(k, _)| *k == key).map(|(_, r)| *r).unwrap_or_else(|| panic!("no Tet label"));
+        let label = app.panel_rects.iter().find(|(k, _)| *k == key).map(|(_, r)| *r).unwrap_or_else(|| panic!("no Volume label"));
         // Within the pixel the area is rounded to.
         assert!((menu.left_top() - label.left_bottom()).length() < 0.5, "menu {menu:?}, label {label:?}");
-        let entries = catalogue::panels(Tab::Mesh).find(|p| p.first().is_some_and(|c| c.panel == "Tet")).unwrap_or_default();
+        let entries = catalogue::panels(Tab::Mesh).find(|p| p.first().is_some_and(|c| c.panel == "Volume")).unwrap_or_default();
         let rows = rows(&app, entries);
         for c in entries.iter() {
             let row = app.toolbar_rects.iter().rev().find(|(id, _, f)| *id == c.id && *f == Fit::Menu).map(|(_, r, _)| *r);
@@ -689,10 +785,10 @@ mod tests {
         let (band, ws, card) = (at("ribbon"), at("workspace_switcher"), at("ribbon:card"));
         let gap = kit::SHELL_GAP;
         let near = |a: f32, b: f32| (a - b).abs() < 0.5;
-        assert!(near(band.top(), 0.0) && near(band.height(), HEIGHT) && near(band.bottom(), card.bottom()), "{band:?} {card:?}");
+        assert!(near(band.top(), 0.0) && near(band.height(), height()) && near(band.bottom(), card.bottom()), "{band:?} {card:?}");
         assert!(near(ws.left(), gap) && near(ws.top(), gap) && near(ws.width(), WORKSPACE_WIDTH), "{ws:?}");
         assert!(near(card.left(), ws.right() + gap) && near(card.top(), gap) && near(card.right(), screen.right() - gap), "{card:?}");
-        assert!(near(card.height(), CARD_HEIGHT) && near(ws.bottom(), card.bottom()), "{ws:?} {card:?}");
+        assert!(near(card.height(), card_height()) && near(ws.bottom(), card.bottom()), "{ws:?} {card:?}");
         assert_eq!(app.shell.cards, vec![ws, card], "the viewport keeps its overlays clear of both cards");
         // The command search ends the tab row, inside the ribbon card, as SolidCraft's.
         let search = at("ribbon:search");

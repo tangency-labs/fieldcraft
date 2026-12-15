@@ -12,6 +12,7 @@ pub mod cdt;
 pub mod delaunay;
 pub mod hex;
 pub mod join;
+pub mod matching;
 pub mod message;
 pub mod mirror;
 pub mod nodes;
@@ -128,6 +129,15 @@ impl Error {
     /// Whether a limit was reached.
     pub fn is_limit(&self) -> bool {
         self.kind() == Some(Kind::Limit)
+    }
+
+    /// The error with the faces its message names called by their names
+    /// ([`message::Message::with_faces`]).
+    pub fn with_faces(self, names: &[String]) -> Self {
+        match self {
+            Error::Measured(k, m) => Error::Measured(k, m.with_faces(names)),
+            e => e,
+        }
     }
 
     /// The error with every number its message names shown in `units` (a surface's defects

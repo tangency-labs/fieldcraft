@@ -1,6 +1,6 @@
 //! Shared Craft-family panel host (`solidcraft_ui_kit::panel_runtime`).
 //!
-//! Owns the 4-panel registry (`browser`, `history`, `results`, `inspector`), `PanelRuntime`,
+//! Owns the 4-panel registry (`browser`, `history`, `inspector`, `study`), `PanelRuntime`,
 //! `WorkspacePanelHost`, `FieldCraftLayoutStore` persistence, read-through `UiState` sync,
 //! `HistoryDock::Top` strip fallback, and `browser_float` translucency scoping.
 
@@ -16,8 +16,8 @@ use std::rc::Rc;
 use egui::{Rect, pos2, vec2};
 use serde_json::{Value, json};
 use solidcraft_panel_layout::{
-    Column, ColumnId, Direction, DocumentId, EdgeRule, HeaderActionSpec, HostCapabilities, HostId, InstanceId, Layout, LayoutAction, LayoutService,
-    LogicalRect, MAX_LOGICAL, MAX_SECTIONS, Mutation, PanelFeatures, PanelInstance, PanelKind, PanelRegistry, PanelResult, PanelSpec, PanelSurface,
+    Column, ColumnId, Direction, DocumentId, EdgeRule, HostCapabilities, HostId, InstanceId, Layout, LayoutAction, LayoutService, LogicalRect,
+    MAX_LOGICAL, MAX_SECTIONS, Mutation, PanelFeatures, PanelInstance, PanelKind, PanelRegistry, PanelResult, PanelSpec, PanelSurface,
     PlacementMemory, Point, Rule, Section, SectionId, SectionLocation, SideHeightPolicy, Size, ViewportId, WorkspaceId, Zone, column_bounds, error,
     normalize_column_widths, tab_bounds, validate,
 };
@@ -39,29 +39,38 @@ use crate::shell::HistoryDock;
 pub const WORKSPACE_ID: &str = "fieldcraft.main";
 pub const PANEL_BROWSER: &str = "browser";
 pub const PANEL_HISTORY: &str = "history";
-pub const PANEL_RESULTS: &str = "results";
 pub const PANEL_INSPECTOR: &str = "inspector";
-pub const ALL_PANEL_IDS: [&str; 4] = [PANEL_BROWSER, PANEL_HISTORY, PANEL_RESULTS, PANEL_INSPECTOR];
+pub const PANEL_STUDY: &str = "study";
+pub const ALL_PANEL_IDS: [&str; 4] = [PANEL_BROWSER, PANEL_HISTORY, PANEL_INSPECTOR, PANEL_STUDY];
 
 pub const KIND_BROWSER: &str = "fieldcraft.browser";
 pub const KIND_HISTORY: &str = "fieldcraft.history";
-pub const KIND_RESULTS: &str = "fieldcraft.results";
 pub const KIND_INSPECTOR: &str = "fieldcraft.inspector";
+pub const KIND_STUDY: &str = "fieldcraft.study";
 
 pub const MIN_PANEL_SIZE: f32 = 180.0;
+
+/// The shortest a content-sized card gets: its header alone (the kit's panel header height).
+fn header_height() -> f32 {
+    kit::panel_runtime::HostMetrics::default().header_height
+}
 pub const DEFAULT_BROWSER_HEIGHT: f32 = 520.0;
 pub const DEFAULT_HISTORY_WIDTH: f32 = 640.0;
-pub const DEFAULT_RESULTS_HEIGHT: f32 = 420.0;
+pub const DEFAULT_STUDY_HEIGHT: f32 = 420.0;
 pub const DEFAULT_INSPECTOR_HEIGHT: f32 = 360.0;
-pub const RIGHT_INSPECTOR_WEIGHT: f32 = 0.45;
-pub const RIGHT_RESULTS_WEIGHT: f32 = 0.55;
+/// The picked item's card takes the larger share while it is shown above Study; Study alone is as
+/// tall as its content.
+pub const RIGHT_INSPECTOR_WEIGHT: f32 = 0.6;
+pub const RIGHT_STUDY_WEIGHT: f32 = 1.0 - RIGHT_INSPECTOR_WEIGHT;
+/// The right column's id: Study's card at its top, the picked item's card above it.
+pub const STUDY_COLUMN: &str = "col-study";
 
 pub(crate) fn panel_kind(id: &str) -> &'static str {
     match id {
         PANEL_BROWSER => KIND_BROWSER,
         PANEL_HISTORY => KIND_HISTORY,
-        PANEL_RESULTS => KIND_RESULTS,
         PANEL_INSPECTOR => KIND_INSPECTOR,
+        PANEL_STUDY => KIND_STUDY,
         _ => "",
     }
 }
@@ -92,13 +101,14 @@ pub(crate) fn build_registry() -> PanelResult<PanelRegistry> {
         icon: "list".into(),
         allowed_zones: side_zones.clone(),
         default_zone: Zone::Left,
-        min_size: Size { width: crate::browser::MIN_WIDTH, height: MIN_PANEL_SIZE },
+        min_size: Size { width: crate::browser::MIN_WIDTH, height: header_height() },
         default_size: Size { width: crate::browser::WIDTH, height: DEFAULT_BROWSER_HEIGHT },
         max_size: Size { width: MAX_LOGICAL, height: MAX_LOGICAL },
         edge_rule: EdgeRule::None,
         surface: PanelSurface::Translucent,
         features: PanelFeatures { collapsible: true, closable: true, hot_closable: false, popout: true, tabbable: true, ..Default::default() },
-        side_height_policy: SideHeightPolicy::Fill,
+        // As tall as its rows; the view runs under the rest of the column.
+        side_height_policy: SideHeightPolicy::Content,
         fixed_bottom_height: None,
         bottom_always_open: false,
         header_actions: Vec::new(),
@@ -106,36 +116,28 @@ pub(crate) fn build_registry() -> PanelResult<PanelRegistry> {
     })?;
     registry.set_side_widths(&browser_kind, vec![(crate::browser::MIN_WIDTH, crate::browser::MAX_WIDTH)])?;
 
-    let history_actions = [
-        ("first", "ui.history_first", "timeline_first"),
-        ("back", "ui.history_back", "timeline_back"),
-        ("forward", "ui.history_forward", "timeline_forward"),
-        ("last", "ui.history_last", "timeline_last"),
-    ]
-    .into_iter()
-    .map(|(id, label_key, icon)| {
-        Ok(HeaderActionSpec { id: solidcraft_panel_layout::ControlId::new(id)?, label_key: label_key.into(), icon: icon.into() })
-    })
-    .collect::<PanelResult<Vec<_>>>()?;
-
     registry.register(PanelSpec {
         kind: PanelKind::new(KIND_HISTORY)?,
         title_key: "panel.history".into(),
         icon: "ui.views".into(),
         allowed_zones: history_zones,
         default_zone: Zone::Bottom,
-        min_size: Size { width: 240.0, height: crate::timeline::HEIGHT },
-        default_size: Size { width: DEFAULT_HISTORY_WIDTH, height: crate::timeline::HEIGHT },
+        min_size: Size { width: 240.0, height: crate::dock::LANE },
+        default_size: Size { width: DEFAULT_HISTORY_WIDTH, height: crate::dock::LANE },
         max_size: Size { width: MAX_LOGICAL, height: MAX_LOGICAL },
         edge_rule: EdgeRule::None,
         surface: PanelSurface::Opaque,
         features: PanelFeatures { collapsible: true, closable: true, hot_closable: false, popout: true, tabbable: false, ..Default::default() },
         side_height_policy: SideHeightPolicy::Content,
-        fixed_bottom_height: Some(crate::timeline::HEIGHT),
-        bottom_always_open: false,
-        header_actions: history_actions,
+        fixed_bottom_height: None,
+        // The dock's own pill and chevron raise and lower it between its two heights.
+        bottom_always_open: true,
+        // The History lane carries its controls.
+        header_actions: Vec::new(),
         text_heavy: false,
     })?;
+    let lanes = [crate::dock::height(false), crate::dock::height(true)];
+    registry.set_bottom_heights(&PanelKind::new(KIND_HISTORY)?, lanes.map(|h| (h, h)).to_vec())?;
 
     registry.register(PanelSpec {
         kind: PanelKind::new(KIND_INSPECTOR)?,
@@ -143,13 +145,14 @@ pub(crate) fn build_registry() -> PanelResult<PanelRegistry> {
         icon: "list".into(),
         allowed_zones: side_zones.clone(),
         default_zone: Zone::Right,
-        min_size: Size { width: MIN_PANEL_SIZE, height: MIN_PANEL_SIZE },
+        min_size: Size { width: MIN_PANEL_SIZE, height: header_height() },
         default_size: Size { width: crate::context::WIDTH, height: DEFAULT_INSPECTOR_HEIGHT },
         max_size: Size { width: MAX_LOGICAL, height: MAX_LOGICAL },
         edge_rule: EdgeRule::None,
         surface: PanelSurface::Opaque,
         features: PanelFeatures { collapsible: true, closable: true, hot_closable: true, popout: true, tabbable: true, ..Default::default() },
-        side_height_policy: SideHeightPolicy::Fill,
+        // As tall as one item's content (`content::Measured`), as the browser and Study are.
+        side_height_policy: SideHeightPolicy::Content,
         fixed_bottom_height: None,
         bottom_always_open: false,
         header_actions: Vec::new(),
@@ -157,18 +160,20 @@ pub(crate) fn build_registry() -> PanelResult<PanelRegistry> {
     })?;
 
     registry.register(PanelSpec {
-        kind: PanelKind::new(KIND_RESULTS)?,
-        title_key: "panel.results".into(),
-        icon: "results.deformed".into(),
+        kind: PanelKind::new(KIND_STUDY)?,
+        title_key: "panel.study".into(),
+        icon: "model.activity".into(),
         allowed_zones: side_zones,
         default_zone: Zone::Right,
-        min_size: Size { width: MIN_PANEL_SIZE, height: MIN_PANEL_SIZE },
-        default_size: Size { width: crate::context::WIDTH, height: DEFAULT_RESULTS_HEIGHT },
+        min_size: Size { width: MIN_PANEL_SIZE, height: header_height() },
+        default_size: Size { width: crate::study::WIDTH, height: DEFAULT_STUDY_HEIGHT },
         max_size: Size { width: MAX_LOGICAL, height: MAX_LOGICAL },
         edge_rule: EdgeRule::None,
         surface: PanelSurface::Opaque,
-        features: PanelFeatures { collapsible: true, closable: true, hot_closable: true, popout: true, tabbable: true, ..Default::default() },
-        side_height_policy: SideHeightPolicy::Fill,
+        // Study always shows: it holds the results, the activity, the checks and the history.
+        features: PanelFeatures { collapsible: true, closable: false, hot_closable: false, popout: true, tabbable: true, ..Default::default() },
+        // A card at the top right as tall as what it shows, folding to its header.
+        side_height_policy: SideHeightPolicy::Content,
         fixed_bottom_height: None,
         bottom_always_open: false,
         header_actions: Vec::new(),
@@ -185,9 +190,9 @@ pub(crate) fn seeded_default_layout(registry: &PanelRegistry, prefs: &Prefs) -> 
     let mut layout = Layout::empty(workspace);
 
     let left_col = ColumnId::new("col-left")?;
-    let right_col = ColumnId::new("col-right")?;
+    let right_col = ColumnId::new(STUDY_COLUMN)?;
     let browser_w = crate::browser::width(prefs.browser_width);
-    let right_w = crate::context::WIDTH;
+    let right_w = crate::study::WIDTH;
 
     layout.columns.push(Column { id: left_col.clone(), zone: Zone::Left, width: browser_w });
     layout.columns.push(Column { id: right_col.clone(), zone: Zone::Right, width: right_w });
@@ -222,20 +227,20 @@ pub(crate) fn seeded_default_layout(registry: &PanelRegistry, prefs: &Prefs) -> 
             weight: RIGHT_INSPECTOR_WEIGHT,
         },
         Entry {
-            id: PANEL_RESULTS,
-            section: "sec-results",
+            id: PANEL_STUDY,
+            section: "sec-study",
             zone: Zone::Right,
             column: Some(right_col),
-            size: Size { width: right_w, height: DEFAULT_RESULTS_HEIGHT },
+            size: Size { width: right_w, height: DEFAULT_STUDY_HEIGHT },
             collapsed: false,
-            weight: RIGHT_RESULTS_WEIGHT,
+            weight: RIGHT_STUDY_WEIGHT,
         },
         Entry {
             id: PANEL_HISTORY,
             section: "sec-history",
             zone: Zone::Bottom,
             column: None,
-            size: Size { width: DEFAULT_HISTORY_WIDTH, height: crate::timeline::HEIGHT },
+            size: Size { width: DEFAULT_HISTORY_WIDTH, height: crate::dock::LANE },
             collapsed: false,
             weight: 1.0,
         },
@@ -316,6 +321,9 @@ pub(crate) struct PanelHost {
     history_dock: HistoryDock,
     pending_browser_width: Option<f32>,
     pending_browser_collapsed: Option<bool>,
+    /// What the Browser's, the Inspector's and Study's cards were last sized for (`fit_shared`):
+    /// the content drawn, and whether the card shared its column.
+    fitted: [Option<(Option<content::Extent>, bool)>; 3],
     surface_alpha: kit::blur::State,
     omitted_native: BTreeSet<String>,
 }
@@ -414,9 +422,10 @@ impl PanelHost {
         };
         let shared = Rc::new(RefCell::new(PanelSharedState {
             history_available: true,
-            results_available: false,
             inspector_available: false,
+            browser_gives_way: false,
             inspector_heading: None,
+            extents: Default::default(),
             commands: Default::default(),
         }));
         let mut local = FieldCraftLocal::default();
@@ -435,8 +444,11 @@ impl PanelHost {
         options.geometry.default_opaque = false;
         options.metrics.footer_height = 0.0;
         options.metrics.gap = kit::SHELL_GAP;
+        // A one-row card's title is the dock's grip alone: its lanes carry their own headings.
+        options.metrics.inline_title_width = crate::dock::grip_width();
         let mut host = WorkspacePanelHost::new(options)?;
         host.set_header_content(InstanceId::new(PANEL_BROWSER)?, Some(80.0));
+        host.set_header_content(InstanceId::new(PANEL_STUDY)?, Some(crate::study::HEADER_MIN_WIDTH));
         host.note_native_capabilities(native.capabilities());
 
         let mut this = Self {
@@ -453,6 +465,7 @@ impl PanelHost {
             history_dock,
             pending_browser_width: None,
             pending_browser_collapsed: None,
+            fitted: [None; 3],
             surface_alpha: kit::blur::State::default(),
             omitted_native: BTreeSet::new(),
         };
@@ -469,6 +482,16 @@ impl PanelHost {
 
     pub(crate) fn is_open(&self, id: &str) -> bool {
         InstanceId::new(id).ok().is_some_and(|inst| self.runtime.layout().layout().instance(&inst).is_ok_and(|p| p.requested_open))
+    }
+
+    /// Whether the browser leaves its column to an open form this frame: it does while docked in
+    /// `Zone::Left`, where the form stands ([`crate::context::takes_left_column`]). Unavailable,
+    /// it is not presented and stays open for when the form closes.
+    fn browser_gives_way(&self, app: &ModelApp) -> bool {
+        crate::context::takes_left_column(app)
+            && InstanceId::new(PANEL_BROWSER)
+                .ok()
+                .is_some_and(|inst| self.runtime.layout().layout().containing(&inst).is_ok_and(|s| s.location.zone() == Zone::Left))
     }
 
     fn history_in_bottom_zone(&self) -> bool {
@@ -539,18 +562,18 @@ impl PanelHost {
         let show_tree = app.ui.show_tree;
         let show_timeline = app.ui.show_timeline;
 
-        let results_active = crate::results::panel_active(app);
         let inspector_active = crate::context::inspector_active(app);
         let inspector_heading = crate::context::inspector_heading(app);
+        let browser_gives_way = self.browser_gives_way(app);
 
         // Publish current content availability before calling `ensure_open`, because
         // `PanelRuntime` rejects `Open` for a panel whose current availability is `false`.
         {
             let mut shared = self.shared.borrow_mut();
             shared.history_available = true;
-            shared.results_available = results_active;
             shared.inspector_available = inspector_active;
             shared.inspector_heading = inspector_heading.clone();
+            shared.browser_gives_way = browser_gives_way;
         }
         if let Err(err) = self.reconcile_runtime() {
             log::warn!("panel runtime reconcile failed: {err}");
@@ -564,11 +587,21 @@ impl PanelHost {
         if !self.omitted_native.contains(PANEL_HISTORY) {
             let _ = self.ensure_open(PANEL_HISTORY, show_timeline, true);
         }
-        if !self.omitted_native.contains(PANEL_RESULTS) && results_active && !self.is_open(PANEL_RESULTS) {
-            let _ = self.ensure_open(PANEL_RESULTS, true, false);
+        // The top dock draws its own card; the bottom one is the History section.
+        if self.history_dock == HistoryDock::Bottom
+            && let Err(err) = self.fit_dock(app.ui.history_open)
+        {
+            log::warn!("dock height failed: {err}");
         }
         if !self.omitted_native.contains(PANEL_INSPECTOR) && inspector_active && !self.is_open(PANEL_INSPECTOR) {
             let _ = self.ensure_open(PANEL_INSPECTOR, true, false);
+        }
+        let content_sized =
+            [(PANEL_BROWSER, app.panel_extents.browser), (PANEL_INSPECTOR, app.panel_extents.inspector), (PANEL_STUDY, app.panel_extents.study)];
+        for (slot, (id, drawn)) in content_sized.into_iter().enumerate() {
+            if let Err(err) = self.fit_shared(slot, id, drawn) {
+                log::warn!("{id} height failed: {err}");
+            }
         }
 
         let top_strip =
@@ -576,14 +609,13 @@ impl PanelHost {
         {
             let mut shared = self.shared.borrow_mut();
             shared.history_available = !top_strip && !self.omitted_native.contains(PANEL_HISTORY);
-            shared.results_available = results_active && !self.omitted_native.contains(PANEL_RESULTS);
             shared.inspector_available = inspector_active && !self.omitted_native.contains(PANEL_INSPECTOR);
             shared.inspector_heading = inspector_heading;
         }
 
         let top_rect = if top_strip {
             let cards = app.shell.cards.clone();
-            let rect = crate::timeline::top_strip_rect(render_domain, &cards);
+            let rect = crate::dock::top_rect(render_domain, &cards, app.ui.history_open);
             if let Some(r) = rect {
                 app.shell.record_top_dock(r);
             }
@@ -607,6 +639,12 @@ impl PanelHost {
         self.host.note_egui_context(ui.ctx(), !app.ui.browser_float);
         drop(surface_scope);
 
+        // The browser's and Study's heights follow what they drew last frame.
+        // A browser measured at another model revision is measured again: its rows follow the model.
+        let mut extents = app.panel_extents;
+        let revision = app.session.revision();
+        extents.browser = extents.browser.filter(|e| e.revision == revision);
+        self.shared.borrow_mut().extents = extents;
         if let Err(err) = self.host.capture_metrics(&self.runtime, &FieldCraftModels) {
             log::warn!("panel capture_metrics failed: {err}");
             return false;
@@ -652,7 +690,7 @@ impl PanelHost {
         let top_strip = app.ui.show_timeline && self.history_dock == HistoryDock::Top && self.history_in_bottom_zone();
         if top_strip {
             let cards = app.shell.cards.clone();
-            crate::timeline::top_strip_contents(app, ui, render_domain, &cards);
+            crate::dock::top_contents(app, ui, render_domain, &cards);
         }
 
         {
@@ -701,17 +739,19 @@ impl PanelHost {
                     }
                     PANEL_HISTORY => {
                         app.place("timeline", outer);
+                        app.place("dock", outer);
                         if let Some(title) = section.title {
-                            solidcraft_ui_registry::publish_handle("timeline:grip", to_egui_rect(title).center());
-                        }
-                        for (action_id, rect) in &section.actions {
-                            solidcraft_ui_registry::publish_handle(&format!("timeline:{}", action_id.0), to_egui_rect(*rect).center());
+                            solidcraft_ui_registry::publish_handle(crate::dock::GRIP, to_egui_rect(title).center());
                         }
                     }
-                    PANEL_RESULTS => {
-                        app.place("context:results", outer);
-                        let merged = app.layout.get("context").copied().map_or(outer, |prev| prev.union(outer));
-                        app.place("context", merged);
+                    PANEL_STUDY => {
+                        app.place("study", outer);
+                        // The results controls keep the Results card's region names.
+                        if crate::study::shown_tab(app) == crate::study::Tab::Results {
+                            app.place("context:results", outer);
+                            let merged = app.layout.get("context").copied().map_or(outer, |prev| prev.union(outer));
+                            app.place("context", merged);
+                        }
                     }
                     PANEL_INSPECTOR => {
                         if (section.collapsed || !crate::context::inspector_has_secondary(app))
@@ -817,15 +857,15 @@ impl PanelHost {
     ) -> PanelResult<()> {
         // Keep shared availability/headings current even when Start page is shown.
         let top_strip = app.ui.show_timeline && self.history_dock == HistoryDock::Top && self.history_in_bottom_zone();
-        let results_active = crate::results::panel_active(app);
         let inspector_active = crate::context::inspector_active(app);
         let inspector_heading = crate::context::inspector_heading(app);
+        let browser_gives_way = self.browser_gives_way(app);
         {
             let mut shared = self.shared.borrow_mut();
             shared.history_available = !top_strip;
-            shared.results_available = results_active;
             shared.inspector_available = inspector_active;
             shared.inspector_heading = inspector_heading;
+            shared.browser_gives_way = browser_gives_way;
         }
         let _ = self.reconcile_runtime();
         let mut coordinator = std::mem::take(&mut self.coordinator);
@@ -1041,6 +1081,53 @@ impl PanelHost {
         Ok(())
     }
 
+    /// Size a content-sized card (the Browser, the Inspector's one item, Study) to what it drew (`drawn`) when
+    /// it shares a side column with another open card: the kit sizes a card alone in its column to
+    /// its content, but splits a shared column by the cards' sizes. Alone again, the card's size
+    /// is cleared so the kit sizes it to its content. Done when the content or the sharing
+    /// changes, so a height the user drags stays until then. `slot` keeps what each card was last
+    /// sized for.
+    fn fit_shared(&mut self, slot: usize, id: &str, drawn: Option<content::Extent>) -> PanelResult<()> {
+        let inst = InstanceId::new(id)?;
+        let layout = self.runtime.layout().layout();
+        let Ok(sec) = layout.containing(&inst) else { return Ok(()) };
+        let Some(column) = sec.column.clone().filter(|_| sec.location.zone().side() && !sec.collapsed) else { return Ok(()) };
+        let shared = layout
+            .sections
+            .iter()
+            .filter(|s| s.column.as_ref() == Some(&column) && layout.instance(&s.active).is_ok_and(|p| p.requested_open))
+            .count()
+            > 1;
+        let Some(fitted) = self.fitted.get_mut(slot) else { return Ok(()) };
+        if *fitted == Some((drawn, shared)) {
+            return Ok(());
+        }
+        *fitted = Some((drawn, shared));
+        let section = sec.id.clone();
+        let mutation = match drawn {
+            Some(drawn) if shared => {
+                let inset = solidcraft_theme::Tokens::get().space_2 * 2.0;
+                let height = (header_height() + inset + drawn.height).clamp(header_height(), MAX_LOGICAL);
+                Mutation::SetSize { section, size: Size { width: layout.column(&column)?.width, height } }
+            }
+            _ if !shared && sec.preferred_extent.is_some() => Mutation::ResetSideHeight { section },
+            _ => return Ok(()),
+        };
+        self.apply_mutations(vec![mutation], true)
+    }
+
+    /// Give the bottom-docked History section the dock's height for `open` (one lane or two); its
+    /// width stays the row's.
+    fn fit_dock(&mut self, open: bool) -> PanelResult<()> {
+        let inst = InstanceId::new(PANEL_HISTORY)?;
+        let height = crate::dock::height(open);
+        let Ok(sec) = self.runtime.layout().layout().containing(&inst) else { return Ok(()) };
+        if sec.location.zone() != Zone::Bottom || sec.size.height == height {
+            return Ok(());
+        }
+        self.apply_mutations(vec![Mutation::SetBottomHeight { section: sec.id.clone(), height }], true)
+    }
+
     pub(crate) fn set_history_dock(&mut self, dock: HistoryDock) -> PanelResult<()> {
         self.history_dock = dock;
         let inst = InstanceId::new(PANEL_HISTORY)?;
@@ -1048,7 +1135,7 @@ impl PanelHost {
         if let Ok(sec) = layout.containing(&inst) {
             if sec.location.zone() != Zone::Bottom {
                 let section_id = SectionId::new("sec-history")?;
-                let size = Size { width: DEFAULT_HISTORY_WIDTH, height: crate::timeline::HEIGHT };
+                let size = Size { width: DEFAULT_HISTORY_WIDTH, height: crate::dock::LANE };
                 self.apply_mutations(
                     vec![Mutation::Move {
                         instance: inst,
@@ -1064,7 +1151,7 @@ impl PanelHost {
             }
         } else if layout.instance(&inst).is_ok_and(|i| i.memory.location.zone() != Zone::Bottom) {
             let section_id = SectionId::new("sec-history")?;
-            let size = Size { width: DEFAULT_HISTORY_WIDTH, height: crate::timeline::HEIGHT };
+            let size = Size { width: DEFAULT_HISTORY_WIDTH, height: crate::dock::LANE };
             let mut updated = layout;
             if let Some(entry) = updated.instances.iter_mut().find(|i| i.id == inst) {
                 entry.memory.section = section_id;
@@ -1118,7 +1205,7 @@ impl PanelHost {
         self.store.to_prefs_value(self.runtime.layout().layout(), self.runtime.layout().registry())
     }
 
-    /// Deterministic `ui.inspect.panels` array sorted by `id` (`browser`, `history`, `inspector`, `results`).
+    /// Deterministic `ui.inspect.panels` array sorted by `id` (`browser`, `history`, `inspector`, `study`).
     pub(crate) fn inspect_panels(&self, app: &ModelApp) -> Vec<Value> {
         let layout = self.runtime.layout().layout();
         let frame = self.host.frame();
@@ -1131,9 +1218,7 @@ impl PanelHost {
                 let inst_id = InstanceId::new(id).ok();
                 let requested_open = inst_id.as_ref().is_some_and(|i| layout.instance(i).is_ok_and(|p| p.requested_open));
                 let has_content = match id {
-                    PANEL_BROWSER => true,
-                    PANEL_HISTORY => true,
-                    PANEL_RESULTS => crate::results::panel_active(app),
+                    PANEL_BROWSER | PANEL_HISTORY | PANEL_STUDY => true,
                     PANEL_INSPECTOR => crate::context::inspector_active(app),
                     _ => false,
                 };
@@ -1185,7 +1270,7 @@ impl PanelHost {
                 let active_title = match id {
                     PANEL_BROWSER => tr("panel.browser").to_string(),
                     PANEL_HISTORY => tr("panel.history").to_string(),
-                    PANEL_RESULTS => tr("panel.results").to_string(),
+                    PANEL_STUDY => tr("panel.study").to_string(),
                     PANEL_INSPECTOR => crate::context::inspector_heading(app).map_or_else(|| tr("panel.inspector").to_string(), |(_, t)| t),
                     _ => id.to_string(),
                 };
@@ -1218,7 +1303,7 @@ mod tests {
         assert_eq!(zone_of(PANEL_BROWSER), Zone::Left);
         assert_eq!(zone_of(PANEL_HISTORY), Zone::Bottom);
         assert_eq!(zone_of(PANEL_INSPECTOR), Zone::Right);
-        assert_eq!(zone_of(PANEL_RESULTS), Zone::Right);
+        assert_eq!(zone_of(PANEL_STUDY), Zone::Right);
     }
 
     #[test]
@@ -1243,11 +1328,11 @@ mod tests {
     }
 
     #[test]
-    fn browser_supports_dock_float_resize_and_inspector_results_tab_and_split() {
+    fn browser_supports_dock_float_resize_and_inspector_study_tab_and_split() {
         let mut host = PanelHost::from_prefs(&Prefs::default(), false).unwrap();
         let browser = InstanceId::new(PANEL_BROWSER).unwrap();
         let inspector = InstanceId::new(PANEL_INSPECTOR).unwrap();
-        let results = InstanceId::new(PANEL_RESULTS).unwrap();
+        let study = InstanceId::new(PANEL_STUDY).unwrap();
 
         // Float browser.
         host.apply_mutations(
@@ -1281,13 +1366,12 @@ mod tests {
         .unwrap();
         assert_eq!(host.runtime.layout().layout().containing(&browser).unwrap().location.zone(), Zone::Right);
 
-        // Join inspector and results as tabs in the same section.
-        host.shared.borrow_mut().results_available = true;
+        // Join inspector and study as tabs in the same section.
         host.shared.borrow_mut().inspector_available = true;
         host.reconcile_runtime().unwrap();
-        let results_sec = host.runtime.layout().layout().containing(&results).unwrap().id.clone();
+        let study_sec = host.runtime.layout().layout().containing(&study).unwrap().id.clone();
         host.apply_mutations(
-            vec![Mutation::Move { instance: inspector.clone(), destination: Destination::JoinTab { section: results_sec.clone(), index: 0 } }],
+            vec![Mutation::Move { instance: inspector.clone(), destination: Destination::JoinTab { section: study_sec.clone(), index: 0 } }],
             true,
         )
         .unwrap();
@@ -1341,7 +1425,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_refreshes_results_and_inspector_availability_before_reopening() {
+    fn prepare_refreshes_inspector_availability_before_reopening() {
         let mut app = ModelApp::new(Session::default());
         app.open_sample("cantilever");
         app.wait_loaded();
@@ -1352,26 +1436,22 @@ mod tests {
             out.textures_delta.clear();
         };
 
-        // Initial frame has no results and no inspector item.
+        // Initial frame has no inspector item.
         draw(&mut app);
         app.with_panels(|_, panels| {
-            let _ = panels.set_panel_visible(PANEL_RESULTS, false);
             let _ = panels.set_panel_visible(PANEL_INSPECTOR, false);
         });
-        assert!(!app.panels.as_ref().unwrap().is_open(PANEL_RESULTS));
         assert!(!app.panels.as_ref().unwrap().is_open(PANEL_INSPECTOR));
 
-        // While content is still absent, prepare leaves both closed.
+        // While content is still absent, prepare leaves it closed.
         draw(&mut app);
-        assert!(!app.panels.as_ref().unwrap().is_open(PANEL_RESULTS));
         assert!(!app.panels.as_ref().unwrap().is_open(PANEL_INSPECTOR));
 
-        // Supply results and an inspector selection: prepare reopens both on that same frame.
-        app.run("solve.static", json!({"step": "Load"})).unwrap();
+        // Supply an inspector selection: prepare reopens it on that same frame.
         app.selected_mesh = true;
         draw(&mut app);
-        assert!(app.panels.as_ref().unwrap().is_open(PANEL_RESULTS));
         assert!(app.panels.as_ref().unwrap().is_open(PANEL_INSPECTOR));
+        assert!(app.panels.as_ref().unwrap().is_open(PANEL_STUDY));
     }
 
     #[test]
@@ -1516,7 +1596,7 @@ mod tests {
     }
 
     #[test]
-    fn inspect_panels_reports_only_presented_tab_visible_when_results_and_inspector_share_section() {
+    fn inspect_panels_reports_only_presented_tab_visible_when_study_and_inspector_share_section() {
         let mut app = ModelApp::new(Session::default());
         app.open_sample("cantilever");
         app.wait_loaded();
@@ -1531,14 +1611,14 @@ mod tests {
         };
         draw(&mut app);
 
-        let results = InstanceId::new(PANEL_RESULTS).unwrap();
+        let study = InstanceId::new(PANEL_STUDY).unwrap();
         let inspector = InstanceId::new(PANEL_INSPECTOR).unwrap();
         app.with_panels(|_, panels| {
             let insp_sec = panels.runtime.layout().layout().containing(&inspector).unwrap().id.clone();
             panels
                 .apply_mutations(
                     vec![
-                        Mutation::Move { instance: results.clone(), destination: Destination::JoinTab { section: insp_sec, index: 1 } },
+                        Mutation::Move { instance: study.clone(), destination: Destination::JoinTab { section: insp_sec, index: 1 } },
                         Mutation::Activate { instance: inspector.clone() },
                     ],
                     true,
@@ -1550,7 +1630,7 @@ mod tests {
 
         let panels = app.panels.as_ref().unwrap().inspect_panels(&app);
         let insp_entry = panels.iter().find(|p| p["id"] == "inspector").unwrap();
-        let res_entry = panels.iter().find(|p| p["id"] == "results").unwrap();
+        let res_entry = panels.iter().find(|p| p["id"] == "study").unwrap();
         assert_eq!(insp_entry["visible"], json!(true));
         assert_eq!(insp_entry["has_content"], json!(true));
         assert_eq!(insp_entry["host"], json!("docked"));
@@ -1560,5 +1640,112 @@ mod tests {
         assert_eq!(res_entry["has_content"], json!(true));
         assert_eq!(res_entry["host"], json!("hidden"));
         assert_eq!(res_entry["rect"], Value::Null);
+    }
+
+    /// One frame of the whole window at 1280 × 800.
+    fn window_frame(ctx: &egui::Context, app: &mut ModelApp) {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+        out.textures_delta.clear();
+    }
+
+    /// A fresh window's right column is Study alone (no Results tab); selecting a definition in
+    /// the browser stacks the Inspector card above Study in the same column.
+    #[test]
+    fn the_right_column_is_study() {
+        let mut app = ModelApp::new(Session::default());
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            window_frame(&ctx, &mut app);
+        }
+        assert_eq!(crate::study::tabs(&app), [crate::study::Tab::Activity, crate::study::Tab::Checks, crate::study::Tab::History]);
+        let shown = |app: &ModelApp, id: &str| {
+            let panels = app.panels.as_ref().unwrap().inspect_panels(app);
+            panels.iter().find(|p| p["id"] == id).map(|p| (p["visible"] == json!(true), p["zone"].clone(), p["rect"].clone())).unwrap()
+        };
+        let (study_visible, study_zone, _) = shown(&app, PANEL_STUDY);
+        assert_eq!((study_visible, study_zone), (true, json!("right")));
+        assert!(!shown(&app, PANEL_INSPECTOR).0, "no Inspector card while nothing is picked");
+
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210e9, "poisson": 0.3}})).unwrap();
+        app.select_definition(Some((crate::browser::Def::Material, "Steel".into())));
+        for _ in 0..3 {
+            window_frame(&ctx, &mut app);
+        }
+        let (inspector_visible, inspector_zone, inspector_rect) = shown(&app, PANEL_INSPECTOR);
+        let (_, _, study_rect) = shown(&app, PANEL_STUDY);
+        assert_eq!((inspector_visible, inspector_zone), (true, json!("right")));
+        let (i, s) = (inspector_rect.as_array().unwrap(), study_rect.as_array().unwrap());
+        let f = |v: &Value| v.as_f64().unwrap();
+        assert!((f(&i[0]) - f(&s[0])).abs() < 1.0 && (f(&i[2]) - f(&s[2])).abs() < 1.0, "one column: {i:?} {s:?}");
+        assert!(f(&i[1]) + f(&i[3]) <= f(&s[1]) + 1.0, "the Inspector card above Study: {i:?} {s:?}");
+    }
+
+    /// Study is a card at the top right, [`crate::study::WIDTH`] wide and as tall as what it shows:
+    /// the latest command as its event, the older ones under it in Activity, the ask box at its
+    /// foot; it ends above the column's foot and folds to its header.
+    #[test]
+    fn study_is_a_compact_card_at_the_top_right() {
+        let gap = kit::SHELL_GAP;
+        let mut app = ModelApp::new(Session::default());
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        app.run("model.reference_point.create", json!({"name": "RP1", "xyz": [0, 0, 1]})).unwrap();
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+            out.textures_delta.clear();
+            texts = crate::components::test_support::texts(&out.shapes.iter().map(|c| c.shape.clone()).collect::<Vec<_>>());
+        }
+        let study = app.layout["study"];
+        assert!((study.width() - crate::study::WIDTH).abs() < 0.5, "{study:?}");
+        assert!(study.right() <= 1280.0 && 1280.0 - study.right() < gap + 1.0, "at the right: {study:?}");
+        assert!((study.top() - app.layout["browser"].top()).abs() < 1.0, "at the top: {study:?}");
+        let foot = app.shell.bottom_dock_top.unwrap_or(800.0) - gap;
+        assert!(study.bottom() < foot - gap, "as tall as its content: {study:?} {foot}");
+        let (event, ask) = (app.layout["study:event"], app.layout["study:ask"]);
+        assert!(study.contains_rect(event) && study.contains_rect(ask) && event.bottom() < ask.top(), "{study:?} {event:?} {ask:?}");
+        let labels: Vec<String> = app.feed.newest().take(2).map(|e| e.label.clone()).collect();
+        let [latest, older] = [&labels[0], &labels[1]];
+        assert!(texts.contains(latest) && texts.contains(older), "{latest}, {older} in {texts:?}");
+
+        app.with_panels(|_, panels| panels.set_panel_folded(PANEL_STUDY, true)).expect("panels").expect("fold");
+        for _ in 0..3 {
+            window_frame(&ctx, &mut app);
+        }
+        let folded = app.layout["study"];
+        assert_eq!((folded.top(), folded.width()), (study.top(), study.width()));
+        assert!(folded.bottom() <= event.top(), "folded to its header: {folded:?} {event:?}");
+    }
+
+    /// The solved cantilever shows Study with Results first and active on entering the Results
+    /// workspace through `ui.set`, again after leaving to Model, with its contour controls where
+    /// the Results card's were.
+    #[test]
+    fn results_open_in_study() {
+        use crate::study::{Tab, shown_tab, tabs};
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        app.run("results.deformed", json!({"step": "Load"})).unwrap();
+        let ctx = egui::Context::default();
+        let set = |app: &mut ModelApp, workspace: &str| {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let req = crate::ControlRequest::new("ui.set", json!({"workspace": workspace}), tx);
+            let _ = crate::control::handle(app, &ctx, &req);
+            for _ in 0..3 {
+                window_frame(&ctx, app);
+            }
+        };
+        set(&mut app, "model");
+        app.ui.study_tab = Tab::Activity;
+        set(&mut app, "results");
+        assert_eq!(tabs(&app).first(), Some(&Tab::Results));
+        assert_eq!(shown_tab(&app), Tab::Results);
+        let (study, results) = (app.layout["study"], app.layout["context:results"]);
+        assert_eq!(results, study, "the results controls are Study's");
+        set(&mut app, "model");
+        app.ui.study_tab = Tab::Checks;
+        set(&mut app, "results");
+        assert_eq!(shown_tab(&app), Tab::Results, "coming back to Results selects it again");
     }
 }

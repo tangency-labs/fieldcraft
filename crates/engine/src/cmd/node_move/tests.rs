@@ -262,10 +262,13 @@ fn a_move_of_nothing_records_no_undo_step_and_min_quality_is_adjustable() {
     let scale = |s: &mut Session, q: f64| {
         let r = s.execute("mesh.node.move", &json!({"nodes": [n], "by": [3.0, 0.0, 0.0], "min_quality": q})).unwrap();
         s.execute("edit.undo", &json!({})).unwrap();
-        (r["scale"].as_f64().unwrap(), r["after"]["min_scaled_jacobian"].as_f64().unwrap())
+        (r["scale"].as_f64().unwrap(), r["after"]["min_scaled_jacobian"].as_f64().unwrap(), json!({"before": r["before"], "after": r["after"]}))
     };
-    let (loose, strict) = (scale(&mut s, 0.0), scale(&mut s, 0.5));
-    assert!(strict.0 < loose.0 && strict.1 >= 0.5 - 1e-9, "{loose:?} {strict:?}");
+    // A bound above the least quality the loose move leaves (halfway to 1) must cut it short.
+    let loose = scale(&mut s, 0.0);
+    let bound = 0.5 * (1.0 + loose.1);
+    let strict = scale(&mut s, bound);
+    assert!(strict.0 < loose.0 && strict.1 >= bound - 1e-9, "(scale, least after, qualities) loose {loose:?}, strict at {bound} {strict:?}");
 }
 
 /// The live preview's cap: more followers than it allows are counted, not prepared; the live

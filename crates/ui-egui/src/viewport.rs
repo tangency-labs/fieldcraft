@@ -1,9 +1,10 @@
 //! The 3D viewport: the model drawn on the GPU (or on the CPU without one), camera navigation,
 //! the navigation bar (bottom centre) and the orientation gizmo (top right), as in SolidCraft.
 //!
-//! Navigation ([`crate::navigation`] presets, chosen in the display menu): by default left drag
-//! orbits (or pans or zooms: the navigation bar's modes), right or middle drag (or Shift + left
-//! drag) pans, Ctrl + left drag from empty space orbits. An orbit turns about the model point
+//! Navigation ([`crate::navigation`] presets, chosen in the display menu): by default a left click
+//! picks and a left drag draws a selection box (or orbits, pans or zooms: the navigation bar's
+//! modes), middle drag orbits, right or Shift + middle drag pans, Ctrl + left drag from empty
+//! space orbits. An orbit turns about the model point
 //! under the press (marked while orbiting), or the centre of what is drawn from empty space. The
 //! wheel or a pinch zooms toward the model point under the cursor; a double click or F frames
 //! the model. The gizmo's axis tips turn the view to look along them. The bar and the gizmo
@@ -45,20 +46,27 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     // A resize that cuts off a model that was framed frames it again (a model already partly out
     // of view, zoomed in on purpose, is left as it is).
     let resized = app.viewport.rect.is_some_and(|old| (old.size() - rect.size()).length() > 0.5);
-    if resized && app.framed() {
-        app.viewport.recheck = crate::framing::RECHECK_FRAMES;
-    }
     app.viewport.rect = Some(rect);
     app.place("viewport", rect);
     let t = Tokens::get(app.ui.dark);
-    // The view runs under the cards; its overlays keep to the part clear of them.
+    // The view runs under the cards; its overlays keep to the part clear of them. A card that
+    // takes or gives back room (a form docking in the left column) narrows the part as a resize
+    // does, and a model that was framed is framed again if it is now cut off.
     let content = beside_card(app, rect);
+    let narrowed = app.viewport.content.is_some_and(|old| (old.min - content.min).length() > 0.5 || (old.max - content.max).length() > 0.5);
+    app.viewport.content = Some(content);
+    if (resized || narrowed) && app.framed() {
+        app.viewport.recheck = crate::framing::RECHECK_FRAMES;
+    }
     // The selection bar (an area of its own) is laid out before the overlays are measured, so a
     // model framed this frame keeps clear of it from the first frame on.
     let empty = app.display().bounds.is_empty() && app.busy().is_none();
-    let external = fieldcraft_engine::external_view::visible(&app.session).is_some();
+    let external = app.external_drawn().is_some();
     if !empty && !external && app.chrome_drawn() {
-        selection_bar(app, ui, content);
+        match picking_line(app) {
+            Some(line) => picking_bar(app, ui, rect, content, &line),
+            None => selection_bar(app, ui, rect, content),
+        }
     }
     // A clean capture is framed over the whole viewport: its hidden cards reserve nothing.
     app.viewport.overlays = if app.chrome_drawn() { overlays(app, ui, rect, content, &t) } else { Vec::new() };
@@ -81,10 +89,12 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     crate::spacemouse::menu(app, ui);
     app.apply_reframe();
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
-    let boxing = !external && app.pick.box_mode && app.pick.filter.boxes();
+    let box_tool = !external && app.pick.tool.by == crate::selection::tools::By::Box;
     if !external {
-        node_drag(app, ui, &response, boxing);
+        node_drag(app, ui, &response, box_tool);
     }
+    // The Box tool's drag, or Select's, draws a box; a Move Nodes drag that took the press does not.
+    let boxing = box_tool || (!external && app.nav == crate::BarMode::Select && app.node_drag.is_none());
     navigate(app, ui, &response, rect, boxing);
     if boxing && app.viewport.drag.is_none() {
         box_drag(app, ui, &response);
@@ -105,12 +115,12 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     gradient(&painter, rect, t.viewport_top, t.viewport_bottom);
     if app.viewport.gpu.is_some() {
         paint_gpu(app, ui, &painter, rect);
-        labels(app, &painter, &t);
     } else {
         paint_cpu(app, ui, &painter, rect);
     }
+    labels(app, &painter, &t);
     if !external {
-        sampled_note(app, &painter, content, &t);
+        hex_marks(app, &painter, &t);
         hover_label(app, &painter, &t);
     }
     pivot_marker(app, &painter, &t);
@@ -129,42 +139,88 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The free part of the view the toasts stand in: `content` above the navigation bar.
+fn toast_room(app: &ModelApp, content: Rect) -> Rect {
+    let k = solidcraft_theme::Tokens::get();
+    let nav = navigation::bar_rect(app.viewport.rect.unwrap_or(content), content);
+    Rect::from_min_max(content.min, pos2(content.right(), nav.top().min(content.bottom()))).shrink(k.space_8)
+}
+
+/// The refusal's toast ([`status_toast`]); `false` when no command is refused.
+fn refusal_toast(app: &mut ModelApp, ui: &egui::Ui, content: Rect) -> bool {
+    let Some(u) = app.refused.clone() else { return false };
+    let providers: Vec<&'static str> = u.missing.iter().map(|fieldcraft_engine::requirement::Missing(r)| r.provider()).collect();
+    let labels: Vec<String> = providers.iter().map(|id| format!("{}…", crate::command_label(id))).collect();
+    let actions: Vec<(&str, kit::toast::Action)> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| (label.as_str(), if i == 0 { kit::toast::Action::Primary } else { kit::toast::Action::Secondary }))
+        .collect();
+    let extras = kit::toast::Extras { close: Some("toast:status:close"), ..Default::default() };
+    let text = crate::refusal_text(&u);
+    if let Some(toast) =
+        kit::toast::show(ui, toast_room(app, content), kit::toast::Place::Corner, text, kit::toast::Lead::Dot(true), &actions, extras)
+    {
+        app.place("toast", toast.rect);
+        if toast.closed {
+            app.refused = None;
+            app.status = None;
+        } else if let Some(command) = toast.clicked.and_then(|i| providers.get(i)) {
+            app.refused = None;
+            app.status = None;
+            let _ = app.start(command);
+        }
+    }
+    true
+}
+
 /// How long an information message stays in the view (seconds), SolidCraft's six.
 const STATUS_TOAST_SECONDS: f64 = 6.0;
 
 /// The status message as the kit's view toast, above the navigation bar in the view's content, as
 /// SolidCraft's (`viewport.rs` `transient_messages`). Information goes by itself after
 /// [`STATUS_TOAST_SECONDS`], its countdown ring shrinking round the ×; an error stays until its ×
-/// is clicked.
+/// is clicked. A command's line shows here only while the Study card's Activity event does not
+/// show it. A command that cannot run yet ([`ModelApp::refused`]) is this toast too, with a
+/// button for the command that provides each missing piece; it stays until its × or until it can
+/// run.
 fn status_toast(app: &mut ModelApp, ui: &egui::Ui, content: Rect) {
+    if refusal_toast(app, ui, content) {
+        return;
+    }
     let Some(status) = app.status.clone() else { return };
     let shown_for = app.now - status.at;
     // A clock that went back, or no clock (headless tests), shows it as new.
     let shown_for = if shown_for.is_finite() && shown_for >= 0.0 { shown_for } else { 0.0 };
-    if !status.error && shown_for >= STATUS_TOAST_SECONDS {
+    // An error or a result that needs a look stays until closed, led by the red dot.
+    let stays = status.error || status.warning;
+    if !stays && shown_for >= STATUS_TOAST_SECONDS {
         app.status = None;
         return;
     }
-    let k = solidcraft_theme::Tokens::get();
-    let nav = navigation::bar_rect(app.viewport.rect.unwrap_or(content), content);
-    let free = Rect::from_min_max(content.min, pos2(content.right(), nav.top().min(content.bottom()))).shrink(k.space_8);
-    let countdown = (!status.error).then(|| (kit::toast::countdown_left(0.0, shown_for, STATUS_TOAST_SECONDS), STATUS_TOAST_SECONDS));
+    // The Activity card in view holds this command's line: a toast would repeat it.
+    if status.feed.is_some_and(|id| app.feed.card_shows(id, ui.ctx().cumulative_pass_nr())) {
+        return;
+    }
+    let free = toast_room(app, content);
+    let countdown = (!stays).then(|| (kit::toast::countdown_left(0.0, shown_for, STATUS_TOAST_SECONDS), STATUS_TOAST_SECONDS));
     let extras = kit::toast::Extras { close: Some("toast:status:close"), countdown, ..Default::default() };
-    let lead = kit::toast::Lead::Dot(status.error);
+    let lead = kit::toast::Lead::Dot(stays);
     if let Some(toast) = kit::toast::show(ui, free, kit::toast::Place::Corner, status.text, lead, &[], extras) {
         app.place("toast", toast.rect);
         if toast.closed {
             app.status = None;
         }
     }
-    if !status.error {
+    if !stays {
         // One frame when it is due to go, not a frame every half second while it shows.
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(STATUS_TOAST_SECONDS - shown_for + 0.01));
     }
 }
 
 /// The part of the viewport `rect` clear of the cards over it, a shell gap from each: below the
-/// top cards, between the browser card and the right cards, and clear of History (above it at
+/// top cards, between the left column (the browser, or the form in its place) and the right
+/// cards, and clear of History (above it at
 /// the bottom dock, below it at the top), as SolidCraft's `shell::content`. The overlays (the
 /// legend, the selection bar, the compass, the navigation bar and the sampled-symbols note) keep
 /// to it; all of `rect` without cards.
@@ -180,14 +236,11 @@ pub(crate) fn beside_card(app: &ModelApp, rect: Rect) -> Rect {
     if let Some(bottom) = app.shell.bottom_dock_top {
         content.max.y = kit::within(bottom - gap, content.top(), content.bottom());
     }
-    if let Some(left) = app.shell.left_dock_right {
+    if let Some(left) = app.shell.left_column_right {
         content.min.x = kit::within(left + gap, content.left(), content.right());
     }
     if let Some(right) = app.shell.right_dock_left {
         content.max.x = kit::within(right - gap, content.left(), content.right());
-    }
-    if let Some(left) = app.shell.transient.iter().filter(|c| c.intersects(rect)).map(|c| c.left()).reduce(f32::min) {
-        content.max.x = kit::within(left - gap, content.left(), content.right());
     }
     content
 }
@@ -324,14 +377,44 @@ fn hover(app: &mut ModelApp, response: &egui::Response) {
     app.set_hover(item);
 }
 
-/// The hovered item's name beside the pointer.
+/// The arrowhead at the target end of the Hex form's line: its length and half-width, and its
+/// outline each side, in points: a constant size on screen, whatever the zoom.
+const ARROW_LENGTH: f32 = 9.0;
+const ARROW_HALF_WIDTH: f32 = 4.0;
+const ARROW_HALO: f32 = 1.5;
+
+/// The open Hex form's marks in screen space ([`crate::HexMark`]): a small arrowhead at the target
+/// end of each line, and its label at the line's middle in the interface's font.
+fn hex_marks(app: &ModelApp, painter: &egui::Painter, t: &Tokens) {
+    if app.dialog.as_ref().is_none_or(|d| d.command != "mesh.hex.generate") {
+        return;
+    }
+    let k = solidcraft_theme::Tokens::get();
+    for m in &app.hex_marks {
+        let (Some(a), Some(b)) = (to_screen(app, m.from), to_screen(app, m.to)) else { continue };
+        let length = (b - a).length();
+        if length > ARROW_LENGTH {
+            let d = (b - a) / length;
+            let (back, side) = (b - d * ARROW_LENGTH, d.rot90() * ARROW_HALF_WIDTH);
+            painter.add(egui::Shape::convex_polygon(vec![b, back + side, back - side], t.accent, Stroke::new(ARROW_HALO, t.on_accent)));
+        }
+        let galley = painter.layout_no_wrap(m.label.clone(), egui::FontId::proportional(k.font_body), t.overlay_text);
+        let pad = vec2(k.space_4, k.space_2);
+        let Some(middle) = to_screen(app, m.middle) else { continue };
+        let r = Rect::from_center_size(middle, galley.size()).expand2(pad);
+        painter.rect_filled(r, k.radius_sm, t.overlay);
+        painter.galley(r.min + pad, galley, t.overlay_text);
+    }
+}
+
+/// The hovered item's name beside the pointer, a design face in the forms' words.
 fn hover_label(app: &ModelApp, painter: &egui::Painter, t: &Tokens) {
     let (Some(item), Some(at)) = (&app.pick.hover, app.pick.hover_at) else { return };
     if !painter.clip_rect().contains(at) {
         return;
     }
     let k = solidcraft_theme::Tokens::get();
-    let galley = painter.layout_no_wrap(item.describe(), egui::FontId::proportional(k.font_body), t.overlay_text);
+    let galley = painter.layout_no_wrap(app.item_words(item), egui::FontId::proportional(k.font_body), t.overlay_text);
     let pad = vec2(k.space_4, k.space_2);
     let r = Rect::from_min_size(at + vec2(k.space_14, k.space_14), galley.size()).expand2(pad);
     painter.rect_filled(r, k.radius_sm, t.overlay);
@@ -397,6 +480,12 @@ pub(crate) fn menu_target(app: &mut ModelApp, at: Pos2) -> Option<Target> {
 pub(crate) const CREATE_SET_TIP: &str = "Make a set whose members are the selection";
 
 fn context_menu(app: &mut ModelApp, response: &egui::Response) {
+    // The docked cards are drawn on the view's layer, where the kit's right-click test counts the
+    // view as under the pointer too: a right-click on a card (a browser row's own menu) opens
+    // only the card's. The view's menu opens where nothing covers the view.
+    if !kit::Menu::response_is_open(response) && !response.hovered() {
+        return;
+    }
     if response.secondary_clicked() {
         app.viewport.menu_target = response.interact_pointer_pos().and_then(|at| menu_target(app, at));
     }
@@ -416,9 +505,11 @@ fn context_menu(app: &mut ModelApp, response: &egui::Response) {
     items.push(kit::Item { tip: Some(CREATE_SET_TIP.into()), ..kit::Item::action(CREATE_SET, "Create set from selection…", "").on(has) });
     items.push(kit::Item::action(CLEAR_SELECTION, "Clear selection", "").key("Esc").on(has || app.shown_probe().is_some()));
     items.push(kit::Item::sep());
+    let (geometry, mesh) = crate::set_form::kinds_on_offer(app);
     items.extend(
         Filter::ALL
             .into_iter()
+            .filter(|f| if f.geometry() { geometry } else { mesh })
             .map(|f| kit::Item::action(f.label(), &format!("Select {}", f.label().to_lowercase()), "").checked(app.pick.filter == f)),
     );
     let Some(picked) = kit::Menu::context_items(response, &items) else { return };
@@ -445,32 +536,100 @@ const SELECTION_BAR: &str = "fc_selection_bar";
 
 /// Where the selection bar was drawn last: egui keeps an area's rectangle after it stops being
 /// drawn, so a hidden bar (the Start screen) still answers with where it was.
-/// The compass in `content`, below the folded side cards' header strips that stand over its column.
+/// The compass in `content`, below the short side cards ([`crate::shell::State::short`]) over its column.
 pub(crate) fn compass_rect(app: &ModelApp, content: Rect) -> Rect {
     let area = axis_view_rect(content);
     let column = Rect::from_min_max(pos2(area.left(), content.top()), pos2(area.right(), content.bottom()));
-    let top = app.shell.below_folded(column, area.top(), kit::SHELL_GAP);
+    let top = app.shell.below_short(column, area.top(), kit::SHELL_GAP);
     area.translate(vec2(0.0, top - area.top()))
 }
 
-/// What the legend keeps clear of beyond the navigation bar: the selection bar, the folded side
-/// cards' header strips and the compass (when it is drawn in `content`).
+/// What the legend keeps clear of beyond the navigation bar: the selection bar, the short side
+/// cards and the compass (when it is drawn in `content`).
 pub(crate) fn legend_avoid(app: &ModelApp, ctx: &egui::Context, content: Rect) -> Vec<Rect> {
     let compass = Some(compass_rect(app, content)).filter(|c| content.contains_rect(*c));
-    selection_bar_rect(ctx).into_iter().chain(app.shell.folded.iter().copied()).chain(compass).collect()
+    selection_bar_rect(ctx).into_iter().chain(app.shell.short.iter().copied()).chain(compass).collect()
 }
 
 pub(crate) fn selection_bar_rect(ctx: &egui::Context) -> Option<Rect> {
     ctx.memory(|m| m.area_rect(egui::Id::unique(SELECTION_BAR)))
 }
 
-/// The selection bar, top centre: what a click picks, box selection, and what is selected.
-fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
+/// What the slim Select bar says while a form that picks is open: the kind, the form, the method
+/// and the count (`Picking faces for New Set · Click · 4 picked`). `None` with no such form.
+pub(crate) fn picking_line(app: &ModelApp) -> Option<String> {
+    if !crate::context::form_picks(app) {
+        return None;
+    }
+    let form = crate::context::form_title(app.dialog.as_ref()?)?;
+    let kind = app.pick.filter.label().to_lowercase();
+    Some(format!("Picking {kind} for {form} · {} · {} picked", app.pick.tool.by.label(), app.pick.selection.len()))
+}
+
+/// What Esc does next, after the slim bar's line: drop the picks, or close the form.
+pub(crate) fn picking_esc(app: &ModelApp) -> &'static str {
+    if app.pick.selection.is_empty() { "Esc closes" } else { "Esc clears" }
+}
+
+/// The slim Select bar, top centre, while a form that picks is open: one line, `line` then
+/// [`PICKING_ENDS`]. The form holds the choices; both read the one pick state. Centred on the
+/// window's view `view`, it moves only as far as it must to keep a shell gap inside `rect`, the
+/// part clear of the cards, and clear of the compass on its line, and elides `line` to fit, so it
+/// is never cut.
+fn picking_bar(app: &mut ModelApp, ui: &mut egui::Ui, view: Rect, rect: Rect, line: &str) {
+    let k = solidcraft_theme::Tokens::get();
+    let card = kit::Container::new(ui.ctx(), kit::Surface::Navigation);
+    let frame = card
+        .frame(ui.ctx(), k.dialog_body, kit::frame::Side::Left)
+        .corner_radius(k.space_24 as u8)
+        .stroke(Stroke::new(1.0, k.form_primary))
+        .inner_margin(egui::Margin::symmetric(k.space_12 as i8, k.space_3 as i8));
+    let top = rect.top() + 10.0;
+    let height = kit::row_height() + frame.total_margin().sum().y;
+    let compass = compass_rect(app, rect);
+    let right = if rect.contains_rect(compass) && compass.top() < top + height { compass.left() } else { rect.right() };
+    let lane = Rect::from_min_max(pos2(rect.left() + kit::SHELL_GAP, rect.top()), pos2(right - kit::SHELL_GAP, rect.bottom()));
+    let room = (lane.width() - frame.total_margin().sum().x).max(0.0);
+    let area = card
+        .area(egui::Id::unique(SELECTION_BAR))
+        .fixed_pos(pos2(view.center().x, top))
+        .pivot(egui::Align2::CENTER_TOP)
+        .constrain_to(lane)
+        .order(egui::Order::Middle);
+    let shown = area.show(ui.ctx(), |ui| {
+        card.show_frame(ui, frame, rect, |ui| {
+            ui.set_max_width(room);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_height(kit::row_height());
+                let (dot, _) = ui.allocate_exact_size(vec2(k.space_8, k.space_8), Sense::hover());
+                ui.painter().circle_filled(dot.center(), k.space_8 / 2.0, k.form_primary);
+                let esc = picking_esc(app);
+                let ends = ui.painter().layout_no_wrap(esc.into(), egui::FontId::proportional(k.font_small), k.text_dim);
+                let text_room = (ui.available_width() - ends.size().x - ui.spacing().item_spacing.x).max(0.0);
+                let text = ui
+                    .scope(|ui| {
+                        ui.set_max_width(text_room);
+                        ui.add(egui::Label::new(egui::RichText::new(line).color(k.form_ink)).truncate()).rect
+                    })
+                    .inner;
+                app.place("selection_bar:picking", text);
+                ui.label(egui::RichText::new(esc).size(k.font_small).color(k.text_dim));
+            });
+        });
+    });
+    app.place("selection_bar", shown.response.rect);
+    shown.response.on_hover_text(crate::set_form::pick_hint(app));
+}
+
+/// The selection bar, top centre: what a pick catches, how (click or box), the filters (the set
+/// form's, one state), and what is selected. Centred on the window's view `view`, it moves only as
+/// far as it must to stay inside `rect`, the part clear of the cards.
+fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, view: Rect, rect: Rect) {
     let k = solidcraft_theme::Tokens::get();
     let card = kit::Container::new(ui.ctx(), kit::Surface::Navigation);
     let area = card
         .area(egui::Id::unique(SELECTION_BAR))
-        .fixed_pos(pos2(rect.center().x, rect.top() + 10.0))
+        .fixed_pos(pos2(view.center().x, rect.top() + 10.0))
         .pivot(egui::Align2::CENTER_TOP)
         .constrain_to(rect)
         .order(egui::Order::Middle);
@@ -483,12 +642,18 @@ fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
         card.show_frame(ui, frame, rect, |ui| {
             // Centred on one line: the label sits on the taller drop-down's middle.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // One row high from the first frame: the view is framed beside the bar as it is
+                // first laid out.
+                ui.set_min_height(kit::row_height());
                 let label = kit::text(ui, "Select", kit::Text::Inline).rect;
                 app.place("selection_bar:label", label);
+                crate::set_form::offered_filter(app);
+                let (geometry, mesh) = crate::set_form::kinds_on_offer(app);
+                let kinds: Vec<Filter> = Filter::ALL.into_iter().filter(|f| if f.geometry() { geometry } else { mesh }).collect();
                 let filter = kit::bounded_dropdown_menu(ui, "fc_selection_filter", app.pick.filter.label(), 110.0, |ui| {
-                    for (i, f) in Filter::ALL.into_iter().enumerate() {
+                    for (i, f) in kinds.iter().copied().enumerate() {
                         // Geometry, then the mesh.
-                        if i > 0 && Filter::ALL.get(i - 1).is_some_and(|p| p.geometry() != f.geometry()) {
+                        if i > 0 && kinds.get(i - 1).is_some_and(|p| p.geometry() != f.geometry()) {
                             crate::frame::menu_separator(ui);
                         }
                         let mut row = kit::MenuItem::new(f.label(), f.label(), "");
@@ -499,15 +664,10 @@ fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
                     }
                 });
                 app.place("selection_bar:filter", filter.rect);
-                let boxes = app.pick.filter.boxes();
-                let tip = if boxes {
-                    "Box selection: a left drag selects the visible items inside the box (right or middle drag pans)"
-                } else {
-                    "Box selection picks nodes, element faces and elements"
-                };
-                if kit::compact_button(ui, "Box", tip, boxes, app.pick.box_mode && boxes).clicked() {
-                    app.pick.box_mode = !app.pick.box_mode;
-                }
+                let by = crate::set_form::by_segment(app, ui, false);
+                app.place("selection_bar:by", by.rect);
+                let filters = crate::set_form::filter_button(app, ui);
+                app.place("selection_bar:filters", filters.rect);
                 if !app.pick.selection.is_empty() {
                     let mut text = app.pick.selection.summary();
                     if app.pick.selection.capped() {
@@ -705,7 +865,7 @@ fn start_drag(app: &mut ModelApp, preset: &navigation::NavPreset, button: NavBut
         && nav.choice(NavButton::Left).is_none()
         && (follows || navigation::button_mode(nav, preset, button, mods).is_none() && (mods.ctrl || mods.command));
     let on_model = picked && at.and_then(|a| app.surface_point(a)).is_some();
-    let mode = navigation::drag_mode(&app.ui.navigation, preset, button, mods, app.nav, boxing, on_model);
+    let mode = navigation::drag_mode(&app.ui.navigation, preset, button, mods, app.nav.camera(), boxing, on_model);
     if boxing && button == NavButton::Left && mode.is_none() {
         app.viewport.drag = None;
         return;
@@ -751,8 +911,8 @@ fn gesture_orbit(app: &mut ModelApp, at: Option<Pos2>, step: Vec2) {
 /// key never when it is the free-orbit key (SolidCraft's `decide_orbit_flip`, `decide_orbit_roll`).
 fn orbit_keys(app: &ModelApp, preset: &navigation::NavPreset, mods: egui::Modifiers, drag: &mut Drag) {
     let nav = &app.ui.navigation;
-    drag.flip = navigation::spare_key(nav, preset, nav.free_orbit_key, drag.button, mods, app.nav);
-    drag.roll = nav.roll_key != nav.free_orbit_key && navigation::spare_key(nav, preset, nav.roll_key, drag.button, mods, app.nav);
+    drag.flip = navigation::spare_key(nav, preset, nav.free_orbit_key, drag.button, mods, app.nav.camera());
+    drag.roll = nav.roll_key != nav.free_orbit_key && navigation::spare_key(nav, preset, nav.roll_key, drag.button, mods, app.nav.camera());
 }
 
 /// With A drag keeps the navigation it started with off: the keys held now decide what the drag
@@ -761,7 +921,7 @@ fn orbit_keys(app: &ModelApp, preset: &navigation::NavPreset, mods: egui::Modifi
 /// of the drag turns about the point chosen where it started.
 fn follow_keys(app: &mut ModelApp, preset: &navigation::NavPreset, mods: egui::Modifiers) {
     let Some(mut drag) = app.viewport.drag else { return };
-    drag.mode = navigation::drag_mode(&app.ui.navigation, preset, drag.button, mods, app.nav, false, drag.on_model);
+    drag.mode = navigation::drag_mode(&app.ui.navigation, preset, drag.button, mods, app.nav.camera(), false, drag.on_model);
     if drag.mode == Some(NavMode::Orbit) {
         orbit_keys(app, preset, mods, &mut drag);
         drag.pivot = drag.about;
@@ -953,7 +1113,7 @@ fn paint_cpu(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::Painter, rect: R
     let fresh = app.viewport.cpu.as_ref().is_some_and(|(_, k, c, s)| *k == key && *c == cam && *s == size);
     // A scene the renderer refused is reported once and not retried until it changes.
     if !fresh && app.viewport.cpu_failed != Some(key.0) {
-        let c = match fieldcraft_render::render_layers(&app.scene.1, &[&app.symbols.1, &overlay], &cam, w, h) {
+        let c = match fieldcraft_render::render_layers_unlabelled(&app.scene.1, &[&app.symbols.1, &overlay], &cam, w, h) {
             Ok(c) => c,
             Err(e) => {
                 app.viewport.cpu = None;
@@ -991,12 +1151,14 @@ fn cpu_size(w: usize, h: usize, max_side: usize) -> (usize, usize) {
     (fit(w), fit(h))
 }
 
-/// The scene's labels (reference point names) beside their points, with the interface's font.
-/// The CPU renderer draws them into its image.
+/// The scene's labels (reference point names, seed counts, an axis) beside their points, in the
+/// interface's font, over either renderer's image.
 fn labels(app: &mut ModelApp, painter: &egui::Painter, t: &Tokens) {
     app.symbols();
     app.scene();
-    let labels: Vec<(Vec3, String)> = app.scene.1.labels.iter().chain(&app.symbols.1.labels).map(|l| (l.p, l.text.clone())).collect();
+    let overlay = app.overlay().1;
+    let labels: Vec<(Vec3, String)> =
+        app.scene.1.labels.iter().chain(&app.symbols.1.labels).chain(&overlay.labels).map(|l| (l.p, l.text.clone())).collect();
     let offset = fieldcraft_render::LABEL_OFFSET as f32;
     let k = solidcraft_theme::Tokens::get();
     for (p, text) in labels {
@@ -1008,29 +1170,6 @@ fn labels(app: &mut ModelApp, painter: &egui::Painter, t: &Tokens) {
             painter.galley(r.min + pad, galley, t.overlay_text);
         }
     }
-}
-
-/// Bottom left: the definitions whose symbols are a sample of their nodes or faces, wrapped to
-/// the room left of the navigation bar (lines are added upwards).
-fn sampled_note(app: &ModelApp, painter: &egui::Painter, rect: Rect, t: &Tokens) {
-    let show = app.ui.show();
-    let notes = &app.glyph_notes();
-    if notes.is_empty() || !(show.loads || show.interactions) {
-        return;
-    }
-    let text = format!("Symbols sampled: {}", notes.join("; "));
-    let room = sampled_note_width(app.viewport.rect.unwrap_or(rect), rect);
-    let k = solidcraft_theme::Tokens::get();
-    let galley = painter.layout(text, egui::FontId::proportional(k.font_small), t.text_dim, room);
-    painter.galley(pos2(rect.left() + k.space_10, rect.bottom() - k.space_10 - galley.size().y), galley, t.text_dim);
-}
-
-/// How wide the sampled-symbols note may be in `rect`: up to the navigation bar (placed on the
-/// viewport `view`), with a gap.
-fn sampled_note_width(view: Rect, rect: Rect) -> f32 {
-    let bar = navigation::bar_rect(view, rect);
-    let right = if rect.contains_rect(bar) { bar.left() - 12.0 } else { rect.right() - 10.0 };
-    (right - rect.left() - 10.0).max(80.0)
 }
 
 /// The standard view looking along `d` from outside (the one whose eye side is nearest `d`).
@@ -1088,7 +1227,7 @@ pub fn to_screen(app: &ModelApp, p: Vec3) -> Option<Pos2> {
 
 #[cfg(test)]
 mod tests {
-    use super::{click, cpu_size, sampled_note_width};
+    use super::{click, cpu_size};
     use crate::ModelApp;
     use crate::selection::Mode;
 
@@ -1102,7 +1241,7 @@ mod tests {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
         app.viewport.rect = Some(rect);
         app.fit_view();
-        app.pick.filter = crate::selection::Filter::Elements; // the sample has no geometry faces
+        app.pick.filter = crate::selection::Filter::Elements; // the test beam has no geometry faces
         assert!(app.plot().is_some());
         click(&mut app, rect.center(), rect, Mode::Replace);
         assert!(app.probe.is_some(), "probed");
@@ -1118,24 +1257,24 @@ mod tests {
         assert!(!app.pick.selection.is_empty(), "and leaves the selection");
     }
 
-    /// With A drag keeps the navigation it started with off, a left camera drag follows the keys
-    /// as they change: Shift pans in FieldCraft's preset, and letting go goes back to the bar's
-    /// orbit, about the point the drag started on (not the one under the pointer now).
+    /// With A drag keeps the navigation it started with off, a left camera drag from empty space
+    /// follows the keys as they change: Ctrl makes it an orbit, about the point the drag started
+    /// on (not the one under the pointer now), and letting go goes back to the bar's pan.
     #[test]
     fn a_left_camera_drag_follows_the_keys_when_asked() {
         use crate::navigation::{self, NavButton};
-        use crate::{Drag, NavMode};
+        use crate::{BarMode, Drag, NavMode};
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
         app.ui.navigation.nav_drag_keeps_mode = false;
-        app.nav = NavMode::Orbit;
+        app.nav = BarMode::Pan;
         let preset = navigation::preset(navigation::DEFAULT_PRESET);
         let p = Some(fieldcraft_render::Vec3::new(1.0, 2.0, 3.0));
-        let drag = Drag { button: NavButton::Left, mode: Some(NavMode::Orbit), on_model: true, pivot: p, about: p, flip: false, roll: false };
+        let drag = Drag { button: NavButton::Left, mode: Some(NavMode::Pan), on_model: false, pivot: None, about: p, flip: false, roll: false };
         app.viewport.drag = Some(drag);
-        super::follow_keys(&mut app, preset, egui::Modifiers::SHIFT);
-        assert_eq!(app.viewport.drag.map(|d| (d.mode, d.pivot)), Some((Some(NavMode::Pan), None)));
-        super::follow_keys(&mut app, preset, egui::Modifiers::NONE);
+        super::follow_keys(&mut app, preset, egui::Modifiers::CTRL);
         assert_eq!(app.viewport.drag.map(|d| (d.mode, d.pivot)), Some((Some(NavMode::Orbit), p)));
+        super::follow_keys(&mut app, preset, egui::Modifiers::NONE);
+        assert_eq!(app.viewport.drag.map(|d| (d.mode, d.pivot)), Some((Some(NavMode::Pan), None)));
     }
 
     /// A left drag that starts on the model and follows the keys stays on the model: Ctrl pressed
@@ -1153,7 +1292,7 @@ mod tests {
         app.fit_view();
         assert!(app.surface_point(rect.center()).is_some(), "the block is under the centre");
         app.ui.navigation.nav_drag_keeps_mode = false;
-        app.nav = NavMode::Pan;
+        app.nav = crate::BarMode::Pan;
         let preset = navigation::preset(navigation::DEFAULT_PRESET);
         super::start_drag(&mut app, preset, NavButton::Left, egui::Modifiers::NONE, Some(rect.center()), false);
         assert_eq!(app.viewport.drag.map(|d| (d.mode, d.on_model)), Some((Some(NavMode::Pan), true)));
@@ -1236,12 +1375,31 @@ mod tests {
         assert_eq!(super::beside_card(&app, view).top(), 40.0);
     }
 
-    /// The sampled-symbols note stops short of the navigation bar (#206).
+    /// A command's line is not toasted while the Activity card shows it; with the card on
+    /// another tab it is, and a message of no command always is.
     #[test]
-    fn the_sampled_note_stays_left_of_the_navigation_bar() {
-        let view = egui::Rect::from_min_size(egui::pos2(300.0, 80.0), egui::vec2(900.0, 700.0));
-        let w = sampled_note_width(view, view);
-        assert!(view.left() + 10.0 + w < crate::navigation::bar_rect(view, view).left());
+    fn the_toast_does_not_repeat_the_activity_card() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let ctx = egui::Context::default();
+        let draw = |app: &mut ModelApp| {
+            let raw =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        app.run("model.reference_point.create", serde_json::json!({"name": "RP1", "xyz": [0, 0, 1]})).unwrap();
+        draw(&mut app);
+        draw(&mut app);
+        assert!(app.layout.contains_key("study:event"), "the Activity card shows the command");
+        assert!(app.status.is_some() && !app.layout.contains_key("toast"), "its line is not toasted again");
+        app.ui.study_tab = crate::study::Tab::History;
+        draw(&mut app);
+        draw(&mut app);
+        assert!(app.layout.contains_key("toast"), "with the card on History the toast says it");
+        app.ui.study_tab = crate::study::Tab::Activity;
+        app.set_status("Saved", false);
+        draw(&mut app);
+        assert!(app.layout.contains_key("toast"), "a message of no command is toasted");
     }
 
     /// A status message is the kit's toast in the view, above the navigation bar: information goes

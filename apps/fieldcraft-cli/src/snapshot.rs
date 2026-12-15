@@ -208,7 +208,7 @@ mod tests {
     }
 
     fn script(dir: &std::path::Path, name: &str, solve: bool) -> String {
-        let mut steps = fieldcraft_engine::sample::cantilever();
+        let mut steps = fieldcraft_engine::sample::cantilever_mesh();
         if solve && let Some(a) = steps.as_array_mut() {
             a.push(serde_json::json!({"command": "solve.static", "params": {}}));
         }

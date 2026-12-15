@@ -29,9 +29,11 @@
 pub mod appbar;
 pub mod browser;
 pub mod capture;
+pub mod components;
 pub mod context;
 pub mod control;
 pub mod describe;
+pub mod dock;
 mod document;
 pub mod elide;
 mod external_results;
@@ -49,13 +51,18 @@ pub mod icons;
 pub mod inbox;
 pub mod links;
 pub mod menu;
+mod mesher_form;
+mod message;
+mod midsurface_form;
 pub mod monitor;
 pub mod navigation;
 pub mod node_move;
 pub mod orbit;
 pub mod palette;
 pub mod panels;
+mod parts;
 pub mod path_panel;
+mod pick_form;
 pub mod privacy;
 pub mod reply;
 pub mod report;
@@ -64,6 +71,7 @@ pub mod results_panel;
 pub mod samples;
 pub mod scene;
 pub mod selection;
+mod set_form;
 pub mod settings;
 mod settings_navigation;
 pub mod shell;
@@ -72,12 +80,14 @@ pub mod spacemouse;
 pub mod spacemouse_settings;
 pub mod start;
 pub mod status_bar;
+pub mod study;
 pub mod theme;
 pub mod timeline;
 pub mod titlebar;
 pub mod toolbar;
 pub mod updates;
 pub mod viewport;
+pub mod workspace_mode;
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -91,6 +101,7 @@ use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Scene, StandardView, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::components::Tone;
 pub use control::ControlRequest;
 pub use files::{FilePicker, Filter, Services};
 #[cfg(not(target_arch = "wasm32"))]
@@ -150,9 +161,14 @@ pub struct UiState {
     pub show_timeline: bool,
     /// Where History docks, top or bottom (its grip moves it; remembered per user).
     pub history_dock: shell::HistoryDock,
+    /// History open as the dock's second lane; folded, it is a pill on the Stages lane
+    /// ([`dock`]; folded by default, remembered per user).
+    pub history_open: bool,
     /// Where the results legend sits (the nearest corner and its distance; dragging the legend
     /// sets it; remembered per user).
     pub legend_anchor: shell::LegendAnchor,
+    /// How much of the window is icons and how much is the agent.
+    pub workspace_mode: shell::WorkspaceMode,
     /// The status bar along the window's bottom edge (Settings › General › Window; off by default,
     /// remembered per user).
     pub status_bar: bool,
@@ -169,8 +185,10 @@ pub struct UiState {
     pub tab: Tab,
     /// The command search (S, Cmd/Ctrl+K).
     pub palette: bool,
+    /// The Study panel's chosen tab ([`study::shown_tab`] is the one shown).
+    pub study_tab: study::Tab,
     /// The open menu: `file`, `help`, `workspace`, `view`, or a toolbar panel's drop-down as
-    /// `<tab>/<panel>` (`mesh/Tet`).
+    /// `<tab>/<panel>` (`mesh/Mesh`).
     pub menu: Option<String>,
 }
 
@@ -195,7 +213,9 @@ impl Default for UiState {
             browser_eye_left: false,
             show_timeline: true,
             history_dock: shell::HistoryDock::default(),
+            history_open: false,
             legend_anchor: shell::LegendAnchor::default(),
+            workspace_mode: shell::WorkspaceMode::default(),
             status_bar: false,
             nav_preset: navigation::DEFAULT_PRESET.into(),
             reverse_zoom: false,
@@ -203,6 +223,7 @@ impl Default for UiState {
             workspace: Workspace::default(),
             tab: Tab::default(),
             palette: false,
+            study_tab: study::Tab::default(),
             menu: None,
         }
     }
@@ -212,13 +233,22 @@ impl UiState {
     /// Show `tab`, on the current workspace when it has it, else on the first that does.
     pub fn select_tab(&mut self, tab: Tab) {
         self.tab = tab;
-        self.workspace = Workspace::showing(tab, self.workspace);
+        self.enter(Workspace::showing(tab, self.workspace));
     }
 
     /// Show workspace `w` on its first tab.
     pub fn select_workspace(&mut self, w: Workspace) {
-        self.workspace = w;
+        self.enter(w);
         self.tab = w.tabs().first().copied().unwrap_or(Tab::Tools);
+    }
+
+    /// Show workspace `w`; entering Results turns Study to its Results tab, staying there keeps
+    /// the tab chosen.
+    fn enter(&mut self, w: Workspace) {
+        if w == Workspace::Results && self.workspace != w {
+            self.study_tab = study::Tab::Results;
+        }
+        self.workspace = w;
     }
 
     /// What the viewport shows.
@@ -233,20 +263,46 @@ impl UiState {
     }
 }
 
-/// What a left drag in the viewport does (the navigation bar's modes).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+/// A camera move a drag makes (a button's binding, or the navigation bar's camera modes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NavMode {
-    #[default]
     Orbit,
     Pan,
     Zoom,
+}
+
+/// The navigation bar's mode: what a plain left drag in the viewport does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BarMode {
+    /// A click picks and a drag draws a selection box; the other buttons move the camera.
+    #[default]
+    Select,
+    Orbit,
+    Pan,
+    Zoom,
+}
+
+impl BarMode {
+    /// The camera move a plain left drag makes in this mode; `None` in Select.
+    pub fn camera(self) -> Option<NavMode> {
+        match self {
+            BarMode::Select => None,
+            BarMode::Orbit => Some(NavMode::Orbit),
+            BarMode::Pan => Some(NavMode::Pan),
+            BarMode::Zoom => Some(NavMode::Zoom),
+        }
+    }
 }
 
 /// The parameter form a command opens when started from the Commands panel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParamsDialog {
     pub command: &'static str,
+    /// The ribbon entry that opened it (a variant's own id, not its command's): the one button
+    /// the ribbon highlights; `None` when opened otherwise, the command's own entry then.
+    pub entry: Option<&'static str>,
     /// The parameters (a JSON object the form's fields edit; never shown as text).
     pub text: String,
     pub error: Option<String>,
@@ -265,12 +321,25 @@ pub struct ParamsDialog {
     /// The set Use selection made of the selection (`model.set.create`'s parameters): created on
     /// OK when the form still names it, so Cancel leaves the model as it was.
     pub pending_set: Option<Value>,
+    /// The selection generation the form's picks were last taken from ([`ModelApp::follow_form_picks`]);
+    /// `None` until the form has looked at the selection.
+    pub picks_seen: Option<u64>,
     /// When editing a History step in place: its 0-based journal index (`edit.journal.step`).
     pub edit_index: Option<usize>,
     /// Session revision captured when the edit form opened, to reject stale submissions.
     pub edit_revision: Option<u64>,
     /// Display units label captured when the edit form opened, to prevent unit-mismatch replay.
     pub edit_units: Option<String>,
+    /// The parameters the form was last drawn with, and why its Run was greyed then (`None`:
+    /// ready): what [`ModelApp::run_waits`] reads.
+    pub drawn: Option<(String, Option<String>)>,
+}
+
+/// What a command that cannot run yet misses, in a sentence: `XY Plot cannot run yet: it needs a
+/// solved step.`
+pub(crate) fn refusal_text(u: &fieldcraft_engine::requirement::Unavailable) -> String {
+    let needs: Vec<&str> = u.missing.iter().map(|fieldcraft_engine::requirement::Missing(r)| r.what()).collect();
+    format!("{} cannot run yet: it needs {}.", command_label(u.command), needs.join(", "))
 }
 
 /// A command that failed: its message, and the parameter it refused (path, form message).
@@ -286,10 +355,17 @@ enum Invocation {
     Once,
 }
 
-/// The form a "Create …" button left, and where the item made goes in it.
+/// The form another form was opened over (a "Create …" button, a mesher's "Change in Seed ›"),
+/// and, for a "Create …", where the item made goes in it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Back {
     pub dialog: ParamsDialog,
+    pub fill: Option<Fill>,
+}
+
+/// Where the item a "Create …" form makes goes in the form it came from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fill {
     pub collection: fieldcraft_engine::schema::Collection,
     /// The reference field's path in its parameters (`a/b`).
     pub path: String,
@@ -302,6 +378,12 @@ pub struct Back {
 pub struct Status {
     pub text: String,
     pub error: bool,
+    /// A command that succeeded but whose result needs a look (invalid, open, stopped early): it
+    /// stays until closed, as an error does.
+    pub warning: bool,
+    /// The Study feed entry it is the line of: the Activity card shows it, so its toast does not.
+    #[serde(skip)]
+    pub feed: Option<u64>,
     /// The app time (seconds) it was set at: an information toast goes after a while.
     #[serde(skip)]
     pub at: f64,
@@ -317,8 +399,8 @@ pub struct PickState {
     pub hover: Option<selection::Item>,
     /// The faces of the feature whose row in the Feature Graph is under the pointer.
     feature_hover: Vec<selection::Item>,
-    /// A left drag draws a selection box (nodes, element faces, elements) instead of orbiting.
-    pub box_mode: bool,
+    /// How picks are made and what narrows them (the set form's selector and the Select bar).
+    pub tool: selection::tools::Tool,
     /// The box being dragged (window points).
     pub dragging: Option<(egui::Pos2, egui::Pos2)>,
     /// Where the pointer was when the hover was worked out (window points).
@@ -394,6 +476,8 @@ pub struct Viewport {
     /// Frames left in which the model is framed again if part of it is out of the free part
     /// ([`framing::RECHECK_FRAMES`]).
     pub recheck: u8,
+    /// The part of the view clear of the cards last frame ([`viewport::beside_card`]).
+    pub content: Option<egui::Rect>,
     /// The drag moving the camera, chosen when it starts.
     pub drag: Option<Drag>,
     /// The point a trackpad or buttonless orbit turns about, chosen as the gesture begins and kept
@@ -464,6 +548,45 @@ type DatumPreview = (Option<(u64, &'static str, String)>, Option<fieldcraft_mode
 type MergePreview = (Option<(u64, String)>, Arc<Vec<u32>>);
 /// The open Relax Nodes form's preview, by model revision and form text.
 type RelaxPreview = (Option<(u64, String)>, Option<Arc<fieldcraft_engine::cmd::RelaxPreview>>);
+/// The open mesher form's automatic size (SI, smallest and largest over its bodies), by model
+/// revision, command and form text.
+type AutoSize = (Option<(u64, &'static str, String)>, Option<(f64, f64)>);
+/// How opaque the Hex form's source and target faces are over the model: the accent reads, the
+/// model's edges show through.
+const LIT_ALPHA: f64 = 0.45;
+/// What `mesh.hex.detect` replied for the open Hex form, by model revision, display units and
+/// the query ([`mesher_form::detect_params`]).
+type HexDetect = (Option<(u64, String, String)>, Option<Arc<mesher_form::Detected>>);
+/// The Midsurface form's proposal and what it was asked for: (revision, display units, query).
+type MidPropose = (Option<(u64, String, String)>, Option<Arc<midsurface_form::Proposed>>);
+
+/// A mark of the open Hex form drawn in screen space over the view (`viewport::hex_marks`): the
+/// arrowhead at `to`, pointing from `from` (the last stretch of the line from the source to the
+/// target), and its `label` at the line's `middle`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HexMark {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub middle: Vec3,
+    pub label: String,
+}
+
+/// The point halfway along `path` by its length.
+fn polyline_middle(path: &[Vec3]) -> Option<Vec3> {
+    let half = 0.5 * path.windows(2).map(|w| w.first().zip(w.last()).map_or(0.0, |(a, b)| a.dist(*b))).sum::<f64>();
+    let mut gone = 0.0;
+    for w in path.windows(2) {
+        let (Some(&a), Some(&b)) = (w.first(), w.last()) else { continue };
+        let l = a.dist(b);
+        if gone + l >= half && l > 0.0 {
+            return Some(a + (b - a) * ((half - gone) / l));
+        }
+        gone += l;
+    }
+    path.first().copied()
+}
+/// The drawn design faces in words, and the display build they are of.
+type FaceWordsCache = (Option<u64>, Arc<mesher_form::FaceWords>);
 /// The open Solve Fluid form's memory estimate in a line and why the run would be refused (or
 /// why there is no estimate), by model revision and form text.
 type FluidNote = (Option<(u64, String)>, Option<(String, Option<String>)>);
@@ -485,11 +608,27 @@ pub struct ModelApp {
     pub ui: UiState,
     pub cam: Camera,
     pub status: Option<Status>,
+    /// The commands run, for the Study panel's Activity.
+    pub feed: study::Feed,
+    /// The model check's findings for the Study panel's Checks, with the model revision they are of.
+    study_checks: (Option<u64>, Arc<Vec<fieldcraft_model::Diagnostic>>),
+    /// The browser's and Study's heights for what they drew last frame: their cards follow them.
+    panel_extents: panels::content::Extents,
     pub dialog: Option<ParamsDialog>,
     /// The datum the open form defines, and the revision, command and form text it is for.
     preview: std::cell::RefCell<DatumPreview>,
     merge_preview: std::cell::RefCell<MergePreview>,
     relax_preview: std::cell::RefCell<RelaxPreview>,
+    face_words: std::cell::RefCell<FaceWordsCache>,
+    /// The Hex form's active pick box, chosen for one opening and method, and why the last pick
+    /// aimed at it was refused, with the selection generation refused: (opening, method, slot,
+    /// refusal).
+    hex_slot: Option<(u64, String, selection::Slot, Option<(u64, String)>)>,
+    hex_detect: HexDetect,
+    mid_propose: MidPropose,
+    /// The open Hex form's marks drawn in screen space, made with the overlay ([`HexMark`]).
+    pub(crate) hex_marks: Vec<HexMark>,
+    auto_size: std::cell::RefCell<AutoSize>,
     fluid_note: std::cell::RefCell<FluidNote>,
     /// The open Move Nodes form's move, worked out for the view ([`node_move`]).
     node_move: std::cell::RefCell<node_move::Cache>,
@@ -581,7 +720,13 @@ pub struct ModelApp {
     pointer_held: bool,
     /// Input injected by the control channel, fed to egui one pointer event per frame.
     pub synthetic: Vec<egui::Event>,
+    /// Passes since the window last laid itself out: a pass of logic alone (a hidden or covered
+    /// window) counts, [`ModelApp::ui`] resets it.
+    pub(crate) passes_undrawn: u32,
     synthetic_mods: egui::Modifiers,
+    /// The primary button went down with Control on macOS: until it comes up, it is the secondary
+    /// button ([`ModelApp::control_click_is_secondary`]).
+    control_secondary: bool,
     /// This frame's input holds events the control channel injected: what they click opens no
     /// browser ([`ModelApp::open_link`]).
     driven: bool,
@@ -610,6 +755,9 @@ pub struct ModelApp {
     usage: Option<privacy::UsageHost>,
     /// The consent question was asked in this run.
     consent_asked: bool,
+    /// The host asks the first start's workspace mode question (the desktop app; never tests or
+    /// scripts).
+    pub ask_workspace_mode: bool,
     /// Settings (the kit's Preferences window, [`settings`]): open, the page shown, its search and
     /// the snapshot Cancel puts back.
     pub(crate) settings: solidcraft_ui_kit::prefs_window::State<settings::Snapshot>,
@@ -672,7 +820,7 @@ pub struct ModelApp {
     /// Set while [`ModelApp::capture_clean`] draws: the viewport and the results legend alone, with no cards, bars or toasts.
     clean: bool,
     /// What a left drag in the viewport does.
-    pub nav: NavMode,
+    pub nav: BarMode,
     /// Where the window's regions were drawn last frame (`ui.inspect`'s `layout`).
     pub layout: std::collections::BTreeMap<&'static str, egui::Rect>,
     /// The toolbar's panel labels drawn last frame, by `<tab>/<panel>`.
@@ -731,10 +879,19 @@ impl ModelApp {
             ui: UiState::default(),
             cam: Camera::default(),
             status: None,
+            feed: study::Feed::default(),
+            study_checks: (None, Arc::default()),
+            panel_extents: Default::default(),
             dialog: None,
             preview: Default::default(),
             merge_preview: Default::default(),
             relax_preview: Default::default(),
+            face_words: Default::default(),
+            hex_slot: None,
+            hex_detect: Default::default(),
+            mid_propose: Default::default(),
+            hex_marks: Vec::new(),
+            auto_size: Default::default(),
             fluid_note: Default::default(),
             node_move: Default::default(),
             node_drag: None,
@@ -781,7 +938,9 @@ impl ModelApp {
             appearance: Default::default(),
             pointer_held: false,
             synthetic: Vec::new(),
+            passes_undrawn: 0,
             synthetic_mods: egui::Modifiers::default(),
+            control_secondary: false,
             driven: false,
             synthetic_drops: Vec::new(),
             control_rx: None,
@@ -797,6 +956,7 @@ impl ModelApp {
             prefs_retry: None,
             usage: None,
             consent_asked: false,
+            ask_workspace_mode: false,
             settings: Default::default(),
             settings_edited: Default::default(),
             updates: None,
@@ -825,7 +985,7 @@ impl ModelApp {
             pick: PickState::default(),
             capturing: false,
             clean: false,
-            nav: NavMode::default(),
+            nav: BarMode::default(),
             layout: std::collections::BTreeMap::new(),
             panel_rects: Vec::new(),
             timeline: None,
@@ -861,7 +1021,9 @@ impl ModelApp {
         self.ui.browser_eye_left = self.prefs.browser_eye_left;
         self.ui.status_bar = self.prefs.status_bar;
         self.ui.history_dock = self.prefs.history_dock;
+        self.ui.history_open = self.prefs.history_open;
         self.ui.legend_anchor = self.prefs.legend_anchor;
+        self.ui.workspace_mode = self.prefs.workspace_mode.unwrap_or_default();
         // The theme the window opens in; one that follows the system is corrected at the first
         // frame, once the window says how the system is.
         self.appearance = self.prefs.appearance();
@@ -912,7 +1074,7 @@ impl ModelApp {
     #[allow(clippy::disallowed_methods, reason = "the window's quick commands; long ones (`files::is_long`) start as jobs")]
     fn run_command(&mut self, id: &str, params: Value, invocation: Invocation) -> Result<Value, Failure> {
         self.ensure_idle().map_err(|message| Failure { message, refused: None })?;
-        let (revision, view) = (self.session.revision(), self.session.view.clone());
+        let (revision, view, result) = (self.session.revision(), self.session.view.clone(), self.result_on_show());
         let spec = fieldcraft_engine::find_command(id);
         let label = spec.map_or(id, |c| c.label);
         let r = self.session.execute(id, &params).map_err(|e| match e {
@@ -989,18 +1151,15 @@ impl ModelApp {
         if r.is_ok() && (changed || display) {
             self.follow_stage(id);
         }
+        self.open_solved(id, result);
         match &r {
-            Ok(v) if v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report())) || display => {
-                self.set_status(reply::done(id, label, &params, v, self.session.units()), false)
-            }
-            // Saving and writing a deck say what they wrote, in a sentence (A4-6).
-            Ok(v) if let Some(line) = reply::sentence(id, v) => self.set_status(line, false),
-            // A reply reads as one line; the whole of a rich one shows in the context panel (the
-            // reaction sums have their own place in the results panel).
             Ok(v) => {
-                let mut line = format!("{label}: {}", reply::summary_in(id, v, Some(self.session.units())));
-                if reply::is_rich(v) && !(in_panel && self.plot().is_some()) {
-                    line.push_str(" (details in the panel)");
+                // A rich reply of a query shows whole in the context panel (the reaction sums have
+                // their own place in the results panel); its line leads with the result.
+                let quiet = v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report())) || display;
+                let panel = !quiet && reply::sentence(id, v).is_none() && reply::is_rich(v) && !(in_panel && self.plot().is_some());
+                let line = self.in_words(&reply::line(id, label, &params, v, self.session.units(), panel));
+                if panel {
                     // Kept with their units: a live reply runs again in whatever units are shown then.
                     let params = self.session.params_with_units(id, &params);
                     crate::context::opened(self, crate::context::Opened::Reply);
@@ -1012,11 +1171,32 @@ impl ModelApp {
                         can_rerun: invocation != Invocation::Once && !reply::NO_RERUN.contains(&id),
                     });
                 }
-                self.set_status(line, false)
+                let tone = message::tone(id, v);
+                if tone == Tone::Warning {
+                    self.set_warning(line.clone());
+                } else {
+                    self.set_status(line.clone(), false);
+                }
+                self.record(id, label, line, tone, study::Follow::after(id, v, changed));
             }
-            Err(e) => self.set_status(format!("{label}: {}", e.message), true),
+            Err(e) => {
+                let message = self.in_words(&e.message);
+                self.set_status(format!("{label}: {message}"), true);
+                self.record(id, label, message, Tone::Error, study::Follow::Nothing);
+            }
         }
         r
+    }
+
+    /// Keep the command that just finished in the Study feed: the line it left (its event card's
+    /// detail, under its label), its tone and what its card offers next. The status just set is
+    /// this entry's line.
+    pub(crate) fn record(&mut self, command: &str, label: &str, line: String, tone: Tone, follow: study::Follow) {
+        let entry = study::Entry { command: command.into(), label: label.into(), line, tone, follow, at: web_time::Instant::now(), id: 0 };
+        let id = self.feed.push(entry);
+        if let Some(status) = &mut self.status {
+            status.feed = Some(id);
+        }
     }
 
     /// Run a script (a JSON array of `{command, params}`), stopping at the first error. The
@@ -1101,7 +1281,7 @@ impl ModelApp {
         }
         if interactive && spec.id == "results.external.view" {
             self.dialog = None;
-            self.ui.select_tab(Tab::Results);
+            self.ui.select_tab(Tab::View);
             return self.run(spec.id, json!({"show":true})).map(|_| ());
         }
         if self.file_action(spec.id, &preset, interactive) {
@@ -1117,6 +1297,9 @@ impl ModelApp {
             // tab comes up with it, as the command's run would bring it (a ribbon click is on it).
             self.follow_stage(spec.id);
             self.open_form(spec.id, preset);
+            if let Some(d) = self.dialog.as_mut() {
+                d.entry = catalogue::find(id).map(|c| c.id);
+            }
             self.target_selection(spec.id);
             Ok(())
         }
@@ -1193,7 +1376,7 @@ impl ModelApp {
                         }
                     }
                 }
-                // A new datum or partition starts with the next free name (Datum-1, …), editable.
+                // A new named item starts with the next free name of its kind (Axis-1, …), editable.
                 if let Some(name) = self.default_name(spec.id)
                     && obj.get("name").and_then(Value::as_str).is_none_or(str::is_empty)
                 {
@@ -1204,19 +1387,28 @@ impl ModelApp {
             // An earlier "not yet" card concerns another command: the new form replaces it.
             self.refused = None;
             crate::context::opened(self, crate::context::Opened::Form);
+            // A seed tool opened while a mesher's form is open goes over it, which comes back as
+            // it was set up (its method, picks and active pick box) when the tool closes or runs.
+            let back = self
+                .dialog
+                .take_if(|d| mesher_form::is_mesher(d.command) && mesher_form::is_seed_tool(spec.id))
+                .map(|dialog| Box::new(Back { dialog, fill: None }));
             self.dialog = Some(ParamsDialog {
                 command: spec.id,
+                entry: None,
                 text: params.to_string(),
                 error: None,
                 refused: None,
                 touched: Default::default(),
                 attempted: false,
                 opening: self.forms_opened,
-                back: None,
+                back,
                 pending_set: None,
+                picks_seen: None,
                 edit_index: None,
                 edit_revision: None,
                 edit_units: None,
+                drawn: None,
             });
         }
     }
@@ -1243,6 +1435,7 @@ impl ModelApp {
         crate::context::opened(self, crate::context::Opened::Form);
         self.dialog = Some(ParamsDialog {
             command: spec.id,
+            entry: None,
             text: filled.to_string(),
             error: None,
             refused: None,
@@ -1251,9 +1444,11 @@ impl ModelApp {
             opening: self.forms_opened,
             back: None,
             pending_set: None,
+            picks_seen: None,
             edit_index: Some(index),
             edit_revision: Some(self.session.revision()),
             edit_units: Some(self.session.units().label()),
+            drawn: None,
         });
         if let Some(kind) = browser::Def::ALL.into_iter().find(|k| k.command("create") == spec.id || k.command("edit") == spec.id)
             && let Some(name) = shown.get("name").and_then(Value::as_str)
@@ -1276,29 +1471,38 @@ impl ModelApp {
         meshed.then(|| params.clone())
     }
 
-    /// A command that cannot run yet: the status bar says so in short, and the context panel
-    /// lists each missing piece with the command that provides it ([`ModelApp::refused`]).
+    /// A command that cannot run yet: a toast over the view says what it misses, with a button
+    /// for the command that provides each piece ([`ModelApp::refused`], `viewport::status_toast`).
     pub fn refuse(&mut self, u: fieldcraft_engine::requirement::Unavailable) {
-        let label = command_label(u.command);
-        let text = match u.missing.as_slice() {
-            [one] => format!("{label} cannot run yet. {one}"),
-            many => format!("{label} cannot run yet: {} things missing (listed in the panel)", many.len()),
-        };
-        self.set_status(text, true);
-        crate::context::opened(self, crate::context::Opened::Form);
+        self.set_status(refusal_text(&u), true);
         self.refused = Some(u);
     }
 
-    /// The name a new item of command `id` starts with: `<Kind>-<n>`, the first not taken.
+    /// The name a new item of command `id` starts with: `<Kind>-<n>`, the first not taken among
+    /// its kind (every datum's name is its own); a midsurface is `Mid`, then `Mid-2`.
     fn default_name(&self, id: &str) -> Option<String> {
         use fieldcraft_engine::schema::Collection;
         let (base, collection) = match id {
-            "geometry.datum" | "geometry.datum.axis" | "geometry.datum.point" => ("Datum", Collection::Datum),
+            "geometry.datum" => ("Plane", Collection::Datum),
+            "geometry.datum.axis" => ("Axis", Collection::Datum),
+            "geometry.datum.point" => ("Point", Collection::Datum),
             "geometry.partition" => ("Partition", Collection::Partition),
+            "geometry.faces.merge" => ("Merge", Collection::FaceMerge),
+            // An absorption is a face merge.
+            "geometry.face.absorb" => ("Absorb", Collection::FaceMerge),
+            "geometry.face.split" => ("Split", Collection::FaceSplit),
+            "geometry.stitch" => ("Stitch", Collection::Stitch),
+            "geometry.defeature" => ("Defeature", Collection::Defeature),
+            "model.reference_point.create" => ("RP", Collection::ReferencePoint),
+            "mesh.size.set" => ("Size", Collection::SizeControl),
+            midsurface_form::COMMAND => ("Mid", Collection::Midsurface),
             _ => return None,
         };
         let taken = self.session.names(collection);
-        (1..=fieldcraft_engine::schema::MAX_NAMES).map(|n| format!("{base}-{n}")).find(|n| !taken.contains(n))
+        let bare = collection == Collection::Midsurface;
+        (1..=fieldcraft_engine::schema::MAX_NAMES)
+            .map(|n| if bare && n == 1 { base.to_string() } else { format!("{base}-{n}") })
+            .find(|n| !taken.contains(n))
     }
 
     /// A reference field's "Create …": open the command that makes an item of `collection` over
@@ -1314,8 +1518,31 @@ impl ModelApp {
         let provider = collection.requirement().provider();
         let _ = self.start(provider);
         match self.dialog.as_mut() {
-            Some(d) if d.command == provider && d.back.is_none() => d.back = Some(Box::new(Back { dialog: parent, collection, path, before })),
+            Some(d) if d.command == provider && d.back.is_none() => {
+                d.back = Some(Box::new(Back { dialog: parent, fill: Some(Fill { collection, path, before }) }));
+            }
             _ => self.dialog = Some(parent),
+        }
+    }
+
+    /// Open `command`'s form over the open one, which comes back when it closes or runs (a
+    /// mesher's "Change in Seed ›" opens Global Size).
+    pub fn open_form_over(&mut self, command: &str, params: Value) {
+        let parent = self.dialog.take();
+        self.open_form(command, params);
+        match (self.dialog.as_mut(), parent) {
+            (Some(d), Some(parent)) if d.command == command && d.back.is_none() => d.back = Some(Box::new(Back { dialog: parent, fill: None })),
+            (None, parent) => self.dialog = parent,
+            _ => {}
+        }
+    }
+
+    /// Global Size's form parameters: the model's global size in the display units, when set.
+    pub(crate) fn global_size_params(&self) -> Value {
+        let units = self.session.units();
+        match self.session.model.global_size().and_then(|g| units.express(fieldcraft_model::units::Quantity::Length, g).ok()) {
+            Some(size) => json!({"size": size}),
+            None => json!({}),
         }
     }
 
@@ -1325,14 +1552,31 @@ impl ModelApp {
             self.record_ui(fieldcraft_engine::usage::Event::FormCancelled { command: d.command });
         }
         self.dialog = self.dialog.take().and_then(|d| d.back).map(|b| b.dialog);
+        self.resume_form_picks();
+    }
+
+    /// A form back from one opened over it: what it holds picked is the selection again, and
+    /// what the form over it left selected never flows into it.
+    fn resume_form_picks(&mut self) {
+        let Some(params) = self.dialog.as_ref().and_then(|d| serde_json::from_str::<Value>(&d.text).ok()) else { return };
+        let Some(command) = self.dialog.as_ref().map(|d| d.command) else { return };
+        let held = selection::target(command, &params).map(|t| selection::form_picks(t, &params)).unwrap_or_default();
+        if !held.is_empty() {
+            self.select(held, selection::Mode::Replace);
+        }
+        let seen = self.pick.generation;
+        if let Some(d) = self.dialog.as_mut() {
+            d.picks_seen = Some(seen);
+        }
     }
 
     /// The open form's command ran: back to the form it was opened from, with the item it made
     /// in the reference field.
     fn dialog_done(&mut self) {
         let Some(back) = self.dialog.take().and_then(|d| d.back) else { return };
-        let Back { mut dialog, collection, path, before } = *back;
-        let made = self.session.names(collection).into_iter().find(|n| !before.contains(n));
+        let Back { mut dialog, fill } = *back;
+        let made = fill.as_ref().and_then(|f| self.session.names(f.collection).into_iter().find(|n| !f.before.contains(n)));
+        let path = fill.map(|f| f.path).unwrap_or_default();
         if let (Some(name), Ok(mut params)) = (made, serde_json::from_str::<Value>(&dialog.text)) {
             let (parent, key) = path.rsplit_once('/').unwrap_or(("", &path));
             let pointer = if parent.is_empty() { String::new() } else { format!("/{parent}") };
@@ -1342,6 +1586,7 @@ impl ModelApp {
             dialog.text = params.to_string();
         }
         self.dialog = Some(dialog);
+        self.resume_form_picks();
     }
 
     /// The open form's command succeeded (here or as a job): a definition it made is the
@@ -1379,7 +1624,7 @@ impl ModelApp {
                 }
             };
         }
-        let (command, params) = self.dialog_params()?;
+        let (command, params) = self.form_command()?;
         // The set Use selection made, when the form still names it: created first, and taken back
         // if the command then fails.
         let pending = self.dialog.as_ref().and_then(|d| d.pending_set.clone()).filter(|set| {
@@ -1412,6 +1657,13 @@ impl ModelApp {
                 Err(message)
             }
         }
+    }
+
+    /// The command and parameters the open form runs ([`Self::dialog_params`], routed by
+    /// [`Self::routed`]).
+    pub(crate) fn form_command(&mut self) -> Result<(&'static str, Value), String> {
+        let (command, params) = self.dialog_params()?;
+        Ok(self.routed(command, params))
     }
 
     /// The open form's command and parameters; parameters that are not JSON are the form's error.
@@ -1472,14 +1724,19 @@ impl ModelApp {
             log::warn!("{text}");
             self.last_error = Some(text.clone());
         }
-        self.status = Some(Status { text, error, at: self.now });
+        self.status = Some(Status { text, error, warning: false, feed: None, at: self.now });
+    }
+
+    /// Set the status to a result that needs a look ([`Status::warning`]).
+    pub fn set_warning(&mut self, text: impl Into<String>) {
+        self.status = Some(Status { text: text.into(), error: false, warning: true, feed: None, at: self.now });
     }
 
     /// Move an error the graphics device reported into the status bar.
     fn show_gpu_errors(&mut self) {
         let error = self.viewport.gpu_errors.lock().ok().and_then(|mut e| e.take());
         if let Some(e) = error {
-            self.status = Some(Status { text: format!("Graphics: {e}"), error: true, at: self.now });
+            self.status = Some(Status { text: format!("Graphics: {e}"), error: true, warning: false, feed: None, at: self.now });
         }
     }
 
@@ -1605,7 +1862,8 @@ impl ModelApp {
         (self.revision, self.ui.style, self.ui.show(), self.ui.dark, theme::revision(), plot, self.selected_datum(), marks, monitor::revision(self))
             .hash(&mut h);
         self.session.section.map(|p| [p.origin.x, p.origin.y, p.origin.z, p.normal.x, p.normal.y, p.normal.z].map(f64::to_bits)).hash(&mut h);
-        if let Some((_, view)) = fieldcraft_engine::external_view::visible(&self.session) {
+        self.results_drawn().hash(&mut h);
+        if let Some((_, view)) = self.external_drawn() {
             (self.session.external_generation(), view.frame, view.association, &view.field, view.component, &view.displacement, view.scale.to_bits())
                 .hash(&mut h);
         }
@@ -1613,10 +1871,35 @@ impl ModelApp {
         h.finish()
     }
 
+    /// Whether the view draws results (a plot, an imported result, a running solve's preview,
+    /// their legend and extremes) and Study has its Results tab: in the Results workspace only.
+    pub(crate) fn results_drawn(&self) -> bool {
+        self.ui.workspace == Workspace::Results
+    }
+
+    /// The imported result the view draws: a visible one, in the Results workspace.
+    pub(crate) fn external_drawn(&self) -> Option<(&fieldcraft_engine::external_view::Frame, &fieldcraft_engine::external_view::ExternalView)> {
+        fieldcraft_engine::external_view::visible(&self.session).filter(|_| self.results_drawn())
+    }
+
+    /// The result the session's view shows, as an identity: a solve that changes it has a new
+    /// result to show.
+    pub(crate) fn result_on_show(&self) -> Option<usize> {
+        results::shown(&self.session).map(|(_, result, _)| Arc::as_ptr(result) as usize)
+    }
+
+    /// A solve that put a new result on show opens the Results workspace, Study on its Results tab.
+    pub(crate) fn open_solved(&mut self, command: &str, before: Option<usize>) {
+        let after = self.result_on_show();
+        if command.starts_with("solve.") && after.is_some() && after != before {
+            self.ui.select_workspace(Workspace::Results);
+        }
+    }
+
     /// What the results plot is built for: the model, the result, its view and the animation
-    /// frame; `None` when no results are shown.
+    /// frame; `None` when no results are drawn ([`Self::results_drawn`]).
     fn plot_key(&self) -> Option<PlotKey> {
-        if fieldcraft_engine::external_view::visible(&self.session).is_some() {
+        if !self.results_drawn() || self.external_drawn().is_some() {
             return None;
         }
         let (view, result, current) = results::shown(&self.session)?;
@@ -1659,7 +1942,7 @@ impl ModelApp {
         self.plot();
         let key = self.scene_key();
         if self.scene.0 != Some(key)
-            && let Some((frame, view)) = fieldcraft_engine::external_view::visible(&self.session)
+            && let Some((frame, view)) = self.external_drawn()
         {
             let colors = theme::Tokens::get(self.ui.dark).palette();
             let bands = self.session.external_bands();
@@ -1787,6 +2070,368 @@ impl ModelApp {
         if cache.0.as_ref() != Some(&key) {
             let preview = serde_json::from_str::<Value>(&d.text).ok().and_then(|p| fieldcraft_engine::cmd::relax_preview(&self.session, &p));
             *cache = (Some(key), preview.map(Arc::new));
+        }
+        cache.1.clone()
+    }
+
+    /// The element size, in SI, the open mesher form meshes at without a global size (smallest and
+    /// largest over its bodies; one size for a structured hex or shell run), worked out once per
+    /// model revision and form text (the tet mesher's base size, which it refines at curves and
+    /// thin walls); `None` when its bodies are not known yet.
+    pub(crate) fn automatic_size(&self) -> Option<(f64, f64)> {
+        let d = self.dialog.as_ref().filter(|d| matches!(d.command, "mesh.hex.generate" | "mesh.hex.octree" | "mesh.shell" | "mesh.tet.generate"))?;
+        let key = (self.session.revision(), d.command, d.text.clone());
+        let mut cache = self.auto_size.borrow_mut();
+        if cache.0.as_ref() != Some(&key) {
+            let params = serde_json::from_str::<Value>(&d.text).unwrap_or(Value::Null);
+            let size = fieldcraft_engine::cmd::automatic_size(&self.session, d.command, &params).ok();
+            *cache = (Some(key), size);
+        }
+        cache.1
+    }
+
+    /// The Hex form's active pick box: the one chosen for this opening and method, else the
+    /// method's first ([`selection::hex_default_slot`]); `None` for another form, or a method
+    /// that takes no pick.
+    pub(crate) fn hex_slot(&self) -> Option<selection::Slot> {
+        let d = self.dialog.as_ref().filter(|d| d.command == "mesh.hex.generate")?;
+        let params = serde_json::from_str::<Value>(&d.text).ok()?;
+        let method = params.get("method").and_then(Value::as_str).unwrap_or("auto");
+        match &self.hex_slot {
+            Some((opening, m, slot, _)) if *opening == d.opening && m == method && selection::hex_slots(&params).contains(slot) => Some(*slot),
+            _ => selection::hex_default_slot(&params),
+        }
+    }
+
+    /// Why the last pick aimed at the Hex form's active box was refused, and that box, while the
+    /// selection is the one refused: a new pick, or none, says nothing of it.
+    pub(crate) fn hex_refusal(&self) -> Option<(selection::Slot, String)> {
+        let slot = self.hex_slot()?;
+        match &self.hex_slot {
+            Some((_, _, s, Some((generation, why)))) if *s == slot && *generation == self.pick.generation => Some((slot, why.clone())),
+            _ => None,
+        }
+    }
+
+    /// Make `slot` the Hex form's active pick box, for its opening and method, with `refusal`: why
+    /// the pick aimed at it was refused.
+    pub(crate) fn set_hex_slot(&mut self, slot: selection::Slot, refusal: Option<String>) {
+        let Some(d) = self.dialog.as_ref() else { return };
+        let method = serde_json::from_str::<Value>(&d.text).ok().and_then(|p| p.get("method").and_then(Value::as_str).map(str::to_string));
+        let refusal = refusal.map(|why| (self.pick.generation, why));
+        self.hex_slot = Some((d.opening, method.unwrap_or_else(|| "auto".into()), slot, refusal));
+    }
+
+    /// What each hex method would use for the open Hex form (`mesh.hex.detect`), looked up once
+    /// per model revision, display units and the parameters that change what the methods find;
+    /// `None` for another form, or while its Picked row has no body yet.
+    pub(crate) fn hex_detect(&mut self) -> Option<Arc<mesher_form::Detected>> {
+        let d = self.dialog.as_ref().filter(|d| d.command == "mesh.hex.generate")?;
+        let params = serde_json::from_str::<Value>(&d.text).ok()?;
+        let query = Value::Object(mesher_form::detect_params(params.as_object()?)?);
+        let key = (self.session.revision(), self.session.units().label(), query.to_string());
+        if self.hex_detect.0.as_ref() != Some(&key) {
+            // The quiet query, not the command: nothing is journalled, undone or reported.
+            let found = fieldcraft_engine::cmd::hex_detect(&self.session, &query).map_err(|e| e.to_string());
+            self.hex_detect = (Some(key), Some(Arc::new(found)));
+        }
+        self.hex_detect.1.clone()
+    }
+
+    /// The walls the open Midsurface form would make surfaces of (`geometry.midsurface.propose`),
+    /// looked up once per model revision, display units and solid and largest thickness; `None`
+    /// for another form, or while it has no solid.
+    pub(crate) fn midsurface_proposal(&mut self) -> Option<Arc<midsurface_form::Proposed>> {
+        let d = self.dialog.as_ref().filter(|d| d.command == midsurface_form::COMMAND)?;
+        let params = serde_json::from_str::<Value>(&d.text).ok()?;
+        let query = midsurface_form::query(params.as_object()?)?;
+        let key = (self.session.revision(), self.session.units().label(), query.to_string());
+        if self.mid_propose.0.as_ref() != Some(&key) {
+            // The quiet query, not the command: nothing is journalled, undone or reported.
+            let found = fieldcraft_engine::cmd::midsurface_proposal(&self.session, &query).map_err(|e| e.to_string());
+            self.mid_propose = (Some(key), Some(Arc::new(found)));
+        }
+        self.mid_propose.1.clone()
+    }
+
+    /// The open Midsurface form's walls drawn over the scene: those it builds lit by thickness
+    /// (one thickness in the accent, several along the contour scale), and the faces no surface
+    /// stands for in the warning tint.
+    fn midsurface_overlay(&mut self, s: &mut Scene, t: &theme::Tokens) {
+        let Some(proposed) = self.midsurface_proposal() else { return };
+        let Some(params) = self.dialog.as_ref().and_then(|d| serde_json::from_str::<Value>(&d.text).ok()) else { return };
+        let Some(params) = params.as_object() else { return };
+        let words = self.face_words();
+        let card = midsurface_form::card(Some(&*proposed), params, self.session.units(), &words);
+        let face = |f: &str| fieldcraft_model::GeometryRef::face(card.body.as_str(), f).ok().map(selection::Item::Geometry);
+        let chosen: Vec<&midsurface_form::WallRow> = card.walls.iter().filter(|w| w.chosen).collect();
+        let range = chosen.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), w| (lo.min(w.thickness), hi.max(w.thickness)));
+        for w in chosen {
+            let colour = midsurface_form::thickness_colour(w.thickness, range, &t.contour, t.accent);
+            let items: Vec<selection::Item> = [w.a.as_str(), w.b.as_str()].into_iter().filter_map(face).collect();
+            self.lit(s, &items, colour);
+        }
+        let uncovered: Vec<selection::Item> = card.uncovered.iter().filter_map(|u| face(&u.face)).collect();
+        self.lit(s, &uncovered, t.warm);
+    }
+
+    /// The open Hex form's method drawn over the scene, on each body: the source faces in the
+    /// accent and the targets in its light tint (an extrusion's picked target surfaces, on any
+    /// body), an extrusion's direction (a sweep's path) as a dashed line from the source with its
+    /// label and arrowhead in screen space ([`HexMark`]), a swept method's grid and layer lines
+    /// ([`Self::swept_grid`]), a revolution's axis as a line across the part, and a mapped block's sides each in
+    /// its own tint, a pair per axis colour.
+    fn hex_overlay(&mut self, s: &mut Scene, t: &theme::Tokens) {
+        let Some(detected) = self.hex_detect() else { return };
+        let Ok(reply) = detected.as_ref() else { return };
+        let Some(params) = self.dialog.as_ref().and_then(|d| serde_json::from_str::<Value>(&d.text).ok()) else { return };
+        let Some(params) = params.as_object() else { return };
+        let chosen = mesher_form::chosen(params);
+        let units = self.session.units().clone();
+        let bounds = self.display.1.bounds;
+        let (accent, tint) = (t.accent, mesher_form::target_tint(t.accent));
+        // The marks' outline: what reads on an accent fill.
+        let halo = theme::rgb(t.on_accent);
+        let ink = theme::rgb(t.overlay_text);
+        let label = |s: &mut Scene, p: Vec3, text: String| s.labels.push(fieldcraft_render::SceneLabel { p, text, color: ink });
+        let length = |v: f64| units.to_si(fieldcraft_model::units::Quantity::Length, v).ok();
+        let xyz = |v: Option<&Value>| -> Option<[f64; 3]> {
+            match v?.as_array()?.as_slice() {
+                [x, y, z] => Some([x.as_f64()?, y.as_f64()?, z.as_f64()?]),
+                _ => None,
+            }
+        };
+        for body in mesher_form::bodies(reply) {
+            let Some(name) = body.get("body").and_then(Value::as_str) else { continue };
+            let Some((method, v)) = mesher_form::used(body, chosen) else { continue };
+            let faces = |key: &str| -> Vec<selection::Item> {
+                v.get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter_map(|f| fieldcraft_model::GeometryRef::face(name, f).ok())
+                    .map(selection::Item::Geometry)
+                    .collect()
+            };
+            let point = |p: Option<&Value>| xyz(p).and_then(|p| Some(Vec3::from([length(p[0])?, length(p[1])?, length(p[2])?])));
+            let points =
+                |list: Option<&Value>| -> Vec<Vec3> { list.and_then(Value::as_array).into_iter().flatten().filter_map(|p| point(Some(p))).collect() };
+            if let Some(grid) = v.get("grid") {
+                self.swept_grid(s, name, method, grid, &point, theme::rgb(accent));
+            }
+            match method {
+                "mapped" => {
+                    // The sides come two per logical direction.
+                    let axes = [t.axis_x, t.axis_y, t.axis_z];
+                    for (i, side) in faces("sides").iter().enumerate() {
+                        let Some(&colour) = axes.get(i / 2) else { break };
+                        self.lit(s, std::slice::from_ref(side), if i % 2 == 0 { colour } else { mesher_form::target_tint(colour) });
+                    }
+                }
+                "revolve" => {
+                    if let (Some(p), Some(d)) = (point(v.pointer("/axis/point")), xyz(v.pointer("/axis/direction")))
+                        && let Some((_, end)) = scene::axis_line(s, p, Vec3::from(d), &bounds, theme::rgb(accent), halo)
+                    {
+                        label(&mut *s, end, "Axis".into());
+                    }
+                }
+                _ => {
+                    // The faces over the model, so one on the hidden side still reads, and a dashed
+                    // line from the source's centre to the target's.
+                    let from = self.lit_over(s, &faces("source"), accent);
+                    let surfaces: Vec<selection::Item> = params
+                        .get("to_surface")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter(|_| method == "extrude")
+                        .filter_map(|r| fieldcraft_model::GeometryRef::face(r.get("body")?.as_str()?, r.get("face")?.as_str()?).ok())
+                        .map(selection::Item::Geometry)
+                        .collect();
+                    let targets = if surfaces.is_empty() { faces("target") } else { surfaces };
+                    let to = self.lit_over(s, &targets, tint);
+                    let reach = v.get("length").and_then(Value::as_f64);
+                    let to = to.or_else(|| Some(from? + Vec3::from(xyz(v.get("direction"))?).normalized()? * length(reach?)?));
+                    // A sweep's line follows its path; an extrusion's runs straight from the source.
+                    let path = if method == "sweep" { points(v.get("path")) } else { from.into_iter().chain(to).collect() };
+                    if let (Some(&a), Some(&b)) = (path.first(), path.last())
+                        && path.len() > 1
+                    {
+                        for w in path.windows(2) {
+                            if let [p, q] = w {
+                                scene::dashed_line(s, *p, *q, theme::rgb(accent), halo);
+                            }
+                        }
+                        let (tail, middle) = (path.get(path.len() - 2).copied().unwrap_or(a), polyline_middle(&path).unwrap_or(a));
+                        self.hex_marks.push(HexMark { from: tail, to: b, middle, label: mesher_form::sweep_label(method, v, &units) });
+                    }
+                }
+            }
+        }
+    }
+
+    /// A swept method's preview `grid` (from the detection, its points read by `point`) on body
+    /// `name`: the section's quads, and its outline at each layer boundary, carried along each
+    /// node's path (an extrusion run to picked surfaces, or on a kept 2D mesh), carried along the
+    /// path turning with it (a sweep, [`scene::path_frames`]) or turned about the axis (a
+    /// revolution). A layered extrusion's layers are
+    /// planes across the body, drawn as the body's section at each.
+    fn swept_grid(
+        &self,
+        s: &mut Scene,
+        name: &str,
+        method: &str,
+        grid: &Value,
+        point: &dyn Fn(Option<&Value>) -> Option<Vec3>,
+        colour: fieldcraft_render::Rgb,
+    ) {
+        let points =
+            |list: Option<&Value>| -> Vec<Vec3> { list.and_then(Value::as_array).into_iter().flatten().filter_map(|p| point(Some(p))).collect() };
+        let quads: Vec<[u32; 4]> = grid.get("quadrilaterals").and_then(|q| serde_json::from_value(q.clone()).ok()).unwrap_or_default();
+        let nodes = points(grid.get("nodes"));
+        // A node whose coordinates do not convert would shift every index after it.
+        if grid.get("nodes").and_then(Value::as_array).is_none_or(|n| n.len() != nodes.len()) {
+            return;
+        }
+        let numbers = |key: &str| -> Vec<f64> { grid.get(key).and_then(|f| serde_json::from_value(f.clone()).ok()).unwrap_or_default() };
+        let node = |v: u32| nodes.get(v as usize).copied();
+        match method {
+            "extrude" => {
+                let (ends, fractions) = (points(grid.get("ends")), numbers("fractions"));
+                if ends.len() != nodes.len() {
+                    return;
+                }
+                let planar = grid.get("run").is_none();
+                let along = |k: usize, v: u32| Some(node(v)? + (ends.get(v as usize).copied()? - node(v)?) * *fractions.get(k)?);
+                scene::layered_grid(s, &nodes, &quads, if planar { 0 } else { fractions.len() }, &along, colour);
+                if planar
+                    && let (Some(&start), Some(&end)) = (nodes.first(), ends.first())
+                    && let Some((_, mesh, _)) = self.bodies.1.iter().find(|(n, ..)| n.name == name)
+                {
+                    let inner = fractions.get(1..fractions.len().saturating_sub(1)).unwrap_or_default();
+                    scene::layer_sections(s, &mesh.positions, &mesh.triangles, start, end - start, inner, colour);
+                }
+            }
+            "sweep" => {
+                let path = points(grid.get("path"));
+                let Some(frames) = scene::path_frames(&path) else { return };
+                let carried = |k: usize, v: u32| scene::along_path(node(v)?, &path, &frames, k);
+                scene::layered_grid(s, &nodes, &quads, path.len(), &carried, colour);
+            }
+            "revolve" => {
+                let direction = grid.pointer("/axis/direction").and_then(|d| serde_json::from_value::<[f64; 3]>(d.clone()).ok());
+                let (Some(point), Some(direction)) = (point(grid.pointer("/axis/point")), direction.and_then(|d| Vec3::from(d).normalized())) else {
+                    return;
+                };
+                let angles = numbers("angles");
+                let turned = |k: usize, v: u32| Some(scene::turned(node(v)?, point, direction, *angles.get(k)?));
+                scene::layered_grid(s, &nodes, &quads, angles.len(), &turned, colour);
+            }
+            _ => {}
+        }
+    }
+
+    /// `command` and `params` as the open form runs them: the Hex form's extrusion as
+    /// `mesh.hex.extrude` when it keeps a 2D mesh on its source or ends on a picked surface
+    /// ([`mesher_form::run_as`]), any other form as it is.
+    fn routed(&mut self, command: &'static str, params: Value) -> (&'static str, Value) {
+        if command != "mesh.hex.generate" {
+            return (command, params);
+        }
+        let Some(detected) = self.hex_detect() else { return (command, params) };
+        let routed = match (detected.as_ref(), params.as_object()) {
+            (Ok(reply), Some(form)) => mesher_form::run_as(reply, form),
+            _ => None,
+        };
+        routed.unwrap_or((command, params))
+    }
+
+    /// `items` lit over the scene in `colour`, translucent, with their outline drawn over
+    /// everything (a face on the hidden side still reads); returns the centre of the faces lit.
+    fn lit_over(&mut self, s: &mut Scene, items: &[selection::Item], colour: egui::Color32) -> Option<Vec3> {
+        let mut m = Scene::default();
+        let centre = self.lit(&mut m, items, colour);
+        s.fills.extend(m.tris.into_iter().map(|tri| fieldcraft_render::SceneFill { tri, alpha: LIT_ALPHA }));
+        s.on_top.extend(m.lines);
+        centre
+    }
+
+    /// `items` lit over the scene in `colour`, as a selection is drawn; returns the centre of the
+    /// faces lit (their area-weighted centroid).
+    fn lit(&mut self, s: &mut Scene, items: &[selection::Item], colour: egui::Color32) -> Option<Vec3> {
+        if items.is_empty() {
+            return None;
+        }
+        let m = self.with_picker(|p| p.items_overlay(items, theme::rgb(colour)));
+        let (moment, area) = m.tris.iter().fold((Vec3::ZERO, 0.0), |(c, a), t| {
+            let w = 0.5 * (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).len();
+            (c + (t.p[0] + t.p[1] + t.p[2]) * (w / 3.0), a + w)
+        });
+        let centre = (area > 0.0).then(|| moment * (1.0 / area));
+        s.tris.extend(m.tris);
+        s.lines.extend(m.lines);
+        centre
+    }
+
+    /// `text` from the engine with the faces and edges it names in backticks in the words the
+    /// rest of the window uses ("Face 3 · bottom"): of the one body it names, else of the one body
+    /// of the design, else each of the one body that has it; a name of no body stays as it is.
+    pub(crate) fn in_words(&self, text: &str) -> String {
+        if !text.contains('`') {
+            return text.to_string();
+        }
+        let words = self.face_words();
+        let bodies: std::collections::BTreeSet<&str> = words.keys().map(|(b, _)| b.as_str()).collect();
+        let named: std::collections::BTreeSet<&str> = text.split('`').skip(1).step_by(2).filter(|t| bodies.contains(t)).collect();
+        fn only<'a>(set: &std::collections::BTreeSet<&'a str>) -> Option<&'a str> {
+            if set.len() == 1 { set.first().copied() } else { None }
+        }
+        if let Some(body) = only(&named).or_else(|| only(&bodies)) {
+            return mesher_form::in_words(text, body, &words);
+        }
+        let unique = |face: &str| {
+            let mut found = words.iter().filter(|((_, f), _)| f == face);
+            let ((body, _), word) = found.next()?;
+            found.next().is_none().then(|| format!("{word} of {body}"))
+        };
+        message::plain(text, &unique)
+    }
+
+    /// The drawn design faces in words ([`mesher_form::face_word`]: "Face 3 · bottom"), by body and
+    /// persistent name, worked out once per display build from the faces' triangles: where a
+    /// planar face lies comes from its normal and its body's longest extent.
+    pub(crate) fn face_words(&self) -> Arc<mesher_form::FaceWords> {
+        let key = self.display.0;
+        let mut cache = self.face_words.borrow_mut();
+        if cache.0 != key {
+            let mut extents: std::collections::BTreeMap<u32, Aabb3> = std::collections::BTreeMap::new();
+            // Per body and face tag: the sum of the triangles' normals times their areas, their area
+            // and the sum of their heights times their areas.
+            let mut faces: std::collections::BTreeMap<(u32, u32), ([f64; 3], f64, f64)> = std::collections::BTreeMap::new();
+            for t in &self.display.1.surface_tris {
+                let extent = extents.entry(t.body).or_insert(Aabb3::EMPTY);
+                for p in t.p {
+                    extent.add(p);
+                }
+                let area = 0.5 * (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).len();
+                let (sum, total, height) = faces.entry((t.body, t.face)).or_insert(([0.0; 3], 0.0, 0.0));
+                *sum = [sum[0] + t.normal.x * area, sum[1] + t.normal.y * area, sum[2] + t.normal.z * area];
+                *total += area;
+                *height += area * (t.p[0].z + t.p[1].z + t.p[2].z) / 3.0;
+            }
+            let mut words = mesher_form::FaceWords::new();
+            for (&(body, face), &(sum, area, height)) in &faces {
+                let Some(names) = self.pick.names.get(body as usize) else { continue };
+                let Some(name) = names.faces.get(face as usize) else { continue };
+                let Some(extent) = extents.get(&body) else { continue };
+                let d = extent.max - extent.min;
+                let longest = [d.x, d.y, d.z].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(k, _)| k);
+                let below = area > 0.0 && height / area < extent.center().z;
+                let word = mesher_form::face_word(face as usize, fieldcraft_geometry::places::place(sum, area, longest, below));
+                words.insert((names.name.clone(), name.clone()), word);
+            }
+            *cache = (key, Arc::new(words));
         }
         cache.1.clone()
     }
@@ -1970,7 +2615,7 @@ impl ModelApp {
         self.plot();
         let unit = glyphs::unit_for(&self.cam, height, self.ui.symbol_size, pixels_per_point).and_then(glyphs::quantise_unit);
         let mut h = std::hash::DefaultHasher::new();
-        let external = fieldcraft_engine::external_view::visible(&self.session).is_some();
+        let external = self.external_drawn().is_some();
         external.hash(&mut h);
         let plot = self.plot.1.as_ref().map(|p| Arc::as_ptr(p) as usize);
         let show = self.ui.show();
@@ -2015,7 +2660,7 @@ impl ModelApp {
     /// (deformed) shape and the reference points. Datums are never framed (#295): they are drawn
     /// at the model's extent, so framing them would only shrink the part.
     fn drawn_bounds(&self) -> Aabb3 {
-        if fieldcraft_engine::external_view::visible(&self.session).is_some() {
+        if self.external_drawn().is_some() {
             return self.external_bounds;
         }
         let mut bounds = self.display.1.bounds;
@@ -2093,7 +2738,7 @@ impl ModelApp {
     pub fn with_picker<R>(&mut self, f: impl FnOnce(&selection::Picker) -> R) -> R {
         // An imported grid owns its point and cell numbers. They never address the model's
         // nodes, faces or geometry, including in programmatic viewport selections.
-        if fieldcraft_engine::external_view::visible(&self.session).is_some() {
+        if self.external_drawn().is_some() {
             return f(&selection::Picker {
                 display: &DisplayMesh::default(),
                 names: &[],
@@ -2131,7 +2776,7 @@ impl ModelApp {
     /// The nearest drawn point under window point `at`: the pick ray's first hit on the results
     /// plot when one shows, else on the shown elements' faces or the design's surfaces.
     pub fn surface_point(&mut self, at: egui::Pos2) -> Option<Vec3> {
-        if fieldcraft_engine::external_view::visible(&self.session).is_some() {
+        if self.external_drawn().is_some() {
             return None;
         }
         let rect = self.viewport.rect.filter(|r| r.contains(at))?;
@@ -2177,6 +2822,10 @@ impl ModelApp {
         if let Some(f) = self.pick.selection.filter() {
             self.pick.filter = f;
         }
+        // A pick into an open form shows in the form.
+        if self.form_takes_picks() {
+            return;
+        }
         let mut text = format!("Selected: {}", self.pick.selection.summary());
         if self.pick.selection.capped() {
             text.push_str(&format!(" (at most {} items)", selection::MAX_SELECTION));
@@ -2188,8 +2837,60 @@ impl ModelApp {
         if !self.pick.selection.is_empty() {
             self.pick.selection.clear();
             self.pick.generation = self.pick.generation.wrapping_add(1);
-            self.set_status("Selection cleared", false);
+            if !self.form_takes_picks() {
+                self.set_status("Selection cleared", false);
+            }
         }
+    }
+
+    /// Whether the open form takes the view's picks (New Set, or a form with a pick target).
+    fn form_takes_picks(&self) -> bool {
+        self.dialog.as_ref().is_some_and(|d| {
+            set_form::is_set_form(d.command) || serde_json::from_str::<Value>(&d.text).is_ok_and(|p| selection::target(d.command, &p).is_some())
+        })
+    }
+
+    /// `item` in words: a design face, edge or vertex as the forms name it ("Face 2 · top of
+    /// Beam", [`Self::place_words`]), anything else as [`selection::Item::describe`] says it.
+    pub(crate) fn item_words(&self, item: &selection::Item) -> String {
+        if let selection::Item::Geometry(g) = item
+            && let Some(word) = self.place_words(g)
+        {
+            return format!("{word} of {}", g.body);
+        }
+        item.describe()
+    }
+
+    /// A design face, edge or vertex in words: "Face 2 · top", "Edge between Face 2 · top and
+    /// Face 6 · end, 10 mm", "Corner of Face 1 · bottom, Face 2 · side and Face 6 · end"
+    /// ([`mesher_form::joined_word`]); `None` for a whole body or a face without words.
+    pub(crate) fn place_words(&self, g: &fieldcraft_model::GeometryRef) -> Option<String> {
+        use fieldcraft_model::Entity;
+        let words = self.face_words();
+        match &g.entity {
+            Entity::Face(name) => words.get(&(g.body.clone(), name.clone())).cloned(),
+            Entity::Edge(name) => {
+                let units = self.session.units();
+                let length = self.edge_length(&g.body, name).and_then(|l| units.express(fieldcraft_model::units::Quantity::Length, l).ok());
+                let length =
+                    length.map(|l| format!("{} {}", describe::quantity(describe::sig3(l)), units.symbol(fieldcraft_model::units::Quantity::Length)));
+                Some(mesher_form::joined_word(&words, &g.body, false, name, length.as_deref()))
+            }
+            Entity::Vertex(name) => Some(mesher_form::joined_word(&words, &g.body, true, name, None)),
+            Entity::Body => None,
+        }
+    }
+
+    /// The length (SI) of edge `name` of design body `body` along its drawn polyline; `None`
+    /// when it is not drawn.
+    fn edge_length(&self, body: &str, name: &str) -> Option<f64> {
+        let (names, mesh, _) = self.bodies.1.iter().find(|(n, ..)| n.name == body)?;
+        let points = mesh.edges.get(names.edges.iter().position(|e| e == name)?)?;
+        let segment = |w: &[[f64; 3]]| match w {
+            [a, b] => ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt(),
+            _ => 0.0,
+        };
+        Some(points.windows(2).map(segment).sum())
     }
 
     /// Close the probe (a click on empty space, the probe's close button); true when one was open.
@@ -2227,7 +2928,11 @@ impl ModelApp {
             self.pick.hover_key.as_ref().is_some_and(|k| k.0 == Some(at) && k.1 == self.cam && k.2 == self.scene_key() && k.3 == self.pick.filter);
         let item = if current { self.pick.hover.clone() } else { self.pick_at(at) };
         match &item {
-            Some(i) => self.select([i.clone()], mode),
+            Some(i) => {
+                let (tool, filter) = (self.pick.tool.clone(), self.pick.filter);
+                let items = self.with_picker(|p| tool.refine(p, filter, vec![i.clone()]));
+                self.select(items, mode);
+            }
             None if mode == selection::Mode::Replace => self.clear_selection(),
             None => {}
         }
@@ -2240,7 +2945,8 @@ impl ModelApp {
         let (Some(rect), Some(proj)) = (self.viewport.rect, self.projector()) else { return 0 };
         let filter = self.pick.filter;
         let r = [a.x - rect.left(), a.y - rect.top(), b.x - rect.left(), b.y - rect.top()].map(f64::from);
-        let items = self.with_picker(|p| p.pick_box(&proj, r, filter));
+        let tool = self.pick.tool.clone();
+        let items = self.with_picker(|p| tool.refine(p, filter, p.pick_box(&proj, r, filter, tool.through)));
         let n = items.len();
         self.select(items, mode);
         n
@@ -2272,7 +2978,7 @@ impl ModelApp {
             h.finish()
         };
         let scene = self.scene_key();
-        if fieldcraft_engine::external_view::visible(&self.session).is_some() {
+        if self.external_drawn().is_some() {
             if self.pick.overlay.0 != Some(scene) {
                 self.pick.overlay = (Some(scene), Arc::new(Scene::default()));
             }
@@ -2283,9 +2989,11 @@ impl ModelApp {
         let merge = self.merge_preview();
         let relax_key = self.dialog.as_ref().filter(|d| d.command == "mesh.node.relax").map(|d| d.text.clone());
         let move_key = self.dialog.as_ref().filter(|d| d.command == node_move::COMMAND).map(|d| (d.text.clone(), self.node_move_pending()));
+        let hex_key = self.dialog.as_ref().filter(|d| d.command == "mesh.hex.generate").map(|d| d.text.clone());
+        let mid_key = self.dialog.as_ref().filter(|d| d.command == midsurface_form::COMMAND).map(|d| d.text.clone());
         // Over result contours the selection is an outline, as the hover is (#207).
         let fill = self.plot.1.is_none();
-        let selected = hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, fill).hash(h));
+        let selected = hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, &mid_key, fill).hash(h));
         let key = hash(&|h| (selected, self.pick.hover_generation).hash(h));
         if self.pick.overlay.0 == Some(key) {
             return (key, self.pick.overlay.1.clone());
@@ -2293,6 +3001,7 @@ impl ModelApp {
         let t = theme::Tokens::get(self.ui.dark);
         // The selection's part is kept while only the hover changes.
         if self.pick.selected_overlay.0 != Some(selected) {
+            self.hex_marks.clear();
             let sel = std::mem::take(&mut self.pick.selection);
             let mut s = self.with_picker(|p| p.overlay(&sel, None, theme::rgb(t.pick_selected), theme::rgb(t.pick_hover)));
             self.pick.selection = sel;
@@ -2331,6 +3040,14 @@ impl ModelApp {
             // The Move Nodes preview: the ghost, the moved elements and the sphere.
             if move_key.is_some() {
                 self.node_move_overlay(&mut s, &t);
+            }
+            // What the open Hex form's method uses.
+            if fill && hex_key.is_some() {
+                self.hex_overlay(&mut s, &t);
+            }
+            // The walls the open Midsurface form makes surfaces of, and what it cannot cover.
+            if fill && mid_key.is_some() {
+                self.midsurface_overlay(&mut s, &t);
             }
             self.pick.selected_overlay = (Some(selected), Arc::new(s));
         }
@@ -2422,6 +3139,49 @@ impl ModelApp {
         self.selected_mesh = true;
     }
 
+    /// The edit form of definition `name` of `kind`, filled in: a datum as it was made
+    /// ([`Self::datum_made`]), else as the model holds it ([`browser::Def::edit`]).
+    pub(crate) fn def_edit(&self, kind: browser::Def, name: &str) -> Option<(String, Value)> {
+        let made = (kind == browser::Def::Datum).then(|| self.datum_made(name)).flatten();
+        made.or_else(|| kind.edit(&self.session.model, name, self.session.units()))
+    }
+
+    /// Datum `name` as it was made: its edit command with the `by` of the latest step that made or
+    /// redefined it (under this name or one it was renamed from), in the display units. `None`
+    /// when the journal does not hold that step, or when a datum that `by` names was redefined
+    /// after it (a datum made through points stays where it is when they move).
+    pub(crate) fn datum_made(&self, name: &str) -> Option<(String, Value)> {
+        let d = self.session.model.datum(name)?;
+        let edit = fieldcraft_engine::cmd::datum_edit_params(name, d).0;
+        let create = edit.strip_suffix(".edit")?;
+        let journal = &self.session.journal;
+        let mut called = name.to_string();
+        let (at, by) = journal.iter().enumerate().rev().find_map(|(i, (command, params))| {
+            if command == "model.rename" && params["kind"] == "datum" && params["to"] == called.as_str() {
+                called = params["from"].as_str().unwrap_or_default().to_string();
+            }
+            if (command != create && command != edit) || params["name"] != called.as_str() {
+                return None;
+            }
+            Some((i, self.session.journal_params_shown(command, params).get("by")?.clone()))
+        })?;
+        let named: Vec<&str> = by.as_object()?.iter().filter(|(k, _)| k.as_str() != "type").filter_map(|(_, v)| v.as_str()).collect();
+        let moved = journal
+            .iter()
+            .skip(at + 1)
+            .any(|(c, p)| c.starts_with("geometry.datum") && c.ends_with(".edit") && p["name"].as_str().is_some_and(|n| named.contains(&n)));
+        (!moved).then(|| (edit.to_string(), json!({"name": name, "by": by})))
+    }
+
+    /// The model's edge seeds as (body, edge), what the Hex form's Layers box reads.
+    pub(crate) fn seeded_edges(&self) -> Vec<(String, String)> {
+        let edge = |s: &fieldcraft_model::Seed| match &s.on.entity {
+            fieldcraft_model::Entity::Edge(e) => Some((s.on.body.clone(), e.clone())),
+            _ => None,
+        };
+        self.session.model.seeds().iter().filter_map(edge).collect()
+    }
+
     /// The meshing commands that made the current mesh with their parameters, oldest first: from
     /// the journal, the latest run for each body that still has elements (a remesh replaces an
     /// earlier run, a mirror adds its image). Empty for a mesh no mesher made (imported, built
@@ -2486,6 +3246,7 @@ impl ModelApp {
             selection::Item::Node(n) => model.node(*n).is_some(),
             selection::Item::Element(e) => model.element(*e).is_some(),
             selection::Item::Face(f) => model.face_nodes(*f).is_some(),
+            selection::Item::Edge(e) => model.edge_nodes(*e).is_some(),
         });
         if self.pick.selection.len() != before {
             self.pick.generation = self.pick.generation.wrapping_add(1);
@@ -2546,10 +3307,49 @@ impl ModelApp {
             selection::Target::Faces => {
                 selection::with_faces(&params, &self.pick.selection).ok_or("no face is selected: pick the faces (Select: Faces)")?
             }
+            selection::Target::HexMethod => {
+                let slot = self.hex_slot().ok_or("the method takes no pick")?;
+                let detected = self.hex_detect();
+                let reply = detected.as_deref().and_then(|d| d.as_ref().ok());
+                let source = params.as_object().and_then(|p| mesher_form::extrusion_source(reply, p));
+                let source = source.as_ref().map(|(b, f)| (b.as_str(), f.as_str()));
+                let Some(filled) = selection::with_hex_picks(&params, &self.pick.selection, slot, source) else {
+                    // Refused in the box the pick was aimed at, the faces in words.
+                    let why = selection::hex_pick_refusal(&self.pick.selection, slot, source);
+                    let body = params.get("body").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let words = self.face_words();
+                    let why = crate::message::plain(&why, &|f| words.get(&(body.clone(), f.to_string())).cloned());
+                    self.set_hex_slot(slot, Some(why.clone()));
+                    return Err(why);
+                };
+                // The next empty box takes the next pick.
+                self.set_hex_slot(selection::next_slot(&filled, slot), None);
+                filled
+            }
             selection::Target::Bodies => {
                 let bodies = selection::bodies(&self.pick.selection).ok_or("no geometry is selected: pick cells with Select: Bodies")?;
                 let mut out = params.as_object().cloned().unwrap_or_default();
-                out.insert("bodies".into(), json!(bodies));
+                // A shell mesh takes one body; the other meshers a list, never beside `body`.
+                if command == "mesh.shell" {
+                    out.remove("bodies");
+                    out.insert("body".into(), json!(bodies.first()));
+                } else {
+                    out.remove("body");
+                    out.insert("bodies".into(), json!(bodies));
+                }
+                Value::Object(out)
+            }
+            selection::Target::Face => selection::with_face(&params, &self.pick.selection, command == "geometry.face.absorb")
+                .ok_or("no face is selected: pick a face with Select: Faces")?,
+            selection::Target::Body => {
+                let bodies = selection::bodies(&self.pick.selection).ok_or("no geometry is selected: pick the solid with Select: Bodies")?;
+                let mut out = params.as_object().cloned().unwrap_or_default();
+                let body = bodies.into_iter().next_back();
+                // The walls chosen are another solid's faces.
+                if out.get("body").and_then(Value::as_str) != body.as_deref() {
+                    out.remove("walls");
+                }
+                out.insert("body".into(), json!(body));
                 Value::Object(out)
             }
             selection::Target::Set | selection::Target::TargetSet => {
@@ -2587,6 +3387,16 @@ impl ModelApp {
         let b = self.drawn_bounds();
         let (aspect, free) = self.free_part();
         self.cam.fit_in(&b, aspect, free);
+    }
+
+    /// Frame the bounding box of the design bodies `bodies`, keeping the direction of view (the
+    /// browser's Zoom to part); an unknown body is an error and leaves the camera.
+    pub fn fit_bodies(&mut self, bodies: &[String]) -> Result<(), String> {
+        let mut aim = fieldcraft_engine::view::aim_of(&self.cam, &self.session);
+        aim.at.distance = None;
+        aim.fit = true;
+        aim.target = Some(fieldcraft_engine::view::Target::Bbox(Some(bodies.to_vec())));
+        self.aim_camera(&aim)
     }
 
     /// Select elements `labels` in the viewport and frame them.
@@ -2698,7 +3508,7 @@ impl ModelApp {
     /// viewport calls it when it knows its size and its overlays, before drawing.
     pub(crate) fn apply_reframe(&mut self) {
         let Some(r) = self.reframe else { return };
-        if fieldcraft_engine::external_view::visible(&self.session).is_none() && self.display().bounds.is_empty() {
+        if self.external_drawn().is_none() && self.display().bounds.is_empty() {
             return;
         }
         self.reframe = None;
@@ -2717,6 +3527,7 @@ impl ModelApp {
     pub fn logic(&mut self, ctx: &egui::Context) {
         let _lang = crate::i18n::scope(&self.prefs.language);
         self.now = ctx.input(|i| i.time);
+        self.passes_undrawn = self.passes_undrawn.saturating_add(1);
         self.apply_appearance(ctx);
         self.drain_control(ctx);
         // A `view.spacemouse.set` (the control channel, the command search) is kept and applied.
@@ -2749,13 +3560,13 @@ impl ModelApp {
             };
             self.reframe = framing::Reframe::merge(self.reframe, fit);
             if fit == framing::Reframe::Fit {
-                self.ui.select_tab(Tab::Results);
+                self.ui.select_tab(Tab::View);
             }
         }
         self.external_fit = external;
         let shown = self.session.results_view.is_some() || self.external_fit.is_some();
         if shown && !self.results_shown {
-            self.ui.select_tab(Tab::Results);
+            self.ui.select_tab(Tab::View);
             self.reframe = framing::Reframe::merge(self.reframe, framing::Reframe::IfOffscreen);
         }
         // A one-cell-deep finite-volume result opens looking along its normal, its edges off.
@@ -2769,7 +3580,7 @@ impl ModelApp {
         self.results_shown = shown;
         let monitoring = monitor::active(self);
         if monitoring && !self.monitor_shown {
-            self.ui.select_tab(Tab::Results);
+            self.ui.select_tab(Tab::View);
             if let Some((view, style)) = framing::opening_view(monitor::normal(self)) {
                 self.ui.style = style;
                 self.set_view(view);
@@ -2786,6 +3597,7 @@ impl ModelApp {
         self.follow_camera();
         self.check_selection();
         self.follow_form_filter();
+        self.follow_form_picks();
         // A refusal goes once the command can run.
         if self.refused.as_ref().is_some_and(|u| self.unavailable(u.command).is_none()) {
             self.refused = None;
@@ -2803,14 +3615,116 @@ impl ModelApp {
         self.screenshots(ctx);
     }
 
+    /// An open form that takes the selection follows it: each pick in the view goes into its
+    /// parameters as `use_selection_in_dialog` puts it in, and clearing the picks takes them out.
+    /// On opening, picks the parameters already hold (an edited seed's edges) become the selection,
+    /// and a form opened with nothing of its own takes what is already picked. A form whose
+    /// target is a set leaves a set it opened with until something is picked. New Set follows
+    /// the selection itself ([`set_form::sync`]); a point form places its point at each pick.
+    fn follow_form_picks(&mut self) {
+        let Some(d) = self.dialog.as_ref() else { return };
+        if set_form::is_set_form(d.command) {
+            return;
+        }
+        let Ok(params) = serde_json::from_str::<Value>(&d.text) else { return };
+        let Some(target) = selection::target(d.command, &params) else { return };
+        if target == selection::Target::Members {
+            return;
+        }
+        let generation = self.pick.generation;
+        match d.picks_seen {
+            Some(seen) if seen == generation => return,
+            Some(_) => {}
+            None => {
+                let held = selection::form_picks(target, &params);
+                if !held.is_empty() {
+                    self.select(held, selection::Mode::Replace);
+                } else if !self.pick.selection.is_empty() && !matches!(target, selection::Target::Set | selection::Target::TargetSet) {
+                    self.fill_form_picks(target, &params);
+                }
+                let seen = self.pick.generation;
+                if let Some(d) = self.dialog.as_mut() {
+                    d.picks_seen = Some(seen);
+                }
+                return;
+            }
+        }
+        self.fill_form_picks(target, &params);
+        if let Some(d) = self.dialog.as_mut() {
+            d.picks_seen = Some(generation);
+        }
+    }
+
+    /// Put the selection into the open form's `target` (its parameters `params`), or take the
+    /// picks out of it when nothing is selected. A set the form names only because the picks
+    /// made it goes with them.
+    fn fill_form_picks(&mut self, target: selection::Target, params: &Value) {
+        if !self.pick.selection.is_empty() {
+            // A selection the target cannot take (nodes for an edge seed) leaves the form as it is.
+            let _ = self.use_selection_in_dialog();
+            return;
+        }
+        let mut out = params.as_object().cloned().unwrap_or_default();
+        match target {
+            selection::Target::Edges => {
+                out.remove("edges");
+            }
+            selection::Target::Faces => {
+                out.remove("faces");
+            }
+            selection::Target::Face => {
+                out.remove("face");
+                out.remove("into");
+            }
+            // What the hex method was held to goes: it finds its own again.
+            selection::Target::HexMethod => {
+                for key in crate::mesher_form::HELD {
+                    out.remove(key);
+                }
+            }
+            // An empty list keeps a local size's region (and a mesher's Picked) on bodies; for
+            // cells it is every body.
+            selection::Target::Bodies => {
+                out.remove("body");
+                out.insert("bodies".into(), json!([]));
+            }
+            selection::Target::Set | selection::Target::TargetSet => {
+                let Some(d) = self.dialog.as_mut() else { return };
+                let pending = d.pending_set.take().and_then(|s| s.get("name").and_then(Value::as_str).map(str::to_string));
+                if let Some(name) = pending {
+                    if out.get("set").and_then(Value::as_str) == Some(name.as_str()) {
+                        out.remove("set");
+                    }
+                    if out.get("target").and_then(|t| t.get("set")).and_then(Value::as_str) == Some(name.as_str()) {
+                        out.remove("target");
+                    }
+                }
+            }
+            // The solid, and a point placed at the picks, stay when the picks are cleared.
+            selection::Target::Body
+            | selection::Target::ExtrudeFaces
+            | selection::Target::Members
+            | selection::Target::Position
+            | selection::Target::DatumPoint => {
+                return;
+            }
+        }
+        let filled = Value::Object(out);
+        if let Some(d) = self.dialog.as_mut()
+            && filled != *params
+        {
+            d.text = serde_json::to_string_pretty(&filled).unwrap_or_else(|_| filled.to_string());
+        }
+    }
+
     /// A form that picks one kind of entity (Seed Edges: edges) switches the selection filter to
     /// it while open, and the filter goes back when the form closes. A filter the user changes
     /// while the form is open stays until the form wants another kind.
     fn follow_form_filter(&mut self) {
-        let want = self
-            .dialog
-            .as_ref()
-            .and_then(|d| serde_json::from_str::<Value>(&d.text).ok().and_then(|p| selection::form_filter(d.command, &p)).map(|f| (d.opening, f)));
+        let slot = self.hex_slot();
+        let want = self.dialog.as_ref().and_then(|d| {
+            serde_json::from_str::<Value>(&d.text).ok().and_then(|p| selection::form_filter(d.command, &p, slot)).map(|f| (d.opening, f))
+        });
         match (want, self.pick.form_filter) {
             (Some((opening, f)), Some((o, set, _))) if opening == o && f == set => {}
             (Some((opening, f)), previous) => {
@@ -2871,8 +3785,8 @@ impl ModelApp {
         if self.node_drag.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.node_move_cancel();
         }
-        // Escape clears the viewport's selection and probe first (a second one cancels an open
-        // form).
+        // Escape clears the viewport's selection and probe first; a second one cancels an open
+        // form. A form that picks keeps picking: its picks are dropped, then it closes.
         if (!self.pick.selection.is_empty() || self.shown_probe().is_some())
             && self.ui.menu.is_none()
             && !self.ui.palette
@@ -2915,12 +3829,20 @@ impl ModelApp {
         }
     }
 
+    /// Whether the window draws its frames, so injected pointer input reaches its widgets: not
+    /// while minimised or covered, nor when the pass before this one ran without laying it out.
+    pub(crate) fn draws_frames(&self, ctx: &egui::Context) -> bool {
+        let (minimized, occluded) = ctx.input(|i| (i.viewport().minimized, i.viewport().occluded));
+        minimized != Some(true) && occluded != Some(true) && self.passes_undrawn <= 1
+    }
+
     /// Inject synthetic events: one pointer event per frame (egui reads a press and release in
     /// the same frame as a click, but a drag needs frames between its moves), keys up to their
     /// release. First, a press the OS took for a window move or resize is released where it
     /// began (the OS may keep that release from the app, X11; see the kit's window chrome).
     pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         titlebar::release_press_taken_by_os(ctx, raw);
+        self.control_click_is_secondary(raw, cfg!(target_os = "macos"));
         self.driven = !self.synthetic.is_empty();
         let Some(first) = self.synthetic.first() else { return };
         let n = match first {
@@ -2945,8 +3867,34 @@ impl ModelApp {
         raw.events.extend(self.synthetic.drain(..n));
     }
 
+    /// On a Mac (`mac`), a click with Control held is the secondary click, as everywhere on the
+    /// platform (Apple, Human Interface Guidelines, "Pointing devices": Control-click opens a
+    /// context menu): the primary press with Control, and its release, reach the window as the
+    /// secondary button. Command stays the key that adds to a selection.
+    fn control_click_is_secondary(&mut self, raw: &mut egui::RawInput, mac: bool) {
+        if !mac {
+            return;
+        }
+        for event in &mut raw.events {
+            let egui::Event::PointerButton { button, pressed, modifiers, .. } = event else { continue };
+            if *button != egui::PointerButton::Primary {
+                continue;
+            }
+            if *pressed {
+                self.control_secondary = modifiers.ctrl && !modifiers.mac_cmd;
+            }
+            if self.control_secondary {
+                *button = egui::PointerButton::Secondary;
+                if !*pressed {
+                    self.control_secondary = false;
+                }
+            }
+        }
+    }
+
     /// Lay out the whole window.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.passes_undrawn = 0;
         let _lang = crate::i18n::scope(&self.prefs.language);
         // The kit's widgets publish where they are drawn into its registry every frame; last
         // frame's entries go first (the registry's contract), or they pile up for the session.
@@ -2972,6 +3920,7 @@ impl ModelApp {
             self.shell(ui);
         }
         palette::popup(self, ui.ctx());
+        workspace_mode::first_start(self, ui.ctx());
         files::show(self, ui.ctx());
         report::show(self, ui.ctx());
         self.ask_consent();
@@ -3042,6 +3991,7 @@ impl ModelApp {
             return Err(err);
         }
         self.ui.history_dock = shell::HistoryDock::Bottom;
+        self.ui.history_open = false;
         self.ui.legend_anchor = shell::LegendAnchor::default();
         self.ui.browser_float = false;
         self.ui.show_tree = true;
@@ -3075,7 +4025,9 @@ impl ModelApp {
     fn shell(&mut self, ui: &mut egui::Ui) {
         context::clear_stale_hover(self);
         self.shell.clear(self.ui.history_dock);
-        toolbar::toolbar(self, ui);
+        if self.ui.workspace_mode.ribbon() {
+            toolbar::toolbar(self, ui);
+        }
         let rest = ui.available_rect_before_wrap();
         let prepared = self.with_panels(|app, panels| panels.prepare(app, ui, rest)).unwrap_or(false);
         let mut over = ui.new_child(egui::UiBuilder::new().id_salt("fc_shell_cards").max_rect(rest));
@@ -3098,7 +4050,7 @@ impl ModelApp {
         }
     }
 
-    /// The setup progress ([`fieldcraft_engine::progress`]) the browser marks, worked out again
+    /// The setup progress ([`fieldcraft_engine::progress`]) the Stages dock and Study show, worked out again
     /// only when the model or its results change.
     pub fn setup_stages(&mut self) -> std::sync::Arc<Vec<fieldcraft_engine::progress::StageState>> {
         use fieldcraft_engine::requirement::Requirement;
@@ -3212,7 +4164,9 @@ impl ModelApp {
             || u.browser_eye_left != p.browser_eye_left
             || u.status_bar != p.status_bar
             || u.history_dock != p.history_dock
+            || u.history_open != p.history_open
             || u.legend_anchor != p.legend_anchor
+            || p.workspace_mode.is_some_and(|m| m != u.workspace_mode)
             || (!self.pointer_held && self.appearance != p.appearance());
         if !panel_dirty && !ui_changed {
             self.prefs_retry = None;
@@ -3231,7 +4185,9 @@ impl ModelApp {
         next.browser_eye_left = self.ui.browser_eye_left;
         next.status_bar = self.ui.status_bar;
         next.history_dock = self.ui.history_dock;
+        next.history_open = self.ui.history_open;
         next.legend_anchor = self.ui.legend_anchor;
+        next.workspace_mode = self.prefs.workspace_mode.map(|_| self.ui.workspace_mode);
         if !self.pointer_held {
             next.set_appearance(self.appearance.clone());
         }
@@ -3583,7 +4539,7 @@ mod tests {
         let err = app.run("mesh.node.add", json!({"label": 0, "xyz": [0, 0, 0]})).unwrap_err();
         assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.starts_with("Add Node:")), "{err}");
         app.run("model.info", json!({})).unwrap();
-        assert!(app.status.as_ref().is_some_and(|s| s.text.starts_with("Model Info: 1 node, 0 elements")), "{:?}", app.status);
+        assert!(app.status.as_ref().is_some_and(|s| s.text.starts_with("1 node, 0 elements")), "{:?}", app.status);
     }
 
     /// Save View keeps the viewport's camera; showing the view turns the viewport back to it.
@@ -3753,7 +4709,7 @@ mod tests {
         let mut app = ModelApp::new(Session::default());
         app.run("model.check", json!({})).unwrap();
         let status = app.status.clone().unwrap();
-        assert_eq!(status.text, "Check Model: 2 errors, 0 warnings (details in the panel)");
+        assert_eq!(status.text, "2 errors, 0 warnings");
         assert!(app.reply.as_ref().is_some_and(|r| r.command == "model.check"));
         assert!(context::has_context(&mut app));
         let corners = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
@@ -3764,31 +4720,31 @@ mod tests {
         app.open_sample("cantilever");
         app.wait_loaded();
         app.run("model.activity", json!({})).unwrap();
-        assert_eq!(app.status.unwrap().text, "Step Table: 2 steps, 1 boundary condition, 1 load (details in the panel)");
+        assert_eq!(app.status.unwrap().text, "2 steps, 1 boundary condition, 1 load");
     }
 
     /// Commands run from outside the ribbon bring their tab; queries and Tools commands leave it.
     #[test]
     fn the_ribbon_follows_commands_to_their_stage() {
         let mut app = ModelApp::new(Session::default());
-        app.ui.select_tab(Tab::Results);
+        app.ui.select_tab(Tab::View);
         app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Prepare, Tab::Mesh));
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Mesh, Tab::Mesh));
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Properties));
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Materials));
         // A query and a failed command leave it; so does undo (Tools).
         app.run("mesh.quality", json!({})).ok();
         let _ = app.run("model.load.create", json!({"name": "bad"}));
         app.run("edit.undo", json!({})).unwrap();
-        assert_eq!(app.ui.tab, Tab::Properties);
+        assert_eq!(app.ui.tab, Tab::Materials);
         // A script follows its last command with a stage.
         app.run_script(&json!([{"command": "mesh.node.add", "params": {"label": 2, "xyz": [1, 0, 0]}}, {"command": "model.info", "params": {}}]))
             .unwrap();
         assert_eq!(app.ui.tab, Tab::Mesh);
         // The ribbon's own entries never move it.
-        app.ui.select_tab(Tab::Properties);
+        app.ui.select_tab(Tab::Materials);
         app.start("model.units").unwrap();
-        assert_eq!(app.ui.tab, Tab::Properties);
+        assert_eq!(app.ui.tab, Tab::Materials);
     }
 
     /// Two blocks meshed apart: the Merge Nodes form shows the nodes it would merge before OK,
@@ -3967,6 +4923,456 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The Hex form's detection is a quiet query: no History step, no journal entry, no feed entry.
+    #[test]
+    fn the_hex_form_detects_without_a_trace() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-hex-detect-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        app.start("mesh.hex.generate").unwrap();
+        let before = (app.session.revision(), app.session.journal.len(), app.session.undo_depth(), app.feed.newest().count());
+        let found = app.hex_detect().unwrap();
+        assert!(found.as_ref().as_ref().is_ok_and(|r| r["bodies"][0]["automatic"] == "extrude"), "{found:?}");
+        let after = (app.session.revision(), app.session.journal.len(), app.session.undo_depth(), app.feed.newest().count());
+        assert_eq!(after, before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A design saved by SolidCraft, from the geometry crate's test designs.
+    fn test_design(name: &str) -> String {
+        format!("{}/../geometry/tests/designs/solidcraft-0.57.0/{name}.solidcraft", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// The Midsurface form opens on the hollow box's walls, quietly: its only solid, a given
+    /// name, six clear 2 mm walls lit on the model and nothing uncovered; Run makes six surfaces,
+    /// the feed says so and offers the quad surface mesh.
+    #[test]
+    fn the_midsurface_form_opens_on_the_walls_it_found() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": test_design("hollow-box")})).unwrap();
+        app.start("geometry.midsurface").unwrap();
+        let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert_eq!((params["name"].as_str(), params["body"].as_str()), (Some("Mid"), Some("Case")), "{params}");
+        let before = (app.session.revision(), app.session.journal.len(), app.session.undo_depth(), app.feed.newest().count());
+        let proposed = app.midsurface_proposal().unwrap();
+        let after = (app.session.revision(), app.session.journal.len(), app.session.undo_depth(), app.feed.newest().count());
+        assert_eq!(after, before, "the proposal leaves no trace");
+        let words = app.face_words();
+        let card = midsurface_form::card(Some(&*proposed), params.as_object().unwrap(), app.session.units(), &words);
+        assert!(card.walls.len() == 6 && card.walls.iter().all(|w| w.chosen && w.clear), "{card:?}");
+        assert!(card.headline.starts_with("6 walls, all 2 mm · "), "{}", card.headline);
+        assert!(card.places.ends_with(": every one clear") && card.uncovered.is_empty(), "{card:?}");
+        assert_eq!(card.run_label.as_deref(), Some("Make 6 surfaces"));
+        let (_, overlay) = app.overlay();
+        assert!(!overlay.tris.is_empty(), "the walls are lit");
+        app.run_dialog().unwrap();
+        let line = app.feed.newest().next().map(|e| e.line.clone()).unwrap_or_default();
+        assert!(line.starts_with("Case › Mid: 6 surfaces, ") && line.ends_with(", 2 mm"), "{line}");
+        assert_eq!(app.feed.newest().next().map(|e| e.follow), Some(study::Follow::Tool("mesh.shell.quad")));
+        assert_eq!(app.default_name("geometry.midsurface").as_deref(), Some("Mid-2"));
+    }
+
+    /// A hovered design face reads as the forms name it; a pick into an open form makes no toast.
+    #[test]
+    fn faces_read_in_words_and_form_picks_make_no_toast() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": test_design("hollow-box")})).unwrap();
+        let face = app.session.design.as_ref().unwrap().body("Case").unwrap().faces()[0].name.clone();
+        let item = selection::Item::Geometry(fieldcraft_model::GeometryRef::face("Case", face.as_str()).unwrap());
+        app.display();
+        let words = app.item_words(&item);
+        assert!(words.starts_with("Face 1") && words.ends_with(" of Case") && !words.contains(&face), "{words}");
+        let case = app.pick.names.iter().find(|n| n.name == "Case").cloned().unwrap();
+        let edge =
+            selection::Item::Geometry(fieldcraft_model::GeometryRef::new("Case", fieldcraft_model::Entity::Edge(case.edges[0].clone())).unwrap());
+        let words = app.item_words(&edge);
+        assert!(words.starts_with("Edge between Face ") && words.ends_with(" mm of Case") && !words.contains('|'), "{words}");
+        let vertex = fieldcraft_model::Entity::Vertex(case.vertices[0].0.clone());
+        let words = app.item_words(&selection::Item::Geometry(fieldcraft_model::GeometryRef::new("Case", vertex).unwrap()));
+        assert!(words.starts_with("Corner of Face ") && words.ends_with(" of Case") && !words.contains('|'), "{words}");
+        app.start("geometry.faces.merge").unwrap();
+        app.status = None;
+        app.select([item.clone()], selection::Mode::Replace);
+        assert!(app.status.as_ref().is_none_or(|s| !s.text.starts_with("Selected")), "{:?}", app.status.as_ref().map(|s| &s.text));
+        app.close_dialog();
+        app.select([item], selection::Mode::Replace);
+        assert!(app.status.as_ref().is_some_and(|s| s.text.starts_with("Selected")));
+    }
+
+    /// Quad Surface Mesh on a body with a volume mesh asks first, and Cancel keeps both the form
+    /// and the mesh; the command from a script replaces it without asking.
+    #[test]
+    fn a_surface_mesh_over_a_volume_mesh_asks_first() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": test_design("hollow-box")})).unwrap();
+        let corners = json!([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0], [0, 0, 2], [2, 0, 2], [2, 2, 2], [0, 2, 2]]);
+        app.run("mesh.block", json!({"body": "Case", "kind": "hex8", "corners": corners, "divisions": [2, 2, 2]})).unwrap();
+        app.start("mesh.shell.quad").unwrap();
+        app.submit_dialog();
+        let Some(crate::files::Prompt::ReplaceMesh(r, _)) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
+        assert_eq!(r.question, "Case has a hex mesh (8 hex8). Replace it with a surface mesh?");
+        app.answer_replace_mesh(false);
+        assert!(app.prompt.is_none() && app.dialog.is_some(), "Cancel leaves the form open");
+        assert_eq!(app.session.model.element_counts(), vec![(fieldcraft_model::ElementKind::Hex8, 8)]);
+        app.close_dialog();
+        app.run("mesh.shell", json!({"body": "Case", "kind": "quad4"})).unwrap();
+        assert!(app.prompt.is_none() && app.session.model.elements().values().all(|e| e.kind == fieldcraft_model::ElementKind::Quad4));
+    }
+
+    /// A model made by opening a design as a new model is named after the design until it is saved.
+    #[test]
+    fn a_model_opened_from_a_design_is_named_after_it() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-design-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("p9-bracket.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy(), "model": "new"})).unwrap();
+        assert_eq!(app.model_name(), "p9-bracket");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Partition from its form asks before it drops the mesh of a body it cuts, as a mesher asks;
+    /// Cancel keeps the form and the mesh; the command from a script cuts without asking.
+    #[test]
+    fn a_control_click_on_a_mac_is_the_secondary_click() {
+        let at = egui::pos2(10.0, 10.0);
+        let ctrl = egui::Modifiers { ctrl: true, ..Default::default() };
+        let cmd = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
+        let click =
+            |modifiers| [true, false].map(|pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers });
+        let buttons = |raw: &egui::RawInput| -> Vec<egui::PointerButton> {
+            raw.events.iter().filter_map(|e| if let egui::Event::PointerButton { button, .. } = e { Some(*button) } else { None }).collect()
+        };
+        let mut app = ModelApp::new(Session::default());
+        // Control: press and release are the secondary button, on a Mac only.
+        let mut raw = egui::RawInput { events: click(ctrl).to_vec(), ..Default::default() };
+        app.control_click_is_secondary(&mut raw, true);
+        assert_eq!(buttons(&raw), [egui::PointerButton::Secondary; 2]);
+        let mut raw = egui::RawInput { events: click(ctrl).to_vec(), ..Default::default() };
+        app.control_click_is_secondary(&mut raw, false);
+        assert_eq!(buttons(&raw), [egui::PointerButton::Primary; 2]);
+        // Command (adding to a selection) and a plain click stay primary.
+        for m in [cmd, egui::Modifiers::default()] {
+            let mut raw = egui::RawInput { events: click(m).to_vec(), ..Default::default() };
+            app.control_click_is_secondary(&mut raw, true);
+            assert_eq!(buttons(&raw), [egui::PointerButton::Primary; 2], "{m:?}");
+        }
+        // A release in a later frame, after Control came up, still ends the secondary press.
+        let mut raw = egui::RawInput { events: vec![click(ctrl)[0].clone()], ..Default::default() };
+        app.control_click_is_secondary(&mut raw, true);
+        let mut raw = egui::RawInput { events: vec![click(egui::Modifiers::default())[1].clone()], ..Default::default() };
+        app.control_click_is_secondary(&mut raw, true);
+        assert_eq!(buttons(&raw), [egui::PointerButton::Secondary]);
+    }
+
+    #[test]
+    fn a_partition_over_a_mesh_asks_first() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-partition-asks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        let body = app.session.design.as_ref().unwrap().bodies[0].name.clone();
+        let corners = json!([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0], [0, 0, 2], [2, 0, 2], [2, 2, 2], [0, 2, 2]]);
+        app.run("mesh.block", json!({"body": body, "kind": "hex8", "corners": corners, "divisions": [2, 2, 2]})).unwrap();
+        app.run("geometry.datum", json!({"name": "Mid", "by": {"type": "offset", "plane": "yz", "offset": 15}})).unwrap();
+        app.open_form("geometry.partition", json!({"name": "Half", "datum": "Mid"}));
+        app.submit_dialog();
+        let Some(crate::files::Prompt::ReplaceMesh(r, _)) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
+        assert_eq!(r.question, format!("{body} (8 hex8) has a mesh; partitioning cuts it into cells to mesh again. Replace it?"));
+        app.answer_replace_mesh(false);
+        assert!(app.prompt.is_none() && app.dialog.is_some(), "Cancel leaves the form open");
+        assert_eq!(app.session.model.elements().len(), 8);
+        app.submit_dialog();
+        app.answer_replace_mesh(true);
+        // Partition runs as a job (`files::BACKGROUND`).
+        app.wait_loaded();
+        assert!(app.session.model.partitions().iter().any(|p| p.name == "Half"));
+        assert!(app.session.model.elements().is_empty(), "the cut body's mesh went");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A face the engine names in backticks reads in the window's words in the status line.
+    #[test]
+    fn engine_text_names_faces_in_words() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-in-words-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        let _ = app.display();
+        let bodies = app.run("geometry.bodies", json!({})).unwrap();
+        let (body, face) = (bodies[0]["name"].as_str().unwrap().to_string(), bodies[0]["faces"][0]["name"].as_str().unwrap().to_string());
+        let word = app.face_words().get(&(body, face.clone())).cloned().unwrap();
+        assert_eq!(app.in_words(&format!("face `{face}` is refused")), format!("face {word} is refused"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A datum made by an offset reads and edits as that offset, under a later name too; one
+    /// redefined by its point and normal reads as that.
+    #[test]
+    fn a_datum_reads_as_it_was_made() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.datum", json!({"name": "Mid", "by": {"type": "offset", "plane": "yz", "offset": 15}})).unwrap();
+        app.run("model.rename", json!({"kind": "datum", "from": "Mid", "to": "Centre"})).unwrap();
+        let (command, params) = app.def_edit(browser::Def::Datum, "Centre").unwrap();
+        assert_eq!(
+            (command.as_str(), params["by"]["type"].as_str(), params["name"].as_str()),
+            ("geometry.datum.edit", Some("offset"), Some("Centre"))
+        );
+        app.run("geometry.datum.edit", json!({"name": "Centre", "by": {"type": "point_normal", "point": [1, 0, 0], "normal": [0, 0, 1]}})).unwrap();
+        assert_eq!(app.datum_made("Centre").unwrap().1["by"]["type"], "point_normal");
+    }
+
+    /// Each form that makes a named thing starts with the next free name of its kind.
+    #[test]
+    fn named_things_start_with_a_name_of_their_kind() {
+        let mut app = ModelApp::new(Session::default());
+        for (id, name) in [
+            ("geometry.datum", "Plane-1"),
+            ("geometry.datum.axis", "Axis-1"),
+            ("geometry.datum.point", "Point-1"),
+            ("geometry.faces.merge", "Merge-1"),
+            ("geometry.face.absorb", "Absorb-1"),
+            ("geometry.face.split", "Split-1"),
+            ("model.reference_point.create", "RP-1"),
+            ("geometry.midsurface", "Mid"),
+        ] {
+            assert_eq!(app.default_name(id).as_deref(), Some(name), "{id}");
+        }
+        app.run("model.reference_point.create", json!({"name": "RP-1", "xyz": [0, 0, 0]})).unwrap();
+        assert_eq!(app.default_name("model.reference_point.create").as_deref(), Some("RP-2"));
+    }
+
+    /// Sweep Hex opens the Hex form on Sweep, as Revolve Hex opens it on Revolve.
+    #[test]
+    fn sweep_hex_opens_the_hex_form_on_sweep() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": test_design("hollow-box")})).unwrap();
+        for (entry, method) in [("mesh.hex.sweep", "sweep"), ("mesh.hex.revolve", "revolve")] {
+            app.start(entry).unwrap();
+            let d = app.dialog.as_ref().unwrap();
+            let params: Value = serde_json::from_str(&d.text).unwrap();
+            assert_eq!((d.command, params["method"].as_str()), ("mesh.hex.generate", Some(method)), "{entry}");
+            app.close_dialog();
+        }
+    }
+
+    /// The open tray with a post: five walls, and the post's faces, which no wall stands for, in
+    /// the Not covered box with what to do.
+    #[test]
+    fn the_midsurface_form_says_what_it_cannot_cover() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": test_design("open-tray-post")})).unwrap();
+        app.start("geometry.midsurface").unwrap();
+        let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        let proposed = app.midsurface_proposal().unwrap();
+        let words = app.face_words();
+        let card = midsurface_form::card(Some(&*proposed), params.as_object().unwrap(), app.session.units(), &words);
+        assert_eq!(card.walls.iter().filter(|w| w.chosen).count(), 5, "{card:?}");
+        assert!(!card.uncovered.is_empty(), "the post's side faces nothing: {card:?}");
+        assert!(card.advice.is_some() && card.uncovered.iter().all(|u| !u.why.contains('_')), "{card:?}");
+        assert_eq!(card.run_label.as_deref(), Some("Make 5 surfaces"));
+    }
+
+    /// A sweep's label sits halfway along its path by length, not between its ends.
+    #[test]
+    fn a_path_label_sits_halfway_along_it() {
+        let path = [Vec3::from([0.0, 0.0, 0.0]), Vec3::from([0.0, 0.0, 1.0]), Vec3::from([3.0, 0.0, 1.0])];
+        assert_eq!(polyline_middle(&path), Some(Vec3::from([1.0, 0.0, 1.0])));
+        assert_eq!(polyline_middle(&[]), None);
+    }
+
+    /// The Hex form's Extrude draws its grid: the source grid and layer lines over the model, its
+    /// label and arrowhead in screen space (no scene label), and Run makes the hexes drawn, as
+    /// mesh.hex.extrude once a target surface is picked.
+    #[test]
+    fn the_hex_form_extrude_draws_its_grid_and_makes_it() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-hex-grid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        app.start("mesh.hex.generate").unwrap();
+        let set_form = |app: &mut ModelApp, p: Value| {
+            if let Some(d) = app.dialog.as_mut() {
+                d.text = p.to_string();
+            }
+        };
+        set_form(&mut app, json!({"method": "extrude"}));
+        let found = app.hex_detect().unwrap();
+        let extrusion = found.as_ref().as_ref().unwrap()["bodies"][0]["methods"]["extrude"].clone();
+        let grid = &extrusion["grid"];
+        assert!(grid["drawn"] == true && grid["hexes"].as_u64().is_some_and(|n| n > 0), "{grid}");
+        let (_, overlay) = app.overlay();
+        assert!(overlay.labels.is_empty(), "the label is drawn in screen space");
+        assert!(overlay.on_top.len() as u64 > grid["quads"].as_u64().unwrap(), "the grid and its layer lines");
+        assert!(app.hex_marks.len() == 1 && app.hex_marks[0].label.starts_with("Extrude · "), "{:?}", app.hex_marks);
+        let (command, params) = app.form_command().unwrap();
+        assert_eq!(command, "mesh.hex.generate");
+        app.run(command, params).unwrap();
+        assert_eq!(app.session.model.elements().len() as u64, grid["hexes"].as_u64().unwrap());
+        // A target surface picked: Run is mesh.hex.extrude, and makes what the grid counts.
+        let top = extrusion["target"][0].clone();
+        set_form(&mut app, json!({"method": "extrude", "body": "Body1", "to_surface": [{"body": "Body1", "face": top}]}));
+        let found = app.hex_detect().unwrap();
+        let grid = found.as_ref().as_ref().unwrap()["bodies"][0]["methods"]["extrude"]["grid"].clone();
+        let (command, params) = app.form_command().unwrap();
+        assert_eq!(command, "mesh.hex.extrude", "{grid}");
+        let r = app.run(command, params).unwrap();
+        assert_eq!(r["elements"], grid["hexes"], "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Hex form's OK with the extrusion's target on its own source face does not run while
+    /// Run is greyed: the form says why, and nothing is meshed.
+    #[test]
+    fn a_greyed_run_never_submits() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-greyed-run-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        app.start("mesh.hex.generate").unwrap();
+        app.dialog.as_mut().unwrap().text = json!({"method": "extrude"}).to_string();
+        let found = app.hex_detect().unwrap();
+        let source = found.as_ref().as_ref().unwrap()["bodies"][0]["methods"]["extrude"]["source"][0].clone();
+        let onto_source = json!({"method": "extrude", "body": "Body1", "source": source, "to_surface": [{"body": "Body1", "face": source}]});
+        app.dialog.as_mut().unwrap().text = onto_source.to_string();
+        let why = app.run_waits();
+        assert!(why.is_some());
+        app.submit_dialog();
+        app.wait_loaded();
+        assert!(app.session.model.elements().is_empty());
+        assert_eq!(app.dialog.as_ref().and_then(|d| d.error.clone()), why);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A mesher's Size box says the global size it will mesh at; Change in Seed opens Global Size
+    /// over the mesher's form, which comes back when Global Size closes or sets.
+    #[test]
+    fn a_mesher_form_opens_global_size_over_itself() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-global-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        let line = crate::mesher_form::size_line(&app);
+        assert!(line.global.is_none());
+        app.start("mesh.hex.generate").unwrap();
+        let line = crate::mesher_form::size_line(&app);
+        assert!(line.automatic.0.starts_with("Automatic: ") && line.automatic.1 == Some("from the part's size"), "{:?}", line.automatic);
+        app.close_dialog();
+        app.start("mesh.tet.generate").unwrap();
+        let params = app.global_size_params();
+        assert_eq!(params, json!({}));
+        app.open_form_over("mesh.size.global", params);
+        assert!(app.dialog.as_ref().is_some_and(|d| d.command == "mesh.size.global" && d.back.is_some()));
+        app.close_dialog();
+        assert!(app.dialog.as_ref().is_some_and(|d| d.command == "mesh.tet.generate"), "Cancel goes back to the mesher");
+        app.open_form_over("mesh.size.global", json!({"size": 5}));
+        app.submit_dialog();
+        assert!(app.dialog.as_ref().is_some_and(|d| d.command == "mesh.tet.generate"), "Set goes back to the mesher");
+        let line = crate::mesher_form::size_line(&app);
+        assert!(line.global.as_deref().is_some_and(|g| g.starts_with("Global 5")), "{:?}", line.global);
+        assert_eq!(app.global_size_params(), json!({"size": 5.0}));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A seed tool opened from the Hex form goes over it; the Hex form comes back with its method,
+    /// picks and active box when the tool closes or runs, and its detection then sees the seed.
+    #[test]
+    fn a_seed_tool_opens_over_the_hex_form_and_keeps_its_setup() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-seed-over-hex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        let bodies = app.run("geometry.bodies", json!({})).unwrap();
+        let (body, face) = (bodies[0]["name"].clone(), bodies[0]["faces"][0]["name"].clone());
+        let edge = json!({"body": body, "edge": bodies[0]["edges"][0]["name"]});
+        app.start("mesh.hex.generate").unwrap();
+        let setup = json!({"method": "extrude", "body": body, "source": face}).to_string();
+        if let Some(d) = app.dialog.as_mut() {
+            d.text = setup.clone();
+        }
+        app.set_hex_slot(selection::Slot::Surface, None);
+        let opening = app.dialog.as_ref().unwrap().opening;
+        app.start("mesh.seed.edge").unwrap();
+        assert!(app.dialog.as_ref().is_some_and(|d| d.command == "mesh.seed.edge" && d.back.is_some()));
+        app.close_dialog();
+        let d = app.dialog.as_ref().unwrap();
+        assert_eq!((d.command, d.text.as_str(), d.opening), ("mesh.hex.generate", setup.as_str(), opening), "Cancel brings the Hex form back as set");
+        assert_eq!(app.hex_slot(), Some(selection::Slot::Surface));
+        assert!(app.pick.selection.items().iter().any(|i| matches!(i, selection::Item::Geometry(g) if g.entity.name() == face.as_str())));
+        let before = app.session.revision();
+        app.start("mesh.seed.edge").unwrap();
+        if let Some(d) = app.dialog.as_mut() {
+            d.text = json!({"edges": [edge], "count": 6}).to_string();
+        }
+        app.submit_dialog();
+        let d = app.dialog.as_ref().unwrap();
+        assert_eq!((d.command, d.text.as_str()), ("mesh.hex.generate", setup.as_str()), "a run brings it back too");
+        assert_eq!(app.hex_slot(), Some(selection::Slot::Surface));
+        assert!(app.session.revision() > before && app.session.model.seeds().len() == 1);
+        assert!(app.hex_detect().is_some(), "the detection runs again on the seeded model");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Local Size takes the faces picked while it is open, with no button, and lets them go when the
+    /// picks are cleared; Run waits with a plain hint meanwhile, and Bodies takes picked bodies.
+    #[test]
+    fn local_size_takes_the_picks_as_they_are_made() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-size-picks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        let body = app.session.design.as_ref().unwrap().bodies[0].clone();
+        let face = body.faces()[0].name.clone();
+        let ctx = egui::Context::default();
+        let params = |app: &ModelApp| serde_json::from_str::<Value>(&app.dialog.as_ref().unwrap().text).unwrap();
+        let waits = |app: &ModelApp| {
+            let p = params(app);
+            crate::pick_form::waits("mesh.size.set", selection::target("mesh.size.set", &p), p.as_object().unwrap(), false)
+        };
+        app.start("mesh.size.set").unwrap();
+        app.logic(&ctx);
+        assert_eq!(app.pick.filter, selection::Filter::Faces, "the region starts on faces");
+        assert_eq!(waits(&app), Some("Click the faces to refine in the view."));
+        let picked = fieldcraft_model::geometry::GeometryRef::face(body.name.clone(), face.clone()).unwrap();
+        app.select([selection::Item::Geometry(picked)], selection::Mode::Replace);
+        app.logic(&ctx);
+        assert_eq!(params(&app)["faces"], json!([{"body": body.name, "face": face}]));
+        assert_eq!(waits(&app), None);
+        app.clear_selection();
+        app.logic(&ctx);
+        assert!(params(&app).get("faces").is_none(), "{}", params(&app));
+        // Bodies: the filter follows, and a picked body goes into `bodies`.
+        if let Some(d) = app.dialog.as_mut() {
+            d.text = json!({"name": "Size1", "size": 2.0, "bodies": []}).to_string();
+        }
+        app.logic(&ctx);
+        assert_eq!(app.pick.filter, selection::Filter::Bodies);
+        assert_eq!(waits(&app), Some("Click the bodies to refine in the view."));
+        let whole = fieldcraft_model::GeometryRef::body(body.name.clone()).unwrap();
+        app.select([selection::Item::Geometry(whole)], selection::Mode::Replace);
+        app.logic(&ctx);
+        assert_eq!(params(&app)["bodies"], json!([body.name]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Pick a face or a curve, click Boundary Condition on the ribbon: the form already targets
     /// a set of the pick, which OK makes as an ordinary set (#1459). Cancel leaves no set.
     #[test]
@@ -4026,7 +5432,7 @@ mod tests {
         app.run_script(&fieldcraft_engine::sample::script()).unwrap();
         app.run("mesh.quality", json!({})).unwrap();
         let status = app.status.clone().unwrap();
-        assert!(status.text.starts_with("Mesh Quality: 226 elements, all valid; scaled Jacobian min "), "{}", status.text);
+        assert!(status.text.starts_with("226 elements, all valid; scaled Jacobian min "), "{}", status.text);
         assert!(!status.error && !status.text.contains('{'));
     }
 
@@ -4237,7 +5643,7 @@ mod tests {
         let err = app.start("deck.write.abaqus").unwrap_err();
         assert_eq!(err, "deck.write cannot run yet. Needs a mesh — Mesh › Tet Mesh");
         assert!(app.dialog.is_none());
-        let status = "Write Solver Deck cannot run yet. Needs a mesh — Mesh › Tet Mesh";
+        let status = "Write Solver Deck cannot run yet: it needs a mesh.";
         assert_eq!(app.status.as_ref().map(|s| (s.error, s.text.as_str())), Some((true, status)));
         // The panel lists what is missing (#323), until the command can run.
         assert_eq!(app.refused.as_ref().map(|u| u.command), Some("deck.write"));
@@ -4258,7 +5664,7 @@ mod tests {
             |app: &ModelApp, id: &str| crate::toolbar::describe(app)["entries"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap().clone();
         let plasticity = entry(&app, "model.material.plasticity");
         assert_eq!(plasticity["enabled"], false);
-        assert_eq!(plasticity["unavailable"]["reason"], "Needs a material — Properties › Material");
+        assert_eq!(plasticity["unavailable"]["reason"], "Needs a material — Materials › Material");
         assert_eq!(plasticity["unavailable"]["missing"][0]["provider"], "model.material.create");
         assert_eq!(entry(&app, "model.material.create")["enabled"], true);
         assert_eq!(entry(&app, "mesh.order.quadratic")["enabled"], false, "coming soon");
@@ -4268,7 +5674,7 @@ mod tests {
         app.run("file.sample", json!({"name": "cantilever"})).unwrap();
         assert_eq!(entry(&app, "model.material.plasticity")["enabled"], true);
         assert!(app.unavailable("solve.run").is_none());
-        assert_eq!(entry(&app, "results.contour")["unavailable"]["reason"], "Needs a solved step — Solve › Solve");
+        assert_eq!(entry(&app, "results.contour")["unavailable"]["reason"], "Needs a solved step — Steps › Solve");
     }
 
     #[test]
@@ -4358,6 +5764,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Zoom to part moves the camera to the named body and refuses an unknown one.
+    #[test]
+    fn fit_bodies() {
+        let bytes = fieldcraft_geometry::script_design(
+            &json!({"commands": [
+                {"command": "solid.box", "params": {"length": 40, "width": 20, "height": 10, "body_name": "A"}},
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 60, "body_name": "B", "operation": "new"}},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("fieldcraft-ui-fit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two.solidcraft");
+        std::fs::write(&path, bytes).unwrap();
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": path.to_string_lossy()})).unwrap();
+        app.fit_view();
+        let whole = app.cam;
+        assert!(app.fit_bodies(&["Nope".to_string()]).is_err());
+        assert_eq!(app.cam.target, whole.target);
+        app.fit_bodies(&["B".to_string()]).unwrap();
+        assert!(app.cam.target.dist(whole.target) > 1e-4, "{:?}", app.cam);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The sample cantilever in an app, solved (static step `Load`, frequency step `Modes`).
     fn solved_app() -> ModelApp {
         ModelApp::new(results::tests::solved_cantilever())
@@ -4370,7 +5802,7 @@ mod tests {
     #[test]
     fn setup_symbols_show_with_their_toggles_and_fade_over_results() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let t = theme::Tokens::get(app.ui.dark);
         let count = |app: &mut ModelApp, c: egui::Color32| app.symbols().1.lines.iter().filter(|x| x.color == theme::rgb(c)).count();
         assert!(count(&mut app, t.glyph_constraint) > 0, "the clamp's triangles");
@@ -4406,7 +5838,7 @@ mod tests {
     #[test]
     fn zooming_rebuilds_the_symbols_only_and_keeps_their_size_on_screen() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         app.set_view(StandardView::Front);
         let h = 600.0;
         // The length of the longest constraint line on screen: a triangle's side, about its
@@ -4447,14 +5879,14 @@ mod tests {
     #[test]
     fn solving_shows_the_result_on_the_results_tab() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         app.start("solve.static").unwrap();
         app.run_dialog().unwrap();
         let view = app.session.results_view.clone().unwrap();
         // A static step first shows its contours on the undeformed shape (#77).
         assert_eq!((view.step.as_str(), view.contour, view.deformed), ("Load", Some(fieldcraft_engine::results::Field::VonMises), false));
         app.logic(&egui::Context::default());
-        assert_eq!(app.ui.tab, Tab::Results);
+        assert_eq!(app.ui.tab, Tab::View);
         app.run("solve.frequency", json!({})).unwrap();
         app.run("results.deformed", json!({"step": "Modes"})).unwrap();
         let view = app.session.results_view.clone().unwrap();
@@ -4654,8 +6086,13 @@ mod tests {
     #[test]
     fn the_first_step_form_activates_every_bc_and_load() {
         let mut app = ModelApp::new(Session::default());
-        let script: Vec<Value> =
-            fieldcraft_engine::sample::cantilever().as_array().unwrap().iter().filter(|c| c["command"] != "model.step.create").cloned().collect();
+        let script: Vec<Value> = fieldcraft_engine::sample::cantilever_mesh()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["command"] != "model.step.create")
+            .cloned()
+            .collect();
         app.run_script(&Value::Array(script)).unwrap();
         assert!(app.session.model.steps().is_empty() && !app.session.model.loads().is_empty());
         app.start("model.step.create").unwrap();
@@ -4890,7 +6327,7 @@ mod tests {
     #[test]
     fn heat_contours_reuse_the_plot_when_animate_has_nothing_to_change() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         app.run_script(&json!([
             {"command": "model.material.edit", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3},
                 "density": 7.85e-9, "thermal": {"conductivity": 2, "specific_heat": 3}}},
@@ -4925,6 +6362,41 @@ mod tests {
         assert_ne!(initial.contour.as_ref().unwrap().values, final_frame.contour.as_ref().unwrap().values);
     }
 
+    /// A solve run from the Model workspace opens Results with Study on its Results tab, the
+    /// first solve and a solve again over results already shown.
+    #[test]
+    fn a_finished_solve_opens_results() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        for _ in 0..2 {
+            app.ui.select_workspace(Workspace::Model);
+            app.ui.study_tab = study::Tab::Activity;
+            app.run("solve.run", json!({})).unwrap();
+            assert_eq!((app.ui.workspace, study::shown_tab(&app)), (Workspace::Results, study::Tab::Results));
+            assert!(app.plot().is_some());
+        }
+    }
+
+    /// With results on show, the Model workspace draws the model alone: no contour, legend or
+    /// Max/Min labels, and Study has no Results tab; Results draws them again.
+    #[test]
+    fn results_are_drawn_in_the_results_workspace_only() {
+        let mut app = solved_app();
+        app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
+        let ctx = egui::Context::default();
+        // The window's first frames have seen the results come up (they bring Results once).
+        draw(&mut app, &ctx, 1400.0, 900.0);
+        for (workspace, drawn) in [(Workspace::Model, false), (Workspace::Results, true)] {
+            app.ui.select_workspace(workspace);
+            for _ in 0..3 {
+                draw(&mut app, &ctx, 1400.0, 900.0);
+            }
+            assert_eq!(app.plot().is_some(), drawn, "{workspace:?}: the contour plot");
+            assert_eq!(app.layout.contains_key("legend"), drawn, "{workspace:?}: the legend");
+            assert_eq!(study::tabs(&app).contains(&study::Tab::Results), drawn, "{workspace:?}: Study's Results tab");
+        }
+    }
+
     #[test]
     fn probing_a_node_reads_its_values_and_stale_results_say_so() {
         let mut app = solved_app();
@@ -4957,6 +6429,8 @@ mod tests {
             json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 70000, "poisson": 0.33}, "density": 2.7e-9}),
         )
         .unwrap();
+        // The edit turned to Model; back in Results the plot shows, stale.
+        app.ui.select_workspace(Workspace::Results);
         assert!(app.plot().is_some_and(|p| p.stale));
         let e = app.probe_node(tip).unwrap_err();
         assert!(e.contains("stale") && app.probe.is_none(), "{e}");
@@ -4965,7 +6439,7 @@ mod tests {
     #[test]
     fn explicit_frames_are_drawn_and_animated() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::impact()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::impact_mesh()).unwrap();
         app.run("solve.explicit", json!({})).unwrap();
         // The last frame at true scale: the bar has moved back off the wall's side (x < 0 is
         // the wall, so nothing passes it) and carries stress contours.
@@ -5172,7 +6646,7 @@ mod tests {
         let (bar, ribbon, browser, view) = (region(&app, "app_bar"), region(&app, "ribbon"), region(&app, "browser"), region(&app, "viewport"));
         let timeline = region(&app, "timeline");
         assert_eq!((bar.top(), bar.height()), (0.0, appbar::HEIGHT));
-        assert!((ribbon.top() - bar.bottom()).abs() < 1.0 && (ribbon.height() - toolbar::HEIGHT).abs() < 1.0, "{ribbon:?}");
+        assert!((ribbon.top() - bar.bottom()).abs() < 1.0 && (ribbon.height() - toolbar::height()).abs() < 1.0, "{ribbon:?}");
         // The browser is a card over the viewport's top left; the viewport fills the window below
         // the app bar (the status bar is off), under the ribbon's cards and History too.
         assert!(browser.left() < 8.0 && (browser.width() - browser::WIDTH).abs() < 0.5, "{browser:?}");
@@ -5188,20 +6662,24 @@ mod tests {
             assert!(r.is_positive(), "{chrome}");
         }
         assert!(view.contains_rect(region(&app, "nav_bar")) && view.contains_rect(region(&app, "axis_view")));
-        // A form brings its card, floating over the viewport's right; the viewport keeps the width.
+        // A form takes the browser's place in the left column; the viewport keeps the width.
         app.start("model.material.create").unwrap();
         frame(&mut app);
         let context = region(&app, "context:form");
-        assert!(context.right() > 1380.0 && context.width() > 280.0 && view.contains_rect(context), "{context:?}");
+        assert!(!app.layout.contains_key("browser"), "the browser gives the form its place");
+        assert!(
+            (context.left() - browser.left()).abs() < 1.0 && (context.width() - context::FORM_WIDTH).abs() < 1.0 && view.contains_rect(context),
+            "{context:?} at {browser:?}"
+        );
         assert!((region(&app, "viewport").right() - 1400.0).abs() < 1.0);
         // The search and a drop-down are drawn when their state says so.
         app.dialog = None;
         app.ui.palette = true;
-        app.ui.menu = Some("mesh/Tet".into());
+        app.ui.menu = Some("mesh/Volume".into());
         app.ui.select_tab(Tab::Mesh);
         frame(&mut app);
         assert!(app.layout.contains_key("palette") && app.layout.contains_key("toolbar_dropdown"), "{:?}", app.layout.keys());
-        assert_eq!(app.ui.workspace, Workspace::Prepare);
+        assert_eq!(app.ui.workspace, Workspace::Mesh);
     }
 
     /// A click on the ribbon's closed search field opens the search from the next frame, so the
@@ -5349,7 +6827,7 @@ mod tests {
     #[test]
     fn a_path_job_keeps_the_session() {
         let mut session = Session::default();
-        session.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        session.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         session.execute("solve.static", &json!({"step": "Load"})).unwrap();
         let mut app = ModelApp::new(session);
         app.open_path_plot();
@@ -5374,7 +6852,7 @@ mod tests {
             *e = Some("Out of Memory".into());
         }
         app.show_gpu_errors();
-        assert_eq!(app.status, Some(Status { text: "Graphics: Out of Memory".into(), error: true, at: app.now }));
+        assert_eq!(app.status, Some(Status { text: "Graphics: Out of Memory".into(), error: true, warning: false, feed: None, at: app.now }));
         assert!(app.viewport.gpu_errors.lock().unwrap().is_none(), "each error is shown once");
     }
 

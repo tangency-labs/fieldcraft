@@ -357,25 +357,28 @@ pub fn active(app: &ModelApp) -> bool {
     app.loading.as_ref().is_some_and(|l| l.progress.with_live(|live| is_fluid_run(l.command, live)))
 }
 
-/// The Results panel's monitor for the running fluid solve: its header and rows.
-pub fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
-    let Some(l) = app.loading.as_ref() else { return };
+/// The Results panel's monitor for the running fluid solve: its header and rows. Returns the
+/// height its rows need (the card sizes to it; past the room they scroll).
+pub fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) -> f32 {
+    let Some(l) = app.loading.as_ref() else { return 0.0 };
     let elapsed = l.started.elapsed().as_secs_f64();
     let units = app.session.units();
     let k = solidcraft_theme::Tokens::get();
     let mut cancel = false;
-    l.progress.with_live(|live| {
-        egui::ScrollArea::vertical().id_salt("fc_monitor_scroll").min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
+    let needed = l.progress.with_live(|live| {
+        let scroll = egui::ScrollArea::vertical().id_salt("fc_monitor_scroll").min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::NONE.inner_margin(crate::context::panel_body_margin(&k)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = k.form_gap_y;
                 cancel = header(ui, live, units);
                 draw(ui, live, elapsed, units, t);
             });
         });
+        scroll.content_size.y
     });
     if cancel {
         app.cancel_loading();
     }
+    needed
 }
 
 /// The slab's unit normal of the running fluid solve, when it is two-dimensional (the view opens looking along it).
@@ -425,9 +428,12 @@ impl Derived {
     }
 }
 
-/// The derived data of the running solve's latest preview; `None` with no preview. Computed once per preview (the node
+/// The derived data of the running solve's latest preview; `None` with no preview or outside the Results workspace. Computed once per preview (the node
 /// list once per label set), whatever the frame rate.
 fn derived(app: &ModelApp) -> Option<Arc<Derived>> {
+    if !app.results_drawn() {
+        return None;
+    }
     let progress = &app.loading.as_ref()?.progress;
     let mut slot = app.preview_cache.0.lock().ok()?;
     let kept = slot.clone();
@@ -693,7 +699,7 @@ mod tests {
     fn running_fluid_solve() -> (crate::ModelApp, egui::Context) {
         let mut app = crate::ModelApp::new(fieldcraft_engine::Session::default());
         app.run("file.sample", serde_json::json!({"name": "cylinder-wake"})).unwrap();
-        app.ui.select_tab(fieldcraft_engine::catalogue::Tab::Properties);
+        app.ui.select_tab(fieldcraft_engine::catalogue::Tab::Materials);
         let ctx = egui::Context::default();
         app.start_job("solve.fluid", serde_json::json!({"step": "Flow", "backend": "cpu"})).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -748,14 +754,16 @@ mod tests {
     fn a_fluid_solve_brings_up_the_results_tab() {
         let (mut app, ctx) = running_fluid_solve();
         app.logic(&ctx);
-        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::Results);
+        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::View);
         app.cancel_loading();
     }
 
     /// The Results panel has content while a fluid solve runs, so its card opens with the monitor.
     #[test]
     fn the_results_panel_is_active_during_a_fluid_solve() {
-        let (mut app, _ctx) = running_fluid_solve();
+        let (mut app, ctx) = running_fluid_solve();
+        // The solve brings the Results workspace up, where its monitor is drawn.
+        app.logic(&ctx);
         assert!(crate::results::panel_active(&app));
         app.cancel_loading();
     }

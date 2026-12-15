@@ -65,7 +65,7 @@ pub(crate) fn prism(poly: &[[f64; 2]], z0: f64, z1: f64) -> BoundarySurface {
 /// coincide, one mid-side node per element edge.
 fn assert_conforming(m: &HexMesh) {
     let nodes: Vec<(u32, [f64; 3])> = m.nodes.iter().enumerate().map(|(i, p)| (i as u32, *p)).collect();
-    let elements = (0..m.element_count()).filter_map(|e| Some((e as u32, m.kind, m.element(e)?)));
+    let elements = (0..m.element_count()).filter_map(|e| Some((e as u32, m.element_kind(e), m.element(e)?)));
     let c = crate::quality::conformity(&nodes, elements, 1e-9).unwrap();
     assert!(c.is_conforming(), "{:?} {:?} {:?}", c.open_edges.first(), c.coincident.first(), c.midside_mismatches.first());
     assert_eq!(c.free_faces.len(), m.boundary.len());
@@ -91,6 +91,136 @@ fn box_extrudes_into_a_grid() {
     assert_eq!(m.boundary.len(), 52);
 }
 
+/// A beam extrudes along its length from an end face, in detection and in the mesh alike.
+#[test]
+fn a_beam_extrudes_along_its_length_from_an_end_face() {
+    // prism(): faces 0 and 1 the bottom and top, then the sides; faces 3 and 5 the ends at x = 40 and x = 0.
+    let s = prism(&[[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [0.0, 10.0]], 0.0, 10.0);
+    let plans = hex_plan(&s, &[], &UniformSize(2.5), &HexOptions::default()).unwrap();
+    let extrude = plans.iter().find(|p| p.method == HexMethod::Extrude).unwrap().found.as_ref().unwrap();
+    let (d, length) = extrude.direction.unwrap();
+    assert!((d[0].abs() - 1.0).abs() < 1e-12 && (length - 40.0).abs() < 1e-9, "{d:?} {length}");
+    assert!(!extrude.sources.is_empty() && extrude.sources.iter().all(|f| [3, 5].contains(f)), "{:?}", extrude.sources);
+    let m = hex_mesh(&s, &[], &UniformSize(2.5), &HexOptions { method: HexMethod::Extrude, ..HexOptions::default() }).unwrap();
+    assert!(m.report.description.to_string().contains("extruded along (1.000000,"), "{}", m.report.description);
+}
+
+/// An L prism 30 high whose legs are 60 long extrudes through its height in one level, not
+/// along a leg (the longer reach) through three: fewest levels come first.
+#[test]
+fn an_l_prism_extrudes_through_its_fewest_levels() {
+    let l = [[0.0, 0.0], [60.0, 0.0], [60.0, 10.0], [10.0, 10.0], [10.0, 60.0], [0.0, 60.0]];
+    let s = prism(&l, 0.0, 30.0);
+    let plans = hex_plan(&s, &[], &UniformSize(5.0), &HexOptions::default()).unwrap();
+    let extrude = plans.iter().find(|p| p.method == HexMethod::Extrude).unwrap().found.as_ref().unwrap();
+    let (d, length) = extrude.direction.unwrap();
+    assert!((d[2].abs() - 1.0).abs() < 1e-12 && (length - 30.0).abs() < 1e-9, "{d:?} {length}");
+}
+
+/// A beam's extrusion preview counts the mesh it makes: the end face's grid on the end, times the
+/// layers; a held count and bias set the layers of both.
+#[test]
+fn an_extrusion_preview_counts_the_mesh_it_makes() {
+    let s = prism(&[[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [0.0, 10.0]], 0.0, 10.0);
+    let size = UniformSize(2.5);
+    let opts = HexOptions { method: HexMethod::Extrude, ..HexOptions::default() };
+    let g = hex_extrude_preview(&s, &[], &size, &opts).unwrap();
+    assert_eq!((g.quads.len(), g.stations.len(), g.hexes), (16, 17, 256), "a 4 × 4 end, 16 layers along 40");
+    assert!((g.direction[0].abs() - 1.0).abs() < 1e-12 && (g.stations[16] - 40.0).abs() < 1e-9, "{g:?}");
+    assert!(g.nodes.iter().all(|p| (p[0] - g.nodes[0][0]).abs() < 1e-9), "the grid lies on the end face");
+    assert_eq!(hex_mesh(&s, &[], &size, &opts).unwrap().element_count(), g.hexes);
+    let held = |layers, bias| HexOptions { hints: HexHints { layers, bias, ..HexHints::default() }, ..opts.clone() };
+    let g = hex_extrude_preview(&s, &[], &size, &held(Some(5), Some(4.0))).unwrap();
+    assert_eq!((g.stations.len(), g.hexes), (6, 80));
+    let t: Vec<f64> = g.stations.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!((t[4] / t[0] - 4.0).abs() < 1e-9 && t.windows(2).all(|w| w[1] > w[0]), "the last layer four times the first: {t:?}");
+    assert_eq!(hex_mesh(&s, &[], &size, &held(Some(5), Some(4.0))).unwrap().element_count(), 80);
+    assert_eq!(hex_extrude_preview(&s, &[], &size, &held(None, Some(0.5))).unwrap().hexes, 256, "a bias alone keeps the size's count");
+    // Held to the end at x = 40 (face 3), the extrusion starts there.
+    let from_end = HexOptions { hints: HexHints { source: Some(3), ..HexHints::default() }, ..opts.clone() };
+    let plans = hex_plan(&s, &[], &size, &from_end).unwrap();
+    let extrude = plans.iter().find(|p| p.method == HexMethod::Extrude).unwrap().found.as_ref().unwrap();
+    assert_eq!(extrude.sources, [3]);
+    let g = hex_extrude_preview(&s, &[], &size, &from_end).unwrap();
+    assert!(g.nodes.iter().all(|p| (p[0] - 40.0).abs() < 1e-9) && (g.direction[0] + 1.0).abs() < 1e-12, "{g:?}");
+    for (layers, bias) in [(Some(0), None), (Some(MAX_LAYERS + 1), None), (None, Some(0.0)), (None, Some(f64::NAN)), (Some(4), Some(1e6))] {
+        assert!(hex_extrude_preview(&s, &[], &size, &held(layers, bias)).is_err(), "{layers:?} {bias:?}");
+        assert!(hex_mesh(&s, &[], &size, &held(layers, bias)).is_err(), "{layers:?} {bias:?}");
+    }
+}
+
+/// An extruded L takes its section from the shell mesher on the curve counts assigned: every
+/// side's count even (each other node a split's midpoint, held), the section all quadrilaterals,
+/// and the mesh the section stacked.
+#[test]
+fn an_extruded_l_takes_its_section_from_the_shell_mesher() {
+    let l = [[0.0, 0.0], [60.0, 0.0], [60.0, 10.0], [10.0, 10.0], [10.0, 60.0], [0.0, 60.0]];
+    let s = prism(&l, 0.0, 30.0);
+    let size = UniformSize(4.0);
+    let opts = HexOptions { method: HexMethod::Extrude, ..HexOptions::default() };
+    let g = hex_extrude_preview(&s, &[], &size, &opts).unwrap();
+    // The nodes on the side y = 0, x 0 to 60.
+    let z0 = g.nodes[0][2];
+    let bottom = g.nodes.iter().filter(|p| p[1].abs() < 1e-9 && (p[2] - z0).abs() < 1e-9).count();
+    assert!(bottom >= 3 && (bottom - 1) % 2 == 0, "{bottom} nodes on the side");
+    let m = hex_mesh(&s, &[], &size, &opts).unwrap();
+    assert_eq!(m.element_count(), g.hexes);
+    assert!(m.report.min_scaled_jacobian > 0.3, "{}", m.report.min_scaled_jacobian);
+}
+
+/// A curve shorter than an element grades its neighbours' divisions (a 0.9 mm root arc once sat beside 4 mm edges).
+#[test]
+fn a_short_curve_grades_its_neighbours_divisions() {
+    // A 30 mm square with one corner cut by a 0.85 mm chamfer, extruded at 3 mm.
+    let outline = [[0.0, 0.0], [29.4, 0.0], [30.0, 0.6], [30.0, 30.0], [0.0, 30.0]];
+    let s = prism(&outline, 0.0, 6.0);
+    let opts = HexOptions { method: HexMethod::Extrude, ..HexOptions::default() };
+    let m = hex_mesh(&s, &[], &UniformSize(3.0), &opts).unwrap();
+    // The side y = 0 at the bottom: its last piece before the chamfer is graded from the
+    // chamfer's 0.85 mm (0.85 + 0.3 x gives about 1.2 mm), not the size's 3 mm.
+    let mut xs: Vec<f64> = m.nodes.iter().filter(|p| p[1].abs() < 1e-9 && p[2].abs() < 1e-9).map(|p| p[0]).collect();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let last = xs.windows(2).last().map(|w| w[1] - w[0]).unwrap();
+    assert!(last < 2.0, "the piece beside the chamfer is {last} mm: {xs:?}");
+    assert!(m.report.min_scaled_jacobian > 0.3, "{}", m.report.description);
+}
+
+/// A sweep held to a count of layers makes that many, and its preview counts the mesh it makes.
+#[test]
+fn a_sweep_held_to_its_layers_makes_them() {
+    let l = [[0.0, 0.0], [6.0, 0.0], [6.0, 2.0], [2.0, 2.0], [2.0, 6.0], [0.0, 6.0]];
+    let s = prism(&l, 0.0, 2.0);
+    let size = UniformSize(1.0);
+    let held = |layers| HexOptions { method: HexMethod::Sweep, hints: HexHints { layers, ..HexHints::default() }, ..HexOptions::default() };
+    let g = hex_sweep_preview(&s, &[], &size, &held(None)).unwrap();
+    assert_eq!((g.layers, g.hexes), (2, 2 * g.quads.len()), "two layers along 2 at size 1");
+    let g = hex_sweep_preview(&s, &[], &size, &held(Some(5))).unwrap();
+    assert_eq!((g.layers, g.hexes, g.path.len()), (5, 5 * g.quads.len(), 6));
+    assert_eq!(hex_mesh(&s, &[], &size, &held(Some(5))).unwrap().element_count(), g.hexes);
+    assert!(hex_sweep_preview(&s, &[], &size, &held(Some(0))).is_err());
+}
+
+/// A revolution held to a count of segments makes that many; fewer than a quarter turn each
+/// allows are refused.
+#[test]
+fn a_revolution_held_to_its_segments_makes_them() {
+    let (s, faces) = pipe(2.0, 3.0, 4.0, 32);
+    let size = UniformSize(0.5);
+    let held = |segments| HexOptions {
+        method: HexMethod::Revolve,
+        chordal_tolerance: 3.0 * (1.0 - (std::f64::consts::PI / 32.0).cos()),
+        hints: HexHints { segments, ..HexHints::default() },
+        ..HexOptions::default()
+    };
+    let g = hex_revolve_preview(&s, &faces, &size, &held(Some(24))).unwrap();
+    assert_eq!((g.segments, g.hexes), (24, 24 * g.quads.len()));
+    assert!(g.angles.windows(2).all(|w| w[1] > w[0] && w[1] - w[0] <= std::f64::consts::FRAC_PI_2), "{:?}", g.angles);
+    assert_eq!(hex_mesh(&s, &faces, &size, &held(Some(24))).unwrap().element_count(), g.hexes);
+    let e = hex_revolve_preview(&s, &faces, &size, &held(Some(3))).unwrap_err().to_string();
+    assert!(e.contains("quarter turn") && e.contains("at least 4"), "{e}");
+}
+
 #[test]
 fn structured_quality_raises_the_worst_valid_hexes_and_keeps_the_skin_on_its_faces() {
     let surface = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0, 1.0);
@@ -112,7 +242,14 @@ fn structured_quality_raises_the_worst_valid_hexes_and_keeps_the_skin_on_its_fac
         let opts = HexOptions { quadratic, ..HexOptions::default() };
         let ctx = Ctx::new(&brep, &tree, &UniformSize(0.5), &opts).unwrap();
         let run = || {
-            let raw = Raw { nodes: nodes.clone(), hexes: hexes.clone(), description: message!["skewed cube"], optimize_volume: true };
+            let raw = Raw {
+                nodes: nodes.clone(),
+                hexes: hexes.clone(),
+                others: Vec::new(),
+                description: message!["skewed cube"],
+                optimize_volume: true,
+                edge_mids: std::collections::HashMap::new(),
+            };
             finish(&Cells::one(&ctx), raw, HexMethod::Mapped).unwrap()
         };
         let m = run();
@@ -123,7 +260,7 @@ fn structured_quality_raises_the_worst_valid_hexes_and_keeps_the_skin_on_its_fac
             let f = brep.faces.iter().find(|f| f.id == b.brep_face).unwrap();
             let (p, normal) = f.plane.unwrap();
             let ids = m.element(b.element as usize).unwrap();
-            for &i in m.kind.faces()[b.face as usize - 1] {
+            for &i in m.element_kind(b.element as usize).faces()[b.face as usize - 1] {
                 assert!(dot(sub(m.nodes[ids[i] as usize], p), normal).abs() < 1e-12);
             }
         }
@@ -145,13 +282,22 @@ fn structured_quality_rejects_crossing_a_composite_member_seam() {
     let layer = [[0.0, 0.0], [0.7, 0.0], [2.0, 0.0], [0.0, 0.125], [1.0, 0.125], [2.0, 0.125]];
     let nodes: Vec<_> = [0.0, 1.0].into_iter().flat_map(|z| layer.map(|[x, y]| [x, y, z])).collect();
     let hexes = vec![[0, 1, 4, 3, 6, 7, 10, 9], [1, 2, 5, 4, 7, 8, 11, 10]];
-    let raw = Raw { nodes, hexes: hexes.clone(), description: message!["split prism"], optimize_volume: false };
+    let raw = Raw {
+        nodes,
+        hexes: hexes.clone(),
+        others: Vec::new(),
+        description: message!["split prism"],
+        optimize_volume: false,
+        edge_mids: std::collections::HashMap::new(),
+    };
     let mesh = finish(&cells, raw, HexMethod::Mapped).unwrap();
     assert!(mesh.boundary.iter().any(|b| b.element == 0 && b.face == 3 && b.brep_face == 2));
     assert!(mesh.boundary.iter().any(|b| b.element == 1 && b.face == 3 && b.brep_face == 3));
 
     let volume = surface.volume();
-    let measure = |nodes: &[P]| measure_mesh(nodes, &mesh.connectivity, mesh.kind, &mesh.boundary, volume, volume * crate::quality::VOLUME_TOLERANCE);
+    let measure = |nodes: &[P]| {
+        measure_mesh(nodes, &mesh.connectivity, mesh.kind, &mesh.others, &mesh.boundary, volume, volume * crate::quality::VOLUME_TOLERANCE)
+    };
     let before = measure(&mesh.nodes).unwrap();
     assert!(before.min() < optimize::QUALITY_FLOOR);
     // Both moves straighten the internal face. The left quad on y = 0 has its centre at
@@ -165,11 +311,84 @@ fn structured_quality_rejects_crossing_a_composite_member_seam() {
     }
 }
 
+/// A unit cube as two wedges (its section's two triangles stacked) finishes as a mesh of wedges:
+/// valid, closed, its volume the cube's, its boundary faces tagged, triangles and quadrilaterals
+/// both; hex20 is refused (there is no 15-node wedge).
+#[test]
+fn wedges_finish_as_elements_of_their_own() {
+    let surface = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0, 1.0);
+    let brep = Brep::new(&surface, &[]).unwrap();
+    let tree = TriangleTree::new(&surface).unwrap();
+    let raw = || {
+        let layer = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let nodes: Vec<P> = [0.0, 1.0].into_iter().flat_map(|z| layer.map(|[x, y]| [x, y, z])).collect();
+        Raw {
+            nodes,
+            hexes: Vec::new(),
+            others: vec![(ElementKind::Wedge6, vec![0, 1, 2, 4, 5, 6]), (ElementKind::Wedge6, vec![0, 2, 3, 4, 6, 7])],
+            description: message!["two wedges"],
+            optimize_volume: true,
+            edge_mids: std::collections::HashMap::new(),
+        }
+    };
+    let opts = HexOptions::default();
+    let ctx = Ctx::new(&brep, &tree, &UniformSize(1.0), &opts).unwrap();
+    let mesh = finish(&Cells::one(&ctx), raw(), HexMethod::Extrude).unwrap();
+    assert_eq!((mesh.element_count(), mesh.hexes(), mesh.count_of(ElementKind::Wedge6)), (2, 0, 2));
+    assert_eq!(mesh.element_kind(1), ElementKind::Wedge6);
+    assert_eq!(mesh.element(1), Some([0, 2, 3, 4, 6, 7].as_slice()));
+    assert!((mesh.report.volume - 1.0).abs() < 1e-9 && mesh.report.min_scaled_jacobian > 0.0, "{:?}", mesh.report);
+    // Two triangles on each cap and four quadrilaterals on the sides.
+    assert_eq!(mesh.boundary.len(), 2 * 2 + 4);
+    let quadratic = HexOptions { quadratic: true, ..HexOptions::default() };
+    let ctx = Ctx::new(&brep, &tree, &UniformSize(1.0), &quadratic).unwrap();
+    assert!(finish(&Cells::one(&ctx), raw(), HexMethod::Extrude).unwrap_err().to_string().contains("15-node wedge"));
+}
+
+/// A one-to-one sweep takes its source from the shell mesher: hex-only makes no wedges, both
+/// fill the body, and the preview counts the elements made.
+#[test]
+fn a_sweep_is_hex_only_or_hex_dominant_as_asked() {
+    let s = prism(&[[0.0, 0.0], [30.0, 0.0], [12.0, 20.0]], 0.0, 10.0);
+    let size = UniformSize(3.0);
+    for elements in [SweepElements::HexOnly, SweepElements::HexDominant] {
+        let opts = HexOptions { method: HexMethod::Sweep, elements, ..HexOptions::default() };
+        let m = hex_mesh(&s, &[], &size, &opts).unwrap();
+        assert_eq!(m.report.method, HexMethod::Sweep);
+        assert!((m.report.volume - 3000.0).abs() < 1e-6 * 3000.0, "{elements:?} {:?}", m.report);
+        if elements == SweepElements::HexOnly {
+            assert_eq!(m.count_of(ElementKind::Wedge6), 0);
+        }
+        let g = hex_sweep_preview(&s, &[], &size, &opts).unwrap();
+        assert_eq!(g.hexes, m.element_count());
+        assert_eq!(g.triangles.len() * g.layers, m.count_of(ElementKind::Wedge6));
+    }
+}
+
+/// An extrusion holds its section's elements to what it is asked: hex-only makes no wedges, and
+/// both mesh the body whole.
+#[test]
+fn an_extrusion_is_hex_only_or_hex_dominant_as_asked() {
+    let s = prism(&[[0.0, 0.0], [30.0, 0.0], [12.0, 20.0]], 0.0, 10.0);
+    let size = UniformSize(3.0);
+    for elements in [SweepElements::HexOnly, SweepElements::HexDominant] {
+        let opts = HexOptions { method: HexMethod::Extrude, elements, ..HexOptions::default() };
+        let m = hex_mesh(&s, &[], &size, &opts).unwrap();
+        assert!((m.report.volume - 3000.0).abs() < 1e-6 * 3000.0, "{elements:?} {:?}", m.report);
+        assert!(m.report.min_scaled_jacobian > 0.0);
+        if elements == SweepElements::HexOnly {
+            assert_eq!(m.count_of(ElementKind::Wedge6), 0);
+        }
+        assert_eq!(hex_extrude_preview(&s, &[], &size, &opts).unwrap().hexes, m.element_count());
+    }
+}
+
 #[test]
 fn keeps_the_original_measurement_when_a_candidate_fails_or_does_not_improve() {
     let s = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0, 1.0);
     let mesh = hex_mesh(&s, &[], &UniformSize(1.0), &HexOptions::default()).unwrap();
-    let measure = |nodes: &[P]| measure_mesh(nodes, &mesh.connectivity, mesh.kind, &mesh.boundary, 1.0, crate::quality::VOLUME_TOLERANCE);
+    let measure =
+        |nodes: &[P]| measure_mesh(nodes, &mesh.connectivity, mesh.kind, &mesh.others, &mesh.boundary, 1.0, crate::quality::VOLUME_TOLERANCE);
     let before = measure(&mesh.nodes).unwrap();
     assert!(before.improvement(measure(&mesh.nodes)).unwrap().is_none());
 
@@ -214,7 +433,12 @@ fn layers_follow_the_size_field_anywhere_on_the_cross_section() {
     let rotated_faces: Vec<Vec<u32>> = faces.iter().map(|f| f.iter().map(|&v| rotate(v)).collect()).collect();
     let r = polyhedron(&rotated_pts, &rotated_faces);
     assert_eq!(r.points()[0], [4.0, 0.0, 3.0]);
-    let opts = HexOptions { method: HexMethod::Extrude, ..HexOptions::default() };
+    // Along z: Automatic's extrusion takes the longest reach (x or y, 4) among one-level frames.
+    let opts = HexOptions {
+        method: HexMethod::Extrude,
+        hints: HexHints { direction: Some([0.0, 0.0, 1.0]), ..HexHints::default() },
+        ..HexOptions::default()
+    };
     for (what, surface) in [("listed", &s), ("rotated", &r)] {
         let m = hex_mesh(surface, &[], &FineAtEnd, &opts).unwrap();
         check(&m, 48.0);
@@ -337,10 +561,65 @@ fn pipe(ri: f64, ro: f64, h: f64, n: usize) -> (BoundarySurface, Vec<Option<Surf
     (surface, vec![cyl(ro), cyl(ro), cyl(ri), cyl(ri), plane(0.0, -1.0), plane(0.0, -1.0), plane(h, 1.0), plane(h, 1.0)])
 }
 
+/// A solid cylinder of radius `r` and height `h` about the z axis, its side and caps each in two
+/// halves (faces 0–1 the side, 2–3 the bottom, 4–5 the top), `n` facets round.
+fn rod(r: f64, h: f64, n: usize) -> (BoundarySurface, Vec<Option<Surface>>) {
+    let mut pts: Vec<[f64; 3]> = vec![[0.0, 0.0, 0.0], [0.0, 0.0, h]];
+    for z in [0.0, h] {
+        for k in 0..n {
+            let t = std::f64::consts::TAU * k as f64 / n as f64;
+            pts.push([r * t.cos(), r * t.sin(), z]);
+        }
+    }
+    let id = |ring: usize, k: usize| (2 + ring * n + k % n) as u32;
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    let mut tags: Vec<u32> = Vec::new();
+    for k in 0..n {
+        let half = u32::from(k >= n / 2);
+        // Counterclockwise seen from outside.
+        tris.push([id(0, k), id(0, k + 1), id(1, k + 1)]);
+        tris.push([id(0, k), id(1, k + 1), id(1, k)]);
+        tags.extend([half, half]);
+        tris.push([0, id(0, k + 1), id(0, k)]);
+        tags.push(2 + half);
+        tris.push([1, id(1, k), id(1, k + 1)]);
+        tags.push(4 + half);
+    }
+    let surface = BoundarySurface::new(&pts, &tris, &tags, &SurfaceOptions::default()).unwrap();
+    let cyl = Some(Surface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: r });
+    let plane = |z: f64, nz: f64| Some(Surface::Plane { point: [0.0, 0.0, z], normal: [0.0, 0.0, nz] });
+    (surface, vec![cyl, cyl, plane(0.0, -1.0), plane(0.0, -1.0), plane(h, 1.0), plane(h, 1.0)])
+}
+
+/// A solid cylinder revolves to its axis, the elements on the axis closed into wedges (pyramids
+/// or tetrahedra from a hex-dominant section's triangles), all valid, the volume the cylinder's:
+/// hex-only too, its only other elements on the axis; hex20 is refused (no 15-node wedge).
+#[test]
+fn a_solid_cylinder_revolves_to_its_axis() {
+    let (s, faces) = rod(3.0, 4.0, 32);
+    let tolerance = 3.0 * (1.0 - (std::f64::consts::PI / 32.0).cos());
+    let opts = |elements| HexOptions { method: HexMethod::Revolve, elements, chordal_tolerance: tolerance, ..HexOptions::default() };
+    let m = hex_mesh(&s, &faces, &UniformSize(0.5), &opts(SweepElements::HexDominant)).unwrap();
+    assert_eq!(m.report.method, HexMethod::Revolve, "{}", m.report.description);
+    assert!(m.report.gate.passed() && m.report.min_scaled_jacobian > 0.0);
+    let exact = std::f64::consts::PI * 9.0 * 4.0;
+    assert!((m.report.volume - exact).abs() < 2e-2 * exact, "{} vs {exact}", m.report.volume);
+    let closing = m.count_of(ElementKind::Wedge6) + m.count_of(ElementKind::Pyramid5) + m.count_of(ElementKind::Tet4);
+    assert!(closing > 0, "no element closes on the axis");
+    assert!(m.report.description.to_string().contains("the axis needs wedges"), "{}", m.report.description);
+    let only = hex_mesh(&s, &faces, &UniformSize(0.5), &opts(SweepElements::HexOnly)).unwrap();
+    assert!(only.report.gate.passed() && (only.report.volume - exact).abs() < 2e-2 * exact);
+    assert_eq!(only.element_count(), only.hexes() + only.count_of(ElementKind::Wedge6), "hex-only closes on the axis with wedges alone");
+    assert!(only.count_of(ElementKind::Wedge6) > 0);
+    let quadratic = HexOptions { quadratic: true, ..opts(SweepElements::HexOnly) };
+    let e = hex_mesh(&s, &faces, &UniformSize(0.5), &quadratic).unwrap_err().to_string();
+    assert!(e.contains("15-node wedge"), "{e}");
+}
+
 /// Every node of the boundary faces tagged with `faces` lies at `radius` from the z axis.
 fn on_radius(m: &HexMesh, faces: &[u32], radius: f64) -> bool {
     m.boundary.iter().filter(|b| faces.contains(&b.brep_face)).all(|b| {
-        let local = m.kind.faces()[b.face as usize - 1];
+        let local = m.element_kind(b.element as usize).faces()[b.face as usize - 1];
         let e = m.element(b.element as usize).unwrap();
         local.iter().all(|&i| {
             let p = m.nodes[e[i] as usize];
@@ -407,6 +686,21 @@ fn an_l_prism_sweeps_one_to_one() {
     let m = hex_mesh(&s, &[], &UniformSize(1.0), &HexOptions { method: HexMethod::Sweep, ..HexOptions::default() }).unwrap();
     assert_eq!(m.report.method, HexMethod::Sweep);
     check(&m, 40.0);
+}
+
+/// A sweep's detected path runs from the source to the target through each layer's centre: an L
+/// prism 2 high at size 1 has two layers, so three centres one above the other.
+#[test]
+fn a_sweep_path_runs_through_its_layers() {
+    let l = [[0.0, 0.0], [6.0, 0.0], [6.0, 2.0], [2.0, 2.0], [2.0, 6.0], [0.0, 6.0]];
+    let s = prism(&l, 0.0, 2.0);
+    let plans = hex_plan(&s, &[], &UniformSize(1.0), &HexOptions::default()).unwrap();
+    let sweep = plans.iter().find(|p| p.method == HexMethod::Sweep).unwrap().found.as_ref().unwrap();
+    let path = &sweep.path;
+    assert_eq!(path.len(), 3, "{path:?}");
+    let heights: Vec<f64> = path.iter().map(|p| p[2]).collect();
+    assert!((heights[0] - heights[2]).abs() > 2.0 - 1e-9 && (heights[1] - 1.0).abs() < 1e-9, "{heights:?}");
+    assert!(path.iter().all(|p| (p[0] - path[0][0]).abs() < 1e-9 && (p[1] - path[0][1]).abs() < 1e-9), "{path:?}");
 }
 
 /// Hex20 meshes are conforming whichever method makes them (#260), on a curved body too: the
@@ -723,6 +1017,55 @@ fn along(m: &HexMesh, k: usize, on: impl Fn([f64; 3]) -> bool) -> Vec<f64> {
     v.sort_by(f64::total_cmp);
     v.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     v
+}
+
+/// An L prism's outer edges on its top, each cut by the cross-section's blocks into curves, hold
+/// their exact seeds: the curves' counts add up to the seed's; and a held layer count equal to an
+/// exact seed along the sweep is no conflict, one that differs is refused with both.
+#[test]
+fn seeds_on_edges_the_blocks_cut_hold_their_counts() {
+    use fieldcraft_model::SeedConstraint;
+    let l = [[0.0, 0.0], [60.0, 0.0], [60.0, 10.0], [10.0, 10.0], [10.0, 60.0], [0.0, 60.0]];
+    let s = prism(&l, 0.0, 30.0);
+    let opts = HexOptions {
+        method: HexMethod::Extrude,
+        seeds: vec![
+            seed("front", vec![[0.0, 0.0, 30.0], [60.0, 0.0, 30.0]], 13, None, SeedConstraint::Exact),
+            seed("side", vec![[0.0, 0.0, 30.0], [0.0, 60.0, 30.0]], 13, None, SeedConstraint::Exact),
+        ],
+        ..HexOptions::default()
+    };
+    let m = hex_mesh(&s, &[], &UniformSize(5.0), &opts).unwrap();
+    assert_eq!(along(&m, 0, |p| p[1].abs() < 1e-9 && (p[2] - 30.0).abs() < 1e-9).len(), 14, "{}", m.report.description);
+    assert_eq!(along(&m, 1, |p| p[0].abs() < 1e-9 && (p[2] - 30.0).abs() < 1e-9).len(), 14, "{}", m.report.description);
+    let up = |layers| HexOptions {
+        method: HexMethod::Extrude,
+        seeds: vec![seed("up", vec![[0.0, 0.0, 0.0], [0.0, 0.0, 30.0]], 8, None, SeedConstraint::Exact)],
+        hints: HexHints { direction: Some([0.0, 0.0, 1.0]), layers: Some(layers), ..HexHints::default() },
+        ..HexOptions::default()
+    };
+    let m = hex_mesh(&s, &[], &UniformSize(5.0), &up(8)).unwrap();
+    assert_eq!(along(&m, 2, |p| p[0].abs() < 1e-9 && p[1].abs() < 1e-9).len(), 9);
+    let e = hex_mesh(&s, &[], &UniformSize(5.0), &up(10)).unwrap_err().to_string();
+    assert!(e.contains("held to 10 layers") && e.contains("to 8"), "{e}");
+}
+
+/// An exact seed coarser than the size on an L prism's long top edge holds: the side opposite
+/// it in the section's blocks (the inner edge and the block cut) is spread over the seed's count
+/// rather than starting from the size's larger one, which the assignment could not come down
+/// from ("12 against 19").
+#[test]
+fn a_seed_coarser_than_the_size_holds_against_a_side_in_pieces() {
+    use fieldcraft_model::SeedConstraint;
+    let l = [[0.0, 0.0], [60.0, 0.0], [60.0, 10.0], [10.0, 10.0], [10.0, 60.0], [0.0, 60.0]];
+    let s = prism(&l, 0.0, 30.0);
+    let opts = HexOptions {
+        method: HexMethod::Extrude,
+        seeds: vec![seed("front", vec![[0.0, 0.0, 30.0], [60.0, 0.0, 30.0]], 12, None, SeedConstraint::Exact)],
+        ..HexOptions::default()
+    };
+    let m = hex_mesh(&s, &[], &UniformSize(3.2), &opts).unwrap();
+    assert_eq!(along(&m, 0, |p| p[1].abs() < 1e-9 && (p[2] - 30.0).abs() < 1e-9).len(), 13, "{}", m.report.description);
 }
 
 #[test]
@@ -1100,7 +1443,7 @@ fn a_body_ending_at_two_levels_is_refused_for_its_levels() {
     let (s, faces) = stepped_block();
     let brep = Brep::new(&s, &faces).unwrap();
     let bottom = brep.faces.iter().position(|f| f.id == 0).unwrap();
-    let why = super::sweep::levels(&brep, bottom).unwrap();
+    let why = super::sweep::levels(&brep, bottom).unwrap().to_string();
     assert!(why.contains("more than one level") && why.contains("method `extrude`"), "{why}");
     let (s, faces) = seamed_tube(0.5, 1.0, 1.0, 32);
     let brep = Brep::new(&s, &faces).unwrap();
@@ -1180,7 +1523,7 @@ fn a_tube_with_whole_annular_ends_revolves() {
     for (tag, z) in [(2, 0.0), (3, h)] {
         let on_end = m.boundary.iter().filter(|b| b.brep_face == tag).all(|b| {
             let e = m.element(b.element as usize).unwrap();
-            m.kind.faces()[b.face as usize - 1].iter().all(|&i| m.nodes[e[i] as usize][2] == z)
+            m.element_kind(b.element as usize).faces()[b.face as usize - 1].iter().all(|&i| m.nodes[e[i] as usize][2] == z)
         });
         assert!(on_end, "the nodes of end {tag} lie on its plane");
     }
@@ -1345,4 +1688,310 @@ fn check_curved(m: &HexMesh, s: &BoundarySurface) {
     assert_conforming(m);
     assert!(m.report.min_scaled_jacobian > 0.2, "{}", m.report.min_scaled_jacobian);
     assert!((m.report.volume - s.volume()).abs() < 2e-2 * s.volume(), "{} vs {}", m.report.volume, s.volume());
+}
+
+/// A 6 × 10 rectangle swept along a line, a 90° bend of radius 40 and a line: its two sides
+/// across the bend's plane are a plane, a cylinder and a plane each, the other two one plane
+/// each. Returns the surface and the faces' surfaces (tags: 0 bottom, 1 top, 2 start, 3 end,
+/// 4–6 inner side, 7–9 outer side).
+fn bent_bar() -> (BoundarySurface, Vec<Option<Surface>>) {
+    let (w, h, r, l, n) = (6.0, 10.0, 40.0, 30.0, 16usize);
+    // Stations: the centreline point, the unit direction outward from the bend centre, and the
+    // segment (0 first line, 1 bend, 2 second line) up to the next station.
+    let mut stations: Vec<([f64; 2], [f64; 2], usize)> = vec![([-l, -r], [0.0, -1.0], 0)];
+    for k in 0..=n {
+        let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_2 * k as f64 / n as f64;
+        stations.push(([r * a.cos(), r * a.sin()], [a.cos(), a.sin()], if k < n { 1 } else { 2 }));
+    }
+    stations.push(([r, l], [1.0, 0.0], 2));
+    let mut pts: Vec<[f64; 3]> = Vec::new();
+    // Per station: inner bottom, outer bottom, outer top, inner top.
+    for (c, d, _) in &stations {
+        let (i, o) = ([c[0] - d[0] * w / 2.0, c[1] - d[1] * w / 2.0], [c[0] + d[0] * w / 2.0, c[1] + d[1] * w / 2.0]);
+        pts.extend([[i[0], i[1], 0.0], [o[0], o[1], 0.0], [o[0], o[1], h], [i[0], i[1], h]]);
+    }
+    let id = |k: usize, j: u32| (4 * k) as u32 + j;
+    let (mut tris, mut tags) = (Vec::new(), Vec::new());
+    let mut quad = |q: [u32; 4], outward: [f64; 3], tag: u32| {
+        let p = |v: u32| pts[v as usize];
+        let nrm = cross(sub(p(q[2]), p(q[0])), sub(p(q[3]), p(q[1])));
+        let q = if dot(nrm, outward) > 0.0 { q } else { [q[3], q[2], q[1], q[0]] };
+        tris.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+        tags.extend([tag, tag]);
+    };
+    let last = stations.len() - 1;
+    for k in 0..last {
+        let (_, d, seg) = stations[k];
+        let (_, d1, _) = stations[k + 1];
+        let mid = [(d[0] + d1[0]) / 2.0, (d[1] + d1[1]) / 2.0, 0.0];
+        quad([id(k, 0), id(k + 1, 0), id(k + 1, 1), id(k, 1)], [0.0, 0.0, -1.0], 0);
+        quad([id(k, 3), id(k, 2), id(k + 1, 2), id(k + 1, 3)], [0.0, 0.0, 1.0], 1);
+        quad([id(k, 0), id(k, 3), id(k + 1, 3), id(k + 1, 0)], [-mid[0], -mid[1], 0.0], 4 + seg as u32);
+        quad([id(k, 1), id(k + 1, 1), id(k + 1, 2), id(k, 2)], mid, 7 + seg as u32);
+    }
+    quad([id(0, 0), id(0, 1), id(0, 2), id(0, 3)], [-1.0, 0.0, 0.0], 2);
+    quad([id(last, 0), id(last, 1), id(last, 2), id(last, 3)], [0.0, 1.0, 0.0], 3);
+    let s = BoundarySurface::new(&pts, &tris, &tags, &SurfaceOptions::default()).unwrap();
+    let plane = |point: [f64; 3], normal: [f64; 3]| Some(Surface::Plane { point, normal });
+    let cyl = |radius: f64| Some(Surface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius });
+    let faces = vec![
+        plane([0.0; 3], [0.0, 0.0, -1.0]),
+        plane([0.0, 0.0, h], [0.0, 0.0, 1.0]),
+        plane([-l, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+        plane([0.0, l, 0.0], [0.0, 1.0, 0.0]),
+        plane([0.0, -r + w / 2.0, 0.0], [0.0, 1.0, 0.0]),
+        cyl(r - w / 2.0),
+        plane([r - w / 2.0, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+        plane([0.0, -r - w / 2.0, 0.0], [0.0, -1.0, 0.0]),
+        cyl(r + w / 2.0),
+        plane([r + w / 2.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+    ];
+    (s, faces)
+}
+
+/// A rectangle swept round a bend sweeps one to one: each side that runs straight, round the
+/// bend and straight again is one linking side, though it is three faces.
+#[test]
+fn a_bar_bent_round_a_corner_sweeps_one_to_one() {
+    let (s, faces) = bent_bar();
+    let opts = HexOptions { method: HexMethod::Sweep, ..HexOptions::default() };
+    let plan = hex_plan(&s, &faces, &UniformSize(2.0), &opts).unwrap();
+    let sweep = plan.iter().find(|p| p.method == HexMethod::Sweep).unwrap();
+    assert!(sweep.found.is_ok(), "{:?}", sweep.found);
+    let m = hex_mesh(&s, &faces, &UniformSize(2.0), &opts).unwrap();
+    assert_eq!(m.report.method, HexMethod::Sweep);
+    assert!(m.report.gate.passed(), "{}", m.report.description);
+    assert_conforming(&m);
+    assert!(m.report.min_scaled_jacobian > 0.5, "{}", m.report.min_scaled_jacobian);
+}
+
+/// A cross-section's round regions on held nodes, a disk of 16 and an annulus of 16 round 16,
+/// come out all quadrilaterals, quad-dominant or all-quad: the butterfly and the mapped ring.
+#[test]
+fn round_section_regions_are_all_quadrilaterals() {
+    let ring = |r: f64, n: usize, ccw: bool| -> Vec<[f64; 2]> {
+        (0..n)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / n as f64 * if ccw { 1.0 } else { -1.0 };
+                [r * a.cos(), r * a.sin()]
+            })
+            .collect()
+    };
+    let opts = crate::quad::QuadOptions::default();
+    for all_quad in [false, true] {
+        let disk = super::section::shell_region(&[closed(ring(3.0, 16, true))], all_quad, &opts).unwrap();
+        assert!(disk.tris.is_empty() && !disk.quads.is_empty(), "disk, all_quad {all_quad}: {} triangles", disk.tris.len());
+        let annulus = super::section::shell_region(&[closed(ring(5.0, 16, true)), closed(ring(2.0, 16, false))], all_quad, &opts).unwrap();
+        assert!(annulus.tris.is_empty() && !annulus.quads.is_empty(), "annulus, all_quad {all_quad}: {} triangles", annulus.tris.len());
+    }
+}
+
+/// A cross-section's flange region on held nodes, a rim of 27 elements round a bore of 8 a third
+/// its radius (all-quad, so 54 and 16 nodes with the midpoints): the ring steps down to the bore
+/// by transition templates, all quadrilaterals.
+#[test]
+fn a_held_flange_section_region_is_a_stepped_ring() {
+    let ring = |r: f64, n: usize, ccw: bool| -> Vec<[f64; 2]> {
+        (0..n)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / n as f64 * if ccw { 1.0 } else { -1.0 };
+                [r * a.cos(), r * a.sin()]
+            })
+            .collect()
+    };
+    let m = super::section::shell_region(&[closed(ring(9.0, 54, true)), closed(ring(3.0, 16, false))], true, &crate::quad::QuadOptions::default())
+        .unwrap();
+    assert!(m.tris.is_empty() && !m.quads.is_empty(), "{} triangles", m.tris.len());
+}
+
+/// A loop of points as one closed side, its polyline its own nodes.
+fn closed(mut pts: Vec<[f64; 2]>) -> Vec<super::section::Side> {
+    if let Some(&p0) = pts.first() {
+        pts.push(p0);
+    }
+    vec![super::section::Side { nodes: pts.clone(), geometry: pts }]
+}
+
+/// An extruded L's section is cut on its lattice into three mapped blocks.
+#[test]
+fn an_extruded_l_section_is_three_mapped_blocks() {
+    let l = [[0.0, 0.0], [60.0, 0.0], [60.0, 10.0], [10.0, 10.0], [10.0, 60.0], [0.0, 60.0]];
+    let s = prism(&l, 0.0, 30.0);
+    for elements in [SweepElements::HexDominant, SweepElements::HexOnly] {
+        let opts = HexOptions { method: HexMethod::Extrude, elements, ..HexOptions::default() };
+        let m = hex_mesh(&s, &[], &UniformSize(4.0), &opts).unwrap();
+        let text = m.report.description.to_string();
+        assert!(text.contains("3 regions (3 structured, 0 free)"), "{elements:?}: {text}");
+        assert!(m.report.min_scaled_jacobian > 0.99, "{elements:?}: {}", m.report.min_scaled_jacobian);
+        check(&m, 33000.0);
+    }
+}
+
+/// A quarter torus of round bar (bend radius 20, bar radius 5, its wall in four quarters round
+/// the bar, its ends two caps) sweeps from cap to cap with its section carried rigidly round the
+/// bend: every layer's worst scaled Jacobian is the first layer's within 0.02 (the layers differ
+/// only by where the tessellation's chords fall).
+#[test]
+fn a_bent_bar_keeps_its_section_round_the_bend() {
+    let (rb, r, nphi, nalpha) = (20.0, 5.0, 24usize, 32usize);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let mut g = Revolved { pts: Vec::new(), tris: Vec::new(), tags: Vec::new() };
+    for i in 0..=nphi {
+        let phi = quarter * i as f64 / nphi as f64;
+        for j in 0..nalpha {
+            let a = angle(j, nalpha);
+            let rho = rb + r * a.cos();
+            g.pts.push([rho * phi.cos(), rho * phi.sin(), r * a.sin()]);
+        }
+    }
+    let id = |i: usize, j: usize| (i * nalpha + j % nalpha) as u32;
+    let (c0, c1) = (g.pts.len() as u32, g.pts.len() as u32 + 1);
+    g.pts.push([rb, 0.0, 0.0]);
+    g.pts.push([0.0, rb, 0.0]);
+    for i in 0..nphi {
+        for j in 0..nalpha {
+            let (phi, a) = (quarter * (i as f64 + 0.5) / nphi as f64, std::f64::consts::TAU * (j as f64 + 0.5) / nalpha as f64);
+            let out = [a.cos() * phi.cos(), a.cos() * phi.sin(), a.sin()];
+            g.tri([id(i, j), id(i + 1, j), id(i + 1, j + 1)], out);
+            g.tri([id(i, j), id(i + 1, j + 1), id(i, j + 1)], out);
+            let face = (4 * j / nalpha) as u32;
+            g.tags.extend([face, face]);
+        }
+    }
+    for j in 0..nalpha {
+        g.tri([c0, id(0, j), id(0, j + 1)], [0.0, -1.0, 0.0]);
+        g.tri([c1, id(nphi, j), id(nphi, j + 1)], [-1.0, 0.0, 0.0]);
+        g.tags.extend([4, 5]);
+    }
+    let s = g.surface(&[]);
+    let opts = HexOptions { method: HexMethod::Sweep, elements: SweepElements::HexOnly, ..HexOptions::default() };
+    let size = UniformSize(2.0);
+    let m = hex_mesh(&s, &[], &size, &opts).unwrap();
+    assert_eq!(m.report.method, HexMethod::Sweep, "{}", m.report.description);
+    let layers = hex_sweep_preview(&s, &[], &size, &opts).unwrap().layers;
+    // Each hexahedron's layer, by its centre's angle round the bend.
+    let mut worst = vec![f64::INFINITY; layers];
+    for e in 0..m.element_count() {
+        let xyz: Vec<P> = m.element(e).unwrap().iter().map(|&v| m.nodes[v as usize]).collect();
+        let c = xyz.iter().fold([0.0; 3], |s, p| [s[0] + p[0] / 8.0, s[1] + p[1] / 8.0, s[2] + p[2] / 8.0]);
+        let layer = ((c[1].atan2(c[0]) / quarter * layers as f64).floor() as usize).min(layers - 1);
+        let sj = crate::quality::element_quality(ElementKind::Hex8, &xyz).unwrap().get(crate::quality::Metric::ScaledJacobian).unwrap();
+        worst[layer] = worst[layer].min(sj);
+    }
+    for (j, &w) in worst.iter().enumerate() {
+        assert!(w >= worst[0] - 0.02, "layer {j}: {w} against the first layer's {}: {worst:?}", worst[0]);
+    }
+}
+
+/// A held side of a section region: its nodes, and its geometry (its nodes when straight).
+fn held_side(nodes: Vec<[f64; 2]>, geometry: Option<Vec<[f64; 2]>>) -> super::section::Side {
+    let geometry = geometry.unwrap_or_else(|| nodes.clone());
+    super::section::Side { nodes, geometry }
+}
+
+/// `n` pieces of the counter-clockwise arc about `c` from `from` to `to`, and its geometry of 17
+/// points: its ends are `from` and `to` exactly, the points its neighbouring sides share.
+fn held_arc(c: [f64; 2], from: [f64; 2], to: [f64; 2], n: usize) -> super::section::Side {
+    let r = (from[0] - c[0]).hypot(from[1] - c[1]);
+    let a0 = (from[1] - c[1]).atan2(from[0] - c[0]);
+    let mut a1 = (to[1] - c[1]).atan2(to[0] - c[0]);
+    if a1 <= a0 {
+        a1 += std::f64::consts::TAU;
+    }
+    let points = |count: usize| -> Vec<[f64; 2]> {
+        (0..=count)
+            .map(|k| match k {
+                0 => from,
+                k if k == count => to,
+                k => {
+                    let a = a0 + (a1 - a0) * k as f64 / count as f64;
+                    [c[0] + r * a.cos(), c[1] + r * a.sin()]
+                }
+            })
+            .collect()
+    };
+    held_side(points(n), Some(points(16)))
+}
+
+/// The smallest corner (degrees) of the polygon `p`.
+fn least_corner(p: &[[f64; 2]]) -> f64 {
+    let n = p.len();
+    (0..n)
+        .map(|k| {
+            let (a, b, c) = (p[(k + n - 1) % n], p[k], p[(k + 1) % n]);
+            let (u, v) = ([a[0] - b[0], a[1] - b[1]], [c[0] - b[0], c[1] - b[1]]);
+            let cos = (u[0] * v[0] + u[1] * v[1]) / ((u[0] * u[0] + u[1] * u[1]).sqrt() * (v[0] * v[0] + v[1] * v[1]).sqrt());
+            cos.clamp(-1.0, 1.0).acos().to_degrees()
+        })
+        .fold(180.0, f64::min)
+}
+
+/// A free region beside a held fillet of short edges has no corner under 20° (uniform inside lengths once left needles on them).
+#[test]
+fn a_free_region_beside_short_held_edges_keeps_the_20_degree_rule() {
+    // A 30 mm square whose corner at the origin is a fillet of radius 1.5 in four 0.585 mm pieces;
+    // its sides graded from them by 0.3 per unit length up to 3 mm, the rest in equal pieces
+    // nearest 3 mm.
+    let mut d = vec![0.0f64];
+    while let Some(&last) = d.last() {
+        let step = 0.585 + 0.3 * last;
+        if step >= 3.0 {
+            break;
+        }
+        d.push(last + step);
+    }
+    let last = *d.last().unwrap();
+    let pieces = ((28.5 - last) / 3.0).round() as usize;
+    d.extend((1..pieces).map(|k| last + (28.5 - last) * k as f64 / pieces as f64));
+    d.push(28.5);
+    let bottom: Vec<[f64; 2]> = d.iter().map(|&x| [1.5 + x, 0.0]).collect();
+    let left: Vec<[f64; 2]> = d.iter().rev().map(|&y| [0.0, 1.5 + y]).collect();
+    let right: Vec<[f64; 2]> = (0..=10).map(|k| [30.0, 3.0 * f64::from(k)]).collect();
+    let top: Vec<[f64; 2]> = (0..=10).map(|k| [30.0 - 3.0 * f64::from(k), 30.0]).collect();
+    let sides = vec![
+        held_side(bottom, None),
+        held_side(right, None),
+        held_side(top, None),
+        held_side(left, None),
+        held_arc([1.5, 1.5], [0.0, 1.5], [1.5, 0.0], 4),
+    ];
+    let m = super::section::shell_region(&[sides], false, &crate::quad::QuadOptions::default()).unwrap();
+    for t in &m.tris {
+        let p = t.map(|v| m.nodes[v as usize]);
+        assert!(least_corner(&p) >= crate::shell::POOR_ANGLE, "a triangle {p:?} has a corner of {}°", least_corner(&p));
+    }
+}
+/// A slot's corner arc keeps an inside edge at its middle node (a quad with two edges on the arc once folded hex20).
+#[test]
+fn a_slot_corner_arc_keeps_an_inside_edge_at_its_middle_node() {
+    // The crank's pocket: x 48 to 130, y -7 to 7, corners of radius 5, counter-clockwise.
+    let line = |a: [f64; 2], b: [f64; 2], n: usize| {
+        held_side((0..=n).map(|k| [a[0] + (b[0] - a[0]) * k as f64 / n as f64, a[1] + (b[1] - a[1]) * k as f64 / n as f64]).collect(), None)
+    };
+    let centres = [[125.0, -2.0], [125.0, 2.0], [53.0, 2.0], [53.0, -2.0]];
+    let sides = vec![
+        line([53.0, -7.0], [125.0, -7.0], 24),
+        held_arc(centres[0], [125.0, -7.0], [130.0, -2.0], 4),
+        line([130.0, -2.0], [130.0, 2.0], 2),
+        held_arc(centres[1], [130.0, 2.0], [125.0, 7.0], 4),
+        line([125.0, 7.0], [53.0, 7.0], 24),
+        held_arc(centres[2], [53.0, 7.0], [48.0, 2.0], 4),
+        line([48.0, 2.0], [48.0, -2.0], 2),
+        held_arc(centres[3], [48.0, -2.0], [53.0, -7.0], 4),
+    ];
+    let m = super::section::shell_region(&[sides], true, &crate::quad::QuadOptions::default()).unwrap();
+    assert!(m.tris.is_empty() && !m.quads.is_empty());
+    for q in &m.quads {
+        let p = q.map(|v| m.nodes[v as usize]);
+        for c in centres {
+            let on = p.iter().filter(|x| (((x[0] - c[0]).powi(2) + (x[1] - c[1]).powi(2)).sqrt() - 5.0).abs() < 1e-9).count();
+            assert!(on < 3, "a quadrilateral {p:?} has {on} nodes on the arc about {c:?}");
+        }
+        // Valid: every corner turns left.
+        for k in 0..4 {
+            let (a, b, c) = (p[(k + 3) % 4], p[k], p[(k + 1) % 4]);
+            let turn = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+            assert!(turn > 0.0, "a quadrilateral {p:?} turns over at corner {k}");
+        }
+    }
 }

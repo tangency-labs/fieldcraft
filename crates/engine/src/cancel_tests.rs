@@ -8,7 +8,7 @@ use fieldcraft_model::progress::{self, Progress};
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::sample::impact;
+use crate::sample::impact_mesh;
 
 /// How long a cancelled command may keep running: one increment, time step or pass, far
 /// below the minutes the runs below would take uncancelled.
@@ -79,7 +79,7 @@ fn plate() -> (crate::tests::TempDir, Session) {
 #[test]
 fn explicit_stops_between_time_steps() {
     // A hundred times as long as the sample: hundreds of thousands of increments.
-    let mut script = impact();
+    let mut script = impact_mesh();
     for c in script.as_array_mut().unwrap() {
         if c["command"] == "model.step.create" {
             let p = &mut c["params"]["procedure"];

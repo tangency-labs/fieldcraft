@@ -40,6 +40,11 @@ impl ModelApp {
             cam: _,
             // The status line says what replaced the document.
             status: _,
+            // The Study feed and checks are the document's.
+            feed,
+            study_checks,
+            // Window: what the cards drew last frame; they measure the new document's next frame.
+            panel_extents: _,
             dialog,
             preview,
             merge_preview,
@@ -99,7 +104,9 @@ impl ModelApp {
             appearance: _,
             pointer_held: _,
             synthetic: _,
+            passes_undrawn: _,
             synthetic_mods: _,
+            control_secondary: _,
             synthetic_drops: _,
             control_rx: _,
             shots: _,
@@ -116,6 +123,7 @@ impl ModelApp {
             settings: _,
             usage: _,
             consent_asked: _,
+            ask_workspace_mode: _,
             updates: _,
             reload: _,
             setup: _,
@@ -161,9 +169,24 @@ impl ModelApp {
             spacemouse,
             spacemouse_unsaved: _,
             spacemouse_retry: _,
+            // The Hex form's detect reply is the old model's; the new one's revision may match it.
+            hex_slot,
+            hex_detect,
+            mid_propose,
+            hex_marks,
+            face_words,
+            auto_size,
         } = self;
+        *hex_slot = None;
+        *hex_detect = Default::default();
+        *mid_propose = Default::default();
+        hex_marks.clear();
+        *face_words = Default::default();
+        *auto_size = Default::default();
         ui.document_replaced(tab);
         *dialog = None;
+        *feed = Default::default();
+        *study_checks = Default::default();
         *preview = Default::default();
         *merge_preview = Default::default();
         *relax_preview = Default::default();
@@ -193,7 +216,7 @@ impl ModelApp {
         *refused = None;
         // A question about the old document (its unsaved changes, what a deletion or a remesh
         // of its items would do, a design over its model) has nothing left to answer for.
-        if matches!(prompt, Some(Prompt::Unsaved(_) | Prompt::ReplaceMesh(_) | Prompt::Delete(_) | Prompt::Design(_))) {
+        if matches!(prompt, Some(Prompt::Unsaved(_) | Prompt::ReplaceMesh(..) | Prompt::Delete(_) | Prompt::Design(_))) {
             *prompt = None;
             *held = None;
         }
@@ -235,7 +258,9 @@ impl UiState {
             browser_eye_left: _,
             show_timeline: _,
             history_dock: _,
+            history_open: _,
             legend_anchor: _,
+            workspace_mode: _,
             status_bar: _,
             nav_preset: _,
             reverse_zoom: _,
@@ -244,6 +269,8 @@ impl UiState {
             tab: _,
             // The command search is the window's.
             palette: _,
+            // Study's tab is the window's.
+            study_tab: _,
             menu,
         } = self;
         *menu = None;
@@ -271,6 +298,7 @@ impl Viewport {
             gpu_errors: _,
             overlays: _,
             recheck: _,
+            content: _,
             // A drag in progress keeps its gesture; what it turns about goes.
             drag,
             gesture_pivot,
@@ -298,7 +326,7 @@ impl PickState {
             selection,
             hover,
             feature_hover,
-            box_mode: _,
+            tool: _,
             dragging,
             hover_at: _,
             form_hover,
@@ -378,7 +406,7 @@ mod tests {
         app.run("file.new", json!({})).unwrap();
         assert!(app.session.results_view.is_none());
         assert_fresh(&app, "file.new");
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Prepare, Tab::Geometry), "an empty model starts at its geometry");
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Mesh, Tab::Geometry), "an empty model starts at its geometry");
     }
 
     /// File › New on unsaved work asks first and resets nothing until it is answered; once the
@@ -408,6 +436,6 @@ mod tests {
         let mut app = worked_on();
         app.run("file.sample", json!({"name": "impact"})).unwrap();
         assert_fresh(&app, "file.sample");
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Analysis, Tab::Solve), "a sample ready to solve opens at Solve");
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Steps), "a sample ready to solve opens at its steps");
     }
 }

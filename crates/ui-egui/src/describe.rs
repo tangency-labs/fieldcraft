@@ -18,18 +18,11 @@ const MAX_DEPTH: usize = 6;
 /// Whole numbers below this are written in full.
 const IN_FULL_BELOW: f64 = 1e9; // unit-factors: a count of digits, not a unit
 
-/// A number in a few significant figures: whole numbers below a billion in full, with thin spaces
-/// between groups of three digits ("210 000"); others as [`crate::results::number`].
+/// A number in a few significant figures: whole numbers below a billion in full, grouped by
+/// [`fieldcraft_engine::grouped`] ("210,000"); others as [`crate::results::number`].
 pub fn quantity(v: f64) -> String {
     if v.is_finite() && v.fract() == 0.0 && v.abs() < IN_FULL_BELOW {
-        let digits = format!("{}", v.abs() as u64);
-        let mut out = String::new();
-        for (i, c) in digits.chars().enumerate() {
-            if i > 0 && (digits.len() - i) % 3 == 0 {
-                out.push('\u{2009}');
-            }
-            out.push(c);
-        }
+        let out = fieldcraft_engine::grouped(&format!("{}", v.abs() as u64));
         return if v < 0.0 { format!("−{out}") } else { out };
     }
     // Trailing zeros say nothing here: "0.3", "7.85e−9".
@@ -38,6 +31,15 @@ pub fn quantity(v: f64) -> String {
     let mantissa = if mantissa.contains('.') { mantissa.trim_end_matches('0').trim_end_matches('.') } else { mantissa };
     let out = exponent.map_or_else(|| mantissa.to_string(), |e| format!("{mantissa}e{e}"));
     out.replace('-', "−")
+}
+
+/// `v` rounded to three significant figures, as the panels write numbers.
+pub(crate) fn sig3(v: f64) -> f64 {
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    let scale = 10f64.powi(2 - v.abs().log10().floor() as i32);
+    (v * scale).round() / scale
 }
 
 /// `v` with its unit, when it has one.
@@ -367,8 +369,8 @@ mod tests {
 
     #[test]
     fn numbers_are_grouped_and_rounded() {
-        assert_eq!(quantity(210000.0), "210\u{2009}000");
-        assert_eq!(quantity(-1000.0), "−1\u{2009}000");
+        assert_eq!(quantity(210000.0), "210,000");
+        assert_eq!(quantity(-1000.0), "−1,000");
         assert_eq!(quantity(0.3), "0.3");
         assert_eq!(quantity(-2.5), "−2.5");
         assert_eq!(quantity(7.85e-9), "7.85e−9");
@@ -390,14 +392,14 @@ mod tests {
     #[test]
     fn definitions_read_with_labels_and_units() {
         let mut s = Session::default();
-        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let m = &s.model;
         let mm = DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS);
         let steel = text(&rows(m, Def::Material, "Steel", &mm).unwrap());
-        assert!(steel.contains("Elasticity: Isotropic") && steel.contains("210\u{2009}000 MPa") && steel.contains("7.85e−9 t/mm³"), "{steel}");
+        assert!(steel.contains("Elasticity: Isotropic") && steel.contains("210,000 MPa") && steel.contains("7.85e−9 t/mm³"), "{steel}");
         // The same steel in SI: the stored numbers, in their units.
         let si = text(&rows(m, Def::Material, "Steel", &DisplaySystem::new(fieldcraft_model::units::Preset::MKgS)).unwrap());
-        assert!(si.contains("2.1e11 Pa") && si.contains("7\u{2009}850 kg/m³"), "{si}");
+        assert!(si.contains("2.1e11 Pa") && si.contains("7,850 kg/m³"), "{si}");
         assert!(!steel.contains('{'), "{steel}");
         let load = Def::Load.names(m).into_iter().next().unwrap();
         let load = text(&rows(m, Def::Load, &load, &mm).unwrap());

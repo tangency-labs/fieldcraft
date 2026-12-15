@@ -343,21 +343,24 @@ const FATIGUE: Field = group(
 .help("Stress-life data for the fatigue post-processing of linear static results (model.fatigue.set). Your own data: FieldCraft ships none.")
 .hint("fatigue post-processing only");
 
+/// What a material's optional groups are called in its form.
+const BEHAVIOUR: &str = "behaviour";
+
 pub const MATERIAL: &[Field] = &[
     NAME,
     ELASTIC,
     group("strength", "Strength", STRENGTH_FIELDS).help("Explicit strengths for post-processing; separate from constitutive plasticity."),
     positive("density", "Density", D::Density)
         .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³."),
-    PLASTIC,
-    HYPERELASTIC,
-    DAMAGE,
-    EROSION,
-    THERMAL,
-    ELECTROMAGNETIC,
-    PVT,
-    PHASE_CHANGE,
-    FATIGUE,
+    PLASTIC.adds(BEHAVIOUR),
+    HYPERELASTIC.adds(BEHAVIOUR),
+    DAMAGE.adds(BEHAVIOUR),
+    EROSION.adds(BEHAVIOUR),
+    THERMAL.adds(BEHAVIOUR),
+    ELECTROMAGNETIC.adds(BEHAVIOUR),
+    PVT.adds(BEHAVIOUR),
+    PHASE_CHANGE.adds(BEHAVIOUR),
+    FATIGUE.adds(BEHAVIOUR),
     variants(
         "fluid",
         "Fluid",
@@ -417,7 +420,8 @@ pub const MATERIAL: &[Field] = &[
         ],
     )
     .help("Makes the material a fluid for a lattice Boltzmann flow analysis: a constant viscosity, or one that depends on the shear rate (and for Cross-WLF on the temperature, which needs heat in the fluid).")
-    .hint("a fluid needs a density"),
+    .hint("a fluid needs a density")
+    .adds(BEHAVIOUR),
 ];
 
 pub const MATERIAL_PLASTICITY: &[Field] =
@@ -2291,6 +2295,9 @@ pub const CONTACT_FIND: &[Field] = &[
 
 const BODY: Field =
     reference("body", "Body", C::Body).help("The body to mesh; every body of the design when empty.").hint("every body of the design");
+const BODIES: Field = references("bodies", "Bodies", C::Body)
+    .help("Several bodies to mesh, each as if named alone, in one step; instead of Body.")
+    .hint("instead of Body");
 const SURFACE: Field =
     int("surface", "Imported surface", 0, 1_000_000).help("An imported surface mesh to mesh instead of a design body.").hint("instead of a body");
 const TOLERANCE: Field = positive("tolerance", "Chordal tolerance", D::Length)
@@ -2308,9 +2315,10 @@ const FEATURE_ANGLE: Field = range("feature_angle", "Feature angle", D::Degree, 
 
 pub const TET: &[Field] = &[
     BODY,
+    BODIES,
     positive("size", "Element size", D::Length)
         .help("Target element edge length. Several elements through the thinnest wall are needed for accurate stresses.")
-        .hint("1/20 of the diagonal"),
+        .hint("the global size, else 1/20 of the diagonal"),
     choice("order", "Order", &[("linear", "Linear (tet4)"), ("quadratic", "Quadratic (tet10)")])
         .help("Linear (tet4) is fast but stiff in bending; quadratic (tet10) is far more accurate for stress.")
         .def("\"linear\""),
@@ -2321,7 +2329,9 @@ pub const TET: &[Field] = &[
         .help("Angle an element may span on a curved surface; smaller refines curved regions.")
         .hint("22.5"),
     range("grading", "Grading", D::None, 0.05, 2.0).help("How fast element size may grow from small to large; smaller is smoother.").hint("0.3"),
-    int("max_passes", "Improvement passes", 0, 200).help("The most quality-improvement passes.").hint("20"),
+    int("max_passes", "Improvement passes", 0, 200)
+        .help("The most quality-improvement passes; improvement ends by itself once three passes make no measurable gain.")
+        .hint("200"),
     int("max_points", "Max points", 1, 20_000_000).help("Cap on the points the mesher creates.").hint("1000000"),
     int("max_steiner", "Max Steiner points", 0, 10_000_000).help("Cap on the points added to recover the surface.").hint("50000"),
     int("max_tets", "Max tetrahedra", 1, 50_000_000).help("Cap on the tetrahedra created.").hint("5000000"),
@@ -2330,7 +2340,8 @@ pub const TET: &[Field] = &[
     FEATURE_ANGLE,
 ];
 
-const HEX_SIZE: Field = positive("size", "Element size", D::Length).help("Target element edge length.").hint("1/25 of the diagonal");
+const HEX_SIZE: Field =
+    positive("size", "Element size", D::Length).help("Target element edge length.").hint("the global size, else 1/25 of the diagonal");
 const HEX_ORDER: Field =
     int("order", "Order", 1, 2).help("1: linear hex8. 2: quadratic hex20, more accurate in bending.").def("1").hint("1: hex8, 2: hex20");
 
@@ -2338,32 +2349,65 @@ const SPHERE_CUBE_RATIO: Field = positive("sphere_cube_ratio", "Sphere cube rati
     .help("Mapped spheres only. Inner cube corner distance from the centre as a fraction of the sphere radius, strictly between 0 and 1.")
     .hint("0.5");
 
-pub const HEX_GENERATE: &[Field] = &[
-    BODY,
-    HEX_SIZE,
-    HEX_ORDER,
-    choice(
-        "method",
-        "Method",
-        &[("auto", "Automatic"), ("swept", "Any sweep"), ("extrude", "Extrude"), ("sweep", "Sweep"), ("revolve", "Revolve"), ("mapped", "Mapped")],
-    )
-    .help(
-        "How to build the hexes. Automatic tries, in order, an extrusion, a sweep, a revolution and a mapped block, and \
-         uses the first that fits; Any sweep tries the first three.",
-    )
-    .notes(HEX_METHOD_NOTES)
-    .def("\"auto\""),
-    SPHERE_CUBE_RATIO,
-    TOLERANCE,
-    WELD,
-    WELD_DISTANCE,
-    FEATURE_ANGLE,
-];
+/// What a structured method is held to, for one body; the method finds it when empty.
+const HEX_SOURCE: Field = topology("source", "Source face", Side3::Face, "body")
+    .help("The face a sweep starts from; for an extrusion, a planar cap whose normal is the direction.")
+    .hint("found by the method");
+const HEX_TARGET: Field =
+    topology("target", "Target face", Side3::Face, "body").help("The face a one-to-one sweep ends on.").hint("found by the method");
+const HEX_DIRECTION: Field =
+    text("direction", "Direction").help("The extrusion direction: a straight edge's name, or [x, y, z] in a script.").hint("found by the method");
+const HEX_AXIS: Field = text("axis", "Axis").help("The axis of revolution: a straight edge's name or a datum axis's.").hint("found by the method");
+
+/// The fields of mesh.hex.generate, then `extra`: mesh.hex.detect takes them all and its own.
+macro_rules! hex_generate_fields {
+    ($($extra:expr),* $(,)?) => {
+        &[
+            BODY,
+            BODIES,
+            HEX_SIZE,
+            HEX_ORDER,
+            choice(
+                "method",
+                "Method",
+                &[("auto", "Automatic"), ("extrude", "Extrude"), ("sweep", "Sweep"), ("revolve", "Revolve"), ("mapped", "Mapped")],
+            )
+            .help("How to build the hexes. Automatic tries, in order, an extrusion, a sweep, a revolution and a mapped block, and uses the first that fits.")
+            .notes(HEX_METHOD_NOTES)
+            .def("\"auto\""),
+            SPHERE_CUBE_RATIO,
+            HEX_SOURCE,
+            HEX_TARGET,
+            HEX_DIRECTION,
+            HEX_AXIS,
+            int("layers", "Layers", 1, fieldcraft_mesh::hex::MAX_LAYERS as i64)
+                .help("Extrude and Sweep only: the layers along the whole sweep, split at an extrusion's levels or a sweep's stages.")
+                .hint("from the size"),
+            range("bias", "Bias", D::None, 1.0 / fieldcraft_mesh::hex::MAX_BIAS, fieldcraft_mesh::hex::MAX_BIAS)
+                .help("Extrude only: the last layer's thickness over the first's; above 1 the layers grow along the sweep.")
+                .hint("1: even layers"),
+            int("segments", "Segments", 1, fieldcraft_mesh::hex::MAX_LAYERS as i64)
+                .help("Revolve only: the segments round the whole turn, spread evenly and split at its levels; none may turn more than a quarter turn.")
+                .hint("from the size"),
+            TOLERANCE,
+            WELD,
+            WELD_DISTANCE,
+            FEATURE_ANGLE,
+            $($extra,)*
+        ]
+    };
+}
+
+pub const HEX_GENERATE: &[Field] = hex_generate_fields!();
+
+pub const HEX_DETECT: &[Field] = hex_generate_fields!(
+    flag("grid", "Grid").help("Also preview the extrusion's, sweep's or revolution's grid: its quadrilaterals, layers or segments and hexahedra."),
+    face_rows("to_surface", "Target surface").help("For one body: the faces an extrusion ends on instead of its opposite caps."),
+);
 
 /// What each structured hex method needs of the body, one line each.
 const HEX_METHOD_NOTES: &[(&str, &str)] = &[
     ("auto", "Automatic: the first of Extrude, Sweep, Revolve and Mapped that fits the body."),
-    ("swept", "Any sweep: the first of Extrude, Sweep and Revolve that fits the body."),
     ("extrude", "Extrude: the body must be one cross-section carried along a straight direction (levels allowed)."),
     ("sweep", "Sweep: a source face carried to a target face through four-sided linking faces."),
     ("revolve", "Revolve: the body must be one cross-section turned around an axis."),
@@ -2372,19 +2416,24 @@ const HEX_METHOD_NOTES: &[(&str, &str)] = &[
 
 pub const HEX_SWEEP: &[Field] = &[
     BODY,
+    BODIES,
     HEX_SIZE,
     HEX_ORDER,
     choice("method", "Method", &[("swept", "Any sweep"), ("extrude", "Extrude"), ("sweep", "Sweep"), ("revolve", "Revolve")])
         .help("How to sweep: any sweep, extrusion, sweep along a path or revolution.")
         .notes(HEX_METHOD_NOTES)
         .def("\"swept\""),
+    HEX_SOURCE,
+    HEX_TARGET,
+    HEX_DIRECTION,
+    HEX_AXIS,
     TOLERANCE,
     WELD,
     WELD_DISTANCE,
     FEATURE_ANGLE,
 ];
 
-pub const HEX_MAPPED: &[Field] = &[BODY, HEX_SIZE, HEX_ORDER, SPHERE_CUBE_RATIO, TOLERANCE, WELD, WELD_DISTANCE, FEATURE_ANGLE];
+pub const HEX_MAPPED: &[Field] = &[BODY, BODIES, HEX_SIZE, HEX_ORDER, SPHERE_CUBE_RATIO, TOLERANCE, WELD, WELD_DISTANCE, FEATURE_ANGLE];
 
 pub const HEX_BLOCKS: &[Field] = &[
     references("bodies", "Cells", C::Body)
@@ -2411,7 +2460,7 @@ const CELL_METHODS: &[(&str, &str)] = &[
 
 pub const CELLS: &[Field] = &[
     references("bodies", "Cells", C::Body)
-        .help("The cells (bodies) to mesh: tick them, or pick them in the viewport (Select: Bodies) and Use selection. Every body of the design when none is ticked.")
+        .help("The cells (bodies) to mesh: click them in the view. Every body of the design when none is picked.")
         .hint("every body of the design"),
     ref_choices("methods", "Methods", C::Body, CELL_METHODS).help("A meshing method for single cells; the others take Other cells' method."),
     choice(
@@ -2641,6 +2690,7 @@ pub const CYCLIC_SYMMETRY_DELETE: &[Field] = &[NAME];
 
 pub const HEX_OCTREE: &[Field] = &[
     BODY,
+    BODIES,
     HEX_SIZE,
     TOLERANCE,
     int("max_depth", "Refinement levels", 0, 5)
@@ -2665,18 +2715,18 @@ const fn face_rows(key: &'static str, label: &'static str) -> Field {
 
 pub const HEX_EXTRUDE: &[Field] = &[
     face_rows("source", "Source")
-        .help("The section: faces already meshed (by this body or a neighbour, whose nodes are shared), or one face meshed here (planar or curved). Pick it, then Use as source.")
+        .help("The section: faces already meshed (by this body or a neighbour, whose nodes are shared), or one face meshed here (planar or curved): click it in the view.")
         .hint("pick the source face"),
     reference("source_set", "Source set", C::Set).help("Instead of Source: a set of quadrilaterals (a 2D mesh, or hex element faces)."),
     face_rows("to_surface", "Target surface")
-        .help("The faces the last layer lies on. Pick them, then Use as target surface.")
+        .help("The faces the last layer lies on: click them in the view once the source is picked.")
         .req()
         .hint("pick the target surface"),
     face_rows("sides", "Side faces").help("The faces the section's sides follow (they need not be straight); straight paths when empty.").hint("straight sides"),
-    xyz("direction", "Direction", D::None).help("The direction every node moves along; along the section's normal toward the target when empty.").hint("the section's normal"),
-    flag("normal", "Along the normal").help("Each node along the section's normal toward the target (the default when no direction is given)."),
-    int("layers", "Layers", 1, 10_000).help("The number of element layers; from Size when empty.").hint("from the size"),
-    positive("size", "Size", D::Length).help("Layer thickness, and the element size of a section meshed here.").hint("1/25 of the body"),
+    flag("normal", "Normal").help("Each node along the section's normal toward the target.").one_of("Path"),
+    xyz("direction", "Direction", D::None).help("The direction every node moves along.").hint("the section's normal").one_of("Path"),
+    int("layers", "Layers", 1, 10_000).help("The number of element layers; a section meshed here takes the global size.").hint("from the size").one_of("Layering"),
+    positive("size", "Size", D::Length).help("Layer thickness, and the element size of a section meshed here.").hint("1/25 of the body").one_of("Layering"),
     range("bias", "Bias", D::None, 1.0 / fieldcraft_mesh::hex::MAX_BIAS, fieldcraft_mesh::hex::MAX_BIAS).help("The last layer's thickness over the first's: below 1 grades toward the target, above 1 toward the source.").def("1"),
     reference("body", "Body", C::Body).help("The body the elements fill; its mesh is replaced.").hint("the source face's body"),
     TOLERANCE,
@@ -2766,7 +2816,7 @@ const PLANAR_HOLES: usize = 10_000;
 const PLANAR_HOLE: Field = table("", "Hole", D::Length, &["x", "y"], PLANAR_POINTS);
 
 pub const PLANAR: &[Field] = &[
-    positive("size", "Element size", D::Length).help("Target element edge length.").req(),
+    positive("size", "Element size", D::Length).help("Target element edge length.").hint("the global size, else 1/25 of the region's diagonal"),
     choice("kind", "Element", &[("quad4", "quad4"), ("quad8", "quad8"), ("tri3", "tri3"), ("tri6", "tri6")])
         .help("The 2D element type.")
         .def("\"quad4\""),
@@ -2782,7 +2832,7 @@ pub const PLANAR: &[Field] = &[
 ];
 
 pub const SHELL: &[Field] = &[
-    positive("size", "Element size", D::Length).help("Target element edge length.").req(),
+    positive("size", "Element size", D::Length).help("Target element edge length.").hint("the global size, else 1/25 of the bodies' diagonal"),
     choice("kind", "Elements", &[("tri3", "Triangles (tri3)"), ("quad4", "Quadrilaterals (quad4)")])
         .help("Quadrilaterals: the triangles remeshed at twice the size, recombined in pairs and split once.")
         .def("\"tri3\""),
@@ -2900,7 +2950,7 @@ pub const NODE_RELAX: &[Field] = &[
         .help("Instead of a centre: a sphere round this element (radius default twice its longest edge).")
         .hint("none"),
     face_rows("faces", "Faces")
-        .help("Instead of a sphere: every node on these CAD faces and the elements touching them, nodes sliding on the faces. Shift-click faces in the view, then Use selection.")
+        .help("Instead of a sphere: every node on these CAD faces and the elements touching them, nodes sliding on the faces. Click the faces in the view.")
         .hint("Shift-click faces"),
     labels("nodes", "Nodes", LabelOf::Node).help("Instead of a sphere: these nodes.").hint("none"),
     labels("elements", "Elements", LabelOf::Element).help("Instead of a sphere: the nodes of these elements.").hint("none"),
@@ -2975,13 +3025,13 @@ const SEED_EDGES: &[Field] = &[
         .req(),
 ];
 
+/// A seed divides its edges by a count or by an element size.
+const DIVIDE_BY: &str = "Divide by";
+
 pub const SEED_EDGE: &[Field] = &[
-    rows("edges", "Edges", SEED_EDGES)
-        .help("The design edges to seed; easiest with Use selection (Select: Edges).")
-        .req()
-        .hint("Use selection with Select: Edges"),
-    int("count", "Count", 1, 100_000).help("Number of elements along each edge.").hint("or an element size"),
-    positive("size", "Element size", D::Length).help("Element length along the edge, instead of a count.").hint("or a count"),
+    rows("edges", "Edges", SEED_EDGES).help("The design edges to seed: click them in the view.").req().hint("click the edges in the view"),
+    int("count", "Count", 1, 100_000).help("Number of elements along each edge.").one_of(DIVIDE_BY),
+    positive("size", "Size", D::Length).help("Element length along the edge, instead of a count.").one_of(DIVIDE_BY),
     group(
         "bias",
         "Bias",
@@ -3000,9 +3050,9 @@ pub const SEED_EDGE: &[Field] = &[
 ];
 
 pub const SEED_FACE: &[Field] = &[
-    face_rows("faces", "Faces").help("Faces whose edges to seed. Pick them, then Use as faces.").req().hint("pick the faces"),
-    int("count", "Count", 1, 100_000).help("Number of elements along each edge of the faces.").hint("or an element size"),
-    positive("size", "Element size", D::Length).help("Element length along each edge, instead of a count.").hint("or a count"),
+    face_rows("faces", "Faces").help("Faces whose edges to seed: click them in the view.").req().hint("click the faces in the view"),
+    int("count", "Count", 1, 100_000).help("Number of elements along each edge of the faces.").one_of(DIVIDE_BY),
+    positive("size", "Size", D::Length).help("Element length along each edge, instead of a count.").one_of(DIVIDE_BY),
     group(
         "bias",
         "Bias",
@@ -3028,7 +3078,7 @@ pub const SEED_CLEAR: &[Field] = &[
 pub const SIZE_SET: &[Field] = &[
     NAME,
     positive("size", "Element size", D::Length).help("The element size in the region.").req(),
-    face_rows("faces", "Faces").help("Faces to refine. Pick them, then Use as faces.").hint("or bodies, a box or a sphere"),
+    face_rows("faces", "Faces").help("Faces to refine: click them in the view.").hint("or bodies, a box or a sphere"),
     references("bodies", "Bodies", C::Body).help("Whole bodies meshed at this size.").hint("or faces, a box or a sphere"),
     group(
         "box",
@@ -3049,6 +3099,10 @@ pub const SIZE_SET: &[Field] = &[
     )
     .help("A sphere to refine."),
 ];
+
+pub const SIZE_GLOBAL: &[Field] = &[positive("size", "Element size", D::Length)
+    .help("The model's element size: every mesher starts from it when its own size is not given, refined by edge seeds and local sizes.")
+    .req()];
 
 pub const SIZE_GROWTH: &[Field] =
     &[range("rate", "Growth rate", D::None, 0.05, 2.0).help("The largest change of element size per unit length away from a local size.").def("0.3")];
@@ -3084,8 +3138,8 @@ pub const EXPORT_STEP: &[Field] =
 
 pub const OPEN_DESIGN: &[Field] = &[
     path("path", "Design", false).help("The SolidCraft, STEP or IGES file to open.").req(),
-    choice("model", "Model", &[("keep", "Keep the current model"), ("new", "Start a new model")])
-        .help("Keep the current model with the new geometry, or start a new one.")
+    choice("model", "Model", &[("keep", "Keep"), ("new", "New")])
+        .help("Keep: the current model takes the new geometry. New: start a new model.")
         .def("\"keep\""),
 ];
 const POINT: Dim = D::Length;
@@ -3195,7 +3249,7 @@ pub const RIGID_WALL: &[Field] = &[
     reference("step", "Step", C::Step)
         .help("The explicit dynamics step the wall acts in; the model's only one when empty.")
         .hint("the explicit step"),
-    reference("set", "Set", C::Set).help("The nodes the wall stops: pick them and Use selection.").req(),
+    reference("set", "Set", C::Set).help("The nodes the wall stops: pick them in the view, or choose a set.").req(),
     xyz("point", "Point", D::Length).help("A point on the wall.").req().def("[0, 0, 0]"),
     xyz("normal", "Normal", D::None).help("The wall's normal, pointing to the side the nodes stay on.").req().def("[0, 0, 1]"),
     FRICTION,
@@ -3521,6 +3575,27 @@ pub const DEFEATURE: &[Field] = &[
         .req(),
 ];
 pub const DEFEATURE_DELETE: &[Field] = existing!("Defeature", C::Defeature);
+pub const MIDSURFACE: &[Field] = &[
+    NAME,
+    reference("body", "Body", C::Body).help("The thin-walled solid to turn into surfaces.").req(),
+    above_zero("max_thickness", "Largest thickness", D::Length).help("The thickest wall looked for.").hint("what takes in every clear wall"),
+    rows(
+        "walls",
+        "Walls",
+        &[
+            topology("a", "Face", Side3::Face, "body").help("One side of the wall, by persistent name.").req(),
+            topology("b", "Opposite face", Side3::Face, "body").help("The other side of the wall, by persistent name.").req(),
+        ],
+    )
+    .help("The walls to build, each by its two faces, as Propose Midsurface lists them.")
+    .hint("every clear wall"),
+    flag("review", "Walls to decide too").help("Without a list of walls: also build the ones Propose Midsurface says need a decision."),
+];
+pub const MIDSURFACE_DELETE: &[Field] = existing!("Midsurface", C::Midsurface);
+pub const MIDSURFACE_PROPOSE: &[Field] = &[
+    reference("body", "Body", C::Body).help("The solid whose walls to list.").req(),
+    above_zero("max_thickness", "Largest thickness", D::Length).help("The thickest wall looked for.").hint("what takes in every clear wall"),
+];
 pub const DEFEATURE_PROPOSE: &[Field] = &[
     reference("body", "Body", C::Body).help("The body whose holes, fillets, chamfers and bosses to list.").req(),
     group(
@@ -3560,14 +3635,15 @@ pub const ASSEMBLY_INSTANCE: &[Field] = &[
     flag("visible_only", "Visible only").help("Leave out instances marked hidden in the design.").def("false"),
     flag("include_suppressed", "Include suppressed").help("Include suppressed pattern copies and suppressed parts.").def("true"),
 ];
+pub const ASSEMBLY_INSTANCE_RENAME: &[Field] = &[
+    reference("instance", "Instance", C::Instance).help("The instance to rename, by id, hierarchical path or unique display name.").one_of("Rename"),
+    text("component", "Component").help("Rename this component on every instance placed from it instead of one instance.").one_of("Rename"),
+    text("to", "New name").help("The new name; another instance (or component) must not already have it.").req(),
+];
 pub const ASSEMBLY_INSTANCE_SET: &[Field] = &[
     NAME,
-    reference("instance", "Instance", C::Instance)
-        .help("An instance by id, hierarchical path or unique display name.")
-        .hint("or choose Component below"),
-    text("component", "Component")
-        .help("Create the set from every active instance of this component instead of one instance.")
-        .hint("optional when Instance is set"),
+    reference("instance", "Instance", C::Instance).help("An instance by id, hierarchical path or unique display name.").one_of("Set of"),
+    text("component", "Component").help("Create the set from every active instance of this component instead of one instance.").one_of("Set of"),
     flag("include_children", "Include sub-assembly parts").help("Include bodies of child instances when Instance names a sub-assembly.").def("true"),
     flag("include_hidden", "Include hidden instances").help("Include instances marked hidden in the design.").def("false"),
 ];
@@ -4519,6 +4595,8 @@ mod tests {
         "update checks are off",
         "`boundary_conditions` or `loads`",
         "give one of",
+        // The 2D mesher takes a polygon or a body's face: one of two groups of fields.
+        "give either",
         "is not an explicit",
         "is not a finite-volume step",
         "is neither an explicit dynamic nor a nonlinear static step",

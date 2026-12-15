@@ -7,15 +7,27 @@
 //! A linking face has one loop made of a *bottom* chain (the edges it shares with the previous
 //! ring), one *side* edge, a *top* chain and another side edge; its top chains form the next ring.
 //! Rings are followed until every top edge of a loop borders one planar face, the target. Every
-//! face but the source and the target must be used exactly once.
+//! face but the source and the target must be used exactly once. The walk runs on the body's
+//! composite faces ([`super::brep::Brep::composite`]: the virtual topology of Sheffer,
+//! Bercovier, Blacker and Clements, IJCGA 10(3), 2000), so a side made of faces that meet
+//! smoothly along the sweep (a plane, the cylinder of a bend and a plane again) is one linking
+//! face, as the side it is.
 //!
 //! **Intervals** ([`super::interval`]): on each linking face the bottom and top chains have equal
-//! sums and the two sides are equal; the source is mapped when it is a four-cornered single loop,
-//! otherwise its loops are even for the free all-quad mesher. Every ring has the same number of
-//! layers per stage.
+//! sums and the two sides are equal; a four-cornered single source loop has opposite sides equal,
+//! and every source edge is even for an all-quadrilateral source. Every ring has the same number
+//! of layers per stage.
 //!
-//! **Placement.** Edge nodes lie on both faces of their edge; each linking face gets the
-//! transfinite grid of its four sides (Gordon and Hall 1973) projected onto its surface. The
+//! **Source.** The shell mesher meshes the source on its rings' nodes, held
+//! ([`super::section::shell_region`]): all quadrilaterals for a hex-only sweep (or hex20),
+//! quad-dominant otherwise, its triangles sweeping into wedges.
+//!
+//! **Placement.** Edge nodes lie on both faces of their edge. Each linking face's rows follow the
+//! stage's path (the mean of its side nodes at every layer) with its rotation-minimising frames
+//! (Wang, Jüttler, Zheng and Liu 2008, [`StagePath`]): its bottom row carried rigidly to the
+//! layer, the misfit at the row's two side nodes spread along it, projected onto the face, so a
+//! section that does not change along a bend keeps its shape in every layer; the transfinite
+//! grid of its four sides (Gordon and Hall 1973), projected, where the path stops. The
 //! interior nodes of each layer follow from the source mesh by the least-squares affine map that
 //! carries the source boundary ring onto the layer's ring (Roca and Sarrate, *An automatic and
 //! general least-squares projection procedure for sweep meshing*, Engineering with Computers
@@ -25,7 +37,7 @@
 //! Meshing Roundtable, 1998). The last layer is projected onto the target face.
 //!
 //! **Curved sources.** The source is meshed in its least squares conformal flattening
-//! ([`crate::quad::curved`]) by the same schemes, and its nodes are lifted onto it. No affine map
+//! ([`crate::quad::curved`]) the same way, and its nodes are lifted onto it. No affine map
 //! of the plane carries the source ring onto a layer, so each interior node runs on a straight
 //! path to its image on the target (moved by the ring's weighted displacement and projected), at
 //! the ring's weighted arc-length fraction, plus the ring's weighted departure from its own
@@ -39,11 +51,13 @@ use super::interval::Intervals;
 use super::layered::Frame;
 use super::region;
 use super::{Ctx, Raw, project_to_face, project_to_faces};
+use crate::message;
+use crate::message::{Message, face};
 use crate::quad::curved::{Chart, CurvedFace};
 use crate::quad::transfinite_grid;
-use crate::size::SizeField;
 use crate::vec3::{P, dist, dot, lerp, sub};
 use crate::{Error, Result};
+use fieldcraft_model::ElementKind;
 
 /// Unit normals this close to parallel are one direction.
 const SAME_DIRECTION: f64 = 1e-9; // unit-factors: a component of a unit vector
@@ -66,8 +80,9 @@ struct Link {
     left: (usize, bool),
 }
 
-/// The sweep's topology: per source loop, its stages, each a ring of linking faces in loop order.
-struct Topology {
+/// The sweep's topology: its source and target faces and, per source loop, its stages, each a
+/// ring of linking faces in loop order.
+pub(crate) struct Topology {
     source: usize,
     target: usize,
     rings: Vec<Vec<Vec<Link>>>,
@@ -75,7 +90,37 @@ struct Topology {
 
 /// Sweep the body, with the source's curves `2^refine` times finer than the size asks.
 pub(crate) fn mesh(ctx: &Ctx, refine: u32) -> Result<Raw> {
+    build(ctx, &find(ctx)?, refine)
+}
+
+impl Topology {
+    /// What the sweep uses: its source and target faces and the count of linking faces.
+    pub(crate) fn found(&self, brep: &Brep) -> super::Found {
+        super::Found {
+            sources: vec![brep.face_tag(self.source)],
+            targets: vec![brep.face_tag(self.target)],
+            linking: self.rings.iter().flatten().map(Vec::len).sum(),
+            ..super::Found::default()
+        }
+    }
+}
+
+/// The sweep's source, target and linking faces: from the source the hints name (ending on the
+/// target they name, when they name one), else from the first source that fits.
+pub(crate) fn find(ctx: &Ctx) -> Result<Topology> {
     let brep = ctx.brep;
+    let hints = &ctx.opts.hints;
+    let unsupported = |m: Message| Error::Measured(crate::Kind::Unsupported, m);
+    let ends_right = |topo: Topology| -> std::result::Result<Topology, Message> {
+        match hints.target {
+            Some(t) if brep.face_tag(topo.target) != t => Err(message!["the sweep ends on ", face(brep.face_tag(topo.target)), ", not ", face(t)]),
+            _ => Ok(topo),
+        }
+    };
+    if let Some(tag) = hints.source {
+        let s = (0..brep.faces.len()).find(|&f| brep.face_tag(f) == tag).ok_or_else(|| unsupported(message!["the body has no ", face(tag)]))?;
+        return topology(brep, s).and_then(ends_right).map_err(|e| unsupported(message!["from ", face(tag), ": "].then(e)));
+    }
     // Planar sources first, largest first; then curved faces with an exact surface,
     // which sweep along their normals to a target of any shape.
     let area = |f: usize| brep.faces.get(f).map_or(0.0, |x| x.area);
@@ -91,16 +136,16 @@ pub(crate) fn mesh(ctx: &Ctx, refine: u32) -> Result<Raw> {
     }
     let mut reasons = Vec::new();
     for &s in planar.iter().chain(&curved) {
-        match topology(brep, s) {
-            Ok(topo) => return build(ctx, &topo, refine),
-            Err(e) => reasons.push(format!("from face {}: {e}", brep.face_tag(s))),
+        match topology(brep, s).and_then(ends_right) {
+            Ok(topo) => return Ok(topo),
+            Err(e) => reasons.push(message!["from ", face(brep.face_tag(s)), ": "].then(e)),
         }
     }
-    Err(Error::Unsupported(reasons.into_iter().take(2).collect::<Vec<_>>().join("; ")))
+    Err(unsupported(Message::join(reasons.into_iter().take(2), "; ")))
 }
 
 /// Follow the rings of linking faces from source face `s`.
-fn topology(brep: &Brep, s: usize) -> std::result::Result<Topology, String> {
+fn topology(brep: &Brep, s: usize) -> std::result::Result<Topology, Message> {
     let source = brep.faces.get(s).ok_or("no such face")?;
     let mut used: BTreeSet<usize> = BTreeSet::from([s]);
     let mut rings = Vec::new();
@@ -136,7 +181,7 @@ fn topology(brep: &Brep, s: usize) -> std::result::Result<Topology, String> {
             while k < n {
                 let f = across.get((start + k) % n).copied().ok_or("front index")?;
                 if used.contains(&f) || ring.iter().any(|l| l.face == f) {
-                    return Err(format!("face {} is reached twice (not a one-to-one sweep)", brep.face_tag(f)));
+                    return Err(message![face(brep.face_tag(f)), " is reached twice (not a one-to-one sweep)"]);
                 }
                 let mut run = Vec::new();
                 while k < n && across.get((start + k) % n) == Some(&f) {
@@ -158,7 +203,7 @@ fn topology(brep: &Brep, s: usize) -> std::result::Result<Topology, String> {
     let target = target.ok_or("no target face")?;
     used.insert(target);
     if used.len() != brep.faces.len() {
-        return Err(format!("{} faces are not on the sweep path", brep.faces.len() - used.len()));
+        return Err(format!("{} faces are not on the sweep path", brep.faces.len() - used.len()).into());
     }
     if brep.faces.get(target).map(|f| f.loops.len()) != Some(source.loops.len()) {
         return Err("the source and target have different numbers of loops".into());
@@ -170,14 +215,14 @@ fn topology(brep: &Brep, s: usize) -> std::result::Result<Topology, String> {
 /// a plane parallel to the source: a cap that only part of the ring reaches. The body then ends
 /// at several levels (a step, a boss, a pocket floor), which no one-to-one sweep takes; saying so
 /// names the reason where the linking-face split would only report the symptom (#444).
-fn cap(brep: &Brep, s: usize, f: usize) -> Option<String> {
+fn cap(brep: &Brep, s: usize, f: usize) -> Option<Message> {
     let (_, ns) = brep.faces.get(s)?.plane?;
     let (_, nf) = brep.faces.get(f)?.plane?;
     (dot(ns, nf).abs() > 1.0 - SAME_DIRECTION).then(|| {
-        format!(
-            "face {} is parallel to the source and only part of the ring reaches it: the body ends at more than one level (a step, a boss or a pocket), and a one-to-one sweep has one target face; method `extrude` meshes such bodies level by level",
-            brep.face_tag(f)
-        )
+        message![
+            face(brep.face_tag(f)),
+            " is parallel to the source and only part of the ring reaches it: the body ends at more than one level (a step, a boss or a pocket), and a one-to-one sweep has one target face; method `extrude` meshes such bodies level by level"
+        ]
     })
 }
 
@@ -187,7 +232,7 @@ fn cap(brep: &Brep, s: usize, f: usize) -> Option<String> {
 /// the first such face, whichever face the rings happened to reach first: with the outer loop
 /// swept first, the crank arm's rings met its round end (a cylinder its seam crosses) before any
 /// cap, and the refusal named that face's broken chain instead of the levels.
-pub(super) fn levels(brep: &Brep, s: usize) -> Option<String> {
+pub(super) fn levels(brep: &Brep, s: usize) -> Option<Message> {
     let (_, ns) = brep.faces.get(s)?.plane?;
     let tol = super::RELATIVE_TOLERANCE * brep.diagonal;
     let mut heights = brep.faces.iter().enumerate().filter(|&(f, _)| f != s).filter_map(|(f, face)| {
@@ -205,26 +250,30 @@ fn is_loop_of(brep: &Brep, t: usize, front: &[(usize, bool, usize)]) -> bool {
 }
 
 /// Split linking face `f`'s loop into bottom (the front `run`), sides and top.
-fn link(brep: &Brep, f: usize, run: &[(usize, bool)]) -> std::result::Result<Link, String> {
-    let face = brep.faces.get(f).ok_or("face index")?;
-    let tag = face.id;
-    let [lp] = face.loops.as_slice() else {
-        return Err(format!("linking face {tag} has {} boundary loops (periodic or holed linking faces are not swept)", face.loops.len()));
+fn link(brep: &Brep, f: usize, run: &[(usize, bool)]) -> std::result::Result<Link, Message> {
+    let linking = brep.faces.get(f).ok_or("face index")?;
+    let tag = linking.id;
+    let [lp] = linking.loops.as_slice() else {
+        return Err(message![
+            "linking ",
+            face(tag),
+            format!(" has {} boundary loops (periodic or holed linking faces are not swept)", linking.loops.len())
+        ]);
     };
     let n = lp.len();
     let bottom_edges: BTreeSet<usize> = run.iter().map(|x| x.0).collect();
     let in_bottom = |k: usize| lp.get(k % n).is_some_and(|x| bottom_edges.contains(&x.0));
     let start = (0..n)
         .find(|&k| in_bottom(k) && !in_bottom(k + n - 1))
-        .ok_or_else(|| format!("linking face {tag}: the shared edges do not form one chain"))?;
+        .ok_or_else(|| message!["linking ", face(tag), ": the shared edges do not form one chain"])?;
     let len = (0..n).take_while(|&k| in_bottom(start + k)).count();
     if len != run.len() || (0..n).filter(|&k| in_bottom(k)).count() != len {
-        return Err(format!("linking face {tag}: the shared edges do not form one chain"));
+        return Err(message!["linking ", face(tag), ": the shared edges do not form one chain"]);
     }
     if n < len + 3 {
-        return Err(format!("linking face {tag} has no top side"));
+        return Err(message!["linking ", face(tag), " has no top side"]);
     }
-    let at = |k: usize| lp.get(k % n).copied().ok_or_else(|| "loop index".to_string());
+    let at = |k: usize| lp.get(k % n).copied().ok_or_else(|| Message::from("loop index"));
     let bottom: Vec<(usize, bool)> = (0..len).map(|k| at(start + k)).collect::<std::result::Result<_, _>>()?;
     let right = at(start + len)?;
     let left = at(start + n - 1)?;
@@ -264,10 +313,14 @@ fn chain(edge_nodes: &[Vec<u32>], uses: &[(usize, bool)]) -> Vec<u32> {
 }
 
 fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
+    with_chart(ctx, topo, |chart| build_on(ctx, topo, refine, chart))
+}
+
+/// `f` of the source's plane: its own for a planar source (u × v along the sweep, into the
+/// solid), its conformal flattening for a curved one.
+fn with_chart<T>(ctx: &Ctx, topo: &Topology, f: impl FnOnce(&Source) -> Result<T>) -> Result<T> {
     let brep = ctx.brep;
     let source = brep.faces.get(topo.source).ok_or_else(|| Error::Failed("source face".into()))?;
-    // The source's plane: its own for a planar source (u × v along the sweep, into the solid),
-    // its conformal flattening for a curved one.
     let (patch_points, patch_triangles) = face_patch(brep, topo.source)?;
     let patch = CurvedFace { points: &patch_points, triangles: &patch_triangles, surface: None };
     let chart = match source.plane {
@@ -276,6 +329,59 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
         }
         None => Source::Curved(Box::new(Chart::new(&patch)?)),
     };
+    f(&chart)
+}
+
+/// The sweep's nodes so far and, per source loop, the ring of nodes of every layer, layer 0 on
+/// the source.
+struct Layers {
+    nodes: Nodes,
+    /// Each B-rep edge's nodes, first to last.
+    edge_nodes: Vec<Vec<u32>>,
+    rings_by_layer: Vec<Vec<Vec<u32>>>,
+    n_layers: usize,
+}
+
+/// The centres of the sweep's layers, source to target: the centroid of each layer's ring of
+/// outer-loop nodes, as [`build`] places them (`mesh.hex.detect`'s path).
+pub(crate) fn path(ctx: &Ctx, topo: &Topology) -> Result<Vec<P>> {
+    with_chart(ctx, topo, |chart| {
+        let layers = layers(ctx, topo, 0, chart)?;
+        let outer = layers.rings_by_layer.first().map(Vec::as_slice).unwrap_or(&[]);
+        Ok(outer
+            .iter()
+            .filter(|ring| !ring.is_empty())
+            .map(|ring| scale(ring.iter().fold([0.0; 3], |c, &i| add(c, layers.nodes.get(i))), 1.0 / ring.len() as f64))
+            .collect())
+    })
+}
+
+/// What the sweep would make, before it is made: the source's quadrilaterals on it, the layers
+/// and the hexahedra, and the centre of each layer's ring ([`path`]).
+pub(crate) fn grid(ctx: &Ctx, topo: &Topology) -> Result<super::SweepGrid> {
+    with_chart(ctx, topo, |chart| {
+        let l = layers(ctx, topo, 0, chart)?;
+        let Section { mesh, ring0, .. } = section(ctx, topo, chart, &l)?;
+        let boundary: Vec<u32> = ring0.concat();
+        let mut nodes: Vec<P> = boundary.iter().map(|&i| l.nodes.get(i)).collect();
+        for p in mesh.nodes.iter().skip(boundary.len()) {
+            nodes.push(chart.face(*p)?);
+        }
+        let outer = l.rings_by_layer.first().map(Vec::as_slice).unwrap_or(&[]);
+        let path = outer
+            .iter()
+            .filter(|ring| !ring.is_empty())
+            .map(|ring| scale(ring.iter().fold([0.0; 3], |c, &i| add(c, l.nodes.get(i))), 1.0 / ring.len() as f64))
+            .collect();
+        let elements = mesh.quads.len() + mesh.tris.len();
+        Ok(super::SweepGrid { nodes, quads: mesh.quads, triangles: mesh.tris, layers: l.n_layers, hexes: elements.saturating_mul(l.n_layers), path })
+    })
+}
+
+/// The edge counts, the edge nodes, the linking faces' grids and the rings of every layer.
+fn layers(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Layers> {
+    let brep = ctx.brep;
+    let source = brep.faces.get(topo.source).ok_or_else(|| Error::Failed("source face".into()))?;
     // Interval assignment over the B-rep edges.
     let mut ia = Intervals::default();
     let sides: BTreeSet<usize> = topo.rings.iter().flatten().flatten().flat_map(|l| [l.right.0, l.left.0]).collect();
@@ -310,6 +416,27 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
             }
         }
     }
+    // Held to a count of layers (over the whole sweep, split over its stages): the first ring's
+    // sides together take it, as an exact seed would hold them, so a seed that disagrees is
+    // refused naming both.
+    if let (Some(n), Some(first)) = (ctx.opts.hints.layers, topo.rings.first()) {
+        if !(1..=super::MAX_LAYERS).contains(&n) {
+            return Err(Error::Invalid(format!("{n} layers; a sweep has 1 to {}", super::MAX_LAYERS)));
+        }
+        let sides: Vec<usize> = (0..first.len()).filter_map(|k| side_of(first, k)).collect();
+        if n < sides.len() {
+            return Err(Error::Invalid(format!("{n} layers cannot span the sweep's {} stages: give at least {}", sides.len(), sides.len())));
+        }
+        let held = ia.var(n as f64, n);
+        if ia.fixed.len() <= held {
+            ia.fixed.resize(held + 1, None);
+        }
+        if let Some(slot) = ia.fixed.get_mut(held) {
+            *slot = Some(format!("the sweep's {n} layers"));
+        }
+        ia.equal.push((sides, vec![held]));
+        ia.hold_tied();
+    }
     let polylines: Vec<Vec<Vec<[f64; 2]>>> = source
         .loops
         .iter()
@@ -318,6 +445,11 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
     let scheme = region::classify(&polylines);
     let loop_vars: Vec<Vec<usize>> = source.loops.iter().map(|lp| vars(lp)).collect();
     region::constrain(&mut ia, &loop_vars, scheme);
+    // An all-quadrilateral source holds a ring node at every split midpoint: each edge even.
+    if all_quad(ctx) {
+        let edges: BTreeSet<usize> = loop_vars.iter().flatten().copied().collect();
+        ia.multiple.extend(edges.into_iter().map(|e| (vec![e], 2)));
+    }
     let counts = ia.solve()?;
     // A biased seed along the sweep carries its layers to every side edge of its stage: a
     // linking face's right side runs up as its left side runs down, and the first side of each
@@ -364,6 +496,13 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
         }
         edge_nodes.push(ids);
     }
+    // Each stage's path: the mean of the outer loop's side nodes at every layer, with its
+    // rotation-minimising frames.
+    let paths: Vec<Option<StagePath>> = topo
+        .rings
+        .first()
+        .map(|stages| stages.iter().map(|ring| StagePath::of(ring.iter().map(|l| chain(&edge_nodes, &[l.right])).collect(), &nodes)).collect())
+        .unwrap_or_default();
     // Linking-face grids and the ring of every layer: rings_by_layer[loop][layer].
     let mut rings_by_layer: Vec<Vec<Vec<u32>>> = Vec::with_capacity(topo.rings.len());
     for stages in &topo.rings {
@@ -372,7 +511,7 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
             let n_side = ring.first().map_or(0, |l| chain(&edge_nodes, &[l.right]).len().saturating_sub(1));
             let mut rows: Vec<Vec<u32>> = vec![Vec::new(); n_side + 1];
             for l in ring {
-                let grid = face_grid(ctx, &mut nodes, &edge_nodes, l)?;
+                let grid = face_grid(ctx, &mut nodes, &edge_nodes, l, paths.get(k).and_then(Option::as_ref))?;
                 if grid.len() != n_side + 1 {
                     return Err(Error::Failed(format!("linking face {} has sides of different lengths", brep.face_tag(l.face))));
                 }
@@ -402,57 +541,65 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
     if n_layers == 0 || rings_by_layer.iter().any(|l| l.len() != n_layers + 1) {
         return Err(Error::Failed("the rings have different numbers of layers".into()));
     }
-    // Source mesh on the layer-0 rings, which run as the source's loops do.
+    Ok(Layers { nodes, edge_nodes, rings_by_layer, n_layers })
+}
+
+/// The source's mesh ([`section`]).
+struct Section {
+    /// The mesh in the source's plane, its rings' nodes first.
+    mesh: super::section::RegionMesh,
+    /// Per source loop, its layer-0 ring of nodes and that ring in the plane.
+    ring0: Vec<Vec<u32>>,
+    loops2: Vec<Vec<[f64; 2]>>,
+}
+
+/// The source's mesh on the layer-0 rings, which run as the source's loops do: the shell mesher's
+/// ([`super::section::shell_region`]) on the source's edges as held curves (each edge's nodes and
+/// its own polyline, so a corner's turn is measured on the edge), all quadrilaterals for a
+/// hex-only sweep (or hex20), quad-dominant otherwise.
+fn section(ctx: &Ctx, topo: &Topology, chart: &Source, layers: &Layers) -> Result<Section> {
+    let Layers { nodes, edge_nodes, rings_by_layer, .. } = layers;
     let ring0: Vec<Vec<u32>> = rings_by_layer.iter().map(|l| l.first().cloned().unwrap_or_default()).collect();
     let loops2: Vec<Vec<[f64; 2]>> =
         ring0.iter().map(|r| chart.plane(&r.iter().map(|&i| nodes.get(i)).collect::<Vec<_>>())).collect::<Result<_>>()?;
-    let plane_field = SourceField { source: &chart, field: ctx.field, failure: std::cell::RefCell::new(None) };
-    // Where each loop's edge uses start in its ring: at the edges' first vertices.
-    let starts: Vec<Vec<usize>> = source
-        .loops
-        .iter()
-        .zip(&ring0)
-        .map(|(lp, ring)| {
-            lp.iter()
-                .filter_map(|&(e, fwd)| {
-                    brep.edge_vertices(e, fwd).first().and_then(|v| vertex_node.get(v)).and_then(|id| ring.iter().position(|x| x == id))
-                })
-                .collect()
-        })
-        .collect();
-    // The rings may start mid-loop: give the mapped scheme its corners as ring positions.
-    // Corners (curve uses) as ring positions, in order; `None` unless every one is found.
-    let positions = |c: &[usize]| {
-        let s0 = starts.first().cloned().unwrap_or_default();
-        let mut pos: Vec<usize> = c.iter().filter_map(|&k| s0.get(k).copied()).collect();
-        pos.sort_unstable();
-        (pos.len() == c.len()).then_some(pos)
-    };
-    let (scheme, starts) = match scheme {
-        region::Scheme::Mapped(c) => match positions(&c) {
-            Some(pos) => (region::Scheme::Mapped([0, 1, 2, 3]), vec![pos]),
-            None => (region::Scheme::Free, starts),
-        },
-        region::Scheme::Triangle(c) => match positions(&c) {
-            Some(pos) => (region::Scheme::Triangle([0, 1, 2]), vec![pos]),
-            None => (region::Scheme::Free, starts),
-        },
-        other => (other, starts),
-    };
-    let meshed = region::mesh(&loops2, &starts, scheme, &plane_field, &ctx.opts.quad);
-    if let Some(e) = plane_field.failure.into_inner() {
-        return Err(e);
+    // Each loop's sides: the first stage's linking faces' bottom edges, the way the ring runs
+    // (against each face's bottom).
+    let mut sides: Vec<Vec<super::section::Side>> = Vec::with_capacity(ring0.len());
+    for (stages, ring) in topo.rings.iter().zip(&ring0) {
+        let uses: Vec<(usize, bool)> = stages.first().into_iter().flatten().flat_map(|l| l.bottom.iter().rev().map(|&(e, fwd)| (e, !fwd))).collect();
+        let mut loop_sides = Vec::with_capacity(uses.len());
+        let mut ids: Vec<u32> = Vec::new();
+        for &u in &uses {
+            let chain_ids = chain(edge_nodes, &[u]);
+            ids.extend(chain_ids.iter().take(chain_ids.len().saturating_sub(1)));
+            let points: Vec<P> = chain_ids.iter().map(|&i| nodes.get(i)).collect();
+            loop_sides.push(super::section::Side { nodes: chart.plane(&points)?, geometry: chart.plane(&ctx.brep.edge_points(u.0, u.1))? });
+        }
+        if &ids != ring {
+            return Err(Error::Failed("the source's ring does not run along its edges".into()));
+        }
+        sides.push(loop_sides);
     }
-    let (mesh, used_scheme) = meshed?;
-    let boundary_ids: Vec<u32> = ring0.concat();
-    let n_boundary = boundary_ids.len();
-    if mesh.boundary_nodes != n_boundary {
-        return Err(Error::Failed("the source mesh changed its boundary".into()));
-    }
+    let mesh = super::section::shell_region(&sides, all_quad(ctx), &ctx.opts.quad)?;
+    Ok(Section { mesh, ring0, loops2 })
+}
+
+/// Whether the sweep's source is all quadrilaterals: hex-only, or hex20 (there is no 15-node
+/// wedge).
+fn all_quad(ctx: &Ctx) -> bool {
+    ctx.opts.elements == super::SweepElements::HexOnly || ctx.opts.quadratic
+}
+
+fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Raw> {
+    let brep = ctx.brep;
+    let built = layers(ctx, topo, refine, chart)?;
+    let Section { mesh, ring0, loops2 } = section(ctx, topo, chart, &built)?;
+    let Layers { mut nodes, rings_by_layer, n_layers, .. } = built;
+    let n_boundary = ring0.iter().map(Vec::len).sum::<usize>();
     let interior2: Vec<[f64; 2]> = mesh.nodes.iter().skip(n_boundary).copied().collect();
-    let count = mesh.quads.len().saturating_mul(n_layers);
+    let count = (mesh.quads.len() + mesh.tris.len()).saturating_mul(n_layers);
     if count > ctx.opts.max_elements {
-        return Err(Error::Limit(format!("the mesh would have {count} hexahedra; the limit is {}", ctx.opts.max_elements)));
+        return Err(Error::Limit(format!("the mesh would have {count} elements; the limit is {}", ctx.opts.max_elements)));
     }
     let work = (interior2.len() as u64).saturating_mul(n_boundary as u64).saturating_mul(n_layers as u64);
     if work > MAX_CORRECTION_WORK {
@@ -463,7 +610,7 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
     let weights: Vec<Vec<(usize, f64)>> = interior2.iter().map(|p| shepard_weights(*p, &s_ring)).collect();
     // A curved source: each interior node follows the ring's layers (see [`Paths`]).
     let curved_paths = match chart {
-        Source::Curved(_) => Some(Paths::new(ctx, topo, &chart, &interior2, &weights, &rings_by_layer, &nodes, n_layers)?),
+        Source::Curved(_) => Some(Paths::new(ctx, topo, chart, &interior2, &weights, &rings_by_layer, &nodes, n_layers)?),
         Source::Plane(_) => None,
     };
     let mut layer_nodes: Vec<Vec<u32>> = Vec::with_capacity(n_layers + 1);
@@ -500,38 +647,39 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
         }
         layer_nodes.push(ids);
     }
-    let mut hexes = Vec::with_capacity(count);
-    for quad in &mesh.quads {
-        for w in layer_nodes.windows(2) {
-            let (lo, hi) = (&w[0], &w[1]);
+    let mut hexes = Vec::with_capacity(mesh.quads.len() * n_layers);
+    let mut others = Vec::with_capacity(mesh.tris.len() * n_layers);
+    for w in layer_nodes.windows(2) {
+        let (lo, hi) = (&w[0], &w[1]);
+        for quad in &mesh.quads {
             let b = quad.map(|v| lo.get(v as usize).copied().unwrap_or(0));
             let t = quad.map(|v| hi.get(v as usize).copied().unwrap_or(0));
             hexes.push([b[0], b[1], b[2], b[3], t[0], t[1], t[2], t[3]]);
         }
+        // A triangle sweeps into wedges, as a quadrilateral into hexahedra.
+        for tri in &mesh.tris {
+            let b = tri.map(|v| lo.get(v as usize).copied().unwrap_or(0));
+            let t = tri.map(|v| hi.get(v as usize).copied().unwrap_or(0));
+            others.push((ElementKind::Wedge6, vec![b[0], b[1], b[2], t[0], t[1], t[2]]));
+        }
     }
     let stages: usize = topo.rings.first().map_or(0, Vec::len);
     let description = crate::message![format!(
-        "swept from face {} to face {} through {stages} stage{} of linking faces: {n_layers} layers of {} {} source quadrilaterals",
+        "swept from face {} to face {} through {stages} stage{} of linking faces: {n_layers} layers of {} source quadrilaterals and {} triangles",
         brep.face_tag(topo.source),
         brep.face_tag(topo.target),
         if stages == 1 { "" } else { "s" },
         mesh.quads.len(),
-        match used_scheme {
-            region::Scheme::Mapped(_) => "mapped",
-            region::Scheme::Triangle(_) => "triangle",
-            region::Scheme::Annulus => "annulus",
-            region::Scheme::Disk => "disk",
-            region::Scheme::Free => "free",
-        }
+        mesh.tris.len(),
     )];
     // General sweeps keep the least-squares placement. The loft corpus case gains
     // less than 0.001 in minimum scaled Jacobian for about three times the hex time.
-    Ok(Raw { nodes: nodes.xyz, hexes, description, optimize_volume: false })
+    Ok(Raw { nodes: nodes.xyz, hexes, others, description, optimize_volume: false, edge_mids: std::collections::HashMap::new() })
 }
 
 /// The transfinite grid of a linking face projected onto it: `grid[j][i]`, `i` along the bottom
 /// as the front runs, `j` from bottom to top.
-fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link) -> Result<Vec<Vec<u32>>> {
+fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link, path: Option<&StagePath>) -> Result<Vec<Vec<u32>>> {
     // The face traverses bottom → right → top → left; the front runs against its bottom.
     let mut bottom = chain(edge_nodes, &l.bottom);
     bottom.reverse();
@@ -543,6 +691,15 @@ fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link) ->
     let grid = transfinite_grid(&pts(&bottom), &pts(&right), &pts(&top), &pts(&left))
         .map_err(|e| Error::Failed(format!("linking face {}: {e}", ctx.brep.face_tag(l.face))))?;
     let (nu, nv) = (bottom.len().saturating_sub(1), right.len().saturating_sub(1));
+    // The bottom row's arc-length fractions.
+    let fractions: Vec<f64> = {
+        let mut acc = vec![0.0];
+        for w in bottom.windows(2) {
+            acc.push(acc.last().copied().unwrap_or(0.0) + dist(nodes.get(w[0]), nodes.get(w[1])));
+        }
+        let total = acc.last().copied().unwrap_or(0.0);
+        acc.iter().map(|&a| if total > 0.0 { a / total } else { 0.0 }).collect()
+    };
     let mut out = Vec::with_capacity(nv + 1);
     for j in 0..=nv {
         let mut row = Vec::with_capacity(nu + 1);
@@ -556,7 +713,20 @@ fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link) ->
             } else if i == nu {
                 right.get(j).copied()
             } else {
-                let p = grid.get(j * (nu + 1) + i).copied().unwrap_or([0.0; 3]);
+                let tfi = grid.get(j * (nu + 1) + i).copied().unwrap_or([0.0; 3]);
+                // Along a path: the bottom row's node carried to layer j, the misfit at the
+                // row's two sides spread along it; else the transfinite grid's.
+                let p = match path {
+                    Some(path) => {
+                        let at = |ids: &[u32], k: usize| ids.get(k).map(|&v| nodes.get(v)).unwrap_or([0.0; 3]);
+                        let (b0, bn) = (at(&bottom, 0), at(&bottom, nu));
+                        let miss_l = sub(at(&left, j), path.carry(0, j, b0));
+                        let miss_r = sub(at(&right, j), path.carry(0, j, bn));
+                        let u = fractions.get(i).copied().unwrap_or(0.0);
+                        add(path.carry(0, j, at(&bottom, i)), add(scale(miss_l, 1.0 - u), scale(miss_r, u)))
+                    }
+                    None => tfi,
+                };
                 Some(nodes.add(project_to_face(ctx, l.face, p).unwrap_or(p)))
             };
             row.push(id.ok_or_else(|| Error::Failed("grid side".into()))?);
@@ -564,6 +734,100 @@ fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link) ->
         out.push(row);
     }
     Ok(out)
+}
+
+/// A stage's path through its layers and the rigid motions along it: the mean `a[j]` of the outer
+/// loop's side nodes at layer `j`, its tangents (central differences inside; at the ends, the
+/// next tangent reflected in the end chord, exact on a circular arc), and its
+/// rotation-minimising frames by the double reflection method (Wang, Jüttler, Zheng and Liu,
+/// *Computation of rotation minimizing frames*, ACM Transactions on Graphics 27(1):2, 2008).
+/// A point of the stage's bottom section is carried to layer `j` by the frame's rotation about
+/// the path: a section that does not change along the path keeps its shape in every layer, where
+/// a blend of the stage's bottom and top (the transfinite grid) shears it round a bend.
+struct StagePath {
+    a: Vec<P>,
+    /// Per layer, the rotation from the bottom's frame to the layer's, as its rows.
+    rot: Vec<[P; 3]>,
+}
+
+impl StagePath {
+    /// The path of a stage whose outer loop's sides are `sides` (each a side edge's nodes, bottom
+    /// to top); `None` with fewer than three layers' points or where the path stops (two equal
+    /// points, a zero tangent).
+    fn of(sides: Vec<Vec<u32>>, nodes: &Nodes) -> Option<StagePath> {
+        let n = sides.first()?.len();
+        if n < 3 || sides.iter().any(|s| s.len() != n) {
+            return None;
+        }
+        let a: Vec<P> = (0..n)
+            .map(|j| {
+                scale(sides.iter().fold([0.0; 3], |acc, s| add(acc, s.get(j).map(|&v| nodes.get(v)).unwrap_or([0.0; 3]))), 1.0 / sides.len() as f64)
+            })
+            .collect();
+        let unit = |v: P| {
+            let l = dot(v, v).sqrt();
+            (l > 0.0 && l.is_finite()).then(|| scale(v, 1.0 / l))
+        };
+        let reflect = |v: P, d: P| sub(scale(d, 2.0 * dot(v, d)), v);
+        let mut t: Vec<P> = Vec::with_capacity(n);
+        for j in 0..n {
+            let prev = if j == 0 { 0 } else { j - 1 };
+            let next = (j + 1).min(n - 1);
+            t.push(unit(sub(*a.get(next)?, *a.get(prev)?))?);
+        }
+        // The ends: the next tangent reflected in the end chord.
+        let first = reflect(*t.get(1)?, unit(sub(*a.get(1)?, *a.first()?))?);
+        let last = reflect(*t.get(n - 2)?, unit(sub(*a.get(n - 1)?, *a.get(n - 2)?))?);
+        t[0] = unit(first)?;
+        t[n - 1] = unit(last)?;
+        // The first frame: any direction across the first tangent.
+        let t0 = t[0];
+        let axis = if t0[0].abs() <= t0[1].abs() && t0[0].abs() <= t0[2].abs() {
+            [1.0, 0.0, 0.0]
+        } else if t0[1].abs() <= t0[2].abs() {
+            [0.0, 1.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let mut r: Vec<P> = vec![unit(sub(axis, scale(t0, dot(axis, t0))))?];
+        for j in 0..n - 1 {
+            let (ri, ti, tn) = (r[j], t[j], t[j + 1]);
+            let v1 = sub(a[j + 1], a[j]);
+            let c1 = dot(v1, v1);
+            if !(c1 > 0.0) {
+                return None;
+            }
+            let rl = sub(ri, scale(v1, 2.0 * dot(v1, ri) / c1));
+            let tl = sub(ti, scale(v1, 2.0 * dot(v1, ti) / c1));
+            let v2 = sub(tn, tl);
+            let c2 = dot(v2, v2);
+            let rn = if c2 > 0.0 { sub(rl, scale(v2, 2.0 * dot(v2, rl) / c2)) } else { rl };
+            r.push(unit(rn)?);
+        }
+        let frame = |j: usize| -> [P; 3] {
+            let (tj, rj) = (t[j], r[j]);
+            [tj, rj, crate::vec3::cross(tj, rj)]
+        };
+        let f0 = frame(0);
+        // R = F_j F_0^T, the frames as columns: R v = Σ_k F_j[k] (F_0[k] · v).
+        let rot = (0..n)
+            .map(|j| {
+                let fj = frame(j);
+                std::array::from_fn(|row| std::array::from_fn(|col| (0..3).map(|k| fj[k][row] * f0[k][col]).sum::<f64>()))
+            })
+            .collect();
+        Some(StagePath { a, rot })
+    }
+
+    /// Point `p` of layer `from`'s section carried rigidly to layer `to`.
+    fn carry(&self, from: usize, to: usize, p: P) -> P {
+        let (Some(&af), Some(&at), Some(rf), Some(rt)) = (self.a.get(from), self.a.get(to), self.rot.get(from), self.rot.get(to)) else { return p };
+        // Back to the bottom's frame (the transpose), then on to layer `to`.
+        let d = sub(p, af);
+        let back: P = std::array::from_fn(|col| (0..3).map(|row| rf[row][col] * d[row]).sum::<f64>());
+        let on: P = std::array::from_fn(|row| dot(rt[row], back));
+        add(at, on)
+    }
 }
 
 /// `x ≈ c + M s`: the least-squares affine map from the source plane into space.
@@ -648,29 +912,6 @@ impl Source<'_> {
         match self {
             Source::Plane(f) => Ok(f.point(q, 0.0)),
             Source::Curved(c) => Ok(c.to_face([q[0], -q[1]])?.0),
-        }
-    }
-}
-
-/// The size field in the source's plane.
-struct SourceField<'a> {
-    source: &'a Source<'a>,
-    field: &'a dyn SizeField,
-    /// The first point the source could not place (a size field cannot fail; the caller checks).
-    failure: std::cell::RefCell<Option<Error>>,
-}
-
-impl SizeField for SourceField<'_> {
-    fn size(&self, p: [f64; 3]) -> f64 {
-        match self.source {
-            Source::Plane(f) => self.field.size(f.point([p[0], p[1]], 0.0)),
-            Source::Curved(c) => match c.to_face([p[0], -p[1]]) {
-                Ok((x, scale)) => self.field.size(x) * scale,
-                Err(e) => {
-                    self.failure.borrow_mut().get_or_insert(e);
-                    f64::NAN
-                }
-            },
         }
     }
 }

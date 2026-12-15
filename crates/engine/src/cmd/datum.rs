@@ -97,7 +97,7 @@ pub const DATUM_DELETE: CommandSpec = CommandSpec {
 pub const PARTITION: CommandSpec = CommandSpec {
     id: "geometry.partition",
     label: "Partition",
-    params: r#"{"name": "Half", "datum": "Mid", "bodies"?: ["Body1"] (default: every body the plane divides; a body earlier partitions cut stands for its cells)} — cuts bodies of the open design into cells by a datum plane, in memory (the design file is not changed); the model keeps the partition and applies it again whenever the design is opened, after the partitions before it. A cut body `B` becomes the cells `B/a` (on the plane's negative side) and `B/b` (several pieces on a side: `B/a1`, `B/a2`, …). The two faces of the cut are paired by name: `partition:<name>:a` on the cells on the negative side, `partition:<name>:b` on the positive side (`…#0`, `…#1` where a cell has several); every other face keeps the persistent name of the face it is a piece of (`<face>#k` for several pieces on one cell), so sets by face name still select it. Reports the cells made and the cut faces named, and `warnings` when the plane lies on a face of a body it cuts or a cell's boundary does not tessellate into one a mesher takes (a cut through existing edges or vertices, such as a hole's axis), naming the plane, the cell and where; a body it cuts loses its mesh (`replaced`, as a mesher reports it; remesh the cells); a plane that divides no body, a listed body it does not divide, or a body the kernel fails to cut (its message) is an error"#,
+    params: r#"{"name": "Half", "datum": "Mid", "bodies"?: ["Body1"] (default: every body the plane divides; a body earlier partitions cut stands for its cells)} — cuts bodies of the open design into cells by a datum plane, in memory (the design file is not changed); the model keeps the partition and applies it again whenever the design is opened, after the partitions before it. A cut body `B` becomes the cells `B/a` (on the plane's negative side) and `B/b` (several pieces on a side: `B/a1`, `B/a2`, …). The two faces of the cut are paired by name: `partition:<name>:a` on the cells on the negative side, `partition:<name>:b` on the positive side (`…#0`, `…#1` where a cell has several); every other face keeps the persistent name of the face it is a piece of (`<face>#k` for several pieces on one cell), so sets by face name still select it. Reports the cells made and the cut faces named, and `warnings` when a cell has a wall thinner than the mesh's default tolerance, the plane is tangent to a round face (a fillet cut along the face it rounds: a cusp), or a cell's boundary does not tessellate into one a mesher takes (a cut through existing edges or vertices, such as a hole's axis), naming the plane, the cell and where; a body it cuts loses its mesh (`replaced`, as a mesher reports it; remesh the cells); a plane that divides no body, a listed body it does not divide, or a body the kernel fails to cut (its message) is an error"#,
     form: Some(super::forms::PARTITION),
     kind: CommandKind::Model,
     requires: &[Requirement::Design, Requirement::DatumPlane],
@@ -481,9 +481,10 @@ fn cuts(model: &Model) -> Vec<Cut> {
         .collect()
 }
 
-/// `design` without the features `model` defeatures, cut by its partitions, then with its face
-/// merges (after those of the features defeatured virtually) and its face splits (those along a
-/// suppressed datum left out; the design as opened when the model has none).
+/// `design` without the features `model` defeatures, cut by its partitions, its midsurfaces in the
+/// place of their solids, then with its face merges (after those of the features defeatured
+/// virtually) and its face splits (those along a suppressed datum left out; the design as opened
+/// when the model has none).
 pub(crate) fn partitioned(design: &Design, model: &Model) -> Result<Design> {
     let defeatures: Vec<fieldcraft_geometry::defeature::Defeature> =
         model.defeatures().iter().map(|d| fieldcraft_geometry::defeature::Defeature { name: d.name.clone(), features: d.features.clone() }).collect();
@@ -503,7 +504,7 @@ pub(crate) fn partitioned(design: &Design, model: &Model) -> Result<Design> {
             Some(fieldcraft_geometry::face_split::FaceSplit { name: s.name.clone(), body: s.body.clone(), face: s.face.clone(), point, normal })
         })
         .collect();
-    Ok(design.partitioned(&cuts(model))?.merged(&merges)?.split(&splits)?)
+    Ok(design.partitioned(&cuts(model))?.midsurfaced(model.midsurfaces())?.merged(&merges)?.split(&splits)?)
 }
 
 /// Cut the session's design by its model's partitions again (and merge its faces again). The bodies that are gone (cells
@@ -516,6 +517,59 @@ pub(super) fn recut(s: &mut Session) -> Result<super::replace::Cleared> {
     super::instances::sync_model_instances(&mut s.model, &cut, true)?;
     s.design = Some(Arc::new(cut));
     Ok(super::replace::clear(&mut s.model, gone.iter().map(String::as_str)))
+}
+
+/// What a cut leaves that no mesh fills well, each named with the face and where to move the
+/// plane: a wall thinner than the meshers' default chordal tolerance of its body
+/// ([`fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE`] of its size), a planar face of a cell parallel
+/// to the cut and off it by more than the kernel's on-the-face distance and less than that; and a
+/// round face the plane is tangent to. A cut exactly along a face is no defect: the cells take
+/// that face.
+fn thin_walls(s: &Session, design: &Design, name: &str, cells: &[String], point: [f64; 3], normal: [f64; 3]) -> Result<Vec<String>> {
+    let len = normal.iter().map(|c| c * c).sum::<f64>().sqrt();
+    if !(len > 0.0) {
+        return Ok(Vec::new());
+    }
+    let n = normal.map(|c| c / len);
+    let cut = |f: &str| fieldcraft_geometry::partition::base_name(f).starts_with("partition:");
+    let mut out = Vec::new();
+    for cell in cells {
+        let Some(shape) = design.body(cell) else { continue };
+        let size = shape.size()?;
+        let (on, thin) = (fieldcraft_geometry::partition::COINCIDENT * size, fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE * size);
+        for (face, surface) in shape.faces().iter().zip(shape.face_surfaces()?) {
+            // A round face the plane is tangent to (a fillet cut along the face it rounds): the
+            // cell meets the cut at no angle along that line, a cusp no mesh fills. Its axis is
+            // where the round face meets its other face square: the plane moved there cuts it
+            // cleanly.
+            if let Some(fieldcraft_geometry::FaceSurface::Cylinder { origin, axis, radius }) = surface {
+                let across = (0..3).map(|k| axis[k] * n[k]).sum::<f64>().abs();
+                let d = (0..3).map(|k| (origin[k] - point[k]) * n[k]).sum::<f64>();
+                if across <= fieldcraft_geometry::partition::SAME_DIRECTION && (d.abs() - radius).abs() <= on.max(thin) {
+                    out.push(format!(
+                        "partition `{name}`: the plane is tangent to face `{}` of `{cell}` (a round face of radius {}), so the cell meets the cut at no angle along it, a cusp no mesh fills well: move the plane {} along its normal, to the face's axis, where it cuts it square",
+                        face.name,
+                        crate::units::shown_length(s, radius),
+                        crate::units::shown_length(s, d)
+                    ));
+                }
+                continue;
+            }
+            let Some(fieldcraft_geometry::FaceSurface::Plane { normal: m, point: q }) = surface else { continue };
+            let along = (0..3).map(|k| m[k] * n[k]).sum::<f64>().abs();
+            let d = (0..3).map(|k| (q[k] - point[k]) * n[k]).sum::<f64>().abs();
+            if cut(&face.name) || (along - 1.0).abs() > fieldcraft_geometry::partition::SAME_DIRECTION || d <= on || d >= thin {
+                continue;
+            }
+            out.push(format!(
+                "partition `{name}`: the plane is {} from face `{}` of `{cell}`, so the cell has a wall that thin, thinner than the mesh's default tolerance ({}): move the plane onto that face or well off it",
+                crate::units::shown_length(s, d),
+                face.name,
+                crate::units::shown_length(s, thin)
+            ));
+        }
+    }
+    Ok(out)
 }
 
 fn partition(s: &mut Session, p: &Value) -> Result<Value> {
@@ -539,7 +593,10 @@ fn partition(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let cells: Vec<String> = design.bodies.iter().map(|b| b.name.clone()).filter(|b| split.iter().any(|x| b.starts_with(&format!("{x}/")))).collect();
     let (faces, bodies): (usize, Vec<String>) = (report.map_or(0, |r| r.faces), design.bodies.iter().map(|b| b.name.clone()).collect());
-    let mut warnings: Vec<String> = report.map(|r| r.warnings.clone()).unwrap_or_default();
+    let mut warnings: Vec<String> = Vec::new();
+    if let Some((point, normal)) = s.model.datum(&datum).and_then(|d| d.plane()) {
+        warnings.extend(thin_walls(s, design, &name, &cells, point, normal)?);
+    }
     fieldcraft_model::progress::stage("Partition: checking the cells", Some(cells.len() as f64), "cells");
     for (k, cell) in cells.iter().enumerate() {
         fieldcraft_model::progress::count(k as f64);
@@ -905,6 +962,39 @@ pub(crate) mod tests {
             s.execute("geometry.datum", &json!({"name": name, "by": {"type": "offset", "plane": plane, "offset": offset}})).unwrap();
             s.execute("geometry.partition", &json!({"name": format!("P{i}"), "datum": name})).unwrap();
         }
+    }
+
+    /// A plane 0.005 mm under the top of a 10 mm block cuts off a wall that thin, below the mesh's
+    /// default tolerance: the partition says so, naming the face; one well inside says nothing.
+    #[test]
+    fn a_cut_just_off_a_face_warns_of_the_thin_wall() {
+        let (_dir, mut s) = scripted(json!([
+            {"command": "solid.box", "params": {"length": 40, "width": 30, "height": 10, "corner": [0, 0, 0], "body_name": "Block"}},
+        ]));
+        s.execute("geometry.datum", &json!({"name": "Near", "by": {"type": "offset", "plane": "xy", "offset": 9.995}})).unwrap();
+        let r = s.execute("geometry.partition", &json!({"name": "P", "datum": "Near"})).unwrap();
+        let warnings: Vec<&str> = r["warnings"].as_array().map(|w| w.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        assert!(warnings.iter().any(|w| w.contains("thinner than the mesh's default tolerance") && w.contains("from face `")), "{r}");
+        s.execute("geometry.datum", &json!({"name": "Mid", "by": {"type": "offset", "plane": "xy", "offset": 5}})).unwrap();
+        let r = s.execute("geometry.partition", &json!({"name": "Q", "datum": "Mid", "bodies": ["Block/a"]})).unwrap();
+        assert!(r.get("warnings").and_then(Value::as_array).is_none_or(|w| w.iter().all(|w| !w.as_str().unwrap_or("").contains("thinner"))), "{r}");
+    }
+
+    /// A wall on a plate with a fillet at its foot, cut at the plate's top: the cut along the top
+    /// is no defect (no warning of it), but the plane is tangent to the fillet, a cusp, which the
+    /// partition names with where to move it (the fillet's axis, its radius up).
+    #[test]
+    fn a_cut_tangent_to_a_fillet_says_so() {
+        let (_dir, mut s) = scripted(json!([
+            {"command": "solid.box", "params": {"length": 40, "width": 30, "height": 10, "corner": [0, 0, 0], "body_name": "Part"}},
+            {"command": "solid.box", "params": {"length": 6, "width": 30, "height": 20, "corner": [0, 0, 10], "operation": "join"}},
+            {"command": "solid.fillet", "params": {"edges": [[6, 15, 10]], "radius": 3}},
+        ]));
+        s.execute("geometry.datum", &json!({"name": "Top", "by": {"type": "offset", "plane": "xy", "offset": 10}})).unwrap();
+        let r = s.execute("geometry.partition", &json!({"name": "P", "datum": "Top"})).unwrap();
+        let warnings: Vec<&str> = r["warnings"].as_array().map(|w| w.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        assert!(warnings.iter().any(|w| w.contains("tangent to face") && w.contains("cusp")), "{r}");
+        assert!(!warnings.iter().any(|w| w.contains("lies on face")), "{r}");
     }
 
     /// A box with a plate-shaped void in its middle that touches no side (#388): the planes

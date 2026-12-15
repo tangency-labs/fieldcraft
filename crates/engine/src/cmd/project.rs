@@ -13,6 +13,7 @@ use fieldcraft_model::{ElementKind, GeometryRef};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::sizes::DEFAULT_RELATIVE_SIZE;
 use crate::requirement::Requirement;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
@@ -41,8 +42,6 @@ pub(crate) const MAX_VERTICES: usize = 8 * MAX_LIST;
 pub(crate) const MAX_GRID_CELLS: usize = 1000;
 /// Most levels of a sphere or butterfly.
 pub(crate) const MAX_LEVELS: usize = 1001;
-/// Default element size relative to the body's diagonal.
-const DEFAULT_RELATIVE_SIZE: f64 = 1.0 / 25.0;
 const MIN_RELATIVE_SIZE: f64 = 1e-4;
 
 #[derive(Deserialize)]

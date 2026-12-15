@@ -20,6 +20,50 @@ pub enum HistoryDock {
     Bottom,
 }
 
+/// How much of the window is icons and how much is the agent (Settings › General › Workspace,
+/// asked once on the first start). Every mode runs the same commands; only the chrome changes:
+/// Icons shows the ribbon and the browser, Mixed adds the agent beside the model, Agentic has no
+/// ribbon (the command search stays) and no browser until asked for. A ribbon's buttons always
+/// carry their names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    Icons,
+    #[default]
+    Mixed,
+    Agentic,
+}
+
+impl WorkspaceMode {
+    pub const ALL: [WorkspaceMode; 3] = [WorkspaceMode::Icons, WorkspaceMode::Mixed, WorkspaceMode::Agentic];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WorkspaceMode::Icons => "Icons",
+            WorkspaceMode::Mixed => "Mixed",
+            WorkspaceMode::Agentic => "Agentic",
+        }
+    }
+
+    /// What it shows, in one sentence.
+    pub fn about(self) -> &'static str {
+        match self {
+            WorkspaceMode::Icons => "The ribbon, the browser and the forms. Work the way classic pre-processors do.",
+            WorkspaceMode::Mixed => "The ribbon with names, the browser, and the agent beside the model. Click or ask.",
+            WorkspaceMode::Agentic => "No ribbon. Describe what you want; the agent runs the commands and shows each step and check.",
+        }
+    }
+
+    /// Whether the ribbon is drawn. Its buttons always carry their names: a button without one
+    /// leaves the user guessing what an icon does.
+    pub fn ribbon(self) -> bool {
+        match self {
+            WorkspaceMode::Icons | WorkspaceMode::Mixed => true,
+            WorkspaceMode::Agentic => false,
+        }
+    }
+}
+
 /// The viewport corner a [`LegendAnchor`] measures from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,8 +159,8 @@ impl LegendAnchor {
     /// `frame` moved clear of every `avoid` rectangle (a `gap` apart). Candidates, in order: the
     /// anchored spot; for each obstacle the spot just below it (above it from a bottom corner)
     /// and the other vertical one, then those beside it; each kept inside `content` sideways
-    /// and not above its top. The first clear one that also ends inside `content` wins, vertical
-    /// before sideways; failing that the first clear one that starts inside `content` and runs past the bottom (the
+    /// and not above its top. The nearest clear one that also ends inside `content` wins, vertical
+    /// before sideways; failing that the nearest clear one that starts inside `content` and runs past the bottom (the
     /// caller's band fitting shrinks it). With none clear the anchored spot stays, shrunk the same way.
     fn clear_of(self, frame: Rect, content: Rect, avoid: impl IntoIterator<Item = Rect>, gap: f32) -> Rect {
         let avoid: Vec<Rect> = avoid.into_iter().collect();
@@ -137,14 +181,18 @@ impl LegendAnchor {
             vertical.extend(if top { [below, above] } else { [above, below] }.map(inside));
             sideways.extend([pos2(r.left() - gap - size.x, frame.top()), pos2(r.right() + gap, frame.top())].map(inside));
         }
+        // Of the clear spots of a kind, the nearest the anchored one (the first of equals).
         let pick = |list: &[Rect], fit: bool| {
-            list.iter().copied().find(|c| clear(c) && (if fit { c.bottom() <= content.bottom() } else { c.top() < content.bottom() }))
+            list.iter()
+                .copied()
+                .filter(|c| clear(c) && (if fit { c.bottom() <= content.bottom() } else { c.top() < content.bottom() }))
+                .min_by(|a, b| a.min.distance(frame.min).total_cmp(&b.min.distance(frame.min)))
         };
         pick(&vertical, true).or_else(|| pick(&sideways, true)).or_else(|| pick(&vertical, false)).unwrap_or(frame)
     }
 
     /// Where a legend of `size` goes in `content` (`view` is the whole viewport): from its corner,
-    /// clear of the `avoid` rectangles (the selection bar, folded cards, the compass) and, from a
+    /// clear of the `avoid` rectangles (the selection bar, short side cards, the compass) and, from a
     /// bottom corner, the navigation bar.
     pub fn frame(self, content: Rect, view: Rect, size: egui::Vec2, avoid: &[Rect], gap: f32) -> Rect {
         let nav = crate::navigation::bar_rect(view, content);
@@ -161,21 +209,29 @@ pub struct State {
     pub cards: Vec<Rect>,
     /// The dock History stands at ([`UiState::history_dock`](crate::UiState::history_dock)).
     pub history_dock: HistoryDock,
-    /// Rightmost edge of docked `Zone::Left` panels, if any.
+    /// Rightmost edge of docked `Zone::Left` panels, or of the form column in the browser's place
+    /// ([`State::record_form_column`]), if any.
     pub left_dock_right: Option<f32>,
+    /// Rightmost edge of the `Zone::Left` panels that run down to [`State::column_foot`]: the
+    /// view's content starts beside it. A left card as tall as its rows leaves the view the rest
+    /// of its column; the right column keeps the compass beside its cards.
+    pub left_column_right: Option<f32>,
     /// Leftmost edge of docked `Zone::Right` panels, if any.
     pub right_dock_left: Option<f32>,
     /// Bottommost edge of top-docked chrome (such as top-docked History), if any.
     pub top_dock_bottom: Option<f32>,
     /// Topmost edge of docked `Zone::Bottom` panels, if any.
     pub bottom_dock_top: Option<f32>,
-    /// Folded side cards (header strip only): they cover their strip, not their column.
-    pub folded: Vec<Rect>,
+    /// Side cards that cover their rect, not their column: folded ones (their header strip) and
+    /// left ones that end above [`State::column_foot`].
+    pub short: Vec<Rect>,
+    /// Where the side columns end this frame (the panel space's bottom), once the panels are placed.
+    pub column_foot: Option<f32>,
     /// Docked persistent panels drawn inside the main window this frame.
     pub docked: Vec<Rect>,
     /// Floating persistent panels drawn inside the main window this frame.
     pub floating: Vec<Rect>,
-    /// Transient right-side cards (`app.dialog`, `app.refused`) drawn this frame.
+    /// Transient cards (`app.dialog`, `app.refused`) drawn this frame, in the left column.
     pub transient: Vec<Rect>,
 }
 
@@ -186,19 +242,25 @@ impl State {
     }
 
     /// Record one persistent panel rectangle returned by `PanelHost` in the given zone. A `folded`
-    /// side card reserves only its header strip, not its column.
+    /// side card reserves only its header strip, not its column; a left card ending more than a
+    /// shell gap above [`State::column_foot`] reserves its rect.
     pub fn set_panel_geometry(&mut self, zone: Zone, rect: Rect, folded: bool) {
         if !rect.is_finite() || !rect.is_positive() {
             return;
         }
         if folded && matches!(zone, Zone::Left | Zone::Right) {
-            self.folded.push(rect);
+            self.short.push(rect);
             self.docked.push(rect);
             return;
         }
         match zone {
             Zone::Left => {
                 self.left_dock_right = Some(self.left_dock_right.map_or(rect.right(), |v| v.max(rect.right())));
+                if self.column_foot.is_some_and(|foot| rect.bottom() + kit::SHELL_GAP < foot) {
+                    self.short.push(rect);
+                } else {
+                    self.left_column_right = Some(self.left_column_right.map_or(rect.right(), |v| v.max(rect.right())));
+                }
                 self.docked.push(rect);
             }
             Zone::Right => {
@@ -223,6 +285,17 @@ impl State {
         }
         self.top_dock_bottom = Some(self.top_dock_bottom.map_or(rect.bottom(), |v| v.max(rect.bottom())));
         self.docked.push(rect);
+    }
+
+    /// Record the left column the transient cards fill in the browser's place: it runs down the
+    /// column like a docked left panel, so the view's content starts beside it.
+    pub fn record_form_column(&mut self, column: Rect) {
+        if !column.is_finite() || !column.is_positive() {
+            return;
+        }
+        let right = column.right();
+        self.left_dock_right = Some(self.left_dock_right.map_or(right, |v| v.max(right)));
+        self.left_column_right = Some(self.left_column_right.map_or(right, |v| v.max(right)));
     }
 
     /// Record a transient card (`app.dialog` or `app.refused`) drawn above the viewport.
@@ -251,10 +324,10 @@ impl State {
         available
     }
 
-    /// The top of `top`.. below the folded side cards' header strips that stand over `column`: the
-    /// lowest strip bottom plus `gap`, or `top` when none does.
-    pub fn below_folded(&self, column: Rect, top: f32, gap: f32) -> f32 {
-        self.folded.iter().filter(|f| f.intersects(column)).map(|f| f.bottom() + gap).fold(top, f32::max)
+    /// The top of `top`.. below the short side cards ([`State::short`]) that stand over `column`:
+    /// the lowest one's bottom plus `gap`, or `top` when none does.
+    pub fn below_short(&self, column: Rect, top: f32, gap: f32) -> f32 {
+        self.short.iter().filter(|f| f.intersects(column)).map(|f| f.bottom() + gap).fold(top, f32::max)
     }
 
     /// The horizontal room `(left_edge, right_edge)` left between left and right docked panels in `available`.

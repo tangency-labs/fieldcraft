@@ -1,7 +1,14 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>model.section.create</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M5 3 L19 3 L19 7 L14 7 L14 17 L19 17 L19 21 L5 21 L5 17 L10 17 L10 7 L5 7 Z" fill="#2d4e70" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M43.845 11.882 L55.535 18.632 M55.535 18.632 L32.155 32.132 M32.155 32.132 L20.465 25.382 M32.155 32.132 L32.155 59.132 M32.155 59.132 L20.465 52.382 M55.535 18.632 L55.535 45.632 M55.535 45.632 L43.845 38.882" fill="none" stroke="#6f879c" stroke-width="2" stroke-dasharray="3 4"/>
+      <path d="M32.155 5.132 L43.845 11.882 L20.465 25.382 L8.775 18.632 Z" fill="#e2e8ef"/>
+      <path d="M8.775 18.632 L20.465 25.382 L20.465 52.382 L8.775 45.632 Z" fill="#b8c3cf"/>
+      <path d="M43.845 11.882 L20.465 25.382 L20.465 52.382 L43.845 38.882 Z" fill="#8e9faf"/>
+      <path d="M43.845 11.882 L20.465 25.382 L20.465 52.382 L43.845 38.882 Z" fill="#328bd3"/>
+      <path d="M20.465 25.382 L8.775 18.632 M20.465 25.382 L43.845 11.882 M20.465 25.382 L20.465 52.382" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.155 5.132 L43.845 11.882 L43.845 38.882 L20.465 52.382 L8.775 45.632 L8.775 18.632 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M43.845 11.882 L20.465 25.382 L20.465 52.382 L43.845 38.882 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

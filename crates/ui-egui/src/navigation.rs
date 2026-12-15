@@ -27,11 +27,12 @@ use egui::{Rect, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use solidcraft_ui_kit::{self as kit, BackingTooltipExt as _};
 
-use crate::{ModelApp, NavMode, Style};
+use crate::{BarMode, ModelApp, NavMode, Style};
 
 /// The bar's slots: (key, kind, name, tooltip, shortcut), in SolidCraft's default bar's order
 /// where FieldCraft has the slot (it has no look-at-a-face, between fit and home).
-const BAR: [(&str, kit::NavigationKind, &str, &str, Option<&str>); 9] = [
+const BAR: [(&str, kit::NavigationKind, &str, &str, Option<&str>); 10] = [
+    ("select", kit::NavigationKind::Tool, "Select", "Select: a click picks, a left drag draws a box (middle drag orbits)", None),
     ("orbit", kit::NavigationKind::Tool, "Orbit", "Orbit: left drag turns the view", None),
     ("pan", kit::NavigationKind::Tool, "Pan", "Pan: left drag moves the view (or right or middle drag)", None),
     ("zoom", kit::NavigationKind::Tool, "Zoom", "Zoom: left drag up and down (or the wheel)", None),
@@ -47,6 +48,7 @@ const BAR: [(&str, kit::NavigationKind, &str, &str, Option<&str>); 9] = [
 /// SolidCraft's `navigation_slots::visual_style_icon`.
 fn icon(key: &str, style: Style) -> &'static str {
     match key {
+        "select" => "ui.select",
         "orbit" => "ui.orbit",
         "pan" => "ui.pan",
         "zoom" => "ui.zoom",
@@ -70,6 +72,7 @@ fn style_icon(style: Style) -> &'static str {
 /// Where a slot is published in the window's layout (`ui.inspect`'s `layout`).
 fn region(key: &str) -> Option<&'static str> {
     Some(match key {
+        "select" => "nav_bar:select",
         "orbit" => "nav_bar:orbit",
         "pan" => "nav_bar:pan",
         "zoom" => "nav_bar:zoom",
@@ -131,9 +134,10 @@ pub(crate) fn bar(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
             let rect = Rect::from_min_size(pos2(x, bar.top() + kit::NAV_BORDER + kit::NAV_PADDING), vec2(slot_width(kind), m.button));
             x = rect.right() + kit::NAV_GAP;
             let selected = match key {
-                "orbit" => app.nav == NavMode::Orbit,
-                "pan" => app.nav == NavMode::Pan,
-                "zoom" => app.nav == NavMode::Zoom,
+                "select" => app.nav == BarMode::Select,
+                "orbit" => app.nav == BarMode::Orbit,
+                "pan" => app.nav == BarMode::Pan,
+                "zoom" => app.nav == BarMode::Zoom,
                 _ => menu_key(key).is_some_and(|k| app.ui.menu.as_deref() == Some(k)),
             };
             let tip = if key == "visual_style" { format!("{tip}: {}", app.ui.style.label()) } else { tip.into() };
@@ -164,9 +168,10 @@ pub(crate) fn bar(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
         }
         if resp.clicked() {
             match slot.id {
-                "orbit" => app.nav = NavMode::Orbit,
-                "pan" => app.nav = NavMode::Pan,
-                "zoom" => app.nav = NavMode::Zoom,
+                "select" => app.nav = BarMode::Select,
+                "orbit" => app.nav = BarMode::Orbit,
+                "pan" => app.nav = BarMode::Pan,
+                "zoom" => app.nav = BarMode::Zoom,
                 "fit" => app.fit_view(),
                 "home" => app.home_view(),
                 key => {
@@ -202,32 +207,51 @@ fn style_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The display menu (SolidCraft's View menu at the bar's end): what the view shows and the
-/// symbols' size, the projection, the panels, and the mouse preset.
+/// The display menu (SolidCraft's View menu at the bar's end), drawn as the design's Display
+/// card: a switch with its count for each thing the model has (a row only once it has one), the
+/// visual style and Reset on top; then the symbols' size while there are symbols, the projection,
+/// the panels, and the mouse preset.
 fn display_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
-    crate::frame::menu_heading(ui, "Show");
-    // Checked menu rows: one text inset for the whole menu.
-    let mut first = None;
-    for (label, on) in [
-        ("Geometry", &mut app.ui.show_geometry),
-        ("Mesh", &mut app.ui.show_mesh),
-        ("Nodes", &mut app.ui.show_nodes),
-        ("Loads & BCs", &mut app.ui.show_loads),
-        ("Interactions", &mut app.ui.show_interactions),
-    ] {
-        let r = toggle_row(ui, label, on);
-        first.get_or_insert(r.rect);
+    display_head(app, ui);
+    let model = &app.session.model;
+    let (elements, nodes) = (model.elements().len(), model.nodes().len());
+    let bodies = app.session.design.as_ref().map_or(0, |d| d.bodies.len()) + app.session.surfaces.len();
+    let (loads, interactions) = (crate::browser::group_len(model, "loads"), crate::browser::group_len(model, "interactions"));
+    let mut rows = Vec::new();
+    if elements > 0 {
+        rows.push(show_row(ui, "Mesh", &count_note(elements, "element", "elements"), &mut app.ui.show_mesh).rect);
     }
-    if let Some(r) = first {
-        app.place("view_menu:show", r);
+    style_segments(app, ui);
+    crate::frame::menu_separator(ui);
+    if bodies > 0 {
+        rows.push(show_row(ui, "Geometry", &count_note(bodies, "body", "bodies"), &mut app.ui.show_geometry).rect);
     }
-    kit::scope(ui, |ui| {
-        let (lo, hi) = fieldcraft_render::glyphs::SIZE_RANGE;
-        kit::row(ui, "Symbol size", |ui| {
-            kit::slider(ui, &mut app.ui.symbol_size, lo..=hi, kit::Slider { step: Some(1.0), format: |v| format!("{v:.0} pt"), ..Default::default() })
-        })
-        .backing_on_hover_text("The size of boundary condition, load and interaction symbols on screen, at any zoom");
-    });
+    if nodes > 0 {
+        rows.push(show_row(ui, "Nodes", &count_note(nodes, "node", "nodes"), &mut app.ui.show_nodes).rect);
+    }
+    if loads > 0 {
+        rows.push(show_row(ui, "Loads & BCs", &count_note(loads, "symbol", "symbols"), &mut app.ui.show_loads).rect);
+    }
+    if interactions > 0 {
+        rows.push(show_row(ui, "Interactions", &count_note(interactions, "symbol", "symbols"), &mut app.ui.show_interactions).rect);
+    }
+    if let Some(first) = rows.first() {
+        app.place("view_menu:show", *first);
+    }
+    if loads + interactions > 0 {
+        kit::scope(ui, |ui| {
+            let (lo, hi) = fieldcraft_render::glyphs::SIZE_RANGE;
+            kit::row(ui, "Symbol size", |ui| {
+                kit::slider(
+                    ui,
+                    &mut app.ui.symbol_size,
+                    lo..=hi,
+                    kit::Slider { step: Some(1.0), format: |v| format!("{v:.0} pt"), ..Default::default() },
+                )
+            })
+            .backing_on_hover_text("The size of boundary condition, load and interaction symbols on screen, at any zoom");
+        });
+    }
     crate::frame::menu_separator(ui);
     crate::frame::menu_heading(ui, "Projection");
     for (perspective, label) in [(false, "Orthographic"), (true, "Perspective")] {
@@ -254,6 +278,55 @@ fn display_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
         preset_row(ui, app, "Preset");
         kit::checkbox(ui, "Reverse zoom", &mut app.ui.reverse_zoom).backing_on_hover_text("The wheel zooms the other way");
     });
+}
+
+/// The Display card's title and its Reset, which puts what the view shows and the visual style
+/// back to their defaults.
+fn display_head(app: &mut ModelApp, ui: &mut egui::Ui) {
+    let t = crate::theme::Tokens::get(app.ui.dark);
+    let k = solidcraft_theme::Tokens::get();
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Display").font(kit::type_face::semibold(k.font_label)).color(t.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let reset = ui.add(egui::Label::new(egui::RichText::new("Reset").size(k.font_small).color(t.accent_ink)).sense(egui::Sense::click()));
+            if reset.on_hover_cursor(egui::CursorIcon::PointingHand).backing_on_hover_text("Show everything in the default style").clicked() {
+                let d = crate::UiState::default();
+                (app.ui.show_mesh, app.ui.show_geometry, app.ui.show_nodes) = (d.show_mesh, d.show_geometry, d.show_nodes);
+                (app.ui.show_loads, app.ui.show_interactions, app.ui.style) = (d.show_loads, d.show_interactions, d.style);
+            }
+        });
+    });
+}
+
+/// "1 node", "3 nodes".
+fn count_note(n: usize, one: &str, many: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{} {many}", fieldcraft_engine::thousands(n)) }
+}
+
+/// A Display card row: the label, its count dim beside it, and a switch at the right that turns
+/// `on`.
+fn show_row(ui: &mut egui::Ui, label: &str, note: &str, on: &mut bool) -> egui::Response {
+    let k = solidcraft_theme::Tokens::get();
+    let t = crate::theme::Tokens::get(ui.visuals().dark_mode);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).size(k.font_body).color(t.text));
+        ui.label(egui::RichText::new(note).size(k.font_small).color(t.text_dim));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (rect, _) = ui.allocate_exact_size(kit::switch_size(), egui::Sense::hover());
+            kit::switch_at(ui, rect, label, on);
+        });
+    })
+    .response
+}
+
+/// The mesh's visual style as the Display card's segments (the visual style menu's choice).
+fn style_segments(app: &mut ModelApp, ui: &mut egui::Ui) {
+    let mut index = Style::ALL.iter().position(|s| *s == app.ui.style).unwrap_or(0);
+    if kit::segmented(ui, &mut index, &["Edges", "Shaded", "Wire"], kit::Segments { targets: &["edges", "shaded", "wire"], ..Default::default() })
+        && let Some(s) = Style::ALL.get(index)
+    {
+        app.ui.style = *s;
+    }
 }
 
 /// The mouse mapping's row, `label` and its presets, each with its help on hover; choosing one
@@ -515,8 +588,8 @@ pub const NAV_PRESETS: [NavPreset; 14] = [
     preset_of(
         DEFAULT_PRESET,
         "FieldCraft",
-        "Left drag does the navigation bar's mode (orbit, pan or zoom); right, middle or Shift+left drag pans",
-        &[bind(Left, NavKeys::SHIFT, Pan), bind(Right, NavKeys::NONE, Pan), bind(Middle, NavKeys::NONE, Pan)],
+        "Left drag does the navigation bar's mode (select, orbit, pan or zoom); middle drag orbits; right or Shift+middle drag pans",
+        &[bind(Middle, NavKeys::SHIFT, Pan), bind(Middle, NavKeys::NONE, Orbit), bind(Right, NavKeys::NONE, Pan)],
     ),
     NavPreset {
         trackpad: TrackpadScroll::ShiftOrbits,
@@ -902,14 +975,14 @@ pub fn chord_mode(nav: &NavSettings, preset: &NavPreset, other: NavButton) -> Op
 
 /// What a drag of `button` with `mods` held does: [`button_mode`]; else, for the left button, an
 /// orbit when only Ctrl (Cmd) is held and the drag starts off the model, nothing in box selection
-/// (the drag draws the box), and the navigation bar's mode `bar` otherwise. `None`: the drag does
-/// not move the camera.
+/// (the drag draws the box), and the navigation bar's camera mode `bar` otherwise (`None` in
+/// Select). `None`: the drag does not move the camera.
 pub fn drag_mode(
     nav: &NavSettings,
     preset: &NavPreset,
     button: NavButton,
     mods: egui::Modifiers,
-    bar: NavMode,
+    bar: Option<NavMode>,
     boxing: bool,
     on_model: bool,
 ) -> Option<NavMode> {
@@ -925,13 +998,13 @@ pub fn drag_mode(
     } else if boxing {
         None
     } else {
-        Some(bar)
+        bar
     }
 }
 
 /// Whether `key` is held in `mods` and spare for an orbit drag of `button`: the drag would still
 /// orbit with it let go, so the binding itself doesn't need it (Alt for Maya's Alt+left orbit).
-pub fn spare_key(nav: &NavSettings, preset: &NavPreset, key: OrbitKey, button: NavButton, mods: egui::Modifiers, bar: NavMode) -> bool {
+pub fn spare_key(nav: &NavSettings, preset: &NavPreset, key: OrbitKey, button: NavButton, mods: egui::Modifiers, bar: Option<NavMode>) -> bool {
     key.held(mods) && drag_mode(nav, preset, button, key.released(mods), bar, false, true) == Some(Orbit)
 }
 
@@ -956,7 +1029,7 @@ mod tests {
         let draw = |app: &mut ModelApp| (0..3).for_each(|_| frame(app, Vec::new()));
         draw(&mut app);
         let at = |app: &ModelApp, k: &str| app.layout.get(k).copied().unwrap_or_else(|| panic!("{k} not drawn"));
-        let order = ["orbit", "pan", "zoom", "fit", "home", "visual_style", "display"];
+        let order = ["select", "orbit", "pan", "zoom", "fit", "home", "visual_style", "display"];
         let slots: Vec<Rect> = order.iter().map(|k| at(&app, region(k).unwrap_or_default())).collect();
         for (pair, keys) in slots.windows(2).zip(order.windows(2)) {
             assert!(pair[0].right() <= pair[1].left(), "{keys:?}: {pair:?}");
@@ -979,6 +1052,67 @@ mod tests {
         frame(&mut app, vec![press(true)]);
         frame(&mut app, vec![press(false)]);
         assert!(app.ui.perspective, "the display menu's Perspective row");
+    }
+
+    /// The display menu is the design's Display card: a switch per thing shown with its count, the
+    /// mesh's style as segments, and Reset putting the defaults back.
+    #[test]
+    fn the_display_menu_is_the_display_card() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        app.ui.menu = Some("view".into());
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+            out.textures_delta.clear();
+            texts = crate::components::test_support::texts(&out.shapes.iter().map(|c| c.shape.clone()).collect::<Vec<_>>());
+        }
+        for want in ["Display", "Reset", "Edges", "Shaded", "Wire", "Mesh", "Geometry", "Nodes"] {
+            assert!(texts.iter().any(|t| t == want), "{want} in {texts:?}");
+        }
+        assert!(texts.iter().any(|t| t.ends_with(" elements")), "the mesh's count: {texts:?}");
+        assert_eq!((count_note(3, "body", "bodies"), count_note(1, "node", "nodes")), ("3 bodies".into(), "1 node".into()));
+    }
+
+    /// The Display card has a row only for what the model has: none on an empty model, Nodes
+    /// once there is a node, Loads & BCs and the symbol size once there is a load.
+    #[test]
+    fn the_display_card_lists_only_what_the_model_has() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        let card = |app: &mut ModelApp| {
+            app.ui.menu = Some("view".into());
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))), ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+                out.textures_delta.clear();
+                texts = crate::components::test_support::texts(&out.shapes.iter().map(|c| c.shape.clone()).collect::<Vec<_>>());
+            }
+            texts
+        };
+        // A row shows its count beside its name; the ribbon carries no counts.
+        let counted = |texts: &[String], many: &str, one: &str| texts.iter().any(|t| t.ends_with(&format!(" {many}")) || t == &format!("1 {one}"));
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let empty = card(&mut app);
+        assert!(empty.iter().any(|t| t == "Display"), "the card is drawn: {empty:?}");
+        for (many, one) in [("elements", "element"), ("bodies", "body"), ("nodes", "node"), ("symbols", "symbol")] {
+            assert!(!counted(&empty, many, one), "no {many} row: {empty:?}");
+        }
+        assert!(!empty.iter().any(|t| t == "Symbol size") && !app.layout.contains_key("view_menu:show"), "{empty:?}");
+        app.run("mesh.node.add", serde_json::json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        let nodes = card(&mut app);
+        assert!(counted(&nodes, "nodes", "node") && !counted(&nodes, "symbols", "symbol") && !nodes.iter().any(|t| t == "Symbol size"), "{nodes:?}");
+        let mut loaded = ModelApp::new(fieldcraft_engine::Session::default());
+        loaded.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        let loads = card(&mut loaded);
+        assert!(
+            loads.iter().any(|t| t == "Loads & BCs") && counted(&loads, "symbols", "symbol") && loads.iter().any(|t| t == "Symbol size"),
+            "{loads:?}"
+        );
     }
 
     /// ux1 N1: the bar sits bottom centre of the viewport the cards float over, as SolidCraft's
@@ -1023,7 +1157,7 @@ mod tests {
         let shift_alt = Modifiers { shift: true, alt: true, ..NONE };
         let alt = Modifiers::ALT;
         let cases: [(&str, &[(NavButton, Modifiers, Option<NavMode>)]); 14] = [
-            ("fieldcraft", &[(Left, SHIFT, Some(Pan)), (Right, NONE, Some(Pan)), (Middle, NONE, Some(Pan)), (Left, NONE, None)]),
+            ("fieldcraft", &[(Middle, NONE, Some(Orbit)), (Middle, SHIFT, Some(Pan)), (Right, NONE, Some(Pan)), (Left, NONE, None)]),
             ("fusion", &[(Middle, NONE, Some(Pan)), (Middle, SHIFT, Some(Orbit)), (Right, NONE, Some(Orbit)), (Left, NONE, None)]),
             ("right-drag-orbit", &[(Right, NONE, Some(Orbit)), (Right, CTRL, Some(Pan)), (Middle, NONE, Some(Pan))]),
             ("solidworks", &[(Middle, NONE, Some(Orbit)), (Middle, CTRL, Some(Pan)), (Middle, SHIFT, Some(Zoom)), (Right, NONE, Some(Orbit))]),
@@ -1064,14 +1198,17 @@ mod tests {
     fn left_drag_follows_the_bar_and_ctrl_orbits_from_empty_space() {
         let nav = NavSettings::default();
         for p in &NAV_PRESETS {
-            assert_eq!(drag_mode(&nav, p, Left, CTRL, Pan, true, false), Some(Orbit), "{}", p.id);
-            assert_eq!(drag_mode(&nav, p, Left, CTRL, Pan, false, true), Some(p.mode(Left, CTRL).unwrap_or(Pan)), "{}", p.id);
+            assert_eq!(drag_mode(&nav, p, Left, CTRL, Some(Pan), true, false), Some(Orbit), "{}", p.id);
+            assert_eq!(drag_mode(&nav, p, Left, CTRL, Some(Pan), false, true), Some(p.mode(Left, CTRL).unwrap_or(Pan)), "{}", p.id);
         }
         let fc = preset(DEFAULT_PRESET);
-        assert_eq!(drag_mode(&nav, fc, Left, NONE, Zoom, false, true), Some(Zoom));
-        assert_eq!(drag_mode(&nav, fc, Left, NONE, Orbit, true, false), None);
-        assert_eq!(drag_mode(&nav, fc, Left, SHIFT, Orbit, false, false), Some(Pan));
-        assert_eq!(drag_mode(&nav, preset("fusion"), Right, CTRL, Orbit, false, false), Some(Orbit));
+        assert_eq!(drag_mode(&nav, fc, Left, NONE, Some(Zoom), false, true), Some(Zoom));
+        assert_eq!(drag_mode(&nav, fc, Left, NONE, Some(Orbit), true, false), None);
+        assert_eq!(drag_mode(&nav, fc, Left, NONE, None, false, true), None, "Select leaves the camera");
+        assert_eq!(drag_mode(&nav, fc, Left, SHIFT, None, true, false), None, "Shift adds to the box");
+        assert_eq!(drag_mode(&nav, fc, Middle, NONE, None, true, true), Some(Orbit));
+        assert_eq!(drag_mode(&nav, fc, Middle, SHIFT, None, true, true), Some(Pan));
+        assert_eq!(drag_mode(&nav, preset("fusion"), Right, CTRL, Some(Orbit), false, false), Some(Orbit));
     }
 
     /// A button the user mapped does their choice (with its key, or nothing without it) in every
@@ -1083,19 +1220,19 @@ mod tests {
         let fusion = preset("fusion");
         nav.set_choice(NavButton::Extra1, Some(NavChoice { keys: NavKeys::NONE, mode: Some(Orbit) }));
         nav.set_choice(Middle, Some(NavChoice { keys: NavKeys::SHIFT, mode: Some(Zoom) }));
-        assert_eq!(drag_mode(&nav, fusion, NavButton::Extra1, NONE, Pan, false, false), Some(Orbit));
-        assert_eq!(drag_mode(&nav, fusion, Middle, SHIFT, Pan, false, false), Some(Zoom));
-        assert_eq!(drag_mode(&nav, fusion, Middle, NONE, Pan, false, false), None, "the key is needed");
-        assert_eq!(drag_mode(&nav, fusion, NavButton::Extra2, NONE, Pan, false, false), None, "unmapped side button");
+        assert_eq!(drag_mode(&nav, fusion, NavButton::Extra1, NONE, Some(Pan), false, false), Some(Orbit));
+        assert_eq!(drag_mode(&nav, fusion, Middle, SHIFT, Some(Pan), false, false), Some(Zoom));
+        assert_eq!(drag_mode(&nav, fusion, Middle, NONE, Some(Pan), false, false), None, "the key is needed");
+        assert_eq!(drag_mode(&nav, fusion, NavButton::Extra2, NONE, Some(Pan), false, false), None, "unmapped side button");
         assert_eq!(chord_mode(&nav, preset("nx"), Right), None);
         nav.set_choice(Middle, None);
         assert_eq!(chord_mode(&nav, preset("nx"), Right), Some(Pan));
         assert_eq!(chord_mode(&nav, fusion, Right), None);
         nav.right_drag_orbits = false;
-        assert_eq!(drag_mode(&nav, fusion, Right, NONE, Pan, false, false), None);
-        assert_eq!(drag_mode(&nav, preset(DEFAULT_PRESET), Right, NONE, Pan, false, false), Some(Pan), "a right pan stays");
+        assert_eq!(drag_mode(&nav, fusion, Right, NONE, Some(Pan), false, false), None);
+        assert_eq!(drag_mode(&nav, preset(DEFAULT_PRESET), Right, NONE, Some(Pan), false, false), Some(Pan), "a right pan stays");
         nav.set_choice(Left, Some(NavChoice { keys: NavKeys::ALT, mode: Some(Pan) }));
-        assert_eq!(drag_mode(&nav, fusion, Left, NONE, Orbit, false, true), None, "a mapped left button is the user's");
+        assert_eq!(drag_mode(&nav, fusion, Left, NONE, Some(Orbit), false, true), None, "a mapped left button is the user's");
         for text in ["shift+orbit", "pan", "ctrl+alt+zoom", "none", "shift+ctrl+alt+pan"] {
             assert_eq!(NavChoice::parse(text).map(NavChoice::text).as_deref(), Some(text));
         }
@@ -1121,11 +1258,11 @@ mod tests {
     fn an_orbit_key_the_binding_needs_does_nothing() {
         let nav = NavSettings::default();
         let alt = Modifiers::ALT;
-        assert!(!spare_key(&nav, preset("maya"), OrbitKey::Alt, Left, alt, Pan));
-        assert!(spare_key(&nav, preset("fusion"), OrbitKey::Alt, Right, alt, Pan));
-        assert!(!spare_key(&nav, preset("fusion"), OrbitKey::Ctrl, Right, alt, Pan), "not held");
-        assert!(!spare_key(&nav, preset("fusion"), OrbitKey::None, Right, alt, Pan));
-        assert!(spare_key(&nav, preset(DEFAULT_PRESET), OrbitKey::Alt, Left, alt, Orbit), "the bar's orbit");
+        assert!(!spare_key(&nav, preset("maya"), OrbitKey::Alt, Left, alt, Some(Pan)));
+        assert!(spare_key(&nav, preset("fusion"), OrbitKey::Alt, Right, alt, Some(Pan)));
+        assert!(!spare_key(&nav, preset("fusion"), OrbitKey::Ctrl, Right, alt, Some(Pan)), "not held");
+        assert!(!spare_key(&nav, preset("fusion"), OrbitKey::None, Right, alt, Some(Pan)));
+        assert!(spare_key(&nav, preset(DEFAULT_PRESET), OrbitKey::Alt, Left, alt, Some(Orbit)), "the bar's orbit");
     }
 
     /// The settings save under SolidCraft's names and values, read a file from before they existed

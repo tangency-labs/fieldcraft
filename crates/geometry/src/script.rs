@@ -21,6 +21,8 @@ pub fn script_design(script: &str) -> Result<Vec<u8>> {
     let value: serde_json::Value = serde_json::from_str(script).map_err(|e| Error::Invalid(format!("script is not JSON: {e}")))?;
     // A failing command is the recipe's error; only a panic is the kernel's.
     let doc = guard("run script", || {
+        // The engine panics at its first command lookup until its families are installed; a second call does nothing.
+        solidcraft_engine_app::install();
         let mut session = solidcraft_engine::Session::default();
         Ok(session.run_script(&value).map(|_| {
             let mut doc = (*session.doc).clone();

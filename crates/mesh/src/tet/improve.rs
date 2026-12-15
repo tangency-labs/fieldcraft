@@ -10,8 +10,11 @@
 //! and topological passes and smoothing run around it; if the worst of the tetrahedra it made
 //! or changed is not better than the worst of those it removed, everything is rolled back
 //! ([`super::complex::Journal`]). Progress is judged on the worst quality and seven thresholded
-//! means (§4.2); the schedule stops after three passes without progress, or at its pass and
-//! insertion caps (reported).
+//! means, a pass succeeding when a mean rises by [`PROGRESS`] or the worst quality rises at all
+//! (§4.2; B. M. Klingner,
+//! *Tetrahedral mesh improvement*, PhD thesis, UC Berkeley, EECS-2008-145, §4.3–4.4); the
+//! schedule stops after three passes without progress, its own end, or at [`MAX_PASSES`] and its
+//! insertion cap, which bound the work against hostile input (reported).
 //!
 //! The paper chooses the inserted vertex's cavity by an optimal graph cut (§3.4); this
 //! implementation uses the Delaunay cavity followed by the same smoothing and topological
@@ -42,9 +45,17 @@ pub struct ImproveOptions {
 
 impl Default for ImproveOptions {
     fn default() -> Self {
-        ImproveOptions { max_passes: 10, max_insertions: 50_000, good: SIN_40, target: 0.5 }
+        ImproveOptions { max_passes: MAX_PASSES, max_insertions: 50_000, good: SIN_40, target: 0.5 }
     }
 }
+
+/// The least rise of a thresholded mean that is progress (Klingner's thesis §4.3); any rise of
+/// the worst quality is progress too, as he counts it.
+pub const PROGRESS: f64 = 1e-4;
+
+/// Most passes: a bound on the work for hostile input, not a quality setting; the schedule ends
+/// by its own rule well before it on ordinary parts (a box: 14 passes).
+pub const MAX_PASSES: usize = 200;
 
 /// What the schedule did.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -96,7 +107,7 @@ fn indicators(cx: &TetComplex) -> Result<[f64; 8]> {
 }
 
 fn progressed(now: &[f64; 8], before: &[f64; 8]) -> bool {
-    now[0] > before[0] || now.iter().zip(before).skip(1).any(|(a, b)| *a >= b + 1e-4)
+    now[0] > before[0] || now.iter().zip(before).skip(1).any(|(a, b)| *a >= b + PROGRESS)
 }
 
 /// Smooth every movable vertex of a tetrahedron below `good`. Returns the moves.
@@ -462,7 +473,7 @@ pub fn improve(cx: &mut TetComplex, ctx: &Context, o: &ImproveOptions) -> Result
             break;
         }
         stats.passes += 1;
-        fieldcraft_model::progress::stage("Improvement pass", Some(o.max_passes as f64), "");
+        fieldcraft_model::progress::stage("Improvement pass", None, "");
         fieldcraft_model::progress::count(stats.passes as f64);
         fieldcraft_model::progress::check()?;
         let before = match carried.take() {

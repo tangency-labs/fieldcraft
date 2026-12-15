@@ -29,20 +29,25 @@ mod step;
 pub use datum::edit_params as datum_edit_params;
 pub use datum::preview as datum_preview;
 pub use fieldcraft_mesh::relax::{ElementChange, Moved as NodeMoved};
+pub use hex::detect as hex_detect;
 pub use mesh::analytic_surfaces;
+pub use midsurface::{proposal as midsurface_proposal, summary as midsurface_summary};
 pub use node_move::{
     Capped as NodeMoveCapped, Prepared as NodeMovePrepared, nearest_node as node_move_nearest, prepare as node_move_prepare,
     prepare_capped as node_move_prepare_capped,
 };
 pub use nodes::merge_preview as node_merge_preview;
+pub use octree::estimate as octree_estimate;
 pub use plan::untagged_faces;
 pub use relax::{Preview as RelaxPreview, preview as relax_preview, sphere as relax_sphere};
+pub use sizes::automatic_size;
 pub use solve::{FluidEstimate, fluid_estimate};
 mod external;
 mod fluid_forces;
 mod fluid_measure;
 mod fluid_region;
 mod library;
+mod midsurface;
 mod mirror;
 mod model;
 pub(crate) mod names;
@@ -70,6 +75,7 @@ pub(crate) mod stitch;
 mod supports;
 mod symmetry;
 mod tags;
+mod tet_join;
 pub(crate) mod typed_path;
 pub mod update;
 pub(crate) mod view;
@@ -132,6 +138,9 @@ pub static ALL: &[CommandSpec] = &[
     defeature::DEFEATURE,
     defeature::DEFEATURE_DELETE,
     defeature::DEFEATURE_PROPOSE,
+    midsurface::MIDSURFACE,
+    midsurface::MIDSURFACE_DELETE,
+    midsurface::MIDSURFACE_PROPOSE,
     stitch::STITCH,
     stitch::STITCH_DELETE,
     mesh::NODE_ADD,
@@ -154,6 +163,7 @@ pub static ALL: &[CommandSpec] = &[
     octree::HEX_OCTREE,
     block::BLOCK,
     hex::HEX_GENERATE,
+    hex::HEX_DETECT,
     hex::HEX_SWEEP,
     hex::HEX_MAPPED,
     hex::HEX_BLOCKS,
@@ -167,6 +177,8 @@ pub static ALL: &[CommandSpec] = &[
     seeds::SEED_FACE,
     seeds::SEED_CLEAR,
     seeds::SEED_LIST,
+    sizes::SIZE_GLOBAL,
+    sizes::SIZE_GLOBAL_CLEAR,
     sizes::SIZE_SET,
     sizes::SIZE_GROWTH,
     sizes::SIZE_CLEAR,
@@ -189,6 +201,7 @@ pub static ALL: &[CommandSpec] = &[
     define::SET_DELETE,
     instances::LIST,
     instances::SET,
+    instances::RENAME,
     define::MATERIAL_CREATE,
     define::MATERIAL_EDIT,
     define::MATERIAL_DELETE,

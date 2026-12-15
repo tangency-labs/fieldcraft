@@ -85,6 +85,174 @@ pub fn sphere(s: &mut Scene, c: Vec3, r: f64, color: Rgb) {
     }
 }
 
+/// The light outline round an overlay mark, each side, in points: it reads on the accent fill
+/// it crosses.
+const HALO: f64 = 1.5;
+/// The pieces a dashed overlay line is cut into, odd so it starts and ends on a dash.
+const DASHES: usize = 15;
+/// How far an overlay axis reaches past the part, as a fraction of the part's half diagonal.
+const AXIS_OVERSHOOT: f64 = 0.15;
+
+/// The segments `lines` drawn over everything in `color`, as wide as a selected edge, each first
+/// in a wider `halo` outline.
+fn haloed(s: &mut Scene, lines: &[(Vec3, Vec3)], color: Rgb, halo: Rgb) {
+    let width = crate::selection::EDGE_WIDTH;
+    s.on_top.extend(lines.iter().map(|&(a, b)| SceneLine { a, b, color: halo, width: width + 2.0 * HALO }));
+    s.on_top.extend(lines.iter().map(|&(a, b)| SceneLine { a, b, color, width }));
+}
+
+/// The dashes of the line from `a` to `b`: every other one of [`DASHES`] equal pieces.
+fn dashes(a: Vec3, b: Vec3) -> Vec<(Vec3, Vec3)> {
+    let at = |k: usize| a + (b - a) * (k as f64 / DASHES as f64);
+    (0..DASHES).step_by(2).map(|k| (at(k), at(k + 1))).collect()
+}
+
+/// A dashed line from `from` to `to`, drawn over everything in `color` with a `halo` outline (its
+/// arrowhead is drawn in screen space, a constant size: `viewport::hex_marks`).
+pub fn dashed_line(s: &mut Scene, from: Vec3, to: Vec3, color: Rgb, halo: Rgb) {
+    if !(from.is_finite() && to.is_finite()) || from.dist(to) == 0.0 {
+        return;
+    }
+    haloed(s, &dashes(from, to), color, halo);
+}
+
+/// A swept preview's grid line, in points: the thinnest the viewport draws, so a fine grid reads as
+/// lines over the face.
+const GRID_WIDTH: f64 = 1.0;
+/// The most outline segments a swept preview's layer lines draw: past it every k-th layer is drawn
+/// (the last always), so the lines stay a picture of the layers and not a fill.
+const MAX_LAYER_SEGMENTS: usize = 200_000;
+
+/// A swept mesh's preview drawn over everything in `color`: the section's quadrilaterals
+/// (`quads`, indices into `nodes`), then at each of the `boundaries` layer boundaries past the
+/// first, the section's outline with node `v` where `at(k, v)` puts it at boundary `k`. An
+/// extrusion carries each node along its path, a sweep moves the section along its path, a
+/// revolution turns it about its axis.
+pub fn layered_grid(s: &mut Scene, nodes: &[Vec3], quads: &[[u32; 4]], boundaries: usize, at: &dyn Fn(usize, u32) -> Option<Vec3>, color: Rgb) {
+    let mut uses: std::collections::BTreeMap<(u32, u32), u32> = std::collections::BTreeMap::new();
+    for q in quads {
+        for m in 0..4 {
+            let (a, b) = (q[m], q[(m + 1) % 4]);
+            *uses.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    let node = |v: u32| nodes.get(v as usize).copied();
+    let line = |a: Vec3, b: Vec3| SceneLine { a, b, color, width: GRID_WIDTH };
+    s.on_top.extend(uses.keys().filter_map(|&(a, b)| Some(line(node(a)?, node(b)?))));
+    let outline: Vec<(u32, u32)> = uses.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect();
+    let layers = boundaries.saturating_sub(1);
+    let stride = outline.len().saturating_mul(layers).div_ceil(MAX_LAYER_SEGMENTS).max(1);
+    for k in 1..boundaries {
+        if k % stride != 0 && k != layers {
+            continue;
+        }
+        s.on_top.extend(outline.iter().filter_map(|&(a, b)| Some(line(at(k, a)?, at(k, b)?))));
+    }
+}
+
+/// The rotation-minimising frames along `path`: per point, its unit tangent (from its
+/// neighbours, one-sided at the ends) and two unit normals, carried from the first point by the
+/// double-reflection method (W. Wang, B. Jüttler, D. Zheng, Y. Liu, "Computation of rotation
+/// minimizing frames", ACM Transactions on Graphics 27(1), 2008). A straight path keeps one
+/// frame. `None` for fewer than two points, or when two neighbours coincide (no tangent).
+pub fn path_frames(path: &[Vec3]) -> Option<Vec<[Vec3; 3]>> {
+    let n = path.len();
+    if n < 2 {
+        return None;
+    }
+    let tangent = |i: usize| (*path.get((i + 1).min(n - 1))? - *path.get(i.saturating_sub(1))?).normalized();
+    let t0 = tangent(0)?;
+    // Any normal to start from: across the axis the tangent leans least along.
+    let least = [Vec3::X, Vec3::Y, Vec3::Z].into_iter().min_by(|a, b| a.dot(t0).abs().total_cmp(&b.dot(t0).abs()))?;
+    let r0 = t0.cross(least).normalized()?;
+    let mut frames = vec![[t0, r0, t0.cross(r0)]];
+    for i in 1..n {
+        let [t, r, _] = *frames.last()?;
+        let t1 = tangent(i)?;
+        let reflect = |x: Vec3, v: Vec3| {
+            let c = v.dot(v);
+            if c > 0.0 { x - v * (2.0 * v.dot(x) / c) } else { x }
+        };
+        // The first reflection maps point i−1 onto point i, the second the reflected tangent onto t1.
+        let v1 = *path.get(i)? - *path.get(i - 1)?;
+        let (r_l, t_l) = (reflect(r, v1), reflect(t, v1));
+        let r1 = reflect(r_l, t1 - t_l).normalized()?;
+        frames.push([t1, r1, t1.cross(r1)]);
+    }
+    Some(frames)
+}
+
+/// `p`, placed in the frame of `path`'s first point, carried to the frame of point `k`
+/// ([`path_frames`]).
+pub fn along_path(p: Vec3, path: &[Vec3], frames: &[[Vec3; 3]], k: usize) -> Option<Vec3> {
+    let (start, [t0, r0, s0]) = (*path.first()?, *frames.first()?);
+    let (end, [t, r, s]) = (*path.get(k)?, *frames.get(k)?);
+    let d = p - start;
+    Some(end + t * d.dot(t0) + r * d.dot(r0) + s * d.dot(s0))
+}
+
+/// `p` turned by `angle` radians about the axis through `point` along unit `direction`
+/// (Rodrigues' rotation formula).
+pub fn turned(p: Vec3, point: Vec3, direction: Vec3, angle: f64) -> Vec3 {
+    let r = p - point;
+    let (sin, cos) = angle.sin_cos();
+    point + r * cos + direction.cross(r) * sin + direction * (direction.dot(r) * (1.0 - cos))
+}
+
+/// A layered extrusion's layers drawn over everything in `color`: at each layer parameter of
+/// `fractions` (0 to 1 along `along` from `start`), the body's actual cross-section there, cut
+/// from its tessellation (`positions`, `triangles`), so a layer past a level of a stepped part
+/// shows the section it meshes, never the source's outline in the air.
+pub fn layer_sections(s: &mut Scene, positions: &[[f64; 3]], triangles: &[[u32; 3]], start: Vec3, along: Vec3, fractions: &[f64], color: Rgb) {
+    let Some(normal) = along.normalized() else { return };
+    let mut first = Vec::new();
+    let Some((&t0, rest)) = fractions.split_first() else { return };
+    section(&mut first, positions, triangles, start + along * t0, normal, color);
+    let stride = first.len().saturating_mul(fractions.len()).div_ceil(MAX_LAYER_SEGMENTS).max(1);
+    s.on_top.extend(first);
+    let last = rest.len();
+    for (k, &t) in rest.iter().enumerate() {
+        if (k + 1) % stride == 0 || k + 1 == last {
+            section(&mut s.on_top, positions, triangles, start + along * t, normal, color);
+        }
+    }
+}
+
+/// The segments where the plane through `point` with unit `normal` cuts the triangles: per
+/// triangle, between the points where its edges cross the plane. A vertex on the plane counts as
+/// on its positive side, so an edge lying in the plane is drawn once and a face in it not at all.
+fn section(out: &mut Vec<SceneLine>, positions: &[[f64; 3]], triangles: &[[u32; 3]], point: Vec3, normal: Vec3, color: Rgb) {
+    for t in triangles {
+        let corner = |i: u32| positions.get(i as usize).map(|p| Vec3::from(*p));
+        let (Some(a), Some(b), Some(c)) = (corner(t[0]), corner(t[1]), corner(t[2])) else { continue };
+        let p = [a, b, c];
+        let d = p.map(|q| (q - point).dot(normal));
+        let cut: Vec<Vec3> = [(0, 1), (1, 2), (2, 0)]
+            .into_iter()
+            .filter(|&(i, j)| (d[i] >= 0.0) != (d[j] >= 0.0))
+            .map(|(i, j)| p[i] + (p[j] - p[i]) * (d[i] / (d[i] - d[j])))
+            .collect();
+        // A triangle that only touches the plane at a corner crosses it nowhere.
+        if let [a, b] = cut[..]
+            && a.dist(b) > 0.0
+        {
+            out.push(SceneLine { a, b, color, width: GRID_WIDTH });
+        }
+    }
+}
+
+/// The line through `point` along `dir` across `bounds` and a little past them (an axis through
+/// the part), dashed, drawn over everything in `color` with a `halo` outline; returns its ends.
+pub fn axis_line(s: &mut Scene, point: Vec3, dir: Vec3, bounds: &Aabb3, color: Rgb, halo: Rgb) -> Option<(Vec3, Vec3)> {
+    let d = dir.normalized().filter(|_| point.is_finite() && !bounds.is_empty())?;
+    // The point of the line nearest the part's centre, and past the part's half diagonal each way.
+    let middle = point + d * (bounds.center() - point).dot(d);
+    let reach = 0.5 * bounds.diagonal() * (1.0 + AXIS_OVERSHOOT);
+    let (a, b) = (middle - d * reach, middle + d * reach);
+    haloed(s, &dashes(a, b), color, halo);
+    Some((a, b))
+}
+
 /// The scene for `display` drawn in `style` in the theme's colours: the engine's builder, which
 /// the headless pictures use too.
 pub fn build(display: &DisplayMesh, style: Style, show: Show, t: &Tokens) -> Scene {
@@ -250,6 +418,41 @@ mod tests {
     use fieldcraft_model::{ElementKind, Model};
 
     use super::*;
+
+    /// A stepped block's layers are its sections: past the step the outline is the low part's,
+    /// and a plane through a face draws that face's rim once, not the face.
+    #[test]
+    fn layer_sections_cut_the_body_where_each_layer_is() {
+        // A box x 0–2, y 0–1, z 0–1 and a step x 0–1, y 0–1, z 1–2, as two closed boxes.
+        let mut positions = Vec::new();
+        let mut triangles = Vec::new();
+        for (lo, hi) in [([0.0, 0.0, 0.0], [2.0, 1.0, 1.0]), ([0.0, 0.0, 1.0], [1.0, 1.0, 2.0])] {
+            let base = positions.len() as u32;
+            for k in 0..8 {
+                positions.push([
+                    if k & 1 == 0 { lo[0] } else { hi[0] },
+                    if k & 2 == 0 { lo[1] } else { hi[1] },
+                    if k & 4 == 0 { lo[2] } else { hi[2] },
+                ]);
+            }
+            for q in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] {
+                triangles.push([base + q[0], base + q[1], base + q[2]]);
+                triangles.push([base + q[0], base + q[2], base + q[3]]);
+            }
+        }
+        let red = Rgb(255, 0, 0);
+        let cut = |x: f64| {
+            let mut s = Scene::default();
+            layer_sections(&mut s, &positions, &triangles, Vec3::from([0.0, 0.5, 0.5]), Vec3::from([2.0, 0.0, 0.0]), &[x / 2.0], red);
+            s.on_top
+        };
+        let high = cut(0.5);
+        assert!(high.iter().all(|l| l.a.x == 0.5 && l.b.x == 0.5), "on the plane");
+        assert!(high.iter().any(|l| l.a.z > 1.0), "before the step, the section is the whole height");
+        let low = cut(1.5);
+        assert!(!low.is_empty() && low.iter().all(|l| l.a.z <= 1.0 && l.b.z <= 1.0), "past it, the low part only: {low:?}");
+        assert_eq!(cut(2.0).len(), 4, "the end face's rim, once per side");
+    }
 
     #[test]
     fn the_seed_overlay_is_not_drawn_during_a_solve() {
@@ -437,5 +640,33 @@ mod tests {
         let mut empty = Scene::default();
         sizes(&mut empty, &Model::default(), &[], &DisplayMesh::default(), &units, &Tokens::dark());
         assert!(empty.lines.is_empty() && empty.labels.is_empty());
+    }
+
+    /// A section carried round a quarter bend ends square to the path: in the plane across the
+    /// end tangent, at the distances it started at; a straight path only moves it.
+    #[test]
+    fn a_section_turns_with_a_bent_path() {
+        let steps = 32;
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let path: Vec<Vec3> = (0..=steps)
+            .map(|i| {
+                let a = quarter * i as f64 / steps as f64;
+                Vec3::new(10.0 * a.cos(), 10.0 * a.sin(), 0.0)
+            })
+            .collect();
+        let frames = path_frames(&path).unwrap();
+        // Each end's tangent is taken from one chord, off the bend's by half a step's angle: the
+        // start's tilts the section, the end's the plane it is measured across.
+        let off = (quarter / steps as f64 / 2.0).sin();
+        for p in [Vec3::new(11.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 1.0), Vec3::new(9.0, 0.0, -1.0)] {
+            let q = along_path(p, &path, &frames, steps).unwrap();
+            let (from, to) = (p - path[0], q - path[steps]);
+            assert!((to.len() - from.len()).abs() < 1e-9, "{q:?}");
+            assert!(to.dot(Vec3::new(-1.0, 0.0, 0.0)).abs() <= 2.0 * off * from.len(), "{q:?} leans out of the end section");
+        }
+        let straight = [Vec3::ZERO, Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, 10.0)];
+        let frames = path_frames(&straight).unwrap();
+        let q = along_path(Vec3::new(1.0, 2.0, 0.0), &straight, &frames, 2).unwrap();
+        assert!(q.dist(Vec3::new(1.0, 2.0, 10.0)) < 1e-12, "{q:?}");
     }
 }

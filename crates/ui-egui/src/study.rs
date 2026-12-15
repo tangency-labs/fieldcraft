@@ -1,0 +1,581 @@
+//! The Study card (top right, [`WIDTH`] wide, as tall as what it shows; it folds to its header):
+//! the results while there are any, what the commands did, what the model still needs and the
+//! journal, as the design's Study tabs. Results holds the results controls and the action that
+//! clears them; Activity shows the last command run as an event card with the next stage's action
+//! and the ones before it as command rows under it; Checks shows the setup's stages and the model
+//! check's findings as check rows; History lists the journal, and a click rolls the model to a
+//! command. Its foot, the ask box, opens the command search.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use fieldcraft_engine::progress::{Stage, Status};
+use fieldcraft_model::{Diagnostic, Severity};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use solidcraft_ui_kit::{self as kit, BackingTooltipExt as _};
+use web_time::Instant;
+
+use crate::ModelApp;
+use crate::components::{self, FeedAction, FeedEvent, Tone};
+use crate::theme::Tokens;
+
+/// The card's width (the design's compact Study card).
+pub const WIDTH: f32 = 260.0;
+/// Most commands the feed keeps (the oldest drop first).
+pub const MAX_FEED: usize = 64;
+/// Command rows shown under the latest event (older ones stay in the feed, not on screen).
+const SHOWN_ROWS: usize = 12;
+/// Check rows shown from the model check before "… n more".
+const SHOWN_CHECKS: usize = 40;
+
+/// One command that finished: its id, label, the line it left and its tone (a failure is an
+/// error; a result that needs a look, a warning).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub command: String,
+    pub label: String,
+    pub line: String,
+    pub tone: Tone,
+    pub follow: Follow,
+    pub at: Instant,
+    /// Its number in the feed, from 1 ([`Feed::push`] gives it).
+    pub id: u64,
+}
+
+/// What the event card offers after a command: nothing after a query or a failure, the next
+/// stage (Remesh while the mesh is out of date) after a change, Merge Nodes after a duplicate
+/// check found coincident nodes and no cracks, Remesh after one found cracks (touching parts
+/// meshed apart: merging their nodes cannot join faces that do not match), and the tool a thing
+/// just made is for ([`MADE_FOR`]): the quad surface mesh after a midsurface, Partition after a
+/// datum plane. A datum axis or point is an input to other datums: nothing follows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    Nothing,
+    Stage,
+    MergeNodes,
+    Remesh,
+    /// The catalogue entry of the tool the command's result is made for.
+    Tool(&'static str),
+}
+
+impl Follow {
+    /// What follows `command`'s reply `v`, `changed` when it changed the model.
+    pub fn after(command: &str, v: &Value, changed: bool) -> Follow {
+        let found = |key: &str| v.pointer(&format!("/counts/{key}")).and_then(Value::as_u64).is_some_and(|n| n > 0);
+        if command == MERGE_CHECK && found("cracks") {
+            Follow::Remesh
+        } else if command == MERGE_CHECK && found("coincident") {
+            Follow::MergeNodes
+        } else if let Some((_, tool)) = MADE_FOR.iter().find(|(made, _)| changed && *made == command) {
+            Follow::Tool(tool)
+        } else if changed && DATUM_INPUTS.contains(&command) {
+            Follow::Nothing
+        } else if changed {
+            Follow::Stage
+        } else {
+            Follow::Nothing
+        }
+    }
+}
+
+/// The check whose findings Merge Nodes joins, and Merge Nodes.
+const MERGE_CHECK: &str = "mesh.check.duplicates";
+const MERGE: &str = "mesh.node.merge";
+/// A midsurface, and the surface mesh its surfaces are made for: the catalogue's quad entry.
+const MIDSURFACE: &str = "geometry.midsurface";
+const QUAD_SURFACE: &str = "mesh.shell.quad";
+/// What a command makes, and the tool (a catalogue entry) it is made for.
+const MADE_FOR: [(&str, &str); 2] = [(MIDSURFACE, QUAD_SURFACE), ("geometry.datum", "geometry.partition")];
+/// The datums made to build other datums from.
+const DATUM_INPUTS: [&str; 2] = ["geometry.datum.axis", "geometry.datum.point"];
+
+/// The event card's action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// Start a command (its form, when it has parameters), named by `label`.
+    Start { command: &'static str, label: &'static str },
+    /// Run the last mesher again as it ran.
+    Remesh,
+}
+
+impl Next {
+    fn label(self) -> String {
+        match self {
+            Next::Start { label, .. } => format!("Next: {label} →"),
+            Next::Remesh => "Next: Remesh →".to_string(),
+        }
+    }
+}
+
+/// The latest command's next action ([`Follow`]).
+fn next(app: &mut ModelApp) -> Option<Next> {
+    let follow = app.feed.newest().next()?.follow;
+    match follow {
+        Follow::Nothing => None,
+        Follow::MergeNodes => Some(Next::Start { command: MERGE, label: crate::command_label(MERGE) }),
+        Follow::Remesh => app.session.last_mesher().is_some().then_some(Next::Remesh),
+        Follow::Tool(tool) => fieldcraft_engine::catalogue::find(tool).map(|c| Next::Start { command: c.id, label: c.label }),
+        Follow::Stage => {
+            let stages = app.setup_stages();
+            let outdated = stages.iter().any(|s| s.stage == Stage::Mesh && s.status == Status::Outdated);
+            if outdated && app.session.last_mesher().is_some() {
+                return Some(Next::Remesh);
+            }
+            stages.iter().find(|s| s.status == Status::Next).map(|s| Next::Start { command: s.command, label: s.label })
+        }
+    }
+}
+
+/// The commands run, oldest first, at most [`MAX_FEED`], and when the Activity card last drew
+/// the newest.
+#[derive(Clone, Debug, Default)]
+pub struct Feed {
+    entries: VecDeque<Entry>,
+    pushed: u64,
+    card_pass: Option<u64>,
+}
+
+impl Feed {
+    /// Keep `entry` as the newest, numbered after the one before; its number.
+    pub fn push(&mut self, mut entry: Entry) -> u64 {
+        self.pushed += 1;
+        entry.id = self.pushed;
+        if self.entries.len() >= MAX_FEED {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(entry);
+        self.pushed
+    }
+
+    /// The Activity tab drew in UI pass `pass`: its card shows the newest entry.
+    pub fn card_drawn(&mut self, pass: u64) {
+        self.card_pass = Some(pass);
+    }
+
+    /// Whether the Activity card shows entry `id` in UI pass `pass`: it is the newest, and the
+    /// card drew in this pass or the one before (the view, and its toast, draw before the cards).
+    pub fn card_shows(&self, id: u64, pass: u64) -> bool {
+        self.entries.back().is_some_and(|e| e.id == id) && self.card_pass.is_some_and(|p| pass.saturating_sub(p) <= 1)
+    }
+
+    /// Newest first.
+    pub fn newest(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().rev()
+    }
+}
+
+/// The panel's tabs, in the order they show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tab {
+    /// Shown only while there is a result to show ([`crate::results::panel_active`]).
+    Results,
+    #[default]
+    Activity,
+    Checks,
+    History,
+}
+
+impl Tab {
+    const ALL: [Tab; 4] = [Tab::Results, Tab::Activity, Tab::Checks, Tab::History];
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Results => "Results",
+            Tab::Activity => "Activity",
+            Tab::Checks => "Checks",
+            Tab::History => "History",
+        }
+    }
+
+    fn target(self) -> &'static str {
+        match self {
+            Tab::Results => "study:results",
+            Tab::Activity => "study:activity",
+            Tab::Checks => "study:checks",
+            Tab::History => "study:history",
+        }
+    }
+}
+
+/// The tabs shown now: Results first while there is a result, then the others.
+pub fn tabs(app: &ModelApp) -> Vec<Tab> {
+    let results = crate::results::panel_active(app);
+    Tab::ALL.into_iter().filter(|t| *t != Tab::Results || results).collect()
+}
+
+/// The tab shown: the chosen one, or Activity while the chosen one is hidden.
+pub fn shown_tab(app: &ModelApp) -> Tab {
+    if tabs(app).contains(&app.ui.study_tab) { app.ui.study_tab } else { Tab::Activity }
+}
+
+/// Clear what the Results tab shows: the solver's plot, or an imported result's view.
+pub(crate) fn clear_results(app: &mut ModelApp) {
+    let (command, params) =
+        if app.plot().is_some() { ("results.clear", serde_json::json!({})) } else { ("results.external.view", serde_json::json!({"show": false})) };
+    // An error shows in the status bar.
+    let _ = app.run(command, params);
+}
+
+/// The model check's findings for the model's current revision (one check per change).
+fn diagnostics(app: &mut ModelApp) -> Arc<Vec<Diagnostic>> {
+    let revision = app.session.revision();
+    if app.study_checks.0 != Some(revision) {
+        app.study_checks = (Some(revision), Arc::new(app.session.model.check()));
+    }
+    Arc::clone(&app.study_checks.1)
+}
+
+/// The narrowest the header's title slot gets: the panel's name alone.
+pub const HEADER_MIN_WIDTH: f32 = 80.0;
+
+/// The panel header's `ContentSlot::Title`: the panel's name on the left and its tabs at the
+/// right, as one strip of tight segments so all of them read in full on the compact card. The
+/// name gives way when the header has no room for it beside the tabs.
+pub(crate) fn header_title(app: &mut ModelApp, ui: &mut egui::Ui) {
+    let k = solidcraft_theme::Tokens::get();
+    let t = Tokens::get(app.ui.dark);
+    let rect = ui.max_rect();
+    if !rect.is_positive() {
+        return;
+    }
+    let shown = tabs(app);
+    let current = shown_tab(app);
+    let font = egui::FontId::proportional(k.font_small);
+    let labels: Vec<std::sync::Arc<egui::Galley>> =
+        shown.iter().map(|s| ui.painter().layout_no_wrap(s.label().to_owned(), font.clone(), t.text)).collect();
+    let pad = k.space_4;
+    let strip_width: f32 = labels.iter().map(|g| g.size().x + 2.0 * pad).sum();
+    let height = k.control_height - k.space_4;
+    let title = ui.painter().layout_no_wrap(solidcraft_ui_text::tr("panel.study").into(), kit::type_face::semibold(k.font_heading), k.form_ink);
+    if title.size().x + k.space_8 + strip_width <= rect.width() {
+        ui.painter().galley(egui::pos2(rect.left(), rect.center().y - title.size().y / 2.0), title, k.form_ink);
+    }
+    let strip = egui::Rect::from_min_size(egui::pos2(rect.right() - strip_width, rect.center().y - height / 2.0), egui::vec2(strip_width, height));
+    ui.painter().rect_filled(strip, k.control_radius, k.control_fill);
+    let mut x = strip.left();
+    for (tab, galley) in shown.iter().zip(labels) {
+        let cell = egui::Rect::from_min_size(egui::pos2(x, strip.top()), egui::vec2(galley.size().x + 2.0 * pad, height));
+        x = cell.right();
+        let response = ui.interact(cell, egui::Id::unique(("fc_study_tab", tab.target())), egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, *tab == current, tab.label()));
+        solidcraft_ui_registry::publish_target(tab.target(), cell);
+        let selected = *tab == current;
+        if selected {
+            ui.painter().rect_filled(cell.shrink(1.0), k.control_radius, t.accent_soft);
+        } else if response.hovered() {
+            ui.painter().rect_filled(cell.shrink(1.0), k.control_radius, t.hover);
+        }
+        let ink = if selected { t.accent_ink } else { t.text };
+        ui.painter().galley_with_override_text_color(egui::pos2(cell.left() + pad, cell.center().y - galley.size().y / 2.0), galley, ink);
+        if response.clicked() {
+            app.ui.study_tab = *tab;
+        }
+    }
+}
+
+/// The panel's body: the shown tab's contents and the command field at the foot (the tabs are in
+/// the header, [`header_title`]). Returns the height they need, which the card follows.
+pub fn body(app: &mut ModelApp, ui: &mut egui::Ui) -> f32 {
+    let k = solidcraft_theme::Tokens::get();
+    let t = Tokens::get(app.ui.dark);
+    let margin = crate::context::panel_body_margin(&k);
+    let tab = shown_tab(app);
+    let foot = k.control_height + f32::from(margin.top) + f32::from(margin.bottom);
+    let room = egui::vec2(ui.available_width(), (ui.available_height() - foot).max(0.0));
+    let shown = ui
+        .allocate_ui_with_layout(room, egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_size(room);
+            if tab == Tab::Results {
+                results(app, ui, &t, margin)
+            } else {
+                let scroll = egui::ScrollArea::vertical().id_salt(("fc_study", tab.target())).auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = k.space_8;
+                        match tab {
+                            Tab::Activity | Tab::Results => activity(app, ui),
+                            Tab::Checks => checks(app, ui),
+                            Tab::History => history(app, ui),
+                        }
+                    });
+                });
+                scroll.content_size.y
+            }
+        })
+        .inner;
+    egui::Frame::NONE.inner_margin(margin).show(ui, |ui| ask_field(app, ui, &t));
+    shown + foot
+}
+
+/// The foot's field: "Ask, or type a command…" with the search's shortcut; a click opens the
+/// command search, from the next frame (as the ribbon's search field opens it).
+fn ask_field(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
+    let k = solidcraft_theme::Tokens::get();
+    let (rect, ask) = ui.allocate_exact_size(egui::vec2(ui.available_width(), k.control_height), egui::Sense::click());
+    let key = crate::appbar::shortcut("K");
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let border = if ask.hovered() { t.accent } else { t.border };
+        p.rect(rect, egui::CornerRadius::same(k.control_radius), t.field, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
+        let font = egui::FontId::proportional(k.font_small);
+        p.text(rect.left_center() + egui::vec2(k.space_8, 0.0), egui::Align2::LEFT_CENTER, ASK, font.clone(), t.text_dim);
+        p.text(rect.right_center() - egui::vec2(k.space_8, 0.0), egui::Align2::RIGHT_CENTER, &key, font, t.text_dim);
+    }
+    ask.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, ASK));
+    app.place("study:ask", rect);
+    if ask.on_hover_cursor(egui::CursorIcon::Text).backing_on_hover_text(format!("Search commands ({key})")).clicked() {
+        app.search_opening = true;
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The foot field's placeholder.
+const ASK: &str = "Ask, or type a command…";
+
+/// The results controls, under the action that clears them; returns the height they need, which
+/// the card sizes to (the controls fill the card's room and scroll in it).
+fn results(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, margin: egui::Margin) -> f32 {
+    let clear = egui::Frame::NONE.inner_margin(egui::Margin { bottom: 0, ..margin }).show(ui, |ui| {
+        let clear = kit::button(ui, "Clear results", kit::Button::Normal);
+        app.place("study:clear_results", clear.rect);
+        if clear.clicked() {
+            clear_results(app);
+        }
+    });
+    clear.response.rect.height() + ui.spacing().item_spacing.y + crate::results_panel::body(app, ui, t)
+}
+
+/// The latest command as an event with what follows it ([`next`]), then the ones before it.
+fn activity(app: &mut ModelApp, ui: &mut egui::Ui) {
+    // Noted before the feed is read: the newest entry, however new, is what the card shows.
+    app.feed.card_drawn(ui.ctx().cumulative_pass_nr());
+    let next = next(app);
+    let Some(latest) = app.feed.newest().next() else {
+        let t = Tokens::get(app.ui.dark);
+        ui.label(egui::RichText::new("Nothing run yet: what each command does shows here.").color(t.text_dim));
+        return;
+    };
+    let next_label = next.map(Next::label);
+    let actions: Vec<FeedAction> = next_label.iter().map(|label| FeedAction { label, primary: true }).collect();
+    let event = FeedEvent {
+        tone: latest.tone,
+        title: &latest.label,
+        time: &crate::files::ago(latest.at.elapsed().as_secs()),
+        detail: &latest.line,
+        actions: &actions,
+    };
+    let clicked = components::feed_event(ui, &event);
+    let event_rect = ui.min_rect();
+    for e in app.feed.newest().skip(1).take(SHOWN_ROWS) {
+        components::command_row(ui, e.tone, &e.label, &crate::files::ago(e.at.elapsed().as_secs()));
+    }
+    app.place("study:event", event_rect);
+    let started = match (clicked, next) {
+        (Some(0), Some(Next::Start { command, .. })) => app.start(command),
+        (Some(0), Some(Next::Remesh)) => app.remesh(),
+        _ => Ok(()),
+    };
+    if let Err(e) = started {
+        app.set_status(e, true);
+    }
+}
+
+/// The setup's stages, then the model check's findings, as check rows.
+fn checks(app: &mut ModelApp, ui: &mut egui::Ui) {
+    let stages = app.setup_stages();
+    for s in stages.iter().filter(|s| s.status != Status::Optional) {
+        let (tone, word) = match s.status {
+            Status::Done => (Tone::Ok, "done"),
+            Status::Outdated => (Tone::Warning, "out of date"),
+            Status::Blocked => (Tone::Error, "blocked"),
+            Status::Next => (Tone::Warning, "next"),
+            Status::Todo | Status::Optional => (Tone::Warning, "to do"),
+        };
+        let row = components::check_row(ui, tone, s.label, word);
+        if let Some(detail) = &s.detail {
+            row.on_hover_text(detail);
+        }
+    }
+    let found = diagnostics(app);
+    for d in found.iter().take(SHOWN_CHECKS) {
+        let tone = match d.severity {
+            Severity::Error => Tone::Error,
+            Severity::Warning => Tone::Warning,
+        };
+        components::check_row(ui, tone, &d.message, &d.subject);
+    }
+    if found.len() > SHOWN_CHECKS {
+        let t = Tokens::get(app.ui.dark);
+        ui.label(egui::RichText::new(format!("… {} more", found.len() - SHOWN_CHECKS)).color(t.text_dim));
+    }
+}
+
+/// The journal as the dock's History lane holds it, one row per run of a command, the undone ones
+/// greyed; a click rolls the model to just after the row's commands.
+fn history(app: &mut ModelApp, ui: &mut egui::Ui) {
+    let (items, done) = crate::timeline::cached_items(app);
+    if items.is_empty() {
+        let t = Tokens::get(app.ui.dark);
+        ui.label(egui::RichText::new("Nothing run yet: each command joins the history.").color(t.text_dim));
+        return;
+    }
+    let mut roll = None;
+    for (i, item) in items.iter().enumerate() {
+        let count = if item.count() > 1 { format!("× {}", item.count()) } else { String::new() };
+        let handle = format!("study:history:{i}");
+        let row = kit::Row {
+            icon: crate::timeline::icon(item),
+            label: crate::command_label(&item.command),
+            handle: Some(&handle),
+            dim: item.start >= done,
+            count: &count,
+            ..Default::default()
+        };
+        // The kit publishes the row as `row:study:history:<i>`.
+        if kit::tree_row(ui, ui.make_persistent_id(("fc_study_history", i)), &row).clicked {
+            roll = Some(item.end);
+        }
+    }
+    if let Some(target) = roll {
+        app.roll_to(target);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::test_support::{click, frame, texts};
+    use serde_json::json;
+
+    /// The feed keeps the newest [`MAX_FEED`] commands, newest first.
+    #[test]
+    fn the_feed_keeps_the_newest_commands() {
+        let mut feed = Feed::default();
+        let at = Instant::now();
+        for i in 0..MAX_FEED + 3 {
+            feed.push(Entry {
+                command: format!("c{i}"),
+                label: String::new(),
+                line: String::new(),
+                tone: Tone::Ok,
+                follow: Follow::Nothing,
+                at,
+                id: 0,
+            });
+        }
+        assert_eq!(feed.newest().count(), MAX_FEED);
+        assert_eq!(feed.newest().next().map(|e| e.command.as_str()), Some(format!("c{}", MAX_FEED + 2).as_str()));
+    }
+
+    /// A command run lands in the feed with the line it left, and the Study panel shows it as an
+    /// event with the next stage's action; Checks lists the stages.
+    #[test]
+    fn the_panel_shows_the_last_command_and_the_checks() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        app.run("model.check", json!({})).unwrap();
+        let last = app.feed.newest().next().cloned().unwrap();
+        assert_eq!(last.command, "model.check");
+        assert_ne!(last.tone, Tone::Error);
+        assert!(!last.line.is_empty());
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        let mut texts_seen = Vec::new();
+        for tab in [Tab::Activity, Tab::Checks] {
+            app.ui.study_tab = tab;
+            for _ in 0..3 {
+                let shapes = frame(&ctx, 320.0, vec![], |ui| {
+                    body(&mut app, ui);
+                });
+                texts_seen = texts(&shapes);
+            }
+            match tab {
+                Tab::Activity => assert!(texts_seen.contains(&last.label), "{texts_seen:?}"),
+                _ => assert!(texts_seen.iter().any(|t| t == "Mesh") && texts_seen.iter().any(|t| t == "done"), "{texts_seen:?}"),
+            }
+        }
+    }
+
+    /// Next follows what happened: Remesh after a size change with a mesh present, which runs the
+    /// last mesher again; nothing after a query or a failure; Merge Nodes after duplicates are found.
+    #[test]
+    fn next_follows_what_happened() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        app.run("mesh.size.set", json!({"name": "Fine", "size": 2.5, "bodies": ["Beam"]})).unwrap();
+        assert_eq!(next(&mut app), Some(Next::Remesh));
+        let before = app.session.model.elements().len();
+        app.remesh().unwrap();
+        app.wait_loaded();
+        assert!(app.session.mesh_outdated().is_none() && app.session.model.elements().len() > before, "the remesh honours the finer size");
+        assert_ne!(next(&mut app), Some(Next::Remesh));
+        app.run("mesh.quality", json!({})).unwrap();
+        assert_eq!(next(&mut app), None, "no Next after a query");
+        assert!(app.run("mesh.node.add", json!({"label": 0, "xyz": [0, 0, 0]})).is_err());
+        assert_eq!(next(&mut app), None, "no Next after a failure");
+        let found = json!({"counts": {"coincident": 2, "cracks": 0, "duplicate_elements": 0, "free_edges": 0}});
+        assert_eq!(Follow::after(MERGE_CHECK, &found, false), Follow::MergeNodes);
+        let clean = json!({"counts": {"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0}});
+        assert_eq!(Follow::after(MERGE_CHECK, &clean, false), Follow::Nothing);
+        let cracked = json!({"counts": {"coincident": 20, "cracks": 36, "duplicate_elements": 0, "free_edges": 0}});
+        assert_eq!(Follow::after(MERGE_CHECK, &cracked, false), Follow::Remesh, "cracks are remeshed, not merged");
+        assert_eq!(Follow::after(MIDSURFACE, &json!({}), true), Follow::Tool(QUAD_SURFACE));
+        assert!(fieldcraft_engine::catalogue::find(QUAD_SURFACE).is_some_and(|c| c.command() == Some("mesh.shell")));
+        // A datum plane is made to partition by; an axis or a point to make other datums.
+        app.run("geometry.datum", json!({"name": "Mid", "by": {"type": "offset", "plane": "yz", "offset": 15}})).unwrap();
+        assert_eq!(next(&mut app), Some(Next::Start { command: "geometry.partition", label: "Partition" }));
+        app.run("geometry.datum.point", json!({"name": "P", "by": {"type": "coordinates", "point": [0, 0, 0]}})).unwrap();
+        assert_eq!(next(&mut app), None);
+        for (made, tool) in MADE_FOR {
+            assert!(fieldcraft_engine::catalogue::find(tool).is_some(), "{made} → {tool}");
+        }
+    }
+
+    /// The header holds the panel's name and its tabs; the foot is the ask field with the search's shortcut.
+    #[test]
+    fn the_header_holds_the_tabs_and_the_foot_asks() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        let header = texts(&frame(&ctx, 320.0, vec![], |ui| header_title(&mut app, ui)));
+        for want in ["Study", "Activity", "Checks", "History"] {
+            assert!(header.iter().any(|t| t == want), "{want} in {header:?}");
+        }
+        let body_texts = texts(&frame(&ctx, 320.0, vec![], |ui| {
+            body(&mut app, ui);
+        }));
+        assert!(!body_texts.iter().any(|t| t == "Checks"), "no tabs in the body: {body_texts:?}");
+        assert!(body_texts.iter().any(|t| t == ASK) && body_texts.contains(&crate::appbar::shortcut("K")), "{body_texts:?}");
+        let ask = app.layout.get("study:ask").copied().expect("the ask field is placed");
+        frame(&ctx, 320.0, click(ask.center()), |ui| {
+            body(&mut app, ui);
+        });
+        assert!(app.search_opening, "a click opens the command search");
+    }
+
+    /// In History, a click on an earlier command rolls the journal to just after it, as a dock chip click does.
+    #[test]
+    fn history_tab_rolls() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        app.run("model.reference_point.create", json!({"name": "RP1", "xyz": [0, 0, 1]})).unwrap();
+        app.ui.study_tab = Tab::History;
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        for _ in 0..2 {
+            frame(&ctx, 320.0, vec![], |ui| {
+                body(&mut app, ui);
+            });
+        }
+        let (done, depth) = (app.session.journal.len(), app.session.undo_depth());
+        assert_eq!(done, 2);
+        let first = solidcraft_ui_registry::handle_at("row:study:history:0").expect("the first command's row");
+        frame(&ctx, 320.0, click(first), |ui| {
+            body(&mut app, ui);
+        });
+        assert_eq!(app.session.journal.len(), 1, "the click rolls to just after the first command");
+        assert_ne!(app.session.undo_depth(), depth);
+    }
+}

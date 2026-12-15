@@ -33,7 +33,7 @@ pub const MERGE: CommandSpec = CommandSpec {
 pub const DUPLICATES: CommandSpec = CommandSpec {
     id: "mesh.check.duplicates",
     label: "Check Duplicates",
-    params: r#"{"tolerance"?: length (default a millionth of the mesh's bounding-box diagonal)} — checks the mesh for what was not merged or does not join, changing nothing: `coincident` nodes within the distance of another ([node, other, distance]), `duplicate_elements` (groups on the same nodes), `free_faces` (faces of solid elements no other element shares: the skin), `cracks` (free faces lying on another free face: parts that touch without sharing nodes) and `free_edges` (edges of the skin and of 2D elements on one facet only: open borders). Lists hold the first 1000; `counts` has the totals"#,
+    params: r#"{"tolerance"?: length (default a millionth of the mesh's bounding-box diagonal)} — checks the mesh for what was not merged or does not join, changing nothing: `coincident` nodes within the distance of another ([node, other, distance]), `duplicate_elements` (groups on the same nodes), `free_faces` (faces of solid elements no other element shares: the skin), `cracks` (free faces lying on another free face that faces them: parts that touch without sharing nodes, whether their nodes coincide or their meshes do not match; faces a tie joins are not cracks, `counts.tied` counts them) and `free_edges` (edges of the skin and of 2D elements on one facet only: open borders; `counts.shell_free_edges` those on shell elements, a surface mesh's outline and any slot left open in it). Lists hold the first 1000; `counts` has the totals"#,
     form: Some(super::forms::CHECK_DUPLICATES),
     kind: CommandKind::Model,
     requires: &[Requirement::Mesh],
@@ -134,8 +134,14 @@ fn check_duplicates(s: &mut Session, p: &Value) -> Result<Value> {
     let tol = tolerance(&s.model, p)?;
     let d = duplicates(&s.model, tol)?;
     let coincident: Vec<Value> = d.coincident.iter().take(MAX_LISTED).map(|&(a, b, dist)| json!([a, b, dist])).collect();
+    let shell = if d.shell_free_edges > 0 {
+        format!(", {} of them on shell elements: their open borders, slots included", d.shell_free_edges)
+    } else {
+        String::new()
+    };
+    let tied = if d.tied > 0 { format!("; {} free face{} joined by ties, not cracks", d.tied, plural(d.tied)) } else { String::new() };
     let summary = format!(
-        "{} coincident node{}, {} duplicate element group{}, {} crack face{}, {} free edge{} ({} free faces)",
+        "{} coincident node{}, {} duplicate element group{}, {} crack face{}, {} free edge{}{shell} ({} free faces{tied})",
         d.coincident.len(),
         plural(d.coincident.len()),
         d.elements.len(),
@@ -158,6 +164,8 @@ fn check_duplicates(s: &mut Session, p: &Value) -> Result<Value> {
             "duplicate_elements": d.elements.len(),
             "cracks": d.cracks.len(),
             "free_edges": d.free_edges.len(),
+            "shell_free_edges": d.shell_free_edges,
+            "tied": d.tied,
         },
         "summary": summary,
     }))
@@ -350,7 +358,7 @@ mod tests {
     #[test]
     fn renumbering_keeps_the_solution() {
         let mut s = Session::default();
-        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         let at = json!([[100.0, 10.0, 10.0], [50.0, 0.0, 20.0], [25.0, 20.0, 0.0]]);
         let probe = |s: &mut Session| {
             s.execute("solve.static", &json!({})).unwrap();

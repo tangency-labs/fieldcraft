@@ -1,5 +1,6 @@
-//! The browser (left): the model as a tree. Geometry (the design's bodies, datums and
-//! partitions) and Mesh with eye toggles, then the model's
+//! The browser (left): the model as a tree, with no row of its own (the document tab names it).
+//! Geometry (the parts and assemblies of [`crate::parts`], their bodies, datums and partitions)
+//! and Mesh (one row per part when there are several) with eye toggles, then the model's
 //! definitions (sets, materials, sections, steps, loads and boundary conditions, interactions)
 //! with counts (Loads & BCs and Interactions with eye toggles for their viewport symbols), and
 //! the solved steps' results. Clicking a definition, datum or partition selects it (its
@@ -9,161 +10,38 @@
 //! opens its menu ([`crate::menu`]: edit, hide, isolate, active in step, delete).
 //! Up and Down move keyboard focus through the expanded tree and scroll the focused row into view.
 //!
-//! The tree also shows where the model is in the analysis workflow
-//! ([`fieldcraft_engine::progress`]), as far as it has been reached: a node shows once it holds
-//! items or the workflow reaches its stage (every stage before it, in the checklist's order, done),
-//! so an empty model shows Geometry alone and the setup grows as it is made ([`reached`],
-//! [`shown`]). Each shown node that is a setup stage carries a mark in one column at the tree's
-//! left edge (✓ done, → the next stage, ⚠ when its command cannot run yet), with the reason and
-//! the place in its hover, and a node that still lacks what its stage needs shows a ghost row
-//! ("＋ Add material…") that starts the providing command. Optional stages (seeds and partitions)
-//! carry no mark. Hidden nodes' commands stay on the ribbon and in the command search.
+//! The tree lists only what the model has: a node shows once it holds an item ([`holds`]), so an
+//! empty model shows none; the setup's progress and the next step to take are the Stages dock's
+//! and the Study card's, so the rows carry no status marks. The card is as tall as its rows.
 //!
 //! Rows are the kit's tree rows (`solidcraft_ui_kit::tree_row`), as SolidCraft's browser draws
-//! them; the setup marks' column at their left, the motion arrow on a moving boundary condition's
-//! icon and the ghost rows are FieldCraft's own (the kit's rows have no workflow stages).
+//! them; the motion arrow on a moving boundary condition's icon is FieldCraft's own.
 
-use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
-use fieldcraft_engine::progress::{Stage, StageState, Status};
+use egui::{Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use fieldcraft_engine::schema::Collection;
 use fieldcraft_model::{ElementKind, Model};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ModelApp;
 use crate::menu::{self, Action, Target};
+use crate::parts::{self, Kind, PartMesh, Parts};
 use crate::theme::Tokens;
 use solidcraft_ui_kit as kit;
-use solidcraft_ui_kit::BackingTooltipExt as _;
 
-/// The kit's indent per tree level.
-const INDENT: f32 = 14.0;
-/// The state marks' column at the tree's left edge (every row keeps it, so the tree lines up).
-const MARK_W: f32 = 14.0;
+/// The browser's top-level nodes below the model, in order (`ui.inspect`'s `browser`).
+pub const NODES: [&str; 10] = ["geometry", "mesh", "sets", "materials", "sections", "steps", "loads", "interactions", "fluids", "results"];
 
-/// The browser's top-level nodes below the model, in order, with the setup stages each shows
-/// (`ui.inspect`'s `browser`). Seeds and partitions ([`Stage::Prepare`]) are optional and sit
-/// under Geometry and Mesh without a mark.
-pub const NODES: [(&str, &[Stage]); 10] = [
-    ("geometry", &[Stage::Geometry]),
-    ("mesh", &[Stage::Mesh]),
-    ("sets", &[Stage::Sets]),
-    ("materials", &[Stage::Material]),
-    ("sections", &[Stage::Section]),
-    ("steps", &[Stage::Step]),
-    ("loads", &[Stage::BoundaryConditions, Stage::Loads]),
-    ("interactions", &[]),
-    ("fluids", &[]),
-    ("results", &[Stage::Solve, Stage::Results]),
-];
-
-fn node_stages(node: &str) -> &'static [Stage] {
-    NODES.iter().find(|(n, _)| *n == node).map_or(&[], |(_, st)| st)
-}
-
-/// A stage's hover: what it needs and where; `None` once done or when optional.
-fn stage_tip(s: &StageState) -> Option<String> {
-    match s.status {
-        Status::Next => Some(format!("Next: {} — {}", s.label, s.place)),
-        Status::Blocked | Status::Outdated => Some(s.detail.clone().unwrap_or_else(|| s.place.clone())),
-        Status::Todo => Some(format!("{} still to do — {}", s.label, s.place)),
-        Status::Done | Status::Optional => None,
-    }
-}
-
-/// A node's state and hover from its stages: the most pressing of them (next, blocked, to do),
-/// else done; `None` for nodes that are no setup stage.
-fn node_state(stages: &[StageState], node: &str) -> Option<(Status, String)> {
-    let own: Vec<&StageState> = stages.iter().filter(|s| node_stages(node).contains(&s.stage)).collect();
-    let status = [Status::Outdated, Status::Next, Status::Blocked, Status::Todo, Status::Done, Status::Optional]
-        .into_iter()
-        .find(|st| own.iter().any(|s| s.status == *st))?;
-    let tip: Vec<String> = own.iter().filter_map(|s| stage_tip(s)).collect();
-    let tip = if tip.is_empty() { "Done".to_string() } else { tip.join("\n") };
-    Some((status, tip))
-}
-
-/// A ghost row's text: what its stage's command adds.
-fn ghost_label(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Geometry => "Open design…",
-        Stage::Prepare => "Seed edges…",
-        Stage::Mesh => "Generate mesh…",
-        Stage::Material => "Add material…",
-        Stage::Section => "Add section…",
-        Stage::Sets => "Add set…",
-        Stage::BoundaryConditions => "Add boundary condition…",
-        Stage::Loads => "Add load…",
-        Stage::Step => "Add step…",
-        Stage::Solve => "Solve…",
-        Stage::Results => "Show results…",
-    }
-}
-
-/// Where a stage's ghost row was drawn (`ui.inspect`'s `layout`).
-pub fn ghost_region(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Geometry => "browser/add/geometry",
-        Stage::Prepare => "browser/add/prepare",
-        Stage::Mesh => "browser/add/mesh",
-        Stage::Material => "browser/add/material",
-        Stage::Section => "browser/add/section",
-        Stage::Sets => "browser/add/sets",
-        Stage::BoundaryConditions => "browser/add/boundary_conditions",
-        Stage::Loads => "browser/add/loads",
-        Stage::Step => "browser/add/step",
-        Stage::Solve => "browser/add/solve",
-        Stage::Results => "browser/add/results",
-    }
-}
-
-/// The stages the tree shows, in the checklist's order: those the workflow has reached (each
-/// whose earlier stages are done, out of date or optional, up to and including the first one
-/// still to do) and those that already have content ([`has_content`]: done out of order, as a
-/// script may define things in any order, or results kept after an earlier stage was undone). A
-/// stage behind one still to do, with nothing of its own, is ahead of time: it has no mark and no
-/// ghost row.
-fn reached(app: &ModelApp, stages: &[StageState]) -> Vec<StageState> {
-    let mut open = true;
-    stages
-        .iter()
-        .filter(|s| {
-            let done = matches!(s.status, Status::Done | Status::Outdated);
-            let keep = open || done || has_content(app, s.stage);
-            open &= done || s.status == Status::Optional;
-            keep
-        })
-        .cloned()
-        .collect()
-}
-
-/// Whether the tree already lists something of `stage`: its node's items of the stage's kind.
-fn has_content(app: &ModelApp, stage: Stage) -> bool {
-    let m = &app.session.model;
-    let listed = |kind: Def| !kind.names(m).is_empty();
-    match stage {
-        Stage::Geometry => holds(app, "geometry"),
-        Stage::Prepare => !m.seeds().is_empty(),
-        Stage::Mesh => holds(app, "mesh"),
-        Stage::Material => listed(Def::Material),
-        Stage::Sets => listed(Def::Set),
-        Stage::Section => listed(Def::Section),
-        Stage::BoundaryConditions => listed(Def::BoundaryCondition),
-        Stage::Loads => listed(Def::Load),
-        Stage::Step => listed(Def::Step),
-        // Imported fields have their own grid and do not advance the native solve workflow.
-        Stage::Solve | Stage::Results => has_native_results(app),
-    }
-}
-
-/// Whether `node` holds anything the tree lists under it.
+/// Whether `node` holds anything the tree lists under it: the tree draws only such nodes.
 fn holds(app: &ModelApp, node: &str) -> bool {
     let m = &app.session.model;
     match node {
-        "geometry" => app.session.design.is_some() || !app.session.surfaces.is_empty() || !geometry_items(m).is_empty(),
-        "mesh" => !m.nodes().is_empty() || !m.seeds().is_empty() || !mesh_items(m).is_empty(),
+        "geometry" => {
+            app.session.design.is_some() || !app.session.surfaces.is_empty() || !geometry_items(m).is_empty() || !parts_of(app).nodes.is_empty()
+        }
+        "mesh" => !m.nodes().is_empty() || !m.seeds().is_empty() || m.global_size().is_some() || !mesh_items(m).is_empty(),
         "results" => app.session.external_results().is_some() || has_native_results(app),
         key => GROUPS.iter().find(|(k, ..)| *k == key).is_some_and(|(_, _, kinds)| !group_items(m, key, kinds).is_empty()),
     }
@@ -173,74 +51,10 @@ fn has_native_results(app: &ModelApp) -> bool {
     app.session.result_steps().next().is_some() || !app.session.view.views.is_empty() || !app.session.view.renders.is_empty()
 }
 
-/// Whether the tree draws `node`: once it holds items, or once the workflow reaches one of its
-/// stages that the model needs (`reached` from [`reached`]); Interactions and Fluid Domains,
-/// which no model needs, once a step exists.
-fn shown(app: &ModelApp, reached: &[StageState], node: &str) -> bool {
-    let own = node_stages(node);
-    holds(app, node)
-        || if own.is_empty() {
-            !app.session.model.steps().is_empty()
-        } else {
-            reached.iter().any(|s| own.contains(&s.stage) && s.status != Status::Optional)
-        }
-}
-
-/// A shown node's mark and hover, from all of its stages (`stages` the whole checklist, `reached`
-/// what [`reached`] keeps of it): the most pressing reached stage still to do; done only when
-/// every stage the model needs is done, so no mark while one is still ahead of time (Loads & BCs
-/// holding a load while its boundary condition waits for the material).
-fn mark(stages: &[StageState], reached: &[StageState], node: &str) -> Option<(Status, String)> {
-    let own = node_stages(node);
-    let state = node_state(reached, node)?;
-    let ahead = stages.iter().any(|s| own.contains(&s.stage) && s.status != Status::Optional && !reached.iter().any(|r| r.stage == s.stage));
-    (!(ahead && matches!(state.0, Status::Done | Status::Optional))).then_some(state)
-}
-
-/// The stages of `node` still to do: each shows a ghost row, except a blocked one behind an
-/// earlier stage of the same node still to do (Results offers Solve, not Show results, until a
-/// solve).
-fn ghosts<'s>(stages: &'s [StageState], node: &str) -> Vec<&'s StageState> {
-    let mut pending = false;
-    let mut out = Vec::new();
-    for s in stages.iter().filter(|s| node_stages(node).contains(&s.stage)) {
-        let todo = matches!(s.status, Status::Next | Status::Todo | Status::Blocked);
-        if todo && !(pending && s.status == Status::Blocked) {
-            out.push(s);
-        }
-        pending |= todo;
-    }
-    out
-}
-
-/// Each top-level node as the tree draws it, for `ui.inspect`: `[{node, shown, state, tip, add:
-/// [{stage, label, command, status}]}]`. `shown` is whether the tree draws the node ([`shown`]);
-/// `state` and `tip` are its drawn mark and hover ([`mark`]: null without a mark, for a node
-/// that is no setup stage or not drawn), and `add` its drawn ghost rows (none when not drawn).
+/// Each top-level node as the tree draws it, for `ui.inspect`: `[{node, shown}]`, `shown` whether
+/// the tree draws the node ([`holds`]).
 pub fn describe(app: &mut ModelApp) -> Value {
-    let stages = app.setup_stages();
-    let reached = reached(app, &stages);
-    Value::Array(
-        NODES
-            .iter()
-            .map(|(node, _)| {
-                let shown = shown(app, &reached, node);
-                let state = if shown { mark(&stages, &reached, node) } else { None };
-                let drawn = if shown { ghosts(&reached, node) } else { Vec::new() };
-                let add: Vec<Value> = drawn
-                    .into_iter()
-                    .map(|s| json!({"stage": s.stage, "label": ghost_label(s.stage), "command": s.command, "status": s.status}))
-                    .collect();
-                json!({
-                    "node": node,
-                    "shown": shown,
-                    "state": state.as_ref().map(|(st, _)| st),
-                    "tip": state.map(|(_, tip)| tip),
-                    "add": add,
-                })
-            })
-            .collect(),
-    )
+    Value::Array(NODES.iter().map(|node| json!({"node": node, "shown": holds(app, node)})).collect())
 }
 
 /// A kind of model definition.
@@ -283,6 +97,8 @@ pub enum Def {
     Stitch,
     /// Features of the design taken out for meshing (`geometry.defeature`).
     Defeature,
+    /// A thin solid's walls as surfaces, in its place (`geometry.midsurface`).
+    Midsurface,
     /// The temperature or stress the nodes start from (`model.initial_field.map`).
     InitialField,
     /// A body's saved hex-meshing plan (`mesh.plan`), applied by `mesh.plan.apply`.
@@ -292,7 +108,7 @@ pub enum Def {
 }
 
 impl Def {
-    pub const ALL: [Def; 26] = [
+    pub const ALL: [Def; 27] = [
         Def::Set,
         Def::Material,
         Def::Section,
@@ -316,6 +132,7 @@ impl Def {
         Def::FaceSplit,
         Def::Stitch,
         Def::Defeature,
+        Def::Midsurface,
         Def::InitialField,
         Def::MeshPlan,
         Def::Relaxation,
@@ -348,6 +165,7 @@ impl Def {
             | Def::FaceSplit
             | Def::Stitch
             | Def::Defeature
+            | Def::Midsurface
             | Def::InitialField
             | Def::MeshPlan
             | Def::Relaxation => return None,
@@ -381,6 +199,7 @@ impl Def {
             | Def::FaceSplit
             | Def::Stitch
             | Def::Defeature
+            | Def::Midsurface
             | Def::InitialField
             | Def::MeshPlan
             | Def::Relaxation => return None,
@@ -413,6 +232,7 @@ impl Def {
             Def::FaceSplit => Collection::FaceSplit,
             Def::Stitch => Collection::Stitch,
             Def::Defeature => Collection::Defeature,
+            Def::Midsurface => Collection::Midsurface,
             Def::InitialField => Collection::InitialField,
             Def::MeshPlan => Collection::MeshPlan,
             Def::Relaxation => Collection::Relaxation,
@@ -446,6 +266,7 @@ impl Def {
             Def::FaceSplit => "face_split",
             Def::Stitch => "stitch",
             Def::Defeature => "defeature",
+            Def::Midsurface => "midsurface",
             Def::InitialField => "initial_field",
             Def::MeshPlan => "mesh_plan",
             Def::Relaxation => "relaxation",
@@ -477,6 +298,7 @@ impl Def {
             Def::FaceSplit => "Face Split",
             Def::Stitch => "Stitch",
             Def::Defeature => "Defeature",
+            Def::Midsurface => "Midsurface",
             Def::InitialField => "Initial Field",
             Def::MeshPlan => "Mesh Plan",
             Def::Relaxation => "Relaxation Field",
@@ -510,6 +332,7 @@ impl Def {
             Def::FaceSplit => "geometry.face.split",
             Def::Stitch => "geometry.stitch",
             Def::Defeature => "geometry.defeature",
+            Def::Midsurface => "geometry.midsurface",
             // Mapped from the Loads entry (the catalogue has no entry of its own for it).
             Def::InitialField => "model.load.create",
             Def::MeshPlan => "mesh.plan",
@@ -519,8 +342,8 @@ impl Def {
 
     /// The command of this kind with `verb` (`create`, `edit`, `delete`); contacts are
     /// interactions, created as pairs or general contact; datums and partitions are geometry
-    /// (a datum's edit command depends on its kind: [`Def::edit`]). A size control and a
-    /// defeature are edited by making them again under their name, and size controls are
+    /// (a datum's edit command depends on its kind: [`Def::edit`]). A size control, a
+    /// defeature and a midsurface are edited by making them again under their name, and size controls are
     /// deleted by `mesh.size.clear` ([`Def::delete_params`]). Face merges, splits, stitches,
     /// initial fields, mesh plans and relaxation fields cannot be edited ([`Def::edit_command`]);
     /// plans and fields are applied instead ([`Def::apply`]).
@@ -529,8 +352,12 @@ impl Def {
             (Def::SizeControl, "create" | "edit") => "mesh.size.set".into(),
             (Def::SizeControl, "delete") => "mesh.size.clear".into(),
             (Def::Defeature, "create" | "edit") => "geometry.defeature".into(),
+            (Def::Midsurface, "create" | "edit") => "geometry.midsurface".into(),
             (Def::FaceMerge | Def::FaceSplit | Def::Stitch | Def::MeshPlan | Def::Relaxation, "create") => self.icon().into(),
-            (Def::FaceMerge | Def::FaceSplit | Def::Stitch | Def::Defeature | Def::SizeControl | Def::MeshPlan | Def::Relaxation, _) => {
+            (
+                Def::FaceMerge | Def::FaceSplit | Def::Stitch | Def::Defeature | Def::Midsurface | Def::SizeControl | Def::MeshPlan | Def::Relaxation,
+                _,
+            ) => {
                 format!("{}.{verb}", self.icon())
             }
             (Def::InitialField, "create") => "model.initial_field.map".into(),
@@ -638,6 +465,7 @@ impl Def {
             | Def::FaceSplit
             | Def::Stitch
             | Def::Defeature
+            | Def::Midsurface
             | Def::InitialField
             | Def::MeshPlan
             | Def::Relaxation => Vec::new(),
@@ -670,6 +498,7 @@ impl Def {
             Def::FaceSplit => m.face_splits().len(),
             Def::Stitch => m.stitches().len(),
             Def::Defeature => m.defeatures().len(),
+            Def::Midsurface => m.midsurfaces().len(),
             Def::InitialField => m.initial_fields().len(),
             Def::MeshPlan => m.mesh_plans().len(),
             Def::Relaxation => m.relaxations().len(),
@@ -702,6 +531,7 @@ impl Def {
             Def::FaceSplit => m.face_splits().iter().any(|f| f.name == name),
             Def::Stitch => m.stitches().iter().any(|f| f.name == name),
             Def::Defeature => m.defeatures().iter().any(|f| f.name == name),
+            Def::Midsurface => m.midsurfaces().iter().any(|f| f.name == name),
             Def::InitialField => m.initial_field(name).is_some(),
             Def::MeshPlan => m.mesh_plan(name).is_some(),
             Def::Relaxation => m.relaxation(name).is_some(),
@@ -734,6 +564,7 @@ impl Def {
             Def::FaceSplit => m.face_splits().iter().map(|f| f.name.clone()).collect(),
             Def::Stitch => m.stitches().iter().map(|f| f.name.clone()).collect(),
             Def::Defeature => m.defeatures().iter().map(|f| f.name.clone()).collect(),
+            Def::Midsurface => m.midsurfaces().iter().map(|f| f.name.clone()).collect(),
             Def::InitialField => m.initial_fields().keys().cloned().collect(),
             Def::MeshPlan => m.mesh_plans().keys().cloned().collect(),
             Def::Relaxation => m.relaxations().keys().cloned().collect(),
@@ -749,6 +580,7 @@ pub fn definition_exists(m: &Model, kind: Def, name: &str) -> bool {
         Def::FaceSplit => m.face_splits().iter().any(|f| f.name == name),
         Def::Stitch => m.stitches().iter().any(|f| f.name == name),
         Def::Defeature => m.defeatures().iter().any(|f| f.name == name),
+        Def::Midsurface => m.midsurfaces().iter().any(|f| f.name == name),
         Def::InitialField => m.initial_field(name).is_some(),
         Def::MeshPlan => m.mesh_plan(name).is_some(),
         Def::Relaxation => m.relaxation(name).is_some(),
@@ -785,6 +617,11 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
         }
         Def::Stitch => serde_json::to_value(m.stitches().iter().find(|f| f.name == name)?),
         Def::Defeature => serde_json::to_value(m.defeatures().iter().find(|f| f.name == name)?),
+        Def::Midsurface => {
+            let f = m.midsurfaces().iter().find(|f| f.name == name)?;
+            let walls: Vec<Value> = f.walls.iter().map(|[a, b]| json!({"a": a, "b": b})).collect();
+            Ok(json!({"name": f.name, "body": f.body, "max_thickness": f.max_thickness, "walls": walls}))
+        }
         // What they are, not their values (a value per node, a cell per relaxed element): their
         // making commands' parameters that they keep.
         Def::InitialField => {
@@ -881,16 +718,13 @@ struct Row<'a> {
     label: &'a str,
     /// The label is a name someone gave (shown as typed, never translated).
     name: bool,
-    /// Dim text after the label (a count).
+    /// Dim text after the label (a count). A row with an eye shows none; on the other rows the
+    /// number sits centred under the eyes' column (`centred_number`).
     note: Option<String>,
     selected: bool,
     dim: bool,
     /// The top-level node the row is (`browser:node:<node>` in the kit's registry).
     node: Option<&'a str>,
-    /// The setup state mark in the left column (top-level nodes; `browser:mark:<node>:<status>`).
-    mark: Option<Status>,
-    /// The hover text (a setup state's reason and place).
-    tip: Option<String>,
 }
 
 /// What happened on a row.
@@ -909,6 +743,8 @@ struct RowResp {
 struct Tree {
     rows: Vec<(egui::Id, Rect)>,
     actions: Vec<Act>,
+    /// The centre of the eyes' column, from the first row drawn with an eye.
+    eye_column: Option<f32>,
 }
 
 /// The keyboard-focused browser row in this egui context, used by workspace shortcuts.
@@ -969,9 +805,35 @@ impl Tree {
     }
 }
 
-/// The setup marks' column, then the kit's tree row.
+/// Where the kit drew a row's label last frame, which decides whether its number fits under the
+/// eyes' column (the label's start depends only on the row's depth and controls).
+fn label_left_id(id: egui::Id) -> egui::Id {
+    id.with("fc_label_left")
+}
+
+/// A row's number laid out to sit centred under the eyes' column, when the row has no eye and its
+/// whole label clears the number. Otherwise the kit puts the number at the row's end, where it
+/// cuts a long label short.
+fn centred_number(ui: &egui::Ui, id: egui::Id, row: &Row, column: Option<f32>) -> Option<(f32, std::sync::Arc<egui::Galley>)> {
+    let number = row.note.as_deref().filter(|n| row.eye.is_none() && !n.is_empty())?;
+    let column = column?;
+    let Some(left) = ui.data(|d| d.get_temp::<f32>(label_left_id(id))) else {
+        // The label's start is known after this frame.
+        ui.ctx().request_repaint();
+        return None;
+    };
+    let k = solidcraft_theme::Tokens::get();
+    let galley = ui.painter().layout_no_wrap(number.to_string(), FontId::proportional(k.font_small), k.text_dim);
+    let text = if row.name { solidcraft_ui_text::bidi::visual(row.label).into_owned() } else { solidcraft_ui_text::tr_label(row.label).to_string() };
+    let font = if row.selected { kit::type_face::semibold(k.font_label) } else { FontId::proportional(k.font_label) };
+    let label = ui.painter().layout_no_wrap(text, font, k.text).size().x;
+    (left + label + k.space_6 <= column - galley.size().x / 2.0).then_some((column, galley))
+}
+
+/// The kit's tree row.
 fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row, tree: &mut Tree) -> RowResp {
     let t = Tokens::get(app.ui.dark);
+    let centred = centred_number(ui, id, row, tree.eye_column);
     let kit_row = kit::Row {
         depth: row.depth,
         fold: row.fold,
@@ -982,31 +844,28 @@ fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row, tree
         name: row.name,
         selected: row.selected,
         dim: row.dim,
-        tip: row.tip.as_deref(),
         swatch: if row.icon.is_none() { row.swatch } else { None },
-        count: row.note.as_deref().unwrap_or(""),
+        count: if row.eye.is_some() || centred.is_some() { "" } else { row.note.as_deref().unwrap_or("") },
         ..Default::default()
     };
-    let r = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let (column, _) = ui.allocate_exact_size(vec2(MARK_W, kit::tree_row_rect(ui, &kit_row).height()), Sense::hover());
-            if let Some(status) = row.mark
-                && ui.is_rect_visible(column)
-            {
-                paint_mark(ui.painter(), Rect::from_center_size(column.center() + vec2(1.0, 0.0), Vec2::splat(9.0)), status, &t);
-                if let Some(node) = row.node {
-                    solidcraft_ui_registry::publish_handle(&format!("browser:mark:{node}:{}", json_name(&status)), column.center());
-                }
-            }
-            if let Some(node) = row.node {
-                solidcraft_ui_registry::publish_handle(&format!("browser:node:{node}"), column.center());
-            }
-            kit::tree_row(ui, id, &kit_row)
-        })
-        .inner;
+    let r = kit::tree_row(ui, id, &kit_row);
+    if let Some(left) = r.label_left {
+        ui.data_mut(|d| d.insert_temp(label_left_id(id), left));
+    }
+    if let Some(eye) = r.eye_at {
+        tree.eye_column.get_or_insert(eye.x);
+    }
+    if let (Some((column, galley)), Some(rect)) = (centred, r.rect)
+        && ui.is_rect_visible(rect)
+    {
+        let at = pos2(column - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0);
+        ui.painter().with_clip_rect(ui.clip_rect().intersect(rect)).galley(at, galley, solidcraft_theme::Tokens::get().text_dim);
+    }
     if let Some(rect) = r.rect {
         tree.record_row(ui, id, rect, r.resp.is_none());
+        if let Some(node) = row.node {
+            solidcraft_ui_registry::publish_handle(&format!("browser:node:{node}"), rect.left_center());
+        }
     }
     let Some(resp) = r.resp else { return RowResp::default() };
     if resp.clicked_by(egui::PointerButton::Primary) {
@@ -1042,7 +901,7 @@ fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row, tree
 /// click.
 fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, target: Target, tree: &mut Tree) {
     row.name = true;
-    if let Some(item) = target.item() {
+    if let Some(item) = crate::menu::view_item(app, &target) {
         row.eye = Some(app.session.shows(item.kind, &item.name));
     }
     match &target {
@@ -1067,7 +926,9 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
         tree.actions.push(Act::Menu(target, if row.eye == Some(true) { Action::Hide } else { Action::Show }));
     } else if r.double && matches!(target, Target::View(_)) {
         tree.actions.push(Act::Menu(target, Action::Restore));
-    } else if r.double && matches!(target, Target::Def(..) | Target::Seed(_) | Target::Render(_) | Target::RigidWall { .. }) {
+    } else if (r.double || (r.clicked && target == Target::GlobalSize))
+        && matches!(target, Target::Def(..) | Target::Seed(_) | Target::GlobalSize | Target::Render(_) | Target::RigidWall { .. })
+    {
         tree.actions.push(Act::Menu(target, Action::Edit));
     } else if r.clicked {
         match target {
@@ -1076,73 +937,6 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
             _ => {}
         }
     }
-}
-
-/// ✓ done (success), → next (accent), ⚠ blocked (muted), ⚠ out of date (warm); nothing for the rest.
-fn paint_mark(p: &egui::Painter, r: Rect, status: Status, t: &Tokens) {
-    let at = |x: f32, y: f32| Pos2::new(r.left() + x * r.width(), r.top() + y * r.height());
-    match status {
-        Status::Done => {
-            let s = Stroke::new(1.6, t.ok);
-            p.line_segment([at(0.05, 0.55), at(0.4, 0.88)], s);
-            p.line_segment([at(0.4, 0.88), at(0.95, 0.15)], s);
-        }
-        Status::Next => {
-            let s = Stroke::new(1.6, t.accent);
-            p.line_segment([at(0.0, 0.5), at(0.95, 0.5)], s);
-            p.line_segment([at(0.55, 0.15), at(0.95, 0.5)], s);
-            p.line_segment([at(0.55, 0.85), at(0.95, 0.5)], s);
-        }
-        Status::Blocked => {
-            let s = Stroke::new(1.2, t.text_dim);
-            p.add(egui::Shape::closed_line(vec![at(0.5, 0.0), at(1.05, 1.0), at(-0.05, 1.0)], s));
-            p.line_segment([at(0.5, 0.35), at(0.5, 0.65)], s);
-            p.circle_filled(at(0.5, 0.84), 0.7, t.text_dim);
-        }
-        Status::Outdated => {
-            let s = Stroke::new(1.3, t.warm);
-            p.add(egui::Shape::closed_line(vec![at(0.5, 0.0), at(1.05, 1.0), at(-0.05, 1.0)], s));
-            p.line_segment([at(0.5, 0.35), at(0.5, 0.65)], s);
-            p.circle_filled(at(0.5, 0.84), 0.8, t.warm);
-        }
-        Status::Todo | Status::Optional => {}
-    }
-}
-
-/// A ghost row under a node that lacks what its stage needs: "＋ Add material…", muted, the next
-/// stage's in the accent colour. Clicking it (or Enter/Space when it has the keyboard focus)
-/// starts the stage's command; true when activated.
-fn draw_ghost(app: &mut ModelApp, ui: &mut egui::Ui, s: &StageState, tree: &mut Tree) -> bool {
-    let t = Tokens::get(app.ui.dark);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), kit::TREE_ROW_HEIGHT), Sense::hover());
-    let id = egui::Id::unique(("fc_row_add", ghost_region(s.stage)));
-    let clipped = !ui.is_rect_visible(r);
-    tree.record_row(ui, id, r, clipped);
-    app.place(ghost_region(s.stage), r);
-    if clipped {
-        return false;
-    }
-    let resp = ui.interact(r, id, Sense::click());
-    if resp.clicked_by(egui::PointerButton::Primary) {
-        resp.request_focus();
-    }
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 3.0, t.hover);
-    }
-    let col = if s.status == Status::Next { t.accent_ink } else { t.text_dim };
-    // Aligned with the node's children: past the fold arrow and the eye's gap (as the kit's rows
-    // place their icons), the plus in the icon's place.
-    let x = r.left() + MARK_W + 2.0 + 2.0 * INDENT + 14.0 + solidcraft_theme::Tokens::get().space_10;
-    let c = pos2(x + 8.0, r.center().y);
-    let plus = Stroke::new(1.3, col);
-    ui.painter().line_segment([c - vec2(4.0, 0.0), c + vec2(4.0, 0.0)], plus);
-    ui.painter().line_segment([c - vec2(0.0, 4.0), c + vec2(0.0, 4.0)], plus);
-    let label = ghost_label(s.stage);
-    let font = FontId::proportional(solidcraft_theme::Tokens::get().font_label);
-    ui.painter().with_clip_rect(r).text(pos2(x + 21.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, col);
-    let resp = resp.backing_on_hover_text(stage_tip(s).unwrap_or_default());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    resp.clicked()
 }
 
 /// What the browser asks for after drawing (it cannot run commands while it borrows the model).
@@ -1158,6 +952,10 @@ enum Act {
     Start(&'static str),
     /// An item menu's entry, or an item's eye.
     Menu(Target, Action),
+    /// Select these whole bodies in the view (a part, instance or assembly row).
+    SelectBodies(Vec<String>),
+    /// Run a command (a part's eye: `view.hide` or `view.show` of its bodies).
+    Run(&'static str, Value),
 }
 
 /// A definition's icon in the tree, by what it is: thermal boundary conditions and loads carry
@@ -1195,7 +993,7 @@ fn json_name<T: serde::Serialize>(v: &T) -> String {
 }
 
 /// The browser card's default width (Settings keeps the one the user drags it to).
-pub const WIDTH: f32 = 250.0;
+pub const WIDTH: f32 = 220.0;
 /// How narrow and how wide the card may be dragged (the viewport keeps the rest).
 pub(crate) const MIN_WIDTH: f32 = 170.0;
 pub(crate) const MAX_WIDTH: f32 = 620.0;
@@ -1209,15 +1007,18 @@ pub(crate) fn width(remembered: f32) -> f32 {
 }
 
 /// The browser tree body rendered inside the shared `panel_runtime` host card: scrolls its rows
-/// inside the allocated body rect and dispatches browser actions to `ModelApp`.
-pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
+/// inside the allocated body rect and dispatches browser actions to `ModelApp`. Returns the rows'
+/// height, which the card follows.
+pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) -> f32 {
     let mut tree = Tree::default();
     let k = solidcraft_theme::Tokens::get();
+    // The card takes drags over all of its body (rows and the space below them), so none reaches
+    // the view; registered first, the scroll area and the rows still take theirs.
+    ui.interact(ui.max_rect(), egui::Id::unique("fc_browser_body"), Sense::drag());
     egui::ScrollArea::vertical()
         .id_salt("fc_browser_scroll")
-        // The rows fill the card's column whatever their count, so nodes appearing as the
-        // setup is reached never resize the card; more rows than fit scroll. A short
-        // column may leave the rows no height at all.
+        // The card is as tall as its rows (the kit sizes it from the height returned here); more
+        // rows than the column holds scroll. A short column may leave the rows no height at all.
         .min_scrolled_height(0.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -1248,6 +1049,10 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
             Act::Focus(target) => match target {
                 Target::Def(kind, name) => app.select_definition(Some((kind, name))),
                 Target::Seed(edge) => app.select_seed(edge),
+                Target::Part { bodies, .. } => {
+                    app.select_definition(None);
+                    menu::select_bodies(app, bodies);
+                }
                 _ => app.select_definition(None),
             },
             Act::Menu(target, action) => menu::apply(app, target, action),
@@ -1260,29 +1065,21 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
                 // A command that cannot run yet says why in the status bar.
                 let _ = app.start(command);
             }
+            Act::SelectBodies(bodies) => menu::select_bodies(app, bodies),
+            Act::Run(command, params) => {
+                // Errors show in the status bar.
+                let _ = app.run(command, params);
+            }
         }
     }
+    // The rows' own extent: each row allocates its height whether it is in view or not, so the
+    // card's measure never depends on the room the card was given.
+    tree.rows.first().zip(tree.rows.last()).map_or(0.0, |((_, first), (_, last))| last.bottom() - first.top())
 }
 
-/// What the header counts: the parts the view shows, as SolidCraft's header counts the bodies it
-/// places. The design's bodies and imported surfaces when the model has geometry, else the mesh's
-/// elements (a deck or a mesh read on its own); nothing for an empty model.
-pub(crate) fn header_count(app: &ModelApp) -> String {
-    use crate::feature_graph::plural;
-    let bodies = app.session.design.as_ref().map_or(0, |d| d.bodies.len()) + app.session.surfaces.len();
-    let elements = app.session.model.elements().len();
-    if bodies > 0 {
-        plural(bodies, "body", "bodies")
-    } else if elements > 0 {
-        plural(elements, "element", "elements")
-    } else {
-        String::new()
-    }
-}
-
-/// The Browser panel's `ContentSlot::Title` inside `panel_runtime`: the title on the left and the
-/// live body/element count (`header_count`) right-aligned when it fits.
-pub(crate) fn header_title(app: &ModelApp, ui: &mut egui::Ui) {
+/// The Browser panel's `ContentSlot::Title` inside `panel_runtime`: the title alone; the tree's
+/// rows carry the counts.
+pub(crate) fn header_title(ui: &mut egui::Ui) {
     let k = solidcraft_theme::Tokens::get();
     let rect = ui.max_rect();
     if !rect.is_positive() {
@@ -1290,15 +1087,7 @@ pub(crate) fn header_title(app: &ModelApp, ui: &mut egui::Ui) {
     }
     let painter = ui.painter();
     let title = painter.layout_no_wrap(solidcraft_ui_text::tr("panel.browser").into(), kit::type_face::semibold(k.font_heading), k.form_ink);
-    let title_right = rect.left() + title.size().x;
     painter.galley(pos2(rect.left(), rect.center().y - title.size().y / 2.0), title, k.form_ink);
-    let count_text = header_count(app);
-    if !count_text.is_empty() {
-        let count = painter.layout_no_wrap(count_text, FontId::proportional(k.font_body), k.text_dim);
-        if title_right + k.space_4 + count.size().x <= rect.right() {
-            painter.galley(pos2(rect.right() - count.size().x, rect.center().y - count.size().y / 2.0), count, k.text_dim);
-        }
-    }
 }
 
 /// One item row of the tree: what it is (its menu's target) and how it reads.
@@ -1373,7 +1162,7 @@ fn mesh_rows(model: &Model) -> Vec<MeshRow> {
 
 /// What Geometry lists under the design: datum planes, axes and points, the partitions in the
 /// order they cut, then what is kept for meshing only: face merges and absorbs, face splits,
-/// stitches and defeatures.
+/// stitches, defeatures and midsurfaces.
 fn geometry_items(m: &Model) -> Vec<Item> {
     let mut out = Vec::new();
     for (n, d) in m.datums() {
@@ -1408,6 +1197,10 @@ fn geometry_items(m: &Model) -> Vec<Item> {
     for f in m.defeatures() {
         let n = f.features.len();
         out.push(Item::def(m, Def::Defeature, &f.name, Some(format!("{n} feature{}", if n == 1 { "" } else { "s" }))));
+    }
+    for f in m.midsurfaces() {
+        let walls = crate::feature_graph::plural(f.walls.len(), "wall", "walls");
+        out.push(Item::def(m, Def::Midsurface, &f.name, Some(format!("{} · {walls}", f.body))));
     }
     out
 }
@@ -1452,6 +1245,11 @@ const GROUPS: [(&str, &str, &[Def]); 7] = [
     ("fluids", "Fluid Domains", &[Def::FluidDomain, Def::FluidRegion]),
 ];
 
+/// How many items the browser lists under the group `key` (`loads`, `interactions`…).
+pub(crate) fn group_len(m: &Model, key: &str) -> usize {
+    GROUPS.iter().find(|(k, ..)| *k == key).map_or(0, |(k, _, kinds)| group_items(m, k, kinds).len())
+}
+
 /// What a definition group lists: its kinds' definitions, and under Interactions the rigid
 /// walls of the explicit steps (`Rigid wall on front (Impact)`), each its own item.
 fn group_items(m: &Model, key: &str, kinds: &[Def]) -> Vec<Item> {
@@ -1492,6 +1290,63 @@ fn saved_items(app: &ModelApp) -> Vec<Item> {
     views.chain(renders).collect()
 }
 
+/// Each body's elements, and the elements on no body.
+fn body_meshes(rows: &[MeshRow]) -> (BTreeMap<String, PartMesh>, Option<PartMesh>) {
+    let mut bodies = BTreeMap::new();
+    let mut loose = None;
+    for r in rows {
+        let m = PartMesh { count: r.count, kind: r.kind };
+        match &r.body {
+            Some(b) => {
+                bodies.insert(b.clone(), m);
+            }
+            None => loose = Some(PartMesh::join(loose, m)),
+        }
+    }
+    (bodies, loose)
+}
+
+/// The document's name for a part that is a mesh read without a design: its file's stem, else the
+/// sample it was opened as.
+fn document_name(session: &fieldcraft_engine::Session) -> String {
+    let stem = session.path.as_deref().and_then(|p| std::path::Path::new(p).file_stem()).and_then(|s| s.to_str());
+    stem.or(session.sample).unwrap_or("Untitled").to_string()
+}
+
+/// The mesh rows of the model as it is, kept until the model changes.
+fn fresh_mesh_rows(app: &mut ModelApp) -> Arc<[MeshRow]> {
+    let revision = app.session.revision();
+    if app.mesh_rows.0 != Some(revision) {
+        app.mesh_rows = (Some(revision), mesh_rows(&app.session.model).into());
+    }
+    Arc::clone(&app.mesh_rows.1)
+}
+
+/// The parts and assemblies Geometry lists, from the kept mesh rows when they are the model's.
+pub(crate) fn parts_of(app: &ModelApp) -> Parts {
+    let rows: Arc<[MeshRow]> =
+        if app.mesh_rows.0 == Some(app.session.revision()) { Arc::clone(&app.mesh_rows.1) } else { mesh_rows(&app.session.model).into() };
+    let (meshes, loose) = body_meshes(&rows);
+    let session = &app.session;
+    let design = session.design.as_deref();
+    let bodies: Vec<String> = design.map(|d| d.bodies.iter().map(|b| b.name.clone()).collect()).unwrap_or_default();
+    let name = design.map_or_else(|| document_name(session), |d| d.name.clone());
+    Parts::build(&parts::Source { name: &name, bodies: &bodies, instances: session.model.instances(), meshes: &meshes, loose })
+}
+
+/// The whole bodies in the view's selection.
+pub(crate) fn selected_bodies(app: &ModelApp) -> BTreeSet<&str> {
+    app.pick
+        .selection
+        .items()
+        .iter()
+        .filter_map(|i| match i {
+            crate::selection::Item::Geometry(g) if g.entity == fieldcraft_model::Entity::Body => Some(g.body.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn eye_flag<'u>(state: &'u mut crate::UiState, group: &str) -> Option<&'u mut bool> {
     match group {
         "loads" => Some(&mut state.show_loads),
@@ -1500,36 +1355,118 @@ fn eye_flag<'u>(state: &'u mut crate::UiState, group: &str) -> Option<&'u mut bo
     }
 }
 
-/// The ghost rows of `node`'s stages still to do.
-fn ghost_rows(app: &mut ModelApp, ui: &mut egui::Ui, stages: &[StageState], node: &str, tree: &mut Tree) {
-    for s in ghosts(stages, node) {
-        if draw_ghost(app, ui, s, tree) {
-            tree.actions.push(Act::Start(s.command));
+/// The `view.hide`/`view.show` items of whole bodies.
+fn body_items(bodies: &[String]) -> Value {
+    json!({"items": bodies.iter().map(|b| json!({"kind": "body", "name": b})).collect::<Vec<_>>()})
+}
+
+/// Geometry's parts and assemblies: each row folds (assemblies start open, parts closed), its eye
+/// hides its bodies, and a click selects them; body rows are the bodies' own item rows.
+fn part_rows(app: &mut ModelApp, ui: &mut egui::Ui, parts: &Parts, tree: &mut Tree) {
+    let selected: BTreeSet<String> = selected_bodies(app).into_iter().map(str::to_string).collect();
+    let selected: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
+    // Rows below a closed row are skipped down to its depth.
+    let mut closed: Option<usize> = None;
+    for n in &parts.nodes {
+        if closed.is_some_and(|d| n.depth > d) {
+            continue;
+        }
+        closed = None;
+        let depth = 2 + n.depth;
+        if n.kind == Kind::Body {
+            let row = Row { depth, icon: Some("geometry.bodies"), label: &n.label, dim: n.dim, ..Default::default() };
+            item_row(app, ui, egui::Id::unique(("fc_row_body", &n.key)), row, Target::Body(n.label.clone()), tree);
+            continue;
+        }
+        let open = n.folds && (n.open_default != app.tree_open.contains(&n.key));
+        if n.folds && !open {
+            closed = Some(n.depth);
+        }
+        let shown = menu::part_shown(app, &n.bodies);
+        let row = Row {
+            depth,
+            fold: n.folds.then_some(open),
+            eye: (!n.bodies.is_empty()).then_some(shown),
+            icon: Some("assembly.instance"),
+            label: &n.label,
+            name: true,
+            selected: parts::covers(n, &selected),
+            dim: n.dim,
+            ..Default::default()
+        };
+        let id = egui::Id::unique(("fc_row_part", &n.key));
+        let r = draw_row(app, ui, id, &row, tree);
+        let instance = if n.kind == Kind::Instance { n.instance.clone() } else { None };
+        let target = Target::Part { label: n.label.clone(), bodies: n.bodies.clone(), component: n.component.clone(), instance };
+        // The keys its menu shows act on the focused row.
+        if ui.memory(|m| m.has_focus(id)) {
+            let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+            let has_bodies = !n.bodies.is_empty();
+            let action = if has_bodies && key(egui::Key::H) {
+                Some(if shown { Action::Hide } else { Action::Show })
+            } else if has_bodies && key(egui::Key::I) {
+                Some(Action::Isolate)
+            } else if has_bodies && key(egui::Key::F) {
+                Some(Action::FitPart)
+            } else if n.component.is_some() && key(egui::Key::F2) {
+                Some(Action::Rename)
+            } else {
+                None
+            };
+            if let Some(a) = action {
+                tree.actions.push(Act::Menu(target.clone(), a));
+            }
+        }
+        // A right click selects the part its menu acts on.
+        if r.response.as_ref().is_some_and(egui::Response::secondary_clicked) {
+            tree.actions.push(Act::Focus(target.clone()));
+        }
+        if let Some(resp) = &r.response
+            && kit::Menu::context_active(resp)
+            && let Some(a) = kit::Menu::context_items(resp, &menu::items(app, &target)).as_ref().and_then(menu::picked)
+        {
+            tree.actions.push(Act::Menu(target, a));
+        }
+        if r.eye {
+            tree.actions.push(Act::Run(if shown { "view.hide" } else { "view.show" }, body_items(&n.bodies)));
+        } else if r.fold {
+            tree.actions.push(Act::Fold(n.key.clone()));
+        } else if r.clicked && !n.bodies.is_empty() {
+            tree.actions.push(Act::SelectBodies(n.bodies.clone()));
+        }
+    }
+}
+
+/// A meshed part's row under Mesh: its elements; a one-body part's row is its body mesh's item.
+fn part_mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, part: &parts::Node, mesh: PartMesh, tree: &mut Tree) {
+    let t = Tokens::get(app.ui.dark);
+    let row = Row {
+        depth: 2,
+        label: &part.label,
+        name: true,
+        swatch: mesh.kind.map(|kind| t.element(kind)),
+        icon: mesh.kind.is_none().then_some("mesh.tet.generate"),
+        note: Some(fieldcraft_engine::thousands(mesh.count)),
+        dim: part.dim,
+        ..Default::default()
+    };
+    let id = egui::Id::unique(("fc_row_part_mesh", &part.key));
+    match part.bodies.as_slice() {
+        [body] => item_row(app, ui, id, row, Target::Mesh(body.clone()), tree),
+        _ => {
+            draw_row(app, ui, id, &row, tree);
         }
     }
 }
 
 fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     let t = Tokens::get(app.ui.dark);
-    let checklist = app.setup_stages();
-    let stages = reached(app, &checklist);
-    let state = |node: &str| mark(&checklist, &stages, node).map_or((None, None), |(st, tip)| (Some(st), Some(tip)));
     let open = |app: &ModelApp, key: &str| app.tree_open.contains(key);
-    let name = app.model_name();
-    let dirty = app.session.is_dirty();
-    draw_row(
-        app,
-        ui,
-        egui::Id::unique("fc_row_root"),
-        &Row { icon: Some("ui.views"), label: &name, note: dirty.then(|| "unsaved".into()), ..Default::default() },
-        tree,
-    );
+    fresh_mesh_rows(app);
+    let parts = parts_of(app);
     // Geometry.
-    if shown(app, &stages, "geometry") {
-        let design = app.session.design.clone();
+    if holds(app, "geometry") {
         let surfaces: Vec<String> = app.session.surfaces.iter().map(|s| s.name.clone()).collect();
-        let bodies = design.as_ref().map_or(0, |d| d.bodies.len());
-        let (mark, tip) = state("geometry");
         let r = draw_row(
             app,
             ui,
@@ -1541,9 +1478,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 icon: Some("geometry.open"),
                 label: "Geometry",
                 node: Some("geometry"),
-                note: Some(format!("{}", bodies + surfaces.len())),
-                mark,
-                tip,
                 ..Default::default()
             },
             tree,
@@ -1554,20 +1488,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
             tree.actions.push(Act::Fold("geometry".into()));
         }
         if open(app, "geometry") {
-            if let Some(d) = &design {
-                let label = d.name.clone();
-                draw_row(
-                    app,
-                    ui,
-                    egui::Id::unique("fc_row_design"),
-                    &Row { depth: 2, icon: Some("geometry.open"), label: &label, note: Some(format!("{bodies} bodies")), ..Default::default() },
-                    tree,
-                );
-                for (i, b) in d.bodies.iter().enumerate() {
-                    let row = Row { depth: 3, icon: Some("geometry.bodies"), label: &b.name, ..Default::default() };
-                    item_row(app, ui, egui::Id::unique(("fc_row_body", i)), row, Target::Body(b.name.clone()), tree);
-                }
-            }
+            part_rows(app, ui, &parts, tree);
             for (i, s) in surfaces.iter().enumerate() {
                 let row = Row { depth: 2, icon: Some("geometry.import.mesh"), label: s, ..Default::default() };
                 item_row(app, ui, egui::Id::unique(("fc_row_surface", i)), row, Target::Surface(s.clone()), tree);
@@ -1576,12 +1497,9 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 item.draw(app, ui, 2, tree);
             }
         }
-        ghost_rows(app, ui, &stages, "geometry", tree);
     }
     // Mesh.
-    if shown(app, &stages, "mesh") {
-        let (nodes, elements) = (app.session.model.nodes().len(), app.session.model.elements().len());
-        let (mark, tip) = state("mesh");
+    if holds(app, "mesh") {
         let r = draw_row(
             app,
             ui,
@@ -1593,9 +1511,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 icon: Some("mesh.tet.generate"),
                 label: "Mesh",
                 node: Some("mesh"),
-                note: Some(format!("{elements}")),
-                mark,
-                tip,
                 ..Default::default()
             },
             tree,
@@ -1620,24 +1535,23 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 app,
                 ui,
                 egui::Id::unique("fc_row_nodes"),
-                &Row {
-                    depth: 2,
-                    eye: Some(app.ui.show_nodes),
-                    icon: Some("mesh.node.add"),
-                    label: "Nodes",
-                    note: Some(format!("{nodes}")),
-                    ..Default::default()
-                },
+                &Row { depth: 2, eye: Some(app.ui.show_nodes), icon: Some("mesh.node.add"), label: "Nodes", ..Default::default() },
                 tree,
             );
             if r.eye {
                 app.ui.show_nodes = !app.ui.show_nodes;
             }
-            let revision = app.session.revision();
-            if app.mesh_rows.0 != Some(revision) {
-                app.mesh_rows = (Some(revision), mesh_rows(&app.session.model).into());
+            // Several parts: one row per meshed part; the bodies they cover are not listed again.
+            let mut covered = BTreeSet::new();
+            if parts.parts > 1 {
+                for part in parts.part_rows() {
+                    if let Some(mesh) = part.mesh {
+                        covered.extend(part.bodies.iter().cloned());
+                        part_mesh_row(app, ui, part, mesh, tree);
+                    }
+                }
             }
-            for mesh in Arc::clone(&app.mesh_rows.1).iter() {
+            for mesh in Arc::clone(&app.mesh_rows.1).iter().filter(|m| m.body.as_ref().is_none_or(|b| !covered.contains(b))) {
                 let row = Row {
                     depth: 2,
                     label: &mesh.label,
@@ -1682,21 +1596,25 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                     }
                 }
             }
+            // The global size: a click or its menu's Edit opens its form; Delete clears it.
+            if let Some(size) = app.session.model.global_size() {
+                let note = fieldcraft_model::units::Quantity::Length.format(size, app.session.units()).unwrap_or_default();
+                let row = Row { depth: 2, icon: Some("mesh.size.global"), label: "Global size", note: Some(note), ..Default::default() };
+                item_row(app, ui, egui::Id::unique("fc_row_global_size"), row, Target::GlobalSize, tree);
+            }
             for item in mesh_items(&app.session.model) {
                 item.draw(app, ui, 2, tree);
             }
         }
-        ghost_rows(app, ui, &stages, "mesh", tree);
     }
     // Definitions.
     for (key, label, kinds) in GROUPS {
-        if !shown(app, &stages, key) {
+        if !holds(app, key) {
             continue;
         }
         let items = group_items(&app.session.model, key, kinds);
         let icon = kinds.first().map(|k| k.icon());
         let eye = eye_flag(&mut app.ui, key).map(|v| *v);
-        let (mark, tip) = state(key);
         let r = draw_row(
             app,
             ui,
@@ -1710,8 +1628,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 node: Some(key),
                 note: Some(format!("{}", items.len())),
                 dim: items.is_empty(),
-                mark,
-                tip,
                 ..Default::default()
             },
             tree,
@@ -1728,16 +1644,14 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 item.draw(app, ui, 2, tree);
             }
         }
-        ghost_rows(app, ui, &stages, key, tree);
     }
     // Results.
-    if shown(app, &stages, "results") {
+    if holds(app, "results") {
         let steps: Vec<(String, bool)> = app.session.result_steps().map(|(n, c)| (n.to_string(), c)).collect();
         let imported = app.session.external_results().map(|s| s.frames.len());
         let count = steps.len() + usize::from(imported.is_some());
         let external_shown = fieldcraft_engine::external_view::visible(&app.session).is_some();
         let displayed = app.session.results_view.as_ref().filter(|_| !external_shown).map(|v| v.step.clone());
-        let (mark, tip) = state("results");
         let r = draw_row(
             app,
             ui,
@@ -1750,8 +1664,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 node: Some("results"),
                 note: Some(count.to_string()),
                 dim: count == 0,
-                mark,
-                tip,
                 ..Default::default()
             },
             tree,
@@ -1796,7 +1708,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 item.draw(app, ui, 2, tree);
             }
         }
-        ghost_rows(app, ui, &stages, "results", tree);
     }
 }
 
@@ -1813,10 +1724,10 @@ fn show_result(session: &fieldcraft_engine::Session, step: &str) -> (&'static st
 }
 #[cfg(test)]
 pub(crate) mod tests {
+    use egui::Pos2;
     use fieldcraft_engine::Session;
 
     use super::*;
-    use Status::*;
 
     /// A fluid region is listed in the Fluid Domains group by its name, counted and edited as its own kind.
     /// Opening a solved finite-volume step's row shows its vorticity contour, a command that runs, never the deformed
@@ -1850,10 +1761,10 @@ pub(crate) mod tests {
 
     /// The impact sample (an explicit step with a rigid wall) holding one of every other kind
     /// the browser lists: a point mass, a spring, a size control, a face merge and an absorb, a
-    /// face split, a stitch, a defeature, a saved view and a render of it.
+    /// face split, a stitch, a defeature, a midsurface, a saved view and a render of it.
     pub(crate) fn every_kind() -> ModelApp {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::impact()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::impact_mesh()).unwrap();
         app.run("model.mass.create", json!({"name": "motor", "target": {"set": "tip"}, "mass": 2.5})).unwrap();
         app.run(
             "model.spring.create",
@@ -1864,7 +1775,7 @@ pub(crate) mod tests {
             .unwrap();
         app.run("mesh.size.set", json!({"name": "Fine", "size": 1, "box": {"min": [0, 0, 0], "max": [10, 10, 10]}})).unwrap();
         app.run("geometry.datum", json!({"name": "Mid", "by": {"type": "offset", "plane": "yz", "offset": 15}})).unwrap();
-        // Merges, splits, stitches and defeatures need a design or a surface to be made by their
+        // Merges, splits, stitches, defeatures and midsurfaces need a design or a surface to be made by their
         // commands; the model keeps them by name, as a model file read back would.
         let m = &mut app.session.model;
         let merge = |name: &str, faces: [&str; 2], into: Option<&str>| fieldcraft_model::FaceMerge {
@@ -1879,6 +1790,8 @@ pub(crate) mod tests {
             .unwrap();
         m.add_stitch(fieldcraft_model::Stitch { name: "Gaps".into(), surface: "Mesh1".into(), tolerance: 0.05 }).unwrap();
         m.set_defeature(fieldcraft_model::Defeature { name: "Small".into(), features: vec![3, 7] }).unwrap();
+        let walls = vec![["F1:+z".to_string(), "F1:-z".to_string()]];
+        m.set_midsurface(fieldcraft_model::Midsurface { name: "Thin".into(), body: "Base".into(), walls, max_thickness: 0.004 }).unwrap();
         let warm = fieldcraft_model::InitialField::Temperature { values: [(1, 300.0)].into(), source: "moulding.fieldcraft".into() };
         m.set_initial_field("Warm", warm).unwrap();
         m.set_relaxation("Relax1", fieldcraft_model::Relaxation { bodies: vec!["Base".into()], cells: Vec::new(), reapply: false }).unwrap();
@@ -1928,6 +1841,7 @@ pub(crate) mod tests {
             Def::FaceSplit,
             Def::Stitch,
             Def::Defeature,
+            Def::Midsurface,
             Def::Datum,
             Def::InitialField,
             Def::MeshPlan,
@@ -1939,7 +1853,7 @@ pub(crate) mod tests {
         assert!(listed.contains(&Target::View("Front".into())) && listed.contains(&Target::Render("Clip".into())));
         // Each kind sits in one place.
         let mut placed: Vec<Def> = GROUPS.iter().flat_map(|(_, _, k)| k.iter().copied()).collect();
-        placed.extend([Def::Datum, Def::Partition, Def::FaceMerge, Def::FaceSplit, Def::Stitch, Def::Defeature]);
+        placed.extend([Def::Datum, Def::Partition, Def::FaceMerge, Def::FaceSplit, Def::Stitch, Def::Defeature, Def::Midsurface]);
         placed.extend([Def::SizeControl, Def::MeshPlan, Def::Relaxation]);
         placed.sort_by_key(|k| format!("{k:?}"));
         let mut all = Def::ALL.to_vec();
@@ -1987,86 +1901,95 @@ pub(crate) mod tests {
         let band = definition(m, Def::FaceSplit, "Band").unwrap();
         assert_eq!(band, json!({"name": "Band", "face": {"body": "Base", "face": "F1:+z"}, "datum": "Mid"}));
         assert_eq!(definition(m, Def::Defeature, "Small").unwrap(), json!({"name": "Small", "features": [3, 7]}));
+        let thin = definition(m, Def::Midsurface, "Thin").unwrap();
+        assert_eq!(thin, json!({"name": "Thin", "body": "Base", "max_thickness": 0.004, "walls": [{"a": "F1:+z", "b": "F1:-z"}]}));
     }
 
-    /// Each top-level node's state, and the commands of its ghost rows.
-    fn marks(app: &mut ModelApp) -> Vec<(&'static str, Option<Status>, Vec<&'static str>)> {
-        let stages = app.setup_stages();
-        NODES
-            .iter()
-            .map(|(n, _)| (*n, node_state(&stages, n).map(|(st, _)| st), ghosts(&stages, n).into_iter().map(|s| s.command).collect()))
-            .collect()
-    }
-
-    fn mark(app: &mut ModelApp, node: &str) -> Option<Status> {
-        marks(app).into_iter().find(|(n, ..)| *n == node).and_then(|(_, st, _)| st)
-    }
-
-    /// The setup's progress on the tree from an empty model to a solved one: one next stage at a
-    /// time, a warning where a command cannot run yet, ghost rows on nodes still lacking theirs,
-    /// and no mark on nodes that are no setup stage.
-    #[test]
-    fn nodes_mark_the_setup_progress() {
-        let mut app = ModelApp::new(Session::default());
-        let m = marks(&mut app);
-        assert_eq!(m[0], ("geometry", Some(Next), vec!["geometry.open"]));
-        assert_eq!(m[1], ("mesh", Some(Blocked), vec!["mesh.tet.generate"]));
-        assert_eq!(mark(&mut app, "materials"), Some(Todo));
-        assert_eq!(mark(&mut app, "results"), Some(Blocked));
-        assert_eq!(mark(&mut app, "interactions"), None);
-        assert_eq!(mark(&mut app, "fluids"), None);
-        let tip = node_state(&app.setup_stages(), "mesh").map(|(_, tip)| tip).unwrap_or_default();
-        assert!(tip.starts_with("Needs an open design") && tip.ends_with("— Geometry › Open Design"), "{tip}");
-        let next = |app: &mut ModelApp| marks(app).into_iter().filter(|(_, st, _)| *st == Some(Next)).map(|(n, ..)| n).collect::<Vec<_>>();
-        assert_eq!(next(&mut app), ["geometry"]);
-
-        // A design: meshing is next.
-        let dir = std::env::temp_dir().join(format!("fieldcraft-browser-marks-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let design = dir.join("plate.solidcraft");
-        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
-        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
-        assert_eq!(marks(&mut app)[0], ("geometry", Some(Done), vec![]));
-        assert_eq!(next(&mut app), ["mesh"]);
-
-        // Meshed: the material is next; the section waits for it.
-        let body = app.session.design.as_ref().unwrap().bodies[0].name.clone();
-        app.run("mesh.tet.generate", json!({"body": body, "tolerance": 2.0})).unwrap();
-        assert_eq!(mark(&mut app, "mesh"), Some(Done));
-        assert_eq!(next(&mut app), ["materials"]);
-        assert_eq!(mark(&mut app, "sections"), Some(Blocked));
-        let _ = std::fs::remove_dir_all(&dir);
-
-        // Completely defined: solving is next, under Results.
-        let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
-        for (node, st, add) in marks(&mut app) {
-            match node {
-                "results" => assert_eq!((st, add), (Some(Next), vec!["solve.run"])),
-                "interactions" | "fluids" => assert_eq!(st, None),
-                _ => assert_eq!((node, st, add), (node, Some(Done), vec![])),
+    /// The shapes a frame of the whole window at `size` paints, nested ones flattened.
+    fn painted(app: &mut ModelApp, ctx: &egui::Context, size: Vec2) -> Vec<egui::Shape> {
+        fn flatten(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(s, out)),
+                other => out.push(other),
             }
         }
-        // Solved: every stage done, no ghost rows left.
-        app.run("solve.run", json!({})).unwrap();
-        assert!(marks(&mut app).iter().all(|(_, st, add)| matches!(st, None | Some(Done)) && add.is_empty()), "{:?}", marks(&mut app));
-        let v = describe(&mut app);
-        assert_eq!(v[2], json!({"node": "sets", "shown": true, "state": "done", "tip": "Done", "add": []}));
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+        out.textures_delta.clear();
+        let mut shapes = Vec::new();
+        out.shapes.into_iter().for_each(|c| flatten(c.shape, &mut shapes));
+        shapes
+    }
+
+    /// The rows carry no setup status (the Stages dock does): on the defined cantilever, whose
+    /// nodes are all set up, the card paints no done disc and no next ring, and a top-level row
+    /// starts where its child rows' tree does.
+    #[test]
+    fn rows_draw_no_status_mark() {
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 1000.0);
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        settle(&mut app, &ctx, size);
+        let card = region(&app, "browser");
+        let t = Tokens::get(app.ui.dark);
+        let marks: Vec<egui::Shape> = painted(&mut app, &ctx, size)
+            .into_iter()
+            .filter(|s| match s {
+                egui::Shape::Circle(c) => card.contains(c.center) && (c.fill == t.ok || c.stroke.color == t.accent),
+                _ => false,
+            })
+            .collect();
+        assert!(marks.is_empty(), "status marks in the browser: {marks:?}");
+        let nodes = solidcraft_ui_registry::handles("browser:node:");
+        assert!(!nodes.is_empty());
+        let inset = nodes.iter().map(|(_, at)| at.x - card.left()).fold(f32::NAN, f32::min);
+        let k = solidcraft_theme::Tokens::get();
+        assert!(inset < 2.0 * k.space_4 + 1.0, "no column before the rows: {inset} {nodes:?}");
+    }
+
+    /// The first frame draws the rows (the card never waits on a measure of itself), and from then
+    /// on the card holds every row: its bottom is below the last row's.
+    #[test]
+    fn the_browser_draws_its_rows_from_the_first_frame() {
+        let ctx = egui::Context::default();
+        let size = vec2(1240.0, 800.0);
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        draw(&mut app, &ctx, size, Vec::new());
+        assert!(!solidcraft_ui_registry::handles("browser:node:").is_empty(), "rows on the first frame");
+        settle(&mut app, &ctx, size);
+        let card = region(&app, "browser");
+        let nodes = solidcraft_ui_registry::handles("browser:node:");
+        assert!(nodes.len() >= 3, "{nodes:?}");
+        for (name, at) in &nodes {
+            assert!(card.contains(*at), "{name} at {at:?} outside the card {card:?}");
+        }
+        assert!(card.height() > kit::header_height() + 2.0 * kit::row_height(), "more than the header: {card:?}");
+    }
+
+    /// A browser first drawn empty (the app starts before its model opens) grows its rows when the
+    /// model comes: the header-only card is measured again at the new model.
+    #[test]
+    fn an_empty_browser_grows_its_rows_when_the_model_opens() {
+        let ctx = egui::Context::default();
+        let size = vec2(1240.0, 800.0);
+        let mut app = ModelApp::new(Session::default());
+        settle(&mut app, &ctx, size);
+        let empty = region(&app, "browser");
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        settle(&mut app, &ctx, size);
+        let full = region(&app, "browser");
+        assert!(full.height() > empty.height() + 2.0 * kit::row_height(), "{empty:?} → {full:?}");
+        for (name, at) in solidcraft_ui_registry::handles("browser:node:") {
+            assert!(full.contains(at), "{name} at {at:?} outside the card {full:?}");
+        }
     }
 
     /// The nodes `ui.inspect` reports as drawn.
     fn shown_nodes(app: &mut ModelApp) -> Vec<String> {
         let v = describe(app);
         v.as_array().into_iter().flatten().filter(|n| n["shown"] == json!(true)).filter_map(|n| n["node"].as_str().map(str::to_string)).collect()
-    }
-
-    /// The ghost rows a drawn frame placed (`browser/add/<stage>`).
-    fn drawn_ghosts(app: &mut ModelApp) -> Vec<&'static str> {
-        let ctx = egui::Context::default();
-        settle(app, &ctx, vec2(1400.0, 1400.0));
-        let mut out: Vec<&'static str> = app.layout.keys().copied().filter(|k| k.starts_with("browser/add/")).collect();
-        out.sort_unstable();
-        out
     }
 
     /// Open the plate design, written to `test`'s own scratch folder (removed once read), so tests
@@ -2086,109 +2009,91 @@ pub(crate) mod tests {
         app.run("mesh.tet.generate", json!({"body": body, "tolerance": 2.0})).unwrap();
     }
 
-    /// What a drawn frame shows of the top-level nodes, as the frame published it in the kit's
-    /// registry: each node drawn (`browser:node:<node>`), with the mark painted beside it
-    /// (`browser:mark:<node>:<status>`), if any.
-    fn drawn_marks(app: &mut ModelApp) -> Vec<(String, Option<String>)> {
+    /// The top-level nodes a drawn frame shows, as it published them in the kit's registry
+    /// (`browser:node:<node>`).
+    fn drawn_nodes(app: &mut ModelApp) -> Vec<String> {
         let ctx = egui::Context::default();
         settle(app, &ctx, vec2(1400.0, 1400.0));
-        let marks = solidcraft_ui_registry::handles("browser:mark:");
         solidcraft_ui_registry::handles("browser:node:")
             .into_iter()
-            .map(|(handle, _)| {
-                let node = handle.trim_start_matches("browser:node:").to_string();
-                let prefix = format!("browser:mark:{node}:");
-                let mark = marks.iter().find_map(|(m, _)| m.strip_prefix(prefix.as_str()).map(str::to_string));
-                (node, mark)
-            })
+            .map(|(handle, _)| handle.trim_start_matches("browser:node:").to_string())
             .collect()
     }
 
-    /// `ui.inspect`'s `browser` reports the tree as the last frame drew it: the nodes drawn, the
-    /// mark beside each, and as `add` exactly the ghost rows drawn (each at its
-    /// `browser/add/<stage>` region); a node not drawn reports no state and no ghost rows.
+    /// `ui.inspect`'s `browser` reports the tree as the last frame drew it: the nodes drawn.
     fn inspect_matches_frame(app: &mut ModelApp) {
-        let drawn = drawn_marks(app);
-        let mut ghosts: Vec<String> = app.layout.keys().filter(|k| k.starts_with("browser/add/")).map(|k| k.to_string()).collect();
-        ghosts.sort_unstable();
+        let drawn = drawn_nodes(app);
         let v = describe(app);
-        let mut adds: Vec<String> = Vec::new();
         for n in v.as_array().into_iter().flatten() {
             let node = n["node"].as_str().unwrap_or_default();
-            let mark = drawn.iter().find(|(d, _)| d == node).map(|(_, m)| m.clone());
-            assert_eq!(n["shown"].as_bool(), Some(mark.is_some()), "{node} drawn: {drawn:?} {n}");
-            assert_eq!(n["state"].as_str().map(str::to_string), mark.flatten(), "{node}'s mark: {drawn:?} {n}");
-            for a in n["add"].as_array().into_iter().flatten() {
-                adds.push(format!("browser/add/{}", a["stage"].as_str().unwrap_or_default()));
-            }
+            assert_eq!(n["shown"].as_bool(), Some(drawn.iter().any(|d| d == node)), "{node} drawn: {drawn:?} {n}");
         }
-        adds.sort_unstable();
-        assert_eq!(adds, ghosts, "ui.inspect's ghost rows are the drawn ones: {v}");
     }
 
-    /// The tree shows the setup as it is reached (owner, 2026-11-15: "They should appear as we
-    /// set them"): an empty model shows Geometry and its ghost row only, without a row of
-    /// warnings; opening a design brings Mesh, meshing brings the material; an opened sample
-    /// shows every node it holds. `ui.inspect` reports each state as drawn.
+    /// Every row's text drawn last frame (the kit's `row:<label>` handles).
+    fn row_texts() -> Vec<String> {
+        solidcraft_ui_registry::handles("row:").into_iter().map(|(h, _)| h.trim_start_matches("row:").to_string()).collect()
+    }
+
+    /// The browser lists only what the model has (owner: "whatever we add, not things we don't
+    /// have and are empty"): an empty model shows no node, a design Geometry alone, a mesh brings
+    /// Mesh, a material Materials; no row offers to add anything.
     #[test]
-    fn nodes_appear_as_the_setup_reaches_them() {
+    fn nodes_appear_as_the_model_gets_them() {
         let mut app = ModelApp::new(Session::default());
-        assert_eq!(drawn_ghosts(&mut app), ["browser/add/geometry"]);
-        assert_eq!(shown_nodes(&mut app), ["geometry"]);
-        assert_eq!(drawn_marks(&mut app), [("geometry".to_string(), Some("next".to_string()))]);
+        assert!(shown_nodes(&mut app).is_empty());
+        assert!(drawn_nodes(&mut app).is_empty());
         inspect_matches_frame(&mut app);
 
-        open_plate(&mut app, "nodes_appear_as_the_setup_reaches_them");
-        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh"]);
-        assert_eq!(drawn_ghosts(&mut app), ["browser/add/mesh"]);
+        open_plate(&mut app, "nodes_appear_as_the_model_gets_them");
+        assert_eq!(shown_nodes(&mut app), ["geometry"]);
         inspect_matches_frame(&mut app);
 
         mesh_plate(&mut app);
-        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "materials"]);
-        assert_eq!(drawn_ghosts(&mut app), ["browser/add/material"]);
-        let marks = drawn_marks(&mut app);
-        assert!(marks.iter().all(|(_, st)| st.as_deref() != Some("blocked")), "{marks:?}");
+        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh"]);
         inspect_matches_frame(&mut app);
 
-        // With a material, Sets is next (a section needs one): it shows with its ghost row.
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
-        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "sets", "materials"]);
-        assert_eq!(drawn_ghosts(&mut app), ["browser/add/sets"]);
+        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "materials"]);
         inspect_matches_frame(&mut app);
-
-        let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
-        assert_eq!(shown_nodes(&mut app), NODES.map(|(n, _)| n));
-        assert_eq!(drawn_ghosts(&mut app), ["browser/add/solve"]);
-        inspect_matches_frame(&mut app);
+        assert!(row_texts().iter().all(|t| !t.starts_with(['+', '＋'])), "{:?}", row_texts());
     }
 
-    /// A stage with content is reached whatever comes before it (review of B1): a solved
-    /// cantilever whose section was deleted after the solve keeps its results, so Results shows
-    /// its "Show results…" row beside the section still to add.
+    /// A fresh sample shows only the nodes it fills: the cantilever has no interactions, fluid
+    /// domains or results, and no row offers to add anything.
     #[test]
-    fn a_stage_with_content_is_reached() {
+    fn a_sample_shows_only_its_non_empty_nodes() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "sets", "materials", "sections", "steps", "loads"]);
+        inspect_matches_frame(&mut app);
+        let rows = row_texts();
+        assert!(!rows.is_empty() && rows.iter().all(|t| !t.starts_with(['+', '＋'])), "{rows:?}");
+        app.run("solve.run", json!({})).unwrap();
+        assert!(shown_nodes(&mut app).contains(&"results".to_string()));
+    }
+
+    /// A solved cantilever whose section was deleted after the solve keeps its results: Results
+    /// shows while Sections, now empty, is gone.
+    #[test]
+    fn results_stay_listed_after_their_section_goes() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         app.run("solve.run", json!({})).unwrap();
         app.run("results.clear", json!({})).unwrap();
         app.run("model.section.delete", json!({"name": "Beam"})).unwrap();
         assert!(app.session.result_steps().next().is_some(), "the solve's results stay");
-        assert_eq!(drawn_ghosts(&mut app), ["browser/add/results", "browser/add/section"]);
-        let v = describe(&mut app);
-        let results = v.as_array().into_iter().flatten().find(|n| n["node"] == "results").cloned().unwrap_or_default();
-        assert_eq!(results["add"][0]["label"], "Show results…", "{results}");
+        let shown = shown_nodes(&mut app);
+        assert!(shown.contains(&"results".to_string()) && !shown.contains(&"sections".to_string()), "{shown:?}");
         inspect_matches_frame(&mut app);
     }
 
-    /// A node is ✓ only when each of its stages is done (review of B1): the cantilever with its
-    /// load in a step but no material, section or boundary condition holds a load, so Loads & BCs
-    /// shows, but its boundary condition is still ahead of the material: no mark, no ghost row,
-    /// and `ui.inspect` says the same.
+    /// The cantilever with its load in a step but no material, section or boundary condition
+    /// lists Loads & BCs (it holds the load) and not Materials (empty), and `ui.inspect` says the same.
     #[test]
-    fn a_node_is_done_only_when_all_its_stages_are() {
+    fn a_load_alone_lists_loads_without_materials() {
         let skip = ["model.material.create", "model.section.create", "model.boundary_condition.create", "model.step.create"];
-        let mut script: Vec<Value> = fieldcraft_engine::sample::cantilever()
+        let mut script: Vec<Value> = fieldcraft_engine::sample::cantilever_mesh()
             .as_array()
             .unwrap()
             .iter()
@@ -2198,14 +2103,8 @@ pub(crate) mod tests {
         script.push(json!({"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "loads": ["Push"]}}));
         let mut app = ModelApp::new(Session::default());
         app.run_script(&Value::Array(script)).unwrap();
-        let stage = |app: &ModelApp, st: Stage| app.session.progress().into_iter().find(|s| s.stage == st).map(|s| s.status);
-        assert_eq!((stage(&app, Stage::BoundaryConditions), stage(&app, Stage::Loads)), (Some(Todo), Some(Done)));
-        let v = describe(&mut app);
-        let loads = v.as_array().into_iter().flatten().find(|n| n["node"] == "loads").cloned().unwrap_or_default();
-        assert_eq!((&loads["shown"], &loads["state"], &loads["add"]), (&json!(true), &Value::Null, &json!([])), "{loads}");
-        let marks = drawn_marks(&mut app);
-        assert_eq!(marks.iter().find(|(n, _)| n == "loads"), Some(&("loads".to_string(), None)), "{marks:?}");
-        assert_eq!(marks.iter().find(|(n, _)| n == "materials"), Some(&("materials".to_string(), Some("next".to_string()))), "{marks:?}");
+        let drawn = drawn_nodes(&mut app);
+        assert!(drawn.iter().any(|n| n == "loads") && !drawn.iter().any(|n| n == "materials"), "{drawn:?}");
         inspect_matches_frame(&mut app);
     }
 
@@ -2227,7 +2126,7 @@ pub(crate) mod tests {
     #[test]
     fn ties_are_interactions() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let sets = Def::Set.names(&app.session.model);
         app.run("interaction.tie", json!({"name": "glue", "main": sets[0], "secondary": sets[1]})).unwrap();
         assert_eq!(Def::Tie.names(&app.session.model), ["glue"]);
@@ -2238,7 +2137,7 @@ pub(crate) mod tests {
     #[test]
     fn definitions_read_back_as_their_parameters() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let m = &app.session.model;
         assert_eq!(Def::Step.names(m), ["Load", "Modes"]);
         let steel = definition(m, Def::Material, "Steel").unwrap();
@@ -2290,28 +2189,27 @@ pub(crate) mod tests {
     #[test]
     fn arrows_move_browser_focus_without_activating_rows() {
         let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let ctx = egui::Context::default();
         let size = vec2(1400.0, 900.0);
         settle(&mut app, &ctx, size);
-        let root = egui::Id::unique("fc_row_root");
         let geometry = egui::Id::unique("fc_row_geometry");
-        let add_geometry = egui::Id::unique(("fc_row_add", ghost_region(Stage::Geometry)));
+        let mesh = egui::Id::unique("fc_row_mesh");
         let focused = || ctx.memory(|m| m.focused());
-        let at = solidcraft_ui_registry::handle_at(&format!("row:{}", app.model_name())).unwrap();
+        let at = solidcraft_ui_registry::handle_at("row:Geometry").unwrap();
         click(&mut app, &ctx, size, at);
-        assert_eq!(focused(), Some(root));
-        assert!(has_keyboard_focus(&ctx, root));
+        assert_eq!(focused(), Some(geometry));
+        assert!(has_keyboard_focus(&ctx, geometry));
+        // The click folded Geometry open; closed, Mesh is the next row.
+        app.tree_open.remove("geometry");
+        settle(&mut app, &ctx, size);
 
         let tree_open = app.tree_open.clone();
         let press = |app: &mut ModelApp, key_code| draw(app, &ctx, size, vec![key(key_code)]);
         press(&mut app, egui::Key::ArrowUp);
-        assert_eq!(focused(), Some(root));
-        press(&mut app, egui::Key::ArrowDown);
         assert_eq!(focused(), Some(geometry));
         press(&mut app, egui::Key::ArrowDown);
-        assert_eq!(focused(), Some(add_geometry));
-        press(&mut app, egui::Key::ArrowDown);
-        assert_eq!(focused(), Some(add_geometry));
+        assert_eq!(focused(), Some(mesh));
         press(&mut app, egui::Key::ArrowUp);
         assert_eq!(focused(), Some(geometry));
         assert_eq!(app.tree_open, tree_open);
@@ -2322,6 +2220,94 @@ pub(crate) mod tests {
         let mut out = ctx.run_ui(raw, |ui| app.shortcuts(ui.ctx()));
         out.textures_delta.clear();
         assert!(app.ui.palette);
+    }
+
+    /// The browser has no model-name row: the document tab carries the name.
+    #[test]
+    fn no_row_names_the_model() {
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        let ctx = egui::Context::default();
+        settle(&mut app, &ctx, vec2(1400.0, 900.0));
+        assert!(solidcraft_ui_registry::handle_at(&format!("row:{}", app.model_name())).is_none());
+        assert!(solidcraft_ui_registry::handle_at("row:Geometry").is_some());
+    }
+
+    /// F2 on a focused instance row opens its rename form, as its menu's Rename (F2) says.
+    #[test]
+    fn f2_on_an_instance_row_renames_it() {
+        let place = |id: &str, name: &str, component: &str, parent: Option<&str>, body: &str| fieldcraft_model::PartInstance {
+            id: id.into(),
+            occurrence_path: Vec::new(),
+            name: name.into(),
+            path: String::new(),
+            component: component.into(),
+            parent: parent.map(str::to_string),
+            transform: fieldcraft_model::PartInstance::IDENTITY_TRANSFORM,
+            bodies: if body.is_empty() { Vec::new() } else { vec![body.to_string()] },
+            visible: true,
+            suppressed: false,
+        };
+        let mut app = ModelApp::new(Session::default());
+        let jaws = vec![
+            place("1", "Clamp:1", "Clamp", None, ""),
+            place("1/2", "Jaw:1", "Jaw", Some("1"), "J1"),
+            place("1/3", "Jaw:2", "Jaw", Some("1"), "J2"),
+        ];
+        app.session.model.set_instances(jaws).unwrap();
+        app.tree_open.insert("geometry".into());
+        app.tree_open.insert("part:1/Jaw".into());
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        settle(&mut app, &ctx, size);
+        assert!(solidcraft_ui_registry::handle_at("row:Jaw:2").is_some());
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("fc_row_part", "inst:1/3"))));
+        draw(&mut app, &ctx, size, vec![key(egui::Key::F2)]);
+        settle(&mut app, &ctx, size);
+        let form = app.dialog.as_ref().map(|d| (d.command, serde_json::from_str::<Value>(&d.text).unwrap_or_default()));
+        assert_eq!(form.as_ref().map(|(c, p)| (*c, p["instance"].clone())), Some(("assembly.instance.rename", json!("1/3"))), "{form:?}");
+    }
+
+    /// The cantilever sample (a bar part, meshed) is one meshed part named after the sample.
+    #[test]
+    fn the_cantilever_sample_is_one_meshed_part() {
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        let parts = parts_of(&app);
+        assert_eq!(parts.parts, 1);
+        let first = parts.nodes.first().map(|n| (n.label.as_str(), n.note.as_str()));
+        assert_eq!(first, Some(("Cantilever", "part · meshed")));
+        app.tree_open.insert("geometry".into());
+        settle(&mut app, &ctx, size);
+        assert!(solidcraft_ui_registry::handle_at("row:Cantilever").is_some());
+    }
+
+    /// Clicking the part row selects the part's bodies in the view, and the row shows selected.
+    #[test]
+    fn clicking_a_part_row_selects_its_bodies() {
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        let mut app = ModelApp::new(Session::default());
+        open_plate(&mut app, "part-row");
+        app.tree_open.insert("geometry".into());
+        settle(&mut app, &ctx, size);
+        let design = app.session.design.clone().unwrap();
+        let at = solidcraft_ui_registry::handle_at(&format!("row:{}", design.name)).unwrap();
+        click(&mut app, &ctx, size, at);
+        let picked: Vec<crate::selection::Item> = app.pick.selection.items().iter().cloned().collect();
+        let bodies: Vec<crate::selection::Item> = design
+            .bodies
+            .iter()
+            .map(|b| crate::selection::Item::Geometry(fieldcraft_model::GeometryRef { body: b.name.clone(), entity: fieldcraft_model::Entity::Body }))
+            .collect();
+        assert!(!bodies.is_empty());
+        assert_eq!(picked, bodies);
+        let parts = parts_of(&app);
+        assert!(parts.nodes.first().is_some_and(|n| parts::covers(n, &selected_bodies(&app))));
     }
 
     #[test]
@@ -2373,6 +2359,7 @@ pub(crate) mod tests {
     fn arrow_navigation_scrolls_and_skips_collapsed_children() {
         let mut app = ModelApp::new(Session::default());
         open_plate(&mut app, "arrow_navigation");
+        mesh_plate(&mut app);
         for i in 0..24 {
             app.run("geometry.datum", json!({"name": format!("Plane_{i:02}"), "by": {"type": "offset", "plane": "yz", "offset": i}})).unwrap();
         }
@@ -2411,7 +2398,7 @@ pub(crate) mod tests {
         let mut reopened = ModelApp::new(Session::default());
         reopened.run("file.open", json!({"path":project})).unwrap();
         let _ = std::fs::remove_file(project);
-        assert_eq!(shown_nodes(&mut reopened), ["geometry", "results"]);
+        assert_eq!(shown_nodes(&mut reopened), ["results"]);
         assert!(reopened.session.model.steps().is_empty());
         let size = vec2(1400., 1000.);
         let ctx = egui::Context::default();
@@ -2420,18 +2407,16 @@ pub(crate) mod tests {
         click(&mut reopened, &ctx, size, row.center());
         let (_, view) = fieldcraft_engine::external_view::visible(&reopened.session).unwrap();
         assert_eq!(view.frame, 1);
-        assert_eq!(reopened.ui.tab, fieldcraft_engine::catalogue::Tab::Results);
+        assert_eq!(reopened.ui.tab, fieldcraft_engine::catalogue::Tab::Export);
         assert!(reopened.dialog.is_none());
     }
 
     /// The browser is a card at the top left of the viewport, a gap from the ribbon and the
-    /// window's edge, as wide as remembered. It fills its column down to a gap above History
-    /// (owner, 2026-11-15, B1-2), whatever its row count, so nodes appearing as the setup is
-    /// reached never change its size; rows beyond it scroll inside. With History docked at the
-    /// top, the column runs from a gap below History to a gap above the viewport's bottom. The
-    /// viewport is drawn under it and shows beside it.
+    /// window's edge, 220 pt wide by default and as tall as its rows: it grows as nodes appear,
+    /// and the overlays and forms stand beside it. Rows beyond the column scroll, the card stopping
+    /// a gap above History. With History docked at the top, the card starts a gap below it.
     #[test]
-    fn the_card_fills_its_column_above_history() {
+    fn the_card_is_as_tall_as_its_rows() {
         let gap = kit::SHELL_GAP;
         let ctx = egui::Context::default();
         let size = vec2(1400.0, 1400.0);
@@ -2443,25 +2428,24 @@ pub(crate) mod tests {
         let empty = card_at(&mut app);
         let (ribbon, view) = (region(&app, "ribbon"), region(&app, "viewport"));
         assert!((empty.left() - gap).abs() < 0.5 && (empty.top() - (ribbon.bottom() + gap)).abs() < 1.0, "{empty:?} {ribbon:?}");
-        assert!((empty.width() - WIDTH).abs() < 0.5, "{empty:?}");
+        assert!((empty.width() - 220.0).abs() < 0.5, "the default width: {empty:?}");
         let floor = app.shell.bottom_dock_top.unwrap_or(view.bottom());
-        assert!((empty.bottom() - (floor - gap)).abs() < 1.0, "an empty model's card fills its column: {empty:?} {floor}");
+        assert!(empty.bottom() < floor - gap - 1.0, "an empty model's card is its header: {empty:?} {floor}");
         assert!(view.left() <= 0.5 && view.contains_rect(empty), "{view:?} {empty:?}");
-        assert_eq!(app.shell.left_dock_right, Some(empty.right()));
-        // Nodes appearing as the setup is reached leave the card as it is.
-        open_plate(&mut app, "the_card_fills_its_column_above_history");
-        assert_eq!(card_at(&mut app), empty, "after opening a design");
+        assert_eq!(app.shell.left_dock_right, Some(empty.right()), "forms and overlays stand beside the card");
+        // Each node that appears adds its row.
+        open_plate(&mut app, "the_card_is_as_tall_as_its_rows");
+        let design = card_at(&mut app);
         mesh_plate(&mut app);
-        assert_eq!(card_at(&mut app), empty, "after meshing");
-        // History docked at the top: the column runs from below it to the viewport's bottom.
+        let meshed = card_at(&mut app);
+        assert!(empty.height() < design.height() && design.height() < meshed.height(), "{empty:?} {design:?} {meshed:?}");
+        assert_eq!((design.top(), design.width()), (empty.top(), empty.width()));
+        // History docked at the top: the card starts below it.
         app.set_history_dock(crate::shell::HistoryDock::Top);
         let top = card_at(&mut app);
-        let (history, view) = (region(&app, "timeline"), region(&app, "viewport"));
+        let history = region(&app, "timeline");
         assert!((top.top() - (history.bottom() + gap)).abs() < 1.0, "{top:?} {history:?}");
-        assert!((top.bottom() - (view.bottom() - gap)).abs() < 1.0, "{top:?} {view:?}");
-        let mut empty_app = ModelApp::new(Session::default());
-        empty_app.set_history_dock(crate::shell::HistoryDock::Top);
-        assert_eq!(card_at(&mut empty_app), top, "the same column on an empty model");
+        assert!((top.height() - meshed.height()).abs() < 0.5, "the same rows: {top:?} {meshed:?}");
         // More rows than fit a short window: the card stops a gap above History.
         let size = vec2(1400.0, 560.0);
         let mut app = every_kind();
@@ -2483,6 +2467,8 @@ pub(crate) mod tests {
         let mut app = ModelApp::new(Session::default());
         app.open_sample("cantilever");
         app.wait_loaded();
+        // A left drag turns the view in Orbit (the bar starts in Select, where it draws a box).
+        app.nav = crate::BarMode::Orbit;
         settle(&mut app, &ctx, size);
         let (ws, ribbon, card) = (region(&app, "workspace_switcher"), region(&app, "ribbon:card"), region(&app, "browser"));
         let drag = |app: &mut ModelApp, from: Pos2| {
@@ -2504,47 +2490,6 @@ pub(crate) mod tests {
             assert!(drag(&mut app, gap), "a drag from the gap at {gap:?} turns the view");
         }
         assert!(!drag(&mut app, card.center()), "a drag on the browser card leaves the view");
-    }
-
-    /// The header counts the bodies of a model with geometry, else its elements, and paints that
-    /// count in the shipped Browser header.
-    #[test]
-    fn the_header_counts_bodies_else_elements() {
-        let mut app = ModelApp::new(Session::default());
-        assert_eq!(header_count(&app), "");
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
-        assert_eq!(header_count(&app), "160 elements");
-
-        let ctx = egui::Context::default();
-        let size = vec2(1280.0, 800.0);
-        settle(&mut app, &ctx, size);
-        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
-        let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
-        out.textures_delta.clear();
-        let header = region(&app, "browser:header");
-        let mut painted_in_header = false;
-        fn scan(shapes: &[egui::epaint::ClippedShape], header: Rect, found: &mut bool) {
-            for clipped in shapes {
-                match &clipped.shape {
-                    egui::epaint::Shape::Text(text) if text.galley.text() == "160 elements" && header.contains(text.pos) => {
-                        *found = true;
-                    }
-                    egui::epaint::Shape::Vec(nested) => {
-                        for s in nested {
-                            if let egui::epaint::Shape::Text(text) = s
-                                && text.galley.text() == "160 elements"
-                                && header.contains(text.pos)
-                            {
-                                *found = true;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        scan(&out.shapes, header, &mut painted_in_header);
-        assert!(painted_in_header, "expected `160 elements` painted in browser:header {header:?}");
     }
 
     /// A sample opened in the window is framed in the view the cards leave free.

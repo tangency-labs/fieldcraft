@@ -129,7 +129,7 @@ pub use steps::{
 };
 pub use tie::Tie;
 pub use units::DisplaySystem;
-pub use virtual_faces::{Defeature, FaceMerge, FaceSplit, Stitch};
+pub use virtual_faces::{Defeature, FaceMerge, FaceSplit, Midsurface, Stitch};
 
 /// The largest node or element label. Nastran's GRID and element ids stop at 99 999 999 (eight
 /// digits in a small field), the tightest of the three formats.
@@ -277,6 +277,9 @@ pub struct Model {
     /// The size field's growth rate (`mesh.size.growth`); `None`: the default.
     #[serde(skip_serializing_if = "Option::is_none")]
     size_growth: Option<f64>,
+    /// The model's element size (`mesh.size.global`); `None`: not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    global_size: Option<f64>,
     /// Relaxation fields (`mesh.node.relax`), by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     relaxations: BTreeMap<String, Relaxation>,
@@ -295,6 +298,9 @@ pub struct Model {
     /// Features of the design taken out for meshing, in the order they were made.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     defeatures: Vec<Defeature>,
+    /// Midsurfaces that stand in for thin-walled solids, in the order they were made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    midsurfaces: Vec<Midsurface>,
     /// Placed part instances from the design's occurrences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     instances: Vec<PartInstance>,
@@ -370,6 +376,8 @@ struct ModelData {
     #[serde(default)]
     size_growth: Option<f64>,
     #[serde(default)]
+    global_size: Option<f64>,
+    #[serde(default)]
     relaxations: BTreeMap<String, Relaxation>,
     #[serde(default)]
     mesh_plans: BTreeMap<String, MeshPlan>,
@@ -381,6 +389,8 @@ struct ModelData {
     face_splits: Vec<FaceSplit>,
     #[serde(default)]
     defeatures: Vec<Defeature>,
+    #[serde(default)]
+    midsurfaces: Vec<Midsurface>,
     #[serde(default)]
     instances: Vec<PartInstance>,
     #[serde(default)]
@@ -497,6 +507,7 @@ impl TryFrom<ModelData> for Model {
             m.set_size_control(&n, v)?;
         }
         m.set_size_growth(d.size_growth)?;
+        m.set_global_size(d.global_size)?;
         for (n, v) in d.relaxations {
             m.set_relaxation(&n, v)?;
         }
@@ -514,6 +525,9 @@ impl TryFrom<ModelData> for Model {
         }
         for v in d.defeatures {
             m.set_defeature(v)?;
+        }
+        for v in d.midsurfaces {
+            m.set_midsurface(v)?;
         }
         if !d.instances.is_empty() {
             m.set_instances(d.instances)?;
@@ -667,12 +681,14 @@ impl Model {
             seeds: self.seeds.clone(),
             size_controls: self.size_controls.clone(),
             size_growth: self.size_growth,
+            global_size: self.global_size,
             relaxations: self.relaxations.clone(),
             mesh_plans: self.mesh_plans.clone(),
             face_merges: self.face_merges.clone(),
             stitches: self.stitches.clone(),
             face_splits: self.face_splits.clone(),
             defeatures: self.defeatures.clone(),
+            midsurfaces: self.midsurfaces.clone(),
             instances: self.instances.clone(),
             fatigue: self.fatigue.clone(),
         }
@@ -725,7 +741,7 @@ impl Model {
     }
 
     /// Counts of each kind of definition, for summaries.
-    pub fn definition_counts(&self) -> [(&'static str, usize); 26] {
+    pub fn definition_counts(&self) -> [(&'static str, usize); 27] {
         [
             ("sets", self.sets.len()),
             ("materials", self.materials.len()),
@@ -753,6 +769,7 @@ impl Model {
             ("stitches", self.stitches.len()),
             ("face_splits", self.face_splits.len()),
             ("defeatures", self.defeatures.len()),
+            ("midsurfaces", self.midsurfaces.len()),
         ]
     }
 }

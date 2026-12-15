@@ -1,7 +1,8 @@
 //! Colours and widget style. The interface draws with SolidCraft's UI kit, whose controls take
 //! their colours from `solidcraft_theme::Tokens`: FieldCraft gives the kit SolidCraft's dark and
-//! light chrome with FieldCraft's own teal accent ([`kit`]), so the apps look alike side by side
-//! and are told apart, and installs them with the kit's theme state ([`apply`]). [`Tokens`] are
+//! light chrome with FieldCraft's one colour, the palette's purple its icons draw in, in every
+//! accent slot, and neutral greys for selection and hover ([`kit`]), and installs them with the
+//! kit's theme state ([`apply`]). [`Tokens`] are
 //! FieldCraft's: the chrome read from the kit's tokens, and what is FieldCraft's own (the
 //! viewport, elements, results, setup symbols and selection). Every colour the UI uses comes from
 //! one or the other.
@@ -22,35 +23,44 @@ use solidcraft_ui_kit::theme_files::{self, ThemeFile};
 use solidcraft_ui_kit::type_face;
 use std::collections::BTreeMap;
 
-/// The accent in the light theme: teal #0F7F78 (OKLab hue 188°; white on it 4.85:1).
-const LIGHT_ACCENT: Color32 = Color32::from_rgb(0x0f, 0x7f, 0x78);
-/// Text in the accent on light grounds: the accent darkened (hue kept), #0B6A64, so it reads at
-/// 4.5:1 on every light ground, the panel header (#ECEEF2) being the closest.
-const LIGHT_ACCENT_INK: Color32 = Color32::from_rgb(0x0b, 0x6a, 0x64);
-/// The accent in the dark theme: teal #0E837A, #14958B darkened (hue kept) so white
-/// on it reaches 4.5:1 (#14958B gives 3.68:1).
-const DARK_ACCENT: Color32 = Color32::from_rgb(0x0e, 0x83, 0x7a);
-/// Text in the accent on dark grounds: a light teal, #5CD6CB, at least 7:1 on every dark ground.
-const DARK_ACCENT_INK: Color32 = Color32::from_rgb(0x5c, 0xd6, 0xcb);
+/// How far a selected row or pressed control moves from the panel toward the text, in the dark and
+/// light themes: a neutral grey with the lightness step SolidCraft's dark selection takes from its
+/// panel (mean channel 45 to 74 of the 227 its text reaches: 0.16), without its hue.
+const NEUTRAL_SELECTED_DARK: f32 = 0.16;
+const NEUTRAL_SELECTED_LIGHT: f32 = 0.10;
+/// How far a hovered row or control moves toward the text: about half the selected step.
+const NEUTRAL_HOVER_DARK: f32 = 0.07;
+const NEUTRAL_HOVER_LIGHT: f32 = 0.05;
+/// How far the dark theme's Form ink (#B39BEE) moves toward white for text in the accent: it reads
+/// 3.9:1 on the selection grey as it is, 4.7:1 lifted this far (WCAG AA 4.5:1).
+const DARK_INK_LIFT: f32 = 0.22;
+/// How far the light theme's Form ink moves toward black for text in the accent: it reads 4.4:1 on
+/// the selection grey as it is, above 4.5:1 deepened this far.
+const LIGHT_INK_DEEPEN: f32 = 0.15;
 /// How far a hovered accent fill moves toward black: darker keeps white on it legible.
-const ACCENT_HOVER: f32 = 0.12;
+pub(crate) const ACCENT_HOVER: f32 = 0.12;
 /// How far the selected document tab moves from the title bar toward white: the dark theme's
 /// step, (53 − 28) / (255 − 28). The bar is dark in both themes, and the light theme's own tab
 /// colour is almost the bar's.
 const TAB_ON_BAR: f32 = 0.11;
-/// How far the start page's rail moves from the accent toward the title bar: halfway, a deep
-/// blue-green band (the bar's blue-grey adds the tint of blue) with white on it at 7:1 or more
-/// (WCAG AAA) in both themes, and the accent-coloured hovered row standing out on it.
+/// How far the start page's rail moves from the accent toward the title bar: halfway, a deep band
+/// of the accent with white on it at 7:1 or more (WCAG AAA) in both themes, and the
+/// accent-coloured hovered row standing out on it.
 const RAIL_DEPTH: f32 = 0.5;
 /// How far the agent's busy mark moves from the dark theme's accent ink toward white: halfway, as
-/// the rail moves halfway toward the bar. What tells teal from the ready mark's green is mostly
-/// blue-yellow, which tritan vision loses (Machado, Oliveira and Fernandes 2009); the lift parts
-/// them by lightness, which every dichromacy keeps (the colour tests check the status floor).
+/// the rail moves halfway toward the bar. What tells an accent near green from the ready mark's
+/// green is mostly blue-yellow, which tritan vision loses (Machado, Oliveira and Fernandes 2009);
+/// the lift parts them by lightness, which every dichromacy keeps (the colour tests check the
+/// status floor).
 const AGENT_BUSY_LIFT: f32 = 0.5;
+
+/// How far the warning wash moves from the panel toward the warning: the kit's own warning wash
+/// (`AssistantTone::Warning`, the warning at 12 % over its ground).
+const WARNING_WASH: f32 = 0.12;
 
 /// `a` moved the fraction `t` of the way to `b`, channel by channel: `Color32::lerp_to_gamma` for
 /// opaque colours, as a `const fn` so the themes stay constants.
-const fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(crate) const fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     const fn channel(a: u8, b: u8, t: f32) -> u8 {
         let v = a as f32 + (b as f32 - a as f32) * t;
         // In range for t in 0..=1; `as` saturates otherwise.
@@ -70,9 +80,10 @@ struct Accent {
     on: Color32,
     /// An accent fill under the pointer.
     hover: Color32,
-    /// The accent faintly over the panel: selected rows and pressed controls.
+    /// Selected rows and pressed controls: a neutral step from the panel toward the text, no
+    /// accent in it (the owner, 2026-12-11: the accent only as a fill, never as an overlay).
     soft: Color32,
-    /// A hovered row or control: the accent more faintly still.
+    /// A hovered row or control: a smaller neutral step.
     row_hover: Color32,
 }
 
@@ -90,24 +101,29 @@ const fn accent_with(fill: Color32, ink: Color32, on: Color32, dark: bool) -> Ac
         ink,
         on,
         hover: mix(fill, Color32::BLACK, ACCENT_HOVER),
-        soft: if dark { mix(chrome.panel, fill, 0.30) } else { mix(chrome.panel, fill, 0.18) },
-        row_hover: if dark { mix(chrome.panel_header, fill, 0.10) } else { mix(chrome.panel, fill, 0.09) },
+        soft: mix(chrome.panel, chrome.text, if dark { NEUTRAL_SELECTED_DARK } else { NEUTRAL_SELECTED_LIGHT }),
+        row_hover: mix(chrome.panel, chrome.text, if dark { NEUTRAL_HOVER_DARK } else { NEUTRAL_HOVER_LIGHT }),
     }
 }
 
-/// FieldCraft's own accent, teal, with its measured inks.
+/// FieldCraft's one colour, for the interface and the icons alike (the owner, 2026-12-11): the
+/// palette's purple, the ramp the icons draw in (`crate::icons::ACCENT`, SolidCraft's Form
+/// accent). The fill is the ramp's strongest shade in each theme (light #7349CD, white on it 5.9:1;
+/// dark #7B63A6, 5.0:1); text in the accent is the theme's Form ink, lifted toward white in the dark theme
+/// ([`DARK_INK_LIFT`]) and deepened in the light ([`LIGHT_INK_DEEPEN`]) so it reads on the selection grey.
 const fn accent(dark: bool) -> Accent {
+    let theme = chrome(dark);
     if dark {
-        accent_with(DARK_ACCENT, DARK_ACCENT_INK, Color32::WHITE, dark)
+        accent_with(theme.form_accent, mix(theme.form_tab_ink, Color32::WHITE, DARK_INK_LIFT), Color32::WHITE, dark)
     } else {
-        accent_with(LIGHT_ACCENT, LIGHT_ACCENT_INK, Color32::WHITE, dark)
+        accent_with(theme.form_fill, mix(theme.form_tab_ink, Color32::BLACK, LIGHT_INK_DEEPEN), Color32::WHITE, dark)
     }
 }
 
-/// The tokens the kit draws with: SolidCraft's chrome for the theme, with FieldCraft's accent in
-/// every slot that carries an accent (the primary action, selection, focus, links, the start page
-/// and its rail, the agent's busy mark and the accents SolidCraft gives its own workspaces), so no
-/// SolidCraft blue is left outside its 3D view's colours, which FieldCraft's view does not use.
+/// The tokens the kit draws with: SolidCraft's chrome, FieldCraft's purple in every slot that carries an
+/// accent (the primary action, focus, links, the start page and its rail, the agent's busy mark and
+/// the accents SolidCraft gives its own workspaces, which FieldCraft's tabs do not have), and
+/// neutral greys for selection and hover.
 pub const fn kit(dark: bool) -> kit_theme::Tokens {
     kit_with(dark, accent(dark), accent(true).ink)
 }
@@ -182,8 +198,7 @@ pub struct Tokens {
     pub field: Color32,
     pub text: Color32,
     pub text_dim: Color32,
-    /// FieldCraft's accent (teal): the primary action, the current tab, focus and links. Teal
-    /// keeps green, amber and red free for ok, warning and error.
+    /// FieldCraft's purple: the primary action, the current tab, focus and links.
     pub accent: Color32,
     /// Text in the accent on a panel or form (links, the next step, required marks): the accent
     /// where it reads at 4.5:1, lighter where it does not (the dark theme).
@@ -200,6 +215,11 @@ pub struct Tokens {
     pub ok: Color32,
     /// Warnings, loads and heat in icons.
     pub warm: Color32,
+    /// Washes of the status colours behind their marks and rows (the Study feed's badges and
+    /// check rows): the kit's success and error fills, and the warning laid faintly over the panel.
+    pub ok_soft: Color32,
+    pub warm_soft: Color32,
+    pub error_soft: Color32,
     /// Icon line work.
     pub icon: Color32,
     /// The journal timeline: its strip, its items and the current-position marker.
@@ -330,6 +350,9 @@ impl Tokens {
         self.text_dim = k.text_dim;
         self.error = k.error;
         self.warm = k.warning;
+        self.ok_soft = k.form_success_fill;
+        self.warm_soft = mix(k.panel, k.warning, WARNING_WASH);
+        self.error_soft = k.form_error_fill;
         self.icon = k.icon;
         self.timeline = k.timeline;
         self.timeline_item = k.timeline_item;
@@ -364,10 +387,13 @@ impl Tokens {
             accent_soft: chrome,
             hover: chrome,
             error: chrome,
-            // Darker than the kit's green so the teal accent stays apart from it for tritan
-            // vision (ΔE00 13 rather than 5).
+            // Darker than the kit's green so an accent near green stays apart from it for tritan
+            // vision (the colour tests check the floor).
             ok: Color32::from_rgb(0x23, 0x5f, 0x2e),
             warm: chrome,
+            ok_soft: chrome,
+            warm_soft: chrome,
+            error_soft: chrome,
             icon: chrome,
             timeline: chrome,
             timeline_item: chrome,
@@ -457,6 +483,13 @@ impl Tokens {
         t.pick_hover = Color32::from_rgb(0xff, 0xa6, 0xdc);
         t
     }
+    /// Text for a fill of any colour (a button in a status tone): the theme's text or the ink
+    /// drawn on the accent, whichever has the higher WCAG 2.x contrast with `fill`.
+    pub fn ink_on(&self, fill: Color32) -> Color32 {
+        let contrast = |ink| solidcraft_theme::contrast_ratio(ink, fill);
+        if contrast(self.text) >= contrast(self.on_accent) { self.text } else { self.on_accent }
+    }
+
     /// The contour colour scale for the renderer, low to high.
     pub fn contour_stops(&self) -> [Rgb; 5] {
         self.contour.map(rgb)
@@ -525,19 +558,6 @@ pub fn rgb(c: Color32) -> Rgb {
 pub fn label_font(ctx: &egui::Context, size: f32) -> egui::FontId {
     let font = type_face::semibold(size);
     if ctx.fonts(|f| f.families().contains(&font.family)) { font } else { egui::FontId::proportional(size) }
-}
-
-/// The icons' base accent ramp (`active-1` palest to `active-3` strongest): SolidCraft's blue
-/// re-hued to FieldCraft's teal at the same OKLab lightness and chroma, so icons carry the app's
-/// accent as SolidCraft's carry its own.
-const ICON_RAMP_LIGHT: [[u8; 3]; 3] = [[0xb0, 0xe4, 0xdd], [0x06, 0x9a, 0x90], [0x05, 0x7b, 0x73]];
-const ICON_RAMP_DARK: [[u8; 3]; 3] = [[0x02, 0xb0, 0xa5], [0x0c, 0x96, 0x8d], [0x09, 0x84, 0x7b]];
-
-/// The icon palette for a theme: SolidCraft's, with the base ramp in teal.
-fn icon_palette(dark: bool) -> kit_icons::Palette {
-    let mut palette = kit_icons::Palette::default();
-    palette.accents[0] = Some(if dark { ICON_RAMP_DARK } else { ICON_RAMP_LIGHT });
-    palette
 }
 
 /// The ids FieldCraft words its own way although the kit's shared catalogue has them: the window
@@ -617,7 +637,8 @@ pub fn install_look() {
 }
 
 /// Style the context for FieldCraft's own dark or light theme: SolidCraft's look installed in the
-/// kit, with FieldCraft's tokens (its teal accent on SolidCraft's chrome) and teal icon accents;
+/// kit, with FieldCraft's tokens (SolidCraft's chrome, FieldCraft's purple, neutral selection and
+/// hover) and the icons in their artwork's own colours, each in FieldCraft's purple accent;
 /// the kit's visuals from them, and SolidCraft's interface faces (IBM Plex) plus Hebrew font
 /// fallback ([`style`]). A helper for tests and simple hosts (a test's context, a tool that draws
 /// one theme): it takes no Appearance settings, sets no colour vision, scale or window
@@ -628,7 +649,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     kit_theme::set_dark(dark);
     kit_theme::set_custom(Some(kit_theme::Custom { dark, tokens: kit(dark) }));
     kit_theme::set_vision(kit_theme::ColorVision::Off);
-    kit_icons::set_theme_palette(Some((dark, icon_palette(dark))));
+    kit_icons::set_theme_palette(None);
     set_live(None);
     style(ctx, dark);
 }
@@ -762,14 +783,10 @@ pub fn appearance_dark(settings: &AppearanceSettings, system_dark: bool) -> bool
     themes::theme_dark(themes::active_id(&s, &[], system_dark), &[])
 }
 
-/// The icon palette for the theme in effect: a theme file's own (none: the artwork's colours),
-/// else FieldCraft's teal ramp.
+/// The icon palette for the theme in effect: a theme file's own; FieldCraft's Light and Dark draw
+/// every icon in its artwork's colours, as the icon library has them (the owner, 2026-12-11).
 fn theme_icons(dark: bool, file: Option<&ThemeFile>) -> Option<(bool, kit_icons::Palette)> {
-    let base = match file {
-        Some(file) => theme_files::resolve_icon_palette(file, &BTreeMap::new()),
-        None => Some(icon_palette(dark)),
-    };
-    base.map(|p| (dark, p))
+    file.and_then(|file| theme_files::resolve_icon_palette(file, &BTreeMap::new())).map(|p| (dark, p))
 }
 
 /// Tell the native window of `ctx`'s viewport to follow the system while `settings` follow it,
@@ -790,7 +807,7 @@ pub fn sync_window(ctx: &egui::Context, settings: &AppearanceSettings, dark: boo
 }
 
 /// FieldCraft's own Light or Dark, put into effect as the kit's [`themes::apply_appearance`] puts a
-/// theme in: SolidCraft's chrome with FieldCraft's teal ([`kit`]) as the theme's palette; colour
+/// theme in: SolidCraft's chrome with FieldCraft's purple ([`kit`]) as its palette; colour
 /// vision, the native window's appearance and the interface scale. The visuals are set again only
 /// when what they follow changed.
 fn own_theme(ctx: &egui::Context, settings: &AppearanceSettings, system_dark: bool) -> AppliedAppearance {
@@ -809,8 +826,8 @@ fn own_theme(ctx: &egui::Context, settings: &AppearanceSettings, system_dark: bo
 
 /// Put the Appearance page's `settings` into effect on `ctx`, once a frame, the operating system
 /// being dark (`system_dark`) or light. A built-in theme file (SolidCraft's look) goes through the
-/// kit's [`themes::apply_appearance`]; Light and Dark are FieldCraft's own ([`kit`]: its teal on
-/// SolidCraft's chrome), put in by the same rules, so the default settings look as FieldCraft
+/// kit's [`themes::apply_appearance`]; Light and Dark are FieldCraft's own ([`kit`]: SolidCraft's
+/// chrome with FieldCraft's purple and neutral selection and hover), put in by the same rules, so the default settings look as FieldCraft
 /// always has. Either way: colour vision, the native
 /// window following the system while the theme does, the interface scale, the icons' palette,
 /// and [`Tokens::get`] reading the theme's chrome while a file or a colour vision mode is in
@@ -1137,26 +1154,26 @@ mod tests {
     }
 
     /// The default Appearance settings (a fresh install, an old preferences file) keep
-    /// FieldCraft's identity: its Dark theme with the teal accent, the kit drawing with FieldCraft's
-    /// tokens and FieldCraft's own colours as they were. Light is FieldCraft's teal Light.
+    /// FieldCraft's look: its Dark theme (SolidCraft's chrome, FieldCraft's purple), the kit drawing with
+    /// FieldCraft's tokens and FieldCraft's own colours as they were. Light likewise.
     #[test]
-    fn the_default_appearance_keeps_the_teal_dark_theme() {
+    fn the_default_appearance_keeps_the_dark_theme() {
         let ctx = egui::Context::default();
         let (applied, _) = appearance_frame(&ctx, &AppearanceSettings::default(), false);
         assert!(applied.dark && applied.restyled, "{applied:?}");
         assert_eq!(kit_theme::Tokens::get(), kit(true));
-        assert_eq!(kit_theme::Tokens::get().accent, DARK_ACCENT);
+        assert_eq!(kit_theme::Tokens::get().accent, kit_theme::Tokens::dark().form_accent);
         assert_eq!(kit_theme::custom(), Some(kit_theme::Custom { dark: true, tokens: kit(true) }));
         assert_eq!(Tokens::get(true), Tokens::dark());
         assert_eq!(ctx.global_style().visuals.panel_fill, Tokens::dark().panel);
         assert_eq!(ctx.global_style().visuals.hyperlink_color, Tokens::dark().accent_ink);
-        assert_eq!(kit_icons::theme_palette(true).map(|p| p.accents[0]), Some(Some(ICON_RAMP_DARK)));
+        assert!(kit_icons::theme_palette(true).is_none(), "icons in their artwork's colours");
         let (again, _) = appearance_frame(&ctx, &AppearanceSettings::default(), false);
         assert!(!again.restyled, "nothing changed: the visuals are not set again");
         let light = AppearanceSettings { theme: "light".into(), ..AppearanceSettings::default() };
         assert!(!appearance_frame(&ctx, &light, true).0.dark);
         assert_eq!(kit_theme::Tokens::get(), kit(false));
-        assert_eq!(kit_theme::Tokens::get().accent, LIGHT_ACCENT);
+        assert_eq!(kit_theme::Tokens::get().accent, kit_theme::Tokens::light().form_fill);
         assert_eq!(Tokens::get(false), Tokens::light());
     }
 

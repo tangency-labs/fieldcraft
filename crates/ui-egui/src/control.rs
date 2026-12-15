@@ -34,6 +34,10 @@ impl ControlRequest {
     }
 }
 
+/// Why pointer input is refused while the window draws no frames: it would wait unseen and land
+/// later, after whatever came between.
+const NO_FRAMES: &str = "the window draws no frames (minimised, hidden or covered), so the pointer input would wait unseen: bring the window to the front, or pick with ui.select and open tools with ui.start";
+
 /// The key of the interim reply to a request that waits for a background job
 /// ([`Outcome::Pending`]): the server then waits for the final reply however long the job takes,
 /// since the job always answers (its result, its error, or that it was cancelled).
@@ -102,7 +106,7 @@ pub fn selection_json(app: &ModelApp) -> Value {
     let s = &app.pick.selection;
     json!({
         "filter": app.pick.filter,
-        "box_mode": app.pick.box_mode,
+        "box_mode": app.pick.tool.by == crate::selection::tools::By::Box,
         "count": s.len(),
         "capped": s.capped(),
         "summary": s.summary(),
@@ -136,7 +140,8 @@ fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
             .map_err(|_| format!("`filter` must be one of {}", Filter::ALL.map(|f| json!(f).as_str().unwrap_or_default().to_string()).join(", ")))?;
     }
     if let Some(on) = p.get("box_mode") {
-        app.pick.box_mode = on.as_bool().ok_or("`box_mode` must be true or false")?;
+        let on = on.as_bool().ok_or("`box_mode` must be true or false")?;
+        app.pick.tool.by = if on { crate::selection::tools::By::Box } else { crate::selection::tools::By::Click };
     }
     let mode = match p.get("mode") {
         None => Mode::Replace,
@@ -144,9 +149,6 @@ fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
     };
     let at = p.get("at").map(|v| points::<2>(v, "at", "a point [x, y]")).transpose()?;
     let corners = p.get("box").map(|v| points::<4>(v, "box", "[x0, y0, x1, y1]")).transpose()?;
-    if corners.is_some() && !app.pick.filter.boxes() {
-        return Err(format!("box selection picks nodes, element faces or elements, not {}", app.pick.filter.label().to_lowercase()));
-    }
     if (at.is_some() || corners.is_some()) && app.viewport.rect.is_none() {
         return Err("the viewport has not been drawn yet".into());
     }
@@ -286,6 +288,8 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 "file_picker": app.picker.is_some(),
                 "status": app.status,
                 "model": {"nodes": app.session.model.nodes().len(), "elements": app.session.model.elements().len()},
+                // The definitions whose symbols are drawn at a sample of their places.
+                "symbols_sampled": app.glyph_notes(),
                 "results": inspect_results(app),
                 "probe": app.probe,
                 "busy": app.busy(),
@@ -310,7 +314,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     crate::files::Prompt::Recover => json!("recover"),
                     crate::files::Prompt::Samples => json!("samples"),
                     crate::files::Prompt::Design(p) => json!({"design": p}),
-                    crate::files::Prompt::ReplaceMesh(r) => json!({"replace_mesh": r.question, "warnings": r.warnings}),
+                    crate::files::Prompt::ReplaceMesh(r, _) => json!({"replace_mesh": r.question, "warnings": r.warnings}),
                     crate::files::Prompt::Delete(d) => {
                         json!({"delete": d.question(), "kind": d.kind, "name": d.name, "users": d.users, "allowed": d.allowed(), "deactivate": d.deactivate_label()})
                     }
@@ -376,11 +380,14 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                         return err(e);
                     }
                     // The workspace and its tab stay together: a tab brings its workspace, a
-                    // workspace alone its first tab.
+                    // workspace alone its first tab. Both move from the shown workspace, so
+                    // entering one reacts as a click there does.
+                    let asked = u.workspace;
+                    u.workspace = app.ui.workspace;
                     if p.get("tab").is_some() {
                         u.select_tab(u.tab);
                     } else if p.get("workspace").is_some() {
-                        u.select_workspace(u.workspace);
+                        u.select_workspace(asked);
                     }
                     let prev_ui = app.ui.clone();
                     let sync_show_tree = p.get("show_tree").is_some();
@@ -516,6 +523,10 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
             // The form's OK button, as a click runs it: a mesher that would replace a mesh asks
             // first (`ui.inspect`'s `prompt`, answered with `ui.prompt`).
             if b("submit") {
+                if let Some(why) = app.run_waits() {
+                    app.submit_dialog();
+                    return err(format!("Run is greyed: {why}"));
+                }
                 app.submit_dialog();
                 return ok(json!({"prompt": app.prompt.is_some(), "busy": app.busy()}));
             }
@@ -580,7 +591,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     app.answer_design(answer);
                     ok(json!({"busy": app.busy()}))
                 }
-                (crate::files::Prompt::ReplaceMesh(_), Some(a @ ("replace" | "cancel"))) => {
+                (crate::files::Prompt::ReplaceMesh(..), Some(a @ ("replace" | "cancel"))) => {
                     app.answer_replace_mesh(a == "replace");
                     ok(json!({"busy": app.busy()}))
                 }
@@ -656,6 +667,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 )),
             }
         }
+        "ui.move" | "ui.click" | "ui.drag" | "ui.scroll" if !app.draws_frames(ctx) => err(NO_FRAMES),
         "ui.move" | "ui.click" => {
             let (Some(x), Some(y)) = (f("x"), f("y")) else { return err("missing x/y") };
             let pos = egui::pos2(x as f32, y as f32);
@@ -939,7 +951,7 @@ mod tests {
     #[test]
     fn path_editor_control_validates_before_mutating_and_guards_pending_jobs() {
         let mut session = Session::default();
-        session.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        session.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         session.execute("solve.static", &json!({"step":"Load"})).unwrap();
         let mut app = ModelApp::new(session);
         for params in [json!([]), json!({"other":1}), json!({"picking":1}), json!({"clear":null}), json!({"at":[1]})] {
@@ -986,25 +998,76 @@ mod tests {
         }
     }
 
-    /// A meshed model's Materials node shows a highlighted ghost row; a click on it opens the
-    /// material form, and `ui.inspect` reports each node's state.
+    /// `ui.inspect` reports the browser as drawn: a meshed model shows Mesh with its mark and no
+    /// Materials node (the browser lists only what the model has).
     #[test]
-    fn a_ghost_row_click_starts_its_command() {
+    fn ui_inspect_reports_only_the_nodes_the_model_fills() {
         let mut app = ModelApp::new(Session::default());
         let ctx = egui::Context::default();
         let cube = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
         app.run("mesh.block", json!({"body": "B", "kind": "hex8", "corners": cube, "divisions": [1, 1, 1]})).unwrap();
         frame(&mut app, &ctx);
         let browser = call_in(&mut app, &ctx, "ui.inspect", json!({}))["result"]["browser"].clone();
-        let materials = browser.as_array().and_then(|b| b.iter().find(|n| n["node"] == "materials")).cloned().unwrap_or_default();
-        assert_eq!(materials["state"], "next", "{browser}");
-        assert_eq!(materials["add"][0]["command"], "model.material.create");
-        let at = app.layout[crate::browser::ghost_region(fieldcraft_engine::progress::Stage::Material)].center();
-        call_in(&mut app, &ctx, "ui.click", json!({"x": at.x, "y": at.y}));
-        for _ in 0..4 {
+        let node = |name: &str| browser.as_array().and_then(|b| b.iter().find(|n| n["node"] == name)).cloned().unwrap_or_default();
+        assert_eq!(node("mesh")["shown"], true, "{browser}");
+        assert_eq!(node("materials")["shown"], false, "{browser}");
+        assert_eq!(node("materials")["state"], Value::Null, "{browser}");
+        assert!(app.layout.keys().all(|k| !k.starts_with("browser/add/")));
+    }
+
+    /// Pointer input while the window draws no frames is refused, not queued to land later; once
+    /// a frame draws, a click goes through again.
+    #[test]
+    fn pointer_input_is_refused_while_no_frame_draws() {
+        let mut app = ModelApp::new(Session::default());
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx);
+        app.passes_undrawn = 2;
+        for (method, p) in [("ui.click", json!({"x": 10, "y": 10})), ("ui.drag", json!({"x0": 1, "y0": 1, "x1": 9, "y1": 9}))] {
+            let r = call_in(&mut app, &ctx, method, p);
+            assert!(r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("draws no frames")), "{method}: {r}");
+        }
+        assert!(app.synthetic.is_empty(), "nothing queued");
+        frame(&mut app, &ctx);
+        assert_eq!(call_in(&mut app, &ctx, "ui.click", json!({"x": 10, "y": 10}))["ok"], true);
+        assert!(!app.synthetic.is_empty());
+    }
+
+    /// A click on the padding of the Hex form's Target box aims the view's picks there; a pick of
+    /// the source face then is refused in that box, not put in the Source box.
+    #[test]
+    fn a_click_anywhere_on_a_hex_box_aims_the_picks_there() {
+        let mut app = ModelApp::new(Session::default());
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("fieldcraft-hex-aim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        app.start("mesh.hex.generate").unwrap();
+        if let Some(d) = app.dialog.as_mut() {
+            d.text = json!({"method": "extrude"}).to_string();
+        }
+        for _ in 0..3 {
             frame(&mut app, &ctx);
         }
-        assert_eq!(app.dialog.as_ref().map(|d| d.command), Some("model.material.create"));
+        assert_eq!(app.hex_slot(), Some(crate::selection::Slot::Source));
+        let target = solidcraft_ui_registry::rect_of("form:hex:2").unwrap();
+        let at = target.right_bottom() - egui::vec2(3.0, 3.0);
+        call_in(&mut app, &ctx, "ui.click", json!({"x": at.x, "y": at.y}));
+        settle(&mut app, &ctx);
+        assert_eq!(app.hex_slot(), Some(crate::selection::Slot::Surface));
+        let found = app.hex_detect().unwrap();
+        let reply = found.as_ref().as_ref().unwrap();
+        let (body, source) = (reply["bodies"][0]["body"].clone(), reply["bodies"][0]["methods"]["extrude"]["source"][0].clone());
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"clear": true, "geometry": [{"body": body, "face": source}]}));
+        assert_eq!(r["ok"], true, "{r}");
+        settle(&mut app, &ctx);
+        let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert!(params.get("source").is_none() && params.get("to_surface").is_none(), "{params}");
+        let (slot, why) = app.hex_refusal().unwrap();
+        assert!(slot == crate::selection::Slot::Surface && why.contains("is the source face"), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The cantilever's free end (x = 100), looked at from +x: picked by a simulated click and
@@ -1019,7 +1082,7 @@ mod tests {
         app.fit_view();
         frame(&mut app, &ctx);
         let viewport = app.viewport.rect.unwrap();
-        // A click on the end cell at y ∈ [0, 5], z ∈ [5, 10]: element 1 + 19 + 0·20 + 1·40, face 4.
+        // A click on the end cell at y ∈ [0, 5], z ∈ [5, 10] picks the element face there.
         let at = crate::viewport::to_screen(&app, crate::results::tests::mm([100.0, 2.5, 7.5])).unwrap();
         assert_eq!(call_in(&mut app, &ctx, "ui.select", json!({"filter": "element_faces"}))["result"]["count"], 0);
         call_in(&mut app, &ctx, "ui.click", json!({"x": at.x, "y": at.y}));
@@ -1027,9 +1090,21 @@ mod tests {
             frame(&mut app, &ctx);
         }
         let r = call_in(&mut app, &ctx, "ui.selection", json!({}));
-        assert_eq!(r["result"]["items"], json!([{"element": 60, "face": 4}]), "{r}");
+        let items = r["result"]["items"].as_array().cloned().unwrap_or_default();
+        assert_eq!(items.len(), 1, "{r}");
+        let picked: fieldcraft_model::ElementFace = serde_json::from_value(items[0].clone()).unwrap();
+        let corners: Vec<[f64; 3]> = app
+            .session
+            .model
+            .face_nodes(picked)
+            .unwrap()
+            .iter()
+            .map(|n| fieldcraft_engine::units::to_geometry_point(app.session.model.node(*n).unwrap().xyz))
+            .collect();
+        let near = |v: f64, lo: f64, hi: f64| v > lo - 1e-9 && v < hi + 1e-9;
+        assert!(corners.iter().all(|p| near(p[0], 100.0, 100.0) && near(p[1], 0.0, 5.0) && near(p[2], 5.0, 10.0)), "{corners:?}");
         // What is under the pointer is the hover.
-        assert_eq!(r["result"]["hover"], json!({"element": 60, "face": 4}));
+        assert_eq!(r["result"]["hover"], items[0]);
         // The same pick by `ui.select {at}`, added to with Cmd (toggle) removes it again.
         let r = call_in(&mut app, &ctx, "ui.select", json!({"at": [at.x, at.y], "mode": "toggle"}));
         assert_eq!(r["result"]["count"], 0, "{r}");
@@ -1037,7 +1112,7 @@ mod tests {
         let corners = [viewport.left(), viewport.top(), viewport.right(), viewport.bottom()];
         let r = call_in(&mut app, &ctx, "ui.select", json!({"box": corners}));
         assert_eq!(r["result"]["count"], 8, "{r}");
-        assert!(r["result"]["items"].as_array().unwrap().iter().all(|f| f["face"] == 4));
+        assert!(r["result"]["items"].as_array().unwrap().iter().all(|f| f["face"] == items[0]["face"]));
         // The set form's Target row takes them; the set resolves to the end's faces and nodes.
         call_in(&mut app, &ctx, "ui.start", json!({"command": "model.set.create"}));
         let r = call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "end"}, "use_selection": true, "run": true}));
@@ -1136,7 +1211,6 @@ mod tests {
             json!({"at": [1, 2, 3]}),
             json!({"box": [0, 0, 1]}),
             json!({"box": [0, f64::MAX, 1, 1]}),
-            json!({"filter": "faces", "box": [0, 0, 100, 100]}),
             json!({"nodes": [0]}),
             json!({"faces": [{"element": 1}]}),
             json!({"geometry": [{"body": "B", "face": ""}]}),
@@ -1180,9 +1254,9 @@ mod tests {
     fn a_form_started_elsewhere_shows_its_tab() {
         use fieldcraft_engine::catalogue::{Tab, Workspace};
         let mut app = ModelApp::new(Session::default());
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Prepare, Tab::Geometry));
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Mesh, Tab::Geometry));
         assert_eq!(call(&mut app, "ui.start", json!({"command": "model.material.create"}))["result"]["dialog"], "model.material.create");
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Properties));
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Materials));
     }
 
     /// Deleting a definition in use is refused: `ui.prompt` "delete" answers why, deletes nothing
@@ -1290,7 +1364,7 @@ mod tests {
         assert_eq!(app.busy(), Some("Opening plate.sc"));
         app.wait_loaded();
         assert_eq!(app.session.design.as_ref().map(|d| d.bodies.len()), Some(1));
-        assert_eq!(app.status.as_ref().map(|s| s.text.as_str()), Some("Opened plate.sc"));
+        assert_eq!(app.status.as_ref().map(|s| s.text.as_str()), Some("Opened plate.sc: 1 body"));
         for bad in [json!({}), json!({"paths": []}), json!({"paths": [""]}), json!({"paths": [3]}), json!({"paths": vec!["a.solidcraft"; 17]})] {
             assert_eq!(call(&mut app, "ui.drop", bad.clone())["ok"], false, "{bad}");
         }
@@ -1395,9 +1469,9 @@ mod tests {
         assert_eq!(call(&mut app, "ui.set", json!({"tab": "nope"}))["ok"], false);
         // A workspace brings its first tab; a tab brings its workspace.
         let r = call(&mut app, "ui.set", json!({"workspace": "model"}));
-        assert_eq!((r["result"]["workspace"].as_str(), r["result"]["tab"].as_str()), (Some("model"), Some("properties")));
-        let r = call(&mut app, "ui.set", json!({"tab": "solve"}));
-        assert_eq!(r["result"]["workspace"], "analysis");
+        assert_eq!((r["result"]["workspace"].as_str(), r["result"]["tab"].as_str()), (Some("model"), Some("materials")));
+        let r = call(&mut app, "ui.set", json!({"tab": "view"}));
+        assert_eq!(r["result"]["workspace"], "results");
         let r = call(&mut app, "ui.start", json!({"command": "mesh.order.quadratic"}));
         assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some("Quadratic is coming soon (M2)")));
     }
@@ -1426,7 +1500,7 @@ mod tests {
         assert_eq!(r["ok"], true, "{r}");
         let panels = r["result"]["panels"].as_array().expect("ui.inspect.panels array");
         let ids: Vec<&str> = panels.iter().filter_map(|p| p["id"].as_str()).collect();
-        assert_eq!(ids, vec!["browser", "history", "inspector", "results"]);
+        assert_eq!(ids, vec!["browser", "history", "inspector", "study"]);
         for panel in panels {
             for key in ["id", "visible", "has_content", "host", "zone", "rect", "active_title", "native_supported"] {
                 assert!(panel.get(key).is_some(), "missing {key} in {panel}");
@@ -1650,6 +1724,8 @@ mod tests {
         let ctx = egui::Context::default();
         app.open_sample("cantilever");
         app.wait_loaded();
+        // The bar's Orbit: a plain left drag turns the view.
+        app.nav = crate::BarMode::Orbit;
         for _ in 0..4 {
             frame(&mut app, &ctx);
         }
@@ -2037,7 +2113,7 @@ mod tests {
     #[test]
     fn inspect_reports_the_animated_frame_drawn() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::impact()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::impact_mesh()).unwrap();
         app.run("solve.explicit", json!({})).unwrap();
         app.run("results.frame", json!({"frame": 3})).unwrap();
         app.run("results.animate", json!({})).unwrap();

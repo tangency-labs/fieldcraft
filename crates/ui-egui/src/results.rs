@@ -211,9 +211,10 @@ pub fn shown(session: &Session) -> Option<(&ResultsView, &Arc<StepResult>, bool)
     Some((view, result, current))
 }
 
-/// Whether the Results panel has content: a native plot, a visible imported result or a running fluid solve's monitor.
+/// Whether the Results panel has content: in the Results workspace ([`crate::ModelApp::results_drawn`]), a native plot,
+/// a visible imported result or a running fluid solve's monitor.
 pub fn panel_active(app: &crate::ModelApp) -> bool {
-    shown(&app.session).is_some() || fieldcraft_engine::external_view::visible(&app.session).is_some() || crate::monitor::active(app)
+    app.results_drawn() && (shown(&app.session).is_some() || app.external_drawn().is_some() || crate::monitor::active(app))
 }
 
 /// The animation frame shown at time `now` (seconds), when something in the plot animates.
@@ -573,7 +574,7 @@ pub fn number(v: f64) -> String {
     }
     let (sign, digits) = text.strip_prefix('-').map_or(("", text.as_str()), |d| ("-", d));
     let (whole, fraction) = digits.split_once('.').map_or((digits, None), |(w, f)| (w, Some(f)));
-    let grouped = grouped(whole);
+    let grouped = fieldcraft_engine::grouped(whole);
     match fraction {
         Some(f) => format!("{sign}{grouped}.{f}"),
         None => format!("{sign}{grouped}"),
@@ -593,19 +594,7 @@ pub fn number_in(v: f64, scale: f64) -> String {
 
 /// A count with thousands separators: `221,850,309`.
 pub fn count(n: u64) -> String {
-    grouped(&n.to_string())
-}
-
-/// Digits with a comma between each group of three from the right.
-fn grouped(digits: &str) -> String {
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    fieldcraft_engine::grouped(&n.to_string())
 }
 
 /// A number with its unit: `0.1048 mm` (the number alone without one).
@@ -641,7 +630,7 @@ pub(crate) mod tests {
     /// The sample cantilever, solved (static step `Load`, frequency step `Modes`).
     pub(crate) fn solved_cantilever() -> Session {
         let mut s = Session::default();
-        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         s.execute("solve.static", &json!({})).unwrap();
         s.execute("solve.frequency", &json!({})).unwrap();
         s
@@ -992,7 +981,7 @@ pub(crate) mod tests {
     #[test]
     fn factor_of_safety_does_not_change_with_deformation_animation() {
         let mut s = Session::default();
-        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
         s.execute("model.material.strength", &json!({"name": "Steel", "yield": "235 MPa"})).unwrap();
         s.execute("solve.static", &json!({"step": "Load"})).unwrap();
         s.execute("results.contour", &json!({"step": "Load", "field": "safety_factor"})).unwrap();
@@ -1041,7 +1030,7 @@ pub(crate) mod tests {
     #[test]
     fn a_buckling_mode_swings_and_is_listed_by_its_load_factor() {
         let mut s = Session::default();
-        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         s.run_script(&json!([
             {"command": "model.section.edit", "params": {"name": "Beam", "set": "beam", "material": "Steel", "kind": {"type": "solid"}, "formulation": {}}},
             {"command": "model.load.create", "params": {"name": "Squeeze", "type": "force", "target": {"set": "tip"}, "vector": [-1000, 0, 0]}},
