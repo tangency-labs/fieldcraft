@@ -1,0 +1,15 @@
+[
+ {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex20", "corners": [[0, 0, 0], [200, 0, 0], [200, 20, 0], [0, 20, 0], [0, 0, 20], [200, 0, 20], [200, 20, 20], [0, 20, 20]], "divisions": [10, 2, 2], "faces": {"3": "y0", "1": "z0"}, "vertices": {"1": "origin"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
+ {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Bar", "face": "y0"}]}},
+ {"command": "model.set.create", "params": {"name": "z0", "geometry": [{"body": "Bar", "face": "z0"}]}},
+ {"command": "model.set.create", "params": {"name": "origin", "geometry": [{"body": "Bar", "vertex": "origin"}]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}, "thermal": {"expansion": 1.2e-05, "reference_temperature": 20}}},
+ {"command": "model.section.create", "params": {"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "symy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "symz", "type": "symmetry", "target": {"set": "z0"}, "plane": "z"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "x", "type": "displacement", "target": {"set": "origin"}, "values": [0, null, null, null, null, null]}},
+ {"command": "model.load.create", "params": {"name": "warm", "type": "temperature_field", "target": {"set": "all"}, "expression": "20 + 0.5 * x", "length_unit": "mm", "temperature_unit": "°C"}},
+ {"command": "model.step.create", "params": {"name": "Heat", "procedure": {"type": "static"}, "boundary_conditions": ["symy", "symz", "x"], "loads": ["warm"]}},
+ {"command": "solve.static", "params": {}, "id": "solve"}
+]
