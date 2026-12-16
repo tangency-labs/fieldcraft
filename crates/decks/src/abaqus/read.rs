@@ -1,9 +1,9 @@
 //! Flat model-data import, designed from the public Abaqus keyword reference.
 //!
 //! Syntax: Dassault Systemes, *Abaqus 2017 Analysis User's Guide*, "Input syntax rules", and the
-//! *NODE, *ELEMENT, *NSET, *ELSET, *SURFACE, *MATERIAL, *ELASTIC, *DENSITY and section entries
-//! of the *Abaqus 2017 Keywords Reference Guide*. Material scope: *Abaqus 2025 Materials Guide*,
-//! "Material data definition".
+//! *NODE, *ELEMENT, *NSET, *ELSET, *SURFACE, *MATERIAL, *ELASTIC, *DENSITY, *PLASTIC and section
+//! entries of the *Abaqus 2017 Keywords Reference Guide*. Material scope: *Abaqus 2025 Materials
+//! Guide*, "Material data definition"; the rate-independent `*PLASTIC` forms are in [`plastic`].
 //! Only original handwritten or FieldCraft-writer-generated decks are used in tests.
 //! The model-data reader does not import assembly, includes, raw-keyword passthrough, or history;
 //! [`read_analysis_limited`] adds the writer's supported linear history. Numbers in a deck have no
@@ -16,6 +16,7 @@
 
 mod history;
 mod lex;
+mod plastic;
 mod types;
 
 use crate::Result;
@@ -299,6 +300,7 @@ fn material_behavior(keyword: &str) -> bool {
             | "DENSITY"
             | "HYPERELASTIC"
             | "PLASTIC"
+            | "POTENTIAL"
             | "RATEDEPENDENT"
             | "SPECIFICHEAT"
             | "INELASTICHEATFRACTION"
@@ -333,6 +335,10 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
     let mut names = BTreeMap::new();
     let mut mat_names = BTreeMap::new();
     let mut materials: BTreeMap<String, (Material, usize)> = BTreeMap::new();
+    // The `*PLASTIC` line of each material that has one, read or not.
+    let mut plastic_lines: BTreeMap<String, usize> = BTreeMap::new();
+    // First unread plasticity modifier (`*RATE DEPENDENT` or `*POTENTIAL`) seen in each material.
+    let mut plastic_modifiers: BTreeMap<String, (&'static str, usize)> = BTreeMap::new();
     let (mut nsets, mut elsets): (BTreeMap<String, RawSet>, BTreeMap<String, RawSet>) = (BTreeMap::new(), BTreeMap::new());
     let mut node_from_element_sets = Vec::new();
     let mut elements = Vec::new();
@@ -621,7 +627,46 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
                 let material = key(block.required("MATERIAL")?, line)?;
                 sections.push(SectionRecord { set, material, keyword: k.to_string(), params: block.params.clone(), values: values(block)?, line });
             }
+            "PLASTIC" => {
+                // Only a form the model holds exactly is read; anything else stays unread with
+                // its reason (`plastic`), so reading plasticity never fails a deck.
+                let outcome = match &material {
+                    None => Err("*PLASTIC outside a supported *MATERIAL block".to_string()),
+                    Some(name) if plastic_lines.contains_key(name) => Err("a second *PLASTIC in one material".to_string()),
+                    Some(name) => {
+                        plastic_lines.insert(name.clone(), line);
+                        plastic::read(block, &units)?.map(|p| (name.clone(), p))
+                    }
+                };
+                match outcome {
+                    Ok((name, p)) => {
+                        let m = materials.get_mut(&name).ok_or_else(|| error(line, "missing active material"))?;
+                        m.0.plastic = Some(p);
+                    }
+                    Err(reason) => {
+                        unknown_count += 1;
+                        let record = Unknown { keyword: k.to_string(), line };
+                        unknown_all.push(record.clone());
+                        if unknown.len() < MAX_UNKNOWN_SHOWN {
+                            unknown.push(record);
+                        }
+                        if warnings.len() < MAX_UNKNOWN_SHOWN {
+                            warnings.push(format!("line {line}: {reason}; *PLASTIC is unread"));
+                        }
+                    }
+                }
+            }
             _ => {
+                if let Some(name) = &material {
+                    let label = match k {
+                        "RATEDEPENDENT" => Some("*RATE DEPENDENT"),
+                        "POTENTIAL" => Some("*POTENTIAL"),
+                        _ => None,
+                    };
+                    if let Some(label) = label {
+                        plastic_modifiers.entry(name.clone()).or_insert((label, line));
+                    }
+                }
                 unknown_count += 1;
                 let record = Unknown { keyword: k.to_string(), line };
                 unknown_all.push(record.clone());
@@ -641,10 +686,38 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
         model.set_element(e.label, e.typ.kind, nodes).map_err(|err| error(e.line, err.to_string()))?;
         types.insert(e.label, (e.typ, e.line));
     }
-    for (name, (m, line)) in materials {
+    // Plasticity unread at this point joins the report in line order, sorted once below.
+    let mut plastic_unread = Vec::new();
+    for (name, (mut m, line)) in materials {
         progress::check()?;
         let spelling = mat_names.get(&name).ok_or_else(|| error(line, "missing material spelling"))?;
+        // The model's von Mises plasticity is built on isotropic elastic constants and has no rate
+        // dependence or anisotropic yield potential; without those invariants the `*PLASTIC` stays
+        // unread rather than failing the material or guessing.
+        if m.plastic.is_some() {
+            let reason = if !matches!(m.elastic, Some(Elastic::Isotropic { .. })) {
+                Some(format!("plasticity of material `{spelling}` needs isotropic *ELASTIC constants"))
+            } else if let Some((modifier, mod_line)) = plastic_modifiers.get(&name) {
+                Some(format!("plasticity of material `{spelling}` is modified by {modifier} at line {mod_line}"))
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                m.plastic = None;
+                let at = plastic_lines.get(&name).copied().ok_or_else(|| error(line, "missing *PLASTIC line"))?;
+                plastic_unread.push(Unknown { keyword: "PLASTIC".into(), line: at });
+                unknown_count += 1;
+                if warnings.len() < MAX_UNKNOWN_SHOWN {
+                    warnings.push(format!("line {at}: {reason}; *PLASTIC is unread"));
+                }
+            }
+        }
         model.add_material(spelling, m).map_err(|e| error(line, e.to_string()))?;
+    }
+    if !plastic_unread.is_empty() {
+        unknown_all.append(&mut plastic_unread);
+        unknown_all.sort_by_key(|u| u.line);
+        unknown = unknown_all.iter().take(MAX_UNKNOWN_SHOWN).cloned().collect();
     }
     let mut work = 0usize;
     let mut expanded_elements = BTreeMap::new();
@@ -995,5 +1068,7 @@ fn section_kind(raw: &SectionRecord, typ: Type, units: &DisplaySystem) -> Result
     Ok(typ.section(amount))
 }
 
+#[cfg(test)]
+mod plastic_tests;
 #[cfg(test)]
 mod tests;

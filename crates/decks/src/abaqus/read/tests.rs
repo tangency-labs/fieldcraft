@@ -74,7 +74,8 @@ fn bare_valued_parameters_and_valued_flags_never_fall_back_to_defaults() {
 
 #[test]
 fn unread_material_behaviors_preserve_the_current_material_and_physical_lines() {
-    let text = "*MATERIAL,NAME=M\n*CONDUCTIVITY\n40\n*ELASTIC\n2,0.3\n*PLASTIC\n1,0\n*DENSITY\n1\n*MATERIAL,NAME=N\n*SPECIFIC HEAT\n5\n*DENSITY\n2\n";
+    let text =
+        "*MATERIAL,NAME=M\n*CONDUCTIVITY\n40\n*ELASTIC\n2,0.3\n*EXPANSION\n1E-5\n*DENSITY\n1\n*MATERIAL,NAME=N\n*SPECIFIC HEAT\n5\n*DENSITY\n2\n";
     let got = read(text).unwrap();
     assert_eq!(got.model.material("M").unwrap().density, Some(1.));
     assert_eq!(got.model.material("M").unwrap().elastic, Some(Elastic::Isotropic { young: 2., poisson: 0.3 }));
@@ -85,7 +86,7 @@ fn unread_material_behaviors_preserve_the_current_material_and_physical_lines() 
         got.unknown,
         vec![
             Unknown { keyword: "CONDUCTIVITY".into(), line: 2 },
-            Unknown { keyword: "PLASTIC".into(), line: 6 },
+            Unknown { keyword: "EXPANSION".into(), line: 6 },
             Unknown { keyword: "SPECIFICHEAT".into(), line: 11 }
         ]
     );

@@ -12,8 +12,9 @@ A relative path is read from the application's current folder, so give the full 
 Choose the input's consistent unit system. A deck has no intrinsic units; FieldCraft does not
 infer them from its numbers, title or comments. Without `units`, the command uses the current
 display **preset**, ignoring individual display overrides. The reply states that preset.
-Coordinates, elastic moduli, density and section dimensions are converted through the central
-quantity table and stored in SI. The pure library `abaqus::read` defaults explicitly to SI;
+Coordinates, elastic moduli, yield stresses, density and section dimensions are converted
+through the central quantity table and stored in SI. The pure library `abaqus::read` defaults
+explicitly to SI;
 `abaqus::read_in` takes a chosen preset, and `abaqus::read_limited` also takes the caller's
 node, element and set-member caps. `abaqus::read_analysis_limited` additionally imports the
 writer's static, frequency and buckling steps with boundary conditions and concentrated loads;
@@ -68,6 +69,14 @@ the current document; save existing work before running it in a session you are 
 - `SURFACE, TYPE=ELEMENT`: solid faces, shell sides and planar element edges, using an element
   label or element set.
 - `MATERIAL`, constant `ELASTIC` (isotropic or engineering constants) and constant `DENSITY`.
+- `PLASTIC` with isotropic hardening (a table of yield stress against plastic strain, or one line
+  for perfect plasticity) or `HARDENING=KINEMATIC` (one or two lines, linear kinematic
+  hardening), with isotropic `ELASTIC` in the same material. A bilinear law FieldCraft wrote
+  comes back as the two-point table the deck holds, the same law up to the writer's reach.
+  Other hardening rules and parameters, temperature columns, more than two kinematic lines,
+  `PLASTIC` accompanied by `RATE DEPENDENT` or `POTENTIAL` in the same material, and
+  data the model refuses (a first point off plastic strain 0, strains that do not increase)
+  leave that `PLASTIC` unread with a line-numbered warning; the rest of the deck still reads.
 - `SOLID SECTION`, `SHELL SECTION` and the writer's `BEAM SECTION` profiles: rectangle, circle,
   pipe, centred symmetric I, and equal-thickness box. Thickness, rod area, shell offset/points
   and beam orientation are retained where representable.
@@ -205,13 +214,17 @@ target and load type in one step. A distributed load in a frequency step is refu
 `CLOAD`.
 
 Recognized material behaviors keep the current `MATERIAL` context even when they are unread.
-This includes `HYPERELASTIC`, `PLASTIC`, `RATE DEPENDENT`, `SPECIFIC HEAT`, `INELASTIC HEAT
-FRACTION`, `CONDUCTIVITY`, `EXPANSION`, `CREEP`, `VISCOELASTIC`, `DAMPING`, `DAMAGE INITIATION`,
-`DAMAGE EVOLUTION`, `DEPVAR` and `USER MATERIAL`. Constant elasticity and density before or
-after them are imported into that material; every unread option is still reported with its
-line number. For example, a writer-generated hyperelastic material retains its density, but
+This includes `HYPERELASTIC`, `PLASTIC` (in a form it does not read), `POTENTIAL`,
+`RATE DEPENDENT`, `SPECIFIC HEAT`, `INELASTIC HEAT FRACTION`, `CONDUCTIVITY`, `EXPANSION`,
+`CREEP`, `VISCOELASTIC`, `DAMPING`, `DAMAGE INITIATION`, `DAMAGE EVOLUTION`, `DEPVAR` and
+`USER MATERIAL`. Constant elasticity and density before or after them are imported into that
+material, and rate-independent `PLASTIC` is imported except when accompanied by `RATE DEPENDENT`
+or `POTENTIAL` (which modify the plastic law and leave `PLASTIC` unread too); every unread option
+is still reported with its line number. For example, a writer-generated hyperelastic material
+retains its density, but
 its hyperelastic law is unread and its stiffness is absent. Review and supply the intended
-material behavior before solving. No plastic, hyperelastic or thermal law is inferred.
+material behavior before solving. No hyperelastic or thermal law is inferred, and no plastic law
+beyond the `PLASTIC` forms above.
 
 Another model option or an unrecognized keyword ends material context. A later `ELASTIC` or
 `DENSITY` then needs a new `MATERIAL` definition, preventing association across unknown scopes.
