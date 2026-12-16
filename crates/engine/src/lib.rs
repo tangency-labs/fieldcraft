@@ -449,6 +449,9 @@ pub struct Session {
     /// Copies of the geometry files the model's file embeds, by content hash: opened where a file
     /// is missing, and embedded again when it saves packed.
     pub embedded: BTreeMap<String, Arc<Vec<u8>>>,
+    /// Design files a docking host gave by their bytes (craft-dock's `design`), by the path the
+    /// model refers to them at: `geometry.open` and `geometry.change` read them before the disk.
+    pub given_designs: BTreeMap<String, Arc<Vec<u8>>>,
     /// Packed design paths (original, resolved, and absolute) mapped to their `embedded` SHA-256
     /// hash, so replaying `geometry.open` from step 0 falls back to `embedded` only for the
     /// previously packed source.
@@ -613,9 +616,19 @@ impl Session {
                     Some(form) if input != *self.journal_reads(id) => units::with_units(form, params, &input),
                     _ => params.clone(),
                 };
-                self.journal.push((id.to_string(), entry));
-                self.revision = next_revision();
-                self.record_undo(before);
+                // A run of changes of one design is one step: the newest replaces the one before.
+                let folds = id == cmd::geometry::CHANGE.id
+                    && self.journal.last().is_some_and(|(last, params)| last == id && params.get("path") == entry.get("path"));
+                if folds {
+                    if let Some(last) = self.journal.last_mut() {
+                        last.1 = entry;
+                    }
+                    self.revision = next_revision();
+                } else {
+                    self.journal.push((id.to_string(), entry));
+                    self.revision = next_revision();
+                    self.record_undo(before);
+                }
                 // An item deleted (or a body cut into cells) is no longer hidden.
                 cmd::view::forget_missing(self);
             }
@@ -1050,6 +1063,8 @@ impl Session {
             default_units: self.default_units.clone(),
             camera_requests: self.camera_requests,
             spacemouse: self.spacemouse,
+            // The designs a docking host gave stay given, whatever model the session opens.
+            given_designs: self.given_designs.clone(),
             ..Session::default()
         }
     }

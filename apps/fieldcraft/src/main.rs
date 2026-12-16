@@ -433,7 +433,7 @@ fn run_docked(args: Args, crashed: Vec<crash::Summary>) -> eframe::Result {
         // sizes (`options`).
         window: alone.viewport,
     };
-    let me = craft_dock::AppInfo::new("FieldCraft", env!("CARGO_PKG_VERSION"));
+    let me = fieldcraft_ui_egui::docked::app_info();
     craft_dock::eframe_guest::run(&me, fieldcraft_ui_egui::docked::tool_sets(), guest, creator(args, crashed, MSAA, true))
         .map_err(|e| eframe::Error::AppCreation(Box::new(e)))
 }

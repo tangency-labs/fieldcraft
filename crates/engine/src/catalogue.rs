@@ -1158,7 +1158,9 @@ pub static CATALOGUE: &[Capability] = &[
 /// the command line, scripts, the control channel and MCP still run them. The crash test is a
 /// developer's check of crash reporting, refused without `FIELDCRAFT_CRASH_TEST=1` and a crash
 /// with it (docs/crash-reports.md).
-pub static UNLISTED: &[&str] = &["diagnostics.crash_test"];
+/// The commands no entry offers: a crash for tests, and a docking host's change of its design
+/// (`geometry.change`), which only the host makes.
+pub static UNLISTED: &[&str] = &["diagnostics.crash_test", "geometry.change"];
 
 /// The catalogue entry with this id.
 pub fn find(id: &str) -> Option<&'static Capability> {

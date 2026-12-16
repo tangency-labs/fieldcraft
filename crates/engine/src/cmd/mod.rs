@@ -15,7 +15,7 @@ mod em_results;
 mod extrude;
 pub(crate) mod file;
 pub(crate) mod forms;
-mod geometry;
+pub(crate) mod geometry;
 mod hex;
 mod image;
 mod implicit_dynamic;
@@ -96,6 +96,7 @@ pub static ALL: &[CommandSpec] = &[
     library::LIST,
     library::ADD,
     geometry::OPEN,
+    geometry::CHANGE,
     step::EXPORT,
     geometry::BODIES,
     geometry::FEATURES,

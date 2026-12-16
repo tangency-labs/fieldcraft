@@ -10,14 +10,14 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_dock::commands::context::Runner;
 use craft_dock::envelope::Failure;
-use craft_dock::protocol::{AnyHostNote, AnyHostRequest, COMMANDS, DOCUMENT, IFRAME, KEYS, LOOK, codes};
+use craft_dock::handoff::{ForRunner, GuestSide};
+use craft_dock::protocol::{AnyHostNote, AnyHostRequest, COMMANDS, DESIGN, DOCUMENT, IFRAME, KEYS, LOOK, TOOL_SETS, VIEW, codes};
 use craft_dock::session::web::Origin;
 use craft_dock::session::web::bootstrap::{Docked, GuestBootstrap};
 use craft_dock::session::web::moving::{self, Reply, State};
 use craft_dock::session::web::page::{Event, PageSession};
-use craft_dock::session::{AppInfo, CORE, Hello, Inbound, PROTOCOL, Peer, Reason};
+use craft_dock::session::{CORE, Hello, Inbound, PROTOCOL, Peer, Reason};
 use craft_dock::transport::web::Sender;
 use craft_dock::undock::{self, UNDOCK};
 use serde_json::{Value, json};
@@ -33,10 +33,9 @@ const HOSTS: &str = match option_env!("FIELDCRAFT_DOCK_HOSTS") {
     None => "https://app.solidcraft.io",
 };
 
-/// What FieldCraft speaks docked in a page: the session, the `iframe` presentation, its commands
-/// for the host, the host's look and keys, its saves with the host's, and moving into a window of
-/// its own and back.
-const FEATURES: &[(&str, u32)] = &[CORE, IFRAME, COMMANDS, LOOK, KEYS, DOCUMENT, UNDOCK];
+/// What FieldCraft speaks docked in a page: what it speaks docked on the desktop, with the `iframe`
+/// presentation for `frames` (docs/docking-protocol.md, "On the web").
+const FEATURES: &[(&str, u32)] = &[CORE, IFRAME, TOOL_SETS, COMMANDS, LOOK, KEYS, DOCUMENT, DESIGN, VIEW, UNDOCK];
 
 type Session = PageSession<AnyHostRequest, AnyHostNote, ()>;
 type Shared<T> = Rc<RefCell<T>>;
@@ -48,17 +47,16 @@ pub struct Dock {
     session: Shared<Option<Session>>,
     /// Whether the host's welcome came: the session runs.
     welcomed: Rc<Cell<bool>>,
+    /// The host refused the page's hello, or did not answer it: the page runs on its own.
+    refused: Rc<Cell<bool>>,
     /// The host's `session.close`, waiting for the app to keep its work.
     close: Rc<Cell<Option<u64>>>,
-    /// The host's runs of FieldCraft's commands, carried to and from the app's context.
-    runner: Shared<Runner>,
+    /// Every feature's requests, carried to and from the app's context, as on the desktop.
+    side: Shared<GuestSide>,
     /// The session's moves to and from other pages.
     moves: Shared<Moves>,
-    /// The app's context, through which the host's look and keys reach it (`craft_dock::handoff`).
+    /// The app's context, through which the features reach it (`craft_dock::handoff`).
     ctx: egui::Context,
-    /// The session runs with `document` and `keys` agreed: the host saves FieldCraft's work with its
-    /// own.
-    saves: Rc<Cell<bool>>,
     /// Ends the session when the page goes.
     _pagehide: Option<Listener>,
 }
@@ -83,17 +81,23 @@ pub struct Moved {
     pub model: Vec<u8>,
     pub path: Option<String>,
     pub saved: bool,
-    /// The page's files (the design and meshes the model refers to), by path.
+    /// The page's files (meshes the model refers to), by path.
     pub files: Vec<(String, Vec<u8>)>,
+    /// The designs the host gave by their bytes, by the path the model refers to each at.
+    pub designs: Vec<(String, Vec<u8>)>,
 }
 
 impl Moved {
-    /// The state as it travels: the paths and the flag in `state`; the model, then each file, in
-    /// `blobs`.
+    /// The state as it travels: the paths and the flag in `state`; the model, then each file, then
+    /// each design, in `blobs`.
     fn into_state(self) -> State {
         let paths: Vec<&str> = self.files.iter().map(|(path, _)| path.as_str()).collect();
-        let state = json!({"path": self.path, "saved": self.saved, "files": paths});
-        let blobs = std::iter::once(self.model).chain(self.files.into_iter().map(|(_, bytes)| bytes)).collect();
+        let designs: Vec<&str> = self.designs.iter().map(|(path, _)| path.as_str()).collect();
+        let state = json!({"path": self.path, "saved": self.saved, "files": paths, "designs": designs});
+        let blobs = std::iter::once(self.model)
+            .chain(self.files.into_iter().map(|(_, bytes)| bytes))
+            .chain(self.designs.into_iter().map(|(_, bytes)| bytes))
+            .collect();
         State { state, blobs }
     }
 
@@ -104,22 +108,41 @@ impl Moved {
         let path = state.state.get("path").and_then(Value::as_str).map(str::to_owned);
         let saved = state.state.get("saved").and_then(Value::as_bool).ok_or("a moved state that does not say whether it was saved")?;
         let paths = state.state.get("files").and_then(Value::as_array).ok_or("a moved state with no list of files")?;
-        if paths.len() != blobs.len() {
-            return Err(format!("a moved state of {} files with {} contents", paths.len(), blobs.len()));
+        let designs = state.state.get("designs").and_then(Value::as_array).ok_or("a moved state with no list of designs")?;
+        if paths.len() + designs.len() != blobs.len() {
+            return Err(format!("a moved state of {} files and {} designs with {} contents", paths.len(), designs.len(), blobs.len()));
         }
-        let files = paths
-            .iter()
-            .zip(blobs)
-            .map(|(path, bytes)| path.as_str().map(|p| (p.to_owned(), bytes)).ok_or("a file path that is not text"))
-            .collect::<Result<_, _>>()?;
-        Ok(Moved { model, path, saved, files })
+        let mut named =
+            paths.iter().chain(designs).zip(blobs).map(|(path, bytes)| path.as_str().map(|p| (p.to_owned(), bytes)).ok_or("a path that is not text"));
+        let files = named.by_ref().take(paths.len()).collect::<Result<_, _>>()?;
+        let designs = named.collect::<Result<_, _>>()?;
+        Ok(Moved { model, path, saved, files, designs })
     }
 }
 
 impl Dock {
-    /// Whether the host saves FieldCraft's work with its own ([`Dock::saves`]).
-    pub fn host_saves(&self) -> bool {
-        self.saves.get()
+    /// Whether the host refused this page, or never answered its hello.
+    pub fn refused(&self) -> bool {
+        self.refused.get()
+    }
+
+    /// After the app's pass, which drew the page: the first time the session runs, the host hears
+    /// it (`surface.drawn`) and may show FieldCraft.
+    pub fn drawn(&self) {
+        if !self.welcomed.get() {
+            return;
+        }
+        let session = self.session.borrow();
+        let side = &self.side;
+        let sent = session.as_ref().and_then(|session| {
+            session.with_peer(|peer| match side.borrow_mut().drawn() {
+                Some(note) => peer.note(&note, Vec::new()).map(|_| ()),
+                None => Ok(()),
+            })
+        });
+        if let Some(Err(e)) = sent {
+            log::warn!("dock: surface.drawn was not sent: {e}");
+        }
     }
 
     /// The host asked FieldCraft to end (`session.close`): keep the work, then call
@@ -128,25 +151,13 @@ impl Dock {
         self.close.take()
     }
 
-    /// After the app's pass: its catalogue, its answers to the host's runs and their progress, its
-    /// answers to the host's look and keys, the keys of the host's actions pressed in it, and the
-    /// user's ask to move go to the host.
-    pub fn pump(&self, ctx: &egui::Context) {
+    /// After the app's pass: what it handed out for the host goes to it
+    /// ([`GuestSide::pump`]), as on the desktop.
+    pub fn pump(&self) {
         let session = self.session.borrow();
-        let pumped = session.as_ref().and_then(|session| session.with_peer(|peer| self.runner.borrow_mut().pump(peer)));
+        let pumped = session.as_ref().and_then(|session| session.with_peer(|peer| self.side.borrow_mut().pump(&self.ctx, peer)));
         if let Some(Err(e)) = pumped {
-            log::warn!("dock: the host's commands: {e}");
-        }
-        let handed = session.as_ref().and_then(|session| session.with_peer(|peer| craft_dock::handoff::pump(&self.ctx, peer)));
-        if let Some(Err(e)) = handed {
-            log::warn!("dock: the host's look and keys: {e}");
-        }
-        if let Some(docked) = undock::take_ask(ctx) {
-            let wanted = undock::GuestNote::Wanted(undock::Wanted { docked });
-            let asked = session.as_ref().and_then(|session| session.with_peer(|peer| peer.speaks(UNDOCK).then(|| peer.note(&wanted, Vec::new()))));
-            if let Some(Some(Err(e))) = asked {
-                log::warn!("dock: the ask to move was not sent: {e}");
-            }
+            log::warn!("dock: the app's answers were not sent: {e}");
         }
     }
 
@@ -296,16 +307,16 @@ pub fn start(ctx: egui::Context) -> Option<Dock> {
     let session = Rc::new(RefCell::new(None));
     let welcomed = Rc::new(Cell::new(false));
     let close = Rc::new(Cell::new(None));
-    let runner = Rc::new(RefCell::new(Runner::new(ctx.clone())));
+    let side = Rc::new(RefCell::new(GuestSide::default()));
     let moves = Rc::new(RefCell::new(Moves::default()));
-    let (held, running, asked, runs, moving) = (Rc::clone(&session), Rc::clone(&welcomed), Rc::clone(&close), Rc::clone(&runner), Rc::clone(&moves));
+    let (held, running, asked, sides, moving) = (Rc::clone(&session), Rc::clone(&welcomed), Rc::clone(&close), Rc::clone(&side), Rc::clone(&moves));
     let (offered, woken) = (Rc::clone(&moves), ctx.clone());
     let app_ctx = ctx.clone();
-    let saves = Rc::new(Cell::new(false));
-    let agreed = Rc::clone(&saves);
+    let refused = Rc::new(Cell::new(false));
+    let (said_no, waking) = (Rc::clone(&refused), ctx.clone());
     let docked = move |Docked { halves: (tx, rx), token, resume }: Docked| {
         let features = FEATURES.iter().map(|(name, version)| ((*name).to_owned(), *version)).collect();
-        let app = AppInfo::new("FieldCraft", env!("CARGO_PKG_VERSION"));
+        let app = fieldcraft_ui_egui::docked::app_info();
         let (resume, port) = resume.unzip();
         // The session puts the token in the hello.
         let hello = Hello { protocol: PROTOCOL, app, features, token: None, resume, fields: Default::default() };
@@ -326,36 +337,38 @@ pub fn start(ctx: egui::Context) -> Option<Dock> {
                 // In a window of its own, FieldCraft shows the way back into its host.
                 undock::set_undocked(&ctx, (!GuestBootstrap::framed()).then(|| welcome.app.name.clone()));
                 running.set(true);
-                // Save is the host's only when a save pressed here can reach it too (`keys.pressed`).
-                agreed.set([DOCUMENT, KEYS].iter().all(|feature| craft_dock::session::speaks(&welcome.features, *feature)));
-                // The next pass hands the host FieldCraft's catalogue: the app may be idle.
-                ctx.request_repaint();
+                // The app reads what the session agreed; its next pass hands the host its catalogue.
+                craft_dock::handoff::welcomed(&ctx, &welcome.features);
             }
             Event::Inbound(Inbound::Close { req }) => {
                 asked.set(Some(req));
                 ctx.request_repaint();
             }
-            Event::Inbound(Inbound::Request { req, request: AnyHostRequest::Commands(request) }) => {
-                if let Err(e) = runs.borrow_mut().take(peer, req, request) {
-                    log::warn!("dock: the host's request {req}: {e}");
+            // Every feature's request goes to the app through its context, as on the desktop; a move
+            // is this page's.
+            Event::Inbound(Inbound::Request { req, request, handles }) => match sides.borrow_mut().request(&ctx, peer, req, request, handles) {
+                Ok(None) => {}
+                Ok(Some(ForRunner::Request(req, AnyHostRequest::Undock(_)))) => {
+                    moving.borrow_mut().asked = Some(req);
+                    ctx.request_repaint();
                 }
-            }
-            // The host's look and keys go to the app through its context, as on the desktop.
-            Event::Inbound(Inbound::Request { req, request: AnyHostRequest::Base(request) }) => {
-                if let Err(e) = craft_dock::handoff::hand(&ctx, peer, req, request) {
-                    log::warn!("dock: the host's request {req}: {e}");
+                Ok(Some(ForRunner::Request(req, other))) => {
+                    let failure = Failure::unknown_method(craft_dock::session::Message::name(&other));
+                    if let Err(e) = peer.answer(req, Err(failure)) {
+                        log::warn!("dock: the host's request {req}: {e}");
+                    }
                 }
+                // The presentation's notes of the `iframe` are the browser's.
+                Ok(Some(ForRunner::Note(_))) => {}
+                Err(e) => log::warn!("dock: the host's request {req}: {e}"),
+            },
+            Event::Inbound(Inbound::Note(note, _)) => {
+                // The `iframe`'s size and visibility are the browser's: the page takes its own.
+                let _: Option<ForRunner> = sides.borrow_mut().note(&ctx, note);
             }
-            Event::Inbound(Inbound::Request { req, request: AnyHostRequest::Undock(_) }) => {
-                moving.borrow_mut().asked = Some(req);
-                ctx.request_repaint();
-            }
-            // A cancel is the look and keys' handoff's, a run's, or a move's.
+            // A cancel is a feature's, or a move's.
             Event::Inbound(Inbound::Cancel(req)) => {
-                let cancelled = craft_dock::handoff::cancel(&ctx, peer, req).and_then(|taken| match taken {
-                    true => Ok(true),
-                    false => runs.borrow_mut().cancel(peer, req),
-                });
+                let cancelled = sides.borrow_mut().cancel(&ctx, peer, req);
                 match cancelled {
                     Ok(true) => {}
                     Ok(false) => {
@@ -368,14 +381,19 @@ pub fn start(ctx: egui::Context) -> Option<Dock> {
             }
             Event::Inbound(Inbound::Ended { reason, .. }) => {
                 log::info!("dock: the session ended: {reason}");
-                agreed.set(false);
-                ctx.request_repaint();
+                craft_dock::handoff::ended(&ctx);
             }
             // The web presentation's own messages come with its feature; this side asks nothing
             // with a timeout.
             Event::Inbound(_) | Event::Expired(_) => {}
         };
-        let started = Session::guest(tx, rx, (), hello, token, on, |e| log::warn!("dock: not docked: {e}"));
+        let (said_no, waking) = (Rc::clone(&said_no), waking.clone());
+        let failed = move |e| {
+            log::warn!("dock: not docked: {e}");
+            said_no.set(true);
+            waking.request_repaint();
+        };
+        let started = Session::guest(tx, rx, (), hello, token, on, failed);
         match started {
             Ok(started) => *held.borrow_mut() = Some(started),
             Err(e) => log::warn!("dock: could not say hello: {e}"),
@@ -389,7 +407,7 @@ pub fn start(ctx: egui::Context) -> Option<Dock> {
     match GuestBootstrap::ask(hosts, docked, offer) {
         Ok(bootstrap) => {
             let pagehide = on_pagehide(&session);
-            Some(Dock { _bootstrap: bootstrap, session, welcomed, close, runner, moves, ctx: app_ctx, saves, _pagehide: pagehide })
+            Some(Dock { _bootstrap: bootstrap, session, welcomed, refused, close, side, moves, ctx: app_ctx, _pagehide: pagehide })
         }
         Err(e) => {
             log::warn!("dock: could not ask the window that may dock this page: {e}");

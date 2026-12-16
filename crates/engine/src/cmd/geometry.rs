@@ -33,6 +33,17 @@ pub const OPEN: CommandSpec = CommandSpec {
     run: open,
 };
 
+pub const CHANGE: CommandSpec = CommandSpec {
+    id: "geometry.change",
+    label: "Design Changed",
+    params: r#"{"path": "part.solidcraft"} — the design the model refers to changed: reads it again (as geometry.open with "model": "keep" does) and keeps the model, its mesh and definitions following the design's persistent names. A docking host's change of its design: a run of changes of one design is one history entry and one undo step, never another opening. Replies as geometry.open"#,
+    form: Some(super::forms::DESIGN_CHANGED),
+    kind: CommandKind::Model,
+    effect: crate::Effect::Works,
+    requires: &[Requirement::Design],
+    run: change,
+};
+
 pub const BODIES: CommandSpec = CommandSpec {
     id: "geometry.bodies",
     label: "Bodies",
@@ -99,6 +110,11 @@ pub const IMPORT_MESH: CommandSpec = CommandSpec {
     run: import_mesh,
 };
 
+fn change(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = super::path_param(p, "path")?;
+    open(s, &json!({"path": path, "model": "keep"}))
+}
+
 fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let new_model = match p.get("model") {
         None | Some(Value::Null) => false,
@@ -112,19 +128,11 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path.as_str();
     // A symlink's name selects the reader, including when the saved model reopens its source.
     let mut fallback_warning = None;
-    let checked = s.checked_path(path, Access::Read)?;
-    let bytes = match super::file::read_file(&checked, design_file_limit(path) as u64) {
-        Ok(b) => b,
-        Err(e @ EngineError::File(fieldcraft_io::Error::Io(_))) if super::typed_path::is_not_found(std::path::Path::new(&checked)) => {
-            match s.embedded_design_bytes(path) {
-                Some(copy) => {
-                    fallback_warning = Some(format!("design `{path}` was not found ({e}); the copy embedded in the model was opened instead"));
-                    copy.to_vec()
-                }
-                None => return Err(e),
-            }
-        }
-        Err(e) => return Err(e),
+    // What a docking host gave by its bytes is the design, wherever its path points.
+    let given = s.given_designs.get(path).map(|bytes| bytes.to_vec());
+    let bytes = match given {
+        Some(bytes) => bytes,
+        None => read_design(s, path, &mut fallback_warning)?,
     };
     let source = SourceFile::of(super::file::absolute(path), &bytes)?;
     let (opened, import_warnings) = open_geometry(path, &bytes)?;
@@ -187,6 +195,25 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     s.design = Some(Arc::new(design));
     s.sources.design = Some(source);
     Ok(out)
+}
+
+/// The design file at `path` as the session may read it (its folder roots), or, missing there, the
+/// copy embedded in the model, with `fallback_warning` saying so.
+fn read_design(s: &Session, path: &str, fallback_warning: &mut Option<String>) -> Result<Vec<u8>> {
+    let checked = s.checked_path(path, Access::Read)?;
+    match super::file::read_file(&checked, design_file_limit(path) as u64) {
+        Ok(b) => Ok(b),
+        Err(e @ EngineError::File(fieldcraft_io::Error::Io(_))) if super::typed_path::is_not_found(std::path::Path::new(&checked)) => {
+            match s.embedded_design_bytes(path) {
+                Some(copy) => {
+                    *fallback_warning = Some(format!("design `{path}` was not found ({e}); the copy embedded in the model was opened instead"));
+                    Ok(copy.to_vec())
+                }
+                None => Err(e),
+            }
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// What opening a surface body means for meshing: it is open by design, not broken.
@@ -723,6 +750,27 @@ pub(crate) mod tests {
         let mut s = Session::default();
         s.execute("geometry.open", &json!({"path": path})).unwrap();
         (dir, s)
+    }
+
+    /// A design a docking host gave by its bytes opens from them, at a path no disk holds, and a
+    /// run of its changes is one history entry and one undo step after the opening.
+    #[test]
+    fn a_hosts_design_opens_from_its_bytes_and_its_changes_are_one_step() {
+        use fieldcraft_geometry::sample::{Plate, plate_design};
+        let bytes = |width: f64| Arc::new(plate_design(&Plate { width, ..Plate::default() }).unwrap());
+        let path = "Sample Plate.solidcraft";
+        let mut s = Session::default();
+        s.given_designs.insert(path.to_owned(), bytes(120.0));
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        for width in [130.0, 140.0, 150.0] {
+            s.given_designs.insert(path.to_owned(), bytes(width));
+            s.execute("geometry.change", &json!({"path": path})).unwrap();
+        }
+        let ids: Vec<&str> = s.journal.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["geometry.open", "geometry.change"], "the changes are one entry");
+        s.execute("edit.undo", &json!({})).unwrap();
+        let ids: Vec<&str> = s.journal.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["geometry.open"], "one undo takes the whole run of changes back");
     }
 
     /// A design of surface bodies only (an open cylinder and a flat patch, a midsurface model)

@@ -148,19 +148,15 @@ impl ModelApp {
             // The host's runs of FieldCraft's commands, and whether it runs them, outlive the
             // document.
             host_runs: _,
-            host_commands: _,
-            #[cfg(not(target_arch = "wasm32"))]
-                host_design: _,
+            host_design: _,
             // The view shared with the host outlives the document.
-            #[cfg(not(target_arch = "wasm32"))]
-                host_view: _,
+            host_view: _,
             host_fov: _,
             // The host's look outlives the document.
             host_look: _,
             // The host's keys outlive the document.
             keys: _,
-            #[cfg(not(target_arch = "wasm32"))]
-                host_grid: _,
+            host_grid: _,
             custom_titlebar: _,
             integrated_titlebar: _,
             palette_text: _,

@@ -182,7 +182,7 @@ fn until<T>(host: &mut Host, what: &str, mut found: impl FnMut(HostEvent) -> Opt
 /// test.
 fn execute(host: &mut Host, command: &str, params: Value) -> Value {
     let run = craft_dock::commands::Run { name: command.into(), params, origin: Some(craft_dock::commands::Origin::Script), roots: None };
-    let req = host.run(run, Some(STEP)).expect("commands.run");
+    let req = host.session().run(run, Some(STEP)).expect("commands.run");
     until(host, command, |event| match event {
         HostEvent::Ran { req: answered, result } if answered == req => Some(result.unwrap_or_else(|failure| panic!("{command}: {failure}"))),
         _ => None,
@@ -248,7 +248,7 @@ fn round_trip() {
     guest.env(REPORT, &report);
     let mut host = Host::spawn(guest, &device, &queue, &adapter, config, || {}).expect("start the guest");
     until(&mut host, "FieldCraft's hello", |event| matches!(event, HostEvent::Connected { .. }).then_some(()));
-    assert!(host.speaks(craft_dock::undock::UNDOCK), "FieldCraft offers undock");
+    assert!(host.session().speaks(craft_dock::undock::UNDOCK), "FieldCraft offers undock");
 
     // A model, and history to undo (the guest adds a material and selects it on its first pass).
     execute(&mut host, "mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]}));
@@ -265,7 +265,7 @@ fn round_trip() {
     assert_eq!(out_there, before, "in its own window FieldCraft has the model and undo it had docked");
     assert_eq!(after, before, "docked again FieldCraft has the model and undo it had before the round trip");
 
-    host.close();
+    host.session().close().expect("session.close sent");
     until(&mut host, "FieldCraft to leave", |event| matches!(event, HostEvent::Exited(_)).then_some(()));
     let found = std::fs::read_to_string(&report).expect("the guest's report");
     let _ = std::fs::remove_file(&report);
