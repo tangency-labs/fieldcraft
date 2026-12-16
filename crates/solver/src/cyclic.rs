@@ -276,7 +276,7 @@ impl<'m> Sector<'m> {
                 // Normal to the faces or along the pipes, which turn with the sector.
                 Load::Pressure { .. } | Load::PipePressure { .. } => continue,
                 // Compared node by node ([`Sector::check_fields`]).
-                Load::Temperature { .. } => continue,
+                Load::Temperature { .. } | Load::TemperatureField { .. } => continue,
                 // Not loads of a static step.
                 Load::SurfaceFlux { .. }
                 | Load::Convection { .. }

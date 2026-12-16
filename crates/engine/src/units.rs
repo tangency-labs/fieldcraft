@@ -217,6 +217,16 @@ pub fn read(v: &Value, q: Quantity, input: &DisplaySystem) -> Option<std::result
 trait Leaf {
     /// `v` at `path`, of quantity `q` (`None`: no unit), a bare number in `fixed` when set.
     fn number(&mut self, v: &mut Value, q: Option<Quantity>, fixed: Option<&'static str>, path: &str) -> Result<()>;
+    /// The input system, whose unit of a quantity a unit-name field left out or empty takes.
+    fn input(&self) -> &DisplaySystem;
+}
+
+/// A unit-name field ([`Field::unit_of`]) left out, null or empty: the input unit of `q`.
+fn unit_name(obj: &mut Map<String, Value>, key: &str, q: Quantity, input: &DisplaySystem) {
+    let v = obj.entry(key).or_insert(Value::Null);
+    if v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()) {
+        *v = json!(input.symbol(q));
+    }
 }
 
 /// Converts every number to `target`: bare ones are in `input` (or their fixed unit).
@@ -238,6 +248,10 @@ impl ToTarget<'_> {
 }
 
 impl Leaf for ToTarget<'_> {
+    fn input(&self) -> &DisplaySystem {
+        self.input
+    }
+
     fn number(&mut self, v: &mut Value, q: Option<Quantity>, fixed: Option<&'static str>, path: &str) -> Result<()> {
         // A field of a fixed unit is given to its command in that unit; the others in the target.
         let fixed_unit = fixed.map(Unit::parse).transpose().map_err(|e| unit_error(path, e))?;
@@ -281,6 +295,10 @@ struct Annotate<'a> {
 }
 
 impl Leaf for Annotate<'_> {
+    fn input(&self) -> &DisplaySystem {
+        self.input
+    }
+
     fn number(&mut self, v: &mut Value, q: Option<Quantity>, fixed: Option<&'static str>, _: &str) -> Result<()> {
         if let (Value::Number(n), Some(q), None) = (&*v, q, fixed)
             && let Some(x) = n.as_f64()
@@ -309,7 +327,9 @@ fn walk(fields: &[Field], obj: &mut Map<String, Value>, prefix: &str, leaf: &mut
             }
             continue;
         }
-        if let Some(v) = obj.get_mut(f.key) {
+        if let Some(q) = f.unit_of {
+            unit_name(obj, f.key, q, leaf.input());
+        } else if let Some(v) = obj.get_mut(f.key) {
             field(f, v, &parent, &join(prefix, f.key), leaf, depth)?;
         }
     }

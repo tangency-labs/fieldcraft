@@ -1086,6 +1086,25 @@ pub const LOAD: &[Field] = &[
             ),
             variant("temperature", "Temperature", &[TARGET, num("value", "Temperature", D::Temperature).help("The prescribed temperature.").req()]),
             variant(
+                "temperature_field",
+                "Temperature field",
+                &[
+                    TARGET,
+                    text("expression", "T(x, y, z)")
+                        .help("The temperature at each node as an expression of its coordinates: + - * / ^, parentheses, pi, sqrt, abs, exp, ln, log10, sin, cos, tan, asin, acos, atan, atan2, min, max, pow (angles in radians).")
+                        .hint("sqrt(x^2 + y^2) + z")
+                        .req(),
+                    text("length_unit", "Length unit")
+                        .help("The unit of x, y and z in the expression. Left empty: the length unit the numbers are typed in.")
+                        .hint("mm")
+                        .unit_of(Quantity::Length),
+                    text("temperature_unit", "Temperature unit")
+                        .help("The unit of the expression's value. Left empty: the temperature unit the numbers are typed in.")
+                        .hint("°C")
+                        .unit_of(Quantity::Temperature),
+                ],
+            ),
+            variant(
                 "dipole",
                 "Dipole",
                 &[
