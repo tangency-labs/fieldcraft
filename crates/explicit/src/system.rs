@@ -1058,23 +1058,13 @@ impl System {
     /// reached linearly over the step, like a prescribed displacement, so the thermal strain
     /// α ΔT grows at the rate α ΔT / end time (no thermal shock at the start).
     fn temperatures(&mut self, model: &Model, resolved: &Resolved, step: &Step, end_time: f64) -> Result<()> {
+        let xyz = |label| self.node(label).and_then(|n| self.xyz.get(n).copied());
+        let Some(by_label) = fieldcraft_model::step_temperatures(model, resolved, step, xyz)? else { return Ok(()) };
         let mut field: Vec<Option<f64>> = vec![None; self.labels.len()];
-        let mut any = false;
-        for name in &step.loads {
-            let Some(Load::Temperature { target, value }) = model.load(name) else { continue };
-            any = true;
-            for &label in resolved.target_nodes(target) {
-                let Some(slot) = self.node(label).and_then(|n| field.get_mut(n)) else { continue };
-                match *slot {
-                    Some(old) if old != *value => {
-                        return Err(invalid(format!("node {label} is given both {old} and {value} (temperature load `{name}` and another)")));
-                    }
-                    _ => *slot = Some(*value),
-                }
+        for (label, value) in by_label {
+            if let Some(slot) = self.node(label).and_then(|n| field.get_mut(n)) {
+                *slot = Some(value);
             }
-        }
-        if !any {
-            return Ok(());
         }
         if !self.rods.is_empty() {
             self.warnings
@@ -1146,7 +1136,7 @@ impl System {
                     return Err(invalid(format!("load `{name}` is an electromagnetic source; it drives driven steps only")));
                 }
                 // Thermal strains, set by `temperatures`.
-                Load::Temperature { .. } => {}
+                Load::Temperature { .. } | Load::TemperatureField { .. } => {}
                 Load::Force { .. }
                 | Load::Traction { .. }
                 | Load::HydrostaticPressure { .. }

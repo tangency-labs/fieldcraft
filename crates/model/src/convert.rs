@@ -321,6 +321,8 @@ impl Quantities for Load {
             Load::HeatSource { set: _, power } => f(Q::HeatGeneration, power),
             Load::CurrentDensity { set: _, density } => f(Q::ElectricCurrentDensity, density),
             Load::Temperature { target: _, value } => f(Q::Temperature, value),
+            // The expression names its own units, through which every evaluation converts.
+            Load::TemperatureField { target: _, expression: _, length_unit: _, temperature_unit: _ } => {}
             Load::PipePressure { set: _, internal, external } => {
                 f(Q::Pressure, internal);
                 f(Q::Pressure, external);
