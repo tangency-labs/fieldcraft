@@ -1,0 +1,25 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "mises_max": {
+      "band": 1e-6,
+      "value": 1.463667025184344e-10
+    },
+    "ux_mid": {
+      "band": 2.9700000000000005e-11,
+      "value": 0.029699999999994328
+    },
+    "ux_tip": {
+      "band": 1.176e-10,
+      "value": 0.11759999999999399
+    },
+    "uy_tip": {
+      "band": 2.4000000000000192e-11,
+      "value": 0.02400000000000019
+    },
+    "uz_tip": {
+      "band": 2.4e-11,
+      "value": 0.02399999999999999
+    }
+  }
+}
