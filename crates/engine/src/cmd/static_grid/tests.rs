@@ -505,7 +505,7 @@ fn the_form_starts_with_the_defaults() {
     }
     assert_eq!(
         started.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["adapt", "basis", "degree", "gap_levels", "gaps", "refine", "settle", "solver"]
+        ["adapt", "basis", "degree", "find_bonds", "gap_levels", "gaps", "refine", "settle", "solver"]
     );
     assert_eq!((&started["degree"], &started["refine"]), (&json!(Options::DEGREE), &json!(REFINE)));
     let (_dir, mut s) = bent();
@@ -685,6 +685,8 @@ fn hostile_params_never_panic() {
         (json!({"body": 3}), "`body`"),
         (json!({"body": "x".repeat(100_000)}), "`body`"),
         (json!({"step": 7}), "`step`"),
+        (json!({"find_bonds": "yes"}), "`find_bonds`"),
+        (json!({"find_bonds": 1}), "`find_bonds`"),
         (json!({"max_dofs": 0}), "`max_dofs`"),
         (json!({"max_dofs": big}), "`max_dofs`"),
         (json!({"max_factor_entries": 0}), "`max_factor_entries`"),

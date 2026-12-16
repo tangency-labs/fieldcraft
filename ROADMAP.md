@@ -151,9 +151,10 @@ In progress, in this order of landing:
     `crates/fcm`): its result kept as the step's and drawn on the body's surface (done); several
     bodies in one solve, held by bonded and sliding bonds (`interaction.bond`) that
     `interaction.bond.find` proposes where they touch, round faces sliding across their own
-    surface, checked on the compound cylinder (`compound-cylinder-grid`) (done); in the app, the
-    reply's summary in the panel when the solve ends, a form of its common settings with the
-    rest under Advanced, and pictures in the help of four settings (done).
+    surface, checked on the compound cylinder (`compound-cylinder-grid`) (done); where no bond
+    joins any two of the bodies solved, all bonded where their faces are found to touch (done);
+    in the app, the reply's summary in the panel when the solve ends, a form of its common
+    settings with the rest under Advanced, and pictures in the help of four settings (done).
 
 ## Gap review (2026-10-14)
 

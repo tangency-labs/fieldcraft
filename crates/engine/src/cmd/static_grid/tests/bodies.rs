@@ -1,5 +1,6 @@
-//! `solve.static.grid` on several bodies held to each other by bonds: two blocks stacked and
-//! pulled apart (a closed-form case), and what is refused.
+//! `solve.static.grid` on several bodies held to each other by bonds, the model's or those found
+//! where faces touch: two blocks stacked and pulled apart (a closed-form case), and what is
+//! refused.
 
 use super::*;
 
@@ -28,7 +29,12 @@ const SETS: [(&str, &[(&str, [f64; 3])]); 6] = [
 /// that are bonded carry it across, and only along their normal, so a sliding bond carries it
 /// as well.
 fn stacked(grip: &str) -> (TempDir, Session) {
-    let bytes = fieldcraft_geometry::script_design(STACK).unwrap();
+    stacked_apart(grip, 0.0)
+}
+
+/// [`stacked`] with the cap raised by `gap` (mm).
+fn stacked_apart(grip: &str, gap: f64) -> (TempDir, Session) {
+    let bytes = fieldcraft_geometry::script_design(&STACK.replace("[0, 0, 10]", &format!("[0, 0, {}]", 10.0 + gap))).unwrap();
     let (dir, path) = crate::tests::design_file(&bytes);
     let mut s = Session::default();
     s.execute("geometry.open", &json!({"path": path})).unwrap();
@@ -38,7 +44,8 @@ fn stacked(grip: &str) -> (TempDir, Session) {
         json!({"command": "model.section.create", "params": {"name": "Solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}}),
     ];
     for (name, faces) in SETS {
-        let geometry: Vec<Value> = faces.iter().map(|(body, at)| json!({"body": body, "face": face(&s, body, *at)})).collect();
+        let lifted = |body: &str, [x, y, z]: [f64; 3]| [x, y, if body == "Cap" { z + gap } else { z }];
+        let geometry: Vec<Value> = faces.iter().map(|(body, at)| json!({"body": body, "face": face(&s, body, lifted(body, *at))})).collect();
         script.push(json!({"command": "model.set.create", "params": {"name": name, "geometry": geometry}}));
     }
     script.extend([
@@ -124,11 +131,11 @@ fn what_several_bodies_cannot_be_solved_with_is_refused() {
     );
     // The base alone: the step's sets and the bond name the cap.
     refused(json!([]), json!({"body": "Base"}), &["set `x0` names body `Cap`, which is not solved with `Base`"]);
-    // Nothing holds the cap without the bond.
+    // Nothing holds the cap without the bond, where none is searched for.
     let clamp = json!({"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "z0"}}});
     let lone = json!({"command": "model.step.create", "params": {"name": "Lone", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp"], "loads": ["Pull"]}});
     let unbond = json!({"command": "interaction.bond.delete", "params": {"name": "Glue"}});
-    refused(json!([clamp, lone, unbond]), json!({"step": "Lone"}), &["nothing holds body 1", "(body 1 is `Cap`)"]);
+    refused(json!([clamp, lone, unbond]), json!({"step": "Lone", "find_bonds": false}), &["nothing holds body 1", "(body 1 is `Cap`)"]);
     // A side of a bond on two bodies, and a bond of a body to itself.
     let tops = json!({"command": "model.set.create", "params": {"name": "tops", "geometry": [
         {"body": "Base", "face": face(&s, "Base", [10.0, 5.0, 10.0])}, {"body": "Cap", "face": face(&s, "Cap", [10.0, 5.0, 20.0])}]}});
@@ -175,6 +182,73 @@ fn what_several_bodies_cannot_be_solved_with_is_refused() {
     let said = "load `Weight` acts on set `away`, whose bodies are not solved here, and loads none of the bodies solved";
     assert!(r["warnings"].as_array().unwrap().contains(&json!(said)), "{r}");
     assert!(close(number(&r["reaction_total"][2]), -PULL * 200.0, 1e-6), "{r}");
+}
+
+/// Blocks with no bond between them are bonded where they touch, to the bits of that bond given.
+#[test]
+fn blocks_with_no_bond_are_bonded_where_they_touch() {
+    let (_dir, mut given) = stacked("bonded");
+    let mut s = given.clone();
+    s.execute("interaction.bond.delete", &json!({"name": "Glue"})).unwrap();
+    let before = s.model.clone();
+    let r = s.execute("solve.static.grid", &pair()).unwrap();
+    // Nothing of the search is kept: the model has no bond and no set more.
+    assert_eq!(s.model, before);
+    // One bond, of the base's top and the cap's bottom, over the 200 mm² they share.
+    let bonds = r["bonds"].as_array().unwrap();
+    assert_eq!(bonds.len(), 1, "{r}");
+    let bond = &bonds[0];
+    assert!(bond["name"] == "Base to Cap" && bond["found"] == true && bond["grip"] == "bonded", "{r}");
+    let between = [10.0, 5.0, 10.0];
+    assert_eq!(bond["first"], json!({"body": "Base", "faces": [face(&s, "Base", between)]}), "{r}");
+    assert_eq!(bond["second"], json!({"body": "Cap", "faces": [face(&s, "Cap", between)]}), "{r}");
+    assert!(close(number(&bond["area"]), 200.0, 1e-9), "{r}");
+    // Within twice the larger chordal tolerance of the two, in the reply's unit as they are.
+    let chordal = r["parts"].as_array().unwrap().iter().map(|part| number(&part["tolerance"])).fold(0.0, f64::max);
+    assert!(chordal > 0.0 && close(number(&bond["tolerance"]), 2.0 * chordal, 1e-12), "{r}");
+    let warnings = r["warnings"].as_array().unwrap();
+    let said = warnings.iter().filter_map(Value::as_str).find(|w| w.starts_with("the model has no bond between the bodies solved"));
+    assert!(warnings.len() == 2 && said.is_some_and(|w| w.contains("found to touch (`Base to Cap`)")), "{r}");
+    // The uniform stress of the exact solution, and to the bits of the solve with the bond given.
+    assert!(close(number(&r["max_von_mises"]["value"]), PULL, STRESS), "{r}");
+    let g = given.execute("solve.static.grid", &pair()).unwrap();
+    assert!(g["bonds"][0]["name"] == "Glue" && g["bonds"][0]["found"] == false && g["warnings"].as_array().unwrap().len() == 1, "{g}");
+    // A bond of the model says how the model has it hold.
+    given.execute("interaction.bond.edit", &json!({"name": "Glue", "first": "base_top", "second": "cap_bottom", "grip": "sliding"})).unwrap();
+    assert_eq!(given.execute("solve.static.grid", &pair()).unwrap()["bonds"][0]["grip"], "sliding");
+    for key in ["unknowns", "strain_energy", "max_von_mises", "max_displacement", "reactions", "reaction_total"] {
+        assert_eq!(r[key], g[key], "{key}");
+    }
+    assert_eq!((&r["bonds"][0]["area"], &r["bonds"][0]["tolerance"]), (&g["bonds"][0]["area"], &g["bonds"][0]["tolerance"]));
+    // Not searched for, nothing holds the cap along z.
+    let e = s.execute("solve.static.grid", &with(pair(), json!({"find_bonds": false}))).unwrap_err().to_string();
+    assert!(e.contains("body 1 slides along") && e.contains("(body 1 is `Cap`)") && !e.contains("found"), "{e}");
+    assert_eq!(s.model, before);
+}
+
+/// Bonds found by a solve with a tolerance of its own are made the model's with that of its reply.
+#[test]
+fn found_bonds_are_made_the_models_with_the_tolerance_of_the_reply() {
+    // The cap 0.1 mm above the base: apart at the defaults, touching at a chordal tolerance of 0.1 mm.
+    let (_dir, mut s) = stacked_apart("bonded", 0.1);
+    s.execute("interaction.bond.delete", &json!({"name": "Glue"})).unwrap();
+    let e = s.execute("solve.static.grid", &pair()).unwrap_err().to_string();
+    assert!(e.contains("no faces of theirs were found to touch"), "{e}");
+    let coarse = with(pair(), json!({"tolerance": 0.1}));
+    let r = s.execute("solve.static.grid", &coarse).unwrap();
+    let found = &r["bonds"][0];
+    assert!(found["found"] == true && close(number(&found["tolerance"]), 0.2, 1e-12), "{r}");
+    let said = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).any(|w| w.contains("check that it finds the same faces"));
+    assert!(said, "{r}");
+    // Left at its defaults the finder misses the pair; given the reply's tolerance it finds the same faces.
+    let missed = s.execute("interaction.bond.find", &json!({"create": true})).unwrap();
+    assert!(missed["pairs"] == json!([]) && missed["created"] == json!([]), "{missed}");
+    let made = s.execute("interaction.bond.find", &json!({"bodies": ["Base", "Cap"], "tolerance": found["tolerance"], "create": true})).unwrap();
+    assert_eq!((&made["pairs"][0]["first"], &made["pairs"][0]["second"]), (&found["first"], &found["second"]), "{made}");
+    // The next solve takes the bond made, and gives the same result.
+    let g = s.execute("solve.static.grid", &coarse).unwrap();
+    assert!(g["bonds"][0]["name"] == made["created"][0] && g["bonds"][0]["found"] == false, "{g}");
+    assert_eq!((&g["strain_energy"], &g["bonds"][0]["area"]), (&r["strain_energy"], &found["area"]));
 }
 
 /// A point in one block is read on it, though a cut cell of the other reaches it.
