@@ -26,7 +26,7 @@
 //! the wall of a hole on the face the hole ends at, is not found with it, whatever the
 //! tolerance: its triangles are seen edge-on within the chordal tolerance.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use fieldcraft_geometry::Shape;
 use fieldcraft_model::{Bond, GeometryRef, Grip, Set};
@@ -71,15 +71,6 @@ fn bodies<'a>(design: Option<&'a fieldcraft_geometry::Design>, s: &Session, p: &
     Ok(shapes)
 }
 
-/// The faces of two bodies that touch, with the area of each pair of faces.
-#[derive(Default)]
-struct Pair {
-    first: BTreeSet<u32>,
-    second: BTreeSet<u32>,
-    faces: Vec<(u32, u32, f64)>,
-    area: f64,
-}
-
 fn find(s: &mut Session, p: &Value) -> Result<Value> {
     let create = opt::<bool>(p, "create")?.unwrap_or(false);
     let grip = opt::<Grip>(p, "grip")?.unwrap_or_default();
@@ -104,15 +95,7 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     let of = |body: usize| chordal.get(body).copied().unwrap_or(0.0);
     let tolerance = |first: usize, second: usize| asked.unwrap_or_else(|| fieldcraft_fcm_step::bond_tolerance(of(first), of(second)));
     let refs: Vec<_> = surfaces.iter().collect();
-    let touches = fieldcraft_fcm::touching(&refs, tolerance, of).map_err(fieldcraft_fcm_step::Error::from)?;
-    let mut pairs: BTreeMap<(usize, usize), Pair> = BTreeMap::new();
-    for t in touches {
-        let pair = pairs.entry((t.first.0, t.second.0)).or_default();
-        pair.first.insert(t.first.1);
-        pair.second.insert(t.second.1);
-        pair.faces.push((t.first.1, t.second.1, t.area));
-        pair.area += t.area;
-    }
+    let pairs = fieldcraft_fcm_step::touching_pairs(&refs, tolerance, of)?;
     // A face of the triangulation the design does not name (none is expected) is shown by its
     // number, and no set is made of it.
     let named_face = |body: usize, tag: u32| shapes.get(body).and_then(|b| b.faces().get(tag as usize)).map(|f| f.name.clone());
