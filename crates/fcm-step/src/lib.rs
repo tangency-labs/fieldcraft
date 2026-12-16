@@ -5,6 +5,9 @@
 //!
 //! The model supplies the step's boundary conditions and loads, whose sets name whole faces of
 //! the bodies, the bonds between them, and the isotropic material of each body's solid section.
+//! Where no bond of the model joins any two of several bodies and the caller asks for it
+//! ([`Problem::find_bonds`]), the bodies are bonded where their faces are found to touch
+//! ([`fieldcraft_fcm::touching`]), and the result says which ([`Joint::found`]).
 //! The caller supplies the surfaces and the settings. Every number in and out is SI, the
 //! model's: a caller whose geometry is in millimetres converts at its own boundary through
 //! `fieldcraft_model::units` (`geometry_point`, `geometry_length`, `to_geometry_length`). What
@@ -752,6 +755,14 @@ pub struct Problem<'a> {
     pub step: &'a Step,
     /// The bodies, 1 to [`MAX_PARTS`], each once; the model's bonds hold them to each other.
     pub bodies: &'a [Body<'a>],
+    /// Whether several bodies that no bond of the model joins, none to another, are bonded
+    /// where their faces are found to touch ([`fieldcraft_fcm::touching`], on the surfaces as
+    /// they are given, each pair within [`bond_tolerance`] of the two bodies'): one bonded bond
+    /// for each pair of bodies that touch, said in the warnings and marked in
+    /// [`Solved::joints`]. With one bond of the model between two of the bodies nothing is
+    /// searched for: the bonds are the model's then. `false` solves the bodies as the model
+    /// has them.
+    pub find_bonds: bool,
     /// The caps on unknowns and factor entries.
     pub limits: &'a Limits,
     /// The points the result is read at, at most [`MAX_AT`].
@@ -770,10 +781,25 @@ pub struct Point {
     pub fraction: Option<f64>,
 }
 
-/// A bond that was solved: its name, and the area it joins.
+/// A bond that was solved: what it is called, what it joins and over which area.
 #[derive(Clone, Debug)]
 pub struct Joint {
+    /// The name of a bond of the model; of one found where faces touch, the names of its two
+    /// bodies ("Base to Cap").
     pub name: String,
+    /// Whether the bond is none of the model's: one found where faces of two bodies touch
+    /// ([`Problem::find_bonds`]).
+    pub found: bool,
+    /// How the two hold each other: a bond found is bonded.
+    pub grip: fieldcraft_model::Grip,
+    /// A body (its place among [`Problem::bodies`]) and the tags of its faces the bond names.
+    pub first: (usize, Vec<u32>),
+    /// The other body and its faces.
+    pub second: (usize, Vec<u32>),
+    /// How far apart faces of the two may be and still touch: the bond's own, or
+    /// [`bond_tolerance`] of the two bodies'.
+    pub tolerance: f64,
+    /// The area the bond joins.
     pub area: f64,
 }
 
@@ -814,34 +840,37 @@ pub struct Solved {
 /// `parts` and the bonds in the order of `bonds`. Each body and bond the message names by its
 /// number is named, however many there are; a message that names none is followed by the
 /// first few of each.
-fn numbered(e: fieldcraft_fcm::Error, parts: &[&Part], bonds: &[&str]) -> fieldcraft_fcm::Error {
-    use fieldcraft_fcm::Error as G;
-    let parts: Vec<&str> = parts.iter().map(|part| part.name()).collect();
+fn numbered(e: fieldcraft_fcm::Error, parts: &[&Part], bonds: &[Joint]) -> fieldcraft_fcm::Error {
+    let parts: Vec<String> = parts.iter().map(|part| format!("`{}`", short(part.name()))).collect();
+    let bonds: Vec<String> = bonds.iter().map(Joint::called).collect();
     let note = |m: &str| {
-        let said: Vec<String> = [("body", &parts), ("bond", &bonds.to_vec())]
+        let named: Vec<String> = [("body", &parts), ("bond", &bonds)]
             .into_iter()
             .flat_map(|(word, names)| {
-                numbers_after(m, word).into_iter().filter_map(move |i| names.get(i).map(|name| format!("{word} {i} is `{}`", short(name))))
+                numbers_after(m, word).into_iter().filter_map(move |i| names.get(i).map(|name| format!("{word} {i} is {name}")))
             })
             .collect();
-        if !said.is_empty() {
-            return said.join(", ");
+        if !named.is_empty() {
+            return named.join(", ");
         }
-        let mut note = first_few(parts.iter().enumerate().map(|(i, name)| format!("body {i} is `{}`", short(name))));
+        let mut note = first_few(parts.iter().enumerate().map(|(i, name)| format!("body {i} is {name}")));
         if !bonds.is_empty() {
-            note = format!("{note}; {}", first_few(bonds.iter().enumerate().map(|(i, name)| format!("bond {i} is `{}`", short(name)))));
+            note = format!("{note}; {}", first_few(bonds.iter().enumerate().map(|(i, name)| format!("bond {i} is {name}"))));
         }
         note
     };
-    let with = |m: String| {
-        let note = note(&m);
-        format!("{m} ({note})")
-    };
+    said(e, |m| format!("{m} ({})", note(&m)))
+}
+
+/// The solver's error with its message as `say` gives it; an error that carries no message of
+/// the solver's own is left as it is.
+fn said(e: fieldcraft_fcm::Error, say: impl FnOnce(String) -> String) -> fieldcraft_fcm::Error {
+    use fieldcraft_fcm::Error as G;
     match e {
-        G::Invalid(m) => G::Invalid(with(m)),
-        G::Limit(m) => G::Limit(with(m)),
-        G::Singular(m) => G::Singular(with(m)),
-        G::Internal(m) => G::Internal(with(m)),
+        G::Invalid(m) => G::Invalid(say(m)),
+        G::Limit(m) => G::Limit(say(m)),
+        G::Singular(m) => G::Singular(say(m)),
+        G::Internal(m) => G::Internal(say(m)),
         other => other,
     }
 }
@@ -859,12 +888,29 @@ fn numbers_after(message: &str, word: &str) -> BTreeSet<usize> {
         .collect()
 }
 
-/// The model's bonds as the solver's, in the order of their names, with their names: each
-/// side a set of faces of one of `bodies`, the two of different bodies. A bond's tolerance
+impl Joint {
+    /// What a message calls the bond.
+    fn called(&self) -> String {
+        let name = short(&self.name);
+        if self.found { format!("`{name}`, found where their faces touch") } else { format!("`{name}`") }
+    }
+
+    /// The bond as the solver takes it.
+    fn bond(&self) -> fieldcraft_fcm::Bond {
+        let grip = match self.grip {
+            fieldcraft_model::Grip::Bonded => fieldcraft_fcm::Grip::Bonded,
+            fieldcraft_model::Grip::Sliding => fieldcraft_fcm::Grip::Sliding,
+        };
+        fieldcraft_fcm::Bond { first: self.first.clone(), second: self.second.clone(), tolerance: self.tolerance, grip }
+    }
+}
+
+/// The model's bonds to solve, in the order of their names, the area each joins not yet known:
+/// each side a set of faces of one of `bodies`, the two of different bodies. A bond's tolerance
 /// defaults to [`bond_tolerance`] of the chordal tolerances of the two bodies. A bond whose sets
 /// name no body of `bodies` is left out, with a warning; one that names a body of `bodies` and
 /// another body is refused.
-fn bonds<'m>(model: &'m Model, bodies: &[Body], warnings: &mut Vec<String>) -> Result<Vec<(&'m str, fieldcraft_fcm::Bond)>> {
+fn bonds(model: &Model, bodies: &[Body], warnings: &mut Vec<String>) -> Result<Vec<Joint>> {
     let parts: Vec<&Part> = bodies.iter().map(|body| body.part).collect();
     let mut out = Vec::new();
     for (name, bond) in model.bonds() {
@@ -890,15 +936,54 @@ fn bonds<'m>(model: &'m Model, bodies: &[Body], warnings: &mut Vec<String>) -> R
             let body = parts.get(first.0).map_or("", |part| part.name());
             return Err(Error::Params(format!("{what} joins body `{}` to itself", short(body))));
         }
-        let chordal = |i: usize| bodies.get(i).map_or(0.0, |body| body.tolerance);
-        let tolerance = bond.tolerance.unwrap_or(bond_tolerance(chordal(first.0), chordal(second.0)));
-        let grip = match bond.grip {
-            fieldcraft_model::Grip::Bonded => fieldcraft_fcm::Grip::Bonded,
-            fieldcraft_model::Grip::Sliding => fieldcraft_fcm::Grip::Sliding,
-        };
-        out.push((name.as_str(), fieldcraft_fcm::Bond { first, second, tolerance, grip }));
+        let tolerance = bond.tolerance.unwrap_or_else(|| pair_tolerance(bodies, first.0, second.0));
+        out.push(Joint { name: name.clone(), found: false, grip: bond.grip, first, second, tolerance, area: 0.0 });
     }
     Ok(out)
+}
+
+/// The tolerance a bond of bodies `first` and `second` of `bodies` takes that gives none:
+/// [`bond_tolerance`] of the chordal tolerances of the two.
+fn pair_tolerance(bodies: &[Body], first: usize, second: usize) -> f64 {
+    let chordal = |body: usize| bodies.get(body).map_or(0.0, |body| body.tolerance);
+    bond_tolerance(chordal(first), chordal(second))
+}
+
+/// The bonds of `bodies` that the model gives none, the area each joins not yet known: one
+/// bonded bond for each pair of bodies with faces that touch, of all the faces of each that
+/// touch the other, in the order of their names. Faces touch as [`touching_pairs`] finds them
+/// on the surfaces the bodies are solved with, within the tolerance a bond of the two takes
+/// that gives none ([`bond_tolerance`]): what the search finds is what the solve joins, up to
+/// what each body's solve moves its surface onto the planes of its cells. A face that stands
+/// on another, the wall of a hole on the face the hole ends at, is not found with it. A
+/// search the solver refuses says why faces were searched for.
+fn found(bodies: &[Body]) -> Result<Vec<Joint>> {
+    let parts: Vec<&Part> = bodies.iter().map(|body| body.part).collect();
+    let surfaces: Vec<&BoundarySurface> = parts.iter().map(|part| part.surface()).collect();
+    let chordal = |body: usize| bodies.get(body).map_or(0.0, |body| body.tolerance);
+    let tolerance = |first: usize, second: usize| pair_tolerance(bodies, first, second);
+    let pairs = touching_pairs(&surfaces, tolerance, chordal).map_err(|e| match e {
+        Error::Grid(e) => {
+            let why = "the model has no bond between the bodies solved, so their faces that touch were searched for (with bonds of its own, interaction.bond, nothing is searched)";
+            Error::Grid(numbered(said(e, |m| format!("{m}: {why}")), &parts, &[]))
+        }
+        other => other,
+    })?;
+    let name = |body: usize| parts.get(body).map_or("", |part| part.name());
+    let mut joints: Vec<Joint> = pairs
+        .into_iter()
+        .map(|((first, second), pair)| Joint {
+            name: format!("{} to {}", name(first), name(second)),
+            found: true,
+            grip: fieldcraft_model::Grip::Bonded,
+            first: (first, pair.first.into_iter().collect()),
+            second: (second, pair.second.into_iter().collect()),
+            tolerance: tolerance(first, second),
+            area: 0.0,
+        })
+        .collect();
+    joints.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(joints)
 }
 
 /// The surfaces of `parts` as one triangulation, none sharing a point with another: its
@@ -963,8 +1048,37 @@ pub fn solve(problem: &Problem, mut warnings: Vec<String>) -> Result<Solved> {
             bodies_named(parts.iter().map(|part| part.name()))
         ));
     }
-    let joints = bonds(model, bodies, &mut warnings)?;
+    let mut joints = bonds(model, bodies, &mut warnings)?;
     let several = bodies.len() > 1;
+    // With no bond of the model between any two of them, several bodies are bonded where their
+    // faces touch, and the warnings say which were and which were not. The warnings are lost
+    // with a refusal of the solve, which says itself whether bonds were found.
+    let mut why: Option<&str> = None;
+    if several && joints.is_empty() && problem.find_bonds {
+        joints = found(bodies)?;
+        if joints.is_empty() {
+            warnings.push(
+                "the model has no bond between the bodies solved, and no faces of theirs were found to touch: each body is solved on its own".into(),
+            );
+            why = Some("the model has no bond between these bodies, and no faces of theirs were found to touch");
+        } else {
+            warnings.push(format!(
+                "the model has no bond between the bodies solved: they are solved bonded where their faces were found to touch ({}); interaction.bond.find with `create` makes such bonds the model's, to make one sliding or to leave out one of several: it searches again, so give it the two bodies and the tolerance of each bond in turn, and check that it finds the same faces",
+                listed(joints.iter().map(|joint| joint.name.as_str()))
+            ));
+            let bonded: BTreeSet<usize> = joints.iter().flat_map(|joint| [joint.first.0, joint.second.0]).collect();
+            if bonded.len() < parts.len() {
+                let alone = parts.iter().enumerate().filter(|(body, _)| !bonded.contains(body));
+                warnings.push(format!(
+                    "no bond was found for {}, whose faces were not found to touch another body solved",
+                    bodies_named(alone.map(|(_, part)| part.name()))
+                ));
+            }
+            why = Some(
+                "the bonds are those found where faces touch, the model having none between these bodies (interaction.bond.find with `create` makes such bonds the model's, to change, by a search of its own)",
+            );
+        }
+    }
 
     let (solutions, areas) = match (bodies, supports.as_slice(), loads.as_slice()) {
         ([body], [supports], [loads]) if joints.is_empty() => {
@@ -976,8 +1090,8 @@ pub fn solve(problem: &Problem, mut warnings: Vec<String>) -> Result<Solved> {
             // it. Elsewhere the surface changes nothing, and is not given.
             let sliding: BTreeSet<(usize, u32)> = joints
                 .iter()
-                .filter(|(_, bond)| bond.grip == fieldcraft_fcm::Grip::Sliding)
-                .flat_map(|(_, bond)| [&bond.first, &bond.second])
+                .filter(|joint| joint.grip == fieldcraft_model::Grip::Sliding)
+                .flat_map(|joint| [&joint.first, &joint.second])
                 .flat_map(|(body, faces)| faces.iter().map(move |face| (*body, *face)))
                 .collect();
             let curved: Vec<Vec<(u32, Curved)>> =
@@ -995,9 +1109,14 @@ pub fn solve(problem: &Problem, mut warnings: Vec<String>) -> Result<Solved> {
                     curved,
                 })
                 .collect();
-            let tied: Vec<fieldcraft_fcm::Bond> = joints.iter().map(|(_, bond)| bond.clone()).collect();
-            let names: Vec<&str> = joints.iter().map(|(name, _)| *name).collect();
-            let assembly = fieldcraft_fcm::solve_assembly(&assembled, &tied, problem.limits).map_err(|e| numbered(e, &parts, &names))?;
+            let tied: Vec<fieldcraft_fcm::Bond> = joints.iter().map(Joint::bond).collect();
+            let assembly = fieldcraft_fcm::solve_assembly(&assembled, &tied, problem.limits).map_err(|e| {
+                let e = numbered(e, &parts, &joints);
+                match why {
+                    Some(why) => said(e, |m| format!("{m}; {why}")),
+                    None => e,
+                }
+            })?;
             (assembly.solutions, assembly.areas)
         }
     };
@@ -1053,8 +1172,11 @@ pub fn solve(problem: &Problem, mut warnings: Vec<String>) -> Result<Solved> {
         fallbacks(&solution.stats, body.options, &mut said);
         warnings.extend(said.into_iter().map(|w| if several { format!("body `{}`: {w}", short(body.part.name())) } else { w }));
     }
+    for (joint, area) in joints.iter_mut().zip(&areas) {
+        joint.area = *area;
+    }
     Ok(Solved {
-        joints: joints.iter().zip(&areas).map(|((name, _), area)| Joint { name: name.to_string(), area: *area }).collect(),
+        joints,
         solutions,
         applied_total: sum(&applied),
         reaction_total: sum(&reactions),
@@ -1089,10 +1211,23 @@ mod tests {
         let parts: Vec<Part> =
             (0..10).map(|i| Part::new(format!("B{i}"), surface("B", &points, &triangles, &[0; 12], 1e-9).unwrap(), Vec::new())).collect();
         let parts: Vec<&Part> = parts.iter().collect();
-        let e = numbered(fieldcraft_fcm::Error::Invalid("nothing holds body 9".into()), &parts, &["Glue"]).to_string();
+        let bond = |name: &str, found: bool| Joint {
+            name: name.into(),
+            found,
+            grip: fieldcraft_model::Grip::Bonded,
+            first: (0, vec![0]),
+            second: (1, vec![0]),
+            tolerance: 1.0,
+            area: 0.0,
+        };
+        let glue = [bond("Glue", false)];
+        let e = numbered(fieldcraft_fcm::Error::Invalid("nothing holds body 9".into()), &parts, &glue).to_string();
         assert!(e.ends_with("(body 9 is `B9`)"), "{e}");
         // A message that numbers nothing is followed by the first few of each.
-        let e = numbered(fieldcraft_fcm::Error::Limit("too large".into()), &parts, &["Glue"]).to_string();
+        let e = numbered(fieldcraft_fcm::Error::Limit("too large".into()), &parts, &glue).to_string();
         assert!(e.contains("(body 0 is `B0`, ") && e.contains("; bond 0 is `Glue`)"), "{e}");
+        // A bond found is said to be one.
+        let e = numbered(fieldcraft_fcm::Error::Invalid("bond 0 joins nothing".into()), &parts, &[bond("B0 to B1", true)]).to_string();
+        assert!(e.ends_with("(bond 0 is `B0 to B1`, found where their faces touch)"), "{e}");
     }
 }
