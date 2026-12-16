@@ -26,6 +26,12 @@ use serde_json::json;
 
 use crate::ModelApp;
 
+/// Who FieldCraft is to a host that docks it, on every platform: its name, its release and its app
+/// icon, from FieldCraft's own master, which the host shows for it.
+pub fn app_info() -> craft_dock::AppInfo {
+    craft_dock::AppInfo::new("FieldCraft", env!("CARGO_PKG_VERSION")).with_icon(include_str!("../../../assets/app-icon/icon-small.svg"))
+}
+
 /// FieldCraft's tool sets: its workspaces, by their names in lower case.
 pub fn tool_sets() -> Vec<ToolSet> {
     Workspace::ALL
@@ -45,10 +51,10 @@ pub fn parts() -> Vec<Part> {
 /// The ribbon entries that bring geometry or another model in: the host's design is the geometry.
 const IMPORT: &[&str] = &["geometry.open", "geometry.import.mesh", "file.open", "file.new", "file.sample", "deck.read"];
 
-/// Whether ribbon entry `id` is the host's to offer, not FieldCraft's, inside a host; `design`: the
-/// host gives the design.
-pub(crate) fn host_owns(id: &str, design: bool) -> bool {
-    crate::host_save::SAVE.contains(&id) || (design && IMPORT.contains(&id))
+/// Whether ribbon entry `id` is the host's to offer, not FieldCraft's, inside a host; `saves`: the
+/// host saves FieldCraft's work with its own; `design`: the host gives the design.
+pub(crate) fn host_owns(id: &str, saves: bool, design: bool) -> bool {
+    (saves && crate::host_save::SAVE.contains(&id)) || (design && IMPORT.contains(&id))
 }
 
 /// The grid's minor colour blended towards its major one by `major` (0..1), unmultiplied RGBA, as
@@ -86,6 +92,8 @@ fn grid_plane_of(plane: GridPlane) -> solidcraft_viewport::grid::GridPlane {
     }
 }
 
+// The 3D layer is the desktop's (feature `layer3d`): a page shares no depth with its host.
+#[cfg(not(target_arch = "wasm32"))]
 /// The frame FieldCraft draws its scene with to lay it over the host's view: the host's camera,
 /// taking metres, over a `w` × `h` pixel layer.
 fn host_frame(camera: &craft_dock::protocol::Camera, w: f32, h: f32) -> crate::gpu::Frame {
@@ -124,6 +132,8 @@ pub(crate) struct HostGrid {
 }
 
 impl ModelApp {
+    // The 3D layer is the desktop's (feature `layer3d`): a page shares no depth with its host.
+    #[cfg(not(target_arch = "wasm32"))]
     /// Draw the 3D layer the host lays over its view, while it shows it: the results, once there
     /// are some, from the host's camera; nothing before, so the host's design stays as it is.
     pub(crate) fn host_layer(&mut self, ctx: &egui::Context) {
@@ -143,25 +153,45 @@ impl ModelApp {
         });
     }
 
-    /// Open the host's design as the geometry and answer, for each design message.
+    /// Take the host's design as the geometry and answer, for each design message: its bytes, given
+    /// to the session at the path the model refers to the design at (where the host keeps it, else
+    /// its name), opened as Open Design does, or, for a change, read again as one change of the
+    /// design the model has.
     pub(crate) fn take_host_design(&mut self, ctx: &egui::Context) {
         use craft_dock::design::{DesignRequest, answer, take_requests};
         for request in take_requests(ctx) {
-            let (req, path, bodies, same) = match request {
-                DesignRequest::Opened { req, path, name: _, bodies } => {
-                    let same = self.host_design.as_deref() == Some(path.as_str());
-                    (req, path, bodies, same)
+            let (req, path, bytes, bodies, opened) = match request {
+                DesignRequest::Opened { req, name, file, bodies } => {
+                    (req, file.path.unwrap_or_else(|| format!("{name}.solidcraft")), file.bytes, bodies, true)
                 }
-                DesignRequest::Changed { req, path, bodies } => (req, path, bodies, true),
+                DesignRequest::Changed { req, file, bodies } => {
+                    // Unsaved, the design is where the model already refers to it.
+                    let kept =
+                        file.path.or_else(|| self.host_design.clone()).or_else(|| self.session.sources.design.as_ref().map(|d| d.path().to_owned()));
+                    let Some(path) = kept else {
+                        answer(ctx, req, Err(craft_dock::design::unreadable("a change of a design that was never given")));
+                        continue;
+                    };
+                    (req, path, file.bytes, bodies, false)
+                }
                 DesignRequest::Closed => {
                     self.set_status("The design FieldCraft simulates was closed in the host: the geometry is no longer live", false);
                     self.host_design = None;
                     continue;
                 }
             };
-            // The same design changed, or a first design: keep the model; another design: a new one.
-            let model = if same || self.session.design.is_none() { "keep" } else { "new" };
-            let result = self.run("geometry.open", json!({"path": path, "model": model})).map(|_| ());
+            self.session.given_designs.insert(path.clone(), bytes);
+            let result = if opened {
+                // The same design, the design the model already refers to (a model moved here with
+                // it), or a first design: keep the model; another design: a new one.
+                let referred = self.session.sources.design.as_ref().is_some_and(|source| source.path() == path);
+                let same = referred || self.host_design.as_deref() == Some(path.as_str());
+                let model = if same || self.session.design.is_none() { "keep" } else { "new" };
+                self.run("geometry.open", json!({"path": path, "model": model}))
+            } else {
+                self.run("geometry.change", json!({"path": path}))
+            };
+            let result = result.map(|_| ());
             if result.is_ok() {
                 self.host_design = Some(path);
                 if !bodies.is_empty() {

@@ -1,6 +1,6 @@
 //! Feature `commands` for a host FieldCraft runs inside (craft-dock): FieldCraft's catalogue for
 //! the host, and the host's runs of it, as FieldCraft's own buttons and scripts run them. Docked on
-//! the desktop and in a host's page alike ([`crate::ModelApp::host_commands`]).
+//! the desktop and in a host's page alike ([`crate::ModelApp::docked`]).
 
 use serde_json::json;
 

@@ -18,6 +18,7 @@ use crate::storage::{self, Store};
 
 const CANVAS_ID: &str = "fieldcraft_canvas";
 const LOADING_ID: &str = "fieldcraft_loading";
+/// The 3D scene's depth: it is drawn offscreen at this depth and blitted into the page's pass.
 const DEPTH_BITS: u8 = 24;
 /// The page's samples per pixel: eframe's web runner makes its render pass without multisampling
 /// (`WebOptions` has no setting for it).
@@ -90,7 +91,12 @@ pub fn start() {
                 web_options(),
                 Box::new(move |cc| {
                     let inbox = Inbox::default();
-                    let mut app = ModelApp::new(Session::default()).with_services(services(inbox.clone(), cc.egui_ctx.clone()));
+                    let (control, requests) = std::sync::mpsc::channel();
+                    let mut app =
+                        ModelApp::new(Session::default()).with_services(services(inbox.clone(), cc.egui_ctx.clone())).with_control(requests);
+                    let api = crate::api::Api::install(control, cc.egui_ctx.clone())
+                        .map_err(|e| log::warn!("window.fieldcraft unavailable: {}", js_err(e)))
+                        .ok();
                     // Anonymous usage: asked once, recorded only when the user agreed (docs/privacy.md).
                     // `with_usage` takes the app by value, so it is called here, not in a closure.
                     let usage = match crate::usage::host(std::sync::Arc::clone(&usage_recorder)) {
@@ -110,6 +116,11 @@ pub fn start() {
                     let listed = app.session.execute("file.recovery.list", &serde_json::json!({}));
                     let recoverable = listed.ok().and_then(|v| v.as_array().map(Vec::len)).unwrap_or(0);
                     let autosaver = Autosaver::new(storage::dir()).map_err(|e| log::warn!("autosave unavailable: {e}")).ok();
+                    let deploy = crate::deploy::Watch::start();
+                    // In a host's frame, or a window a host opened: the docking's port and token,
+                    // asked of the host. Docked, FieldCraft is the host's, as on the desktop.
+                    let dock = crate::dock::start(cc.egui_ctx.clone());
+                    app.docked = dock.is_some();
                     if let Some(name) = crate::sample_in_query(&query()) {
                         app.open_sample(&name);
                     }
@@ -117,11 +128,6 @@ pub fn start() {
                     if recoverable > 0 {
                         app.set_status(format!("{recoverable} autosaved model(s) can be recovered: File › Recover…"), false);
                     }
-                    let deploy = crate::deploy::Watch::start();
-                    // In a host's frame: the docking's port and token, asked of the host.
-                    let dock = crate::dock::start(cc.egui_ctx.clone());
-                    // Docked in a host's page, the host runs FieldCraft's commands.
-                    app.host_commands = dock.is_some();
                     let moved_away = Rc::new(Cell::new(false));
                     Ok(Box::new(Shell {
                         app,
@@ -135,6 +141,7 @@ pub fn start() {
                         deploy,
                         dock,
                         moved_away,
+                        api,
                     }))
                 }),
             )
@@ -152,7 +159,10 @@ pub fn start() {
 
 /// The runner's options: wgpu (WebGPU where available, else WebGL2; `?webgl` forces WebGL2).
 fn web_options() -> eframe::WebOptions {
-    let mut options = eframe::WebOptions { depth_buffer: DEPTH_BITS, ..Default::default() };
+    // The page's own pass (egui's) has no depth, as the desktop window's: the scene draws its depth
+    // offscreen, and the pipelines that draw into the page's pass are made for no depth
+    // (`fieldcraft_ui_egui::gpu::install`).
+    let mut options = eframe::WebOptions { depth_buffer: 0, ..Default::default() };
     if query().split(['?', '&']).any(|kv| kv == "webgl")
         && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
     {
@@ -251,6 +261,8 @@ struct Shell {
     /// The host moved the session, and the model with it, to another page: this one keeps nothing
     /// and is about to go.
     moved_away: Rc<Cell<bool>>,
+    /// The page's control channel (`window.fieldcraft`), when it could be put in the page.
+    api: Option<crate::api::Api>,
 }
 
 impl Shell {
@@ -313,6 +325,17 @@ impl Shell {
         }
     }
 
+    /// No host docked this page after all (it refused it, or never answered its hello): FieldCraft
+    /// runs on its own.
+    fn alone_if_refused(&mut self) {
+        if !self.dock.as_ref().is_some_and(crate::dock::Dock::refused) {
+            return;
+        }
+        self.dock = None;
+        self.app.docked = false;
+        self.app.launch_start();
+    }
+
     /// The host moves the session to another page: the model and the page's files go there, unless
     /// a job is running. A session that moved here: its model opens.
     fn move_if_asked(&mut self) {
@@ -338,6 +361,9 @@ impl Shell {
             for (path, bytes) in moved.files {
                 fieldcraft_io::fs::insert(Path::new(&path), bytes).map_err(|e| format!("{path}: {e}"))?;
             }
+            for (path, bytes) in moved.designs {
+                self.app.session.given_designs.insert(path, std::sync::Arc::new(bytes));
+            }
             self.app.open_moved(&moved.model, moved.path, moved.saved)
         });
         if let Err(why) = &opened {
@@ -359,7 +385,8 @@ impl Shell {
                 fieldcraft_io::fs::read_capped(&path, fieldcraft_io::memory::MAX_TOTAL_BYTES).map_err(|e| format!("{}: {e}", path.display()))?;
             files.push((path.to_string_lossy().into_owned(), bytes));
         }
-        Ok(crate::dock::Moved { model, path: session.path.clone(), saved: !session.is_dirty(), files })
+        let designs = session.given_designs.iter().map(|(path, bytes)| (path.clone(), bytes.to_vec())).collect();
+        Ok(crate::dock::Moved { model, path: session.path.clone(), saved: !session.is_dirty(), files, designs })
     }
 
     fn autosave(&mut self, ctx: &egui::Context) {
@@ -384,13 +411,15 @@ impl Shell {
 impl eframe::App for Shell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.open_arrived();
-        // The host saves FieldCraft's work with its own while its session runs with `document`.
-        self.app.host_saves = self.dock.as_ref().is_some_and(crate::dock::Dock::host_saves);
         self.app.logic(ctx);
+        if let Some(api) = &self.api {
+            api.poll();
+        }
         self.autosave(ctx);
+        self.alone_if_refused();
         self.move_if_asked();
         if let Some(dock) = &self.dock {
-            dock.pump(ctx);
+            dock.pump();
         }
         self.close_if_asked();
         if let Some(recorder) = &self.usage
@@ -440,6 +469,9 @@ impl eframe::App for Shell {
         }
         // Once a frame, after everything that writes: autosaves, saves and decks.
         self.hand_out_writes();
+        if let Some(dock) = &self.dock {
+            dock.drawn();
+        }
     }
 }
 

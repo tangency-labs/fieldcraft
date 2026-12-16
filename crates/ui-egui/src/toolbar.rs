@@ -178,7 +178,6 @@ fn state(app: &ModelApp, c: &Capability) -> State {
 
 pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
     let t = Tokens::get(app.ui.dark);
-    #[cfg(not(target_arch = "wasm32"))]
     if docked_ribbon(app, ui, &t) {
         return;
     }
@@ -435,7 +434,6 @@ fn ribbon_body(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, t: &Tokens, searc
 /// `surfaces`, RFC 0005): the ribbon is drawn on its own, there, and FieldCraft's window shows no
 /// cards: the host's workspace switcher and tabs choose what it shows. Returns false when the host
 /// does not show it, and the window draws its cards as usual.
-#[cfg(not(target_arch = "wasm32"))]
 fn docked_ribbon(app: &mut ModelApp, ui: &egui::Ui, t: &Tokens) -> bool {
     if !app.docked {
         return false;

@@ -319,6 +319,19 @@ fn handle_request(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest)
                 "dialog": app.dialog.as_ref().map(|d| json!({"command": d.command, "text": d.text, "error": d.error})),
                 "file_picker": app.picker.is_some(),
                 "status": app.status,
+                // Inside a host (craft-dock): how FieldCraft presents itself and what the host gave it.
+                "dock": {
+                    "docked": app.docked,
+                    "own_window": app.has_own_window(),
+                    "start_page": app.start_shown(),
+                    "host_look": app.host_look.is_some(),
+                    "accent": format!("{:?}", crate::theme::Tokens::get(app.ui.dark).accent),
+                    // The geometry's design by its name, and the commands the history holds.
+                    "design": app.session.design.as_ref().map(|design| design.name.clone()),
+                    "history": app.session.journal.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+                    // What the docking session agreed with the host.
+                    "features": craft_dock::handoff::agreed(ctx),
+                },
                 "model": {"nodes": app.session.model.nodes().len(), "elements": app.session.model.elements().len()},
                 // The definitions whose symbols are drawn at a sample of their places.
                 "symbols_sampled": app.glyph_notes(),

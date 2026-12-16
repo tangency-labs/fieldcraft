@@ -226,6 +226,7 @@ fn resolved_path(path: &str, base: Option<&Path>) -> String {
 fn reopen<T>(
     what: &str,
     stored: &SourceFile,
+    given: Option<&[u8]>,
     base: Option<&Path>,
     roots: &Roots,
     max: u64,
@@ -235,7 +236,11 @@ fn reopen<T>(
 ) -> (Option<T>, SourceFile) {
     let path = resolved_path(stored.path(), base);
     let kept = stored.with_path(path.clone()).unwrap_or_else(|_| stored.clone());
-    let read = roots.check(Path::new(&path), Access::Read).map_err(EngineError::from).and_then(|checked| read_file(&checked.to_string_lossy(), max));
+    // What a docking host gave is the file, wherever its path points.
+    let read = match given {
+        Some(bytes) => Ok(bytes.to_vec()),
+        None => roots.check(Path::new(&path), Access::Read).map_err(EngineError::from).and_then(|checked| read_file(&checked.to_string_lossy(), max)),
+    };
     let bytes = match (read, embedded) {
         (Ok(b), _) => b,
         (Err(e), Some(copy)) => {
@@ -376,7 +381,12 @@ impl Session {
     /// geometry come back as warnings. The session's own file access is unconfined.
     /// The model's names are brought to the design's ([`super::names::reconcile`]): what was
     /// renamed and what is still stale come back in the report, and as warnings.
-    pub(crate) fn from_file(file: ModelFile, base: Option<&Path>, roots: &Roots) -> (Session, Vec<String>, super::names::Report) {
+    pub(crate) fn from_file(
+        file: ModelFile,
+        base: Option<&Path>,
+        roots: &Roots,
+        given: &BTreeMap<String, Arc<Vec<u8>>>,
+    ) -> (Session, Vec<String>, super::names::Report) {
         // What migrating an older file changed in what it means comes first.
         let mut warnings = file.notes.clone();
         // The geometry is in millimetres: it is cut and stitched by the model expressed in them.
@@ -399,6 +409,7 @@ impl Session {
             let (opened, source) = reopen(
                 "design",
                 stored,
+                given.get(stored.path()).map(|bytes| bytes.as_slice()),
                 base,
                 roots,
                 design_file_limit(stored.path()) as u64,
@@ -441,6 +452,7 @@ impl Session {
             let (opened, source) = reopen(
                 "mesh",
                 stored,
+                None,
                 base,
                 roots,
                 tagged_mesh::MAX_FILE_BYTES as u64,
@@ -544,7 +556,10 @@ fn summary(s: &Session, warnings: &[String]) -> Value {
 /// content is an autosave of it). Nothing is written.
 fn load(s: &mut Session, bytes: &[u8], path: Option<String>, saved: bool) -> Result<Value> {
     let (file, format) = fieldcraft_io::read_versioned(bytes)?;
-    let (mut opened, warnings, names) = Session::from_file(file, path.as_deref().and_then(|p| Path::new(p).parent()), &s.file_access);
+    let (mut opened, warnings, names) =
+        Session::from_file(file, path.as_deref().and_then(|p| Path::new(p).parent()), &s.file_access, &s.given_designs);
+    // The designs a docking host gave stay given to the session that replaces this one.
+    opened.given_designs = s.given_designs.clone();
     // The format of the file at `path`: the one just read, or (an autosave) the one on disk,
     // read only where the session may read. Only an older one is "migrated from"; a save over a
     // later one keeps a copy all the same (fs::save_model decides from the file itself).

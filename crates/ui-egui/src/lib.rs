@@ -34,7 +34,6 @@ pub mod context;
 pub mod control;
 pub mod describe;
 pub mod dock;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod docked;
 mod document;
 pub mod elide;
@@ -798,24 +797,19 @@ pub struct ModelApp {
     pub undocked_host: Option<String>,
     /// The host's save waiting for a Save As chooser, by its request id.
     host_save: Option<u64>,
-    /// In a host's page: the host saves FieldCraft's work with its own (craft-dock feature
-    /// `document` agreed), so it owns Save and Save As.
-    pub host_saves: bool,
+    /// Inside a host that saves FieldCraft's work with its own (the session agreed craft-dock's
+    /// `document` and `keys`): it owns Save and Save As.
+    pub(crate) host_saves: bool,
     /// Inside a host that shows several of FieldCraft's workspaces as one of its own (SolidCraft's
     /// Simulation workspace): those workspaces, whose tabs share one tab row. Empty on its own,
     /// where each workspace shows its own tabs. The host's, for this session.
     pub(crate) together: Vec<Workspace>,
     /// The host's runs of FieldCraft's commands whose reply comes later (a job).
     host_runs: Vec<crate::host_commands::HostRun>,
-    /// A host runs FieldCraft's commands (feature `commands`): docked on the desktop, or in a
-    /// host's page, whose app sets it.
-    pub host_commands: bool,
     /// The host's design file this model's geometry was opened from.
-    #[cfg(not(target_arch = "wasm32"))]
     host_design: Option<String>,
     /// The view shared with the host (feature `view`), as FieldCraft would report it now: taken
     /// from the host or last reported to it. A change from it is the user's, and goes back.
-    #[cfg(not(target_arch = "wasm32"))]
     host_view: Option<craft_dock::protocol::ViewState>,
     /// The host's perspective angle (radians), which the view takes instead of FieldCraft's own.
     pub(crate) host_fov: Option<f64>,
@@ -827,7 +821,6 @@ pub struct ModelApp {
     pub(crate) keys: keys::Keys,
     /// The workspace grid the host shows (feature `view`): none on its own, where FieldCraft
     /// draws no grid.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) host_grid: Option<docked::HostGrid>,
     /// Its window draws its own title bar, caption buttons and resize zones (Windows, Linux),
     /// whenever FieldCraft has a window of its own ([`ModelApp::has_own_window`]).
@@ -1020,15 +1013,11 @@ impl ModelApp {
             host_saves: false,
             together: Vec::new(),
             host_runs: Vec::new(),
-            host_commands: false,
-            #[cfg(not(target_arch = "wasm32"))]
             host_design: None,
-            #[cfg(not(target_arch = "wasm32"))]
             host_view: None,
             host_fov: None,
             host_look: None,
             keys: keys::Keys::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             host_grid: None,
             custom_titlebar: false,
             integrated_titlebar: false,
@@ -3569,7 +3558,6 @@ impl ModelApp {
         let Some(r) = self.reframe else { return };
         // Inside a host that shares its view, the view is the host's and the user's: nothing
         // frames it on its own (a design opened, results shown). Fit and Home still do.
-        #[cfg(not(target_arch = "wasm32"))]
         if self.host_view.is_some() {
             self.reframe = None;
             return;
@@ -3594,16 +3582,18 @@ impl ModelApp {
         let _lang = crate::i18n::scope(&self.prefs.language);
         self.now = ctx.input(|i| i.time);
         self.passes_undrawn = self.passes_undrawn.saturating_add(1);
-        if self.docked || self.host_commands {
+        if self.docked {
             self.undocked_host = craft_dock::undock::host(ctx);
+            // Save is the host's only when a save pressed here reaches it too (`keys.pressed`).
+            self.host_saves =
+                [craft_dock::protocol::DOCUMENT, craft_dock::protocol::KEYS].iter().all(|feature| craft_dock::handoff::speaks(ctx, *feature));
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if self.docked {
             self.take_host_tool_sets(ctx);
             self.take_host_design(ctx);
             self.take_host_view(ctx);
         }
-        if self.docked || self.host_commands {
+        if self.docked {
             self.take_host_look(ctx);
             self.take_host_keys(ctx);
             self.answer_host_saves(ctx);
@@ -4105,7 +4095,6 @@ impl ModelApp {
     fn shell(&mut self, ui: &mut egui::Ui) {
         context::clear_stale_hover(self);
         self.shell.clear(self.ui.history_dock);
-        #[cfg(not(target_arch = "wasm32"))]
         if self.docked {
             self.shell.host = craft_dock::surfaces::clear(ui.ctx());
         }
@@ -4219,7 +4208,7 @@ impl ModelApp {
         if let Some(theme) = ctx.system_theme() {
             self.system_dark = theme == egui::Theme::Dark;
         }
-        let host = self.host_look.as_ref().filter(|_| self.docked || self.host_commands);
+        let host = self.host_look.as_ref().filter(|_| self.docked);
         let applied = theme::apply_appearance_in(ctx, &self.appearance, self.system_dark, host);
         self.ui.dark = applied.dark;
         self.shown_dark = applied.dark;
@@ -6628,6 +6617,10 @@ mod tests {
         app.open_sample("cantilever");
         app.wait_loaded();
         let ctx = egui::Context::default();
+        // A session that saves FieldCraft's work with the host's: the host owns Save.
+        let agreed =
+            [craft_dock::protocol::DOCUMENT, craft_dock::protocol::KEYS].iter().map(|(name, version)| ((*name).to_owned(), *version)).collect();
+        craft_dock::handoff::welcomed(&ctx, &agreed);
         let draw = |app: &mut ModelApp, events: Vec<egui::Event>| {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),

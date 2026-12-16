@@ -16,14 +16,9 @@ pub(crate) const SAVE: &[&str] = &["file.save", "file.save_as"];
 impl ModelApp {
     /// Whether ribbon entry `id` is the host's to offer, not FieldCraft's: its menus, bar and keys
     /// leave it out. Docked, or in a window of its own beside the host
-    /// ([`crate::docked::host_owns`]); or in a host's page that saves FieldCraft's work with its own
-    /// (Save and Save As).
+    /// ([`crate::docked::host_owns`]).
     pub(crate) fn host_owns(&self, id: &str) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.docked {
-            return crate::docked::host_owns(id, self.host_design.is_some());
-        }
-        self.host_saves && SAVE.contains(&id)
+        self.docked && crate::docked::host_owns(id, self.host_saves, self.host_design.is_some())
     }
 
     /// Take the host's save requests and answer each, and tell the host whether the model has
@@ -99,7 +94,7 @@ mod tests {
     #[test]
     fn a_page_host_that_saves_owns_save() {
         let mut app = ModelApp::new(Session::default());
-        app.host_commands = true;
+        app.docked = true;
         assert!(!app.host_owns("file.save") && app.listed("file.save"), "a host that does not save owns nothing");
         app.host_saves = true;
         assert!(app.host_owns("file.save") && app.host_owns("file.save_as") && !app.listed("file.save"));

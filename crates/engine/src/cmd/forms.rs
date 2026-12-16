@@ -2995,6 +2995,7 @@ pub const TAG: &[Field] = &[
 pub const EXPORT_STEP: &[Field] =
     &[path("path", "STEP file", true).help("Save the current bodies with their CAD and geometry set names to a new .step or .stp file.").req()];
 
+pub const DESIGN_CHANGED: &[Field] = &[path("path", "Design", false).help("The design the model refers to, read again.").req()];
 pub const OPEN_DESIGN: &[Field] = &[
     path("path", "Design", false).help("The SolidCraft, STEP or IGES file to open.").req(),
     choice("model", "Model", &[("keep", "Keep"), ("new", "New")])

@@ -10,7 +10,8 @@
 //!   a download;
 //! - autosaves for recovery and the preferences are kept in the browser's local storage
 //!   ([`storage`], [`usage`]), and anonymous usage (when agreed) goes out with `fetch`;
-//! - no control channel (a page can't listen on a socket);
+//! - the control channel is the page's own, as promises on `window.fieldcraft` ([`api`]): a page
+//!   can't listen on a socket;
 //! - background jobs (meshing, solving) run on the page's one thread once the window has shown
 //!   that they run.
 //!
@@ -18,6 +19,8 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+#[cfg(target_arch = "wasm32")]
+mod api;
 #[cfg(target_arch = "wasm32")]
 mod deploy;
 #[cfg(target_arch = "wasm32")]

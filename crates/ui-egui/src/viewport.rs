@@ -1079,7 +1079,6 @@ fn paint_gpu(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::Painter, rect: R
 
 /// One line of the workspace grid FieldCraft draws inside a host that shares its view
 /// ([`ModelApp::host_grid_lines`]).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct GridLine {
     pub a: fieldcraft_render::Vec3,
     pub b: fieldcraft_render::Vec3,
@@ -1116,9 +1115,7 @@ pub(crate) fn paint_gpu_from(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::
     let (overlay_key, overlay) = app.overlay();
     // Inside a host that shares its view, FieldCraft's own viewport draws the host's workspace
     // grid, with the overlay's lines: it follows the camera, so it has its own key.
-    #[cfg(not(target_arch = "wasm32"))]
     let grid = if frame.is_none() && app.docked { app.host_grid_lines() } else { None };
-    #[cfg(not(target_arch = "wasm32"))]
     let overlay_key = grid.as_ref().map_or(overlay_key, |(key, _)| {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
@@ -1128,9 +1125,7 @@ pub(crate) fn paint_gpu_from(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::
     if app.viewport.overlay_uploaded != Some(overlay_key)
         && let Ok(mut slot) = app.viewport.overlay_slot.lock()
     {
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut g = GpuScene::from_scene(&overlay, ppp, LineWidths::Points);
-        #[cfg(not(target_arch = "wasm32"))]
         for line in grid.iter().flat_map(|(_, lines)| lines) {
             // SolidCraft's grid widths are in pixels, as its other model lines.
             g.under_line(line.a.to_f32(), line.b.to_f32(), line.colour, line.alpha, line.width);
