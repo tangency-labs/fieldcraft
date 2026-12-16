@@ -641,7 +641,7 @@ impl Builder<'_> {
                 let centre = point + axis * axis.dot(c - point);
                 self.marks.push((owner, Mark::Spin { centre, axis, half_length: 0.5 * self.bounds.diagonal() }));
             }
-            Load::Temperature { target, .. } => self.thermal(owner, target, Shape::Temperature),
+            Load::Temperature { target, .. } | Load::TemperatureField { target, .. } => self.thermal(owner, target, Shape::Temperature),
             Load::Convection { set, .. } | Load::Radiation { set, .. } | Load::SurfaceFlux { set, .. } => {
                 let shape = match load {
                     Load::Convection { .. } => Shape::Convection,

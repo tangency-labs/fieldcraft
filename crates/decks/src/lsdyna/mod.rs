@@ -419,7 +419,8 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
                 | Load::Radiation { .. }
                 | Load::HeatSource { .. }
                 | Load::CurrentDensity { .. }
-                | Load::Temperature { .. } => {}
+                | Load::Temperature { .. }
+                | Load::TemperatureField { .. } => {}
                 // Refused above.
                 Load::Dipole { .. } | Load::PlaneWave { .. } => {}
             }
@@ -1191,7 +1192,8 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
                 | Load::Radiation { .. }
                 | Load::HeatSource { .. }
                 | Load::CurrentDensity { .. }
-                | Load::Temperature { .. } => {
+                | Load::Temperature { .. }
+                | Load::TemperatureField { .. } => {
                     return Err(broken(format!("load `{name}`: a {} load", load.kind())));
                 }
             }

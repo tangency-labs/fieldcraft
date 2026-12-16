@@ -1249,6 +1249,7 @@ impl<'m> Deck<'m> {
                 | Load::HeatSource { .. }
                 | Load::CurrentDensity { .. }
                 | Load::Temperature { .. }
+                | Load::TemperatureField { .. }
                 | Load::Dipole { .. }
                 | Load::PlaneWave { .. } => {}
             }

@@ -182,7 +182,9 @@ impl Model {
                 for l in self.loads.values_mut() {
                     use crate::Load as L;
                     match l {
-                        L::Force { target, .. } | L::Moment { target, .. } | L::Temperature { target, .. } => swap_target(target, kind, from, to),
+                        L::Force { target, .. } | L::Moment { target, .. } | L::Temperature { target, .. } | L::TemperatureField { target, .. } => {
+                            swap_target(target, kind, from, to)
+                        }
                         L::Traction { set: s, .. }
                         | L::Pressure { set: s, .. }
                         | L::BodyForce { set: s, .. }

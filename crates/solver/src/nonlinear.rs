@@ -1491,7 +1491,7 @@ fn scheduled(
     for (name, path) in &settings.load_paths {
         let load = model.load(name).ok_or_else(|| Error::Invalid(format!("load `{name}` is missing")))?;
         let refused = match load {
-            Load::Temperature { .. } => Some("a temperature load (the step's temperature field ramps as a whole)"),
+            l if l.is_temperature() => Some("a temperature load (the step's temperature field ramps as a whole)"),
             l if l.is_thermal() => Some("a heat load (the step's temperature field ramps as a whole)"),
             Load::Pressure { .. } if settings.nonlinear_geometry => Some("a follower pressure"),
             _ => None,
