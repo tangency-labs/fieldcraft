@@ -47,6 +47,7 @@ pub mod curves;
 pub mod cyclic;
 pub mod datums;
 pub mod discrete;
+pub mod expression;
 pub mod fatigue;
 pub mod fluid_regions;
 pub mod fluid_zones;
