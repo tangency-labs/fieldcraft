@@ -1756,6 +1756,34 @@ mod tests {
         assert!(solidcraft_ui_registry::rect_of("dialog:control:Body").is_none(), "{drawn:?}");
     }
 
+    /// A change of the default units closes a kept summary, whose numbers are in the units before, and reads a live reply again.
+    #[test]
+    fn a_kept_reply_follows_a_change_of_the_default_units() {
+        use fieldcraft_model::units::{DisplaySystem, Preset};
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let kept = |command: &str| Reply {
+            command: command.into(),
+            label: String::new(),
+            params: json!({}),
+            value: json!({"kept": true}),
+            can_rerun: false,
+        };
+        let other =
+            |app: &ModelApp| Preset::ALL.into_iter().map(DisplaySystem::new).find(|units| units != app.session.units()).expect("another preset");
+        app.reply = Some(kept(GRID_SOLVE));
+        // The units it is shown in already: nothing changes, and it stays.
+        app.set_default_units(app.session.units().clone());
+        assert_eq!(app.reply, Some(kept(GRID_SOLVE)));
+        app.set_default_units(other(&app));
+        assert_eq!(app.reply, None, "a summary kept with the labels of other units");
+        // A reply that reads the model is read again, so its numbers are in the new units.
+        assert!(LIVE.contains(&"model.check"));
+        app.reply = Some(kept("model.check"));
+        app.set_default_units(other(&app));
+        let read = app.reply.as_ref().map(|r| (r.command.as_str(), r.value.get("kept").is_some()));
+        assert_eq!(read, Some(("model.check", false)), "the check was not read again");
+    }
+
     #[test]
     fn deck_read_notice_describes_imported_history() {
         assert_eq!(
