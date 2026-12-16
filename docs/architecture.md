@@ -376,7 +376,9 @@ and in docs/solvers/literature.md, Part T). It takes the welded, watertight, fac
 boundary surface the meshers take, a material, supports and loads by face tag, a cell size and a
 degree, and gives displacement and stress at any point of the part, the reactions of the
 supported faces and the strain energy. `solve.static.grid` solves a static step of bodies of
-the open design with it, held to each other by bonds, in SI, and keeps the result as the step's,
+the open design with it, held to each other by the model's bonds or, where it has none between
+them, bonded where their faces are found to touch (`fieldcraft_fcm::touching`, on the
+triangulations solved), in SI, and keeps the result as the step's,
 sampled on the bodies' surfaces (docs/manual/structural/grid-static.md); the library keeps no unit, only a consistent
 set.
 

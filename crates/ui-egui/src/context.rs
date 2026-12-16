@@ -383,8 +383,8 @@ fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, card: &Info) {
 
 /// The tuning fields command `id`'s form folds under Advanced (a mesher's and Midsurface's are
 /// their own): the check's fractions, the tessellation's tolerance and weld, the histogram's bins,
-/// a relaxation's reach and passes, and of a solve on a grid everything but what it solves, its
-/// cell size and its adaptive rounds.
+/// a relaxation's reach and passes, and of a solve on a grid everything but what it solves,
+/// whether it finds the bonds, its cell size and its adaptive rounds.
 fn tuning(id: &str) -> &'static [&'static str] {
     match id {
         crate::reply::GRID_SOLVE => {
@@ -1196,7 +1196,7 @@ mod tests {
         let fields = fieldcraft_engine::find_command(crate::reply::GRID_SOLVE).and_then(|c| c.form).unwrap_or_default();
         let folded = tuning(crate::reply::GRID_SOLVE);
         let shown: Vec<&str> = fields.iter().map(|f| f.key).filter(|k| !folded.contains(k)).collect();
-        assert_eq!(shown, ["step", "body", "bodies", "cell_size", "adapt"]);
+        assert_eq!(shown, ["step", "body", "bodies", "find_bonds", "cell_size", "adapt"]);
         let ctx = egui::Context::default();
         let mut app = ModelApp::new(crate::results::tests::hanging_block());
         app.start(crate::reply::GRID_SOLVE).unwrap();
