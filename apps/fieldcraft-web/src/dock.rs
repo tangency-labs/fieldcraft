@@ -12,7 +12,10 @@ use std::rc::Rc;
 
 use craft_dock::envelope::Failure;
 use craft_dock::handoff::{ForRunner, GuestSide};
-use craft_dock::protocol::{AnyHostNote, AnyHostRequest, COMMANDS, DESIGN, DOCUMENT, IFRAME, KEYS, LOOK, TOOL_SETS, VIEW, codes};
+use craft_dock::protocol::{
+    AnyHostNote, AnyHostRequest, COMMANDS, DESIGN, DOCUMENT, HelloFields, IFRAME, KEYS, LOOK, POPUPS, Role, SURFACES, TOOL_SETS, VIEW, codes,
+    fields_of,
+};
 use craft_dock::session::web::Origin;
 use craft_dock::session::web::bootstrap::{Docked, GuestBootstrap};
 use craft_dock::session::web::moving::{self, Reply, State};
@@ -34,8 +37,8 @@ const HOSTS: &str = match option_env!("FIELDCRAFT_DOCK_HOSTS") {
 };
 
 /// What FieldCraft speaks docked in a page: what it speaks docked on the desktop, with the `iframe`
-/// presentation for `frames` (docs/docking-protocol.md, "On the web").
-const FEATURES: &[(&str, u32)] = &[CORE, IFRAME, TOOL_SETS, COMMANDS, LOOK, KEYS, DOCUMENT, DESIGN, VIEW, UNDOCK];
+/// presentation for `frames` and no `layer3d` (docs/docking-protocol.md, "On the web").
+const FEATURES: &[(&str, u32)] = &[CORE, IFRAME, SURFACES, POPUPS, TOOL_SETS, COMMANDS, LOOK, KEYS, DOCUMENT, DESIGN, VIEW, UNDOCK];
 
 type Session = PageSession<AnyHostRequest, AnyHostNote, ()>;
 type Shared<T> = Rc<RefCell<T>>;
@@ -127,21 +130,21 @@ impl Dock {
     }
 
     /// After the app's pass, which drew the page: the first time the session runs, the host hears
-    /// it (`surface.drawn`) and may show FieldCraft.
+    /// it (`surface.drawn`) and may show FieldCraft; and where the placed part's popups are now
+    /// (`popups.shown`), for the host to let them through.
     pub fn drawn(&self) {
         if !self.welcomed.get() {
             return;
         }
+        let mut notes: Vec<_> = self.side.borrow_mut().drawn().into_iter().collect();
+        if craft_dock::handoff::speaks(&self.ctx, POPUPS) {
+            notes.extend(craft_dock::surfaces::page::popups(&self.ctx));
+        }
         let session = self.session.borrow();
-        let side = &self.side;
-        let sent = session.as_ref().and_then(|session| {
-            session.with_peer(|peer| match side.borrow_mut().drawn() {
-                Some(note) => peer.note(&note, Vec::new()).map(|_| ()),
-                None => Ok(()),
-            })
-        });
+        let sent =
+            session.as_ref().and_then(|session| session.with_peer(|peer| notes.iter().try_for_each(|note| peer.note(note, Vec::new()).map(|_| ()))));
         if let Some(Err(e)) = sent {
-            log::warn!("dock: surface.drawn was not sent: {e}");
+            log::warn!("dock: the page's surfaces were not said: {e}");
         }
     }
 
@@ -318,8 +321,14 @@ pub fn start(ctx: egui::Context) -> Option<Dock> {
         let features = FEATURES.iter().map(|(name, version)| ((*name).to_owned(), *version)).collect();
         let app = fieldcraft_ui_egui::docked::app_info();
         let (resume, port) = resume.unzip();
+        // Its workspaces, and the ribbon the host may show in its own (the web has no 3D layer).
+        let parts = fieldcraft_ui_egui::docked::parts().into_iter().filter(|part| part.role != Role::Layer3d).collect();
+        let fields = match fields_of(&HelloFields { tool_sets: Some(fieldcraft_ui_egui::docked::tool_sets()), parts: Some(parts) }) {
+            Ok(fields) => fields,
+            Err(e) => return log::warn!("dock: could not say hello: {e}"),
+        };
         // The session puts the token in the hello.
-        let hello = Hello { protocol: PROTOCOL, app, features, token: None, resume, fields: Default::default() };
+        let hello = Hello { protocol: PROTOCOL, app, features, token: None, resume, fields };
         if let Some(port) = port {
             let (arrived, ctx) = (Rc::clone(&moving), ctx.clone());
             let received = moving::receive(port, move |state, reply| {
@@ -358,13 +367,17 @@ pub fn start(ctx: egui::Context) -> Option<Dock> {
                         log::warn!("dock: the host's request {req}: {e}");
                     }
                 }
-                // The presentation's notes of the `iframe` are the browser's.
-                Ok(Some(ForRunner::Note(_))) => {}
+                // The presentation's: where the host shows the page's surfaces.
+                Ok(Some(ForRunner::Note(note))) => craft_dock::surfaces::page::note(&ctx, &note),
                 Err(e) => log::warn!("dock: the host's request {req}: {e}"),
             },
             Event::Inbound(Inbound::Note(note, _)) => {
-                // The `iframe`'s size and visibility are the browser's: the page takes its own.
-                let _: Option<ForRunner> = sides.borrow_mut().note(&ctx, note);
+                // The `iframe`'s size and visibility are the browser's; where the host shows the
+                // panel and the parts in the page is the page runner's.
+                let presented = sides.borrow_mut().note(&ctx, note);
+                if let Some(ForRunner::Note(note)) = presented {
+                    craft_dock::surfaces::page::note(&ctx, &note);
+                }
             }
             // A cancel is a feature's, or a move's.
             Event::Inbound(Inbound::Cancel(req)) => {

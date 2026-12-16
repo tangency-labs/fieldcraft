@@ -462,7 +462,16 @@ impl eframe::App for Shell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.app.ui(ui);
+        // Docked, the page holds the panel and the parts the host shows on their own: the window's
+        // interface goes where the host shows the panel.
+        match craft_dock::surfaces::page::panel(ui.ctx()).filter(|_| self.dock.is_some()) {
+            Some(panel) => {
+                let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(panel));
+                inside.set_clip_rect(panel);
+                self.app.ui(&mut inside);
+            }
+            None => self.app.ui(ui),
+        }
         // While the model moves to another page, nothing done here would go with it.
         if self.moved_away.get() || self.dock.as_ref().is_some_and(crate::dock::Dock::leaving) {
             egui::Modal::new(egui::Id::unique("fieldcraft_moving")).show(ui.ctx(), |ui| ui.label("Moving FieldCraft…"));
