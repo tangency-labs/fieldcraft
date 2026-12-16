@@ -363,7 +363,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             tolerance: setup.tolerance,
         })
         .collect();
-    let problem = Problem { model, step, bodies: &bodies, limits: &limits, at: &at };
+    let problem = Problem { model, step, bodies: &bodies, find_bonds: false, limits: &limits, at: &at };
     let solved = with_threads(threads, || fieldcraft_fcm_step::solve(&problem, warnings))?;
     let names: Vec<&str> = parts.iter().map(Part::name).collect();
     let several = parts.len() > 1;

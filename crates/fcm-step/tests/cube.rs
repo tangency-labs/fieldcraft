@@ -1,11 +1,12 @@
 //! The grid step of a clamped cube under pressure, from a model and a tagged surface alone: the
-//! closed-form solution, the same bits on any thread count, and what it refuses.
+//! closed-form solution, the same bits on any thread count, and what it refuses. And of cubes
+//! stacked with no bond between them: bonded where their faces are found to touch.
 
 use fieldcraft_fcm::{Material, Options};
-use fieldcraft_fcm_step::{Body, Error, Face, MAX_AT, Part, Problem, Solved, fallbacks, material, solve, step, surface, tolerance};
+use fieldcraft_fcm_step::{Body, Error, Face, MAX_AT, Part, Problem, Solved, bond_tolerance, fallbacks, material, solve, step, surface, tolerance};
 use fieldcraft_model::units::{geometry_length, geometry_point};
 use fieldcraft_model::{
-    BoundaryCondition, Elastic, GeometryRef, Load, Material as ModelMaterial, Model, Procedure, Section, SectionKind, Set, Step, Target,
+    Bond, BoundaryCondition, Elastic, GeometryRef, Grip, Load, Material as ModelMaterial, Model, Procedure, Section, SectionKind, Set, Step, Target,
 };
 
 /// How close the grid's stress is to a stress its cells hold exactly: what is left is the
@@ -34,10 +35,17 @@ fn cube() -> (Vec<[f64; 3]>, Vec<[u32; 3]>, Vec<u32>) {
 
 /// The model: steel in the cube, clamped on the bottom face, pressed on the top one.
 fn model() -> Model {
+    model_of(&["Cube"])
+}
+
+/// A model of the cubes `bodies`, all in steel: the first clamped on its bottom face, the last
+/// pressed on its top one, and no bond between them.
+fn model_of(bodies: &[&str]) -> Model {
+    let (lowest, highest) = (bodies[0], bodies[bodies.len() - 1]);
     let mut model = Model::default();
-    model.add_set("all", Set::of_geometry(vec![GeometryRef::body("Cube").unwrap()])).unwrap();
-    model.add_set("bottom", Set::of_geometry(vec![GeometryRef::face("Cube", "f0").unwrap()])).unwrap();
-    model.add_set("top", Set::of_geometry(vec![GeometryRef::face("Cube", "f1").unwrap()])).unwrap();
+    model.add_set("all", Set::of_geometry(bodies.iter().map(|body| GeometryRef::body(*body).unwrap()).collect())).unwrap();
+    model.add_set("bottom", Set::of_geometry(vec![GeometryRef::face(lowest, "f0").unwrap()])).unwrap();
+    model.add_set("top", Set::of_geometry(vec![GeometryRef::face(highest, "f1").unwrap()])).unwrap();
     model.add_material("Steel", ModelMaterial { elastic: Some(Elastic::Isotropic { young: YOUNG, poisson: 0.0 }), ..Default::default() }).unwrap();
     model
         .add_section(
@@ -62,10 +70,18 @@ fn model() -> Model {
 
 /// The cube's part.
 fn part() -> Part {
-    let (points, triangles, tags) = cube();
-    let surface = surface("Cube", &points, &triangles, &tags, geometry_length(WELD_MM)).unwrap();
+    part_of("Cube", 0.0)
+}
+
+/// The cube as body `name`, raised along z by `lift_mm`.
+fn part_of(name: &str, lift_mm: f64) -> Part {
+    let (mut points, triangles, tags) = cube();
+    for point in &mut points {
+        point[2] += geometry_length(lift_mm);
+    }
+    let surface = surface(name, &points, &triangles, &tags, geometry_length(WELD_MM)).unwrap();
     let faces = (0..6).map(|k| Face { name: format!("f{k}"), plane_normal: None, curved: None }).collect();
-    Part::new("Cube", surface, faces)
+    Part::new(name, surface, faces)
 }
 
 /// The cube's problem with cells of half its edge and degree 2, read at the points `at`.
@@ -77,7 +93,7 @@ fn solve_at(model: &Model, at: &[[f64; 3]]) -> Result<Solved, Error> {
     let options = Options { degree: 2, ..Options::new(geometry_length(EDGE_MM / 2.0)) };
     let limits = fieldcraft_solver::Limits::default();
     let bodies = [Body { part: &part, material: &material as &Material, material_name, options: &options, tolerance: 0.0 }];
-    let problem = Problem { model, step, bodies: &bodies, limits: &limits, at };
+    let problem = Problem { model, step, bodies: &bodies, find_bonds: true, limits: &limits, at };
     solve(&problem, warnings)
 }
 
@@ -100,7 +116,8 @@ fn a_face_tag_far_past_the_others_makes_one_face() {
     let options = Options { degree: 2, ..Options::new(geometry_length(EDGE_MM / 2.0)) };
     let limits = fieldcraft_solver::Limits::default();
     let bodies = [Body { part: &part, material: &material as &Material, material_name, options: &options, tolerance: 0.0 }];
-    let s = fieldcraft_fcm_step::solve(&Problem { model: &model, step, bodies: &bodies, limits: &limits, at: &[] }, warnings).unwrap();
+    let s =
+        fieldcraft_fcm_step::solve(&Problem { model: &model, step, bodies: &bodies, find_bonds: true, limits: &limits, at: &[] }, warnings).unwrap();
     // The six named faces and the far one, each sampled point on one of them.
     assert_eq!(s.faces, [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, far)]);
     assert!(s.point_faces.iter().all(|face| face.is_some_and(|f| f < 7)));
@@ -187,7 +204,7 @@ fn what_the_grid_cannot_solve_is_refused() {
     let options = Options::new(geometry_length(EDGE_MM / 2.0));
     let body = || Body { part: &part, material: &material as &Material, material_name, options: &options, tolerance: 0.0 };
     let limits = fieldcraft_solver::Limits::default();
-    let twice = Problem { model: &model, step, bodies: &[body(), body()], limits: &limits, at: &[] };
+    let twice = Problem { model: &model, step, bodies: &[body(), body()], find_bonds: true, limits: &limits, at: &[] };
     assert!(matches!(solve(&twice, Vec::new()), Err(Error::Params(m)) if m.contains("given twice")));
 }
 
@@ -203,4 +220,140 @@ fn a_fallback_has_its_sentence() {
     stats.turning_cells = 7;
     fallbacks(&stats, &asked, &mut said);
     assert!(said.len() == 1 && said[0].contains("7 cells hold surface that is curved more tightly"), "{said:?}");
+}
+
+/// How far the triangles of a cube lie from its faces, as its body gives it: they lie on them,
+/// so any length is a bound, and this one is above the rounding of faces that lie on each other.
+fn within() -> f64 {
+    geometry_length(EDGE_MM / 1024.0)
+}
+
+/// Cubes `bodies` of `model`, each raised to its height (mm), solved with cells of half an edge
+/// and degree 2, and read at the centre of each.
+fn solve_stack(model: &Model, bodies: &[(&str, f64)], find_bonds: bool, within: f64) -> Result<Solved, Error> {
+    let parts: Vec<Part> = bodies.iter().map(|(name, lift)| part_of(name, *lift)).collect();
+    let at: Vec<[f64; 3]> = bodies.iter().map(|(_, lift)| geometry_point([EDGE_MM / 2.0, EDGE_MM / 2.0, lift + EDGE_MM / 2.0])).collect();
+    let step = step(model, None)?;
+    let mut warnings = Vec::new();
+    let (material, material_name) = material(model, bodies[0].0, &mut warnings)?;
+    let options = Options { degree: 2, ..Options::new(geometry_length(EDGE_MM / 2.0)) };
+    let limits = fieldcraft_solver::Limits::default();
+    let bodies: Vec<Body> =
+        parts.iter().map(|part| Body { part, material: &material, material_name, options: &options, tolerance: within }).collect();
+    solve(&Problem { model, step, bodies: &bodies, find_bonds, limits: &limits, at: &at }, warnings)
+}
+
+/// `model` with the bond `Glue` of the top of cube `lower` and the bottom of cube `upper`.
+fn glued(model: &Model, lower: &str, upper: &str) -> Model {
+    let mut model = model.clone();
+    model.add_set("glue_first", Set::of_geometry(vec![GeometryRef::face(lower, "f1").unwrap()])).unwrap();
+    model.add_set("glue_second", Set::of_geometry(vec![GeometryRef::face(upper, "f0").unwrap()])).unwrap();
+    model.add_bond("Glue", Bond::new("glue_first", "glue_second", Grip::Bonded)).unwrap();
+    model
+}
+
+/// The solver's refusal of a solve, as it reads.
+fn refusal(solved: Result<Solved, Error>) -> String {
+    match solved {
+        Err(Error::Grid(e)) => e.to_string(),
+        Err(other) => panic!("{other}"),
+        Ok(s) => panic!("solved, with {:?}", s.joints),
+    }
+}
+
+/// Two cubes with no bond between them are bonded where they touch, and carry the exact uniform stress.
+#[test]
+fn stacked_cubes_with_no_bond_are_bonded_where_they_touch() {
+    let stack = [("Low", 0.0), ("High", EDGE_MM)];
+    let model = model_of(&["Low", "High"]);
+    let s = solve_stack(&model, &stack, true, within()).unwrap();
+    // One bond, of the top of `Low` (f1) and the bottom of `High` (f0), over the face they share.
+    let edge = geometry_length(EDGE_MM);
+    assert_eq!(s.joints.len(), 1, "{:?}", s.joints);
+    let joint = &s.joints[0];
+    assert!(joint.found && joint.grip == Grip::Bonded && joint.name == "Low to High", "{joint:?}");
+    assert_eq!((&joint.first, &joint.second), (&(0, vec![1]), &(1, vec![0])));
+    assert_eq!(joint.tolerance, bond_tolerance(within(), within()));
+    assert!((joint.area - edge * edge).abs() <= 1e-9 * edge * edge, "{joint:?}");
+    // sigma_zz = -p through both, and u_z = -p z / E (nu = 0): the top travels by two edges' worth.
+    let von_mises = s.max_von_mises.expect("a peak").value;
+    assert!((von_mises - PRESSURE).abs() <= STRESS * PRESSURE, "{von_mises}");
+    let (travel, exact) = (s.max_displacement.expect("a peak").value, PRESSURE * 2.0 * edge / YOUNG);
+    assert!((travel - exact).abs() <= TRAVEL * exact, "{travel} {exact}");
+    for (body, point) in s.points.iter().enumerate() {
+        let point = point.expect("the centre is in material");
+        assert!(point.body == body && (point.read.1[2] + PRESSURE).abs() <= STRESS * PRESSURE, "{point:?}");
+    }
+    assert!((s.reaction_total[2] - PRESSURE * edge * edge).abs() <= 1e-6 * PRESSURE * edge * edge, "{:?}", s.reaction_total);
+    // What was not asked for is said, once.
+    assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
+    assert!(s.warnings[0].contains("solved bonded where their faces were found to touch (`Low to High`)"), "{:?}", s.warnings);
+
+    // The same bond given by the model is solved to the same bits, and is not said to be found.
+    let given = solve_stack(&glued(&model, "Low", "High"), &stack, true, within()).unwrap();
+    assert!(!given.joints[0].found && given.joints[0].name == "Glue" && given.warnings.is_empty(), "{:?} {:?}", given.joints, given.warnings);
+    let bits = |s: &Solved| -> Vec<u64> {
+        let energies = s.solutions.iter().map(|solution| solution.strain_energy);
+        energies
+            .chain(s.joints.iter().map(|joint| joint.area))
+            .chain([s.max_von_mises.unwrap().value, s.max_displacement.unwrap().value])
+            .map(f64::to_bits)
+            .collect()
+    };
+    assert_eq!(bits(&s), bits(&given));
+}
+
+/// Without the search, or where nothing touches, a cube that nothing holds is refused, and why.
+#[test]
+fn a_cube_no_bond_is_found_for_is_refused() {
+    let model = model_of(&["Low", "High"]);
+    // Not searched: the solver's refusal as it is.
+    let e = refusal(solve_stack(&model, &[("Low", 0.0), ("High", EDGE_MM)], false, within()));
+    assert!(e.contains("nothing holds body 1") && e.ends_with("(body 1 is `High`)"), "{e}");
+    // Searched, and an edge apart: the refusal says that nothing was found.
+    let e = refusal(solve_stack(&model, &[("Low", 0.0), ("High", 2.0 * EDGE_MM)], true, within()));
+    assert!(e.contains("nothing holds body 1") && e.ends_with("no faces of theirs were found to touch"), "{e}");
+    // Bodies given no chordal tolerance have no tolerance to touch within: refused, and why it was searched.
+    let e = refusal(solve_stack(&model, &[("Low", 0.0), ("High", EDGE_MM)], true, 0.0));
+    assert!(e.contains("is not a positive length") && e.contains("the model has no bond between the bodies solved"), "{e}");
+}
+
+/// The bonds found are in the order of their names, whatever the order of the bodies.
+#[test]
+fn found_bonds_are_in_the_order_of_their_names() {
+    let stack = [("Middle", EDGE_MM), ("Low", 0.0), ("High", 2.0 * EDGE_MM)];
+    let s = solve_stack(&model_of(&["Low", "Middle", "High"]), &stack, true, within()).unwrap();
+    let joints: Vec<_> = s.joints.iter().map(|joint| (joint.name.as_str(), joint.first.0, joint.second.0)).collect();
+    assert_eq!(joints, [("Middle to High", 0, 2), ("Middle to Low", 0, 1)]);
+}
+
+/// A body that touches none of the others is named, where bonds were found between those.
+#[test]
+fn a_body_apart_from_bonded_ones_is_named() {
+    let mut model = model_of(&["Low", "High"]);
+    // Clamped on its own bottom, so that nothing else tells that it has no bond.
+    model.add_set("away", Set::of_geometry(vec![GeometryRef::face("Away", "f0").unwrap()])).unwrap();
+    model.add_boundary_condition("ClampAway", BoundaryCondition::Fixed { target: Target::Set("away".into()) }).unwrap();
+    let mut step = model.steps().first().unwrap().clone();
+    step.boundary_conditions.insert("ClampAway".into());
+    model.replace_step(step).unwrap();
+    let s = solve_stack(&model, &[("Low", 0.0), ("High", EDGE_MM), ("Away", 3.0 * EDGE_MM)], true, within()).unwrap();
+    assert_eq!(s.joints.len(), 1, "{:?}", s.joints);
+    assert!(s.warnings.len() == 2 && s.warnings[1].contains("no bond was found for body `Away`"), "{:?}", s.warnings);
+}
+
+/// With one bond of the model between two of the bodies, no other is searched for.
+#[test]
+fn a_bond_of_the_model_ends_the_search() {
+    let stack = [("Low", 0.0), ("Middle", EDGE_MM), ("High", 2.0 * EDGE_MM)];
+    let model = model_of(&["Low", "Middle", "High"]);
+    // All three with none: two bonds are found, and the three carry the uniform stress.
+    let s = solve_stack(&model, &stack, true, within()).unwrap();
+    let names: Vec<&str> = s.joints.iter().map(|joint| joint.name.as_str()).collect();
+    assert_eq!(names, ["Low to Middle", "Middle to High"]);
+    let von_mises = s.max_von_mises.expect("a peak").value;
+    assert!((von_mises - PRESSURE).abs() <= STRESS * PRESSURE, "{von_mises}");
+    // The lower two bonded by the model: `High` is held by nothing, though it touches `Middle`.
+    let e = refusal(solve_stack(&glued(&model, "Low", "Middle"), &stack, true, within()));
+    assert!(e.contains("nothing holds body 2") && e.ends_with("(body 2 is `High`)"), "{e}");
 }
