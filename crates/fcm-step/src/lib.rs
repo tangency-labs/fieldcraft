@@ -584,6 +584,39 @@ pub fn bond_tolerance(first: f64, second: f64) -> f64 {
     2.0 * first.max(second)
 }
 
+/// The faces of two bodies that touch.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Pair {
+    /// The faces of the first body that touch the second, by the tags of their triangles.
+    pub first: BTreeSet<u32>,
+    /// The faces of the second body that touch the first.
+    pub second: BTreeSet<u32>,
+    /// Every face of the first with a face of the second it touches, and the area of the first
+    /// that the second covers, in the order of the faces.
+    pub faces: Vec<(u32, u32, f64)>,
+    /// The sum of those areas.
+    pub area: f64,
+}
+
+/// The bodies of `surfaces` that touch, each pair of a body and a later one (their indices)
+/// with its faces that do: what [`fieldcraft_fcm::touching`] finds with these tolerances,
+/// within its limits, by pair of bodies.
+pub fn touching_pairs(
+    surfaces: &[&BoundarySurface],
+    tolerance: impl Fn(usize, usize) -> f64,
+    chordal: impl Fn(usize) -> f64,
+) -> Result<BTreeMap<(usize, usize), Pair>> {
+    let mut pairs: BTreeMap<(usize, usize), Pair> = BTreeMap::new();
+    for touch in fieldcraft_fcm::touching(surfaces, tolerance, chordal)? {
+        let pair = pairs.entry((touch.first.0, touch.second.0)).or_default();
+        pair.first.insert(touch.first.1);
+        pair.second.insert(touch.second.1);
+        pair.faces.push((touch.first.1, touch.second.1, touch.area));
+        pair.area += touch.area;
+    }
+    Ok(pairs)
+}
+
 /// Body `body`'s triangulation as the solver takes it: corners that `weld_distance` apart or
 /// closer are one, and every triangle has the tag of its face (`tri_face`).
 pub fn surface(body: &str, positions: &[[f64; 3]], triangles: &[[u32; 3]], tri_face: &[u32], weld_distance: f64) -> Result<BoundarySurface> {
