@@ -1750,7 +1750,13 @@ impl ModelApp {
         }
         self.frame_new_document();
         self.follow_units();
-        // A reply about the model is read again; any other one is out of date.
+        self.reread_reply();
+    }
+
+    /// The kept reply after a change of the model or of the display units: one about the model
+    /// ([`reply::LIVE`]) is read again; any other one is out of date, or its numbers are in the
+    /// units it was read in, and it closes.
+    fn reread_reply(&mut self) {
         self.reply = self.reply.take().and_then(|mut r| {
             reply::LIVE.contains(&r.command.as_str()).then_some(())?;
             #[allow(clippy::disallowed_methods, reason = "reads the model again for its reply (`reply::LIVE`: listings and checks)")]
@@ -4066,10 +4072,15 @@ impl ModelApp {
     /// Show and take numbers in `units` from now on, in models without their own, and remember
     /// it (Settings › General). Nothing in the model changes: it is stored in SI.
     pub fn set_default_units(&mut self, units: fieldcraft_model::DisplaySystem) {
+        let shown = self.session.units().clone();
         self.session.default_units = units.clone();
         self.prefs.units = units;
         self.prefs.save(self.services.prefs.as_ref());
         self.follow_units();
+        // The units shown changed (the model has none of its own): a kept reply does not follow them by itself.
+        if *self.session.units() != shown {
+            self.reread_reply();
+        }
     }
 
     /// Set the interface language preference (`i18n::validate_preference`) and save preferences.
