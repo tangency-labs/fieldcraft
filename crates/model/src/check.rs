@@ -611,7 +611,7 @@ impl Model {
         }
         let strains_thermally = self.steps.iter().any(|s| {
             matches!(s.procedure, Procedure::CoupledTemperatureDisplacement {})
-                || s.loads.iter().any(|l| matches!(self.loads.get(l), Some(Load::Temperature { .. })))
+                || s.loads.iter().any(|l| self.loads.get(l).is_some_and(Load::is_temperature))
         });
         if strains_thermally {
             for &m in &used {
@@ -1604,7 +1604,8 @@ impl Model {
             | Load::Radiation { .. }
             | Load::HeatSource { .. }
             | Load::CurrentDensity { .. }
-            | Load::Temperature { .. } => true,
+            | Load::Temperature { .. }
+            | Load::TemperatureField { .. } => true,
             Load::Centrifugal { point, axis, .. } => {
                 let ok = if extent == Some(Extent::Revolved) {
                     axis[0] == 0.0 && axis[2] == 0.0 && point[0] == 0.0 && point[2] == 0.0

@@ -29,7 +29,9 @@ use fieldcraft_model::nodal::edge_pressure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use fieldcraft_model::{Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, centrifugal_acceleration};
+use fieldcraft_model::{
+    Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, centrifugal_acceleration, step_temperatures,
+};
 
 use crate::analysis::MassKind;
 use crate::{Error, Result};
@@ -1222,7 +1224,8 @@ pub fn loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, activ
             | Load::Radiation { .. }
             | Load::HeatSource { .. }
             | Load::CurrentDensity { .. }
-            | Load::Temperature { .. } => {}
+            | Load::Temperature { .. }
+            | Load::TemperatureField { .. } => {}
             Load::BodyForce { set, vector } => {
                 for label in resolved.sets.get(set).map(|r| r.elements.as_slice()).unwrap_or_default() {
                     if let Some(t) = mesh.truss(*label) {
@@ -1314,16 +1317,15 @@ fn add_structural(f: &mut [f64], mesh: &Mesh, e: &Structural, forces: &[f64]) ->
 /// The temperature field of a static step's temperature loads, per mesh node; `None` when the
 /// step has none.
 pub fn temperature_loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step) -> Result<Option<Vec<Option<f64>>>> {
-    let mut field: Option<Vec<Option<f64>>> = None;
-    for name in &step.loads {
-        let Some(Load::Temperature { target, value }) = model.load(name) else { continue };
-        let field = field.get_or_insert_with(|| vec![None; mesh.labels.len()]);
-        for &label in resolved.target_nodes(target) {
-            let Some(n) = mesh.node(label) else { continue };
-            hold(field.get_mut(n), *value, |old| format!("node {label} is given both {old} and {value} (temperature load `{name}` and another)"))?;
+    let xyz = |label| mesh.node(label).and_then(|n| mesh.xyz.get(n).copied());
+    let Some(by_label) = step_temperatures(model, resolved, step, xyz)? else { return Ok(None) };
+    let mut field = vec![None; mesh.labels.len()];
+    for (label, value) in by_label {
+        if let Some(slot) = mesh.node(label).and_then(|n| field.get_mut(n)) {
+            *slot = Some(value);
         }
     }
-    Ok(field)
+    Ok(Some(field))
 }
 
 /// Set a node's value, refusing a different one already there (`conflict` names both).

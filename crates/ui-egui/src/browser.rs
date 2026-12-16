@@ -987,7 +987,7 @@ fn item_icon(m: &Model, kind: Def, name: &str) -> (&'static str, bool) {
             None => (kind.icon(), false),
         },
         Def::Load => match m.loads().get(name) {
-            Some(l) if l.is_thermal() || matches!(l, fieldcraft_model::Load::Temperature { .. }) => (HEAT, false),
+            Some(l) if l.is_thermal() || l.is_temperature() => (HEAT, false),
             _ => (kind.icon(), false),
         },
         _ => (kind.icon(), false),

@@ -584,7 +584,7 @@ attached_definition_commands!(
     Load,
     "load",
     "Load",
-    r#"{"name": "push", "type": "force|moment", "target": {"set": "…"} | {"reference_point": "…"}, "vector": [x, y, z], "distribution": "total" (default: the vector is the total, split by area over the set's faces, or equally over its nodes) | "per_node" (at every node: depends on the mesh)} | {"name", "type": "traction", "set", "vector" (per area, on the set's faces)} | {"name", "type": "pressure", "set", "magnitude" (positive pushes in)} | {"name", "type": "gravity", "acceleration": [x, y, z], "set" (optional, default the whole model)} | {"name", "type": "body_force", "set", "vector" (per volume)} | {"name", "type": "pipe_pressure", "set" (beam elements whose profile is a pipe with a bore), "internal", "external" (the pressures inside and around the pipes, default 0, not both zero; they stress the wall and act on the pipes' closed ends)} | {"name", "type": "hydrostatic_pressure", "set" (element faces), "density" (the liquid's), "level" (the free surface's height along the up direction), "gravity" (optional, default the model's gravity load's magnitude), "up": [x, y, z] (optional, default opposite to the model's gravity load): pressure ρ g max(0, level − x·normalized(up)) pushing into the faces} | {"name", "type": "bearing_load", "set" (cylindrical element faces), "origin": [x, y, z] (on the axis), "axis": [x, y, z], "force": [x, y, z] (normal to the axis): radial compressive pressure cos φ (a + b sin φ) on the half of the faces the force points to (p₀ cos φ when symmetric), balancing the force with zero transverse resultant and refused if tension is needed} | {"name", "type": "remote_load", "set" (faces, edges or nodes), "point": [x, y, z], "force": [x, y, z], "moment": [x, y, z] (default 0, not both zero): nodal forces whose total force and moment about the point are these} | {"name", "type": "centrifugal", "angular_velocity" (rad per time unit), "point": [x, y, z] (on the axis), "axis": [x, y, z], "set" (optional)} | {"name", "type": "surface_flux", "set", "flux" (heat per area into the set's faces)} | {"name", "type": "convection", "set", "film" (film coefficient h), "sink" (surrounding temperature): heat flux h (sink − T) into the set's faces} | {"name", "type": "radiation", "set", "emissivity" (0 < ε ≤ 1), "ambient" (the surroundings' temperature): heat flux ε σ (T⁴ − ambient⁴) out of the set's faces, to the surroundings only (no view factors between faces)} | {"name", "type": "heat_source", "set", "power" (heat per volume in the set's elements)} | {"name", "type": "temperature", "target": {"set": "…"} | {"reference_point": "…"}, "value" (a temperature that strains the material in stress steps)} | {"name", "type": "dipole", "point": [x, y, z], "moment": [x, y, z] (current moment I·l in A·m)} | {"name", "type": "plane_wave", "direction": [x, y, z], "field": [x, y, z] (E₀ in V/m at the origin, normal to the direction; the step solves for the scattered field)} — electromagnetic sources drive driven steps; heat loads act in heat transfer and coupled steps; 2D models: in-plane vectors, surface loads on element edges; "amplitude": "ramp" (optional, forces, moments, tractions, pressures, gravity, body forces, surface fluxes and heat sources: the load times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time); active in the steps that list it (model.step.activate)"#,
+    r#"{"name": "push", "type": "force|moment", "target": {"set": "…"} | {"reference_point": "…"}, "vector": [x, y, z], "distribution": "total" (default: the vector is the total, split by area over the set's faces, or equally over its nodes) | "per_node" (at every node: depends on the mesh)} | {"name", "type": "traction", "set", "vector" (per area, on the set's faces)} | {"name", "type": "pressure", "set", "magnitude" (positive pushes in)} | {"name", "type": "gravity", "acceleration": [x, y, z], "set" (optional, default the whole model)} | {"name", "type": "body_force", "set", "vector" (per volume)} | {"name", "type": "pipe_pressure", "set" (beam elements whose profile is a pipe with a bore), "internal", "external" (the pressures inside and around the pipes, default 0, not both zero; they stress the wall and act on the pipes' closed ends)} | {"name", "type": "hydrostatic_pressure", "set" (element faces), "density" (the liquid's), "level" (the free surface's height along the up direction), "gravity" (optional, default the model's gravity load's magnitude), "up": [x, y, z] (optional, default opposite to the model's gravity load): pressure ρ g max(0, level − x·normalized(up)) pushing into the faces} | {"name", "type": "bearing_load", "set" (cylindrical element faces), "origin": [x, y, z] (on the axis), "axis": [x, y, z], "force": [x, y, z] (normal to the axis): radial compressive pressure cos φ (a + b sin φ) on the half of the faces the force points to (p₀ cos φ when symmetric), balancing the force with zero transverse resultant and refused if tension is needed} | {"name", "type": "remote_load", "set" (faces, edges or nodes), "point": [x, y, z], "force": [x, y, z], "moment": [x, y, z] (default 0, not both zero): nodal forces whose total force and moment about the point are these} | {"name", "type": "centrifugal", "angular_velocity" (rad per time unit), "point": [x, y, z] (on the axis), "axis": [x, y, z], "set" (optional)} | {"name", "type": "surface_flux", "set", "flux" (heat per area into the set's faces)} | {"name", "type": "convection", "set", "film" (film coefficient h), "sink" (surrounding temperature): heat flux h (sink − T) into the set's faces} | {"name", "type": "radiation", "set", "emissivity" (0 < ε ≤ 1), "ambient" (the surroundings' temperature): heat flux ε σ (T⁴ − ambient⁴) out of the set's faces, to the surroundings only (no view factors between faces)} | {"name", "type": "heat_source", "set", "power" (heat per volume in the set's elements)} | {"name", "type": "temperature", "target": {"set": "…"} | {"reference_point": "…"}, "value" (a temperature that strains the material in stress steps)} | {"name", "type": "temperature_field", "target": {"set": "…"}, "expression": "sqrt(x^2 + y^2) + z" (the temperature at each node from its coordinates: + - * / ^, parentheses, pi, sqrt, abs, exp, ln, log10, sin, cos, tan, asin, acos, atan, atan2, min, max, pow; radians), "length_unit": "mm", "temperature_unit": "°C" (the units the expression is written in; left out, the input units') (a temperature that varies over the part and strains it in stress steps)} | {"name", "type": "dipole", "point": [x, y, z], "moment": [x, y, z] (current moment I·l in A·m)} | {"name", "type": "plane_wave", "direction": [x, y, z], "field": [x, y, z] (E₀ in V/m at the origin, normal to the direction; the step solves for the scattered field)} — electromagnetic sources drive driven steps; heat loads act in heat transfer and coupled steps; 2D models: in-plane vectors, surface loads on element edges; "amplitude": "ramp" (optional, forces, moments, tractions, pressures, gravity, body forces, surface fluxes and heat sources: the load times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time); active in the steps that list it (model.step.activate)"#,
     super::forms::LOAD,
     super::forms::LOAD_DELETE,
     add_load,
@@ -1655,5 +1655,75 @@ pub(crate) mod tests {
         s.execute("model.set.create", &json!({"name": "half", "elements": [plate[0]]})).unwrap();
         s.execute("model.section.create", &json!({"name": "slice", "set": "half", "material": "M", "kind": {"type": "plane_strain"}})).unwrap();
         assert_eq!(fitting_section_kind(&s, &body("Plate")), Some("plane_strain"));
+    }
+
+    /// A free bar under a temperature that rises linearly along it, T = 20 + 0.5 x (°C, x in
+    /// mm), as a `temperature_field`: a linear field in an unconstrained body is compatible, so
+    /// it is stress-free, and the displacement is the quadratic field
+    /// u = α b (x²/2 − (y² + z²)/2, x y, x z) (b = 0.5 K/mm; the cross-sections curve), which
+    /// hex20 elements represent exactly. Written in metres and kelvin it gives the same.
+    #[test]
+    fn a_temperature_field_strains_a_free_bar_without_stress() {
+        let run = |load: serde_json::Value| {
+            let mut s = Session::default();
+            let script = json!([
+                {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+                {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex20", "corners": [[0,0,0],[200,0,0],[200,20,0],[0,20,0],[0,0,20],[200,0,20],[200,20,20],[0,20,20]], "divisions": [10, 2, 2], "faces": {"3": "y0", "1": "z0"}, "vertices": {"1": "origin"}}},
+                {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
+                {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Bar", "face": "y0"}]}},
+                {"command": "model.set.create", "params": {"name": "z0", "geometry": [{"body": "Bar", "face": "z0"}]}},
+                {"command": "model.set.create", "params": {"name": "origin", "geometry": [{"body": "Bar", "vertex": "origin"}]}},
+                {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}, "thermal": {"expansion": 1.2e-5, "reference_temperature": 20}}},
+                {"command": "model.section.create", "params": {"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+                {"command": "model.boundary_condition.create", "params": {"name": "symy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
+                {"command": "model.boundary_condition.create", "params": {"name": "symz", "type": "symmetry", "target": {"set": "z0"}, "plane": "z"}},
+                {"command": "model.boundary_condition.create", "params": {"name": "x", "type": "displacement", "target": {"set": "origin"}, "values": [0, null, null, null, null, null]}},
+                {"command": "model.load.create", "params": load},
+                {"command": "model.step.create", "params": {"name": "Heat", "procedure": {"type": "static"}, "boundary_conditions": ["symy", "symz", "x"], "loads": ["warm"]}}
+            ]);
+            for step in script.as_array().unwrap() {
+                s.execute(step["command"].as_str().unwrap(), &step["params"]).unwrap();
+            }
+            let r = s.execute("solve.static", &json!({"step": "Heat"})).unwrap();
+            let p = s.execute("solve.probe", &json!({"step": "Heat", "at": [[200.0, 20.0, 20.0], [100.0, 10.0, 0.0]]})).unwrap();
+            let u = |i: usize| -> [f64; 3] { std::array::from_fn(|k| p["nodes"][i]["displacement"][k].as_f64().unwrap()) };
+            (r["max_von_mises"]["value"].as_f64().unwrap(), u(0), u(1), s)
+        };
+        let ab = 1.2e-5 * 0.5;
+        let exact = |[x, y, z]: [f64; 3]| [ab * (x * x / 2.0 - (y * y + z * z) / 2.0), ab * x * y, ab * x * z];
+        let typed = json!({"name": "warm", "type": "temperature_field", "target": {"set": "all"}, "expression": "20 + 0.5 * x"});
+        let si = json!({"name": "warm", "type": "temperature_field", "target": {"set": "all"}, "expression": "293.15 + 500 * x", "length_unit": "m", "temperature_unit": "K"});
+        for load in [typed, si] {
+            let (mises, tip, mid, s) = run(load.clone());
+            // The stresses of a compatible field are rounding: E α ΔT is 252 MPa here.
+            assert!(mises < 1e-6, "{load}: von Mises {mises} MPa");
+            for (got, at) in [(tip, [200.0, 20.0, 20.0]), (mid, [100.0, 10.0, 0.0])] {
+                for (g, e) in got.iter().zip(exact(at)) {
+                    assert!((g - e).abs() < 1e-9, "{load}: {got:?} against {:?} at {at:?}", exact(at));
+                }
+            }
+            // The load keeps the units it was typed in.
+            let Some(fieldcraft_model::Load::TemperatureField { length_unit, temperature_unit, .. }) = s.model.load("warm") else { panic!("{load}") };
+            assert_eq!((length_unit.as_str(), temperature_unit.as_str()), if load.get("length_unit").is_some() { ("m", "K") } else { ("mm", "°C") });
+        }
+    }
+
+    #[test]
+    fn temperature_fields_that_cannot_be_read_are_refused() {
+        let mut s = Session::default();
+        tagged_bar(&mut s);
+        s.execute("model.set.create", &json!({"name": "all", "geometry": [{"body": "Bar"}]})).unwrap();
+        for bad in [
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}, "expression": "20 + "}),
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}, "expression": "w"}),
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}, "expression": "x", "length_unit": "kg"}),
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}, "expression": "x", "temperature_unit": "parsec"}),
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}}),
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}, "expression": "1+".repeat(2000)}),
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}, "expression": format!("{}x", "(".repeat(5000))}),
+        ] {
+            assert!(s.execute("model.load.create", &bad).is_err(), "{bad}");
+        }
+        assert!(s.model.load("t").is_none());
     }
 }

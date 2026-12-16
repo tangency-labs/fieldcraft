@@ -60,6 +60,10 @@ pub struct Field {
     /// For a reference: it names one that exists already (the step a new step goes before), so a
     /// form offers no button to create one from it. Form-only.
     pub existing: bool,
+    /// A text field that names a unit of this quantity (an expression's `length_unit`): left out
+    /// or empty, it is the unit the command's numbers are typed in, written in by the unit
+    /// conversion ([`crate::units`]) so a journal replays it as typed.
+    pub unit_of: Option<Quantity>,
 }
 
 /// Numbers inside a JSON value: (JSON pointer pattern, dimension). A `*` segment matches any key
@@ -638,6 +642,7 @@ const fn field(key: &'static str, label: &'static str, kind: Kind) -> Field {
         one_of: "",
         picture: "",
         existing: false,
+        unit_of: None,
     }
 }
 
@@ -666,6 +671,10 @@ impl Field {
     /// A one-line note per option value ([`Field::notes`]).
     pub const fn notes(self, notes: &'static [(&'static str, &'static str)]) -> Field {
         Field { notes, ..self }
+    }
+    /// Names a unit of `q`, the input unit when left out ([`Field::unit_of`]).
+    pub const fn unit_of(self, q: Quantity) -> Field {
+        Field { unit_of: Some(q), ..self }
     }
     /// The numbers inside its JSON value ([`Field::numbers`]).
     pub const fn numbers(self, numbers: Numbers) -> Field {

@@ -16,6 +16,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::bcs::Target;
+use crate::check::Resolved;
+use crate::expression::Expression;
+use crate::steps::Step;
+use crate::units::{Quantity, Unit};
 use crate::{Error, Model, Result, context, finite, insert_new, nonnegative, not_in_use, positive, remove_existing, replace_existing, require};
 
 /// The Stefan–Boltzmann constant σ in W/(m²·K⁴) (CODATA 2018, exact since the SI redefinition
@@ -143,6 +147,13 @@ pub enum Load {
     /// thermally (ε = α (T − T_ref)); nodes it does not reach stay at their material's reference
     /// temperature.
     Temperature { target: Target, value: f64 },
+    /// A temperature field that varies over the model, given as an expression of the node's
+    /// coordinates x, y, z ([`crate::expression`]), for example `sqrt(x^2 + y^2) + z`. Like
+    /// `temperature`, it strains the material in stress steps. The expression is written in the
+    /// units it names: x, y, z in `length_unit` and the value in `temperature_unit` (the display
+    /// units it was typed in), and every evaluation converts through [`crate::units`]
+    /// ([`TemperatureExpression`]).
+    TemperatureField { target: Target, expression: String, length_unit: String, temperature_unit: String },
     /// Uniform pressure inside (`internal`) and around (`external`) the pipes of the set: beam
     /// elements whose profile is a pipe with a bore ([`crate::BeamProfile::bore`]). The pressures
     /// stress the wall (Lamé) and act on the pipe's closed ends: every element carries the end
@@ -201,6 +212,103 @@ pub enum Load {
     PlaneWave { direction: [f64; 3], field: [f64; 3] },
 }
 
+/// A `temperature_field` load ready to evaluate: its expression parsed and its units read, once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemperatureExpression {
+    expression: Expression,
+    /// Metres per unit of x, y and z.
+    metres: f64,
+    /// The unit of the expression's value. Each value converts through
+    /// [`Quantity::Temperature`], as a typed temperature does, so a field and a `temperature`
+    /// load that give a node the same temperature in different units agree exactly.
+    temperature: Unit,
+}
+
+impl TemperatureExpression {
+    /// Parses `expression` and reads `length_unit` (a unit of length, such as `mm`) and
+    /// `temperature_unit` (of temperature, such as `°C`), refusing any that cannot be read.
+    pub fn new(expression: &str, length_unit: &str, temperature_unit: &str) -> Result<TemperatureExpression> {
+        let expression = Expression::parse(expression)?;
+        let unit = |text: &str, q: Quantity| {
+            let unit = Unit::parse(text).map_err(|e| Error::Invalid(format!("temperature field: the {} unit `{text}`: {e}", q.name())))?;
+            // A unit of another quantity is refused here, not at the first node.
+            let one = q.to_si(1.0, &unit).map_err(|e| Error::Invalid(format!("temperature field: the {} unit `{text}`: {e}", q.name())))?;
+            Ok((unit, one))
+        };
+        let (_, metres) = unit(length_unit, Quantity::Length)?;
+        let (temperature, _) = unit(temperature_unit, Quantity::Temperature)?;
+        Ok(TemperatureExpression { expression, metres, temperature })
+    }
+
+    /// The temperature (kelvin) at the point `at` (metres), refused below absolute zero.
+    pub fn at(&self, at: [f64; 3]) -> Result<f64> {
+        let xyz = at.map(|si| si / self.metres);
+        let value = self.expression.evaluate(xyz)?;
+        Quantity::Temperature
+            .to_si(value, &self.temperature)
+            .map_err(|e| Error::Invalid(format!("temperature field at ({}, {}, {}): {e}", xyz[0], xyz[1], xyz[2])))
+    }
+}
+
+/// The temperature a `temperature` or `temperature_field` load gives a node.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NodalTemperature {
+    /// The same temperature (kelvin) at every node.
+    Uniform(f64),
+    /// A temperature that varies with the node's position.
+    Field(TemperatureExpression),
+}
+
+impl NodalTemperature {
+    /// The target and the temperature of a temperature load; `None` for any other load, an
+    /// error for a field that cannot be read.
+    pub fn of(load: &Load) -> Option<Result<(&Target, NodalTemperature)>> {
+        match load {
+            Load::Temperature { target, value } => Some(Ok((target, NodalTemperature::Uniform(*value)))),
+            Load::TemperatureField { target, expression, length_unit, temperature_unit } => {
+                Some(TemperatureExpression::new(expression, length_unit, temperature_unit).map(|f| (target, NodalTemperature::Field(f))))
+            }
+            _ => None,
+        }
+    }
+
+    /// The temperature (kelvin) at a node at `xyz` (metres).
+    pub fn at(&self, xyz: [f64; 3]) -> Result<f64> {
+        match self {
+            NodalTemperature::Uniform(t) => Ok(*t),
+            NodalTemperature::Field(f) => f.at(xyz),
+        }
+    }
+}
+
+/// The temperatures a step's temperature loads give their nodes, by node label (`xyz` gives a
+/// node's position in metres; nodes it does not know are skipped); `None` when the step has no
+/// temperature load. Two loads that give one node different temperatures are refused.
+pub fn step_temperatures(
+    model: &Model,
+    resolved: &Resolved,
+    step: &Step,
+    xyz: impl Fn(u32) -> Option<[f64; 3]>,
+) -> Result<Option<BTreeMap<u32, f64>>> {
+    let mut field: Option<BTreeMap<u32, f64>> = None;
+    for name in &step.loads {
+        let Some(load) = model.load(name).and_then(NodalTemperature::of) else { continue };
+        let (target, temperature) = load.map_err(|e| Error::Invalid(format!("temperature load `{name}`: {e}")))?;
+        let field = field.get_or_insert_with(BTreeMap::new);
+        for &label in resolved.target_nodes(target) {
+            let Some(at) = xyz(label) else { continue };
+            let value = temperature.at(at).map_err(|e| Error::Invalid(format!("temperature load `{name}` at node {label}: {e}")))?;
+            match field.insert(label, value) {
+                Some(old) if old != value => {
+                    return Err(Error::Invalid(format!("node {label} is given both {old} and {value} (temperature load `{name}` and another)")));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(field)
+}
+
 /// The centrifugal acceleration ω² r at `x` of a rotation at `angular_velocity` about the axis
 /// through `point` along `axis` (any length, not zero): r is the part of `x − point` normal to
 /// the axis, so the acceleration points away from the axis.
@@ -231,6 +339,7 @@ impl Load {
             Load::HeatSource { .. } => "heat_source",
             Load::CurrentDensity { .. } => "current_density",
             Load::Temperature { .. } => "temperature",
+            Load::TemperatureField { .. } => "temperature_field",
             Load::PipePressure { .. } => "pipe_pressure",
             Load::HydrostaticPressure { .. } => "hydrostatic_pressure",
             Load::BearingLoad { .. } => "bearing_load",
@@ -246,6 +355,12 @@ impl Load {
         matches!(self, Load::SurfaceFlux { .. } | Load::Convection { .. } | Load::Radiation { .. } | Load::HeatSource { .. })
     }
 
+    /// Whether it is a temperature that strains the material in stress steps: `temperature` or
+    /// `temperature_field`.
+    pub fn is_temperature(&self) -> bool {
+        matches!(self, Load::Temperature { .. } | Load::TemperatureField { .. })
+    }
+
     /// Whether it is an electromagnetic source, active in driven electromagnetic steps only.
     pub fn is_electromagnetic(&self) -> bool {
         matches!(self, Load::Dipole { .. } | Load::PlaneWave { .. })
@@ -259,7 +374,9 @@ impl Load {
     /// The set the load acts on, if any.
     pub fn set(&self) -> Option<&str> {
         match self {
-            Load::Force { target, .. } | Load::Moment { target, .. } | Load::Temperature { target, .. } => target.set(),
+            Load::Force { target, .. } | Load::Moment { target, .. } | Load::Temperature { target, .. } | Load::TemperatureField { target, .. } => {
+                target.set()
+            }
             Load::Pressure { set, .. }
             | Load::BodyForce { set, .. }
             | Load::Traction { set, .. }
@@ -280,7 +397,9 @@ impl Load {
     /// The reference point the load acts on, if any.
     pub fn reference_point(&self) -> Option<&str> {
         match self {
-            Load::Force { target, .. } | Load::Moment { target, .. } | Load::Temperature { target, .. } => target.reference_point(),
+            Load::Force { target, .. } | Load::Moment { target, .. } | Load::Temperature { target, .. } | Load::TemperatureField { target, .. } => {
+                target.reference_point()
+            }
             _ => None,
         }
     }
@@ -320,10 +439,15 @@ impl Load {
                 return Ok(());
             }
             Load::Radiation { emissivity, ambient, .. } => return SurfaceRadiation { emissivity: *emissivity, ambient: *ambient }.validate(),
-            Load::Temperature { target, value } => {
-                finite("temperature", *value)?;
+            Load::Temperature { target, .. } | Load::TemperatureField { target, .. } => {
                 if let Target::ReferencePoint(r) = target {
                     return Err(Error::Invalid(format!("reference points have no temperature (`{r}`); apply it to a set")));
+                }
+                if let Some(Err(e)) = NodalTemperature::of(self) {
+                    return Err(e);
+                }
+                if let Load::Temperature { value, .. } = self {
+                    finite("temperature", *value)?;
                 }
                 return Ok(());
             }
@@ -488,6 +612,55 @@ mod tests {
         }
         let l = Load::Radiation { set: set(), emissivity: 0.9, ambient: 300.0 };
         assert!(l.is_thermal() && l.set() == Some("s") && l.kind() == "radiation");
+    }
+
+    #[test]
+    fn temperature_fields_read_their_units() {
+        let field = |e: &str, l: &str, t: &str| Load::TemperatureField {
+            target: Target::Set("s".into()),
+            expression: e.into(),
+            length_unit: l.into(),
+            temperature_unit: t.into(),
+        };
+        let l = field("sqrt(x^2 + y^2) + z", "mm", "°C");
+        assert!(l.validate().is_ok() && l.is_temperature() && !l.is_thermal() && l.kind() == "temperature_field" && l.set() == Some("s"));
+        let Some(Ok((_, f))) = NodalTemperature::of(&l) else { panic!("a field") };
+        // (3, 4, 2) mm: 7 °C.
+        assert!((f.at([0.003, 0.004, 0.002]).unwrap() - 280.15).abs() < 1e-9);
+        // In metres and kelvin the expression reads the stored numbers as they are.
+        let si = TemperatureExpression::new("100 + 10 * x", "m", "K").unwrap();
+        assert_eq!(si.at([2.0, 0.0, 0.0]).unwrap(), 120.0);
+        // Inches and °F: 1 in, 32 + 9 °F is 5 °C.
+        let us = TemperatureExpression::new("32 + 9 * x", "in", "°F").unwrap();
+        assert!((us.at([0.0254, 0.0, 0.0]).unwrap() - 278.15).abs() < 1e-9);
+        // 32 °F from a field is exactly the 273.15 K a typed temperature stores, so the two do
+        // not conflict at a node.
+        assert_eq!(TemperatureExpression::new("32", "mm", "°F").unwrap().at([0.0; 3]).unwrap(), 273.15);
+        assert_eq!(TemperatureExpression::new("x", "m", "°C").unwrap().at([20.0, 0.0, 0.0]).unwrap(), 293.15);
+        let uniform = Load::Temperature { target: Target::Set("s".into()), value: 1.0 };
+        assert!(matches!(NodalTemperature::of(&uniform), Some(Ok((_, NodalTemperature::Uniform(1.0))))));
+        assert!(NodalTemperature::of(&Load::Pressure { set: "s".into(), magnitude: 1.0 }).is_none());
+        // Below absolute zero, not finite: refused where evaluated.
+        assert!(si.at([-20.0, 0.0, 0.0]).is_err());
+        assert!(TemperatureExpression::new("1 / x", "m", "K").unwrap().at([0.0; 3]).is_err());
+        for bad in [
+            field("x +", "mm", "°C"),
+            field("x", "furlong", "°C"),
+            field("x", "s", "°C"),
+            field("x", "mm", "MPa"),
+            field("x", "mm", ""),
+            Load::TemperatureField {
+                target: Target::ReferencePoint("RP".into()),
+                expression: "x".into(),
+                length_unit: "mm".into(),
+                temperature_unit: "°C".into(),
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        let json = serde_json::to_value(&l).unwrap();
+        assert_eq!(json["type"], "temperature_field");
+        assert_eq!(serde_json::from_value::<Load>(json).unwrap(), l);
     }
 
     #[test]
