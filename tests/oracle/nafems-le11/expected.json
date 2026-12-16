@@ -1,14 +1,30 @@
 {
- "title": "NAFEMS LE11 solid cylinder/taper/sphere under a temperature field",
+ "title": "NAFEMS LE11 solid cylinder/taper/sphere under a temperature field (axisymmetric quad8)",
  "kind": "benchmark",
- "source": "NAFEMS, The Standard NAFEMS Benchmarks, TNSB Rev. 3, October 1990, test LE11 (target σ_zz = −105 MPa at A)",
- "status": "pending",
- "requires": "thermal loads (M8 heat transfer)",
+ "source": "NAFEMS, The Standard NAFEMS Benchmarks, TNSB Rev. 3, October 1990, test LE11 (target σ_zz = −105 MPa at A); geometry as reproduced in the Abaqus Benchmarks Guide, 'LE11: Solid cylinder/taper/sphere—temperature loading'",
  "quantities": [
   {
    "id": "szz_A",
-   "quantity": "σ_zz at A",
-   "value": -105.0
+   "quantity": "σ_zz (axial: stress component 2 of an axisymmetric element) at A (r = 1, z = 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Thermal",
+     "at": [
+      [
+       1000.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/1"
+   },
+   "value": -105.0,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "the target is published to three figures; A lies where the inner sphere meets the held plane z = 0, and the nodal stress there converges at about first order (−95.3, −100.6, −102.9, −104.4, −105.0 MPa for 1, 2, 4, 8, 16 radial divisions; the differences halve, so the limit is near −105.7)"
   }
  ]
 }

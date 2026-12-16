@@ -1,0 +1,14 @@
+[
+ {"command": "mesh.block", "params": {"body": "Part", "kind": "quad8", "corners": [[1000, 0, 0], [1400, 0, 0], [1212.435565, 700, 0], [714.142843, 700, 0]], "divisions": [16, 32], "edges": [{"corners": [2, 3], "arc": {"center": [0, 0, 0]}}, {"corners": [1, 4], "arc": {"center": [0, 0, 0]}}, {"corners": [1, 2], "name": "bottom"}]}},
+ {"command": "mesh.block", "params": {"body": "Part", "kind": "quad8", "corners": [[714.142843, 700, 0], [1212.435565, 700, 0], [1106.217782, 1045, 0], [707.106781, 707.106781, 0]], "divisions": [16, 16], "edges": [{"corners": [1, 4], "arc": {"center": [0, 0, 0]}}]}},
+ {"command": "mesh.block", "params": {"body": "Part", "kind": "quad8", "corners": [[707.106781, 707.106781, 0], [1106.217782, 1045, 0], [1000, 1390, 0], [707.106781, 1390, 0]], "divisions": [16, 16], "edges": []}},
+ {"command": "mesh.block", "params": {"body": "Part", "kind": "quad8", "corners": [[707.106781, 1390, 0], [1000, 1390, 0], [1000, 1790, 0], [707.106781, 1790, 0]], "divisions": [16, 16], "edges": [{"corners": [3, 4], "name": "top"}]}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Part", "face": "area"}]}},
+ {"command": "model.set.create", "params": {"name": "ends", "geometry": [{"body": "Part", "edge": "bottom"}, {"body": "Part", "edge": "top"}]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}, "thermal": {"expansion": 0.00023, "reference_temperature": 0}}},
+ {"command": "model.section.create", "params": {"name": "part", "set": "all", "material": "Steel", "kind": {"type": "axisymmetric"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "ends", "type": "symmetry", "target": {"set": "ends"}, "plane": "y"}},
+ {"command": "model.load.create", "params": {"name": "T", "type": "temperature_field", "target": {"set": "all"}, "expression": "x + y", "length_unit": "m", "temperature_unit": "°C"}},
+ {"command": "model.step.create", "params": {"name": "Thermal", "procedure": {"type": "static"}, "boundary_conditions": ["ends"], "loads": ["T"]}},
+ {"command": "solve.static", "params": {}, "id": "solve"}
+]
