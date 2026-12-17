@@ -140,8 +140,8 @@ pub struct FieldInput<'a> {
 }
 
 /// The curve edges of a shell mesh as [`FieldInput::curve_edges`] takes them: each mesh edge on
-/// a curve once, ascending. It reads the triangles of a tri3 mesh only (`ShellMesh::triangles`);
-/// a quad4 mesh's curves are not read until the field takes quadrilaterals.
+/// a curve once, ascending. It reads the triangles only (`ShellMesh::triangles`, which the curve
+/// edges number first); a quadrilateral's curves are not read until the field takes them.
 pub fn curve_edges(mesh: &ShellMesh) -> Vec<(u32, u32, u32)> {
     let mut out: Vec<(u32, u32, u32)> = mesh
         .curve_edges

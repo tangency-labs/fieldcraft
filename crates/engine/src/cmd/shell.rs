@@ -78,6 +78,12 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
                 _ => return Err(EngineError::param("kind", ProblemKind::NotAChoice)),
             },
         },
+        // First-order elements: the command takes no order yet.
+        order: 1,
+        project_midside: false,
+        curves: Vec::new(),
+        curve_faces: Vec::new(),
+        curve_reach: 0.0,
     };
     // Each body tessellated to the tolerance given, or to a twentieth of the size (no coarser
     // than the volume meshers' default).
@@ -203,7 +209,10 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
     // Element edges on curves, with the B-rep edge of the element's own body they lie on.
     let edge_names: Vec<Vec<String>> = inputs.iter().zip(&shapes).map(|(i, shape)| shape.edge_names(&i.mesh)).collect();
     let mut edge_tags: BTreeMap<(u32, usize), Option<u32>> = BTreeMap::new();
+    // The mesher numbers the triangles first; `elements` are the quadrilaterals when there are any.
+    let offset = if mesh.quads.is_empty() { 0 } else { mesh.triangles.len() };
     for &(t, k, c) in &mesh.curve_edges {
+        let Some(t) = (t as usize).checked_sub(offset).and_then(|t| u32::try_from(t).ok()) else { continue };
         let Some(&g) = element_face.get(t as usize) else { continue };
         let Some(&(b, _)) = owner.get(g as usize) else { continue };
         // The cut between the halves of a face split for blocks lies inside that face.
