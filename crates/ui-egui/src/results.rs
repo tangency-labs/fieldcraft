@@ -383,15 +383,11 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
                 *v = f64::NAN;
             }
         }
-        let (min, max) = if field == Field::SafetyFactor {
-            fieldcraft_engine::results::safety_factor_plot_range(result.nodes(), &values)?
-        } else {
-            range(result.nodes(), &values)?
-        };
+        let (min, max) = fieldcraft_engine::results::plot_range(field, result.nodes(), &values)?;
         let shown = |v: Option<f64>| v.map(|v| field.shown(result, v, units));
         // Keep one colour scale throughout a proportional animation. Rescaling each frame
         // to its current extremes would make a growing stress field look constant again.
-        let (lo, hi) = if view.animate && !field.is_thermal() && field != Field::SafetyFactor && amplitude(result, Some(0)).is_some() {
+        let (lo, hi) = if view.animate && follows_the_swing(field) && amplitude(result, Some(0)).is_some() {
             if result.kind().modal().is_some() && !matches!(field, Field::Displacement | Field::VonMises) {
                 let peak = min.1.abs().max(max.1.abs());
                 (-peak, peak)
@@ -422,6 +418,8 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
             let extrema = fieldcraft_engine::results::safety_factor_extrema(result.nodes(), &values).unwrap_or((min, max));
             fieldcraft_engine::results::safety_factor_plot_values(&mut values, &mut bands);
             extrema
+        } else if field.is_fatigue() {
+            fieldcraft_engine::results::fatigue_extrema(result.nodes(), &values).unwrap_or((min, max))
         } else {
             (min, max)
         };
@@ -437,6 +435,14 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
     Some(Prepared { scale: scale(view, result, pick, base, units), contour, flow, unavailable, flow_error })
 }
 
+/// Whether an animation's swing multiplies `field`'s values, as it does the load: not a
+/// temperature, and not a safety factor or a fatigue field, which assess the solved load (and
+/// its assessed history), not the illustrative deformation swing (a safety factor of 1.5 would
+/// read 0.75 halfway).
+fn follows_the_swing(field: Field) -> bool {
+    !field.is_thermal() && field != Field::SafetyFactor && !field.is_fatigue()
+}
+
 /// The plot of the session's results view on the model's display data at animation `frame`,
 /// with its [`prepare`]d part.
 pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Option<u64>, prepared: &Prepared) -> Option<Plot> {
@@ -448,8 +454,7 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
     let pick = pick(view, result, frame);
     let amplitude = amplitude(result, frame);
     let contour = prepared.contour.as_ref().map(|c| {
-        // A safety factor assesses the solved load, not the illustrative deformation swing.
-        let Some(factor) = amplitude.filter(|_| !c.field.is_thermal() && c.field != Field::SafetyFactor) else { return c.clone() };
+        let Some(factor) = amplitude.filter(|_| follows_the_swing(c.field)) else { return c.clone() };
         // A magnitude remains nonnegative when a mode swings through its negative shape.
         let factor = if matches!(c.field, Field::Displacement | Field::VonMises) { factor.abs() } else { factor };
         if factor == 1.0 {
@@ -992,6 +997,44 @@ pub(crate) mod tests {
         assert_eq!(a.min, b.min);
         assert_eq!(a.max, b.max);
         assert_eq!(a.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), b.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    }
+
+    /// The fatigue fields assess the step's load under its fatigue assessment: the animation's
+    /// swing does not scale them (a safety factor of 1.5 read 0.75 halfway), nor stretch their
+    /// colour scale to zero. A life infinite at every node (below the endurance limit everywhere)
+    /// is still drawn, in the top band.
+    #[test]
+    fn fatigue_fields_do_not_change_with_deformation_animation() {
+        let mut s = Session::default();
+        s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        let data = |endurance: f64| json!({"name": "Steel", "fatigue": {"curve": {"type": "basquin", "coefficient": 1000, "exponent": -0.1}, "endurance_limit": endurance}});
+        s.execute("model.material.fatigue", &data(50.0)).unwrap();
+        s.execute(
+            "model.fatigue.set",
+            &json!({"step": "Load", "loading": {"type": "stress_ratio", "ratio": -1}, "measure": "signed_von_mises", "mean_stress": "none"}),
+        )
+        .unwrap();
+        s.execute("results.animate", &json!({})).unwrap();
+        let base = DisplayMesh::from_model(&s.model);
+        for field in ["fatigue_safety_factor", "fatigue_log_life", "fatigue_damage"] {
+            s.execute("results.contour", &json!({"step": "Load", "field": field})).unwrap();
+            let a = plot_at(&s, &base, Some(0)).unwrap().contour.unwrap();
+            let b = plot_at(&s, &base, Some(FRAMES / 2)).unwrap().contour.unwrap();
+            assert!(a.min.1.is_finite() && a.max.1 > a.min.1, "{field}: {:?} {:?}", a.min, a.max);
+            assert_eq!((a.min, a.max), (b.min, b.max), "{field}");
+            let bits = |c: &Contour| c.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&a), bits(&b), "{field}");
+            // The colour scale is the field's own range, not stretched to zero as a load's is.
+            assert_eq!((a.bands.min, a.bands.max), (a.min.1, a.max.1), "{field}");
+        }
+        // Below the endurance limit everywhere: every life infinite, drawn in the top band.
+        s.execute("model.material.fatigue", &data(500.0)).unwrap();
+        s.execute("results.contour", &json!({"step": "Load", "field": "fatigue_log_life", "bands": 6})).unwrap();
+        let c = plot_at(&s, &base, Some(0)).unwrap().contour.unwrap();
+        assert!(c.values.iter().filter(|v| !v.is_nan()).all(|v| *v == f64::INFINITY) && c.values.contains(&f64::INFINITY));
+        assert_eq!((c.min.1, c.max.1), (f64::INFINITY, f64::INFINITY), "no finite legend range");
+        assert_eq!(c.bands.band(f64::INFINITY), Some(5));
     }
 
     #[test]

@@ -362,10 +362,11 @@ pub struct Point {
 }
 
 impl Point {
-    /// log₁₀ of the life for display: a static failure is shown at the shortest life,
-    /// [`MIN_LIFE`], and an infinite life stays infinite.
+    /// log₁₀ of the life for display: a static failure (life 0) is shown at the shortest life,
+    /// [`MIN_LIFE`]; any other life is shown as it is, one below half a block included (a block
+    /// of several cycles can wear out in less than one pass), and an infinite life stays infinite.
     pub fn log10_life(&self) -> f64 {
-        libm::log10(self.life.max(MIN_LIFE))
+        libm::log10(if self.static_failure { MIN_LIFE } else { self.life })
     }
 }
 
@@ -378,6 +379,12 @@ impl Point {
 /// ([`sign_tie`]): its sign means nothing, so every cycle's mean, and the peak, are taken as tensile
 /// whichever way the load acts, and a load factor and its negative give the same result. A measure
 /// that is not a finite number is an error.
+///
+/// With no cycles (a steady load: every load factor the same, so `extent` is (λ, λ)) the steady
+/// stress is read as a cycle of no amplitude at the mean λ: it does no damage, but its mean is
+/// checked against the strength of the correction (a static failure past it) and gives the
+/// safety factor, the limits of a cycle whose amplitude vanishes (Goodman and Gerber S_u/σ_m,
+/// Soderberg S_y/σ_m, infinite without a correction, with SWT or with a compressive mean).
 pub fn assess(f: &Fatigue, correction: MeanStress, stress_factor: f64, (m, tie): (f64, bool), cycles: &[Cycle], extent: (f64, f64)) -> Result<Point> {
     check(f, correction).map_err(Error::Invalid)?;
     if !m.is_finite() {
@@ -394,6 +401,9 @@ pub fn assess(f: &Fatigue, correction: MeanStress, stress_factor: f64, (m, tie):
         static_failure: false,
         extrapolated: false,
     };
+    // A steady load: one cycle of no range at its load factor, counted no times (no damage).
+    let steady = [Cycle { range: 0.0, mean: 0.5 * (extent.0 + extent.1), count: 0.0 }];
+    let cycles = if cycles.is_empty() { &steady[..] } else { cycles };
     for c in cycles {
         let amplitude = stress_factor * 0.5 * c.range * m.abs();
         let mean = stress_factor * if tie { (c.mean * m).abs() } else { c.mean * m };
@@ -415,7 +425,7 @@ pub fn assess(f: &Fatigue, correction: MeanStress, stress_factor: f64, (m, tie):
         out.equivalent = 0.0;
     }
     // The peak tensile stress of the history against the ultimate strength: a static overload
-    // needs no cycle (a constant load has none), and a cycle with a small mean can still peak
+    // needs no range (a constant load has none), and a cycle with a small mean can still peak
     // past the strength.
     let peak = stress_factor * if tie { (m * extent.0).abs().max((m * extent.1).abs()) } else { (m * extent.0).max(m * extent.1) };
     if let Some(su) = f.ultimate_strength
@@ -830,6 +840,80 @@ mod tests {
         let curve = SnCurve::Table { points: vec![SnPoint { cycles: 1e3, amplitude: hi }, SnPoint { cycles: 1e6, amplitude: lo }] };
         let f = Fatigue { curve, ..basquin(None) };
         assert!(close(life(&f, mid).cycles, 1e3 * 1e3f64.sqrt(), 1e-6), "{:?}", life(&f, mid));
+    }
+
+    /// A steady load (R = 1: no cycle survives the counting) is read as a cycle of no amplitude at
+    /// its mean: no damage, and the safety factor and the static check of the correction at that
+    /// mean. Each correction's result is the limit of a cycle at the same mean whose amplitude
+    /// vanishes. At a mean of 400 (S_u = 800, S_y = 600, S_e = 300): Goodman and Gerber
+    /// S_u/σ_m = 2, Soderberg S_y/σ_m = 1.5, no correction and SWT infinite. At 700 Soderberg's mean
+    /// is past S_y, a static failure with or without the vanishing cycle; Goodman's is not.
+    #[test]
+    fn a_steady_load_is_read_as_a_cycle_of_no_amplitude() {
+        let f = basquin(Some(300.0));
+        let all = [MeanStress::Uncorrected, MeanStress::Goodman, MeanStress::Gerber, MeanStress::Soderberg, MeanStress::Swt];
+        let steady = |c: MeanStress, m: f64| assess(&f, c, 1.0, (m, false), &[], (1.0, 1.0)).unwrap();
+        let tiny = |c: MeanStress, m: f64, e: f64| {
+            assess(&f, c, 1.0, (m, false), &[Cycle { range: 2.0 * e, mean: 1.0, count: 1.0 }], (1.0 - e, 1.0 + e)).unwrap()
+        };
+        for (c, n) in all.into_iter().zip([f64::INFINITY, 2.0, 2.0, 1.5, f64::INFINITY]) {
+            let p = steady(c, 400.0);
+            assert!(p.damage == 0.0 && p.life == f64::INFINITY && !p.static_failure, "{c:?}: {p:?}");
+            assert_eq!((p.amplitude, p.mean, p.equivalent), (0.0, 400.0, 0.0), "{c:?}");
+            let got = p.safety_factor.unwrap();
+            assert!(if n.is_finite() { close(got, n, 1e-15) } else { got == n }, "{c:?}: {got} against {n}");
+            for e in [1e-6, 1e-9, 1e-12] {
+                let q = tiny(c, 400.0, e);
+                let near = q.safety_factor.unwrap();
+                // Infinite: S_e/σ_a without a correction, S_e/√(σ_max σ_a) with SWT, both unbounded.
+                assert!(if n.is_finite() { close(near, n, 10.0 * e) } else { near > 0.5 / e.sqrt() }, "{c:?} {e}: {near} against {n}");
+                assert!(q.damage == 0.0 && !q.static_failure, "{c:?} {e}: {q:?}");
+            }
+            // Past S_y and below S_u: Soderberg's mean is a static failure, steady or not.
+            let (p, q) = (steady(c, 700.0), tiny(c, 700.0, 1e-9));
+            assert_eq!(p.static_failure, c == MeanStress::Soderberg, "{c:?}: {p:?}");
+            assert_eq!(p.static_failure, q.static_failure, "{c:?}: {p:?} against {q:?}");
+            if p.static_failure {
+                assert!(p.life == 0.0 && p.damage == 2.0 && q.life == 0.0, "{c:?}: {p:?}");
+                assert!(close(p.safety_factor.unwrap(), 600.0 / 700.0, 1e-15) && p.equivalent == f64::INFINITY, "{c:?}: {p:?}");
+            }
+        }
+        // A compressive steady mean has no tensile mean to correct: infinite under every correction.
+        for c in all {
+            assert_eq!(steady(c, -400.0).safety_factor, Some(f64::INFINITY), "{c:?}");
+        }
+        // The stress factor scales the steady mean, and pure shear reads it as tensile whichever way
+        // the load acts.
+        let p = assess(&f, MeanStress::Goodman, 2.0, (100.0, true), &[], (-1.0, -1.0)).unwrap();
+        assert!(close(p.safety_factor.unwrap(), 4.0, 1e-15) && p.mean == 200.0, "{p:?}");
+        // Without an endurance limit there is no safety factor, and still no damage.
+        let p = assess(&basquin(None), MeanStress::Goodman, 1.0, (400.0, false), &[], (1.0, 1.0)).unwrap();
+        assert!(p.safety_factor.is_none() && p.damage == 0.0 && p.life == f64::INFINITY, "{p:?}");
+    }
+
+    /// The life shown on a log scale is the life itself, one below half a block included: three
+    /// cycles of 0.605 cycles' life each ([−1, 1, −1, 1, −1, 1] times 100 against σ_f′ = 110,
+    /// b = −0.5, N = ½ (100/110)^(−2)) give 0.2017 blocks, log₁₀ −0.695, not the half-cycle floor
+    /// of a static failure (−0.301).
+    #[test]
+    fn a_life_below_half_a_block_is_shown_as_it_is() {
+        let f = Fatigue {
+            curve: SnCurve::Basquin { coefficient: 110.0, exponent: -0.5 },
+            endurance_limit: None,
+            ultimate_strength: None,
+            yield_strength: None,
+        };
+        let cycles = rainflow_repeated(&[-1.0, 1.0, -1.0, 1.0, -1.0, 1.0]);
+        assert_eq!(cycles, [Cycle { range: 2.0, mean: 0.0, count: 3.0 }]);
+        let p = assess(&f, MeanStress::Uncorrected, 1.0, (100.0, false), &cycles, (-1.0, 1.0)).unwrap();
+        let n = 0.5 * 1.1f64.powi(2);
+        assert!(!p.static_failure && close(p.life, n / 3.0, 1e-14), "{p:?}");
+        assert!(close(p.log10_life(), (n / 3.0).log10(), 1e-14), "{}", p.log10_life());
+        assert!(p.log10_life() < MIN_LIFE.log10());
+        // A static failure is still shown at the shortest life, and an infinite life stays infinite.
+        let failed = Point { life: 0.0, static_failure: true, ..p };
+        assert_eq!(failed.log10_life(), MIN_LIFE.log10());
+        assert_eq!(Point { life: f64::INFINITY, damage: 0.0, ..p }.log10_life(), f64::INFINITY);
     }
 
     /// Static failures and hostile numbers give a defined result, never a panic or NaN damage.

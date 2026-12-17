@@ -89,11 +89,18 @@ pub struct Plot {
     /// At most 10000 triples; the exact accepted location, for deformation of the overlay.
     pub natural: Vec<Option<[f64; 3]>>,
     pub result: Weak<StepResult>,
+    /// A fatigue field's other inputs when it was sampled ([`crate::fatigue::inputs`]): an edit of
+    /// the assessment or of a material's fatigue data keeps the result current but changes the
+    /// field. `None` for every other field.
+    pub fatigue: Option<String>,
 }
 
 impl Plot {
+    /// Whether the plot still shows the session's state: the same result of its step and, for a
+    /// fatigue field, the same assessment and fatigue data.
     pub fn current(&self, session: &crate::Session) -> bool {
         session.result(&self.step).is_some_and(|r| self.result.upgrade().is_some_and(|a| Arc::ptr_eq(&a, r)))
+            && self.fatigue.as_ref().is_none_or(|was| *was == crate::fatigue::inputs(&session.model, &self.step))
     }
 
     /// The stored reference station plus the displayed frame/mode's interpolated displacement.
@@ -420,6 +427,7 @@ impl Index {
             natural: Vec::with_capacity(samples),
             xyz,
             result: Arc::downgrade(result),
+            fatigue: field.is_fatigue().then(|| crate::fatigue::inputs(model, result.step())),
         };
         let nodes = result.nodes();
         for at in self.locate_all(model, &plot.xyz, |label, len, location| Self::scalar(model, nodes, values, label, len, location))? {

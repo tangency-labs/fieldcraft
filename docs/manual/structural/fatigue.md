@@ -180,6 +180,13 @@ and mean together onto the line; a history's is that of its worst cycle. Gerber'
 outside Goodman's line, and Goodman's outside Soderberg's: for the same cycle n_Gerber > n_Goodman >
 n_Soderberg.
 
+A **steady load** (R = 1, max = min, or a history of one repeated factor) has no cycle to count.
+Its stress is read as a cycle of no amplitude at its mean: it does no damage, but the mean is
+checked against the strength of the correction (Soderberg's mean past S_y is a static failure)
+and gives the safety factor, the limit of a cycle at that mean whose amplitude vanishes: S_u/σm
+for Goodman and Gerber, S_y/σm for Soderberg, infinite with no correction, with SWT or for a
+compressive mean.
+
 ### Life and damage
 
 Basquin's relation gives the cycles to failure at σ_ar:
@@ -197,7 +204,7 @@ failure**, and so is a **peak stress at or above the ultimate strength**: the la
 stress of the history, stress factor · m · λ_max (or λ_min for a negative m), is checked against
 S_u wherever the material has one, whatever the correction and even for a load with no cycle at
 all (a constant load, max = min). A static failure has life 0 (the field draws it at half a cycle,
-log₁₀ 0.5) and damage at least 2, also when it happens in a half cycle of a history counted `once`.
+log₁₀ 0.5; any other life is drawn as it is, one below half a block of a history included) and damage at least 2, also when it happens in a half cycle of a history counted `once`.
 Its safety factor is at most 1 when the material has an endurance limit, and there is none without
 one. Where the peak reaches S_u, the node's entry also gives `strength_factor`, S_u divided by the
 peak, with or without an endurance limit. A static failure is counted in `results.fatigue` (`static_failures`) with a warning. A material without an ultimate
@@ -222,16 +229,17 @@ and failure is predicted at D = 1. What the life means depends on the loading:
   `life`), and `fatigue_log_life` is refused; use `fatigue_damage`, or `repeated` for a life.
 
 A node on the boundary of two materials with fatigue data takes the
-worse of them: a static failure before any fatigue life, then the larger damage. It is above the
-yield strength if it is above either material's.
+worse of them: a static failure before any fatigue life, then the larger damage. Its safety factor
+is the smaller of theirs and, where either fails statically, at most its strength factor. It is
+above the yield strength if it is above either material's.
 
 ## Output
 
 | Field | Meaning | Where it has no value |
 |---|---|---|
-| `fatigue_log_life` | log₁₀ of the life: cycles for a constant amplitude loading, blocks for a history counted `repeated` (not available for `once`); infinite below the endurance limit (in `results.contour` drawn in the top band and left out of the legend's range; in `results.path` the interpolated value is null and the reply's `infinite_life` is true there, with a matching CSV column, null in both outside the part; a point between a node of finite and one of infinite life has no life either, and `infinite_life` is true there only when the nodes of infinite life have at least half of the weight, so a null life with `infinite_life` false inside the part is such a boundary, or a node without fatigue data) | nodes of no element whose material has fatigue data |
+| `fatigue_log_life` | log₁₀ of the life: cycles for a constant amplitude loading, blocks for a history counted `repeated` (not available for `once`); infinite below the endurance limit (in `results.contour` drawn in the top band and left out of the legend's range, also when every node's life is infinite; in `results.path` the interpolated value is null and the reply's `infinite_life` is true there, with a matching CSV column, null in both outside the part; a point between a node of finite and one of infinite life has no life either, and `infinite_life` is true there only when the nodes of infinite life have at least half of the weight, so a null life with `infinite_life` false inside the part is such a boundary, or a node without fatigue data) | nodes of no element whose material has fatigue data |
 | `fatigue_damage` | the Miner damage of one cycle or block (0 below the endurance limit) | as above |
-| `fatigue_safety_factor` | the safety factor against the endurance limit | as above, and nodes of materials without an endurance limit (with none in use the field is refused) |
+| `fatigue_safety_factor` | the safety factor against the endurance limit (an infinite one is drawn as an infinite life is) | as above, and nodes of materials without an endurance limit (with none in use the field is refused) |
 
 The life is shown on a log scale because it spans orders of magnitude: a linear legend would put
 every node but the hot spot in one band. The numbers are pure (no unit). `solve.probe` adds a
@@ -247,6 +255,10 @@ failures, of those above the yield strength and of those read beyond a table, an
 Nothing is stored with the result: the fields are computed from the step's saved result and the
 saved assessment and data whenever they are shown, so they survive saving and opening a file
 without any change to its results part, and follow an edit of the loading or the data at once.
+A path plot of a fatigue field is marked stale when the assessment or the data it was sampled
+with changes (the result itself stays current). In the desktop app the contour menu and the path
+editor list the fatigue fields of an assessed step, and an animation of the step does not scale
+them: they assess the load as the assessment gives it, not the illustrative deformation swing.
 
 ## Verification
 
@@ -257,6 +269,10 @@ without any change to its results part, and follow an edit of the loading or the
 | Mean stress corrections, σa = 150, σm = 200, S_u = 800, S_y = 600, S_e = 300: σ_ar Goodman 200, Gerber 160, Soderberg 225; n Goodman 4/3, Soderberg 1.2, Gerber's (n σa, n σm) on its parabola | the formulas (Dowling ch. 9; Shigley), by hand | exact to 10⁻¹³ | 10⁻¹³ | `mean_stress_corrections_follow_their_formulas` |
 | SWT, σa = σm = 100 (σ_max = 200): σ_ar = √(200 · 100); σa = 150, σm = 200: √52 500 and n = S_e/√52 500; σ_max ≤ 0: no damage, n infinite; no strength needed; the same bar in Pa and GPa | the formula (Smith, Watson, Topper 1970), by hand | exact to 10⁻¹⁵ (σ_ar, n); 10⁻⁹ in log₁₀ N on the bar | 10⁻⁹ | `mean_stress_corrections_follow_their_formulas`, `a_uniform_bar_reproduces_the_basquin_curve_and_the_mean_stress_corrections`, `fatigue_data_and_replies_follow_the_display_units` |
 | The sign of a signed measure at pure shear: shear 200 with σ_xx = 0, ±10⁻¹³, ±5·10⁻¹⁴ reads tensile with the same damage (Goodman, SWT; both measures); σ_xx = −10⁻⁶ and −2 read compressive | the sign rule | damage within 10⁻⁹ | 10⁻⁹ | `the_sign_of_a_signed_measure_is_stable_at_pure_shear` |
+| Steady load (R = 1) at a mean of 400 (S_u = 800, S_y = 600): n Goodman and Gerber 2, Soderberg 1.5, none and SWT infinite, no damage, each the limit of a vanishing amplitude at the same mean; at 700 Soderberg is a static failure with or without the vanishing cycle; on the bar at R = 1, n = S_u/σm = 4 (Soderberg S_y/σm = 3) | the formulas at σa → 0, by hand | exact to 10⁻¹⁵; the limits within 10 σa/σm | 10⁻¹⁵ | `a_steady_load_is_read_as_a_cycle_of_no_amplitude`, `a_steady_load_is_assessed_at_its_mean` |
+| A block of three cycles of life 0.605 each (σ_f′ = 110, b = −0.5, σa = 100) lives 0.2017 blocks and is drawn at log₁₀ 0.2017, not at the half-cycle floor of a static failure | by hand | exact to 10⁻¹⁴ | 10⁻¹⁴ | `a_life_below_half_a_block_is_shown_as_it_is` |
+| A node shared by a material that fails statically (strength factor 0.9) and one with n = 2: n at most 0.9, in either order | the bound of a static failure | exact to 10⁻⁹ | 10⁻⁹ | `a_shared_node_keeps_the_static_bound_on_its_safety_factor` |
+| Display: a fatigue path plot goes stale with its assessment or data; an all-infinite field is drawn in the top band; the animation does not scale the fields; the desktop lists offer them | — | — | — | `a_fatigue_path_plot_goes_stale_when_its_assessment_or_data_change`, `an_infinite_fatigue_field_is_drawn_in_the_top_band`, `fatigue_fields_do_not_change_with_deformation_animation`, `the_field_list_offers_the_fatigue_fields_of_an_assessed_step` |
 | Static overload: a mean of 1000 against S_u = 800 with no cycle gives life 0 and n = 0.8; a peak of 1000 past S_u is a failure under every correction; just under S_u is not; the stress factor scales the mean (σ_ar = 200/0.75) | by hand | exact | 10⁻¹⁵ | `a_static_overload_and_a_peak_at_the_strength_are_failures`, `a_static_overload_is_reported_not_called_safe`, `the_stress_factor_scales_the_mean_too` |
 | A history counted once and repeated: [0, 1, −1, 0] gives N(200) blocks repeated; once gives damage ½/N(200) + 1/N(100) and no life | by hand | exact | 10⁻⁹ | `a_history_counted_once_has_damage_and_no_life` |
 | Editing an assessed step to a procedure that is not linear static is refused; every accepted command leaves a file that opens | — | refusal; round trip | — | `an_assessed_step_cannot_become_a_step_fatigue_cannot_read`, `an_assessment_round_trips_and_belongs_to_a_static_step` |
@@ -294,7 +310,9 @@ without any change to its results part, and follow an edit of the loading or the
 - **Cost and cancelling.** The fatigue fields are recomputed from the result on every contour,
   probe, path and summary call (nothing is cached), over all nodes and distinct cycles; the work
   is capped at 5·10⁸ node-cycle evaluations, and a cancel is honoured every 2048 nodes. A long
-  history on a large mesh is slow to redraw.
+  history on a large mesh is slow to redraw. The desktop path editor's field list checks which
+  fatigue fields the step has (a pass over the sections' elements, no stresses) each time it is
+  drawn.
 - **Signed measures near pure shear.** Where shear dominates, the sign of a signed measure is
   decided by the sign rule above, not by the physics: see [Stress measures](#stress-measures).
 - **Nodal stresses.** The stress at a node is the average over the elements around it, as the
@@ -306,9 +324,6 @@ without any change to its results part, and follow an edit of the loading or the
   scatter or survival probability: the curve's own basis (median, design curve) carries over.
 - **The data is the user's.** FieldCraft ships no fatigue constants; the results are as good as
   the curve, its endurance limit and the stress factor entered.
-- **Display.** The desktop app's contour menu lists the fatigue fields only through the command
-  (`results.contour`); a linear static animation scales them with the load as if they were
-  stresses.
 
 ## Implementation
 

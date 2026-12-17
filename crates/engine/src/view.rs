@@ -19,7 +19,7 @@ use fieldcraft_render::section::{Plane, clip_scene, mesh_caps, surface_caps};
 use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Orientation, Rgb, Scene, SceneLine, ScenePoint, SceneTri, SurfaceTri, Vec3};
 use serde_json::Value;
 
-use crate::results::{Kind, deformation_unit, displacements, field_values, range, shown_scale};
+use crate::results::{Kind, deformation_unit, displacements, field_values, shown_scale};
 use crate::{EngineError, Result, Session};
 
 /// The colours of a picture.
@@ -717,16 +717,14 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
                 *v = f64::NAN;
             }
         }
-        let (min, max) = if field == crate::results::Field::SafetyFactor {
-            crate::results::safety_factor_plot_range(nodes, &values)?
-        } else {
-            range(nodes, &values)?
-        };
+        let (min, max) = crate::results::plot_range(field, nodes, &values)?;
         Some((field, min, max, values))
     });
     if let Some((field, min, max, mut values)) = contour {
         let extrema = if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_extrema(nodes, &values).unwrap_or((min, max))
+        } else if field.is_fatigue() {
+            crate::results::fatigue_extrema(nodes, &values).unwrap_or((min, max))
         } else {
             (min, max)
         };

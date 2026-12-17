@@ -10,7 +10,8 @@
 //!
 //! At each node the reference stress is the step's nodal stress (averaged over the elements
 //! around the node, as the step stores it). A node on the boundary of two materials with fatigue
-//! data takes the worse of the two (larger damage, smaller safety factor); a node of no element
+//! data takes the worse of the two (larger damage, smaller safety factor, which a static failure
+//! in either bounds by its strength factor); a node of no element
 //! whose material has fatigue data has no value.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,6 +78,15 @@ pub fn linear_static(r: &StepResult) -> Result<&StaticResult> {
         ))),
         _ => Err(EngineError::Params(format!("step `{}` is not a linear static step: fatigue reads a linear static stress field", r.step()))),
     }
+}
+
+/// What the fatigue fields of `step` read besides its result, as text to compare: its assessment
+/// and the materials' fatigue data. Neither is a step input (an edit keeps the result current), so
+/// a plot of a fatigue field keeps this to tell when it no longer shows them
+/// ([`crate::path::Plot::current`]).
+pub fn inputs(model: &Model, step: &str) -> String {
+    let materials: BTreeMap<&str, Option<&Fatigue>> = model.materials().iter().map(|(name, m)| (name.as_str(), m.fatigue.as_ref())).collect();
+    serde_json::json!({"assessment": model.fatigue(step), "materials": materials}).to_string()
 }
 
 /// The load factor cycles of `loading`, combined.
@@ -193,7 +203,9 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
                     let strength = least(w.point.strength_factor, p.strength_factor);
                     let above_yield = w.above_yield || above_yield;
                     let mut keep = if worse(&p, &w.point) { node } else { w };
-                    keep.point.safety_factor = sf;
+                    // A static failure in either material bounds the node's safety factor, as it
+                    // does a single material's ([`method::Point::safety_factor`]).
+                    keep.point.safety_factor = sf.map(|f| strength.map_or(f, |n| f.min(n)));
                     keep.point.strength_factor = strength;
                     keep.above_yield = above_yield;
                     keep

@@ -1362,6 +1362,21 @@ pub fn safety_factor_plot_range(labels: &[u32], values: &[f64]) -> Option<((u32,
     }
 }
 
+/// The colour-scale bounds of a contour of `field`: [`range`], except for the fields that can be
+/// infinite at every node (the safety factor of an unloaded part, a fatigue life or safety factor
+/// below the endurance limit everywhere), which take [`safety_factor_plot_range`] so that they
+/// are still drawn.
+pub fn plot_range(field: Field, labels: &[u32], values: &[f64]) -> Option<((u32, f64), (u32, f64))> {
+    if field == Field::SafetyFactor || field.is_fatigue() { safety_factor_plot_range(labels, values) } else { range(labels, values) }
+}
+
+/// The extrema the legend of a fatigue field reports: its finite range, leaving out the infinite
+/// values (an infinite life or safety factor is drawn in the top band), and infinite only where
+/// every value is.
+pub fn fatigue_extrema(labels: &[u32], values: &[f64]) -> Option<((u32, f64), (u32, f64))> {
+    range(labels, values).or_else(|| safety_factor_extrema(labels, values))
+}
+
 /// Infinite factors occupy the over band. Replace infinity only in the geometry passed to
 /// the linear band interpolator, so its arithmetic stays finite.
 pub fn safety_factor_plot_values(values: &mut [f64], bands: &mut fieldcraft_render::contour::Bands) {

@@ -613,3 +613,136 @@ fn a_shared_node_keeps_the_worse_materials_failure_and_yield() {
         assert_eq!((&r["nodes"]["above_yield"], &r["min_life"]["material"]), (&json!(1), &json!(name)), "{r}");
     }
 }
+
+/// A steady load (R = 1) has no cycle to count, but its mean is still assessed as a cycle of no
+/// amplitude: the bar's 200 MPa mean gives Goodman's and Gerber's safety factor S_u/σ_m = 4, none
+/// without a correction or with SWT (infinite), and no damage; at 3.5 times the load (700 MPa,
+/// past S_y = 600 and below S_u = 800) Soderberg's mean is a static failure, safety factor
+/// S_y/σ_m.
+#[test]
+fn a_steady_load_is_assessed_at_its_mean() {
+    let mut s = Session::default();
+    bar(&mut s);
+    give_data(&mut s, Some(150.0));
+    for (correction, n) in
+        [("goodman", json!(4.0)), ("gerber", json!(4.0)), ("soderberg", json!(3.0)), ("none", json!("infinite")), ("swt", json!("infinite"))]
+    {
+        assess(&mut s, json!({"type": "stress_ratio", "ratio": 1}), correction);
+        let r = s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap();
+        assert_eq!((&r["distinct_cycles"], &r["nodes"]["infinite_life"], &r["nodes"]["static_failures"]), (&json!(0), &json!(44), &json!(0)), "{r}");
+        let got = &r["min_safety_factor"]["value"];
+        match n.as_f64() {
+            Some(n) => assert!(close(got.as_f64().unwrap(), n, 1e-9), "{correction}: {r}"),
+            None => assert_eq!(got, &n, "{correction}: {r}"),
+        }
+        assert!(values(&s, Field::FatigueDamage).iter().all(|d| *d == 0.0), "{correction}");
+    }
+    assess(&mut s, json!({"type": "stress_ratio", "ratio": 1, "scale": 3.5}), "soderberg");
+    let r = s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap();
+    assert_eq!(r["nodes"]["static_failures"], 44, "{r}");
+    assert!(close(r["min_safety_factor"]["value"].as_f64().unwrap(), 600.0 / 700.0, 1e-9), "{r}");
+    assert_eq!(r["min_life"]["life"], 0.0, "{r}");
+    // A history of one repeated factor is the same steady load.
+    assess(&mut s, json!({"type": "history", "factors": [3.5, 3.5, 3.5]}), "soderberg");
+    assert_eq!(s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap()["nodes"]["static_failures"], 44);
+    // Goodman at the same mean is no failure: 800/700.
+    assess(&mut s, json!({"type": "stress_ratio", "ratio": 1, "scale": 3.5}), "goodman");
+    let r = s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap();
+    assert_eq!(r["nodes"]["static_failures"], 0, "{r}");
+    assert!(close(r["min_safety_factor"]["value"].as_f64().unwrap(), 800.0 / 700.0, 1e-9), "{r}");
+}
+
+/// A node shared by a material that fails statically without an endurance limit (S_u = 180
+/// against 200 MPa: strength factor 0.9) and one with an endurance limit far above the stress
+/// (S_e = 400 against σ_a = 200: safety factor 2) has a safety factor of at most its strength
+/// factor, 0.9, whichever material is read first.
+#[test]
+fn a_shared_node_keeps_the_static_bound_on_its_safety_factor() {
+    let curve = json!({"type": "basquin", "coefficient": 2000, "exponent": -0.5});
+    let (fails, endures) = (json!({"curve": curve, "ultimate_strength": 180}), json!({"curve": curve, "endurance_limit": 400}));
+    for (first, second) in [(&fails, &endures), (&endures, &fails)] {
+        let mut s = Session::default();
+        bar(&mut s);
+        s.run_script(&json!([
+            {"command": "model.set.create", "params": {"name": "near", "elements": [1, 2, 3, 4, 5]}},
+            {"command": "model.set.create", "params": {"name": "half", "elements": [6, 7, 8, 9, 10]}},
+            {"command": "model.section.edit", "params": {"name": "bar", "set": "near", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.material.create", "params": {"name": "Z", "elastic": {"type": "isotropic", "young": 200000, "poisson": 0}, "density": 7.85e-9}},
+            {"command": "model.section.create", "params": {"name": "second", "set": "half", "material": "Z", "kind": {"type": "solid"}}},
+            {"command": "model.set.create", "params": {"name": "shared", "nodes": [6]}},
+            {"command": "solve.static", "params": {"step": "Pull"}},
+            {"command": "model.material.fatigue", "params": {"name": "Steel", "fatigue": first}},
+            {"command": "model.material.fatigue", "params": {"name": "Z", "fatigue": second}},
+        ]))
+        .unwrap();
+        assess(&mut s, json!({"type": "stress_ratio", "ratio": -1}), "none");
+        let r = s.execute("results.fatigue", &json!({"step": "Pull", "set": "shared"})).unwrap();
+        assert_eq!(r["nodes"]["static_failures"], 1, "{r}");
+        assert!(close(r["min_safety_factor"]["value"].as_f64().unwrap(), 0.9, 1e-9), "{r}");
+        assert!(close(r["min_life"]["safety_factor"].as_f64().unwrap(), 0.9, 1e-9), "{r}");
+        assert!(close(r["min_life"]["strength_factor"].as_f64().unwrap(), 0.9, 1e-9), "{r}");
+        // Away from the shared node each material keeps its own: 2 in the one with the limit.
+        let all = s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap();
+        let sf = values(&s, Field::FatigueSafetyFactor);
+        assert!(sf.iter().any(|v| close(*v, 2.0, 1e-9)) && sf.iter().all(|v| v.is_nan() || *v <= 2.0 + 1e-9), "{all}");
+    }
+}
+
+/// A path plot of a fatigue field goes stale when the assessment or the fatigue data it shows
+/// changes, though the result stays current; a plot of a stress does not.
+#[test]
+fn a_fatigue_path_plot_goes_stale_when_its_assessment_or_data_change() {
+    let mut s = Session::default();
+    bar(&mut s);
+    give_data(&mut s, None);
+    assess(&mut s, json!({"type": "stress_ratio", "ratio": -1}), "none");
+    let path = |field: &str| json!({"step": "Pull", "field": field, "points": [[0.5, 0.5, 0.5], [9.5, 0.5, 0.5]], "samples": 5});
+    let current = |s: &Session| s.path_plot.as_ref().unwrap().current(s);
+    s.execute("results.path", &path("fatigue_log_life")).unwrap();
+    assert!(current(&s));
+    assess(&mut s, json!({"type": "stress_ratio", "ratio": -1, "scale": 0.5}), "none");
+    assert!(s.result("Pull").is_some(), "the result stays current");
+    assert!(!current(&s), "a new assessment makes the fatigue plot stale");
+    s.execute("results.path", &path("fatigue_damage")).unwrap();
+    assert!(current(&s));
+    give_data(&mut s, Some(50.0));
+    assert!(!current(&s), "new fatigue data makes it stale");
+    // Undo puts the definitions back, and the plot shows them again.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(current(&s));
+    // A stress plot does not read the fatigue definitions.
+    s.execute("results.path", &path("stress_xx")).unwrap();
+    assess(&mut s, json!({"type": "stress_ratio", "ratio": 0}), "goodman");
+    assert!(current(&s));
+}
+
+/// A contour of a fatigue field that is infinite at every node is still drawn (in the top band),
+/// in the headless picture as in the manual; its legend has no finite range. Below the endurance
+/// limit everywhere (σ_a = 200 against S_e = 500) the life is infinite; under a steady compressive
+/// load the safety factor is too.
+#[test]
+fn an_infinite_fatigue_field_is_drawn_in_the_top_band() {
+    use crate::view::Palette;
+    let mut s = Session::default();
+    bar(&mut s);
+    give_data(&mut s, Some(500.0));
+    let p = Palette::LIGHT;
+    for (loading, field) in [
+        (json!({"type": "stress_ratio", "ratio": -1}), "fatigue_log_life"),
+        (json!({"type": "constant_amplitude", "max": -1, "min": -1}), "fatigue_safety_factor"),
+        (json!({"type": "constant_amplitude", "max": -1, "min": -1}), "fatigue_log_life"),
+    ] {
+        assess(&mut s, loading.clone(), "goodman");
+        let f = Field::parse(field).unwrap();
+        assert!(values(&s, f).iter().all(|v| *v == f64::INFINITY), "{loading} {field}");
+        let reply = s.execute("results.contour", &json!({"step": "Pull", "field": field, "bands": 6})).unwrap();
+        assert_eq!(reply["contour"]["range"], Value::Null, "no finite range: {reply}");
+        let (base, _) = crate::view::display(&s);
+        let (scene, _, shown) = crate::view::scene(&s, &p);
+        let (id, min, max) = shown.contour.clone().unwrap_or_else(|| panic!("{loading} {field}: no contour drawn"));
+        assert_eq!((id.as_str(), min.1, max.1), (field, f64::INFINITY, f64::INFINITY));
+        let top = fieldcraft_render::contour::band_color(&p.contour, 5, 6);
+        assert!(scene.tris.iter().filter(|t| t.color == top).count() >= base.tris.len(), "{loading} {field}: every face in the top band");
+        assert!(!scene.tris.iter().any(|t| t.color == p.no_result), "{loading} {field}");
+    }
+}
