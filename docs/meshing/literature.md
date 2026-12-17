@@ -494,6 +494,10 @@ Delaunay methods with Voronoi/ODT improvement, then (2) all-hex and hex-dominant
 - **Limitations.** It does **not preserve sharp features**, so it is wrong for CAD.
 - **Code.** `crawforddoran/quartet` is ISC: READ OK. Do not read `alecjacobson/isostuffer` (LGPL-3).
 
+**A3.9 Free-form faces: exact projection by point inversion (implemented in `fieldcraft-geometry::exact`, `fieldcraft-mesh::tet::geometry`).** **Verdict: implemented (#1346).**
+- **Citation.** L. Piegl and W. Tiller, *The NURBS Book*, 2nd ed., Springer, 1997, §6.1 (point inversion and projection: Newton's iteration on the surface's parameters, started from the nearest of a coarse grid of surface points).
+- **Use.** A face with no closed-form surface (a spline: a STEP `SURFACE_OF_LINEAR_EXTRUSION` of an `ELLIPSE` arrives as one) kept its boundary nodes on the tessellation, a fixed chord inside the surface that refining did not remove. The tet mesher's final snap and tet10's mid-edge nodes now go onto the face's exact surface through SolidCraft's closest-point query (`solidcraft_kernel::query::FaceSurface::closest_point`), started from the nearest of a 12 × 12 grid of the face's surface points; a feature curve with such a face on one side goes where the two exact surfaces meet (alternating projections, as for closed-form faces). An answer is kept only when it lies near the face's tessellation (the query is not held to the face's trims and may not converge); the rest keep the tessellation's point and are counted (`exact_fallbacks` in the mesh report).
+
 ---
 
 ### A4. Voronoi-based: CVT, restricted Voronoi diagrams, Lp-CVT
