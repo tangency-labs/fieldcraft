@@ -5,8 +5,11 @@
 //! feature curve) by projection. [`BoundaryGeometry`] answers the projection. Two sources:
 //! - [`AnalyticSurface`]: the exact surface of a face when the geometry kernel knows it (plane,
 //!   cylinder, cone, sphere, torus), with closed-form closest points;
-//! - [`Tessellation`]: the boundary surface's own triangles of that face, the fallback for
-//!   free-form faces (the projection is then accurate to the tessellation's chordal tolerance).
+//! - [`ExactFaceSurfaces`]: the geometry kernel's closest point on any other face's exact
+//!   surface (splines), when the caller gives one;
+//! - [`Tessellation`]: the boundary surface's own triangles of that face, the fallback where
+//!   neither answers (the projection is then accurate to the tessellation's chordal tolerance),
+//!   counted when an exact surface was there but gave no point near the face.
 //!
 //! A point on a feature curve between faces `A` and `B` is projected onto the curve's polyline
 //! in the tessellation, then refined by alternating projections onto `A` and `B` when both are
@@ -505,6 +508,29 @@ pub fn closest_on_segment(p: P, a: P, b: P) -> P {
     measure::lerp(a, b, t)
 }
 
+/// The exact surfaces of faces with no closed form ([`AnalyticSurface`]), from the geometry
+/// kernel: free-form faces, by the tessellation's face tags.
+pub trait ExactFaceSurfaces: Send + Sync {
+    /// Whether face `face` has an exact surface here.
+    fn has(&self, face: u32) -> bool;
+    /// The point of face `face`'s exact surface nearest `p`, not held to the face's trims;
+    /// `None` where there is none (no surface, no convergence).
+    fn closest(&self, face: u32, p: P) -> Option<P>;
+}
+
+/// A [`Tessellation`]'s free-form exact surfaces, and how many answers it could not use.
+#[derive(Clone, Default)]
+struct Freeform {
+    surfaces: Option<std::sync::Arc<dyn ExactFaceSurfaces>>,
+    fallbacks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl std::fmt::Debug for Freeform {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Freeform").field("surfaces", &self.surfaces.is_some()).field("fallbacks", &self.fallbacks).finish()
+    }
+}
+
 /// The boundary surface as projection target, optionally with exact surfaces per face.
 #[derive(Debug, Clone)]
 pub struct Tessellation {
@@ -526,6 +552,8 @@ pub struct Tessellation {
     /// when no face is merged.
     tri_piece: Vec<u32>,
     piece_analytic: Vec<Option<AnalyticSurface>>,
+    /// The exact surfaces of faces with no closed form ([`Tessellation::with_exact_faces`]).
+    freeform: Freeform,
 }
 
 /// The B-rep faces of merged faces: per triangle of the surface a [`Tessellation`] is built on
@@ -612,6 +640,36 @@ impl Tessellation {
             analytic,
             tri_piece: Vec::new(),
             piece_analytic: Vec::new(),
+            freeform: Freeform::default(),
+        }
+    }
+
+    /// The same target with the exact surfaces of its free-form faces: a point of such a face
+    /// goes onto its surface (when the answer lies near the face's triangles) instead of onto
+    /// its triangles.
+    pub fn with_exact_faces(mut self, surfaces: Option<std::sync::Arc<dyn ExactFaceSurfaces>>) -> Tessellation {
+        self.freeform.surfaces = surfaces;
+        self
+    }
+
+    /// How many projections onto a free-form face's exact surface found no point near the face
+    /// and kept the tessellation's (a search that did not converge, or reached another part of
+    /// the surface): each such point is off the exact surface by up to the chordal tolerance.
+    pub fn exact_fallbacks(&self) -> usize {
+        self.freeform.fallbacks.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The point of free-form face `face`'s exact surface nearest `p`, kept when it lies within
+    /// `tol` of `near` (the face's tessellation point); a miss is counted. `None` without an
+    /// exact surface for the face, or on a miss.
+    fn freeform_point(&self, face: u32, p: P, near: P, tol: f64) -> Option<P> {
+        let s = self.freeform.surfaces.as_ref().filter(|s| s.has(face))?;
+        match s.closest(face, p) {
+            Some(q) if measure::dist(q, near) <= tol => Some(q),
+            _ => {
+                self.freeform.fallbacks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                None
+            }
         }
     }
 
@@ -708,6 +766,14 @@ impl Tessellation {
     }
 }
 
+/// How far an exact surface's point may lie from the tessellation's point `near` (projecting
+/// `p`; `len` the local triangle or segment size) and still be on the same part of the face:
+/// the tessellation deviates from its surface by far less than half its elements' size, so a
+/// point further away is on another part of the surface (the far side of a cylinder).
+fn on_same_part(len: f64, p: P, near: P) -> f64 {
+    (0.5 * len).max(2.0 * measure::dist(p, near))
+}
+
 /// How far off a face's triangles, in triangle sizes, a point of its surface may lie and still
 /// be on the face, beyond the triangles' own gap to the surface (rounding only).
 const PLANE_SLACK: f64 = 1e-6; // unit-factors: relative to the triangles' size
@@ -729,7 +795,7 @@ impl Tessellation {
         };
         let (near, nearest) = self.nearest_triangle(face, p)?;
         let accept = |t: u32| self.tri_face.get(t as usize) == Some(&face) && self.same_piece(face, nearest, t);
-        let Some(surface) = self.exact(face, nearest) else { return Some(near) };
+        let Some(surface) = self.exact(face, nearest) else { return Some(self.trimmed_freeform(face, p, near, nearest)) };
         let Some(q) = surface.project(p) else { return Some(near) };
         // The nearest triangle to the surface's point, with its slack: the largest gap between
         // the triangle and the surface (at its edges' midpoints and centre: a chord's deepest
@@ -764,27 +830,59 @@ impl Tessellation {
     }
 }
 
+impl Tessellation {
+    /// [`Tessellation::project_trimmed`] on a free-form face: the exact surface's point
+    /// (`near` the face's tessellation point, `nearest` its triangle) when it lies on the trimmed
+    /// face, by the closed-form rule: no further from the face's nearest triangle than twice
+    /// that triangle's own deepest gap to the surface (at its edges' midpoints and centre), and a
+    /// millionth of its size for rounding. Else, and without an exact surface, `near`; a point
+    /// refused is counted.
+    fn trimmed_freeform(&self, face: u32, p: P, near: P, nearest: u32) -> P {
+        let corners = |t: u32| {
+            let tri = self.triangles.get(t as usize).copied().unwrap_or([0; 3]);
+            (self.pt(tri[0]), self.pt(tri[1]), self.pt(tri[2]))
+        };
+        let size = |t: u32| {
+            let (a, b, c) = corners(t);
+            measure::dist(a, b).max(measure::dist(b, c)).max(measure::dist(c, a))
+        };
+        let Some(q) = self.freeform_point(face, p, near, on_same_part(size(nearest), p, near)) else { return near };
+        let Some(s) = self.freeform.surfaces.as_ref() else { return near };
+        let Some((o, t)) = self.nearest_triangle(face, q) else { return near };
+        let (a, b, c) = corners(t);
+        let mid = |u: P, v: P| scale(add(u, v), 0.5);
+        let gap = |x: P| s.closest(face, x).map_or(0.0, |y| measure::dist(x, y));
+        let deepest = [mid(a, b), mid(b, c), mid(c, a), scale(add(add(a, b), c), 1.0 / 3.0)].into_iter().map(gap).fold(0.0, f64::max);
+        if measure::dist(o, q) <= 2.0 * deepest + PLANE_SLACK * size(t) {
+            q
+        } else {
+            self.freeform.fallbacks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            near
+        }
+    }
+}
+
 impl BoundaryGeometry for Tessellation {
     fn project_face(&self, face: u32, p: P) -> Option<P> {
         let (near, scale_len, t) = self.on_tessellation(face, p)?;
+        // The exact surface's closest point, kept when it is near the tessellation's
+        // ([`on_same_part`]); a free-form face's from the kernel, by the same rule.
+        let tol = on_same_part(scale_len, p, near);
         match self.exact(face, t) {
-            // The exact surface's closest point, kept when it is near the tessellation's: the
-            // tessellation deviates from its surface by far less than half its triangles' size,
-            // so a point further away is a projection onto another part of the surface (the far
-            // side of a cylinder) and the tessellation's point is used.
             Some(s) => {
                 let q = s.project(p)?;
-                let tol = (0.5 * scale_len).max(2.0 * measure::dist(p, near));
                 Some(if measure::dist(q, near) <= tol { q } else { near })
             }
-            None => Some(near),
+            None => Some(self.freeform_point(face, p, near, tol).unwrap_or(near)),
         }
     }
 
     fn project_curve(&self, faces: [u32; 2], p: P) -> Option<P> {
         let (near, seg_len) = self.on_polyline(faces, p)?;
-        let (Some(a), Some(b)) = (self.analytic(faces[0]), self.analytic(faces[1])) else { return Some(near) };
-        let tol = (0.5 * seg_len).max(2.0 * measure::dist(p, near));
+        let tol = on_same_part(seg_len, p, near);
+        let (Some(a), Some(b)) = (self.analytic(faces[0]), self.analytic(faces[1])) else {
+            return Some(self.freeform_curve(faces, p, near, tol).unwrap_or(near));
+        };
         // The exact point is found from `p` itself, so a point already on the curve stays where
         // it is (starting from the polyline instead slides it along the curve towards the
         // polyline's vertices a little on every call, #674); from the polyline's point when that
@@ -808,19 +906,88 @@ impl BoundaryGeometry for Tessellation {
     }
 }
 
+impl Tessellation {
+    /// The point of the feature curve between faces `faces` near `p` (`near` its polyline's
+    /// point), where one face or both have only a free-form exact surface: the two faces' exact
+    /// surfaces meet there, found by alternating projections when they cross transversally (their
+    /// normals, the tessellation's for a free-form face, at least 10° apart). Where they meet
+    /// tangentially (a face split along a cut, a smooth join) the curve lies on both, and the
+    /// point goes onto the first one's exact surface. The answer is kept within `tol` of `near`;
+    /// a miss is counted. `None` then, and where a face has no exact surface (counted with the
+    /// faces left on their tessellation).
+    fn freeform_curve(&self, faces: [u32; 2], p: P, near: P, tol: f64) -> Option<P> {
+        let s = self.freeform.surfaces.as_ref()?;
+        let onto = |f: u32| -> Option<Box<dyn Fn(P) -> Option<P> + '_>> {
+            match self.analytic(f) {
+                Some(a) => Some(Box::new(move |x| a.project(x))),
+                None if s.has(f) => Some(Box::new(move |x| s.closest(f, x))),
+                None => None,
+            }
+        };
+        let (pa, pb) = (onto(faces[0])?, onto(faces[1])?);
+        let normal = |f: u32| self.analytic(f).and_then(|a| a.normal_at(near)).or_else(|| self.face_normal(f, near));
+        let one_surface = faces[0] == faces[1] || norm(cross(normal(faces[0])?, normal(faces[1])?)) < TRANSVERSAL_SIN;
+        // From `p`, then from the polyline's point when that answer strays; a search that does
+        // not converge is not repeated (each step is a kernel search).
+        let near_enough = |q: P| measure::dist(q, near) <= tol;
+        let attempt = |from: P| if one_surface { pa(from) } else { meet(&*pa, &*pb, from, true) };
+        let found = match attempt(p) {
+            Some(q) if near_enough(q) => Some(q),
+            Some(_) => attempt(near).filter(|q| near_enough(*q)),
+            None => None,
+        };
+        if found.is_none() {
+            self.freeform.fallbacks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        found
+    }
+}
+
 /// The point where the transversal surfaces `a` and `b` meet near `p`, by alternating
 /// projections; `None` unless both agree there.
 fn intersection(a: &AnalyticSurface, b: &AnalyticSurface, p: P) -> Option<P> {
+    meet(&|x| a.project(x), &|x| b.project(x), p, false)
+}
+
+/// Most alternating projections of [`meet`].
+const MEET_STEPS: usize = 40;
+
+/// The point where two transversal surfaces, given by their closest-point maps `a` and `b`,
+/// meet near `p`, by alternating projections (von Neumann); `None` unless both agree there.
+///
+/// With `give_up` (a free-form face's curve, where every step is a kernel search) the search
+/// also stops once it cannot finish: alternating projections converge linearly (Kayalar and
+/// Weinert, Math. Control Signals Systems 1, 1988), so a step `s` shrinking by the ratio `r` of
+/// the last two reaches about `s·rⁿ` after the `n` steps left, and the search ends when that is
+/// still above the stop (or the steps stop shrinking). Faces meeting at 10°, the
+/// [`TRANSVERSAL_SIN`] limit, shrink a step by cos² 10° ≈ 0.97 each time and can take a few
+/// hundred steps; those that cannot finish within [`MEET_STEPS`] are counted, not hidden.
+fn meet(a: &dyn Fn(P) -> Option<P>, b: &dyn Fn(P) -> Option<P>, p: P, give_up: bool) -> Option<P> {
     let mut q = p;
-    for _ in 0..40 {
-        let qb = b.project(a.project(q)?)?;
+    let mut last = f64::INFINITY;
+    for k in 0..MEET_STEPS {
+        let qb = b(a(q)?)?;
         let step = measure::dist(qb, q);
         q = qb;
-        if step <= 1e-13 * (1.0 + norm(q)) {
+        let stop = 1e-13 * (1.0 + norm(q));
+        if step <= stop {
             break;
         }
+        if give_up && last.is_finite() {
+            let ratio = step / last;
+            if !(ratio < 1.0) {
+                return None;
+            }
+            // The step after the steps left, at this ratio (by repeated products: no `powi`,
+            // whose rounding may differ between platforms).
+            let reach = (k + 1..MEET_STEPS).fold(step, |s, _| s * ratio);
+            if reach > stop {
+                return None;
+            }
+        }
+        last = step;
     }
-    let gap = measure::dist(a.project(q)?, q);
+    let gap = measure::dist(a(q)?, q);
     (gap <= ROUND_OFF * (1.0 + norm(q))).then_some(q)
 }
 
@@ -834,7 +1001,7 @@ impl Tessellation {
         let target = add(p, d);
         let (near, scale_len, t) = self.on_tessellation(face, target)?;
         if let Some(q) = self.exact(face, t).and_then(|s| s.slide(p, d)) {
-            let tol = (0.5 * scale_len).max(2.0 * measure::dist(target, near));
+            let tol = on_same_part(scale_len, target, near);
             if measure::dist(q, near) <= tol {
                 return Some(q);
             }
@@ -1135,6 +1302,55 @@ mod tests {
             let (s, c) = sin_cos(x);
             assert!((s - f64::sin(x)).abs() < 1e-15 && (c - f64::cos(x)).abs() < 1e-15, "{x}");
         }
+    }
+
+    /// A free-form face's exact surface: a sphere of radius 2 about the origin, standing in for
+    /// the kernel's answer, or an answer far off the face.
+    struct Ball {
+        far: bool,
+    }
+
+    impl ExactFaceSurfaces for Ball {
+        fn has(&self, face: u32) -> bool {
+            face == 0
+        }
+
+        fn closest(&self, _face: u32, p: P) -> Option<P> {
+            if self.far { Some([0.0, 0.0, -2.0]) } else { unit(p).map(|u| scale(u, 2.0)) }
+        }
+    }
+
+    /// A free-form face's points go onto its exact surface when the answer lies near the face's
+    /// triangles; an answer far from them (another part of the surface, beyond the trims) is
+    /// refused, the tessellation's point kept, and the miss counted (#1346 review). A face with
+    /// no exact surface keeps to its triangles uncounted.
+    #[test]
+    fn free_form_faces_project_onto_their_exact_surface() {
+        // One flat triangle near the top of the ball (face 0), one beside it (face 1).
+        let points = vec![[-0.5, -0.5, 1.9], [0.5, -0.5, 1.9], [0.0, 0.6, 1.9], [0.5, 0.6, 1.9]];
+        let triangles = vec![[0, 1, 2], [1, 3, 2]];
+        let target = |far: bool| {
+            Tessellation::of_faces(points.clone(), triangles.clone(), vec![0, 1], Vec::new())
+                .with_exact_faces(Some(std::sync::Arc::new(Ball { far })))
+        };
+        let near = target(false);
+        let q = near.project_face(0, [0.0, 0.0, 1.95]).unwrap();
+        assert!(measure::dist(q, [0.0, 0.0, 2.0]) < 1e-12, "{q:?}");
+        assert_eq!(near.exact_fallbacks(), 0);
+        let on_flat = near.project_face(1, [0.4, 0.4, 1.95]).unwrap();
+        assert!((on_flat[2] - 1.9).abs() < 1e-12 && near.exact_fallbacks() == 0, "{on_flat:?}");
+        let far = target(true);
+        let q = far.project_face(0, [0.0, 0.0, 1.95]).unwrap();
+        assert!((q[2] - 1.9).abs() < 1e-12, "the tessellation's point: {q:?}");
+        assert_eq!(far.exact_fallbacks(), 1);
+        let q = far.project_trimmed(0, [0.0, 0.0, 1.95]).unwrap();
+        assert!((q[2] - 1.9).abs() < 1e-12 && far.exact_fallbacks() == 2, "{q:?}");
+        // Beyond the face's trims (past its triangles' edge) the exact surface's point is not on
+        // the trimmed face: `project_trimmed` keeps the triangles' point and counts it.
+        let q = near.project_trimmed(0, [1.0, 0.0, 1.9]).unwrap();
+        assert!((q[2] - 1.9).abs() < 1e-12 && near.exact_fallbacks() == 1, "{q:?}");
+        let inside = near.project_trimmed(0, [0.0, 0.0, 1.95]).unwrap();
+        assert!(measure::dist(inside, [0.0, 0.0, 2.0]) < 1e-12 && near.exact_fallbacks() == 1, "{inside:?}");
     }
 
     #[test]

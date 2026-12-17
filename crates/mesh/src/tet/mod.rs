@@ -243,6 +243,14 @@ pub struct QualityReport {
     pub unsnapped: usize,
     /// The largest distance of an unsnapped vertex from its face or curve.
     pub snap_gap: f64,
+    /// Projections onto a free-form face's exact surface or curve ([`geometry::ExactFaceSurfaces`])
+    /// that found no point near the face and kept the tessellation's, over the whole run (a
+    /// point projected again counts again; zero without exact surfaces).
+    pub exact_fallbacks: usize,
+    /// The boundary's faces with neither a closed-form nor an exact free-form surface: all their
+    /// nodes stay on the tessellation, within its chordal tolerance of the true surface (a
+    /// spline face the kernel could not answer, a merged face, a face of a mesh body).
+    pub exact_faces_missing: usize,
     pub improve: ImproveStats,
     /// The global size used.
     pub size: f64,
@@ -674,7 +682,21 @@ use fieldcraft_model::progress;
 /// Run the quality pipeline on a constrained Delaunay tetrahedralization of `surface` (see the
 /// module docs). `analytic[face]` is the exact surface of a B-rep face when known.
 pub fn quality_mesh(surface: &BoundarySurface, cdt: &TetMesh, analytic: Vec<Option<AnalyticSurface>>, o: &QualityOptions) -> Result<QualityMesh> {
-    quality_mesh_with_sources(surface, cdt, analytic, o).map(|(mesh, _)| mesh)
+    quality_mesh_with_sources(surface, cdt, analytic, None, o).map(|(mesh, _)| mesh)
+}
+
+/// [`quality_mesh`], with the exact surfaces of the faces that have no closed form
+/// (`freeform`, the geometry kernel's): the finished mesh's face vertices and tet10's mid-edge
+/// nodes go onto those surfaces too, instead of staying on the tessellation
+/// ([`QualityReport::exact_fallbacks`] counts the projections that could not).
+pub fn quality_mesh_exact(
+    surface: &BoundarySurface,
+    cdt: &TetMesh,
+    analytic: Vec<Option<AnalyticSurface>>,
+    freeform: Option<std::sync::Arc<dyn geometry::ExactFaceSurfaces>>,
+    o: &QualityOptions,
+) -> Result<QualityMesh> {
+    quality_mesh_with_sources(surface, cdt, analytic, freeform, o).map(|(mesh, _)| mesh)
 }
 
 /// Keep the pre-compaction vertex IDs so a regional mesh can identify its shared CDT vertices.
@@ -683,6 +705,7 @@ fn quality_mesh_with_sources(
     surface: &BoundarySurface,
     cdt: &TetMesh,
     analytic: Vec<Option<AnalyticSurface>>,
+    freeform: Option<std::sync::Arc<dyn geometry::ExactFaceSurfaces>>,
     o: &QualityOptions,
 ) -> Result<(QualityMesh, Vec<u32>)> {
     let mut report = QualityReport { input: tet_quality_stats(&cdt.points, &cdt.tets)?, ..QualityReport::default() };
@@ -693,7 +716,10 @@ fn quality_mesh_with_sources(
     };
     report.size = global;
     let (mut cx, curve_faces) = complex_from_cdt(surface, cdt, &analytic, o)?;
-    let geometry = Tessellation::new(surface, analytic);
+    let tags: std::collections::BTreeSet<u32> = surface.tri_face().iter().copied().collect();
+    report.exact_faces_missing =
+        tags.into_iter().filter(|&f| analytic.get(f as usize).is_none_or(Option::is_none) && !freeform.as_ref().is_some_and(|s| s.has(f))).count();
+    let geometry = Tessellation::new(surface, analytic).with_exact_faces(freeform);
     let size = size_field(surface, &geometry, global, o);
     let plain = Tessellation::new(surface, Vec::new());
     let refining = refinement_geometry(&plain, &geometry);
@@ -762,6 +788,7 @@ fn quality_mesh_with_sources(
     let gate = linear_gate(&c.points, &c.tets, &boundary, report.boundary_volume)?;
     report.volume = gate.volume;
     gate.into_result()?;
+    report.exact_fallbacks = geometry.exact_fallbacks();
     let mesh = match o.order {
         Order::Linear => {
             QualityMesh { elements: c.tets.iter().map(|t| t.to_vec()).collect(), points: c.points, kind: ElementKind::Tet4, boundary, report }
@@ -770,6 +797,8 @@ fn quality_mesh_with_sources(
             let curve_of: IdMap<(u32, u32), u32> = c.curves.iter().map(|&(e, k)| (sorted2(e.0, e.1), k)).collect();
             let q = quadratic::tet10(&c.points, &c.tets, &boundary, &curve_of, &curve_faces, &geometry)?;
             report.straightened = q.straightened;
+            // The mid-edge nodes' misses too.
+            report.exact_fallbacks = geometry.exact_fallbacks();
             QualityMesh { points: q.points, elements: q.elements, kind: ElementKind::Tet10, boundary, report }
         }
     };
