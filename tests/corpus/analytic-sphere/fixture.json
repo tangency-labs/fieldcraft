@@ -3,24 +3,7 @@
   "platforms": {
     "linux-x86_64": {
       "stages": {},
-      "values": {
-        "quality.max_dihedral_deg": {
-          "band": 1.3566436063378057e-7,
-          "value": 135.66336063378057
-        },
-        "quality.min_dihedral_deg": {
-          "band": 3.789736635150438e-8,
-          "value": 37.896366351504376
-        },
-        "quality.min_radius_ratio": {
-          "band": 3.627156520917349e-10,
-          "value": 0.3617156520917349
-        },
-        "quality.tets": {
-          "band": 0,
-          "value": 15971
-        }
-      }
+      "values": {}
     },
     "macos-aarch64": {
       "stages": {},
@@ -110,16 +93,16 @@
       "value": 33084.96290939959
     },
     "quality.max_dihedral_deg": {
-      "band": 1.409140841245156e-7,
-      "value": 140.9130841245156
+      "band": 1.3566436063378057e-7,
+      "value": 135.66336063378057
     },
     "quality.min_dihedral_deg": {
-      "band": 3.377330660047938e-8,
-      "value": 33.772306600479375
+      "band": 3.789736635150438e-8,
+      "value": 37.896366351504376
     },
     "quality.min_radius_ratio": {
-      "band": 3.24697666235003e-10,
-      "value": 0.323697666235003
+      "band": 3.627156520917349e-10,
+      "value": 0.3617156520917349
     },
     "quality.slivers": {
       "band": 0,
@@ -131,7 +114,7 @@
     },
     "quality.tets": {
       "band": 0,
-      "value": 14491
+      "value": 15971
     },
     "surface.enclosed_mm3": {
       "band": 0.00003340006561340591,
