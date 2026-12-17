@@ -335,6 +335,39 @@ pub const SECTION_COMPUTE: CommandSpec = CommandSpec {
     run: section_compute,
 };
 
+pub const BEAM_ORIENTATION: CommandSpec = CommandSpec {
+    id: "model.beam.orientation",
+    label: "Beam Orientation",
+    params: r#"{"element": 1, "orientation": [x, y, z]} — sets a per-element orientation vector for a beam2 or beam3 element, overriding its section's orientation in the solver, Nastran and LS-DYNA (refused by Abaqus and nonlinear static steps); one undo step"#,
+    form: Some(super::forms::BEAM_ORIENTATION),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Mesh],
+    run: beam_orientation,
+};
+
+pub const BEAM_ORIENTATION_CLEAR: CommandSpec = CommandSpec {
+    id: "model.beam.orientation.clear",
+    label: "Clear Beam Orientation",
+    params: r#"{"element": 1} — removes a per-element beam orientation override so the element uses its section's orientation; one undo step"#,
+    form: Some(super::forms::BEAM_ORIENTATION_CLEAR),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Mesh],
+    run: beam_orientation_clear,
+};
+
+fn beam_orientation(s: &mut Session, p: &Value) -> Result<Value> {
+    let elem = super::label(p, "element")?;
+    let orientation = super::xyz(p, "orientation")?;
+    s.model.set_beam_orientation(elem, orientation)?;
+    Ok(json!({"element": elem, "orientation": orientation}))
+}
+
+fn beam_orientation_clear(s: &mut Session, p: &Value) -> Result<Value> {
+    let elem = super::label(p, "element")?;
+    let cleared = s.model.clear_beam_orientation(elem);
+    Ok(json!({"element": elem, "cleared": cleared}))
+}
+
 /// A section outline's `[y, z]` points (a last point that repeats the first dropped); the
 /// solver refuses loops of fewer than three points by name.
 fn section_loop(v: &Value, what: &str) -> Result<Vec<[f64; 2]>> {
@@ -1564,5 +1597,56 @@ pub(crate) mod tests {
         assert!(s.model.connector("Pin").is_some());
         s.execute("model.connector.delete", &json!({"name": "Pin"})).unwrap();
         assert!(s.model.connectors().is_empty());
+    }
+
+    #[test]
+    fn per_element_beam_orientation_solves_and_writes_per_element_decks() {
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        s.model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        s.model.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+        s.model.set_node(3, [0.0, 1.0, 0.0]).unwrap();
+        s.model.set_node(4, [1.0, 1.0, 0.0]).unwrap();
+        s.model.set_element(1, fieldcraft_model::ElementKind::Beam2, vec![1, 2]).unwrap();
+        s.model.set_element(2, fieldcraft_model::ElementKind::Beam2, vec![3, 4]).unwrap();
+        s.execute("model.set.create", &json!({"name": "beams", "elements": [1, 2]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "fix", "nodes": [1, 3]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "tip1", "nodes": [2]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "tip2", "nodes": [4]})).unwrap();
+        s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}, "density": 7850.0})).unwrap();
+        s.execute(
+            "model.section.create",
+            &json!({
+                "name": "B",
+                "set": "beams",
+                "material": "Steel",
+                "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 0.02, "height": 0.1}, "orientation": [0, 1, 0]}
+            }),
+        )
+        .unwrap();
+        // Element 2 is rotated 90 deg about X (local-1 along Z instead of Y), swapping stiff/soft bending axes.
+        s.execute("model.beam.orientation", &json!({"element": 2, "orientation": [0, 0, 1]})).unwrap();
+        s.execute("model.boundary_condition.create", &json!({"name": "Fix", "target": {"set": "fix"}, "type": "fixed"})).unwrap();
+        s.execute("model.load.create", &json!({"name": "F1", "target": {"set": "tip1"}, "type": "force", "vector": [0, 0, -100]})).unwrap();
+        s.execute("model.load.create", &json!({"name": "F2", "target": {"set": "tip2"}, "type": "force", "vector": [0, 0, -100]})).unwrap();
+        s.execute("model.step.create", &json!({"name": "S", "procedure": {"type": "static"}, "loads": ["F1", "F2"], "boundary_conditions": ["Fix"]})).unwrap();
+
+        s.execute("solve.static", &json!({"step": "S"})).unwrap();
+        let probe = s.execute("solve.probe", &json!({"step": "S", "nodes": [2, 4]})).unwrap();
+        let u1 = probe.pointer("/nodes/0/displacement/2").and_then(serde_json::Value::as_f64).unwrap();
+        let u2 = probe.pointer("/nodes/1/displacement/2").and_then(serde_json::Value::as_f64).unwrap();
+        // Element 1 bends about its stiff axis (height 0.1 in Z), element 2 about its soft axis (width 0.02 in Z): ratio ~25x.
+        assert!(u2.abs() > 10.0 * u1.abs(), "u1={u1}, u2={u2}");
+
+        let preset = fieldcraft_model::units::Preset::MKgS;
+        let nastran = fieldcraft_decks::nastran::write(&s.model, preset).unwrap();
+        assert!(nastran.contains("CBEAM"));
+        let lsdyna = fieldcraft_decks::lsdyna::write(&s.model, preset).unwrap();
+        assert!(lsdyna.text.contains("*ELEMENT_BEAM_ORIENTATION"));
+        assert!(fieldcraft_decks::abaqus::write(&s.model, preset).is_err());
+
+        s.execute("model.beam.orientation.clear", &json!({"element": 2})).unwrap();
+        assert!(s.model.beam_orientation(2).is_none());
+        assert!(fieldcraft_decks::abaqus::write(&s.model, preset).is_ok());
     }
 }

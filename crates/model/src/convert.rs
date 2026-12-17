@@ -796,6 +796,7 @@ impl Model {
             sets: _,
             materials,
             sections,
+            beam_orientations: _,
             reference_points,
             couplings: _,
             contacts,
