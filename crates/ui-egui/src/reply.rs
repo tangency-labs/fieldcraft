@@ -1204,7 +1204,8 @@ fn list_table(ui: &mut egui::Ui, t: &Tokens, id: &str, title: &str, headings: &[
 
 /// The lists of a solve on a grid, each a table: the bodies with what each was solved on (of
 /// several: one body's are rows of the summary), the bonds that hold them to each other with the
-/// area each joins, and the force every supported face carries (`place` words a face of a body).
+/// area each joins, headed "Bonds found" when the solve found them where faces touch, and the
+/// force every supported face carries (`place` words a face of a body).
 /// What `parts` holds beyond its table (each body's cells, volumes and fallbacks) stays under
 /// Details.
 fn grid_tables(
@@ -1228,7 +1229,9 @@ fn grid_tables(
     if let Some(bonds) = list("bonds") {
         shown.push("bonds");
         let area = heading("Area joined", Quantity::Area);
-        list_table(ui, t, "fc_reply_solve_bonds", "Bonds", &["Bond", &area], bonds, |x| vec![text(&x["name"]), real(&x["area"])]);
+        // Bonds the solve found where faces touch are none of the model's: the heading says so.
+        let title = if bonds.iter().all(|x| x["found"] == true) { "Bonds found" } else { "Bonds" };
+        list_table(ui, t, "fc_reply_solve_bonds", title, &["Bond", &area], bonds, |x| vec![text(&x["name"]), real(&x["area"])]);
     }
     // Every reaction of a grid solve names the face that carries it.
     if let Some(reactions) = list("reactions").filter(|a| a.iter().all(|x| x["face"].is_string())) {
@@ -1739,7 +1742,7 @@ mod tests {
                 {"body": "Base", "material": "Steel", "cell_size": 11.4, "unknowns": 7068},
                 {"body": "Cap", "material": "Bronze", "cell_size": 2.3, "unknowns": 59427},
             ],
-            "bonds": [{"name": "Base-Cap", "area": 187.4}],
+            "bonds": [{"name": "Base to Cap", "found": true, "grip": "bonded", "area": 187.4}],
             "reactions": [{"body": "Base", "face": "F1:bottom", "force": [-200.0, 0.0, 500.0]}],
             "warnings": [],
         });
@@ -1752,6 +1755,14 @@ mod tests {
         }
         // Of several bodies a face is named with its body: no design is open, so by its own name.
         assert!(texts.iter().any(|text| text == "F1:bottom of Base"), "{texts:?}");
+        // Bonds the solve found are headed so; the model's own are headed "Bonds".
+        let headed = |texts: &[String], title: &str| texts.iter().any(|text| text.eq_ignore_ascii_case(title));
+        assert!(headed(&texts, "Bonds found") && !headed(&texts, "Bonds") && texts.iter().any(|text| text == "Base to Cap"), "{texts:?}");
+        if let Some(reply) = app.reply.as_mut() {
+            reply.value["bonds"] = json!([{"name": "Glue", "found": false, "grip": "bonded", "area": 187.4}]);
+        }
+        let texts = shown_texts(&mut app);
+        assert!(headed(&texts, "Bonds") && !headed(&texts, "Bonds found"), "{texts:?}");
         // The names are in the Bodies table, and no row repeats them.
         assert!(solidcraft_ui_registry::rect_of("dialog:control:Body").is_none(), "{drawn:?}");
     }

@@ -382,8 +382,8 @@ summary:
 - the cell size, the degree, the levels and the rounds the solve ran with, the unknowns, what it
   was solved by, the volume the cells integrate beside the volume of the body, and the strain
   energy;
-- the bonds with the area each joins, and the warnings, which say what the solver did other
-  than what was asked.
+- the bonds with the area each joins, headed "Bonds found" when the solve found them where
+  faces touch, and the warnings, which say what the solver did other than what was asked.
 
 Everything else of the reply is under Details. The summary's card is above the results card and
 takes the height that card leaves of their column: its first rows in a high window, and in a low
