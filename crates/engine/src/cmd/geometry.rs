@@ -35,7 +35,7 @@ pub const OPEN: CommandSpec = CommandSpec {
 pub const BODIES: CommandSpec = CommandSpec {
     id: "geometry.bodies",
     label: "Bodies",
-    params: "{} — the open design's bodies: measures, persistent face names (by face index) and edges (persistent name `<face>|<face>`, `~k` when several separate the same faces, and length) and vertices (persistent name `<face>|<face>|<face>` after the faces that meet there, `~k` when several touch the same faces, and point). A body SolidCraft cannot tessellate is listed with its measures and faces, no edges or vertices, and `error` saying why",
+    params: "{} — the open design's bodies: measures, persistent face names (by face index) and edges (persistent name `<face>|<face>`, `~k` when several separate the same faces, `length` along the exact curve, and `length_exact`: false where the kernel gives no curve to measure on, so the polyline's shorter length is given) and vertices (persistent name `<face>|<face>|<face>` after the faces that meet there, `~k` when several touch the same faces, and point). A body SolidCraft cannot tessellate is listed with its measures and faces, no edges or vertices, and `error` saying why",
     form: Some(&[]),
     kind: CommandKind::Model,
     requires: &[], // No design is an answer too: no bodies.
@@ -274,7 +274,7 @@ fn bodies(s: &mut Session, _: &Value) -> Result<Value> {
         // is still listed, with why, so one such part does not hide the rest of an assembly.
         match b.edges_and_vertices() {
             Ok((edges, vertices)) => {
-                body["edges"] = edges.iter().map(|e| json!({"name": e.name, "length": e.length()})).collect();
+                body["edges"] = edges.iter().map(|e| json!({"name": e.name, "length": e.length, "length_exact": e.length_exact})).collect();
                 body["vertices"] = vertices.iter().map(|v| json!({"name": v.name, "point": v.point})).collect();
             }
             Err(e) => {
