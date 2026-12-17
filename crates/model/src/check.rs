@@ -433,7 +433,8 @@ impl Model {
                     not_hex8.push(e);
                 }
                 if let SectionKind::Beam { orientation, .. } = sec.kind {
-                    match self.axis_problem(&el.nodes, orientation) {
+                    let orient = self.beam_orientation(e).unwrap_or(orientation);
+                    match self.axis_problem(&el.nodes, orient) {
                         Some(crate::AxisProblem::Parallel) => along.push(e),
                         Some(crate::AxisProblem::Folded) => folded.push(e),
                         _ => {}

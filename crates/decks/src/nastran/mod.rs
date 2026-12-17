@@ -1086,7 +1086,10 @@ impl<'m> Deck<'m> {
             };
             let card = Card::new(name).int(*label).int(pid).ints(grids(el.kind, &el.nodes));
             let card = match property {
-                Property::Beam { orientation, .. } => card.reals(self.beam_vector(&el.nodes, *orientation)),
+                Property::Beam { orientation, .. } => {
+                    let orient = self.model.beam_orientation(*label).unwrap_or(*orientation);
+                    card.reals(self.beam_vector(&el.nodes, orient))
+                }
                 // CQUAD8 has four corner thicknesses before the material axes and the offset.
                 Property::Shell { offset, mcid, .. } if el.kind == ElementKind::Quad8 => card.blank().blank().blank().blank().opt(*mcid).opt(*offset),
                 Property::Shell { offset, mcid, .. } => card.opt(*mcid).opt(*offset),

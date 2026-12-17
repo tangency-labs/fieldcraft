@@ -219,6 +219,8 @@ pub static ALL: &[CommandSpec] = &[
     define::SECTION_EDIT,
     define::SECTION_DELETE,
     define::SECTION_COMPUTE,
+    define::BEAM_ORIENTATION,
+    define::BEAM_ORIENTATION_CLEAR,
     define::REFERENCE_POINT_CREATE,
     define::REFERENCE_POINT_EDIT,
     define::REFERENCE_POINT_DELETE,

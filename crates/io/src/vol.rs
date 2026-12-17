@@ -386,7 +386,7 @@ fn serialize(out: &mut dyn Write, model: &Model, material_sets: &[String], bound
         }
         writeln!(out, "\nvolumeelements\n{cells}").map_err(write_error)?;
     }
-    for (&label, Element { kind, nodes }) in model.elements() {
+    for (&label, Element { kind, nodes, .. }) in model.elements() {
         let order = cell_order(*kind).ok_or_else(|| Error::Invalid(format!("unsupported VOL element {label}")))?;
         let domain = domains.get(&label).ok_or_else(|| Error::Invalid(format!("missing VOL domain for element {label}")))?;
         if planar {

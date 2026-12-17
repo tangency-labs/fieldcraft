@@ -708,7 +708,7 @@ pub static CATALOGUE: &[Capability] = &[
         Materials,
         "Sections",
         "Solid, shell (shell thickness), beam, rod, 2D (plane stress, plane strain, axisymmetric) or axisymmetric shell section assigned to a set, with its element formulation",
-        &["model.section.edit", "model.section.delete"],
+        &["model.section.edit", "model.section.delete", "model.beam.orientation", "model.beam.orientation.clear"],
     ),
     soon("model.section.composite", "Composite", Materials, "Sections", "M8", "Composite layups and continuum shells"),
     ready(
