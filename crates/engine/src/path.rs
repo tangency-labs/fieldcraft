@@ -107,7 +107,17 @@ impl Plot {
     /// `factor` is the existing viewport deformation scale * deformation_unit * animation swing.
     /// No guessed extrapolation is drawn across gaps; unrelated/stale views have no overlay.
     pub fn displayed_point(&self, session: &crate::Session, index: usize, display_step: &str, pick: Pick, factor: f64) -> Option<[f64; 3]> {
-        if display_step != self.step || !self.current(session) || !factor.is_finite() {
+        if !self.current(session) {
+            return None;
+        }
+        self.station(session, index, display_step, pick, factor)
+    }
+
+    /// [`Plot::displayed_point`] for a plot already known to be [`Plot::current`]: a caller that
+    /// draws many stations checks once, since the check of a fatigue plot serialises the whole
+    /// assessment and the materials' data.
+    pub fn station(&self, session: &crate::Session, index: usize, display_step: &str, pick: Pick, factor: f64) -> Option<[f64; 3]> {
+        if display_step != self.step || !factor.is_finite() {
             return None;
         }
         let point = *self.xyz.get(index)?;

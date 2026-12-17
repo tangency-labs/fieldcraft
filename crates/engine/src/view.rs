@@ -706,7 +706,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     }
     let mut scene = model_scene(s, &drawn, p);
     let contour = view.contour.and_then(|field| {
-        if field == crate::results::Field::SafetyFactor && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
+        if field.needs_current_solve() && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
             return None;
         }
         let mut values = field_values(&s.model, result, field, pick).ok()?;
@@ -732,6 +732,9 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         let mut bands = view.bands(min.1, max.1);
         if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_plot_values(&mut values, &mut bands);
+        } else if field.is_fatigue() {
+            // After the extrema: the infinite nodes are drawn at the top of the scale.
+            crate::results::fatigue_plot_values(&mut values, &bands);
         }
         let at = |label: u32| nodes.binary_search(&label).ok().and_then(|i| values.get(i).copied()).unwrap_or(f64::NAN);
         let color = |band: Option<u32>| band.map_or(p.no_result, |k| bands_color(&p.contour, p.contour_over, &bands, k));

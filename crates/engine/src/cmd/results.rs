@@ -297,14 +297,16 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         };
         return Err(EngineError::Params(lacks));
     }
-    if field == Some(Field::SafetyFactor)
+    if let Some(f) = field.filter(|f| f.needs_current_solve())
         && let Some((r, current)) = s.latest_result(&step)
     {
         if !current {
-            return Err(EngineError::Params("factor of safety requires a current static result; solve again".into()));
+            return Err(EngineError::Params(f.stale_message().into()));
         }
-        let pick = s.results_view.as_ref().filter(|v| v.step == step).map(|v| v.pick()).unwrap_or_default();
-        crate::results::field_values(&s.model, r, Field::SafetyFactor, pick)?;
+        if f == Field::SafetyFactor {
+            let pick = s.results_view.as_ref().filter(|v| v.step == step).map(|v| v.pick()).unwrap_or_default();
+            crate::results::field_values(&s.model, r, f, pick)?;
+        }
     }
     // The legend's range is in the field's display unit; it is kept in SI.
     let range = match (p.get("range"), field, s.latest_result(&step)) {

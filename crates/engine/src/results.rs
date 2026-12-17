@@ -719,6 +719,22 @@ impl Field {
         matches!(self, Field::FatigueLogLife | Field::FatigueDamage | Field::FatigueSafetyFactor)
     }
 
+    /// Whether it combines the stored stresses with the model's current definitions (the factor of
+    /// safety with the yield strength, a fatigue field with the sections' materials, their
+    /// fatigue data and the assessment), so that a stale solve cannot be drawn.
+    pub fn needs_current_solve(self) -> bool {
+        self == Field::SafetyFactor || self.is_fatigue()
+    }
+
+    /// Why a [`Field::needs_current_solve`] field is withheld while the solve is stale.
+    pub fn stale_message(self) -> &'static str {
+        if self.is_fatigue() {
+            "fatigue fields require a current static result; solve again"
+        } else {
+            "factor of safety requires a current static result; solve again"
+        }
+    }
+
     /// Whether it is a contact quantity.
     pub fn is_contact(self) -> bool {
         matches!(self, Field::ContactPressure | Field::ContactGap | Field::ContactStatus | Field::ContactShear | Field::ContactSlip)
@@ -736,7 +752,7 @@ impl Field {
         let view = s.results_view.as_ref();
         let step = step.or(view.map(|v| v.step.as_str()))?;
         let (result, _) = s.latest_result(step)?;
-        let mut ids: Vec<&'static str> = Field::available(result).map(Field::id).collect();
+        let mut ids: Vec<&'static str> = available_in(&s.model, result).into_iter().map(Field::id).collect();
         let shown = view.filter(|v| v.step == step).and_then(|v| v.contour).map(Field::id).filter(|id| ids.contains(id));
         let start = shown.or(ids.first().copied()).unwrap_or("none");
         ids.push("none");
@@ -1391,6 +1407,29 @@ pub fn safety_factor_plot_values(values: &mut [f64], bands: &mut fieldcraft_rend
     }
 }
 
+/// The value an infinite fatigue life or safety factor is drawn at: the top of the colour scale
+/// (`bands.max`, or just above it where the scale has an "over" band, which then is the top band),
+/// so the geometry the band interpolation cuts stays finite. An edge from a finite node to an
+/// infinite one is interpolated up to that value, so the top band starts where the value reaches
+/// the band's level. Everything else is drawn as it is.
+pub fn fatigue_plot_value(value: f64, bands: &fieldcraft_render::contour::Bands) -> f64 {
+    if value != f64::INFINITY {
+        value
+    } else if bands.over {
+        bands.max.next_up()
+    } else {
+        bands.max
+    }
+}
+
+/// [`fatigue_plot_value`] for every value (the geometry passed to the band interpolator; take the
+/// extrema first).
+pub fn fatigue_plot_values(values: &mut [f64], bands: &fieldcraft_render::contour::Bands) {
+    for value in values {
+        *value = fatigue_plot_value(*value, bands);
+    }
+}
+
 /// The principal values of a stress (xx, yy, zz, xy, xz, yz), largest first.
 pub fn principal(t: &[f64; 6]) -> [f64; 3] {
     fieldcraft_fem::principal(t)
@@ -1420,8 +1459,8 @@ impl Session {
         if let Some(f) = v.contour
             && !matches!(r.kind(), Kind::Fluid(_))
         {
-            let values = if f == Field::SafetyFactor && !current {
-                Err(EngineError::Params("factor of safety requires a current static result; solve again".into()))
+            let values = if f.needs_current_solve() && !current {
+                Err(EngineError::Params(f.stale_message().into()))
             } else {
                 field_values(&self.model, r, f, v.pick())
             };

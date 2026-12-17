@@ -468,9 +468,7 @@ pub fn overlay(app: &mut ModelApp, painter: &egui::Painter, rect: Rect, t: &Toke
             continue;
         }
         for i in [start, end.saturating_sub(1)] {
-            let at = path
-                .displayed_point(&app.session, i, &view.view.step, view.pick, factor)
-                .and_then(|p| crate::viewport::to_screen(app, Vec3::from(p)));
+            let at = path.station(&app.session, i, &view.view.step, view.pick, factor).and_then(|p| crate::viewport::to_screen(app, Vec3::from(p)));
             if let Some(at) = at.filter(|p| rect.contains(*p)) {
                 if let Some(before) = previous {
                     painter.line_segment([before, at], Stroke::new(2.0, t.accent));
@@ -486,7 +484,7 @@ pub fn overlay(app: &mut ModelApp, painter: &egui::Painter, rect: Rect, t: &Toke
     }
     if let Some(i) = selected
         && let Some(at) = path
-            .displayed_point(&app.session, i, &view.view.step, view.pick, factor)
+            .station(&app.session, i, &view.view.step, view.pick, factor)
             .and_then(|p| crate::viewport::to_screen(app, Vec3::from(p)))
             .filter(|p| rect.contains(*p))
     {

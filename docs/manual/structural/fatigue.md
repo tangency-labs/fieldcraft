@@ -251,6 +251,14 @@ above the yield strength if it is above either material's.
 | `fatigue_damage` | the Miner damage of one cycle or block (0 below the endurance limit) | as above |
 | `fatigue_safety_factor` | the safety factor against the endurance limit (an infinite one is drawn as an infinite life is) | as above, and nodes of materials without an endurance limit (with none in use the field is refused) |
 
+A fatigue contour combines the stored stresses with the model's sections, materials and
+assessment, so, like the safety factor, it is not drawn while the solve is stale (a section given
+another material, a changed modulus): the view and `results.contour` say to solve again. An edit of
+the assessment or of the fatigue data keeps the result current and redraws. Nodes of infinite life
+are drawn at the top of the colour scale, so a face between a finite and an infinite node
+shades up into the top band, and the legend's range is the finite one. The contour form lists the
+fatigue fields of an assessed step.
+
 The life is shown on a log scale because it spans orders of magnitude: a linear legend would put
 every node but the hot spot in one band. The numbers are pure (no unit). `solve.probe` adds a
 `fatigue` entry to each node of the step: `life`, `log10_life`, `damage`, `safety_factor`, `strength_factor`,
@@ -282,7 +290,7 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | Steady load (R = 1) at a mean of 400 (S_u = 800, S_y = 600): n Goodman and Gerber 2, Soderberg 1.5, none and SWT infinite, no damage, each the limit of a vanishing amplitude at the same mean; at 700 Soderberg is a static failure with or without the vanishing cycle; on the bar at R = 1, n = S_u/σm = 4 (Soderberg S_y/σm = 3) | the formulas at σa → 0, by hand | exact to 10⁻¹⁵; the limits within 10 σa/σm | 10⁻¹⁵ | `a_steady_load_is_read_as_a_cycle_of_no_amplitude`, `a_steady_load_is_assessed_at_its_mean` |
 | A block of three cycles of life 0.605 each (σ_f′ = 110, b = −0.5, σa = 100) lives 0.2017 blocks and is drawn at log₁₀ 0.2017, not at the half-cycle floor of a static failure | by hand | exact to 10⁻¹⁴ | 10⁻¹⁴ | `a_life_below_half_a_block_is_shown_as_it_is` |
 | A node shared by a material that fails statically (strength factor 0.9) and one with n = 2: n at most 0.9, in either order | the bound of a static failure | exact to 10⁻⁹ | 10⁻⁹ | `a_shared_node_keeps_the_static_bound_on_its_safety_factor` |
-| Display: a fatigue path plot goes stale with its assessment or data; an all-infinite field is drawn in the top band; the animation does not scale the fields; the desktop lists offer them | — | — | — | `a_fatigue_path_plot_goes_stale_when_its_assessment_or_data_change`, `an_infinite_fatigue_field_is_drawn_in_the_top_band`, `fatigue_fields_do_not_change_with_deformation_animation`, `the_field_list_offers_the_fatigue_fields_of_an_assessed_step` |
+| Display: a fatigue path plot goes stale with its assessment or data; an all-infinite or mixed field is drawn in the top band with finite geometry; a stale solve withholds the contour; the animation does not scale the fields; the desktop lists offer them | — | — | — | `a_fatigue_path_plot_goes_stale_when_its_assessment_or_data_change`, `an_infinite_fatigue_field_is_drawn_in_the_top_band`, `a_mixed_finite_and_infinite_fatigue_field_is_drawn_with_finite_geometry`, `a_fatigue_contour_is_withheld_while_the_solve_is_stale`, `the_contour_form_offers_the_fatigue_fields`, `the_overlay_stations_do_not_serialise_the_fatigue_inputs`, `fatigue_fields_do_not_change_with_deformation_animation`, `the_field_list_offers_the_fatigue_fields_of_an_assessed_step` |
 | Static overload: a mean of 1000 against S_u = 800 with no cycle gives life 0 and n = 0.8; a peak of 1000 past S_u is a failure under every correction; just under S_u is not; the stress factor scales the mean (σ_ar = 200/0.75) | by hand | exact | 10⁻¹⁵ | `a_static_overload_and_a_peak_at_the_strength_are_failures`, `a_static_overload_is_reported_not_called_safe`, `the_stress_factor_scales_the_mean_too` |
 | A history counted once and repeated: [0, 1, −1, 0] gives N(200) blocks repeated; once gives damage ½/N(200) + 1/N(100) and no life | by hand | exact | 10⁻⁹ | `a_history_counted_once_has_damage_and_no_life` |
 | Editing an assessed step to a procedure that is not linear static is refused; every accepted command leaves a file that opens | — | refusal; round trip | — | `an_assessed_step_cannot_become_a_step_fatigue_cannot_read`, `an_assessment_round_trips_and_belongs_to_a_static_step` |

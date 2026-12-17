@@ -80,11 +80,17 @@ pub fn linear_static(r: &StepResult) -> Result<&StaticResult> {
     }
 }
 
+// How many times `inputs` ran on this thread (the tests count the serialisations).
+#[cfg(test)]
+thread_local!(pub(crate) static INPUTS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 /// What the fatigue fields of `step` read besides its result, as text to compare: its assessment
 /// and the materials' fatigue data and strengths. The first two are no step input (an edit keeps
 /// the result current), so a plot of a fatigue field keeps this to tell when it no longer shows
 /// them ([`crate::path::Plot::current`]).
 pub fn inputs(model: &Model, step: &str) -> String {
+    #[cfg(test)]
+    INPUTS_CALLS.with(|c| c.set(c.get() + 1));
     let materials: BTreeMap<&str, (Option<&Fatigue>, Option<&Strength>)> =
         model.materials().iter().map(|(name, m)| (name.as_str(), (m.fatigue.as_ref(), m.strength.as_ref()))).collect();
     serde_json::json!({"assessment": model.fatigue(step), "materials": materials}).to_string()

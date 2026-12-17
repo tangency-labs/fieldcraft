@@ -754,3 +754,141 @@ fn an_infinite_fatigue_field_is_drawn_in_the_top_band() {
         assert!(!scene.tris.iter().any(|t| t.color == p.no_result), "{loading} {field}");
     }
 }
+
+/// The bar with the stress of its right half (nodes at x of 5 mm or more; the scene is in metres) taken away, so the field
+/// holds a finite life or safety factor (σ_a = 200 against S_e = 150) next to an infinite one.
+fn half_unstressed(s: &mut Session) {
+    bar(s);
+    give_data(s, Some(150.0));
+    assess(s, json!({"type": "stress_ratio", "ratio": -1}), "none");
+    let mut result = s.result("Pull").unwrap().as_ref().clone();
+    let crate::StepResult::Implicit(fieldcraft_solver::StepResult::Static(r)) = &mut result else { panic!("static") };
+    for (label, (t, vm)) in r.nodes.iter().zip(r.stress.iter_mut().zip(r.von_mises.iter_mut())) {
+        if (label - 1) % 11 >= 5 {
+            (*t, *vm) = ([0.0; 6], 0.0);
+        }
+    }
+    s.store_result(result);
+}
+
+/// A fatigue contour with a finite life next to an infinite one (nodes under the endurance limit)
+/// is drawn with finite geometry: the infinite nodes are drawn at the top of the colour scale, so
+/// the top band holds them and starts along an edge to a finite node where the interpolated value
+/// reaches the band's level; the legend and the values keep the infinity.
+#[test]
+fn a_mixed_finite_and_infinite_fatigue_field_is_drawn_with_finite_geometry() {
+    use crate::view::Palette;
+    let p = Palette::LIGHT;
+    for field in ["fatigue_log_life", "fatigue_safety_factor"] {
+        let mut s = Session::default();
+        half_unstressed(&mut s);
+        let f = Field::parse(field).unwrap();
+        let v = values(&s, f);
+        assert!(v.contains(&f64::INFINITY) && v.iter().any(|x| x.is_finite()), "{field}: {v:?}");
+        s.execute("results.contour", &json!({"step": "Pull", "field": field, "bands": 6})).unwrap();
+        let (scene, _, shown) = crate::view::scene(&s, &p);
+        let (_, min, max) = shown.contour.clone().unwrap();
+        assert!(min.1.is_finite() && max.1.is_finite(), "{field}: the legend range is the finite one {min:?} {max:?}");
+        assert!(scene.tris.iter().all(|t| t.p.iter().all(|q| q.x.is_finite() && q.y.is_finite() && q.z.is_finite())), "{field}: NaN geometry");
+        assert!(!scene.tris.iter().any(|t| t.color == p.no_result), "{field}");
+        let top = fieldcraft_render::contour::band_color(&p.contour, 5, 6);
+        let in_infinite_half: Vec<_> = scene.tris.iter().filter(|t| t.p.iter().all(|q| q.x >= 5e-3 - 1e-12)).collect();
+        assert!(!in_infinite_half.is_empty(), "{field}");
+        assert!(in_infinite_half.iter().all(|t| t.color == top), "{field}: the infinite nodes are in the top band");
+        // And the finite end is not: the stressed end is in a lower band.
+        assert!(scene.tris.iter().any(|t| t.p.iter().all(|q| q.x <= 1e-3 + 1e-12) && t.color != top), "{field}");
+        // The stored values stay infinite.
+        assert!(values(&s, f).contains(&f64::INFINITY));
+    }
+}
+
+/// A solve-affecting edit (a section given another material) leaves the stored stresses behind
+/// the section-to-material mapping and the fatigue data: a fatigue contour is then withheld in the
+/// headless picture and the contour reply says so, as the static safety factor is. An edit of the
+/// assessment itself keeps the result current and redraws.
+#[test]
+fn a_fatigue_contour_is_withheld_while_the_solve_is_stale() {
+    use crate::view::Palette;
+    let p = Palette::LIGHT;
+    let mut s = Session::default();
+    bar(&mut s);
+    give_data(&mut s, Some(150.0));
+    assess(&mut s, json!({"type": "stress_ratio", "ratio": -1}), "none");
+    s.execute("results.contour", &json!({"step": "Pull", "field": "fatigue_log_life", "bands": 6})).unwrap();
+    assert!(crate::view::scene(&s, &p).2.contour.is_some());
+    // The assessment alone does not make the solve stale: it redraws.
+    assess(&mut s, json!({"type": "stress_ratio", "ratio": -1, "scale": 0.5}), "none");
+    assert!(s.latest_result("Pull").unwrap().1);
+    assert!(crate::view::scene(&s, &p).2.contour.is_some());
+    s.run_script(&json!([
+        {"command": "model.material.create", "params": {"name": "Z", "elastic": {"type": "isotropic", "young": 100000, "poisson": 0}, "density": 7.85e-9}},
+        {"command": "model.material.fatigue", "params": {"name": "Z", "fatigue": {"curve": {"type": "basquin", "coefficient": SIGMA_F, "exponent": B}, "endurance_limit": 150}}},
+        {"command": "model.section.edit", "params": {"name": "bar", "set": "all", "material": "Z", "kind": {"type": "solid"}}},
+    ]))
+    .unwrap();
+    assert!(!s.latest_result("Pull").unwrap().1, "the solve is stale");
+    assert!(crate::view::scene(&s, &p).2.contour.is_none(), "withheld");
+    let report = s.results_report();
+    assert!(report["contour_unavailable"].as_str().is_some_and(|m| m.contains("solve again")), "{report}");
+    let e = s.execute("results.contour", &json!({"step": "Pull", "field": "fatigue_damage"})).unwrap_err().to_string();
+    assert!(e.contains("current static result"), "{e}");
+    // Solving again draws it.
+    s.execute("solve.static", &json!({"step": "Pull"})).unwrap();
+    s.execute("results.contour", &json!({"step": "Pull", "field": "fatigue_damage"})).unwrap();
+    assert!(crate::view::scene(&s, &p).2.contour.is_some());
+}
+
+/// The contour form offers the fatigue fields of an assessed step (the way `results.contour` takes
+/// them, with its once and endurance-limit restrictions) and opens on the one shown.
+#[test]
+fn the_contour_form_offers_the_fatigue_fields() {
+    let mut s = Session::default();
+    bar(&mut s);
+    let choices = |s: &Session| Field::form_choices(s, Some("Pull")).unwrap();
+    assert!(!choices(&s).0.iter().any(|id| id.starts_with("fatigue")));
+    give_data(&mut s, None);
+    assess(&mut s, json!({"type": "stress_ratio", "ratio": -1}), "none");
+    let (ids, _) = choices(&s);
+    assert!(ids.contains(&"fatigue_log_life") && ids.contains(&"fatigue_damage"), "{ids:?}");
+    assert!(!ids.contains(&"fatigue_safety_factor"), "no endurance limit: {ids:?}");
+    assert_eq!(ids.last(), Some(&"none"));
+    give_data(&mut s, Some(150.0));
+    assert!(choices(&s).0.contains(&"fatigue_safety_factor"));
+    // The form opens on the field shown.
+    s.execute("results.contour", &json!({"step": "Pull", "field": "fatigue_damage"})).unwrap();
+    assert_eq!(choices(&s).1, "fatigue_damage");
+    // A history counted once has no life.
+    assess(&mut s, json!({"type": "history", "factors": [0, 1, -1, 1], "counting": "once"}), "none");
+    let (ids, _) = choices(&s);
+    assert!(!ids.contains(&"fatigue_log_life") && ids.contains(&"fatigue_damage"), "{ids:?}");
+}
+
+/// The path overlay checks that its plot is current once per draw, not once per station: the
+/// check serialises the whole assessment and the materials' data. `station` is `displayed_point`
+/// without the check, and does not touch them.
+#[test]
+fn the_overlay_stations_do_not_serialise_the_fatigue_inputs() {
+    let mut s = Session::default();
+    bar(&mut s);
+    give_data(&mut s, None);
+    assess(&mut s, json!({"type": "stress_ratio", "ratio": -1}), "none");
+    s.execute("results.path", &json!({"step": "Pull", "field": "fatigue_log_life", "points": [[0.5, 0.5, 0.5], [9.5, 0.5, 0.5]], "samples": 5}))
+        .unwrap();
+    let plot = s.path_plot.clone().unwrap();
+    let pick = Pick::default();
+    let calls = || crate::fatigue::INPUTS_CALLS.with(std::cell::Cell::get);
+    let before = calls();
+    for i in 0..5 {
+        assert!(plot.station(&s, i, "Pull", pick, 0.0).is_some());
+    }
+    assert_eq!(calls(), before, "stations read no model state");
+    assert!(plot.current(&s));
+    assert_eq!(calls(), before + 1, "one check serialises once");
+    for i in 0..5 {
+        assert_eq!(plot.displayed_point(&s, i, "Pull", pick, 0.0), plot.station(&s, i, "Pull", pick, 0.0));
+    }
+    assert_eq!(calls(), before + 6, "the checked form checks every station");
+    // A stale plot has no stations through the checked form.
+    assess(&mut s, json!({"type": "stress_ratio", "ratio": -1, "scale": 0.5}), "none");
+    assert!(plot.displayed_point(&s, 0, "Pull", pick, 0.0).is_none());
+}
