@@ -308,6 +308,13 @@ impl Classification {
         self.elements.remove(&label);
     }
 
+    /// Move the tags of element `label` to each of `pieces`, elements of its kind.
+    pub(crate) fn split_element(&mut self, label: u32, pieces: &[u32]) {
+        if let Some(tags) = self.elements.remove(&label) {
+            self.elements.extend(pieces.iter().map(|&p| (p, tags.clone())));
+        }
+    }
+
     /// Tag a node with a tag already interned (the caller checked both).
     pub(crate) fn tag_node_unchecked(&mut self, label: u32, tag: u32) {
         self.nodes.insert(label, tag);

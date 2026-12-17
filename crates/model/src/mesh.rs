@@ -376,6 +376,57 @@ impl Model {
         Ok(())
     }
 
+    /// Replace the two-node line element `label` by elements of its kind joining consecutive
+    /// nodes of `chain`, which runs from its first node to its second. Each takes its set
+    /// memberships and geometry tags. Their labels follow the largest in the model, so `label`
+    /// is not reused. Returns them in chain order; refused, with nothing changed, otherwise.
+    pub fn split_element(&mut self, label: u32, chain: &[u32]) -> Result<Vec<u32>> {
+        let element = self.elements.get(&label).ok_or_else(|| Error::NotFound(format!("element {label}")))?;
+        let kind = element.kind;
+        let (Some(&[a, b]), 2) = (element.nodes.first_chunk::<2>(), element.nodes.len()) else {
+            return Err(Error::Invalid(format!("element {label}: only a two-node element can be split")));
+        };
+        if chain.first() != Some(&a) || chain.last() != Some(&b) {
+            return Err(Error::Invalid(format!("element {label}: the chain must run from node {a} to node {b}")));
+        }
+        if let Some(n) = chain.iter().find(|&n| !self.nodes.contains_key(n)) {
+            return Err(Error::NotFound(format!("element {label}: node {n}")));
+        }
+        if chain.windows(2).any(|w| w.first() == w.last()) {
+            return Err(Error::Invalid(format!("element {label}: the chain repeats a node")));
+        }
+        let pieces = chain.len() - 1;
+        if pieces > MAX_ELEMENTS.saturating_sub(self.elements.len() - 1) {
+            return Err(Error::Limit(format!("a model holds at most {MAX_ELEMENTS} elements")));
+        }
+        let largest = self.elements.keys().next_back().copied().unwrap_or(label);
+        let last = u32::try_from(pieces).ok().and_then(|n| largest.checked_add(n)).ok_or_else(|| Error::Limit("element labels exhausted".into()))?;
+        check_label("element", last)?;
+        let labels: Vec<u32> = (largest + 1..=last).collect();
+        for (&piece, ends) in labels.iter().zip(chain.windows(2)) {
+            self.elements.insert(piece, Element { kind, nodes: ends.to_vec() });
+        }
+        self.elements.remove(&label);
+        self.classification.split_element(label, &labels);
+        for set in self.sets.values_mut() {
+            if set.elements.contains(&label) {
+                set.elements.retain(|&e| e != label);
+                set.elements.extend_from_slice(&labels);
+                set.elements.sort_unstable();
+                set.elements.dedup();
+            }
+            // The pieces run the same way, so an edge number means the same on each.
+            let edges: Vec<u8> = set.edges.iter().filter(|e| e.element == label).map(|e| e.edge).collect();
+            if !edges.is_empty() {
+                set.edges.retain(|e| e.element != label);
+                set.edges.extend(labels.iter().flat_map(|&element| edges.iter().map(move |&edge| ElementEdge { element, edge })));
+                set.edges.sort_unstable();
+                set.edges.dedup();
+            }
+        }
+        Ok(labels)
+    }
+
     /// Merge nodes: each node `from` in `map` is replaced by the node `map[from]` (its survivor)
     /// in every element and in the node lists of sets, then removed. The survivor keeps its
     /// coordinates; it takes the merged node's geometry vertex tag when it has none. Survivors
