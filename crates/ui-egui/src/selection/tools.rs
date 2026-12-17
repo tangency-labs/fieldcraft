@@ -537,6 +537,7 @@ mod tests {
             edges: vec!["d".into(), "e".into(), "f".into(), "g".into()],
             edge_faces: vec![vec![0, 1], vec![0, 2], vec![], vec![]],
             vertices: Vec::new(),
+            edge_lengths: Vec::new(),
         }];
         let (model, index) = (Model::default(), Index::default());
         let p = Picker { display: &display, names: &names, model: &model, index: &index, elements: false, geometry: true, curves: true };
