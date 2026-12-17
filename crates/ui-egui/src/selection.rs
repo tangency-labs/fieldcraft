@@ -332,6 +332,9 @@ pub struct BodyNames {
     /// By edge index, the faces it bounds, by face tag.
     pub edge_faces: Vec<Vec<u32>>,
     pub vertices: Vec<(String, Vec3)>,
+    /// By edge index, its length along its exact curve (mm, [`fieldcraft_geometry::Edge::length`]),
+    /// which the engine sizes seeds by; empty where it is not known (the drawn polyline's then).
+    pub edge_lengths: Vec<f64>,
 }
 
 impl BodyNames {
@@ -1766,6 +1769,7 @@ pub(crate) mod tests {
             edges: vec!["F1:a|F1:b".into()],
             edge_faces: vec![vec![0, 1]],
             vertices: Vec::new(),
+            edge_lengths: Vec::new(),
         }];
         let model = Model::default();
         let index = Index::new(&model, &display);
