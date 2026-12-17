@@ -1,7 +1,7 @@
 //! Stress-life fatigue of a solved linear static step: its fatigue assessment
 //! ([`fieldcraft_model::FatigueAssessment`], `model.fatigue.set`) read at every node with the
-//! fatigue data of the materials around it (`fieldcraft_fem::fatigue` holds the method and its
-//! sources).
+//! fatigue data (`model.material.fatigue`) and the strengths (`model.material.strength`) of the
+//! materials around it (`fieldcraft_fem::fatigue` holds the method and its sources).
 //!
 //! Nothing is stored: the fields are computed from the step's saved result and the saved
 //! definitions whenever they are asked for (contours, probes, path plots, `results.fatigue`), so
@@ -16,9 +16,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fieldcraft_fem::fatigue::{self as method, Cycle};
+use fieldcraft_fem::fatigue::{self as method, Cycle, Properties};
 use fieldcraft_model::fatigue::Counting;
-use fieldcraft_model::{Fatigue, FatigueAssessment, Loading, Model, SectionKind};
+use fieldcraft_model::{Fatigue, FatigueAssessment, Loading, Model, SectionKind, Strength};
 use fieldcraft_solver::StaticResult;
 
 use crate::results::Kind;
@@ -81,11 +81,12 @@ pub fn linear_static(r: &StepResult) -> Result<&StaticResult> {
 }
 
 /// What the fatigue fields of `step` read besides its result, as text to compare: its assessment
-/// and the materials' fatigue data. Neither is a step input (an edit keeps the result current), so
-/// a plot of a fatigue field keeps this to tell when it no longer shows them
-/// ([`crate::path::Plot::current`]).
+/// and the materials' fatigue data and strengths. The first two are no step input (an edit keeps
+/// the result current), so a plot of a fatigue field keeps this to tell when it no longer shows
+/// them ([`crate::path::Plot::current`]).
 pub fn inputs(model: &Model, step: &str) -> String {
-    let materials: BTreeMap<&str, Option<&Fatigue>> = model.materials().iter().map(|(name, m)| (name.as_str(), m.fatigue.as_ref())).collect();
+    let materials: BTreeMap<&str, (Option<&Fatigue>, Option<&Strength>)> =
+        model.materials().iter().map(|(name, m)| (name.as_str(), (m.fatigue.as_ref(), m.strength.as_ref()))).collect();
     serde_json::json!({"assessment": model.fatigue(step), "materials": materials}).to_string()
 }
 
@@ -150,16 +151,25 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
     if used.is_empty() {
         return Err(EngineError::Params("no section's material has fatigue data: give the material an S-N curve with model.material.fatigue".into()));
     }
-    let data: BTreeMap<&str, &Fatigue> = used.iter().filter_map(|name| Some((*name, model.material(name)?.fatigue.as_ref()?))).collect();
+    // Each material's S-N data with its own strengths (`strength`).
+    let data: BTreeMap<&str, Properties> = used
+        .iter()
+        .filter_map(|name| {
+            let m = model.material(name)?;
+            Some((*name, Properties { fatigue: m.fatigue.clone()?, strength: m.strength }))
+        })
+        .collect();
     for (name, f) in &data {
-        method::check(f, a.mean_stress).map_err(|e| EngineError::Params(format!("material `{name}`: {e} (model.material.fatigue)")))?;
+        method::check(f, a.mean_stress).map_err(|e| EngineError::Params(format!("material `{name}`: {e}: give it with model.material.strength")))?;
     }
     for (name, f) in &data {
-        if f.ultimate_strength.is_none() {
-            warnings.push(format!("material `{name}` has no ultimate strength: no static check of the peak stress was made for it"));
+        if f.ultimate().is_none() {
+            warnings.push(format!(
+                "material `{name}` has no ultimate strength (model.material.strength): no static check of the peak stress was made for it"
+            ));
         }
     }
-    let static_check = data.values().all(|f| f.ultimate_strength.is_some());
+    let static_check = data.values().all(|f| f.ultimate().is_some());
     let cycles = cycles(&a.loading);
     let wanted: Vec<usize> = match only {
         Some(k) => k.to_vec(),
@@ -191,7 +201,7 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
             let Some(f) = data.get(name) else { continue };
             let p = method::assess(f, a.mean_stress, a.stress_factor, (m, tie), &cycles, extent)
                 .map_err(|e| EngineError::Params(format!("material `{name}`: {e}")))?;
-            let above_yield = f.yield_strength.is_some_and(|y| vm > y);
+            let above_yield = f.yield_strength().is_some_and(|y| vm > y);
             let node = NodeFatigue { point: p, material: name.to_string(), reference: m, above_yield };
             worst = Some(match worst {
                 Some(w) => {
@@ -215,7 +225,7 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
         }
         *slot = worst;
     }
-    let endurance = data.values().any(|f| f.endurance_limit.is_some());
+    let endurance = data.values().any(|f| f.fatigue.endurance_limit.is_some());
     let once = matches!(a.loading, Loading::History { counting: Counting::Once, .. });
     Ok(Evaluation { nodes, constant: a.loading.constant().is_some(), cycles, endurance, once, static_check, warnings })
 }

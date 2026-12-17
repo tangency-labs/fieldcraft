@@ -696,7 +696,11 @@ pub enum SnCurve {
 }
 
 /// Stress-life (S-N) fatigue data of a material, for the fatigue post-processing of linear static
-/// results (`model.fatigue.set`). The data is the user's: FieldCraft ships none.
+/// results (`model.fatigue.set`): the curve and its endurance limit only. The strengths the
+/// assessment reads (the ultimate strength of the Goodman and Gerber corrections and of the
+/// static check, the yield strength of Soderberg's and of the yield check) are the material's
+/// own [`Strength`], so a material has one yield strength. The data is the user's: FieldCraft
+/// ships none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fatigue {
@@ -706,13 +710,6 @@ pub struct Fatigue {
     /// there (its knee). Without it the curve goes on falling at every life.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endurance_limit: Option<f64>,
-    /// The ultimate tensile strength S_u (the Goodman and Gerber mean stress corrections).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ultimate_strength: Option<f64>,
-    /// The tensile yield strength S_y (the Soderberg correction, and the check for local
-    /// yielding where the stress-life method does not apply).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub yield_strength: Option<f64>,
 }
 
 impl Fatigue {
@@ -788,17 +785,6 @@ impl Fatigue {
                     "the endurance limit {e} is above the table's last point ({}): it would cut off part of the curve you gave; end the table at the knee or lower the limit",
                     last.amplitude
                 )));
-            }
-        }
-        if let Some(u) = self.ultimate_strength {
-            positive("the ultimate strength", u)?;
-        }
-        if let Some(y) = self.yield_strength {
-            positive("the yield strength", y)?;
-            if let Some(u) = self.ultimate_strength
-                && y > u
-            {
-                return Err(Error::Invalid(format!("the yield strength {y} is above the ultimate strength {u}")));
             }
         }
         Ok(())
@@ -1025,9 +1011,7 @@ mod fatigue_tests {
 
     #[test]
     fn fatigue_data_round_trips_and_a_material_without_it_reads_as_before() {
-        let m = steel(json!({"curve": {"type": "basquin", "coefficient": 1.0e9, "exponent": -0.1}, "endurance_limit": 3.0e8,
-            "ultimate_strength": 8.0e8, "yield_strength": 6.0e8}))
-        .unwrap();
+        let m = steel(json!({"curve": {"type": "basquin", "coefficient": 1.0e9, "exponent": -0.1}, "endurance_limit": 3.0e8})).unwrap();
         m.validate().unwrap();
         let json = serde_json::to_value(&m).unwrap();
         assert_eq!(serde_json::from_value::<Material>(json.clone()).unwrap(), m);
@@ -1064,8 +1048,6 @@ mod fatigue_tests {
             // An endurance limit above the table's last point cuts part of the curve off.
             json!({"curve": {"type": "table", "points": [{"cycles": 1e3, "amplitude": 5e8}, {"cycles": 1e7, "amplitude": 2e8}]}, "endurance_limit": 3e8}),
             json!({"curve": {"type": "basquin", "coefficient": 1e9, "exponent": -0.1}, "endurance_limit": -1}),
-            json!({"curve": {"type": "basquin", "coefficient": 1e9, "exponent": -0.1}, "ultimate_strength": 0}),
-            json!({"curve": {"type": "basquin", "coefficient": 1e9, "exponent": -0.1}, "ultimate_strength": 5e8, "yield_strength": 6e8}),
         ] {
             let m = steel(bad.clone()).unwrap();
             let e = m.validate().unwrap_err().to_string();
@@ -1076,18 +1058,16 @@ mod fatigue_tests {
             json!({"curve": {"type": "basquin", "coefficient": 1e9}}),
             json!({"curve": {"type": "wohler"}}),
             json!({"curve": {"type": "basquin", "coefficient": 1e9, "exponent": -0.1}, "endurance": 3e8}),
+            // The strengths are the material's own (`strength`), not the fatigue data's.
+            json!({"curve": {"type": "basquin", "coefficient": 1e9, "exponent": -0.1}, "ultimate_strength": 8e8}),
+            json!({"curve": {"type": "basquin", "coefficient": 1e9, "exponent": -0.1}, "yield_strength": 6e8}),
             json!({}),
         ] {
             assert!(steel(bad.clone()).is_err(), "{bad}");
         }
         let mut m = Model::default();
         for (c, b) in [(1e9, f64::NAN), (f64::INFINITY, -0.1), (f64::NAN, -0.1), (1e9, f64::NEG_INFINITY)] {
-            let fatigue = Fatigue {
-                curve: SnCurve::Basquin { coefficient: c, exponent: b },
-                endurance_limit: None,
-                ultimate_strength: None,
-                yield_strength: None,
-            };
+            let fatigue = Fatigue { curve: SnCurve::Basquin { coefficient: c, exponent: b }, endurance_limit: None };
             let bad = Material { fatigue: Some(fatigue), ..steel(serde_json::Value::Null).unwrap() };
             assert!(m.add_material("Bad", bad).is_err(), "{c} {b}");
         }

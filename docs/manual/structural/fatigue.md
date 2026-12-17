@@ -11,7 +11,7 @@ fields for contours, probes and path plots, and a summary of where the life is l
 
 | | |
 |---|---|
-| **Commands** | `model.material.fatigue` (S-N data), `model.fatigue.set` and `model.fatigue.delete` (the loading), `results.fatigue` (summary); fields `fatigue_log_life`, `fatigue_damage`, `fatigue_safety_factor` in `results.contour`, `solve.probe` and `results.path` |
+| **Commands** | `model.material.fatigue` (S-N data), `model.material.strength` (the strengths it reads), `model.fatigue.set` and `model.fatigue.delete` (the loading), `results.fatigue` (summary); fields `fatigue_log_life`, `fatigue_damage`, `fatigue_safety_factor` in `results.contour`, `solve.probe` and `results.path` |
 | **Step procedure** | `static` (linear) |
 | **Solver** | post-processing in `crates/fem/src/fatigue.rs` (the method) and `crates/engine/src/fatigue.rs` (the fields), from the step's stored nodal stresses |
 | **Method** | Basquin's S-N relation (Basquin 1910; Dowling 2013, ch. 9); Goodman (1899), Gerber (1874), Soderberg (1930) and Smith–Watson–Topper (1970) mean stress corrections (Dowling 2013, ch. 9; Shigley); rainflow counting (Matsuishi & Endo 1968; ASTM E1049-85; Downing & Socie 1982); Palmgren–Miner damage (Miner 1945) |
@@ -21,9 +21,10 @@ fields for contours, probes and path plots, and a summary of where the life is l
 
 ```json
 [
+  {"command": "model.material.strength", "params": {"name": "Steel", "yield": 600, "ultimate": 800}},
   {"command": "model.material.fatigue", "params": {"name": "Steel", "fatigue": {
     "curve": {"type": "basquin", "coefficient": 1000, "exponent": -0.1},
-    "endurance_limit": 150, "ultimate_strength": 800, "yield_strength": 600}}},
+    "endurance_limit": 150}}},
   {"command": "solve.static", "params": {"step": "Load"}},
   {"command": "model.fatigue.set", "params": {"step": "Load",
     "loading": {"type": "stress_ratio", "ratio": -1},
@@ -35,7 +36,10 @@ fields for contours, probes and path plots, and a summary of where the life is l
 
 The numbers above are an illustration in MPa, not a real material's data. **The S-N data is
 yours**: FieldCraft ships no fatigue constants. Neither the data nor the assessment is read by a
-solver, so setting or changing them keeps the step's result current: no solve is needed.
+solver, so setting or changing them keeps the step's result current: no solve is needed. The
+strengths are the material's own `strength` ([Materials](materials.md#strength-for-post-processing-strength)),
+shared with the static factor of safety, so a material has one yield strength; as a material
+property they are a step input, and changing them makes the result stale (solve again).
 
 ## Parameters
 
@@ -49,8 +53,14 @@ specimens of the material survive for N cycles.
 | `curve` | `{"type": "basquin", "coefficient": σf′, "exponent": b}` | — | σa = σf′ (2N)^b, N in cycles (2N reversals); σf′ above 0, −1 < b < 0 |
 | | `{"type": "table", "points": [{"cycles", "amplitude"}, …]}` | — | 2 to 64 points, cycles rising from 0.5 and amplitudes falling, joined by straight lines on log-log axes |
 | `endurance_limit` | stress above 0, below the curve's amplitude at its short-life end (Basquin: σf′, at one reversal; table: the first point) and, for a table, not above its last point (that would cut off part of the curve: refused) | none | the fully reversed amplitude at and below which the life is infinite; the safety factor is against it |
-| `ultimate_strength` | stress above 0 | none | S_u: the Goodman and Gerber corrections (SWT needs no strength) |
-| `yield_strength` | stress, at most S_u | none | S_y: the Soderberg correction, and the check for yield |
+
+The strengths are not fatigue data (`ultimate_strength` or `yield_strength` in it is refused):
+they are the material's `strength`, `model.material.strength {"name", "yield", "ultimate"?}`.
+The assessment reads the ultimate strength S_u for the Goodman and Gerber corrections and the
+static check of the peak stress, and the yield strength S_y for the Soderberg correction and the
+`above_yield` check; a correction whose strength the material does not state is refused, naming
+the material (SWT and `none` need none). The yield strength is required in a `strength`, so a
+material assessed with Goodman states its yield strength as well.
 
 Basquin's relation is stored in reversals, as the strain-life literature writes it (Dowling
 2013, ch. 9). The same curve in cycles is S = A N^b with **A = σf′ 2^b**: a curve given as
@@ -286,7 +296,7 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | Uniform bar, the two-block history as load factors: damage 3/N(200) + 5/N(100) per block | hand calculation | exact to 10⁻⁹ | 10⁻⁹ | `a_two_block_history_gives_miners_sum` |
 | Plate with a hole in tension, plane stress quad8 (the mesh of `kirsch-plate-plane-stress`), S = 100 MPa fully reversed: least life at the top of the hole, at Kt S | Kirsch (1898): Kt = 3, N = ½ (300/1000)^(−10) = 84 675 | Kt 3.0029 (+0.10 %); N 83 867 (−0.95 %), log₁₀ N off by 0.0042 | Kt within 2 % (the oracle case's), so log₁₀ N within 10 log₁₀ 1.02 = 0.086 | `the_life_at_a_hole_follows_its_stress_concentration` |
 | Saved and opened: the same fields, the result current; undo of an assessment | — | bit for bit | exact | `fatigue_fields_survive_save_and_open` |
-| Hostile input: bad curves, strengths, ratios, factors, histories, names and choices; missing strengths named; refusals change nothing | — | located errors | — | `hostile_assessments_are_refused`, `hostile_fatigue_data_is_refused`, `hostile_fatigue_input_is_refused` |
+| Hostile input: bad curves, ratios, factors, histories, names and choices; strengths in the fatigue data refused, pointing to `model.material.strength`; missing strengths named; refusals change nothing | — | located errors | — | `hostile_assessments_are_refused`, `hostile_fatigue_data_is_refused`, `hostile_fatigue_input_is_refused` |
 
 ## Limitations
 
@@ -329,10 +339,10 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 
 | File | Contents |
 |---|---|
-| `crates/model/src/materials.rs` | `Fatigue`, `SnCurve`, `SnPoint`, their validation |
+| `crates/model/src/materials.rs` | `Fatigue`, `SnCurve`, `SnPoint`, their validation; the strengths are `Strength` |
 | `crates/model/src/fatigue.rs` | `FatigueAssessment`, `Loading`, `Counting`, `StressMeasure`, `MeanStress`; `Model::set_fatigue` |
 | `crates/model/src/steps.rs` | `StepInputs`: materials without their fatigue data, so results stay current |
-| `crates/fem/src/fatigue.rs` | `measure`, `reversals`, `rainflow`, `rainflow_repeated`, `life`, `equivalent_amplitude`, `safety_factor`, `assess` |
+| `crates/fem/src/fatigue.rs` | `Properties` (a material's S-N data and its `strength`), `measure`, `reversals`, `rainflow`, `rainflow_repeated`, `life`, `equivalent_amplitude`, `safety_factor`, `assess` |
 | `crates/engine/src/fatigue.rs` | `evaluate` over a result, the nodes' materials, the fields |
 | `crates/engine/src/cmd/fatigue.rs` | `model.fatigue.set`, `model.fatigue.delete`, `results.fatigue`; the probe entries |
 | `crates/engine/src/cmd/define.rs` | `model.material.fatigue` |

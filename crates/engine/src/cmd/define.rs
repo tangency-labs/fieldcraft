@@ -207,7 +207,7 @@ fn change_material(s: &mut Session, p: &Value, change: impl FnOnce(&mut Material
 pub const MATERIAL_STRENGTH: CommandSpec = CommandSpec {
     id: "model.material.strength",
     label: "Material strength",
-    params: r#"{"name": "Steel", "yield": 235, "ultimate"?: 360} - explicit yield and optional ultimate tensile strengths in display stress units; does not change plasticity"#,
+    params: r#"{"name": "Steel", "yield": 235, "ultimate"?: 360} - explicit yield and optional ultimate tensile strengths in display stress units; does not change plasticity. Read by the safety_factor contour (yield) and by the fatigue assessment (model.fatigue.set: the ultimate strength for Goodman, Gerber and the static check, the yield strength for Soderberg and the yield check)"#,
     form: Some(super::forms::MATERIAL_STRENGTH),
     kind: CommandKind::Model,
     requires: &[Requirement::Material],
@@ -222,12 +222,18 @@ pub const MATERIAL_STRENGTH: CommandSpec = CommandSpec {
 pub const MATERIAL_FATIGUE: CommandSpec = CommandSpec {
     id: "model.material.fatigue",
     label: "Fatigue Data",
-    params: r#"{"name": "Steel", "fatigue": {"curve": {"type": "basquin", "coefficient": σf′, "exponent": b} (σ_a = σf′ (2N)^b in reversals, -1 < b < 0; the cycle form S = A N^b has A = σf′ 2^b) | {"type": "table", "points": [{"cycles": 1e3, "amplitude": 500}, {"cycles": 1e6, "amplitude": 250}, …]} (2 to 64 points, cycles rising from 0.5 and amplitudes falling, straight lines on log-log axes, the end segments extended beyond them), "endurance_limit"?: Se (infinite life at and below it; the safety factor is against it), "ultimate_strength"?: Su (Goodman, Gerber), "yield_strength"?: Sy (Soderberg, and the check for yield)} | null} — the stress-life (S-N) data of a material for fully reversed cycles of smooth specimens (null removes it): read only by the fatigue post-processing (model.fatigue.set, results.fatigue), so results stay current. The data is the user's: FieldCraft ships none. Stresses in the display units"#,
+    params: r#"{"name": "Steel", "fatigue": {"curve": {"type": "basquin", "coefficient": σf′, "exponent": b} (σ_a = σf′ (2N)^b in reversals, -1 < b < 0; the cycle form S = A N^b has A = σf′ 2^b) | {"type": "table", "points": [{"cycles": 1e3, "amplitude": 500}, {"cycles": 1e6, "amplitude": 250}, …]} (2 to 64 points, cycles rising from 0.5 and amplitudes falling, straight lines on log-log axes, the end segments extended beyond them), "endurance_limit"?: Se (infinite life at and below it; the safety factor is against it)} | null} — the stress-life (S-N) data of a material for fully reversed cycles of smooth specimens (null removes it): read only by the fatigue post-processing (model.fatigue.set, results.fatigue), so results stay current. The strengths the assessment needs are the material's own, set with model.material.strength: the ultimate strength (Goodman, Gerber, and the static check of the peak stress) and the yield strength (Soderberg, and the check for yield). The data is the user's: FieldCraft ships none. Stresses in the display units"#,
     form: Some(super::forms::MATERIAL_FATIGUE),
     kind: CommandKind::Model,
     requires: &[Requirement::Material],
     run: |s: &mut Session, p: &Value| {
         change_material(s, p, |m, p| {
+            // The strengths are the material's own (`strength`), so that it has one yield strength.
+            if let Some(key) = ["ultimate_strength", "yield_strength"].into_iter().find(|k| p.get("fatigue").is_some_and(|f| f.get(*k).is_some())) {
+                return Err(EngineError::Params(format!(
+                    "fatigue: `{key}` is not fatigue data: give the material's strengths with model.material.strength (\"yield\", \"ultimate\"), which the fatigue assessment reads"
+                )));
+            }
             m.fatigue = req(p, "fatigue")?;
             Ok(())
         })

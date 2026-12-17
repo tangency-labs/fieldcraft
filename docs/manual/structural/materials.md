@@ -66,7 +66,9 @@ Set an explicitly supplied yield strength and, optionally, an ultimate tensile s
 Both are positive stresses and stored in SI. The strength record is optional and is independent
 of constitutive plasticity: neither a material-library entry nor a plasticity law implicitly
 assigns it. The yield strength is used by the [factor of safety](linear-static.md#factor-of-safety)
-contour; ultimate strength is stored for reference only.
+contour. The [fatigue assessment](fatigue.md) reads both: the ultimate strength for the Goodman
+and Gerber mean stress corrections and the static check of the peak stress, the yield strength
+for the Soderberg correction and its yield check.
 
 ### Thermal properties (`thermal`)
 
@@ -143,8 +145,8 @@ published in m³/kg, K and Pa can be typed with their unit (`"1.23e-3 m³/kg"`).
 
 A stress-life (S-N) curve of fully reversed cycles, Basquin's `{"type": "basquin",
 "coefficient": σf′, "exponent": b}` or a log-log `{"type": "table", "points": [{"cycles",
-"amplitude"}, …]}`, with an optional `endurance_limit`, `ultimate_strength` and
-`yield_strength`. No solver reads it: it is the data of the fatigue post-processing of linear
+"amplitude"}, …]}`, with an optional `endurance_limit`. The strengths the assessment needs are
+the material's own `strength` (above), not part of the fatigue data. No solver reads it: it is the data of the fatigue post-processing of linear
 static steps, and adding or changing it keeps their results current. Parameters, theory and
 limits: [Fatigue (stress-life)](fatigue.md). FieldCraft ships no fatigue data.
 

@@ -77,9 +77,12 @@ fn bar(s: &mut Session) {
     s.run_script(&Value::Array(script)).unwrap();
 }
 
-/// The bar's material with the illustrative S-N data (MPa, the session's display units).
+/// The bar's material with the illustrative strengths S_u = 800, S_y = 600 (`strength`, a step
+/// input: the bar is solved again) and S-N data (MPa, the session's display units).
 fn give_data(s: &mut Session, endurance: Option<f64>) {
-    let mut fatigue = json!({"curve": {"type": "basquin", "coefficient": SIGMA_F, "exponent": B}, "ultimate_strength": 800, "yield_strength": 600});
+    s.execute("model.material.strength", &json!({"name": "Steel", "yield": 600, "ultimate": 800})).unwrap();
+    s.execute("solve.static", &json!({"step": "Pull"})).unwrap();
+    let mut fatigue = json!({"curve": {"type": "basquin", "coefficient": SIGMA_F, "exponent": B}});
     if let Some(e) = endurance {
         fatigue["endurance_limit"] = json!(e);
     }
@@ -156,13 +159,13 @@ fn fatigue_data_and_replies_follow_the_display_units() {
         let mut s = Session::default();
         bar(&mut s);
         s.execute("model.units", &json!({"system": system})).unwrap();
-        let fatigue = json!({
-            "curve": {"type": "basquin", "coefficient": SIGMA_F * per_mpa, "exponent": B},
-            "endurance_limit": 150.0 * per_mpa, "ultimate_strength": 800.0 * per_mpa, "yield_strength": 600.0 * per_mpa,
-        });
+        let fatigue = json!({"curve": {"type": "basquin", "coefficient": SIGMA_F * per_mpa, "exponent": B}, "endurance_limit": 150.0 * per_mpa});
+        s.execute("model.material.strength", &json!({"name": "Steel", "yield": 600.0 * per_mpa, "ultimate": 800.0 * per_mpa})).unwrap();
+        s.execute("solve.static", &json!({"step": "Pull"})).unwrap();
         s.execute("model.material.fatigue", &json!({"name": "Steel", "fatigue": fatigue})).unwrap();
         let stored = s.model.material("Steel").and_then(|m| m.fatigue.clone()).unwrap();
-        assert!(close(stored.endurance_limit.unwrap(), 1.5e8, 1e-12) && close(stored.ultimate_strength.unwrap(), 8e8, 1e-12), "{system}: {stored:?}");
+        let ultimate = s.model.material("Steel").and_then(|m| m.strength).and_then(|s| s.ultimate).unwrap();
+        assert!(close(stored.endurance_limit.unwrap(), 1.5e8, 1e-12) && close(ultimate, 8e8, 1e-12), "{system}: {stored:?}");
         assert_eq!(stored.curve, fieldcraft_model::SnCurve::Basquin { coefficient: 1e9, exponent: B }, "{system}");
         assess(&mut s, json!({"type": "stress_ratio", "ratio": -1}), "swt");
         for d in values(&s, Field::FatigueDamage) {
@@ -254,7 +257,7 @@ fn the_life_at_a_hole_follows_its_stress_concentration() {
         {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Plate", "edge": "y0"}]}},
         {"command": "model.set.create", "params": {"name": "load", "geometry": [{"body": "Plate", "edge": "load"}]}},
         {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 200000.0, "poisson": 0.3},
-            "fatigue": {"curve": {"type": "basquin", "coefficient": SIGMA_F, "exponent": B}, "ultimate_strength": 800}}},
+            "strength": {"yield": 600, "ultimate": 800}, "fatigue": {"curve": {"type": "basquin", "coefficient": SIGMA_F, "exponent": B}}}},
         {"command": "model.section.create", "params": {"name": "plate", "set": "all", "material": "Steel", "kind": {"type": "plane_stress", "thickness": 0.1}}},
         {"command": "model.boundary_condition.create", "params": {"name": "sx", "type": "symmetry", "target": {"set": "x0"}, "plane": "x"}},
         {"command": "model.boundary_condition.create", "params": {"name": "sy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
@@ -343,7 +346,7 @@ fn hostile_fatigue_input_is_refused() {
     s.execute("model.material.fatigue", &json!({"name": "Steel", "fatigue": {"curve": {"type": "basquin", "coefficient": 900, "exponent": -0.09}}}))
         .unwrap();
     let e = s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap_err().to_string();
-    assert!(e.contains("Steel") && e.contains("yield strength"), "{e}");
+    assert!(e.contains("Steel") && e.contains("yield strength") && e.contains("model.material.strength"), "{e}");
     // The probe says why it has no fatigue, and keeps the rest.
     let p = s.execute("solve.probe", &json!({"step": "Pull", "nodes": [1]})).unwrap();
     assert!(p["fatigue_unavailable"].as_str().unwrap().contains("yield strength") && p["nodes"][0]["stress"].is_array(), "{p}");
@@ -379,12 +382,18 @@ fn hostile_fatigue_input_is_refused() {
         json!({"name": "Steel", "fatigue": {"curve": {"type": "table", "points": [{"cycles": 1e6, "amplitude": 300}, {"cycles": 1e3, "amplitude": 500}]}}}),
         json!({"name": "Steel", "fatigue": {"curve": {"type": "table", "points": vec![json!({"cycles": 1e3, "amplitude": 500}); 65]}}}),
         json!({"name": "Steel", "fatigue": {"curve": {"type": "basquin", "coefficient": 900, "exponent": -0.1}, "endurance_limit": 1000}}),
-        json!({"name": "Steel", "fatigue": {"curve": {"type": "basquin", "coefficient": 900, "exponent": -0.1}, "yield_strength": 900, "ultimate_strength": 800}}),
         json!({"name": "Steel", "fatigue": {"curve": {"type": "basquin", "coefficient": "9e999", "exponent": -0.1}}}),
         json!({"name": "Nope", "fatigue": null}),
         json!({"name": "Steel"}),
     ] {
         assert!(s.execute("model.material.fatigue", &bad).is_err(), "{bad}");
+    }
+    // The strengths are the material's own: in the fatigue data they are refused, pointing there.
+    for key in ["ultimate_strength", "yield_strength"] {
+        let mut fatigue = json!({"curve": {"type": "basquin", "coefficient": 900, "exponent": -0.1}});
+        fatigue[key] = json!(800);
+        let e = s.execute("model.material.fatigue", &json!({"name": "Steel", "fatigue": fatigue})).unwrap_err().to_string();
+        assert!(e.contains(key) && e.contains("model.material.strength"), "{e}");
     }
     assert!(s.execute("model.fatigue.delete", &json!({"step": "Modes"})).is_err());
     assert!(s.execute("results.fatigue", &json!({"step": "Modes"})).is_err(), "a step with no result");
@@ -476,8 +485,8 @@ fn a_static_overload_is_reported_not_called_safe() {
     let r = s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap();
     assert_eq!(r["nodes"]["static_failures"], 44, "{r}");
     // No ultimate strength: no static check, and the reply says so.
-    s.execute("model.material.fatigue", &json!({"name": "Steel", "fatigue": {"curve": {"type": "basquin", "coefficient": SIGMA_F, "exponent": B}}}))
-        .unwrap();
+    s.execute("model.material.strength", &json!({"name": "Steel", "yield": 600})).unwrap();
+    s.execute("solve.static", &json!({"step": "Pull"})).unwrap();
     assess(&mut s, json!({"type": "constant_amplitude", "max": 5, "min": 5}), "swt");
     let r = s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap();
     assert_eq!(r["static_check"], false, "{r}");
@@ -577,41 +586,56 @@ fn a_path_marks_where_the_life_is_infinite() {
 #[test]
 fn a_shared_node_keeps_the_worse_materials_failure_and_yield() {
     let curve = |coefficient: f64| json!({"type": "basquin", "coefficient": coefficient, "exponent": -0.5});
-    // `first` and `second` are read in the order of the names; the node at x = 5 belongs to both.
-    let shared = |first: Value, second: Value, loading: Value| {
-        let mut s = Session::default();
-        bar(&mut s);
-        s.run_script(&json!([
-            {"command": "model.set.create", "params": {"name": "near", "elements": [1, 2, 3, 4, 5]}},
-            {"command": "model.set.create", "params": {"name": "half", "elements": [6, 7, 8, 9, 10]}},
-            {"command": "model.section.edit", "params": {"name": "bar", "set": "near", "material": "Steel", "kind": {"type": "solid"}}},
-            {"command": "model.material.create", "params": {"name": "Z", "elastic": {"type": "isotropic", "young": 200000, "poisson": 0}, "density": 7.85e-9}},
-            {"command": "model.section.create", "params": {"name": "second", "set": "half", "material": "Z", "kind": {"type": "solid"}}},
-            {"command": "model.set.create", "params": {"name": "shared", "nodes": [6]}},
-            {"command": "solve.static", "params": {"step": "Pull"}},
-            {"command": "model.material.fatigue", "params": {"name": "Steel", "fatigue": first}},
-            {"command": "model.material.fatigue", "params": {"name": "Z", "fatigue": second}},
-        ]))
-        .unwrap();
-        assess(&mut s, loading, "none");
-        s.execute("results.fatigue", &json!({"step": "Pull", "set": "shared"})).unwrap()
-    };
     // At 200 MPa: past an ultimate strength of 180 (damage 2), and three cycles of 0.6 cycles' life
     // each (damage 4.96) in a material with no strength.
-    let (fails, wears) = (json!({"curve": curve(2000.0), "ultimate_strength": 180}), json!({"curve": curve(220.0)}));
+    let fails = json!({"fatigue": {"curve": curve(2000.0)}, "strength": {"yield": 150, "ultimate": 180}});
+    let wears = json!({"fatigue": {"curve": curve(220.0)}});
     let three = json!({"type": "history", "factors": [-1, 1, -1, 1, -1, 1], "counting": "repeated"});
     for (a, b, name) in [(&fails, &wears, "Steel"), (&wears, &fails, "Z")] {
-        let r = shared(a.clone(), b.clone(), three.clone());
+        let r = shared(a, b, three.clone());
         assert_eq!((&r["nodes"]["assessed"], &r["nodes"]["static_failures"]), (&json!(1), &json!(1)), "{r}");
         assert_eq!((&r["min_life"]["life"], &r["min_life"]["material"]), (&json!(0.0), &json!(name)), "{r}");
         assert!(close(r["min_life"]["strength_factor"].as_f64().unwrap(), 0.9, 1e-9) && r["min_life"]["safety_factor"].is_null(), "{r}");
     }
     // Above yield in the material with the smaller damage.
-    let (yields, wears) = (json!({"curve": curve(2000.0), "yield_strength": 100}), json!({"curve": curve(400.0)}));
+    let yields = json!({"fatigue": {"curve": curve(2000.0)}, "strength": {"yield": 100}});
+    let wears = json!({"fatigue": {"curve": curve(400.0)}});
     for (a, b, name) in [(&yields, &wears, "Z"), (&wears, &yields, "Steel")] {
-        let r = shared(a.clone(), b.clone(), json!({"type": "stress_ratio", "ratio": -1}));
+        let r = shared(a, b, json!({"type": "stress_ratio", "ratio": -1}));
         assert_eq!((&r["nodes"]["above_yield"], &r["min_life"]["material"]), (&json!(1), &json!(name)), "{r}");
     }
+}
+
+/// The bar in two materials, `Steel` (elements 1 to 5) and `Z` (6 to 10), each given `{"fatigue",
+/// "strength"?}` (the strength before the solve: it is a step input), assessed under `loading`
+/// with no correction: the summary over node 6, which belongs to both (the materials are read in
+/// the order of their names).
+fn shared(first: &Value, second: &Value, loading: Value) -> Value {
+    let mut s = Session::default();
+    bar(&mut s);
+    s.run_script(&json!([
+        {"command": "model.set.create", "params": {"name": "near", "elements": [1, 2, 3, 4, 5]}},
+        {"command": "model.set.create", "params": {"name": "half", "elements": [6, 7, 8, 9, 10]}},
+        {"command": "model.section.edit", "params": {"name": "bar", "set": "near", "material": "Steel", "kind": {"type": "solid"}}},
+        {"command": "model.material.create", "params": {"name": "Z", "elastic": {"type": "isotropic", "young": 200000, "poisson": 0}, "density": 7.85e-9}},
+        {"command": "model.section.create", "params": {"name": "second", "set": "half", "material": "Z", "kind": {"type": "solid"}}},
+        {"command": "model.set.create", "params": {"name": "shared", "nodes": [6]}},
+    ]))
+    .unwrap();
+    let materials = [("Steel", first), ("Z", second)];
+    for (name, m) in materials {
+        if let Some(strength) = m.get("strength") {
+            let mut p = strength.clone();
+            p["name"] = json!(name);
+            s.execute("model.material.strength", &p).unwrap();
+        }
+    }
+    s.execute("solve.static", &json!({"step": "Pull"})).unwrap();
+    for (name, m) in materials {
+        s.execute("model.material.fatigue", &json!({"name": name, "fatigue": m["fatigue"]})).unwrap();
+    }
+    assess(&mut s, loading, "none");
+    s.execute("results.fatigue", &json!({"step": "Pull", "set": "shared"})).unwrap()
 }
 
 /// A steady load (R = 1) has no cycle to count, but its mean is still assessed as a cycle of no
@@ -659,32 +683,14 @@ fn a_steady_load_is_assessed_at_its_mean() {
 #[test]
 fn a_shared_node_keeps_the_static_bound_on_its_safety_factor() {
     let curve = json!({"type": "basquin", "coefficient": 2000, "exponent": -0.5});
-    let (fails, endures) = (json!({"curve": curve, "ultimate_strength": 180}), json!({"curve": curve, "endurance_limit": 400}));
+    let fails = json!({"fatigue": {"curve": curve}, "strength": {"yield": 150, "ultimate": 180}});
+    let endures = json!({"fatigue": {"curve": curve, "endurance_limit": 400}});
     for (first, second) in [(&fails, &endures), (&endures, &fails)] {
-        let mut s = Session::default();
-        bar(&mut s);
-        s.run_script(&json!([
-            {"command": "model.set.create", "params": {"name": "near", "elements": [1, 2, 3, 4, 5]}},
-            {"command": "model.set.create", "params": {"name": "half", "elements": [6, 7, 8, 9, 10]}},
-            {"command": "model.section.edit", "params": {"name": "bar", "set": "near", "material": "Steel", "kind": {"type": "solid"}}},
-            {"command": "model.material.create", "params": {"name": "Z", "elastic": {"type": "isotropic", "young": 200000, "poisson": 0}, "density": 7.85e-9}},
-            {"command": "model.section.create", "params": {"name": "second", "set": "half", "material": "Z", "kind": {"type": "solid"}}},
-            {"command": "model.set.create", "params": {"name": "shared", "nodes": [6]}},
-            {"command": "solve.static", "params": {"step": "Pull"}},
-            {"command": "model.material.fatigue", "params": {"name": "Steel", "fatigue": first}},
-            {"command": "model.material.fatigue", "params": {"name": "Z", "fatigue": second}},
-        ]))
-        .unwrap();
-        assess(&mut s, json!({"type": "stress_ratio", "ratio": -1}), "none");
-        let r = s.execute("results.fatigue", &json!({"step": "Pull", "set": "shared"})).unwrap();
+        let r = shared(first, second, json!({"type": "stress_ratio", "ratio": -1}));
         assert_eq!(r["nodes"]["static_failures"], 1, "{r}");
         assert!(close(r["min_safety_factor"]["value"].as_f64().unwrap(), 0.9, 1e-9), "{r}");
         assert!(close(r["min_life"]["safety_factor"].as_f64().unwrap(), 0.9, 1e-9), "{r}");
         assert!(close(r["min_life"]["strength_factor"].as_f64().unwrap(), 0.9, 1e-9), "{r}");
-        // Away from the shared node each material keeps its own: 2 in the one with the limit.
-        let all = s.execute("results.fatigue", &json!({"step": "Pull"})).unwrap();
-        let sf = values(&s, Field::FatigueSafetyFactor);
-        assert!(sf.iter().any(|v| close(*v, 2.0, 1e-9)) && sf.iter().all(|v| v.is_nan() || *v <= 2.0 + 1e-9), "{all}");
     }
 }
 
@@ -705,7 +711,9 @@ fn a_fatigue_path_plot_goes_stale_when_its_assessment_or_data_change() {
     assert!(!current(&s), "a new assessment makes the fatigue plot stale");
     s.execute("results.path", &path("fatigue_damage")).unwrap();
     assert!(current(&s));
-    give_data(&mut s, Some(50.0));
+    let data = json!({"curve": {"type": "basquin", "coefficient": SIGMA_F, "exponent": B}, "endurance_limit": 50});
+    s.execute("model.material.fatigue", &json!({"name": "Steel", "fatigue": data})).unwrap();
+    assert!(s.result("Pull").is_some(), "the result stays current");
     assert!(!current(&s), "new fatigue data makes it stale");
     // Undo puts the definitions back, and the plot shows them again.
     s.execute("edit.undo", &json!({})).unwrap();

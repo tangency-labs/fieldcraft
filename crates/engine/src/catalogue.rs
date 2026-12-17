@@ -646,7 +646,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Fatigue Data",
         Materials,
         "Materials",
-        "Stress-life (S-N) data: a Basquin or tabulated curve, endurance limit and strengths, for fatigue post-processing",
+        "Stress-life (S-N) data: a Basquin or tabulated curve and endurance limit, for fatigue post-processing",
     ),
     variant(
         "model.material.hyperelastic",

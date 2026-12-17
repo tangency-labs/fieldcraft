@@ -286,8 +286,11 @@ const PHASE_CHANGE: Field = group(
 .help("Melting and freezing: the latent heat released between the liquidus and the solidus. Needs a specific heat.");
 
 const STRENGTH_FIELDS: &[Field] = &[
-    positive("yield", "Yield strength", D::Stress).help("Initial yield strength used for the von Mises factor of safety.").req(),
-    positive("ultimate", "Ultimate tensile strength", D::Stress).help("Optional ultimate tensile strength."),
+    positive("yield", "Yield strength", D::Stress)
+        .help("Initial yield strength used for the von Mises factor of safety, and by fatigue for the Soderberg correction and the yield check.")
+        .req(),
+    positive("ultimate", "Ultimate tensile strength", D::Stress)
+        .help("Optional ultimate tensile strength; fatigue reads it for the Goodman and Gerber corrections and the static check of the peak stress."),
 ];
 
 pub const MATERIAL_STRENGTH: &[Field] =
@@ -335,12 +338,9 @@ const FATIGUE: Field = group(
         above_zero("endurance_limit", "Endurance limit", D::Stress)
             .help("The fully reversed amplitude at and below which the life is infinite (the curve's knee). Without it the curve goes on falling.")
             .hint("none: the curve goes on"),
-        above_zero("ultimate_strength", "Ultimate strength", D::Stress).help("The ultimate tensile strength Su: needed by the Goodman and Gerber mean stress corrections."),
-        above_zero("yield_strength", "Yield strength", D::Stress)
-            .help("The tensile yield strength Sy: needed by the Soderberg correction, and checked against the peak stress (stress-life does not apply where it yields)."),
     ],
 )
-.help("Stress-life data for the fatigue post-processing of linear static results (model.fatigue.set). Your own data: FieldCraft ships none.")
+.help("Stress-life data for the fatigue post-processing of linear static results (model.fatigue.set). The strengths it needs are the material's own (Strength). Your own data: FieldCraft ships none.")
 .hint("fatigue post-processing only");
 
 /// What a material's optional groups are called in its form.

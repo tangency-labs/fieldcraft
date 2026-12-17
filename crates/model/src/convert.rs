@@ -161,7 +161,7 @@ impl Quantities for Material {
                 f(q, v);
             }
         }
-        if let Some(Fatigue { curve, endurance_limit, ultimate_strength, yield_strength }) = fatigue {
+        if let Some(Fatigue { curve, endurance_limit }) = fatigue {
             // The exponent and the cycle counts are dimensionless.
             match curve {
                 SnCurve::Basquin { coefficient, exponent: _ } => f(Q::Pressure, coefficient),
@@ -171,7 +171,7 @@ impl Quantities for Material {
                     }
                 }
             }
-            for v in [endurance_limit, ultimate_strength, yield_strength].into_iter().flatten() {
+            if let Some(v) = endurance_limit {
                 f(Q::Pressure, v);
             }
         }

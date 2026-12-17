@@ -8,7 +8,9 @@
 //! counting looks only at ranges, so a negative m reverses the history and keeps its ranges.
 //! Cycles are counted once on the load factors ([`rainflow`], [`rainflow_repeated`]) and read at
 //! every node with its own m ([`assess`]). Non-proportional (multiaxial) loading, strain-life and
-//! critical-plane methods are outside this module.
+//! critical-plane methods are outside this module. A material is read as its S-N data and its
+//! strengths ([`Properties`]): S_u and S_y are the material's own `strength`, not part of its
+//! fatigue data.
 //!
 //! Sources, each formula as stated there:
 //! - **S-N curve.** Basquin's relation in reversals, σ_a = σ_f′ (2N)^b: O. H. Basquin, *The
@@ -49,7 +51,7 @@
 //! - **Damage.** The Palmgren–Miner linear rule, D = Σ nᵢ/Nᵢ, failure at D = 1: M. A. Miner,
 //!   *Cumulative damage in fatigue*, J. Appl. Mech. 12 (1945) A159–A164.
 
-use fieldcraft_model::{Fatigue, MeanStress, SnCurve, StressMeasure};
+use fieldcraft_model::{Fatigue, MeanStress, SnCurve, Strength, StressMeasure};
 
 use crate::{Error, Result, principal, von_mises};
 
@@ -265,14 +267,35 @@ pub fn life(f: &Fatigue, amplitude: f64) -> Life {
     Life { cycles, static_failure: false, extrapolated }
 }
 
+/// What a fatigue assessment reads of a material: its S-N data and its strengths (the material's
+/// own `strength`: the ultimate strength S_u of the Goodman and Gerber corrections and of the
+/// static check of the peak, the yield strength S_y of the Soderberg correction).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Properties {
+    pub fatigue: Fatigue,
+    pub strength: Option<Strength>,
+}
+
+impl Properties {
+    /// The ultimate tensile strength S_u, where the material states one.
+    pub fn ultimate(&self) -> Option<f64> {
+        self.strength.and_then(|s| s.ultimate)
+    }
+
+    /// The tensile yield strength S_y, where the material states one.
+    pub fn yield_strength(&self) -> Option<f64> {
+        self.strength.map(|s| s.yield_strength)
+    }
+}
+
 /// Whether `f` has the strengths `correction` needs; the error names what is missing.
-pub fn check(f: &Fatigue, correction: MeanStress) -> std::result::Result<(), String> {
+pub fn check(f: &Properties, correction: MeanStress) -> std::result::Result<(), String> {
     match correction {
         MeanStress::Uncorrected => Ok(()),
-        MeanStress::Goodman | MeanStress::Gerber if f.ultimate_strength.is_none() => {
-            Err(format!("the {} correction needs the ultimate strength", correction.id()))
+        MeanStress::Goodman | MeanStress::Gerber if f.ultimate().is_none() => {
+            Err(format!("the {} correction needs the material's ultimate strength", correction.id()))
         }
-        MeanStress::Soderberg if f.yield_strength.is_none() => Err("the Soderberg correction needs the yield strength".into()),
+        MeanStress::Soderberg if f.yield_strength().is_none() => Err("the Soderberg correction needs the material's yield strength".into()),
         _ => Ok(()),
     }
 }
@@ -280,7 +303,7 @@ pub fn check(f: &Fatigue, correction: MeanStress) -> std::result::Result<(), Str
 /// The equivalent fully reversed amplitude σ_ar of a cycle of amplitude `amplitude` (≥ 0) and
 /// mean `mean` under `correction`; `None` when the mean reaches the strength the correction is
 /// drawn to (a static failure). A strength the correction needs and `f` lacks is an error.
-pub fn equivalent_amplitude(f: &Fatigue, correction: MeanStress, amplitude: f64, mean: f64) -> Result<Option<f64>> {
+pub fn equivalent_amplitude(f: &Properties, correction: MeanStress, amplitude: f64, mean: f64) -> Result<Option<f64>> {
     check(f, correction).map_err(Error::Invalid)?;
     if correction == MeanStress::Swt {
         let max = amplitude + mean;
@@ -292,9 +315,9 @@ pub fn equivalent_amplitude(f: &Fatigue, correction: MeanStress, amplitude: f64,
     let strength = |s: Option<f64>| s.ok_or_else(|| Error::Invalid("a strength is missing".into()));
     let reduction = match correction {
         MeanStress::Uncorrected | MeanStress::Swt => return Ok(Some(amplitude)),
-        MeanStress::Goodman => 1.0 - mean / strength(f.ultimate_strength)?,
-        MeanStress::Gerber => 1.0 - (mean / strength(f.ultimate_strength)?).powi(2),
-        MeanStress::Soderberg => 1.0 - mean / strength(f.yield_strength)?,
+        MeanStress::Goodman => 1.0 - mean / strength(f.ultimate())?,
+        MeanStress::Gerber => 1.0 - (mean / strength(f.ultimate())?).powi(2),
+        MeanStress::Soderberg => 1.0 - mean / strength(f.yield_strength())?,
     };
     Ok((reduction > 0.0).then(|| amplitude / reduction))
 }
@@ -302,9 +325,9 @@ pub fn equivalent_amplitude(f: &Fatigue, correction: MeanStress, amplitude: f64,
 /// The factor that scales a cycle (amplitude and mean together) onto the endurance limit's
 /// failure line of `correction`: above 1 the cycle is below the endurance limit. Infinite for a
 /// cycle with no amplitude and no tensile mean; `None` without an endurance limit.
-pub fn safety_factor(f: &Fatigue, correction: MeanStress, amplitude: f64, mean: f64) -> Result<Option<f64>> {
+pub fn safety_factor(f: &Properties, correction: MeanStress, amplitude: f64, mean: f64) -> Result<Option<f64>> {
     check(f, correction).map_err(Error::Invalid)?;
-    let Some(se) = f.endurance_limit else { return Ok(None) };
+    let Some(se) = f.fatigue.endurance_limit else { return Ok(None) };
     let plain = if amplitude > 0.0 { se / amplitude } else { f64::INFINITY };
     if correction == MeanStress::Swt {
         let product = (amplitude + mean) * amplitude;
@@ -316,10 +339,10 @@ pub fn safety_factor(f: &Fatigue, correction: MeanStress, amplitude: f64, mean: 
     let strength = |s: Option<f64>| s.ok_or_else(|| Error::Invalid("a strength is missing".into()));
     Ok(Some(match correction {
         MeanStress::Uncorrected | MeanStress::Swt => plain,
-        MeanStress::Goodman => 1.0 / (amplitude / se + mean / strength(f.ultimate_strength)?),
-        MeanStress::Soderberg => 1.0 / (amplitude / se + mean / strength(f.yield_strength)?),
+        MeanStress::Goodman => 1.0 / (amplitude / se + mean / strength(f.ultimate())?),
+        MeanStress::Soderberg => 1.0 / (amplitude / se + mean / strength(f.yield_strength())?),
         MeanStress::Gerber => {
-            let su = strength(f.ultimate_strength)?;
+            let su = strength(f.ultimate())?;
             if amplitude > 0.0 {
                 let x = 2.0 * mean * se / (su * amplitude);
                 // The root of (σm/Su)² n² + (σa/Se) n − 1 = 0, as 2 Se / (σa (1 + √(1 + x²))): the
@@ -385,7 +408,14 @@ impl Point {
 /// checked against the strength of the correction (a static failure past it) and gives the
 /// safety factor, the limits of a cycle whose amplitude vanishes (Goodman and Gerber S_u/σ_m,
 /// Soderberg S_y/σ_m, infinite without a correction, with SWT or with a compressive mean).
-pub fn assess(f: &Fatigue, correction: MeanStress, stress_factor: f64, (m, tie): (f64, bool), cycles: &[Cycle], extent: (f64, f64)) -> Result<Point> {
+pub fn assess(
+    f: &Properties,
+    correction: MeanStress,
+    stress_factor: f64,
+    (m, tie): (f64, bool),
+    cycles: &[Cycle],
+    extent: (f64, f64),
+) -> Result<Point> {
     check(f, correction).map_err(Error::Invalid)?;
     if !m.is_finite() {
         return Err(Error::Invalid(format!("the stress measure {m} is not a finite number")));
@@ -393,7 +423,7 @@ pub fn assess(f: &Fatigue, correction: MeanStress, stress_factor: f64, (m, tie):
     let mut out = Point {
         damage: 0.0,
         life: f64::INFINITY,
-        safety_factor: f.endurance_limit.map(|_| f64::INFINITY),
+        safety_factor: f.fatigue.endurance_limit.map(|_| f64::INFINITY),
         strength_factor: None,
         amplitude: 0.0,
         mean: 0.0,
@@ -408,7 +438,7 @@ pub fn assess(f: &Fatigue, correction: MeanStress, stress_factor: f64, (m, tie):
         let amplitude = stress_factor * 0.5 * c.range * m.abs();
         let mean = stress_factor * if tie { (c.mean * m).abs() } else { c.mean * m };
         let (equivalent, life) = match equivalent_amplitude(f, correction, amplitude, mean)? {
-            Some(e) => (e, life(f, e)),
+            Some(e) => (e, life(&f.fatigue, e)),
             None => (f64::INFINITY, Life { cycles: MIN_LIFE, static_failure: true, extrapolated: false }),
         };
         out.damage += c.count / life.cycles;
@@ -428,7 +458,7 @@ pub fn assess(f: &Fatigue, correction: MeanStress, stress_factor: f64, (m, tie):
     // needs no range (a constant load has none), and a cycle with a small mean can still peak
     // past the strength.
     let peak = stress_factor * if tie { (m * extent.0).abs().max((m * extent.1).abs()) } else { (m * extent.0).max(m * extent.1) };
-    if let Some(su) = f.ultimate_strength
+    if let Some(su) = f.ultimate()
         && peak >= su
     {
         out.static_failure = true;
@@ -455,13 +485,14 @@ mod tests {
     use super::*;
     use fieldcraft_model::SnPoint;
 
+    /// Illustrative strengths in MPa: S_y = 600, S_u = 800.
+    const STRENGTH: Strength = Strength { yield_strength: 600.0, ultimate: Some(800.0) };
+
     /// An illustrative steel-like material in MPa (round numbers, not a real material's data).
-    fn basquin(endurance: Option<f64>) -> Fatigue {
-        Fatigue {
-            curve: SnCurve::Basquin { coefficient: 1000.0, exponent: -0.1 },
-            endurance_limit: endurance,
-            ultimate_strength: Some(800.0),
-            yield_strength: Some(600.0),
+    fn basquin(endurance: Option<f64>) -> Properties {
+        Properties {
+            fatigue: Fatigue { curve: SnCurve::Basquin { coefficient: 1000.0, exponent: -0.1 }, endurance_limit: endurance },
+            strength: Some(STRENGTH),
         }
     }
 
@@ -473,7 +504,7 @@ mod tests {
     /// S = A N^b with A = σ_f′ 2^b is the same curve.
     #[test]
     fn the_basquin_curve_is_reproduced_exactly() {
-        let f = basquin(None);
+        let f = basquin(None).fatigue;
         for n in [1.0f64, 10.0, 1e3, 1e5, 1e7, 1e9] {
             let s = 1000.0 * (2.0 * n).powf(-0.1);
             let l = life(&f, s);
@@ -486,7 +517,7 @@ mod tests {
         assert!(life(&f, 1500.0).static_failure && life(&f, 1500.0).cycles == MIN_LIFE);
         // No endurance limit: the curve goes on; with one, infinite at and below it.
         assert!(life(&f, 100.0).cycles.is_finite());
-        let e = basquin(Some(300.0));
+        let e = basquin(Some(300.0)).fatigue;
         assert_eq!(life(&e, 300.0).cycles, f64::INFINITY);
         assert_eq!(life(&e, 299.0).cycles, f64::INFINITY);
         assert!(life(&e, 301.0).cycles.is_finite());
@@ -507,8 +538,6 @@ mod tests {
                 ],
             },
             endurance_limit: None,
-            ultimate_strength: None,
-            yield_strength: None,
         };
         for (n, s) in [(1e3, 500.0), (1e5, 300.0), (1e7, 200.0)] {
             assert!(close(life(&f, s).cycles, n, 1e-12), "{s}");
@@ -581,7 +610,7 @@ mod tests {
         assert_eq!(equivalent_amplitude(&f, MeanStress::Swt, a, -2.0 * a).unwrap(), Some(0.0));
         assert_eq!(safety_factor(&f, MeanStress::Swt, a, -a).unwrap(), Some(f64::INFINITY));
         // Needs no strength.
-        let bare = Fatigue { ultimate_strength: None, yield_strength: None, ..f.clone() };
+        let bare = Properties { strength: None, ..f.clone() };
         assert!(equivalent_amplitude(&bare, MeanStress::Swt, a, m).is_ok());
         // Gerber's parabola lies outside Goodman's line, Goodman outside Soderberg's.
         assert!(p > g && g > s);
@@ -598,7 +627,7 @@ mod tests {
         assert!(close(safety_factor(&f, MeanStress::Goodman, 0.0, 400.0).unwrap().unwrap(), 2.0, 1e-15));
         assert_eq!(safety_factor(&f, MeanStress::Goodman, 0.0, 0.0).unwrap(), Some(f64::INFINITY));
         // Missing strengths are named; no endurance limit, no safety factor.
-        let bare = Fatigue { ultimate_strength: None, yield_strength: None, ..f.clone() };
+        let bare = Properties { strength: None, ..f.clone() };
         assert!(equivalent_amplitude(&bare, MeanStress::Goodman, a, m).unwrap_err().to_string().contains("ultimate strength"));
         assert!(equivalent_amplitude(&bare, MeanStress::Soderberg, a, m).unwrap_err().to_string().contains("yield strength"));
         assert_eq!(safety_factor(&basquin(None), MeanStress::Goodman, a, m).unwrap(), None);
@@ -697,7 +726,7 @@ mod tests {
         assert_eq!((p.amplitude, p.mean, p.equivalent), (400.0, 0.0, 400.0));
         // The stress factor scales every amplitude (not the mean).
         let k = assess(&f, MeanStress::Goodman, 1.5, (m, false), &cycles, (-1.0, 1.0)).unwrap();
-        let hand = 3.0 / life(&f, 600.0).cycles + 5.0 / life(&f, 300.0).cycles;
+        let hand = 3.0 / life(&f.fatigue, 600.0).cycles + 5.0 / life(&f.fatigue, 300.0).cycles;
         assert!(close(k.damage, hand, 1e-12));
         // A constant amplitude cycle: the damage of one cycle is 1/N.
         let one = assess(&f, MeanStress::Uncorrected, 1.0, (-m, false), &[Cycle { range: 2.0, mean: 0.0, count: 1.0 }], (-1.0, 1.0)).unwrap();
@@ -823,7 +852,7 @@ mod tests {
     /// other way, at least 2.
     #[test]
     fn a_static_failure_in_half_a_cycle_has_the_full_damage() {
-        let f = Fatigue { ultimate_strength: None, ..basquin(None) };
+        let f = Properties { strength: None, ..basquin(None) };
         let p = assess(&f, MeanStress::Uncorrected, 1.0, (4000.0, false), &rainflow(&[0.0, 1.0]), (0.0, 1.0)).unwrap();
         assert!(p.static_failure && p.damage == 2.0 && p.life == 0.0, "{p:?}");
     }
@@ -838,7 +867,7 @@ mod tests {
         let mid = 649_999_999.999_999_9f64;
         assert!(hi > mid && mid > lo, "three neighbouring numbers");
         let curve = SnCurve::Table { points: vec![SnPoint { cycles: 1e3, amplitude: hi }, SnPoint { cycles: 1e6, amplitude: lo }] };
-        let f = Fatigue { curve, ..basquin(None) };
+        let f = Fatigue { curve, endurance_limit: None };
         assert!(close(life(&f, mid).cycles, 1e3 * 1e3f64.sqrt(), 1e-6), "{:?}", life(&f, mid));
     }
 
@@ -897,12 +926,8 @@ mod tests {
     /// of a static failure (−0.301).
     #[test]
     fn a_life_below_half_a_block_is_shown_as_it_is() {
-        let f = Fatigue {
-            curve: SnCurve::Basquin { coefficient: 110.0, exponent: -0.5 },
-            endurance_limit: None,
-            ultimate_strength: None,
-            yield_strength: None,
-        };
+        let f =
+            Properties { fatigue: Fatigue { curve: SnCurve::Basquin { coefficient: 110.0, exponent: -0.5 }, endurance_limit: None }, strength: None };
         let cycles = rainflow_repeated(&[-1.0, 1.0, -1.0, 1.0, -1.0, 1.0]);
         assert_eq!(cycles, [Cycle { range: 2.0, mean: 0.0, count: 3.0 }]);
         let p = assess(&f, MeanStress::Uncorrected, 1.0, (100.0, false), &cycles, (-1.0, 1.0)).unwrap();
@@ -929,7 +954,7 @@ mod tests {
         let huge = assess(&f, MeanStress::Uncorrected, 1.0, (1e300, false), &reversed, (-1.0, 1.0)).unwrap();
         assert!(huge.static_failure && huge.damage == 2.0, "{huge:?}");
         assert!(assess(&basquin(None), MeanStress::Soderberg, 1.0, (1.0, false), &[], (-1.0, 1.0)).is_ok());
-        let bare = Fatigue { yield_strength: None, ..basquin(None) };
+        let bare = Properties { strength: None, ..basquin(None) };
         assert!(assess(&bare, MeanStress::Soderberg, 1.0, (1.0, false), &[], (-1.0, 1.0)).is_err(), "checked even without cycles");
     }
 }
