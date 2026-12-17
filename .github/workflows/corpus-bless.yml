@@ -1,15 +1,17 @@
-# Bless meshing corpus fixtures on Linux x86_64, on demand (docs/meshing/corpus.md, "Blessing").
-# The corpus measures some curved parts differently on macOS aarch64 and Linux x86_64 (#115), so
-# a part that moves is blessed on both: on a Mac locally, then here, on the runner and toolchain
-# the monthly heavy run (heavy.yml) checks `corpus_matches_its_fixtures` on. It runs the bless on the dispatched ref
-# and uploads the fixtures it changed as an artifact; it pushes nothing. Whoever moved the part
-# downloads the artifact and folds the files into the commit that moved it (AGENTS.md):
+# Bless meshing corpus fixtures on demand, on Linux x86_64 or macOS aarch64 (docs/meshing/corpus.md,
+# "Blessing"). The corpus measures some curved parts differently on the two platforms (#115), so a
+# part that moves is blessed on both: on Linux x86_64 on the runner and toolchain the monthly heavy
+# run (heavy.yml) checks `corpus_matches_its_fixtures` on, and on macOS aarch64 on the runner the
+# release's macOS oracle job uses (release.yml). It runs the bless on the dispatched ref and uploads
+# the fixtures it changed as an artifact; it pushes nothing. Whoever moved the part downloads the
+# artifact and folds the files into the commit that moved it (AGENTS.md). Run one platform, fold
+# its fixtures and push before running the other: each run blesses on top of the fixtures on the ref.
 #
-#   gh workflow run corpus-bless.yml -R tangency-labs/fieldcraft --ref <branch> -f parts='<names>'
+#   gh workflow run corpus-bless.yml -R tangency-labs/fieldcraft --ref <branch> -f parts='<names>' -f platform=linux-x86_64
 #   gh run download <run-id> -R tangency-labs/fieldcraft -n corpus-fixtures-linux-x86_64 -D <dir>
 #
-# `--no-write` keeps docs/meshing/corpus.md out of it: the page holds the times of the Mac bless.
-name: Corpus bless (Linux x86_64)
+# `--no-write` keeps docs/meshing/corpus.md out of it: the page's times are measured on one machine.
+name: Corpus bless
 
 on:
   workflow_dispatch:
@@ -23,12 +25,20 @@ on:
         required: false
         default: "4"
         type: string
+      platform:
+        description: "The platform to bless on, as fixtures name it"
+        required: false
+        default: linux-x86_64
+        type: choice
+        options:
+          - linux-x86_64
+          - macos-aarch64
 
 permissions:
   contents: read
 
 concurrency:
-  group: corpus-bless-${{ github.ref }}
+  group: corpus-bless-${{ github.ref }}-${{ inputs.platform }}
   cancel-in-progress: false
 
 env:
@@ -36,16 +46,21 @@ env:
 
 jobs:
   bless:
-    name: Bless corpus fixtures (Linux x86_64)
-    # The heavy workflow's runner (heavy.yml); never the self-hosted runner.
-    runs-on: blacksmith-16vcpu-ubuntu-2404
-    timeout-minutes: 120
+    name: Bless corpus fixtures (${{ inputs.platform }})
+    # Linux: the heavy workflow's runner (heavy.yml). macOS: the release's macOS oracle runner
+    # (release.yml), GitHub's arm64 image. Never the self-hosted runner.
+    runs-on: ${{ inputs.platform == 'macos-aarch64' && 'macos-15' || 'blacksmith-16vcpu-ubuntu-2404' }}
+    # A cold release build of the corpus took about 230 minutes on macos-15 for 0.11.0 (#1527);
+    # Linux finishes well inside its two hours.
+    timeout-minutes: ${{ inputs.platform == 'macos-aarch64' && 300 || 120 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@1.99.1  # the version in rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: corpus-bless
+          shared-key: corpus-bless-${{ inputs.platform }}
+          # A bless run that fails (a part not named moved) still built everything; keep it.
+          cache-on-failure: true
 
       - name: Check the inputs
         id: inputs
@@ -94,6 +109,7 @@ jobs:
         if: always() && steps.bless.outcome == 'success'
         env:
           STATUS: ${{ steps.bless.outputs.status }}
+          PLATFORM: ${{ inputs.platform }}
         run: |
           set -euo pipefail
           git ls-files --modified --others --exclude-standard -- 'tests/corpus/*/fixture.json' > changed.txt
@@ -104,7 +120,7 @@ jobs:
           done < changed.txt
           echo "count=$(wc -l < changed.txt | tr -d ' ')" >> "$GITHUB_OUTPUT"
           {
-            echo "## Corpus bless on Linux x86_64"
+            echo "## Corpus bless on $PLATFORM"
             echo
             echo "Ref \`$GITHUB_REF_NAME\` at \`$GITHUB_SHA\`; the corpus run exited with $STATUS."
             echo
@@ -116,9 +132,9 @@ jobs:
               git ls-files --others --exclude-standard -- 'tests/corpus/*/fixture.json' | sed 's/$/ (new)/'
               echo '```'
               echo
-              echo "Download them with \`gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n corpus-fixtures-linux-x86_64 -D <dir>\`."
+              echo "Download them with \`gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n corpus-fixtures-$PLATFORM -D <dir>\`."
             else
-              echo "No fixture changed: every part blessed measures on Linux x86_64 what its fixture records."
+              echo "No fixture changed: every part blessed measures on $PLATFORM what its fixture records."
             fi
             echo
             echo "### Corpus log"
@@ -132,7 +148,7 @@ jobs:
         if: always() && steps.changed.outputs.count != '' && steps.changed.outputs.count != '0'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: corpus-fixtures-linux-x86_64
+          name: corpus-fixtures-${{ inputs.platform }}
           # The paths under bless-out keep their place in the repository (tests/corpus/<name>/).
           path: bless-out/
           if-no-files-found: error
