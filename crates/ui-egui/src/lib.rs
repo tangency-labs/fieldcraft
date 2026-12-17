@@ -812,6 +812,9 @@ pub struct ModelApp {
     host_runs: Vec<crate::host_commands::HostRun>,
     /// The host's design file this model's geometry was opened from.
     host_design: Option<String>,
+    /// A host's design taken this pass: when it came, how long opening it took and how its
+    /// bodies were made, said once the pass that shows it is drawn.
+    host_design_taken: Option<(web_time::Instant, f64, String)>,
     /// The view shared with the host (feature `view`), as FieldCraft would report it now: taken
     /// from the host or last reported to it. A change from it is the user's, and goes back.
     host_view: Option<craft_dock::protocol::ViewState>,
@@ -1019,6 +1022,7 @@ impl ModelApp {
             together: Vec::new(),
             host_runs: Vec::new(),
             host_design: None,
+            host_design_taken: None,
             host_view: None,
             host_fov: None,
             host_look: None,
@@ -4051,6 +4055,12 @@ impl ModelApp {
             titlebar::resize_zones(ui);
         }
         self.save_prefs();
+        if let Some((came, open_ms, evaluated)) = self.host_design_taken.take() {
+            log::info!(
+                "dock: the host's design shows {:.0} ms after it came (opened in {open_ms:.0} ms, its bodies {evaluated})",
+                came.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         // Buttons can start a chooser after this frame's logic; schedule its first poll too.
         if self.picker.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));

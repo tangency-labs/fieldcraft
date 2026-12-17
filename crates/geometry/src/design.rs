@@ -1,11 +1,26 @@
-//! Opening SolidCraft designs (`.solidcraft`): read the design, rebuild its parametric timeline
-//! with SolidCraft, and hand back its bodies with persistent face names.
+//! Opening SolidCraft designs (`.solidcraft`): read the design, take its model from the model
+//! cache the file keeps or rebuild its parametric timeline with SolidCraft, and hand back its
+//! bodies with persistent face names.
 //!
-//! The design is rebuilt from its authoritative inputs (sketches, features, parameters); cached
-//! display meshes in the file are never used. [`open_design`] takes the file's bytes (reading
+//! A container's model cache (SolidCraft's `docs/design-container.md`, "Model cache": every
+//! feature's result as exact bodies, with their face names) is taken by one of two rules:
+//!
+//! - a design file ([`open_design`]) by SolidCraft's own rule for reopening a file:
+//!   [`solidcraft_io::read_design_with_model`] gives the model only when its key (format, kernel,
+//!   evaluation source, platform and document) is this build's, and [`Model::adopt`] only when
+//!   every feature's fingerprint is the document's;
+//! - a design a docking host sends of what it shows now ([`open_live_design`]): its final state
+//!   and every feature's outcome, whenever this build reads the cache's format and encoding and the
+//!   cache is of exactly that document ([`solidcraft_io::read_design_with_live_model`],
+//!   [`Model::adopt_final_from_live_sender`]). The host vouches the bodies are its current ones:
+//!   FieldCraft works on the bodies the user sees, whichever SolidCraft computed them, and
+//!   evaluates nothing the host left out.
+//!
+//! Otherwise the design is rebuilt from its authoritative inputs (sketches, features,
+//! parameters). Display meshes in the file are never used. Both take the file's bytes (reading
 //! files is `fieldcraft_io::fs`'s job, which in the browser holds the page's files).
 
-use solidcraft_doc::{Document, Model, naming};
+use solidcraft_doc::{Document, Model, SavedModel, naming};
 use solidcraft_kernel::{KernelError, guard};
 
 use crate::{Face, Result, Shape};
@@ -48,6 +63,26 @@ pub struct Design {
     /// The midsurfaces last built from [`Design::source`], which partitions and merges do not
     /// change: built once, not at every cut.
     pub(crate) built: std::sync::Arc<Vec<crate::midsurface::Built>>,
+    /// How its bodies were made when it was opened.
+    pub evaluated: Evaluated,
+}
+
+/// How an opened design's bodies were made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Evaluated {
+    /// Taken from the model the file keeps.
+    Cached,
+    /// Rebuilt from the timeline; why the file's model was not taken.
+    Rebuilt(String),
+}
+
+impl std::fmt::Display for Evaluated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Evaluated::Cached => f.write_str("taken from the model the file keeps"),
+            Evaluated::Rebuilt(why) => write!(f, "rebuilt from its timeline ({why})"),
+        }
+    }
 }
 
 /// A feature of the design that failed to rebuild.
@@ -141,12 +176,22 @@ pub fn design_file_limit(path: &str) -> usize {
 /// Open a geometry source, including a packed model's in-memory copy. SolidCraft's
 /// import feature carries the exact bodies of each occurrence already placed in world coordinates.
 pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, Vec<String>)> {
+    open_geometry_with(path, bytes, Trust::File)
+}
+
+/// [`open_geometry`] of the bytes a docking host sends of what it shows now: a design's model is
+/// taken on the host's word ([`open_live_design`]).
+pub fn open_live_geometry(path: &str, bytes: &[u8]) -> Result<(Design, Vec<String>)> {
+    open_geometry_with(path, bytes, Trust::Live)
+}
+
+fn open_geometry_with(path: &str, bytes: &[u8], trust: Trust) -> Result<(Design, Vec<String>)> {
     if crate::formats::source_of(path) == Some(crate::formats::Source::Triangles) {
         let name = std::path::Path::new(path).file_name().map_or_else(|| path.into(), |n| n.to_string_lossy());
         return Err(crate::Error::Invalid(format!("{}; import it with geometry.import.mesh", crate::formats::no_brep(&name))));
     }
     if !is_exchange_file(path) {
-        return open_design(bytes).map(|d| {
+        return open_with(bytes, trust).map(|d| {
             let warnings = d.instance_warnings.clone();
             (d, warnings)
         });
@@ -161,7 +206,7 @@ pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, Vec<String>)> 
     let id = doc.add_feature(imported.kind, Some(&imported.name)).map_err(|e| crate::Error::Invalid(format!("import `{path}`: {e}")))?;
     let feature = doc.feature_mut(id).ok_or_else(|| crate::Error::Failed(format!("missing import feature for `{path}`")))?;
     feature.body_names = imported.body_names;
-    let mut design = rebuild_with_body_names(&doc, BodyNames::Exchange).map_err(|e| crate::Error::Failed(format!("import `{path}`: {e}")))?;
+    let mut design = rebuild_with_body_names(&doc, BodyNames::Exchange, None).map_err(|e| crate::Error::Failed(format!("import `{path}`: {e}")))?;
     if let Some(error) = design.errors.first() {
         return Err(crate::Error::Invalid(format!("cannot build `{path}`: {}", error.message)));
     }
@@ -184,18 +229,47 @@ pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, Vec<String>)> 
 /// Open a design from its file bytes (a `.solidcraft` container or a JSON design) and rebuild it.
 /// A design of a newer format than [`DESIGN_FORMAT`] is [`crate::Error::NewerDesign`].
 pub fn open_design(bytes: &[u8]) -> Result<Design> {
-    let doc = guard("read design", || solidcraft_io::read_design(bytes).map_err(|e| KernelError::Invalid(format!("not a readable design: {e}"))))
-        .map_err(|e| match saved_format(bytes) {
-            Some(format) if format > DESIGN_FORMAT => crate::Error::NewerDesign { format, reads: DESIGN_FORMAT },
-            _ => e.into(),
-        })?;
+    open_with(bytes, Trust::File)
+}
+
+/// [`open_design`] of the bytes a docking host sends of the design it shows now: its model is
+/// taken by format and document alone (the module notes).
+pub fn open_live_design(bytes: &[u8]) -> Result<Design> {
+    open_with(bytes, Trust::Live)
+}
+
+/// Whose word a container's model cache is taken on (the module notes).
+#[derive(Clone, Copy)]
+enum Trust {
+    /// A file reopened: only this build's own result.
+    File,
+    /// A running host's current bodies.
+    Live,
+}
+
+fn open_with(bytes: &[u8], trust: Trust) -> Result<Design> {
+    let (doc, saved) = guard("read design", || {
+        let read = if solidcraft_io::is_design_container(bytes) {
+            match trust {
+                Trust::File => solidcraft_io::read_design_with_model(bytes),
+                Trust::Live => solidcraft_io::read_design_with_live_model(bytes),
+            }
+        } else {
+            solidcraft_io::read_design(bytes).map(|doc| (doc, None))
+        };
+        read.map_err(|e| KernelError::Invalid(format!("not a readable design: {e}")))
+    })
+    .map_err(|e| match saved_format(bytes) {
+        Some(format) if format > DESIGN_FORMAT => crate::Error::NewerDesign { format, reads: DESIGN_FORMAT },
+        _ => e.into(),
+    })?;
     // From v0.40 SolidCraft opens a newer design with what it can read of it (`newer_file`
     // names the rest). FieldCraft still refuses one: a feature this build can't read leaves a
     // different solid, and a model's faces would be named on it.
     if let Some(newer) = &doc.newer_file {
         return Err(crate::Error::NewerDesign { format: newer.format, reads: DESIGN_FORMAT });
     }
-    rebuild(&doc)
+    rebuild_with_body_names(&doc, BodyNames::Design, saved.as_ref().map(|saved| (saved, trust)))
 }
 
 /// The format a design file says it has (`"format": "solidcraft/N"`), in a JSON design or in a
@@ -224,7 +298,7 @@ fn saved_format(bytes: &[u8]) -> Option<u32> {
 
 /// Rebuild an in-memory document (the design half of [`open_design`]).
 pub(crate) fn rebuild(doc: &Document) -> Result<Design> {
-    rebuild_with_body_names(doc, BodyNames::Design)
+    rebuild_with_body_names(doc, BodyNames::Design, None)
 }
 
 enum BodyNames {
@@ -232,11 +306,21 @@ enum BodyNames {
     Exchange,
 }
 
-fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> {
-    let model = guard("rebuild design", || {
+/// `saved`: the model the design's file keeps for it, and whose word it is taken on.
+fn rebuild_with_body_names(doc: &Document, naming: BodyNames, saved: Option<(&SavedModel, Trust)>) -> Result<Design> {
+    let (model, evaluated) = guard("rebuild design", || {
+        let adopted = saved.map(|(saved, trust)| match trust {
+            Trust::File => Model::adopt(doc, saved),
+            Trust::Live => Model::adopt_final_from_live_sender(doc, saved),
+        });
+        let why = match adopted {
+            Some(Ok(model)) => return Ok((model, Evaluated::Cached)),
+            Some(Err(refused)) => format!("its model was refused: {refused}"),
+            None => "the file keeps no model this build takes".to_owned(),
+        };
         let mut m = Model::new();
         m.evaluate(doc);
-        Ok(m)
+        Ok((m, Evaluated::Rebuilt(why)))
     })?;
     let history = crate::features::History {
         doc: doc.clone(),
@@ -309,6 +393,7 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         defeat: None,
         mids: Vec::new(),
         built: Default::default(),
+        evaluated,
     })
 }
 
@@ -592,5 +677,84 @@ mod tests {
             assert!(open_design(bytes).is_err(), "{bytes:?}");
         }
         assert!(open_design(&vec![b' '; MAX_DESIGN_BYTES + 1]).is_err());
+    }
+    /// The bytes a docking host sends of `doc` as it shows it: its evaluation's final state.
+    fn live_bytes(doc: &Document) -> Vec<u8> {
+        let mut model = Model::new();
+        model.evaluate(doc);
+        let mut job = solidcraft_io::LiveDesign::new(std::sync::Arc::new(doc.clone()), Some(model), Default::default());
+        loop {
+            if let Some(bytes) = job.step(&mut |_| true) {
+                return bytes.unwrap();
+            }
+        }
+    }
+
+    /// A feature that fails in the host's final state shows as the design's error, taken from the
+    /// host's model without rebuilding anything.
+    #[test]
+    fn a_live_design_shows_the_feature_error_of_the_hosts_final_state() {
+        use solidcraft_doc::{Expr, FeatureKind, Operation};
+        let mut doc = Document::new("live error");
+        for (x, length) in [("0", "10"), ("20", "0"), ("40", "10")] {
+            let kind = FeatureKind::Box {
+                corner: [Expr::from(x), Expr::from("0"), Expr::from("0")],
+                length: length.into(),
+                width: "10".into(),
+                height: "10".into(),
+                centred: false,
+                operation: Operation::NewBody,
+                turn: None,
+            };
+            doc.add_feature(kind, None).unwrap();
+        }
+        let mut model = Model::new();
+        model.evaluate(&doc);
+        let expected = model.results[1].error.clone().expect("the empty box fails");
+        let design = open_live_design(&live_bytes(&doc)).unwrap();
+        assert_eq!(design.evaluated, Evaluated::Cached);
+        assert_eq!(design.bodies.len(), 2);
+        assert_eq!(design.errors.iter().map(|e| e.message.as_str()).collect::<Vec<_>>(), [expected.as_str()]);
+    }
+
+    /// Defeaturing the bracket's fillet or hole gives the same bodies whether the design came with
+    /// the host's final state or was rebuilt from its timeline.
+    #[cfg(feature = "scripts")]
+    #[test]
+    fn a_live_bracket_defeatures_as_a_rebuilt_one() {
+        use crate::defeature::Defeature;
+        let script = r#"[
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Profile"}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [60, 0], [60, 8], [8, 8], [8, 50], [0, 50]], "closed": true}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": 40, "body_name": "Bracket"}},
+            {"command": "solid.fillet", "params": {"edges": [[8, 8, 20]], "radius": 6}},
+            {"command": "solid.hole", "params": {"position": [40, 8, 20], "diameter": 8}}
+        ]"#;
+        let file = crate::script_design(script).unwrap();
+        let rebuilt = open_design(&file).unwrap();
+        assert!(matches!(rebuilt.evaluated, Evaluated::Rebuilt(_)));
+        let cached = open_live_design(&live_bytes(&solidcraft_io::read_design(&file).unwrap())).unwrap();
+        assert_eq!(cached.evaluated, Evaluated::Cached);
+        let shape = |d: &Design| -> Vec<(String, i64, Vec<String>)> {
+            d.bodies
+                .iter()
+                .map(|b| {
+                    let mut faces: Vec<String> = b.faces().iter().map(|f| f.name.clone()).collect();
+                    faces.sort();
+                    (b.name.clone(), (b.measure().unwrap().volume * 1e3).round() as i64, faces)
+                })
+                .collect()
+        };
+        assert_eq!(shape(&cached), shape(&rebuilt));
+        let features = rebuilt.features(None).unwrap();
+        for kind in ["fillet", "hole"] {
+            let id = features[0].features.iter().find(|f| f.kind == kind).unwrap().id;
+            let defeatures = [Defeature { name: kind.into(), features: vec![id] }];
+            let (from_rebuilt, _) = rebuilt.defeatured(&defeatures).unwrap();
+            let (from_cached, _) = cached.defeatured(&defeatures).unwrap();
+            assert_eq!(shape(&from_cached), shape(&from_rebuilt), "{kind}");
+            assert_ne!(shape(&from_cached), shape(&cached), "{kind} taken out");
+        }
     }
 }

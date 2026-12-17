@@ -141,6 +141,7 @@ pub fn start() {
                         deploy,
                         dock,
                         moved_away,
+                        kept_at: None,
                         api,
                     }))
                 }),
@@ -261,6 +262,8 @@ struct Shell {
     /// The host moved the session, and the model with it, to another page: this one keeps nothing
     /// and is about to go.
     moved_away: Rc<Cell<bool>>,
+    /// The model's revision and unsaved flag when a window of its own last kept it ([`Shell::keep`]).
+    kept_at: Option<(u64, bool)>,
     /// The page's control channel (`window.fieldcraft`), when it could be put in the page.
     api: Option<crate::api::Api>,
 }
@@ -372,6 +375,28 @@ impl Shell {
         reply.taken(opened);
     }
 
+    /// In a window of its own: what the host keeps when its user closes the window, taken again
+    /// whenever the model changed and no job runs (a closing page cannot ask the app); docked,
+    /// nothing.
+    fn keep(&mut self, ctx: &egui::Context) {
+        let Some(dock) = &self.dock else { return };
+        if !craft_dock::undock::undocked(ctx) || self.moved_away.get() {
+            if self.kept_at.take().is_some() {
+                dock.keep(None);
+            }
+            return;
+        }
+        let now = (self.app.session.revision(), self.app.session.is_dirty());
+        if self.kept_at == Some(now) {
+            return;
+        }
+        // While a job runs the model kept before stands.
+        if let Ok(moved) = self.leaving() {
+            dock.keep(Some(moved));
+            self.kept_at = Some(now);
+        }
+    }
+
     /// What moves with the session: the model, and the page's files it may refer to.
     fn leaving(&self) -> Result<crate::dock::Moved, String> {
         if let Some(busy) = self.app.busy() {
@@ -418,6 +443,7 @@ impl eframe::App for Shell {
         self.autosave(ctx);
         self.alone_if_refused();
         self.move_if_asked();
+        self.keep(ctx);
         if let Some(dock) = &self.dock {
             dock.pump();
         }

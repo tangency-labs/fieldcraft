@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use fieldcraft_geometry::tagged_mesh;
 use fieldcraft_geometry::triangles::read_surfaces;
-use fieldcraft_geometry::{Design, design_file_limit, open_geometry};
+use fieldcraft_geometry::{Design, design_file_limit, open_geometry, open_live_geometry};
 use fieldcraft_io::{Geometry, ModelFile, SourceFile};
 use fieldcraft_model::units::Unit;
 use serde_json::{Value, json};
@@ -414,7 +414,9 @@ impl Session {
                 base,
                 roots,
                 design_file_limit(stored.path()) as u64,
-                |bytes| open_geometry(stored.path(), bytes),
+                |bytes| {
+                    if given.contains_key(stored.path()) { open_live_geometry(stored.path(), bytes) } else { open_geometry(stored.path(), bytes) }
+                },
                 copy(stored),
                 &mut warnings,
             );

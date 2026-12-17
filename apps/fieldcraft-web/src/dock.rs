@@ -60,6 +60,8 @@ pub struct Dock {
     moves: Shared<Moves>,
     /// The app's context, through which the features reach it (`craft_dock::handoff`).
     ctx: egui::Context,
+    /// What a window of its own keeps when its user closes it ([`Dock::keep`]).
+    kept: Shared<Option<Moved>>,
     /// Ends the session when the page goes.
     _pagehide: Option<Listener>,
 }
@@ -75,6 +77,8 @@ struct Moves {
     sending: Option<u64>,
     /// The state of the session this page resumes, waiting for the session to run, and its reply.
     arrived: Option<(State, Reply)>,
+    /// The session moved out of this page: what is closed here is no longer the guest.
+    left: bool,
 }
 
 /// What moves with the session: the model and the page's files.
@@ -208,6 +212,7 @@ impl Dock {
             }
             let answered = match result {
                 Ok(()) => {
+                    moves.borrow_mut().left = true;
                     gone();
                     Ok(json!({}))
                 }
@@ -220,6 +225,12 @@ impl Dock {
             self.moves.borrow_mut().sending = None;
             answer(&self.session, req, Err(Failure::refused(codes::UNDOCK_REFUSED, format!("the model was not sent: {e}"))));
         }
+    }
+
+    /// In a window of its own: what the host keeps when the user closes the window (`undock.closed`),
+    /// the model as it is now; `None` once docked. A closing page cannot ask the app for it.
+    pub fn keep(&self, moved: Option<Moved>) {
+        *self.kept.borrow_mut() = moved;
     }
 
     /// The model of the session this page resumes, once the session runs: open it, then answer the
@@ -277,14 +288,24 @@ impl Drop for Listener {
 }
 
 /// Say goodbye when the page goes (`session.goodbye`, as far as the browser lets a page that is
-/// unloading send), so the host need not wait for its pings to go unanswered.
-fn on_pagehide(session: &Shared<Option<Session>>) -> Option<Listener> {
+/// unloading send), so the host need not wait for its pings to go unanswered. A window of its own
+/// says first that its user closed it, with the model it kept (`undock.closed`), unless the
+/// session has moved out of it.
+fn on_pagehide(session: &Shared<Option<Session>>, kept: &Shared<Option<Moved>>, moves: &Shared<Moves>) -> Option<Listener> {
     let window = web_sys::window()?;
-    let session = Rc::clone(session);
+    let (session, kept, moves) = (Rc::clone(session), Rc::clone(kept), Rc::clone(moves));
     let callback = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
-        if let Some(session) = session.borrow().as_ref() {
-            session.with_peer(|peer| peer.goodbye(Reason::Closed));
-        }
+        let session = session.borrow();
+        let Some(session) = session.as_ref() else { return };
+        let moved_out = moves.borrow().left;
+        session.with_peer(|peer| {
+            if let Some(kept) = kept.borrow_mut().take().filter(|_| !moved_out && !GuestBootstrap::framed())
+                && let Err(e) = say_closed(peer, kept)
+            {
+                log::warn!("dock: the closed window's model was not kept: {e}");
+            }
+            peer.goodbye(Reason::Closed);
+        });
     });
     match window.add_event_listener_with_callback("pagehide", callback.as_ref().unchecked_ref()) {
         Ok(()) => Some(Listener { event: "pagehide", callback }),
@@ -293,6 +314,20 @@ fn on_pagehide(session: &Shared<Option<Session>>) -> Option<Listener> {
             None
         }
     }
+}
+
+/// Say `undock.closed` with `kept`, the model a closing window of its own keeps: its state, and its
+/// files beside the note.
+fn say_closed(peer: &mut Peer<Sender, ()>, kept: Moved) -> Result<(), String> {
+    let State { state, blobs } = kept.into_state();
+    let lengths = blobs.iter().map(|blob| blob.len() as u64).collect();
+    let handles = blobs
+        .iter()
+        .map(|blob| <js_sys::ArrayBuffer as craft_dock::transport::Blob>::of(blob))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?;
+    let note = undock::GuestNote::Closed(undock::Closed { kept: Some(undock::KeptState { state, blobs: lengths }) });
+    peer.note(&note, handles).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Ask the window that may dock this page (its parent while framed, the opener of a window of its
@@ -419,8 +454,9 @@ pub fn start(ctx: egui::Context) -> Option<Dock> {
     };
     match GuestBootstrap::ask(hosts, docked, offer) {
         Ok(bootstrap) => {
-            let pagehide = on_pagehide(&session);
-            Some(Dock { _bootstrap: bootstrap, session, welcomed, refused, close, side, moves, ctx: app_ctx, _pagehide: pagehide })
+            let kept = Rc::new(RefCell::new(None));
+            let pagehide = on_pagehide(&session, &kept, &moves);
+            Some(Dock { _bootstrap: bootstrap, session, welcomed, refused, close, side, moves, ctx: app_ctx, kept, _pagehide: pagehide })
         }
         Err(e) => {
             log::warn!("dock: could not ask the window that may dock this page: {e}");
