@@ -2736,6 +2736,13 @@ pub const SHELL: &[Field] = &[
         .hint("30"),
     int("passes", "Passes", 1, fieldcraft_mesh::shell::MAX_PASSES as i64).help("Remeshing passes: split, collapse, flip and smooth.").hint("8"),
     int("max_elements", "Max elements", 1, super::shell::MAX_SHELL_ELEMENTS as i64).help("Cap on the elements created.").hint("1000000"),
+    int("order", "Element order", 1, 2).help("2: second-order elements (tri6, quad8), a node on the middle of every edge.").def("1"),
+    flag("project_midside", "Project mid-side nodes")
+        .help("Second order: put the mid-side nodes on the surface and on the exact edges (a hole's circle), checking every element. Off: on their chords, no extra work.")
+        .def("false"),
+    flag("straighten", "Straighten folding nodes")
+        .help("With projected mid-side nodes: one that would fold an element stays on its chord; off, such a mesh is refused.")
+        .def("true"),
 ];
 
 pub const QUALITY: &[Field] = &[
