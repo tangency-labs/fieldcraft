@@ -22,6 +22,7 @@ pub mod curves;
 pub mod defeature;
 mod design;
 mod edges;
+pub mod exact;
 pub mod face_split;
 pub mod features;
 pub mod formats;
@@ -279,6 +280,38 @@ impl Shape {
     pub fn projection_surfaces(&self) -> Result<Vec<Option<FaceSurface>>> {
         let brep = self.brep_face_surfaces()?;
         self.virtual_surfaces(brep)
+    }
+
+    /// The exact surfaces of the faces with no closed-form one ([`Shape::projection_surfaces`]
+    /// gives `None`), by face index, for meshers to put nodes on ([`exact`]): the kernel's
+    /// closest point on each face that lies on one B-rep face's surface (a face split by a cut
+    /// lies on its parent's). A face merged from several, and the faces of a mesh body, have
+    /// none: they keep to their tessellation (the tet mesher counts them, `exact_faces_missing`).
+    pub fn exact_faces(&self) -> Result<exact::ExactFaces> {
+        let closed_form = self.projection_surfaces()?;
+        let count = self.faces.len().max(closed_form.len());
+        // Per face: unseen, `Some(Some(b))` one B-rep face `b`, `Some(None)` several.
+        let mut brep_of: Vec<Option<Option<usize>>> = vec![None; count];
+        if !self.body.is_mesh() {
+            for b in 0..self.body.face_count() {
+                let v = if self.face_map.is_empty() { Some(b) } else { self.face_map.get(b).map(|&v| v as usize) };
+                if let Some(slot) = v.and_then(|v| brep_of.get_mut(v)) {
+                    *slot = Some(if slot.is_none() { Some(b) } else { None });
+                }
+            }
+            // A cut's new face lies on the surface of the face it was cut from (as
+            // `virtual_surfaces` gives it that face's closed form).
+            for c in &self.cuts {
+                let (a, b) = c.faces();
+                let parent = brep_of.get(a as usize).copied().flatten();
+                if let Some(slot) = brep_of.get_mut(b as usize) {
+                    *slot = parent;
+                }
+            }
+        }
+        let free_form: Vec<bool> = (0..count).map(|v| closed_form.get(v).is_none_or(Option::is_none)).collect();
+        let brep_of: Vec<Option<usize>> = brep_of.into_iter().zip(&free_form).map(|(b, &free)| b.flatten().filter(|_| free)).collect();
+        Ok(exact::ExactFaces::new(&self.body, &brep_of))
     }
 
     /// [`Shape::face_surfaces`] by B-rep face index (the pieces of [`Shape::tessellate_pieces`]).
