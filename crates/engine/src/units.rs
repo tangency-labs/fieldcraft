@@ -178,6 +178,8 @@ pub fn frame(id: &str) -> Frame {
         "mesh.element.add",
         "mesh.element.remove",
         "mesh.member.create",
+        "mesh.member.subdivide",
+        "mesh.member.extrude",
         "mesh.clear",
         "mesh.renumber",
         "mesh.tag",

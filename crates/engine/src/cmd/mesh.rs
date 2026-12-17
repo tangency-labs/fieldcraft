@@ -80,6 +80,26 @@ pub const MEMBER_ARRAY: CommandSpec = CommandSpec {
     run: member_array,
 };
 
+pub const MEMBER_SUBDIVIDE: CommandSpec = CommandSpec {
+    id: "mesh.member.subdivide",
+    label: "Subdivide Member",
+    params: r#"{"element": 1, "divisions": 4} - replaces an existing beam2 or rod2 element with equal-length line elements of the same kind, keeping its end nodes, one undo step"#,
+    form: Some(super::forms::MEMBER_SUBDIVIDE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Mesh],
+    run: member_subdivide,
+};
+
+pub const MEMBER_EXTRUDE: CommandSpec = CommandSpec {
+    id: "mesh.member.extrude",
+    label: "Extrude Node to Member",
+    params: r#"{"node": 1, "delta": [1.0, 0.0, 0.0], "divisions": 4, "kind": "beam2" | "rod2"} - extrudes a node by delta into equal-length beam2 or rod2 elements, creating the end node and internal nodes, one undo step"#,
+    form: Some(super::forms::MEMBER_EXTRUDE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Nodes],
+    run: member_extrude,
+};
+
 pub const ELEMENT_REMOVE: CommandSpec = CommandSpec {
     id: "mesh.element.remove",
     label: "Remove Element",
@@ -790,55 +810,95 @@ fn element_add(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"label": l}))
 }
 
+fn member_kind(p: &Value) -> Result<ElementKind> {
+    match p.get("kind").and_then(Value::as_str) {
+        Some("beam2") => Ok(ElementKind::Beam2),
+        Some("rod2") => Ok(ElementKind::Rod2),
+        _ => Err(EngineError::Params("member kind must be beam2 or rod2".into())),
+    }
+}
+
+/// The `divisions` parameter: at least `min`, adding at most `max_add` elements once the
+/// `removed` ones it replaces are gone (`removed` is at most `min`).
+fn member_divisions(p: &Value, min: usize, removed: usize, max_add: usize) -> Result<usize> {
+    p.get("divisions").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).filter(|&n| n >= min && n - removed <= max_add).ok_or_else(
+        || {
+            EngineError::Params(if min > 1 {
+                format!("member divisions must be at least {min} and within the mesh limit")
+            } else {
+                "member divisions exceed the mesh limit or are not positive".into()
+            })
+        },
+    )
+}
+
+/// Interpolate `count - 1` internal node coordinates between `a` and `b`, refusing
+/// divisions too fine for the stored coordinates before any model mutation.
+fn plan_internal_nodes(a: [f64; 3], b: [f64; 3], count: usize) -> Result<Vec<[f64; 3]>> {
+    if a == b {
+        return Err(EngineError::Params("member ends must be distinct".into()));
+    }
+    let mut internal = Vec::with_capacity(count.saturating_sub(1));
+    let mut prev = a;
+    for i in 1..count {
+        let t = i as f64 / count as f64;
+        // From the start along the member: an axis on which the ends agree keeps their value
+        // exactly, and each coordinate moves only towards the end, so a node that does not
+        // advance lands on the one before it or on the end.
+        let xyz = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+        if xyz == prev || xyz == b {
+            return Err(EngineError::Params("member divisions are too fine for its coordinates".into()));
+        }
+        internal.push(xyz);
+        prev = xyz;
+    }
+    Ok(internal)
+}
+
+/// Adds the `internal` nodes and returns the member's node chain from `start` to `end`.
+fn write_member_nodes(model: &mut fieldcraft_model::Model, start: u32, end: u32, internal: &[[f64; 3]]) -> Result<Vec<u32>> {
+    let mut next_node = model.nodes().keys().next_back().copied().unwrap_or(0);
+    let mut nodes = Vec::with_capacity(internal.len() + 2);
+    nodes.push(start);
+    for &xyz in internal {
+        next_node = next_node.checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
+        model.set_node(next_node, xyz)?;
+        nodes.push(next_node);
+    }
+    nodes.push(end);
+    Ok(nodes)
+}
+
+fn write_straight_member(
+    model: &mut fieldcraft_model::Model,
+    start: u32,
+    end: u32,
+    internal: &[[f64; 3]],
+    kind: ElementKind,
+) -> Result<(Vec<u32>, Vec<u32>)> {
+    let nodes = write_member_nodes(model, start, end, internal)?;
+    let mut next_element = model.elements().keys().next_back().copied().unwrap_or(0);
+    let mut elements = Vec::with_capacity(internal.len() + 1);
+    for ends in nodes.windows(2) {
+        next_element = next_element.checked_add(1).ok_or_else(|| EngineError::Params("element labels exhausted".into()))?;
+        model.set_element(next_element, kind, ends.to_vec())?;
+        elements.push(next_element);
+    }
+    Ok((nodes, elements))
+}
+
 fn member_create(s: &mut Session, p: &Value) -> Result<Value> {
     let start = label(p, "start")?;
     let end = label(p, "end")?;
     let a = s.model.node(start).ok_or_else(|| EngineError::Params(format!("unknown start node {start}")))?.xyz;
     let b = s.model.node(end).ok_or_else(|| EngineError::Params(format!("unknown end node {end}")))?.xyz;
-    if a == b {
-        return Err(EngineError::Params("member ends must be distinct".into()));
-    }
-    let count = p
-        .get("divisions")
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok())
-        .filter(|&n| n > 0 && n <= MAX_ELEMENTS.saturating_sub(s.model.elements().len()))
-        .ok_or_else(|| EngineError::Params("member divisions exceed the mesh limit or are not positive".into()))?;
+    let count = member_divisions(p, 1, 0, MAX_ELEMENTS.saturating_sub(s.model.elements().len()))?;
     if count.saturating_sub(1) > fieldcraft_model::MAX_NODES.saturating_sub(s.model.nodes().len()) {
         return Err(EngineError::Params("member exceeds the node limit".into()));
     }
-    let kind = match p.get("kind").and_then(Value::as_str) {
-        Some("beam2") => ElementKind::Beam2,
-        Some("rod2") => ElementKind::Rod2,
-        _ => return Err(EngineError::Params("member kind must be beam2 or rod2".into())),
-    };
-    let mut next_node = s.model.nodes().keys().next_back().copied().unwrap_or(0);
-    let mut next_element = s.model.elements().keys().next_back().copied().unwrap_or(0);
-    let mut last = start;
-    let mut nodes = vec![start];
-    let mut elements = Vec::new();
-    for i in 1..=count {
-        let next = if i == count {
-            end
-        } else {
-            next_node = next_node.checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
-            let t = i as f64 / count as f64;
-            // From the start along the member: an axis on which the ends agree keeps their value
-            // exactly, and each coordinate moves only towards the end, so a node that does not
-            // advance lands on the one before it or on the end.
-            let xyz = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
-            if s.model.node(last).is_some_and(|n| n.xyz == xyz) || xyz == b {
-                return Err(EngineError::Params("member divisions are too fine for its coordinates".into()));
-            }
-            s.model.set_node(next_node, xyz)?;
-            next_node
-        };
-        next_element = next_element.checked_add(1).ok_or_else(|| EngineError::Params("element labels exhausted".into()))?;
-        s.model.set_element(next_element, kind, vec![last, next])?;
-        elements.push(next_element);
-        nodes.push(next);
-        last = next;
-    }
+    let kind = member_kind(p)?;
+    let internal = plan_internal_nodes(a, b, count)?;
+    let (nodes, elements) = write_straight_member(&mut s.model, start, end, &internal, kind)?;
     Ok(json!({"nodes": nodes, "elements": elements}))
 }
 
@@ -915,6 +975,52 @@ fn member_array(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"nodes": created_nodes, "elements": created_elements}))
+}
+
+fn member_subdivide(s: &mut Session, p: &Value) -> Result<Value> {
+    let elem_label = label(p, "element")?;
+    let element = s.model.element(elem_label).ok_or_else(|| EngineError::Params(format!("unknown element {elem_label}")))?;
+    if !matches!(element.kind, ElementKind::Beam2 | ElementKind::Rod2) {
+        return Err(EngineError::Params("only beam2 or rod2 elements can be subdivided".into()));
+    }
+    let [start, end] = element.nodes.as_slice() else {
+        return Err(EngineError::Params("member element must have two end nodes".into()));
+    };
+    let (start, end) = (*start, *end);
+    let a = s.model.node(start).ok_or_else(|| EngineError::Params(format!("unknown start node {start}")))?.xyz;
+    let b = s.model.node(end).ok_or_else(|| EngineError::Params(format!("unknown end node {end}")))?.xyz;
+    let count = member_divisions(p, 2, 1, MAX_ELEMENTS.saturating_sub(s.model.elements().len()))?;
+    if count - 1 > fieldcraft_model::MAX_NODES.saturating_sub(s.model.nodes().len()) {
+        return Err(EngineError::Params("member exceeds the node limit".into()));
+    }
+    let internal = plan_internal_nodes(a, b, count)?;
+    let nodes = write_member_nodes(&mut s.model, start, end, &internal)?;
+    let elements = s.model.split_element(elem_label, &nodes)?;
+    Ok(json!({"removed": elem_label, "nodes": nodes, "elements": elements}))
+}
+
+fn member_extrude(s: &mut Session, p: &Value) -> Result<Value> {
+    let start = label(p, "node")?;
+    let a = s.model.node(start).ok_or_else(|| EngineError::Params(format!("unknown start node {start}")))?.xyz;
+    let delta = xyz(p, "delta")?;
+    let b = [a[0] + delta[0], a[1] + delta[1], a[2] + delta[2]];
+    if !b.iter().all(|v| v.is_finite()) {
+        return Err(EngineError::Params("extruded end coordinates must be finite".into()));
+    }
+    if a == b {
+        return Err(EngineError::Params("extrusion delta must be nonzero".into()));
+    }
+    let count = member_divisions(p, 1, 0, MAX_ELEMENTS.saturating_sub(s.model.elements().len()))?;
+    if count > fieldcraft_model::MAX_NODES.saturating_sub(s.model.nodes().len()) {
+        return Err(EngineError::Params("member exceeds the node limit".into()));
+    }
+    let kind = member_kind(p)?;
+    let internal = plan_internal_nodes(a, b, count)?;
+    let end =
+        s.model.nodes().keys().next_back().copied().unwrap_or(0).checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
+    s.model.set_node(end, b)?;
+    let (nodes, elements) = write_straight_member(&mut s.model, start, end, &internal, kind)?;
+    Ok(json!({"end": end, "nodes": nodes, "elements": elements}))
 }
 
 fn element_remove(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1738,6 +1844,103 @@ END-ISO-10303-21;
             json!({"set": "bay", "delta": [1000.0, 0.0, 0.0], "count": 0}),
         ] {
             assert!(s.execute("mesh.member.array", &bad).is_err(), "{bad}");
+            assert_eq!((s.model.nodes().len(), s.model.elements().len()), before);
+        }
+    }
+
+    #[test]
+    fn member_subdivide_replaces_beam_or_rod_and_refuses_invalid_inputs() {
+        let mut s = Session::default();
+        s.model.set_node(1, [0.0, 0.25, 0.5]).unwrap();
+        s.model.set_node(2, [3.0, 0.25, 0.5]).unwrap();
+        s.model.set_node(3, [0.0, 1.0, 0.5]).unwrap();
+        s.model.set_element(10, fieldcraft_model::ElementKind::Beam2, vec![1, 2]).unwrap();
+        s.model.set_element(11, fieldcraft_model::ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+
+        let r = s.execute("mesh.member.subdivide", &json!({"element": 10, "divisions": 3})).unwrap();
+        assert_eq!(r["removed"], 10);
+        assert!(s.model.element(10).is_none());
+        let nodes: Vec<u32> = serde_json::from_value(r["nodes"].clone()).unwrap();
+        let elements: Vec<u32> = serde_json::from_value(r["elements"].clone()).unwrap();
+        assert_eq!((nodes.first().copied(), nodes.last().copied()), (Some(1), Some(2)));
+        assert_eq!((nodes.len(), elements.len()), (4, 3));
+        for e in &elements {
+            assert_eq!(s.model.element(*e).unwrap().kind, fieldcraft_model::ElementKind::Beam2);
+        }
+        for n in &nodes {
+            let xyz = s.model.node(*n).unwrap().xyz;
+            assert_eq!((xyz[1], xyz[2]), (0.25, 0.5));
+        }
+
+        let before = (s.model.nodes().len(), s.model.elements().len());
+        for bad in [
+            json!({"element": 999, "divisions": 3}),
+            json!({"element": 11, "divisions": 3}),
+            json!({"element": elements[0], "divisions": 1}),
+            json!({"element": elements[0], "divisions": 0}),
+        ] {
+            assert!(s.execute("mesh.member.subdivide", &bad).is_err(), "{bad}");
+            assert_eq!((s.model.nodes().len(), s.model.elements().len()), before);
+        }
+    }
+
+    /// Subdividing the highest-labelled member keeps its sets, section and curve tag on every segment.
+    #[test]
+    fn member_subdivide_keeps_sets_and_geometry_tags() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [3, 0, 0]}},
+            {"command": "mesh.member.create", "params": {"start": 1, "end": 2, "divisions": 1, "kind": "beam2"}},
+            {"command": "mesh.tag", "params": {"geometry": {"body": "Frame", "edge": "span"}, "elements": [1]}},
+            {"command": "model.set.create", "params": {"name": "girder", "elements": [1]}},
+            {"command": "model.set.create", "params": {"name": "along", "edges": [{"element": 1, "edge": 1}]}},
+            {"command": "model.set.create", "params": {"name": "curve", "geometry": [{"body": "Frame", "edge": "span"}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "beam", "set": "girder", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 0.1, "height": 0.2}, "orientation": [0, 0, 1]}}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.step.create", "params": {"name": "Bend", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"]}}
+        ]))
+        .unwrap();
+
+        let r = s.execute("mesh.member.subdivide", &json!({"element": 1, "divisions": 3})).unwrap();
+        let elements: Vec<u32> = serde_json::from_value(r["elements"].clone()).unwrap();
+        assert_eq!(elements.len(), 3);
+        for set in ["girder", "curve", "along"] {
+            assert_eq!(s.model.resolve_set(set).unwrap().elements.len(), if set == "along" { 0 } else { 3 }, "{set}");
+        }
+        assert_eq!(s.model.set("along").unwrap().edges.len(), 3);
+        assert_eq!(s.model.body_elements("Frame"), elements);
+        let check = s.execute("model.check", &json!({})).unwrap();
+        assert_eq!(check["errors"], 0, "{check}");
+    }
+
+    #[test]
+    fn member_extrude_creates_end_node_and_respects_units_and_refusals() {
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        s.model.set_node(1, [0.0, 0.5, 0.0]).unwrap();
+
+        let r = s.execute("mesh.member.extrude", &json!({"node": 1, "delta": [2000.0, 0.0, 0.0], "divisions": 4, "kind": "rod2"})).unwrap();
+        let end: u32 = serde_json::from_value(r["end"].clone()).unwrap();
+        let nodes: Vec<u32> = serde_json::from_value(r["nodes"].clone()).unwrap();
+        let elements: Vec<u32> = serde_json::from_value(r["elements"].clone()).unwrap();
+        assert_eq!(s.model.node(end).unwrap().xyz, [2.0, 0.5, 0.0]);
+        assert_eq!((nodes.first().copied(), nodes.last().copied()), (Some(1), Some(end)));
+        assert_eq!((nodes.len(), elements.len()), (5, 4));
+        for e in &elements {
+            assert_eq!(s.model.element(*e).unwrap().kind, fieldcraft_model::ElementKind::Rod2);
+        }
+
+        let before = (s.model.nodes().len(), s.model.elements().len());
+        for bad in [
+            json!({"node": 999, "delta": [100.0, 0.0, 0.0], "divisions": 2, "kind": "beam2"}),
+            json!({"node": 1, "delta": [0.0, 0.0, 0.0], "divisions": 2, "kind": "beam2"}),
+            json!({"node": 1, "delta": [100.0, 0.0, 0.0], "divisions": 0, "kind": "beam2"}),
+            json!({"node": 1, "delta": [100.0, 0.0, 0.0], "divisions": 2, "kind": "tet4"}),
+        ] {
+            assert!(s.execute("mesh.member.extrude", &bad).is_err(), "{bad}");
             assert_eq!((s.model.nodes().len(), s.model.elements().len()), before);
         }
     }
