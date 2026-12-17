@@ -206,7 +206,7 @@ pub fn finish_region(
         options.frozen_faces.extend(&tags);
         options.frozen_faces.sort_unstable();
         options.frozen_faces.dedup();
-        let (mesh, source) = quality_mesh_with_sources(surface, cdt, analytic, &options)?;
+        let (mesh, source) = quality_mesh_with_sources(surface, cdt, analytic, None, &options)?;
         (mesh, Some(source))
     } else {
         (raw_mesh(surface, cdt)?, None)
