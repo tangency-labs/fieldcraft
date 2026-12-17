@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use fieldcraft_geometry::tagged_mesh;
 use fieldcraft_geometry::triangles;
-use fieldcraft_geometry::{Design, Shape, SurfaceMesh, design_file_limit, open_geometry};
+use fieldcraft_geometry::{Design, Shape, SurfaceMesh, design_file_limit, open_geometry, open_live_geometry};
 use fieldcraft_io::SourceFile;
 use fieldcraft_io::roots::Access;
 use fieldcraft_model::Model;
@@ -130,12 +130,13 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let mut fallback_warning = None;
     // What a docking host gave by its bytes is the design, wherever its path points.
     let given = s.given_designs.get(path).map(|bytes| bytes.to_vec());
+    let live = given.is_some();
     let bytes = match given {
         Some(bytes) => bytes,
         None => read_design(s, path, &mut fallback_warning)?,
     };
     let source = SourceFile::of(super::file::absolute(path), &bytes)?;
-    let (opened, import_warnings) = open_geometry(path, &bytes)?;
+    let (opened, import_warnings) = if live { open_live_geometry(path, &bytes)? } else { open_geometry(path, &bytes)? };
     // The model's partitions cut the design again (a new model has none), and its names are
     // brought to the design's (#605).
     let (design, names) = if new_model {

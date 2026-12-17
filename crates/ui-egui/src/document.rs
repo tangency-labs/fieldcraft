@@ -148,6 +148,8 @@ impl ModelApp {
             // document.
             host_runs: _,
             host_design: _,
+            // Said once the pass that shows it is drawn, whichever document it opened.
+            host_design_taken: _,
             // The view shared with the host outlives the document.
             host_view: _,
             host_fov: _,

@@ -36,7 +36,10 @@ pub use step_export::{StepBody, export_named_step};
 pub mod stitch;
 pub mod virtual_faces;
 
-pub use design::{DESIGN_FORMAT, Design, FeatureError, MAX_DESIGN_BYTES, design_file_limit, is_exchange_file, open_design, open_geometry};
+pub use design::{
+    DESIGN_FORMAT, Design, Evaluated, FeatureError, MAX_DESIGN_BYTES, design_file_limit, is_exchange_file, open_design, open_geometry,
+    open_live_design, open_live_geometry,
+};
 pub use edges::{EDGE_TOLERANCE, Edge, Vertex};
 pub use features::{BodyFeatures, Curve, FeatureNode, ProfileGeometry, SketchGeometry};
 pub use fieldcraft_model::{Midsurface, PartInstance};

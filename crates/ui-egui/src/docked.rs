@@ -181,6 +181,7 @@ impl ModelApp {
                 }
             };
             self.session.given_designs.insert(path.clone(), bytes);
+            let came = web_time::Instant::now();
             let result = if opened {
                 // The same design, the design the model already refers to (a model moved here with
                 // it), or a first design: keep the model; another design: a new one.
@@ -193,6 +194,8 @@ impl ModelApp {
             };
             let result = result.map(|_| ());
             if result.is_ok() {
+                let evaluated = self.session.design.as_ref().map_or_else(String::new, |design| design.evaluated.to_string());
+                self.host_design_taken = Some((came, came.elapsed().as_secs_f64() * 1000.0, evaluated));
                 self.host_design = Some(path);
                 if !bodies.is_empty() {
                     let items: Vec<serde_json::Value> = bodies.iter().map(|name| json!({"kind": "body", "name": name})).collect();

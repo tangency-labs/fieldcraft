@@ -206,6 +206,7 @@ impl Design {
             defeat: self.defeat.clone(),
             mids: Vec::new(),
             built: std::sync::Arc::clone(&self.built),
+            evaluated: self.evaluated.clone(),
         })
     }
 }
@@ -581,6 +582,7 @@ mod tests {
             defeat: None,
             mids: Vec::new(),
             built: Default::default(),
+            evaluated: crate::Evaluated::Rebuilt("made in the test".into()),
         }
     }
 
