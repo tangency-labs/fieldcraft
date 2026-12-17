@@ -2796,6 +2796,18 @@ pub const MEMBER_CREATE: &[Field] = &[
         .help("Beam for bending and axial stiffness; rod for axial stiffness.")
         .req(),
 ];
+pub const MEMBER_SUBDIVIDE: &[Field] = &[
+    int("element", "Element", 1, u32::MAX as i64).help("Existing beam2 or rod2 element to subdivide.").req(),
+    int("divisions", "Divisions", 2, fieldcraft_model::MAX_ELEMENTS as i64).help("Number of equal-length line elements to replace it with.").req(),
+];
+pub const MEMBER_EXTRUDE: &[Field] = &[
+    int("node", "Start node", 1, u32::MAX as i64).help("Existing node to extrude from.").req(),
+    xyz("delta", "Delta", D::Length).help("Extrusion vector from the start node to the new end node.").req(),
+    int("divisions", "Divisions", 1, fieldcraft_model::MAX_ELEMENTS as i64).help("Number of equal-length line elements to create.").req(),
+    choice("kind", "Element kind", &[("beam2", "Beam"), ("rod2", "Rod")])
+        .help("Beam for bending and axial stiffness; rod for axial stiffness.")
+        .req(),
+];
 
 pub const ELEMENT_ADD: &[Field] = &[
     int("label", "Label", 1, u32::MAX as i64).help("The element label.").req(),

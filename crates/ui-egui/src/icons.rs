@@ -49,6 +49,8 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("geometry.stitch", "stitch", ""),
     ("mesh.mirror", "mirror", ""),
     ("mesh.member.create", "frame_member", ""),
+    ("mesh.member.subdivide", "frame_member", ""),
+    ("mesh.member.extrude", "frame_member", ""),
     ("mesh.node.move", "move", ""),
     ("ui.search", "zoom", ""),
     ("view.show_all", "eye", ""),
