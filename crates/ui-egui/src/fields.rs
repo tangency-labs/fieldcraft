@@ -62,6 +62,19 @@ pub fn row<R>(ui: &mut Ui, s: &Style, label: &str, required: bool, help: &str, a
     pictured_row(ui, s, label, required, help, "", add)
 }
 
+/// What the kit's hover text does besides showing it: `response`'s accessibility node gets `text`
+/// as its description, so a screen reader says the help of a label whose tip is drawn (a picture
+/// above its words) as it says a plain label's.
+fn describe(response: &egui::Response, text: &str) {
+    if response.ctx.has_accesskit_node(response.id) {
+        response.ctx.accesskit_node_builder(response.id, |node| {
+            if node.description().is_none() {
+                node.set_description(text);
+            }
+        });
+    }
+}
+
 /// A [`row`] whose help shows the picture named `picture` ([`crate::pictures`]; none when empty):
 /// above the words on hovering the label, and in a tip of its own beside the kit's on hovering the
 /// icon, whose words are the kit's to draw. A click on the icon opens the kit's words alone.
@@ -76,6 +89,7 @@ pub fn pictured_row<R>(ui: &mut Ui, s: &Style, label: &str, required: bool, help
         if picture.is_empty() {
             response.backing_on_hover_text(&tip);
         } else {
+            describe(&response, &tip);
             response.backing_on_hover_ui(|ui| {
                 crate::pictures::show(ui, picture);
                 ui.label(tip.as_str());
@@ -350,6 +364,29 @@ pub fn caption(ui: &mut Ui, s: &Style, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pictured row's label is described to a screen reader by its help, as a plain row's is.
+    #[test]
+    fn a_pictured_rows_label_is_described_by_its_help() {
+        crate::theme::install_look();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
+        let out = ctx.run_ui(raw, |ui| {
+            let s = crate::form::style(&crate::theme::Tokens::get(true), 120.0);
+            row(ui, &s, "Plain", false, "Its help", |_| ());
+            pictured_row(ui, &s, "Pictured", false, "Its help", "grid.cell_size", |_| ());
+        });
+        // The description of the label's node, as the frame hands it to the platform (a label's text is its node's value).
+        let described = |label: &str| {
+            let mut nodes = out.platform_output.accesskit_update.iter().flat_map(|update| update.nodes.iter().map(|(_, node)| node));
+            nodes
+                .find(|node| node.role() == egui::accesskit::Role::Label && node.label().or(node.value()) == Some(label))
+                .and_then(|node| node.description().map(str::to_string))
+        };
+        assert_eq!(described("Plain").as_deref(), Some("Plain\nIts help"));
+        assert_eq!(described("Pictured").as_deref(), Some("Pictured\nIts help"));
+    }
 
     /// A number field draws its unit inside its own rect, right of the typed value.
     #[test]
