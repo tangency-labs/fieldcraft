@@ -206,4 +206,6 @@ fn summary(model: &fieldcraft_model::Model, step: &str, a: &FatigueAssessment, e
 }
 
 #[cfg(test)]
+mod cost_tests;
+#[cfg(test)]
 mod tests;

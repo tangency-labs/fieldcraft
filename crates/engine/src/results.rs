@@ -834,7 +834,7 @@ pub fn plot_units(r: &StepResult, display: &DisplaySystem) -> DisplaySystem {
 /// endurance limit).
 pub fn available_in(model: &Model, r: &StepResult) -> Vec<Field> {
     let mut fields: Vec<Field> = Field::available(r).collect();
-    if let Ok(e) = crate::fatigue::evaluate(model, r, Some(&[])) {
+    if let Ok(e) = crate::fatigue::availability(model, r) {
         if !e.once {
             fields.push(Field::FatigueLogLife);
         }

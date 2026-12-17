@@ -22,7 +22,7 @@ fn close(a: f64, b: f64, tol: f64) -> bool {
 
 /// A bar 10 × 1 × 1 mm of ten hex8 elements along X, held on its three symmetry planes (ν = 0)
 /// and pulled by 200 N at its end: a uniform σ_xx = 200 MPa (step `Pull`).
-fn bar(s: &mut Session) {
+pub(super) fn bar(s: &mut Session) {
     let label = |i: usize, j: usize, k: usize| 1 + i + 11 * (j + 2 * k);
     let mut script = Vec::new();
     for k in 0..2 {
@@ -79,7 +79,7 @@ fn bar(s: &mut Session) {
 
 /// The bar's material with the illustrative strengths S_u = 800, S_y = 600 (`strength`, a step
 /// input: the bar is solved again) and S-N data (MPa, the session's display units).
-fn give_data(s: &mut Session, endurance: Option<f64>) {
+pub(super) fn give_data(s: &mut Session, endurance: Option<f64>) {
     s.execute("model.material.strength", &json!({"name": "Steel", "yield": 600, "ultimate": 800})).unwrap();
     s.execute("solve.static", &json!({"step": "Pull"})).unwrap();
     let mut fatigue = json!({"curve": {"type": "basquin", "coefficient": SIGMA_F, "exponent": B}});
@@ -89,7 +89,7 @@ fn give_data(s: &mut Session, endurance: Option<f64>) {
     s.execute("model.material.fatigue", &json!({"name": "Steel", "fatigue": fatigue})).unwrap();
 }
 
-fn assess(s: &mut Session, loading: Value, mean_stress: &str) {
+pub(super) fn assess(s: &mut Session, loading: Value, mean_stress: &str) {
     s.execute("model.fatigue.set", &json!({"step": "Pull", "loading": loading, "measure": "signed_von_mises", "mean_stress": mean_stress})).unwrap();
 }
 

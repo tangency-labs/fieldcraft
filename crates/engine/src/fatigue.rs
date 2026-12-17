@@ -24,9 +24,12 @@ use fieldcraft_solver::StaticResult;
 use crate::results::Kind;
 use crate::{EngineError, Result, StepResult};
 
-/// The most node-cycle evaluations one assessment makes (nodes times distinct cycles): a cap on
+/// The most node-cycle evaluations one assessment makes (nodes times materials times distinct cycles): a cap on
 /// the work a hostile history can ask for.
 pub const MAX_WORK: usize = 500_000_000;
+
+/// How many node-cycle evaluations pass between two checks for a cancel.
+pub(crate) const CHECK_EVERY: usize = 2048;
 
 /// The fatigue at one node.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,9 +111,19 @@ pub fn cycles(loading: &Loading) -> Vec<Cycle> {
     }
 }
 
+// How many times `node_materials` walked the elements on this thread (the tests count the walks).
+#[cfg(test)]
+thread_local!(pub(crate) static ELEMENT_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+// A test's hook at each cancellation check of `evaluate_within`, with the work done so far.
+#[cfg(test)]
+thread_local!(pub(crate) static ON_CHECK: std::cell::RefCell<Option<Box<dyn Fn(usize)>>> = const { std::cell::RefCell::new(None) });
+
 /// The materials with fatigue data around each node of `model`'s mesh, by node label (each list
 /// sorted and without repeats), and the warnings about the sections they come from.
 fn node_materials(model: &Model) -> Result<(BTreeMap<u32, Vec<&str>>, Vec<String>)> {
+    #[cfg(test)]
+    ELEMENT_WALKS.with(|c| c.set(c.get() + 1));
     let mut out: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
     let mut warnings = Vec::new();
     for (name, section) in model.sections() {
@@ -147,17 +160,40 @@ pub(crate) fn worse(a: &method::Point, b: &method::Point) -> bool {
 /// The fatigue assessment of `r`'s step evaluated at its nodes (all of them, or those at the
 /// indices `only` into [`StepResult::nodes`]; the others get `None`).
 pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result<Evaluation> {
-    let a = assessment(model, r.step())?;
-    let s = linear_static(r)?;
-    if s.stress.len() != s.nodes.len() {
-        return Err(EngineError::Params(format!("step `{}` kept no nodal stresses to assess", s.step)));
+    evaluate_within(model, r, only, MAX_WORK)
+}
+
+/// What decides which fatigue fields a result offers ([`availability`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Availability {
+    /// The history is counted once: there is no life field.
+    pub once: bool,
+    /// Some material in use has an endurance limit: there is a safety factor field.
+    pub endurance: bool,
+}
+
+/// The materials with fatigue data in the sections that carry stress, read from the sections
+/// alone (no element is visited, so the cost does not grow with the mesh); refused as
+/// [`evaluate`] refuses a section whose set is not on the model.
+fn section_materials(model: &Model) -> Result<BTreeSet<&str>> {
+    let mut used = BTreeSet::new();
+    for section in model.sections().values() {
+        if model.material(&section.material).is_none_or(|m| m.fatigue.is_none())
+            || matches!(section.kind, SectionKind::Beam { .. } | SectionKind::Rod { .. })
+        {
+            continue;
+        }
+        if !model.sets().contains_key(&section.set) {
+            return Err(fieldcraft_model::Error::NotFound(format!("set `{}`", section.set)).into());
+        }
+        used.insert(section.material.as_str());
     }
-    let (around, mut warnings) = node_materials(model)?;
-    let used: BTreeSet<&str> = around.values().flatten().copied().collect();
-    if used.is_empty() {
-        return Err(EngineError::Params("no section's material has fatigue data: give the material an S-N curve with model.material.fatigue".into()));
-    }
-    // Each material's S-N data with its own strengths (`strength`).
+    Ok(used)
+}
+
+/// Each material in `used` with its S-N data and strengths, refused where `mean_stress` needs a
+/// strength it lacks.
+fn material_data<'a>(model: &'a Model, used: &BTreeSet<&'a str>, mean_stress: fieldcraft_model::MeanStress) -> Result<BTreeMap<&'a str, Properties>> {
     let data: BTreeMap<&str, Properties> = used
         .iter()
         .filter_map(|name| {
@@ -166,8 +202,45 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
         })
         .collect();
     for (name, f) in &data {
-        method::check(f, a.mean_stress).map_err(|e| EngineError::Params(format!("material `{name}`: {e}: give it with model.material.strength")))?;
+        method::check(f, mean_stress).map_err(|e| EngineError::Params(format!("material `{name}`: {e}: give it with model.material.strength")))?;
     }
+    Ok(data)
+}
+
+/// Which fatigue fields `r` offers, and the reason there are none: what [`evaluate`] decides before
+/// it reads a node, from the assessment, the sections' materials and the result's kind, without
+/// visiting an element or a node (a path editor asks on every redraw).
+pub fn availability(model: &Model, r: &StepResult) -> Result<Availability> {
+    let a = assessment(model, r.step())?;
+    let s = linear_static(r)?;
+    if s.stress.len() != s.nodes.len() {
+        return Err(EngineError::Params(format!("step `{}` kept no nodal stresses to assess", s.step)));
+    }
+    let used = section_materials(model)?;
+    if used.is_empty() {
+        return Err(EngineError::Params(NO_DATA.into()));
+    }
+    let data = material_data(model, &used, a.mean_stress)?;
+    let endurance = data.values().any(|f| f.fatigue.endurance_limit.is_some());
+    Ok(Availability { once: matches!(a.loading, Loading::History { counting: Counting::Once, .. }), endurance })
+}
+
+const NO_DATA: &str = "no section's material has fatigue data: give the material an S-N curve with model.material.fatigue";
+
+/// [`evaluate`] with its work limit given (the tests lower it).
+pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usize]>, limit: usize) -> Result<Evaluation> {
+    let a = assessment(model, r.step())?;
+    let s = linear_static(r)?;
+    if s.stress.len() != s.nodes.len() {
+        return Err(EngineError::Params(format!("step `{}` kept no nodal stresses to assess", s.step)));
+    }
+    let (around, mut warnings) = node_materials(model)?;
+    let used: BTreeSet<&str> = around.values().flatten().copied().collect();
+    if used.is_empty() {
+        return Err(EngineError::Params(NO_DATA.into()));
+    }
+    // Each material's S-N data with its own strengths (`strength`).
+    let data = material_data(model, &used, a.mean_stress)?;
     for (name, f) in &data {
         if f.ultimate().is_none() {
             warnings.push(format!(
@@ -181,9 +254,15 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
         Some(k) => k.to_vec(),
         None => (0..s.nodes.len()).collect(),
     };
-    if wanted.len().saturating_mul(cycles.len().max(1)) > MAX_WORK {
+    // The work dispatched: every cycle once for each material with data at each node assessed.
+    let per_node = |i: usize| -> usize {
+        let materials = s.nodes.get(i).and_then(|l| around.get(l)).map_or(0, |m| m.iter().filter(|n| data.contains_key(*n)).count());
+        materials.saturating_mul(cycles.len().max(1))
+    };
+    let work = wanted.iter().fold(0usize, |w, i| w.saturating_add(per_node(*i)));
+    if work > limit {
         return Err(EngineError::Params(format!(
-            "{} nodes times {} distinct cycles is more than {MAX_WORK} evaluations: shorten the history or assess fewer nodes",
+            "{} nodes with {} distinct cycles at each of their materials is {work} evaluations, more than {limit}: shorten the history or assess fewer nodes",
             wanted.len(),
             cycles.len()
         )));
@@ -191,10 +270,20 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
     let peak = a.loading.peak();
     let extent = a.loading.extent();
     let mut nodes: Vec<(u32, Option<NodeFatigue>)> = s.nodes.iter().map(|n| (*n, None)).collect();
-    for (done, i) in wanted.into_iter().enumerate() {
-        if done % 2048 == 0 {
+    let (mut done, mut since) = (0usize, CHECK_EVERY);
+    // Cancellation is asked by the work done, as the limit counts it, not by the nodes visited.
+    let mut spend = |work: usize, done: &mut usize| -> Result<()> {
+        *done = done.saturating_add(work);
+        since = since.saturating_add(work);
+        if since >= CHECK_EVERY {
+            since = 0;
+            #[cfg(test)]
+            ON_CHECK.with(|h| h.borrow().as_ref().map(|f| f(*done)));
             fieldcraft_model::progress::check()?;
         }
+        Ok(())
+    };
+    for i in wanted {
         let (Some((label, slot)), Some(t)) = (nodes.get_mut(i).map(|(l, v)| (*l, v)), s.stress.get(i)) else { continue };
         let Some(materials) = around.get(&label) else { continue };
         if t.iter().any(|x| !x.is_finite()) {
@@ -205,6 +294,7 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
         let mut worst: Option<NodeFatigue> = None;
         for name in materials {
             let Some(f) = data.get(name) else { continue };
+            spend(cycles.len().max(1), &mut done)?;
             let p = method::assess(f, a.mean_stress, a.stress_factor, (m, tie), &cycles, extent)
                 .map_err(|e| EngineError::Params(format!("material `{name}`: {e}")))?;
             let above_yield = f.yield_strength().is_some_and(|y| vm > y);

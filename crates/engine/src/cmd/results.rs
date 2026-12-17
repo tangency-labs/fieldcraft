@@ -276,7 +276,7 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
     {
         if f.is_fatigue() {
             // Say why: no assessment, a step that is not linear static, no fatigue data.
-            let e = crate::fatigue::evaluate(&s.model, r, Some(&[]))?;
+            let e = crate::fatigue::availability(&s.model, r)?;
             if f == Field::FatigueLogLife && e.once {
                 return Err(EngineError::Params(crate::fatigue::ONCE_HAS_NO_LIFE.into()));
             }
