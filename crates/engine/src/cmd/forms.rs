@@ -2796,6 +2796,11 @@ pub const MEMBER_CREATE: &[Field] = &[
         .help("Beam for bending and axial stiffness; rod for axial stiffness.")
         .req(),
 ];
+pub const MEMBER_ARRAY: &[Field] = &[
+    reference("set", "Element set", C::Set).help("Element set of line elements to copy.").req(),
+    xyz("delta", "Delta", D::Length).help("Translation vector between consecutive copies.").req(),
+    int("count", "Copies", 1, fieldcraft_model::MAX_ELEMENTS as i64).help("Number of translated copies to create.").req(),
+];
 
 pub const ELEMENT_ADD: &[Field] = &[
     int("label", "Label", 1, u32::MAX as i64).help("The element label.").req(),
