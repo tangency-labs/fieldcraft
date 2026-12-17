@@ -668,6 +668,100 @@ impl DisplayMesh {
     }
 }
 
+fn beam_profile_loops(profile: &fieldcraft_model::BeamProfile) -> Vec<Vec<[f64; 2]>> {
+    use fieldcraft_model::BeamProfile;
+    const CIRCLE_SEGMENTS: usize = 16;
+    let rect = |w: f64, h: f64, ccw: bool| -> Vec<[f64; 2]> {
+        let (hw, hh) = (0.5 * w, 0.5 * h);
+        let pts = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
+        if ccw { pts.to_vec() } else { pts.into_iter().rev().collect() }
+    };
+    let circle = |r: f64, ccw: bool| -> Vec<[f64; 2]> {
+        (0..CIRCLE_SEGMENTS)
+            .map(|k| {
+                let idx = if ccw { k } else { CIRCLE_SEGMENTS - k };
+                let a = std::f64::consts::TAU * (idx as f64 / CIRCLE_SEGMENTS as f64);
+                [r * a.cos(), r * a.sin()]
+            })
+            .collect()
+    };
+    match *profile {
+        BeamProfile::Rectangle { width, height } => vec![rect(width, height, true)],
+        BeamProfile::Circle { radius } => vec![circle(radius, true)],
+        BeamProfile::Pipe { radius, thickness } => {
+            let mut loops = vec![circle(radius, true)];
+            if radius > thickness {
+                loops.push(circle(radius - thickness, false));
+            }
+            loops
+        }
+        BeamProfile::Box { width, height, thickness } => {
+            let mut loops = vec![rect(width, height, true)];
+            let (iw, ih) = (width - 2.0 * thickness, height - 2.0 * thickness);
+            if iw > 0.0 && ih > 0.0 {
+                loops.push(rect(iw, ih, false));
+            }
+            loops
+        }
+        BeamProfile::I { height, width, web, flange } => {
+            let (hw, hh, hweb) = (0.5 * width, 0.5 * height, 0.5 * web);
+            let y_in = hh - flange;
+            vec![vec![
+                [-hw, -hh],
+                [hw, -hh],
+                [hw, -y_in],
+                [hweb, -y_in],
+                [hweb, y_in],
+                [hw, y_in],
+                [hw, hh],
+                [-hw, hh],
+                [-hw, y_in],
+                [-hweb, y_in],
+                [-hweb, -y_in],
+                [-hw, -y_in],
+            ]]
+        }
+        BeamProfile::General { .. } => Vec::new(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extrude_beam_profile(
+    a: Vec3,
+    b: Vec3,
+    orientation: [f64; 3],
+    profile: &fieldcraft_model::BeamProfile,
+    element: u32,
+    kind: ElementKind,
+    nodes: [u32; 2],
+    tris: &mut Vec<DisplayTri>,
+    edges: &mut Vec<[Vec3; 2]>,
+) {
+    let Some(axis) = (b - a).normalized() else { return };
+    let v = Vec3::from(orientation);
+    let Some(local1) = (v - axis * v.dot(axis)).normalized() else { return };
+    let local2 = axis.cross(local1);
+    for loop_pts in beam_profile_loops(profile) {
+        let n = loop_pts.len();
+        if n < 3 {
+            continue;
+        }
+        let ring = |origin: Vec3| -> Vec<Vec3> { loop_pts.iter().map(|&[y, z]| origin + local1 * y + local2 * z).collect() };
+        let ra = ring(a);
+        let rb = ring(b);
+        for i in 0..n {
+            let next = (i + 1) % n;
+            let (a0, a1, b0, b1) = (ra[i], ra[next], rb[i], rb[next]);
+            let normal = (a1 - a0).cross(axis).normalized().unwrap_or(local1);
+            tris.push(DisplayTri { p: [a0, a1, b1], normal, nodes: [nodes[0], nodes[0], nodes[1]], kind, element, face: 0 });
+            tris.push(DisplayTri { p: [a0, b1, b0], normal, nodes: [nodes[0], nodes[1], nodes[1]], kind, element, face: 0 });
+            edges.push([a0, a1]);
+            edges.push([b0, b1]);
+            edges.push([a0, b0]);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1027,99 +1121,5 @@ mod tests {
         .unwrap();
         let d_i = DisplayMesh::from_model(&m);
         assert_eq!(d_i.beam_tris.len(), 24);
-    }
-}
-
-fn beam_profile_loops(profile: &fieldcraft_model::BeamProfile) -> Vec<Vec<[f64; 2]>> {
-    use fieldcraft_model::BeamProfile;
-    const CIRCLE_SEGMENTS: usize = 16;
-    let rect = |w: f64, h: f64, ccw: bool| -> Vec<[f64; 2]> {
-        let (hw, hh) = (0.5 * w, 0.5 * h);
-        let pts = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
-        if ccw { pts.to_vec() } else { pts.into_iter().rev().collect() }
-    };
-    let circle = |r: f64, ccw: bool| -> Vec<[f64; 2]> {
-        (0..CIRCLE_SEGMENTS)
-            .map(|k| {
-                let idx = if ccw { k } else { CIRCLE_SEGMENTS - k };
-                let a = std::f64::consts::TAU * (idx as f64 / CIRCLE_SEGMENTS as f64);
-                [r * a.cos(), r * a.sin()]
-            })
-            .collect()
-    };
-    match *profile {
-        BeamProfile::Rectangle { width, height } => vec![rect(width, height, true)],
-        BeamProfile::Circle { radius } => vec![circle(radius, true)],
-        BeamProfile::Pipe { radius, thickness } => {
-            let mut loops = vec![circle(radius, true)];
-            if radius > thickness {
-                loops.push(circle(radius - thickness, false));
-            }
-            loops
-        }
-        BeamProfile::Box { width, height, thickness } => {
-            let mut loops = vec![rect(width, height, true)];
-            let (iw, ih) = (width - 2.0 * thickness, height - 2.0 * thickness);
-            if iw > 0.0 && ih > 0.0 {
-                loops.push(rect(iw, ih, false));
-            }
-            loops
-        }
-        BeamProfile::I { height, width, web, flange } => {
-            let (hw, hh, hweb) = (0.5 * width, 0.5 * height, 0.5 * web);
-            let y_in = hh - flange;
-            vec![vec![
-                [-hw, -hh],
-                [hw, -hh],
-                [hw, -y_in],
-                [hweb, -y_in],
-                [hweb, y_in],
-                [hw, y_in],
-                [hw, hh],
-                [-hw, hh],
-                [-hw, y_in],
-                [-hweb, y_in],
-                [-hweb, -y_in],
-                [-hw, -y_in],
-            ]]
-        }
-        BeamProfile::General { .. } => Vec::new(),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn extrude_beam_profile(
-    a: Vec3,
-    b: Vec3,
-    orientation: [f64; 3],
-    profile: &fieldcraft_model::BeamProfile,
-    element: u32,
-    kind: ElementKind,
-    nodes: [u32; 2],
-    tris: &mut Vec<DisplayTri>,
-    edges: &mut Vec<[Vec3; 2]>,
-) {
-    let Some(axis) = (b - a).normalized() else { return };
-    let v = Vec3::from(orientation);
-    let Some(local1) = (v - axis * v.dot(axis)).normalized() else { return };
-    let local2 = axis.cross(local1);
-    for loop_pts in beam_profile_loops(profile) {
-        let n = loop_pts.len();
-        if n < 3 {
-            continue;
-        }
-        let ring = |origin: Vec3| -> Vec<Vec3> { loop_pts.iter().map(|&[y, z]| origin + local1 * y + local2 * z).collect() };
-        let ra = ring(a);
-        let rb = ring(b);
-        for i in 0..n {
-            let next = (i + 1) % n;
-            let (a0, a1, b0, b1) = (ra[i], ra[next], rb[i], rb[next]);
-            let normal = (a1 - a0).cross(axis).normalized().unwrap_or(local1);
-            tris.push(DisplayTri { p: [a0, a1, b1], normal, nodes: [nodes[0], nodes[0], nodes[1]], kind, element, face: 0 });
-            tris.push(DisplayTri { p: [a0, b1, b0], normal, nodes: [nodes[0], nodes[1], nodes[1]], kind, element, face: 0 });
-            edges.push([a0, a1]);
-            edges.push([b0, b1]);
-            edges.push([a0, b0]);
-        }
     }
 }
