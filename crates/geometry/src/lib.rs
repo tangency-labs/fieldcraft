@@ -21,6 +21,7 @@ pub mod check;
 pub mod defeature;
 mod design;
 mod edges;
+pub mod exact;
 pub mod face_split;
 pub mod features;
 pub mod formats;
@@ -277,6 +278,27 @@ impl Shape {
     pub fn projection_surfaces(&self) -> Result<Vec<Option<FaceSurface>>> {
         let brep = self.brep_face_surfaces()?;
         self.virtual_surfaces(brep)
+    }
+
+    /// The exact surfaces of the faces with no closed-form one ([`Shape::projection_surfaces`]
+    /// gives `None`), by face index, for meshers to put nodes on ([`exact`]): the kernel's
+    /// closest point on each face that is one B-rep face. A face merged from several, the faces
+    /// of a body with cuts, and a mesh body have none (they keep to their tessellation).
+    pub fn exact_faces(&self) -> Result<exact::ExactFaces> {
+        let closed_form = self.projection_surfaces()?;
+        // Per face: unseen, `Some(Some(b))` one B-rep face `b`, `Some(None)` several.
+        let mut brep_of: Vec<Option<Option<usize>>> = vec![None; self.faces.len().max(closed_form.len())];
+        if !self.body.is_mesh() && self.cuts.is_empty() {
+            for b in 0..self.body.face_count() {
+                let v = if self.face_map.is_empty() { Some(b) } else { self.face_map.get(b).map(|&v| v as usize) };
+                if let Some(slot) = v.and_then(|v| brep_of.get_mut(v)) {
+                    *slot = Some(if slot.is_none() { Some(b) } else { None });
+                }
+            }
+        }
+        let brep_of: Vec<Option<usize>> =
+            brep_of.into_iter().enumerate().map(|(v, b)| b.flatten().filter(|_| closed_form.get(v).is_none_or(Option::is_none))).collect();
+        Ok(exact::ExactFaces::new(&self.body, &brep_of))
     }
 
     /// [`Shape::face_surfaces`] by B-rep face index (the pieces of [`Shape::tessellate_pieces`]).
