@@ -1834,6 +1834,7 @@ impl ModelApp {
                     edges: Vec::new(),
                     edge_faces: Vec::new(),
                     vertices: Vec::new(),
+                    edge_lengths: Vec::new(),
                 });
             }
             // The design's bodies without elements are drawn beside the mesh, in their colours.
@@ -4341,10 +4342,12 @@ fn tessellate(design: &fieldcraft_geometry::Design) -> (BodyMeshes, Vec<String>)
             let (mut mesh, normals) = body.display_mesh().map_err(|e| failed.push(format!("{}: {e}", body.name))).ok()?;
             // The geometry is in millimetres, the scene in metres.
             let m = fieldcraft_engine::units::geometry_point;
+            let names_of_edges = body.edge_names(&mesh);
             let names = selection::BodyNames {
                 name: body.name.clone(),
                 faces: body.faces().iter().map(|f| f.name.clone()).collect(),
-                edges: body.edge_names(&mesh),
+                edge_lengths: edge_lengths(body, &names_of_edges),
+                edges: names_of_edges,
                 edge_faces: mesh.edge_faces.clone(),
                 vertices: body.vertex_names(&mesh).into_iter().map(|v| (v.name, m(v.point).into())).collect(),
             };
@@ -4353,6 +4356,14 @@ fn tessellate(design: &fieldcraft_geometry::Design) -> (BodyMeshes, Vec<String>)
         })
         .collect();
     (meshes, failed)
+}
+
+/// The lengths of `body`'s edges named `names` (the drawn ones) along their exact curves, as the
+/// engine sizes seeds by them (#1524); empty when the body's edges cannot be listed.
+fn edge_lengths(body: &fieldcraft_geometry::Shape, names: &[String]) -> Vec<f64> {
+    let Ok(edges) = body.edges() else { return Vec::new() };
+    let by_name: std::collections::BTreeMap<&str, f64> = edges.iter().map(|e| (e.name.as_str(), e.length)).collect();
+    names.iter().map(|n| by_name.get(n.as_str()).copied().unwrap_or(f64::NAN)).collect()
 }
 
 /// A session's display data, built by the job that made the session on its worker so that the
