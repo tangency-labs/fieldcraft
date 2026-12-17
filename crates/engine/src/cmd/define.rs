@@ -1613,7 +1613,11 @@ pub(crate) mod tests {
         s.execute("model.set.create", &json!({"name": "fix", "nodes": [1, 3]})).unwrap();
         s.execute("model.set.create", &json!({"name": "tip1", "nodes": [2]})).unwrap();
         s.execute("model.set.create", &json!({"name": "tip2", "nodes": [4]})).unwrap();
-        s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}, "density": 7850.0})).unwrap();
+        s.execute(
+            "model.material.create",
+            &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}, "density": 7850.0}),
+        )
+        .unwrap();
         s.execute(
             "model.section.create",
             &json!({
@@ -1629,7 +1633,8 @@ pub(crate) mod tests {
         s.execute("model.boundary_condition.create", &json!({"name": "Fix", "target": {"set": "fix"}, "type": "fixed"})).unwrap();
         s.execute("model.load.create", &json!({"name": "F1", "target": {"set": "tip1"}, "type": "force", "vector": [0, 0, -100]})).unwrap();
         s.execute("model.load.create", &json!({"name": "F2", "target": {"set": "tip2"}, "type": "force", "vector": [0, 0, -100]})).unwrap();
-        s.execute("model.step.create", &json!({"name": "S", "procedure": {"type": "static"}, "loads": ["F1", "F2"], "boundary_conditions": ["Fix"]})).unwrap();
+        s.execute("model.step.create", &json!({"name": "S", "procedure": {"type": "static"}, "loads": ["F1", "F2"], "boundary_conditions": ["Fix"]}))
+            .unwrap();
 
         s.execute("solve.static", &json!({"step": "S"})).unwrap();
         let probe = s.execute("solve.probe", &json!({"step": "S", "nodes": [2, 4]})).unwrap();
