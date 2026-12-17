@@ -186,7 +186,7 @@ fn an_entry_the_aggregate_does_not_count_is_invalid() {
 fn a_results_entry_in_a_format_six_file_is_invalid() {
     let solved = static_result("Static");
     let bytes = file_with(&[("Static", DEF, &solved)]);
-    let as_six = with_manifest(&entries(&bytes), |m| m["format"] = json!("fieldcraft/6"));
+    let as_six = common::as_format(&entries(&bytes), 6);
     match read(&package(&as_six)) {
         Err(Error::Invalid(_)) => {}
         other => panic!("expected an invalid file, got {other:?}"),
@@ -200,8 +200,7 @@ fn a_format_seven_or_later_file_listing_results_bin_is_invalid() {
     let mut all = entries(&bytes);
     all.push(("results.bin".into(), b"MCRSLT14".to_vec()));
     let listed = with_manifest(&all, |m| m["parts"]["results.bin"] = json!({"bytes": 8, "sha256": sha256_hex(b"MCRSLT14")}));
-    for format in ["fieldcraft/7", FORMAT] {
-        let tagged = with_manifest(&listed, |m| m["format"] = json!(format));
+    for (format, tagged) in [("fieldcraft/7", common::as_format(&listed, 7)), (FORMAT, listed.clone())] {
         match read(&package(&tagged)) {
             Err(Error::Invalid(m)) => assert!(m.contains("results.bin"), "{format}: {m}"),
             other => panic!("{format}: expected an invalid file, got {other:?}"),
@@ -209,13 +208,13 @@ fn a_format_seven_or_later_file_listing_results_bin_is_invalid() {
     }
 }
 
-/// Step 7 → 8 changes only the tag: a format 7 file opens with its packed results as they are, and is
-/// saved again as the format 8 file of the same model.
+/// A format 7 file opens with its packed results as they are, and is saved again as the format 8 file
+/// of the same model.
 #[test]
 fn a_format_seven_file_opens_with_its_packed_results() {
     let solved = static_result("Static");
     let current = file_with(&[("Static", DEF, &solved)]);
-    let seven = package(&with_manifest(&entries(&current), |m| m["format"] = json!("fieldcraft/7")));
+    let seven = package(&common::as_format(&entries(&current), 7));
     let (back, format) = fieldcraft_io::read_versioned(&seven).unwrap();
     assert_eq!(format, 7);
     assert_eq!(back, read(&current).unwrap());
@@ -260,8 +259,7 @@ fn a_format_six_file_with_results_bin_still_reads_its_results() {
     let base = file_with(&[]);
     let mut all: Vec<(String, Vec<u8>)> = entries(&base);
     all.push(("results.bin".into(), legacy.clone()));
-    let six = with_manifest(&all, |m| {
-        m["format"] = json!("fieldcraft/6");
+    let six = with_manifest(&common::as_format(&all, 6), |m| {
         m["parts"]["results.bin"] = json!({"bytes": legacy.len(), "sha256": sha256_hex(&legacy)});
     });
     let back = read(&package(&six)).unwrap();

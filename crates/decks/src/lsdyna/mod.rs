@@ -226,7 +226,7 @@ fn write_with(model: &Model, r: &Resolved, units: Preset) -> Result<Written> {
     nodes(&mut d, model);
     materials(&mut d, model, &plan)?;
     parts(&mut d, &plan)?;
-    element_cards(&mut d, &plan)?;
+    element_cards(&mut d, model, &plan)?;
     sets(&mut d, model, r, &plan)?;
     couplings(&mut d, model, r, &plan)?;
     contacts(&mut d, model, &plan)?;
@@ -732,7 +732,7 @@ fn parts(d: &mut Deck, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
-fn element_cards(d: &mut Deck, plan: &Plan) -> Result<()> {
+fn element_cards(d: &mut Deck, model: &Model, plan: &Plan) -> Result<()> {
     let mut by_keyword: BTreeMap<Keyword, Vec<(u32, &Part, &Element)>> = BTreeMap::new();
     for p in &plan.parts {
         let keyword = Keyword::of(p.kind).ok_or_else(|| broken(format!("no LS-DYNA keyword for {}", p.kind.name())))?;
@@ -763,8 +763,9 @@ fn element_cards(d: &mut Deck, plan: &Plan) -> Result<()> {
                     let SectionKind::Beam { orientation, .. } = part.section.kind else {
                         return Err(broken(format!("element {label}: a beam outside a beam section")));
                     };
+                    let orient = model.beam_orientation(label).unwrap_or(orientation);
                     d.card([Field::from(label), Field::from(pid)].into_iter().chain(ints(&nodes)));
-                    d.card(orientation.map(Field::from));
+                    d.card(orient.map(Field::from));
                 }
                 Keyword::Solid | Keyword::SolidH20 => {
                     d.card([Field::from(label), Field::from(pid)]);

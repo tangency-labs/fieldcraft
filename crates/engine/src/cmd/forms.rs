@@ -579,6 +579,15 @@ pub const SECTION_COMPUTE: &[Field] = &[
         .req(),
     int("max_elements", "Max elements", 4, 4_000_000).help("Cap on the elements of the finer mesh.").def("400000"),
 ];
+pub const BEAM_ORIENTATION: &[Field] = &[
+    int("element", "Element", 1, u32::MAX as i64).help("Beam element (beam2 or beam3) whose local-1 orientation vector is overridden.").req(),
+    xyz("orientation", "Orientation", D::None)
+        .help("Direction vector in the global frame for the profile's local-1 (width) axis.")
+        .req()
+        .def("[0, 0, 1]"),
+];
+pub const BEAM_ORIENTATION_CLEAR: &[Field] =
+    &[int("element", "Element", 1, u32::MAX as i64).help("Beam element whose per-element orientation override is cleared.").req()];
 
 pub const SECTION: &[Field] = &[
     NAME,

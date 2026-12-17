@@ -132,8 +132,8 @@ has are not saved.
 Little-endian:
 
 ```
-"MCMESH02"                                    magic (the mesh encoding's version is 02: coordinates in metres)
-u64 nodes, u64 elements, u64 entities, u64 tagged elements, u64 tagged nodes
+"MCMESH03"                                    magic (the mesh encoding's version is 03: coordinates in metres)
+u64 nodes, u64 elements, u64 entities, u64 tagged elements, u64 tagged nodes, u64 oriented beams
 nodes      × { u32 label, f64 x, f64 y, f64 z }             labels strictly ascending
 elements   × { u32 label, u8 kind, u32 node × n(kind) }     labels strictly ascending
 entities   × { u8 kind (0 body, 1 face, 2 edge, 3 vertex),
@@ -141,11 +141,16 @@ entities   × { u8 kind (0 body, 1 face, 2 edge, 3 vertex),
 tagged elements × { u32 element, u32 region (0xFFFFFFFF none),
                     u8 n, n × { u8 face, u32 tag }, u8 n, n × { u8 edge, u32 tag } }
 tagged nodes × { u32 node, u32 tag }
+oriented beams × { u32 element, f64 x, f64 y, f64 z }    elements ascending
 ```
 
 Element kind codes: 1 rod2, 2 beam2, 3 tri3, 4 tri6, 5 quad4, 6 quad8, 7 tet4, 8 tet10, 9 wedge6,
 10 hex8, 11 hex20, 12 rod3, 13 pyramid5, 14 beam3, 15 pyramid13. Node order is the model's (Abaqus/VTK). A tag indexes the entity list, which
-lists each geometry entity once. Coordinates keep every bit (signed zero included).
+lists each geometry entity once. Coordinates keep every bit (signed zero included). An oriented
+beam is a beam2 or beam3 element with its own orientation vector (global frame, finite, nonzero) in
+place of its section's; the table names no other kind. Formats 3 to 7 wrote `MCMESH02`, the same
+layout without the oriented beams' count and table. Format 8 reads both: an `MCMESH02` part (written by
+format 8 builds before oriented beams) is a mesh with none. Every save writes `MCMESH03`.
 
 ## Packed results (format 7 and later)
 
@@ -284,7 +289,7 @@ Every file is treated as hostile:
 
 `format` is `fieldcraft/<N>`, N an integer that grows by one with every change to what a file
 holds or how it is encoded. A part with an encoding of its own carries that encoding's version
-too: `mesh.bin` starts with `MCMESH02`; a new mesh encoding is a new magic, brought in by a new
+too: `mesh.bin` starts with `MCMESH03`; a new mesh encoding is a new magic, brought in by a new
 format.
 
 | Format | Written by | Change |
@@ -296,7 +301,7 @@ format.
 | `fieldcraft/5` | FieldCraft with VTU result import | Optional imported frames in `external.bin` and display settings in `external_view`. Format 4 projects open with no imported frames. Step 4 → 5 changes only the tag. Before its first release it also gained three `Load` variants in `model.json` (#981): `hydrostatic_pressure`, `bearing_load` and `remote_load`, each absent in a file without it (so every format 5 file written before them reads as it did). |
 | `fieldcraft/6` | FieldCraft with assembly instances | Optional assembly `instances` metadata on `model.json` (`PartInstance` placements, parent hierarchy, mapped body names, visibility and suppression). Format 5 projects open with empty `instances`. Step 5 → 6 changes only the tag. All new saves use format 6. Older readers report the required format and ask the user to update. |
 | `fieldcraft/7` | FieldCraft with packed results | The results move from `results.bin` into the `results/` entries of a results store, with the aggregate in the manifest's `results/` part (`entries`, `bytes`, `sha256`). Step 6 → 7 changes only the tag. A format 6 file keeps its `results.bin` and reads as it did. A format 7 or later file listing `results.bin`, or a `results/` part in a file of an earlier format, is refused. |
-| `fieldcraft/8` | FieldCraft after 0.11.0 | Two optional fields in `model.json` for stress-life fatigue (#1033): `fatigue` in a material (its S-N data) and `fatigue` in the model (fatigue assessments by step name). A format 7 file has neither, so step 7 → 8 changes only the tag. Format 7 was released (0.11.0), so the fields come with a new format: FieldCraft 0.11 refuses a file that may carry them with its "update FieldCraft" message rather than an unknown-field error. Neither is a step input, so saved results stay current. All new saves use format 8. |
+| `fieldcraft/8` | FieldCraft after 0.11.0 | Two optional fields in `model.json` for stress-life fatigue (#1033): `fatigue` in a material (its S-N data) and `fatigue` in the model (fatigue assessments by step name). A format 7 file has neither. Format 7 was released (0.11.0), so the fields come with a new format: FieldCraft 0.11 refuses a file that may carry them with its "update FieldCraft" message rather than an unknown-field error. Neither is a step input, so saved results stay current. `mesh.bin` becomes `MCMESH03`, which adds the beams that have their own orientation (#1536): step 7 → 8 inserts a zero count of them into the `MCMESH02` part, and a format 8 file still holding an `MCMESH02` part reads as one without them. An orientation is a step input, as the mesh is. All new saves use format 8. |
 
 The optional parts of format 3 were added before its first release. Earlier format 3
 projects open with the same content they had when saved.
