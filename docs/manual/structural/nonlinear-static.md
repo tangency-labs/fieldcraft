@@ -365,10 +365,25 @@ The reply of `solve.nonlinear`:
 
 Stored results: the final displacements and reactions, the Cauchy stress and the logarithmic
 strain (ln V, engineering shears; the small strain without nonlinear geometry) at the
-integration points and averaged at the nodes, the equivalent plastic strain at the integration
-points of plastic elements (`solve.probe` with `elements`), and a displacement frame per
+integration points and averaged at the nodes, the equivalent plastic strain of plastic elements
+at their integration points (`solve.probe` with `elements`) and at the nodes (the
+`equivalent_plastic_strain` contour, `solve.probe` with `nodes`), and a displacement frame per
 converged increment with its sparse reactions (`results.frame`, the slider in the results panel),
-kept while the frames hold at most 3 · 10⁷ values. `solve.history` returns, per frame, the load
+kept while the frames hold at most 3 · 10⁷ values. A frame also keeps the nodal stress when the
+step's `output` requests `stress`, and with a plastic element the equivalent plastic strain at
+the nodes and at the integration points when it requests `plastic_strain` (not in the default
+output, which keeps `stress`; the fields of all frames together are capped at 3 · 10⁷ values). `solve.probe` with `frame` reads a frame: its displacements, reactions, contact states,
+and the stress and plastic strain it kept; the element stresses are kept for the final state
+only.
+
+At the nodes the equivalent plastic strain is extrapolated from each plastic element's
+integration points like the stress (Hinton and Campbell 1974) and averaged over the plastic
+elements at the node only, so an elastic neighbour does not halve it at the edge of a plastic
+zone; a negative extrapolated value is taken as zero, since the equivalent plastic strain never
+decreases from zero (its rate is √(2/3) times the non-negative consistency parameter, Simo and
+Hughes 1998, Box 3.2). The VTU export writes it per frame as point
+data `plastic_strain`, and per element the largest value at its integration points as cell data
+`plastic_strain_max`. `solve.history` returns, per frame, the load
 factor and per set the mean displacement of its nodes and the sum of their reactions (a
 force–travel curve).
 
@@ -591,6 +606,7 @@ Tests:
 - M. A. Crisfield. *A fast incremental/iterative solution procedure that handles "snap-through".* Comput. Struct. 13:55–62, 1981.
 - M. Feng, D. Perić, D. R. J. Owen. *A new criterion for determination of initial loading parameter in arc-length methods.* Comput. Struct. 58(3):479–485, 1996.
 - J. C. Simo. CMAME 99:61–112, 1992 (the exponential return map of finite-strain plasticity).
+- E. Hinton, J. S. Campbell. *Local and global smoothing of discontinuous finite element functions using a least squares method.* IJNME 8:461–480, 1974 (extrapolating integration-point values to the nodes).
 - J. C. Simo, T. J. R. Hughes. *Computational Inelasticity*, Springer 1998 (Box 3.2).
 - J. C. Simo, F. Armero. *Geometrically non-linear enhanced strain mixed methods and the method of incompatible modes.* IJNME 33:1413–1449, 1992.
 - P. Wriggers, S. Reese. *A note on enhanced strain methods for large deformations.* CMAME 135:201–209, 1996.
