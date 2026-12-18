@@ -3051,7 +3051,8 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let waits = |p: &Value| {
             let mut out = None;
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| out = one_of_waits(ui, Id::unique("t"), extrude, p.as_object().unwrap()));
+            let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| out = one_of_waits(ui, Id::unique("t"), extrude, p.as_object().unwrap()));
+            frame.textures_delta.clear();
             out
         };
         assert_eq!(waits(&json!({})), None, "nothing chosen yet");

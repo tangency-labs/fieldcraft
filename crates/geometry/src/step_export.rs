@@ -2,6 +2,7 @@
 //! returns the exact ADVANCED_FACE entity for each source record face, including cavity faces.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use solidcraft_kernel::{ExportBody, KernelError, StepHeader, guard, step_export_bodies_with_face_ids, step_string};
 
@@ -94,7 +95,13 @@ fn label_entities(text: &str, mut labels: BTreeMap<u64, &str>) -> solidcraft_ker
         {
             let rest =
                 tail.strip_prefix("ADVANCED_FACE('',").ok_or_else(|| KernelError::Failed(format!("STEP entity #{id} is not a writable face")))?;
-            let literal = literals.entry(name).or_insert_with(|| step_string(name));
+            let literal = match literals.entry(name) {
+                Entry::Occupied(known) => known.into_mut(),
+                // `None` only from a SolidCraft built without a geometry kernel, which writes no STEP.
+                Entry::Vacant(new) => {
+                    new.insert(step_string(name).ok_or_else(|| KernelError::Failed("this build has no geometry kernel to write STEP names".into()))?)
+                }
+            };
             output_size = output_size.saturating_add(literal.len().saturating_sub(2));
             if output_size > solidcraft_io::MAX_STEP_BYTES {
                 return Err(too_large());
