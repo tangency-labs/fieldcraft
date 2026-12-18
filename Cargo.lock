@@ -2592,6 +2592,7 @@ name = "fieldcraft-geometry"
 version = "0.11.0"
 dependencies = [
  "fieldcraft-model",
+ "libm",
  "log",
  "quick-xml 0.42.0",
  "serde",
