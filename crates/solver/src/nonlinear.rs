@@ -1802,7 +1802,7 @@ fn chain_results(
     Ok(out)
 }
 
-/// The model with a buckling mode, scaled to a largest component of `scale`, added to its node
+/// The model with a buckling mode, scaled to a largest translation of `scale`, added to its node
 /// coordinates (the buckling step solved first), and a note saying so.
 fn imperfect(model: &Model, imperfection: &Imperfection, limits: &Limits) -> Result<(Model, String)> {
     let Imperfection { step, mode, scale } = imperfection;
