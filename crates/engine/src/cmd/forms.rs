@@ -2901,6 +2901,32 @@ pub const PLANAR: &[Field] = &[
     int("max_elements", "Max elements", 1, 4_000_000).help("Cap on the elements created."),
 ];
 
+/// Line Mesh sizes its elements by a length or by a count per curve, not both.
+const LINE_SIZING: &str = "Size by";
+const LINE_CURVE: Field = text("", "Curve").help("A drawn curve of the sketch, by its id (l3, a1, or a 3D curve's id).").req();
+pub const LINE_GENERATE: &[Field] = &[
+    text("sketch", "Sketch").help("The sketch whose curves become members: its name, or F<id> as the feature graph names it.").req(),
+    non_empty_list("curves", "Curves", &LINE_CURVE, super::line_mesh::MAX_LINE_CURVES)
+        .help("The curves to mesh; construction geometry is never meshed.")
+        .hint("every drawn curve"),
+    choice(
+        "kind",
+        "Element",
+        &[("beam2", "Beam (beam2)"), ("beam3", "Quadratic beam (beam3)"), ("rod2", "Rod (rod2)"), ("rod3", "Quadratic rod (rod3)")],
+    )
+    .help("Beams carry bending and torsion; rods (trusses) only axial force.")
+    .def("\"beam2\""),
+    above_zero("size", "Size", D::Length)
+        .help("Target element length along the curves.")
+        .hint("the global size, else 1/25 of the curves' diagonal")
+        .one_of(LINE_SIZING),
+    int("divisions", "Divisions", 1, super::line_mesh::MAX_LINE_DIVISIONS as i64)
+        .help("Elements per curve, or per piece of a curve between joints, in place of a size.")
+        .hint("from the size")
+        .one_of(LINE_SIZING),
+    int("max_elements", "Max elements", 1, fieldcraft_model::MAX_ELEMENTS as i64).help("Cap on the elements created.").hint("1000000"),
+];
+
 pub const SHELL: &[Field] = &[
     positive("size", "Element size", D::Length).help("Target element edge length.").hint("the global size, else 1/25 of the bodies' diagonal"),
     choice("kind", "Elements", &[("tri3", "Triangles (tri3)"), ("quad4", "Quadrilaterals (quad4)")])

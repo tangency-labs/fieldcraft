@@ -1176,7 +1176,7 @@ impl ModelApp {
             Ok(v) => {
                 // A rich reply of a query shows whole in the context panel (the reaction sums have
                 // their own place in the results panel); its line leads with the result.
-                let quiet = v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report())) || display;
+                let quiet = v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report()) && !message::keeps_report(id, v)) || display;
                 let panel = !quiet && reply::sentence(id, v).is_none() && reply::is_rich(v) && !(in_panel && self.plot().is_some());
                 let line = self.in_words(&reply::line(id, label, &params, v, self.session.units(), panel));
                 if panel {
