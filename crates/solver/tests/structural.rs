@@ -2,7 +2,8 @@
 //! quad4 and tri3, in a tilted plane), the simply supported plate under uniform pressure against
 //! Navier's series (deflection and first frequency), cantilever beams against Timoshenko and
 //! Euler–Bernoulli theory (deflection and frequencies), a portal frame against the
-//! slope-deflection hand calculation, and mixed meshes of solids with shells and rods.
+//! slope-deflection hand calculation, mixed meshes of solids with shells and rods, and linear
+//! buckling of shells (Bryan's plate) and trusses (a spring-supported strut).
 //!
 //! Every expected value is a closed form or a converged series; nothing comes from another
 //! program.
@@ -13,7 +14,7 @@ use fieldcraft_model::{
     BeamProfile, BeamTheory, BoundaryCondition, Direction, Distribution, Elastic, ElementFace, ElementKind, Formulation, Load, Material, Model,
     PointMass, Procedure, Section, SectionKind, Set, Spring, Step, Target,
 };
-use fieldcraft_solver::{FrequencyOptions, Limits, MassKind, StaticResult, solve_frequency, solve_static};
+use fieldcraft_solver::{FrequencyOptions, Limits, MassKind, StaticResult, solve_buckle, solve_frequency, solve_static};
 
 /// A model under construction: nodes and elements numbered from 1, one material, one step.
 struct Build {
@@ -1206,6 +1207,109 @@ fn shell_skin_on_a_solid_slab() {
     assert!(rel(pull, want) < 1e-10, "{pull}");
     let top = r.shells[0].stress.middle[0][0];
     assert!(rel(top, e * strain) < 1e-10, "{top}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Linear buckling of shells and trusses
+// ---------------------------------------------------------------------------------------------
+
+/// A quarter of a simply supported square plate (side a, the edges x = 0 and y = 0 supported,
+/// symmetry on x = y = a/2), n × n cells, pressed along x by a unit force per length on its
+/// edge x = 0, free in plane on y = 0: a uniform membrane force N_x = −1.
+fn compressed_plate(kind: ElementKind, n: usize) -> Build {
+    let (a, t, e, nu) = (1.0, 0.01, 1e7, 0.3);
+    let mut b = Build::new(Elastic::Isotropic { young: e, poisson: nu }, 1.0, Procedure::Buckle { modes: 2, shift: None });
+    let elements = b.surface([n, n], kind, 1, |u, v| [u * a / 2.0, v * a / 2.0, 0.0]);
+    b.section("plate", elements, SectionKind::Shell { thickness: t, offset: 0.0, points: 5 });
+    let on = |x: f64, c: f64| (x - c).abs() < 1e-9;
+    b.hold("x0", [FREE, FREE, Some(0.0), Some(0.0), FREE, FREE], |p| on(p[0], 0.0));
+    b.hold("y0", [FREE, FREE, Some(0.0), FREE, Some(0.0), FREE], |p| on(p[1], 0.0));
+    b.hold("xs", [Some(0.0), FREE, FREE, FREE, Some(0.0), Some(0.0)], |p| on(p[0], a / 2.0));
+    b.hold("ys", [FREE, Some(0.0), FREE, Some(0.0), FREE, Some(0.0)], |p| on(p[1], a / 2.0));
+    // The edge force's consistent nodal shares: h at the inner nodes, h/2 at the two ends.
+    let h = a / 2.0 / n as f64;
+    let ends = b.nodes_where(|p| on(p[0], 0.0) && (on(p[1], 0.0) || on(p[1], a / 2.0)));
+    let inner = b.nodes_where(|p| on(p[0], 0.0) && !on(p[1], 0.0) && !on(p[1], a / 2.0));
+    b.force("ends", ends, [h, 0.0, 0.0]);
+    let count = inner.len() as f64;
+    b.force("inner", inner, [h * count, 0.0, 0.0]);
+    b
+}
+
+/// Bryan's simply supported square plate in uniaxial compression buckles at
+/// N_cr = 4 π² D / a² in one half-wave each way (G. H. Bryan, *On the stability of a plane plate
+/// under thrusts in its own plane*, Proc. London Math. Soc. 22:54–67, 1891; S. P. Timoshenko,
+/// J. M. Gere, *Theory of Elastic Stability*, 2nd ed., McGraw-Hill 1961, §9.2).
+#[test]
+fn a_shell_plate_buckles_at_bryans_load() {
+    let (a, t, e, nu) = (1.0, 0.01, 1e7, 0.3);
+    let d = e * t * t * t / (12.0 * (1.0 - nu * nu));
+    let want = 4.0 * std::f64::consts::PI.powi(2) * d / (a * a);
+    for kind in [ElementKind::Quad4, ElementKind::Tri3] {
+        let mut errors = Vec::new();
+        for n in [4, 8, 16] {
+            let b = compressed_plate(kind, n);
+            let r = solve_buckle(&b.model, None, &Limits::default()).unwrap();
+            let got = r.modes[0].eigenvalue;
+            // One half-wave each way: the deflection has one sign, and the plate stays flat in
+            // its plane.
+            let shape = &r.modes[0].shape;
+            let (lo, hi) = shape.iter().fold((0.0f64, 0.0f64), |(l, h), u| (l.min(u[2]), h.max(u[2])));
+            let in_plane = shape.iter().fold(0.0f64, |m, u| m.max(u[0].abs()).max(u[1].abs()));
+            let peak = lo.abs().max(hi);
+            assert!(lo.abs().min(hi) <= 1e-9 * peak && in_plane <= 1e-9 * peak, "{kind:?} {n}: w {lo}..{hi}, u {in_plane}");
+            errors.push((n, got / want - 1.0));
+        }
+        eprintln!("Bryan plate {kind:?}: N_cr = {want:.6}, (cells, relative error) {errors:.5?}");
+        assert!(errors[2].1.abs() < 0.01, "{kind:?} {errors:?}");
+        assert!(errors[2].1.abs() < errors[0].1.abs(), "converges: {errors:?}");
+    }
+}
+
+/// A pin-ended strut of length L, held sideways at its top by a spring k only, under an end
+/// force P: the string stiffness −P/L of the compressed member cancels the spring at
+/// P_cr = k L (the rigid-bar model of Z. P. Bažant, L. Cedolin, *Stability of Structures*,
+/// Oxford 1991, §1.1; a truss gives the member no bending stiffness of its own). In tension the
+/// member stiffens the support instead, and the step finds no positive load factor.
+#[test]
+fn a_spring_supported_strut_buckles_at_k_l() {
+    let (length, k, p) = (2.0, 50.0, 4.0);
+    let mut b = Build::new(Elastic::Isotropic { young: 2e5, poisson: 0.3 }, 1.0, Procedure::Buckle { modes: 1, shift: None });
+    b.node(1, [0.0, 0.0, 0.0]);
+    b.node(2, [0.0, 0.0, length]);
+    let rod = b.element(ElementKind::Rod2, vec![1, 2]);
+    b.section("strut", vec![rod], SectionKind::Rod { area: 0.01 });
+    b.hold_nodes("pin", [Some(0.0), Some(0.0), Some(0.0), FREE, FREE, FREE], vec![1]);
+    b.hold_nodes("guide", [FREE, Some(0.0), FREE, FREE, FREE, FREE], vec![2]);
+    b.model.add_set("top", Set { nodes: vec![2], ..Set::default() }).unwrap();
+    b.model.add_spring("k", Spring::Spring { first: Target::Set("top".into()), second: None, direction: Direction::Dof(1), stiffness: k }).unwrap();
+    b.force("push", vec![2], [0.0, 0.0, -p]);
+    let r = solve_buckle(&b.model, None, &Limits::default()).unwrap();
+    let want = k * length / p;
+    let got = r.modes[0].eigenvalue;
+    eprintln!("spring-supported strut: λ = {got:.12} (k L / P = {want})");
+    assert!(rel(got, want) < 1e-10, "{got} {want}");
+    assert!(r.modes[0].shape[r.nodes.binary_search(&2).unwrap()][0].abs() > 0.999, "the top sways");
+
+    // Pulled instead: the strut stiffens the support, and the only load factor left is the
+    // member's own axial one at E A / P, far above.
+    let mut pulled = b.model.clone();
+    let mut load = pulled.load("push").unwrap().clone();
+    if let Load::Force { vector, .. } = &mut load {
+        vector[2] = p;
+    }
+    pulled.replace_load("push", load).unwrap();
+    let r = solve_buckle(&pulled, None, &Limits::default()).unwrap();
+    assert!(r.found.negative.first().is_some_and(|n| rel(-n, want) < 1e-10), "{:?}", r.found);
+}
+
+#[test]
+fn beams_in_buckling_steps_are_refused_by_name() {
+    let (b, _, _) = cantilever(2, 100.0, BeamProfile::Circle { radius: 1.0 }, Procedure::Buckle { modes: 1, shift: None });
+    let mut b = b;
+    b.force("tip", vec![3], [-1.0, 0.0, 0.0]);
+    let err = solve_buckle(&b.model, None, &Limits::default()).unwrap_err();
+    assert!(err.to_string().contains("beams in buckling steps"), "{err}");
 }
 
 // ---------------------------------------------------------------------------------------------
