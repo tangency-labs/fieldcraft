@@ -1,0 +1,16 @@
+[
+ {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0.0, 0.0, 0.0]}},
+ {"command": "mesh.node.add", "params": {"label": 2, "xyz": [0.0, 0.0, 2.0]}},
+ {"command": "mesh.element.add", "params": {"label": 1, "kind": "rod2", "nodes": [1, 2]}},
+ {"command": "model.set.create", "params": {"name": "strut", "elements": [1]}},
+ {"command": "model.set.create", "params": {"name": "base", "nodes": [1]}},
+ {"command": "model.set.create", "params": {"name": "top", "nodes": [2]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}}},
+ {"command": "model.section.create", "params": {"name": "strut", "set": "strut", "material": "Steel", "kind": {"type": "rod", "area": 1e-4}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "pin", "type": "displacement", "target": {"set": "base"}, "values": [0, 0, 0, null, null, null]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "guide", "type": "displacement", "target": {"set": "top"}, "values": [null, 0, null, null, null, null]}},
+ {"command": "model.spring.create", "params": {"name": "brace", "type": "spring", "first": {"set": "top"}, "direction": {"dof": 1}, "stiffness": 5000.0}},
+ {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "top"}, "vector": [0, 0, -1000.0]}},
+ {"command": "model.step.create", "params": {"name": "Buckle", "procedure": {"type": "buckle", "modes": 1}, "boundary_conditions": ["pin", "guide"], "loads": ["push"]}},
+ {"command": "solve.buckle", "params": {"step": "Buckle"}, "id": "solve"}
+]
