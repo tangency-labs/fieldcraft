@@ -250,6 +250,37 @@ fn current(model: &Model) -> BTreeMap<u32, [f64; 3]> {
     out
 }
 
+/// A beam element's local axes as the solver takes them, for drawing: its middle, its length,
+/// its axis t and its local 1 and local 2 (unit vectors).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeamAxes {
+    pub element: u32,
+    pub middle: [f64; 3],
+    pub length: f64,
+    pub t: [f64; 3],
+    pub local1: [f64; 3],
+    pub local2: [f64; 3],
+}
+
+/// The local axes of those of `elements` that are beams with an orientation (their own, else their
+/// section's) not along them, in the order given; the first `most` of them.
+pub fn beam_axes(model: &Model, elements: impl IntoIterator<Item = u32>, most: usize) -> Vec<BeamAxes> {
+    let now = current(model);
+    let mut out = Vec::new();
+    for label in elements {
+        if out.len() >= most {
+            break;
+        }
+        let Some(e) = model.element(label).filter(|e| matches!(e.kind, ElementKind::Beam2 | ElementKind::Beam3)) else { continue };
+        let xyz: Vec<[f64; 3]> = e.nodes.iter().filter_map(|n| model.node(*n)).map(|n| n.xyz).collect();
+        let (&[a, b, ..], Some(v)) = (xyz.as_slice(), now.get(&label)) else { continue };
+        let Some(t) = unit(sub(b, a)) else { continue };
+        let Some(local1) = square_to(*v, t) else { continue };
+        out.push(BeamAxes { element: label, middle: middle(&xyz), length: norm(sub(b, a)), t, local1, local2: cross(t, local1) });
+    }
+    out
+}
+
 /// An angle parameter in degrees, as radians (0 when absent); finite and at most a few turns.
 fn angle(p: &Value, required: bool) -> Result<f64> {
     match p.get("angle").filter(|v| !v.is_null()) {
@@ -645,6 +676,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn beam_axes_follow_the_section_then_the_elements_own() {
+        let mut s = beams(&[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.0, 1.0]], &[[1, 2]]);
+        s.model.set_element(2, ElementKind::Rod2, vec![2, 3]).unwrap();
+        assert!(super::beam_axes(&s.model, [1, 2], 9).is_empty(), "no orientation yet, and a rod");
+        s.model.set_beam_orientation(1, [0.0, 0.0, 3.0]).unwrap();
+        let axes = super::beam_axes(&s.model, [1, 2, 99], 9);
+        assert_eq!(axes.len(), 1);
+        let a = axes[0];
+        assert!(close(a.middle, [1.0, 0.0, 0.0]) && (a.length - 2.0).abs() < 1e-12);
+        assert!(close(a.local1, [0.0, 0.0, 1.0]) && close(a.local2, [0.0, -1.0, 0.0]), "{a:?}");
+        // The elements with no axes to draw do not count.
+        assert_eq!(super::beam_axes(&s.model, [2, 99, 1, 1], 1).len(), 1);
+    }
+
     /// A session with one beam3 element: its ends, then its middle node.
     fn curved(xyz: [[f64; 3]; 3], orientation: [f64; 3]) -> Session {
         let mut s = beams(&xyz, &[]);
@@ -666,6 +712,7 @@ mod tests {
         assert!(close(orientation(&s, 1), [r, 0.0, -r]), "{:?}", orientation(&s, 1));
         s.execute("model.beam.orient", &json!({"elements": [1], "rule": "point", "point": [0, 1, 1]})).unwrap();
         assert!(close(orientation(&s, 1), [0.0, 0.0, 1.0]), "{:?}", orientation(&s, 1));
+        assert!(close(super::beam_axes(&s.model, [1], 1)[0].middle, arch[2]));
     }
 
     /// An orientation along a curved element's tangent somewhere is one the solver refuses: the beam keeps its own.
