@@ -721,7 +721,9 @@ impl Work<'_> {
         }
         sided.retain(|s| !dropped.contains(&s.face));
         rects.retain(|r| !dropped.contains(&r.face));
-        // Split each run to its count: its longest edges first, as many as it lacks.
+        // Split each run to its count: its longest edges first, as many as it lacks, past an edge
+        // no midpoint splits cleanly.
+        let mut refused: BTreeSet<(u32, u32)> = BTreeSet::new();
         for _ in 0..MAX_SUBPASSES {
             let mut wanted: BTreeSet<(u32, u32)> = BTreeSet::new();
             for (key, nodes) in self.runs_of(&self.grid_chains(&sided, &rects, &rings, &disks)) {
@@ -729,7 +731,7 @@ impl Work<'_> {
                 let mut edges: Vec<(f64, u32, u32)> =
                     nodes.windows(2).map(|w| (dist(self.pt(w[0]), self.pt(w[1])), w[0].min(w[1]), w[0].max(w[1]))).collect();
                 edges.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
-                wanted.extend(edges.into_iter().take(lack).map(|e| (e.1, e.2)));
+                wanted.extend(edges.into_iter().map(|e| (e.1, e.2)).filter(|e| !refused.contains(e)).take(lack));
             }
             if wanted.is_empty() {
                 break;
@@ -737,7 +739,7 @@ impl Work<'_> {
             let edges = edge_list(&self.tris);
             let picked: Vec<(u32, u32, std::ops::Range<usize>)> =
                 edge_groups(&edges).into_iter().filter(|(a, b, _)| wanted.contains(&(*a, *b))).collect();
-            self.split_apart(&edges, picked.into_iter())?;
+            refused.extend(self.split_apart(&edges, picked.into_iter(), None)?);
             sided = self.four_sided(cos_corner, Some(mapped));
             rects = self.rectilinear_faces(cos_corner, Some(submapped), mapped);
             rings = self.ringed_faces(cos_corner, &ringed);

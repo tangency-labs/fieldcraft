@@ -326,8 +326,9 @@ impl Work<'_> {
     /// A triangle with two boundary edges at a vertex where the boundary does not turn
     /// ([`Work::flat_ear`]) has its third edge split, up to [`super::MAX_SUBPASSES`] rounds (the
     /// splits skip edges sharing a triangle with another). A triangle whose three edges are all
-    /// curve edges is left.
+    /// curve edges is left, and so is an edge no midpoint splits cleanly.
     fn open_ears(&mut self) -> Result<()> {
+        let mut refused: BTreeSet<(u32, u32)> = BTreeSet::new();
         for _ in 0..super::MAX_SUBPASSES {
             let edges = edge_list(&self.tris);
             let groups = edge_groups(&edges);
@@ -337,7 +338,7 @@ impl Work<'_> {
                 for k in 0..3 {
                     let (prev, v, next) = (t[(k + 2) % 3], t[k], t[(k + 1) % 3]);
                     let key = (prev.min(next), prev.max(next));
-                    if !curve_of.contains_key(&key) && self.flat_ear(prev, v, next, &curve_of) {
+                    if !curve_of.contains_key(&key) && !refused.contains(&key) && self.flat_ear(prev, v, next, &curve_of) {
                         wanted.insert(key);
                     }
                 }
@@ -346,7 +347,7 @@ impl Work<'_> {
                 return Ok(());
             }
             let picked: Vec<(u32, u32, std::ops::Range<usize>)> = groups.into_iter().filter(|(a, b, _)| wanted.contains(&(*a, *b))).collect();
-            self.split_apart(&edges, picked.into_iter())?;
+            refused.extend(self.split_apart(&edges, picked.into_iter(), None)?);
         }
         Ok(())
     }
