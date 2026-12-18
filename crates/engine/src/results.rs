@@ -889,7 +889,7 @@ pub fn shown_all<const N: usize>(q: Quantity, si: [f64; N], display: &DisplaySys
 /// mass-normalised in `display`: (translations, rotations). The normalisation fixes the scale by
 /// the mass unit: φ in a system of mass unit M and length unit L is √M (translations) and L √M
 /// (rotations, per length) times φ in SI, where M and L are the units' sizes in kg and m. A
-/// buckling mode is scaled to a largest component of 1 and needs neither.
+/// buckling mode is scaled to a largest translation of 1 and needs neither.
 pub fn mode_scale(r: &StepResult, display: &DisplaySystem) -> (f64, f64) {
     match r.kind() {
         Kind::Frequency(_) => {
@@ -903,7 +903,7 @@ pub fn mode_scale(r: &StepResult, display: &DisplaySystem) -> (f64, f64) {
 /// The displacement in SI that one unit of a result's shape, as `display` shows it, stands for:
 /// a deformation scale multiplies the shown shape. A static or explicit displacement is a length
 /// (1: the scale is a ratio); a mode shape is drawn as the display units normalise it (a
-/// frequency mode by the mass, [`mode_scale`]; a buckling mode to a largest component of one
+/// frequency mode by the mass, [`mode_scale`]; a buckling mode to a largest translation of one
 /// length unit), so a scale of 5 draws it as large in every system as before SI storage.
 pub fn deformation_unit(r: &StepResult, display: &DisplaySystem) -> f64 {
     match r.kind() {

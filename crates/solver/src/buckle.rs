@@ -23,11 +23,18 @@
 //!   passes the first load factor and is factored by LDLᵀ ([`crate::ldlt`]), whose inertia counts
 //!   the load factors between 0 and σ (Sylvester's law), reported so none is missed silently.
 //!
-//! Modes are scaled to a largest component of 1 (positive). Solids and 2D elements only:
-//! trusses, shells and beams have no initial-stress stiffness yet and are refused by name.
+//! **Trusses and shells** add their own initial-stress stiffness: a member's string matrix
+//! under its axial force ([`fieldcraft_fem::truss::Truss::geometric_stiffness`]) and a flat
+//! shell's membrane forces acting on the slopes of its translations
+//! ([`fieldcraft_fem::shell::Shell::geometric_stiffness`]), from the preload's section forces.
+//! Beams and axisymmetric shells have none yet and are refused by name.
+//!
+//! Modes are scaled to a largest translation of 1 (positive; the largest rotation when a mode
+//! has no translation).
 
 use std::collections::BTreeMap;
 
+use fieldcraft_fem::DofSet;
 use fieldcraft_model::{Model, Procedure};
 use serde::Serialize;
 
@@ -37,7 +44,7 @@ use crate::analysis::{
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
 use crate::sparse::{Csr, ElementMatrix, Scatter};
-use crate::system::Mesh;
+use crate::system::{Mesh, Section, StructuralKernel, kind_block, translation_block};
 use crate::{Error, Limits, Result};
 
 /// What a buckling eigenproblem found besides its modes.
@@ -147,15 +154,10 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
             "axisymmetric elements with twist in buckling steps: their initial-stress stiffness is not implemented".into(),
         ));
     }
-    if let Some(t) = mesh.trusses.first() {
+    if let Some(s) = mesh.structural.iter().find(|s| !matches!(s.section, Section::Shell(_))) {
+        let what = if matches!(s.section, Section::AxiShell(_)) { "axisymmetric shells" } else { "beams" };
         return Err(Error::NotSupported(format!(
-            "trusses in buckling steps (element {}): their initial-stress stiffness is not implemented",
-            t.label
-        )));
-    }
-    if let Some(s) = mesh.structural.first() {
-        return Err(Error::NotSupported(format!(
-            "shells and beams in buckling steps (element {}): their initial-stress stiffness is not implemented",
+            "{what} in buckling steps (element {}): their initial-stress stiffness is not implemented",
             s.label
         )));
     }
@@ -186,6 +188,48 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         .collect::<Result<_>>()?;
         let entries: Vec<ElementMatrix<'_>> =
             elements.iter().zip(&computed).map(|(e, (kinds, data))| ElementMatrix::Block { nodes: &e.nodes, kinds: *kinds, data }).collect();
+        scatter.add(&mut kg, &mesh.layout, &entries)?;
+    }
+    // Trusses from their integration-point stresses, shells from their nodal section forces,
+    // each in label order after the solids, a round at a time as the solids (the matrices of one
+    // round only are held).
+    let translations = mesh.translation_kinds();
+    for round in fieldcraft_parallel::blocks(mesh.trusses.len(), crate::analysis::ROUND) {
+        let trusses = mesh.trusses.get(round).unwrap_or_default();
+        let computed: Vec<Vec<f64>> = fieldcraft_parallel::map_grained(trusses.len(), crate::analysis::GRAIN, |i| -> Result<_> {
+            let t = trusses.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
+            let stress = stresses.get(&t.label).ok_or_else(|| Error::Internal(format!("element {} has no preload stress", t.label)))?;
+            let data = t.truss()?.geometric_stiffness(t.area, stress).map_err(|err| Error::element(t.label, err))?.data;
+            Ok(translation_block(&data, t.nodes.len(), translations))
+        })
+        .into_iter()
+        .collect::<Result<_>>()?;
+        let entries: Vec<ElementMatrix<'_>> =
+            trusses.iter().zip(&computed).map(|(t, data)| ElementMatrix::Block { nodes: &t.nodes, kinds: translations, data }).collect();
+        scatter.add(&mut kg, &mesh.layout, &entries)?;
+    }
+    if preload.shells.len() != mesh.structural.len() {
+        return Err(Error::Internal("the preload has no section forces for every shell".into()));
+    }
+    let structural = mesh.structural_kinds();
+    for round in fieldcraft_parallel::blocks(mesh.structural.len(), crate::analysis::ROUND) {
+        let shells = mesh.structural.get(round.clone()).unwrap_or_default();
+        let forces = preload.shells.get(round).unwrap_or_default();
+        let computed: Vec<Vec<f64>> = fieldcraft_parallel::map_grained(shells.len(), crate::analysis::GRAIN, |i| -> Result<_> {
+            let (s, r) = shells.get(i).zip(forces.get(i)).ok_or_else(|| Error::Internal("element index".into()))?;
+            let StructuralKernel::Shell(shell) = s.kernel()? else {
+                return Err(Error::Internal(format!("element {} is not a shell", s.label)));
+            };
+            if r.label != s.label {
+                return Err(Error::Internal(format!("element {} has no preload section forces", s.label)));
+            }
+            let data = shell.geometric_stiffness(&r.stress.forces).map_err(|err| Error::element(s.label, err))?.data;
+            Ok(kind_block(&data, s.nodes.len(), DofSet::STRUCTURAL, structural))
+        })
+        .into_iter()
+        .collect::<Result<_>>()?;
+        let entries: Vec<ElementMatrix<'_>> =
+            shells.iter().zip(&computed).map(|(s, data)| ElementMatrix::Block { nodes: &s.nodes, kinds: structural, data }).collect();
         scatter.add(&mut kg, &mesh.layout, &entries)?;
     }
     let [kff, gff] = red.reduce([&k, &kg])?;
@@ -225,10 +269,20 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     }
     let mut out = Vec::with_capacity(pairs.values.len());
     for (lambda, phi) in pairs.values.iter().zip(&pairs.vectors) {
-        // Scale to a largest component of 1 (Lanczos already made it positive).
-        let big = phi.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        let scaled: Vec<f64> = phi.iter().map(|v| if big > 0.0 { v / big } else { *v }).collect();
-        let (shape, rotation, point_shape) = split(&red.expand(&scaled, false), &mesh);
+        // Scale to a largest translation of 1 (positive): a rotation of shells or coupled points
+        // is a slope, whose size against the translations depends on the model's length unit.
+        // A mode with no translation at all keeps its largest component instead.
+        let (mut shape, mut rotation, mut point_shape) = split(&red.expand(phi, false), &mesh);
+        let largest = |values: &mut dyn Iterator<Item = f64>| values.fold(0.0f64, |m, v| if v.abs() > m.abs() { v } else { m });
+        let mut scale = largest(&mut shape.iter().flatten().copied().chain(point_shape.iter().flat_map(|p| p[..3].iter().copied())));
+        if scale == 0.0 {
+            scale = largest(&mut rotation.iter().flatten().copied().chain(point_shape.iter().flat_map(|p| p[3..].iter().copied())));
+        }
+        if scale != 0.0 {
+            for v in shape.iter_mut().chain(rotation.iter_mut()).flatten().chain(point_shape.iter_mut().flatten()) {
+                *v /= scale;
+            }
+        }
         out.push(Mode {
             eigenvalue: *lambda,
             frequency: 0.0,
