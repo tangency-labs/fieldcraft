@@ -18,6 +18,12 @@
 //! the body's shell or solid mesh already divides an edge, its nodes there are the members' nodes:
 //! one member per element edge, so stiffeners share nodes with the plate they stiffen.
 //!
+//! A SolidCraft frame's members (`frame`) are meshed along their sketch lines and arcs, each tagged
+//! on its own body (`{"body": "Rail", "edge": "l2"}`), so a set of the body takes its elements and
+//! members meshed apart still share nodes where they meet. With a `material` each member whose
+//! profile is exactly a beam profile gets a set named after its body and a beam section of that
+//! name, oriented as its body shows it ([`fieldcraft_geometry::Design::frame_members`]).
+//!
 //! The command works in the geometry's millimetres ([`crate::units::Frame::Geometry`]).
 //!
 //! The closest points of two segments, for the crossing check, follow Ericson, *Real-Time
@@ -27,7 +33,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fieldcraft_geometry::{Design, Piece, SketchCurve, SketchCurves};
+use fieldcraft_geometry::{Design, FrameMember, MemberSection, Piece, SketchCurve, SketchCurves};
 use fieldcraft_model::{ElementKind, Entity, GeometryRef, MAX_ELEMENTS, MAX_NODES};
 use serde_json::{Value, json};
 
@@ -38,7 +44,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const LINE_GENERATE: CommandSpec = CommandSpec {
     id: "mesh.line.generate",
     label: "Line Mesh",
-    params: r#"{"sketch": "Frame" (a sketch of the open design, by name, or `F<id>` as geometry.features names it), "curves"?: ["l1", "a2", …] (the sketch's curve ids; default every drawn curve: construction geometry is never meshed); or "body": "Body1" with "edges": ["F2:top|F3:side", …] (B-rep edges by persistent name, geometry.bodies), "kind"?: "beam2" (default) | "beam3" | "rod2" | "rod3", "size"?: 50 (element length; default the global size, mesh.size.global, else 1/25 of the curves' bounding-box diagonal), "divisions"?: 4 (elements per curve, or per piece of a curve between joints, in place of `size`), "max_elements"?: 1000000 (1..=50000000)} — meshes the curves of a SolidCraft sketch, drawn on its plane or in 3D, or edges of a body (stiffeners on a shell, a frame's wire edges), into line elements: nodes on the exact curve, evenly spaced by arc length (a quadratic element's middle node at the middle of its span, on the curve); a closed curve takes at least three elements across the pieces its joints divide it into. Curves whose ends meet share the node there; an end on another curve's interior (a T-junction) splits that curve so both share the node. Curves that cross with no shared point are not joined and are listed in `crossings`, each confirmed on the curves themselves (give the sketch a point there). The elements are tagged with their curve as an edge of a body named after the sketch ({"body": "Frame", "edge": "l3"}) and end nodes with a vertex (`l3.start`, `l3.end`, after the first curve end there in the sketch's order, or the vertex a replaced node there stood for), so sets on the curves carry sections, loads and boundary conditions and follow a re-mesh. A body's edges are tagged on the body itself ({"body": "Body1", "edge": …}), their end nodes on its vertices (a node of the body's mesh there is given the vertex too); where the body's shell or solid mesh already divides an edge (element edges tagged with it, or else element edges whose ends lie on it), the members take its nodes there, one member per element edge (a quadratic member its middle node too), so they share nodes with the mesh, and any stretch of the edge no element edge covers is divided by `size` or `divisions` (`conformed` counts the edges covered end to end); any other node that falls on a node of the body's mesh uses it. Meshing curves again replaces their elements; the sketch's other curves keep theirs, and an end on one of their nodes uses it (an end on one of them between its nodes is listed in `unjoined`: mesh that curve too to join it). Two sketches of one name are refused: their members would share tags. Replies `sketch` (null for edges), `body`, `conformed`, `kind`, `size`, `elements`, `nodes`, `curves` (meshed), `joints` (shared ends), `splits` (T-junctions), the `shortest` and `longest` element, `approximate` (curves SolidCraft knows only as samples, which the nodes follow), `skipped` (the sketch's curves not meshed, with why), `crossings` ({count, listed: [{curves, at}]}, at most 100 listed), `unjoined` ({count, listed: [{curve, at}]}) and `checked` (false when the joint or crossing search hit its work cap and was cut short). One undo step"#,
+    params: r#"{"sketch": "Frame" (a sketch of the open design, by name, or `F<id>` as geometry.features names it), "curves"?: ["l1", "a2", …] (the sketch's curve ids; default every drawn curve: construction geometry is never meshed); or "body": "Body1" with "edges": ["F2:top|F3:side", …] (B-rep edges by persistent name, geometry.bodies); or "frame": "Frame Member 1" (a SolidCraft Frame Member feature, by `F<id>`, or by name when no other frame has it) with "members"?: ["Rail", …] (its member bodies; default all) and "material"?: "Steel" (default: the material of the sections an earlier run gave), "kind"?: "beam2" (default) | "beam3" | "rod2" | "rod3", "size"?: 50 (element length; default the global size, mesh.size.global, else 1/25 of the curves' bounding-box diagonal), "divisions"?: 4 (elements per curve, or per piece of a curve between joints, in place of `size`: not both), "max_elements"?: 1000000 (1..=50000000)} — meshes the curves of a SolidCraft sketch, drawn on its plane or in 3D, or edges of a body (stiffeners on a shell, a frame's wire edges), into line elements: nodes on the exact curve, evenly spaced by arc length (a quadratic element's middle node at the middle of its span, on the curve); a closed curve takes at least three elements across the pieces its joints divide it into. Curves whose ends meet share the node there; an end on another curve's interior (a T-junction) splits that curve so both share the node. Curves that cross with no shared point are not joined and are listed in `crossings`, each confirmed on the curves themselves (give the sketch a point there). The elements are tagged with their curve as an edge of a body named after the sketch ({"body": "Frame", "edge": "l3"}) and end nodes with a vertex (`l3.start`, `l3.end`, after the first curve end there in the sketch's order, or the vertex a replaced node there stood for), so sets on the curves carry sections, loads and boundary conditions and follow a re-mesh. A body's edges are tagged on the body itself ({"body": "Body1", "edge": …}), their end nodes on its vertices (a node of the body's mesh there is given the vertex too); where the body's shell or solid mesh already divides an edge (element edges tagged with it, or else element edges whose ends lie on it), the members take its nodes there, one member per element edge (a quadratic member its middle node too), so they share nodes with the mesh, and any stretch of the edge no element edge covers is divided by `size` or `divisions` (`conformed` counts the edges covered end to end); any other node that falls on a node of the body's mesh uses it. A frame's members are tagged each on its own body ({"body": "Rail", "edge": "l2"}) and join every member of the frame, meshed now or before. With beams and a material, each member whose profile is exactly a beam profile (a bar with square corners → rectangle, a round bar → circle, a round tube → pipe, a rectangular tube with square corners → box, an I beam with no root radius → i) gets a set named after its body (its line's elements) and a beam section of that name, oriented as its body shows it (the profile's width along its x, read off the body SolidCraft built, so its rotations, groups and corner axes are kept); a set or section of that name the command did not make is refused. Rounded corners, angles, channels, sketch profiles, a body off its line or cut along it, and a profile that turns along a curved member get no section, each with why (`members[].unsectioned`); a run with rods, or one that cannot section a member, removes the section an earlier run gave it. Meshing curves again replaces their elements; the sketch's other curves keep theirs, and an end on one of their nodes uses it (an end on one of them between its nodes is listed in `unjoined`: mesh that curve too to join it). Two sketches of one name are refused: their members would share tags. Replies `sketch` (null for edges and frames), `body` (null for a frame), `frame`, `members` ([{body, curve, profile, section (millimetres, null without one), sectioned (its section's name, or null), unsectioned (why not), orientation}], at most 100 listed), `sections` (made or replaced), `sections_removed`, `unsectioned` (members without a section, all of them), `conformed`, `kind`, `size`, `elements`, `nodes`, `curves` (meshed), `joints` (shared ends), `splits` (T-junctions), the `shortest` and `longest` element, `approximate` (curves SolidCraft knows only as samples, which the nodes follow), `skipped` (the sketch's curves, or the frame's members, not meshed, with why), `crossings` ({count, listed: [{curves, at}]}, at most 100 listed), `unjoined` ({count, listed: [{curve, at}]}) and `checked` (false when the joint or crossing search hit its work cap and was cut short). One undo step"#,
     form: Some(super::forms::LINE_GENERATE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -384,10 +390,27 @@ struct Source {
     vertices: Vec<(String, [f64; 3])>,
     /// Meshing a body's edges: its mesh's nodes on an edge are the members' nodes there.
     edges: bool,
+    /// The body each curve's elements are tagged on: `body`, or each frame member's own.
+    bodies: Vec<String>,
+    /// The bodies whose members' nodes the curves join: `body`, or every member of the frame
+    /// (those not meshed again too).
+    joined: Vec<String>,
+    /// The frame members, one per curve, when meshing a Frame Member feature.
+    members: Vec<FrameMember>,
 }
 
 fn source_of(design: &Design, p: &Value) -> Result<Source> {
     let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    if let Some(frame) = given("frame") {
+        if ["sketch", "curves", "body", "edges"].into_iter().any(|k| given(k).is_some()) {
+            return Err(EngineError::Params("give a `frame`, a `sketch` or a `body` with `edges`, one of them".into()));
+        }
+        let name = frame.as_str().ok_or_else(|| EngineError::param("frame", ProblemKind::NotText))?;
+        return frame_source(design, name, given("members"));
+    }
+    if given("members").is_some() || given("material").is_some() {
+        return Err(EngineError::Params("`members` and `material` are for a `frame`".into()));
+    }
     match (given("sketch"), given("edges")) {
         (Some(_), Some(_)) => Err(EngineError::Params("give `sketch` (with `curves`) or `body` with `edges`, not both".into())),
         (Some(name), None) => {
@@ -416,6 +439,7 @@ fn source_of(design: &Design, p: &Value) -> Result<Source> {
                 return Err(EngineError::Params(format!("sketch `{}` has no drawn curves to mesh", sketch.name)));
             }
             let skipped = sketch.skipped.iter().map(|k| json!({"curve": k.curve, "why": k.why})).collect();
+            let bodies = vec![sketch.name.clone(); curves.len()];
             Ok(Source {
                 body: sketch.name.clone(),
                 sketch: Some(sketch.name.clone()),
@@ -424,6 +448,9 @@ fn source_of(design: &Design, p: &Value) -> Result<Source> {
                 skipped,
                 vertices: Vec::new(),
                 edges: false,
+                bodies,
+                joined: vec![sketch.name.clone()],
+                members: Vec::new(),
             })
         }
         (None, Some(list)) => {
@@ -447,10 +474,172 @@ fn source_of(design: &Design, p: &Value) -> Result<Source> {
             let names: Vec<String> = names.into_iter().collect();
             let curves = shape.edge_curves(&names)?;
             let vertices = shape.vertices()?.into_iter().map(|v| (v.name, v.point)).collect();
-            Ok(Source { body: body.to_string(), sketch: None, curves, all: Vec::new(), skipped: Vec::new(), vertices, edges: true })
+            let bodies = vec![body.to_string(); curves.len()];
+            Ok(Source {
+                body: body.to_string(),
+                sketch: None,
+                curves,
+                all: Vec::new(),
+                skipped: Vec::new(),
+                vertices,
+                edges: true,
+                bodies,
+                joined: vec![body.to_string()],
+                members: Vec::new(),
+            })
         }
-        (None, None) => Err(EngineError::Params("give the `sketch` whose curves to mesh, or a `body` and its `edges`".into())),
+        (None, None) => Err(EngineError::Params("give the `sketch` whose curves to mesh, a `body` and its `edges`, or a `frame`".into())),
     }
+}
+
+/// The members of the Frame Member feature `name` (its `F<id>`, or its name), those `members` lists by
+/// body when it lists some. Every member's body is joined, so a member meshed again meets the
+/// others' nodes.
+fn frame_source(design: &Design, name: &str, members: Option<&Value>) -> Result<Source> {
+    let frame = design.frame_members(name)?;
+    let wanted: Option<Vec<&str>> = match members {
+        None => None,
+        Some(v) => Some(
+            v.as_array()
+                .filter(|a| (1..=MAX_LINE_CURVES).contains(&a.len()))
+                .and_then(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+                .ok_or_else(|| EngineError::Params(format!("`members` must list 1 to {MAX_LINE_CURVES} member bodies by name")))?,
+        ),
+    };
+    if let Some(w) = &wanted
+        && let Some(missing) = w.iter().find(|b| !frame.members.iter().any(|m| m.body == **b))
+    {
+        let missing: String = missing.chars().take(64).collect();
+        return Err(EngineError::Params(format!("`{}` has no meshable member `{missing}`", frame.name)));
+    }
+    let mut joined: Vec<String> = frame.members.iter().map(|m| m.body.clone()).collect();
+    joined.sort_unstable();
+    joined.dedup();
+    let all: Vec<SketchCurve> = frame.members.iter().map(|m| m.curve.clone()).collect();
+    let members: Vec<FrameMember> = frame.members.into_iter().filter(|m| wanted.as_ref().is_none_or(|w| w.contains(&m.body.as_str()))).collect();
+    if members.is_empty() {
+        return Err(EngineError::Params(format!("`{}` has no members to mesh", frame.name)));
+    }
+    if members.len() > MAX_LINE_CURVES {
+        return Err(EngineError::Params(format!("`{}` has {} members; at most {MAX_LINE_CURVES} are meshed at once", frame.name, members.len())));
+    }
+    Ok(Source {
+        body: frame.name.clone(),
+        sketch: None,
+        curves: members.iter().map(|m| m.curve.clone()).collect(),
+        all,
+        skipped: frame.skipped.iter().map(|k| json!({"curve": k.curve, "why": k.why})).collect(),
+        vertices: Vec::new(),
+        edges: false,
+        bodies: members.iter().map(|m| m.body.clone()).collect(),
+        joined,
+        members,
+    })
+}
+
+/// A frame member's section as a beam profile, in the geometry frame's millimetres (the model is
+/// in them while the command runs).
+fn beam_profile(section: MemberSection) -> fieldcraft_model::BeamProfile {
+    use fieldcraft_model::BeamProfile as B;
+    match section {
+        MemberSection::Rectangle { width, height } => B::Rectangle { width, height },
+        MemberSection::Circle { radius } => B::Circle { radius },
+        MemberSection::Pipe { radius, thickness } => B::Pipe { radius, thickness },
+        MemberSection::I { height, width, web, flange } => B::I { height, width, web, flange },
+        MemberSection::Box { width, height, thickness } => B::Box { width, height, thickness },
+    }
+}
+
+/// The set and section a frame member's meshing makes: both named after its body, the set holding
+/// just the member's line elements (by its edge), the section a beam on that set. Whether the
+/// model has them so, which marks them as the command's own.
+fn generated(s: &Session, m: &FrameMember) -> Result<(Vec<GeometryRef>, bool)> {
+    let geometry = vec![GeometryRef::new(m.body.clone(), Entity::Edge(m.curve.id.clone()))?];
+    let set_ours = s.model.set(&m.body).is_some_and(|set| set.geometry == geometry && set.nodes.is_empty() && set.elements.is_empty());
+    let ours =
+        set_ours && s.model.section(&m.body).is_some_and(|sec| sec.set == m.body && matches!(sec.kind, fieldcraft_model::SectionKind::Beam { .. }));
+    Ok((geometry, ours))
+}
+
+/// Refuses meshing a frame whose sections would land on a user's: a set or section of a member's
+/// body name that is not the command's own, or another section on that set.
+fn check_frame_names(s: &Session, members: &[FrameMember]) -> Result<()> {
+    for m in members {
+        let (geometry, ours) = generated(s, m)?;
+        // Another section on the member's set, beside the command's own or alone, would act on
+        // the new members too: refused either way.
+        if let Some((other, _)) = s.model.sections().iter().find(|(n, sec)| sec.set == m.body && **n != m.body) {
+            return Err(EngineError::Params(format!("section `{other}` is on set `{}`; rename the set to mesh the member", m.body)));
+        }
+        if ours {
+            continue;
+        }
+        if s.model.set(&m.body).is_some_and(|set| !(set.geometry == geometry && set.nodes.is_empty() && set.elements.is_empty())) {
+            return Err(EngineError::Params(format!(
+                "a set `{}` already exists and holds more than the member's elements; rename it to mesh the member",
+                m.body
+            )));
+        }
+        if s.model.section(&m.body).is_some() {
+            return Err(EngineError::Params(format!("a section `{}` already exists; rename it to mesh the member", m.body)));
+        }
+    }
+    Ok(())
+}
+
+/// For each member: with a beam kind and a section, a set of its line elements named after its
+/// body and a beam section of `material` on it (replaced when the command made it before, so
+/// meshing the frame again keeps its sections in step; without `material`, the one its earlier
+/// section had). Any other member loses the section the command gave it before (rods carry no
+/// beam section, and a profile may no longer have one). Returns the members' replies, how many
+/// sections were made and how many removed.
+fn frame_sections(s: &mut Session, members: &[FrameMember], material: Option<&str>, beams: bool) -> Result<(Vec<Value>, usize, usize)> {
+    let mut replies = Vec::with_capacity(members.len().min(MAX_LISTED));
+    let (mut made, mut removed) = (0usize, 0usize);
+    for m in members {
+        let (geometry, ours) = generated(s, m)?;
+        let earlier = if ours { s.model.section(&m.body).map(|sec| sec.material.clone()) } else { None };
+        let material = material.map(str::to_string).or(earlier);
+        let mut sectioned = None;
+        match (m.section, material, beams) {
+            (Some(section), Some(material), true) => {
+                if s.model.set(&m.body).is_none() {
+                    s.model.add_set(&m.body, fieldcraft_model::Set::of_geometry(geometry))?;
+                }
+                let section = fieldcraft_model::Section {
+                    set: m.body.clone(),
+                    material,
+                    kind: fieldcraft_model::SectionKind::Beam { profile: beam_profile(section), orientation: m.x_axis },
+                    formulation: Default::default(),
+                    reference_point: None,
+                };
+                if ours {
+                    s.model.replace_section(&m.body, section)?;
+                } else {
+                    s.model.add_section(&m.body, section)?;
+                }
+                made += 1;
+                sectioned = Some(&m.body);
+            }
+            _ if ours => {
+                s.model.remove_section(&m.body)?;
+                removed += 1;
+            }
+            _ => {}
+        }
+        if replies.len() < MAX_LISTED {
+            replies.push(json!({
+                "body": m.body,
+                "curve": m.curve.id,
+                "profile": m.profile,
+                "section": m.section,
+                "sectioned": sectioned,
+                "unsectioned": m.unsectioned,
+                "orientation": m.x_axis,
+            }));
+        }
+    }
+    Ok((replies, made, removed))
 }
 
 fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -511,11 +700,28 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut next_element = s.model.elements().keys().next_back().copied().unwrap_or(0);
 
     // The elements these curves had are replaced; the sketch's other curves keep theirs.
-    let body = source.body.clone();
-    let edge = |id: &str| GeometryRef::new(body.clone(), Entity::Edge(id.to_string())).map_err(EngineError::from);
+    let body_of = |ci: usize| source.bodies.get(ci).cloned().unwrap_or_else(|| source.body.clone());
+    let edge = |ci: usize, id: &str| GeometryRef::new(body_of(ci), Entity::Edge(id.to_string())).map_err(EngineError::from);
+    let joined = &source.joined;
+    // A frame's sections: their material, and the names they take, checked before anything is made.
+    let material = p.get("material").filter(|v| !v.is_null());
+    let material = material.map(|m| m.as_str().ok_or_else(|| EngineError::param("material", ProblemKind::NotText))).transpose()?;
+    let beams = matches!(kind, ElementKind::Beam2 | ElementKind::Beam3);
+    if material.is_some() && !beams {
+        return Err(EngineError::Params("a frame's sections are beam sections: mesh it with beam2 or beam3 to give them a material".into()));
+    }
+    if let Some(m) = material
+        && s.model.material(m).is_none()
+    {
+        let shown: String = m.chars().take(64).collect();
+        return Err(EngineError::Params(format!("the model has no material `{shown}`")));
+    }
+    if !source.members.is_empty() {
+        check_frame_names(s, &source.members)?;
+    }
     let mut old_tags: Vec<u32> = Vec::new();
-    for c in &curves {
-        old_tags.extend(s.model.classification().tags_selected_by(&edge(&c.id)?));
+    for (ci, c) in curves.iter().enumerate() {
+        old_tags.extend(s.model.classification().tags_selected_by(&edge(ci, &c.id)?));
     }
     // A whole sketch meshed again also drops the members of curves it no longer has (deleted
     // since), so no set finds them; a run that lists its curves replaces those alone.
@@ -546,7 +752,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut old_vertices: Vec<([f64; 3], String)> = Vec::new();
     for n in &freed {
         let vertex = s.model.classification().nodes().get(n).and_then(|t| s.model.classification().entity(*t)).and_then(|g| match &g.entity {
-            Entity::Vertex(name) if g.body == body && !name.is_empty() => Some(name.clone()),
+            Entity::Vertex(name) if joined.contains(&g.body) && !name.is_empty() => Some(name.clone()),
             _ => None,
         });
         if let (Some(name), Some(node)) = (vertex, s.model.node(*n)) {
@@ -565,7 +771,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     // The nodes of the sketch's other members, which an end may meet, and the curves they are on.
-    let kept_elements = s.model.body_elements(&body);
+    let kept_elements: Vec<u32> = joined.iter().flat_map(|b| s.model.body_elements(b)).collect::<BTreeSet<u32>>().into_iter().collect();
     let kept: Vec<(u32, [f64; 3])> = kept_elements
         .iter()
         .filter_map(|l| s.model.element(*l))
@@ -584,6 +790,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
         .filter_map(|l| s.model.classification().elements().get(l))
         .filter_map(|t| t.region)
         .filter_map(|r| s.model.classification().entity(r))
+        .filter(|g| joined.contains(&g.body))
         .filter_map(|g| match &g.entity {
             Entity::Edge(id) => Some(id.as_str()),
             _ => None,
@@ -678,7 +885,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
             .nodes()
             .get(n)
             .and_then(|t| s.model.classification().entity(*t))
-            .is_some_and(|g| g.body == body && matches!(g.entity, Entity::Vertex(_)));
+            .is_some_and(|g| joined.contains(&g.body) && matches!(g.entity, Entity::Vertex(_)));
         if (at_vertex || survivors.contains(n)) && !joint_nodes.contains(&Some(*n)) {
             let j = joints.len();
             joints.push(*x);
@@ -738,7 +945,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut mesh_edged = vec![false; curves.len()];
     if source.edges {
         for (ci, c) in curves.iter().enumerate() {
-            let tags = s.model.classification().tags_selected_by(&edge(&c.id)?);
+            let tags = s.model.classification().tags_selected_by(&edge(ci, &c.id)?);
             let mut along_mesh: Vec<[u32; 3]> = Vec::new();
             for (label, t) in s.model.classification().elements() {
                 let Some(e) = s.model.element(*label) else { continue };
@@ -995,6 +1202,16 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(next_node)
     };
     let mut nodes_made = 0usize;
+    // A joint's node is tagged on the body of the first curve that ends there.
+    let mut first_curve = vec![0usize; joints.len()];
+    for (ci, e) in curve_ends.iter().enumerate().rev() {
+        for j in e {
+            if let Some(slot) = first_curve.get_mut(*j) {
+                *slot = ci;
+            }
+        }
+    }
+    let joint_curve = |j: usize| first_curve.get(j).copied().unwrap_or(0);
     let mut joint_label: Vec<u32> = Vec::with_capacity(joints.len());
     for (j, x) in joints.iter().enumerate() {
         match joint_nodes.get(j).copied().flatten() {
@@ -1011,7 +1228,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
                 };
                 if joint_vertex.get(j).copied().unwrap_or(false) && !has_vertex() {
                     let name = joint_names.get(j).cloned().unwrap_or_default();
-                    let tag = s.model.geometry_tag(&GeometryRef::new(body.clone(), Entity::Vertex(name))?)?;
+                    let tag = s.model.geometry_tag(&GeometryRef::new(body_of(joint_curve(j)), Entity::Vertex(name))?)?;
                     s.model.tag_node(n, tag)?;
                 }
                 joint_label.push(n);
@@ -1020,7 +1237,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
                 let n = new_node(s, *x)?;
                 nodes_made += 1;
                 let name = joint_names.get(j).cloned().unwrap_or_default();
-                let tag = s.model.geometry_tag(&GeometryRef::new(body.clone(), Entity::Vertex(name))?)?;
+                let tag = s.model.geometry_tag(&GeometryRef::new(body_of(joint_curve(j)), Entity::Vertex(name))?)?;
                 s.model.tag_node(n, tag)?;
                 joint_label.push(n);
             }
@@ -1032,7 +1249,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut chords: Vec<Chord> = Vec::new();
     let (mut shortest, mut longest) = (f64::INFINITY, 0.0f64);
     for (ci, (c, pieces)) in curves.iter().zip(&spans).enumerate() {
-        let tag = s.model.geometry_tag(&edge(&c.id)?)?;
+        let tag = s.model.geometry_tag(&edge(ci, &c.id)?)?;
         for &(s0, s1, j0, j1, n) in pieces {
             let steps = n * per;
             // The piece's nodes (even points) and the middles between them (odd points), in one
@@ -1156,9 +1373,18 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     }
 
     let approximate: Vec<&str> = curves.iter().filter(|c| !c.exact).map(|c| c.id.as_str()).collect();
+    let (members, sections, sections_removed) =
+        if source.members.is_empty() { (Vec::new(), 0, 0) } else { frame_sections(s, &source.members, material, beams)? };
+    let frame = !source.members.is_empty();
     Ok(json!({
         "sketch": source.sketch,
-        "body": source.body,
+        "body": if frame { None } else { Some(&source.body) },
+        "frame": frame.then_some(&source.body),
+        "members": members,
+        "sections": sections,
+        "sections_removed": sections_removed,
+        // Every member without a section, though `members` lists at most 100.
+        "unsectioned": source.members.iter().filter(|m| m.unsectioned.is_some()).count(),
         "conformed": conform.iter().filter(|c| **c).count(),
         "kind": kind.name(),
         "size": size,
@@ -1676,5 +1902,230 @@ mod tests {
             .collect();
         let named = vertices.iter().filter(|v| tagged.contains(&v.name)).count();
         assert!(named >= 2, "{tagged:?}");
+    }
+
+    /// The portal of [`portal`] without its brace, made of SolidCraft frame members of `profile`,
+    /// and a steel to section them with; the feature's `F<id>`.
+    fn frame(profile: serde_json::Value) -> (crate::tests::TempDir, Session, String) {
+        frame_with(json!({"sketch": "Frame", "profile": profile}))
+    }
+
+    /// [`frame`] with the Frame Member feature's parameters given whole.
+    fn frame_with(member: serde_json::Value) -> (crate::tests::TempDir, Session, String) {
+        let (dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XZ", "name": "Frame"}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [0, 4000], [3000, 4000], [3000, 0]]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "frame.member", "params": member},
+        ]));
+        s.execute(
+            "model.material.create",
+            &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}, "density": 7.85e-9}),
+        )
+        .unwrap();
+        let id = s.design.as_deref().unwrap().frames()[0].0;
+        (dir, s, format!("F{id}"))
+    }
+
+    #[test]
+    fn a_frame_of_round_tube_becomes_beams_with_pipe_sections_as_drawn() {
+        let (_dir, mut s, f) = frame(json!({"kind": "round_tube", "diameter": 60, "wall": 4}));
+        let r = mesh(&mut s, json!({"frame": f, "size": 1000, "material": "Steel"}));
+        // Columns of four elements and a beam of three, sharing the corners.
+        assert_eq!((r["elements"].as_u64(), r["nodes"].as_u64(), r["sections"].as_u64()), (Some(11), Some(12), Some(3)), "{r}");
+        let members = r["members"].as_array().unwrap();
+        assert_eq!(members.len(), 3);
+        for m in members {
+            assert!(m["unsectioned"].is_null(), "{m}");
+            // The reply is in the display system's millimetres.
+            assert_eq!(m["section"], json!({"type": "pipe", "radius": 30.0, "thickness": 4.0}), "{m}");
+            let body = m["body"].as_str().unwrap();
+            // A set of the member's body, a pipe section in SI, the profile's width along its x.
+            let set = s.model.resolve_set(body).unwrap();
+            let expected = if m["curve"] == "l2" { 3 } else { 4 };
+            assert_eq!(set.elements.len(), expected, "{m}");
+            let section = s.model.section(body).unwrap();
+            let fieldcraft_model::SectionKind::Beam { profile: fieldcraft_model::BeamProfile::Pipe { radius, thickness }, orientation } =
+                section.kind
+            else {
+                panic!("{section:?}")
+            };
+            assert!((radius - 0.03).abs() < 1e-12 && (thickness - 0.004).abs() < 1e-12, "{section:?}");
+            let o: Vec<f64> = m["orientation"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+            assert!(o.iter().zip(orientation).all(|(a, b)| (a - b).abs() < 1e-12), "{m}");
+            if m["curve"] == "l2" {
+                // The beam runs along x with its profile's y up: its width is across the frame.
+                assert!(orientation[1].abs() > 1.0 - 1e-9, "{m}");
+            }
+        }
+        // Meshed again: the elements and the sections are replaced, not added.
+        let again = mesh(&mut s, json!({"frame": f, "size": 1000, "material": "Steel"}));
+        assert_eq!((again["elements"].as_u64(), again["sections"].as_u64()), (Some(11), Some(3)), "{again}");
+        assert_eq!(s.model.elements().len(), 11);
+        assert_eq!(s.model.sections().len(), 3);
+        // Without a material the sections keep the one they had; as rods they are removed (a rod
+        // carries no beam section), and the sets stay.
+        let kept = mesh(&mut s, json!({"frame": f, "size": 1000}));
+        assert_eq!(kept["sections"], 3, "{kept}");
+        assert!(s.model.sections().values().all(|sec| sec.material == "Steel"));
+        let rods = mesh(&mut s, json!({"frame": f, "size": 1000, "kind": "rod2"}));
+        assert_eq!((rods["sections"].as_u64(), rods["sections_removed"].as_u64()), (Some(0), Some(3)), "{rods}");
+        assert!(s.model.sections().is_empty());
+        assert!(rods["members"].as_array().unwrap().iter().all(|m| s.model.set(m["body"].as_str().unwrap()).is_some()), "{rods}");
+    }
+
+    #[test]
+    fn a_frame_of_rounded_tube_is_meshed_without_sections() {
+        let (_dir, mut s, f) = frame(json!({"kind": "rect_tube", "width": 40, "height": 40, "wall": 3}));
+        let r = mesh(&mut s, json!({"frame": f, "divisions": 2, "material": "Steel"}));
+        assert_eq!((r["elements"].as_u64(), r["sections"].as_u64()), (Some(6), Some(0)), "{r}");
+        assert!(r["members"].as_array().unwrap().iter().all(|m| m["section"].is_null() && m["unsectioned"].is_string()), "{r}");
+        assert!(s.model.sections().is_empty());
+        // One member only, by its body.
+        let body = r["members"][0]["body"].as_str().unwrap().to_string();
+        let one = mesh(&mut s, json!({"frame": f, "members": [body], "divisions": 3}));
+        assert_eq!(one["elements"], 3, "{one}");
+        assert_eq!(one["replaced"], 2, "{one}");
+        for bad in [
+            json!({"frame": f, "sketch": "Frame"}),
+            json!({"frame": f, "members": ["Nope"]}),
+            json!({"frame": f, "material": "Nope"}),
+            json!({"frame": f, "material": "Steel", "kind": "rod2"}),
+            json!({"frame": "Nope"}),
+            json!({"sketch": "Frame", "material": "Steel"}),
+            json!({"frame": 3}),
+        ] {
+            assert!(s.execute("mesh.line.generate", &bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The members' bodies of a frame, by curve id.
+    fn member_bodies(s: &Session, f: &str) -> std::collections::BTreeMap<String, String> {
+        let frame = s.design.as_deref().unwrap().frame_members(f).unwrap();
+        frame.members.into_iter().map(|m| (m.curve.id, m.body)).collect()
+    }
+
+    /// The orientation of the section a member was given.
+    fn orientation(s: &Session, body: &str) -> [f64; 3] {
+        match s.model.section(body).map(|sec| &sec.kind) {
+            Some(fieldcraft_model::SectionKind::Beam { orientation, .. }) => *orientation,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A member turned on its own (a Rotate step) is sectioned as its body lies, not as the
+    /// feature's angle alone would place it.
+    #[test]
+    fn a_turned_member_takes_its_axes_from_its_body() {
+        let bar = json!({"kind": "bar", "width": 40, "height": 20});
+        let (_dir, mut s, f) = frame(bar.clone());
+        mesh(&mut s, json!({"frame": f, "divisions": 1, "material": "Steel"}));
+        let beam = member_bodies(&s, &f)["l2"].clone();
+        let plain = orientation(&s, &beam);
+        let (_dir, mut s, f) = frame_with(json!({"sketch": "Frame", "profile": bar, "turns": {"l2": 90}}));
+        let r = mesh(&mut s, json!({"frame": f, "divisions": 1, "material": "Steel"}));
+        assert_eq!(r["sections"], 3, "{r}");
+        let beam = member_bodies(&s, &f)["l2"].clone();
+        let turned = orientation(&s, &beam);
+        // The width turns a quarter about the beam's line (x): square to where it was.
+        let dot: f64 = plain.iter().zip(turned).map(|(a, b)| a * b).sum();
+        assert!(dot.abs() < 1e-9 && turned[0].abs() < 1e-9, "{plain:?} {turned:?}");
+    }
+
+    /// `locate` is measured from the profile's own origin (its corner on a bar): the bar's middle
+    /// on the line is centred and sectioned; its corner on the line is an offset, and is not.
+    #[test]
+    fn a_located_member_is_sectioned_only_on_its_centroid() {
+        let bar = json!({"kind": "bar", "width": 40, "height": 20});
+        let (_dir, mut s, f) = frame_with(json!({"sketch": "Frame", "profile": bar, "locate": [20, 10]}));
+        let r = mesh(&mut s, json!({"frame": f, "divisions": 1, "material": "Steel"}));
+        assert_eq!(r["sections"], 3, "{r}");
+        let (_dir, mut s, f) = frame_with(json!({"sketch": "Frame", "profile": bar, "locate": [-20, -10]}));
+        let r = mesh(&mut s, json!({"frame": f, "divisions": 1, "material": "Steel"}));
+        assert_eq!(r["sections"], 0, "{r}");
+        assert!(r["members"].as_array().unwrap().iter().all(|m| m["unsectioned"].as_str().is_some_and(|w| w.contains("off"))), "{r}");
+    }
+
+    /// A section or set of a member's name the command did not make is the user's: refused.
+    #[test]
+    fn a_users_section_of_a_members_name_is_not_replaced() {
+        let (_dir, mut s, f) = frame(json!({"kind": "round_tube", "diameter": 60, "wall": 4}));
+        let rail = member_bodies(&s, &f)["l2"].clone();
+        s.model.add_set("Other", fieldcraft_model::Set::default()).unwrap();
+        let section = fieldcraft_model::Section {
+            set: "Other".into(),
+            material: "Steel".into(),
+            kind: fieldcraft_model::SectionKind::Beam {
+                profile: fieldcraft_model::BeamProfile::Circle { radius: 0.01 },
+                orientation: [0.0, 1.0, 0.0],
+            },
+            formulation: Default::default(),
+            reference_point: None,
+        };
+        s.model.add_section(&rail, section.clone()).unwrap();
+        let err = s.execute("mesh.line.generate", &json!({"frame": f, "material": "Steel"})).unwrap_err().to_string();
+        assert!(err.contains(&rail), "{err}");
+        assert_eq!(s.model.section(&rail), Some(&section));
+        assert!(s.model.elements().is_empty());
+    }
+
+    /// One member meshed again keeps meeting the members it was joined to.
+    #[test]
+    fn a_member_meshed_again_keeps_its_joints() {
+        let (_dir, mut s, f) = frame(json!({"kind": "round_tube", "diameter": 60, "wall": 4}));
+        mesh(&mut s, json!({"frame": f, "size": 1000}));
+        assert_eq!(s.model.nodes().len(), 12);
+        let beam = member_bodies(&s, &f)["l2"].clone();
+        let r = mesh(&mut s, json!({"frame": f, "members": [beam], "divisions": 2}));
+        // Three elements become two: one new middle node, the ends the columns' tops.
+        assert_eq!((r["elements"].as_u64(), r["nodes"].as_u64(), r["replaced"].as_u64()), (Some(2), Some(1), Some(3)), "{r}");
+        assert_eq!(s.model.nodes().len(), 11);
+    }
+
+    /// An arc member, which SolidCraft sweeps along its path with no member record, is found by
+    /// its body and meshed on its arc.
+    #[test]
+    fn an_arc_member_is_found_by_its_body() {
+        let (_dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XZ", "name": "Arch"}},
+            {"command": "sketch.arc.three_point", "params": {"start": [0, 0], "end": [2000, 0], "through": [1000, 1000]}},
+            {"command": "sketch.finish", "params": {}},
+        ]));
+        let arc = s.design.as_deref().unwrap().sketch_curves().unwrap()[0].curves[0].id.clone();
+        let (_dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XZ", "name": "Arch"}},
+            {"command": "sketch.arc.three_point", "params": {"start": [0, 0], "end": [2000, 0], "through": [1000, 1000]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "frame.member", "params": {"sketch": "Arch", "profile": {"kind": "round_tube", "diameter": 60, "wall": 4}, "lines": [arc.clone()]}},
+        ]));
+        s.execute(
+            "model.material.create",
+            &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}, "density": 7.85e-9}),
+        )
+        .unwrap();
+        let f = format!("F{}", s.design.as_deref().unwrap().frames()[0].0);
+        let r = mesh(&mut s, json!({"frame": f, "divisions": 8, "material": "Steel"}));
+        assert_eq!((r["elements"].as_u64(), r["sections"].as_u64()), (Some(8), Some(1)), "{r}");
+        assert_eq!(r["members"][0]["curve"], arc.as_str(), "{r}");
+    }
+
+    /// An arc member whose profile is no beam section (a tube with rounded corners) is still found
+    /// by its body and meshed, without a section.
+    #[test]
+    fn an_unsectioned_arc_member_is_still_meshed() {
+        let arch = json!([
+            {"command": "sketch.create", "params": {"plane": "XZ", "name": "Arch"}},
+            {"command": "sketch.arc.three_point", "params": {"start": [0, 0], "end": [2000, 0], "through": [1000, 1000]}},
+            {"command": "sketch.finish", "params": {}},
+        ]);
+        let (_dir, s) = design(arch.clone());
+        let arc = s.design.as_deref().unwrap().sketch_curves().unwrap()[0].curves[0].id.clone();
+        let mut commands = arch.as_array().unwrap().clone();
+        commands.push(json!({"command": "frame.member", "params": {"sketch": "Arch", "profile": {"kind": "rect_tube", "width": 40, "height": 40, "wall": 3}, "lines": [arc.clone()]}}));
+        let (_dir, mut s) = design(serde_json::Value::Array(commands));
+        let f = format!("F{}", s.design.as_deref().unwrap().frames()[0].0);
+        let r = mesh(&mut s, json!({"frame": f, "divisions": 8}));
+        assert_eq!((r["elements"].as_u64(), r["sections"].as_u64(), r["unsectioned"].as_u64()), (Some(8), Some(0), Some(1)), "{r}");
+        assert_eq!(r["members"][0]["curve"], arc.as_str(), "{r}");
     }
 }

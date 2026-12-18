@@ -221,6 +221,17 @@ fn line_mesh(v: &Value) -> Option<String> {
             }
         }
     }
+    // A frame's members: the sections made, and how many members have none.
+    if v.get("frame").is_some_and(Value::is_string) {
+        out.push_str(&format!("; {}", count(v.get("sections").and_then(Value::as_u64).unwrap_or(0), "beam section")));
+        // The reply's count, as `members` lists at most 100 of them.
+        let bare = v.get("unsectioned").and_then(Value::as_u64).unwrap_or_else(|| {
+            v.get("members").and_then(Value::as_array).map_or(0, |m| m.iter().filter(|m| m["unsectioned"].is_string()).count() as u64)
+        });
+        if bare > 0 {
+            out.push_str(&format!(" ({} without one)", count(bare, "member")));
+        }
+    }
     let unjoined = v.pointer("/unjoined/count").and_then(Value::as_u64).unwrap_or(0);
     if unjoined > 0 {
         let listed = v.pointer("/unjoined/listed").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
@@ -443,6 +454,10 @@ mod tests {
             "crossings": {"count": 1, "listed": [{"curves": ["l1", "l2"], "at": [500.0, 500.0, 0.0]}]}, "unjoined": {"count": 0, "listed": []}, "checked": true});
         assert_eq!(line("mesh.line.generate", crossed.clone()), "6 rod2 elements on 2 curves; 1 crossing not joined: l1 × l2 at (500, 500, 0) mm");
         assert_eq!(tone("mesh.line.generate", &crossed), Tone::Warning);
+        let portal = json!({"elements": 11, "kind": "beam2", "curves": 3, "frame": "Frame Member 1", "sections": 2,
+            "members": [{"unsectioned": null}, {"unsectioned": null}, {"unsectioned": "its rounded corners …"}],
+            "crossings": {"count": 0, "listed": []}, "unjoined": {"count": 0, "listed": []}, "checked": true});
+        assert_eq!(line("mesh.line.generate", portal), "11 beam2 elements on 3 curves; 2 beam sections (1 member without one)");
         let open = json!({"name": "hollow-box", "bodies": ["Case"], "errors": [], "model": "kept"});
         assert_eq!(line("geometry.open", open), "Opened hollow-box: 1 body");
         let failed = json!({"name": "bracket", "bodies": ["A", "B"], "errors": [{"feature": "Fillet1"}], "model": "new"});

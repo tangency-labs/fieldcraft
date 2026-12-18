@@ -667,6 +667,9 @@ impl SketchCurve {
                 }
                 before += piece.length();
             }
+            if !best.1.is_finite() {
+                return Err(KernelError::Invalid(format!("curve `{}` has no point nearest the point (no pieces)", self.id)));
+            }
             Ok(best)
         })
         .map_err(Error::from)
@@ -1036,6 +1039,12 @@ mod tests {
         assert!(close(outline.curves.iter().map(|c| c.length).sum(), 2.0 * (40.0 + 30.0), 1e-12));
         let hole = all.iter().find(|s| s.name == "Hole sketch").unwrap();
         assert!(hole.curves.len() == 1 && hole.curves[0].closed && close(hole.curves[0].length, PI * 10.0, 1e-12), "{hole:?}");
+    }
+
+    #[test]
+    fn a_curve_with_no_pieces_has_no_closest_point() {
+        let c = SketchCurve { id: "x".into(), three_d: false, exact: true, closed: false, length: 0.0, pieces: Vec::new() };
+        assert!(c.closest([0.0; 3]).is_err());
     }
 
     #[test]

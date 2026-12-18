@@ -4572,14 +4572,15 @@ pub(crate) fn gpu_turn() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// What the open Line Mesh form draws: the sketch it names (none: every sketch) and the curves it
-/// lists (none: all of them), or `None` when it meshes a body's edges (picked on the body).
+/// lists (none: all of them), or `None` when it meshes a body's edges or a frame's members.
 type LineSelection = Option<(Option<String>, Option<Vec<String>>)>;
 
 /// The Line Mesh form's selection from its `text`.
 fn line_selection(text: &str) -> LineSelection {
     let params = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
     let given = |k: &str| params.get(k).is_some_and(|v| !v.is_null() && v != &json!("") && v != &json!([]));
-    if given("body") || given("edges") {
+    // A body's edges and a frame's members are on bodies drawn already.
+    if given("body") || given("edges") || given("frame") {
         return None;
     }
     let sketch = params.get("sketch").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);

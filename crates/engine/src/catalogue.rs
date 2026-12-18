@@ -566,7 +566,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Line Mesh",
         Mesh,
         "Line",
-        "Beam or truss elements along the curves of a 2D or 3D sketch: nodes on the curves, joined where curves meet, crossings reported, tagged so sets on the curves follow a re-mesh",
+        "Beam or truss elements along the curves of a 2D or 3D sketch, the edges of a body (sharing its mesh's nodes) or SolidCraft frame members (with their sections and orientations): nodes on the curves, joined where curves meet, crossings reported, tagged so sets on the curves follow a re-mesh",
     )
     .short("Line"),
     ready_more(
