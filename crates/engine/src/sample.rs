@@ -980,10 +980,12 @@ mod tests {
         crank_extrudes_square(&[5.0]);
     }
 
-    /// The crank sample's hex20 elements have an edge ratio of at most 10.
+    /// The crank sample's hex20 elements have an edge ratio of at most 10. The arm's 0.9 mm root
+    /// arc at the pedal boss, running tangentially into the arm's side, once kept nodes of its
+    /// own: a 0.16 mm section edge beside it under 2.7 mm layers, an edge ratio of 17 (#1501).
     #[test]
-    #[ignore = "known failure: a 0.16 mm section edge on the pedal boss's rim under 2.7 mm layers, edge ratio 17 (#1501)"]
-    fn known_failure_the_crank_samples_edge_ratio_is_at_most_10() {
+    #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+    fn the_crank_samples_edge_ratio_is_at_most_10() {
         let mut s = open("crank-arm");
         let q = s.execute("mesh.quality", &json!({})).unwrap();
         assert!(q["metrics"]["edge_ratio"]["max"].as_f64().unwrap() <= 10.0, "{q}");
