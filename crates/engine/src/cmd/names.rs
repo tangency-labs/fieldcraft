@@ -90,6 +90,44 @@ pub(super) fn bodies_for<'a>(design: &'a Design, body: &str) -> Vec<&'a Shape> {
     design.bodies.iter().filter(|b| b.name == body || design.cell_source(&b.name) == Some(body)).collect()
 }
 
+/// The curve ids of the design's sketches, by sketch name: line members (mesh.line.generate) are
+/// tagged on a body named after their sketch, each element with its curve as an edge and each end
+/// node with a vertex. A sketch whose name a body has is the body's (line meshing refuses it).
+/// Empty when the design has no timeline or its sketches cannot be read.
+pub(super) struct SketchNames {
+    by_name: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl SketchNames {
+    pub(super) fn new(design: &Design) -> Self {
+        let mut by_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for sk in design.sketch_curves().unwrap_or_default() {
+            if design.body(&sk.name).is_none() {
+                by_name.entry(sk.name).or_default().extend(sk.curves.into_iter().map(|c| c.id));
+            }
+        }
+        Self { by_name }
+    }
+
+    /// Whether `body` is a sketch's (not a body's).
+    pub(super) fn has(&self, body: &str) -> bool {
+        self.by_name.contains_key(body)
+    }
+
+    /// Whether the reference names a sketch and what it names is there: the sketch itself, one of
+    /// its curves, or a curve's end (`l3.start`, `l3.end`). `None` when
+    /// `r` is not on a sketch.
+    pub(super) fn resolves(&self, r: &GeometryRef) -> Option<bool> {
+        let curves = self.by_name.get(&r.body)?;
+        Some(match &r.entity {
+            Entity::Body => true,
+            Entity::Face(_) => false,
+            Entity::Edge(id) => curves.contains(id),
+            Entity::Vertex(name) => name.strip_suffix(".start").or_else(|| name.strip_suffix(".end")).is_some_and(|id| curves.contains(id)),
+        })
+    }
+}
+
 /// Whether this name belongs to an open CAD body's partition tree but names no current cell.
 pub(super) fn missing_partition_cell(design: &Design, body: &str) -> bool {
     design.cell_source(body).is_some_and(|source| source != body) && bodies_for(design, body).is_empty()
@@ -170,9 +208,10 @@ impl<'a> Names<'a> {
 pub(crate) fn stale_uses(model: &Model, design: &Design) -> Vec<Stale> {
     let mut known: BTreeMap<GeometryRef, bool> = BTreeMap::new();
     let mut names = Names::new(design);
+    let sketches = SketchNames::new(design);
     let mut out = Vec::new();
-    for u in model.name_uses().into_iter().filter(|u| !bodies_for(design, &u.reference.body).is_empty()) {
-        let ok = *known.entry(u.reference.clone()).or_insert_with(|| names.resolves(&u.reference));
+    for u in model.name_uses().into_iter().filter(|u| !bodies_for(design, &u.reference.body).is_empty() || sketches.has(&u.reference.body)) {
+        let ok = *known.entry(u.reference.clone()).or_insert_with(|| sketches.resolves(&u.reference).unwrap_or_else(|| names.resolves(&u.reference)));
         if !ok {
             out.push(Stale { owner: u.owner, reference: u.reference });
         }

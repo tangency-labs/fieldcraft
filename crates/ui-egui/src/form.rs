@@ -457,7 +457,7 @@ impl Form<'_> {
         match f.kind {
             Kind::Group(_) | Kind::Variants { .. } | Kind::Rows { .. } => self.section(ui, f, obj, &path, depth),
             Kind::NameOr { name, object, fields } => self.name_or(ui, f, name, object, fields, obj, &path, depth),
-            Kind::List { item, max } => self.list(ui, f, item, max, obj, &path, depth),
+            Kind::List { item, max, .. } => self.list(ui, f, item, max, obj, &path, depth),
             Kind::RefMap { collection, item, max } => self.reference_map(ui, f, collection, item, max, obj, &path, depth),
             Kind::Seq(items) => self.seq(ui, f, items, obj, &path, depth),
             Kind::NameOrValue { name, value } => self.name_or_value(ui, f, name, value, obj, &path, depth),

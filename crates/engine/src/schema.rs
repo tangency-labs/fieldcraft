@@ -183,10 +183,12 @@ pub enum Kind {
     /// A list of element faces or edges, `{"element", "face"}` or `{"element", "edge"}` (at most
     /// [`MAX_LABELS`]).
     Sides(Side),
-    /// A list whose every element is `item`'s value (`item.key` is unused), at most `max` long:
-    /// a mesh outline's holes, a probe's walls.
+    /// A list whose every element is `item`'s value (`item.key` is unused), at least `min` and at
+    /// most `max` long: a mesh outline's holes, a probe's walls. `min` is what the schema states;
+    /// the command refuses a shorter list with its own reason.
     List {
         item: &'static Field,
+        min: usize,
         max: usize,
     },
     /// A name (`name`, a [`Kind::Ref`] or [`Kind::Choice`] whose key is unused) as a bare string,
@@ -853,7 +855,12 @@ pub const fn tuple_from(key: &'static str, label: &'static str, labels: &'static
 }
 /// A list of `item`'s values, at most `max`.
 pub const fn list(key: &'static str, label: &'static str, item: &'static Field, max: usize) -> Field {
-    field(key, label, Kind::List { item, max })
+    field(key, label, Kind::List { item, min: 0, max })
+}
+/// A [`list`] that, when given, has at least one element: an empty one is refused, as leaving the
+/// key out is not.
+pub const fn non_empty_list(key: &'static str, label: &'static str, item: &'static Field, max: usize) -> Field {
+    field(key, label, Kind::List { item, min: 1, max })
 }
 /// A name as `name` gives it, or a value as `value` gives it.
 pub const fn name_or_value(key: &'static str, label: &'static str, name: &'static Field, value: &'static Field) -> Field {
@@ -1499,7 +1506,7 @@ fn value_problem(f: &'static Field, v: &Value, path: &str, out: &mut Vec<Problem
                 format!("{min_len} to {} numbers", labels.len())
             })),
         },
-        Kind::List { item, max } => match v.as_array() {
+        Kind::List { item, max, .. } => match v.as_array() {
             Some(a) if a.len() <= max && depth <= MAX_DEPTH => {
                 for (i, x) in a.iter().enumerate() {
                     let at = format!("{path}/{i}");
@@ -1646,7 +1653,13 @@ fn field_schema(f: &Field, depth: usize) -> Value {
             _ => json!({"type": "object", "properties": {o.key: field_schema(o, depth + 1)}, "required": [o.key], "additionalProperties": false}),
         }).collect::<Vec<_>>()}),
         Kind::Rows { fields, max } if depth <= MAX_DEPTH => json!({"type": "array", "items": object_schema(fields, depth + 1), "maxItems": max}),
-        Kind::List { item, max } if depth <= MAX_DEPTH => json!({"type": "array", "items": field_schema(item, depth + 1), "maxItems": max}),
+        Kind::List { item, min, max } if depth <= MAX_DEPTH => {
+            let mut s = json!({"type": "array", "items": field_schema(item, depth + 1), "maxItems": max});
+            if min > 0 {
+                s["minItems"] = json!(min);
+            }
+            s
+        }
         Kind::NameOrValue { name, value } if depth <= MAX_DEPTH => {
             json!({"oneOf": [field_schema(name, depth + 1), field_schema(value, depth + 1)]})
         }
