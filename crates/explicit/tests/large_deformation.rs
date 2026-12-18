@@ -481,3 +481,22 @@ fn inelastic_hostile_models_are_errors() {
         Err(e) => assert!(e.to_string().contains("element 1"), "{e}"),
     }
 }
+
+/// #1305: a step whose output asks for the plastic strain without the stress still keeps it in
+/// every frame (and no stress), the same values the stress output keeps.
+#[test]
+fn plastic_strain_output_does_not_need_stress() {
+    let material = Material {
+        plastic: Some(Plastic::Bilinear { yield_stress: 400.0, hardening_modulus: 0.0, hardening: Hardening::Isotropic }),
+        ..elastic(117_000.0, 0.35, 8.93e-9)
+    };
+    let (mut m, with_stress) = taylor_with(material);
+    let mut step = m.step("Dynamic").unwrap().clone();
+    step.output = [OutputVariable::Displacement, OutputVariable::PlasticStrain].into_iter().collect();
+    m.replace_step(step).unwrap();
+    let r = solve_explicit(&m, None, &Limits::default()).unwrap();
+    let (a, b) = (r.frames.last().unwrap(), with_stress.frames.last().unwrap());
+    assert!(a.stress.is_empty() && !a.plastic_strain.is_empty());
+    assert_eq!(a.plastic_strain, b.plastic_strain);
+    assert!(a.plastic_strain.iter().any(|p| *p > 0.0));
+}

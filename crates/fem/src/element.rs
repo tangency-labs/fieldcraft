@@ -797,13 +797,14 @@ pub struct Extrapolation {
 }
 
 impl Extrapolation {
-    pub fn apply(&self, values: &[[f64; 6]]) -> Vec<[f64; 6]> {
+    /// Values of `N` components at the points (a stress, a scalar) at the nodes.
+    pub fn apply<const N: usize>(&self, values: &[[f64; N]]) -> Vec<[f64; N]> {
         self.weights
             .chunks_exact(self.points.max(1))
             .map(|row| {
-                let mut v = [0.0; 6];
+                let mut v = [0.0; N];
                 for (w, x) in row.iter().zip(values) {
-                    for k in 0..6 {
+                    for k in 0..N {
                         v[k] += w * x[k];
                     }
                 }
