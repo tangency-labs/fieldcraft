@@ -41,6 +41,17 @@ pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
         }
         "mesh.cells" => cells(v),
         "mesh.line.generate" => line_mesh(v),
+        "model.beam.rotate" | "model.beam.orient" => {
+            let done = if command == "model.beam.rotate" { "turned" } else { "oriented" };
+            let mut out = format!("{} {done}", count(n("changed")?, "beam"));
+            if let Some(skipped) = v["skipped"]["count"].as_u64().filter(|k| *k > 0) {
+                out.push_str(&format!("; {} skipped", count(skipped, "beam")));
+                if let Some(why) = v["skipped"]["listed"][0]["why"].as_str() {
+                    out.push_str(&format!(" ({why})"));
+                }
+            }
+            Some(out)
+        }
         "mesh.size.global" => Some(format!("Global size {}", length(v, v.get("size")?.as_f64()?))),
         "mesh.size.set" => {
             let on: Vec<&str> = v["on"].as_array().into_iter().flatten().filter_map(|o| o["target"].as_str()).collect();
@@ -271,10 +282,13 @@ fn line_mesh(v: &Value) -> Option<String> {
 /// A model change whose reply needs the user's attention, so the desktop shows it whole: Line
 /// Mesh's crossings, unjoined ends, skipped curves and searches cut short, with every listed place
 /// and reason, and a beam frame's members left without a section, each with why (a rod frame's
-/// members take none by design).
+/// members take none by design); and the beams a rotation or an orientation rule left as they were.
 pub(crate) fn keeps_report(command: &str, v: &Value) -> bool {
     let some = |x: &Value| x.as_u64().is_some_and(|n| n > 0);
     let beams = v["kind"].as_str().is_some_and(|k| k.starts_with("beam"));
+    if matches!(command, "model.beam.rotate" | "model.beam.orient") {
+        return some(&v["skipped"]["count"]);
+    }
     command == "mesh.line.generate"
         && (some(&v["crossings"]["count"])
             || some(&v["unjoined"]["count"])
@@ -528,6 +542,14 @@ mod tests {
             "crossings": {"count": 0, "listed": []}, "unjoined": {"count": 0, "listed": []}, "checked": true});
         assert_eq!(line("mesh.line.generate", skipped.clone()), "4 beam2 elements on 1 curve; 1 curve skipped");
         assert!(keeps_report("mesh.line.generate", &skipped));
+        // Beams a rotation left as they were are said, and keep the report with each reason.
+        let turned = |skipped: serde_json::Value| json!({"changed": 2, "not_beams": 0, "skipped": skipped, "orientations": []});
+        let all = turned(json!({"count": 0, "listed": []}));
+        assert_eq!(line("model.beam.rotate", all.clone()), "2 beams turned");
+        assert_eq!((tone("model.beam.rotate", &all), keeps_report("model.beam.rotate", &all)), (Tone::Ok, false));
+        let some = turned(json!({"count": 1, "listed": [{"element": 7, "why": "it runs along both"}]}));
+        assert_eq!(line("model.beam.orient", some.clone()), "2 beams oriented; 1 beam skipped (it runs along both)");
+        assert_eq!((tone("model.beam.orient", &some), keeps_report("model.beam.orient", &some)), (Tone::Warning, true));
         // More crossings than the reply lists.
         let listed: Vec<serde_json::Value> = (0..100).map(|_| json!({"curves": ["l1", "l2"], "at": [0.0, 0.0, 0.0]})).collect();
         let many = json!({"elements": 6, "kind": "beam2", "curves": 2, "units": {"length": "mm"},
