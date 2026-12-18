@@ -4,6 +4,10 @@
     "linux-x86_64": {
       "stages": {},
       "values": {}
+    },
+    "macos-aarch64": {
+      "stages": {},
+      "values": {}
     }
   },
   "stages": {
