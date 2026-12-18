@@ -475,6 +475,23 @@ pub const BEAM_ORIENTATION: &[Field] = &[
         .req()
         .def("[0, 0, 1]"),
 ];
+pub const BEAM_ROTATE: &[Field] = &[
+    labels("elements", "Elements", LabelOf::Element).help("The beam elements to turn, typed (1, 2, 10-20) or picked in the view.").hint("or a set"),
+    reference("set", "Set", C::Set).help("A set whose beam elements to turn, in place of elements.").hint("or elements"),
+    num("angle", "Angle", D::Degree).help("How far to turn each profile about its own axis, right-handed about node 1 to node 2.").req().def("90"),
+];
+pub const BEAM_ORIENT: &[Field] = &[
+    labels("elements", "Elements", LabelOf::Element).help("The beam elements to orient, typed (1, 2, 10-20) or picked in the view.").hint("or a set"),
+    reference("set", "Set", C::Set).help("A set whose beam elements to orient, in place of elements.").hint("or elements"),
+    choice("rule", "Rule", &[("up", "Height up"), ("point", "Width toward a point"), ("path", "Follow the path")])
+        .help("Height up: each profile's height points as near to Up as it can. Toward a point: its width points at the point. Follow the path: carried along joined members without twisting.")
+        .def("\"up\""),
+    xyz("up", "Up", D::None).help("The direction the profiles' height points toward (Height up, Follow the path).").def("[0, 0, 1]"),
+    xyz("across", "Across", D::None).help("The width of a member that runs along Up.").hint("X, or Y when Up is along X"),
+    xyz("point", "Point", D::Length).help("The point the widths point toward (Width toward a point)."),
+    flag("away", "Away from the point").help("Point the widths away from the point instead."),
+    num("angle", "Then turn", D::Degree).help("A turn about each member's own axis after the rule.").hint("0"),
+];
 pub const BEAM_ORIENTATION_CLEAR: &[Field] =
     &[int("element", "Element", 1, u32::MAX as i64).help("Beam element whose per-element orientation override is cleared.").req()];
 

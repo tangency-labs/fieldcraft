@@ -711,6 +711,22 @@ pub static CATALOGUE: &[Capability] = &[
         "Set a per-element orientation vector on a beam2 or beam3 element",
         &["model.beam.orientation.clear"],
     ),
+    ready(
+        "model.beam.rotate",
+        "Rotate Beams",
+        Materials,
+        "Sections",
+        "Turn beam elements' profiles about their own axes by an angle, from their current orientation",
+    )
+    .short("Rotate"),
+    ready(
+        "model.beam.orient",
+        "Orient Beams",
+        Materials,
+        "Sections",
+        "Orient beam elements by a rule: height up, width toward a point, or carried along a curved member without twisting",
+    )
+    .short("Orient"),
     soon("model.orientation", "Orientation", Materials, "Sections", "M8", "Material orientations"),
     ready_more(
         "interaction.bond",

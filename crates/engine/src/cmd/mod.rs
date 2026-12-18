@@ -1,5 +1,6 @@
 //! The command registry. Each area has its own module; [`ALL`] lists every command.
 
+mod beam_orient;
 mod block;
 pub(crate) mod bond_find;
 mod cells;
@@ -216,6 +217,8 @@ pub static ALL: &[CommandSpec] = &[
     define::SECTION_COMPUTE,
     define::BEAM_ORIENTATION,
     define::BEAM_ORIENTATION_CLEAR,
+    beam_orient::BEAM_ROTATE,
+    beam_orient::BEAM_ORIENT,
     define::REFERENCE_POINT_CREATE,
     define::REFERENCE_POINT_EDIT,
     define::REFERENCE_POINT_DELETE,

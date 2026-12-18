@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-132 ready, 49 coming soon.
+134 ready, 49 coming soon.
 
 ## Geometry
 
@@ -101,6 +101,8 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Sections | Composite — Composite layups and continuum shells | coming soon (M8) |  |
 | Sections | Section Properties — A beam section's area, second moments, principal axes, torsion constant, shear centre and warping constant, computed from its outline | ready | `model.section.compute` |
 | Sections | Beam Orientation — Set a per-element orientation vector on a beam2 or beam3 element | ready | `model.beam.orientation`, `model.beam.orientation.clear` |
+| Sections | Rotate Beams — Turn beam elements' profiles about their own axes by an angle, from their current orientation | ready | `model.beam.rotate` |
+| Sections | Orient Beams — Orient beam elements by a rule: height up, width toward a point, or carried along a curved member without twisting | ready | `model.beam.orient` |
 | Sections | Orientation — Material orientations | coming soon (M8) |  |
 
 ## Interactions

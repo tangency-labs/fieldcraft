@@ -338,7 +338,7 @@ pub const SECTION_COMPUTE: CommandSpec = CommandSpec {
 pub const BEAM_ORIENTATION: CommandSpec = CommandSpec {
     id: "model.beam.orientation",
     label: "Beam Orientation",
-    params: r#"{"element": 1, "orientation": [x, y, z]} — sets a per-element orientation vector for a beam2 or beam3 element, overriding its section's orientation in the solver, Nastran and LS-DYNA (refused by Abaqus and nonlinear static steps); one undo step"#,
+    params: r#"{"element": 1, "orientation": [x, y, z]} — sets a per-element orientation vector for a beam2 or beam3 element, overriding its section's orientation in the solver and the Nastran, LS-DYNA and Abaqus decks (Abaqus: one section line per orientation, each on its own ELSET; refused by nonlinear static steps); model.beam.rotate and model.beam.orient set many at once; one undo step"#,
     form: Some(super::forms::BEAM_ORIENTATION),
     kind: CommandKind::Model,
     requires: &[Requirement::Mesh],
@@ -1648,10 +1648,17 @@ pub(crate) mod tests {
         assert!(nastran.contains("CBEAM"));
         let lsdyna = fieldcraft_decks::lsdyna::write(&s.model, preset).unwrap();
         assert!(lsdyna.text.contains("*ELEMENT_BEAM_ORIENTATION"));
-        assert!(fieldcraft_decks::abaqus::write(&s.model, preset).is_err());
+        // Abaqus takes one first section axis per ELSET: the section is written once per
+        // orientation, each on an ELSET of its elements.
+        let abaqus = fieldcraft_decks::abaqus::write(&s.model, preset).unwrap();
+        assert_eq!(abaqus.matches("*BEAM SECTION").count(), 2, "{abaqus}");
+        assert!(abaqus.contains("*ELSET, ELSET=beams_O1\n1\n") && abaqus.contains("*ELSET, ELSET=beams_O2\n2\n"), "{abaqus}");
+        assert!(abaqus.contains("ELSET=beams_O2, MATERIAL=Steel"), "{abaqus}");
 
         s.execute("model.beam.orientation.clear", &json!({"element": 2})).unwrap();
         assert!(s.model.beam_orientation(2).is_none());
-        assert!(fieldcraft_decks::abaqus::write(&s.model, preset).is_ok());
+        let abaqus = fieldcraft_decks::abaqus::write(&s.model, preset).unwrap();
+        assert_eq!(abaqus.matches("*BEAM SECTION").count(), 1, "{abaqus}");
+        assert!(!abaqus.contains("beams_O"), "{abaqus}");
     }
 }
