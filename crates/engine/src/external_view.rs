@@ -312,6 +312,7 @@ fn limited(xyz: &[[f64; 3]], palette: &Palette, reason: &str) -> (Scene, Display
     for &p in xyz {
         drawn.bounds.add(Vec3::from(p));
     }
+    drawn.node_bounds = drawn.bounds;
     let note = format!("External results exceed the {} MiB display limit ({reason}).", DISPLAY_BYTES >> 20);
     let mut scene = Scene { background: Some(palette.background), ..Default::default() };
     scene.labels.push(fieldcraft_render::SceneLabel {
@@ -435,6 +436,7 @@ pub fn scene(
         for node in &drawn.nodes {
             drawn.bounds.add(node.p);
         }
+        drawn.node_bounds = drawn.bounds;
     }
 
     let mut shown = Shown { scale: if vectors.is_some() { view.scale } else { 0.0 }, ..Default::default() };
@@ -530,7 +532,9 @@ pub fn scene(
         if let Some(&n) = cell.points.first()
             && let Some(&p) = xyz.get(n as usize)
         {
-            scene.points.push(ScenePoint { p: Vec3::from(p), color: color(value(n, id), palette.node), size: 5.0 });
+            let p = Vec3::from(p);
+            drawn.mesh_bounds.add(p);
+            scene.points.push(ScenePoint { p, color: color(value(n, id), palette.node), size: 5.0 });
         }
     }
     if show.nodes {

@@ -7,7 +7,7 @@
 //! every line lies on the element faces. The analysis setup's symbols ([`symbols`]) are a layer of
 //! their own over the model, a constant size on screen, muted over a results plot.
 
-use fieldcraft_render::glyphs::{Definition, Drawn, GlyphShow, GlyphView, Glyphs};
+use fieldcraft_render::glyphs::{Definition, Drawn, GlyphView, Glyphs};
 use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Rgb, Scene, SceneFill, SceneLabel, SceneLine, ScenePoint, SceneTri, Vec3};
 
 use crate::theme::{Tokens, rgb};
@@ -21,17 +21,18 @@ pub use fieldcraft_engine::view::{Show, Style};
 pub fn symbols(
     s: &mut Scene,
     glyphs: &Glyphs,
-    pos: impl Fn(u32) -> Option<Vec3>,
+    display: &DisplayMesh,
     show: Show,
     results: bool,
     unit: f64,
+    extent: Aabb3,
     highlight: Option<(Definition, &str)>,
     t: &Tokens,
 ) -> Drawn {
     let colors = t.glyph_colors();
     let colors = if results { colors.over_results(rgb(t.viewport_bottom)) } else { colors };
-    let view = GlyphView { show: GlyphShow { loads: show.loads, interactions: show.interactions }, colors: &colors, unit, highlight };
-    glyphs.draw(pos, &view, s)
+    let view = GlyphView { show: show.glyphs(), colors: &colors, unit, extent, highlight };
+    glyphs.draw(|n| display.node_position(n), &view, s)
 }
 
 /// Draw the datums the session's view shows at the model (`bounds`) into `s`, and `selected` (the

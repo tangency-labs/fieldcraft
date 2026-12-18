@@ -302,7 +302,7 @@ fn trace(
 /// The deformation scale factor: the view's, or automatic ([`auto_scale`]), whether or not the
 /// view is deformed.
 pub fn scale(view: &ResultsView, result: &StepResult, pick: Pick, base: &DisplayMesh, units: &fieldcraft_model::DisplaySystem) -> f64 {
-    fieldcraft_engine::results::shown_scale(view, result, pick, base.bounds.diagonal(), units)
+    fieldcraft_engine::results::shown_scale(view, result, pick, crate::scene::Show::DEFAULT.extent(base).diagonal(), units)
 }
 
 type RangeKey = (Arc<StepResult>, Field, String);
