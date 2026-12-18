@@ -407,6 +407,24 @@ fn a_split_whose_projected_midpoint_would_fold_keeps_it_on_the_chord() {
 }
 
 #[test]
+fn a_split_keeps_its_node_out_of_a_held_edges_lens() {
+    // A held edge a–b four times the size, its triangle's apex x near it (#1501): splitting x–a
+    // or x–b would put a node the edge sees at more than 120°, in a triangle on the held edge
+    // flatter than x's, and the next split flatter again, until a node lay on the edge within
+    // rounding. The edges stay whole; with the apex high, one of them is split.
+    let (a, b) = ([0.0, 0.0, 0.0], [4.0, 0.0, 0.0]);
+    for (x, splits) in [([2.0, 0.3, 0.0], 0), ([2.0, 3.0, 0.0], 1)] {
+        let target = Tessellation::of_faces(vec![a, b, x], vec![[0, 1, 2]], vec![0], vec![None]);
+        let mut w = work(vec![a, b, x], vec![[0, 1, 2]], &target, 1.0);
+        w.held.insert((0, 1), None);
+        let edges = edge_list(&w.tris);
+        w.split_apart(&edges, edge_groups(&edges).into_iter()).unwrap();
+        assert_eq!(w.report.splits, splits, "{x:?}: {:?}", w.points);
+        assert!(w.check_facing().is_ok());
+    }
+}
+
+#[test]
 fn imprinting_many_vertices_into_one_coarse_triangle_walks_a_few_triangles_each() {
     // 2001 foot vertices inside one floor triangle: each is found by a short walk from the last,
     // not by comparing every triangle split before it.

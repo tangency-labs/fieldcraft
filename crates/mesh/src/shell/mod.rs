@@ -114,6 +114,12 @@ pub(crate) const COLLAPSE_BELOW: f64 = 0.8;
 const SPLIT_ABOVE: f64 = 4.0 / 3.0;
 /// Sub-passes of the closing Delaunay flips.
 const DELAUNAY_SUBPASSES: usize = 16;
+/// The cosine of the angle a split's new node may not see a held edge under or more: 120°, the
+/// diametral lens of a segment (J. R. Shewchuk, *Delaunay refinement algorithms for triangular
+/// mesh generation*, CGTA 22:21–74, 2002; docs/meshing/literature.md B12). A held edge is never
+/// split, so a node in its lens would stay there, and the remesher would keep splitting the flat
+/// triangle on the edge into flatter ones until a node lay on the edge within rounding (#1501).
+const HELD_LENS_COSINE: f64 = -0.5;
 /// The largest turn (degrees) of a triangle's normal, against the triangle it replaces, that an
 /// operation inside one face may make: a larger one is a fold, not the face's curvature. Twice
 /// [`DEFAULT_CORNER_ANGLE`]: a face boundary turning by that much has a corner, so a mesh that
@@ -1056,7 +1062,7 @@ impl Work<'_> {
         // Each midpoint's place and position (in parallel: the projection is the cost).
         let this = &*self;
         let mids = fieldcraft_parallel::map_grained(chosen.len(), GRAIN, |i| {
-            let Some((a, b, tris, curve_edge)) = chosen.get(i) else { return (Place::Corner, [0.0; 3]) };
+            let (a, b, tris, curve_edge) = chosen.get(i)?;
             let place = if *curve_edge {
                 // A curve edge on no known curve: its midpoint stays on the chord.
                 this.edge_curve(*a, *b).map_or(Place::Corner, Place::Curve)
@@ -1067,11 +1073,20 @@ impl Work<'_> {
             let m = this.on_geometry(place, chord);
             // The halves of every triangle on the edge must keep facing its way with area;
             // where the projected midpoint would fold one (on a hole's rim it may pass the
-            // opposite vertex), it stays on the chord, which halves them exactly.
-            let keeps = tris.iter().all(|&t| this.tris.get(t as usize).is_none_or(|tri| this.splits_cleanly(tri, *a, *b, m)));
-            (place, if keeps { m } else { chord })
+            // opposite vertex), it stays on the chord, which halves them exactly. Where the
+            // chord would too (or leave one flat, or put the node in a held edge's lens, #1501),
+            // the edge stays whole.
+            let clean = |p: P| tris.iter().all(|&t| this.tris.get(t as usize).is_none_or(|tri| this.splits_cleanly(tri, *a, *b, p)));
+            if clean(m) {
+                Some((place, m))
+            } else if clean(chord) {
+                Some((place, chord))
+            } else {
+                None
+            }
         });
-        for ((a, b, tris, _), (place, m)) in chosen.into_iter().zip(mids) {
+        for ((a, b, tris, _), split) in chosen.into_iter().zip(mids) {
+            let Some((place, m)) = split else { continue };
             let mv = index(self.points.len())?;
             self.points.push(m);
             self.place.push(place);
@@ -1097,7 +1112,8 @@ impl Work<'_> {
     }
 
     /// Whether splitting the edge `a`–`b` of `tri` at `m` leaves two triangles that face as
-    /// `tri` does, unfolded and with area.
+    /// `tri` does, unfolded and with area, and keeps `m` out of the diametral lens of a held
+    /// edge of `tri` ([`HELD_LENS_COSINE`]).
     fn splits_cleanly(&self, tri: &[u32; 3], a: u32, b: u32, m: P) -> bool {
         let Some(k) = (0..3).find(|&k| {
             let (u, v) = (tri[k], tri[(k + 1) % 3]);
@@ -1107,7 +1123,14 @@ impl Work<'_> {
         };
         let (u, v, x) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
         let before = tri.map(|w| self.pt(w));
-        [[self.pt(u), m, self.pt(x)], [m, self.pt(v), self.pt(x)]].into_iter().all(|after| self.keeps(before, after))
+        let encroaches = [u, v].into_iter().any(|e| {
+            if !self.held.contains_key(&(e.min(x), e.max(x))) {
+                return false;
+            }
+            let (p, q) = (sub(self.pt(e), m), sub(self.pt(x), m));
+            dot(p, q) < HELD_LENS_COSINE * norm(p) * norm(q)
+        });
+        !encroaches && [[self.pt(u), m, self.pt(x)], [m, self.pt(v), self.pt(x)]].into_iter().all(|after| self.keeps(before, after))
     }
 
     /// Whether triangle `after`, replacing `before`, keeps area, turns by at most

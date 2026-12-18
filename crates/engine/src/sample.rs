@@ -968,16 +968,11 @@ mod tests {
     /// straight sides running tangent into corner arcs, so the region is a disk whose O-grid's
     /// middle block follows its 6:1 elongation; a square middle block squashed its elements to a
     /// scaled Jacobian of 0.16 (now 0.49 at 2 mm, the worst elements elsewhere at 3 and 5 mm).
+    /// At 5 mm the section's remesh once split triangles beside a held edge into flatter ones
+    /// until a node lay on the edge within rounding, and the section folded (#1501).
     #[test]
     fn the_crank_pocket_floor_keeps_its_elements_square() {
-        crank_extrudes_square(&[2.0, 3.0]);
-    }
-
-    /// The whole crank extruded all-hex at 5 mm meshes, its elements as square as at 2 and 3 mm.
-    #[test]
-    #[ignore = "known failure: a free node within rounding of a held edge folds the size-5 crank section (#1501)"]
-    fn known_failure_the_crank_extrudes_square_at_5_mm() {
-        crank_extrudes_square(&[5.0]);
+        crank_extrudes_square(&[2.0, 3.0, 5.0]);
     }
 
     /// The crank sample's hex20 elements have an edge ratio of at most 10.

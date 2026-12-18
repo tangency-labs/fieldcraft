@@ -1334,6 +1334,13 @@ faces and bodies share an edge.
   inserted as a Steiner point on the edge crossed, as a conforming triangulation inserts a segment
   (H. Edelsbrunner, T. S. Tan, *An upper bound for conforming Delaunay triangulations*, DCG
   10:197–213, 1993).
+- **Splits beside held edges** (#1501): a held edge (a swept section's curve, its nodes given) is
+  never split, so a split whose new node would lie in its diametral lens, seeing it at more than
+  120°, is refused: such a node stays, and splitting the flat triangle it makes on the edge only
+  makes a flatter one, until a node lies on the edge within rounding (the lens of J. R. Shewchuk,
+  *Delaunay refinement algorithms for triangular mesh generation*, CGTA 22:21–74, 2002, B7.3).
+  A split neither of whose midpoints (projected, or on the chord) keeps its halves facing as
+  before with area is refused too.
 - **Poor elements**: the reply counts triangles with an angle below 20°, under the
   arcsin(1/(2√2)) ≈ 20.7° that Delaunay refinement guarantees (Ruppert 1995, B7.3).
 - **Quadrilaterals** (`shell::quad`, `"kind": "quad4"`, #1267): the triangle mesh at twice the
