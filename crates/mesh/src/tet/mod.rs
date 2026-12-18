@@ -242,6 +242,10 @@ pub struct QualityReport {
     pub unsnapped: usize,
     /// The largest distance of an unsnapped vertex from its face or curve.
     pub snap_gap: f64,
+    /// Projections onto a free-form face's exact surface or curve ([`geometry::ExactFaceSurfaces`])
+    /// that found no point near the face and kept the tessellation's, over the whole run (a
+    /// point projected again counts again; zero without exact surfaces).
+    pub exact_fallbacks: usize,
     pub improve: ImproveStats,
     /// The global size used.
     pub size: f64,
@@ -666,6 +670,20 @@ use fieldcraft_model::progress;
 /// Run the quality pipeline on a constrained Delaunay tetrahedralization of `surface` (see the
 /// module docs). `analytic[face]` is the exact surface of a B-rep face when known.
 pub fn quality_mesh(surface: &BoundarySurface, cdt: &TetMesh, analytic: Vec<Option<AnalyticSurface>>, o: &QualityOptions) -> Result<QualityMesh> {
+    quality_mesh_exact(surface, cdt, analytic, None, o)
+}
+
+/// [`quality_mesh`], with the exact surfaces of the faces that have no closed form
+/// (`freeform`, the geometry kernel's): the finished mesh's face vertices and tet10's mid-edge
+/// nodes go onto those surfaces too, instead of staying on the tessellation
+/// ([`QualityReport::exact_fallbacks`] counts the points that could not).
+pub fn quality_mesh_exact(
+    surface: &BoundarySurface,
+    cdt: &TetMesh,
+    analytic: Vec<Option<AnalyticSurface>>,
+    freeform: Option<std::sync::Arc<dyn geometry::ExactFaceSurfaces>>,
+    o: &QualityOptions,
+) -> Result<QualityMesh> {
     let mut report = QualityReport { input: tet_quality_stats(&cdt.points, &cdt.tets)?, ..QualityReport::default() };
     let (lo, hi) = bounds(surface.points());
     let global = match o.size {
@@ -678,7 +696,7 @@ pub fn quality_mesh(surface: &BoundarySurface, cdt: &TetMesh, analytic: Vec<Opti
     }
     report.size = global;
     let (mut cx, curve_faces) = complex_from_cdt(surface, cdt, &analytic, o)?;
-    let geometry = Tessellation::new(surface, analytic);
+    let geometry = Tessellation::new(surface, analytic).with_exact_faces(freeform);
     let size = size_field(surface, &geometry, global, o);
     let plain = Tessellation::new(surface, Vec::new());
     let refining = refinement_geometry(&plain, &geometry);
@@ -744,6 +762,7 @@ pub fn quality_mesh(surface: &BoundarySurface, cdt: &TetMesh, analytic: Vec<Opti
     let gate = linear_gate(&c.points, &c.tets, &boundary, report.boundary_volume)?;
     report.volume = gate.volume;
     gate.into_result()?;
+    report.exact_fallbacks = geometry.exact_fallbacks();
     match o.order {
         Order::Linear => {
             Ok(QualityMesh { elements: c.tets.iter().map(|t| t.to_vec()).collect(), points: c.points, kind: ElementKind::Tet4, boundary, report })
@@ -752,6 +771,8 @@ pub fn quality_mesh(surface: &BoundarySurface, cdt: &TetMesh, analytic: Vec<Opti
             let curve_of: IdMap<(u32, u32), u32> = c.curves.iter().map(|&(e, k)| (sorted2(e.0, e.1), k)).collect();
             let q = quadratic::tet10(&c.points, &c.tets, &boundary, &curve_of, &curve_faces, &geometry)?;
             report.straightened = q.straightened;
+            // The mid-edge nodes' misses too.
+            report.exact_fallbacks = geometry.exact_fallbacks();
             Ok(QualityMesh { points: q.points, elements: q.elements, kind: ElementKind::Tet10, boundary, report })
         }
     }
