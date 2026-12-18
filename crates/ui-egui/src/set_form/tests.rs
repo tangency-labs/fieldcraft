@@ -172,13 +172,13 @@ fn the_selector_and_the_select_bar_stay_in_sync() {
     // The two controls side by side, as the bar and the form draw them.
     let controls = |app: &mut ModelApp, events: Vec<egui::Event>| {
         let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW)), events, ..Default::default() };
-        let out = ctx.run_ui(raw, |ui| {
+        let mut out = ctx.run_ui(raw, |ui| {
             solidcraft_ui_registry::clear_handles();
             by_segment(app, ui, false);
             filter_button(app, ui);
             by_segment(app, ui, true);
         });
-        drop(out);
+        out.textures_delta.clear();
     };
     let press = |app: &mut ModelApp, name: &str| {
         controls(app, vec![]);
@@ -200,9 +200,10 @@ fn the_selector_and_the_select_bar_stay_in_sync() {
     let texts: Vec<String> = run(&mut app, &ctx, vec![]).into_iter().map(|t| t.0).collect();
     assert!(texts.iter().any(|t| t == "Through"), "the form's chip: {texts:?}");
     let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW)), ..Default::default() };
-    let out = ctx.run_ui(raw, |ui| {
+    let mut out = ctx.run_ui(raw, |ui| {
         filter_button(&mut app, ui);
     });
+    out.textures_delta.clear();
     let button: Vec<String> = out
         .shapes
         .iter()
