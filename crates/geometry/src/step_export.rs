@@ -94,7 +94,11 @@ fn label_entities(text: &str, mut labels: BTreeMap<u64, &str>) -> solidcraft_ker
         {
             let rest =
                 tail.strip_prefix("ADVANCED_FACE('',").ok_or_else(|| KernelError::Failed(format!("STEP entity #{id} is not a writable face")))?;
-            let literal = literals.entry(name).or_insert_with(|| step_string(name));
+            // No kernel writes STEP strings in this build (SolidCraft's stub): the face keeps its line.
+            let Some(literal) = literals.entry(name).or_insert_with(|| step_string(name)).as_deref() else {
+                named.push_str(line);
+                continue;
+            };
             output_size = output_size.saturating_add(literal.len().saturating_sub(2));
             if output_size > solidcraft_io::MAX_STEP_BYTES {
                 return Err(too_large());

@@ -20,6 +20,7 @@ pub const CYCLIC_SYMMETRY_CREATE: CommandSpec = CommandSpec {
     params: r#"{"name": "Cyc", "origin": [0, 0, 0] (a point on the axis, in the display length), "direction": [0, 0, 1] (the axis), "sectors": 12 (2 to 1000), "low": "cut_a" (the set of nodes the rotation starts from), "high": "cut_b" (the set it maps onto after 2π/sectors), "tolerance"?: 1e-6 (how far a partner may lie; default: 1e-6 of the cuts' size)} — a rotationally periodic part as one sector. The two cuts are paired by rotation and every node must have a partner; the reply counts the pairs. A model that holds a cyclic symmetry is refused by the check until the solvers tie the cuts."#,
     form: Some(super::forms::CYCLIC_SYMMETRY_CREATE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Mesh],
     run: create,
 };
@@ -30,6 +31,7 @@ pub const CYCLIC_SYMMETRY_DELETE: CommandSpec = CommandSpec {
     params: r#"{"name": "Cyc"} — removes a cyclic symmetry definition. The sets it names are kept."#,
     form: Some(super::forms::CYCLIC_SYMMETRY_DELETE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[],
     run: delete,
 };

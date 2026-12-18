@@ -80,6 +80,7 @@ fn extrude(sketch: u64, distance: &str, operation: Operation) -> FeatureKind {
         },
         operation,
         targets: vec![],
+        target_features: vec![],
         thin: None,
     }
 }

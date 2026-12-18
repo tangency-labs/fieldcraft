@@ -217,6 +217,7 @@ pub const MATERIAL_STRENGTH: CommandSpec = CommandSpec {
     params: r#"{"name": "Steel", "yield": 235, "ultimate"?: 360} - explicit yield and optional ultimate tensile strengths in display stress units; does not change plasticity"#,
     form: Some(super::forms::MATERIAL_STRENGTH),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Material],
     run: |s: &mut Session, p: &Value| {
         change_material(s, p, |m, p| {

@@ -68,6 +68,7 @@ pub const MEMBER_CREATE: CommandSpec = CommandSpec {
     params: r#"{"start": 1, "end": 2, "divisions": 4, "kind": "beam2" | "rod2"} - meshes a straight member between existing nodes with evenly spaced internal nodes and new element labels; shares the existing ends, one undo step"#,
     form: Some(super::forms::MEMBER_CREATE),
     kind: CommandKind::Model,
+    effect: crate::Effect::Works,
     requires: &[Requirement::Nodes],
     run: member_create,
 };
