@@ -406,6 +406,61 @@ fn a_split_whose_projected_midpoint_would_fold_keeps_it_on_the_chord() {
     assert!(w.check_facing().is_ok());
 }
 
+/// The smallest corner of a triangle, in degrees.
+fn least_angle(p: [P; 3]) -> f64 {
+    (0..3).map(|k| crate::vec3::angle_deg(sub(p[(k + 1) % 3], p[k]), sub(p[(k + 2) % 3], p[k]))).fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn a_triangle_on_a_long_held_edge_is_not_pressed_flat_onto_it() {
+    // A held edge a–b twelve times the target length under an apex x (#1509): the edge is never
+    // split, and each split of x–a or x–b once halved the height of the triangle left on it, until
+    // its apex lay on the edge. Low (corners of 9.5°), no split may make that triangle worse; high,
+    // the remesh refines it, and no triangle on the held edge falls under the 20° rule.
+    let (a, b) = ([0.0, 0.0, 0.0], [12.0, 0.0, 0.0]);
+    for x in [[6.0, 1.0, 0.0], [6.0, 8.0, 0.0]] {
+        let target = Tessellation::of_faces(vec![a, b, x], vec![[0, 1, 2]], vec![0], vec![None]);
+        let mut w = work(vec![a, b, x], vec![[0, 1, 2]], &target, 1.0);
+        w.place[2] = Place::Face(0);
+        w.held.insert((0, 1), None);
+        let floor = least_angle([a, b, x]).min(POOR_ANGLE);
+        w.split().unwrap();
+        assert!(w.check_facing().is_ok());
+        let on_held: Vec<[u32; 3]> = w.tris.iter().copied().filter(|t| t.contains(&0) && t.contains(&1)).collect();
+        assert_eq!(on_held.len(), 1);
+        let least = least_angle(on_held[0].map(|v| w.points[v as usize]));
+        assert!(least >= floor * (1.0 - 1e-9), "{x:?}: the triangle on the held edge has a corner of {least}°, under {floor}°");
+    }
+}
+
+#[test]
+fn splits_left_undone_do_not_count_against_the_element_limit() {
+    // A flat triangle on a held edge: neither other edge may be split, so the remesh adds nothing
+    // and a limit of one element is not reached.
+    let (a, b, x) = ([0.0, 0.0, 0.0], [12.0, 0.0, 0.0], [6.0, 0.01, 0.0]);
+    let target = Tessellation::of_faces(vec![a, b, x], vec![[0, 1, 2]], vec![0], vec![None]);
+    let mut w = work(vec![a, b, x], vec![[0, 1, 2]], &target, 1.0);
+    w.place[2] = Place::Face(0);
+    w.held.insert((0, 1), None);
+    w.max_elements = 1;
+    w.split().unwrap();
+    assert_eq!(w.tris.len(), 1);
+}
+
+#[test]
+fn a_held_edge_as_long_as_the_split_one_does_not_keep_it_whole() {
+    // a–b and the held edge a–c are both 65 long: a–b is a longest edge of its triangle, so
+    // splitting it is longest-edge bisection, which the squash rule leaves alone.
+    let (a, b, c) = ([0.0, 0.0, 0.0], [65.0, 0.0, 0.0], [63.0, 16.0, 0.0]);
+    let target = Tessellation::of_faces(vec![a, b, c], vec![[0, 1, 2]], vec![0], vec![None]);
+    let mut w = work(vec![a, b, c], vec![[0, 1, 2]], &target, 40.0);
+    w.place[2] = Place::Face(0);
+    w.held.insert((0, 2), None);
+    w.split().unwrap();
+    assert!(w.points.contains(&[32.5, 0.0, 0.0]), "{:?}", w.points);
+    assert!(w.check_facing().is_ok());
+}
+
 #[test]
 fn imprinting_many_vertices_into_one_coarse_triangle_walks_a_few_triangles_each() {
     // 2001 foot vertices inside one floor triangle: each is found by a short walk from the last,

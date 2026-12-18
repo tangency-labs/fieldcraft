@@ -62,10 +62,12 @@
 //!
 //! **Checks.** A collapse, flip, move or split that turns a triangle's normal by more than
 //! [`FOLD_ANGLE`] against the triangle before it, turns it over or leaves it without area is not
-//! made (a split whose midpoint would do so keeps the midpoint on the chord). Facing and area are
-//! decided exactly (Shewchuk's predicates). The finished mesh is checked once more: a triangle
-//! turned over against its face, or without area seen from it, fails the mesh rather than
-//! reaching the model (docs/architecture.md, Quality). Every loop is bounded: passes, sub-passes,
+//! made (a split whose midpoint would do so keeps the midpoint on the chord). Nor is a split
+//! that leaves a triangle whose longest edge is not split (a held edge) a half with a corner under
+//! [`POOR_ANGLE`] smaller than its own, which would press it flat onto that edge. Facing and
+//! area are decided exactly (Shewchuk's predicates). The finished mesh is checked once more: a
+//! triangle turned over against its face, or without area seen from it, fails the mesh rather
+//! than reaching the model (docs/architecture.md, Quality). Every loop is bounded: passes, sub-passes,
 //! and the element count ([`ShellOptions::max_elements`]); the report says which stopped early.
 
 pub mod blocks;
@@ -81,6 +83,8 @@ mod tests;
 
 pub use imprint::Imprinted;
 pub use measure::{PERCENTILES, ShellQuality, Spread, shell_quality};
+
+use std::collections::BTreeSet;
 
 use crate::predicates::Sign;
 use crate::size::SizeField;
@@ -112,6 +116,10 @@ pub(crate) const COLLAPSE_BELOW: f64 = 0.8;
 /// The multiple of its target length above which the remesher splits an edge (Botsch and
 /// Kobbelt's 4/3).
 const SPLIT_ABOVE: f64 = 4.0 / 3.0;
+/// The relative margin under which a split's half counts as no worse than its parent
+/// ([`Work::split_squashes`]): a half that keeps a parent's corner measures it again from a
+/// vector of the same direction, which rounding may shift by a few ulps.
+const SQUASH_TOLERANCE: f64 = 1e-9; // unit-factors: a relative rounding margin, not a conversion
 /// Sub-passes of the closing Delaunay flips.
 const DELAUNAY_SUBPASSES: usize = 16;
 /// The largest turn (degrees) of a triangle's normal, against the triangle it replaces, that an
@@ -1004,14 +1012,18 @@ impl Work<'_> {
         f(0) != f(1)
     }
 
-    /// Split every edge longer than 4/3 of its target length.
+    /// Split every edge longer than 4/3 of its target length, but none that would squash a
+    /// triangle against an edge that is not split ([`Self::split_squashes`]).
     fn split(&mut self) -> Result<()> {
         self.report.stopped.split = false;
+        // Edges left whole, to keep a triangle from being squashed or because no midpoint splits
+        // them cleanly: as held as a held edge for the rest of this split.
+        let mut kept: BTreeSet<(u32, u32)> = BTreeSet::new();
         for _ in 0..MAX_SUBPASSES {
             let edges = edge_list(&self.tris);
             let mut candidates: Vec<(f64, u32, u32, std::ops::Range<usize>)> = edge_groups(&edges)
                 .into_iter()
-                .filter(|(a, b, _)| !self.held.contains_key(&(*a, *b)))
+                .filter(|(a, b, _)| !self.held.contains_key(&(*a, *b)) && !kept.contains(&(*a, *b)))
                 .filter_map(|(a, b, r)| {
                     let l = dist(self.pt(a), self.pt(b));
                     let long = SPLIT_ABOVE * self.edge_length(a, b);
@@ -1022,15 +1034,56 @@ impl Work<'_> {
                 return Ok(());
             }
             candidates.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
-            self.split_apart(&edges, candidates.into_iter().map(|(_, a, b, r)| (a, b, r)))?;
+            let whole = self.split_apart(&edges, candidates.into_iter().map(|(_, a, b, r)| (a, b, r)), Some(&kept))?;
+            kept.extend(whole);
         }
         self.report.stopped.split = true;
         Ok(())
     }
 
+    /// Whether splitting edge `a`–`b` (its triangles `tris`) at `m` would squash one of its
+    /// triangles: that triangle's longest edge, strictly longer than `a`–`b`, is one the remesh
+    /// does not split (held, or in `kept`), and the half that keeps it has a corner under
+    /// [`POOR_ANGLE`] and smaller than the triangle's smallest. Such a triangle is refined only
+    /// through its other two edges, and each split of those halves its height over the longest;
+    /// the sub-passes then press it flat onto that edge, its apex at a third of it to rounding
+    /// (#1501, #1509). Where the longest edge is split instead, its halves keep at least half the
+    /// triangle's smallest angle (Rosenberg and Stenger, *A lower bound on the angles of triangles
+    /// constructed by bisecting the longest side*, Math. Comp. 29(130):390–395, 1975), and the
+    /// rule does not apply.
+    fn split_squashes(&self, a: u32, b: u32, tris: &[u32], kept: &BTreeSet<(u32, u32)>, m: P) -> bool {
+        let (pa, pb) = (self.pt(a), self.pt(b));
+        let l = dist(pa, pb);
+        let least =
+            |p: [P; 3]| (0..3).map(|k| crate::vec3::angle_deg(sub(p[(k + 1) % 3], p[k]), sub(p[(k + 2) % 3], p[k]))).fold(f64::INFINITY, f64::min);
+        tris.iter().any(|&t| {
+            let Some(tri) = self.tris.get(t as usize) else { return false };
+            let Some(&x) = tri.iter().find(|&&v| v != a && v != b) else { return false };
+            let px = self.pt(x);
+            let parent = least([pa, pb, px]);
+            [(a, pa, pb), (b, pb, pa)].into_iter().any(|(end, pe, po)| {
+                let key = (end.min(x), end.max(x));
+                let side = dist(pe, px);
+                let longest = side > l && side >= dist(po, px);
+                let unsplit = self.held.contains_key(&key) || kept.contains(&key);
+                longest && unsplit && {
+                    let half = least([pe, m, px]);
+                    half < POOR_ANGLE && half < parent * (1.0 - SQUASH_TOLERANCE)
+                }
+            })
+        })
+    }
+
     /// Split at its midpoint each edge of `picked` (in order; `edges` is the [`edge_list`] the
-    /// ranges index) that shares no triangle with an edge split before it.
-    fn split_apart(&mut self, edges: &[(u32, u32, u32)], picked: impl Iterator<Item = (u32, u32, std::ops::Range<usize>)>) -> Result<()> {
+    /// ranges index) that shares no triangle with an edge split before it. With `kept` (the
+    /// remesh's split), a split that would squash a triangle ([`Self::split_squashes`]) is not
+    /// made, nor one beside an edge left whole in this call; returns the edges left whole.
+    fn split_apart(
+        &mut self,
+        edges: &[(u32, u32, u32)],
+        picked: impl Iterator<Item = (u32, u32, std::ops::Range<usize>)>,
+        kept: Option<&BTreeSet<(u32, u32)>>,
+    ) -> Result<Vec<(u32, u32)>> {
         let mut busy = vec![false; self.tris.len()];
         let mut chosen = Vec::new();
         for (a, b, r) in picked {
@@ -1049,14 +1102,10 @@ impl Work<'_> {
             }
             chosen.push((a, b, group.iter().map(|e| e.2).collect::<Vec<_>>(), self.is_curve_edge(group)));
         }
-        let added: usize = chosen.iter().map(|c| c.2.len()).sum();
-        if self.tris.len() + added > self.max_elements {
-            return Err(Error::Limit(format!("refining reached the {} elements allowed: mesh coarser or allow more", self.max_elements)));
-        }
         // Each midpoint's place and position (in parallel: the projection is the cost).
         let this = &*self;
         let mids = fieldcraft_parallel::map_grained(chosen.len(), GRAIN, |i| {
-            let Some((a, b, tris, curve_edge)) = chosen.get(i) else { return (Place::Corner, [0.0; 3]) };
+            let (a, b, tris, curve_edge) = chosen.get(i)?;
             let place = if *curve_edge {
                 // A curve edge on no known curve: its midpoint stays on the chord.
                 this.edge_curve(*a, *b).map_or(Place::Corner, Place::Curve)
@@ -1067,11 +1116,32 @@ impl Work<'_> {
             let m = this.on_geometry(place, chord);
             // The halves of every triangle on the edge must keep facing its way with area;
             // where the projected midpoint would fold one (on a hole's rim it may pass the
-            // opposite vertex), it stays on the chord, which halves them exactly.
-            let keeps = tris.iter().all(|&t| this.tris.get(t as usize).is_none_or(|tri| this.splits_cleanly(tri, *a, *b, m)));
-            (place, if keeps { m } else { chord })
+            // opposite vertex), it stays on the chord, which halves them in exact arithmetic.
+            // Where rounding leaves a chord half flat too, the edge stays whole (#1501).
+            let clean = |p: P| tris.iter().all(|&t| this.tris.get(t as usize).is_none_or(|tri| this.splits_cleanly(tri, *a, *b, p)));
+            let p = if clean(m) { m } else { clean(chord).then_some(chord)? };
+            match kept {
+                Some(kept) if this.split_squashes(*a, *b, tris, kept, p) => None,
+                _ => Some((place, p)),
+            }
         });
-        for ((a, b, tris, _), (place, m)) in chosen.into_iter().zip(mids) {
+        // The edges left whole, and the triangles beside them: a split there was judged against
+        // the edges kept before this call, so it waits for the next.
+        let mut whole: Vec<(u32, u32)> = chosen.iter().zip(&mids).filter(|(_, s)| s.is_none()).map(|(c, _)| (c.0.min(c.1), c.0.max(c.1))).collect();
+        whole.sort_unstable();
+        let beside: BTreeSet<u32> =
+            edges.iter().filter(|e| kept.is_some() && whole.binary_search(&(e.0.min(e.1), e.0.max(e.1))).is_ok()).map(|e| e.2).collect();
+        // The element limit counts the splits that are made.
+        let added: usize =
+            chosen.iter().zip(&mids).filter(|(c, m)| m.is_some() && !c.2.iter().any(|t| beside.contains(t))).map(|(c, _)| c.2.len()).sum();
+        if self.tris.len() + added > self.max_elements {
+            return Err(Error::Limit(format!("refining reached the {} elements allowed: mesh coarser or allow more", self.max_elements)));
+        }
+        for ((a, b, tris, _), split) in chosen.into_iter().zip(mids) {
+            let Some((place, m)) = split else { continue };
+            if tris.iter().any(|t| beside.contains(t)) {
+                continue;
+            }
             let mv = index(self.points.len())?;
             self.points.push(m);
             self.place.push(place);
@@ -1093,7 +1163,7 @@ impl Work<'_> {
             }
             self.report.splits += 1;
         }
-        Ok(())
+        Ok(whole)
     }
 
     /// Whether splitting the edge `a`–`b` of `tri` at `m` leaves two triangles that face as
