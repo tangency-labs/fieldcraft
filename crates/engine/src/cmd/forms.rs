@@ -2729,7 +2729,7 @@ const LINE_SIZING: &str = "Size by";
 const LINE_EDGE: Field = text("", "Edge").help("An edge of the body, by its persistent name (geometry.bodies).").req();
 const LINE_CURVE: Field = text("", "Curve").help("A drawn curve of the sketch, by its id (l3, a1, or a 3D curve's id).").req();
 pub const LINE_GENERATE: &[Field] = &[
-    text("sketch", "Sketch")
+    reference("sketch", "Sketch", C::Sketch)
         .help("The sketch whose curves become members: its name, or F<id> as the feature graph names it.")
         .hint("or a body's edges"),
     list("curves", "Curves", &LINE_CURVE, super::line_mesh::MAX_LINE_CURVES)

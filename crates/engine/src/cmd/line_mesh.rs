@@ -517,6 +517,19 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     for c in &curves {
         old_tags.extend(s.model.classification().tags_selected_by(&edge(&c.id)?));
     }
+    // A whole sketch meshed again also drops the members of curves it no longer has (deleted
+    // since), so no set finds them; a run that lists its curves replaces those alone.
+    if source.sketch.is_some() && p.get("curves").is_none_or(Value::is_null) {
+        let live: BTreeSet<&str> = source.all.iter().map(|c| c.id.as_str()).collect();
+        for l in s.model.body_elements(&body) {
+            if let Some(r) = s.model.classification().elements().get(&l).and_then(|t| t.region)
+                && !old_tags.contains(&r)
+                && s.model.classification().entity(r).is_some_and(|g| matches!(&g.entity, Entity::Edge(id) if !live.contains(id.as_str())))
+            {
+                old_tags.push(r);
+            }
+        }
+    }
     let old: Vec<u32> =
         s.model.classification().elements().iter().filter(|(_, t)| t.region.is_some_and(|r| old_tags.contains(&r))).map(|(l, _)| *l).collect();
     let mut freed: Vec<u32> = Vec::new();
@@ -926,8 +939,9 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
         // node to itself or fold back onto one chord. The piece not on the body's mesh with the
         // longest elements takes each one more.
         if c.closed {
-            let mut sum: usize = out.iter().map(|x| x.4).sum();
-            while sum < CLOSED_MIN {
+            // Summed wide: many pieces of many divisions pass a 32-bit `usize`.
+            let mut sum: u64 = out.iter().map(|x| x.4 as u64).fold(0, u64::saturating_add);
+            while sum < CLOSED_MIN as u64 {
                 let free = out.iter_mut().zip(&fixed).filter(|(_, f)| !**f).map(|(x, _)| x);
                 let Some(piece) = free.max_by(|a, b| ((a.1 - a.0) / a.4 as f64).total_cmp(&((b.1 - b.0) / b.4 as f64))) else { break };
                 piece.4 += 1;
@@ -1465,6 +1479,28 @@ mod tests {
         mesh(&mut s, json!({"sketch": "Frame", "size": 1000}));
         assert!(!s.model.nodes().contains_key(&2));
         assert!(s.model.nodes().contains_key(&1) && s.model.nodes().contains_key(&3));
+    }
+
+    /// Members of a curve the sketch no longer has go when the whole sketch is meshed again; a
+    /// run that lists its curves leaves them.
+    #[test]
+    fn a_whole_sketch_meshed_again_drops_deleted_curves_members() {
+        let (_dir, mut s) = portal();
+        mesh(&mut s, json!({"sketch": "Frame", "size": 1000}));
+        // A member of a curve `l9` deleted from the sketch since.
+        let top = *s.model.nodes().keys().next_back().unwrap();
+        s.model.set_node(top + 1, [9.0, 0.0, 0.0]).unwrap();
+        s.model.set_node(top + 2, [9.0, 0.0, 1.0]).unwrap();
+        let stale = *s.model.elements().keys().next_back().unwrap() + 1;
+        s.model.set_element(stale, fieldcraft_model::ElementKind::Beam2, vec![top + 1, top + 2]).unwrap();
+        let tag =
+            s.model.geometry_tag(&fieldcraft_model::GeometryRef::new("Frame".into(), fieldcraft_model::Entity::Edge("l9".into())).unwrap()).unwrap();
+        s.model.tag_element(stale, tag).unwrap();
+        mesh(&mut s, json!({"sketch": "Frame", "curves": ["l1"], "size": 1000}));
+        assert!(s.model.element(stale).is_some());
+        mesh(&mut s, json!({"sketch": "Frame", "size": 1000}));
+        assert!(s.model.element(stale).is_none());
+        assert!(s.model.node(top + 1).is_none());
     }
 
     #[test]
