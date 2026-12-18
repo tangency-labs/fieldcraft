@@ -510,6 +510,58 @@ impl Shell {
         Ok(rotate_matrix(&k, &self.axes))
     }
 
+    /// The initial-stress (geometric) stiffness in global axes, 6n × 6n, for the membrane
+    /// forces of a preload given per node as [`ShellStress::forces`] reports them (N_x, N_y,
+    /// N_xy first, in the element's axes):
+    /// K_σ = ∫ Σ_c (∇u_c)ᵀ [[N_x, N_xy], [N_xy, N_y]] ∇u_c dA over the translations c = u, v, w
+    /// of the reference surface, interpolated by the corner functions as the element's own
+    /// displacements are (R. D. Cook, D. S. Malkus, M. E. Plesha, R. J. Witt, *Concepts and
+    /// Applications of Finite Element Analysis*, 4th ed., Wiley 2002, ch. 18, stress stiffness
+    /// of plates and shells; K.-J. Bathe, *Finite Element Procedures*, 2nd ed., 2014, §6.8.2
+    /// for its use in linear buckling). It is the solids' ∫ (∇Nₐ · σ ∇N_b) I dV
+    /// integrated through a thin section under a plane membrane stress; the bending moments'
+    /// share, of order t² against the membrane's, and the drilling rotation have none. The
+    /// forces are interpolated to the integration points by the corner functions, which gives
+    /// back the integration-point values a quadrilateral's bilinear extrapolation started from.
+    pub fn geometric_stiffness(&self, forces: &[[f64; 8]]) -> Result<Matrix> {
+        if forces.len() != self.nodes {
+            return Err(Error::Invalid(format!("{} section forces for a shell element with {} nodes", forces.len(), self.nodes)));
+        }
+        if forces.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(Error::Invalid("section forces must be finite".into()));
+        }
+        let n = self.size();
+        let mut k = Matrix::zeros(n);
+        for p in self.rule().points() {
+            let m = self.map(p.xi[0], p.xi[1])?;
+            let w = m.det * p.weight;
+            let at = |c: usize| -> f64 { m.n.iter().zip(forces).map(|(ni, f)| ni * f[c]).sum() };
+            let membrane = [[at(0), at(2)], [at(2), at(1)]];
+            for c in 0..3 {
+                // ∂u_c/∂x and ∂u_c/∂y, through the rigid links from the nodes to the mean plane.
+                let mut g = [[0.0; MAX_DOFS]; 2];
+                for (a, row) in g.iter_mut().enumerate() {
+                    for i in 0..self.nodes {
+                        row[6 * i + c] = m.dx[i][a];
+                    }
+                    for (i, h) in self.offsets.iter().enumerate().take(self.nodes) {
+                        row[6 * i + 4] -= h * row[6 * i];
+                        row[6 * i + 3] += h * row[6 * i + 1];
+                    }
+                }
+                for i in 0..n {
+                    for j in 0..n {
+                        let v: f64 = (0..2).flat_map(|a| (0..2).map(move |b| (a, b))).map(|(a, b)| g[a][i] * membrane[a][b] * g[b][j]).sum();
+                        if v != 0.0 {
+                            k.add(i, j, w * v);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(rotate_matrix(&k, &self.axes))
+    }
+
     /// The consistent mass matrix in global axes, 6n × 6n.
     pub fn mass(&self, density: f64) -> Result<Matrix> {
         Ok(rotate_matrix(&self.local_mass(density)?, &self.axes))
@@ -1324,6 +1376,45 @@ mod tests {
         assert!(Shell::new(ElementKind::Tri3, &line, section).is_err());
         assert!(Shell::new(ElementKind::Quad8, &flat, section).is_err());
         assert!(ShellSection::new(1.0, 0.0, &Elastic::EngineeringConstants { young: [1.0; 3], poisson: [0.0; 3], shear: [1.0; 3] }).is_err());
+    }
+
+    #[test]
+    fn geometric_stiffness_is_the_membrane_force_on_the_slopes() {
+        // A skew quadrilateral and a triangle in a tilted plane under uniform membrane forces:
+        // a deflection w = a x + b y (x, y in the element's axes) does work
+        // A (N_x a² + 2 N_xy a b + N_y b²), and a rigid translation does none.
+        let section = ShellSection::new(0.5, 0.25, &STEEL).unwrap();
+        let tilt = |x: f64, y: f64| [x, 0.6 * y, 0.8 * y + 1.0];
+        let quad = [tilt(0.0, 0.0), tilt(2.0, 0.2), tilt(2.3, 1.7), tilt(-0.2, 1.4)];
+        let tri = [tilt(0.0, 0.0), tilt(2.0, 0.2), tilt(0.4, 1.5)];
+        let (nx, ny, nxy) = (-3.0, 1.5, 0.7);
+        for (kind, xyz) in [(ElementKind::Quad4, &quad[..]), (ElementKind::Tri3, &tri[..])] {
+            let shell = Shell::new(kind, xyz, section).unwrap();
+            let forces = vec![[nx, ny, nxy, 0.4, -0.2, 0.1, 0.3, 0.3]; xyz.len()];
+            let k = shell.geometric_stiffness(&forces).unwrap();
+            for i in 0..k.n {
+                for j in 0..k.n {
+                    assert!((k.get(i, j) - k.get(j, i)).abs() < 1e-12);
+                }
+            }
+            let [e1, e2, e3] = shell.axes();
+            let (a, b) = (0.3, -0.8);
+            let u: Vec<f64> = xyz
+                .iter()
+                .flat_map(|x| {
+                    let w = a * dot(*x, e1) + b * dot(*x, e2);
+                    [e3[0] * w, e3[1] * w, e3[2] * w, 0.0, 0.0, 0.0]
+                })
+                .collect();
+            let work: f64 = u.iter().zip(k.mul_vec(&u)).map(|(x, y)| x * y).sum();
+            let expected = shell.area() * (nx * a * a + 2.0 * nxy * a * b + ny * b * b);
+            assert!((work - expected).abs() < 1e-12 * expected.abs(), "{kind:?} {work} {expected}");
+            for m in 0..3 {
+                assert!(k.mul_vec(&rigid(xyz, m)).iter().all(|v| v.abs() < 1e-12), "{kind:?} translation {m}");
+            }
+            assert!(shell.geometric_stiffness(&forces[1..]).is_err());
+            assert!(shell.geometric_stiffness(&vec![[f64::NAN; 8]; xyz.len()]).is_err());
+        }
     }
 
     /// One element of the MacNeal–Harder twisted beam at 12 × 2: its nodes are 3.1 % of its size off the mean plane.
