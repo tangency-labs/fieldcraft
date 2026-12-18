@@ -35,6 +35,7 @@ fn static_result(step: &str) -> Solved {
         temperature: None,
         nonlinear: None,
         contacts: Vec::new(),
+        plastic_strain: Vec::new(),
     }))
 }
 

@@ -626,6 +626,7 @@ fn results_round_trip_and_hostile_results_are_refused() {
         temperature: None,
         nonlinear: None,
         contacts: Vec::new(),
+        plastic_strain: Vec::new(),
     };
     let static_step = fieldcraft_solver::StepResult::Static(static_result.clone());
     assert_encode_refused("Static", SolvedRef::Implicit(&static_step), "the displacement has 0 values for 1");
@@ -683,6 +684,8 @@ fn results_round_trip_and_hostile_results_are_refused() {
         reference_points: Vec::new(),
         stress: Vec::new(),
         contacts: Vec::new(),
+        plastic_strain: Vec::new(),
+        element_plastic_strain: Vec::new(),
     });
     let bad_step = fieldcraft_solver::StepResult::Static(bad_frame_rp);
     assert_encode_refused("Static", SolvedRef::Implicit(&bad_step), "a frame's reference points has 0 values for 1");

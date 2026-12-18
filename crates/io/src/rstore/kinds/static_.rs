@@ -109,6 +109,9 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
     if let Some(temperature) = r.temperature.as_ref().filter(|t| !t.is_empty()) {
         w.field_f64(store, "temperature", "nodes", 1, Some("temperature"), temperature, enc)?;
     }
+    if !r.plastic_strain.is_empty() {
+        w.field_f64(store, "plastic_strain", "nodes", 1, Some("dimensionless"), &r.plastic_strain, enc)?;
+    }
     if !r.elements.is_empty() {
         write_elements(store, w, &r.elements)?;
     }
@@ -173,6 +176,8 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<StaticResult
     } else {
         None
     };
+    let plastic_strain = r.field_f64("plastic_strain", "nodes", 1)?;
+    check_count("the plastic strain", plastic_strain.len(), n, true)?;
     let elements = read_elements(r)?;
     let shells = read_shells(r)?;
     let beams = read_beams(r)?;
@@ -180,7 +185,8 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<StaticResult
     let names = head.contact_status_names;
     let contact_list: Vec<ContactResult> = contacts::read(r, "contacts", &names)?.into_iter().map(|(_, c)| c).collect();
     let shape = Shape { nodes: n, dofs: head.stats.dofs, elements: elements.len(), contacts: contact_list.len() };
-    let nonlinear = if head.nonlinear { Some(read_history(r, head.history, shape, &contact_list, &names)?) } else { None };
+    let points: Vec<usize> = elements.iter().map(|e| e.plastic_strain.len()).collect();
+    let nonlinear = if head.nonlinear { Some(read_history(r, head.history, shape, &points, &contact_list, &names)?) } else { None };
     Ok(StaticResult {
         step: head.step,
         nodes,
@@ -202,6 +208,7 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<StaticResult
         temperature,
         nonlinear,
         contacts: contact_list,
+        plastic_strain,
     })
 }
 
@@ -615,32 +622,50 @@ fn write_frames<S: WriteStore + ?Sized>(
         return Ok(0);
     }
     let stress = frames.iter().any(|f| !f.stress.is_empty());
+    let plastic = frames.iter().any(Frame::has_plastic_strain);
     let count = u64::try_from(frames.len()).map_err(|_| Error::Limit("the frames".into()))?;
     let mut set = w.frames(store, "frames", "load_factor", count)?;
     set.declare(store, "displacement", DataType::F64, "nodes", 3, Some("length"), enc)?;
     if stress {
         set.declare(store, "stress", DataType::F64, "nodes", 6, Some("pressure"), enc)?;
     }
+    if plastic {
+        set.declare(store, "plastic_strain", DataType::F64, "nodes", 1, Some("dimensionless"), enc)?;
+    }
     let blank =
         if stress { vec![f64::NAN; n.checked_mul(6).ok_or_else(|| Error::Limit("a frame's stress is too large".into()))?] } else { Vec::new() };
+    let blank_plastic = if plastic { vec![f64::NAN; n] } else { Vec::new() };
     for f in frames {
         let displacement = flat(&f.displacement);
-        if stress {
-            let owned;
-            let stress_values: &[f64] = if f.stress.is_empty() {
-                &blank
-            } else {
-                owned = flat(&f.stress);
-                &owned
-            };
-            set.push(store, f.load_factor, &[FrameData::F64(&displacement), FrameData::F64(stress_values)])?;
+        let owned;
+        let stress_values: &[f64] = if f.stress.is_empty() {
+            &blank
         } else {
-            set.push(store, f.load_factor, &[FrameData::F64(&displacement)])?;
+            owned = flat(&f.stress);
+            &owned
+        };
+        let plastic_values: &[f64] = if f.plastic_strain.is_empty() { &blank_plastic } else { &f.plastic_strain };
+        let mut data = vec![FrameData::F64(&displacement)];
+        if stress {
+            data.push(FrameData::F64(stress_values));
         }
+        if plastic {
+            data.push(FrameData::F64(plastic_values));
+        }
+        set.push(store, f.load_factor, &data)?;
     }
 
     let present: Vec<bool> = frames.iter().map(|f| !f.stress.is_empty()).collect();
     w.column_bool(store, "frames", "stress_present", &present)?;
+    if plastic {
+        let present: Vec<bool> = frames.iter().map(Frame::has_plastic_strain).collect();
+        w.column_bool(store, "frames", "plastic_strain_present", &present)?;
+        // Each frame's values at the integration points, element after element, as one row: the
+        // elements' point counts are those of the result's elements.
+        let at = ragged_offsets(frames.iter().map(|f| f.element_plastic_strain.iter().map(Vec::len).sum()))?;
+        let values: Vec<f64> = frames.iter().flat_map(|f| f.element_plastic_strain.iter().flatten().copied()).collect();
+        w.ragged_f64(store, "tables/frames/element_plastic_strain", 1, &at, &values)?;
+    }
     let reaction_at = ragged_offsets(frames.iter().map(|f| f.reaction.len()))?;
     let rows = frames.iter().flat_map(|f| f.reaction.iter()).map(|(i, _)| u32_of("a reaction row", *i)).collect::<Result<Vec<u32>>>()?;
     w.ragged_u32(store, "tables/frames/reaction_rows", &reaction_at, &rows)?;
@@ -662,8 +687,14 @@ fn write_frames<S: WriteStore + ?Sized>(
     set.finish(store)
 }
 
-/// Reads the committed frames back, checked against `n` nodes and the `frames` table's rows.
-fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, n: usize, frame_contacts: Vec<(Option<u32>, ContactResult)>) -> Result<Vec<Frame>> {
+/// Reads the committed frames back, checked against `n` nodes and the `frames` table's rows;
+/// `points` is the number of plastic integration points of each element of the result.
+fn read_frames<S: ReadStore + ?Sized>(
+    r: &StepReader<'_, S>,
+    n: usize,
+    points: &[usize],
+    frame_contacts: Vec<(Option<u32>, ContactResult)>,
+) -> Result<Vec<Frame>> {
     let committed = r.frames("frames");
     if committed == 0 {
         return Ok(Vec::new());
@@ -679,6 +710,11 @@ fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, n: usize, frame_con
     check_count("the frame axis", axis.len(), count, false)?;
     let present = r.column_bool("frames", "stress_present")?;
     check_count("the frame stress flags", present.len(), count, false)?;
+    // Written only when a frame kept the plastic strain.
+    let plastic_present = r.column_bool("frames", "plastic_strain_present")?;
+    check_count("the frame plastic strain flags", plastic_present.len(), count, true)?;
+    let plastic = plastic_present.contains(&true);
+    let element_plastic = if plastic { scalars(ragged::<_, 1>(r, "tables/frames/element_plastic_strain", count)?) } else { Vec::new() };
     let reaction_rows = ragged_u32(r, "tables/frames/reaction_rows", count)?;
     let reaction_values = ragged::<_, 3>(r, "tables/frames/reaction", count)?;
     let reference = ragged::<_, 12>(r, "tables/frames/reference_points", count)?;
@@ -686,8 +722,11 @@ fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, n: usize, frame_con
     // Each framed field is read once for the whole set, then split by frame.
     let displacement_all = r.frames_f64("frames", "displacement")?;
     let stress_all = if present.contains(&true) { r.frames_f64("frames", "stress")? } else { Vec::new() };
+    let plastic_all = if plastic { r.frames_f64("frames", "plastic_strain")? } else { Vec::new() };
     let mut axis = axis.into_iter();
     let mut present = present.into_iter();
+    let mut plastic_present = plastic_present.into_iter();
+    let mut element_plastic = element_plastic.into_iter();
     let mut reaction_rows = reaction_rows.into_iter();
     let mut reaction_values = reaction_values.into_iter();
     let mut reference = reference.into_iter();
@@ -706,6 +745,18 @@ fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, n: usize, frame_con
         let displacement = records::<3>(frame_of(&displacement_all, i, 3 * n)?)?;
         let has_stress = next_of(&mut present, "frames")?;
         let stress = if has_stress { records::<6>(frame_of(&stress_all, i, 6 * n)?)? } else { Vec::new() };
+        let (plastic_strain, element_plastic_strain) = if plastic {
+            let at_points = next_of(&mut element_plastic, "frames")?;
+            if next_of(&mut plastic_present, "frames")? {
+                (frame_of(&plastic_all, i, n)?.to_vec(), split_points(at_points, points)?)
+            } else if at_points.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                return Err(Error::Invalid(format!("frame {i} has plastic strains at its points but none at its nodes")));
+            }
+        } else {
+            (Vec::new(), Vec::new())
+        };
         out.push(Frame {
             load_factor: next_of(&mut axis, "frames")?,
             displacement,
@@ -713,7 +764,23 @@ fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, n: usize, frame_con
             reference_points: next_of(&mut reference, "frames")?.into_iter().map(point_frame_of).collect(),
             stress,
             contacts: next_of(&mut grouped, "frames")?,
+            plastic_strain,
+            element_plastic_strain,
         });
+    }
+    Ok(out)
+}
+
+/// A frame's plastic strains at the integration points, one row, split into the elements' `points`.
+fn split_points(values: Vec<f64>, points: &[usize]) -> Result<Vec<Vec<f64>>> {
+    let total = points.iter().try_fold(0usize, |a, p| a.checked_add(*p)).ok_or_else(|| Error::Limit("the plastic points".into()))?;
+    check_count("a frame's plastic strains at the points", values.len(), total, false)?;
+    let mut rest = values.as_slice();
+    let mut out = Vec::with_capacity(points.len());
+    for &p in points {
+        let (head, tail) = rest.split_at_checked(p).ok_or_else(|| Error::Invalid("a frame's plastic strains are too few".into()))?;
+        out.push(head.to_vec());
+        rest = tail;
     }
     Ok(out)
 }
@@ -747,6 +814,7 @@ fn read_history<S: ReadStore + ?Sized>(
     r: &StepReader<'_, S>,
     head: HistoryHead,
     shape: Shape,
+    points: &[usize],
     contact_list: &[ContactResult],
     names: &[String],
 ) -> Result<History> {
@@ -760,7 +828,7 @@ fn read_history<S: ReadStore + ?Sized>(
     let increments = read_increments(r)?;
     let critical_points = read_critical_points(r)?;
     let frame_contacts = contacts::read(r, "frame_contacts", names)?;
-    let frames = read_frames(r, shape.nodes, frame_contacts)?;
+    let frames = read_frames(r, shape.nodes, points, frame_contacts)?;
     let end_state = read_end_state(r, end_state_temperatures, follower_mags, shape, contact_list)?;
     Ok(History { increments, frames, iterations, critical_points, end_state })
 }
@@ -874,10 +942,20 @@ pub fn check(s: &StaticResult) -> Result<()> {
     check_count("the stress", s.stress.len(), n, true)?;
     check_count("the von Mises stress", s.von_mises.len(), n, true)?;
     check_count("the temperature", s.temperature.as_ref().map_or(0, Vec::len), n, true)?;
+    check_count("the plastic strain", s.plastic_strain.len(), n, true)?;
     if let Some(h) = &s.nonlinear {
         for f in &h.frames {
             check_count("a frame's displacement", f.displacement.len(), n, false)?;
             check_count("a frame's stress", f.stress.len(), n, true)?;
+            check_count("a frame's plastic strain", f.plastic_strain.len(), n, true)?;
+            // At the points: none, or as many per element as the result's elements have.
+            if f.plastic_strain.is_empty() != f.element_plastic_strain.is_empty()
+                || (!f.element_plastic_strain.is_empty()
+                    && (f.element_plastic_strain.len() != s.elements.len()
+                        || f.element_plastic_strain.iter().zip(&s.elements).any(|(p, e)| p.len() != e.plastic_strain.len())))
+            {
+                return Err(Error::Invalid("a frame's plastic strains at the points do not match the result's elements".into()));
+            }
             check_count("a frame's reference points", f.reference_points.len(), s.reference_points.len(), false)?;
             if !f.reaction.windows(2).all(|w| matches!(w, [a, b] if a.0 < b.0)) || f.reaction.iter().any(|(i, _)| *i >= n) {
                 return Err(Error::Invalid("a frame's reactions are not at ascending nodes of the result".into()));

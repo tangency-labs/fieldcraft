@@ -38,6 +38,9 @@
 //! (`check_ref`, frozen here so a file that opened keeps opening; not
 //! [`crate::rstore::kinds::check_solved`], which adds to them).
 
+use fieldcraft_solver::analysis::{BeamResult, ElementStress, PointResult, ShellResult, StaticResult};
+use fieldcraft_solver::contact::ContactResult;
+use fieldcraft_solver::nonlinear;
 use fieldcraft_solver::{Buckling, BucklingResult, FrequencyResult, Mode, Stats, StepResult};
 
 use super::{MAX_BYTES, MAX_CELLS, MAX_STEPS, PART, Solved, SolvedRef, Stored};
@@ -117,6 +120,125 @@ impl Modal {
     }
 }
 
+/// Kind 0 as the file holds it: [`StaticResult`] and its nonlinear frames before they kept the
+/// equivalent plastic strain (#1305), field for field.
+#[derive(serde::Deserialize)]
+struct Static {
+    step: String,
+    nodes: Vec<u32>,
+    displacement: Vec<[f64; 3]>,
+    rotation: Vec<[f64; 3]>,
+    reaction: Vec<[f64; 3]>,
+    reaction_moment: Vec<[f64; 3]>,
+    stress: Vec<[f64; 6]>,
+    von_mises: Vec<f64>,
+    elements: Vec<ElementStress>,
+    shells: Vec<ShellResult>,
+    beams: Vec<BeamResult>,
+    reference_points: Vec<PointResult>,
+    applied_total: [f64; 3],
+    reaction_total: [f64; 3],
+    stats: Stats,
+    warnings: Vec<String>,
+    temperature: Option<Vec<f64>>,
+    nonlinear: Option<History>,
+    contacts: Vec<ContactResult>,
+}
+
+/// [`nonlinear::History`] as kind 0 holds it.
+#[derive(serde::Deserialize)]
+struct History {
+    increments: Vec<nonlinear::Increment>,
+    frames: Vec<Frame>,
+    iterations: usize,
+    critical_points: Vec<nonlinear::CriticalPoint>,
+    end_state: nonlinear::EndState,
+}
+
+/// [`nonlinear::Frame`] as kind 0 holds it.
+#[derive(serde::Deserialize)]
+struct Frame {
+    load_factor: f64,
+    displacement: Vec<[f64; 3]>,
+    reaction: Vec<(usize, [f64; 3])>,
+    #[serde(default)]
+    reference_points: Vec<nonlinear::PointFrame>,
+    #[serde(default)]
+    stress: Vec<[f64; 6]>,
+    #[serde(default)]
+    contacts: Vec<ContactResult>,
+}
+
+impl Static {
+    /// The static result, without plastic strains at the nodes or in the frames.
+    fn into_result(self) -> StaticResult {
+        let Static {
+            step,
+            nodes,
+            displacement,
+            rotation,
+            reaction,
+            reaction_moment,
+            stress,
+            von_mises,
+            elements,
+            shells,
+            beams,
+            reference_points,
+            applied_total,
+            reaction_total,
+            stats,
+            warnings,
+            temperature,
+            nonlinear,
+            contacts,
+        } = self;
+        let nonlinear = nonlinear.map(|h| nonlinear::History {
+            increments: h.increments,
+            frames: h
+                .frames
+                .into_iter()
+                .map(|f| nonlinear::Frame {
+                    load_factor: f.load_factor,
+                    displacement: f.displacement,
+                    reaction: f.reaction,
+                    reference_points: f.reference_points,
+                    stress: f.stress,
+                    contacts: f.contacts,
+                    plastic_strain: Vec::new(),
+                    element_plastic_strain: Vec::new(),
+                })
+                .collect(),
+            iterations: h.iterations,
+            critical_points: h.critical_points,
+            end_state: h.end_state,
+        });
+        StaticResult {
+            step,
+            nodes,
+            displacement,
+            rotation,
+            reaction,
+            reaction_moment,
+            stress,
+            von_mises,
+            elements,
+            shells,
+            beams,
+            reference_points,
+            applied_total,
+            reaction_total,
+            stats,
+            warnings,
+            table_ranges: Vec::new(),
+            temperature,
+            nonlinear,
+            contacts,
+            plastic_strain: Vec::new(),
+        }
+    }
+}
+
 /// Reads the part's fields in order, each length checked against the bytes left.
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -173,7 +295,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
         let payload = r.take(len, "a result")?;
         let damaged = |e: codec::CodecError| Error::Invalid(format!("{PART}: the result of step `{name}` is damaged: {e}"));
         let result = match kind {
-            0 => Solved::Implicit(StepResult::Static(codec::decode(payload).map_err(damaged)?)),
+            0 => Solved::Implicit(StepResult::Static(codec::decode::<Static>(payload).map_err(damaged)?.into_result())),
             1 => Solved::Implicit(codec::decode::<Modal>(payload).map_err(damaged)?.into_result()),
             2 => Solved::Implicit(StepResult::Heat(codec::decode(payload).map_err(damaged)?)),
             3 => Solved::Explicit(codec::decode(payload).map_err(damaged)?),

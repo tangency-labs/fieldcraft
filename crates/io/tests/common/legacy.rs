@@ -5,6 +5,9 @@ use fieldcraft_io::codec::{self, CodecError};
 use fieldcraft_io::results::legacy::MAGIC;
 use fieldcraft_io::results::{MAX_STEPS, PART, SolvedRef, StoredRef};
 use fieldcraft_io::{Error, Result};
+use fieldcraft_solver::analysis::{BeamResult, ElementStress, PointResult, ShellResult, StaticResult};
+use fieldcraft_solver::contact::ContactResult;
+use fieldcraft_solver::nonlinear;
 use fieldcraft_solver::{Buckling, BucklingResult, FrequencyResult, Mode, Stats, StepResult};
 
 /// The kind code of a result.
@@ -23,10 +26,11 @@ fn kind(solved: SolvedRef<'_>) -> u8 {
     }
 }
 
-/// The payload of a result: the codec encoding of the solver's type, or of [`ModalRef`] for kind 1.
+/// The payload of a result: the codec encoding of the solver's type, or of [`StaticRef`] for kind 0 and of
+/// [`ModalRef`] for kind 1.
 fn payload(solved: SolvedRef<'_>, out: &mut Vec<u8>) -> std::result::Result<(), CodecError> {
     match solved {
-        SolvedRef::Implicit(StepResult::Static(r)) => codec::encode_into(r, out),
+        SolvedRef::Implicit(StepResult::Static(r)) => codec::encode_into(&StaticRef::of(r), out),
         SolvedRef::Implicit(StepResult::Frequency(r)) => codec::encode_into(&ModalRef::frequency(r), out),
         SolvedRef::Implicit(StepResult::Buckling(r)) => codec::encode_into(&ModalRef::buckling(r), out),
         SolvedRef::Implicit(StepResult::Heat(r)) => codec::encode_into(r, out),
@@ -37,6 +41,98 @@ fn payload(solved: SolvedRef<'_>, out: &mut Vec<u8>) -> std::result::Result<(), 
         SolvedRef::Implicit(StepResult::Magnetostatic(r)) => codec::encode_into(r, out),
         SolvedRef::FluidFv(r) => codec::encode_into(r, out),
         SolvedRef::Implicit(StepResult::Driven(r)) => codec::encode_into(r, out),
+    }
+}
+
+/// Kind 0 as the encoding holds it: a static result's fields before the equivalent plastic strain at the nodes.
+#[derive(serde::Serialize)]
+struct StaticRef<'a> {
+    step: &'a str,
+    nodes: &'a [u32],
+    displacement: &'a [[f64; 3]],
+    rotation: &'a [[f64; 3]],
+    reaction: &'a [[f64; 3]],
+    reaction_moment: &'a [[f64; 3]],
+    stress: &'a [[f64; 6]],
+    von_mises: &'a [f64],
+    elements: &'a [ElementStress],
+    shells: &'a [ShellResult],
+    beams: &'a [BeamResult],
+    reference_points: &'a [PointResult],
+    applied_total: [f64; 3],
+    reaction_total: [f64; 3],
+    stats: &'a Stats,
+    warnings: &'a [String],
+    temperature: Option<&'a Vec<f64>>,
+    nonlinear: Option<HistoryRef<'a>>,
+    contacts: &'a [ContactResult],
+}
+
+/// A nonlinear history as kind 0 holds it.
+#[derive(serde::Serialize)]
+struct HistoryRef<'a> {
+    increments: &'a [nonlinear::Increment],
+    frames: Vec<FrameRef<'a>>,
+    iterations: usize,
+    critical_points: &'a [nonlinear::CriticalPoint],
+    end_state: &'a nonlinear::EndState,
+}
+
+/// A frame as kind 0 holds it: before the equivalent plastic strain.
+#[derive(serde::Serialize)]
+struct FrameRef<'a> {
+    load_factor: f64,
+    displacement: &'a [[f64; 3]],
+    reaction: &'a [(usize, [f64; 3])],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    reference_points: &'a [nonlinear::PointFrame],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    stress: &'a [[f64; 6]],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    contacts: &'a [ContactResult],
+}
+
+impl<'a> StaticRef<'a> {
+    fn of(r: &'a StaticResult) -> Self {
+        let nonlinear = r.nonlinear.as_ref().map(|h| HistoryRef {
+            increments: &h.increments,
+            frames: h
+                .frames
+                .iter()
+                .map(|f| FrameRef {
+                    load_factor: f.load_factor,
+                    displacement: &f.displacement,
+                    reaction: &f.reaction,
+                    reference_points: &f.reference_points,
+                    stress: &f.stress,
+                    contacts: &f.contacts,
+                })
+                .collect(),
+            iterations: h.iterations,
+            critical_points: &h.critical_points,
+            end_state: &h.end_state,
+        });
+        Self {
+            step: &r.step,
+            nodes: &r.nodes,
+            displacement: &r.displacement,
+            rotation: &r.rotation,
+            reaction: &r.reaction,
+            reaction_moment: &r.reaction_moment,
+            stress: &r.stress,
+            von_mises: &r.von_mises,
+            elements: &r.elements,
+            shells: &r.shells,
+            beams: &r.beams,
+            reference_points: &r.reference_points,
+            applied_total: r.applied_total,
+            reaction_total: r.reaction_total,
+            stats: &r.stats,
+            warnings: &r.warnings,
+            temperature: r.temperature.as_ref(),
+            nonlinear,
+            contacts: &r.contacts,
+        }
     }
 }
 

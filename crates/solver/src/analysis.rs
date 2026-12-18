@@ -126,6 +126,12 @@ pub struct StaticResult {
     pub nonlinear: Option<crate::nonlinear::History>,
     /// Each contact's state at the end of a nonlinear static step, by name.
     pub contacts: Vec<crate::contact::ContactResult>,
+    /// The equivalent plastic strain at the end of a nonlinear static step, extrapolated from the
+    /// integration points of each plastic element ([`ElementStress::plastic_strain`]) and
+    /// averaged at the nodes over the plastic elements, per node; empty when no element is
+    /// plastic.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plastic_strain: Vec<f64>,
 }
 
 /// One natural mode.
@@ -823,6 +829,7 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         temperature,
         nonlinear: None,
         contacts: Vec::new(),
+        plastic_strain: Vec::new(),
     })
 }
 
