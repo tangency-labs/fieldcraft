@@ -48,6 +48,7 @@ fn base() -> StaticResult {
         temperature: None,
         nonlinear: None,
         contacts: Vec::new(),
+        plastic_strain: Vec::new(),
     }
 }
 
@@ -159,6 +160,8 @@ fn frames() -> Vec<Frame> {
             reference_points: points(0.1),
             stress: stress(1.0),
             contacts: Vec::new(),
+            plastic_strain: Vec::new(),
+            element_plastic_strain: Vec::new(),
         },
         Frame {
             load_factor: 0.5,
@@ -167,6 +170,8 @@ fn frames() -> Vec<Frame> {
             reference_points: points(0.2),
             stress: stress(2.0),
             contacts: contacts(),
+            plastic_strain: Vec::new(),
+            element_plastic_strain: Vec::new(),
         },
         Frame {
             load_factor: 0.75,
@@ -178,6 +183,8 @@ fn frames() -> Vec<Frame> {
             ],
             stress: Vec::new(),
             contacts: Vec::new(),
+            plastic_strain: Vec::new(),
+            element_plastic_strain: Vec::new(),
         },
     ]
 }
@@ -485,4 +492,34 @@ fn every_fixture_reads_back_with_every_array_read() {
     for r in [base(), nonlinear_result()] {
         common::assert_bit_exact(SolvedRef::Implicit(&StepResult::Static(r)));
     }
+}
+
+/// #1305: the equivalent plastic strain reads back at the end of the step and in the frames that kept it, at the
+/// nodes and at the elements' integration points; a frame that kept none stays without.
+#[test]
+fn plastic_strain_round_trip() -> Result<(), Error> {
+    let mut r = nonlinear_result();
+    r.elements[0].plastic_strain = vec![0.0, 1e-3, 2.5e-3];
+    r.plastic_strain = vec![1e-3, 0.0, 2e-3];
+    if let Some(h) = r.nonlinear.as_mut() {
+        for (k, f) in h.frames.iter_mut().enumerate() {
+            if k != 1 {
+                let seed = 1e-4 * (k as f64 + 1.0);
+                f.plastic_strain = vec![seed, 0.0, 2.0 * seed];
+                f.element_plastic_strain = vec![vec![0.0, seed, 3.0 * seed], Vec::new()];
+            }
+        }
+    }
+    let back = round_trip(&r)?;
+    assert_eq!(back, r);
+    let frames = &back.nonlinear.as_ref().map(|h| h.frames.clone()).unwrap_or_default();
+    assert!(frames.first().is_some_and(Frame::has_plastic_strain) && frames.get(1).is_some_and(|f| !f.has_plastic_strain()));
+
+    // A frame whose points do not match the result's elements is refused before it is written.
+    let mut bad = r.clone();
+    if let Some(f) = bad.nonlinear.as_mut().and_then(|h| h.frames.first_mut()) {
+        f.element_plastic_strain[0].pop();
+    }
+    assert!(matches!(round_trip(&bad), Err(Error::Invalid(_))));
+    Ok(())
 }

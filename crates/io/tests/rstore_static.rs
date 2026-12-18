@@ -94,6 +94,7 @@ fn full() -> StaticResult {
         temperature: Some(vec![20.0, 21.5, 22.25]),
         nonlinear: None,
         contacts: Vec::new(),
+        plastic_strain: vec![0.0, 1.5e-3, 2.25e-3],
     }
 }
 
@@ -120,6 +121,7 @@ fn bare() -> StaticResult {
         temperature: None,
         nonlinear: None,
         contacts: Vec::new(),
+        plastic_strain: Vec::new(),
     }
 }
 
@@ -266,6 +268,7 @@ fn single_precision() -> Result<(), Error> {
     expected.stress = r.stress.iter().map(|s| s.map(round)).collect();
     expected.von_mises = r.von_mises.iter().copied().map(round).collect();
     expected.temperature = r.temperature.as_ref().map(|t| t.iter().copied().map(round).collect());
+    expected.plastic_strain = r.plastic_strain.iter().copied().map(round).collect();
     assert_eq!(back, expected);
     Ok(())
 }
