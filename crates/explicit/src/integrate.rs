@@ -97,6 +97,8 @@ struct Output {
     displacement: bool,
     stress: bool,
     strain: bool,
+    /// The equivalent plastic strain of inelastic elements, also kept with `stress`.
+    plastic: bool,
 }
 
 /// Velocity constraints over an increment of length `dt` (prescribed degrees of freedom first —
@@ -317,11 +319,14 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         displacement: step.output.contains(&OutputVariable::Displacement),
         stress: step.output.contains(&OutputVariable::Stress),
         strain: step.output.contains(&OutputVariable::Strain),
+        plastic: step.output.contains(&OutputVariable::Stress) || step.output.contains(&OutputVariable::PlasticStrain),
     };
     let (nodes, elements) = (sys.labels.len(), sys.elements.len());
     let frames = (end / settings.output_interval()).ceil() + 2.0;
     let samples = (end / settings.history_interval()).ceil() + 2.0;
-    let per_frame = (if output.displacement { 6 * nodes } else { 0 }) + 6 * elements * (usize::from(output.stress) + usize::from(output.strain));
+    let per_frame = (if output.displacement { 6 * nodes } else { 0 })
+        + 6 * elements * (usize::from(output.stress) + usize::from(output.strain))
+        + elements * usize::from(output.plastic);
     let per_sample = 16 + 6 * sys.history_nodes.len();
     let values = frames * per_frame as f64 + samples * per_sample as f64;
     if values > limits.max_output_values as f64 {
@@ -408,6 +413,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         let each = |on: bool, f: &dyn Fn(&crate::elements::ElementState) -> f64| -> Vec<f64> {
             if on { state.elements.iter().map(f).collect() } else { Vec::new() }
         };
+        let plastic = output.plastic && inelastic;
         let inelastic = output.stress && inelastic;
         Frame {
             time: t,
@@ -415,7 +421,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
             velocity: if output.displacement { per_node(v) } else { Vec::new() },
             stress: if output.stress { state.elements.iter().map(|e| e.point.stress).collect() } else { Vec::new() },
             strain: if output.strain { state.elements.iter().map(|e| e.strain).collect() } else { Vec::new() },
-            plastic_strain: each(inelastic, &|e| e.point.plastic_strain),
+            plastic_strain: each(plastic, &|e| e.point.plastic_strain),
             damage: each(inelastic, &|e| e.point.damage),
             // An element whose material has no temperature reports none (not 0 K).
             temperature: each(inelastic, &|e| if e.has_temperature { e.point.temperature } else { f64::NAN }),
