@@ -433,10 +433,13 @@ pub enum Field {
     Magnetic(MagneticField),
     /// The magnitude of the frictional slip over the last increment (secondary surfaces' nodes).
     ContactSlip,
+    /// The equivalent plastic strain (nonlinear static steps with a plastic material, averaged at
+    /// the nodes over the plastic elements; explicit frames, averaged over the elements).
+    PlasticStrain,
 }
 
 impl Field {
-    pub const ALL: [Field; 48] = [
+    pub const ALL: [Field; 49] = [
         Field::Displacement,
         Field::DisplacementX,
         Field::DisplacementY,
@@ -458,6 +461,7 @@ impl Field {
         Field::StressXy,
         Field::StressXz,
         Field::StressYz,
+        Field::PlasticStrain,
         Field::Temperature,
         Field::HeatFlux,
         Field::WallHeatFlux,
@@ -511,6 +515,7 @@ impl Field {
             Field::StressXy => "stress_xy",
             Field::StressXz => "stress_xz",
             Field::StressYz => "stress_yz",
+            Field::PlasticStrain => "equivalent_plastic_strain",
             Field::Temperature => "temperature",
             Field::HeatFlux => "heat_flux",
             Field::WallHeatFlux => "wall_heat_flux",
@@ -548,6 +553,7 @@ impl Field {
             Field::StressXy => "Stress XY",
             Field::StressXz => "Stress XZ",
             Field::StressYz => "Stress YZ",
+            Field::PlasticStrain => "Equivalent plastic strain",
             Field::Temperature => "Temperature",
             Field::HeatFlux => "Heat flux magnitude",
             Field::WallHeatFlux => "Wall heat flux (into wall)",
@@ -573,9 +579,9 @@ impl Field {
             Field::Pressure => Quantity::Pressure,
             Field::Temperature => Quantity::Temperature,
             Field::HeatFlux | Field::WallHeatFlux => Quantity::HeatFlux,
-            // A status code; a cavity mode's field, normalised; magnetostatic A_z and B in SI
-            // (the units system has no current dimension).
-            Field::ContactStatus | Field::SafetyFactor | Field::Electric(_) | Field::Magnetic(_) => return None,
+            // A status code; a ratio; a strain; a cavity mode's field, normalised; magnetostatic
+            // A_z and B in SI (the units system has no current dimension).
+            Field::ContactStatus | Field::SafetyFactor | Field::PlasticStrain | Field::Electric(_) | Field::Magnetic(_) => return None,
             Field::Harmonic(h) => h.quantity(),
             Field::ContactPressure
             | Field::ContactShear
@@ -661,6 +667,7 @@ impl Field {
                 | Field::Temperature
                 | Field::HeatFlux
                 | Field::WallHeatFlux
+                | Field::PlasticStrain
         ) && !self.is_finite_volume()
             && !self.is_contact()
             && !self.is_electromagnetic()
@@ -716,6 +723,11 @@ impl Field {
     /// frames that kept them (mode shapes have no stress scale), velocity for explicit frames.
     pub fn available(r: &StepResult) -> impl Iterator<Item = Field> + '_ {
         let contact = matches!(r.kind(), Kind::Static(s) if !s.contacts.is_empty());
+        let plastic = match r.kind() {
+            Kind::Static(s) => !s.plastic_strain.is_empty(),
+            Kind::Explicit(e) => e.frames.last().is_some_and(|f| !f.plastic_strain.is_empty()),
+            _ => false,
+        };
         let (stress, velocity, temperature, flux) = match r.kind() {
             Kind::Static(s) => (true, false, s.temperature.is_some(), false),
             Kind::Frequency(_) | Kind::Buckling(_) => (false, false, false, false),
@@ -760,6 +772,7 @@ impl Field {
                 Field::WallHeatFlux => false,
                 Field::Temperature => temperature,
                 Field::HeatFlux => flux,
+                Field::PlasticStrain => plastic,
                 f if f.is_contact() => contact,
                 f if f.is_electromagnetic() || f.is_harmonic() => false,
                 f => stress || !f.is_stress(),
@@ -1060,25 +1073,28 @@ pub fn displacements(r: &StepResult, pick: Pick) -> Result<&[[f64; 3]]> {
 /// the element connectivity an explicit frame's element stresses are averaged over.
 pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> Result<Vec<f64>> {
     let unavailable = || EngineError::Params(format!("{} is not available for step `{}`", field.label(), r.step()));
-    // A nonlinear static step's frame keeps its own stress (when the step's output requests
-    // stress) and contact state, as long as the step's frames had room for them
+    // A nonlinear static step's frame keeps its own stress and plastic strain (when the step's
+    // output requests them) and contact state, as long as the step's frames had room for them
     // (nonlinear::MAX_FIELD_VALUES); without the field asked for only the
     // complete final frame may use the final solved fields. A frame cap may truncate the
     // history, so its last saved frame alone is not proof of the final state.
     let mut frame_fields: Option<&fieldcraft_solver::nonlinear::Frame> = None;
-    if (field.is_stress() || field.is_contact())
+    if (field.is_stress() || field.is_contact() || field == Field::PlasticStrain)
         && let Kind::Static(s) = r.kind()
         && let (Some(k), Some(h)) = (pick.frame, &s.nonlinear)
     {
-        frame_fields = h.frames.get(k).filter(|f| if field.is_stress() { f.has_stress() } else { f.has_contacts() });
-        let final_frame = || {
-            k.checked_add(1) == Some(h.frames.len())
-                && h.increments.iter().filter(|i| i.converged).count().checked_add(1) == Some(h.frames.len())
-                && h.frames.get(k).is_some_and(|f| f.displacement == s.displacement)
-        };
-        if frame_fields.is_none() && !final_frame() {
+        frame_fields = h.frames.get(k).filter(|f| {
+            if field.is_stress() {
+                f.has_stress()
+            } else if field == Field::PlasticStrain {
+                f.has_plastic_strain()
+            } else {
+                f.has_contacts()
+            }
+        });
+        if frame_fields.is_none() && !h.is_final_frame(k, &s.displacement) {
             return Err(EngineError::Params(format!(
-                "{} was not saved at nonlinear increment {k} of step `{}` (frames keep stress only when the step's output requests stress, and stress and contact fields only up to {} values); only final-state stress/contact fields are available",
+                "{} was not saved at nonlinear increment {k} of step `{}` (frames keep stress only when the step's output requests stress, plastic strain only when it requests plastic_strain, and stress, plastic strain and contact fields only up to {} values); only final-state stress, plastic strain and contact fields are available",
                 field.label(),
                 s.step,
                 fieldcraft_solver::nonlinear::MAX_FIELD_VALUES
@@ -1147,6 +1163,21 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
         },
         Field::ContactPressure | Field::ContactGap | Field::ContactStatus | Field::ContactShear | Field::ContactSlip => match r.kind() {
             Kind::Static(s) if !s.contacts.is_empty() => Ok(contact_values(&s.nodes, frame_fields.map_or(&s.contacts, |f| &f.contacts), field)),
+            _ => Err(unavailable()),
+        },
+        Field::PlasticStrain => match r.kind() {
+            Kind::Static(s) => {
+                let values = frame_fields.map_or(&s.plastic_strain, |f| &f.plastic_strain);
+                if values.is_empty() { Err(unavailable()) } else { Ok(values.clone()) }
+            }
+            Kind::Explicit(e) => {
+                let f = frame(e, pick)?;
+                if f.plastic_strain.is_empty() {
+                    return Err(unavailable());
+                }
+                let records: Vec<[f64; 1]> = f.plastic_strain.iter().map(|v| [*v]).collect();
+                Ok(nodal_average(model, &e.nodes, &e.elements, &records).into_iter().map(|[v]| v).collect())
+            }
             _ => Err(unavailable()),
         },
         Field::Electric(e) => match r.kind() {
@@ -1255,8 +1286,8 @@ fn contact_values(nodes: &[u32], contacts: &[fieldcraft_solver::contact::Contact
 
 /// Element values (in `elements` order) averaged at the nodes (in `nodes` order) of the
 /// elements around them; a node no element reaches gets NaN.
-fn nodal_average(model: &Model, nodes: &[u32], elements: &[u32], values: &[[f64; 6]]) -> Vec<[f64; 6]> {
-    let mut sum = vec![[0.0; 6]; nodes.len()];
+fn nodal_average<const N: usize>(model: &Model, nodes: &[u32], elements: &[u32], values: &[[f64; N]]) -> Vec<[f64; N]> {
+    let mut sum = vec![[0.0; N]; nodes.len()];
     let mut count = vec![0u32; nodes.len()];
     for (label, v) in elements.iter().zip(values) {
         let Some(e) = model.element(*label) else { continue };
@@ -1270,7 +1301,7 @@ fn nodal_average(model: &Model, nodes: &[u32], elements: &[u32], values: &[[f64;
             }
         }
     }
-    sum.into_iter().zip(count).map(|(s, c)| if c == 0 { [f64::NAN; 6] } else { s.map(|x| x / f64::from(c)) }).collect()
+    sum.into_iter().zip(count).map(|(s, c)| if c == 0 { [f64::NAN; N] } else { s.map(|x| x / f64::from(c)) }).collect()
 }
 
 /// The smallest and largest finite value, with the nodes they are at (`labels` in the same
@@ -1841,7 +1872,7 @@ mod tests {
         assert_eq!(Field::available(modes).count(), 4);
         assert_eq!(
             Field::available(bend).count(),
-            Field::ALL.len() - 33,
+            Field::ALL.len() - 34,
             "all but velocity, pressure, the thermal, the contact, the electromagnetic, the harmonic and the finite-volume fields"
         );
         assert!(field_values(&s.model, modes, Field::VonMises, Pick { mode: 1, frame: None }).is_err());
