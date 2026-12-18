@@ -238,16 +238,17 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         m.evaluate(doc);
         Ok(m)
     })?;
-    let history = crate::features::History {
-        doc: doc.clone(),
-        state: model.state(),
-        errors: model.results.iter().filter(|r| !r.skipped).filter_map(|r| Some((r.id, r.error.clone()?))).collect(),
-    };
     // Placed in the world: a component's bodies through every occurrence of it (an instance is a
     // body of its own, named after its occurrence path), as SolidCraft displays and exports them.
     let state = guard("place components", || {
         solidcraft_doc::world_state(doc, &model.state()).map_err(|e| KernelError::Failed(format!("place components: {e}")))
     })?;
+    let history = crate::features::History {
+        doc: doc.clone(),
+        state: model.state(),
+        placed_sketches: state.sketches.iter().map(|ss| (ss.feature, ss.clone())).collect(),
+        errors: model.results.iter().filter(|r| !r.skipped).filter_map(|r| Some((r.id, r.error.clone()?))).collect(),
+    };
     let mut bodies = Vec::with_capacity(state.bodies.len());
     for b in &state.bodies {
         let faces = guard("name faces", || {
