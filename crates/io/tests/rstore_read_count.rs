@@ -58,6 +58,9 @@ fn run() -> ExplicitResult {
             damage: Vec::new(),
             temperature: Vec::new(),
             failed: Vec::new(),
+            rotation: Vec::new(),
+            angular_velocity: Vec::new(),
+            beams: Vec::new(),
         })
         .collect();
     ExplicitResult {
