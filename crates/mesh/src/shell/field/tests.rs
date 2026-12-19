@@ -288,6 +288,15 @@ fn the_one_corner_of_a_loop_stays_free() {
 }
 
 #[test]
+fn faces_touching_at_a_point_have_a_corner_there() {
+    // Two fans of faces 0 and 1 that share only their apex, vertex 0, and have no curve edges:
+    // the apex is a corner, as the shell's own classification has it; the other vertices are not.
+    let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [-1.0, -1.0, 0.0]];
+    let mesh = ShellMesh { points, triangles: vec![[0, 1, 2], [0, 3, 4]], tri_face: vec![0, 1], ..ShellMesh::default() };
+    assert_eq!(corners(&mesh), vec![0]);
+}
+
+#[test]
 fn a_shell_meshs_curves_carry_over() {
     let positions = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
     let triangles = [[0, 1, 2], [0, 2, 3]];
