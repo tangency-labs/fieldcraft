@@ -659,8 +659,12 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
     };
     // Where a curve's floor leaves its pieces under the collapse length, the size around it is
     // its spacing growing by the model's growth (Persson 2006; Borouchaki, Hecht and Frey 1998),
-    // so no held edge is much shorter than its neighbours.
-    let mut bound: Vec<(P, f64)> = Vec::new();
+    // so no held edge is much shorter than its neighbours. The curve itself keeps its spacing all
+    // along: grown from its own tessellation's points, the size would ripple between them, and a
+    // curve sampled unevenly (finer where an edge it was merged from ended) would be divided off
+    // its even spacing there.
+    let mut bound: Vec<(usize, P, f64)> = Vec::new();
+    let mut own: Vec<Option<f64>> = vec![None; arr.curves.len()];
     let mut in_regions = std::collections::BTreeSet::new();
     for (region, _) in arr.regions.iter().zip(used.iter()).filter(|(_, u)| **u) {
         for &(c, _) in region.loops.iter().flatten() {
@@ -672,15 +676,27 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
             let ideal = crate::size::ideal_divisions(ctx.field, &poly)?;
             if ideal < crate::shell::COLLAPSE_BELOW * floor as f64 {
                 let len: f64 = poly.windows(2).map(|w| dist(w[0], w[1])).sum();
-                bound.extend(poly.iter().map(|&p| (p, len / floor as f64)));
+                let spacing = len / floor as f64;
+                bound.extend(poly.iter().map(|&p| (c, p, spacing)));
+                if let Some(slot) = own.get_mut(c) {
+                    *slot = Some(spacing);
+                }
             }
         }
     }
     let growth = fieldcraft_model::sizes::DEFAULT_GROWTH;
-    let graded = |p: P| bound.iter().fold(ctx.field.size(p), |h, &(x, s)| h.min(s + growth * dist(p, x)));
+    // The graded size along curve `c`.
+    let graded = |c: usize| {
+        let own = own.get(c).copied().flatten();
+        let bound = &bound;
+        move |p: P| {
+            let h = own.map_or(ctx.field.size(p), |s| ctx.field.size(p).min(s));
+            bound.iter().filter(|b| b.0 != c).fold(h, |h, &(_, x, s)| h.min(s + growth * dist(p, x)))
+        }
+    };
     let fine = f64::from(1u32 << refine.min(8));
     for c in 0..arr.curves.len() {
-        let (goal, min) = super::curve_goal(&graded, &curve3d(c), ctx.opts.chordal_tolerance)?;
+        let (goal, min) = super::curve_goal(&graded(c), &curve3d(c), ctx.opts.chordal_tolerance)?;
         ia.var(goal * fine, min);
     }
     let schemes = section::schemes(arr, used, &mut ia);
@@ -769,7 +785,7 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
         };
         let pts3 = match spacing.get(c).copied().flatten() {
             Some((seed, rev)) => crate::seeds::place(&curve, &seed.fractions(n, rev))?,
-            None => divide_polyline(&graded, &curve, n)?,
+            None => divide_polyline(&graded(c), &curve, n)?,
         };
         Ok(pts3.iter().map(|p| frame.coords(wall.and_then(|s| s.project(*p)).unwrap_or(*p)).0).collect())
     };
