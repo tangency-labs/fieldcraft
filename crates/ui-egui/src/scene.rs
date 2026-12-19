@@ -101,6 +101,27 @@ fn haloed(s: &mut Scene, lines: &[(Vec3, Vec3)], color: Rgb, halo: Rgb) {
     s.on_top.extend(lines.iter().map(|&(a, b)| SceneLine { a, b, color, width }));
 }
 
+/// Most selected beams whose local axes [`beam_axes`] draws.
+const MAX_AXES_DRAWN: usize = 5_000;
+/// How long a drawn local axis is, as a fraction of its element's length.
+const AXIS_FRACTION: f64 = 0.4;
+
+/// The local axes of the beam elements among `elements`, from each one's middle over everything:
+/// local 1 (the profile's width, its orientation) in the accent and local 2 (its height) in the
+/// warm colour, so a rotation can be seen before solving (#1549).
+pub fn beam_axes(s: &mut Scene, model: &fieldcraft_model::Model, elements: &[u32], t: &Tokens) {
+    let elements = elements.get(..MAX_AXES_DRAWN).unwrap_or(elements);
+    let (mut width, mut height) = (Vec::new(), Vec::new());
+    for a in fieldcraft_engine::cmd::beam_axes(model, elements) {
+        let (m, r) = (Vec3::from(a.middle), a.length * AXIS_FRACTION);
+        width.push((m, m + Vec3::from(a.local1) * r));
+        height.push((m, m + Vec3::from(a.local2) * r));
+    }
+    let halo = rgb(t.on_accent);
+    haloed(s, &width, rgb(t.accent), halo);
+    haloed(s, &height, rgb(t.warm), halo);
+}
+
 /// The dashes of the line from `a` to `b`: every other one of [`DASHES`] equal pieces.
 fn dashes(a: Vec3, b: Vec3) -> Vec<(Vec3, Vec3)> {
     let at = |k: usize| a + (b - a) * (k as f64 / DASHES as f64);
@@ -644,6 +665,27 @@ mod tests {
 
     /// A section carried round a quarter bend ends square to the path: in the plane across the
     /// end tangent, at the distances it started at; a straight path only moves it.
+    #[test]
+    fn selected_beams_draw_their_local_axes() {
+        let mut m = Model::default();
+        m.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        m.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+        m.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+        m.set_element(2, ElementKind::Rod2, vec![1, 2]).unwrap();
+        let t = Tokens::get(true);
+        let mut s = Scene::default();
+        beam_axes(&mut s, &m, &[1, 2], &t);
+        assert!(s.on_top.is_empty(), "no orientation yet: nothing to draw");
+        m.set_beam_orientation(1, [0.0, 1.0, 0.0]).unwrap();
+        beam_axes(&mut s, &m, &[1, 2], &t);
+        // Each axis once in its colour over its halo.
+        assert_eq!(s.on_top.len(), 4);
+        let width = s.on_top.iter().find(|l| l.color == rgb(t.accent)).unwrap();
+        let height = s.on_top.iter().find(|l| l.color == rgb(t.warm)).unwrap();
+        assert!((width.a.x - 0.5).abs() < 1e-12 && (width.b.y - 0.4).abs() < 1e-12, "{width:?}");
+        assert!((height.b.z - 0.4).abs() < 1e-12, "{height:?}");
+    }
+
     #[test]
     fn a_section_turns_with_a_bent_path() {
         let steps = 32;

@@ -221,6 +221,8 @@ pub struct Model {
     sets: BTreeMap<String, Set>,
     materials: BTreeMap<String, Material>,
     sections: BTreeMap<String, Section>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    beam_orientations: BTreeMap<u32, [f64; 3]>,
     reference_points: BTreeMap<String, ReferencePoint>,
     couplings: BTreeMap<String, Coupling>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -322,6 +324,8 @@ struct ModelData {
     materials: BTreeMap<String, Material>,
     #[serde(default)]
     sections: BTreeMap<String, Section>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    beam_orientations: BTreeMap<u32, [f64; 3]>,
     #[serde(default)]
     reference_points: BTreeMap<String, ReferencePoint>,
     #[serde(default)]
@@ -432,6 +436,12 @@ impl TryFrom<ModelData> for Model {
         }
         for (n, v) in d.sections {
             m.add_section(&n, v)?;
+        }
+        for (el, v) in d.beam_orientations {
+            if !v.iter().all(|x| x.is_finite()) || v == [0.0; 3] {
+                return Err(Error::Invalid(format!("beam orientation for element {el} must be finite and nonzero")));
+            }
+            m.beam_orientations.insert(el, v);
         }
         for (n, v) in d.couplings {
             m.add_coupling(&n, v)?;
@@ -647,6 +657,7 @@ impl Model {
             sets: self.sets.clone(),
             materials: self.materials.clone(),
             sections: self.sections.clone(),
+            beam_orientations: self.beam_orientations.clone(),
             reference_points: self.reference_points.clone(),
             couplings: self.couplings.clone(),
             contacts: self.contacts.clone(),
@@ -760,6 +771,30 @@ impl Model {
             ("defeatures", self.defeatures.len()),
             ("midsurfaces", self.midsurfaces.len()),
         ]
+    }
+
+    pub fn beam_orientations(&self) -> &BTreeMap<u32, [f64; 3]> {
+        &self.beam_orientations
+    }
+
+    pub fn beam_orientation(&self, element: u32) -> Option<[f64; 3]> {
+        self.beam_orientations.get(&element).copied()
+    }
+
+    pub fn set_beam_orientation(&mut self, element: u32, orientation: [f64; 3]) -> Result<()> {
+        let el = self.elements.get(&element).ok_or_else(|| Error::NotFound(format!("element {element}")))?;
+        if !matches!(el.kind, ElementKind::Beam2 | ElementKind::Beam3) {
+            return Err(Error::Invalid(format!("element {element} is a {}, not a beam2 or beam3", el.kind.name())));
+        }
+        if !orientation.iter().all(|v| v.is_finite()) || orientation == [0.0; 3] {
+            return Err(Error::Invalid("beam orientation must be finite and nonzero".into()));
+        }
+        self.beam_orientations.insert(element, orientation);
+        Ok(())
+    }
+
+    pub fn clear_beam_orientation(&mut self, element: u32) -> bool {
+        self.beam_orientations.remove(&element).is_some()
     }
 }
 

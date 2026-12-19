@@ -372,6 +372,7 @@ impl Model {
 
     pub fn remove_element(&mut self, label: u32) -> Result<()> {
         self.elements.remove(&label).ok_or_else(|| Error::NotFound(format!("element {label}")))?;
+        self.beam_orientations.remove(&label);
         self.classification.forget_element(label);
         Ok(())
     }

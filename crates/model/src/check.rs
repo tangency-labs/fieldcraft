@@ -329,7 +329,8 @@ impl Model {
                     not_hex8.push(e);
                 }
                 if let SectionKind::Beam { orientation, .. } = sec.kind {
-                    match self.axis_problem(&el.nodes, orientation) {
+                    let orient = self.beam_orientation(e).unwrap_or(orientation);
+                    match self.axis_problem(&el.nodes, orient) {
                         Some(crate::AxisProblem::Parallel) => along.push(e),
                         Some(crate::AxisProblem::Folded) => folded.push(e),
                         _ => {}
@@ -786,6 +787,9 @@ impl Model {
                     }
                 }
                 Procedure::NonlinearStatic(n) => {
+                    if !self.beam_orientations.is_empty() {
+                        d.error(&subject, "per-element beam orientation is not supported in nonlinear static steps");
+                    }
                     if s.loads.is_empty() && !prescribes_motion && n.continues_from.is_none() {
                         d.warning(&subject, "nothing loads the model in this step");
                     }
