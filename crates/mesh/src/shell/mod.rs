@@ -496,6 +496,10 @@ struct Work<'a> {
     segments: Vec<Segments>,
     /// The curves that end at each corner (by vertex), sorted.
     corner_curves: std::collections::BTreeMap<u32, Vec<u32>>,
+    /// The curve of every curve edge by vertices (low, high), from the chaining in
+    /// [`Work::classify`], carried through every split, collapse and renumbering (flips never
+    /// touch a curve edge).
+    curve_of: std::collections::BTreeMap<(u32, u32), u32>,
     target: &'a Tessellation,
     size: f64,
     /// The target length ([`length_field`]).
@@ -701,6 +705,7 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
         curves: Vec::new(),
         segments: Vec::new(),
         corner_curves: Default::default(),
+        curve_of: Default::default(),
         target: &target,
         size: remesh,
         lengths,
@@ -920,6 +925,9 @@ impl Work<'_> {
                 if let Some(u) = used.get_mut(e as usize) {
                     *u = true;
                 }
+                if let Some((a, b, _)) = curve_edges.get(e as usize) {
+                    self.curve_of.insert((*a, *b), curve);
+                }
                 let next = other(e, v);
                 end = next;
                 if next == start {
@@ -1031,19 +1039,26 @@ impl Work<'_> {
         }
     }
 
-    /// The curve the curve edge `a`–`b` lies on, if it is one.
+    /// The curve the curve edge `a`–`b` lies on: the curve it was chained into or split from
+    /// ([`Work::curve_of`]); for an edge it does not know, the curve of an end on one (a quad
+    /// split's midpoint). An edge between two corners it does not know has none: no curve is
+    /// guessed by distance.
     fn edge_curve(&self, a: u32, b: u32) -> Option<u32> {
+        if let Some(&c) = self.curve_of.get(&(a.min(b), a.max(b))) {
+            return Some(c);
+        }
         match (self.place_of(a), self.place_of(b)) {
             (Place::Curve(c), _) | (_, Place::Curve(c)) => Some(c),
-            (Place::Corner, Place::Corner) => {
-                // Both ends are corners: a curve ending at both, the nearest to the midpoint when
-                // several do (two arcs between the same corners).
-                let ca = self.corner_curves.get(&a)?;
-                let cb = self.corner_curves.get(&b)?;
-                let m = mid(self.pt(a), self.pt(b));
-                ca.iter().filter(|c| cb.contains(c)).map(|&c| (dist(self.on_curve(c, m), m), c)).min_by(|x, y| x.0.total_cmp(&y.0)).map(|x| x.1)
-            }
             _ => None,
+        }
+    }
+
+    /// The curve edge `a`–`b` (if it is one) split at the new vertex `m`: both halves keep its
+    /// curve.
+    fn split_curve_edge(&mut self, a: u32, b: u32, m: u32) {
+        if let Some(c) = self.curve_of.remove(&(a.min(b), a.max(b))) {
+            self.curve_of.insert((a.min(m), a.max(m)), c);
+            self.curve_of.insert((b.min(m), b.max(m)), c);
         }
     }
 
@@ -1102,6 +1117,7 @@ impl Work<'_> {
         let mv = index(self.points.len())?;
         self.points.push(m);
         self.place.push(place);
+        self.split_curve_edge(a, b, mv);
         for &t in tris {
             let Some(tri) = self.tris.get(t as usize).copied() else { continue };
             let Some(k) = (0..3).find(|&k| {
@@ -1347,6 +1363,15 @@ impl Work<'_> {
                 self.face.push(f);
             }
         }
+        // A curve edge along a collapse goes; the others of the vertex that went now end at
+        // the vertex it went onto.
+        self.curve_of = std::mem::take(&mut self.curve_of)
+            .into_iter()
+            .filter_map(|((a, b), c)| {
+                let (a, b) = (to.get(a as usize).copied().unwrap_or(a), to.get(b as usize).copied().unwrap_or(b));
+                (a != b).then_some(((a.min(b), a.max(b)), c))
+            })
+            .collect();
         // The vertices collapsed away stay, unused, until `finish` drops them.
         remap.len()
     }
@@ -1567,6 +1592,13 @@ impl Work<'_> {
             })
             .collect();
         self.held_chain = std::mem::take(&mut self.held_chain)
+            .into_iter()
+            .map(|((a, b), c)| {
+                let (a, b) = (renumber(a), renumber(b));
+                ((a.min(b), a.max(b)), c)
+            })
+            .collect();
+        self.curve_of = std::mem::take(&mut self.curve_of)
             .into_iter()
             .map(|((a, b), c)| {
                 let (a, b) = (renumber(a), renumber(b));
