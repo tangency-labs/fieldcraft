@@ -325,6 +325,39 @@ definition_commands!(
     exists: Section
 );
 
+/// The section kind (its `type`) that fits the elements `set` resolves to, for a section form to
+/// start on (#1355): `solid` for solid elements, `beam` or `rod` for line elements, and `shell`
+/// for triangles and quadrilaterals, unless the model is already 2D: a model is 2D because of its
+/// sections, not where its nodes lie, so they then take the kind of its first plane stress, plane
+/// strain or axisymmetric section. `None` when the set holds no element or elements of more than
+/// one kind of section.
+pub fn fitting_section_kind(s: &Session, set: &Set) -> Option<&'static str> {
+    use fieldcraft_model::{ElementKind as K, SectionKind as S};
+    let m = &s.model;
+    let mut kinds = m.resolve_members(set).elements.into_iter().filter_map(|label| m.element(label)).map(|e| e.kind);
+    let kind = |k: K| match k {
+        K::Beam2 | K::Beam3 => "beam",
+        K::Rod2 | K::Rod3 => "rod",
+        _ if k.dimension() == 2 => "shell",
+        _ => "solid",
+    };
+    let fitting = kind(kinds.next()?);
+    if kinds.any(|k| kind(k) != fitting) {
+        return None;
+    }
+    if fitting != "shell" {
+        return Some(fitting);
+    }
+    let planar = m.sections().values().find_map(|sec| match sec.kind {
+        S::PlaneStress { .. } => Some("plane_stress"),
+        S::PlaneStrain { .. } => Some("plane_strain"),
+        S::GeneralizedPlaneStrain { .. } => Some("generalized_plane_strain"),
+        S::Axisymmetric { .. } => Some("axisymmetric"),
+        _ => None,
+    });
+    Some(planar.unwrap_or("shell"))
+}
+
 pub const SECTION_COMPUTE: CommandSpec = CommandSpec {
     id: "model.section.compute",
     label: "Section Properties",
@@ -906,7 +939,10 @@ fn activity(m: &Model) -> Value {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use fieldcraft_model::Set;
     use serde_json::json;
+
+    use super::fitting_section_kind;
 
     use crate::Session;
 
@@ -1564,5 +1600,39 @@ pub(crate) mod tests {
         assert!(s.model.connector("Pin").is_some());
         s.execute("model.connector.delete", &json!({"name": "Pin"})).unwrap();
         assert!(s.model.connectors().is_empty());
+    }
+
+    /// A section form starts on the kind that fits its set's elements (#1355): solid, beam, rod,
+    /// shell for triangles and quadrilaterals (flat ones in the XY plane too, as a plate's), the
+    /// model's own 2D kind once it has a 2D section, none for a mix.
+    #[test]
+    fn the_fitting_section_kind_follows_the_elements() {
+        let mut s = Session::default();
+        let cube = json!([[0, 0, 10], [1, 0, 10], [1, 1, 10], [0, 1, 10], [0, 0, 11], [1, 0, 11], [1, 1, 11], [0, 1, 11]]);
+        s.execute("mesh.block", &json!({"body": "Solid", "kind": "hex8", "corners": cube, "divisions": [1, 1, 1]})).unwrap();
+        let square = json!([[5, 0, 0], [6, 0, 0], [6, 1, 0], [5, 1, 0]]);
+        s.execute("mesh.block", &json!({"body": "Plate", "kind": "quad4", "corners": square, "divisions": [2, 2]})).unwrap();
+        for (label, xyz) in [(901, [20, 0, 0]), (902, [21, 0, 0]), (903, [22, 0, 0])] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        s.execute("mesh.element.add", &json!({"label": 901, "kind": "beam2", "nodes": [901, 902]})).unwrap();
+        s.execute("mesh.element.add", &json!({"label": 902, "kind": "rod2", "nodes": [902, 903]})).unwrap();
+        let body = |b: &str| Set::of_geometry(vec![fieldcraft_model::GeometryRef::body(b).unwrap()]);
+        let elements = |e: &[u32]| Set { elements: e.to_vec(), ..Set::default() };
+        assert_eq!(fitting_section_kind(&s, &body("Solid")), Some("solid"));
+        assert_eq!(fitting_section_kind(&s, &body("Plate")), Some("shell"), "a flat plate in the XY plane is a shell");
+        assert_eq!(fitting_section_kind(&s, &elements(&[901])), Some("beam"));
+        assert_eq!(fitting_section_kind(&s, &elements(&[902])), Some("rod"));
+        assert_eq!(fitting_section_kind(&s, &elements(&[901, 902])), None, "a beam and a rod take two sections");
+        let solid = s.model.resolve_members(&body("Solid")).elements;
+        let plate = s.model.resolve_members(&body("Plate")).elements;
+        assert_eq!(fitting_section_kind(&s, &elements(&[solid[0], plate[0]])), None);
+        assert_eq!(fitting_section_kind(&s, &body("Nowhere")), None, "no element");
+        assert_eq!(fitting_section_kind(&s, &Set::default()), None);
+        // A plane strain section makes the model 2D: its 2D elements start on that kind.
+        s.execute("model.material.create", &json!({"name": "M", "elastic": {"type": "isotropic", "young": 1000, "poisson": 0.3}})).unwrap();
+        s.execute("model.set.create", &json!({"name": "half", "elements": [plate[0]]})).unwrap();
+        s.execute("model.section.create", &json!({"name": "slice", "set": "half", "material": "M", "kind": {"type": "plane_strain"}})).unwrap();
+        assert_eq!(fitting_section_kind(&s, &body("Plate")), Some("plane_strain"));
     }
 }

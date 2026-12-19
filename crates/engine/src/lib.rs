@@ -24,6 +24,7 @@ pub mod logfile;
 pub mod machine;
 
 pub use cmd::analytic_surfaces;
+pub use cmd::define::fitting_section_kind;
 pub use cmd::edit::is_journal_step_editable;
 pub use cmd::file::OpenFileKind;
 pub use cmd::replace::{MESHERS, Replacement, grouped, replacement, thousands};
