@@ -334,6 +334,18 @@ pub struct ParamsDialog {
     /// The parameters the form was last drawn with, and why its Run was greyed then (`None`:
     /// ready): what [`ModelApp::run_waits`] reads.
     pub drawn: Option<(String, Option<String>)>,
+    /// A section form: what its Kind was last fitted to ([`ModelApp::follow_section_kind`]).
+    pub fitted: Option<Fitted>,
+}
+
+/// What a section form's Kind was last fitted to: the parameters, the session revision, the set
+/// Use selection is to make, and the region.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fitted {
+    pub text: String,
+    pub revision: u64,
+    pub pending: Option<Value>,
+    pub region: Option<fieldcraft_model::Set>,
 }
 
 /// What a command that cannot run yet misses, in a sentence: `XY Plot cannot run yet: it needs a
@@ -1308,8 +1320,8 @@ impl ModelApp {
 
     /// A load, boundary condition or coupling form opened from the ribbon, a menu or the palette
     /// with faces, curves or nodes selected targets them at once, as the viewport's right-click
-    /// does: the set of the selection is named in the form and made on OK (#1459). A section is
-    /// left alone (it is assigned to bodies and elements, never to a picked face).
+    /// does: the set of the selection is named in the form and made on OK (#1459). A section
+    /// takes only picked faces that shells fill ([`ModelApp::selection_targets`]).
     fn target_selection(&mut self, command: &str) {
         if !self.selection_targets(command) || self.dialog.as_ref().is_none_or(|d| d.command != command) {
             return;
@@ -1331,6 +1343,8 @@ impl ModelApp {
                 _ => params,
             };
             let field_given = params.get("field").is_some_and(|f| !f.is_null());
+            // A Kind given (a duplicate's) is kept as chosen: the region does not refit it.
+            let kind_given = params.get("kind").is_some_and(|k| !k.is_null());
             // The schema's defaults are filled in, so the form starts as the command would run.
             let mut params = spec.form.map_or(params.clone(), |form| fieldcraft_engine::schema::prefill(form, &params));
             // A required reference with one obvious candidate starts picked.
@@ -1345,13 +1359,17 @@ impl ModelApp {
                 }
                 let selected = self.selected.clone();
                 let session = &self.session;
-                // A section is assigned to elements: a set of faces, edges or nodes is never its
-                // set, however it is selected (A4-4).
+                // A section is assigned to elements: a set of a solid's faces, of edges or of
+                // nodes is never its set, however it is selected (A4-4); a set of faces that
+                // shells fill is (#1355).
                 let section = spec.id == "model.section.create";
-                let solid =
-                    |set: &fieldcraft_model::Set| !set.elements.is_empty() || set.geometry.iter().any(|g| g.entity == fieldcraft_model::Entity::Body);
-                let fits =
-                    |c, name: &str| !(section && c == fieldcraft_engine::schema::Collection::Set) || session.model.set(name).is_some_and(solid);
+                let holds_elements = |set: &fieldcraft_model::Set| {
+                    // A body's set holds its elements also before it is meshed.
+                    set.geometry.iter().any(|g| g.entity == fieldcraft_model::Entity::Body) || !session.model.resolve_members(set).elements.is_empty()
+                };
+                let fits = |c, name: &str| {
+                    !(section && c == fieldcraft_engine::schema::Collection::Set) || session.model.set(name).is_some_and(holds_elements)
+                };
                 let pick = |c| match &selected {
                     Some((kind, name)) if kind.collection() == c => Some(name.clone()).filter(|n| fits(c, n)),
                     _ => Some(session.names(c)).filter(|n| n.len() == 1).and_then(|n| n.into_iter().next()).filter(|n| fits(c, n)),
@@ -1410,7 +1428,12 @@ impl ModelApp {
                 edit_revision: None,
                 edit_units: None,
                 drawn: None,
+                fitted: None,
             });
+            if kind_given && let Some(d) = self.dialog.as_mut() {
+                d.touched.insert("kind".into());
+            }
+            self.follow_section_kind();
         }
     }
 
@@ -1450,6 +1473,7 @@ impl ModelApp {
             edit_revision: Some(self.session.revision()),
             edit_units: Some(self.session.units().label()),
             drawn: None,
+            fitted: None,
         });
         if let Some(kind) = browser::Def::ALL.into_iter().find(|k| k.command("create") == spec.id || k.command("edit") == spec.id)
             && let Some(name) = shown.get("name").and_then(Value::as_str)
@@ -3360,6 +3384,13 @@ impl ModelApp {
                 Value::Object(out)
             }
             selection::Target::Set | selection::Target::TargetSet => {
+                // A section takes faces only where shells fill them (a solid's face carries none).
+                if command == "model.section.create" {
+                    let faces = self.picked_faces();
+                    if !faces.is_empty() && !self.shells_fill(&faces) {
+                        return Err("a section takes faces that shells fill: pick bodies, or only faces of a shell mesh".into());
+                    }
+                }
                 let base = params.get("name").and_then(Value::as_str).map(|n| format!("{n}-set"));
                 let set = self.selection_set(base.as_deref())?;
                 // A set with exactly these members is used as it is; otherwise the new one is made
@@ -3382,6 +3413,7 @@ impl ModelApp {
             open.text = serde_json::to_string_pretty(&filled).unwrap_or_else(|_| filled.to_string());
             open.error = None;
         }
+        self.follow_section_kind();
         Ok(())
     }
 
@@ -3605,6 +3637,7 @@ impl ModelApp {
         self.check_selection();
         self.follow_form_filter();
         self.follow_form_picks();
+        self.follow_section_kind();
         // A refusal goes once the command can run.
         if self.refused.as_ref().is_some_and(|u| self.unavailable(u.command).is_none()) {
             self.refused = None;
@@ -3620,6 +3653,43 @@ impl ModelApp {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(results::PERIOD / results::FRAMES as f64));
         }
         self.screenshots(ctx);
+    }
+
+    /// A new section's Kind follows its region until Kind is chosen in the form (#1355): Shell
+    /// on triangles and quadrilaterals (the model's 2D kind once it has one), Beam or Rod on line
+    /// elements, Solid on solids ([`fieldcraft_engine::fitting_section_kind`]). The region is the
+    /// set the form names, or the one Use selection makes on OK.
+    fn follow_section_kind(&mut self) {
+        let Some(d) = self.dialog.as_ref() else { return };
+        let revision = self.session.revision();
+        // A History edit keeps the Kind it was made with.
+        if d.command != "model.section.create"
+            || d.edit_index.is_some()
+            || d.touched.iter().any(|p| p == "kind" || p.starts_with("kind/"))
+            || d.fitted.as_ref().is_some_and(|f| f.text == d.text && f.revision == revision && f.pending == d.pending_set)
+        {
+            return;
+        }
+        let Ok(Value::Object(mut params)) = serde_json::from_str::<Value>(&d.text) else { return };
+        let name = params.get("set").and_then(Value::as_str);
+        let region = match d.pending_set.as_ref().filter(|p| name.is_some() && p.get("name").and_then(Value::as_str) == name) {
+            Some(pending) => selection::members_set(pending),
+            None => name.and_then(|n| self.session.model.set(n)).cloned(),
+        };
+        // Refitted when the region or the model (what the region resolves to) changed, or Kind
+        // was cleared.
+        let moved = params.get("kind").is_none_or(Value::is_null) || d.fitted.as_ref().is_none_or(|f| f.region != region || f.revision != revision);
+        let fitting = region.as_ref().filter(|_| moved).and_then(|r| fieldcraft_engine::fitting_section_kind(&self.session, r));
+        let form = fieldcraft_engine::find_command(d.command).and_then(|c| c.form);
+        let Some(d) = self.dialog.as_mut() else { return };
+        if let Some(kind) = fitting
+            && params.get("kind").and_then(|k| k.get("type")).and_then(Value::as_str) != Some(kind)
+        {
+            params.insert("kind".into(), json!({"type": kind}));
+            let params = Value::Object(params);
+            d.text = form.map_or_else(|| params.to_string(), |f| fieldcraft_engine::schema::prefill(f, &params).to_string());
+        }
+        d.fitted = Some(Fitted { text: d.text.clone(), revision, pending: d.pending_set.clone(), region });
     }
 
     /// An open form that takes the selection follows it: each pick in the view goes into its
@@ -4421,7 +4491,8 @@ impl ModelApp {
     pub fn availability(&self, spec: &fieldcraft_engine::CommandSpec) -> Result<(), fieldcraft_engine::requirement::Unavailable> {
         use fieldcraft_engine::requirement::{Missing, Requirement};
         let Err(mut u) = self.session.availability(spec) else { return Ok(()) };
-        if self.selection_targets(spec.id) {
+        // Asked only when a region is missing: a section's question resolves the picked faces.
+        if u.missing.iter().any(|m| matches!(m, Missing(Requirement::Set | Requirement::Target))) && self.selection_targets(spec.id) {
             u.missing.retain(|m| !matches!(m, Missing(Requirement::Set | Requirement::Target)));
             if u.missing.is_empty() {
                 return Ok(());
@@ -4430,13 +4501,45 @@ impl ModelApp {
         Err(u)
     }
 
+    /// The geometry faces among the picks.
+    fn picked_faces(&self) -> Vec<&fieldcraft_model::GeometryRef> {
+        self.pick
+            .selection
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                selection::Item::Geometry(g) if matches!(g.entity, fieldcraft_model::Entity::Face(_)) => Some(g),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether shells fill every one of `faces` (each is the region of an element), in one pass
+    /// over the mesh.
+    fn shells_fill(&self, faces: &[&fieldcraft_model::GeometryRef]) -> bool {
+        let c = self.session.model.classification();
+        let tags: Vec<Vec<u32>> = faces.iter().map(|f| c.tags_selected_by(f)).collect();
+        let wanted: std::collections::BTreeSet<u32> = tags.iter().flatten().copied().collect();
+        let filled: std::collections::BTreeSet<u32> = c.elements().values().filter_map(|t| t.region).filter(|r| wanted.contains(r)).collect();
+        tags.iter().all(|t| t.iter().any(|r| filled.contains(r)))
+    }
+
     /// Whether command `id`'s form takes the current selection as a set made from it: a new load,
-    /// boundary condition, coupling or rigid wall with something picked. A section never does (it
-    /// is assigned to bodies and elements, never to a picked face), and an edit keeps the region
-    /// it has.
+    /// boundary condition, coupling or rigid wall with something picked. A section does only for
+    /// picked faces that shells fill (#1355): a solid's face never carries one, and a section on
+    /// bodies is assigned from their menu. An edit keeps the region it has.
     fn selection_targets(&self, id: &str) -> bool {
-        matches!(id, "model.load.create" | "model.boundary_condition.create" | "model.coupling.create" | "interaction.rigid_wall")
-            && !self.pick.selection.is_empty()
+        if self.pick.selection.is_empty() {
+            return false;
+        }
+        match id {
+            "model.load.create" | "model.boundary_condition.create" | "model.coupling.create" | "interaction.rigid_wall" => true,
+            "model.section.create" => {
+                let faces = self.picked_faces();
+                faces.len() == self.pick.selection.items().len() && self.shells_fill(&faces)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -5518,6 +5621,114 @@ mod tests {
         assert!(app.refused.is_some());
         app.start("model.material.create").unwrap();
         assert!(app.dialog.is_some() && app.refused.is_none(), "the earlier refusal is gone");
+    }
+
+    /// Shell thicknesses are findable on a shell-only model (#1355): the next step and the greyed
+    /// Section name the material, the search finds Section by "thickness", and the Section form
+    /// starts on Shell for faces that shells fill, from a set or from picked faces, until Kind
+    /// is chosen.
+    #[test]
+    fn a_shell_model_finds_its_thickness() {
+        use fieldcraft_engine::progress::{Stage, Status};
+        let params = |app: &ModelApp| serde_json::from_str::<Value>(&app.dialog.as_ref().unwrap().text).unwrap();
+        let mut app = ModelApp::new(Session::default());
+        // A tank wall: a patch made in the XY plane and stood up off it.
+        let square = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]];
+        app.run("mesh.block", json!({"body": "Tank", "kind": "tri3", "corners": square, "divisions": [2, 2], "face": "wall"})).unwrap();
+        let nodes: Vec<(u32, [f64; 3])> = app.session.model.nodes().iter().map(|(&l, n)| (l, n.xyz)).collect();
+        for (label, [x, y, _]) in nodes {
+            app.session.model.set_node(label, [x, 0.0, y]).unwrap();
+        }
+        // No material yet: it is the next step, and the greyed Section says it waits for one.
+        let next = app.session.progress().into_iter().find(|s| s.status == Status::Next).unwrap();
+        assert_eq!(next.stage, Stage::Material);
+        let u = app.unavailable("model.section.create").unwrap();
+        assert!(refusal_text(&u).contains("a material"), "{}", refusal_text(&u));
+        for query in ["thickness", "shell thickness"] {
+            let hits: Vec<&str> = palette::matches(query).into_iter().map(|h| h.id).take(3).collect();
+            assert!(hits.contains(&"model.section.create"), "{query}: {hits:?}");
+        }
+
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
+        // A set of the faces: its form starts on Shell, the set picked (a face set fits a section
+        // when shells fill it).
+        app.run("model.set.create", json!({"name": "walls", "geometry": [{"body": "Tank", "face": "wall"}]})).unwrap();
+        app.start("model.section.create").unwrap();
+        let opened = params(&app);
+        assert_eq!(opened["set"], "walls");
+        assert_eq!(opened["kind"]["type"], "shell", "{opened}");
+        assert_eq!(opened["kind"]["points"], 5, "the shell's own defaults are filled in: {opened}");
+        app.close_dialog();
+
+        // Picked faces: the form takes them as its region, made on OK, and starts on Shell.
+        app.select(
+            [selection::Item::Geometry(fieldcraft_model::GeometryRef::new("Tank", fieldcraft_model::Entity::Face("wall".into())).unwrap())],
+            selection::Mode::Replace,
+        );
+        app.start("model.section.create").unwrap();
+        let picked = params(&app);
+        assert_eq!(picked["kind"]["type"], "shell", "{picked}");
+        assert!(app.dialog.as_ref().unwrap().pending_set.is_some() || picked["set"] == "walls", "{picked}");
+        app.close_dialog();
+        app.select(Vec::new(), selection::Mode::Replace);
+
+        // Kind chosen in the form stays when the region changes.
+        let cube = [[20, 0, 0], [21, 0, 0], [21, 1, 0], [20, 1, 0], [20, 0, 1], [21, 0, 1], [21, 1, 1], [20, 1, 1]];
+        app.run("mesh.block", json!({"body": "Block", "kind": "hex8", "corners": cube, "divisions": [1, 1, 1], "faces": {"1": "bottom"}})).unwrap();
+        app.run("model.set.create", json!({"name": "block", "geometry": [{"body": "Block"}]})).unwrap();
+        app.open_form("model.section.create", json!({"set": "block"}));
+        assert_eq!(params(&app)["kind"]["type"], "solid");
+        let mut p = params(&app);
+        p["set"] = json!("walls");
+        app.dialog.as_mut().unwrap().text = p.to_string();
+        app.follow_section_kind();
+        assert_eq!(params(&app)["kind"]["type"], "shell", "the region moved to shells: Kind follows");
+        let mut p = params(&app);
+        p["kind"] = json!({"type": "beam"});
+        p["set"] = json!("block");
+        let d = app.dialog.as_mut().unwrap();
+        d.text = p.to_string();
+        d.touched.insert("kind".into());
+        app.follow_section_kind();
+        assert_eq!(params(&app)["kind"]["type"], "beam", "a Kind chosen is kept");
+        app.close_dialog();
+
+        // A Kind given as the form opens (a duplicate's) is kept too.
+        app.open_form("model.section.create", json!({"set": "walls", "kind": {"type": "solid"}}));
+        assert_eq!(params(&app)["kind"]["type"], "solid");
+        app.close_dialog();
+
+        // A model change refits an open form: once the model has a plane strain section it is
+        // 2D, and its triangles and quadrilaterals start on that kind.
+        app.open_form("model.section.create", json!({"set": "walls"}));
+        assert_eq!(params(&app)["kind"]["type"], "shell");
+        let slice = [[30, 0, 0], [31, 0, 0], [31, 1, 0], [30, 1, 0]];
+        app.run("mesh.block", json!({"body": "Slice", "kind": "quad4", "corners": slice, "divisions": [1, 1]})).unwrap();
+        app.run("model.set.create", json!({"name": "slice", "geometry": [{"body": "Slice"}]})).unwrap();
+        app.run("model.section.create", json!({"name": "Slice", "set": "slice", "material": "Steel", "kind": {"type": "plane_strain"}})).unwrap();
+        app.follow_section_kind();
+        assert_eq!(params(&app)["kind"]["type"], "plane_strain");
+        app.close_dialog();
+        app.run("model.section.delete", json!({"name": "Slice"})).unwrap();
+
+        // A History edit keeps the Kind it was made with.
+        app.run("model.section.create", json!({"name": "Wall", "set": "walls", "material": "Steel", "kind": {"type": "shell", "thickness": 4}}))
+            .unwrap();
+        let index = app.session.journal.iter().rposition(|(c, _)| c == "model.section.create").unwrap();
+        assert!(app.open_journal_step_edit(index));
+        app.follow_section_kind();
+        assert_eq!(params(&app)["kind"]["type"], "shell", "{}", params(&app));
+        app.close_dialog();
+
+        // A shell face picked with a solid's face is not a section's region.
+        let block_face = fieldcraft_model::GeometryRef::new("Block", fieldcraft_model::Entity::Face("bottom".into())).unwrap();
+        let wall = fieldcraft_model::GeometryRef::new("Tank", fieldcraft_model::Entity::Face("wall".into())).unwrap();
+        app.select([selection::Item::Geometry(wall), selection::Item::Geometry(block_face)], selection::Mode::Replace);
+        assert!(!app.selection_targets("model.section.create"));
+        app.open_form("model.section.create", json!({}));
+        let before = params(&app);
+        assert!(app.use_selection_in_dialog().is_err(), "nor is it taken into an open form");
+        assert_eq!(params(&app), before);
     }
 
     /// The window's outer hosts (title bar, ribbon, History, status bar, command search, viewport,

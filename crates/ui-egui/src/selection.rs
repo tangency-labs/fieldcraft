@@ -1511,10 +1511,16 @@ fn takes(id: &str, params: &Value, key: &str) -> bool {
 /// The set of `model` whose members are exactly those of `set` (`model.set.create`'s
 /// parameters), if any.
 pub fn same_set(model: &Model, set: &Value) -> Option<String> {
+    let wanted = members_set(set)?;
+    model.sets().iter().find(|(_, s)| **s == wanted).map(|(n, _)| n.clone())
+}
+
+/// The members of a set given as `model.set.create`'s parameters (its name left out), as a
+/// definition; `None` when they are not one.
+pub fn members_set(set: &Value) -> Option<Set> {
     let mut members = set.as_object().cloned()?;
     members.remove("name");
-    let wanted = serde_json::from_value::<Set>(Value::Object(members)).ok()?.normalized().ok()?;
-    model.sets().iter().find(|(_, s)| **s == wanted).map(|(n, _)| n.clone())
+    serde_json::from_value::<Set>(Value::Object(members)).ok()?.normalized().ok()
 }
 
 /// The bodies of the selection's geometry (a body, or the body of a face, edge or vertex), each

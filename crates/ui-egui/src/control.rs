@@ -509,7 +509,16 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 }
                 if let Some(d) = app.dialog.as_mut() {
                     d.text = params.to_string();
+                    // A section's Kind given is chosen: its region no longer refits it (#1355);
+                    // parameters without one leave Kind to the region again.
+                    if d.command == "model.section.create" {
+                        d.touched.retain(|p| p != "kind" && !p.starts_with("kind/"));
+                        if params.get("kind").is_some_and(|k| !k.is_null()) {
+                            d.touched.insert("kind".into());
+                        }
+                    }
                 }
+                app.follow_section_kind();
             }
             // The form's Target row: the viewport's selection into the parameters.
             if b("use_selection")
@@ -1246,6 +1255,28 @@ mod tests {
         let r = call(&mut app, "ui.dialog", json!({"params": {"label": 3, "xyz": [1, 2, 3]}, "run": true}));
         assert_eq!(r["ok"], true, "{r}");
         assert!(app.dialog.is_none() && app.session.model.node(3).is_some());
+    }
+
+    /// A section's Kind given through `ui.dialog` is kept: its region does not refit it (#1355).
+    #[test]
+    fn a_kind_given_through_the_form_is_kept() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("mesh.block", json!({"body": "P", "kind": "quad4", "corners": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], "divisions": [1, 1]}))
+            .unwrap();
+        app.run("model.set.create", json!({"name": "P", "geometry": [{"body": "P"}]})).unwrap();
+        app.run("model.material.create", json!({"name": "M", "elastic": {"type": "isotropic", "young": 1000, "poisson": 0.3}})).unwrap();
+        app.open_form("model.section.create", json!({}));
+        let kind = json!({"type": "plane_strain", "thickness": 4});
+        let r = call(&mut app, "ui.dialog", json!({"params": {"name": "S", "set": "P", "material": "M", "kind": kind}}));
+        assert_eq!(r["ok"], true, "{r}");
+        app.follow_section_kind();
+        let text: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert_eq!(text["kind"], kind);
+        // Parameters without a Kind give it back to the region.
+        call(&mut app, "ui.dialog", json!({"params": {"name": "S", "set": "P", "material": "M"}}));
+        app.follow_section_kind();
+        let text: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert_eq!(text["kind"]["type"], "shell", "{text}");
     }
 
     /// A form started from anywhere but its tab (`ui.start`, the search, the browser) brings the
