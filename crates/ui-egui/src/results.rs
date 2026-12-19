@@ -556,7 +556,11 @@ fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::S
 /// A number as the results show it (legend, probe, reaction sums, solve summary): four
 /// significant digits, thousands separators, scientific notation when very large or small.
 pub fn number(v: f64) -> String {
-    if !v.is_finite() {
+    if v.is_infinite() {
+        // A factor of safety where nothing is stressed.
+        return if v > 0.0 { "∞" } else { "-∞" }.into();
+    }
+    if v.is_nan() {
         return "—".into();
     }
     let a = v.abs();
@@ -1107,6 +1111,11 @@ pub(crate) mod tests {
     #[test]
     fn numbers_read_well() {
         assert_eq!(number(0.0), "0");
+        // An unstressed node's factor of safety is infinite, not missing.
+        assert_eq!(number(f64::INFINITY), "∞");
+        assert_eq!(number_in(f64::INFINITY, f64::INFINITY), "∞");
+        assert_eq!(number(f64::NEG_INFINITY), "-∞");
+        assert_eq!(number(f64::NAN), "—");
         assert_eq!(number(1.23456), "1.235");
         assert_eq!(number(-4.024), "-4.024");
         assert_eq!(number(123.456), "123.5");

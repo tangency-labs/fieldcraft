@@ -335,15 +335,48 @@ impl Index {
         Ok(out)
     }
 
-    /// A nodal scalar field (`values`, one per result node) at the nodes of element `label`,
-    /// interpolated at `location`; undefined where a contributing node has no value.
-    fn scalar(model: &Model, nodes: &[u32], values: &[f64], label: u32, len: usize, location: Location) -> Result<Option<f64>> {
+    /// Gather an element's nodal values in its node order; missing nodes become `NaN`.
+    fn nodal_values(model: &Model, nodes: &[u32], values: &[f64], label: u32, len: usize) -> Result<[f64; 27]> {
         let element = model.elements().get(&label).ok_or_else(|| error("path element missing"))?;
+        if len > 27 {
+            return Err(error("invalid path field count"));
+        }
         let mut nodal = [0.0; 27];
         for (out, n) in nodal.iter_mut().zip(&element.nodes) {
             *out = nodes.binary_search(n).ok().and_then(|k| values.get(k)).copied().unwrap_or(f64::NAN);
         }
+        Ok(nodal)
+    }
+
+    /// A nodal scalar field (`values`, one per result node) at the nodes of element `label`,
+    /// interpolated at `location`; undefined where a contributing node has no value.
+    fn scalar(model: &Model, nodes: &[u32], values: &[f64], label: u32, len: usize, location: Location) -> Result<Option<f64>> {
+        let nodal = Self::nodal_values(model, nodes, values, label, len)?;
         Ok(location.interpolate(nodal.get(..len).ok_or_else(|| error("invalid path field count"))?))
+    }
+
+    /// Interpolate nodal utilisations (`σ / Sy`) and invert to a factor of safety.
+    /// Quadratic shape functions can overshoot to negative (or zero) utilisation inside an
+    /// element whose nodal utilisations are positive; clamp those to the smallest positive
+    /// nodal utilisation so only genuinely unstressed samples report `∞`.
+    fn safety_factor(model: &Model, nodes: &[u32], utilisation: &[f64], label: u32, len: usize, location: Location) -> Result<Option<f64>> {
+        let nodal = Self::nodal_values(model, nodes, utilisation, label, len)?;
+        let slice = nodal.get(..len).ok_or_else(|| error("invalid path field count"))?;
+        let Some(u) = location.interpolate(slice) else { return Ok(None) };
+        if u.is_nan() {
+            return Ok(None);
+        }
+        if u > 0.0 {
+            return Ok(Some(u.recip()));
+        }
+        let all_positive = slice.iter().all(|&n| n > 0.0);
+        if u < 0.0 || all_positive {
+            let min_pos = slice.iter().copied().filter(|&n| n > 0.0).fold(f64::INFINITY, f64::min);
+            if min_pos.is_finite() {
+                return Ok(Some(min_pos.recip()));
+            }
+        }
+        Ok(Some(f64::INFINITY))
     }
 
     #[cfg(test)]
@@ -407,6 +440,17 @@ impl Index {
         if values.len() != result.nodes().len() {
             return Err(error("the selected field does not have one value per result node"));
         }
+        // The factor of safety Sy / σ is infinite where the part is unstressed, and interpolated
+        // as itself it would make a whole element undefined. Its reciprocal, the utilisation σ / Sy,
+        // is finite and goes with the stress: in an element of one material, the factor at a point
+        // is Sy over the von Mises stress interpolated there, as the von Mises path gives it.
+        let utilisation: Vec<f64>;
+        let values = if field == Field::SafetyFactor {
+            utilisation = values.iter().map(|n| n.recip()).collect();
+            &utilisation
+        } else {
+            values
+        };
         let (distance, xyz) = stations(&points, samples)?;
         let mut plot = Plot {
             step: result.step().into(),
@@ -422,7 +466,12 @@ impl Index {
             result: Arc::downgrade(result),
         };
         let nodes = result.nodes();
-        for at in self.locate_all(model, &plot.xyz, |label, len, location| Self::scalar(model, nodes, values, label, len, location))? {
+        let sampled = if field == Field::SafetyFactor {
+            self.locate_all(model, &plot.xyz, |label, len, location| Self::safety_factor(model, nodes, values, label, len, location))?
+        } else {
+            self.locate_all(model, &plot.xyz, |label, len, location| Self::scalar(model, nodes, values, label, len, location))?
+        };
+        for at in sampled {
             plot.elements.push(at.as_ref().map(|(label, _, _)| *label));
             plot.values.push(at.as_ref().and_then(|(_, _, value)| *value));
             plot.natural.push(at.map(|(_, location, _)| location.natural));
@@ -566,5 +615,30 @@ mod tests {
         assert!(reference_surface_point(&model, 1, [1, 9, 999], bary).is_none());
         assert!(reference_surface_point(&model, 1, [1, 9, 12], [f64::NAN; 3]).is_none());
         assert!(reference_surface_point(&model, 1, [1, 9, 12], [2.0, -1.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn hex20_negative_interpolated_utilisation_stays_finite_when_nodes_are_positive() {
+        let kind = ElementKind::Hex20;
+        let basis = fieldcraft_fem::Basis::of(kind);
+        let mut model = Model::default();
+        for (i, p) in basis.nodes().iter().enumerate() {
+            model.set_node(i as u32 + 1, *p).unwrap();
+        }
+        let nodes: Vec<_> = (1..=20).collect();
+        model.set_element(1, kind, nodes.clone()).unwrap();
+        let index = Index::build(&model, &nodes).unwrap();
+        let (_, len, location) = index.find(&model, [0.0; 3], &mut Work::new(100), &mut 0).unwrap().unwrap();
+        let mut utilisation = [0.1; 20];
+        utilisation[..8].fill(1.0);
+        // At [0, 0, 0], Hex20 interpolates 8*(-0.25)*1.0 + 12*(0.25)*0.1 = -1.7 < 0.
+        assert!(location.interpolate(&utilisation).unwrap() < 0.0);
+        let factor = Index::safety_factor(&model, &nodes, &utilisation, 1, len, location).unwrap().unwrap();
+        assert!(factor.is_finite());
+        assert!((factor - 10.0).abs() < 1e-12);
+
+        let unstressed = [0.0; 20];
+        let infinite = Index::safety_factor(&model, &nodes, &unstressed, 1, len, location).unwrap().unwrap();
+        assert_eq!(infinite, f64::INFINITY);
     }
 }

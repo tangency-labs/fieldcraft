@@ -394,26 +394,31 @@ fn graph_range(lo: f64, hi: f64) -> (f64, [f64; 2]) {
 /// Axis limits and hover use all stored stations; drawing is bounded to at most
 /// 400 bins/four vertices per fully defined bin, retaining its extrema.
 fn graph(ui: &mut egui::Ui, distance: &[f64], values: &[Option<f64>], unit: &str, t: &Tokens) -> Option<usize> {
-    let finite: Vec<_> = values.iter().flatten().copied().filter(|v| v.is_finite()).collect();
-    if finite.is_empty() {
+    if !values.iter().flatten().any(|v| !v.is_nan()) {
         kit::status_line(ui, "No defined values along this path", kit::StatusTone::Dim);
         return None;
     }
+    let finite: Vec<_> = values.iter().flatten().copied().filter(|v| v.is_finite()).collect();
     let (outer, response) = ui.allocate_exact_size(vec2(ui.available_width(), 145.0), egui::Sense::click());
     let rect = Rect::from_min_max(outer.min + vec2(47.0, 4.0), outer.max - vec2(0.0, 19.0));
     let painter = ui.painter_at(outer);
     let k = solidcraft_theme::Tokens::get();
     let small = FontId::proportional(k.font_micro);
     painter.rect_filled(rect, k.radius_sm, t.field);
-    let lo = finite.iter().copied().fold(f64::INFINITY, f64::min);
-    let hi = finite.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let (lo, hi) = if finite.is_empty() {
+        (0.0, 1.0)
+    } else {
+        (finite.iter().copied().fold(f64::INFINITY, f64::min), finite.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+    };
     let (magnitude, [low, high]) = graph_range(lo, hi);
     let total = distance.last().copied().unwrap_or(1.0).max(f64::MIN_POSITIVE);
     let at = |x: f64, y: f64| {
         pos2(rect.left() + (x / total) as f32 * rect.width(), rect.bottom() - ((y / magnitude - low) / (high - low)) as f32 * rect.height())
     };
-    for (y, label) in [(lo, Align2::RIGHT_BOTTOM), (hi, Align2::RIGHT_TOP)] {
-        painter.text(pos2(rect.left() - k.space_4, at(0.0, y).y), label, number(y), small.clone(), t.text_dim);
+    if !finite.is_empty() {
+        for (y, label) in [(lo, Align2::RIGHT_BOTTOM), (hi, Align2::RIGHT_TOP)] {
+            painter.text(pos2(rect.left() - k.space_4, at(0.0, y).y), label, number(y), small.clone(), t.text_dim);
+        }
     }
     painter.text(pos2(rect.left(), rect.bottom() + k.space_2), Align2::LEFT_TOP, "0", small.clone(), t.text_dim);
     painter.text(pos2(rect.right(), rect.bottom() + k.space_2), Align2::RIGHT_TOP, format!("s {} {unit}", number(total)), small, t.text_dim);
@@ -431,8 +436,11 @@ fn graph(ui: &mut egui::Ui, distance: &[f64], values: &[Option<f64>], unit: &str
             flush(&mut line);
             continue;
         };
-        if let (Some(x), Some(Some(y))) = (distance.get(i), values.get(i)) {
-            line.push(at(*x, *y));
+        match (distance.get(i), values.get(i)) {
+            (Some(x), Some(Some(y))) if y.is_finite() => line.push(at(*x, *y)),
+            // An infinite value (an unstressed point's factor of safety) is off the axis: a gap.
+            (_, Some(Some(_))) => flush(&mut line),
+            _ => {}
         }
     }
     flush(&mut line);
