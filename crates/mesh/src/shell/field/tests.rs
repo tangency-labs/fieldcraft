@@ -154,9 +154,13 @@ fn quarter_turns(f: &CrossField, tris: &[[u32; 3]]) -> i64 {
     f.singularities(tris).iter().map(|s| i64::from(s.quarter_turns)).sum()
 }
 
-/// The largest angle (radians) between the cross at `v` and the frame `x`, `y`.
+/// The largest angle (radians) between the cross at `v` and the frame `x`, `y`; infinite for a
+/// direction that is not finite, so no check passes on a NaN.
 fn off_frame(f: &CrossField, v: usize, x: P, y: P) -> f64 {
     let o = f.directions[v];
+    if !o.iter().all(|c| c.is_finite()) {
+        return f64::INFINITY;
+    }
     dot(o, x).abs().max(dot(o, y).abs()).min(1.0).acos()
 }
 
@@ -327,6 +331,10 @@ fn the_debug_lines_draw_the_cross() {
     let f = field(&points, &tris, &curves);
     let lines = f.segments(&points, 0.1).unwrap();
     assert_eq!(lines.len(), 2 * points.len());
+    // A length whose half rounds to nothing draws no lines of no length.
+    assert!(f.segments(&points, f64::from_bits(1)).is_err());
+    // A triangle with a vertex the field does not have is not measured for a turn.
+    assert!(f.singularities(&[[0, 1, points.len() as u32]]).is_empty());
     for (k, [a, b]) in lines.iter().enumerate() {
         let p = points[k / 2];
         assert!((crate::vec3::dist(*a, *b) - 0.1).abs() < 1e-15);
