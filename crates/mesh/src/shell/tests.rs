@@ -344,6 +344,20 @@ fn the_caps_reached_are_reported() {
     assert!(!done.report.stopped.split, "{:?}", done.report.stopped);
 }
 
+/// An edge between two corners that the curve map does not know has no curve, even where a curve
+/// ends at both corners.
+#[test]
+fn an_unknown_edge_between_corners_has_no_curve() {
+    let target = Tessellation::of_faces(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![[0, 1, 2]], vec![0], vec![None]);
+    let mut w = work(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![[0, 1, 2]], &target, 1.0);
+    w.curves.push(Curve { faces: vec![0], points: vec![[0.0; 3], [1.0, 0.0, 0.0]], closed: false });
+    w.corner_curves.insert(0, vec![0]);
+    w.corner_curves.insert(1, vec![0]);
+    assert_eq!(w.edge_curve(0, 1), None);
+    w.curve_of.insert((0, 1), 0);
+    assert_eq!(w.edge_curve(0, 1), Some(0));
+}
+
 /// A working mesh of `tris` on `points`, every triangle on face 0, projected onto `target`.
 fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size: f64) -> Work<'a> {
     let n = points.len();
@@ -355,6 +369,7 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         curves: Vec::new(),
         segments: Vec::new(),
         corner_curves: Default::default(),
+        curve_of: Default::default(),
         target,
         size,
         lengths: GradedSize::new(size, &[], &[], [0.0; 3], [1.0; 3], fieldcraft_model::sizes::DEFAULT_GROWTH),
@@ -401,6 +416,8 @@ fn a_split_whose_projected_midpoint_would_fold_keeps_it_on_the_chord() {
     w.curves = vec![Curve { faces: vec![0], points: vec![a, [1.0, 1.0, 0.0], b], closed: false }];
     w.segments = w.curves.iter().map(Segments::new).collect();
     w.corner_curves = [(0, vec![0]), (1, vec![0])].into_iter().collect();
+    // a–b chained into curve 0, as `classify` records it.
+    w.curve_of.insert((0, 1), 0);
     w.split().unwrap();
     assert_eq!(w.report.splits, 1);
     assert_eq!(w.points[3], [1.0, 0.0, 0.0]);
@@ -1782,4 +1799,41 @@ fn triangles_wound_alike_along_their_edge_are_not_paired() {
     assert_eq!(pairs([1, 0, 3]), vec![(0, 1, [0, 3, 1, 2])]);
     // Both run 0 → 1: the same quadrilateral would turn the second over.
     assert!(pairs([0, 1, 3]).is_empty());
+}
+
+/// A lens whose upper arc, coarsened to one edge between its corners, has its midpoint nearer the
+/// lower arc: every curve edge is tagged with the arc it came from.
+#[test]
+fn each_curve_edge_keeps_its_own_arc_between_two_corners() {
+    let (h_up, h_down, n) = (0.5, 0.1, 16);
+    let mut s = Soup::default();
+    s.positions.push([-1.0, 0.0, 0.0]);
+    for i in 1..n {
+        let x = -1.0 + 2.0 * i as f64 / n as f64;
+        s.positions.push([x, h_up * (1.0 - x * x), 0.0]);
+    }
+    s.positions.push([1.0, 0.0, 0.0]);
+    let below = s.positions.len() as u32;
+    s.positions.push([0.0, -h_down, 0.0]);
+    for i in 0..n as u32 {
+        s.triangles.push([below, i + 1, i]);
+        s.tri_face.push(0);
+    }
+    let m = s.mesh(&[None], 4.0).unwrap();
+    // Which arc each curve is: the upper one's points lie above the x axis.
+    let upper = |c: u32| m.curves[c as usize].points.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max) > 0.25;
+    let mut between_corners = 0;
+    for &(t, k, c) in &m.curve_edges {
+        let tri = m.triangles[t as usize];
+        let (a, b, x) = (tri[k as usize - 1], tri[k as usize % 3], tri[(k as usize + 1) % 3]);
+        let (pa, pb, px) = (m.points[a as usize], m.points[b as usize], m.points[x as usize]);
+        // The face lies below an edge of the upper arc and above one of the lower.
+        let side = (pb[0] - pa[0]) * (px[1] - pa[1]) - (pb[1] - pa[1]) * (px[0] - pa[0]);
+        let face_below = (side < 0.0) == (pb[0] > pa[0]);
+        assert_eq!(upper(c), face_below, "edge {pa:?}–{pb:?} tagged with the {} arc", if upper(c) { "upper" } else { "lower" });
+        if pa[0].abs() == 1.0 && pb[0].abs() == 1.0 {
+            between_corners += 1;
+        }
+    }
+    assert_eq!(between_corners, 1, "{:?}", m.curve_edges);
 }
