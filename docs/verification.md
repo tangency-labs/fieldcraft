@@ -670,7 +670,9 @@ value sampled over the run, including start-up.
 | 1994.756 | 33 | 0.09 | 24.634 → 25.329 | 0.5531 | 0.000980 | 0.1274 |
 | 1994.756 | 33 | 0.10 | 24.629 → 25.329 | 0.5468 | 0.000958 | 0.1429 |
 
-Run both Mach numbers for one grid (13, 15, 30 or 33):
+Run both Mach numbers for one grid (13, 15, 30 or 33). To run just one case, append its
+Mach number, for example `FIELDCRAFT_MUSKER_CHANNEL_GPU=13:0.10`. This starts that case
+from the original initial field, not from a checkpoint.
 
 ```sh
 FIELDCRAFT_GPU=hardware FIELDCRAFT_REQUIRE_GPU=1 FIELDCRAFT_MUSKER_CHANNEL_GPU=13 \
@@ -714,6 +716,13 @@ To reproduce, use 13 or 15 and replace the test name in the command above with
 `musker::nightly_musker_fixed_window_at_two_mach_numbers`. It prints the sampling diagnostics
 for U_b and τ_w separately. With the higher measured friction velocity the first centre is now
 at y⁺ = 30.26–34.95: U⁺ at 30 is no longer bracketed, so the study reports `None`.
+
+**Cost on the finer grids.** The same window at Re_τ 1994.756, N = 30, M = 0.09 takes
+1,509,120 steps on 188 × 60 × 94 cells (1.60 × 10¹² cell updates). It took
+[2 h 50 min on the Quadro T2000](https://github.com/tangency-labs/fieldcraft/issues/1562).
+U_b drifted 7.81 % and wall stress 13.62 %; neither passed. To run only the other Mach number
+use `FIELDCRAFT_MUSKER_CHANNEL_GPU=30:0.10`. This avoids repeating the completed case
+without shortening either averaging window.
 
 ### Wall-modelled channel at Re_τ 1000 on the regularised collision (#785)
 

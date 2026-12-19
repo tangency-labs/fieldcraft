@@ -150,13 +150,22 @@ fn run_musker(sampling: Sampling) {
         println!("set {GRID} to select a Musker channel grid");
         return;
     };
-    let (n, lm) = match value.parse::<usize>() {
+    // A single grid can take hours. An interrupted second case need not repeat the first.
+    let (grid, machs): (&str, &[f64]) = match value.split_once(':') {
+        None => (&value, &[0.09, 0.10]),
+        Some((grid, "0.09")) => (grid, &[0.09]),
+        Some((grid, "0.1" | "0.10")) => (grid, &[0.10]),
+        Some(_) => panic!("expected {GRID}=N or N:Mach with Mach 0.09 or 0.10"),
+    };
+    let (n, lm) = match grid.parse::<usize>() {
         Ok(n @ (13 | 15)) => (n, lm_950()),
         Ok(n @ (30 | 33)) => (n, LM_2000),
-        _ => panic!("{GRID} must be 13, 15, 30 or 33"),
+        _ => panic!("expected 13, 15, 30 or 33 cells per half-height in {GRID}"),
     };
-    for mach in [0.09, 0.10] {
+    for &mach in machs {
         let (setup, flow, stride) = channel(&lm, n, mach, sampling);
+        let updates = setup.grid.len() as u64 * setup.steps;
+        println!("N {n}, nominal Mach {mach}: {} steps, {updates} cell updates", setup.steps);
         let Some(mut device) = gpu(&flow, Streaming::InPlace) else { return };
         drop(flow);
         let w = sample(&setup, &mut *device, stride, sampling);
