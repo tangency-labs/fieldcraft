@@ -164,9 +164,32 @@ pub fn curve_edges(mesh: &ShellMesh) -> Vec<(u32, u32, u32)> {
 
 /// The corners of a shell mesh as [`FieldInput::corners`] takes them: the vertices on curve edges
 /// where an open curve starts or ends (corners never move, so they keep the curve's end points
-/// exactly), ascending. Like [`curve_edges`], it reads a tri3 mesh's triangles only.
+/// exactly), and the vertices on no curve edge where triangles of two faces or more meet (faces
+/// touching at a point only, such as two fans sharing their apex), ascending. Like
+/// [`curve_edges`], it reads a tri3 mesh's triangles only.
 pub fn corners(mesh: &ShellMesh) -> Vec<u32> {
-    let mut out: Vec<u32> = curve_edges(mesh)
+    let edges = curve_edges(mesh);
+    // Per vertex: the face of its first triangle, and whether another face's triangle has it.
+    let mut faces: Vec<Option<(u32, bool)>> = vec![None; mesh.points.len()];
+    for (t, &f) in mesh.triangles.iter().zip(&mesh.tri_face) {
+        for &v in t {
+            if let Some(at) = faces.get_mut(v as usize) {
+                *at = match *at {
+                    None => Some((f, false)),
+                    Some((g, many)) => Some((g, many || g != f)),
+                };
+            }
+        }
+    }
+    for &(a, b, _) in &edges {
+        for v in [a, b] {
+            if let Some(at) = faces.get_mut(v as usize) {
+                *at = None;
+            }
+        }
+    }
+    let touching = faces.iter().enumerate().filter(|(_, at)| matches!(at, Some((_, true)))).filter_map(|(v, _)| u32::try_from(v).ok());
+    let mut out: Vec<u32> = edges
         .into_iter()
         .flat_map(|(a, b, c)| [(a, c), (b, c)])
         .filter(|&(v, c)| {
@@ -174,6 +197,7 @@ pub fn corners(mesh: &ShellMesh) -> Vec<u32> {
             !curve.closed && (curve.points.first() == Some(p) || curve.points.last() == Some(p))
         })
         .map(|(v, _)| v)
+        .chain(touching)
         .collect();
     out.sort_unstable();
     out.dedup();
