@@ -60,6 +60,10 @@ pub enum Error {
     Invalid(String),
     #[error("the geometry operation failed: {0}")]
     Failed(String),
+    /// A face that is not valid although SolidCraft tessellated it (its edges cross): its
+    /// tessellation, and the kernel's measures of its body, are not to be trusted (#1514).
+    #[error("{0}")]
+    InvalidFace(String),
     /// Valid, but beyond what FieldCraft or SolidCraft builds yet; the message says why.
     #[error("not supported yet: {0}")]
     Unsupported(String),
@@ -443,6 +447,15 @@ impl Shape {
             )));
         }
         let positions: Vec<[f64; 3]> = m.positions.into_iter().map(xyz).collect();
+        if let Some(face) = crossed_face(&positions, &m.triangles, &m.tri_face, &m.edges) {
+            // (No point named: its value is in the geometry's millimetres, which the caller may not
+            // show.)
+            return Err(Error::InvalidFace(format!(
+                "SolidCraft tessellated face {} of body `{}`, but two of its edges cross: the face is not valid, and its area, centroid and mesh would be wrong",
+                name(face as usize),
+                self.name,
+            )));
+        }
         // A closed edge (its start vertex its end) repeats its first point at the end, as the
         // polylines of `SurfaceMesh::edges` do.
         let mut edges = Vec::with_capacity(m.edges.len());
@@ -527,6 +540,96 @@ const BOUNDARY_SAG_RATIO: f64 = 17.0 / 15.0;
 /// boundary-vertex tolerance (`2.0 * LINEAR_TOLERANCE`, matching `SurfaceMesh::weld_distance`).
 fn uncapped_sag_limit(tol: f64) -> f64 {
     tol * BOUNDARY_SAG_RATIO + 2.0 * LINEAR_TOLERANCE
+}
+
+/// The length of `v`.
+fn norm3(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+/// Every vertex at which a face's triangles meet through more than two of their boundary edges,
+/// as (face, vertex), by face then vertex: the face's region pinches there, so its outline
+/// crosses or touches itself. Its boundary edges are the edges only one of its own triangles
+/// uses; a face whose outline is a set of simple loops has two at every boundary vertex (#1514).
+fn pinched_faces(triangles: &[[u32; 3]], tri_face: &[u32]) -> Vec<(u32, u32)> {
+    use std::collections::BTreeMap;
+    // (face, low, high) -> uses by the face's triangles.
+    let mut uses: BTreeMap<(u32, u32, u32), u32> = BTreeMap::new();
+    for (t, tri) in triangles.iter().enumerate() {
+        let f = tri_face.get(t).copied().unwrap_or(u32::MAX);
+        for k in 0..3 {
+            let (a, b) = (tri[k], tri[(k + 1) % 3]);
+            *uses.entry((f, a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let mut ends: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+    for ((f, a, b), _) in uses.into_iter().filter(|(_, n)| *n == 1) {
+        for v in [a, b] {
+            *ends.entry((f, v)).or_default() += 1;
+        }
+    }
+    ends.into_iter().filter(|(_, n)| *n > 2).map(|(k, _)| k).collect()
+}
+
+/// The first face whose outline crosses itself: its triangles pinch at a vertex
+/// ([`pinched_faces`], every pinched vertex judged) where its edges pass through twice, and two
+/// of those passes cross there, their four directions around the vertex alternating between them
+/// (seen along the normal of the face's triangles at the vertex). A pass is an occurrence of the
+/// vertex inside an edge's polyline (`edges`, by vertex index; a closed edge's first and last
+/// node are one), so two edges crossing and one edge crossing itself (a figure eight) are judged
+/// alike. Where the outline only touches itself (a hole tangent to a cut), each pass's two
+/// directions lie side by side and the face is kept; a pinch at a B-rep vertex, where edges end
+/// rather than pass, is not judged (#1514).
+fn crossed_face(positions: &[[f64; 3]], triangles: &[[u32; 3]], tri_face: &[u32], edges: &[Vec<u32>]) -> Option<u32> {
+    let p = |v: u32| positions.get(v as usize).copied().unwrap_or([0.0; 3]);
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    for (face, v) in pinched_faces(triangles, tri_face) {
+        // Every pass of an edge through v: the nodes before and after it.
+        let mut passes: Vec<[u32; 2]> = Vec::new();
+        for ids in edges {
+            let closed = ids.len() > 2 && ids.first() == ids.last();
+            for (k, _) in ids.iter().enumerate().filter(|(_, x)| **x == v) {
+                let pass = match k {
+                    0 if closed => ids.len().checked_sub(2).and_then(|l| ids.get(l)).zip(ids.get(1)),
+                    0 => None,
+                    k if k + 1 < ids.len() => ids.get(k - 1).zip(ids.get(k + 1)),
+                    // A closed edge's last node is its first, taken above.
+                    _ => None,
+                };
+                if let Some((&a, &b)) = pass {
+                    passes.push([a, b]);
+                }
+            }
+        }
+        if passes.len() < 2 {
+            continue;
+        }
+        // The normal at v: the sum of the face's triangle normals there.
+        let mut n = [0.0; 3];
+        for (t, _) in triangles.iter().zip(tri_face).filter(|(t, f)| **f == face && t.contains(&v)) {
+            let c = cross(sub(p(t[1]), p(t[0])), sub(p(t[2]), p(t[0])));
+            n = [n[0] + c[0], n[1] + c[1], n[2] + c[2]];
+        }
+        let Some(x) = passes.iter().flatten().map(|&w| sub(p(w), p(v))).find(|d| dot(*d, *d) > 0.0) else { continue };
+        let y = cross(n, x);
+        let angle = |w: u32| {
+            let d = sub(p(w), p(v));
+            dot(d, y).atan2(dot(d, x) * norm3(n))
+        };
+        // Two passes cross where their directions alternate around v.
+        for (i, a) in passes.iter().enumerate() {
+            for b in passes.get(i + 1..).unwrap_or_default() {
+                let mut around = [(angle(a[0]), 0), (angle(a[1]), 0), (angle(b[0]), 1), (angle(b[1]), 1)];
+                around.sort_by(|l, r| l.0.total_cmp(&r.0));
+                if around.windows(2).all(|w| w[0].1 != w[1].1) {
+                    return Some(face);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Whether `OverTolerance` failed the chordal tolerance check: any capped face with `!within`,
@@ -676,6 +779,51 @@ mod tests {
             }
         }
         assert!(checked > 0, "expected cylindrical wall triangles");
+    }
+
+    /// Two lobes of face 0 meet at vertex 2: on the left (0, 1, 2), on the right (2, 3, 4).
+    fn lobes() -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+        let p = vec![[-1.0, -1.0, 0.0], [-1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, -1.0, 0.0]];
+        (p, vec![[0, 2, 1], [2, 4, 3]])
+    }
+
+    /// Edges crossing at the pinch refuse the face (a bow tie of two edges, and a figure eight of
+    /// one closed edge passing through twice); edges that only touch there, or that end there,
+    /// keep it (#1514).
+    #[test]
+    fn a_face_is_refused_where_its_edges_cross() {
+        let (p, t) = lobes();
+        // Two edges, each straight through the pinch: 0 → 2 → 3 and 1 → 2 → 4.
+        assert_eq!(crossed_face(&p, &t, &[0, 0], &[vec![0, 2, 3], vec![1, 2, 4]]), Some(0));
+        // One closed edge through the pinch twice, as a figure eight: 0 → 2 → 3 → 4 → 2 → 1 → 0.
+        assert_eq!(crossed_face(&p, &t, &[0, 0], &[vec![0, 2, 3, 4, 2, 1, 0]]), Some(0));
+        // Touching: each edge turns back at the pinch (1 → 2 → 0 and 3 → 2 → 4).
+        assert_eq!(crossed_face(&p, &t, &[0, 0], &[vec![1, 2, 0], vec![3, 2, 4]]), None);
+        // Edges that end at the pinch (a B-rep vertex) are not judged.
+        assert_eq!(crossed_face(&p, &t, &[0, 0], &[vec![1, 0, 2], vec![2, 4, 3], vec![2, 1], vec![3, 2]]), None);
+        // A harmless pinch at a lower vertex does not hide a crossing at a higher one: lobes 5–6–7
+        // and the bow tie meet at vertex 0, where edges end.
+        let mut p2 = p.clone();
+        p2.extend([[-2.0, -2.0, 0.0], [-2.0, -1.5, 0.0], [-1.5, -2.0, 0.0]]);
+        let t2 = vec![[0, 2, 1], [2, 4, 3], [0, 6, 5], [0, 5, 7]];
+        let (t2, f2) = (t2, vec![0, 0, 0, 0]);
+        let pinches = pinched_faces(&t2, &f2);
+        assert_eq!(pinches, [(0, 0), (0, 2)], "both pinches are judged");
+        assert_eq!(crossed_face(&p2, &t2, &f2, &[vec![6, 0, 7], vec![0, 2, 3], vec![1, 2, 4], vec![5, 0]]), Some(0));
+    }
+
+    #[test]
+    fn a_face_pinched_at_a_vertex_is_found() {
+        // Two triangles of face 0 meeting only at vertex 2 (a bow tie), and a square of face 1
+        // (two triangles sharing an edge) beside it.
+        let bow_tie = [[0, 1, 2], [2, 3, 4]];
+        assert_eq!(pinched_faces(&bow_tie, &[0, 0]), [(0, 2)]);
+        let square = [[5, 6, 7], [5, 7, 8]];
+        assert!(pinched_faces(&square, &[1, 1]).is_empty());
+        // The same two triangles on two faces: each face's boundary is a plain loop.
+        assert!(pinched_faces(&bow_tie, &[0, 1]).is_empty());
+        let both: Vec<[u32; 3]> = square.iter().chain(&bow_tie).copied().collect();
+        assert_eq!(pinched_faces(&both, &[1, 1, 0, 0]), [(0, 2)]);
     }
 
     #[test]

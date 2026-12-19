@@ -35,7 +35,7 @@ pub const OPEN: CommandSpec = CommandSpec {
 pub const BODIES: CommandSpec = CommandSpec {
     id: "geometry.bodies",
     label: "Bodies",
-    params: "{} — the open design's bodies: measures, persistent face names (by face index) and edges (persistent name `<face>|<face>`, `~k` when several separate the same faces, `length` along the exact curve, and `length_exact`: false where the kernel gives no curve to measure on, so the polyline's shorter length is given) and vertices (persistent name `<face>|<face>|<face>` after the faces that meet there, `~k` when several touch the same faces, and point). A body SolidCraft cannot tessellate is listed with its measures and faces, no edges or vertices, and `error` saying why",
+    params: "{} — the open design's bodies: measures, persistent face names (by face index) and edges (persistent name `<face>|<face>`, `~k` when several separate the same faces, `length` along the exact curve, and `length_exact`: false where the kernel gives no curve to measure on, so the polyline's shorter length is given) and vertices (persistent name `<face>|<face>|<face>` after the faces that meet there, `~k` when several touch the same faces, and point). A body SolidCraft cannot tessellate is listed with its measures and faces, no edges or vertices, and `error` saying why; one with a face that is not valid (its edges cross) without its measures, which would be wrong",
     form: Some(&[]),
     kind: CommandKind::Model,
     requires: &[], // No design is an answer too: no bodies.
@@ -285,6 +285,15 @@ fn bodies(s: &mut Session, _: &Value) -> Result<Value> {
             Err(e) => {
                 body["edges"] = json!([]);
                 body["vertices"] = json!([]);
+                // A face that is not valid (its edges cross): the kernel's measures of the body
+                // are not to be trusted either, so they are left out (#1514).
+                if matches!(e, fieldcraft_geometry::Error::InvalidFace(_))
+                    && let Some(o) = body.as_object_mut()
+                {
+                    for key in ["volume", "area", "centroid", "bbox"] {
+                        o.remove(key);
+                    }
+                }
                 body["error"] = json!(e.to_string());
             }
         }
@@ -851,8 +860,7 @@ END-ISO-10303-21;
     /// One body SolidCraft cannot tessellate does not hide the others: every body is listed, the
     /// refused one with its measures, no edges or vertices, and why.
     #[test]
-    #[ignore = "known failure: SolidCraft v0.65 tessellates the self-crossing BowTie sheet instead of refusing it, so the file holds no untessellatable body (#1514)"]
-    fn known_failure_bodies_lists_every_body_when_one_cannot_be_tessellated() {
+    fn bodies_lists_every_body_when_one_cannot_be_tessellated() {
         let dir = std::env::temp_dir().join(format!("fieldcraft-bodies-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("rod-and-sheet.step");
@@ -869,6 +877,9 @@ END-ISO-10303-21;
         assert!(sheet["error"].as_str().is_some_and(|e| e.contains("tessellat")), "{sheet}");
         assert!(sheet["edges"].as_array().unwrap().is_empty() && sheet["vertices"].as_array().unwrap().is_empty(), "{sheet}");
         assert_eq!(sheet["faces"].as_array().unwrap().len(), 1, "{sheet}");
+        // Its measures (area 20, a centroid outside its box) are not the face's: left out.
+        assert!(["volume", "area", "centroid", "bbox"].iter().all(|k| sheet.get(k).is_none()), "{sheet}");
+        assert!(rod["area"].as_f64().is_some_and(|a| a > 0.0), "{rod}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
