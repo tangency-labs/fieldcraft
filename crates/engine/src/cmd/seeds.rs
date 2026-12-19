@@ -129,7 +129,7 @@ pub(crate) fn edge_seeds(s: &Session) -> Result<Vec<EdgeSeed>> {
     }
     let to_mesh = |seed: &Seed, e: &Edge, tolerance: f64, name: String| EdgeSeed {
         name,
-        count: seed.count(e.length()) as usize,
+        count: seed.count(e.length) as usize,
         points: e.points.clone(),
         tolerance,
         bias: seed.bias,
@@ -147,7 +147,7 @@ pub(crate) fn edge_seeds(s: &Session) -> Result<Vec<EdgeSeed>> {
         for (body, tolerance, edges) in bodies.values() {
             for e in edges {
                 let Some(edge) = edge_ref(body, e) else { continue };
-                if let Some(face) = s.model.edge_seed(&edge, &edge_faces(body, e), e.length()).filter(|seed| seed.on_face()) {
+                if let Some(face) = s.model.edge_seed(&edge, &edge_faces(body, e), e.length).filter(|seed| seed.on_face()) {
                     let name = format!("{}:{} from the seed on face {}", body.name, e.name, face.on.entity.name().unwrap_or_default());
                     on_faces.push(to_mesh(face, e, *tolerance, name));
                 }
@@ -171,7 +171,7 @@ fn report(s: &Session, seed: &Seed) -> Result<Value> {
         && let Some(body) = design.body(&seed.on.body)
     {
         for e in seeded_edges(design, &seed.on)? {
-            let length = e.length();
+            let length = e.length;
             let mut item = json!({"edge": e.name, "length": length, "count": seed.count(length)});
             if seed.on_face()
                 && let Some(edge) = edge_ref(body, &e)
@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(t.len(), count as usize + 1, "{edge} seeded {count}: {t:?}");
         assert_eq!(r["bodies"][0]["seeds"][0]["mesh_edges"], count, "{edge} seeded {count}");
         for (k, x) in t.iter().enumerate() {
-            assert!((x - e.length() * k as f64 / f64::from(count)).abs() < 1e-6, "{edge} seeded {count}: {t:?}");
+            assert!((x - e.length * k as f64 / f64::from(count)).abs() < 1e-6, "{edge} seeded {count}: {t:?}");
         }
     }
 
@@ -481,7 +481,7 @@ mod tests {
             .edges()
             .unwrap()
             .into_iter()
-            .find(|e| e.name.contains("partition:P:a") && (e.length() - 30.0).abs() < 1e-6)
+            .find(|e| e.name.contains("partition:P:a") && (e.length - 30.0).abs() < 1e-6)
             .unwrap();
         s.execute("mesh.seed.edge", &json!({"edges": [{"body": "Body1/a", "edge": edge.name}], "count": 9})).unwrap();
         let r = s.execute("mesh.cells", &json!({"default": "hex", "size": 2.5})).unwrap();
@@ -612,7 +612,7 @@ mod tests {
             let edges = s.design.as_ref().unwrap().body("Body1").unwrap().edges().unwrap();
             let mut n: Vec<usize> = edges
                 .iter()
-                .filter(|e| e.points.iter().all(|p| (p[0] - 40.0).abs() < 1e-6) && (e.length() - len).abs() < 1e-6)
+                .filter(|e| e.points.iter().all(|p| (p[0] - 40.0).abs() < 1e-6) && (e.length - len).abs() < 1e-6)
                 .map(|e| nodes_on(s, &e.points).len() - 1)
                 .collect();
             n.sort();

@@ -20,6 +20,7 @@
 pub mod check;
 pub mod defeature;
 mod design;
+mod edge_length;
 mod edges;
 pub mod face_split;
 pub mod features;

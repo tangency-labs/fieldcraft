@@ -287,8 +287,14 @@ pub fn seeds(s: &mut Scene, model: &fieldcraft_model::Model, names: &[crate::sel
         if !(total > 0.0 && total.is_finite()) {
             continue;
         }
-        // The scene is in metres; seeds, as the geometry, in millimetres.
-        let length = fieldcraft_engine::units::to_geometry_length(total);
+        // The scene is in metres; seeds, as the geometry, in millimetres. The edge's length along
+        // its exact curve where known, which the engine seeds by: the drawn polyline is shorter.
+        let length = body
+            .edge_lengths
+            .get(first.edge as usize)
+            .copied()
+            .filter(|l| l.is_finite() && *l > 0.0)
+            .unwrap_or_else(|| fieldcraft_engine::units::to_geometry_length(total));
         let Some(seed) = model.edge_seed(&edge, &body.faces_of_edge(first.edge), length) else { continue };
         let count = seed.count(length);
         let divisions = meshed_divisions(display, run, total);
@@ -472,6 +478,7 @@ mod tests {
             edges: vec!["a|b".into(), "a|c".into()],
             edge_faces: Vec::new(),
             vertices: Vec::new(),
+            edge_lengths: Vec::new(),
         }];
         let mut m = Model::default();
         let edge = GeometryRef::new("B", Entity::Edge("a|b".into())).unwrap();
@@ -526,6 +533,7 @@ mod tests {
             edges: vec!["a|b".into()],
             edge_faces: Vec::new(),
             vertices: Vec::new(),
+            edge_lengths: Vec::new(),
         }];
         let mut m = Model::default();
         let edge = GeometryRef::new("B", Entity::Edge("a|b".into())).unwrap();
@@ -561,6 +569,7 @@ mod tests {
             edges: vec!["a|b".into(), "a|c".into(), "b|c".into()],
             edge_faces: vec![vec![0, 1], vec![0, 2], vec![1, 2]],
             vertices: Vec::new(),
+            edge_lengths: Vec::new(),
         }];
         let mut m = Model::default();
         m.set_seed(Seed::new(GeometryRef::face("B", "a").unwrap(), Divisions::Size(2.5), None, SeedConstraint::Exact).unwrap()).unwrap();

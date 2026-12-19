@@ -401,7 +401,7 @@ mod tests {
         let edges = b.edges().unwrap();
         let cut: Vec<_> = edges.iter().filter(|e| e.faces.contains(&fa) && e.faces.contains(&fb)).collect();
         assert_eq!(cut.len(), 1, "{:?}", edges.iter().map(|e| &e.name).collect::<Vec<_>>());
-        assert!((cut[0].length() - 30.0).abs() < 1e-9 && cut[0].points.iter().all(|p| (p[0] - 30.0).abs() < 1e-9));
+        assert!((cut[0].length - 30.0).abs() < 1e-9 && cut[0].points.iter().all(|p| (p[0] - 30.0).abs() < 1e-9));
         // The top's rim edges along x are cut at x = 30: four pieces where there were two.
         let rim = edges.iter().filter(|e| e.faces.iter().any(|&f| f == fa || f == fb) && !(e.faces.contains(&fa) && e.faces.contains(&fb))).count();
         assert_eq!(rim, 2 + 2 + 2 + 1, "four sides, the two along x in two pieces, and the hole's rim circle");
