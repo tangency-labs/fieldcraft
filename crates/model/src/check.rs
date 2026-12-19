@@ -136,6 +136,96 @@ impl Resolved {
 /// Labels listed in a message before it says how many more there are.
 const LISTED: usize = 5;
 
+impl Model {
+    /// The elements of `faces` on the smaller side of a flip: the faces joined by edges that
+    /// exactly two of them share (by corner nodes) are taken from the first face of each such
+    /// patch, a face keeping its neighbour's side where the two run their shared edge in opposite
+    /// directions (a consistently oriented surface, as a closed solid's boundary is) and taking the
+    /// other where they run it the same way. The elements of the faces on the side fewer faces
+    /// take (when tied, the side the first face does not take); none when every patch keeps one
+    /// side. A patch that cannot take sides consistently (a Möbius strip) is left out.
+    pub(crate) fn side_flips(&self, faces: &[crate::ElementFace]) -> Vec<u32> {
+        // Each face's corners in its own order.
+        let corners: Vec<Vec<u32>> = faces
+            .iter()
+            .map(|f| {
+                let nodes = self.face_nodes(*f).unwrap_or_default();
+                let n = if nodes.len() == 6 || nodes.len() == 3 { 3 } else { 4 };
+                nodes.into_iter().take(n).collect()
+            })
+            .collect();
+        // Per undirected edge, the faces running it and whether each runs it from its smaller node.
+        let mut edges: BTreeMap<(u32, u32), Vec<(usize, bool)>> = BTreeMap::new();
+        for (i, c) in corners.iter().enumerate() {
+            if c.len() < 3 {
+                continue;
+            }
+            for k in 0..c.len() {
+                let (Some(&a), Some(&b)) = (c.get(k), c.get((k + 1) % c.len())) else { continue };
+                if a != b {
+                    edges.entry((a.min(b), a.max(b))).or_default().push((i, a < b));
+                }
+            }
+        }
+        // Neighbours across manifold edges: same side when they run the edge oppositely.
+        let mut next: Vec<Vec<(usize, bool)>> = vec![Vec::new(); faces.len()];
+        for users in edges.values() {
+            if let [(i, up_i), (j, up_j)] = users.as_slice()
+                && i != j
+            {
+                let same = up_i != up_j;
+                if let Some(v) = next.get_mut(*i) {
+                    v.push((*j, same));
+                }
+                if let Some(v) = next.get_mut(*j) {
+                    v.push((*i, same));
+                }
+            }
+        }
+        let mut side: Vec<Option<bool>> = vec![None; faces.len()];
+        let mut out: BTreeSet<u32> = BTreeSet::new();
+        for seed in 0..faces.len() {
+            if side.get(seed).copied().flatten().is_some() {
+                continue;
+            }
+            let mut patch = vec![seed];
+            let mut consistent = true;
+            if let Some(s) = side.get_mut(seed) {
+                *s = Some(true);
+            }
+            let mut k = 0;
+            while let Some(&f) = patch.get(k) {
+                k += 1;
+                let here = side.get(f).copied().flatten().unwrap_or(true);
+                for &(g, same) in next.get(f).map(Vec::as_slice).unwrap_or(&[]) {
+                    let want = if same { here } else { !here };
+                    match side.get(g).copied().flatten() {
+                        None => {
+                            if let Some(s) = side.get_mut(g) {
+                                *s = Some(want);
+                            }
+                            patch.push(g);
+                        }
+                        Some(had) if had != want => consistent = false,
+                        Some(_) => {}
+                    }
+                }
+            }
+            let other: Vec<usize> = patch.iter().copied().filter(|&f| side.get(f).copied().flatten() == Some(false)).collect();
+            if !consistent || other.is_empty() {
+                continue;
+            }
+            let minority: Vec<usize> = if 2 * other.len() <= patch.len() {
+                other
+            } else {
+                patch.iter().copied().filter(|&f| side.get(f).copied().flatten() == Some(true)).collect()
+            };
+            out.extend(minority.iter().filter_map(|&f| faces.get(f).map(|x| x.element)));
+        }
+        out.into_iter().collect()
+    }
+}
+
 fn first_labels(labels: &[u32]) -> String {
     let shown: Vec<String> = labels.iter().take(LISTED).map(u32::to_string).collect();
     match labels.len().saturating_sub(LISTED) {
@@ -705,6 +795,23 @@ impl Model {
                     }
                 }
                 _ => {}
+            }
+            // A pressure pushes into each element face from the side its corners turn
+            // counter-clockwise round: across an edge two loaded faces share, the side flips when
+            // both run the edge the same way.
+            if let Load::Pressure { set, .. } | Load::HydrostaticPressure { set, .. } = load {
+                let flipped = self.side_flips(&set_of(set).faces);
+                if !flipped.is_empty() {
+                    d.warning(
+                        &subject,
+                        format!(
+                            "on elements {} of set `{set}` it pushes from the other side than on the faces next to them: \
+                             the loaded side flips across their shared edges (an element face picked from the wrong side, \
+                             or shell elements whose normals disagree)",
+                            first_labels(&flipped)
+                        ),
+                    );
+                }
             }
             if resolved.is_planar() {
                 let generalized = load.reference_point().is_some_and(|p| self.sections.values().any(|s| s.reference_point.as_deref() == Some(p)));
@@ -1634,5 +1741,109 @@ impl Model {
     fn axis_problem(&self, nodes: &[u32], v: [f64; 3]) -> Option<crate::AxisProblem> {
         let xyz = nodes.iter().map(|n| self.nodes.get(n).map(|n| n.xyz)).collect::<Option<Vec<_>>>()?;
         crate::check_line_axis(&xyz, v).err()
+    }
+}
+
+#[cfg(test)]
+mod side_tests {
+    use super::*;
+    use crate::{ElementFace, Set};
+
+    /// A strip of `n` unit quad4 shells along x on the plane z = 0; the elements in `reversed`
+    /// have their nodes in the other order (their right-hand normal along −z).
+    fn strip(n: u32, reversed: &[u32]) -> Model {
+        let mut m = Model::default();
+        for i in 0..=n {
+            m.set_node(1 + i, [f64::from(i), 0.0, 0.0]).unwrap();
+            m.set_node(101 + i, [f64::from(i), 1.0, 0.0]).unwrap();
+        }
+        for e in 1..=n {
+            let up = vec![e, e + 1, 101 + e, 100 + e];
+            let nodes = if reversed.contains(&e) { up.into_iter().rev().collect() } else { up };
+            m.set_element(e, ElementKind::Quad4, nodes).unwrap();
+        }
+        m
+    }
+
+    /// The warnings about load `P`, a pressure on the faces `faces`.
+    fn side_warnings(mut m: Model, faces: Vec<ElementFace>) -> Vec<String> {
+        m.add_set("S", Set { faces, ..Set::default() }).unwrap();
+        m.add_load("P", Load::Pressure { set: "S".into(), magnitude: 1.0 }).unwrap();
+        m.check()
+            .into_iter()
+            .filter(|d| d.severity == Severity::Warning && d.subject == "load `P`" && d.message.contains("other side"))
+            .map(|d| d.message)
+            .collect()
+    }
+
+    fn face(element: u32, face: u8) -> ElementFace {
+        ElementFace { element, face }
+    }
+
+    /// Face 1 of a shell is the side its normal points to: on a strip whose second element is
+    /// numbered the other way, face 1 of every element pushes from +z on three and from −z on the
+    /// one, which is named; picking that element's face 2 instead loads one side throughout.
+    #[test]
+    fn a_pressure_whose_side_flips_between_shells_is_named() {
+        let w = side_warnings(strip(4, &[2]), (1..=4).map(|e| face(e, 1)).collect());
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("elements 2 of set `S`"), "{w:?}");
+        assert!(side_warnings(strip(4, &[2]), vec![face(1, 1), face(2, 2), face(3, 1), face(4, 1)]).is_empty());
+        assert!(side_warnings(strip(4, &[]), (1..=4).map(|e| face(e, 2)).collect()).is_empty());
+        // Two faces apart (no shared edge) never disagree.
+        assert!(side_warnings(strip(4, &[3]), vec![face(1, 1), face(3, 1)]).is_empty());
+    }
+
+    /// Every outer face of a 2 × 2 × 2 hex8 block is a closed surface whose faces all point out:
+    /// one side throughout. Two faces side by side on an inner plane, taken from elements on
+    /// opposite sides of it, flip there.
+    #[test]
+    fn a_solid_boundary_keeps_one_side() {
+        let mut m = Model::default();
+        let id = |i: u32, j: u32, k: u32| 1 + i + 3 * j + 9 * k;
+        for k in 0..3 {
+            for j in 0..3 {
+                for i in 0..3 {
+                    m.set_node(id(i, j, k), [f64::from(i), f64::from(j), f64::from(k)]).unwrap();
+                }
+            }
+        }
+        let mut e = 1;
+        for k in 0..2 {
+            for j in 0..2 {
+                for i in 0..2 {
+                    let nodes = vec![
+                        id(i, j, k),
+                        id(i + 1, j, k),
+                        id(i + 1, j + 1, k),
+                        id(i, j + 1, k),
+                        id(i, j, k + 1),
+                        id(i + 1, j, k + 1),
+                        id(i + 1, j + 1, k + 1),
+                        id(i, j + 1, k + 1),
+                    ];
+                    m.set_element(e, ElementKind::Hex8, nodes).unwrap();
+                    e += 1;
+                }
+            }
+        }
+        // The outer faces: those no other element shares.
+        let mut count: BTreeMap<Vec<u32>, Vec<ElementFace>> = BTreeMap::new();
+        for (label, el) in m.elements() {
+            for f in 1..=el.kind.faces().len() as u8 {
+                let fc = face(*label, f);
+                let mut key = m.face_nodes(fc).unwrap();
+                key.sort_unstable();
+                count.entry(key).or_default().push(fc);
+            }
+        }
+        let outer: Vec<ElementFace> = count.values().filter(|v| v.len() == 1).flatten().copied().collect();
+        assert_eq!(outer.len(), 24);
+        assert!(side_warnings(m.clone(), outer).is_empty());
+        // On the inner plane x = 1: element 1's +x face beside element 3's (one side), then
+        // beside element 4's −x face at element 3's place (the other side), which is named.
+        assert!(side_warnings(m.clone(), vec![face(1, 4), face(3, 4)]).is_empty());
+        let w = side_warnings(m, vec![face(1, 4), face(4, 6)]);
+        assert!(w.len() == 1 && w[0].contains("elements 4 of"), "{w:?}");
     }
 }
