@@ -703,6 +703,14 @@ pub static CATALOGUE: &[Capability] = &[
         "Sections",
         "A beam section's area, second moments, principal axes, torsion constant, shear centre and warping constant, computed from its outline",
     ).short("Compute"),
+    ready_more(
+        "model.beam.orientation",
+        "Beam Orientation",
+        Materials,
+        "Sections",
+        "Set a per-element orientation vector on a beam2 or beam3 element",
+        &["model.beam.orientation.clear"],
+    ),
     soon("model.orientation", "Orientation", Materials, "Sections", "M8", "Material orientations"),
     ready_more(
         "interaction.bond",

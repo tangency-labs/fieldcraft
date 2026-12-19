@@ -1567,6 +1567,14 @@ impl Deck {
                     let _ = writeln!(self.out, ", {points}");
                 }
                 SectionKind::Beam { profile, orientation } => {
+                    if let Some(resolved_set) = r.sets.get(set)
+                        && resolved_set.elements.iter().any(|e| model.beam_orientation(*e).is_some_and(|o| o != orientation))
+                    {
+                        return Err(Error::Unsupported {
+                            format: FORMAT,
+                            what: format!("section `{name}`: per-element beam orientation in Abaqus (*BEAM SECTION takes one orientation per ELSET)"),
+                        });
+                    }
                     // A planar beam's first section axis is (0, 0, −1) in Abaqus; the model's is
                     // along Z either way, the same section (its local axes are principal).
                     let axis = if r.is_planar() { [0.0, 0.0, -1.0] } else { orientation };
