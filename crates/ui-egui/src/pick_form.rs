@@ -56,9 +56,12 @@ pub(crate) fn hidden(id: &str, target: Option<Target>, params: &Map<String, Valu
     out
 }
 
-/// The optional groups a row of options chose, drawn without their own checkbox: a local
-/// size's Box or Sphere region.
+/// Draw the Tet meshing mode and the selected local size region without a redundant checkbox.
 pub(crate) fn chosen(id: &str, params: &Map<String, Value>) -> Vec<&'static str> {
+    if id == "mesh.tet.generate" {
+        // The mode already includes Automatic. A second on/off control would be ambiguous.
+        return vec!["meshing"];
+    }
     if id != "mesh.size.set" {
         return Vec::new();
     }

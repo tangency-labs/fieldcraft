@@ -267,6 +267,44 @@ Delaunay methods with Voronoi/ODT improvement, then (2) all-hex and hex-dominant
     coplanar input triangles: 1–65 per part on 7 corpus parts) is counted by the gate and removed by the quality stage,
     whose boundary is the B-rep faces rather than the input triangles.
 
+- **FieldCraft material regions (#1172).** Joint Tet4 meshing builds one planar constrained
+  triangulation of each matched trim domain (Sloan 1993 and Ruppert 1995, cited below) and recovers its
+  segments and facets once with the method above. FieldCraft extends the dual traversal in
+  §4.5 with the two material IDs of each oriented facet. An unmarked face retains its
+  region. Crossing a marked face must agree with the region on both sides. Compaction retains
+  global interface vertex IDs. Final acceptance checks opposite face incidence and shared
+  coordinates, plus the signed volume and positive tetrahedra in each region. A spatial size
+  control acts on the shared patch through the same graded size field used for CAD faces
+  (Frey and George 2008, cited below). Straight boundary segments use the field-weighted arc
+  length integral to distribute their nodes. The planar triangulation evaluates the field
+  at its lifted triangle centroids. Exact edge divisions retain their prescribed spacing.
+  Minimum divisions use the specified geometric grading to place rim nodes and allow finer
+  subdivision. Recovery checks the ordered PLC subchain selected at assembly.
+  For planar CAD, the analytic normals determine the projection and lift. Exact projected
+  orientation predicates (Shewchuk 1997, A0.1) check the winding and trim domains, including
+  holes. Matching trim corners must share their 3D coordinates. Different triangulations of
+  an oblique plane are allowed. Each vertex must also lie within the coordinate rounding
+  envelope of both supports. Dropping the dominant coordinate `k` keeps the slopes at most
+  one in magnitude. For vertex `p`, origin `o` and normal `n`, the height check uses the
+  outward-rounded bound `γ₄ Σᵢ |nᵢ/nₖ| (|pᵢ| + |oᵢ|)`. Exact orientation tests at both
+  ends of that interval reject folds. This bound does not establish a match across a gap.
+  Without CAD planes the facet with the greatest minimum altitude defines the reference
+  frame. Noncoplanar samples then require identical 3D facets with opposite winding and
+  a separate height check. The mesher preserves each such diagonal and lifts interior nodes
+  on the corresponding facet.
+  The strict mode uses the smaller of the requested and session tetrahedron limits for
+  both the working CDT (including exterior cells) and the combined material output. Each
+  refinement reserves the recovered tetrahedra of the remaining bodies.
+  The [two-block STEP comparison](joint-tet4.svg) shows the element faces resolved on both CAD sides.
+  The [Rust recipe](../../crates/engine/src/cmd/tet_join/strict/figure.rs) generates the STEP assembly,
+  meshes it in both modes, and compares the node labels on the two sides. From the repository
+  root, run `FIELDCRAFT_UPDATE_JOINT_SVG=1 cargo test -p fieldcraft-engine --lib joint_tet4_svg -- --ignored`
+  to regenerate the figure. Without the variable the heavy test checks the committed SVG byte for byte.
+- **Roundoff on planar supports and shared straight edges.** On an already matched ridge, two evaluations of the
+  same linear interpolation can round differently. The bound for four floating-point operations
+  uses the standard γ₄ factor from Nicholas J. Higham, *Accuracy and Stability of Numerical
+  Algorithms*, second edition, chapter 3, SIAM, 2002. [DOI](https://doi.org/10.1137/1.9780898718027).
+
 **A2.4 Diazzi and Attene 2021, convex polyhedral meshing.** **Verdict: reference.**
 - **Citation.** L. Diazzi, M. Attene. *Convex polyhedral meshing for robust solid modeling.* ACM TOG 40(6):259, 2021.
 - **Links.** DOI [10.1145/3478513.3480564](https://doi.org/10.1145/3478513.3480564). arXiv: https://arxiv.org/abs/2109.14434

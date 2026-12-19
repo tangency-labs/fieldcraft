@@ -183,7 +183,7 @@ pub(super) fn refuse_surface(s: &Session, p: &Value) -> EngineError {
 /// The bodies `body` or the list `bodies` names (each once, at most the open design's body count),
 /// checked for form only; `None` when neither is given (every body). The volume meshers' retired
 /// `surface` is refused.
-fn named<'p>(s: &Session, p: &'p Value) -> Result<Option<Vec<&'p str>>> {
+pub(super) fn named<'p>(s: &Session, p: &'p Value) -> Result<Option<Vec<&'p str>>> {
     if p.get("surface").is_some() {
         return Err(refuse_surface(s, p));
     }
@@ -231,13 +231,19 @@ pub(super) fn targets(s: &Session, p: &Value) -> Result<Vec<String>> {
 /// The bodies to mesh ([`named`], each a body of the open design, else every body), tessellated at
 /// `tolerance`, with the design's edge seeds.
 pub(super) fn inputs(s: &Session, p: &Value) -> Result<Vec<Input>> {
-    let shapes: Vec<&Shape> = match named(s, p)? {
-        Some(names) => names.into_iter().map(|n| s.design.as_deref().and_then(|d| d.body(n)).ok_or_else(|| no_body(s, n))).collect::<Result<_>>()?,
-        None => every_body(s)?.iter().collect(),
-    };
+    inputs_for(s, p, &targets(s, p)?, &super::seeds::edge_seeds(s)?)
+}
+
+/// Resolve the selection once, including selections inferred from named face pairs.
+pub(super) fn inputs_for(s: &Session, p: &Value, names: &[String], seeds: &[fieldcraft_mesh::seeds::EdgeSeed]) -> Result<Vec<Input>> {
     let tolerance = number(p, "tolerance")?;
-    let seeds = super::seeds::edge_seeds(s)?;
-    shapes.into_iter().map(|b| Ok(Input { seeds: seeds.clone(), ..shape_input(b, tolerance)? })).collect()
+    names
+        .iter()
+        .map(|name| {
+            let shape = s.design.as_deref().and_then(|d| d.body(name)).ok_or_else(|| no_body(s, name))?;
+            Ok(Input { seeds: seeds.to_vec(), ..shape_input(shape, tolerance)? })
+        })
+        .collect()
 }
 
 pub const HEX_SWEEP: CommandSpec = CommandSpec {
@@ -540,6 +546,10 @@ pub(super) fn one_size(s: &Session, p: &Value, names: &[String], relative_size: 
     Ok((out, Some(diagonal)))
 }
 
+pub(super) fn interface(bodies: [&str; 2], faces: [&str; 2]) -> Value {
+    json!({"bodies": bodies, "faces": faces})
+}
+
 /// Join the meshes of the bodies `names` (in `model`, meshed at the tolerance `p` gives) where
 /// their faces touch ([`super::cells::interfaces`]): the interfaces, each merged or not
 /// conforming, and a warning per pair of bodies whose touching faces do not match.
@@ -553,7 +563,7 @@ pub(super) fn join_bodies(s: &Session, model: &mut Model, p: &Value, names: &[St
     // Per pair of bodies, the touching faces that do not match.
     let mut apart: std::collections::BTreeMap<(String, String), usize> = std::collections::BTreeMap::new();
     for m in &meetings {
-        let mut entry = json!({"bodies": [m.a.body, m.b.body], "faces": [m.a.face, m.b.face]});
+        let mut entry = interface([&m.a.body, &m.b.body], [&m.a.face, &m.b.face]);
         match merge_matching(model, m, COINCIDENT * diagonal)? {
             Joined::Merged(nodes) => {
                 entry["joined"] = json!("merged");
