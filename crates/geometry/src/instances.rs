@@ -396,7 +396,7 @@ mod tests {
         let mut hidden = asm_text.clone();
         hidden.insert_str(asm_text.rfind("ENDSEC;").unwrap(), &format!("#{next}=INVISIBILITY(({id}));\n"));
         let (hidden_design, hidden_warnings) = open_geometry("pair_vis.step", hidden.as_bytes()).unwrap();
-        assert_eq!(hidden_warnings.len(), 2, "{hidden_warnings:?}");
+        assert_eq!(hidden_warnings.hidden.len(), 2, "{hidden_warnings:?}");
         assert_eq!(hidden_design.instances().len(), 2);
         assert!(hidden_design.instances().iter().all(|i| !i.visible));
     }

@@ -699,6 +699,8 @@ pub struct Loading {
     shown: bool,
     /// The command it runs.
     pub command: &'static str,
+    /// The parameters it runs with: what Run again in the reply panel runs again.
+    params: Value,
     /// Where the command is, reported from the worker ([`fieldcraft_model::progress`]).
     pub progress: Arc<Progress>,
     /// When it started, on a monotonic clock: the window's frame time stands still while the
@@ -782,6 +784,8 @@ pub fn elapsed(seconds: f64) -> String {
 pub struct Opened {
     /// The command the job ran.
     command: &'static str,
+    /// The parameters it ran with.
+    params: Value,
     session: Box<Session>,
     /// The session's display data, built with it.
     prebuilt: Box<Prebuilt>,
@@ -1247,10 +1251,11 @@ impl ModelApp {
         self.freeze_deck_units(command, &mut params);
         let base = if fresh(command) { self.session.empty_like() } else { self.session.clone() };
         let progress = Progress::new();
-        let (rx, pending) = spawn(base, command, params, progress.clone(), self.bodies.0.clone());
+        let (rx, pending) = spawn(base, command, params.clone(), progress.clone(), self.bodies.0.clone());
         self.set_status(format!("{title}…"), false);
         let started = web_time::Instant::now();
-        self.loading = Some(Loading { title, done, recent, form: None, rx, pending, shown: false, command, progress, started, waiters: Vec::new() });
+        self.loading =
+            Some(Loading { title, done, recent, form: None, rx, pending, shown: false, command, params, progress, started, waiters: Vec::new() });
         true
     }
 
@@ -1505,6 +1510,16 @@ impl ModelApp {
         self.load(kind, path.to_string());
     }
 
+    /// Open `path` as a model (`file.open`) whatever its name ends with, asking first when that
+    /// would discard unsaved changes: the reply panel's Run again of a model's open.
+    pub fn open_model(&mut self, path: &str) {
+        if self.has_unsaved_work() {
+            self.prompt = Some(Prompt::Unsaved(Replace::File(path.to_string())));
+            return;
+        }
+        self.load(Kind::Model, path.to_string());
+    }
+
     /// Open `path` in the background; files dropped while another opens wait their turn.
     fn load(&mut self, kind: Kind, path: String) {
         if self.loading.is_some() {
@@ -1654,7 +1669,7 @@ impl ModelApp {
                 self.record(l.command, crate::command_label(l.command), done, crate::components::Tone::Ok, crate::study::Follow::Nothing);
             }
             Some(Ok((reply, Product::Session(session, prebuilt)))) => {
-                let opened = Opened { command: l.command, session, prebuilt, reply, done: l.done, recent: l.recent, form: l.form };
+                let opened = Opened { command: l.command, params: l.params, session, prebuilt, reply, done: l.done, recent: l.recent, form: l.form };
                 // A design of another part over a meshed or defined model: ask what to do with
                 // the model before it changes (the job ran with the default, keep).
                 let unrelated = opened.reply.get("related").and_then(Value::as_bool) == Some(false)
@@ -1719,7 +1734,17 @@ impl ModelApp {
         } else if o.command != "edit.journal.step" && self.dialog.as_ref().is_some_and(|d| d.edit_index.is_some()) {
             self.dialog = None;
         }
-        let warnings: Vec<&str> = o.reply.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        // A CAD file's import notes are told in the panel; the status line only counts them.
+        let notes = crate::reply::import_notes(&o.reply);
+        let warnings: Vec<&str> = o
+            .reply
+            .get("warnings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|w| !notes.iter().any(|n| n.text == *w))
+            .collect();
         let mut done = o.done;
         // An opened design says what it holds, then what of the model no longer resolves.
         if o.command == "geometry.open"
@@ -1727,6 +1752,19 @@ impl ModelApp {
         {
             let stale = o.reply.get("stale").map(stale_note).unwrap_or_default();
             done = format!("{done}: {held}{stale}");
+        }
+        // A CAD file's import notes: counted here, told in the panel.
+        if let Some(headline) = crate::reply::import_headline(&notes) {
+            done = format!("{done} — {headline}");
+            crate::context::opened(self, crate::context::Opened::Reply);
+            self.reply = Some(crate::reply::Reply {
+                command: o.command.into(),
+                label: crate::command_label(o.command).into(),
+                // Run again opens the file as it was opened (as a new model when it was one).
+                params: o.params.clone(),
+                value: o.reply.clone(),
+                can_rerun: true,
+            });
         }
         if o.command == "deck.read" {
             self.imported_document = Some(self.session.opened());
@@ -1933,11 +1971,8 @@ impl ModelApp {
 
     fn replace_after_save(&mut self, next: Replace) {
         match next {
-            Replace::File(path) => {
-                if let Some(kind) = Kind::of(&path) {
-                    self.load(kind, path);
-                }
-            }
+            // A model, whatever its name ends with (Run again of a `.bak` model opens it too).
+            Replace::File(path) => self.load(Kind::Model, path),
             Replace::Deck(params) => self.submit_background("deck.read", params),
             Replace::Sample(name) => self.load_sample(name),
             Replace::New => self.load_new(),
@@ -3533,6 +3568,43 @@ pub(crate) mod tests {
         app.start_job("solve.run", serde_json::json!({})).unwrap();
         app.wait_loaded();
         assert_eq!((app.ui.workspace, crate::study::shown_tab(&app)), (Workspace::Results, crate::study::Tab::Results));
+    }
+
+    /// A CAD file's import notes open the reply panel, and Run again opens the file the way it
+    /// was opened (#1480).
+    #[test]
+    fn import_notes_show_in_the_panel_and_run_again_keeps_the_open() {
+        let dir = temp("import-notes");
+        let path = dir.join("hidden.step").to_string_lossy().to_string();
+        let mut text = String::from_utf8(fieldcraft_geometry::sample::step_assembly(10.0).unwrap()).unwrap();
+        let solid = text.lines().find(|l| l.contains("MANIFOLD_SOLID_BREP(")).unwrap().to_string();
+        let id = solid.split_once('=').unwrap().0.trim().to_string();
+        let next = text.lines().filter_map(|l| l.split_once('=')?.0.trim().strip_prefix('#')?.parse::<u64>().ok()).max().unwrap() + 1;
+        let end = text.rfind("ENDSEC;").unwrap();
+        text.insert_str(end, &format!("#{next}=INVISIBILITY(({id}));\n"));
+        std::fs::write(&path, text).unwrap();
+        let mut app = ModelApp::new(Session::default());
+        let params = serde_json::json!({"path": path, "model": "new"});
+        app.start_job("geometry.open", params.clone()).unwrap();
+        app.wait_loaded();
+        let reply = app.reply.clone().expect("the notes open the panel");
+        assert_eq!((reply.command.as_str(), &reply.params), ("geometry.open", &params));
+        let status = app.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        assert!(status.ends_with("1 note on the file, 1 to check before meshing (details in the panel)"), "{status}");
+        // A saved model whose name is not a model's still opens as one, notes and all, and Run
+        // again opens it the same way.
+        let model = dir.join("hidden.fieldcraft").to_string_lossy().to_string();
+        app.run("file.save_as", serde_json::json!({"path": model})).unwrap();
+        let backup = format!("{model}.bak");
+        std::fs::copy(&model, &backup).unwrap();
+        let mut app = ModelApp::new(Session::default());
+        for _ in 0..2 {
+            app.open_model(&backup);
+            app.wait_loaded();
+            let reply = app.reply.clone().expect("the reopened design's notes open the panel");
+            assert_eq!((reply.command.as_str(), reply.params["path"].as_str()), ("file.open", Some(backup.as_str())));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
