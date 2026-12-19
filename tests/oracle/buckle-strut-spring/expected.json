@@ -1,0 +1,20 @@
+{
+ "title": "A pin-ended truss strut braced by a spring at its top",
+ "kind": "theory",
+ "source": "A member without bending stiffness, pinned at its base and held sideways at its top by a spring k, under an end force P: its string stiffness −P/L cancels the spring at P_cr = k L (the rigid-bar model, Z. P. Bažant, L. Cedolin, Stability of Structures, Oxford 1991, §1.1): L = 2 m, k = 5000 N/m, P = 1000 N, λ = k L / P = 10",
+ "quantities": [
+  {
+   "id": "lambda",
+   "quantity": "load factor of the first buckling mode",
+   "measure": {
+    "from": "solve",
+    "pointer": "/modes/0/load_factor"
+   },
+   "value": 10.0,
+   "tolerance": {
+    "relative": 1e-9
+   },
+   "reason": "exact: the preload's axial force is statically determinate and the string matrix is the member's exact geometric stiffness; only round-off remains"
+  }
+ ]
+}

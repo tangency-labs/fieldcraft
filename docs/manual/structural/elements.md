@@ -910,12 +910,12 @@ explicit, engine and io test suites hashed identically before and after.
 - Shells: tri3 and quad4 only (tri6 and quad8 shells are refused); flat facets (warped quadrilaterals
   tied to their mean plane by rigid links; a twisted thick shell is soft by (t τ)² / (6 (1 − ν) γ/G),
   see Shells); isotropic,
-  homogeneous sections; no initial-stress stiffness (refused in buckling), no large rotations
+  homogeneous sections; initial-stress stiffness of the membrane forces only (buckling), no large rotations
   (refused in nonlinear steps), no heat conduction, no thermal strain.
 - Beams: beam2 (Timoshenko or Euler–Bernoulli) and beam3 (Timoshenko; no pipe pressure, Abaqus decks only); isotropic material; no warping of open sections; refused in
   buckling, nonlinear and heat transfer steps; no thermal strain.
 - Pipes under pressure: uniform pressures per load, closed ends only (an open end takes an opposite nodal force); corners are rigid joints with no elbow flexibility or Bourdon effect; no stiffening of a pressurised pipe against bending (second order); the fluid's mass is not added in frequency steps; Abaqus decks only.
-- Trusses: isotropic Young's modulus only; refused in buckling and nonlinear steps.
+- Trusses: isotropic Young's modulus only; refused in nonlinear steps.
 - Reduced integration exists for hex20 and quad8 only in implicit analyses; reduced hex8 and quad4
   need hourglass control and are refused there.
 - Hybrid elements need isotropic elasticity; hybrid tet4, wedge6, pyramid5, pyramid13 and tri3 are refused;
