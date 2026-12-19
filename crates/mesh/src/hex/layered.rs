@@ -476,9 +476,65 @@ pub(crate) struct Prepared {
     /// The first arrangement tag of each body's faces (curve tags number the faces of all bodies
     /// one after the other).
     offsets: Vec<usize>,
+    /// The pairs of walls (arrangement tags, the smaller first) that meet smoothly along the
+    /// sweep, whose seam is no curve end: a curve may run along both.
+    smooth_walls: std::collections::BTreeSet<(usize, usize)>,
+}
+
+/// The exact surfaces a section curve's nodes are projected onto: the one curved wall it lies on,
+/// or, along walls that meet smoothly ([`Prepared::smooth_walls`]), each of theirs (planes too),
+/// as `(body, face, surface)`. Empty where the curve has no exact wall.
+#[derive(Default)]
+struct Wall(Vec<(usize, usize, Surface)>);
+
+impl Wall {
+    /// `p` projected onto its wall: along several, onto the surface of the face whose triangles
+    /// lie nearest `p` (the piece of the curve it is on: an untrimmed surface's extension may
+    /// pass nearer), or `None` without one.
+    fn project(&self, ctxs: &[Ctx], p: P) -> Option<P> {
+        if let [(_, _, s)] = self.0.as_slice() {
+            return s.project(p);
+        }
+        let mut best: Option<(f64, Surface)> = None;
+        let mut bodies: Vec<usize> = self.0.iter().map(|x| x.0).collect();
+        bodies.sort_unstable();
+        bodies.dedup();
+        for body in &bodies {
+            let Some(ctx) = ctxs.get(*body) else { continue };
+            let ours = |f: usize| self.0.iter().find(|(b, g, _)| b == body && *g == f).map(|x| x.2);
+            let accept = |t: u32| ctx.brep.face_of_triangle(t).and_then(ours).is_some();
+            let Some(hit) = ctx.tree.closest(p, &accept) else { continue };
+            let Some(surface) = ctx.brep.face_of_triangle(hit.triangle).and_then(ours) else { continue };
+            if best.is_none_or(|(d, _)| hit.dist < d) {
+                best = Some((hit.dist, surface));
+            }
+        }
+        best.and_then(|(_, s)| s.project(p))
+    }
+
+    fn is_some(&self) -> bool {
+        !self.0.is_empty()
+    }
 }
 
 impl Prepared {
+    /// The walls of arrangement curve `c` ([`Wall`]): one curved wall's exact surface (a planar
+    /// wall's nodes are on it already); along smoothly meeting walls, every one's, planes too,
+    /// or none when one of them has no exact surface.
+    fn wall(&self, ctxs: &[Ctx], c: usize) -> Wall {
+        let Some(curve) = self.arr.curves.get(c) else { return Wall::default() };
+        let snap = |t: usize| {
+            let (b, f) = self.face(ctxs, t)?;
+            ctxs.get(b)?.brep.faces.get(f)?.snap.map(|s| (b, f, s))
+        };
+        let joined = curve.tags.iter().any(|&a| curve.tags.iter().any(|&b| a < b && self.smooth_walls.contains(&(a, b))));
+        if joined {
+            let all: Option<Vec<(usize, usize, Surface)>> = curve.tags.iter().map(|&t| snap(t)).collect();
+            return Wall(all.unwrap_or_default());
+        }
+        Wall(curve.tags.iter().find_map(|&t| snap(t)).filter(|x| !matches!(x.2, Surface::Plane { .. })).into_iter().collect())
+    }
+
     /// The body and face of an arrangement tag.
     fn face(&self, ctxs: &[Ctx], tag: usize) -> Option<(usize, usize)> {
         let c = self.offsets.iter().rposition(|&o| o <= tag)?;
@@ -500,6 +556,7 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
     let mut polylines: Vec<(Vec<Q>, usize)> = Vec::new();
     let mut vertices: Vec<Q> = Vec::new();
     let mut offsets = Vec::with_capacity(ctxs.len());
+    let mut smooth_walls = std::collections::BTreeSet::new();
     let mut offset = 0;
     for (c, body) in ctxs.iter().enumerate() {
         let brep = body.brep;
@@ -568,6 +625,32 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
                 polylines.push((ends.to_vec(), arrangement::CUT));
             }
         }
+        // Two walls meeting smoothly along the sweep (a straight side running tangentially into
+        // a round) are one side of the section, as a sweep's composite faces are ([`Brep::composite`],
+        // virtual topology: Sheffer, Blacker, Bercovier 2000): the vertices at the ends of their
+        // seam are no curve ends, so a piece of either shorter than an element does not hold
+        // nodes of its own (#1501).
+        let mut seam_ends: HashMap<u32, bool> = HashMap::new();
+        for (e, edge) in brep.edges.iter().enumerate() {
+            if across.get(e).copied().unwrap_or(true) || edge.closed() || brep.is_seam(e) {
+                continue;
+            }
+            let walls = edge.faces.iter().all(|&f| roles.get(f) == Some(&Role::Wall));
+            let smooth = walls && brep.smooth_edge(e);
+            if smooth {
+                smooth_walls.insert(((offset + edge.faces[0]).min(offset + edge.faces[1]), (offset + edge.faces[0]).max(offset + edge.faces[1])));
+            }
+            for v in [edge.first(), edge.last()] {
+                let all = seam_ends.entry(v).or_insert(true);
+                *all = *all && smooth;
+            }
+        }
+        // A seeded edge's ends stay curve ends: a seed holds a whole curve or a chain of them.
+        for e in (0..brep.edges.len()).filter(|&e| body.seed_of(e).is_some()) {
+            if let Some(edge) = brep.edges.get(e) {
+                seam_ends.extend([(edge.first(), false), (edge.last(), false)]);
+            }
+        }
         // Curve ends: the B-rep vertices and the ends of open edges. A closed edge without a
         // vertex on it (a hole's rim after its halves are merged, #512) starts wherever its chain
         // was picked up: that point is no end, and the cross-section's mesher places its nodes.
@@ -577,6 +660,7 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
                 .filter(|e| !e.closed())
                 .flat_map(|e| [e.first(), e.last()])
                 .chain(brep.is_vertex.iter().enumerate().filter(|(_, v)| **v).map(|(i, _)| i as u32))
+                .filter(|v| !seam_ends.get(v).copied().unwrap_or(false))
                 .map(|v| frame.coords(brep.point(v)).0),
         );
         offset += brep.faces.len();
@@ -614,7 +698,7 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
         arr = next;
         (filled, used) = occupancy(&arr, frame, &intervals, &mut inside)?;
     }
-    Ok(Prepared { setup, arr, intervals, filled, used, offsets })
+    Ok(Prepared { setup, arr, intervals, filled, used, offsets, smooth_walls })
 }
 
 /// The cross-section's quad mesh and the layers a prepared sweep stacks it in ([`layout`]),
@@ -752,26 +836,14 @@ pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<L
     let held = held_layers(ctx, frame, intervals, &seeds, &mut layers)?;
     // The cross-section's nodes (curve interiors projected onto analytic walls) and quadrilaterals.
     let place = |c: usize, n: usize| -> Result<Vec<Q>> {
-        let wall = arr
-            .curves
-            .get(c)
-            .and_then(|curve| {
-                curve.tags.iter().find_map(|&t| {
-                    let (c, f) = prepared.face(ctxs, t)?;
-                    ctxs.get(c)?.brep.faces.get(f)?.snap
-                })
-            })
-            .filter(|s| !matches!(s, Surface::Plane { .. }));
+        let wall = prepared.wall(ctxs, c);
         // Divided along the wall's exact curve, not the tessellation's chords of it.
-        let curve = match wall {
-            Some(s) => super::onto_exact(&curve3d(c), &|p| s.project(p)),
-            None => curve3d(c),
-        };
+        let curve = if wall.is_some() { super::onto_exact(&curve3d(c), &|p| wall.project(ctxs, p)) } else { curve3d(c) };
         let pts3 = match spacing.get(c).copied().flatten() {
             Some((seed, rev)) => crate::seeds::place(&curve, &seed.fractions(n, rev))?,
             None => divide_polyline(&graded, &curve, n)?,
         };
-        Ok(pts3.iter().map(|p| frame.coords(wall.and_then(|s| s.project(*p)).unwrap_or(*p)).0).collect())
+        Ok(pts3.iter().map(|p| frame.coords(wall.project(ctxs, *p).unwrap_or(*p)).0).collect())
     };
     let section::Section { nodes: nodes2, quads: region_quads, tris: region_tris, plans, mids } =
         section::shell_section(arr, used, &counts, &place, all_quad, &ctx.opts.quad)?;
@@ -977,17 +1049,7 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     // Each section curve's wall surface, where it is exact: a column's mid nodes lie on it in
     // every layer, as the projection puts the boundary ones (the tessellated curve is a chord
     // of it).
-    let wall: Vec<Option<super::geom::Surface>> = prepared
-        .arr
-        .curves
-        .iter()
-        .map(|c| {
-            c.tags.iter().find_map(|&tag| {
-                let (body, f) = prepared.face(ctxs, tag)?;
-                ctxs.get(body)?.brep.faces.get(f)?.snap
-            })
-        })
-        .collect();
+    let wall: Vec<Wall> = (0..prepared.arr.curves.len()).map(|c| prepared.wall(ctxs, c)).collect();
     let (mut others, mut other_cells): (Vec<(ElementKind, Vec<u32>)>, Vec<u32>) = (Vec::new(), Vec::new());
     // The elements that close on a revolution's axis.
     let mut closed = 0usize;
@@ -1008,12 +1070,12 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
                             for k in 0..4 {
                                 let (v, w) = (q[k], q[(k + 1) % 4]);
                                 let Some(&(m, curve)) = mids.get(&(v.min(w), v.max(w))) else { continue };
-                                let surface = wall.get(curve).copied().flatten();
+                                let surface = wall.get(curve);
                                 for (ids, layer) in [(&b, j), (&t, j + 1)] {
                                     let (x, y) = (ids[k], ids[(k + 1) % 4]);
                                     let layer = if frame.periodic() { layer % total_layers.max(1) } else { layer };
                                     let p = frame.point(m, heights.get(layer).copied().unwrap_or(0.0));
-                                    edge_mids.insert((x.min(y), x.max(y)), surface.and_then(|s| s.project(p)).unwrap_or(p));
+                                    edge_mids.insert((x.min(y), x.max(y)), surface.and_then(|s| s.project(ctxs, p)).unwrap_or(p));
                                 }
                             }
                             hexes.push(h);

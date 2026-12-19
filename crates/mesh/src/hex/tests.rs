@@ -186,6 +186,61 @@ fn a_short_curve_grades_its_neighbours_divisions() {
     assert!(m.report.min_scaled_jacobian > 0.3, "{}", m.report.description);
 }
 
+/// Walls meeting tangentially are one side of an extruded section (#1501): a side running
+/// straight into a quarter-round fillet of radius 1 and straight on again holds no node at the
+/// two tangent points (a 1.6 mm fillet at 3 mm would otherwise keep its own short pieces): its
+/// 10 + π/2 + 6 mm are divided evenly. The nodes along it lie on the fillet's cylinder or the
+/// sides' planes. A seed on one of the edges keeps its ends as curve ends.
+#[test]
+fn walls_meeting_tangentially_are_one_side_of_an_extruded_section() {
+    use std::f64::consts::FRAC_PI_2;
+    let arc = 12;
+    let mut poly = vec![[0.0, 0.0]];
+    let mut tags = vec![2];
+    for k in 0..arc {
+        let t = -FRAC_PI_2 + FRAC_PI_2 * k as f64 / arc as f64;
+        poly.push([10.0 + t.cos(), 1.0 + t.sin()]);
+        tags.push(5);
+    }
+    poly.extend([[11.0, 1.0], [11.0, 7.0], [0.0, 7.0]]);
+    tags.extend([3, 4, 6]);
+    let surface = tagged_prism(&poly, &tags, 0.0, 6.0);
+    let plane = |point: [f64; 3], normal: [f64; 3]| Some(Surface::Plane { point, normal });
+    let faces = vec![
+        plane([0.0; 3], [0.0, 0.0, -1.0]),
+        plane([0.0, 0.0, 6.0], [0.0, 0.0, 1.0]),
+        plane([0.0; 3], [0.0, -1.0, 0.0]),
+        plane([11.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        plane([0.0, 7.0, 0.0], [0.0, 1.0, 0.0]),
+        Some(Surface::Cylinder { origin: [10.0, 1.0, 0.0], axis: [0.0, 0.0, 1.0], radius: 1.0 }),
+        plane([0.0; 3], [-1.0, 0.0, 0.0]),
+    ];
+    let opts = HexOptions { method: HexMethod::Extrude, ..HexOptions::default() };
+    let m = hex_mesh(&surface, &faces, &UniformSize(3.0), &opts).unwrap();
+    // The side divided evenly (2.93 mm), no node held at (10, 0) or (11, 1).
+    let near = |q: [f64; 2]| m.nodes.iter().any(|p| (p[0] - q[0]).hypot(p[1] - q[1]) < 0.1);
+    assert!(!near([10.0, 0.0]) && !near([11.0, 1.0]), "a node at a tangent point");
+    for p in &m.nodes {
+        let (dx, dy) = (p[0] - 10.0, p[1] - 1.0);
+        let off = if dx > 0.0 && dy < 0.0 {
+            (dx.hypot(dy) - 1.0).abs()
+        } else if p[1] < 1e-6 || p[0] > 11.0 - 1e-6 {
+            0.0
+        } else {
+            continue;
+        };
+        assert!(off < 1e-9 || dx.hypot(dy) < 0.9, "{p:?} is {off} off the side");
+    }
+    assert!(m.report.min_scaled_jacobian > 0.3, "{}", m.report.description);
+    // An exact seed on the straight side's bottom edge keeps its ends: 3 divisions from (0, 0)
+    // to the tangent point (10, 0).
+    let seeds = vec![seed("side", vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], 3, None, fieldcraft_model::SeedConstraint::Exact)];
+    let m = hex_mesh(&surface, &faces, &UniformSize(3.0), &HexOptions { seeds, ..opts }).unwrap();
+    let xs = along(&m, 0, |p| p[1].abs() < 1e-9 && p[2].abs() < 1e-9);
+    assert_eq!(xs.len(), 4, "{xs:?}");
+    assert!(xs.last().is_some_and(|x| (x - 10.0).abs() < 1e-9), "{xs:?}");
+}
+
 /// A sweep held to a count of layers makes that many, and its preview counts the mesh it makes.
 #[test]
 fn a_sweep_held_to_its_layers_makes_them() {
