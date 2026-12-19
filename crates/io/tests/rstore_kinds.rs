@@ -39,6 +39,7 @@ fn static_result() -> StaticResult {
         temperature: None,
         nonlinear: None,
         contacts: Vec::new(),
+        plastic_strain: Vec::new(),
     }
 }
 

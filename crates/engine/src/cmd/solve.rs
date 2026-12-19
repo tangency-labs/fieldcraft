@@ -43,7 +43,7 @@ pub const STATIC: CommandSpec = CommandSpec {
 pub const NONLINEAR: CommandSpec = CommandSpec {
     id: "solve.nonlinear",
     label: "Solve Nonlinear Static Step",
-    params: r#"{"step": "Inflate", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_newton_iterations": 100000, "threads": 8} — solves a nonlinear static step (the only one when `step` is left out) in load increments with Newton–Raphson iterations and keeps the result in the session: the final displacements, reactions, Cauchy stresses and logarithmic strains (small strains without nonlinear geometry), the equivalent plastic strain of plastic materials (the largest in the summary), every increment's load factor, iterations and residuals (force, displacement and energy, relative to their tolerances' scales), and a frame per converged increment (its displacements, reactions and contact states, and its nodal stresses when the step's `output` requests stress, for results.frame), and with contact pairs (interaction.contact.pair: mortar contact by augmented Lagrangian, Coulomb friction by a return map) each contact's force, normal force, largest pressure, closed and slipping nodes, deepest penetration and augmentations (solve.probe gives each secondary node's pressure, gap and status, and with friction its shear traction and slip); `max_dofs` and `max_newton_iterations` may only be lowered (the latter over the whole step); `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Inflate", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_newton_iterations": 100000, "threads": 8} — solves a nonlinear static step (the only one when `step` is left out) in load increments with Newton–Raphson iterations and keeps the result in the session: the final displacements, reactions, Cauchy stresses and logarithmic strains (small strains without nonlinear geometry), the equivalent plastic strain of plastic materials (the largest in the summary), every increment's load factor, iterations and residuals (force, displacement and energy, relative to their tolerances' scales), and a frame per converged increment (its displacements, reactions and contact states, its nodal stresses when the step's `output` requests stress, and with a plastic material its equivalent plastic strain at the nodes and the integration points when the output requests plastic_strain, for results.frame and solve.probe), and with contact pairs (interaction.contact.pair: mortar contact by augmented Lagrangian, Coulomb friction by a return map) each contact's force, normal force, largest pressure, closed and slipping nodes, deepest penetration and augmentations (solve.probe gives each secondary node's pressure, gap and status, and with friction its shear traction and slip); `max_dofs` and `max_newton_iterations` may only be lowered (the latter over the whole step); `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_NONLINEAR),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -205,7 +205,7 @@ pub const FLUID: CommandSpec = CommandSpec {
 pub const PROBE: CommandSpec = CommandSpec {
     id: "solve.probe",
     label: "Probe Results",
-    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), the shape of mode `mode` with its rotations (frequency, from 1), a harmonic step's response at frame `frame` (one per frequency of its sweep, from 0, the last by default; the reply's `frequency`): the real (`displacement`) and imaginary (`displacement_imag`) parts and each component's `amplitude` and `phase` (radians; u = amplitude cos(ωt + phase)), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects temperature and heat_flux together (from 0, the last by default); reaction is included only in the last frame, including the sole frame of a steady step. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall). Grid steps (solve.static.grid): the result at the points it is sampled at on the body's surface, those nearest the points of `at` or those of `nodes` (labels its replies give), each with its `face`; `set` and `elements` are refused. Finite-volume steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives per point the cell with the nearest centre (the mean of its nodes) with its label, `xyz` and `distance`, and its velocity, speed, pressure and vorticity"#,
+    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), with a plastic material each node's equivalent plastic strain (`plastic_strain`, averaged over the plastic elements at the node), a nonlinear static step's frame `frame` (one per converged increment, from 0; the last, the final state, by default; the reply's `frame` and `load_factor`): its displacements, reactions and contact states, and its nodal stress and plastic strain when the step's `output` requests them (null otherwise), with `elements` each element's equivalent plastic strain at its integration points in that frame (element stresses are kept for the final state only, so a frame before it refuses `elements` without plastic strain), the shape of mode `mode` with its rotations (frequency, from 1), a harmonic step's response at frame `frame` (one per frequency of its sweep, from 0, the last by default; the reply's `frequency`): the real (`displacement`) and imaginary (`displacement_imag`) parts and each component's `amplitude` and `phase` (radians; u = amplitude cos(ωt + phase)), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects temperature and heat_flux together (from 0, the last by default); reaction is included only in the last frame, including the sole frame of a steady step. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall). Grid steps (solve.static.grid): the result at the points it is sampled at on the body's surface, those nearest the points of `at` or those of `nodes` (labels its replies give), each with its `face`; `set` and `elements` are refused. Finite-volume steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives per point the cell with the nearest centre (the mean of its nodes) with its label, `xyz` and `distance`, and its velocity, speed, pressure and vorticity"#,
     form: Some(super::forms::SOLVE_PROBE),
     kind: CommandKind::Model,
     requires: &[Requirement::Result],
@@ -2021,6 +2021,12 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
             .locate(label)
             .ok_or_else(|| EngineError::Params(format!("node {label} has no result (it belongs to no solved element or coupled reference point)")))
     };
+    // A frame of a nonlinear static step (from 0, the last by default) before its final state.
+    if let ImplicitResult::Static(r) = result
+        && let Some((k, f)) = nonlinear_frame(r, step, opt::<usize>(p, "frame")?)?
+    {
+        return probe_nonlinear_frame(r, step, k, f, nodes, &elements, locate);
+    }
     let out: Vec<Value> = match result {
         ImplicitResult::Static(r) => nodes
             .iter()
@@ -2042,20 +2048,10 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
                             "von_mises": r.von_mises.get(i),
                             "temperature": r.temperature.as_ref().and_then(|t| t.get(i)),
                         });
-                        // The contacts the node is a secondary node of: pressure, gap, status.
-                        let contact: Vec<Value> = r
-                            .contacts
-                            .iter()
-                            .filter_map(|c| {
-                                let k = c.nodes.binary_search(&l).ok()?;
-                                let mut entry = json!({"contact": c.name, "pressure": c.pressure.get(k), "gap": c.gap.get(k), "status": c.status.get(k)});
-                                if let (Some(shear), Some(slip)) = (c.shear.get(k), c.slip.get(k)) {
-                                    entry["shear"] = json!(shear);
-                                    entry["slip"] = json!(slip);
-                                }
-                                Some(entry)
-                            })
-                            .collect();
+                        if let Some(ep) = r.plastic_strain.get(i) {
+                            v["plastic_strain"] = json!(ep);
+                        }
+                        let contact = contact_entries(&r.contacts, l);
                         if !contact.is_empty() {
                             v["contact"] = Value::Array(contact);
                         }
@@ -2182,12 +2178,115 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
         }
     };
     let mut response = json!({"step": step, "nodes": out});
+    // The final state of a nonlinear step: its last frame, which `frame` may name.
+    // The final state: its load factor, and the frame that holds it unless a frame cap stopped
+    // the frames before it.
+    if let ImplicitResult::Static(r @ StaticResult { nonlinear: Some(h), .. }) = result {
+        let last = h.frames.len().saturating_sub(1);
+        if h.is_final_frame(last, &r.displacement) {
+            response["frame"] = json!(last);
+        }
+        response["load_factor"] = json!(h.increments.iter().rev().find(|i| i.converged).map_or(0.0, |i| i.load_factor));
+    }
     if let ImplicitResult::Static(r) = result
         && !elements.is_empty()
     {
         let found: Vec<Value> = elements
             .iter()
             .map(|&l| element_result(r, l).ok_or_else(|| EngineError::Params(format!("element {l} has no result in step `{step}`"))))
+            .collect::<Result<_>>()?;
+        response["elements"] = Value::Array(found);
+    }
+    Ok(response)
+}
+
+/// The contacts node `label` is a secondary node of: its pressure, gap and status, and with
+/// friction its shear traction and slip.
+fn contact_entries(contacts: &[fieldcraft_solver::contact::ContactResult], label: u32) -> Vec<Value> {
+    contacts
+        .iter()
+        .filter_map(|c| {
+            let k = c.nodes.binary_search(&label).ok()?;
+            let mut entry = json!({"contact": c.name, "pressure": c.pressure.get(k), "gap": c.gap.get(k), "status": c.status.get(k)});
+            if let (Some(shear), Some(slip)) = (c.shear.get(k), c.slip.get(k)) {
+                entry["shear"] = json!(shear);
+                entry["slip"] = json!(slip);
+            }
+            Some(entry)
+        })
+        .collect()
+}
+
+/// The frame `frame` of nonlinear static result `r` when it is not its final state; `None`
+/// without `frame`, for a linear step (it has one state), and for the final frame (the result's
+/// own fields hold it). A frame past the last is refused.
+fn nonlinear_frame<'r>(r: &'r StaticResult, step: &str, frame: Option<usize>) -> Result<Option<(usize, &'r fieldcraft_solver::nonlinear::Frame)>> {
+    let (Some(k), Some(h)) = (frame, &r.nonlinear) else { return Ok(None) };
+    let f = h
+        .frames
+        .get(k)
+        .ok_or_else(|| EngineError::Params(format!("`frame` must be from 0 to {} for step `{step}`", h.frames.len().saturating_sub(1))))?;
+    Ok(if h.is_final_frame(k, &r.displacement) { None } else { Some((k, f)) })
+}
+
+/// [`probe`] of frame `k` of a nonlinear static step before its final state: what the frame kept.
+/// Displacements and reactions always; the nodal stress and the equivalent plastic strain when
+/// the step's output requested them (otherwise null); contact states. Element results at a frame
+/// are the equivalent plastic strains at the integration points, kept with the plastic strain:
+/// the element stresses are kept for the final state only, so they are not given (the frame's
+/// nodal stresses are).
+fn probe_nonlinear_frame(
+    r: &StaticResult,
+    step: &str,
+    k: usize,
+    f: &fieldcraft_solver::nonlinear::Frame,
+    nodes: &[u32],
+    elements: &[u32],
+    locate: impl Fn(u32) -> Result<Location>,
+) -> Result<Value> {
+    let out: Vec<Value> = nodes
+        .iter()
+        .map(|&l| {
+            Ok(match locate(l)? {
+                Location::Point(p) => {
+                    let at = f.reference_points.get(p);
+                    json!({"node": l, "reference_point": r.reference_points.get(p).map(|p| &p.name), "displacement": at.map(|p| p.displacement), "reaction": at.map(|p| p.reaction)})
+                }
+                Location::Node(i) => {
+                    let stress = f.stress.get(i);
+                    let mut v = json!({
+                        "node": l,
+                        "displacement": f.displacement.get(i),
+                        "reaction": f.reaction_at(i),
+                        "stress": stress,
+                        "principal": stress.map(fieldcraft_fem::principal),
+                        "von_mises": stress.map(fieldcraft_fem::von_mises),
+                        "plastic_strain": f.plastic_strain.get(i),
+                    });
+                    let contact = contact_entries(&f.contacts, l);
+                    if !contact.is_empty() {
+                        v["contact"] = Value::Array(contact);
+                    }
+                    v
+                }
+            })
+        })
+        .collect::<Result<_>>()?;
+    let mut response = json!({"step": step, "frame": k, "load_factor": f.load_factor, "nodes": out});
+    if !elements.is_empty() {
+        if !f.has_plastic_strain() {
+            return Err(EngineError::Params(format!(
+                "step `{step}` kept no element results at frame {k}: a frame keeps the equivalent plastic strain at the integration points when the step's output requests plastic_strain and an element is plastic, and the element stresses are kept for the final state only (leave out `frame`, or probe `nodes` for the frame's nodal stress)"
+            )));
+        }
+        let found: Vec<Value> = elements
+            .iter()
+            .map(|&l| {
+                let missing = || EngineError::Params(format!("element {l} has no result in step `{step}`"));
+                let i = r.elements.binary_search_by_key(&l, |e| e.label).map_err(|_| missing())?;
+                let e = r.elements.get(i).ok_or_else(missing)?;
+                Ok(json!({"element": l, "kind": e.kind.name(), "plastic_strain": f.element_plastic_strain.get(i)}))
+            })
             .collect::<Result<_>>()?;
         response["elements"] = Value::Array(found);
     }
@@ -4650,7 +4749,7 @@ pub(crate) mod tests {
 
     /// A plastic 10×1×1 bar: step `Preload` pulls 0.05 at one end, step `Service` continues from it with a
     /// pull of 0.02.
-    fn chained_bar(s: &mut Session) {
+    pub(crate) fn chained_bar(s: &mut Session) {
         s.run_script(&json!([
             {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex8", "corners": [[0, 0, 0], [10, 0, 0], [10, 1, 0], [0, 1, 0], [0, 0, 1], [10, 0, 1], [10, 1, 1], [0, 1, 1]], "divisions": [2, 1, 1], "faces": {"6": "x0", "3": "y0", "1": "z0", "4": "x10"}}},
             {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
@@ -4687,6 +4786,70 @@ pub(crate) mod tests {
         let hist = s.execute("solve.history", &json!({"step": "Service", "sets": ["x10"]})).unwrap();
         let rx_sum = hist["sets"][0]["reaction"].as_array().unwrap().last().unwrap()[0].as_f64().unwrap();
         assert!((rx_sum + 209.744).abs() < 1e-2, "{rx_sum}");
+    }
+
+    /// #1305: a plastic bar pulled out and pushed back in one step (the `#1304` bar on a load path)
+    /// keeps the equivalent plastic strain of every frame. Uniaxial stress, E = 200 000,
+    /// σ_y = 200, isotropic hardening H = 2000, the end pulled to a strain of 0.005 at fraction 0.5,
+    /// then back to 0.0035 and 0.002: in closed form ε_p = (ε − 0.001) E / (E + H) while loading,
+    /// constant while unloading elastically, and reverse yielding at −(200 + H ε_p) = −207.92.
+    #[test]
+    fn plastic_strain_follows_each_frame_of_a_load_path() {
+        // (fraction, ε_p): 0.0015 E/(E+H), 0.004 E/(E+H), unchanged, then the reverse yield's Δε_p = 184.16/202 000.
+        let share: f64 = 200_000.0 / 202_000.0;
+        let peak = 0.004 * share;
+        let delta = (200_000.0 * (peak - 0.002) - (200.0 + 2000.0 * peak)) / 202_000.0;
+        let expected = [0.0, 0.0015 * share, peak, peak, peak + delta];
+        assert!((expected[4] - 0.0048721).abs() < 1e-7, "the issue's closed form: {expected:?}");
+        let mut s = Session::default();
+        chained_bar(&mut s);
+        s.run_script(&json!([
+            {"command": "model.step.delete", "params": {"name": "Service"}},
+            {"command": "model.step.edit", "params": {"name": "Preload", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false, "initial_increment": 0.25, "max_increment": 0.25, "load_path": [[0, 0], [0.5, 1], [1, 0.4]]}, "output": ["displacement", "reaction_force", "stress", "plastic_strain"]}},
+        ]))
+        .unwrap();
+        let solved = s.execute("solve.nonlinear", &json!({"step": "Preload"})).unwrap();
+        assert!((solved["max_plastic_strain"]["value"].as_f64().unwrap() - expected[4]).abs() < 1e-9, "{solved}");
+        for (k, want) in expected.iter().enumerate() {
+            let probe = s.execute("solve.probe", &json!({"step": "Preload", "nodes": [1], "elements": [1, 2], "frame": k})).unwrap();
+            assert_eq!(probe["frame"], k, "{probe}");
+            for e in probe["elements"].as_array().unwrap() {
+                for v in e["plastic_strain"].as_array().unwrap() {
+                    assert!((v.as_f64().unwrap() - want).abs() < 1e-9, "frame {k}: {probe}");
+                }
+            }
+            let at_node = probe["nodes"][0]["plastic_strain"].as_f64().unwrap();
+            assert!((at_node - want).abs() < 1e-9, "frame {k}: {probe}");
+            // The frame's contour, and the same through results.frame.
+            s.execute("results.frame", &json!({"step": "Preload", "frame": k})).unwrap();
+            let contour = s.execute("results.contour", &json!({"step": "Preload", "field": "equivalent_plastic_strain"})).unwrap();
+            let max = contour["contour"]["range"]["max"]["value"].as_f64().unwrap();
+            assert!((max - want).abs() < 1e-9, "frame {k}: {contour}");
+        }
+        // The same per frame as an XY plot against the load factor.
+        let xy = s.execute("results.xy", &json!({"step": "Preload", "y": {"field": "equivalent_plastic_strain", "node": 1}})).unwrap();
+        let plotted: Vec<f64> = xy["y"]["values"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(plotted.len(), expected.len(), "{xy}");
+        assert!(plotted.iter().zip(&expected).all(|(a, b)| (a - b).abs() < 1e-9), "{plotted:?} against {expected:?}");
+        // Frames out of range are refused by name.
+        let err = s.execute("solve.probe", &json!({"step": "Preload", "nodes": [1], "frame": 5})).unwrap_err().to_string();
+        assert!(err.contains("`frame` must be from 0 to 4"), "{err}");
+
+        // Without plastic_strain in the output the frames keep none: the final state still has it,
+        // an earlier frame's nodal value is null and its element results are refused by name.
+        s.execute("model.step.edit", &json!({"name": "Preload", "output": ["displacement", "reaction_force", "stress"]})).unwrap();
+        s.execute("solve.nonlinear", &json!({"step": "Preload"})).unwrap();
+        let last = s.execute("solve.probe", &json!({"step": "Preload", "nodes": [1], "elements": [1]})).unwrap();
+        assert!((last["elements"][0]["plastic_strain"][0].as_f64().unwrap() - expected[4]).abs() < 1e-9, "{last}");
+        assert_eq!(last["frame"], 4, "{last}");
+        let early = s.execute("solve.probe", &json!({"step": "Preload", "nodes": [1], "frame": 2})).unwrap();
+        assert!(early["nodes"][0]["plastic_strain"].is_null(), "{early}");
+        assert!(early["nodes"][0]["stress"].is_array(), "the frame's own stress: {early}");
+        let err = s.execute("solve.probe", &json!({"step": "Preload", "elements": [1], "frame": 2})).unwrap_err().to_string();
+        assert!(err.contains("plastic_strain"), "{err}");
+        s.execute("results.frame", &json!({"step": "Preload", "frame": 2})).unwrap();
+        let contour = s.execute("results.contour", &json!({"step": "Preload", "field": "equivalent_plastic_strain"})).unwrap();
+        assert!(contour["contour_unavailable"].as_str().is_some_and(|e| e.contains("was not saved at nonlinear increment 2")), "{contour}");
     }
 
     /// Solving a continued step first, with no results shown, shows that step, not the ancestor

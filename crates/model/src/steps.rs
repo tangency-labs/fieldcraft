@@ -1863,6 +1863,9 @@ pub enum OutputVariable {
     ReactionForce,
     Stress,
     Strain,
+    /// The equivalent plastic strain of plastic materials: at the integration points and
+    /// averaged at the nodes, per frame of a nonlinear static step.
+    PlasticStrain,
     /// Nodal temperatures (heat transfer).
     Temperature,
     /// Heat flux at the integration points (heat transfer).
@@ -1887,6 +1890,7 @@ impl OutputVariable {
             OutputVariable::ReactionForce => "reaction_force",
             OutputVariable::Stress => "stress",
             OutputVariable::Strain => "strain",
+            OutputVariable::PlasticStrain => "plastic_strain",
             OutputVariable::Temperature => "temperature",
             OutputVariable::HeatFlux => "heat_flux",
             OutputVariable::ElectricField => "electric_field",
@@ -1903,6 +1907,8 @@ impl OutputVariable {
             // A harmonic step keeps the complex displacements only.
             OutputVariable::ReactionForce | OutputVariable::Stress | OutputVariable::Strain if matches!(procedure, Procedure::Harmonic(_)) => false,
             OutputVariable::MagneticPotential | OutputVariable::MagneticField => procedure.is_magnetostatic(),
+            // Plastic materials act in nonlinear static and explicit steps only.
+            OutputVariable::PlasticStrain => matches!(procedure, Procedure::NonlinearStatic(_) | Procedure::ExplicitDynamic(_)),
             _ => procedure.is_structural(),
         }
     }

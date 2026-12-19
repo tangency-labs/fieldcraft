@@ -382,6 +382,8 @@ mod tests {
                     reference_points: vec![],
                     stress: vec![],
                     contacts: vec![],
+                    plastic_strain: Vec::new(),
+                    element_plastic_strain: Vec::new(),
                 },
                 fieldcraft_solver::nonlinear::Frame {
                     load_factor: 0.5,
@@ -390,6 +392,8 @@ mod tests {
                     reference_points: vec![],
                     stress: vec![[5.0e6, 0.0, 0.0, 0.0, 0.0, 0.0]; r.nodes.len()],
                     contacts: vec![],
+                    plastic_strain: Vec::new(),
+                    element_plastic_strain: Vec::new(),
                 },
             ],
             ..Default::default()
@@ -509,6 +513,8 @@ mod tests {
                     reference_points: vec![],
                     stress: vec![],
                     contacts: vec![],
+                    plastic_strain: Vec::new(),
+                    element_plastic_strain: Vec::new(),
                 },
                 fieldcraft_solver::nonlinear::Frame {
                     load_factor: 1.0,
@@ -517,6 +523,8 @@ mod tests {
                     reference_points: vec![],
                     stress: vec![],
                     contacts: vec![],
+                    plastic_strain: Vec::new(),
+                    element_plastic_strain: Vec::new(),
                 },
             ],
             increments: vec![fieldcraft_solver::nonlinear::Increment {

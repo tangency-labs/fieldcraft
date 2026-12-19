@@ -957,8 +957,10 @@ impl<'m> Deck<'m> {
                     OutputVariable::ReactionForce => "SPCFORCES",
                     OutputVariable::Stress => "STRESS",
                     OutputVariable::Strain => "STRAIN",
-                    // Heat transfer and electromagnetic steps are refused (thermal_items).
-                    OutputVariable::Temperature
+                    // Nastran's linear solutions have no plastic strain; heat transfer and
+                    // electromagnetic steps are refused (thermal_items).
+                    OutputVariable::PlasticStrain
+                    | OutputVariable::Temperature
                     | OutputVariable::HeatFlux
                     | OutputVariable::ElectricField
                     | OutputVariable::MagneticPotential
