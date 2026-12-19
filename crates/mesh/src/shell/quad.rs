@@ -273,6 +273,11 @@ impl Work<'_> {
             // v → u → c2, and the quadrilateral u, c2, v, c1 keeps both orientations.
             let Some(k) = (0..3).find(|&k| (x[k] == *a && x[(k + 1) % 3] == *b) || (x[k] == *b && x[(k + 1) % 3] == *a)) else { continue };
             let (u, v, c1) = (x[k], x[(k + 1) % 3], x[(k + 2) % 3]);
+            // A second triangle wound the same way along the edge (an input oriented against
+            // its neighbour) would be reversed by the quadrilateral: it stays a triangle pair.
+            if !(0..3).any(|k| y[k] == v && y[(k + 1) % 3] == u) {
+                continue;
+            }
             let Some(c2) = y.iter().copied().find(|&w| w != u && w != v) else { continue };
             let quad = [u, c2, v, c1];
             if (0..4).any(|k| self.flat_ear(quad[(k + 3) % 4], quad[k], quad[(k + 1) % 4], curve_of)) {
@@ -560,6 +565,8 @@ impl Work<'_> {
         self.report.o_grids = o_grids;
         // The triangles' vertices inside mapped faces are no element's.
         let points = used_points(self.points, &mut quads, &mut triangles)?;
+        // A cancel during the checks and measures above still stops the mesh.
+        fieldcraft_model::progress::check()?;
         Ok(ShellMesh { points, triangles, tri_face, quads, quad_face, curves: self.curves, curve_edges, report: self.report })
     }
 
