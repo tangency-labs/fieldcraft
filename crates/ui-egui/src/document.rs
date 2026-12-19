@@ -86,6 +86,8 @@ impl ModelApp {
             shape_shown,
             // The framing the new document asks for ([`ModelApp::frame_new_document`]).
             reframe: _,
+            // The old document's Line Mesh preview.
+            line_preview,
             // The hosts count camera requests across documents.
             camera_seen: _,
             // The document identity the view follows.
@@ -213,6 +215,7 @@ impl ModelApp {
         *external_clock = None;
         *external_display_error = None;
         *shape_shown = None;
+        *line_preview = (0, fieldcraft_render::Aabb3::EMPTY);
         *refused = None;
         // A question about the old document (its unsaved changes, what a deletion or a remesh
         // of its items would do, a design over its model) has nothing left to answer for.

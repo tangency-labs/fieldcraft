@@ -370,6 +370,21 @@ impl Model {
         Ok(())
     }
 
+    /// Remove those of `labels` that no element uses, with their classification, checking the
+    /// elements once for all of them (where [`Model::remove_node`] checks them per node).
+    /// Labels that are used or are not nodes are left alone. Returns how many were removed.
+    pub fn remove_unused_nodes(&mut self, labels: &[u32]) -> usize {
+        let used: std::collections::BTreeSet<u32> = self.elements.values().flat_map(|e| e.nodes.iter().copied()).collect();
+        let mut removed = 0;
+        for &label in labels {
+            if !used.contains(&label) && self.nodes.remove(&label).is_some() {
+                self.classification.forget_node(label);
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     pub fn remove_element(&mut self, label: u32) -> Result<()> {
         self.elements.remove(&label).ok_or_else(|| Error::NotFound(format!("element {label}")))?;
         self.classification.forget_element(label);
@@ -563,6 +578,19 @@ mod tests {
         m.remove_element(1).unwrap();
         m.remove_node(1).unwrap();
         assert!(m.remove_node(1).is_err());
+    }
+
+    /// The bulk removal keeps used nodes and skips labels that are not nodes.
+    #[test]
+    fn unused_nodes_are_removed_in_one_pass() {
+        let mut m = cube();
+        m.set_node(9, [2., 0., 0.]).unwrap();
+        m.set_node(10, [3., 0., 0.]).unwrap();
+        assert_eq!(m.remove_unused_nodes(&[1, 9, 10, 77]), 2);
+        assert_eq!(m.nodes().len(), 8);
+        m.remove_element(1).unwrap();
+        assert_eq!(m.remove_unused_nodes(&(1..=8).collect::<Vec<_>>()), 8);
+        assert!(m.nodes().is_empty());
     }
 
     /// Reference coordinates with positive volume for each kind (mid-side nodes at edge midpoints).
