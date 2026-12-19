@@ -36,6 +36,10 @@ use crate::{Error, Result};
 
 type P = [f64; 3];
 
+/// The curve edges of a triangle mesh, keyed `(low, high)`: each with its curve where one is known
+/// ([`Work::curve_edge_map`]).
+pub(super) type CurveOf = BTreeMap<(u32, u32), Option<u32>>;
+
 /// The weights of the corners' and the edge midpoints' sums at an element's centre under its
 /// quadratic map: the six-node triangle's shape functions at (1/3, 1/3) give −1/9 and 4/9, the
 /// eight-node serendipity quadrilateral's at (0, 0) −1/4 and 1/2 (Zienkiewicz, Taylor and Zhu,
@@ -85,7 +89,7 @@ impl Work<'_> {
 
     /// The smallest corner scaled Jacobian of a quadrilateral, each corner about the face
     /// normal there, `n[i]` (negative when a corner turns over).
-    fn quad_quality(&self, q: [u32; 4], n: [P; 4]) -> f64 {
+    pub(super) fn quad_quality(&self, q: [u32; 4], n: [P; 4]) -> f64 {
         let c = q.map(|v| self.pt(v));
         (0..4)
             .map(|i| {
@@ -97,7 +101,7 @@ impl Work<'_> {
 
     /// Whether every corner of `q` turns left about the face normal there, `n[i]`, decided
     /// exactly.
-    fn quad_valid(&self, q: [u32; 4], n: [P; 4]) -> Result<bool> {
+    pub(super) fn quad_valid(&self, q: [u32; 4], n: [P; 4]) -> Result<bool> {
         let c = q.map(|v| self.pt(v));
         for i in 0..4 {
             let (prev, cur, next) = (c[(i + 3) % 4], c[i], c[(i + 1) % 4]);
@@ -110,7 +114,7 @@ impl Work<'_> {
 
     /// The normal of face `f` at each corner of `q` (on a curved face the normal turns across
     /// the element, so each corner is checked against its own).
-    fn quad_normal(&self, q: [u32; 4], f: u32) -> Option<[P; 4]> {
+    pub(super) fn quad_normal(&self, q: [u32; 4], f: u32) -> Option<[P; 4]> {
         let [a, b, c, d] = q.map(|v| self.face_normal_at(f, self.pt(v)));
         Some([a?, b?, c?, d?])
     }
