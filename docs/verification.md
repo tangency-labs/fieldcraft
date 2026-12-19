@@ -626,6 +626,50 @@ the bluff-body LES cases at these τ⁺ and lattice speeds with this start; it n
 being the linear mode's. A run that separates the two needs the start or the outlet changed first, which is the
 owner's call.
 
+### Musker channel: wall stress during start-up (#938)
+
+**The channel is still accelerating.** A constant acceleration a in a channel of half-height δ
+gives a mean wall stress ρaδ **at steady state**. In these short runs the walls take only
+0.270–0.306 Pa of the nominal 1 Pa. Using the drive in place of the measured stress at the same
+bulk speed would overstate C_f by a factor of 3.27–3.71.
+
+[Measurements and profiles](https://github.com/tangency-labs/fieldcraft/issues/938#issuecomment-7860004032)
+on `e137673e`, Quadro T2000 (Linux, Vulkan, f32). N cells per δ, nominal bulk Mach M. The arrow
+separates the two block means of the bulk velocity U_b (m/s). Peak Mach is the largest local
+value sampled over the run, including start-up.
+
+| Target Re_τ | N | M | U_b (block 1 → 2) | u_τ (m/s) | C_f | Peak Mach |
+|---|---|---|---|---|---|---|
+| 950 | 13 | 0.09 | 22.645 → 23.376 | 0.5392 | 0.001098 | 0.1253 |
+| 950 | 13 | 0.10 | 22.643 → 23.374 | 0.5373 | 0.001091 | 0.1389 |
+| 950 | 15 | 0.09 | 22.630 → 23.381 | 0.5193 | 0.001019 | 0.1266 |
+| 950 | 15 | 0.10 | 22.633 → 23.384 | 0.5191 | 0.001018 | 0.1400 |
+| 1994.756 | 30 | 0.09 | 24.685 → 25.382 | 0.5464 | 0.000953 | 0.1250 |
+| 1994.756 | 30 | 0.10 | 24.687 → 25.384 | 0.5455 | 0.000950 | 0.1394 |
+| 1994.756 | 33 | 0.09 | 24.634 → 25.329 | 0.5531 | 0.000980 | 0.1274 |
+| 1994.756 | 33 | 0.10 | 24.629 → 25.329 | 0.5468 | 0.000958 | 0.1429 |
+
+Run both Mach numbers for one grid (13, 15, 30 or 33):
+
+```sh
+FIELDCRAFT_GPU=hardware FIELDCRAFT_REQUIRE_GPU=1 FIELDCRAFT_MUSKER_CHANNEL_GPU=13 \
+  cargo test --profile ci -p fieldcraft-lbm-gpu --test verification -- \
+  --ignored --exact musker::musker_startup_at_two_mach_numbers --nocapture
+```
+
+- Periodic box 2πδ × 2δ × πδ rounded to cells, δ = 1 m, a = 1 m/s², ρ = 1 kg/m³.
+  HRR σ = 0.99, Smagorinsky 0.1, `musker` sampled at the second cell, perturbed blunt start.
+  Δt = M Δx / (√3 U_b,ref) using [Lee & Moser (2015)](https://doi.org/10.1017/jfm.2015.268)
+  at the target Re_τ (interpolating the 550 and 1000 channels for 950).
+- About 32 samples per second at a fixed stride rounded to whole steps. Discard two blocks of
+  32, average two. At each sample take the x momentum transferred to both walls over the last
+  two consecutive steps, as in `solve.fluid`. Divide the mean force by the combined wall area
+  to get τ_w. Then u_τ = √(τ_w/ρ), C_f = 2(u_τ/U_b)². Fold the mean velocity about the centre
+  and interpolate U⁺ at y⁺ = 30, 100 and 300 in measured wall units, without extrapolation.
+- The measured u_τ puts the first cell at y⁺ = 16.4–19.7, below the intended log layer.
+  Two blocks cannot meet the [statistical gate](#statistical-acceptance-of-study-windows).
+  These are transient measurements, not a validation against fully developed flow.
+
 ### Wall-modelled channel at Re_τ 1000 on the regularised collision (#785)
 
 > Probe runs of 2026-11-23/24 on develop 655d92fe: 2πδ × 2δ × πδ, constant force u_τ²/δ, Smagorinsky C 0.1, the
