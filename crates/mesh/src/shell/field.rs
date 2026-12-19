@@ -970,11 +970,14 @@ impl CrossField {
         (total / std::f64::consts::FRAC_PI_2).round().clamp(-8.0, 8.0) as i8
     }
 
-    /// The triangles the field turns around, ascending.
+    /// The triangles the field turns around, ascending. Triangles with a vertex the field does
+    /// not have are left out, as [`CrossField::energy`] leaves them.
     pub fn singularities(&self, triangles: &[[u32; 3]]) -> Vec<Singularity> {
+        let n = self.directions.len().min(self.normals.len());
         triangles
             .iter()
             .enumerate()
+            .filter(|(_, tri)| tri.iter().all(|&v| (v as usize) < n))
             .filter_map(|(t, &tri)| {
                 let quarter_turns = self.quarter_turns(tri);
                 (quarter_turns != 0).then_some(Singularity { triangle: t as u32, quarter_turns })
@@ -1011,6 +1014,10 @@ impl CrossField {
             return Err(Error::Invalid("the field's line length must be a positive length".into()));
         }
         let h = 0.5 * length;
+        // The smallest lengths halve to nothing: two points on top of each other are no line.
+        if h <= 0.0 {
+            return Err(Error::Invalid("the field's line length is too small to draw".into()));
+        }
         let mut out = Vec::with_capacity(2 * points.len().min(self.directions.len()));
         for (v, &p) in points.iter().enumerate().take(self.directions.len()) {
             let (o, n) = self.at(v as u32);
