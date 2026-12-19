@@ -15,33 +15,38 @@
 //! step, a refinement round, a supernode) and return [`crate::Error::Cancelled`] once it is
 //! set. Cancellation is cooperative: the work stops at the next such point, and the caller
 //! discards what it was building, so a cancelled command changes nothing.
+//!
+//! A host whose command runs where it shares no memory (a Web Worker) is told of each report
+//! ([`Progress::on_report`]) and sends the [`State`] on; the host showing it puts it in its own
+//! [`Progress`] ([`Progress::show`]).
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
 /// Where a command is.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     /// The step being solved: its name, index from 1 and the number of steps.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<StepAt>,
     /// What it is doing now ("Delaunay", "Increment", "Improvement pass").
     pub stage: String,
     /// How far into the stage (increments, passes, time steps, tetrahedra made).
     pub done: f64,
     /// Where the stage ends, when that is known (`done / total` is then a fraction).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<f64>,
     /// What `done` counts ("increments", "tets", "s").
-    #[serde(skip_serializing_if = "str::is_empty")]
-    pub unit: &'static str,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub unit: Cow<'static, str>,
 }
 
 /// A step of a multi-step solve.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StepAt {
     pub name: String,
     pub index: usize,
@@ -281,6 +286,7 @@ pub struct Progress {
     cancelled: AtomicBool,
     backend: Mutex<Option<BackendDiagnostic>>,
     observations: AtomicU64,
+    report: OnceLock<fn(&State)>,
 }
 
 impl Progress {
@@ -350,10 +356,24 @@ impl Progress {
         if self.is_cancelled() { Err(crate::Error::Cancelled) } else { Ok(()) }
     }
 
+    /// Call `report` with the state after each report from now on; a second call is ignored.
+    /// It runs on the reporting thread, under the state's lock: keep it short and never report from it.
+    pub fn on_report(&self, report: fn(&State)) {
+        let _ = self.report.set(report);
+    }
+
+    /// Show `state`, reported where the command runs (a Web Worker) and sent here.
+    pub fn show(&self, state: State) {
+        self.update(|s| *s = state);
+    }
+
     fn update(&self, f: impl FnOnce(&mut State)) {
         if let Ok(mut s) = self.state.lock() {
             f(&mut s);
             self.observations.fetch_add(1, Ordering::Relaxed);
+            if let Some(report) = self.report.get() {
+                report(&s);
+            }
         }
     }
 }
@@ -409,7 +429,7 @@ pub fn stage(name: &str, total: Option<f64>, unit: &'static str) {
         p.update(|s| {
             s.stage.clear();
             s.stage.push_str(name);
-            (s.done, s.total, s.unit) = (0.0, total, unit);
+            (s.done, s.total, s.unit) = (0.0, total, Cow::Borrowed(unit));
         })
     });
 }

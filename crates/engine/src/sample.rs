@@ -18,8 +18,11 @@
 //! geometry is a SolidCraft script run when the sample opens ([`Sample::design`]): a corpus
 //! recipe (`tests/corpus`) or [`UPRIGHT_BRACKET`].
 
+use std::sync::Arc;
+
 use crate::Result;
 use fieldcraft_geometry::Shape;
+use fieldcraft_io::SourceFile;
 use fieldcraft_model::units::{DisplaySystem, Preset, Quantity, Typed};
 use serde_json::{Value, json};
 
@@ -44,13 +47,15 @@ pub struct Sample {
 }
 
 impl Sample {
-    /// The sample's design, built from its recipe and named after the sample (a recipe's design
-    /// is unnamed); `None` for a sample without one.
-    pub(crate) fn open_design(&self) -> Result<Option<fieldcraft_geometry::Design>> {
+    /// The sample's design as `.solidcraft` file bytes, built from its recipe and named after the
+    /// sample (a recipe's design is unnamed), with the source a model records for them (the file
+    /// the design would be saved as); `None` for a sample without one. A model keeps the bytes as
+    /// its embedded copy, so a saved or moved sample opens with its design.
+    pub(crate) fn design_file(&self) -> Result<Option<(SourceFile, Arc<Vec<u8>>)>> {
         let Some(recipe) = self.design else { return Ok(None) };
-        let mut design = fieldcraft_geometry::open_design(&fieldcraft_geometry::script_design(recipe)?)?;
-        design.name = self.label.to_string();
-        Ok(Some(design))
+        let bytes = fieldcraft_geometry::named_script_design(recipe, self.label)?;
+        let source = SourceFile::of(format!("{}.solidcraft", self.name), &bytes)?;
+        Ok(Some((source, Arc::new(bytes))))
     }
 }
 

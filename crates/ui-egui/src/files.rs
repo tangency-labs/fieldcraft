@@ -73,6 +73,13 @@ pub enum FilePicker {
 pub type PickFile = Box<dyn Fn(FilePicker) -> Pin<Box<dyn Future<Output = Option<String>>>>>;
 /// The host opens a web link in the user's browser.
 pub type OpenUrl = Box<dyn Fn(&str) -> Result<(), String>>;
+/// What a job run elsewhere hands back on the window's thread: the reply bytes of
+/// [`fieldcraft_engine::job::run`], or why there are none.
+pub type JobDone = Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>;
+/// The host runs a job's request ([`fieldcraft_engine::job`]) where it shares no memory with the
+/// window (the browser's Web Worker), shows the job's reports in the [`Progress`] and calls the
+/// [`JobDone`] once. Dropping what it returns stops the job.
+pub type RunElsewhere = Box<dyn Fn(Vec<u8>, Arc<Progress>, JobDone) -> Result<Box<dyn std::any::Any>, String>>;
 
 /// What the host provides: native file pickers and where the recent-files list is kept. The
 /// desktop app installs them; tests answer the pickers with closures.
@@ -93,6 +100,9 @@ pub struct Services {
     /// Draws a character the interface's faces lack with an installed font (`fonts`, the desktop
     /// only): off in tests, so their text does not depend on the machine's fonts.
     pub system_fonts: bool,
+    /// Runs the jobs of [`runs_elsewhere`] commands (the browser, whose window thread is the
+    /// page's only one); `None` runs every job on a thread of its own.
+    pub run_elsewhere: Option<RunElsewhere>,
 }
 
 enum PickerAction {
@@ -694,6 +704,8 @@ pub struct Loading {
     rx: Inbox<Finished>,
     /// The work, while it waits to run on the window thread (the web, which has no threads).
     pending: Option<Work>,
+    /// A job the host runs elsewhere ([`Services::run_elsewhere`]): dropping it stops the job.
+    elsewhere: Option<Box<dyn std::any::Any>>,
     /// Whether the window has drawn the job's progress: on the web the work runs (and the page
     /// stops drawing) only once the user has seen that it runs.
     shown: bool,
@@ -1026,6 +1038,12 @@ enum Product {
     PathPlot(Option<Arc<fieldcraft_engine::path::Plot>>, fieldcraft_engine::path::Cache),
 }
 
+/// Whether a host's [`Services::run_elsewhere`] runs `command`'s job: the meshers, whose work
+/// changes only the model ([`fieldcraft_engine::job`]).
+pub fn runs_elsewhere(command: &str) -> bool {
+    matches!(command, "mesh.tet.generate" | "mesh.node.relax") || command.starts_with("mesh.hex.")
+}
+
 /// Whether a background `command` only reads the model: its job returns the view state it made
 /// ([`Product::PathPlot`]) instead of a whole session.
 fn reads_only(command: &str) -> bool {
@@ -1081,6 +1099,30 @@ fn spawn(
         }),
     );
     (rx, work)
+}
+
+/// Run `command` on a copy of `session` elsewhere ([`Services::run_elsewhere`]): `session` stays
+/// here and takes the job's result when it comes back ([`Session::take_job`]), with its display
+/// data; the receiver and what stops the job when dropped.
+fn spawn_elsewhere(
+    run: &RunElsewhere,
+    session: Session,
+    command: &'static str,
+    params: Value,
+    progress: Arc<Progress>,
+    drawn: Option<Arc<fieldcraft_geometry::Design>>,
+) -> Result<(Inbox<Finished>, Box<dyn std::any::Any>), String> {
+    let request = session.job_request(command, &params).map_err(|e| e.to_string())?;
+    let (tx, rx) = crate::inbox::channel();
+    let done: JobDone = Box::new(move |reply| {
+        let mut s = session;
+        let r = reply.and_then(|bytes| s.take_job(command, &params, &bytes).map_err(|e| e.to_string())).map(|v| {
+            let prebuilt = Box::new(Prebuilt::of(&s, &drawn));
+            (v, Product::Session(Box::new(s), prebuilt))
+        });
+        let _ = tx.send(r);
+    });
+    Ok((rx, run(request, progress, done)?))
 }
 
 impl ModelApp {
@@ -1249,11 +1291,37 @@ impl ModelApp {
         self.freeze_deck_units(command, &mut params);
         let base = if fresh(command) { self.session.empty_like() } else { self.session.clone() };
         let progress = Progress::new();
-        let (rx, pending) = spawn(base, command, params, progress.clone(), self.bodies.0.clone());
+        let drawn = self.bodies.0.clone();
+        let (rx, pending, elsewhere) = match self.services.run_elsewhere.as_ref().filter(|_| runs_elsewhere(command)) {
+            Some(run) => match spawn_elsewhere(run, base, command, params, progress.clone(), drawn) {
+                Ok((rx, stop)) => (rx, None, Some(stop)),
+                Err(e) => {
+                    self.set_status(format!("{title}: {e}"), true);
+                    return false;
+                }
+            },
+            None => {
+                let (rx, pending) = spawn(base, command, params, progress.clone(), drawn);
+                (rx, pending, None)
+            }
+        };
         self.set_status(format!("{title}…"), false);
         let started = web_time::Instant::now();
-        self.loading =
-            Some(Loading { title, done, recent, form: None, rx, pending, shown: false, command, progress, started, waiters: Vec::new(), job: None });
+        self.loading = Some(Loading {
+            title,
+            done,
+            recent,
+            form: None,
+            rx,
+            pending,
+            elsewhere,
+            shown: false,
+            command,
+            progress,
+            started,
+            waiters: Vec::new(),
+            job: None,
+        });
         true
     }
 
@@ -3950,5 +4018,80 @@ pub(crate) mod tests {
         app.run("file.save_as", json!({"path": path})).unwrap();
         assert!(path.exists() && app.picker.is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a test host's job left: whether the window dropped it (its Cancel).
+    struct Stop(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// A host that runs jobs elsewhere as the browser's Web Worker does, through the job's bytes,
+    /// on a thread of its own here; `stopped` is set when the window drops the job.
+    fn elsewhere(stopped: Arc<std::sync::atomic::AtomicBool>) -> RunElsewhere {
+        Box::new(move |request: Vec<u8>, progress: Arc<Progress>, done: JobDone| -> Result<Box<dyn std::any::Any>, String> {
+            std::thread::spawn(move || {
+                done(fieldcraft_model::progress::scoped(Some(progress), || fieldcraft_engine::job::run(&request)).map_err(|e| e.to_string()))
+            });
+            Ok(Box::new(Stop(stopped.clone())))
+        })
+    }
+
+    /// A window docked in a host, with the host's bracket design open, whose host runs jobs elsewhere.
+    #[allow(clippy::disallowed_methods, reason = "the test's setup opens a small design")]
+    fn docked_elsewhere(stopped: Arc<std::sync::atomic::AtomicBool>) -> ModelApp {
+        let mut app = ModelApp::new(Session::default()).with_services(Services { run_elsewhere: Some(elsewhere(stopped)), ..Default::default() });
+        let path = "/host/bracket.solidcraft";
+        let bytes = fieldcraft_geometry::script_design(fieldcraft_engine::sample::UPRIGHT_BRACKET).unwrap();
+        app.session.given_designs.insert(path.into(), Arc::new(bytes));
+        app.session.execute("geometry.open", &json!({"path": path})).unwrap();
+        app
+    }
+
+    /// A mesher's job runs elsewhere and the window takes the mesh it made, the one a job on a
+    /// thread makes, with its progress shown while it ran.
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "the mesh made here to compare")]
+    fn a_mesher_runs_elsewhere_and_the_window_takes_its_mesh() {
+        let mut app = docked_elsewhere(Arc::default());
+        let params = json!({"body": "Bracket", "size": 5});
+        let mut here = app.session.clone();
+        here.execute("mesh.tet.generate", &params).unwrap();
+        app.start_job("mesh.tet.generate", params).unwrap();
+        let progress = app.loading.as_ref().unwrap().progress.clone();
+        app.wait_loaded();
+        assert!(app.loading.is_none());
+        assert!(app.session.model == here.model, "{} and {} elements", app.session.model.elements().len(), here.model.elements().len());
+        assert!(!app.session.model.elements().is_empty());
+        assert!(progress.observations() > 0, "the job's progress reached the window");
+        assert!(app.session.can_undo(), "the mesh is one undo step");
+    }
+
+    /// Cancel drops the job elsewhere, and the model is as it was before it started.
+    #[test]
+    fn cancel_stops_a_job_elsewhere_and_keeps_the_model() {
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut app = docked_elsewhere(stopped.clone());
+        let before = app.session.model.clone();
+        app.start_job("mesh.tet.generate", json!({"body": "Bracket", "size": 5})).unwrap();
+        app.cancel_loading();
+        assert!(stopped.load(std::sync::atomic::Ordering::SeqCst), "the job was dropped");
+        assert!(app.loading.is_none());
+        assert!(!app.poll_loading());
+        assert_eq!(app.session.model, before);
+    }
+
+    /// Only the meshers' jobs run elsewhere; opens, solves and design changes stay where they ran.
+    #[test]
+    fn only_meshers_run_elsewhere() {
+        for c in ["mesh.tet.generate", "mesh.hex.generate", "mesh.hex.sweep", "mesh.hex.blocks", "mesh.node.relax"] {
+            assert!(runs_elsewhere(c), "{c}");
+        }
+        for c in ["file.open", "file.sample", "solve.run", "deck.read", "geometry.partition", "mesh.plan.apply", "mesh.cells", "results.path"] {
+            assert!(!runs_elsewhere(c), "{c}");
+        }
     }
 }

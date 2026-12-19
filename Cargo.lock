@@ -2900,6 +2900,7 @@ dependencies = [
  "egui",
  "fieldcraft-engine",
  "fieldcraft-io",
+ "fieldcraft-model",
  "fieldcraft-ui-egui",
  "js-sys",
  "log",

@@ -36,6 +36,7 @@ pub use fieldcraft_io::fs::write_output;
 pub use fieldcraft_io::{EXTENSION as MODEL_EXTENSION, MODEL_EXTENSIONS, is_model_path};
 pub use fieldcraft_io::{Item as ViewItem, ItemKind};
 pub mod history;
+pub mod job;
 pub mod linearise;
 pub mod path;
 pub mod progress;
@@ -321,7 +322,7 @@ pub(crate) fn next_revision() -> u64 {
 /// when its parameters name no cap of their own. A parameter still overrides them within the
 /// command's documented range. The defaults are the production ones; a host may lower them (the
 /// tests do, so hostile input is refused quickly).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     /// Orphan mesh import bounds, checked before input-sized allocation or physical-set expansion.
     pub max_import_nodes: usize,
@@ -514,10 +515,27 @@ pub struct Session {
     pub spacemouse: fieldcraft_spacemouse::DevicePrefs,
 }
 
+/// Where a command's work is done: here, or elsewhere with its result put in place by the closure.
+enum Work<'a> {
+    Here,
+    Done(Box<dyn FnOnce(&mut Session) -> Result<Value> + 'a>),
+}
+
 impl Session {
     /// Run a command. On an error or a panic the model, the design and the surfaces are left as
     /// they were.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        self.execute_work(id, params, Work::Here)
+    }
+
+    /// Run command `id` whose work was done elsewhere on a copy of this session (a job in a Web
+    /// Worker, [`job`]): `apply` puts that copy's result in this session and returns the reply.
+    /// Everything else is as [`Session::execute`] does it here, on an error too.
+    pub fn execute_done(&mut self, id: &str, params: &Value, apply: impl FnOnce(&mut Session) -> Result<Value>) -> Result<Value> {
+        self.execute_work(id, params, Work::Done(Box::new(apply)))
+    }
+
+    fn execute_work(&mut self, id: &str, params: &Value, work: Work<'_>) -> Result<Value> {
         // An id from hostile input is not echoed in full.
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.chars().take(100).collect()))?;
         let timer = usage::Timer::start(self.usage.as_ref(), self.origin);
@@ -530,8 +548,8 @@ impl Session {
         });
         let result =
             self.availability(spec).map_err(EngineError::Unavailable).and_then(|()| check_keys(spec, params)).and_then(|()| match &progress {
-                Some((p, _)) => fieldcraft_model::progress::scoped(Some(p.clone()), || self.run_command(spec, params)),
-                None => self.run_command(spec, params),
+                Some((p, _)) => fieldcraft_model::progress::scoped(Some(p.clone()), || self.run_command(spec, params, work)),
+                None => self.run_command(spec, params, work),
             });
         let result = match progress {
             Some((p, before)) => solver_diagnostic::finish(self, id, params, &p, before, None, result),
@@ -547,7 +565,7 @@ impl Session {
     }
 
     /// [`Session::execute`] once the command is found and can run.
-    fn run_command(&mut self, spec: &'static CommandSpec, params: &Value) -> Result<Value> {
+    fn run_command(&mut self, spec: &'static CommandSpec, params: &Value, work: Work<'_>) -> Result<Value> {
         let id = spec.id;
         // Session commands (open, save, undo, redo) change the session only in their last step,
         // after everything that can fail, so they need no copy of the model to restore.
@@ -565,27 +583,30 @@ impl Session {
             return Err(EngineError::Params(format!("this {id} from FieldCraft 0.7 acted on {why}; its numbers cannot be replayed exactly")));
         }
         let input = if legacy_geometry { units::geometry().clone() } else { self.input_units().clone() };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let target = match units::frame(id) {
-                units::Frame::Si => units::si().clone(),
-                units::Frame::Geometry => units::geometry().clone(),
-                units::Frame::Input => input.clone(),
-            };
-            let converted = match spec.form {
-                Some(form) => units::convert_params(form, params, &input, &target)?,
-                None => params.clone(),
-            };
-            let shown = self.units().clone();
-            let mut reply = self
-                .in_frame(&target, |s| {
-                    let filled = cmd::replace::filled_bodies(s, id, &converted);
-                    (spec.run)(s, &converted)
-                        .and_then(|v| cmd::replace::after_mesher(s, filled).map(|()| v))
-                        .and_then(|v| cmd::relax::after_remesh(s, id, v))
-                })
-                .map_err(|e| e.shown(&target, &shown))?;
-            units::convert_reply(id, &mut reply, &target, &shown)?;
-            Ok(reply)
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match work {
+            Work::Done(apply) => apply(self),
+            Work::Here => {
+                let target = match units::frame(id) {
+                    units::Frame::Si => units::si().clone(),
+                    units::Frame::Geometry => units::geometry().clone(),
+                    units::Frame::Input => input.clone(),
+                };
+                let converted = match spec.form {
+                    Some(form) => units::convert_params(form, params, &input, &target)?,
+                    None => params.clone(),
+                };
+                let shown = self.units().clone();
+                let mut reply = self
+                    .in_frame(&target, |s| {
+                        let filled = cmd::replace::filled_bodies(s, id, &converted);
+                        (spec.run)(s, &converted)
+                            .and_then(|v| cmd::replace::after_mesher(s, filled).map(|()| v))
+                            .and_then(|v| cmd::relax::after_remesh(s, id, v))
+                    })
+                    .map_err(|e| e.shown(&target, &shown))?;
+                units::convert_reply(id, &mut reply, &target, &shown)?;
+                Ok(reply)
+            }
         }));
         let result = match outcome {
             Ok(Err(EngineError::Param(p))) => Err(EngineError::Param(match spec.form {

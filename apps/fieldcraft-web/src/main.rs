@@ -12,8 +12,9 @@
 //!   ([`storage`], [`usage`]), and anonymous usage (when agreed) goes out with `fetch`;
 //! - the control channel is the page's own, as promises on `window.fieldcraft` ([`api`]): a page
 //!   can't listen on a socket;
-//! - background jobs (meshing, solving) run on the page's one thread once the window has shown
-//!   that they run.
+//! - the meshers' jobs run in a Web Worker of their own ([`jobs`], [`job_worker`]), so the page
+//!   keeps drawing with their progress and Cancel; other background jobs (opening, solving) run on
+//!   the page's one thread once the window has shown that they run.
 //!
 //! Address flags: `?sample` or `?sample=cantilever` opens a sample, `?webgl` forces WebGL2.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -26,6 +27,10 @@ mod deploy;
 #[cfg(target_arch = "wasm32")]
 mod dock;
 #[cfg(target_arch = "wasm32")]
+mod job_worker;
+#[cfg(target_arch = "wasm32")]
+mod jobs;
+#[cfg(target_arch = "wasm32")]
 mod storage;
 #[cfg(target_arch = "wasm32")]
 mod usage;
@@ -34,6 +39,10 @@ mod web;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
+    // Started in the page's jobs worker: run its job, never the window.
+    if job_worker::serve() {
+        return;
+    }
     web::start();
 }
 

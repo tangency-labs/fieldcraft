@@ -171,9 +171,14 @@ fn open_sample(s: &mut Session, p: &Value) -> Result<Value> {
     let names = || crate::sample::SAMPLES.iter().map(|x| x.name).collect::<Vec<_>>().join(", ");
     let sample = crate::sample::find(name).ok_or_else(|| EngineError::Params(format!("no sample `{name}` (samples: {})", names())))?;
     let mut opened = Session::default();
-    if let Some(design) = sample.open_design()? {
+    if let Some((source, bytes)) = sample.design_file()? {
+        let design = fieldcraft_geometry::open_design(&bytes)?;
         super::instances::sync_model_instances(&mut opened.model, &design, false)?;
         opened.design = Some(Arc::new(design));
+        // The recipe's file goes with the model as its embedded copy.
+        opened.embedded.insert(source.sha256().to_string(), bytes);
+        opened.sources.design = Some(source);
+        opened.pack_geometry = true;
     }
     if let Some(prepare) = sample.prepare {
         opened.run_script(&prepare())?;
@@ -322,13 +327,32 @@ impl Session {
         self.package_bytes(base, keep, if keep.results { self.external_results() } else { None })
     }
 
+    /// The package a job elsewhere opens ([`crate::job`]): this session's file without results,
+    /// with every geometry file embedded but the designs a docking host gave, which go with it by
+    /// their bytes.
+    pub(crate) fn job_package(&self) -> Result<Vec<u8>> {
+        let copies = self.geometry_copies(|source| !self.given_designs.contains_key(source.path()))?;
+        self.package_with(None, false, None, copies)
+    }
+
     fn package_bytes(&self, base: Option<&Path>, keep: Keep, external: Option<&fieldcraft_io::external::Series>) -> Result<Vec<u8>> {
+        let copies = if keep.geometry { self.geometry_copies(|_| true)? } else { Vec::new() };
+        self.package_with(base, keep.results, external, copies)
+    }
+
+    /// The file with the results when `results`, and `copies` of geometry files embedded.
+    fn package_with(
+        &self,
+        base: Option<&Path>,
+        results: bool,
+        external: Option<&fieldcraft_io::external::Series>,
+        copies: Vec<(String, Arc<Vec<u8>>)>,
+    ) -> Result<Vec<u8>> {
         let stored = |s: &SourceFile| s.with_path(stored_path(s.path(), base));
         let geometry = Geometry {
             design: self.sources.design.as_ref().map(stored).transpose()?,
             meshes: self.sources.meshes.iter().map(stored).collect::<fieldcraft_io::Result<_>>()?,
         };
-        let copies = if keep.geometry { self.geometry_copies()? } else { Vec::new() };
         let external_view = match (external, self.external_view.as_ref()) {
             (Some(series), Some(view)) => {
                 view.validate(series).map_err(EngineError::Params)?;
@@ -337,7 +361,7 @@ impl Session {
             _ => None,
         };
         let extras = fieldcraft_io::Extras {
-            results: if keep.results { self.stored_results() } else { Vec::new() },
+            results: if results { self.stored_results() } else { Vec::new() },
             external,
             external_view,
             embed: copies.iter().map(|(sha, b)| (sha.clone(), b.as_slice())).collect(),
@@ -347,12 +371,12 @@ impl Session {
         Ok(fieldcraft_io::write_with(&self.model, &geometry, &self.journal, &self.journal_header, &self.view, &extras)?)
     }
 
-    /// The bytes of every geometry file the model is built on, by content hash, to embed: the
-    /// copy the model was opened with, else the file read again (it must still be what was
-    /// opened).
-    fn geometry_copies(&self) -> Result<Vec<(String, Arc<Vec<u8>>)>> {
+    /// The bytes of every geometry file the model is built on that `wanted` takes, by content
+    /// hash, to embed: the copy the model was opened with, else the file read again (it must
+    /// still be what was opened).
+    fn geometry_copies(&self, wanted: impl Fn(&SourceFile) -> bool) -> Result<Vec<(String, Arc<Vec<u8>>)>> {
         let mut out: Vec<(String, Arc<Vec<u8>>)> = Vec::new();
-        for source in self.sources.design.iter().chain(&self.sources.meshes) {
+        for source in self.sources.design.iter().chain(&self.sources.meshes).filter(|s| wanted(s)) {
             let sha = source.sha256().to_string();
             if out.iter().any(|(s, _)| *s == sha) {
                 continue;
@@ -889,6 +913,26 @@ mod tests {
         let mut clean = Session::default();
         clean.open_bytes(&bytes, None, true).unwrap();
         assert!(!clean.is_dirty(), "a model with nothing unsaved opens with nothing to save");
+    }
+
+    /// A sample's design goes with its model: saved and opened again, it is the same design.
+    #[test]
+    fn a_saved_sample_opens_with_its_design() {
+        let d = dir("sample-design");
+        let path = d.join("cantilever.fieldcraft");
+        let mut s = Session::default();
+        s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
+        let bodies = s.execute("geometry.bodies", &json!({})).unwrap();
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        let mut t = Session::default();
+        t.execute("file.open", &json!({"path": path})).unwrap();
+        assert!(t.design.is_some(), "the saved sample opens with its design");
+        assert_eq!(t.execute("geometry.bodies", &json!({})).unwrap(), bodies);
+        // Files do not carry what each mesh was made from.
+        let differences: Vec<String> =
+            crate::job::tests::differences(&t.model, &s.model).into_iter().filter(|d| !d.starts_with("made_from")).collect();
+        assert!(differences.is_empty(), "{differences:#?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// `file.new` empties the model, its journal and its undo history, and has nothing to save.

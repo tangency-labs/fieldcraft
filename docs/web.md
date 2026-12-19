@@ -57,11 +57,10 @@ model whose geometry is elsewhere opens without it and says so in a message in t
 
 ## What doesn't
 
-- **Long jobs block the page while they run.** The browser build has no worker threads: a mesher
-  or a solve started from its form shows its progress first, then runs on the page's thread, and
-  the page stops responding until it finishes (seconds for the samples, longer for large parts).
-  Cancel does nothing once it runs. Worker threads need `SharedArrayBuffer`, which needs
-  cross-origin isolation headers that GitHub Pages cannot send.
+- **Solves and opens block the page while they run.** The meshers run in a Web Worker (below);
+  a solve, opening a model, sample or design, and the imports still show their progress first,
+  then run on the page's thread, and the page stops responding until they finish. Cancel does
+  nothing once they run.
 - **No control channel or MCP bridge**: a page cannot listen on a socket. Agents use the desktop
   app or `fieldcraft-cli mcp`.
 - **Autosave space is small**: local storage holds a few megabytes per site, so the autosave of a
@@ -71,6 +70,33 @@ model whose geometry is elsewhere opens without it and says so in a message in t
 - **A lost GPU is not recovered**: if the browser takes the graphics device away, reload the page
   (unsaved work is in the autosave).
 - **Download size**: about 26 MB of WebAssembly (10 MB compressed), loaded once per release.
+
+## Jobs in a Web Worker
+
+The desktop runs every long command as a job on a thread of its own, on a copy of the session it
+then takes back. The browser gives the page one thread and, without cross-origin isolation (which
+GitHub Pages cannot set up), no `SharedArrayBuffer`, so threads cannot share the session. The
+meshers (`mesh.tet.generate`, `mesh.hex.*`, `mesh.node.relax`) run instead in a dedicated Web
+Worker (`apps/fieldcraft-web/src/jobs.rs`, `job_worker.rs`, `job-worker.js`): the page sends it
+its own wasm-bindgen script and compiled `WebAssembly.Module`, so nothing is downloaded or
+compiled twice, and the app's `main` sees it runs in a worker and runs the job. The page keeps
+drawing, with the progress toast and its Cancel, and so does a host page that docks FieldCraft.
+
+Only bytes cross (`fieldcraft_engine::job`). In: the session's `.fieldcraft` package, with every
+geometry file it is built on embedded except the designs a docking host gave, which go by their
+bytes and open with the same trust; the display units and work caps; the command and its
+parameters. The worker opens it through the loader `file.open` uses (which restores the design
+from its source and re-applies the model's partitions) and runs the command as the desktop does.
+Out: the command's reply and the model it left, as a file stores it (the definition as JSON, the
+mesh binary). The window commits that through the same bookkeeping as any command
+(`Session::execute_done`: undo step, journal, revision, results, crash journal), keeping its own
+design, so undo works as on the desktop. A whole session cannot cross: a design has no byte form
+but its source and the model, revisions are numbered per process, and the undo history holds whole
+models. So the worker refuses a command that changes the design, surfaces or sources.
+
+The worker sends the job's progress at most once a frame and the window shows it in the job's own
+`Progress`. Cancel terminates the worker: the window's session was never touched, so the model is
+as it was. Each job starts a worker of its own.
 
 ## Docked in SolidCraft's page
 
@@ -88,7 +114,7 @@ The host can move FieldCraft into a browser window of its own and back ("Session
 the new page, opened by the host, asks its opener instead of its parent, and the page it leaves
 sends it the model (with its results) and the page's files over a channel the host brokers. The
 undo history does not move: it starts fresh in the new window, and the status line says so. A
-job running in the page (a solve, a mesh) keeps FieldCraft where it is until it ends. Closing
+job running (a solve, a mesh) keeps FieldCraft where it is until it ends. Closing
 FieldCraft's own window ends its docking; the work stays in that window's autosave.
 
 ## Requirements

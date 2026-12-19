@@ -304,13 +304,14 @@ fn prepare_replay_session(s: &Session, undo_budget: Option<usize>) -> Session {
 pub(crate) fn prepare_from_start_session(s: &Session, undo_budget: Option<usize>) -> Result<Session> {
     let mut work = prepare_replay_session(s, undo_budget);
     if let Some(label) = s.sample
-        && s.sources.design.is_none()
         && s.design.is_some()
         && !s.journal.iter().any(|(c, _)| c == "geometry.open")
         && let Some(sample) = crate::sample::SAMPLES.iter().find(|x| x.label == label)
-        && let Some(design) = sample.open_design()?
+        && let Some((source, bytes)) = sample.design_file()?
+        && s.sources.design.as_ref().is_none_or(|d| d.sha256() == source.sha256())
     {
-        work.design = Some(Arc::new(design));
+        work.design = Some(Arc::new(fieldcraft_geometry::open_design(&bytes)?));
+        work.sources.design = Some(source);
     }
     Ok(work)
 }

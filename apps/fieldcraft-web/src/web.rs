@@ -208,6 +208,7 @@ fn ask_before_unload(window: &web_sys::Window) {
 
 /// The UI's host services in the browser.
 fn services(inbox: Inbox, ctx: egui::Context) -> Services {
+    let run_elsewhere = Some(crate::jobs::run_elsewhere(ctx.clone()));
     Services {
         // The browser's file picker: the files arrive in a later frame (the picker and the reads
         // are asynchronous), so the call itself picks nothing.
@@ -236,6 +237,8 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
         prefs: Some(crate::usage::prefs_store()),
         // egui opens links itself in the browser.
         open_url: None,
+        // The meshers run in a Web Worker, off the page's only thread.
+        run_elsewhere,
         ..Default::default()
     }
 }

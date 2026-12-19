@@ -15,6 +15,15 @@ pub const MAX_SCRIPT_BYTES: usize = 4 << 20;
 /// Run a SolidCraft command script and return the design it builds as `.solidcraft` file bytes.
 /// A command that fails stops the script and is the error.
 pub fn script_design(script: &str) -> Result<Vec<u8>> {
+    design_of_script(script, None)
+}
+
+/// [`script_design`], the design named `name` (a script's design is unnamed).
+pub fn named_script_design(script: &str, name: &str) -> Result<Vec<u8>> {
+    design_of_script(script, Some(name))
+}
+
+fn design_of_script(script: &str, name: Option<&str>) -> Result<Vec<u8>> {
     if script.len() > MAX_SCRIPT_BYTES {
         return Err(Error::Invalid(format!("script is larger than {MAX_SCRIPT_BYTES} bytes")));
     }
@@ -27,6 +36,9 @@ pub fn script_design(script: &str) -> Result<Vec<u8>> {
         Ok(session.run_script(&value).map(|_| {
             let mut doc = (*session.doc).clone();
             doc.visibility = session.visibility.clone();
+            if let Some(name) = name {
+                doc.name = name.to_string();
+            }
             doc
         }))
     })?

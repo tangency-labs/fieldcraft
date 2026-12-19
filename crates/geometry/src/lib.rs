@@ -48,7 +48,7 @@ pub use virtual_faces::Merge;
 pub mod tagged_mesh;
 pub mod triangles;
 #[cfg(feature = "scripts")]
-pub use script::{MAX_SCRIPT_BYTES, script_design};
+pub use script::{MAX_SCRIPT_BYTES, named_script_design, script_design};
 use solidcraft_kernel::{Body, KernelError, guard};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
