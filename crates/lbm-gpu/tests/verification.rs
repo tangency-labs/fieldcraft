@@ -10,10 +10,14 @@
 //! device one at a time ([`Gpu`]): several devices open at once in one process hung NVIDIA's
 //! driver on a GB10 (#614).
 
+#[path = "verification/channel_start.rs"]
+mod channel_start;
 #[path = "../../lbm/tests/common/mod.rs"]
 mod common;
 #[path = "verification/device.rs"]
 mod device;
+#[path = "verification/musker.rs"]
+mod musker;
 #[path = "verification/sa.rs"]
 mod sa;
 #[path = "../../lbm/tests/support/wall_balance.rs"]
@@ -1216,7 +1220,7 @@ fn a_body_force_changed_mid_run_matches_the_cpu() {
 
 // ---- The wall model ----
 
-/// `p` with Smagorinsky's model, constant `c`, and the Spalding wall model.
+/// `p` with Smagorinsky's model, constant `c`, and the Musker wall model.
 fn wall_modelled(mut p: Procedure, c: f64) -> Procedure {
     if let Procedure::Fluid { turbulence, .. } = &mut p {
         *turbulence = Some(fieldcraft_model::Turbulence::Smagorinsky {

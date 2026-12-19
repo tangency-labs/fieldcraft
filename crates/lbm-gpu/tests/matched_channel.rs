@@ -10,6 +10,8 @@
 use std::f64::consts::PI;
 use std::time::Instant;
 
+#[path = "verification/channel_start.rs"]
+mod channel_start;
 #[path = "../../lbm/tests/common/mod.rs"]
 mod common;
 #[path = "verification/device.rs"]
@@ -110,19 +112,7 @@ fn matched_setup(n: usize, lm: &LeeMoserChannel, protocol: &MatchedProtocol) -> 
     let limits = Limits { max_cell_updates: box_cells * steps_cap, ..Limits::default() };
     let setup = Setup::new(&model(1.0, 1.0 / lm.re_tau as f64, d, p), None, &[], &limits).map_err(|e| e.to_string())?;
     let mut flow = Flow::new(&setup, &[]).map_err(|e| e.to_string())?;
-    let grid = *flow.grid();
-    let to_lattice = 1.0 / setup.velocity_scale();
-    let (kx, kz) = (2.0 * PI / lx, 2.0 * PI / lz);
-    flow.set_equilibrium(|cell| {
-        let [x, y, z] = grid.centre(cell);
-        let eta = y - 1.0 - 0.5 * dx;
-        let wall = (1.0 - eta * eta).max(0.0);
-        // libm's functions, so the start-up field's bits do not depend on the platform (as the CPU study).
-        let u = 1.15 * lm.bulk * (1.0 - libm::pow(eta.abs().min(1.0), 8.0)) + 2.0 * libm::sin(2.0 * kz * z) * libm::cos(kx * x) * wall;
-        let v = 1.5 * wall * libm::cos(2.0 * kz * z) * libm::sin(3.0 * kx * x);
-        let w = 1.5 * wall * eta * libm::sin(kx * x) * libm::cos(kz * z);
-        (1.0, [u * to_lattice, v * to_lattice, w * to_lattice])
-    });
+    channel_start::seed(&mut flow, &setup, lm.bulk, 0.5 * dx);
     Ok((setup, flow))
 }
 
