@@ -1,0 +1,1644 @@
+//! `mesh.line.generate` (#1543): the curves of a SolidCraft sketch, on its plane or in 3D, meshed
+//! into beam or truss elements.
+//!
+//! Each curve comes from [`fieldcraft_geometry::Design::sketch_curves`], so nodes lie on the exact
+//! curve, spaced evenly by arc length (a quadratic element's middle node at the arc-length middle
+//! of its span, on the curve). Curves whose ends meet share one node there; an end that lies on
+//! another curve's interior (a T-junction) splits that curve, so the members are joined there
+//! too. Curves that cross with no shared point are not joined: they are reported, so the sketch
+//! can be given the point.
+//!
+//! The elements are tagged with their curve as an edge of a body named after the sketch
+//! (`{"body": "Frame", "edge": "l3"}`), and the end nodes with a vertex named after the first
+//! curve end there (`l3.start`, `l3.end`), so sets, sections and boundary conditions given on the
+//! curves follow a re-mesh. Meshing curves again replaces their elements; the sketch's other
+//! curves keep theirs, and an end that meets one of their nodes uses it.
+//!
+//! A body's B-rep edges are meshed the same way (`body` and `edges`), on their exact curves. Where
+//! the body's shell or solid mesh already divides an edge, its nodes there are the members' nodes:
+//! one member per element edge, so stiffeners share nodes with the plate they stiffen.
+//!
+//! The command works in the geometry's millimetres ([`crate::units::Frame::Geometry`]).
+//!
+//! The closest points of two segments, for the crossing check, follow Ericson, *Real-Time
+//! Collision Detection* (Morgan Kaufmann, 2005), §5.1.9. How far a curve can stray from a chord
+//! is bounded by its arc length alone ([`stray`]), so a crossing is never ruled out by a sample
+//! that happens to lie on the chord.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use fieldcraft_geometry::{Design, Piece, SketchCurve, SketchCurves};
+use fieldcraft_model::{ElementKind, Entity, GeometryRef, MAX_ELEMENTS, MAX_NODES};
+use serde_json::{Value, json};
+
+use crate::requirement::Requirement;
+use crate::schema::ProblemKind;
+use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
+
+pub const LINE_GENERATE: CommandSpec = CommandSpec {
+    id: "mesh.line.generate",
+    label: "Line Mesh",
+    params: r#"{"sketch": "Frame" (a sketch of the open design, by name, or `F<id>` as geometry.features names it), "curves"?: ["l1", "a2", …] (the sketch's curve ids; default every drawn curve: construction geometry is never meshed); or "body": "Body1" with "edges": ["F2:top|F3:side", …] (B-rep edges by persistent name, geometry.bodies), "kind"?: "beam2" (default) | "beam3" | "rod2" | "rod3", "size"?: 50 (element length; default the global size, mesh.size.global, else 1/25 of the curves' bounding-box diagonal), "divisions"?: 4 (elements per curve, or per piece of a curve between joints, in place of `size`), "max_elements"?: 1000000 (1..=50000000)} — meshes the curves of a SolidCraft sketch, drawn on its plane or in 3D, or edges of a body (stiffeners on a shell, a frame's wire edges), into line elements: nodes on the exact curve, evenly spaced by arc length (a quadratic element's middle node at the middle of its span, on the curve); a closed curve takes at least three elements across the pieces its joints divide it into. Curves whose ends meet share the node there; an end on another curve's interior (a T-junction) splits that curve so both share the node. Curves that cross with no shared point are not joined and are listed in `crossings`, each confirmed on the curves themselves (give the sketch a point there). The elements are tagged with their curve as an edge of a body named after the sketch ({"body": "Frame", "edge": "l3"}) and end nodes with a vertex (`l3.start`, `l3.end`, after the first curve end there in the sketch's order, or the vertex a replaced node there stood for), so sets on the curves carry sections, loads and boundary conditions and follow a re-mesh. A body's edges are tagged on the body itself ({"body": "Body1", "edge": …}), their end nodes on its vertices (a node of the body's mesh there is given the vertex too); where the body's shell or solid mesh already divides an edge (element edges tagged with it, or else element edges whose ends lie on it), the members take its nodes there, one member per element edge (a quadratic member its middle node too), so they share nodes with the mesh, and any stretch of the edge no element edge covers is divided by `size` or `divisions` (`conformed` counts the edges covered end to end); any other node that falls on a node of the body's mesh uses it. Meshing curves again replaces their elements; the sketch's other curves keep theirs, and an end on one of their nodes uses it (an end on one of them between its nodes is listed in `unjoined`: mesh that curve too to join it). Two sketches of one name are refused: their members would share tags. Replies `sketch` (null for edges), `body`, `conformed`, `kind`, `size`, `elements`, `nodes`, `curves` (meshed), `joints` (shared ends), `splits` (T-junctions), the `shortest` and `longest` element, `approximate` (curves SolidCraft knows only as samples, which the nodes follow), `skipped` (the sketch's curves not meshed, with why), `crossings` ({count, listed: [{curves, at}]}, at most 100 listed), `unjoined` ({count, listed: [{curve, at}]}) and `checked` (false when the joint or crossing search hit its work cap and was cut short). One undo step"#,
+    form: Some(super::forms::LINE_GENERATE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Design],
+    run: line_generate,
+};
+
+/// Most curves one run names.
+pub(crate) const MAX_LINE_CURVES: usize = fieldcraft_geometry::curves::MAX_SKETCH_CURVES;
+/// Most elements per curve, or per piece of a curve.
+pub(crate) const MAX_LINE_DIVISIONS: usize = fieldcraft_geometry::curves::MAX_DIVISIONS;
+/// The default cap on the elements one run makes.
+const DEFAULT_MAX_ELEMENTS: u64 = 1_000_000;
+/// Points this close, relative to the curves' bounding-box diagonal, are one: a solved sketch's
+/// coincident points agree far closer.
+const JOIN: f64 = 1e-8; // relative to the curves' diagonal
+/// Fewest elements of a closed curve: one or two would join a node to itself or fold back.
+const CLOSED_MIN: usize = 3;
+/// Most pairs, segments and points the joint and crossing searches each measure before they stop.
+const CHECK_WORK: u64 = 50_000_000;
+/// Most pairs of parts of two curves followed while a crossing is confirmed.
+const MAX_CROSSING_PAIRS: usize = 64;
+/// Most halvings of a chord while a crossing is confirmed (to 2⁻⁶⁴ of its length).
+const MAX_HALVINGS: usize = 64;
+/// Most crossings listed in the reply.
+const MAX_LISTED: usize = 100;
+/// A joint this close to a body's vertex, relative to the curves' extent, takes the vertex's name,
+/// and a node of the body's mesh this close to an edge lies on it (the vertices are found on a
+/// tessellation and the mesh's nodes placed by its mesher, so neither is exact).
+const VERTEX: f64 = 1e-6; // unit-factors: relative to the curves' extent
+/// The default size: about 25 elements across the curves.
+const DEFAULT_RELATIVE_SIZE: f64 = super::sizes::DEFAULT_RELATIVE_SIZE;
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    libm::sqrt(dot(sub(a, b), sub(a, b)))
+}
+
+/// The farthest a curve of arc length `length` from `a` to `b` can lie from its chord `a b`.
+/// Each point `x` of the curve has `|x − a| + |x − b| ≤ length`, so it lies in the ellipsoid with
+/// foci `a` and `b` and major axis `length`, whose semi-minor axis is `½ √(length² − |ab|²)`: a
+/// bound for every curve, whatever its shape (where the curve's middle point bounds only a
+/// convex arc). It is 0 for a straight piece and shrinks four times with each halving of a
+/// smooth one.
+fn stray(length: f64, a: [f64; 3], b: [f64; 3]) -> f64 {
+    let c = dist(a, b);
+    let l = length.max(c);
+    0.5 * libm::sqrt((l - c) * (l + c))
+}
+
+/// The element kind a `kind` names.
+fn kind_of(p: &Value) -> Result<ElementKind> {
+    match p.get("kind") {
+        None | Some(Value::Null) => Ok(ElementKind::Beam2),
+        Some(v) => match v.as_str() {
+            Some("beam2") => Ok(ElementKind::Beam2),
+            Some("beam3") => Ok(ElementKind::Beam3),
+            Some("rod2") => Ok(ElementKind::Rod2),
+            Some("rod3") => Ok(ElementKind::Rod3),
+            _ => Err(EngineError::param("kind", ProblemKind::NotAChoice)),
+        },
+    }
+}
+
+/// The sketch `name` names: its name, or `F<id>`.
+fn find_sketch<'a>(all: &'a [SketchCurves], name: &str) -> Result<&'a SketchCurves> {
+    let by_id: Vec<&SketchCurves> = all.iter().filter(|s| format!("F{}", s.sketch) == name).collect();
+    if let [one] = by_id.as_slice() {
+        return Ok(*one);
+    }
+    let by_name: Vec<&SketchCurves> = all.iter().filter(|s| s.name == name).collect();
+    let shown: String = name.chars().take(64).collect();
+    match by_name.as_slice() {
+        [one] => Ok(*one),
+        [] => {
+            let known: Vec<&str> = all.iter().map(|s| s.name.as_str()).take(20).collect();
+            Err(EngineError::Params(format!(
+                "the design has no sketch `{shown}`; it has: {}",
+                if known.is_empty() { "none".into() } else { known.join(", ") }
+            )))
+        }
+        many => Err(EngineError::Params(format!(
+            "{} sketches are named `{shown}`; name one by its feature id: {}",
+            many.len(),
+            many.iter().map(|s| format!("F{}", s.sketch)).collect::<Vec<_>>().join(", ")
+        ))),
+    }
+}
+
+/// The curves `curves` names (each once), or every curve of the sketch, in the sketch's order:
+/// the order they are given in changes nothing.
+fn chosen<'a>(sketch: &'a SketchCurves, p: &Value) -> Result<Vec<&'a SketchCurve>> {
+    let Some(list) = p.get("curves").filter(|v| !v.is_null()) else {
+        return Ok(sketch.curves.iter().collect());
+    };
+    let ids = list
+        .as_array()
+        .filter(|a| (1..=MAX_LINE_CURVES).contains(&a.len()))
+        .ok_or_else(|| EngineError::Params(format!("`curves` must list 1 to {MAX_LINE_CURVES} curve ids")))?;
+    let place: BTreeMap<&str, usize> = sketch.curves.iter().enumerate().map(|(i, c)| (c.id.as_str(), i)).collect();
+    let mut picked: BTreeSet<usize> = BTreeSet::new();
+    for id in ids {
+        let id = id.as_str().ok_or_else(|| EngineError::Params("`curves` must list curve ids (text such as \"l3\")".into()))?;
+        let shown: String = id.chars().take(64).collect();
+        match place.get(id) {
+            Some(&i) => {
+                picked.insert(i);
+            }
+            None => {
+                let why = sketch.skipped.iter().find(|k| k.curve == id).map(|k| k.why.as_str());
+                return Err(EngineError::Params(match why {
+                    Some(why) => format!("curve `{shown}` of sketch `{}` cannot be meshed: {why}", sketch.name),
+                    None => format!("sketch `{}` has no drawn curve `{shown}` (construction geometry is not meshed)", sketch.name),
+                }));
+            }
+        }
+    }
+    Ok(picked.into_iter().filter_map(|i| sketch.curves.get(i)).collect())
+}
+
+/// Points of one cell of a grid of `cell`-sized cubes, by their cell, for finding points within
+/// `cell` of each other in order (no hash order reaches the output).
+struct Grid {
+    cell: f64,
+    cells: BTreeMap<[i64; 3], Vec<usize>>,
+}
+
+impl Grid {
+    fn new(cell: f64) -> Grid {
+        Grid { cell, cells: BTreeMap::new() }
+    }
+
+    fn key(&self, p: [f64; 3]) -> [i64; 3] {
+        p.map(|c| libm::floor(c / self.cell) as i64)
+    }
+
+    fn insert(&mut self, p: [f64; 3], i: usize) {
+        self.cells.entry(self.key(p)).or_default().push(i);
+    }
+
+    /// The first point (lowest index) within `cell` of `p`, of `points`.
+    fn near(&self, p: [f64; 3], points: &[[f64; 3]]) -> Option<usize> {
+        let k = self.key(p);
+        let mut best: Option<usize> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(list) = self.cells.get(&[k[0].saturating_add(dx), k[1].saturating_add(dy), k[2].saturating_add(dz)]) else { continue };
+                    for &i in list {
+                        if points.get(i).is_some_and(|q| dist(*q, p) <= self.cell) && best.is_none_or(|b| i < b) {
+                            best = Some(i);
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+}
+
+/// What one closest-point search on `curve` ([`SketchCurve::closest`]) measures, for the work
+/// caps: a piece each, a sampled piece's every segment.
+fn cost(curve: &SketchCurve) -> u64 {
+    curve
+        .pieces
+        .iter()
+        .map(|p| match p {
+            Piece::Polyline { points } => points.len() as u64,
+            _ => 1,
+        })
+        .sum()
+}
+
+/// The points at the distances `at` along `curve` (in order), in walks of at most the geometry's
+/// [`fieldcraft_geometry::curves::MAX_DIVISIONS`] + 1 points.
+fn along(curve: &SketchCurve, at: &[f64]) -> Result<Vec<[f64; 3]>> {
+    let mut out = Vec::with_capacity(at.len());
+    for chunk in at.chunks(MAX_LINE_DIVISIONS + 1) {
+        out.extend(curve.points_at(chunk)?);
+    }
+    Ok(out)
+}
+
+/// The closest points of segments `p1 q1` and `p2 q2` (Ericson 2005, §5.1.9): the distance and
+/// the middle of the two points.
+fn segments(p1: [f64; 3], q1: [f64; 3], p2: [f64; 3], q2: [f64; 3]) -> (f64, [f64; 3]) {
+    let (d1, d2, r) = (sub(q1, p1), sub(q2, p2), sub(p1, p2));
+    let (a, e, f) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
+    let (s, t) = if a <= 0.0 && e <= 0.0 {
+        (0.0, 0.0)
+    } else if a <= 0.0 {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = dot(d1, r);
+        if e <= 0.0 {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = dot(d1, d2);
+            let denom = a * e - b * b;
+            let mut s = if denom > 0.0 { ((b * f - c * e) / denom).clamp(0.0, 1.0) } else { 0.0 };
+            let mut t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            (s, t)
+        }
+    };
+    let (c1, c2) = (add(p1, scale(d1, s)), add(p2, scale(d2, t)));
+    (dist(c1, c2), scale(add(c1, c2), 0.5))
+}
+
+/// A station of a curve: arc length and the joint there.
+type Station = (f64, usize);
+
+/// One element side for the crossing check: its ends, its curve, the nodes it joins, the arc
+/// lengths of its ends, the curve's point at its middle, and the farthest the curve can lie from
+/// it ([`stray`]).
+struct Chord {
+    a: [f64; 3],
+    b: [f64; 3],
+    curve: usize,
+    nodes: [u32; 2],
+    span: [f64; 2],
+    middle: [f64; 3],
+    off: f64,
+}
+
+/// A piece of a curve between two arc lengths, with its chord, the curve's point at its middle
+/// and the farthest the curve can lie from the chord ([`stray`]), for confirming a crossing.
+#[derive(Clone, Copy)]
+struct Part {
+    s0: f64,
+    s1: f64,
+    a: [f64; 3],
+    b: [f64; 3],
+    middle: [f64; 3],
+    off: f64,
+}
+
+impl Part {
+    fn of(c: &Chord) -> Part {
+        Part { s0: c.span[0], s1: c.span[1], a: c.a, b: c.b, middle: c.middle, off: c.off }
+    }
+
+    /// The part's two halves, split at its middle on the curve, each with its own middle.
+    fn halves(&self, curve: &SketchCurve, work: &mut u64) -> Result<[Part; 2]> {
+        let mid = 0.5 * (self.s0 + self.s1);
+        *work = work.saturating_add(2).saturating_add(cost(curve));
+        let q = curve.points_at(&[0.5 * (self.s0 + mid), 0.5 * (mid + self.s1)])?;
+        let (Some(&left), Some(&right)) = (q.first(), q.get(1)) else {
+            return Err(EngineError::Params(format!("curve `{}` gave no points", curve.id)));
+        };
+        let part = |s0: f64, s1: f64, a: [f64; 3], b: [f64; 3], middle: [f64; 3]| Part { s0, s1, a, b, middle, off: stray(s1 - s0, a, b) };
+        Ok([part(self.s0, mid, self.a, self.middle, left), part(mid, self.s1, self.middle, self.b, right)])
+    }
+
+    fn length(&self) -> f64 {
+        dist(self.a, self.b)
+    }
+}
+
+/// What confirming a candidate crossing on the curves found.
+enum Confirmed {
+    At([f64; 3]),
+    Apart,
+    /// The work cap or the pair cap stopped it first.
+    Unsure,
+}
+
+/// Whether the curves of two candidate chords meet. Each curved part (one whose curve may stray
+/// more than `tol` from its chord, [`stray`]) is halved on its curve, and the pairs of parts still
+/// within reach of each other (their chords no further apart than both strays and `tol`) are
+/// kept, until straight parts come within `tol`: the curves meet there. A meeting at `joint`, a node
+/// both chords end at, is the joint, not a crossing.
+fn confirm(curves: &[&SketchCurve], first: &Chord, second: &Chord, joint: Option<[f64; 3]>, tol: f64, work: &mut u64) -> Result<Confirmed> {
+    let (Some(c1), Some(c2)) = (curves.get(first.curve), curves.get(second.curve)) else { return Ok(Confirmed::Apart) };
+    let mut pairs = vec![(Part::of(first), Part::of(second))];
+    for _ in 0..MAX_HALVINGS {
+        let mut next: Vec<(Part, Part)> = Vec::new();
+        for (p, q) in pairs {
+            let (d, at) = segments(p.a, p.b, q.a, q.b);
+            if d > p.off + q.off + tol {
+                continue;
+            }
+            if p.off <= tol && q.off <= tol {
+                if d > tol {
+                    continue;
+                }
+                let touches = |x: &Part, j: [f64; 3]| dist(x.a, j) <= tol || dist(x.b, j) <= tol;
+                let at_joint = joint.is_some_and(|j| touches(&p, j) && touches(&q, j) && dist(at, j) <= p.length().min(q.length()) + tol);
+                if at_joint {
+                    continue;
+                }
+                return Ok(Confirmed::At(at));
+            }
+            let ps = if p.off > tol { p.halves(c1, work)?.to_vec() } else { vec![p] };
+            let qs = if q.off > tol { q.halves(c2, work)?.to_vec() } else { vec![q] };
+            for a in &ps {
+                for b in &qs {
+                    next.push((*a, *b));
+                }
+            }
+        }
+        if next.is_empty() {
+            return Ok(Confirmed::Apart);
+        }
+        if next.len() > MAX_CROSSING_PAIRS || *work > CHECK_WORK {
+            return Ok(Confirmed::Unsure);
+        }
+        pairs = next;
+    }
+    Ok(Confirmed::Unsure)
+}
+
+/// What a run meshes: curves of a sketch, or edges of a body.
+struct Source {
+    /// The body the elements are tagged on: the sketch's name, or the body's.
+    body: String,
+    sketch: Option<String>,
+    curves: Vec<SketchCurve>,
+    /// Every curve of the sketch, for finding the members kept from before (empty for edges).
+    all: Vec<SketchCurve>,
+    skipped: Vec<Value>,
+    /// The body's vertices, which name the end nodes on them.
+    vertices: Vec<(String, [f64; 3])>,
+    /// Meshing a body's edges: its mesh's nodes on an edge are the members' nodes there.
+    edges: bool,
+}
+
+fn source_of(design: &Design, p: &Value) -> Result<Source> {
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    match (given("sketch"), given("edges")) {
+        (Some(_), Some(_)) => Err(EngineError::Params("give `sketch` (with `curves`) or `body` with `edges`, not both".into())),
+        (Some(name), None) => {
+            if given("body").is_some() {
+                return Err(EngineError::Params("give `sketch` (with `curves`) or `body` with `edges`, not both".into()));
+            }
+            let name = name.as_str().ok_or_else(|| EngineError::param("sketch", ProblemKind::NotText))?;
+            let all = design.sketch_curves()?;
+            let sketch = find_sketch(&all, name)?;
+            // The members are tagged by the sketch's name: two sketches of one name would share them.
+            let namesakes = all.iter().filter(|o| o.name == sketch.name).count();
+            if namesakes > 1 {
+                return Err(EngineError::Params(format!(
+                    "{namesakes} sketches are named `{}`; their members would share their tags: rename the sketch so its name is its own",
+                    sketch.name
+                )));
+            }
+            if design.body(&sketch.name).is_some() {
+                return Err(EngineError::Params(format!(
+                    "the design has a body named `{}` too; rename the sketch so its members are told apart from the body",
+                    sketch.name
+                )));
+            }
+            let curves: Vec<SketchCurve> = chosen(sketch, p)?.into_iter().cloned().collect();
+            if curves.is_empty() {
+                return Err(EngineError::Params(format!("sketch `{}` has no drawn curves to mesh", sketch.name)));
+            }
+            let skipped = sketch.skipped.iter().map(|k| json!({"curve": k.curve, "why": k.why})).collect();
+            Ok(Source {
+                body: sketch.name.clone(),
+                sketch: Some(sketch.name.clone()),
+                curves,
+                all: sketch.curves.clone(),
+                skipped,
+                vertices: Vec::new(),
+                edges: false,
+            })
+        }
+        (None, Some(list)) => {
+            if given("curves").is_some() {
+                return Err(EngineError::Params("`curves` names a sketch's curves; a body's are given as `edges`".into()));
+            }
+            let body = given("body").and_then(Value::as_str).ok_or_else(|| EngineError::param("body", ProblemKind::Required))?;
+            let shape = design.body(body).ok_or_else(|| {
+                let shown: String = body.chars().take(64).collect();
+                EngineError::Params(format!("the design has no body `{shown}`"))
+            })?;
+            let list = list
+                .as_array()
+                .filter(|a| (1..=MAX_LINE_CURVES).contains(&a.len()))
+                .ok_or_else(|| EngineError::Params(format!("`edges` must list 1 to {MAX_LINE_CURVES} edge names")))?;
+            // Each once, sorted, so the order given changes no name or label.
+            let names: BTreeSet<String> = list
+                .iter()
+                .map(|v| v.as_str().map(str::to_string).ok_or_else(|| EngineError::Params("`edges` must list edge names (geometry.bodies)".into())))
+                .collect::<Result<_>>()?;
+            let names: Vec<String> = names.into_iter().collect();
+            let curves = shape.edge_curves(&names)?;
+            let vertices = shape.vertices()?.into_iter().map(|v| (v.name, v.point)).collect();
+            Ok(Source { body: body.to_string(), sketch: None, curves, all: Vec::new(), skipped: Vec::new(), vertices, edges: true })
+        }
+        (None, None) => Err(EngineError::Params("give the `sketch` whose curves to mesh, or a `body` and its `edges`".into())),
+    }
+}
+
+fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    if given("size") && given("divisions") {
+        return Err(EngineError::Params("give `size` or `divisions`, not both: divisions replace the size".into()));
+    }
+    let p = &super::sizes::sized(s, p);
+    let design = s.design.clone().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+    let source = source_of(&design, p)?;
+    let curves: Vec<&SketchCurve> = source.curves.iter().collect();
+    let kind = kind_of(p)?;
+    let quadratic = matches!(kind, ElementKind::Beam3 | ElementKind::Rod3);
+    let divisions = match p.get("divisions").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| (1..=MAX_LINE_DIVISIONS).contains(n))
+                .ok_or_else(|| EngineError::Params(format!("`divisions` must be a whole number from 1 to {MAX_LINE_DIVISIONS}")))?,
+        ),
+    };
+    let max_elements = super::mesh::optional_count(p, "max_elements", DEFAULT_MAX_ELEMENTS, 1..=MAX_ELEMENTS as u64)? as u64;
+
+    // Ends, and the extent of the curves (eight spans each, so arcs and splines count).
+    let mut ends: Vec<[[f64; 3]; 2]> = Vec::with_capacity(curves.len());
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for c in &curves {
+        let pts = c.points(8)?;
+        for q in &pts {
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        let (Some(a), Some(b)) = (pts.first(), pts.last()) else {
+            return Err(EngineError::Params(format!("curve `{}` has no points", c.id)));
+        };
+        ends.push([*a, *b]);
+    }
+    let diagonal = dist(lo, hi);
+    let longest_curve = curves.iter().map(|c| c.length).fold(0.0, f64::max);
+    let extent = diagonal.max(longest_curve);
+    if !(extent > 0.0 && extent.is_finite()) {
+        return Err(EngineError::Params("the curves have no extent".into()));
+    }
+    let tol = (JOIN * extent).max(fieldcraft_model::units::min_geometry_length());
+    let size = match p.get("size").filter(|v| !v.is_null()) {
+        // 1/25 of the bounding box's diagonal, as the parameter says; a curve with no box
+        // (a straight line's box is the line) falls back to its length.
+        None => DEFAULT_RELATIVE_SIZE * if diagonal > 0.0 && diagonal.is_finite() { diagonal } else { extent },
+        Some(v) => v.as_f64().filter(|v| *v > 0.0 && v.is_finite()).ok_or_else(|| super::wrong(p, "size", ProblemKind::NotPositive))?,
+    };
+
+    // New labels go above every label the model has now: a node or element removed below is
+    // never given to another place, so a set that named it does not move silently.
+    let mut next_node = s.model.nodes().keys().next_back().copied().unwrap_or(0);
+    let mut next_element = s.model.elements().keys().next_back().copied().unwrap_or(0);
+
+    // The elements these curves had are replaced; the sketch's other curves keep theirs.
+    let body = source.body.clone();
+    let edge = |id: &str| GeometryRef::new(body.clone(), Entity::Edge(id.to_string())).map_err(EngineError::from);
+    let mut old_tags: Vec<u32> = Vec::new();
+    for c in &curves {
+        old_tags.extend(s.model.classification().tags_selected_by(&edge(&c.id)?));
+    }
+    let old: Vec<u32> =
+        s.model.classification().elements().iter().filter(|(_, t)| t.region.is_some_and(|r| old_tags.contains(&r))).map(|(l, _)| *l).collect();
+    let mut freed: Vec<u32> = Vec::new();
+    for l in &old {
+        if let Some(e) = s.model.element(*l) {
+            freed.extend(e.nodes.iter().copied());
+        }
+        s.model.remove_element(*l)?;
+    }
+    freed.sort_unstable();
+    freed.dedup();
+    // The vertices the freed nodes stood for, by place: a joint rebuilt there keeps its name,
+    // whatever order the curves are given in.
+    let mut old_vertices: Vec<([f64; 3], String)> = Vec::new();
+    for n in &freed {
+        let vertex = s.model.classification().nodes().get(n).and_then(|t| s.model.classification().entity(*t)).and_then(|g| match &g.entity {
+            Entity::Vertex(name) if g.body == body && !name.is_empty() => Some(name.clone()),
+            _ => None,
+        });
+        if let (Some(name), Some(node)) = (vertex, s.model.node(*n)) {
+            old_vertices.push((node.xyz, name));
+        }
+    }
+    s.model.remove_unused_nodes(&freed);
+    // Freed nodes another member still uses: a branch meshed later that ended on one of these
+    // curves took its node there, untagged. They stay joints, so the curve meshed again keeps
+    // the branch joined.
+    let survivors: BTreeSet<u32> = freed.iter().copied().filter(|n| s.model.node(*n).is_some()).collect();
+    let old_vertex_xyz: Vec<[f64; 3]> = old_vertices.iter().map(|(x, _)| *x).collect();
+    let mut old_vertex_grid = Grid::new(tol);
+    for (i, x) in old_vertex_xyz.iter().enumerate() {
+        old_vertex_grid.insert(*x, i);
+    }
+
+    // The nodes of the sketch's other members, which an end may meet, and the curves they are on.
+    let kept_elements = s.model.body_elements(&body);
+    let kept: Vec<(u32, [f64; 3])> = kept_elements
+        .iter()
+        .filter_map(|l| s.model.element(*l))
+        .flat_map(|e| e.nodes.iter().copied())
+        .collect::<BTreeSet<u32>>()
+        .into_iter()
+        .filter_map(|n| s.model.node(n).map(|node| (n, node.xyz)))
+        .collect();
+    let kept_xyz: Vec<[f64; 3]> = kept.iter().map(|(_, x)| *x).collect();
+    let mut kept_grid = Grid::new(tol);
+    for (i, x) in kept_xyz.iter().enumerate() {
+        kept_grid.insert(*x, i);
+    }
+    let kept_ids: BTreeSet<&str> = kept_elements
+        .iter()
+        .filter_map(|l| s.model.classification().elements().get(l))
+        .filter_map(|t| t.region)
+        .filter_map(|r| s.model.classification().entity(r))
+        .filter_map(|g| match &g.entity {
+            Entity::Edge(id) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let chosen_ids: BTreeSet<&str> = curves.iter().map(|c| c.id.as_str()).collect();
+    let kept_curves: Vec<&SketchCurve> =
+        source.all.iter().filter(|c| kept_ids.contains(c.id.as_str()) && !chosen_ids.contains(c.id.as_str())).collect();
+    // The nodes of each kept member, by its curve.
+    let mut kept_curve_nodes: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    for l in &kept_elements {
+        let id =
+            s.model.classification().elements().get(l).and_then(|t| t.region).and_then(|r| s.model.classification().entity(r)).and_then(|g| match &g
+                .entity
+            {
+                Entity::Edge(id) => Some(id.clone()),
+                _ => None,
+            });
+        if let (Some(id), Some(e)) = (id, s.model.element(*l)) {
+            kept_curve_nodes.entry(id).or_default().extend(e.nodes.iter().copied());
+        }
+    }
+
+    // Joints: the curves' ends, one per place. Each is named after the body's vertex there, else
+    // the vertex a freed node there stood for, else the first curve end there in the order of
+    // the curves, and knows the existing node it lies on, if any.
+    let vertex_reach = VERTEX * extent;
+    let mut joints: Vec<[f64; 3]> = Vec::new();
+    let mut joint_names: Vec<String> = Vec::new();
+    // Named after one of the body's vertices: an existing node there takes the vertex too.
+    let mut joint_vertex: Vec<bool> = Vec::new();
+    let mut joint_nodes: Vec<Option<u32>> = Vec::new();
+    // Named after a vertex that was there before (by place, or by a curve end's own name).
+    let mut joint_kept_name: Vec<bool> = Vec::new();
+    // The vertex names the freed nodes had: a joint that moved (its point dragged in the sketch)
+    // keeps the name of a curve end it had, so a set on that end follows it.
+    let old_names: BTreeSet<&str> = old_vertices.iter().map(|(_, n)| n.as_str()).collect();
+    let mut grid = Grid::new(tol);
+    let mut curve_ends: Vec<[usize; 2]> = Vec::with_capacity(curves.len());
+    let mut shared = 0usize;
+    for (c, e) in curves.iter().zip(&ends) {
+        let mut pair = [0usize; 2];
+        for (k, (x, tag)) in [(e[0], "start"), (e[1], "end")].into_iter().enumerate() {
+            let j = match grid.near(x, &joints) {
+                Some(j) => {
+                    if !(c.closed && k == 1) {
+                        shared += 1;
+                    }
+                    let own = format!("{}.{tag}", c.id);
+                    if !joint_kept_name.get(j).copied().unwrap_or(true)
+                        && !joint_vertex.get(j).copied().unwrap_or(true)
+                        && old_names.contains(own.as_str())
+                        && let (Some(name), Some(kept_name)) = (joint_names.get_mut(j), joint_kept_name.get_mut(j))
+                    {
+                        *name = own;
+                        *kept_name = true;
+                    }
+                    j
+                }
+                None => {
+                    let j = joints.len();
+                    joints.push(x);
+                    let vertex = source.vertices.iter().find(|(_, v)| dist(*v, x) <= vertex_reach).map(|(n, _)| n.clone());
+                    let own = format!("{}.{tag}", c.id);
+                    let was = old_vertex_grid
+                        .near(x, &old_vertex_xyz)
+                        .and_then(|i| old_vertices.get(i))
+                        .map(|(_, name)| name.clone())
+                        .or_else(|| old_names.contains(own.as_str()).then(|| own.clone()));
+                    joint_vertex.push(vertex.is_some());
+                    joint_kept_name.push(was.is_some());
+                    joint_names.push(vertex.or(was).unwrap_or(own));
+                    joint_nodes.push(kept_grid.near(x, &kept_xyz).and_then(|i| kept.get(i)).map(|(n, _)| *n));
+                    grid.insert(x, j);
+                    j
+                }
+            };
+            if let Some(slot) = pair.get_mut(k) {
+                *slot = j;
+            }
+        }
+        curve_ends.push(pair);
+    }
+    let end_joints = joints.len();
+
+    // The ends of the body's other members are joints too: a curve meshed again is split where
+    // one of them meets it, as when they were meshed together.
+    for (n, x) in &kept {
+        let at_vertex = s
+            .model
+            .classification()
+            .nodes()
+            .get(n)
+            .and_then(|t| s.model.classification().entity(*t))
+            .is_some_and(|g| g.body == body && matches!(g.entity, Entity::Vertex(_)));
+        if (at_vertex || survivors.contains(n)) && !joint_nodes.contains(&Some(*n)) {
+            let j = joints.len();
+            joints.push(*x);
+            joint_names.push(String::new());
+            joint_vertex.push(false);
+            joint_nodes.push(Some(*n));
+            grid.insert(*x, j);
+        }
+    }
+
+    let mut checked = true;
+    let mut work: u64 = 0;
+    // Every point of a curve is within half its length of its middle: only joints that near are
+    // looked at closely. Each visit is charged to the work cap before that test.
+    let near = |c: &SketchCurve, m: [f64; 3], x: [f64; 3], reach: f64| dist(m, x) <= 0.5 * c.length + reach;
+
+    // An end of these curves on the interior of a member kept from before: sharing a node there
+    // would need that member meshed again, so it is reported, not joined. Each kept member is
+    // checked on its own: an end on one member's node may still lie between another's.
+    let kept_middles: Vec<[f64; 3]> = kept_curves.iter().map(|c| c.middle()).collect::<std::result::Result<_, _>>()?;
+    let mut unjoined: Vec<Value> = Vec::new();
+    let mut unjoined_count = 0usize;
+    'kept: for (j, x) in joints.iter().enumerate().take(end_joints) {
+        let on = joint_nodes.get(j).copied().flatten();
+        for (k, m) in kept_curves.iter().zip(&kept_middles) {
+            if work > CHECK_WORK {
+                checked = false;
+                break 'kept;
+            }
+            work = work.saturating_add(1);
+            if !near(k, *m, *x, tol) || on.is_some_and(|n| kept_curve_nodes.get(&k.id).is_some_and(|nodes| nodes.contains(&n))) {
+                continue;
+            }
+            work = work.saturating_add(cost(k));
+            let (along, d) = k.closest(*x)?;
+            if d <= tol && along > tol && along < k.length - tol {
+                unjoined_count += 1;
+                if unjoined.len() < MAX_LISTED {
+                    unjoined.push(json!({"curve": k.id, "at": x}));
+                }
+            }
+        }
+    }
+
+    let mut stations: Vec<Vec<Station>> = curve_ends.iter().zip(&curves).map(|(e, c)| vec![(0.0, e[0]), (c.length, e[1])]).collect();
+    let middles: Vec<[f64; 3]> = curves.iter().map(|c| c.middle()).collect::<std::result::Result<_, _>>()?;
+
+    // A body's edge its shell or solid mesh already divides is divided at the same nodes: each
+    // element edge of that mesh along it becomes one member, its middle node shared too. The
+    // element edges are those tagged with the edge, or, for a mesh whose edges carry no tags (a
+    // solid mesh), those whose ends are both nodes on the edge with no other such node between.
+    let mut covered: BTreeSet<(u32, u32)> = BTreeSet::new();
+    // The middle node of each element edge a curve lies on, by the curve and the edge's corners:
+    // two edges of the body may join the same two corners.
+    let mut mids: BTreeMap<(usize, u32, u32), u32> = BTreeMap::new();
+    let mut joint_of: BTreeMap<u32, usize> = joint_nodes.iter().enumerate().filter_map(|(j, n)| n.map(|n| (n, j))).collect();
+    let mut mesh_edged = vec![false; curves.len()];
+    if source.edges {
+        for (ci, c) in curves.iter().enumerate() {
+            let tags = s.model.classification().tags_selected_by(&edge(&c.id)?);
+            let mut along_mesh: Vec<[u32; 3]> = Vec::new();
+            for (label, t) in s.model.classification().elements() {
+                let Some(e) = s.model.element(*label) else { continue };
+                for (number, tag) in &t.edges {
+                    if !tags.contains(tag) {
+                        continue;
+                    }
+                    let local = e.kind.edges().get(usize::from(*number).saturating_sub(1)).copied().unwrap_or_default();
+                    let at = |i: usize| local.get(i).and_then(|k| e.nodes.get(*k)).copied();
+                    if let (Some(a), Some(b)) = (at(0), at(1)) {
+                        along_mesh.push([a, b, at(2).unwrap_or(0)]);
+                    }
+                }
+            }
+            if along_mesh.is_empty() {
+                // The body's mesh nodes on the edge, by arc length, then the element edges between
+                // neighbours among them.
+                let Some(m) = middles.get(ci).copied() else { continue };
+                let mut on: BTreeMap<u32, f64> = BTreeMap::new();
+                let mut cut = false;
+                for (n, x) in &kept {
+                    if work > CHECK_WORK {
+                        cut = true;
+                        break;
+                    }
+                    work = work.saturating_add(1);
+                    if !near(c, m, *x, vertex_reach) {
+                        continue;
+                    }
+                    work = work.saturating_add(cost(c));
+                    let (along, d) = c.closest(*x)?;
+                    if d <= vertex_reach {
+                        on.insert(*n, along);
+                    }
+                }
+                // Element edges with both corners on the edge; of those, the ones between
+                // neighbouring corners (a quadratic edge's middle node is on the edge too, but
+                // never a corner).
+                let mut candidates: Vec<[u32; 3]> = Vec::new();
+                for l in &kept_elements {
+                    let Some(e) = s.model.element(*l) else { continue };
+                    if e.kind.dimension() < 2 || !e.nodes.iter().any(|n| on.contains_key(n)) {
+                        continue;
+                    }
+                    for local in e.kind.edges() {
+                        let at = |i: usize| local.get(i).and_then(|k| e.nodes.get(*k)).copied();
+                        if let (Some(a), Some(b)) = (at(0), at(1))
+                            && a != b
+                            && on.contains_key(&a)
+                            && on.contains_key(&b)
+                        {
+                            candidates.push([a.min(b), a.max(b), at(2).unwrap_or(0)]);
+                        }
+                    }
+                }
+                candidates.sort_unstable();
+                candidates.dedup_by(|x, y| x[0] == y[0] && x[1] == y[1]);
+                let corners: BTreeSet<u32> = candidates.iter().flat_map(|c| [c[0], c[1]]).collect();
+                let mut order: Vec<(f64, u32)> = corners.iter().filter_map(|n| on.get(n).map(|a| (*a, *n))).collect();
+                order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                if cut {
+                    // A partial scan could take a stretch for covered that is not: the edge is
+                    // divided by the size, and the reply says the check was cut short.
+                    checked = false;
+                    continue;
+                }
+                let mut next_to: BTreeSet<(u32, u32)> = order.windows(2).map(|w| (w[0].1.min(w[1].1), w[0].1.max(w[1].1))).collect();
+                // A closed edge's last corner is next to its first, across the seam.
+                if c.closed
+                    && order.len() > 2
+                    && let (Some(first), Some(last)) = (order.first(), order.last())
+                {
+                    next_to.insert((first.1.min(last.1), first.1.max(last.1)));
+                }
+                along_mesh.extend(candidates.into_iter().filter(|c| next_to.contains(&(c[0], c[1]))));
+            }
+            if along_mesh.is_empty() {
+                continue;
+            }
+            if let Some(flag) = mesh_edged.get_mut(ci) {
+                *flag = true;
+            }
+            // The element edges' ends are stations; a quadratic edge's middle is no station (a
+            // linear member spans the whole element edge) but a quadratic member's middle node.
+            let mut ends_on: BTreeSet<u32> = BTreeSet::new();
+            for [a, b, m] in along_mesh {
+                covered.insert((a.min(b), a.max(b)));
+                if m != 0 {
+                    mids.insert((ci, a.min(b), a.max(b)), m);
+                }
+                ends_on.extend([a, b]);
+            }
+            for n in ends_on {
+                let Some(x) = s.model.node(n).map(|node| node.xyz) else { continue };
+                let j = match joint_of.get(&n) {
+                    Some(&j) => j,
+                    None => {
+                        let j = joints.len();
+                        joints.push(x);
+                        joint_names.push(String::new());
+                        joint_vertex.push(false);
+                        joint_nodes.push(Some(n));
+                        joint_of.insert(n, j);
+                        grid.insert(x, j);
+                        j
+                    }
+                };
+                work = work.saturating_add(cost(c));
+                let (along, _) = c.closest(x)?;
+                if let Some(st) = stations.get_mut(ci)
+                    && !st.iter().any(|(_, k)| *k == j)
+                {
+                    st.push((along, j));
+                }
+            }
+        }
+    }
+
+    // T-junctions: a joint on another curve's interior splits it there.
+    let mut splits = 0usize;
+    'joints: for (j, x) in joints.iter().enumerate() {
+        for (ci, c) in curves.iter().enumerate() {
+            if work > CHECK_WORK {
+                checked = false;
+                break 'joints;
+            }
+            work = work.saturating_add(1);
+            let close_by = middles.get(ci).is_some_and(|m| near(c, *m, *x, tol));
+            if !close_by || curve_ends.get(ci).is_some_and(|e| e.contains(&j)) || stations.get(ci).is_some_and(|st| st.iter().any(|(_, k)| *k == j)) {
+                continue;
+            }
+            work = work.saturating_add(cost(c));
+            let (along, d) = c.closest(*x)?;
+            if d <= tol
+                && along > tol
+                && along < c.length - tol
+                && let Some(st) = stations.get_mut(ci)
+            {
+                st.push((along, j));
+                splits += 1;
+                // Every piece takes an element: the pieces alone may pass the cap.
+                if (splits as u64).saturating_add(curves.len() as u64) > max_elements {
+                    return Err(EngineError::Params(format!(
+                        "the curves would take more than {} elements, more than `max_elements` ({max_elements})",
+                        splits.saturating_add(curves.len()).saturating_sub(1)
+                    )));
+                }
+            }
+        }
+    }
+    // A search cut short inside its last curve.
+    if work > CHECK_WORK {
+        checked = false;
+    }
+    for st in &mut stations {
+        st.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    }
+
+    // How many elements each piece between stations takes: one on an element edge of the body's
+    // mesh, else by `divisions` or `size`. An edge is conformed when element edges cover it end
+    // to end.
+    let on_mesh = |j0: usize, j1: usize| match (joint_nodes.get(j0).copied().flatten(), joint_nodes.get(j1).copied().flatten()) {
+        (Some(a), Some(b)) => covered.contains(&(a.min(b), a.max(b))),
+        _ => false,
+    };
+    let mut conform = vec![false; curves.len()];
+    let mut spans: Vec<Vec<(f64, f64, usize, usize, usize)>> = Vec::with_capacity(curves.len());
+    let mut total: u64 = 0;
+    for (ci, c) in curves.iter().enumerate() {
+        let st = stations.get(ci).map(Vec::as_slice).unwrap_or_default();
+        let mut out = Vec::with_capacity(st.len().saturating_sub(1));
+        let mut fixed: Vec<bool> = Vec::with_capacity(st.len().saturating_sub(1));
+        for w in st.windows(2) {
+            let ((s0, j0), (s1, j1)) = (w[0], w[1]);
+            let length = s1 - s0;
+            let meshed = on_mesh(j0, j1);
+            let n = match divisions {
+                _ if meshed => 1,
+                Some(n) => n,
+                None => {
+                    let n = libm::ceil(length / size);
+                    if !(n.is_finite() && n <= MAX_LINE_DIVISIONS as f64) {
+                        return Err(EngineError::Params(format!(
+                            "curve `{}` would take more than {MAX_LINE_DIVISIONS} elements at this size; give a larger `size`",
+                            c.id
+                        )));
+                    }
+                    (n as usize).max(1)
+                }
+            };
+            out.push((s0, s1, j0, j1, n));
+            fixed.push(meshed);
+        }
+        if let Some(flag) = conform.get_mut(ci) {
+            *flag = mesh_edged.get(ci).copied().unwrap_or(false) && !fixed.is_empty() && fixed.iter().all(|f| *f);
+        }
+        // A closed curve takes at least three elements across all its pieces: fewer would join a
+        // node to itself or fold back onto one chord. The piece not on the body's mesh with the
+        // longest elements takes each one more.
+        if c.closed {
+            let mut sum: usize = out.iter().map(|x| x.4).sum();
+            while sum < CLOSED_MIN {
+                let free = out.iter_mut().zip(&fixed).filter(|(_, f)| !**f).map(|(x, _)| x);
+                let Some(piece) = free.max_by(|a, b| ((a.1 - a.0) / a.4 as f64).total_cmp(&((b.1 - b.0) / b.4 as f64))) else { break };
+                piece.4 += 1;
+                sum += 1;
+            }
+        }
+        total = total.saturating_add(out.iter().map(|x| x.4 as u64).sum::<u64>());
+        spans.push(out);
+    }
+    if total > max_elements {
+        return Err(EngineError::Params(format!("the curves would take {total} elements, more than `max_elements` ({max_elements})")));
+    }
+    if total > MAX_ELEMENTS.saturating_sub(s.model.elements().len()) as u64 {
+        return Err(EngineError::Params(format!("{total} more elements would pass the model's limit of {MAX_ELEMENTS}")));
+    }
+    let per: usize = if quadratic { 2 } else { 1 };
+    // The nodes made, at most: joints on no existing node, and each piece's inner nodes but those
+    // of the body's mesh (a member on an element edge takes its ends, and its middle node).
+    let new_joints = joint_nodes.iter().filter(|n| n.is_none()).count() as u64;
+    let mesh_middle = |ci: usize, j0: usize, j1: usize| match (joint_nodes.get(j0).copied().flatten(), joint_nodes.get(j1).copied().flatten()) {
+        (Some(a), Some(b)) => mids.contains_key(&(ci, a.min(b), a.max(b))),
+        _ => false,
+    };
+    let inner: u64 = spans
+        .iter()
+        .enumerate()
+        .flat_map(|(ci, pieces)| pieces.iter().map(move |p| (ci, p)))
+        .map(
+            |(ci, &(_, _, j0, j1, n))| {
+                if on_mesh(j0, j1) && (!quadratic || mesh_middle(ci, j0, j1)) { 0 } else { n.saturating_mul(per).saturating_sub(1) as u64 }
+            },
+        )
+        .sum();
+    let new_nodes = new_joints.saturating_add(inner);
+    if new_nodes > MAX_NODES.saturating_sub(s.model.nodes().len()) as u64 {
+        return Err(EngineError::Params(format!("{new_nodes} more nodes would pass the model's limit of {MAX_NODES}")));
+    }
+
+    // A reference point's label is a node label too (a deck writes it as a node): skip them.
+    let reserved: BTreeSet<u32> = s.model.reference_points().values().map(|r| r.label).collect();
+    let mut new_node = |s: &mut Session, xyz: [f64; 3]| -> Result<u32> {
+        if s.model.nodes().len() >= MAX_NODES {
+            return Err(EngineError::Params(format!("more nodes would pass the model's limit of {MAX_NODES}")));
+        }
+        next_node = next_node.checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
+        // At most one step per reserved label.
+        while reserved.contains(&next_node) {
+            next_node = next_node.checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
+        }
+        s.model.set_node(next_node, xyz)?;
+        Ok(next_node)
+    };
+    let mut nodes_made = 0usize;
+    let mut joint_label: Vec<u32> = Vec::with_capacity(joints.len());
+    for (j, x) in joints.iter().enumerate() {
+        match joint_nodes.get(j).copied().flatten() {
+            Some(n) => {
+                // A node of the body's mesh at one of its vertices takes the vertex when it has
+                // none, so a set on the vertex finds it.
+                let has_vertex = || {
+                    s.model
+                        .classification()
+                        .nodes()
+                        .get(&n)
+                        .and_then(|t| s.model.classification().entity(*t))
+                        .is_some_and(|g| matches!(g.entity, Entity::Vertex(_)))
+                };
+                if joint_vertex.get(j).copied().unwrap_or(false) && !has_vertex() {
+                    let name = joint_names.get(j).cloned().unwrap_or_default();
+                    let tag = s.model.geometry_tag(&GeometryRef::new(body.clone(), Entity::Vertex(name))?)?;
+                    s.model.tag_node(n, tag)?;
+                }
+                joint_label.push(n);
+            }
+            None => {
+                let n = new_node(s, *x)?;
+                nodes_made += 1;
+                let name = joint_names.get(j).cloned().unwrap_or_default();
+                let tag = s.model.geometry_tag(&GeometryRef::new(body.clone(), Entity::Vertex(name))?)?;
+                s.model.tag_node(n, tag)?;
+                joint_label.push(n);
+            }
+        }
+    }
+    let joint = |j: usize| joint_label.get(j).copied().ok_or_else(|| EngineError::Params("internal: a joint has no node".into()));
+
+    let mut elements: Vec<u32> = Vec::new();
+    let mut chords: Vec<Chord> = Vec::new();
+    let (mut shortest, mut longest) = (f64::INFINITY, 0.0f64);
+    for (ci, (c, pieces)) in curves.iter().zip(&spans).enumerate() {
+        let tag = s.model.geometry_tag(&edge(&c.id)?)?;
+        for &(s0, s1, j0, j1, n) in pieces {
+            let steps = n * per;
+            // The piece's nodes (even points) and the middles between them (odd points), in one
+            // walk along the curve.
+            let halves: Vec<f64> = (0..=2 * steps).map(|k| s0 + (s1 - s0) * k as f64 / (2 * steps) as f64).collect();
+            let points = along(c, &halves)?;
+            // Stations of the piece: its ends are its joints' nodes.
+            let mut labels: Vec<u32> = Vec::with_capacity(steps + 1);
+            let mut at: Vec<[f64; 3]> = Vec::with_capacity(steps + 1);
+            for k in 0..=steps {
+                let label = if k == 0 {
+                    joint(j0)?
+                } else if k == steps {
+                    joint(j1)?
+                } else if let Some(m) = (quadratic && steps == 2 && k == 1)
+                    .then(|| joint(j0).ok().zip(joint(j1).ok()))
+                    .flatten()
+                    .and_then(|(a, b)| mids.get(&(ci, a.min(b), a.max(b))).copied())
+                {
+                    // The middle node of the mesh's element edge the member lies on.
+                    m
+                } else {
+                    let x = points.get(2 * k).copied().ok_or_else(|| EngineError::Params(format!("curve `{}` gave too few points", c.id)))?;
+                    if at.last().is_some_and(|q| *q == x) {
+                        return Err(EngineError::Params(format!("curve `{}` is divided too finely for its coordinates", c.id)));
+                    }
+                    match kept_grid.near(x, &kept_xyz).and_then(|i| kept.get(i)) {
+                        Some((n, _)) => *n,
+                        None => {
+                            nodes_made += 1;
+                            new_node(s, x)?
+                        }
+                    }
+                };
+                let x = s.model.node(label).map(|node| node.xyz).ok_or_else(|| EngineError::Params(format!("node {label} is missing")))?;
+                labels.push(label);
+                at.push(x);
+            }
+            for e in 0..n {
+                let (a, b) = (e * per, (e + 1) * per);
+                let (Some(&la), Some(&lb)) = (labels.get(a), labels.get(b)) else { continue };
+                let mut element_nodes = vec![la, lb];
+                if quadratic && let Some(&lm) = labels.get(a + 1) {
+                    element_nodes.push(lm);
+                }
+                if la == lb {
+                    return Err(EngineError::Params(format!("curve `{}` would join node {la} to itself: divide it into more elements", c.id)));
+                }
+                next_element = next_element.checked_add(1).ok_or_else(|| EngineError::Params("element labels exhausted".into()))?;
+                s.model.set_element(next_element, kind, element_nodes)?;
+                s.model.tag_element(next_element, tag)?;
+                elements.push(next_element);
+                if let (Some(xa), Some(xb)) = (at.get(a), at.get(b)) {
+                    let l = dist(*xa, *xb);
+                    shortest = shortest.min(l);
+                    longest = longest.max(l);
+                }
+            }
+            for k in 0..steps {
+                let (Some(&a), Some(&b), Some(&la), Some(&lb)) = (at.get(k), at.get(k + 1), labels.get(k), labels.get(k + 1)) else { continue };
+                let Some(&middle) = points.get(2 * k + 1) else { continue };
+                let span = [halves.get(2 * k).copied().unwrap_or(s0), halves.get(2 * k + 2).copied().unwrap_or(s1)];
+                chords.push(Chord { a, b, curve: ci, nodes: [la, lb], span, middle, off: stray(span[1] - span[0], a, b) });
+            }
+        }
+    }
+
+    // Crossings: chords of the curves within their allowance of each other are candidates,
+    // confirmed on the curves themselves (`confirm`). Chords that share a node are candidates
+    // only when one is curved: two straight chords from one node meet only there.
+    let mut crossings: Vec<Value> = Vec::new();
+    let mut crossing_count = 0usize;
+    let mut seen: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut order: Vec<usize> = (0..chords.len()).collect();
+    let reach = |i: usize| chords.get(i).map_or(0.0, |c| c.off) + tol;
+    let low = |i: usize| chords.get(i).map_or(0.0, |c| c.a[0].min(c.b[0]) - reach(i));
+    let high = |i: usize| chords.get(i).map_or(0.0, |c| c.a[0].max(c.b[0]) + reach(i));
+    order.sort_by(|a, b| low(*a).total_cmp(&low(*b)).then(a.cmp(b)));
+    let mut active: Vec<usize> = Vec::new();
+    let mut tested: u64 = 0;
+    'sweep: for &i in &order {
+        active.retain(|&k| high(k) >= low(i));
+        let Some(first) = chords.get(i) else { continue };
+        for &k in &active {
+            tested += 1;
+            if tested > CHECK_WORK {
+                checked = false;
+                break 'sweep;
+            }
+            let Some(second) = chords.get(k) else { continue };
+            if first.curve == second.curve {
+                continue;
+            }
+            let pair = (first.curve.min(second.curve), first.curve.max(second.curve));
+            if seen.contains(&pair) {
+                continue;
+            }
+            let common = first.nodes.iter().find(|n| second.nodes.contains(n)).copied();
+            if common.is_some() && first.off <= tol && second.off <= tol {
+                continue;
+            }
+            let (d, _) = segments(first.a, first.b, second.a, second.b);
+            if d > first.off + second.off + tol {
+                continue;
+            }
+            let joint_at = common.and_then(|n| s.model.node(n)).map(|node| node.xyz);
+            match confirm(&curves, first, second, joint_at, tol, &mut tested)? {
+                Confirmed::At(at) => {
+                    seen.insert(pair);
+                    crossing_count += 1;
+                    if crossings.len() < MAX_LISTED {
+                        let id = |i: usize| curves.get(i).map_or("", |c| c.id.as_str());
+                        crossings.push(json!({"curves": [id(pair.0), id(pair.1)], "at": at}));
+                    }
+                }
+                Confirmed::Apart => {}
+                Confirmed::Unsure => checked = false,
+            }
+        }
+        active.push(i);
+    }
+
+    let approximate: Vec<&str> = curves.iter().filter(|c| !c.exact).map(|c| c.id.as_str()).collect();
+    Ok(json!({
+        "sketch": source.sketch,
+        "body": source.body,
+        "conformed": conform.iter().filter(|c| **c).count(),
+        "kind": kind.name(),
+        "size": size,
+        "elements": elements.len(),
+        "nodes": nodes_made,
+        "curves": curves.len(),
+        "joints": shared,
+        "splits": splits,
+        "shortest": if shortest.is_finite() { shortest } else { 0.0 },
+        "longest": longest,
+        "approximate": approximate,
+        "skipped": source.skipped,
+        "crossings": {"count": crossing_count, "listed": crossings},
+        "unjoined": {"count": unjoined_count, "listed": unjoined},
+        "checked": checked,
+        "replaced": old.len(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    /// The design SolidCraft's `commands` build, opened.
+    fn design(commands: serde_json::Value) -> (crate::tests::TempDir, Session) {
+        let bytes = fieldcraft_geometry::script_design(&commands.to_string()).unwrap();
+        let (dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        (dir, s)
+    }
+
+    /// A portal frame 3000 wide and 4000 tall, its beam meeting each column at a shared corner,
+    /// and a brace from the left foot to the middle of the beam (a T-junction there).
+    fn portal() -> (crate::tests::TempDir, Session) {
+        design(json!([
+            {"command": "sketch.create", "params": {"plane": "XZ", "name": "Frame"}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [0, 4000], [3000, 4000], [3000, 0]]}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [1500, 4000]]}},
+            {"command": "sketch.finish", "params": {}},
+        ]))
+    }
+
+    fn mesh(s: &mut Session, params: serde_json::Value) -> serde_json::Value {
+        s.execute("mesh.line.generate", &params).unwrap()
+    }
+
+    #[test]
+    fn a_portal_frame_is_meshed_joined_at_its_corners_and_the_brace() {
+        let (_dir, mut s) = portal();
+        // The default display system is millimetres: 1 m elements.
+        let r = mesh(&mut s, json!({"sketch": "Frame", "size": 1000}));
+        assert_eq!(r["curves"], 4, "{r}");
+        assert_eq!(r["kind"], "beam2");
+        // Columns 4 + 4, the beam split by the brace into 2 + 2, the brace √(1.5² + 4²) = 4.27 m: 5.
+        assert_eq!(r["elements"], 4 + 4 + 2 + 2 + 5, "{r}");
+        assert_eq!(r["splits"], 1, "{r}");
+        assert_eq!(r["crossings"]["count"], 0, "{r}");
+        assert_eq!(r["checked"], true);
+        // Nodes: 3 + 3 inside the columns, 1 + 1 inside the beam's halves, 4 inside the brace,
+        // and the five joints (two feet, two corners, the brace's top).
+        assert_eq!(r["nodes"], 3 + 3 + 1 + 1 + 4 + 5, "{r}");
+        assert_eq!(s.model.elements().len(), 17);
+        // One connected frame: every element reaches every other through shared nodes.
+        let mut reached = std::collections::BTreeSet::from([*s.model.elements().keys().next().unwrap()]);
+        loop {
+            let nodes: std::collections::BTreeSet<u32> = reached.iter().flat_map(|l| s.model.element(*l).unwrap().nodes.clone()).collect();
+            let more: Vec<u32> = s
+                .model
+                .elements()
+                .iter()
+                .filter(|(l, e)| !reached.contains(l) && e.nodes.iter().any(|n| nodes.contains(n)))
+                .map(|(l, _)| *l)
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            reached.extend(more);
+        }
+        assert_eq!(reached.len(), 17);
+        // On the XZ plane.
+        assert!(s.model.nodes().values().all(|n| n.xyz[1].abs() < 1e-12));
+    }
+
+    #[test]
+    fn quadratic_members_put_their_middle_node_on_the_arc() {
+        let (_dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Arch"}},
+            {"command": "sketch.arc.three_point", "params": {"start": [-1000, 0], "through": [0, 1000], "end": [1000, 0]}},
+            {"command": "sketch.finish", "params": {}},
+        ]));
+        let r = mesh(&mut s, json!({"sketch": "Arch", "kind": "beam3", "divisions": 6}));
+        assert_eq!((r["elements"].as_u64(), r["nodes"].as_u64()), (Some(6), Some(13)), "{r}");
+        for n in s.model.nodes().values() {
+            let radius = (n.xyz[0] * n.xyz[0] + n.xyz[1] * n.xyz[1]).sqrt();
+            assert!((radius - 1.0).abs() < 1e-12, "{n:?}");
+        }
+        // Each middle node halves its element's arc: equal distances to both ends.
+        for e in s.model.elements().values() {
+            let x = |i: usize| s.model.node(e.nodes[i]).unwrap().xyz;
+            let d = |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            assert!((d(x(0), x(2)) - d(x(2), x(1))).abs() < 1e-12, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn meshing_again_replaces_the_curves_elements_and_sets_follow() {
+        let (_dir, mut s) = portal();
+        mesh(&mut s, json!({"sketch": "Frame", "size": 1000}));
+        s.execute("model.set.create", &json!({"name": "beam", "geometry": [{"body": "Frame", "edge": "l2"}]})).unwrap();
+        assert_eq!(s.model.resolve_set("beam").unwrap().elements.len(), 4);
+        let r = mesh(&mut s, json!({"sketch": "Frame", "curves": ["l2"], "size": 500}));
+        // The beam's two halves at 0.5 m: 3 + 3; the other curves keep their 13 elements.
+        assert_eq!(r["elements"], 6, "{r}");
+        assert_eq!(r["replaced"], 4, "{r}");
+        assert_eq!(s.model.elements().len(), 13 + 6);
+        // Split again at the brace's top, which the brace's own elements hold.
+        assert_eq!(r["splits"], 1, "{r}");
+        assert_eq!(s.model.resolve_set("beam").unwrap().elements.len(), 6);
+        // No node was left behind, and the beam still meets both corners and the brace.
+        let used: std::collections::BTreeSet<u32> = s.model.elements().values().flat_map(|e| e.nodes.clone()).collect();
+        assert_eq!(used.len(), s.model.nodes().len());
+    }
+
+    #[test]
+    fn crossing_curves_are_reported_not_joined() {
+        let (_dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "X"}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [1000, 1000]]}},
+            {"command": "sketch.line", "params": {"points": [[0, 1000], [1000, 0]]}},
+            {"command": "sketch.finish", "params": {}},
+        ]));
+        let r = mesh(&mut s, json!({"sketch": "X", "kind": "rod2", "divisions": 3}));
+        assert_eq!(r["crossings"]["count"], 1, "{r}");
+        let at = &r["crossings"]["listed"][0]["at"];
+        assert!((at[0].as_f64().unwrap() - 500.0).abs() < 1e-6 && (at[1].as_f64().unwrap() - 500.0).abs() < 1e-6, "{r}");
+        assert_eq!(r["joints"], 0, "{r}");
+    }
+
+    /// Elements as sorted node lists, for finding two on the same nodes.
+    fn distinct_elements(s: &Session) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        s.model.elements().values().all(|e| {
+            let mut n = e.nodes.clone();
+            n.sort_unstable();
+            seen.insert(n)
+        })
+    }
+
+    /// The vertex names of the nodes, by place.
+    fn vertices(s: &Session) -> std::collections::BTreeSet<String> {
+        let c = s.model.classification();
+        c.nodes()
+            .values()
+            .filter_map(|t| c.entity(*t))
+            .filter_map(|g| match &g.entity {
+                fieldcraft_model::Entity::Vertex(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A circle split by a joint away from its start still takes three elements, not two on one
+    /// chord.
+    #[test]
+    fn a_closed_curve_split_at_a_joint_keeps_three_elements() {
+        let (_dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Ring"}},
+            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": 1000}},
+            {"command": "sketch.line", "params": {"points": [[-2000, 0], [-1000, 0]]}},
+            {"command": "sketch.finish", "params": {}},
+        ]));
+        let r = mesh(&mut s, json!({"sketch": "Ring", "divisions": 1}));
+        assert_eq!(r["elements"], 3 + 1, "{r}");
+        assert!(distinct_elements(&s), "{r}");
+    }
+
+    /// An end on the interior of a free-form curve splits it, as on a line.
+    #[test]
+    fn a_joint_on_a_spline_splits_it() {
+        let spline = json!({"command": "sketch.spline.control_point", "params": {"points": [[0, 0], [1000, 0], [2000, 1000], [3000, 3000]]}});
+        let commands =
+            json!([{"command": "sketch.create", "params": {"plane": "XY", "name": "S"}}, spline, {"command": "sketch.finish", "params": {}}]);
+        let bytes = fieldcraft_geometry::script_design(&commands.to_string()).unwrap();
+        let alone = fieldcraft_geometry::open_design(&bytes).unwrap();
+        let curve = &alone.sketch_curves().unwrap()[0].curves[0];
+        assert!(matches!(curve.pieces.as_slice(), [fieldcraft_geometry::Piece::FreeForm { .. }]), "{:?}", curve.pieces);
+        let x = curve.point_at(curve.length / 3.0).unwrap();
+        let (_dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "S"}},
+            spline,
+            {"command": "sketch.line", "params": {"points": [[x[0], x[1] - 1000.0], [x[0], x[1]]]}},
+            {"command": "sketch.finish", "params": {}},
+        ]));
+        let r = mesh(&mut s, json!({"sketch": "S", "divisions": 2}));
+        assert_eq!(r["splits"], 1, "{r}");
+        assert_eq!(r["checked"], true, "{r}");
+        assert_eq!(r["elements"], 2 + 2 + 2, "{r}");
+    }
+
+    /// A line whose chord passes near an arc's chord but not the arc is no crossing; a line that
+    /// crosses an arc it shares an end with is one, at the true point.
+    #[test]
+    fn crossings_are_confirmed_on_the_curves() {
+        let (_dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Arch"}},
+            {"command": "sketch.arc.three_point", "params": {"start": [-1000, 0], "through": [0, 1000], "end": [1000, 0]}},
+            {"command": "sketch.line", "params": {"points": [[-100, 100], [100, 100]]}},
+            {"command": "sketch.finish", "params": {}},
+        ]));
+        let r = mesh(&mut s, json!({"sketch": "Arch", "divisions": 1}));
+        assert_eq!((r["crossings"]["count"].as_u64(), r["checked"].as_bool()), (Some(0), Some(true)), "{r}");
+
+        let (_dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Arch"}},
+            {"command": "sketch.arc.three_point", "params": {"start": [-1000, 0], "through": [0, 1000], "end": [1000, 0]}},
+            {"command": "sketch.line", "params": {"points": [[-1000, 0], [1000, 2000]]}},
+            {"command": "sketch.finish", "params": {}},
+        ]));
+        let r = mesh(&mut s, json!({"sketch": "Arch", "divisions": 1}));
+        assert_eq!(r["crossings"]["count"], 1, "{r}");
+        let at = &r["crossings"]["listed"][0]["at"];
+        assert!(at[0].as_f64().unwrap().abs() < 1e-3 && (at[1].as_f64().unwrap() - 1000.0).abs() < 1e-3, "{r}");
+    }
+
+    /// The curves' order changes no vertex name, and a remesh gives no removed label to a new
+    /// node or element.
+    #[test]
+    fn names_and_labels_do_not_depend_on_order_or_reuse() {
+        let (_dir, mut s) = portal();
+        mesh(&mut s, json!({"sketch": "Frame", "size": 1000}));
+        let names = vertices(&s);
+        let (_dir2, mut t) = portal();
+        mesh(&mut t, json!({"sketch": "Frame", "curves": ["l4", "l3", "l2", "l1"], "size": 1000}));
+        assert_eq!(vertices(&t), names);
+
+        let (top_node, top_element) = (*s.model.nodes().keys().next_back().unwrap(), *s.model.elements().keys().next_back().unwrap());
+        mesh(&mut s, json!({"sketch": "Frame", "curves": ["l2"], "size": 500}));
+        s.execute("model.set.create", &json!({"name": "beam", "geometry": [{"body": "Frame", "edge": "l2"}]})).unwrap();
+        let set = s.model.resolve_set("beam").unwrap();
+        assert!(set.elements.iter().all(|e| *e > top_element), "{set:?}");
+        let inner: Vec<u32> = s.model.nodes().keys().copied().filter(|n| *n > top_node).collect();
+        assert_eq!(inner.len(), 4, "{inner:?}");
+        assert_eq!(vertices(&s), names);
+    }
+
+    /// A new end on a member kept from before, between its nodes, is reported, not joined.
+    #[test]
+    fn an_end_on_a_kept_member_between_its_nodes_is_reported() {
+        let (_dir, mut s) = portal();
+        mesh(&mut s, json!({"sketch": "Frame", "curves": ["l2"], "size": 1000}));
+        let r = mesh(&mut s, json!({"sketch": "Frame", "curves": ["l4"], "size": 1000}));
+        assert_eq!(r["unjoined"]["count"], 1, "{r}");
+        assert_eq!(r["unjoined"]["listed"][0]["curve"], "l2", "{r}");
+        // Meshing both again joins them.
+        let r = mesh(&mut s, json!({"sketch": "Frame", "curves": ["l2", "l4"], "size": 1000}));
+        assert_eq!((r["unjoined"]["count"].as_u64(), r["splits"].as_u64()), (Some(0), Some(1)), "{r}");
+    }
+
+    /// Whether the elements' nodes form one connected piece.
+    fn connected(s: &Session) -> bool {
+        let used: std::collections::BTreeSet<u32> = s.model.elements().values().flat_map(|e| e.nodes.clone()).collect();
+        let mut reach: std::collections::BTreeSet<u32> = used.iter().take(1).copied().collect();
+        for _ in 0..=s.model.elements().len() {
+            let before = reach.len();
+            for e in s.model.elements().values() {
+                if e.nodes.iter().any(|n| reach.contains(n)) {
+                    reach.extend(e.nodes.iter().copied());
+                }
+            }
+            if reach.len() == before {
+                break;
+            }
+        }
+        reach == used
+    }
+
+    /// A branch meshed after the member it ends on took that member's node there; meshing the
+    /// member again keeps the branch joined, though the node stands for no vertex.
+    #[test]
+    fn a_branch_on_a_member_meshed_again_stays_joined() {
+        let (_dir, mut s) = portal();
+        mesh(&mut s, json!({"sketch": "Frame", "curves": ["l2"], "divisions": 2}));
+        let r = mesh(&mut s, json!({"sketch": "Frame", "curves": ["l4"], "size": 1000}));
+        assert_eq!(r["unjoined"]["count"], 0, "{r}");
+        assert!(connected(&s), "{r}");
+        let r = mesh(&mut s, json!({"sketch": "Frame", "curves": ["l2"], "divisions": 2}));
+        assert_eq!(r["splits"], 1, "{r}");
+        assert!(connected(&s), "{r}");
+    }
+
+    /// An end on one kept member's node that lies between another kept member's nodes is
+    /// reported for the other member.
+    #[test]
+    fn each_kept_member_is_checked_on_its_own() {
+        let (_dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "X"}},
+            {"command": "sketch.line", "params": {"points": [[-1000, 0], [1000, 0]]}},
+            {"command": "sketch.line", "params": {"points": [[0, -1000], [0, 1000]]}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [1000, 1000]]}},
+            {"command": "sketch.finish", "params": {}},
+        ]));
+        // l1 has a node at the origin, l2 one element across it.
+        mesh(&mut s, json!({"sketch": "X", "curves": ["l1"], "divisions": 2}));
+        mesh(&mut s, json!({"sketch": "X", "curves": ["l2"], "divisions": 1}));
+        let r = mesh(&mut s, json!({"sketch": "X", "curves": ["l3"], "divisions": 1}));
+        assert_eq!(r["unjoined"]["count"], 1, "{r}");
+        assert_eq!(r["unjoined"]["listed"][0]["curve"], "l2", "{r}");
+    }
+
+    /// A node is never given a reference point's label: decks write both as nodes.
+    #[test]
+    fn new_nodes_skip_reference_point_labels() {
+        let (_dir, mut s) = portal();
+        s.model.add_reference_point("RP", fieldcraft_model::ReferencePoint { xyz: [0.0, 0.0, 9.0], label: 2 }).unwrap();
+        mesh(&mut s, json!({"sketch": "Frame", "size": 1000}));
+        assert!(!s.model.nodes().contains_key(&2));
+        assert!(s.model.nodes().contains_key(&1) && s.model.nodes().contains_key(&3));
+    }
+
+    #[test]
+    fn hostile_params_never_panic() {
+        let (_dir, mut s) = portal();
+        for params in [
+            json!({}),
+            json!({"sketch": 3}),
+            json!({"sketch": "Nope"}),
+            json!({"sketch": "Frame", "curves": []}),
+            json!({"sketch": "Frame", "curves": ["nope"]}),
+            json!({"sketch": "Frame", "curves": [1]}),
+            json!({"sketch": "Frame", "curves": "l1"}),
+            json!({"sketch": "Frame", "kind": "hex8"}),
+            json!({"sketch": "Frame", "size": 0}),
+            json!({"sketch": "Frame", "size": -1}),
+            json!({"sketch": "Frame", "size": "NaN"}),
+            json!({"sketch": "Frame", "size": 1e-9}),
+            json!({"sketch": "Frame", "divisions": 0}),
+            json!({"sketch": "Frame", "divisions": 1e12}),
+            json!({"sketch": "Frame", "divisions": -2}),
+            json!({"sketch": "Frame", "max_elements": 0}),
+            json!({"sketch": "Frame", "size": 1000, "max_elements": 3}),
+            json!({"sketch": "Frame", "size": 1000, "divisions": 2}),
+        ] {
+            assert!(s.execute("mesh.line.generate", &params).is_err(), "{params}");
+        }
+        assert!(s.model.elements().is_empty() && s.model.nodes().is_empty());
+        let mut none = Session::default();
+        assert!(none.execute("mesh.line.generate", &json!({"sketch": "Frame"})).is_err());
+    }
+
+    /// A 100 × 50 × 10 box.
+    fn block() -> (crate::tests::TempDir, Session) {
+        design(json!([{"command": "solid.box", "params": {"length": 100, "width": 50, "height": 10}}]))
+    }
+
+    /// The box's longest edges' names, by length.
+    fn long_edges(s: &Session) -> Vec<String> {
+        let body = &s.design.as_deref().unwrap().bodies[0];
+        body.edges().unwrap().into_iter().filter(|e| (e.length() - 100.0).abs() < 1e-6).map(|e| e.name).collect()
+    }
+
+    #[test]
+    fn a_bodys_edges_are_meshed_on_the_body() {
+        let (_dir, mut s) = block();
+        let edges = long_edges(&s);
+        assert_eq!(edges.len(), 4, "{edges:?}");
+        let body = s.design.as_deref().unwrap().bodies[0].name.clone();
+        let r = mesh(&mut s, json!({"body": body, "edges": [edges[0]], "divisions": 4}));
+        assert_eq!((r["elements"].as_u64(), r["nodes"].as_u64(), r["conformed"].as_u64()), (Some(4), Some(5), Some(0)), "{r}");
+        assert!(r["sketch"].is_null());
+        // Tagged on the body's edge: a set on it takes the members.
+        s.execute("model.set.create", &json!({"name": "edge", "geometry": [{"body": body, "edge": edges[0]}]})).unwrap();
+        assert_eq!(s.model.resolve_set("edge").unwrap().elements.len(), 4);
+        for bad in [
+            json!({"body": body, "edges": ["nope"]}),
+            json!({"body": "Nope", "edges": [edges[0]]}),
+            json!({"body": body, "edges": []}),
+            json!({"sketch": "X", "edges": [edges[0]]}),
+            json!({"body": body, "edges": [edges[0]], "curves": ["l1"]}),
+        ] {
+            assert!(s.execute("mesh.line.generate", &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn stiffeners_take_the_nodes_of_the_shell_mesh_on_their_edge() {
+        let (_dir, mut s) = block();
+        let shell = s.execute("mesh.shell", &json!({"size": 10})).unwrap();
+        assert!(shell["elements"].as_u64().unwrap() > 0, "{shell}");
+        let before = s.model.nodes().len();
+        let edges = long_edges(&s);
+        let body = s.design.as_deref().unwrap().bodies[0].name.clone();
+        let r = mesh(&mut s, json!({"body": body, "edges": [edges[0]], "size": 3}));
+        assert_eq!(r["conformed"], 1, "{r}");
+        // Every node of the members is a node of the shell mesh: none made, the size ignored.
+        assert_eq!(r["nodes"], 0, "{r}");
+        assert_eq!(s.model.nodes().len(), before);
+        assert!(r["elements"].as_u64().unwrap() >= 10, "{r}");
+        // Quadratic members put a new middle node on the edge between the shell's nodes.
+        let q = mesh(&mut s, json!({"body": body, "edges": [edges[0]], "kind": "beam3"}));
+        assert_eq!(q["nodes"], q["elements"], "{q}");
+        assert_eq!(q["replaced"], r["elements"], "{q}");
+    }
+
+    /// The tag of the box's edge `name`, on `body`.
+    fn edge_tags(s: &Session, body: &str, name: &str) -> Vec<u32> {
+        let r = fieldcraft_model::GeometryRef::new(body.to_string(), fieldcraft_model::Entity::Edge(name.to_string())).unwrap();
+        s.model.classification().tags_selected_by(&r)
+    }
+
+    /// A gap in the shell's element edges along an edge is divided at the size, not spanned by
+    /// one member, and the edge is not counted as conformed.
+    #[test]
+    fn a_gap_in_the_shells_edges_is_divided_at_the_size() {
+        let (_dir, mut s) = block();
+        s.execute("mesh.shell", &json!({"size": 10})).unwrap();
+        let edges = long_edges(&s);
+        let body = s.design.as_deref().unwrap().bodies[0].name.clone();
+        let tags = edge_tags(&s, &body, &edges[0]);
+        // The corners of an element's edge on it, by node label.
+        let pair_of = |s: &Session, l: u32| -> Option<(u32, u32)> {
+            let t = s.model.classification().elements().get(&l)?;
+            let (number, _) = t.edges.iter().find(|(_, g)| tags.contains(g))?;
+            let e = s.model.element(l)?;
+            let local = e.kind.edges().get(usize::from(*number) - 1).copied()?;
+            let (a, b) = (*e.nodes.get(local[0])?, *e.nodes.get(local[1])?);
+            Some((a.min(b), a.max(b)))
+        };
+        // An element edge on it, removed from every shell element that has it (the faces on
+        // both sides of the edge), so that stretch is a gap.
+        let first = *s.model.classification().elements().keys().find(|l| pair_of(&s, **l).is_some()).unwrap();
+        let gap = pair_of(&s, first).unwrap();
+        let (a, b) = (s.model.node(gap.0).unwrap().xyz, s.model.node(gap.1).unwrap().xyz);
+        let gap_length = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+        let on_gap: Vec<u32> = s.model.elements().keys().copied().filter(|l| pair_of(&s, *l) == Some(gap)).collect();
+        for l in on_gap {
+            s.model.remove_element(l).unwrap();
+        }
+        let r = mesh(&mut s, json!({"body": body, "edges": [edges[0]], "size": gap_length / 2.5}));
+        assert_eq!(r["conformed"], 0, "{r}");
+        // The covered stretches keep one member per element edge; the gap takes three.
+        let covered: std::collections::BTreeSet<(u32, u32)> = s
+            .model
+            .elements()
+            .keys()
+            .filter(|l| s.model.element(**l).is_some_and(|e| e.kind.dimension() >= 2))
+            .filter_map(|l| pair_of(&s, *l))
+            .collect();
+        assert_eq!(r["elements"].as_u64().unwrap(), covered.len() as u64 + 3, "{r}");
+    }
+
+    /// A tet mesh tags no element edges: the members still take its nodes along the edge.
+    #[test]
+    fn members_take_the_nodes_of_a_tet_mesh_on_their_edge() {
+        let (_dir, mut s) = block();
+        let body = s.design.as_deref().unwrap().bodies[0].name.clone();
+        s.execute("mesh.tet.generate", &json!({"body": body, "size": 10})).unwrap();
+        let before = s.model.nodes().len();
+        let edges = long_edges(&s);
+        let r = mesh(&mut s, json!({"body": body, "edges": [edges[0]], "size": 3}));
+        assert_eq!((r["conformed"].as_u64(), r["nodes"].as_u64()), (Some(1), Some(0)), "{r}");
+        assert_eq!(s.model.nodes().len(), before);
+        // Linear members on a quadratic mesh span its element edges, middle nodes and all.
+        let (_dir, mut s) = block();
+        s.execute("mesh.tet.generate", &json!({"body": body, "size": 10, "order": "quadratic"})).unwrap();
+        let linear = mesh(&mut s, json!({"body": body, "edges": [edges[0]]}));
+        let quadratic = mesh(&mut s, json!({"body": body, "edges": [edges[0]], "kind": "beam3"}));
+        assert_eq!(linear["elements"], quadratic["elements"], "{linear} {quadratic}");
+        assert_eq!((quadratic["nodes"].as_u64(), quadratic["conformed"].as_u64()), (Some(0), Some(1)), "{quadratic}");
+    }
+
+    /// A member that reuses the shell's node at a corner of the box gives the node the corner's
+    /// vertex, so a set on the vertex finds it.
+    #[test]
+    fn a_reused_corner_node_takes_the_bodys_vertex() {
+        let (_dir, mut s) = block();
+        s.execute("mesh.shell", &json!({"size": 10})).unwrap();
+        let edges = long_edges(&s);
+        let body = s.design.as_deref().unwrap().bodies[0].name.clone();
+        mesh(&mut s, json!({"body": body, "edges": [edges[0]]}));
+        let vertices = s.design.as_deref().unwrap().bodies[0].vertices().unwrap();
+        let c = s.model.classification();
+        let tagged: Vec<String> = c
+            .nodes()
+            .values()
+            .filter_map(|t| c.entity(*t))
+            .filter_map(|g| match &g.entity {
+                fieldcraft_model::Entity::Vertex(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let named = vertices.iter().filter(|v| tagged.contains(&v.name)).count();
+        assert!(named >= 2, "{tagged:?}");
+    }
+}

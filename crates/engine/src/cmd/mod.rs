@@ -21,6 +21,7 @@ mod image;
 mod implicit_dynamic;
 mod initial;
 mod instances;
+mod line_mesh;
 mod linearize;
 pub(crate) mod mesh;
 mod step;
@@ -158,6 +159,7 @@ pub static ALL: &[CommandSpec] = &[
     mesh::SURFACE_CHECK,
     mesh::PLANAR,
     shell::SHELL,
+    line_mesh::LINE_GENERATE,
     mesh::TET_GENERATE,
     octree::HEX_OCTREE,
     block::BLOCK,
