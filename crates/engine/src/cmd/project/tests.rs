@@ -57,6 +57,18 @@ fn disc_butterfly() {
     assert_eq!(r["targets"].as_array().unwrap().len(), 3, "{r}");
 }
 
+/// With no `size`, the projection meshes at the global size, as a size given meshes.
+#[test]
+fn a_projection_without_a_size_meshes_at_the_global_size() {
+    let (_d, mut s) = session(json!([{"command": "solid.cylinder", "params": {"radius": 10, "height": 2, "body_name": "Disc"}}]));
+    let elements = |s: &mut Session, p: Value| s.execute("mesh.hex.project", &p).unwrap()["elements"].as_u64().unwrap();
+    let given = elements(&mut s, json!({"body": "Disc", "template": "butterfly", "size": 1}));
+    let automatic = elements(&mut s, json!({"body": "Disc", "template": "butterfly"}));
+    assert_ne!(given, automatic, "the automatic size is another size");
+    s.execute("mesh.size.global", &json!({"size": 1})).unwrap();
+    assert_eq!(elements(&mut s, json!({"body": "Disc", "template": "butterfly"})), given);
+}
+
 /// A cylinder with a side branch: the main tube a butterfly along X, the top block of its middle
 /// layer O-gridded open upward and its open face extruded into the branch; the junction edges go
 /// onto the curve where the two cylinders meet.

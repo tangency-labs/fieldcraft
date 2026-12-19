@@ -124,6 +124,7 @@ impl ModelApp {
             usage: _,
             consent_asked: _,
             ask_workspace_mode: _,
+            workspace_mode_chosen: _,
             updates: _,
             reload: _,
             setup: _,
@@ -317,16 +318,17 @@ impl Viewport {
 }
 
 impl PickState {
-    /// Picks and hovers are by name, and the names of another document are other things. The
-    /// filter and the box mode are the user's; the filter an open form set is restored when the
-    /// form closes ([`ModelApp::follow_form_filter`]).
+    /// Picks and hovers are by name, and the names of another document are other things: so are
+    /// the part and the set picks are limited to. The filter, the pick method and the box mode are
+    /// the user's; the filter an open form set is restored when the form closes
+    /// ([`ModelApp::follow_form_filter`]).
     fn document_replaced(&mut self) {
         let PickState {
             filter: _,
             selection,
             hover,
             feature_hover,
-            tool: _,
+            tool,
             dragging,
             hover_at: _,
             form_hover,
@@ -350,6 +352,8 @@ impl PickState {
             feature_hover.clear();
             *hover_generation = hover_generation.wrapping_add(1);
         }
+        tool.part = None;
+        tool.in_set = None;
         *dragging = None;
         *form_hover = false;
         *hover_key = None;
@@ -382,6 +386,9 @@ mod tests {
         app.features_open.insert(("Body".into(), 1));
         app.refused = fieldcraft_engine::find_command("results.xy").and_then(|spec| Session::default().availability(spec).err());
         app.ui.menu = Some("view".into());
+        app.pick.tool.in_set = Some("Root".into());
+        app.pick.tool.part = Some(crate::selection::tools::Part { label: "Cantilever".into(), bodies: vec!["Bar".into()] });
+        app.pick.tool.through = true;
         assert!(app.dialog.is_some() && app.selected.is_some() && app.session.results_view.is_some() && app.refused.is_some());
         app
     }
@@ -396,6 +403,9 @@ mod tests {
         assert!(app.features_open.is_empty(), "{opened}: old Feature Graph rows are still open");
         assert!(app.tree_open.contains("mesh"), "{opened}: the browser keeps the old document's folding");
         assert!(app.ui.menu.is_none(), "{opened}: a menu stays open over the new document");
+        let tool = &app.pick.tool;
+        assert!(tool.in_set.is_none() && tool.part.is_none(), "{opened}: picks stay limited to the old document's set or part");
+        assert!(tool.through, "{opened}: the box mode is the user's");
     }
 
     /// File › New after work on the cantilever: an empty model, on the Geometry tab where its

@@ -30,28 +30,16 @@ const BODIES_SHOWN: usize = 3;
 /// Design faces the picked box names in words before it only counts them.
 const FACES_NAMED: usize = 4;
 
-/// The open set form's members follow the selection: once per opening, members it opened with
-/// (an edited set's, or the selection a "Create set" carried) become the selection; from then on
-/// the selection is written into its parameters.
+/// The open set form's members follow the selection: once per opening ([`load`]), members it
+/// opened with become the selection; from then on the selection is written into its parameters.
 pub(crate) fn sync(app: &mut ModelApp) {
     let Some(d) = app.dialog.as_ref().filter(|d| is_set_form(d.command)) else { return };
-    let opening = d.opening;
-    let given: Value = serde_json::from_str(&d.text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
-    let mut params = given.clone();
-    if app.pick.tool.loaded != Some(opening) {
-        app.pick.tool.loaded = Some(opening);
-        // A new set opens named, so Create waits only for the picks.
-        let unnamed = params.get("name").and_then(Value::as_str).is_none_or(|n| n.trim().is_empty());
-        if unnamed && let Some(map) = params.as_object_mut() {
-            map.insert("name".into(), json!(selection::fresh_set_name(&app.session.model, "Set-1")));
-        }
-        if let Ok(items) = selection::items_from_params(&params)
-            && !items.is_empty()
-        {
-            app.select(items, Mode::Replace);
-        }
+    if app.pick.tool.loaded != Some(d.opening) {
+        load(app);
     }
-    let filled = selection::with_members(&params, &app.pick.selection);
+    let Some(d) = app.dialog.as_ref() else { return };
+    let given: Value = serde_json::from_str(&d.text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let filled = selection::with_members(&given, &app.pick.selection);
     if filled != given
         && let Some(d) = app.dialog.as_mut()
     {
@@ -59,9 +47,34 @@ pub(crate) fn sync(app: &mut ModelApp) {
     }
 }
 
-/// Why Create waits: the set needs a name and something picked.
+/// The open set form's parameters as given (an edited set's, the selection a "Create set"
+/// carried, or `ui.dialog`'s): the members they hold become the selection, and a set without a
+/// name takes a fresh one, so Create waits only for the picks.
+pub(crate) fn load(app: &mut ModelApp) {
+    let Some(d) = app.dialog.as_ref().filter(|d| is_set_form(d.command)) else { return };
+    app.pick.tool.loaded = Some(d.opening);
+    let mut params: Value = serde_json::from_str(&d.text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let unnamed = params.get("name").and_then(Value::as_str).is_none_or(|n| n.trim().is_empty());
+    if unnamed
+        && let Some(map) = params.as_object_mut()
+        && let Some(d) = app.dialog.as_mut()
+    {
+        map.insert("name".into(), json!(selection::fresh_set_name(&app.session.model, "Set-1")));
+        d.text = serde_json::to_string_pretty(&params).unwrap_or_else(|_| params.to_string());
+    }
+    if let Ok(items) = selection::items_from_params(&params)
+        && !items.is_empty()
+    {
+        app.select(items, Mode::Replace);
+    }
+}
+
+/// Why Create waits: the set needs a name and something picked, and typed Ids that read as labels.
 pub(crate) fn waits(app: &ModelApp) -> Option<&'static str> {
     let d = app.dialog.as_ref()?;
+    if app.pick.tool.by == By::Ids && app.pick.tool.ids_error.is_some() {
+        return Some("Type the Ids as labels and ranges");
+    }
     let params: Value = serde_json::from_str(&d.text).unwrap_or(Value::Null);
     let named = params.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty());
     match (named, app.pick.selection.is_empty()) {
@@ -84,14 +97,15 @@ pub(crate) fn set_filter(app: &mut ModelApp, filter: Filter) {
     }
 }
 
-/// Pick the labels typed in `text` (the current kind): those in the mesh become the selection,
-/// the others are kept to list.
+/// Pick the labels typed in `text` (the current kind): those in the mesh, narrowed by the part
+/// and set filters as every pick is, become the selection; the others are kept to list.
 pub(crate) fn set_ids(app: &mut ModelApp, text: &str) {
     app.pick.tool.ids = text.to_string();
     match parse_ids(&app.session.model, app.pick.filter, text) {
         Ok((items, missing)) => {
             app.pick.tool.ids_missing = missing;
             app.pick.tool.ids_error = None;
+            let items = app.pick.tool.narrow(&app.session.model, items);
             app.select(items, Mode::Replace);
         }
         Err(e) => {
@@ -432,9 +446,9 @@ pub(crate) fn picked_lines(app: &ModelApp) -> (String, String) {
     (count, picked_note(app))
 }
 
-/// The picked box with `lines` ([`picked_lines`]) and any `extra` line, published as `target`;
-/// returns whether its Clear was clicked.
-pub(crate) fn picked_frame(ui: &mut egui::Ui, lines: &(String, String), target: &str, extra: Option<&str>) -> bool {
+/// The picked box with `lines` ([`picked_lines`]), published as `target`; returns whether its
+/// Clear was clicked.
+pub(crate) fn picked_frame(ui: &mut egui::Ui, lines: &(String, String), target: &str) -> bool {
     let k = solidcraft_theme::Tokens::get();
     let frame = egui::Frame::new()
         .fill(k.selected_bg)
@@ -448,9 +462,6 @@ pub(crate) fn picked_frame(ui: &mut egui::Ui, lines: &(String, String), target: 
             ui.vertical(|ui| {
                 ui.label(RichText::new(&lines.0).strong().color(k.form_ink));
                 ui.add(egui::Label::new(RichText::new(&lines.1).size(k.font_small).color(k.text_dim)).wrap());
-                if let Some(extra) = extra {
-                    ui.add(egui::Label::new(RichText::new(extra).size(k.font_small).color(k.text_dim)).wrap());
-                }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 clear = kit::text_button(ui, "Clear", true).clicked();
@@ -469,8 +480,7 @@ fn picked_box(app: &mut ModelApp, ui: &mut egui::Ui) {
         return;
     }
     let lines = picked_lines(app);
-    let missing = (app.pick.tool.by == By::Ids && !app.pick.tool.ids_missing.is_empty()).then(|| missing_line(&app.pick.tool.ids_missing));
-    if picked_frame(ui, &lines, "set_form:picked", missing.as_deref()) {
+    if picked_frame(ui, &lines, "set_form:picked") {
         app.clear_selection();
     }
 }
@@ -571,6 +581,9 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
                 }
                 if let Some(e) = &app.pick.tool.ids_error {
                     crate::fields::note(ui, &style, e, style.error);
+                } else if !app.pick.tool.ids_missing.is_empty() {
+                    // Beside the field, so typed Ids none of which is in the mesh still say so.
+                    crate::fields::note(ui, &style, &missing_line(&app.pick.tool.ids_missing), style.dim);
                 }
             }
             small_label(ui, "Filter");
@@ -604,6 +617,8 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
         d.text = serde_json::to_string_pretty(&params).unwrap_or_else(|_| params.to_string());
         d.error = None;
     }
+    // Ids typed this frame changed the picks after the top's `sync`: OK waits on them as they are.
+    let waits = self::waits(app);
     let (closed, action) = out;
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if closed || (action == kit::Action::Cancel && !(escape && escape_elsewhere)) {

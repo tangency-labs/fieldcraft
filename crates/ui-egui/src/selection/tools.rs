@@ -127,14 +127,21 @@ impl Tool {
         words.join(" · ")
     }
 
-    /// `items` picked with `filter`, grown and narrowed by the filters.
+    /// `items` picked with `filter`, grown and narrowed by the filters. An element edge is every
+    /// shown element's edge on its corners: the filters choose among them, the lowest label left
+    /// names it.
     pub fn refine(&self, p: &Picker, filter: Filter, items: Vec<Item>) -> Vec<Item> {
-        let mut items = if self.grow && grows(filter) { grow(p, items, self.grow_angle) } else { items };
+        let items = if self.grow && grows(filter) { grow(p, items, self.grow_angle) } else { items };
+        p.lowest_owners(self.narrow(p.model, p.every_owner(items)))
+    }
+
+    /// `items` narrowed by the part and set filters.
+    pub fn narrow(&self, model: &Model, mut items: Vec<Item>) -> Vec<Item> {
         if let Some(part) = &self.part {
-            items = on_bodies(p.model, items, &part.bodies);
+            items = on_bodies(model, items, &part.bodies);
         }
         if let Some(set) = &self.in_set {
-            items = in_set(p.model, items, set);
+            items = in_set(model, items, set);
         }
         items
     }
@@ -184,10 +191,13 @@ pub fn grow(p: &Picker, items: Vec<Item>, angle: f64) -> Vec<Item> {
     }
     let cos_max = angle.min(std::f64::consts::PI).cos();
     let mut out: BTreeSet<Item> = items.iter().cloned().collect();
-    // Element faces: across the drawn element edges.
+    // Element faces: across the drawn element edges, a shell's back side to the back sides.
     let seeds: BTreeSet<(u32, u8)> = items.iter().filter_map(|i| if let Item::Face(f) = i { Some((f.element, f.face)) } else { None }).collect();
     if !seeds.is_empty() {
-        let tris = p.display.tris.iter().filter(|_| p.elements).map(|t| ((t.element, t.face), t.nodes, t.normal));
+        let tris = p.display.tris.iter().filter(|_| p.elements).flat_map(|t| {
+            let back = t.seen_face(t.normal);
+            std::iter::once(((t.element, t.face), t.nodes, t.normal)).chain((back != t.face).then_some(((t.element, back), t.nodes, -t.normal)))
+        });
         out.extend(grow_labels(tris, &seeds, cos_max).into_iter().map(|(element, face)| Item::Face(ElementFace { element, face })));
     }
     let faces: Vec<&GeometryRef> = items.iter().filter_map(geometry_of(|e| matches!(e, Entity::Face(_)))).collect();
@@ -545,6 +555,57 @@ mod tests {
         assert_eq!(grow(&p, vec![f("a")], GROW_DEGREES.to_radians()), vec![f("a"), f("b")]);
         assert_eq!(grow(&p, vec![f("a")], 95.0_f64.to_radians()), vec![f("a"), f("b"), f("c")]);
         assert_eq!(grow(&p, vec![e("e")], GROW_DEGREES.to_radians()), vec![e("e"), e("f")]);
+    }
+
+    /// Grow from a shell's back side reaches the coplanar shell's back side, as from its front
+    /// side it reaches the front.
+    #[test]
+    fn grow_keeps_a_shells_side() {
+        let mut m = Model::default();
+        for (i, xyz) in [[0., 0., 0.], [1., 0., 0.], [2., 0., 0.], [0., 1., 0.], [1., 1., 0.], [2., 1., 0.]].into_iter().enumerate() {
+            m.set_node(u32::try_from(i + 1).unwrap(), xyz).unwrap();
+        }
+        m.set_element(1, fieldcraft_model::ElementKind::Quad4, vec![1, 2, 5, 4]).unwrap();
+        m.set_element(2, fieldcraft_model::ElementKind::Quad4, vec![2, 3, 6, 5]).unwrap();
+        let s = Scene3::new(m);
+        let p = s.picker();
+        let side = |element: u32, face: u8| Item::Face(ElementFace { element, face });
+        assert_eq!(grow(&p, vec![side(1, 1)], GROW_DEGREES.to_radians()), vec![side(1, 1), side(2, 1)]);
+        assert_eq!(grow(&p, vec![side(1, 2)], GROW_DEGREES.to_radians()), vec![side(1, 2), side(2, 2)]);
+    }
+
+    /// An element edge two bodies share is named by the shown element: with body A's element
+    /// hidden, a box picks body B's; with both shown, Part B keeps the edge as B's.
+    #[test]
+    fn a_shared_element_edge_is_named_by_a_shown_eligible_element() {
+        let mut m = bar(2, 1, 1);
+        let a = m.geometry_tag(&GeometryRef::body("A").unwrap()).unwrap();
+        m.tag_element(1, a).unwrap();
+        let hidden = BTreeSet::from([1]);
+        let display = DisplayMesh::from_model_hiding(&m, &hidden);
+        let index = Index::new(&m, &display, &hidden);
+        let p = Picker { display: &display, names: &[], model: &m, index: &index, elements: true, geometry: false, curves: false };
+        let edges = p.pick_box(&end_view(&display), [0.0, 0.0, 400.0, 300.0], Filter::ElementEdges, true);
+        assert!(!edges.is_empty() && edges.iter().all(|i| matches!(i, Item::Edge(ElementEdge { element: 2, .. }))), "{edges:?}");
+        let s = Scene3::new(m);
+        let p = s.picker();
+        let shared = s.index.edge_owners.values().find(|o| o.len() == 2).and_then(|o| o.first()).copied().unwrap();
+        assert_eq!(shared.element, 1);
+        let tool = Tool { part: Some(Part { label: "B".into(), bodies: vec!["Bar".into()] }), ..Tool::default() };
+        let kept = tool.refine(&p, Filter::ElementEdges, vec![Item::Edge(shared)]);
+        assert!(matches!(kept.as_slice(), [Item::Edge(ElementEdge { element: 2, .. })]), "{kept:?}");
+        assert_eq!(Tool::default().refine(&p, Filter::ElementEdges, vec![Item::Edge(shared)]), vec![Item::Edge(shared)]);
+    }
+
+    /// Typed ids are narrowed by Part and In set as a click or a box is.
+    #[test]
+    fn typed_ids_are_narrowed_by_the_filters() {
+        let mut m = bar(2, 1, 1);
+        let a = m.geometry_tag(&GeometryRef::body("A").unwrap()).unwrap();
+        m.tag_element(1, a).unwrap();
+        let (items, _) = parse_ids(&m, Filter::Elements, "1-2").unwrap();
+        let tool = Tool { part: Some(Part { label: "B".into(), bodies: vec!["Bar".into()] }), ..Tool::default() };
+        assert_eq!(tool.narrow(&m, items), vec![Item::Element(2)]);
     }
 
     /// Typed ids pick what is in the mesh and list the rest; text that is not labels, and

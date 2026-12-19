@@ -1283,11 +1283,18 @@ impl ModelApp {
         self.submit_now();
     }
 
-    /// Why the open form's Run is greyed (`None`: it can run): as the form was last drawn with
-    /// its parameters, else (they changed since, from the control channel) what the Hex form's
-    /// detection says of them.
+    /// Why the open form's Run is greyed (`None`: it can run): a job running now; for New Set, what
+    /// it waits for now ([`crate::set_form::waits`]); else what its fields waited for when it was
+    /// last drawn with its parameters, or (they changed since, from the control channel) what the
+    /// Hex form's detection says of them.
     pub fn run_waits(&mut self) -> Option<String> {
+        if let Some(job) = self.busy() {
+            return crate::context::not_ready(Some(job), 0, "");
+        }
         let d = self.dialog.as_ref()?;
+        if crate::set_form::is_set_form(d.command) {
+            return crate::set_form::waits(self).map(str::to_string);
+        }
         if let Some((text, why)) = &d.drawn
             && *text == d.text
         {

@@ -322,6 +322,9 @@ pub struct ParamsDialog {
     /// The set Use selection made of the selection (`model.set.create`'s parameters): created on
     /// OK when the form still names it, so Cancel leaves the model as it was.
     pub pending_set: Option<Value>,
+    /// The parameter the picks last filled and what they put in it (an extrusion's faces, a set
+    /// target): clearing the picks takes it out while the form still holds it.
+    pub picked_into: Option<(&'static str, Value)>,
     /// The selection generation the form's picks were last taken from ([`ModelApp::follow_form_picks`]);
     /// `None` until the form has looked at the selection.
     pub picks_seen: Option<u64>,
@@ -331,8 +334,8 @@ pub struct ParamsDialog {
     pub edit_revision: Option<u64>,
     /// Display units label captured when the edit form opened, to prevent unit-mismatch replay.
     pub edit_units: Option<String>,
-    /// The parameters the form was last drawn with, and why its Run was greyed then (`None`:
-    /// ready): what [`ModelApp::run_waits`] reads.
+    /// The parameters the form was last drawn with, and why its fields kept Run greyed then
+    /// (`None`: ready): what [`ModelApp::run_waits`] reads beside the live job state.
     pub drawn: Option<(String, Option<String>)>,
 }
 
@@ -759,6 +762,9 @@ pub struct ModelApp {
     /// The host asks the first start's workspace mode question (the desktop app; never tests or
     /// scripts).
     pub ask_workspace_mode: bool,
+    /// The user chose [`UiState::workspace_mode`] (the first start's question, Settings): the
+    /// preferences save it, and the first start does not ask again.
+    workspace_mode_chosen: bool,
     /// Settings (the kit's Preferences window, [`settings`]): open, the page shown, its search and
     /// the snapshot Cancel puts back.
     pub(crate) settings: solidcraft_ui_kit::prefs_window::State<settings::Snapshot>,
@@ -958,6 +964,7 @@ impl ModelApp {
             usage: None,
             consent_asked: false,
             ask_workspace_mode: false,
+            workspace_mode_chosen: false,
             settings: Default::default(),
             settings_edited: Default::default(),
             updates: None,
@@ -1025,6 +1032,7 @@ impl ModelApp {
         self.ui.history_open = self.prefs.history_open;
         self.ui.legend_anchor = self.prefs.legend_anchor;
         self.ui.workspace_mode = self.prefs.workspace_mode.unwrap_or_default();
+        self.workspace_mode_chosen = self.prefs.workspace_mode.is_some();
         // The theme the window opens in; one that follows the system is corrected at the first
         // frame, once the window says how the system is.
         self.appearance = self.prefs.appearance();
@@ -1405,6 +1413,7 @@ impl ModelApp {
                 opening: self.forms_opened,
                 back,
                 pending_set: None,
+                picked_into: None,
                 picks_seen: None,
                 edit_index: None,
                 edit_revision: None,
@@ -1445,6 +1454,7 @@ impl ModelApp {
             opening: self.forms_opened,
             back: None,
             pending_set: None,
+            picked_into: None,
             picks_seen: None,
             edit_index: Some(index),
             edit_revision: Some(self.session.revision()),
@@ -1668,7 +1678,9 @@ impl ModelApp {
     }
 
     /// The open form's command and parameters; parameters that are not JSON are the form's error.
+    /// New Set's members are the picks as they are now ([`set_form::sync`]).
     pub(crate) fn dialog_params(&mut self) -> Result<(&'static str, Value), String> {
+        set_form::sync(self);
         let Some(d) = self.dialog.as_mut() else { return Err("no command form is open".into()) };
         match serde_json::from_str::<Value>(&d.text) {
             Ok(params) => {
@@ -2735,7 +2747,8 @@ impl ModelApp {
     fn pick_index(&mut self) -> Arc<selection::Index> {
         self.display();
         if self.pick.index.0 != Some(self.revision) {
-            self.pick.index = (Some(self.revision), Arc::new(selection::Index::new(&self.session.model, &self.display.1)));
+            let hidden = self.session.hidden_elements();
+            self.pick.index = (Some(self.revision), Arc::new(selection::Index::new(&self.session.model, &self.display.1, &hidden)));
         }
         self.pick.index.1.clone()
     }
@@ -3240,7 +3253,7 @@ impl ModelApp {
     }
 
     /// Drop selected nodes, elements and element faces the model no longer has (after an edit,
-    /// an undo or a remesh); geometry stays selected by name.
+    /// an undo or a remesh), and a set filter whose set is gone; geometry stays selected by name.
     fn check_selection(&mut self) {
         if self.pick.checked == Some(self.revision) {
             return;
@@ -3257,6 +3270,10 @@ impl ModelApp {
         });
         if self.pick.selection.len() != before {
             self.pick.generation = self.pick.generation.wrapping_add(1);
+        }
+        // A deleted set no longer limits the picks.
+        if self.pick.tool.in_set.as_deref().is_some_and(|set| model.set(set).is_none()) {
+            self.pick.tool.in_set = None;
         }
     }
 
@@ -3292,6 +3309,8 @@ impl ModelApp {
             return Err("the parameters must be a JSON object".into());
         }
         let Some(target) = selection::target(command, &params) else { return Err(format!("{command} takes no selection")) };
+        // The key an extrusion's picks go into, chosen before they fill it.
+        let extrude_key = selection::extrude_key(&params);
         let filled = match target {
             selection::Target::Members => selection::with_members(&params, &self.pick.selection),
             selection::Target::Edges => {
@@ -3378,7 +3397,14 @@ impl ModelApp {
                 selection::with_set(&params, target, &name)
             }
         };
+        let into = match target {
+            selection::Target::ExtrudeFaces => Some(extrude_key),
+            selection::Target::Set => Some("set"),
+            selection::Target::TargetSet => Some("target"),
+            _ => None,
+        };
         if let Some(open) = self.dialog.as_mut() {
+            open.picked_into = into.and_then(|key| Some((key, filled.get(key)?.clone())));
             open.text = serde_json::to_string_pretty(&filled).unwrap_or_else(|_| filled.to_string());
             open.error = None;
         }
@@ -3663,8 +3689,8 @@ impl ModelApp {
     }
 
     /// Put the selection into the open form's `target` (its parameters `params`), or take the
-    /// picks out of it when nothing is selected. A set the form names only because the picks
-    /// made it goes with them.
+    /// picks out of it when nothing is selected: what they put in goes with them
+    /// ([`ParamsDialog::picked_into`]).
     fn fill_form_picks(&mut self, target: selection::Target, params: &Value) {
         if !self.pick.selection.is_empty() {
             // A selection the target cannot take (nodes for an edge seed) leaves the form as it is.
@@ -3695,24 +3721,19 @@ impl ModelApp {
                 out.remove("body");
                 out.insert("bodies".into(), json!([]));
             }
-            selection::Target::Set | selection::Target::TargetSet => {
+            // What the picks put in goes (the faces they added to an extrusion, the set they
+            // named, made on OK or already there); a set or faces chosen otherwise stay.
+            selection::Target::ExtrudeFaces | selection::Target::Set | selection::Target::TargetSet => {
                 let Some(d) = self.dialog.as_mut() else { return };
-                let pending = d.pending_set.take().and_then(|s| s.get("name").and_then(Value::as_str).map(str::to_string));
-                if let Some(name) = pending {
-                    if out.get("set").and_then(Value::as_str) == Some(name.as_str()) {
-                        out.remove("set");
-                    }
-                    if out.get("target").and_then(|t| t.get("set")).and_then(Value::as_str) == Some(name.as_str()) {
-                        out.remove("target");
-                    }
+                d.pending_set = None;
+                if let Some((key, put)) = d.picked_into.take()
+                    && out.get(key) == Some(&put)
+                {
+                    out.remove(key);
                 }
             }
             // The solid, and a point placed at the picks, stay when the picks are cleared.
-            selection::Target::Body
-            | selection::Target::ExtrudeFaces
-            | selection::Target::Members
-            | selection::Target::Position
-            | selection::Target::DatumPoint => {
+            selection::Target::Body | selection::Target::Members | selection::Target::Position | selection::Target::DatumPoint => {
                 return;
             }
         }
@@ -4034,6 +4055,10 @@ impl ModelApp {
         self.shell.clear(self.ui.history_dock);
         if self.ui.workspace_mode.ribbon() {
             toolbar::toolbar(self, ui);
+        } else {
+            // No ribbon this frame: none of its controls is anywhere (`ui.toolbar`).
+            self.toolbar_rects.clear();
+            self.panel_rects.clear();
         }
         let rest = ui.available_rect_before_wrap();
         let prepared = self.with_panels(|app, panels| panels.prepare(app, ui, rest)).unwrap_or(false);
@@ -4178,7 +4203,7 @@ impl ModelApp {
             || u.history_dock != p.history_dock
             || u.history_open != p.history_open
             || u.legend_anchor != p.legend_anchor
-            || p.workspace_mode.is_some_and(|m| m != u.workspace_mode)
+            || (self.workspace_mode_chosen && p.workspace_mode != Some(u.workspace_mode))
             || (!self.pointer_held && self.appearance != p.appearance());
         if !panel_dirty && !ui_changed {
             self.prefs_retry = None;
@@ -4199,7 +4224,7 @@ impl ModelApp {
         next.history_dock = self.ui.history_dock;
         next.history_open = self.ui.history_open;
         next.legend_anchor = self.ui.legend_anchor;
-        next.workspace_mode = self.prefs.workspace_mode.map(|_| self.ui.workspace_mode);
+        next.workspace_mode = self.workspace_mode_chosen.then_some(self.ui.workspace_mode);
         if !self.pointer_held {
             next.set_appearance(self.appearance.clone());
         }
@@ -5382,6 +5407,52 @@ mod tests {
         app.select([selection::Item::Geometry(whole)], selection::Mode::Replace);
         app.logic(&ctx);
         assert_eq!(params(&app)["bodies"], json!([body.name]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Clearing the picks takes out what they put in a form: the set target they named, one that
+    /// already existed too, and an extrusion's faces; a source picked before the target stays.
+    #[test]
+    fn clearing_the_picks_takes_out_what_they_put_in() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-clear-picks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        app.run("mesh.tet.generate", json!({"size": 4.0})).unwrap();
+        let body = app.session.design.as_ref().unwrap().bodies[0].clone();
+        let face = |i: usize| fieldcraft_model::geometry::GeometryRef::face(body.name.clone(), body.faces()[i].name.clone()).unwrap();
+        let ctx = egui::Context::default();
+        let params = |app: &ModelApp| serde_json::from_str::<Value>(&app.dialog.as_ref().unwrap().text).unwrap();
+        let pick = |app: &mut ModelApp, g: fieldcraft_model::geometry::GeometryRef| {
+            app.select([selection::Item::Geometry(g)], selection::Mode::Replace);
+            app.logic(&ctx);
+        };
+        app.run("model.set.create", json!({"name": "Top", "geometry": [face(0)]})).unwrap();
+        app.select([selection::Item::Geometry(face(0))], selection::Mode::Replace);
+        app.start("model.boundary_condition.create").unwrap();
+        // A frame with the form open, as before any click on Clear.
+        app.logic(&ctx);
+        assert_eq!(params(&app)["target"], json!({"set": "Top"}), "the picks name the set they are");
+        app.clear_selection();
+        app.logic(&ctx);
+        assert!(params(&app).get("target").is_none(), "{}", params(&app));
+        app.close_dialog();
+        app.start("mesh.hex.extrude").unwrap();
+        app.logic(&ctx);
+        let faces = |g: fieldcraft_model::geometry::GeometryRef| json!([g]);
+        pick(&mut app, face(0));
+        assert_eq!(params(&app)["source"], faces(face(0)));
+        app.clear_selection();
+        app.logic(&ctx);
+        assert!(params(&app).get("source").is_none(), "{}", params(&app));
+        pick(&mut app, face(0));
+        pick(&mut app, face(1));
+        assert_eq!((params(&app)["source"].clone(), params(&app)["to_surface"].clone()), (faces(face(0)), faces(face(1))));
+        app.clear_selection();
+        app.logic(&ctx);
+        assert_eq!((params(&app)["source"].clone(), params(&app).get("to_surface").cloned()), (faces(face(0)), None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
