@@ -152,8 +152,8 @@ this Mach number (literature C3.3c, C1.5).
 
 ## Schäfer–Turek 2D-2: refining the lattice at Re 100 (#939)
 
-The Strouhal number is in the benchmark interval on all five runs, but **the drag peaks
-have not settled**. At 30 cells per diameter and τ⁺ = 0.51, the peak of a harmonic fit (3.2389)
+With a uniform start the Strouhal number is in the benchmark interval on all five runs, but
+**the drag peaks have not settled**. At 30 cells per diameter and τ⁺ = 0.51, the peak of a harmonic fit (3.2389)
 is inside the interval while every measured cycle peak is above it. The nine peaks fall from
 3.3169 to 3.2426. The fit is a diagnostic, not a pass.
 
@@ -190,6 +190,35 @@ step changes, so the comparison does not separate Mach number from relaxation ti
   coefficient over those cycles.
   For comparison, take the peak at the same sample times of the mean drag plus its first
   three harmonics at f, as in the [outlet study](../crates/lbm/tests/outlets.rs).
+
+### Starting the same cylinder from rest
+
+Starting at rest instead of U with the inlet already at full speed makes the drag peaks
+spread further apart on every grid. Starting at rest and [raising the inlet](manual/fluid/boundary-conditions.md#raising-the-inlet-inlet_ramp)
+smoothly narrows the spread. Each pair below changes only the rise time: omit `inlet_ramp`
+for T = 0, or set it to 2.5 T₀, where T₀ = 4L/c_s, L = 2.2 m and c_s = Δx/(√3 Δt).
+The time window is unchanged: eight complete cycles at N = 10 and in the last row, nine
+elsewhere. Δρ/ρ₀ is the largest absolute density departure relative to the inlet fluid's
+reference density over the 81 frames. All five abrupt starts from rest exceed the
+[2% warning threshold](manual/fluid/lattice-boltzmann.md#sampled-runtime-validity), even at low Mach.
+
+| N | u | T/T₀ | Max Mach | Δρ/ρ₀ | C_D peaks | C_L,max | St |
+|---|---|---|---|---|---|---|---|
+| 10 | 0.05 | 0 | 0.17152 | 8.56% | 4.3933–5.8794 | 1.0171 | 0.29395 |
+| 10 | 0.05 | 2.5 | 0.12335 | 1.27% | 3.3884–3.4178 | 0.7472 | 0.29608 |
+| 20 | 0.05 | 0 | 0.16992 | 8.37% | 3.6570–4.3755 | 1.3022 | 0.29793 |
+| 20 | 0.05 | 2.5 | 0.12901 | 1.33% | 3.3445–3.3772 | 1.0213 | 0.29979 |
+| 20 | 0.025 | 0 | 0.07990 | 3.81% | 3.6796–4.2631 | 1.0713 | 0.29908 |
+| 20 | 0.025 | 2.5 | 0.06436 | 0.55% | 3.3199–3.3241 | 1.0055 | 0.29977 |
+| 30 | 0.05 | 0 | 0.17034 | 8.35% | 3.6925–4.2485 | 1.3364 | 0.29632 |
+| 30 | 0.05 | 2.5 | 0.12907 | 1.34% | 3.2728–3.2969 | 0.9905 | 0.30153 |
+| 30 | 1/60 | 0 | 0.05565 | 2.52% | 3.4390–4.3150 | 1.1691 | 0.29762 |
+| 30 | 1/60 | 2.5 | 0.04295 | 0.34% | 3.2343–3.2399 | 0.9742 | 0.30165 |
+
+The last row shows why the window matters. Its eight drag peaks are all inside the reference
+band, but the next partial cycle reaches 3.24049 at 7.860 s, just above it. Using downward
+lift crossings instead of upward ones includes that peak. The lift maximum also misses its
+band. A quieter start does not establish convergence.
 
 ## Fluid capabilities at a glance
 
