@@ -18,12 +18,14 @@
 #![forbid(unsafe_code)]
 
 pub mod check;
+pub mod curves;
 pub mod defeature;
 mod design;
 mod edges;
 pub mod face_split;
 pub mod features;
 pub mod formats;
+pub mod frames;
 pub mod instances;
 pub mod midsurface;
 pub mod partition;
@@ -36,10 +38,12 @@ pub use step_export::{StepBody, export_named_step};
 pub mod stitch;
 pub mod virtual_faces;
 
+pub use curves::{Piece, SketchCurve, SketchCurves};
 pub use design::{DESIGN_FORMAT, Design, FeatureError, MAX_DESIGN_BYTES, design_file_limit, is_exchange_file, open_design, open_geometry};
 pub use edges::{EDGE_TOLERANCE, Edge, Vertex};
 pub use features::{BodyFeatures, Curve, FeatureNode, ProfileGeometry, SketchGeometry};
 pub use fieldcraft_model::{Midsurface, PartInstance};
+pub use frames::{FrameMember, FrameMembers, MemberSection};
 pub use partition::{Cut, CutReport};
 pub use virtual_faces::Merge;
 pub mod tagged_mesh;

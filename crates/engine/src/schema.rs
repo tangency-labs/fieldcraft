@@ -313,6 +313,8 @@ pub enum Collection {
     SavedView,
     /// A render (`results.render.save`).
     Render,
+    /// A sketch of the open design with drawn curves (`mesh.line.generate`).
+    Sketch,
 }
 
 impl Collection {
@@ -354,6 +356,7 @@ impl Collection {
             Collection::Relaxation => "relaxation field",
             Collection::SavedView => "saved view",
             Collection::Render => "render",
+            Collection::Sketch => "sketch",
         }
     }
 }
@@ -416,6 +419,9 @@ impl Session {
             Collection::Relaxation => Box::new(m.relaxations().keys().map(String::as_str)),
             Collection::SavedView => Box::new(self.view.views.iter().map(|v| v.name.as_str())),
             Collection::Render => Box::new(self.view.renders.iter().map(|r| r.name.as_str())),
+            Collection::Sketch => {
+                return self.design.as_deref().map(|d| d.sketch_names()).unwrap_or_default().into_iter().take(MAX_NAMES).collect();
+            }
         };
         names.take(MAX_NAMES).map(str::to_string).collect()
     }
@@ -1749,6 +1755,8 @@ mod tests {
         assert_eq!(s.names(Collection::SavedView), ["Front"]);
         assert_eq!(s.names(Collection::Render), ["Clip"]);
         assert_eq!(Collection::MeshPlan.label(), "mesh plan");
+        // Sketches come from the open design: none without one.
+        assert!(s.names(Collection::Sketch).is_empty());
     }
 
     #[test]

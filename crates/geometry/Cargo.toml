@@ -20,6 +20,7 @@ thiserror = { workspace = true }
 log = { workspace = true }
 zip = { workspace = true }
 quick-xml = { workspace = true }
+libm = { workspace = true }
 solidcraft-engine = { workspace = true, optional = true }
 solidcraft-engine-app = { workspace = true, optional = true }
 serde = { workspace = true }

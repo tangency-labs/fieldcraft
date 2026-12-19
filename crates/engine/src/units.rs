@@ -905,6 +905,22 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
     ),
     ("mesh.tet.generate", MESHED),
     ("mesh.shell", &[("/size", Dim::Length)]),
+    (
+        "mesh.line.generate",
+        &[
+            ("/size", Dim::Length),
+            ("/shortest", Dim::Length),
+            ("/longest", Dim::Length),
+            ("/crossings/listed/*/at", Dim::Length),
+            ("/unjoined/listed/*/at", Dim::Length),
+            ("/members/*/section/width", Dim::Length),
+            ("/members/*/section/height", Dim::Length),
+            ("/members/*/section/radius", Dim::Length),
+            ("/members/*/section/thickness", Dim::Length),
+            ("/members/*/section/web", Dim::Length),
+            ("/members/*/section/flange", Dim::Length),
+        ],
+    ),
     ("mesh.hex.generate", MESHED),
     (
         "mesh.hex.detect",
