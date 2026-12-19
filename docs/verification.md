@@ -670,6 +670,30 @@ FIELDCRAFT_GPU=hardware FIELDCRAFT_REQUIRE_GPU=1 FIELDCRAFT_MUSKER_CHANNEL_GPU=1
   Two blocks cannot meet the [statistical gate](#statistical-acceptance-of-study-windows).
   These are transient measurements, not a validation against fully developed flow.
 
+#### Does a longer window settle the Re_τ 950 channel?
+
+**No, on either grid.** The 95% half-width for U_b looks small on 80 blocks (0.954–0.998%
+of the mean). Pair adjacent blocks over the very same samples and it rises to 1.36–1.42%.
+Between the two halves of the window U_b rose by 6.5–6.9% of its mean and wall stress by
+11.4–11.6%. Neither quantity passes the statistical gate in any run.
+
+Same inputs and GPU as above, now discarding 40 blocks and averaging 80 at a
+[fixed end point](https://github.com/tangency-labs/fieldcraft/issues/938#issuecomment-7860004032)
+(about 40–120 δ/u_τ in nominal units). The local Mach number exceeds 0.2 in every case.
+These are window means, not estimates of the fully developed friction error.
+
+| N | M | U_b (m/s) | τ_w (Pa) | u_τ (m/s) | C_f | Peak Mach |
+|---|---|---|---|---|---|---|
+| 13 | 0.09 | 44.683 | 0.9150 | 0.9566 | 0.000917 | 0.2483 |
+| 13 | 0.10 | 44.602 | 0.9151 | 0.9566 | 0.000920 | 0.2774 |
+| 15 | 0.09 | 44.962 | 0.9145 | 0.9563 | 0.000905 | 0.2513 |
+| 15 | 0.10 | 44.995 | 0.9133 | 0.9556 | 0.000902 | 0.2773 |
+
+To reproduce, use 13 or 15 and replace the test name in the command above with
+`musker::nightly_musker_fixed_window_at_two_mach_numbers`. It prints the sampling diagnostics
+for U_b and τ_w separately. With the higher measured friction velocity the first centre is now
+at y⁺ = 30.26–34.95: U⁺ at 30 is no longer bracketed, so the study reports `None`.
+
 ### Wall-modelled channel at Re_τ 1000 on the regularised collision (#785)
 
 > Probe runs of 2026-11-23/24 on develop 655d92fe: 2πδ × 2δ × πδ, constant force u_τ²/δ, Smagorinsky C 0.1, the
