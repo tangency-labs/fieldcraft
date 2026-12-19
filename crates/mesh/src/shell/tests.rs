@@ -926,11 +926,46 @@ fn a_plate_with_a_round_hole_is_an_o_grid() {
 /// Coarse, the hole's polygon turns by more than the corner angle at every node, and the cuts'
 /// held nodes are corners: it is still the round hole of an O-grid.
 #[test]
-#[ignore = "known failure: at size 1.2 the plate's hole is meshed free, no O-grid (#1504)"]
-fn known_failure_a_coarse_round_hole_is_still_an_o_grid() {
+fn a_coarse_round_hole_is_still_an_o_grid() {
     let m = plane_quads(&plate_with_round_hole(), 1.2);
     assert_eq!(m.report.o_grids, 1, "{:?}", m.report);
     assert!(m.triangles.is_empty() && !m.quads.is_empty());
+}
+
+/// The same plate wrapped onto a cylinder of radius 100 (its x round the axis, which runs along
+/// y): the face asks for θ × 100 per element, far above the size, so only the hole's own curve
+/// keeps a curvature angle's elements round its rim (it was a pentagon too).
+#[test]
+fn a_small_hole_in_a_gently_curved_face_keeps_its_elements_round_it() {
+    let radius = 100.0;
+    let mut s = plate_with_round_hole();
+    for p in &mut s.positions {
+        let a = p[0] / radius;
+        *p = [radius * a.sin(), p[1], radius * a.cos() - radius];
+    }
+    let cylinder = AnalyticSurface::Cylinder { origin: [0.0, 0.0, -radius], axis: [0.0, 1.0, 0.0], radius };
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[Some(cylinder)],
+        imprint_distance: 1e-6,
+    };
+    let m = shell_mesh(&input, &ShellOptions { size: 1.2, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
+    // Unrolled, the rim is the circle of radius 2 about (5, 5), its nodes on the input's
+    // 32-gon (within its sagitta, 2 (1 − cos(π/32)) ≈ 0.0096, of the circle).
+    let rim = m
+        .points
+        .iter()
+        .filter(|p| {
+            let x = radius * p[0].atan2(p[2] + radius);
+            ((x - 5.0).hypot(p[1] - 5.0) - 2.0).abs() < 0.01
+        })
+        .count();
+    // As round a narrow cylinder: each remesh edge turns by up to 4/3 of the curvature angle.
+    let least = (std::f64::consts::TAU / (4.0 / 3.0 * crate::tet::DEFAULT_CURVATURE_ANGLE)).floor() as usize;
+    assert!(rim >= least, "{rim} nodes round the rim, fewer than {least}; {:?}", m.report);
 }
 
 /// A square face whose boundary edges are held keeps exactly the nodes given on it: quad-dominant

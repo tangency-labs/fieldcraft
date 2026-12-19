@@ -465,13 +465,14 @@ struct Work<'a> {
 }
 
 /// The remesh's target length: `remesh` (the size, twice it for quadrilaterals), less near
-/// curved faces, graded. Each input vertex on a face of radius of curvature `ρ` there asks for
-/// `θ ρ` per element ([`crate::tet::DEFAULT_CURVATURE_ANGLE`], at least
+/// curved faces and curved curves, graded. Each input vertex on a face of radius of curvature `ρ`
+/// there asks for `θ ρ` per element ([`crate::tet::DEFAULT_CURVATURE_ANGLE`], at least
 /// [`crate::tet::DEFAULT_MIN_SIZE`] of the size), and the length grows away from it by at most
 /// `growth` per unit length ([`GradedSize`], as the tet mesher's field), so a fillet's fine strip
 /// relaxes into the faces beside it over a few rows. `ρ` is the exact surface's where the face
 /// has one, else the turn of the normal between an edge's two triangles over the distance between
-/// their centroids (as [`crate::tet::geometry::curvature_radii`]). Lengths are the elements':
+/// their centroids (as [`crate::tet::geometry::curvature_radii`]); a curve's vertex (under the
+/// corner angle `cos_corner`) also asks for its curve's radius there. Lengths are the elements':
 /// quadrilaterals halve the remesh's edges, so its samples and growth are scaled by
 /// `remesh / size`. `held`: remesh lengths sampled along the held curves, so a region's inside is
 /// the graded extension of its boundary's spacing (Persson 2006). `surface`: its points,
@@ -483,6 +484,7 @@ fn length_field(
     surface: (&[P], &[[u32; 3]], &[u32]),
     analytic: &[Option<AnalyticSurface>],
     held: &[(P, f64)],
+    cos_corner: f64,
 ) -> GradedSize {
     let (points, tris, face) = surface;
     let scale_up = remesh / size;
@@ -524,6 +526,42 @@ fn length_field(
         if turn > crate::tet::geometry::MIN_TURN && d > 0.0 {
             ask(pt(a), d / turn);
             ask(pt(b), d / turn);
+        }
+    }
+    // A curve's own curvature: at each vertex where a curve runs on through two of its edges
+    // (bordering the same faces) turning by less than the corner angle, the radius of the circle
+    // through it and its neighbours' midpoints, `ρ = ℓ / (2 sin(φ / 2))` over the mean `ℓ` of its
+    // two edges (as [`crate::size::curve_divisions`]). A face's normal curvature says nothing of
+    // how sharply a curve turns within it, so every curve asks (the field takes the least): a
+    // round hole in a flat face, or a small one in a gently curved face, is curved only here.
+    let mut curve_edges: std::collections::BTreeMap<u32, Vec<(u32, Vec<u32>)>> = std::collections::BTreeMap::new();
+    for (a, b, r) in edge_groups(&edges) {
+        let Some(group) = edges.get(r) else { continue };
+        let mut faces: Vec<u32> = group.iter().filter_map(|e| face.get(e.2 as usize).copied()).collect();
+        let curve = group.len() != 2 || faces.first() != faces.last();
+        if curve {
+            faces.sort_unstable();
+            faces.dedup();
+            curve_edges.entry(a).or_default().push((b, faces.clone()));
+            curve_edges.entry(b).or_default().push((a, faces));
+        }
+    }
+    for (&v, list) in &curve_edges {
+        let [(u, fu), (w, fw)] = list.as_slice() else { continue };
+        if fu != fw {
+            continue;
+        }
+        let p = pt(v);
+        let (d1, d2) = (sub(p, pt(*u)), sub(pt(*w), p));
+        let (l1, l2) = (norm(d1), norm(d2));
+        if !(l1 > 0.0 && l2 > 0.0) {
+            continue;
+        }
+        let cos_turn = dot(d1, d2) / (l1 * l2);
+        // 2 sin(φ / 2) = √(2 (1 − cos φ)).
+        let chord = (2.0 * (1.0 - cos_turn)).max(0.0).sqrt();
+        if cos_turn >= cos_corner && chord > crate::tet::geometry::MIN_TURN {
+            ask(p, 0.5 * (l1 + l2) / chord);
         }
     }
     let (lo, hi) = points
@@ -642,7 +680,15 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
         })
         .flatten()
         .collect();
-    let lengths = length_field(remesh, size, options.growth, (&points, &tris, &tface), input.analytic, &held_lengths);
+    let lengths = length_field(
+        remesh,
+        size,
+        options.growth,
+        (&points, &tris, &tface),
+        input.analytic,
+        &held_lengths,
+        libm::cos(options.corner_angle.to_radians()),
+    );
     let mut w = Work {
         points,
         place: Vec::new(),
