@@ -196,6 +196,7 @@ pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Sc
     if style != Style::Wireframe {
         if show.mesh {
             s.tris = display.tris.iter().map(|d| SceneTri::flat(d.p, d.normal, p.element(d.kind))).collect();
+            s.tris.extend(display.beam_tris.iter().map(|d| SceneTri::flat(d.p, d.normal, p.element(d.kind))));
         }
         if show.geometry {
             s.tris.extend(surface_scene_tris(display, mesh_faces, p));
@@ -203,6 +204,7 @@ pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Sc
     }
     if style != Style::Shaded && show.mesh {
         s.lines = mesh_outlines(display, style, p).collect();
+        s.lines.extend(display.beam_edges.iter().map(|&[a, b]| SceneLine { a, b, color: p.mesh_edge, width: EDGE_WIDTH }));
     }
     // Face boundaries in every style: they are the geometry's outline. Over the mesh they are
     // the element edges on geometry edges, so they lie exactly on the element faces; the

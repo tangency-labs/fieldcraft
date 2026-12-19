@@ -106,6 +106,10 @@ pub struct DisplayMesh {
     pub edges: Vec<DisplayEdge>,
     /// Line elements (rods, beams).
     pub lines: Vec<DisplayLine>,
+    /// Extruded 3D triangles of beam sections along beam elements.
+    pub beam_tris: Vec<DisplayTri>,
+    /// Extruded 3D edges of beam sections along beam elements.
+    pub beam_edges: Vec<[Vec3; 2]>,
     /// Every node, in label order.
     pub nodes: Vec<DisplayNode>,
     /// Geometry surface triangles.
@@ -300,6 +304,7 @@ impl DisplayMesh {
         inner.dedup();
         drop(keys);
         out.add_elements(elements, pos, &features, |nodes, f| face_key(nodes, f).is_some_and(|k| inner.binary_search(&k).is_ok()), Vec::new());
+        out.add_beam_profiles(model, hidden);
         out
     }
 
@@ -460,6 +465,31 @@ impl DisplayMesh {
             let feature = features.binary_search(&corners).is_ok();
             Some(DisplayEdge { p: [pos(a)?, pos(b)?], nodes: [a, b], corners: [corners.0, corners.1], feature })
         }));
+    }
+
+    fn add_beam_profiles(&mut self, model: &Model, hidden: &std::collections::BTreeSet<u32>) {
+        use fieldcraft_model::SectionKind;
+
+        for section in model.sections().values() {
+            let SectionKind::Beam { profile, orientation } = section.kind else { continue };
+            let Ok(resolved) = model.resolve_set(&section.set) else { continue };
+            for &elem_label in &resolved.elements {
+                if hidden.contains(&elem_label) {
+                    continue;
+                }
+                let Some(el) = model.element(elem_label) else { continue };
+                if !matches!(el.kind, ElementKind::Beam2 | ElementKind::Beam3) {
+                    continue;
+                }
+                for [i, j] in line_segments(el.kind) {
+                    let (Some(&na), Some(&nb)) = (el.nodes.get(*i), el.nodes.get(*j)) else { continue };
+                    let (Some(a_node), Some(b_node)) = (model.node(na), model.node(nb)) else { continue };
+                    let a = Vec3::from(a_node.xyz);
+                    let b = Vec3::from(b_node.xyz);
+                    extrude_beam_profile(a, b, orientation, &profile, elem_label, el.kind, [na, nb], &mut self.beam_tris, &mut self.beam_edges);
+                }
+            }
+        }
     }
 
     /// Add a triangulated geometry surface: `positions`, counter-clockwise `triangles` seen from
@@ -635,6 +665,100 @@ impl DisplayMesh {
         }
         (out.bodies, out.meshed, out.colors) = (self.bodies, self.meshed.clone(), self.colors.clone());
         out
+    }
+}
+
+fn beam_profile_loops(profile: &fieldcraft_model::BeamProfile) -> Vec<Vec<[f64; 2]>> {
+    use fieldcraft_model::BeamProfile;
+    const CIRCLE_SEGMENTS: usize = 16;
+    let rect = |w: f64, h: f64, ccw: bool| -> Vec<[f64; 2]> {
+        let (hw, hh) = (0.5 * w, 0.5 * h);
+        let pts = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
+        if ccw { pts.to_vec() } else { pts.into_iter().rev().collect() }
+    };
+    let circle = |r: f64, ccw: bool| -> Vec<[f64; 2]> {
+        (0..CIRCLE_SEGMENTS)
+            .map(|k| {
+                let idx = if ccw { k } else { CIRCLE_SEGMENTS - k };
+                let a = std::f64::consts::TAU * (idx as f64 / CIRCLE_SEGMENTS as f64);
+                [r * a.cos(), r * a.sin()]
+            })
+            .collect()
+    };
+    match *profile {
+        BeamProfile::Rectangle { width, height } => vec![rect(width, height, true)],
+        BeamProfile::Circle { radius } => vec![circle(radius, true)],
+        BeamProfile::Pipe { radius, thickness } => {
+            let mut loops = vec![circle(radius, true)];
+            if radius > thickness {
+                loops.push(circle(radius - thickness, false));
+            }
+            loops
+        }
+        BeamProfile::Box { width, height, thickness } => {
+            let mut loops = vec![rect(width, height, true)];
+            let (iw, ih) = (width - 2.0 * thickness, height - 2.0 * thickness);
+            if iw > 0.0 && ih > 0.0 {
+                loops.push(rect(iw, ih, false));
+            }
+            loops
+        }
+        BeamProfile::I { height, width, web, flange } => {
+            let (hw, hh, hweb) = (0.5 * width, 0.5 * height, 0.5 * web);
+            let y_in = hh - flange;
+            vec![vec![
+                [-hw, -hh],
+                [hw, -hh],
+                [hw, -y_in],
+                [hweb, -y_in],
+                [hweb, y_in],
+                [hw, y_in],
+                [hw, hh],
+                [-hw, hh],
+                [-hw, y_in],
+                [-hweb, y_in],
+                [-hweb, -y_in],
+                [-hw, -y_in],
+            ]]
+        }
+        BeamProfile::General { .. } => Vec::new(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extrude_beam_profile(
+    a: Vec3,
+    b: Vec3,
+    orientation: [f64; 3],
+    profile: &fieldcraft_model::BeamProfile,
+    element: u32,
+    kind: ElementKind,
+    nodes: [u32; 2],
+    tris: &mut Vec<DisplayTri>,
+    edges: &mut Vec<[Vec3; 2]>,
+) {
+    let Some(axis) = (b - a).normalized() else { return };
+    let v = Vec3::from(orientation);
+    let Some(local1) = (v - axis * v.dot(axis)).normalized() else { return };
+    let local2 = axis.cross(local1);
+    for loop_pts in beam_profile_loops(profile) {
+        let n = loop_pts.len();
+        if n < 3 {
+            continue;
+        }
+        let ring = |origin: Vec3| -> Vec<Vec3> { loop_pts.iter().map(|&[y, z]| origin + local1 * y + local2 * z).collect() };
+        let ra = ring(a);
+        let rb = ring(b);
+        for i in 0..n {
+            let next = (i + 1) % n;
+            let (a0, a1, b0, b1) = (ra[i], ra[next], rb[i], rb[next]);
+            let normal = (a1 - a0).cross(axis).normalized().unwrap_or(local1);
+            tris.push(DisplayTri { p: [a0, a1, b1], normal, nodes: [nodes[0], nodes[0], nodes[1]], kind, element, face: 0 });
+            tris.push(DisplayTri { p: [a0, b1, b0], normal, nodes: [nodes[0], nodes[1], nodes[1]], kind, element, face: 0 });
+            edges.push([a0, a1]);
+            edges.push([b0, b1]);
+            edges.push([a0, b0]);
+        }
     }
 }
 
@@ -951,5 +1075,51 @@ mod tests {
         assert_eq!(DisplayMesh::from_model(&Model::default()), DisplayMesh::default());
         let m = block(2, 2, 1);
         assert_eq!(DisplayMesh::from_model(&m), DisplayMesh::from_model(&m.clone()));
+    }
+
+    #[test]
+    fn extrudes_beam_section_profiles_into_3d_triangles_and_edges() {
+        use fieldcraft_model::{BeamProfile, Elastic, Formulation, Material, Section, SectionKind, Set};
+        let mut m = Model::default();
+        m.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        m.set_node(2, [2.0, 0.0, 0.0]).unwrap();
+        m.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+        m.add_set("beams", Set { elements: vec![1], ..Default::default() }).unwrap();
+        m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Default::default() }).unwrap();
+        m.add_section(
+            "B",
+            Section {
+                set: "beams".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.2, height: 0.4 }, orientation: [0.0, 1.0, 0.0] },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        let d = DisplayMesh::from_model(&m);
+        // Rectangle: 4 faces -> 8 triangles, 4 longitudinal + 8 end edges = 12 edges.
+        assert_eq!(d.beam_tris.len(), 8);
+        assert_eq!(d.beam_edges.len(), 12);
+        // Width 0.2 along Y ([-0.1, 0.1]), height 0.4 along Z ([-0.2, 0.2]).
+        assert!(d.beam_tris.iter().flat_map(|t| t.p).all(|p| p.y.abs() <= 0.1 + 1e-12 && p.z.abs() <= 0.2 + 1e-12));
+
+        // I-beam: 12-vertex outline -> 24 triangles.
+        m.replace_section(
+            "B",
+            Section {
+                set: "beams".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Beam {
+                    profile: BeamProfile::I { height: 0.4, width: 0.2, web: 0.02, flange: 0.03 },
+                    orientation: [0.0, 1.0, 0.0],
+                },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        let d_i = DisplayMesh::from_model(&m);
+        assert_eq!(d_i.beam_tris.len(), 24);
     }
 }
