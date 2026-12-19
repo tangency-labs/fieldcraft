@@ -165,8 +165,8 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     let mut warnings: Vec<String> = preload.warnings.clone();
     let stresses: BTreeMap<u32, Vec<[f64; 6]>> = preload.elements.iter().map(|e| (e.label, e.points.iter().map(|p| p.stress).collect())).collect();
 
-    let (graph, order) = pattern(&mesh);
-    let red = reduction(&setup, false, &order, budget(limits, &mesh, &graph, 2), &mut Vec::new())?;
+    let graph = pattern(&mesh);
+    let red = reduction(&setup, false, &graph, budget(limits, &mesh, &graph, 2), &mut Vec::new())?;
     let neq = red.neq();
     if neq == 0 {
         return Err(Error::Invalid("every degree of freedom is held; there is nothing to buckle".into()));
