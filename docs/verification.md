@@ -150,6 +150,76 @@ falls 3.7e-4 short of `ρ_b U A`. A sponge or PML layer (Xu & Sagaut 2013; Najaf
 was not built. Below τ⁺ = 0.505, reachable only with a turbulence model, none of these holds at
 this Mach number (literature C3.3c, C1.5).
 
+## Schäfer–Turek 2D-2: refining the lattice at Re 100 (#939)
+
+With a uniform start the Strouhal number is in the benchmark interval on all five runs, but
+**the drag peaks have not settled**. At 30 cells per diameter and τ⁺ = 0.51, the peak of a harmonic fit (3.2389)
+is inside the interval while every measured cycle peak is above it. The nine peaks fall from
+3.3169 to 3.2426. The fit is a diagnostic, not a pass.
+
+[Schäfer & Turek (1996), §2.2 and Table 4](https://doi.org/10.1007/978-3-322-89849-4_39)
+give C_D,max = 3.22–3.24, C_L,max = 0.99–1.01 and St = 0.295–0.305. With N cells across
+the diameter D, the inlet peak in lattice units u is either fixed at 0.05 or reduced as
+0.5/N to keep τ⁺ = 0.51. The two series share the first run. On each grid only the time
+step changes, so the comparison does not separate Mach number from relaxation time.
+
+| N | u | τ⁺ | Max Mach | C_D peaks | Fitted peak | C_L,max | St |
+|---|---|---|---|---|---|---|---|
+| 10 | 0.05 | 0.51 | 0.12581 | 3.5463–3.8222 | 3.4130 | 0.7579 | 0.29587 |
+| 20 | 0.05 | 0.52 | 0.12989 | 3.3968–3.5232 | 3.3876 | 1.0497 | 0.29932 |
+| 20 | 0.025 | 0.51 | 0.06438 | 3.3342–3.4720 | 3.3223 | 1.0098 | 0.29973 |
+| 30 | 0.05 | 0.53 | 0.13032 | 3.2890–3.4300 | 3.2863 | 1.0101 | 0.30125 |
+| 30 | 1/60 | 0.51 | 0.04297 | 3.2426–3.3169 | 3.2389 | 0.9884 | 0.30156 |
+
+- **Setup.** `fieldcraft-cli run case.json --results` on `develop` at `78e74b97`, Linux,
+  Quadro T2000 (Vulkan, f32, in-place). Channel in metres: 2.2 × 0.41 × Δx, Δx = D/N,
+  D = 0.1 (24.4% blockage). `geometry.import.mesh`: a closed regular 1024-sided prism
+  centred at (0.2, 0.2), first vertex at (0.25, 0.2), z from −0.1 to 0.1, OBJ in metres.
+  Newtonian fluid (ρ = 1 kg/m³, ν = 0.001 m²/s), parabolic x inlet (peak 1.5 m/s, mean
+  U = 1 m/s), convective pressure outlet at zero, no-slip y walls, one periodic cell in z.
+  Uniform start at U, no ramp.
+- **Step.** `model.step.create`: `fluid`, TRT (Λ = 3/16), `walls: "interpolated"`, no turbulence,
+  Δt = u Δx / (1.5 m/s), 8 s. `solve.fluid` on the GPU: no obstacle link fell back to halfway.
+  Max Mach is the largest local Mach sampled over all 81 frames (initial and every 0.1 s).
+- **Measurement.** From the cylinder's [two-step momentum-exchange forces](manual/fluid/fluid-results.md#fields)
+  (`solve.probe`), C_D and C_L are 2F/(ρU²D Δx) for the x and y components. The force
+  reported at step k is a sample at (k − ½)Δt. Keep whole cycles between linearly interpolated
+  upward zero crossings of C_L in 4.8–8 s: eight cycles at N = 10, nine on each finer grid.
+  St = Df/U, where f is the cycle count divided by their total duration. The range gives the
+  smallest and largest sampled drag maxima per cycle; C_L,max is the largest sampled lift
+  coefficient over those cycles.
+  For comparison, take the peak at the same sample times of the mean drag plus its first
+  three harmonics at f, as in the [outlet study](../crates/lbm/tests/outlets.rs).
+
+### Starting the same cylinder from rest
+
+Starting at rest instead of U with the inlet already at full speed makes the drag peaks
+spread further apart on every grid. Starting at rest and [raising the inlet](manual/fluid/boundary-conditions.md#raising-the-inlet-inlet_ramp)
+smoothly narrows the spread. Each pair below changes only the rise time: omit `inlet_ramp`
+for T = 0, or set it to 2.5 T₀, where T₀ = 4L/c_s, L = 2.2 m and c_s = Δx/(√3 Δt).
+The time window is unchanged: eight complete cycles at N = 10 and in the last row, nine
+elsewhere. Δρ/ρ₀ is the largest absolute density departure relative to the inlet fluid's
+reference density over the 81 frames. All five abrupt starts from rest exceed the
+[2% warning threshold](manual/fluid/lattice-boltzmann.md#sampled-runtime-validity), even at low Mach.
+
+| N | u | T/T₀ | Max Mach | Δρ/ρ₀ | C_D peaks | C_L,max | St |
+|---|---|---|---|---|---|---|---|
+| 10 | 0.05 | 0 | 0.17152 | 8.56% | 4.3933–5.8794 | 1.0171 | 0.29395 |
+| 10 | 0.05 | 2.5 | 0.12335 | 1.27% | 3.3884–3.4178 | 0.7472 | 0.29608 |
+| 20 | 0.05 | 0 | 0.16992 | 8.37% | 3.6570–4.3755 | 1.3022 | 0.29793 |
+| 20 | 0.05 | 2.5 | 0.12901 | 1.33% | 3.3445–3.3772 | 1.0213 | 0.29979 |
+| 20 | 0.025 | 0 | 0.07990 | 3.81% | 3.6796–4.2631 | 1.0713 | 0.29908 |
+| 20 | 0.025 | 2.5 | 0.06436 | 0.55% | 3.3199–3.3241 | 1.0055 | 0.29977 |
+| 30 | 0.05 | 0 | 0.17034 | 8.35% | 3.6925–4.2485 | 1.3364 | 0.29632 |
+| 30 | 0.05 | 2.5 | 0.12907 | 1.34% | 3.2728–3.2969 | 0.9905 | 0.30153 |
+| 30 | 1/60 | 0 | 0.05565 | 2.52% | 3.4390–4.3150 | 1.1691 | 0.29762 |
+| 30 | 1/60 | 2.5 | 0.04295 | 0.34% | 3.2343–3.2399 | 0.9742 | 0.30165 |
+
+The last row shows why the window matters. Its eight drag peaks are all inside the reference
+band, but the next partial cycle reaches 3.24049 at 7.860 s, just above it. Using downward
+lift crossings instead of upward ones includes that peak. The lift maximum also misses its
+band. A quieter start does not establish convergence.
+
 ## Fluid capabilities at a glance
 
 The fluid capabilities verified against theory, benchmarks or experiment, with their numbers and proposed
