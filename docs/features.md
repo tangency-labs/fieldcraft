@@ -97,7 +97,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Materials | Electromagnetic — A material's relative permittivity, permeability and in-plane magnetization, for cavity and magnetostatic steps | ready | `model.material.create {"elastic":null,"electromagnetic":{}}` |
 | Materials | Add Library Material — Add a material from the built-in library of standard steels and alloys | ready | `model.material.library.add`, `model.material.library.list` |
 | Materials | Calibrate — Fit material constants to test data | coming soon (M17) |  |
-| Sections | Section — Solid, shell, beam, rod, 2D (plane stress, plane strain, axisymmetric) or axisymmetric shell section assigned to a set, with its element formulation | ready | `model.section.create`, `model.section.edit`, `model.section.delete` |
+| Sections | Section — Solid, shell (shell thickness), beam, rod, 2D (plane stress, plane strain, axisymmetric) or axisymmetric shell section assigned to a set, with its element formulation | ready | `model.section.create`, `model.section.edit`, `model.section.delete` |
 | Sections | Composite — Composite layups and continuum shells | coming soon (M8) |  |
 | Sections | Section Properties — A beam section's area, second moments, principal axes, torsion constant, shear centre and warping constant, computed from its outline | ready | `model.section.compute` |
 | Sections | Orientation — Material orientations | coming soon (M8) |  |

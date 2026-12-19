@@ -184,6 +184,12 @@ impl Model {
         self.sets.get(name).map(|set| self.resolve_definition(set).0)
     }
 
+    /// Resolve a set definition that need not be in the model (one a form is about to make),
+    /// leaving out the members that are not on the mesh.
+    pub fn resolve_members(&self, set: &Set) -> ResolvedSet {
+        self.resolve_definition(set).0
+    }
+
     /// Resolve a definition, and list the members that are not on the mesh.
     pub(crate) fn resolve_definition(&self, set: &Set) -> (ResolvedSet, Vec<String>) {
         let c = &self.classification;
