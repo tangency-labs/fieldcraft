@@ -42,11 +42,15 @@
 //! 8. **Gate.** The worst elements are improved by compass search, then every element is proven
 //!    valid by the certified Jacobian check (Bernstein bounds, [`crate::quality`]; corner
 //!    Jacobians alone do not prove a trilinear hexahedron valid, J. Marschner et al., CGF 39(5),
-//!    2020); elements that are not are repaired locally first. A failure in 4–8 names where the
-//!    grid is too coarse; the leaves there are split once more and the mesh is rebuilt, at most
-//!    [`OctreeOptions::attempts`] times and only while each rebuild fails at fewer elements than
-//!    the one before (refining where it failed is the cure, and one that does not reduce them
-//!    shows it is not), and a rebuild may not grow the grid more than
+//!    2020); elements that are not are repaired locally first, by a max–min search on each of
+//!    their vertices (L. A. Freitag, P. Plassmann, *Local optimization-based simplicial mesh
+//!    untangling and improvement*, IJNME 49, 2000) kept from lowering the guarantee the mesh
+//!    already has ([`smooth::Optimizer::repair_certified`]); an element it leaves unproven is
+//!    refined at, with the poor elements round it. A failure in 4–8 names where the grid is too
+//!    coarse; the leaves there are split once more and the mesh
+//!    is rebuilt, at most [`OctreeOptions::attempts`] times and only while each rebuild fails at
+//!    fewer elements than the one before (refining where it failed is the cure, and one that does
+//!    not reduce them shows it is not), and a rebuild may not grow the grid more than
 //!    [`RETRY_GROWTH`] times (Gao et al. 2019, §3.3). A valid mesh with elements under
 //!    [`RETRY_BELOW`] is rebuilt the same way, the grid split where elements are under
 //!    [`REFINE_BELOW`], and the rebuild is kept only while it raises the smallest scaled
@@ -231,6 +235,8 @@ const FIT_STAGES: &[f64] = &[1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0]; // unit-factor
 /// A boundary vertex goes exactly onto its feature only if its elements keep at least this
 /// corner scaled Jacobian.
 const MIN_SNAP_QUALITY: f64 = 0.05;
+/// Rounds of the certified repair (see [`smooth::Optimizer::repair_certified`]).
+const REPAIR_ROUNDS: usize = 6;
 /// Elements below this corner scaled Jacobian are improved by compass search.
 const IMPROVE_BELOW: f64 = 0.3;
 /// The two faces of a wall open by at most this angle (degrees) from facing each other. Where a
@@ -247,10 +253,19 @@ const CLOSURE_ROUNDS: usize = 1000;
 /// Rounds of the core clean-up (each drops at least one element).
 const CORE_ROUNDS: usize = 1000;
 
-/// A failure that refining at `at` may cure.
+/// A failure that refining at `at` may cure, at `failing` places (the first of `at`; the rest
+/// are where else to refine with them).
 struct Retry {
     at: Vec<P>,
+    failing: usize,
     why: Message,
+}
+
+impl Retry {
+    /// A failure at each of `at`.
+    fn at(at: Vec<P>, why: Message) -> Retry {
+        Retry { failing: at.len(), at, why }
+    }
 }
 
 enum Attempt {
@@ -381,8 +396,8 @@ fn rebuilt(attempts: usize, cap: &dyn Fn(usize) -> usize, build: &mut dyn FnMut(
                 on_elements = true;
                 // A rebuild refines where the build before failed; one that fails as often again
                 // shows refining there does not cure it, and the next would not either.
-                stuck = failing.last().is_some_and(|&before| r.at.len() >= before);
-                failing.push(r.at.len());
+                stuck = failing.last().is_some_and(|&before| r.failing >= before);
+                failing.push(r.failing);
                 if stuck {
                     break;
                 }
@@ -989,7 +1004,7 @@ impl Context<'_> {
         let core: Vec<usize> = (0..lattice.hexes.len()).filter(|&i| keep[i]).collect();
         if core.is_empty() {
             let at = (0..g.surface.triangles().len() as u32).map(|t| g.triangle_centre(t)).collect();
-            return Ok(Attempt::Retry(Retry { at, why: message!["no grid element lies inside the part"] }));
+            return Ok(Attempt::Retry(Retry::at(at, message!["no grid element lies inside the part"])));
         }
         let mut w = Work {
             hexes: core.iter().map(|&i| lattice.hexes[i]).collect(),
@@ -1009,9 +1024,15 @@ impl Context<'_> {
             let pts = &w.points;
             // Each quad's cell is its core element's.
             let cell: Vec<f64> = qb.iter().map(|((owner, _), _)| w.size.get(*owner as usize).copied().unwrap_or(self.h)).collect();
-            match map::map_features(g, &q, &|v| pts.get(v as usize).copied().unwrap_or([0.0; 3]), &cell, self.options.core_offset) {
+            // The size of the grid cell at a point: the floor the core test took there.
+            let cell_at = |p: P| {
+                let u = to_frame(&self.frame, p);
+                let level = tree.leaf_level_at([0, 1, 2].map(|k| (u[k] - self.origin[k]) / self.h))?;
+                Some(self.edge(level))
+            };
+            match map::map_features(g, &q, &|v| pts.get(v as usize).copied().unwrap_or([0.0; 3]), &cell, &cell_at, self.options.core_offset) {
                 Ok(m) => m,
-                Err(f) => return Ok(Attempt::Retry(Retry { at: f.at, why: f.why })),
+                Err(f) => return Ok(Attempt::Retry(Retry::at(f.at, f.why))),
             }
         };
         self.layers(&mut w, &qb, &fmap, &dist)?;
@@ -1036,14 +1057,33 @@ impl Context<'_> {
             .collect();
         if !inverted.is_empty() {
             let why = format!("{} elements stay inverted after untangling", inverted.len());
-            return Ok(Attempt::Retry(Retry { at: inverted, why: why.into() }));
+            return Ok(Attempt::Retry(Retry::at(inverted, why.into())));
         }
         opt.improve_worst(IMPROVE_BELOW, 4);
-        let uncertified = opt.repair_certified(6);
+        // The repair keeps every element at the snap's floor; an element it leaves unproven is
+        // refined at, as any element the gate refuses.
+        let uncertified = opt.repair_certified(REPAIR_ROUNDS, MIN_SNAP_QUALITY);
         if !uncertified.is_empty() {
-            let at: Vec<P> = uncertified.iter().filter_map(|&e| w.hexes.get(e as usize)).map(|hx| centroid(&opt.points, hx)).collect();
-            let why = format!("{} elements came out inverted or flat", at.len());
-            return Ok(Attempt::Retry(Retry { at, why: why.into() }));
+            // An element the repair cannot prove lies among poor ones (its neighbours' quality
+            // bounds the moves that would prove it), so the grid is split at the poor elements
+            // round it too (under `REFINE_BELOW`, sharing a vertex with it): split at the unproven
+            // element alone, its closure leaves those neighbours as they were.
+            let mut at: Vec<P> = uncertified.iter().filter_map(|&e| w.hexes.get(e as usize)).map(|hx| centroid(&opt.points, hx)).collect();
+            let failing = at.len();
+            let why = format!("{failing} elements came out inverted or flat");
+            // `uncertified` is sorted (`repair_certified`).
+            let touched: BTreeSet<u32> = uncertified.iter().filter_map(|&e| w.hexes.get(e as usize)).flatten().copied().collect();
+            let mut poor: Vec<(f64, P)> = w
+                .hexes
+                .iter()
+                .enumerate()
+                .filter(|(e, hx)| hx.iter().any(|v| touched.contains(v)) && uncertified.binary_search(&(*e as u32)).is_err())
+                .map(|(_, hx)| (smooth::min_scaled_jacobian(&hx.map(|v| opt.points[v as usize])), centroid(&opt.points, hx)))
+                .filter(|(q, _)| *q < REFINE_BELOW)
+                .collect();
+            poor.sort_by(|a, b| a.0.total_cmp(&b.0));
+            at.extend(poor.into_iter().map(|x| x.1));
+            return Ok(Attempt::Retry(Retry { at, failing, why: why.into() }));
         }
         w.points = opt.points;
         self.finish(&w, &tree, ran, boundary_distance)
@@ -1173,7 +1213,7 @@ impl Context<'_> {
         }
         if !bad.is_empty() {
             let why = format!("{} elements came out inverted or flat", bad.len());
-            return Ok(Attempt::Retry(Retry { at: bad, why: why.into() }));
+            return Ok(Attempt::Retry(Retry::at(bad, why.into())));
         }
         // The volume the mesh's own boundary encloses equals the elements' total exactly when they
         // tile it without overlapping.
@@ -1278,5 +1318,5 @@ fn check_topology(g: &Geometry, quads: &[[u32; 4]]) -> Option<Retry> {
         return None;
     }
     let at = (0..g.surface.triangles().len() as u32).map(|t| g.triangle_centre(t)).collect();
-    Some(Retry { at, why: message![format!("the core's boundary has components of genus {got:?}, the part {want:?}")] })
+    Some(Retry::at(at, message![format!("the core's boundary has components of genus {got:?}, the part {want:?}")]))
 }
