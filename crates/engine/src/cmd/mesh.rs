@@ -68,6 +68,16 @@ pub const MEMBER_CREATE: CommandSpec = CommandSpec {
     run: member_create,
 };
 
+pub const MEMBER_ARRAY: CommandSpec = CommandSpec {
+    id: "mesh.member.array",
+    label: "Array Members",
+    params: r#"{"set": "bay", "delta": [3.0, 0.0, 0.0], "count": 4} - copies a set of line elements (beam2, beam3, rod2, rod3) and their nodes by delta repeated count times, one undo step"#,
+    form: Some(super::forms::MEMBER_ARRAY),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Mesh],
+    run: member_array,
+};
+
 pub const ELEMENT_REMOVE: CommandSpec = CommandSpec {
     id: "mesh.element.remove",
     label: "Remove Element",
@@ -761,6 +771,81 @@ fn member_create(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"nodes": nodes, "elements": elements}))
 }
 
+fn member_array(s: &mut Session, p: &Value) -> Result<Value> {
+    let set_name =
+        p.get("set").and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or_else(|| EngineError::Params("set name is required".into()))?;
+    let resolved = s.model.resolve_set(set_name)?;
+    if resolved.elements.is_empty() {
+        return Err(EngineError::Params(format!("set `{set_name}` has no elements to array")));
+    }
+    let delta = xyz(p, "delta")?;
+    if !delta.iter().all(|v| v.is_finite()) || delta == [0.0; 3] {
+        return Err(EngineError::Params("array delta must be finite and nonzero".into()));
+    }
+    let count = p
+        .get("count")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n > 0)
+        .ok_or_else(|| EngineError::Params("array count must be positive".into()))?;
+
+    let mut source_elements = Vec::with_capacity(resolved.elements.len());
+    let mut source_nodes = std::collections::BTreeMap::new();
+    for elem_label in &resolved.elements {
+        let element = s.model.element(*elem_label).ok_or_else(|| EngineError::Params(format!("unknown element {elem_label}")))?;
+        if !matches!(element.kind, ElementKind::Beam2 | ElementKind::Beam3 | ElementKind::Rod2 | ElementKind::Rod3) {
+            return Err(EngineError::Params("member array only supports line elements (beam2, beam3, rod2, rod3)".into()));
+        }
+        for &node_label in &element.nodes {
+            let node = s.model.node(node_label).ok_or_else(|| EngineError::Params(format!("unknown node {node_label}")))?;
+            source_nodes.entry(node_label).or_insert(node.xyz);
+        }
+        source_elements.push((element.kind, element.nodes.clone()));
+    }
+
+    let add_elements = count
+        .checked_mul(source_elements.len())
+        .filter(|&n| n <= MAX_ELEMENTS.saturating_sub(s.model.elements().len()))
+        .ok_or_else(|| EngineError::Params("member array exceeds the element limit".into()))?;
+    let add_nodes = count
+        .checked_mul(source_nodes.len())
+        .filter(|&n| n <= fieldcraft_model::MAX_NODES.saturating_sub(s.model.nodes().len()))
+        .ok_or_else(|| EngineError::Params("member array exceeds the node limit".into()))?;
+    for copy in 1..=count {
+        let scale = copy as f64;
+        for &orig_xyz in source_nodes.values() {
+            if !(0..3).all(|k| (orig_xyz[k] + delta[k] * scale).is_finite()) {
+                return Err(EngineError::Params("arrayed node coordinates must be finite".into()));
+            }
+        }
+    }
+
+    let mut next_node = s.model.nodes().keys().next_back().copied().unwrap_or(0);
+    let mut next_element = s.model.elements().keys().next_back().copied().unwrap_or(0);
+    let mut created_nodes = Vec::with_capacity(add_nodes);
+    let mut created_elements = Vec::with_capacity(add_elements);
+    let mut node_map = std::collections::BTreeMap::new();
+
+    for copy in 1..=count {
+        let scale = copy as f64;
+        node_map.clear();
+        for (&orig_node, &orig_xyz) in &source_nodes {
+            let xyz = std::array::from_fn(|k| orig_xyz[k] + delta[k] * scale);
+            next_node = next_node.checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
+            s.model.set_node(next_node, xyz)?;
+            node_map.insert(orig_node, next_node);
+            created_nodes.push(next_node);
+        }
+        for (kind, orig_nodes) in &source_elements {
+            let mapped_nodes: Vec<u32> = orig_nodes.iter().map(|n| node_map[n]).collect();
+            next_element = next_element.checked_add(1).ok_or_else(|| EngineError::Params("element labels exhausted".into()))?;
+            s.model.set_element(next_element, *kind, mapped_nodes)?;
+            created_elements.push(next_element);
+        }
+    }
+    Ok(json!({"nodes": created_nodes, "elements": created_elements}))
+}
+
 fn element_remove(s: &mut Session, p: &Value) -> Result<Value> {
     s.model.remove_element(label(p, "label")?)?;
     Ok(Value::Null)
@@ -1302,6 +1387,38 @@ mod tests {
         let before = (s.model.nodes().len(), s.model.elements().len());
         assert!(s.execute("mesh.member.create", &json!({"start": 3, "end": 4, "divisions": 3, "kind": "rod2"})).is_err());
         assert_eq!((s.model.nodes().len(), s.model.elements().len()), before);
+    }
+
+    #[test]
+    fn member_array_copies_line_elements_with_units_and_refuses_invalid_inputs() {
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        s.model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        s.model.set_node(2, [0.0, 1.0, 0.0]).unwrap();
+        s.model.set_node(3, [1.0, 0.0, 0.0]).unwrap();
+        s.model.set_element(1, fieldcraft_model::ElementKind::Beam2, vec![1, 2]).unwrap();
+        s.model.set_element(2, fieldcraft_model::ElementKind::Rod2, vec![1, 3]).unwrap();
+        s.model.set_element(3, fieldcraft_model::ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        s.execute("model.set.create", &json!({"name": "bay", "elements": [1, 2]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "mixed", "elements": [1, 3]})).unwrap();
+
+        let r = s.execute("mesh.member.array", &json!({"set": "bay", "delta": [2000.0, 0.0, 0.0], "count": 2})).unwrap();
+        let nodes: Vec<u32> = serde_json::from_value(r["nodes"].clone()).unwrap();
+        let elements: Vec<u32> = serde_json::from_value(r["elements"].clone()).unwrap();
+        assert_eq!((nodes.len(), elements.len()), (6, 4));
+        assert_eq!(s.model.node(nodes[0]).unwrap().xyz, [2.0, 0.0, 0.0]);
+        assert_eq!(s.model.node(nodes[3]).unwrap().xyz, [4.0, 0.0, 0.0]);
+
+        let before = (s.model.nodes().len(), s.model.elements().len());
+        for bad in [
+            json!({"set": "missing", "delta": [1000.0, 0.0, 0.0], "count": 1}),
+            json!({"set": "mixed", "delta": [1000.0, 0.0, 0.0], "count": 1}),
+            json!({"set": "bay", "delta": [0.0, 0.0, 0.0], "count": 1}),
+            json!({"set": "bay", "delta": [1000.0, 0.0, 0.0], "count": 0}),
+        ] {
+            assert!(s.execute("mesh.member.array", &bad).is_err(), "{bad}");
+            assert_eq!((s.model.nodes().len(), s.model.elements().len()), before);
+        }
     }
 
     #[test]
