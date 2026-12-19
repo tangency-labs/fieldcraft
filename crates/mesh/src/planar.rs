@@ -310,7 +310,7 @@ pub(crate) fn face_curves(positions: &[[f64; 3]], triangles: &[[u32; 3]], tri_fa
     }
     // One weld of the whole tessellation: each face's copies of a shared point become one point,
     // so neighbours meet on welded edges.
-    let welded = weld(positions, triangles, 0.0, tolerance)?;
+    let welded = weld(positions, triangles, 0.0, tolerance, fieldcraft_model::MAX_ELEMENTS)?;
     let face_of = |t: usize| welded.source_triangle.get(t).and_then(|s| tri_face.get(*s as usize)).copied();
     let mine: Vec<[u32; 3]> = welded.triangles.iter().enumerate().filter(|(t, _)| face_of(*t) == Some(face)).map(|(_, w)| *w).collect();
     if mine.is_empty() {

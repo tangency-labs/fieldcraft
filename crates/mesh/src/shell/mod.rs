@@ -638,7 +638,7 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     if !(input.imprint_distance >= 0.0 && input.imprint_distance.is_finite()) {
         return Err(Error::Invalid("the imprint distance must be a length of at least 0".into()));
     }
-    let welded = weld(input.positions, input.triangles, 0.0, input.weld_distance)?;
+    let welded = weld(input.positions, input.triangles, 0.0, input.weld_distance, options.max_elements)?;
     let face: Vec<u32> = welded.source_triangle.iter().map(|&t| input.tri_face.get(t as usize).copied().unwrap_or(0)).collect();
     // Triangles with no area (collinear corners after welding) carry no face.
     let (mut tris, mut tface) = (Vec::with_capacity(welded.triangles.len()), Vec::with_capacity(welded.triangles.len()));

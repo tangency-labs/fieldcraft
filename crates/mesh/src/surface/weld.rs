@@ -19,8 +19,9 @@ pub(crate) struct Welded {
 /// Weld the vertices `triangles` use (indices already checked) within the larger of `relative`
 /// × the bounding-box diagonal and `absolute`, snap coordinates below [`MIN_MAGNITUDE`] to zero
 /// and drop triangles that collapse. A distance above [`MAX_RELATIVE_WELD`] of the diagonal is an
-/// error; one below 1e-15 of it welds identical coordinates only.
-pub(crate) fn weld(positions: &[[f64; 3]], triangles: &[[u32; 3]], relative: f64, absolute: f64) -> Result<Welded> {
+/// error; one below 1e-15 of it welds identical coordinates only. The T-junction repair stops
+/// with an error as soon as it would make more than `max_triangles` triangles.
+pub(crate) fn weld(positions: &[[f64; 3]], triangles: &[[u32; 3]], relative: f64, absolute: f64, max_triangles: usize) -> Result<Welded> {
     let mut used = vec![false; positions.len()];
     for v in triangles.iter().flatten() {
         if let Some(u) = used.get_mut(*v as usize) {
@@ -83,7 +84,7 @@ pub(crate) fn weld(positions: &[[f64; 3]], triangles: &[[u32; 3]], relative: f64
         }
     }
     if tol > 0.0 {
-        split_t_junctions(&points, &mut out, &mut source_triangle, tol);
+        split_t_junctions(&points, &mut out, &mut source_triangle, tol, max_triangles)?;
     }
     Ok(Welded { points, triangles: out, source_vertex, source_triangle })
 }
@@ -96,8 +97,9 @@ const MAX_OPEN_EDGES: usize = 100_000;
 /// face (within `tol`) that the tessellation did not divide there, split that edge's triangle at
 /// it. Only edges no other triangle uses are looked at, so a closed surface is left as it is.
 /// The standard repair of tessellations whose faces are triangulated independently (Barequet and
-/// Kumar 1997, *Repairing CAD models*).
-fn split_t_junctions(points: &[[f64; 3]], triangles: &mut Vec<[u32; 3]>, source: &mut Vec<u32>, tol: f64) {
+/// Kumar 1997, *Repairing CAD models*). Refused, naming the cap, as soon as the triangles would
+/// pass `max_triangles`.
+fn split_t_junctions(points: &[[f64; 3]], triangles: &mut Vec<[u32; 3]>, source: &mut Vec<u32>, tol: f64, max_triangles: usize) -> Result<()> {
     use std::collections::{BTreeMap, BTreeSet};
     for _ in 0..T_JUNCTION_ROUNDS {
         let mut used: BTreeMap<(u32, u32), u32> = BTreeMap::new();
@@ -109,14 +111,14 @@ fn split_t_junctions(points: &[[f64; 3]], triangles: &mut Vec<[u32; 3]>, source:
         // Edges used once, in one direction only.
         let open: BTreeSet<(u32, u32)> = used.iter().filter(|(e, n)| **n == 1 && !used.contains_key(&(e.1, e.0))).map(|(e, _)| *e).collect();
         if open.is_empty() || open.len() > MAX_OPEN_EDGES {
-            return;
+            return Ok(());
         }
         let ends: BTreeSet<u32> = open.iter().flat_map(|&(a, b)| [a, b]).collect();
         let at = |v: u32| points.get(v as usize).copied();
         let mut changed = false;
         let mut next = Vec::with_capacity(triangles.len() + 8);
         let mut next_source = Vec::with_capacity(triangles.len() + 8);
-        for (tri, &src) in triangles.iter().zip(source.iter()) {
+        for (i, (tri, &src)) in triangles.iter().zip(source.iter()).enumerate() {
             let mut split = None;
             for k in 0..3 {
                 let (a, b, c) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
@@ -149,6 +151,13 @@ fn split_t_junctions(points: &[[f64; 3]], triangles: &mut Vec<[u32; 3]>, source:
             }
             match split {
                 Some((a, b, c, on)) => {
+                    // This triangle's pieces, those made so far and the triangles still to come.
+                    let total = next.len().saturating_add(on.len() + 1).saturating_add(triangles.len() - i - 1);
+                    if total > max_triangles {
+                        return Err(Error::Limit(format!(
+                            "closing T-junctions while welding needs more than the {max_triangles} elements allowed: weld less, or allow more"
+                        )));
+                    }
                     let mut prev = a;
                     for (_, v) in on.iter().copied().chain(std::iter::once((1.0, b))) {
                         next.push([prev, v, c]);
@@ -166,9 +175,10 @@ fn split_t_junctions(points: &[[f64; 3]], triangles: &mut Vec<[u32; 3]>, source:
         *triangles = next;
         *source = next_source;
         if !changed {
-            return;
+            return Ok(());
         }
     }
+    Ok(())
 }
 
 /// Representatives found so far.
