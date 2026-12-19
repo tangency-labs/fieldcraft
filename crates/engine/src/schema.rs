@@ -166,6 +166,13 @@ pub enum Kind {
     /// A text per item: an object from the names of a collection's items to a string; an item
     /// left out takes the command's default.
     RefText(Collection),
+    /// A value per item: an object from the names of a collection's items to `item`'s value
+    /// (`item.key` is unused), at most `max` of them: a step's load path per load.
+    RefMap {
+        collection: Collection,
+        item: &'static Field,
+        max: usize,
+    },
     /// A list of element faces or edges, `{"element", "face"}` or `{"element", "edge"}` (at most
     /// [`MAX_LABELS`]).
     Sides(Side),
@@ -851,6 +858,10 @@ pub const fn name_or(key: &'static str, label: &'static str, name: &'static Fiel
 pub const fn reference_text(key: &'static str, label: &'static str, c: Collection) -> Field {
     field(key, label, Kind::RefText(c))
 }
+/// `item`'s value per item of `c`, for at most `max` items.
+pub const fn reference_map(key: &'static str, label: &'static str, c: Collection, item: &'static Field, max: usize) -> Field {
+    field(key, label, Kind::RefMap { collection: c, item, max })
+}
 pub const fn variant(tag: &'static str, label: &'static str, fields: &'static [Field]) -> Variant {
     Variant { tag, label, fields }
 }
@@ -1014,6 +1025,10 @@ pub enum ProblemKind {
     TooManyRows {
         max: usize,
     },
+    /// An object of more than `max` entries (one per item).
+    TooManyEntries {
+        max: usize,
+    },
     /// Not a number greater than 0.
     NotPositive,
     /// Not a number in `min..=max`.
@@ -1091,6 +1106,7 @@ impl Problem {
                 _ => "an object with a known type".into(),
             },
             ProblemKind::TooManyRows { max } => format!("a list of at most {max} rows"),
+            ProblemKind::TooManyEntries { max } => format!("at most {max} entries, one per item"),
             ProblemKind::NotPositive => "a positive number".into(),
             ProblemKind::NotInRange { min, max } => format!("a number in {min}..={max}"),
             ProblemKind::NotAList { max, what } => format!("a list of at most {max} {what}"),
@@ -1250,6 +1266,7 @@ pub fn field_at(fields: &'static [Field], path: &str) -> Option<&'static Field> 
         field = match field.kind {
             Kind::Rows { .. } if segment.parse::<usize>().is_ok() => field,
             Kind::List { item, .. } if segment.parse::<usize>().is_ok() => item,
+            Kind::RefMap { item, .. } => item,
             Kind::Seq(items) => segment.parse::<usize>().ok().and_then(|i| items.get(i))?,
             Kind::Group(inner) | Kind::Rows { fields: inner, .. } | Kind::NameOr { fields: inner, .. } => find(inner, segment)?,
             Kind::Variants { tag, .. } if tag == segment => field,
@@ -1359,6 +1376,20 @@ fn value_problem(f: &'static Field, v: &Value, path: &str, out: &mut Vec<Problem
         Kind::RefText(_) => match v.as_object() {
             Some(o) if o.len() <= MAX_NAMES && o.values().all(Value::is_string) => None,
             Some(_) => Some(ProblemKind::NotText),
+            None => Some(ProblemKind::NotAnObject),
+        },
+        Kind::RefMap { item, max, .. } => match v.as_object() {
+            Some(o) if o.len() <= max && depth <= MAX_DEPTH => {
+                for (name, x) in o {
+                    let at = format!("{path}/{name}");
+                    if let Some(kind) = value_problem(item, x, &at, out, depth + 1) {
+                        out.push(Problem::new(at, item, kind));
+                    }
+                }
+                None
+            }
+            Some(o) if o.len() <= max => None,
+            Some(_) => Some(ProblemKind::TooManyEntries { max }),
             None => Some(ProblemKind::NotAnObject),
         },
         Kind::Variants { tag, .. } => match v.as_object() {
@@ -1586,6 +1617,12 @@ fn field_schema(f: &Field, depth: usize) -> Value {
             json!({"oneOf": [field_schema(name, depth + 1), object_schema(fields, depth + 1)]})
         }
         Kind::RefText(c) => json!({"type": "object", "x-references": c.label(), "additionalProperties": {"type": "string"}}),
+        Kind::RefMap { collection, item, max } if depth <= MAX_DEPTH => json!({
+            "type": "object",
+            "x-references": collection.label(),
+            "additionalProperties": field_schema(item, depth + 1),
+            "maxProperties": max,
+        }),
         Kind::Variants { tag, variants } if depth <= MAX_DEPTH => json!({"oneOf": variant_schemas(tag, variants, depth + 1)}),
         Kind::Either(options) if depth <= MAX_DEPTH => json!({"oneOf": options.iter().map(|o| match o.kind {
             Kind::Unit => json!({"const": o.key}),

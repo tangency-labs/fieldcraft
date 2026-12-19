@@ -382,6 +382,14 @@ fn field(f: &Field, v: &mut Value, parent: &Value, path: &str, leaf: &mut dyn Le
             }
             Ok(())
         }
+        Kind::RefMap { item, .. } => {
+            if let Value::Object(items) = v {
+                for (name, x) in items.iter_mut() {
+                    field(item, x, holder, &format!("{path}/{name}"), leaf, depth + 1)?;
+                }
+            }
+            Ok(())
+        }
         Kind::NameOrValue { value, .. } if !v.is_string() => field(value, v, holder, path, leaf, depth + 1),
         Kind::Seq(items) => {
             if let Value::Array(entries) = v {

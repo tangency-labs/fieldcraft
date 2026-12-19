@@ -193,6 +193,11 @@ fn each_label(fields: &[Field], units: &DisplaySystem, depth: usize, out: &mut d
             Kind::Group(inner) | Kind::Rows { fields: inner, .. } => each_label(inner, units, depth + 1, out),
             // Each element's row is the item's own.
             Kind::List { item, .. } => each_label(std::slice::from_ref(item), units, depth + 1, out),
+            // Its heading, then each entry's: the item's own row.
+            Kind::RefMap { item, .. } => {
+                out(f.label, f.required, help);
+                each_label(std::slice::from_ref(item), units, depth + 1, out);
+            }
             // Its heading, then each entry's row.
             Kind::Seq(items) => {
                 out(f.label, f.required, help);
@@ -453,6 +458,7 @@ impl Form<'_> {
             Kind::Group(_) | Kind::Variants { .. } | Kind::Rows { .. } => self.section(ui, f, obj, &path, depth),
             Kind::NameOr { name, object, fields } => self.name_or(ui, f, name, object, fields, obj, &path, depth),
             Kind::List { item, max } => self.list(ui, f, item, max, obj, &path, depth),
+            Kind::RefMap { collection, item, max } => self.reference_map(ui, f, collection, item, max, obj, &path, depth),
             Kind::Seq(items) => self.seq(ui, f, items, obj, &path, depth),
             Kind::NameOrValue { name, value } => self.name_or_value(ui, f, name, value, obj, &path, depth),
             Kind::Topology { entity, body_key } => self.topology(ui, f, entity, body_key, obj, &path),
@@ -595,6 +601,7 @@ impl Form<'_> {
             | Kind::Rows { .. }
             | Kind::NameOr { .. }
             | Kind::List { .. }
+            | Kind::RefMap { .. }
             | Kind::Seq(_)
             | Kind::NameOrValue { .. } => None,
         }
@@ -978,6 +985,106 @@ impl Form<'_> {
                 obj.remove(f.key);
             } else {
                 obj.insert(f.key.into(), Value::Array(list));
+            }
+            self.touch(path);
+        }
+    }
+
+    /// A [`Kind::RefMap`]: its label, then a row per entry (the item's name, which a drop-down
+    /// changes to another item not yet given, and a remove button, then the item's own widget),
+    /// then Add (the first item not yet given) while there are fewer than `max` and items left.
+    #[allow(clippy::too_many_arguments)]
+    fn reference_map(
+        &mut self,
+        ui: &mut Ui,
+        f: &Field,
+        c: Collection,
+        item: &Field,
+        max: usize,
+        obj: &mut Map<String, Value>,
+        path: &str,
+        depth: usize,
+    ) {
+        let mut map = match obj.get(f.key) {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(o)) if o.len() <= MAX_ROWS => o.clone(),
+            Some(v) => {
+                let (style, v) = (self.style, v.clone());
+                if fields::row(ui, &style, f.label, f.required, &f.help_text(self.cx.units), |ui| self.unshown(ui, &v)).is_some() {
+                    obj.remove(f.key);
+                    self.touch(path);
+                }
+                return;
+            }
+        };
+        let help = f.help_text(self.cx.units);
+        let heading = ui.label(RichText::new(f.label).font(crate::theme::label_font(ui.ctx(), solidcraft_theme::Tokens::get().font_label)));
+        if !help.is_empty() {
+            heading.backing_on_hover_text(help);
+        }
+        let names = self.names(c).to_vec();
+        let id = self.id(path);
+        let taken: Vec<String> = map.keys().cloned().collect();
+        let (mut changed, mut remove, mut rename) = (false, None, None);
+        ui.horizontal(|ui| {
+            ui.add_space(INDENT);
+            ui.vertical(|ui| {
+                if names.is_empty() && map.is_empty() {
+                    ui.label(RichText::new(format!("No {} yet", plural(c.label()))).color(self.style.dim));
+                }
+                for (i, (name, v)) in map.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        // The item's own name, then the items not given yet.
+                        let offered: Vec<&str> = std::iter::once(name.as_str())
+                            .chain(names.iter().map(String::as_str).filter(|n| !taken.iter().any(|t| t == n)))
+                            .collect();
+                        if let Some(k) = fields::combo(ui, id.with(i), name, &offered, fill(ui))
+                            && let Some(&to) = offered.get(k)
+                            && to != name
+                        {
+                            rename = Some((name.clone(), to.to_string()));
+                        }
+                        if kit::button(ui, "×", kit::Button::Small).backing_on_hover_text("Remove").clicked() {
+                            remove = Some(name.clone());
+                        }
+                    });
+                    // The item's key is unused: each entry is drawn as the item at `path/name`.
+                    // An entry whose value is cleared (its table's last row removed) goes.
+                    match self.slot(ui, item, Some(&*v), &format!("{path}/{name}"), depth) {
+                        Some(Value::Null) => remove = Some(name.clone()),
+                        Some(new) => {
+                            *v = new;
+                            changed = true;
+                        }
+                        None => {}
+                    }
+                }
+                let next = names.iter().find(|n| !map.contains_key(n.as_str()));
+                if map.len() < max.min(MAX_ROWS)
+                    && let Some(n) = next
+                    && kit::button(ui, "+ Add", kit::Button::Small).backing_on_hover_text(format!("Give {n} its own")).clicked()
+                {
+                    let start = schema::prefill(&[Field { key: "v", required: true, ..*item }], &json!({}));
+                    map.insert(n.clone(), start.get("v").cloned().unwrap_or(Value::Null));
+                    changed = true;
+                }
+            });
+        });
+        if let Some(n) = remove {
+            map.remove(&n);
+            changed = true;
+        }
+        if let Some((from, to)) = rename
+            && let Some(v) = map.remove(&from)
+        {
+            map.insert(to, v);
+            changed = true;
+        }
+        if changed {
+            if map.is_empty() {
+                obj.remove(f.key);
+            } else {
+                obj.insert(f.key.into(), Value::Object(map));
             }
             self.touch(path);
         }
@@ -1852,6 +1959,7 @@ pub(crate) mod tests {
             Kind::Tuple { .. } => "Tuple",
             Kind::NameOr { .. } => "NameOr",
             Kind::RefText(_) => "RefText",
+            Kind::RefMap { .. } => "RefMap",
             Kind::Sides(_) => "Sides",
             Kind::List { .. } => "List",
             Kind::NameOrValue { .. } => "NameOrValue",
@@ -1903,6 +2011,9 @@ pub(crate) mod tests {
             Kind::RefList(c) => json!([name_of(c)]),
             Kind::RefChoices(c, options) => options.first().map_or(Value::Null, |(v, _)| json!({name_of(c): v})),
             Kind::RefText(c) => json!({name_of(c): "y"}),
+            Kind::RefMap { collection, item, .. } => {
+                json!({name_of(collection): example(item, &format!("{path}/{}", name_of(collection)), depth + 1, cover)})
+            }
             Kind::Group(fields) => Value::Object(fields_example(fields, path, depth + 1, cover)),
             Kind::NameOr { name, fields, .. } => match cover.pick(path, 2) {
                 0 => {

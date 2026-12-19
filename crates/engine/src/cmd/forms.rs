@@ -89,6 +89,10 @@ pub const SET: &[Field] = &[
         .hint("element:edge, e.g. 1-20:3"),
 ];
 
+/// One load's load path in a nonlinear static step's `load_paths`: rows of step fraction (0 to 1)
+/// and load factor.
+const LOAD_PATH: Field = table("path", "Load path", D::None, &["fraction", "factor"], fieldcraft_model::MAX_LOAD_PATH_POINTS);
+
 const ELASTIC: Field = variants(
     "elastic",
     "Elasticity",
@@ -1565,6 +1569,9 @@ const PROCEDURE: Field = variants(
                 table("load_path", "Load path", D::None, &["fraction", "factor"], fieldcraft_model::MAX_LOAD_PATH_POINTS)
                     .help("How the load factor varies through the step: rows of step fraction (0 to 1) and load factor; a linear ramp when empty.")
                     .hint("a ramp when empty"),
+                reference_map("load_paths", "Load paths per load", C::Load, &LOAD_PATH, fieldcraft_model::MAX_LOAD_PATHS).help(
+                    "A load path of its own for each load named (rows of step fraction and factor); the other loads follow the load path above. Use one or the other: a step with both is refused.",
+                ),
                 group(
                     "imperfection",
                     "Imperfection",

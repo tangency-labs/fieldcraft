@@ -213,6 +213,11 @@ fn scalar(f: &Field, v: &Value, units: &DisplaySystem) -> String {
             let parts: Vec<String> = fields.iter().filter_map(|f| o.get(f.key).filter(|x| !x.is_null()).map(|x| scalar(f, x, units))).collect();
             (!parts.is_empty()).then(|| parts.join(" "))
         }),
+        // `Gravity: 3 rows, Wind: 2 rows`.
+        Kind::RefMap { item, .. } => v.as_object().map_or_else(
+            || crate::context::value_text(v),
+            |o| o.iter().map(|(k, x)| format!("{k}: {}", scalar(item, x, units))).collect::<Vec<_>>().join(", "),
+        ),
         Kind::List { item, .. } => match v.as_array() {
             Some(a) => a.iter().map(|x| scalar(item, x, units)).collect::<Vec<_>>().join("; "),
             None => crate::context::value_text(v),

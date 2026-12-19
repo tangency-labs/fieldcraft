@@ -1821,6 +1821,47 @@ mod tests {
         assert_eq!(app.session.view.current.as_deref(), Some("Front"), "{:?}", app.status);
     }
 
+    /// #1167: a nonlinear static step whose loads have their own load paths opens in its form
+    /// with them, the form checks each load's path (a malformed one is named by its load), and
+    /// running it unchanged keeps them. Before, the form had no `load_paths` field: it could not
+    /// show, create or check them.
+    #[test]
+    fn a_nonlinear_step_with_load_paths_is_edited_and_kept() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        let paths = json!({"Push": [[0.0, 0.0], [0.5, 1.0], [1.0, 0.25]]});
+        app.run(
+            "model.step.create",
+            json!({"name": "Cycle", "procedure": {"type": "nonlinear_static", "load_paths": paths}, "boundary_conditions": ["Clamp"], "loads": ["Push"]}),
+        )
+        .unwrap();
+        let before = definition_of(&app, Def::Step, "Cycle");
+        assert_eq!(before.as_ref().map(|d| d["procedure"]["load_paths"].clone()), Some(paths.clone()), "{before:?}");
+        apply(&mut app, Target::Def(Def::Step, "Cycle".into()), Action::Edit);
+        let d = app.dialog.as_ref().unwrap();
+        let params: Value = serde_json::from_str(&d.text).unwrap();
+        assert_eq!(params["procedure"]["load_paths"], paths, "{params}");
+        let form = fieldcraft_engine::find_command(d.command).and_then(|s| s.form).unwrap();
+        assert!(fieldcraft_engine::schema::problems(form, &params).is_empty(), "{params}");
+        let mut bad = params.clone();
+        bad["procedure"]["load_paths"]["Push"] = json!([[0.0, 1.0, 2.0]]);
+        let problems = fieldcraft_engine::schema::problems(form, &bad);
+        assert!(problems.iter().any(|p| p.path == "procedure/load_paths/Push"), "{problems:?}");
+        // One entry per load, at most MAX_LOAD_PATHS of them.
+        let mut many = params.clone();
+        let paths: serde_json::Map<String, Value> =
+            (0..=fieldcraft_model::MAX_LOAD_PATHS).map(|i| (format!("L{i}"), json!([[0.0, 0.0], [1.0, 1.0]]))).collect();
+        many["procedure"]["load_paths"] = Value::Object(paths);
+        let problems = fieldcraft_engine::schema::problems(form, &many);
+        assert!(
+            problems.iter().any(|p| p.path == "procedure/load_paths"
+                && p.kind == fieldcraft_engine::schema::ProblemKind::TooManyEntries { max: fieldcraft_model::MAX_LOAD_PATHS }),
+            "{problems:?}"
+        );
+        app.run_dialog().unwrap();
+        assert_eq!(definition_of(&app, Def::Step, "Cycle"), before);
+    }
+
     fn definition_of(app: &ModelApp, kind: Def, name: &str) -> Option<Value> {
         crate::browser::definition(&app.session.model, kind, name)
     }
