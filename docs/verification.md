@@ -255,10 +255,8 @@ falling at their end. Recorded on Linux aarch64 (NVIDIA GB10, 20 cores, shared):
 All three are **not wall-resolving**. On the 12-cell grid the damping takes away the eddy
 viscosity that held τ₀ = 0.5013 stable at a wall the grid cannot resolve; the run now says so
 (the first cells' y⁺ in the instability's message, and a warning past y⁺ 5 when a run ends).
-A wall-resolving study in a minimal flow unit (πδ × 2δ × 0.3πδ at 90 cells per δ, 4.3 M cells,
-about 6 × 10¹⁰ cell updates per δ/u_τ) would take a day or more on the CPU and is not run.
 
-What it does not establish yet:
+What the coarse grids do not establish:
 - **No converged reference.** The bulk speed approaches MKM's monotonically as the first cell
   moves into the viscous sublayer, but no grid is within its tolerance of it: without wall
   damping the eddy viscosity is too large in the first cells off the wall, so the friction is too
@@ -270,6 +268,29 @@ What it does not establish yet:
 - **One realisation per grid.** The means carry the sampling scatter of a single 15 δ/u_τ
   average (about 1 % at 12 cells per δ, from the two platforms above); no confidence interval is
   stated.
+
+#### A wall-resolving minimal unit (#938)
+
+**Resolving the first cell did not sustain turbulence in this run.** The RMS transverse speed
+fell from 0.586 to 0.0031 m/s. Between 10 and 25 nominal friction times U_b rose from 20.99 to
+28.09 m/s. At every one of the 450 sample times it was within 0.233 % of the **unsteady laminar**
+solution with the same initial plane mean. The bulk and centre speeds and the measured wall
+stress all failed the [statistical gate](#statistical-acceptance-of-study-windows).
+
+- [Inputs, profiles and block statistics](https://github.com/tangency-labs/fieldcraft/issues/938#issuecomment-7865541014):
+  `785104db`, Quadro T2000, Vulkan, f32. Smagorinsky 0.1, regularised collision, Van Driest 26,
+  no wall model. Periodic πδ × 2δ × 0.3πδ box rounded to 283 × 180 × 85 cells, first centre at
+  nominal y⁺ = 1. The [minimal unit](https://doi.org/10.1017/S0022112091002033) restricts the
+  span to 170 nominal wall units. Both the box and the resolution differ from the coarse runs.
+- Same perturbed start as `crates/lbm/tests/turbulence.rs`, on the smaller box. δ = 1 m,
+  u_τ = 1 m/s nominal, Δt = 1/14130 s, one sample every 471 steps. Mean stress from the last
+  two steps at each sample: 0.527 Pa, giving u_τ = 0.726 m/s and Re_τ = 130.6. Peak sampled
+  Mach 0.438. These are not values for a developed turbulent channel.
+- Laminar comparison in nominal units: with η = y/δ − 1, solve ∂_t u = 1 + ∂²_η u / 180
+  with zero wall velocities. Subtract the steady parabola 90(1 − η²), expand the remainder of
+  the initial profile 1.15 × 15.7(1 − η⁸) in cos(λ_k η), λ_k = (k + ½)π, and multiply each mode
+  by exp(−λ_k² t / 180). Averaging at the same cell centres and times gives U_b = 24.705 m/s,
+  against 24.655 m/s measured.
 
 ### Spalart–Allmaras: wall-resolved channel against its 1-D solution and Moser, Kim & Mansour
 

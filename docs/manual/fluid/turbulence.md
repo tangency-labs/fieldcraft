@@ -465,6 +465,11 @@ chaotic, so the means move with the platform (9.90 and 12.95 on macOS aarch64). 
 and 14.00 at 24, and the 12-cell grid went unstable at 2.2 δ/u_τ: at Re_τ 180 none of these grids
 resolves the wall (Δy⁺ = 180 / N), and damping is meant for a first cell at y⁺ ≈ 1–2.
 
+In a [smaller periodic box at 90 cells per δ](../../verification.md#a-wall-resolving-minimal-unit-938)
+the first centre was at nominal y⁺ = 1, but the transverse motion decayed and the bulk speed
+followed the laminar start-up. Check that the flow stays turbulent before comparing its mean
+with a turbulent reference.
+
 **Wall model.** The wall-modelled channel against Lee & Moser (2015) and Dean (1978) is recorded in
 docs/verification.md and summarised in [Large-eddy simulation](les.md).
 
@@ -478,7 +483,7 @@ docs/verification.md and summarised in [Large-eddy simulation](les.md).
   and on a coarse grid removing the eddy viscosity at the wall can make the run unstable.
 - One wall point per cell (the nearest). The wall-distance spreading does not cross periodic
   faces, so near one a distance may come out longer than across it.
-- No grid of the Re_τ 180 study reaches the reference: the bulk speed is 9.8 % low at 32 cells
+- No grid of the undamped Re_τ 180 study reaches the reference: the bulk speed is 9.8 % low at 32 cells
   per δ, and that grid had not settled. Each grid is one realisation; no confidence interval is
   stated.
 - A turbulent case stopping on its running mean has not been run; the stop rule is shown on
