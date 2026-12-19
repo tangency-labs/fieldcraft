@@ -1837,3 +1837,27 @@ fn each_curve_edge_keeps_its_own_arc_between_two_corners() {
     }
     assert_eq!(between_corners, 1, "{:?}", m.curve_edges);
 }
+
+/// Closing 199 T-junctions that would pass the element cap is refused from inside the weld's
+/// repair, naming the cap.
+#[test]
+fn closing_t_junctions_stops_at_the_element_cap() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1, 1, 0);
+    s.patch([1.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, 1.0, 0.0], 1, 200, 1);
+    assert_eq!(s.triangles.len(), 402);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[],
+        imprint_distance: 0.0,
+    };
+    match shell_mesh(&input, &ShellOptions { size: 1.0, max_elements: 500, ..Default::default() }) {
+        Err(Error::Limit(m)) => assert!(m.contains("T-junctions") && m.contains("500"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    // With room for them the junctions close and the faces mesh.
+    assert!(shell_mesh(&input, &ShellOptions { size: 0.2, ..Default::default() }).is_ok());
+}

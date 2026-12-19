@@ -44,7 +44,7 @@ pub fn remainder(f: (&[P], &[[u32; 3]]), g: (&[P], &[[u32; 3]]), weld_distance: 
     let base = u32::try_from(f.0.len()).map_err(|_| Error::Limit("too many points in a face".into()))?;
     let positions: Vec<P> = f.0.iter().chain(g.0).copied().collect();
     let triangles: Vec<[u32; 3]> = f.1.iter().copied().chain(g.1.iter().map(|t| t.map(|v| v + base))).collect();
-    let welded = weld(&positions, &triangles, 0.0, weld_distance)?;
+    let welded = weld(&positions, &triangles, 0.0, weld_distance, max_elements)?;
     let mut points = welded.points;
     let mut tris = welded.triangles;
     let first_g = f.1.len() as u32;

@@ -332,7 +332,7 @@ impl BoundarySurface {
         }
         check_input(positions, triangles)?;
 
-        let welded = weld::weld(positions, triangles, options.weld_tolerance, options.weld_distance)?;
+        let welded = weld::weld(positions, triangles, options.weld_tolerance, options.weld_distance, MAX_ELEMENTS)?;
         if welded.triangles.is_empty() {
             return Err(Error::Invalid("every triangle collapses when the vertices are welded".into()));
         }
