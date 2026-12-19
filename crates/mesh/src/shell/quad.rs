@@ -36,6 +36,10 @@ use crate::{Error, Result};
 
 type P = [f64; 3];
 
+/// The curve edges of a triangle mesh, keyed `(low, high)`: each with its curve where one is known
+/// ([`Work::curve_edge_map`]).
+pub(super) type CurveOf = BTreeMap<(u32, u32), Option<u32>>;
+
 /// The weights of the corners' and the edge midpoints' sums at an element's centre under its
 /// quadratic map: the six-node triangle's shape functions at (1/3, 1/3) give −1/9 and 4/9, the
 /// eight-node serendipity quadrilateral's at (0, 0) −1/4 and 1/2 (Zienkiewicz, Taylor and Zhu,
@@ -85,7 +89,7 @@ impl Work<'_> {
 
     /// The smallest corner scaled Jacobian of a quadrilateral, each corner about the face
     /// normal there, `n[i]` (negative when a corner turns over).
-    fn quad_quality(&self, q: [u32; 4], n: [P; 4]) -> f64 {
+    pub(super) fn quad_quality(&self, q: [u32; 4], n: [P; 4]) -> f64 {
         let c = q.map(|v| self.pt(v));
         (0..4)
             .map(|i| {
@@ -97,7 +101,7 @@ impl Work<'_> {
 
     /// Whether every corner of `q` turns left about the face normal there, `n[i]`, decided
     /// exactly.
-    fn quad_valid(&self, q: [u32; 4], n: [P; 4]) -> Result<bool> {
+    pub(super) fn quad_valid(&self, q: [u32; 4], n: [P; 4]) -> Result<bool> {
         let c = q.map(|v| self.pt(v));
         for i in 0..4 {
             let (prev, cur, next) = (c[(i + 3) % 4], c[i], c[(i + 1) % 4]);
@@ -110,7 +114,7 @@ impl Work<'_> {
 
     /// The normal of face `f` at each corner of `q` (on a curved face the normal turns across
     /// the element, so each corner is checked against its own).
-    fn quad_normal(&self, q: [u32; 4], f: u32) -> Option<[P; 4]> {
+    pub(super) fn quad_normal(&self, q: [u32; 4], f: u32) -> Option<[P; 4]> {
         let [a, b, c, d] = q.map(|v| self.face_normal_at(f, self.pt(v)));
         Some([a?, b?, c?, d?])
     }
@@ -269,6 +273,11 @@ impl Work<'_> {
             // v → u → c2, and the quadrilateral u, c2, v, c1 keeps both orientations.
             let Some(k) = (0..3).find(|&k| (x[k] == *a && x[(k + 1) % 3] == *b) || (x[k] == *b && x[(k + 1) % 3] == *a)) else { continue };
             let (u, v, c1) = (x[k], x[(k + 1) % 3], x[(k + 2) % 3]);
+            // A second triangle wound the same way along the edge (an input oriented against
+            // its neighbour) would be reversed by the quadrilateral: it stays a triangle pair.
+            if !(0..3).any(|k| y[k] == v && y[(k + 1) % 3] == u) {
+                continue;
+            }
             let Some(c2) = y.iter().copied().find(|&w| w != u && w != v) else { continue };
             let quad = [u, c2, v, c1];
             if (0..4).any(|k| self.flat_ear(quad[(k + 3) % 4], quad[k], quad[(k + 1) % 4], curve_of)) {
@@ -556,6 +565,8 @@ impl Work<'_> {
         self.report.o_grids = o_grids;
         // The triangles' vertices inside mapped faces are no element's.
         let points = used_points(self.points, &mut quads, &mut triangles)?;
+        // A cancel during the checks and measures above still stops the mesh.
+        fieldcraft_model::progress::check()?;
         Ok(ShellMesh { points, triangles, tri_face, quads, quad_face, curves: self.curves, curve_edges, report: self.report })
     }
 

@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use fieldcraft_geometry::SurfaceMesh;
 use fieldcraft_mesh::shell::blocks;
 use fieldcraft_mesh::shell::{
-    DEFAULT_CORNER_ANGLE, DEFAULT_MAX_ELEMENTS, DEFAULT_PASSES, MAX_PASSES, ShellInput, ShellKind, ShellOptions, ShellQuality, Spread, shell_mesh,
-    shell_quality,
+    DEFAULT_CORNER_ANGLE, DEFAULT_MAX_ELEMENTS, DEFAULT_PASSES, MAX_PASSES, QuadMethod, ShellInput, ShellKind, ShellOptions, ShellQuality, Spread,
+    shell_mesh, shell_quality,
 };
 use fieldcraft_model::{ElementKind, Entity, GeometryRef};
 use serde_json::{Value, json};
@@ -24,7 +24,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const SHELL: CommandSpec = CommandSpec {
     id: "mesh.shell",
     label: "Surface Mesh",
-    params: r#"{"size": 5.0 (default the global size, mesh.size.global, else 1/25 of the bodies' joint bounding-box diagonal), "kind"?: "tri3" (default) | "quad4" (all quadrilaterals: the triangles remeshed at twice the size, recombined in pairs and split once, so every element is a quadrilateral of about `size`; a face with four sides (four corners where its boundary turns by more than `corner_angle`) whose opposite sides take equal counts is a mapped grid instead, by transfinite interpolation on the same side nodes, and a planar face whose corners are all right angles in one frame (an L, T, C or U) a submapped one: cut by the lines through its corners into rectangles of equal counts across each line, holes with right-angled corners included; a planar face with four corners round one round hole an O-grid: four mapped blocks between its sides and the hole, cut from its corners towards the hole's centre; a planar face with four corners, a hole with four corners and a round hole is first split virtually between the holes, along a side of its outline, so one half is submapped and the other an O-grid; a planar face with four corners round one round hole is split along its sides two hole radii from the hole's centre, so the hole is an O-grid inside a square frame and the rest rectangles, and the hole's cylindrical wall in quarters on the frame's diagonals, so both rims are divided alike; the pieces keep the face's name, and `virtual_splits` counts the splits; a mesh with free edges warns of them in `warnings`, naming the B-rep edges in `free_curves`: an open outline, or a slot where faces were meant to meet), "body"?: "Body1" (default: every body of the design, meshed together), "tolerance"?: 0.25 (chordal tolerance of the tessellation the mesh follows, at most size/4; default the smaller of size/20 and 1e-3 of each body's diagonal, no finer than 1e-5 of it), "corner_angle"?: 30 (degrees: where a face boundary turns more, a node stays at the turn), "passes"?: 8 (1..=50), "max_elements"?: 1000000 (1..=20000000)} — meshes the faces of the bodies with tri3 or quad4 shell elements of about `size` for shell sections: surface bodies (a midsurface model: surface extrudes, revolves and patches) or the skin of a solid. The bodies are meshed together, so where two of them share an edge (a split face, or bodies stitched edge to edge within twice the tolerance) they share its nodes; where three or more faces meet at an edge (a T-junction) the mesh conforms too. Each element is tagged with its face, and each element edge on a face boundary with the body's B-rep edge, so sets on faces, edges and whole bodies carry sections, loads and boundary conditions. An edge of one body that lies on another body's face (a leg trimmed against a wall the wall is not split for) is imprinted on that face within twice the tolerance, so they meet in a T-junction too. Replaces the bodies' meshes. Replies the element and node counts, the passes, splits, collapses and flips made, the smallest and largest corner angles, the poor elements (an angle below 20°), `quads` and `triangles`, `mapped`, `submapped` and `o_grids` (the faces meshed as mapped, submapped and O-grid blocks), `quality` (the spread {min, mean, p1, p5, p50, p95, p99, max} of every element corner angle in degrees (`corner_angle`) and, over the quadrilaterals, of each one's smallest corner scaled Jacobian, its warp in degrees (the angle between the two triangles on a diagonal, the larger diagonal) and η (1 − its worst corner's distance from 90°, over 90°), null without quadrilaterals; the `interior_vertices` (every element edge at them inside one face), the `regular_vertices` among them (exactly four quadrilaterals around), `d4` their share, and `efficiency` τ: exp of the mean over the `edges` of l − 1 below the size and 1/l − 1 above it, l an edge's length over the size, so 1 when every edge is the size), the node moves that improved a quadrilateral's corner outside 30°–150° (`optimized`), the free and junction edges, the edges imprinted (`imprinted`, with the `scanned` searches that compared every triangle of a face's input triangle) and stitched (`stitched`), and `stopped`: which of the remeshing's capped sub-passes (`split`, `collapse`, `flip`, `delaunay`) still had work when their cap was reached in the last pass (the mesh is valid; mesh again with more passes for a finer finish), and whether the moves that improve the worst corners did (`quality`). A mesh with an element turned over against its face, or with no area, is refused"#,
+    params: r#"{"size": 5.0 (default the global size, mesh.size.global, else 1/25 of the bodies' joint bounding-box diagonal), "kind"?: "tri3" (default) | "quad4" (all quadrilaterals: the triangles remeshed at twice the size, recombined in pairs and split once, so every element is a quadrilateral of about `size`; a face with four sides (four corners where its boundary turns by more than `corner_angle`) whose opposite sides take equal counts is a mapped grid instead, by transfinite interpolation on the same side nodes, and a planar face whose corners are all right angles in one frame (an L, T, C or U) a submapped one: cut by the lines through its corners into rectangles of equal counts across each line, holes with right-angled corners included; a planar face with four corners round one round hole an O-grid: four mapped blocks between its sides and the hole, cut from its corners towards the hole's centre; a planar face with four corners, a hole with four corners and a round hole is first split virtually between the holes, along a side of its outline, so one half is submapped and the other an O-grid; a planar face with four corners round one round hole is split along its sides two hole radii from the hole's centre, so the hole is an O-grid inside a square frame and the rest rectangles, and the hole's cylindrical wall in quarters on the frame's diagonals, so both rims are divided alike; the pieces keep the face's name, and `virtual_splits` counts the splits; a mesh with free edges warns of them in `warnings`, naming the B-rep edges in `free_curves`: an open outline, or a slot where faces were meant to meet), "method"?: "fast" (default: as `kind` says) | "field" (quad4 only, field-aligned: Instant Meshes' orientation and position fields over the whole shell, every face boundary an isoline, whose lattice points each face is triangulated on exactly and paired into quadrilaterals, so element rows follow the edges and continue across fillets and blends; quad-dominant, so it needs "allow_triangles": true), "allow_triangles"?: false (default: all quadrilaterals; true makes a quad-dominant mesh: the fast method remeshes at the size and recombines by the same matching without the final split, its mapped, submapped and O-grid faces drawn on the side nodes themselves, so the triangles that pair into no quadrilateral with every corner at least 20° from flat or folded stay tri3; the field method keeps the triangles that pair into no quadrilateral with every corner within 30°–150°, and needs it for now), "body"?: "Body1" (default: every body of the design, meshed together), "tolerance"?: 0.25 (chordal tolerance of the tessellation the mesh follows, at most size/4; default the smaller of size/20 and 1e-3 of each body's diagonal, no finer than 1e-5 of it), "corner_angle"?: 30 (degrees: where a face boundary turns more, a node stays at the turn), "passes"?: 8 (1..=50), "max_elements"?: 1000000 (1..=20000000)} — meshes the faces of the bodies with tri3 or quad4 shell elements of about `size` for shell sections: surface bodies (a midsurface model: surface extrudes, revolves and patches) or the skin of a solid. The bodies are meshed together, so where two of them share an edge (a split face, or bodies stitched edge to edge within twice the tolerance) they share its nodes; where three or more faces meet at an edge (a T-junction) the mesh conforms too. Each element is tagged with its face, and each element edge on a face boundary with the body's B-rep edge, so sets on faces, edges and whole bodies carry sections, loads and boundary conditions. An edge of one body that lies on another body's face (a leg trimmed against a wall the wall is not split for) is imprinted on that face within twice the tolerance, so they meet in a T-junction too. Replaces the bodies' meshes. Replies the element and node counts, the passes, splits, collapses and flips made, the smallest and largest corner angles, the poor elements (an angle below 20°), `quads` and `triangles`, `mapped`, `submapped` and `o_grids` (the faces meshed as mapped, submapped and O-grid blocks), `quality` (the spread {min, mean, p1, p5, p50, p95, p99, max} of every element corner angle in degrees (`corner_angle`) and, over the quadrilaterals, of each one's smallest corner scaled Jacobian, its warp in degrees (the angle between the two triangles on a diagonal, the larger diagonal) and η (1 − its worst corner's distance from 90°, over 90°), null without quadrilaterals; the `interior_vertices` (every element edge at them inside one face), the `regular_vertices` among them (exactly four quadrilaterals around), `d4` their share, and `efficiency` τ: exp of the mean over the `edges` of l − 1 below the size and 1/l − 1 above it, l an edge's length over the size, so 1 when every edge is the size), the node moves that improved a quadrilateral's corner outside 30°–150° (`optimized`), the free and junction edges, the edges imprinted (`imprinted`, with the `scanned` searches that compared every triangle of a face's input triangle) and stitched (`stitched`), and `stopped`: which of the remeshing's capped sub-passes (`split`, `collapse`, `flip`, `delaunay`) still had work when their cap was reached in the last pass (the mesh is valid; mesh again with more passes for a finer finish), and whether the moves that improve the worst corners did (`quality`). With "method": "field" the reply has `field`: the `lattice_points` and the `steiner_points` refinement added where the lattice left gaps, the `faces` meshed from the lattice and the `fallback_faces` whose triangles of the size were paired into quadrilaterals instead (a face that cannot be flattened, such as a whole tube between two rims, or whose lattice mesh would go past `max_elements`), the `singular_triangles` of the orientation field, and the fields' `sweeps` and `stopped` levels, and the `undivided_curves` (every curve is first divided into the whole number of equal segments nearest the size, so the lattice's rows meet its nodes; this counts those the triangles around them kept from it). A mesh with an element turned over against its face, or with no area, is refused"#,
     form: Some(super::forms::SHELL),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -47,6 +47,36 @@ const MAX_TOLERANCE_OF_SIZE: f64 = 0.25; // a fraction of the element size
 
 fn shell(s: &mut Session, p: &Value) -> Result<Value> {
     let p = &super::sizes::sized(s, p);
+    // The method and kind are checked before the design is asked for, so an option that does
+    // not apply is refused whatever the session holds.
+    let kind = match p.get("kind") {
+        None => ShellKind::Tri3,
+        Some(v) => match v.as_str() {
+            Some("tri3") => ShellKind::Tri3,
+            Some("quad4") => ShellKind::Quad4,
+            _ => return Err(EngineError::param("kind", ProblemKind::NotAChoice)),
+        },
+    };
+    let method = match p.get("method") {
+        None => QuadMethod::Fast,
+        Some(v) => match v.as_str() {
+            Some("fast") => QuadMethod::Fast,
+            Some("field") => QuadMethod::Field,
+            Some("aligned") => {
+                return Err(EngineError::Mesh(fieldcraft_mesh::Error::Unsupported(
+                    "not supported yet: the aligned method (Delquad, option C of #1353); use \"fast\" or \"field\"".into(),
+                )));
+            }
+            _ => return Err(EngineError::param("method", ProblemKind::NotAChoice)),
+        },
+    };
+    let allow_triangles = match p.get("allow_triangles") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| EngineError::param("allow_triangles", ProblemKind::NotABool))?,
+    };
+    // Quadrilaterals with triangles allowed are the mesher's quad-dominant kind, by either method.
+    let kind = if kind == ShellKind::Quad4 && allow_triangles { ShellKind::QuadDominant } else { kind };
+    ShellOptions { kind, method, ..ShellOptions::default() }.check_method()?;
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let names = super::replace::body_or_all(s, p)?;
     if names.is_empty() || names.len() > super::hex::MAX_BODIES {
@@ -70,14 +100,8 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         max_elements: optional_count(p, "max_elements", DEFAULT_MAX_ELEMENTS as u64, 1..=MAX_SHELL_ELEMENTS)?,
         growth: s.model.size_growth(),
         held: Vec::new(),
-        kind: match p.get("kind") {
-            None => ShellKind::Tri3,
-            Some(v) => match v.as_str() {
-                Some("tri3") => ShellKind::Tri3,
-                Some("quad4") => ShellKind::Quad4,
-                _ => return Err(EngineError::param("kind", ProblemKind::NotAChoice)),
-            },
-        },
+        kind,
+        method,
     };
     // Each body tessellated to the tolerance given, or to a twentieth of the size (no coarser
     // than the volume meshers' default).
@@ -120,10 +144,11 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         };
         largest = largest.max(tol);
         // A planar face with a right-angled hole and a round one is split between them, for
-        // quadrilaterals only: a submapped half and an O-grid half; the halves keep its name.
-        let (shape, original, splits) = match options.kind {
-            ShellKind::Quad4 | ShellKind::QuadDominant => split_for_blocks(shape, tol, options.corner_angle, size)?,
-            ShellKind::Tri3 => (shape.clone(), shape.faces().iter().map(|f| f.name.clone()).collect(), 0),
+        // the fast method's quadrilaterals only: a submapped half and an O-grid half; the halves
+        // keep its name. The field method's rows run through the whole face.
+        let (shape, original, splits) = match (options.kind, options.method) {
+            (ShellKind::Quad4 | ShellKind::QuadDominant, QuadMethod::Fast) => split_for_blocks(shape, tol, options.corner_angle, size)?,
+            _ => (shape.clone(), shape.faces().iter().map(|f| f.name.clone()).collect(), 0),
         };
         virtual_splits += splits;
         let mut input = super::hex::shape_input(&shape, Some(tol)).map_err(|e| EngineError::context(format!("body `{name}`"), e))?;
@@ -168,13 +193,14 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
 
     // Replace the bodies' meshes (replace.rs); other bodies and the definitions stay.
     let cleared = super::replace::clear(&mut s.model, names.iter().map(String::as_str));
-    // One of the two lists is empty: the elements, their kind and their faces.
-    let (kind, elements, element_face): (ElementKind, Vec<Vec<u32>>, &[u32]) = if mesh.quads.is_empty() {
-        (ElementKind::Tri3, mesh.triangles.iter().map(|t| t.to_vec()).collect(), &mesh.tri_face)
-    } else {
-        (ElementKind::Quad4, mesh.quads.iter().map(|q| q.to_vec()).collect(), &mesh.quad_face)
-    };
-    let (first_node, first_element) = super::fresh_labels(&s.model, mesh.points.len(), elements.len())?;
+    // The elements with their kinds and faces: the quadrilaterals first, then the triangles (the
+    // order of the mesh's curve edges).
+    let elements =
+        mesh.quads.iter().map(|q| (ElementKind::Quad4, q.as_slice())).chain(mesh.triangles.iter().map(|t| (ElementKind::Tri3, t.as_slice())));
+    let element_count = mesh.quads.len() + mesh.triangles.len();
+    let element_face: Vec<u32> = mesh.quad_face.iter().chain(&mesh.tri_face).copied().collect();
+    let kind = if mesh.quads.is_empty() { ElementKind::Tri3 } else { ElementKind::Quad4 };
+    let (first_node, first_element) = super::fresh_labels(&s.model, mesh.points.len(), element_count)?;
     for (i, xyz) in mesh.points.iter().enumerate() {
         s.model.set_node(first_node + i as u32, *xyz)?;
     }
@@ -185,9 +211,9 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut face_tags: BTreeMap<u32, u32> = BTreeMap::new();
     let mut per_body: BTreeMap<&str, usize> = BTreeMap::new();
-    for (i, (corners, &g)) in elements.iter().zip(element_face).enumerate() {
+    for (i, ((element_kind, corners), &g)) in elements.zip(&element_face).enumerate() {
         let label = first_element + i as u32;
-        s.model.set_element(label, kind, corners.iter().map(|v| first_node + v).collect())?;
+        s.model.set_element(label, element_kind, corners.iter().map(|v| first_node + v).collect())?;
         let Some((body, face)) = face_name(g) else { continue };
         *per_body.entry(body).or_default() += 1;
         let tag = match face_tags.get(&g) {
@@ -278,11 +304,11 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         warnings.push(format!("the mesh has {} free element edges, all on the surface's open rims: {}", mesh.report.free_edges, listed(&free)));
     }
     let r = &mesh.report;
-    let reply = json!({
+    let mut reply = json!({
         "kind": kind.name(),
         "size": size,
         "nodes": mesh.points.len(),
-        "elements": elements.len(),
+        "elements": element_count,
         "first_node": first_node,
         "first_element": first_element,
         "bodies": names.iter().map(|n| json!({"body": n, "elements": per_body.get(n.as_str()).copied().unwrap_or(0)})).collect::<Vec<_>>(),
@@ -312,6 +338,18 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         "free_curves": free,
         "warnings": warnings,
     });
+    if let Some(l) = &r.lattice {
+        reply["field"] = json!({
+            "lattice_points": l.lattice_points,
+            "steiner_points": l.steiner_points,
+            "faces": l.faces,
+            "fallback_faces": l.fallback_faces,
+            "singular_triangles": l.singular_triangles,
+            "undivided_curves": r.undivided_curves,
+            "sweeps": l.sweeps,
+            "stopped": l.stopped,
+        });
+    }
     Ok(cleared.report(s, reply))
 }
 
@@ -978,5 +1016,60 @@ mod tests {
         s.execute("mesh.shell", &json!({"size": 20, "kind": "quad4"})).unwrap();
         let nodes = |m: &fieldcraft_model::Model| m.nodes().values().copied().collect::<Vec<_>>();
         assert_eq!(nodes(&first), nodes(&s.model));
+    }
+
+    /// Option D of #1353: a 200 × 100 patch meshed field-aligned, quad-dominant.
+    #[test]
+    fn the_field_method_makes_a_quad_dominant_mesh_and_says_what_it_did() {
+        let (_dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XY"}},
+            {"command": "sketch.rectangle.two_point", "params": {"p0": [0, 0], "p1": [200, 100]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "surface.patch", "params": {}},
+        ]));
+        let params = json!({"size": 25, "kind": "quad4", "method": "field", "allow_triangles": true});
+        let r = s.execute("mesh.shell", &params).unwrap();
+        assert_eq!(r["kind"], "quad4");
+        let (quads, triangles) = (r["quads"].as_u64().unwrap(), r["triangles"].as_u64().unwrap());
+        assert_eq!(quads + triangles, r["elements"].as_u64().unwrap(), "{r}");
+        assert!(quads > 0 && quads > 2 * triangles, "{r}");
+        assert_eq!((r["field"]["faces"].as_u64(), r["field"]["fallback_faces"].as_u64()), (Some(1), Some(0)), "{r}");
+        assert!(r["field"]["lattice_points"].as_u64().unwrap() > 0, "{r}");
+        // The model holds each element with its own kind.
+        let count = |k: fieldcraft_model::ElementKind| s.model.elements().values().filter(|e| e.kind == k).count() as u64;
+        assert_eq!((count(fieldcraft_model::ElementKind::Quad4), count(fieldcraft_model::ElementKind::Tri3)), (quads, triangles));
+        // The same design gives the same mesh.
+        let first = s.model.clone();
+        s.execute("mesh.shell", &params).unwrap();
+        let elements = |m: &fieldcraft_model::Model| m.elements().values().map(|e| e.nodes.clone()).collect::<Vec<_>>();
+        assert_eq!(elements(&first), elements(&s.model));
+        // Where it does not apply, it is refused.
+        for bad in [
+            json!({"size": 25, "method": "field", "allow_triangles": true}),
+            json!({"size": 25, "kind": "quad4", "method": "field"}),
+            json!({"size": 25, "kind": "quad4", "method": "aligned", "allow_triangles": true}),
+            json!({"size": 25, "kind": "quad4", "method": "best"}),
+            json!({"size": 25, "kind": "quad4", "allow_triangles": "yes"}),
+        ] {
+            assert!(s.execute("mesh.shell", &bad).is_err(), "{bad}");
+        }
+        // The options are refused before any geometry is asked for. The handler itself, as
+        // `execute` already refuses a session without a design.
+        let all_quad = json!({"size": 25, "kind": "quad4", "method": "field"});
+        let e = super::shell(&mut Session::default(), &all_quad).unwrap_err().to_string();
+        assert!(e.contains("allow triangles"), "{e}");
+    }
+    /// Option B of #1353: the cup's two bodies recombined at the size without the split,
+    /// conforming at the junction.
+    #[test]
+    fn the_fast_method_makes_a_quad_dominant_mesh_where_triangles_are_allowed() {
+        let (_dir, mut s) = cup();
+        let r = s.execute("mesh.shell", &json!({"size": 20, "kind": "quad4", "allow_triangles": true})).unwrap();
+        let (quads, triangles) = (r["quads"].as_u64().unwrap(), r["triangles"].as_u64().unwrap());
+        assert!(quads > triangles && quads + triangles == r["elements"].as_u64().unwrap(), "{r}");
+        assert!(r["field"].is_null() && r["junction_edges"].as_u64().unwrap() > 0, "{r}");
+        // All quadrilaterals by default.
+        let all = s.execute("mesh.shell", &json!({"size": 20, "kind": "quad4"})).unwrap();
+        assert_eq!(all["triangles"], 0, "{all}");
     }
 }
