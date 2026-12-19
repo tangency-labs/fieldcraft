@@ -4,10 +4,6 @@
     "linux-x86_64": {
       "stages": {},
       "values": {}
-    },
-    "macos-aarch64": {
-      "stages": {},
-      "values": {}
     }
   },
   "stages": {
@@ -66,15 +62,15 @@
     },
     "hex.elements": {
       "band": 0,
-      "value": 516
+      "value": 3678
     },
     "hex.hex20_min_sj": {
-      "band": 5.093761694388525e-11,
-      "value": 0.049937616943885245
+      "band": 5.093761694387269e-11,
+      "value": 0.049937616943872686
     },
     "hex.hex8_min_sj": {
-      "band": 5.866299317048889e-11,
-      "value": 0.05766299317048888
+      "band": 5.866299317048956e-11,
+      "value": 0.057662993170489556
     },
     "quality.max_dihedral_deg": {
       "band": 1.7628936655168998e-7,

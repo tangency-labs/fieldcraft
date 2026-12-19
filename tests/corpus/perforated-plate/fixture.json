@@ -14,7 +14,7 @@
     "boundary": "ok",
     "build": "ok",
     "cdt": "ok",
-    "hex": "no: not supported yet",
+    "hex": "ok: extrude",
     "octree": "ok",
     "quality": "ok",
     "surface": "ok"
@@ -63,6 +63,18 @@
     "cdt.tets": {
       "band": 0,
       "value": 8150
+    },
+    "hex.elements": {
+      "band": 0,
+      "value": 2341
+    },
+    "hex.hex20_min_sj": {
+      "band": 4.0501168685755353e-10,
+      "value": 0.4040116868575535
+    },
+    "hex.hex8_min_sj": {
+      "band": 3.7880249628841417e-10,
+      "value": 0.37780249628841417
     },
     "octree.hexes": {
       "band": 0,

@@ -337,7 +337,7 @@ impl Work<'_> {
                 return Ok(());
             }
             let picked: Vec<(u32, u32, std::ops::Range<usize>)> = groups.into_iter().filter(|(a, b, _)| wanted.contains(&(*a, *b))).collect();
-            self.split_apart(&edges, picked.into_iter())?;
+            self.split_apart(&edges, picked.into_iter(), None)?;
         }
         Ok(())
     }

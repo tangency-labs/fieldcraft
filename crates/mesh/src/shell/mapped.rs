@@ -733,7 +733,7 @@ impl Work<'_> {
             let edges = edge_list(&self.tris);
             let picked: Vec<(u32, u32, std::ops::Range<usize>)> =
                 edge_groups(&edges).into_iter().filter(|(a, b, _)| wanted.contains(&(*a, *b))).collect();
-            self.split_apart(&edges, picked.into_iter())?;
+            self.split_apart(&edges, picked.into_iter(), None)?;
             sided = self.four_sided(cos_corner, Some(mapped));
             rects = self.rectilinear_faces(cos_corner, Some(submapped), mapped);
             rings = self.ringed_faces(cos_corner, &ringed);
