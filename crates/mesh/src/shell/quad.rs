@@ -403,7 +403,10 @@ impl Work<'_> {
         // The split: one midpoint per edge, one centre per element.
         let mut quads: Vec<[u32; 4]> = Vec::with_capacity(count);
         let mut quad_face: Vec<u32> = Vec::with_capacity(count);
+        // Curve edges by quadrilateral, and by triangle: numbered triangles first once both are
+        // known ([`ShellMesh::curve_edges`]).
         let mut curve_edges: Vec<(u32, u8, u32)> = Vec::new();
+        let mut tri_curve_edges: Vec<(u32, u8, u32)> = Vec::new();
         let (mut triangles, mut tri_face): (Vec<[u32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
         for e in &elements {
             let n = e.corners.len();
@@ -425,8 +428,14 @@ impl Work<'_> {
                         }
                     }
                     [a, b, c] => {
+                        let t = index(triangles.len())?;
                         triangles.push([a, b, c]);
                         tri_face.push(e.face);
+                        for k in 0..3 {
+                            if let Some(c) = edge_curve(k) {
+                                tri_curve_edges.push((t, k as u8 + 1, c));
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -478,6 +487,12 @@ impl Work<'_> {
                 }
             }
         }
+        // The elements are numbered triangles first, then quadrilaterals.
+        let after = index(triangles.len())?;
+        for e in &mut curve_edges {
+            e.0 = e.0.checked_add(after).ok_or_else(|| Error::Limit("too many shell elements to number".into()))?;
+        }
+        curve_edges.extend(tri_curve_edges);
         curve_edges.sort_unstable();
         // The triangles' nodes stay where the remesh put them, so no triangle turns over.
         let mut still = vec![false; self.points.len()];
@@ -556,7 +571,18 @@ impl Work<'_> {
         self.report.o_grids = o_grids;
         // The triangles' vertices inside mapped faces are no element's.
         let points = used_points(self.points, &mut quads, &mut triangles)?;
-        Ok(ShellMesh { points, triangles, tri_face, quads, quad_face, curves: self.curves, curve_edges, report: self.report })
+        Ok(ShellMesh {
+            points,
+            triangles,
+            tri_face,
+            quads,
+            quad_face,
+            curves: self.curves,
+            curve_edges,
+            tri_mids: Vec::new(),
+            quad_mids: Vec::new(),
+            report: self.report,
+        })
     }
 
     /// Constrained Laplacian smoothing of the split mesh, `sweeps` times, in node order.

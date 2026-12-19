@@ -56,6 +56,12 @@
 //! a round hole, an O-grid's cuts, a right-angled face's lattice): `mesh.shell` splits the B-rep's
 //! faces with the first two, a swept section lays them into its arrangement as curves.
 //!
+//! **Second order** ([`ShellOptions::order`] 2, [`order`]): the finished mesh gets a node on the
+//! middle of every element edge, shared by the elements along it: on its chord, or with
+//! [`ShellOptions::project_midside`] on the curve or face the edge lies on, where one that would
+//! fold an element (its Jacobian not proven positive) goes back on its chord, and the report
+//! counts it.
+//!
 //! **Measures.** [`shell_quality`] gives the element counts, the spreads of corner angle, scaled
 //! Jacobian, warp and η, the share of regular interior vertices (d4) and the size efficiency τ of
 //! a finished mesh ([`measure`]).
@@ -74,6 +80,7 @@ pub mod field;
 mod imprint;
 mod mapped;
 mod measure;
+mod order;
 pub mod overlap;
 mod quad;
 #[cfg(test)]
@@ -81,6 +88,7 @@ mod tests;
 
 pub use imprint::Imprinted;
 pub use measure::{PERCENTILES, ShellQuality, Spread, shell_quality};
+pub use order::ExactCurve;
 
 use crate::predicates::Sign;
 use crate::size::SizeField;
@@ -157,6 +165,25 @@ pub struct ShellOptions {
     /// curve (a swept section's boundary, divided as its neighbours need). An edge between two
     /// consecutive nodes that is not one of the surface's curve edges is refused.
     pub held: Vec<HeldCurve>,
+    /// 1: first-order elements (tri3, quad4); 2: second order, a node on the middle of every edge
+    /// (tri6, quad8: [`order`]). Not with held curves yet.
+    pub order: u8,
+    /// Second order: put the mid-side nodes on the surface and the exact curves, each element
+    /// checked and straightened where a node would fold it ([`order`]); else they stay on their
+    /// chords (straight-sided elements, no extra work). Off by default.
+    pub project_midside: bool,
+    /// The exact curves of the surface's B-rep edges, where known: a second-order mesh puts the
+    /// mid-side nodes of its edges on curves onto them (the input's polylines only come within
+    /// the tessellation's tolerance of them).
+    pub curves: Vec<ExactCurve>,
+    /// Per entry of [`ShellOptions::curves`], the input faces its B-rep edge bounds, ascending: a
+    /// mid-side node goes only onto an exact curve whose faces are exactly its own curve's, so
+    /// an edge with no exact curve (an ellipse) never takes a nearby edge's line or arc. Missing
+    /// or empty: any exact curve within the reach.
+    pub curve_faces: Vec<Vec<u32>>,
+    /// How far the input's curve polylines may lie from [`ShellOptions::curves`]: a mid-side node
+    /// goes onto the nearest exact curve within this (0: none does).
+    pub curve_reach: f64,
 }
 
 /// A curve [`shell_mesh`] keeps as given ([`ShellOptions::held`]).
@@ -208,6 +235,11 @@ impl Default for ShellOptions {
             growth: fieldcraft_model::sizes::DEFAULT_GROWTH,
             kind: ShellKind::Tri3,
             held: Vec::new(),
+            order: 1,
+            project_midside: false,
+            curves: Vec::new(),
+            curve_faces: Vec::new(),
+            curve_reach: 0.0,
         }
     }
 }
@@ -278,6 +310,12 @@ pub struct ShellReport {
     /// Quadrilateral meshes: the faces planned as O-grids, bands or butterflies and left to the
     /// free method, each with why ([`mapped`]).
     pub left_out: Vec<(u32, String)>,
+    /// Second-order meshes: the mid-side nodes put back on their chords because on the surface
+    /// they would fold an element ([`order`]).
+    pub straightened: usize,
+    /// Second-order meshes: the elements those nodes would have folded, numbered triangles first,
+    /// then quadrilaterals.
+    pub straightened_elements: Vec<u32>,
 }
 
 /// Which sub-pass caps [`shell_mesh`] reached, each in the
@@ -307,7 +345,8 @@ impl Stopped {
     }
 }
 
-/// A shell mesh of triangles (tri3) or quadrilaterals (quad4): one list is empty.
+/// A shell mesh of triangles (tri3) or quadrilaterals (quad4): one list is empty, except in a
+/// quad-dominant mesh. A second-order mesh also gives each element's mid-side nodes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShellMesh {
     pub points: Vec<P>,
@@ -319,8 +358,14 @@ pub struct ShellMesh {
     pub quad_face: Vec<u32>,
     pub curves: Vec<Curve>,
     /// The element edges on curves: (element, edge number from 1 (edge k joins corners k and
-    /// k + 1), curve).
+    /// k + 1), curve), the elements numbered triangles first, then quadrilaterals.
     pub curve_edges: Vec<(u32, u8, u32)>,
+    /// Second-order meshes: each triangle's mid-side nodes, of its edges 1–2, 2–3 and 3–1 (the
+    /// model's tri6 order after the corners); else empty.
+    pub tri_mids: Vec<[u32; 3]>,
+    /// Second-order meshes: each quadrilateral's mid-side nodes, of its edges 1–2, 2–3, 3–4 and
+    /// 4–1 (the model's quad8 order after the corners); else empty.
+    pub quad_mids: Vec<[u32; 4]>,
     pub report: ShellReport,
 }
 
@@ -553,6 +598,15 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     if options.passes > MAX_PASSES {
         return Err(Error::Invalid(format!("at most {MAX_PASSES} passes, got {}", options.passes)));
     }
+    if !(1..=2).contains(&options.order) {
+        return Err(Error::Invalid(format!("the element order is 1 or 2, got {}", options.order)));
+    }
+    if !(options.curve_reach >= 0.0 && options.curve_reach.is_finite()) {
+        return Err(Error::Invalid("the reach of the exact curves must be a length of at least 0".into()));
+    }
+    if options.order == 2 && !options.held.is_empty() {
+        return Err(Error::Unsupported("second-order shell meshes with held curves".into()));
+    }
     if input.triangles.is_empty() {
         return Err(Error::Invalid("the surface has no triangles".into()));
     }
@@ -674,10 +728,31 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     w.flip(true);
     w.smooth();
     w.flip(true);
-    match options.kind {
+    let mesh = match options.kind {
         ShellKind::Tri3 => w.finish(),
         ShellKind::Quad4 | ShellKind::QuadDominant => w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps, options.corner_angle),
+    }?;
+    if options.order == 2 {
+        order::second_order(mesh, &target, (&options.curves, &options.curve_faces), options.curve_reach, options.project_midside)
+    } else {
+        Ok(mesh)
     }
+}
+
+/// The closest point to `p` on `curve`'s polyline (`p` itself when it has no segment).
+fn closest_on_curve(curve: &Curve, p: P) -> P {
+    let pts = &curve.points;
+    let segs = if curve.closed { pts.len() } else { pts.len().saturating_sub(1) };
+    let mut best = (f64::INFINITY, p);
+    for i in 0..segs {
+        let (Some(&a), Some(&b)) = (pts.get(i), pts.get((i + 1) % pts.len())) else { continue };
+        let q = closest_on_segment(p, a, b);
+        let d = dist(p, q);
+        if d < best.0 {
+            best = (d, q);
+        }
+    }
+    best.1
 }
 
 /// The held curves on `points` after welding: every node must be one of the points exactly, and
@@ -955,19 +1030,7 @@ impl Work<'_> {
 
     /// The closest point to `p` on curve `c`.
     fn on_curve(&self, c: u32, p: P) -> P {
-        let Some(curve) = self.curves.get(c as usize) else { return p };
-        let pts = &curve.points;
-        let segs = if curve.closed { pts.len() } else { pts.len().saturating_sub(1) };
-        let mut best = (f64::INFINITY, p);
-        for i in 0..segs {
-            let (Some(&a), Some(&b)) = (pts.get(i), pts.get((i + 1) % pts.len())) else { continue };
-            let q = closest_on_segment(p, a, b);
-            let d = dist(p, q);
-            if d < best.0 {
-                best = (d, q);
-            }
-        }
-        best.1
+        self.curves.get(c as usize).map_or(p, |curve| closest_on_curve(curve, p))
     }
 
     /// `p` put back on the geometry of a vertex placed `place`.
@@ -1657,6 +1720,8 @@ impl Work<'_> {
             quad_face: Vec::new(),
             curves: self.curves,
             curve_edges,
+            tri_mids: Vec::new(),
+            quad_mids: Vec::new(),
             report: self.report,
         })
     }

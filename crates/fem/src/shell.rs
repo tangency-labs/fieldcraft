@@ -220,7 +220,10 @@ impl Shell {
             ElementKind::Tri3 => 3,
             ElementKind::Quad4 => 4,
             ElementKind::Tri6 | ElementKind::Quad8 => {
-                return Err(Error::NotSupported(format!("{} shells (the solver has quad4 and tri3 shells so far)", kind.name())));
+                return Err(Error::NotSupported(format!(
+                    "{} shells (the solver has quad4 and tri3 shells so far; curved quadratic shells are #888)",
+                    kind.name()
+                )));
             }
             _ => return Err(Error::Invalid(format!("{} is not a shell element", kind.name()))),
         };
@@ -611,7 +614,12 @@ mod tests {
         assert!(Shell::new(ElementKind::Quad4, &flat, section).is_err(), "not convex");
         let line = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
         assert!(Shell::new(ElementKind::Tri3, &line, section).is_err());
-        assert!(Shell::new(ElementKind::Quad8, &flat, section).is_err());
+        // Second-order shells, which mesh.shell makes (#1354), are refused as not supported yet,
+        // naming the issue that adds them.
+        for kind in [ElementKind::Tri6, ElementKind::Quad8] {
+            let e = Shell::new(kind, &flat, section).unwrap_err();
+            assert!(matches!(e, Error::NotSupported(_)) && e.to_string().contains("#888"), "{e}");
+        }
         assert!(ShellSection::new(1.0, 0.0, &Elastic::EngineeringConstants { young: [1.0; 3], poisson: [0.0; 3], shear: [1.0; 3] }).is_err());
     }
 

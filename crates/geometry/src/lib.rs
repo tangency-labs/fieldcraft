@@ -179,6 +179,17 @@ pub struct Measure {
     pub faces: usize,
 }
 
+/// The exact curve of a B-rep edge, when it is a line or a circular arc ([`Shape::edge_geometry`]).
+/// Directions are unit vectors; lengths are millimetres and angles radians.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EdgeGeometry {
+    /// A straight edge from its start to its end.
+    Line { start: [f64; 3], end: [f64; 3] },
+    /// A circle or an arc of one: its centre, the axis the edge turns counter-clockwise about from
+    /// its start, its radius, its start and the angle it spans (a full turn for a closed edge).
+    Arc { center: [f64; 3], axis: [f64; 3], radius: f64, start: [f64; 3], span: f64 },
+}
+
 /// A triangulated boundary surface: the input to volume meshing.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SurfaceMesh {
@@ -299,6 +310,42 @@ impl Shape {
                             FaceSurface::Torus { center: xyz(center), axis: xyz(axis.vec()), major, minor }
                         }
                     })
+                })
+                .collect())
+        })
+        .map_err(Error::from)
+    }
+
+    /// The exact curve of each B-rep edge, by edge index, where the kernel gives it as a line or
+    /// a circular arc ([`EdgeGeometry`]); `None` for other curves (ellipses, splines, intersection
+    /// curves), and none at all for a mesh body. Meshers put nodes on a curve with it where the
+    /// tessellation's polylines only come within the chordal tolerance.
+    pub fn edge_geometry(&self) -> Result<Vec<Option<EdgeGeometry>>> {
+        if self.body.is_mesh() {
+            return Ok(Vec::new());
+        }
+        guard("edge geometry", || {
+            Ok((0..self.body.edge_count())
+                .map(|e| {
+                    let curve = self.body.edge_curve(e)?;
+                    let [t0, t1] = curve.interval();
+                    let start = curve.point(t0).map(|v| [v.x, v.y, v.z])?;
+                    let finite = |p: &[f64; 3]| p.iter().all(|c| c.is_finite());
+                    let out = match curve.kind() {
+                        solidcraft_kernel::EdgeCurveKind::Line => EdgeGeometry::Line { start, end: curve.point(t1).map(|v| [v.x, v.y, v.z])? },
+                        solidcraft_kernel::EdgeCurveKind::Circle { center, axis, radius, span } => {
+                            let axis = axis.vec();
+                            EdgeGeometry::Arc { center: [center.x, center.y, center.z], axis: [axis.x, axis.y, axis.z], radius, start, span }
+                        }
+                        _ => return None,
+                    };
+                    let ok = match out {
+                        EdgeGeometry::Line { start, end } => finite(&start) && finite(&end),
+                        EdgeGeometry::Arc { center, axis, radius, start, span } => {
+                            finite(&center) && finite(&axis) && finite(&start) && radius > 0.0 && radius.is_finite() && span > 0.0 && span.is_finite()
+                        }
+                    };
+                    ok.then_some(out)
                 })
                 .collect())
         })
@@ -545,6 +592,32 @@ mod tests {
         let c = body.face_centre(&body.faces()[side].name).unwrap();
         assert!((c[0]).abs() < 1e-9 && (c[1] - 15.0).abs() < 1e-6 && (c[2] - 5.0).abs() < 1e-6, "{c:?}");
         assert!(body.face_centre("nope").is_err());
+    }
+
+    /// The plate (40 × 30 × 10 with a 10 mm through hole) has 15 edges: 12 box edges and the
+    /// hole's seam, straight, and the hole's two rims, full circles of radius 5 about the hole's
+    /// axis.
+    #[test]
+    fn the_plate_s_edges_are_lines_and_circles() {
+        let d = open_design(&sample::plate_design(&sample::Plate::default()).unwrap()).unwrap();
+        let edges = d.bodies[0].edge_geometry().unwrap();
+        assert_eq!(edges.len(), 15, "{edges:?}");
+        let arcs: Vec<([f64; 3], [f64; 3], f64, [f64; 3], f64)> = edges
+            .iter()
+            .flatten()
+            .filter_map(|e| match *e {
+                EdgeGeometry::Arc { center, axis, radius, start, span } => Some((center, axis, radius, start, span)),
+                EdgeGeometry::Line { .. } => None,
+            })
+            .collect();
+        let lines = edges.iter().flatten().filter(|e| matches!(e, EdgeGeometry::Line { .. })).count();
+        assert_eq!((arcs.len(), lines), (2, 13), "{edges:?}");
+        for (center, axis, radius, start, span) in arcs {
+            let d = [0, 1, 2].map(|k| start[k] - center[k]);
+            assert!((radius - 5.0).abs() < 1e-9 && (span - std::f64::consts::TAU).abs() < 1e-9, "{radius} {span}");
+            assert!(((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - 5.0).abs() < 1e-9, "{center:?} {start:?}");
+            assert!((d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]).abs() < 1e-9 && axis[2].abs() > 1.0 - 1e-12, "{axis:?}");
+        }
     }
 
     #[test]

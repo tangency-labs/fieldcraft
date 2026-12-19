@@ -1481,3 +1481,145 @@ fn a_poor_corner_is_brought_to_the_best_place() {
     let (p, r) = g.improved(4, 0.5);
     assert_eq!((p, r.optimized), (g.points, 0));
 }
+
+/// Second order (#1354): a cylinder's tri6 and quad8 meshes have the first-order mesh's corners
+/// and one mid-side node per edge, shared by the elements along it, every one on the cylinder,
+/// the rims' included (the first-order rim nodes lie on the facets' polylines).
+#[test]
+fn second_order_mid_side_nodes_lie_on_the_cylinder() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 2.0, 24, 0);
+    let analytic = [Some(AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 })];
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &analytic,
+        imprint_distance: 1e-6,
+    };
+    for kind in [ShellKind::Tri3, ShellKind::Quad4] {
+        let first = shell_mesh(&input, &ShellOptions { size: 0.3, kind, ..ShellOptions::default() }).unwrap();
+        let m = shell_mesh(&input, &ShellOptions { size: 0.3, kind, order: 2, project_midside: true, ..ShellOptions::default() }).unwrap();
+        assert_eq!((&m.triangles, &m.quads), (&first.triangles, &first.quads), "{kind:?}");
+        assert_eq!(m.points[..first.points.len()], first.points[..], "{kind:?}");
+        assert_eq!((m.tri_mids.len(), m.quad_mids.len()), (m.triangles.len(), m.quads.len()), "{kind:?}");
+        assert!(first.tri_mids.is_empty() && first.quad_mids.is_empty());
+        let mut edges: std::collections::BTreeMap<(u32, u32), u32> = std::collections::BTreeMap::new();
+        let tris = m.triangles.iter().zip(&m.tri_mids).map(|(c, x)| (c.to_vec(), x.to_vec()));
+        let quads = m.quads.iter().zip(&m.quad_mids).map(|(c, x)| (c.to_vec(), x.to_vec()));
+        for (c, mids) in tris.chain(quads) {
+            for k in 0..c.len() {
+                let (a, b) = (c[k], c[(k + 1) % c.len()]);
+                assert_eq!(*edges.entry((a.min(b), a.max(b))).or_insert(mids[k]), mids[k], "{kind:?}: edge {a}–{b}");
+            }
+        }
+        assert_eq!(m.points.len(), first.points.len() + edges.len(), "{kind:?}");
+        for &id in edges.values() {
+            let p = m.points[id as usize];
+            assert!((p[0].hypot(p[1]) - 1.0).abs() < 1e-9, "{kind:?}: a mid-side node at r {}", p[0].hypot(p[1]));
+            assert!(p[2] > -1e-12 && p[2] < 2.0 + 1e-12, "{kind:?}: {p:?}");
+        }
+        // Gently curved (a curvature angle per element): nothing to straighten.
+        assert_eq!(m.report.straightened, 0, "{kind:?}: {:?}", m.report.straightened_elements);
+        // Not asked to project: the same nodes, each mid-side node on its chord.
+        let straight = shell_mesh(&input, &ShellOptions { size: 0.3, kind, order: 2, ..ShellOptions::default() }).unwrap();
+        assert_eq!((&straight.tri_mids, &straight.quad_mids), (&m.tri_mids, &m.quad_mids), "{kind:?}");
+        for (&(a, b), &id) in &edges {
+            assert_eq!(straight.points[id as usize], mid(straight.points[a as usize], straight.points[b as usize]), "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn the_element_order_is_one_or_two_and_not_with_held_curves() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 2, 2, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    for order in [0, 3] {
+        assert!(matches!(shell_mesh(&input, &ShellOptions { size: 0.25, order, ..ShellOptions::default() }), Err(Error::Invalid(_))), "{order}");
+    }
+    let held = vec![HeldCurve { nodes: vec![[0.0; 3], [0.5, 0.0, 0.0]], mids: Vec::new(), geometry: vec![[0.0; 3], [0.5, 0.0, 0.0]] }];
+    assert!(matches!(shell_mesh(&input, &ShellOptions { size: 0.25, order: 2, held, ..ShellOptions::default() }), Err(Error::Unsupported(_))));
+    // A flat patch: every mid-side node on its chord, none counted as straightened.
+    let m = shell_mesh(&input, &ShellOptions { size: 0.25, order: 2, ..ShellOptions::default() }).unwrap();
+    assert!(m.points.iter().all(|p| p[2] == 0.0) && m.report.straightened == 0);
+    for (t, x) in m.triangles.iter().zip(&m.tri_mids) {
+        for k in 0..3 {
+            let (a, b) = (m.points[t[k] as usize], m.points[t[(k + 1) % 3] as usize]);
+            assert!(dist(m.points[x[k] as usize], mid(a, b)) < 1e-12);
+        }
+    }
+}
+
+/// A curve's mid-side nodes go onto the exact curve the caller gives (#1354), where no face along
+/// it has a closed-form surface (a hole's rim in a flat plate): without it they stay on the
+/// tessellation's polyline, whose chords lie inside the circle.
+#[test]
+fn second_order_rim_nodes_follow_the_exact_circle() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 2.0, 24, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    let sagitta = 1.0 - (std::f64::consts::PI / 24.0).cos();
+    let circle =
+        |z: f64| ExactCurve::Arc { center: [0.0, 0.0, z], axis: [0.0, 0.0, 1.0], radius: 1.0, start: [1.0, 0.0, z], span: std::f64::consts::TAU };
+    let rim_radii = |options: &ShellOptions| -> Vec<f64> {
+        let m = shell_mesh(&input, options).unwrap();
+        m.tri_mids.iter().flatten().map(|&v| m.points[v as usize]).filter(|p| p[2] == 0.0 || p[2] == 2.0).map(|p| p[0].hypot(p[1])).collect()
+    };
+    let plain = rim_radii(&ShellOptions { size: 0.3, order: 2, project_midside: true, ..ShellOptions::default() });
+    assert!(plain.len() >= 20 && plain.iter().any(|r| *r < 1.0 - 1e-6), "{plain:?}");
+    let options = ShellOptions {
+        size: 0.3,
+        order: 2,
+        project_midside: true,
+        curves: vec![circle(0.0), circle(2.0)],
+        curve_reach: 2.0 * sagitta,
+        ..ShellOptions::default()
+    };
+    let exact = rim_radii(&options);
+    assert_eq!(exact.len(), plain.len());
+    assert!(exact.iter().all(|r| (r - 1.0).abs() < 1e-12), "{exact:?}");
+    // An exact curve of other faces is not the rim's: its nodes stay on the polyline, as an
+    // ellipse's would beside another edge's line or arc. Of the rim's own face, it is taken.
+    let other = ShellOptions { curve_faces: vec![vec![7], vec![7]], ..options.clone() };
+    assert_eq!(rim_radii(&other), plain);
+    // Faces must be the rim's exactly: a curve of the rim's face and another is another edge.
+    let more = ShellOptions { curve_faces: vec![vec![0, 7], vec![0, 7]], ..options.clone() };
+    assert_eq!(rim_radii(&more), plain);
+    let own = ShellOptions { curve_faces: vec![vec![0], vec![0]], ..options.clone() };
+    assert!(rim_radii(&own).iter().all(|r| (r - 1.0).abs() < 1e-12));
+    // Quad-dominant: the triangles' curve edges are kept with the quadrilaterals', numbered
+    // triangles first, so every rim node of either goes onto the circle.
+    let mixed = shell_mesh(&input, &ShellOptions { kind: ShellKind::QuadDominant, ..options.clone() }).unwrap();
+    let elements: Vec<Vec<u32>> = mixed.triangles.iter().map(|t| t.to_vec()).chain(mixed.quads.iter().map(|q| q.to_vec())).collect();
+    for &(e, k, c) in &mixed.curve_edges {
+        let el = &elements[e as usize];
+        let (a, b) = (el[usize::from(k) - 1], el[usize::from(k) % el.len()]);
+        // On the curve's polyline: a remeshed node lies on its segments, between its points.
+        let on = |v: u32| {
+            let p = mixed.points[v as usize];
+            dist(closest_on_curve(&mixed.curves[c as usize], p), p) < 1e-9
+        };
+        assert!(on(a) && on(b), "element {e} edge {k} is not on curve {c}");
+    }
+    let rim = mixed.tri_mids.iter().flatten().chain(mixed.quad_mids.iter().flatten()).map(|&v| mixed.points[v as usize]);
+    let radii: Vec<f64> = rim.filter(|p| p[2] == 0.0 || p[2] == 2.0).map(|p| p[0].hypot(p[1])).collect();
+    assert!(!radii.is_empty() && radii.iter().all(|r| (r - 1.0).abs() < 1e-12), "{radii:?}");
+    // A negative reach is refused.
+    assert!(shell_mesh(&input, &ShellOptions { curve_reach: -1.0, ..options }).is_err());
+}

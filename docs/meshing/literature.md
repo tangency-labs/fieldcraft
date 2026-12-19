@@ -1406,6 +1406,25 @@ faces and bodies share an edge.
   [10.1145/1356682.1356683](https://doi.org/10.1145/1356682.1356683); F. Knöppel, K. Crane,
   U. Pinkall, P. Schröder, *Globally optimal direction fields*, ACM TOG 32(4), 2013, DOI
   [10.1145/2461912.2462005](https://doi.org/10.1145/2461912.2462005).
+- **Second-order shells** (`shell::order`, `"order": 2`, #1354): a node on the middle of every
+  edge of the finished tri3 or quad4 mesh (tri6, quad8), one per edge whatever the elements along
+  it, on its chord unless asked to project (`"project_midside": true`, opt-in for its cost).
+  Projected, inside a face the chord's midpoint goes onto the face (A3's trimmed projection);
+  on a curve onto its polyline, then onto the B-rep edge's exact line or circular arc where the
+  kernel gives one (`ExactCurve`, from `Shape::edge_geometry`: the closest point of a circle is
+  the point's direction from the centre in its plane), so a hole's rim in a flat plate is
+  followed; else onto the exact surfaces of the faces along it by alternating
+  projections, which converge near the intersection of two smooth surfaces that cross: A. S. Lewis,
+  J. Malick, *Alternating projections on manifolds*, Math. Oper. Res. 33(1):216–234, 2008, DOI
+  [10.1287/moor.1070.0291](https://doi.org/10.1287/moor.1070.0291). Validity: the Jacobian
+  against the element's normal is a polynomial (degree 2 on a tri6, bicubic on a quad8), and all
+  its Bernstein coefficients positive proves it positive over the whole element (the
+  convex-hull property): A. Johnen, J.-F. Remacle, C. Geuzaine, *Geometrical validity of
+  curvilinear finite elements*, J. Comput. Phys. 233:359–372, 2013; P. L. George,
+  H. Borouchaki, *Construction of tetrahedral meshes of degree two*, Int. J. Numer. Methods Eng.
+  90(9):1156–1182, 2012, DOI [10.1002/nme.3364](https://doi.org/10.1002/nme.3364). Implemented
+  from the papers only. A node whose element fails the test goes back on its chord, the one
+  furthest from it first, and the reply counts it (`straighten`: false refuses instead).
 
 ## Part C: Datasets and benchmarks
 
