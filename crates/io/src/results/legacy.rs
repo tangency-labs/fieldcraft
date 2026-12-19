@@ -451,7 +451,7 @@ fn check_fluid(f: &FluidResult) -> std::result::Result<(), String> {
     if !(g.spacing.is_finite() && g.spacing > 0.0) || g.origin.iter().any(|x| !x.is_finite()) {
         return Err("its grid has no finite origin and positive spacing".into());
     }
-    let cells = g.cells.iter().try_fold(1usize, |n, c| n.checked_mul(*c).filter(|_| *c > 0)).filter(|n| *n <= MAX_CELLS);
+    let cells = super::cell_count(g.cells);
     let Some(n) = cells else { return Err(format!("its grid of {:?} cells is not 1 to {MAX_CELLS} cells", g.cells)) };
     lengths(n, &[("the solid cells", f.solid.len(), false)])?;
     for frame in &f.frames {

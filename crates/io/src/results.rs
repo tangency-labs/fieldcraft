@@ -24,8 +24,19 @@ pub const MAX_BYTES: u64 = MAX_FILE_BYTES;
 /// Most steps a results part holds.
 pub const MAX_STEPS: usize = 10_000;
 
-/// Most cells of a stored fluid grid.
-pub const MAX_CELLS: usize = u32::MAX as usize;
+/// Most cells of a stored fluid grid: a bound of the format, the same on every target, so it is a
+/// `u64` (as a `usize` it would be no bound on a 32-bit target). [`cell_count`] checks it.
+pub const MAX_CELLS: u64 = u32::MAX as u64;
+
+/// The cells of a grid of `cells` along each axis: 1 to [`MAX_CELLS`], counted in `u64`, and as
+/// many as this target can hold; `None` otherwise.
+pub(crate) fn cell_count(cells: [usize; 3]) -> Option<usize> {
+    cells
+        .iter()
+        .try_fold(1u64, |n, &c| u64::try_from(c).ok().filter(|&c| c > 0).and_then(|c| n.checked_mul(c)))
+        .filter(|&n| n <= MAX_CELLS)
+        .and_then(|n| usize::try_from(n).ok())
+}
 
 /// A step's result as a solver reported it.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,4 +122,18 @@ pub fn definition_hash(model: &Model, step: &str, geometry: &Geometry) -> Option
         h.0.update(source.sha256().as_bytes());
     }
     Some(h.0.finalize().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_CELLS, cell_count};
+
+    /// A grid counts 1 to `MAX_CELLS` cells; an empty axis or one cell past the bound is refused.
+    #[test]
+    fn a_grid_counts_up_to_the_formats_cells() {
+        assert_eq!(cell_count([2, 3, 4]), Some(24));
+        assert_eq!(cell_count([0, 3, 4]), None);
+        let past = usize::try_from(MAX_CELLS / 2 + 1).ok();
+        assert_eq!(past.and_then(|n| cell_count([n, 2, 1])), None);
+    }
 }

@@ -328,11 +328,7 @@ fn cell_count(grid: &Grid) -> Result<usize> {
     if !(grid.spacing.is_finite() && grid.spacing > 0.0) || grid.origin.iter().any(|x| !x.is_finite()) {
         return Err(Error::Invalid("the grid has no finite origin and positive spacing".into()));
     }
-    grid.cells
-        .iter()
-        .try_fold(1usize, |n, &c| n.checked_mul(c).filter(|_| c > 0))
-        .filter(|n| *n <= MAX_CELLS)
-        .ok_or_else(|| Error::Invalid(format!("the grid of {:?} cells is not 1 to {MAX_CELLS} cells", grid.cells)))
+    crate::results::cell_count(grid.cells).ok_or_else(|| Error::Invalid(format!("the grid of {:?} cells is not 1 to {MAX_CELLS} cells", grid.cells)))
 }
 
 /// A fluid result is checked for what reading it relies on: its port, grid and stats, and arrays of the lengths of
