@@ -94,7 +94,8 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, t: &Tokens) {
 
 /// The shown results' legend alone, in `clear` of `rect`: inside another app's view, which lays
 /// FieldCraft's scene, drawn from its own camera, under it ([`crate::docked`]), so no marker or
-/// probe of FieldCraft's own camera goes with it.
+/// probe of FieldCraft's own camera goes with it. The 3D layer is the desktop's ([`crate::docked`]).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn legend_only(app: &mut ModelApp, ui: &egui::Ui, rect: Rect, clear: Rect, t: &Tokens) {
     let Some(plot) = app.plot() else { return };
     let painter = ui.painter_at(rect);
