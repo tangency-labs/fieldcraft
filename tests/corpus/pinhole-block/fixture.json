@@ -4,10 +4,6 @@
     "linux-x86_64": {
       "stages": {},
       "values": {}
-    },
-    "macos-aarch64": {
-      "stages": {},
-      "values": {}
     }
   },
   "stages": {
@@ -66,7 +62,7 @@
     },
     "hex.elements": {
       "band": 0,
-      "value": 44534
+      "value": 48258
     },
     "hex.hex20_min_sj": {
       "band": 4.317957661822773e-10,
