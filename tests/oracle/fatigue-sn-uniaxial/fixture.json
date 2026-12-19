@@ -1,0 +1,53 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "life_gerber_r0": {
+      "band": 0.0025608421633238608,
+      "value": 2560842.1633238336
+    },
+    "life_goodman_r0": {
+      "band": 0.000274968333542347,
+      "value": 274968.3335423436
+    },
+    "life_r_minus1": {
+      "band": 0.0048828125,
+      "value": 4882812.49999995
+    },
+    "life_soderberg_r05": {
+      "band": 0.0048828125,
+      "value": 4882812.499999902
+    },
+    "life_swt_r0": {
+      "band": 0.000152587890625,
+      "value": 152587.89062499852
+    },
+    "rainflow_miner_blocks": {
+      "band": 0.00008323206765102459,
+      "value": 83232.0676510237
+    },
+    "rainflow_miner_damage": {
+      "band": 1.201460000000013e-14,
+      "value": 0.000012014600000000129
+    },
+    "sf_gerber_r0": {
+      "band": 7.253383270900412e-10,
+      "value": 0.7253383270900399
+    },
+    "sf_goodman_r0": {
+      "band": 6.31578947368421e-10,
+      "value": 0.6315789473684204
+    },
+    "sf_r_minus1": {
+      "band": 7.500000000000001e-10,
+      "value": 0.7499999999999992
+    },
+    "sf_soderberg_r05": {
+      "band": 8.571428571428572e-10,
+      "value": 0.8571428571428563
+    },
+    "sf_swt_r0": {
+      "band": 5.303300858899106e-10,
+      "value": 0.5303300858899102
+    }
+  }
+}

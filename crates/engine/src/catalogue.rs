@@ -641,6 +641,13 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     ready("model.material.strength", "Material strength", Materials, "Materials", "Explicit yield and ultimate tensile strengths"),
     ready("model.material.plasticity", "Plasticity", Materials, "Materials", "Von Mises plasticity: bilinear, hardening table or Johnson–Cook"),
+    ready(
+        "model.material.fatigue",
+        "Fatigue Data",
+        Materials,
+        "Materials",
+        "Stress-life (S-N) data: a Basquin or tabulated curve and endurance limit, for fatigue post-processing",
+    ),
     variant(
         "model.material.hyperelastic",
         "Hyperelastic",
@@ -1004,7 +1011,14 @@ pub static CATALOGUE: &[Capability] = &[
         "Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A)",
     ),
     soon("results.safety_factor", "Safety Factor", Evaluate, "Assess", "M9", "Safety factor against an allowable"),
-    soon("results.fatigue", "Fatigue", Evaluate, "Assess", "M20", "Fatigue life from a stress history"),
+    ready_more(
+        "results.fatigue",
+        "Fatigue",
+        Evaluate,
+        "Assess",
+        "Stress-life fatigue of a linear static step: life, damage and safety factor under a cycled load or a rainflow-counted history",
+        &["model.fatigue.set", "model.fatigue.delete"],
+    ),
     soon("results.failure_criteria", "Failure Criteria", Evaluate, "Assess", "M18", "Failure indices of composite layups"),
     soon("results.buckling_factors", "Buckling Factors", Evaluate, "Assess", "M9", "Buckling load factors of a buckling step"),
     ready_more(

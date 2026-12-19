@@ -635,7 +635,8 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             if ui.selectable_label(plot.view.contour.is_none(), "None").clicked() {
                 run.push(("results.contour", json!({"field": "none"})));
             }
-            for f in Field::available(&plot.result) {
+            // The fields results.contour takes: the fatigue fields of an assessed step too.
+            for f in fieldcraft_engine::results::available_in(&app.session.model, &plot.result) {
                 if ui.selectable_label(plot.view.contour == Some(f), f.label()).clicked() {
                     run.push(("results.contour", json!({"field": f.id()})));
                 }

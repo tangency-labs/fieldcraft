@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-131 ready, 49 coming soon.
+133 ready, 48 coming soon.
 
 ## Geometry
 
@@ -90,6 +90,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Materials | Material — Elastic (isotropic, orthotropic) material with density; neo-Hookean hyperelasticity for nonlinear steps; Tait PVT behaviour; latent heat for a fluid that melts and freezes | ready | `model.material.create`, `model.material.edit`, `model.material.delete`, `model.material.pvt`, `model.material.specific_volume`, `model.material.phase_change` |
 | Materials | Material strength — Explicit yield and ultimate tensile strengths | ready | `model.material.strength` |
 | Materials | Plasticity — Von Mises plasticity: bilinear, hardening table or Johnson–Cook | ready | `model.material.plasticity` |
+| Materials | Fatigue Data — Stress-life (S-N) data: a Basquin or tabulated curve and endurance limit, for fatigue post-processing | ready | `model.material.fatigue` |
 | Materials | Hyperelastic — A rubber-like material for nonlinear steps: neo-Hookean, Mooney–Rivlin or Yeoh on the isotropic constants | ready | `model.material.create {"hyperelastic":{"type":"neo_hookean"}}` |
 | Materials | Damage — Johnson–Cook damage and element erosion | ready | `model.material.damage` |
 | Materials | Thermal — A material with conductivity, specific heat and expansion, for heat transfer and thermal stress | ready | `model.material.create {"thermal":{}}` |
@@ -197,7 +198,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Values | Max / Min — The largest and smallest values of a field, located | coming soon (M9) |  |
 | Assess | Linearize — Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A) | ready | `results.linearize` |
 | Assess | Safety Factor — Safety factor against an allowable | coming soon (M9) |  |
-| Assess | Fatigue — Fatigue life from a stress history | coming soon (M20) |  |
+| Assess | Fatigue — Stress-life fatigue of a linear static step: life, damage and safety factor under a cycled load or a rainflow-counted history | ready | `results.fatigue`, `model.fatigue.set`, `model.fatigue.delete` |
 | Assess | Failure Criteria — Failure indices of composite layups | coming soon (M18) |  |
 | Assess | Buckling Factors — Buckling load factors of a buckling step | coming soon (M9) |  |
 | Flow | Fluid Measurements — Saved-frame face averages, flow, heat rates and pressure drop, with CSV | ready | `results.fluid.measure` |

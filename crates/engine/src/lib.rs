@@ -18,6 +18,7 @@ pub mod catalogue;
 pub mod cmd;
 pub mod crash;
 pub mod external_view;
+pub mod fatigue;
 pub mod flow;
 pub mod fv;
 pub mod logfile;
