@@ -53,6 +53,9 @@ pub(crate) struct Triangulation {
     pub pts: Vec<[f64; 2]>,
     pub p2: Vec<Point2>,
     pub tris: Vec<[u32; 3]>,
+    /// Per point, which insertion after the boundary's it was (the k-th [`Cdt::insert_point`] or
+    /// refinement point that went in), `None` for a boundary point.
+    pub inserted: Vec<Option<u32>>,
 }
 
 pub(crate) struct Cdt {
@@ -66,14 +69,38 @@ pub(crate) struct Cdt {
     mark: Vec<u32>,
     epoch: u32,
     max_tris: usize,
+    /// The super-triangle's corners, counterclockwise.
+    outer: [u32; 3],
+    /// Triangles inside the region (counted once `build` has marked them), and the most allowed
+    /// ([`Cdt::limit_inside`]).
+    inside: usize,
+    max_inside: usize,
 }
+
+/// Boundary points, boundary edges, flips and triangles marked between looks at whether the
+/// command was cancelled.
+const POLL: usize = 1024;
 
 /// Steiner points keep this fraction of the local size from vertices (and, through the
 /// caller's guard, from the boundary).
 pub(crate) const CLEARANCE: f64 = 0.3;
+/// The circumradius, over the spacing, past which a triangle of a lattice is a gap: a whole cell's
+/// halves have √½, and the four points around a missing one lie on a circle of radius 1; between
+/// them, their geometric mean, 2^(−1/4).
+const GAP: f64 = 0.840_896_415_253_714_5;
 
 /// A constructed point snapped into the predicates' domain, or `None` when it is outside the
 /// model's coordinate range.
+/// Which point refinement put in a triangle it split ([`Cdt::fill_gaps`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill {
+    /// The gap's missing lattice point.
+    Lattice,
+    Circumcentre,
+    /// The centroid, where the circumcentre was refused.
+    Centroid,
+}
+
 fn steiner_point(c: [f64; 2]) -> Option<Point2> {
     let c = [snap_to_domain(c[0]), snap_to_domain(c[1])];
     if !(c[0].abs() <= fieldcraft_model::MAX_COORD && c[1].abs() <= fieldcraft_model::MAX_COORD) {
@@ -140,6 +167,9 @@ impl Cdt {
             mark: vec![0],
             epoch: 0,
             max_tris,
+            outer: [s, s + 1, s + 2],
+            inside: 0,
+            max_inside: usize::MAX,
         };
         for v in [s, s + 1, s + 2] {
             if let Some(x) = cdt.vt.get_mut(v as usize) {
@@ -161,20 +191,28 @@ impl Cdt {
         };
         let mut order: Vec<(u64, u32)> = region.pts.iter().enumerate().map(|(i, p)| (key(p), i as u32)).collect();
         order.sort_unstable();
-        for (_, v) in order {
+        for (i, (_, v)) in order.into_iter().enumerate() {
+            if i.is_multiple_of(POLL) {
+                fieldcraft_model::progress::check()?;
+            }
             if !cdt.insert(v, None)? {
                 return Err(err("a boundary point could not be inserted"));
             }
         }
         for l in &region.loops {
             for (i, &a) in l.iter().enumerate() {
+                if i.is_multiple_of(POLL) {
+                    fieldcraft_model::progress::check()?;
+                }
                 let b = l.get((i + 1) % l.len()).copied().ok_or_else(|| err("loop"))?;
                 cdt.recover(a, b)?;
             }
         }
         cdt.classify()?;
+        cdt.inside = cdt.tris.iter().filter(|t| t.alive && t.inside).count();
         #[cfg(test)]
         assert_eq!(cdt.verify(), Ok(()), "after build");
+        fieldcraft_model::progress::check()?;
         Ok(cdt)
     }
 
@@ -270,7 +308,22 @@ impl Cdt {
                 }
             }
             if bad.is_empty() && edges.len() == cavity.len() + 2 {
+                // Room for the two triangles more than the cavity gives back, checked before
+                // anything changes.
+                if self.free.len().saturating_add(self.max_tris.saturating_sub(self.tris.len())) < 2 {
+                    return Err(Error::Limit(format!("the triangulation exceeds {} triangles", self.max_tris)));
+                }
+                let mut inside = self.inside;
+                if steiner.is_some() {
+                    // A Steiner point goes in inside the region only, its cavity never crosses the
+                    // boundary, and it makes two triangles more than it removes.
+                    inside = inside.saturating_add(2);
+                    if inside > self.max_inside {
+                        return Err(Error::Limit(format!("the triangulation exceeds {} triangles inside its region", self.max_inside)));
+                    }
+                }
                 self.retriangulate(v, &cavity, &edges, tri0.inside)?;
+                self.inside = inside;
                 return Ok(true);
             }
             if bad.contains(&t0) || bad.is_empty() {
@@ -463,6 +516,9 @@ impl Cdt {
             let mut steps = 0usize;
             while let Some((u, w)) = queue.pop_front() {
                 steps += 1;
+                if steps.is_multiple_of(POLL) {
+                    fieldcraft_model::progress::check()?;
+                }
                 if steps > cap {
                     return Err(Error::Limit(format!("boundary edge recovery did not finish in {cap} flips")));
                 }
@@ -577,6 +633,9 @@ impl Cdt {
             let mut next = Vec::new();
             let mut k = 0;
             while let Some(&t) = current.get(k) {
+                if k.is_multiple_of(POLL) {
+                    fieldcraft_model::progress::check()?;
+                }
                 k += 1;
                 let tri = *self.t(t)?;
                 for i in 0..3 {
@@ -615,26 +674,87 @@ impl Cdt {
     }
 
     /// Try to insert Steiner point `p` (located from `hint`), at least `min_distance` from the
-    /// vertices of its cavity.
+    /// vertices of its cavity. A point outside the super-triangle (the circumcentre of a flat
+    /// triangle) is in no triangle: refused like any other outside the region.
     fn try_steiner(&mut self, p: Point2, hint: u32, min_distance: f64) -> Result<bool> {
+        let [a, b, c] = self.outer;
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            if orient2d(self.p(u)?, self.p(v)?, &p) != Sign::Positive {
+                return Ok(false);
+            }
+        }
         let v = self.pts.len() as u32;
         self.pts.push(p.coords());
         self.p2.push(p);
         self.vt.push(NONE);
         self.last = hint;
-        let ok = self.insert(v, Some(min_distance))?;
-        if !ok {
+        let out = self.insert(v, Some(min_distance));
+        if !matches!(out, Ok(true)) {
             self.pts.pop();
             self.p2.pop();
             self.vt.pop();
         }
-        Ok(ok)
+        out
+    }
+
+    /// Allow at most `max` triangles inside the region from here on: a Steiner point that would
+    /// make more is an [`Error::Limit`] and leaves the triangulation as it was. `build`'s cap
+    /// counts storage, the triangles outside the region included.
+    pub fn limit_inside(&mut self, max: usize) {
+        self.max_inside = max;
+    }
+
+    /// Insert the point `c` as a Steiner point: refused, leaving the triangulation as it was, when
+    /// it lies outside the region or the model's range, on a vertex, or within `min_distance` of
+    /// a vertex of its cavity. Whether it went in.
+    pub fn insert_point(&mut self, c: [f64; 2], min_distance: f64) -> Result<bool> {
+        let Some(p) = steiner_point(c) else { return Ok(false) };
+        let hint = self.last;
+        self.try_steiner(p, hint, min_distance)
     }
 
     /// Delaunay refinement of the inside triangles to `scale × size field`. A Steiner point `p`
     /// for local size `h` is skipped when `allows(p, h)` refuses it (the caller's clearance from
     /// the true boundary) or when it comes closer than [`CLEARANCE`]` × h` to a vertex.
     pub fn refine(&mut self, size: &dyn SizeField, scale: f64, allows: &dyn Fn(&Point2, f64) -> bool) -> Result<()> {
+        self.refine_past(size, scale, allows, 0.75, true, None).map(|_| ())
+    }
+
+    /// Fill the gaps of a lattice of spacing `size` whose points are in the triangulation: a
+    /// Steiner point goes only where a triangle's circumradius is over [`GAP`] of the spacing.
+    /// [`Cdt::refine`]'s limits are for triangles near equilateral (0.58 of the size): a lattice
+    /// cell's halves are at √½ already, and a point in the middle of a cell only a little longer
+    /// breaks a good quadrilateral into four triangles.
+    ///
+    /// The point a gap gets is its missing lattice point where there is one: `lattice` turns the
+    /// gap's circumcentre into the lattice point nearest it (Jakob et al. 2015, §3.3: the position
+    /// field rounded there), taken when it lies inside the gap triangle's circumcircle (so the
+    /// triangle is in its cavity) and clears the vertices around it as any Steiner point must. Only
+    /// where there is none does the circumcentre go in (Delaunay refinement, as above), then the
+    /// centroid. Each of the three is skipped when `allows(p, h)` refuses it, as in
+    /// [`Cdt::refine`]. Per point inserted, in order, which of the three it was.
+    pub fn fill_gaps(
+        &mut self,
+        size: &dyn SizeField,
+        allows: &dyn Fn(&Point2, f64) -> bool,
+        lattice: &dyn Fn([f64; 2]) -> Option<[f64; 2]>,
+    ) -> Result<Vec<Fill>> {
+        self.refine_past(size, 1.0, allows, GAP, false, Some(lattice))
+    }
+
+    /// Delaunay refinement where the circumradius is over `largest` of the local size, or with
+    /// `shape` over √2 of the shortest edge (an angle below 20.7°); a too-large triangle tries
+    /// `lattice`'s point first ([`Cdt::fill_gaps`]). Per point inserted, which point it was.
+    fn refine_past(
+        &mut self,
+        size: &dyn SizeField,
+        scale: f64,
+        allows: &dyn Fn(&Point2, f64) -> bool,
+        largest: f64,
+        shape: bool,
+        lattice: Option<&dyn Fn([f64; 2]) -> Option<[f64; 2]>>,
+    ) -> Result<Vec<Fill>> {
+        let mut kinds = Vec::new();
         for _ in 0..MAX_REFINE_PASSES {
             let mut inserted = 0usize;
             let n = self.tris.len();
@@ -655,17 +775,24 @@ impl Cdt {
                 if !r.is_finite() || !(d > 0.0) {
                     continue;
                 }
-                let too_big = r > 0.75 * h;
-                let poor = r > std::f64::consts::SQRT_2 * shortest;
+                let too_big = r > largest * h;
+                let poor = shape && r > std::f64::consts::SQRT_2 * shortest;
                 if !too_big && !poor {
                     continue;
                 }
-                let candidates = [Some([a[0] + ux, a[1] + uy]), too_big.then_some(centroid)];
-                for c in candidates.into_iter().flatten() {
+                let circumcentre = [a[0] + ux, a[1] + uy];
+                // The gap's own lattice point, inside the circumcircle (strictly: the triangle is
+                // then in its cavity).
+                let near = |q: &[f64; 2]| (q[0] - circumcentre[0]).powi(2) + (q[1] - circumcentre[1]).powi(2) < r * r;
+                let own = lattice.filter(|_| too_big).and_then(|f| f(circumcentre)).filter(near);
+                let candidates = [(own, Fill::Lattice), (Some(circumcentre), Fill::Circumcentre), (too_big.then_some(centroid), Fill::Centroid)];
+                for (c, kind) in candidates {
+                    let Some(c) = c else { continue };
                     if let Some(p) = steiner_point(c).filter(|p| allows(p, h))
                         && self.try_steiner(p, t, CLEARANCE * h)?
                     {
                         inserted += 1;
+                        kinds.push(kind);
                         break;
                     }
                 }
@@ -676,7 +803,7 @@ impl Cdt {
         }
         #[cfg(test)]
         assert_eq!(self.verify(), Ok(()), "after refinement");
-        Ok(())
+        Ok(kinds)
     }
 
     /// The inside triangles around vertex `v`.
@@ -787,6 +914,7 @@ impl Cdt {
         let mut map = vec![NONE; self.pts.len()];
         let mut pts = Vec::with_capacity(self.pts.len());
         let mut p2 = Vec::with_capacity(self.p2.len());
+        let mut inserted = Vec::with_capacity(self.pts.len());
         for (i, ((pt, exact), is_used)) in self.pts.into_iter().zip(self.p2).zip(used).enumerate() {
             if i < self.boundary || (i >= self.boundary + 3 && is_used) {
                 if let Some(slot) = map.get_mut(i) {
@@ -794,6 +922,8 @@ impl Cdt {
                 }
                 pts.push(pt);
                 p2.push(exact);
+                // The super-triangle's three corners come between the boundary and the rest.
+                inserted.push(i.checked_sub(self.boundary + 3).map(|k| k as u32));
             }
         }
         for t in &mut tris {
@@ -803,6 +933,6 @@ impl Cdt {
                 }
             }
         }
-        Triangulation { pts, p2, tris }
+        Triangulation { pts, p2, tris, inserted }
     }
 }
