@@ -358,8 +358,8 @@ mod tests {
             ("x.stl", cut_ascii),
             ("x.stl", two_vertices),
             ("x.stl", at_bound),
-            ("x.obj", cut_obj),
-            ("x.ply", bad_ply_face),
+            ("x.obj", cut_obj.clone()),
+            ("x.ply", bad_ply_face.clone()),
             ("x.obj", random.clone()),
             ("x.ply", random),
             ("x.obj", no_vertices),
@@ -371,6 +371,14 @@ mod tests {
             // More nodes in one list than SolidCraft reads placements: refused before it is parsed.
             ("x.gltf", wide_gltf(100_001)),
         ];
+        // A cut-off OBJ line and a PLY face naming a vertex the file lacks are refused because
+        // the reader left them out, not for another reason (#1087).
+        for (name, bytes, what) in
+            [("x.obj", &cut_obj, "vertex or face line(s) could not be read"), ("x.ply", &bad_ply_face, "face(s) could not be read")]
+        {
+            let e = read_surfaces(name, bytes, None).err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(e.contains(&format!("`{name}`: the reader left geometry out")) && e.contains(what), "{name}: {e}");
+        }
         let mut accepted = Vec::new();
         for (name, bytes) in cases {
             if let Ok(read) = read_surfaces(name, &bytes, None) {
@@ -477,6 +485,26 @@ mod tests {
         let root: Vec<String> = (leaves..leaves + groups).map(|i| i.to_string()).collect();
         nodes.push(format!(r#"{{"children":[{}]}}"#, root.join(",")));
         gltf(&[leaves + groups], &nodes)
+    }
+
+    /// A glTF whose material has a texture reads, its triangle whole, and says the texture was not
+    /// imported: the warning [`NOTHING_LEFT_OUT`] lets through by SolidCraft's wording, so a
+    /// rewording there fails here rather than refusing good files (#1087).
+    #[test]
+    fn a_textured_gltf_reads_and_says_its_texture_is_left_out() {
+        let plain = String::from_utf8(gltf(&[0], &[r#"{"mesh":0}"#.to_string()])).unwrap();
+        let textured = plain
+            .replacen(r#""indices":1}"#, r#""indices":1,"material":0}"#, 1)
+            .replacen(
+                r#""accessors":"#,
+                r#""materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],"textures":[{"source":0}],"images":[{"uri":"data:image/png;base64,AA=="}],"accessors":"#,
+                1,
+            );
+        assert_ne!(textured, plain);
+        let read = read_surfaces("t.gltf", textured.as_bytes(), None).unwrap();
+        assert_eq!(read.surfaces.len(), 1);
+        assert_eq!(read.surfaces[0].mesh.triangles.len(), 1);
+        assert!(read.warnings.iter().any(|w| w.starts_with("textures are not imported")), "{:?}", read.warnings);
     }
 
     /// The same glTF within SolidCraft's caps reads: the count is what refuses it above.
