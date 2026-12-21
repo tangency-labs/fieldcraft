@@ -1,11 +1,13 @@
 //! The GPU viewport in the window: an `egui_wgpu` paint callback drawing through
 //! [`fieldcraft_gpu::view`]'s pipelines, offscreen at the scene's samples and depth before the
-//! window's pass ([`Offscreen`]), which then lays the picture in at one sample with no depth. Geometry is uploaded when the scene changes; each frame
-//! only the camera uniform changes. The setup's symbols are a second scene, uploaded on their
-//! own, so zooming (which resizes them) never uploads the mesh again; the selection highlight is
-//! a third, small scene (the overlay), so a hover change uploads only the overlay. Device errors
-//! (out of memory, validation) go to [`GpuErrors`] and the status bar instead of wgpu's default
-//! handler, which panics.
+//! window's pass ([`Offscreen`]), which then lays the picture in at one sample with no depth.
+//! Geometry is uploaded when the scene changes; each frame only the camera uniform changes. The
+//! picture is drawn again only when a layer or the camera changed: a frame the rest of the window
+//! asks for (a job's progress) lays in the last one. The setup's symbols are a second scene,
+//! uploaded on their own, so zooming (which resizes them) never uploads the mesh again; the
+//! selection highlight is a third, small scene (the overlay), so a hover change uploads only the
+//! overlay. Device errors (out of memory, validation) go to [`GpuErrors`] and the status bar
+//! instead of wgpu's default handler, which panics.
 //!
 //! Adapted from SolidCraft's `crates/ui-egui/src/gpu.rs` (MIT OR Apache-2.0), see
 //! ATTRIBUTION.md.
@@ -44,14 +46,15 @@ struct Keyed {
 }
 
 impl Keyed {
-    fn take(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: u64, slot: &SceneSlot) {
+    /// Upload the scene for `key` when it is new: whether the layer changed.
+    fn take(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: u64, slot: &SceneSlot) -> bool {
         if self.key == Some(key) {
-            return;
+            return false;
         }
-        if let Some(sc) = slot.lock().ok().and_then(|mut s| s.take()) {
-            self.layer.upload(device, queue, &sc);
-            self.key = Some(key);
-        }
+        let Some(sc) = slot.lock().ok().and_then(|mut s| s.take()) else { return false };
+        self.layer.upload(device, queue, &sc);
+        self.key = Some(key);
+        true
     }
 }
 
@@ -61,6 +64,11 @@ struct Resources {
     scene: Keyed,
     symbols: Keyed,
     overlay: Keyed,
+    /// The camera the offscreen picture was last drawn with; `None` until one is drawn.
+    drawn: Option<Frame>,
+    /// How many pictures were drawn.
+    #[cfg(test)]
+    pictures: usize,
 }
 
 /// Create the pipelines. Call once with the app's render state and the scene's depth and MSAA
@@ -91,6 +99,9 @@ impl Resources {
             scene: Keyed::default(),
             symbols: Keyed::default(),
             overlay: Keyed::default(),
+            drawn: None,
+            #[cfg(test)]
+            pictures: 0,
         }
     }
 }
@@ -105,13 +116,23 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(res) = resources.get_mut::<Resources>() else { return Vec::new() };
-        res.scene.take(device, queue, self.key, &self.slot);
-        res.symbols.take(device, queue, self.symbols_key, &self.symbols_slot);
-        res.overlay.take(device, queue, self.overlay_key, &self.overlay_slot);
+        let scene = res.scene.take(device, queue, self.key, &self.slot);
+        let symbols = res.symbols.take(device, queue, self.symbols_key, &self.symbols_slot);
+        let overlay = res.overlay.take(device, queue, self.overlay_key, &self.overlay_slot);
+        // The picture is the layers seen from the frame (its camera and size): the same ones
+        // draw the same picture.
+        if !(scene || symbols || overlay) && res.drawn == Some(self.frame) {
+            return Vec::new();
+        }
+        res.drawn = Some(self.frame);
+        #[cfg(test)]
+        {
+            res.pictures += 1;
+        }
         res.pipelines.write_frame(queue, &self.frame);
         // The picture at the viewport's size in pixels, drawn before the window's pass.
         let size = [self.frame.size_px[0].round().max(1.0) as u32, self.frame.size_px[1].round().max(1.0) as u32];
-        let Resources { pipelines, offscreen, scene, symbols, overlay } = res;
+        let Resources { pipelines, offscreen, scene, symbols, overlay, .. } = res;
         offscreen.draw(device, encoder, size, |pass| pipelines.paint(pass, &scene.layer, &symbols.layer, &overlay.layer));
         Vec::new()
     }
@@ -141,7 +162,8 @@ mod tests {
     /// symbols and an overlay go through the window's paint callback (slots, `prepare` drawing
     /// the picture offscreen at the capture's samples and depth, `paint` laying it into the
     /// capture's pass with the viewport set), and the pixels equal [`Capturer::rgba`]'s. This pins
-    /// the pipelines and the offscreen route the window and the captures share.
+    /// the pipelines and the offscreen route the window and the captures share; a frame that
+    /// changes neither draws no new picture.
     #[test]
     fn the_window_draws_what_a_capture_draws() {
         let _turn = crate::gpu_turn();
@@ -180,8 +202,8 @@ mod tests {
         // egui-wgpu submits it ahead of its render pass.
         queue.submit([encoder.finish()]);
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
-        let info = egui::PaintCallbackInfo { viewport: rect, clip_rect: rect, pixels_per_point: 1.0, screen_size_px: [w, h] };
-        let drawn = cap.offscreen(w, h, |pass| cb.paint(info, pass, &resources)).unwrap();
+        let info = || egui::PaintCallbackInfo { viewport: rect, clip_rect: rect, pixels_per_point: 1.0, screen_size_px: [w, h] };
+        let drawn = cap.offscreen(w, h, |pass| cb.paint(info(), pass, &resources)).unwrap();
         let window = capture::finish(&drawn, &f.scene, &[&f.symbols, &overlay], &f.cam, w, h).unwrap();
 
         let headless = cap.rgba(&f.scene, &[&f.symbols, &overlay], &f.cam, w, h).unwrap();
@@ -190,5 +212,19 @@ mod tests {
         // And the picture has the model in it, not only the background.
         let distinct: std::collections::HashSet<&[u8]> = window.chunks(4).collect();
         assert!(distinct.len() > 50, "{} colours", distinct.len());
+
+        // A frame with the same layers and camera draws no picture and lays in the last one.
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(cb.prepare(device, queue, &screen, &mut encoder, &mut resources).is_empty());
+        queue.submit([encoder.finish()]);
+        let again = cap.offscreen(w, h, |pass| cb.paint(info(), pass, &resources)).unwrap();
+        assert!(capture::finish(&again, &f.scene, &[&f.symbols, &overlay], &f.cam, w, h).unwrap() == window);
+        assert_eq!(resources.get::<Resources>().map(|r| r.pictures), Some(1));
+        // Another camera draws one.
+        let turned = ViewportCallback { frame: Frame { back: [0.0, 0.0, 1.0], ..cb.frame }, ..cb };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(turned.prepare(device, queue, &screen, &mut encoder, &mut resources).is_empty());
+        queue.submit([encoder.finish()]);
+        assert_eq!(resources.get::<Resources>().map(|r| r.pictures), Some(2));
     }
 }
