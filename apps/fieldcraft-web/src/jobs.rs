@@ -77,7 +77,7 @@ impl Job {
         };
         let finish = Rc::new(finish);
         let mut request = Some(message(REQUEST, &request));
-        let (to, finished, repaint) = (worker.clone(), finish.clone(), ctx.clone());
+        let (to, finished) = (worker.clone(), finish.clone());
         let receive = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
             let bytes = event.data().dyn_into::<js_sys::Uint8Array>().map(|b| b.to_vec()).unwrap_or_default();
             match bytes.split_first() {
@@ -88,10 +88,10 @@ impl Job {
                         finished(Err("could not send the job to its worker".into()));
                     }
                 }
+                // The window's progress toast shows it at its own pace, as for a job on a thread.
                 Some((&PROGRESS, state)) => {
                     if let Ok(state) = serde_json::from_slice::<State>(state) {
                         progress.show(state);
-                        repaint.request_repaint();
                     }
                 }
                 Some((&DONE, reply)) => finished(Ok(reply.to_vec())),

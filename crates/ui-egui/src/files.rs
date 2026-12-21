@@ -704,8 +704,9 @@ pub struct Loading {
     rx: Inbox<Finished>,
     /// The work, while it waits to run on the window thread (the web, which has no threads).
     pending: Option<Work>,
-    /// A job the host runs elsewhere ([`Services::run_elsewhere`]): dropping it stops the job.
-    elsewhere: Option<Box<dyn std::any::Any>>,
+    /// A job the host runs elsewhere ([`Services::run_elsewhere`]): held only to be dropped, which
+    /// stops the job.
+    _elsewhere: Option<Box<dyn std::any::Any>>,
     /// Whether the window has drawn the job's progress: on the web the work runs (and the page
     /// stops drawing) only once the user has seen that it runs.
     shown: bool,
@@ -1314,7 +1315,7 @@ impl ModelApp {
             form: None,
             rx,
             pending,
-            elsewhere,
+            _elsewhere: elsewhere,
             shown: false,
             command,
             progress,
