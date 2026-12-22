@@ -410,6 +410,11 @@ impl Model {
         Ok(())
     }
 
+    /// Forget the vertex a node lies on: a name that moved to another node. The tag it had, if any.
+    pub fn untag_node(&mut self, node: u32) -> Option<u32> {
+        self.classification.nodes.remove(&node)
+    }
+
     /// The elements that fill `body` (their region is the body or one of its faces or edges), in
     /// label order.
     pub fn body_elements(&self, body: &str) -> Vec<u32> {
