@@ -1183,6 +1183,11 @@ record or the publisher; the others are cited by venue only.
 - **Use.** Each layer's interior nodes from the source mesh by the least-squares affine map of the source
   ring onto the layer's ring (`hex::sweep::Affine`). Related: Roca, Sarrate, Huerta, *A new least-squares
   approximation of affine mappings for sweep algorithms*, Eng. Comput. 26(3):327–337, 2010.
+- For a four-cornered source swept to a smooth parallel cap, an O-grid collar around the
+  shell mesher's section gives each boundary edge its own quadrilateral. The inner loop is a
+  scaled copy with a perimeter-weighted mean normal gap of one local element size. The held
+  boundary nodes stay in place. If the collar or the resulting sweep fails certification,
+  the original sweep is tried and the reply reports why.
 
 **B8.5 Interval assignment: Tam and Armstrong 1993; Mitchell 1997/2021.** **Verdict: BUILD ON.**
 - **Citations.** T. K. H. Tam, C. G. Armstrong. *Finite element mesh control by integer programming.* IJNME
