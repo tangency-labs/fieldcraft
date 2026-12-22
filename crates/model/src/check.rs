@@ -274,8 +274,22 @@ impl Model {
         })
     }
 
-    /// Resolve the model for writing or solving. Fails with every error the check finds.
+    /// Resolve the model for writing or solving. Fails with every error the check finds, and on a
+    /// model that is one sector of a cyclic part ([`Model::resolve_sector`] takes that one).
     pub fn resolve(&self) -> Result<Resolved> {
+        let resolved = self.resolve_sector()?;
+        match self.cyclic_symmetries.keys().next() {
+            None => Ok(resolved),
+            Some(name) => Err(Error::Invalid(format!(
+                "cyclic symmetry `{name}`: {}; anything else would take it for the whole part (remove the cyclic symmetry, or model the whole part)",
+                crate::cyclic::SECTOR_STEPS
+            ))),
+        }
+    }
+
+    /// [`Model::resolve`] for a caller that ties a sector's cuts, or refuses the model's cyclic
+    /// symmetries itself.
+    pub fn resolve_sector(&self) -> Result<Resolved> {
         let (mut resolved, diagnostics) = self.analyze();
         let errors: Vec<String> = diagnostics.iter().filter(|d| d.severity == Severity::Error).map(ToString::to_string).collect();
         if !errors.is_empty() {
@@ -653,13 +667,17 @@ impl Model {
             }
         }
 
-        // Cyclic symmetries: the solvers do not tie a sector's cut faces yet, so the sector must
-        // not be solved as if it were the whole part.
-        for name in self.cyclic_symmetries.keys() {
-            d.error(
-                format!("cyclic symmetry `{name}`"),
-                "the solvers do not tie a sector's cut faces yet (remove it, or model the whole part)".to_string(),
-            );
+        // Cyclic symmetries: only linear static steps tie a sector's cut faces so far.
+        let mut symmetries = self.cyclic_symmetries.keys().map(|name| format!("cyclic symmetry `{name}`"));
+        if let Some(subject) = symmetries.next() {
+            let (solved, other): (Vec<&crate::Step>, Vec<&crate::Step>) = self.steps.iter().partition(|s| Model::solves_a_sector(s));
+            if !other.is_empty() {
+                let message = format!("{}, not {}", crate::cyclic::SECTOR_STEPS, crate::listed(other.iter().map(|s| s.name.as_str())));
+                if solved.is_empty() { d.error(subject, message) } else { d.warning(subject, message) }
+            }
+        }
+        for another in symmetries {
+            d.error(another, "a model is one sector of one cyclic symmetry (remove the others)");
         }
 
         // Ties: their surfaces are element faces of solids too.
