@@ -702,6 +702,10 @@ pub struct ModelApp {
     shape_shown: Option<(String, usize)>,
     /// The framing the viewport does when it next draws ([`framing::Reframe`]).
     reframe: Option<framing::Reframe>,
+    /// Where the open Line Mesh form's sketch curves are drawn, and the selection they were drawn
+    /// for ([`line_selection`], hashed): framed with the model while the form is open, so a design
+    /// of sketches alone can be fitted before it is meshed.
+    line_preview: (u64, Aabb3),
     /// The session's camera requests seen ([`Session::camera_requests`]: a saved view shown).
     camera_seen: u64,
     /// The open document ([`Session::opened`]) the view was framed for.
@@ -941,6 +945,7 @@ impl ModelApp {
             external_display_error: None,
             shape_shown: None,
             reframe: None,
+            line_preview: (0, Aabb3::EMPTY),
             camera_seen: 0,
             framed_document: None,
             bodies: (None, Vec::new()),
@@ -1786,6 +1791,11 @@ impl ModelApp {
         self.frame_new_document();
         self.follow_units();
         self.reread_reply();
+        // The Line Mesh preview's bounds were measured on the design before (a design opened
+        // again at the same path keeps the form's selection, not its curves): measured again, but
+        // the drawing is not new, so the view is not fitted to it again (a new document resets
+        // both).
+        self.line_preview.0 = 0;
     }
 
     /// The kept reply after a change of the model or of the display units: one about the model
@@ -2217,6 +2227,33 @@ impl ModelApp {
         }
         let uncovered: Vec<selection::Item> = card.uncovered.iter().filter_map(|u| face(&u.face)).collect();
         self.lit(s, &uncovered, t.warm);
+    }
+
+    /// The sketch curves the open Line Mesh form selects ([`line_selection`]), in the accent
+    /// over everything: the chosen sketch's (only the curves it lists, when it lists some), or
+    /// every sketch's until one is chosen. Returns where it drew them.
+    fn line_overlay(&self, s: &mut Scene, selection: &LineSelection, t: &theme::Tokens) -> Aabb3 {
+        let (Some(design), Some((sketch, curves))) = (self.session.design.as_deref(), selection) else { return Aabb3::EMPTY };
+        scene::sketch_curves(s, design, sketch.as_deref(), curves.as_deref(), theme::rgb(t.accent), theme::rgb(t.on_accent))
+    }
+
+    /// Where the open Line Mesh form's curves are drawn: the bounds of the last drawing when it
+    /// was for the form's selection now, else measured again, so Fit and Home frame what the
+    /// form selects even before the overlay is drawn again.
+    fn line_bounds(&self, text: &str) -> Aabb3 {
+        let selection = line_selection(text);
+        if self.line_preview.0 == line_key_of(&selection) {
+            return self.line_preview.1;
+        }
+        let (Some(design), Some((sketch, curves))) = (self.session.design.as_deref(), &selection) else { return Aabb3::EMPTY };
+        let black = fieldcraft_render::Rgb(0, 0, 0);
+        scene::sketch_curves(&mut Scene::default(), design, sketch.as_deref(), curves.as_deref(), black, black)
+    }
+
+    /// The bounds of the sketch curves the open Line Mesh form draws; empty without that form.
+    fn line_form_bounds(&self) -> Aabb3 {
+        let form = self.dialog.as_ref().filter(|d| d.command == "mesh.line.generate");
+        form.map_or(Aabb3::EMPTY, |d| self.line_bounds(&d.text))
     }
 
     /// The open Hex form's method drawn over the scene, on each body: the source faces in the
@@ -2715,6 +2752,7 @@ impl ModelApp {
                 bounds.union(f.bounds());
             }
         }
+        bounds.union(self.line_form_bounds());
         bounds
     }
 
@@ -2729,6 +2767,7 @@ impl ModelApp {
         if let Some(glyphs) = self.visible_glyphs() {
             bounds.union(glyphs.anchor_bounds(drawn, show.glyphs(), bounds));
         }
+        bounds.union(self.line_form_bounds());
         if let Some(f) = self.plot.1.as_ref().and_then(|p| p.flow.as_ref()) {
             bounds.union(f.bounds());
         }
@@ -3046,9 +3085,12 @@ impl ModelApp {
         let move_key = self.dialog.as_ref().filter(|d| d.command == node_move::COMMAND).map(|d| (d.text.clone(), self.node_move_pending()));
         let hex_key = self.dialog.as_ref().filter(|d| d.command == "mesh.hex.generate").map(|d| d.text.clone());
         let mid_key = self.dialog.as_ref().filter(|d| d.command == midsurface_form::COMMAND).map(|d| d.text.clone());
+        // Only what the Line Mesh form selects redraws its curves, not its size or element kind.
+        let line_key = self.dialog.as_ref().filter(|d| d.command == "mesh.line.generate").map(|d| line_selection(&d.text));
         // Over result contours the selection is an outline, as the hover is (#207).
         let fill = self.plot.1.is_none();
-        let selected = hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, &mid_key, fill).hash(h));
+        let selected =
+            hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, &mid_key, &line_key, fill).hash(h));
         let key = hash(&|h| (selected, self.pick.hover_generation).hash(h));
         if self.pick.overlay.0 == Some(key) {
             return (key, self.pick.overlay.1.clone());
@@ -3104,6 +3146,17 @@ impl ModelApp {
             if fill && mid_key.is_some() {
                 self.midsurface_overlay(&mut s, &t);
             }
+            // The sketch curves the open Line Mesh form meshes, framed when nothing else is drawn
+            // yet (a design of sketches alone).
+            let preview = match &line_key {
+                Some(selection) => (line_key_of(selection), self.line_overlay(&mut s, selection, &t)),
+                None => (0, Aabb3::EMPTY),
+            };
+            if self.line_preview.1.is_empty() && !preview.1.is_empty() && self.display().bounds.is_empty() {
+                // A pending Home (a new document's) stays Home.
+                self.reframe = framing::Reframe::merge(self.reframe, framing::Reframe::Fit);
+            }
+            self.line_preview = preview;
             self.pick.selected_overlay = (Some(selected), Arc::new(s));
         }
         let mut s = (*self.pick.selected_overlay.1).clone();
@@ -3584,6 +3637,10 @@ impl ModelApp {
         if self.display.1.bounds.is_empty() {
             self.display();
         }
+        // So can the open Line Mesh form's first drawing, which this keeps from being the first.
+        if self.line_preview.1.is_empty() {
+            self.line_preview = (0, self.line_form_bounds());
+        }
         self.reframe = None;
         self.viewport.recheck = 0;
         Ok(())
@@ -3607,7 +3664,7 @@ impl ModelApp {
     /// viewport calls it when it knows its size and its overlays, before drawing.
     pub(crate) fn apply_reframe(&mut self) {
         let Some(r) = self.reframe else { return };
-        if self.external_drawn().is_none() && self.display().bounds.is_empty() {
+        if self.external_drawn().is_none() && self.drawn_bounds().is_empty() {
             return;
         }
         self.reframe = None;
@@ -4697,6 +4754,33 @@ fn probe_rows(reply: &Value, plot: Option<&results::Plot>, units: &DisplaySystem
 pub(crate) fn gpu_turn() -> std::sync::MutexGuard<'static, ()> {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the open Line Mesh form draws: the sketch it names (none: every sketch) and the curves it
+/// lists (none: all of them), or `None` when it meshes a body's edges (picked on the body).
+type LineSelection = Option<(Option<String>, Option<Vec<String>>)>;
+
+/// The Line Mesh form's selection from its `text`.
+fn line_selection(text: &str) -> LineSelection {
+    let params = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+    let given = |k: &str| params.get(k).is_some_and(|v| !v.is_null() && v != &json!("") && v != &json!([]));
+    if given("body") || given("edges") {
+        return None;
+    }
+    let sketch = params.get("sketch").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
+    let curves = params
+        .get("curves")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>())
+        .filter(|c| !c.is_empty());
+    Some((sketch, curves))
+}
+
+/// A selection's key for [`ModelApp::line_preview`] (never 0, the key of nothing drawn).
+fn line_key_of(selection: &LineSelection) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    selection.hash(&mut h);
+    h.finish().max(1)
 }
 
 #[cfg(test)]
@@ -6387,6 +6471,38 @@ mod tests {
         assert!(app.cam.target.dist(centre) < 1e-9);
         assert_eq!(app.drawn_centre(), centre);
         assert!(app.cam.distance < distance);
+    }
+
+    /// On a design of sketches alone the Line Mesh form's first drawing frames its curves, but not over a camera
+    /// asked for before it.
+    #[test]
+    fn a_camera_set_before_the_line_mesh_preview_is_kept() {
+        let recipe = json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Frame"}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [3000, 0]]}},
+            {"command": "sketch.finish", "params": {}},
+        ]);
+        let dir = std::env::temp_dir().join(format!("fieldcraft-line-camera-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("frame.solidcraft");
+        std::fs::write(&path, fieldcraft_geometry::script_design(&recipe.to_string()).unwrap()).unwrap();
+        let app = || {
+            let mut s = Session::default();
+            s.execute("geometry.open", &json!({"path": path})).unwrap();
+            let mut app = ModelApp::new(s);
+            app.open_form("mesh.line.generate", json!({"sketch": "Frame"}));
+            app.reframe = None;
+            app
+        };
+        let mut framed = app();
+        framed.overlay();
+        assert!(framed.reframe.is_some());
+        let mut aimed = app();
+        let aim = fieldcraft_engine::view::camera(&json!({"yaw": 10, "pitch": 20, "target": [1, 2, 3], "distance": 5})).unwrap();
+        aimed.aim_camera(&aim).unwrap();
+        aimed.overlay();
+        assert_eq!(aimed.reframe, None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

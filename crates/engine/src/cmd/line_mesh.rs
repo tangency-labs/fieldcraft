@@ -996,6 +996,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     // T-junctions: a joint on another curve's interior splits it there.
     let mut splits = 0usize;
     'joints: for (j, x) in joints.iter().enumerate() {
+        fieldcraft_model::progress::check()?;
         for (ci, c) in curves.iter().enumerate() {
             if work > CHECK_WORK {
                 checked = false;
@@ -1171,6 +1172,8 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     for (ci, (c, pieces)) in curves.iter().zip(&spans).enumerate() {
         let tag = s.model.geometry_tag(&edge(&c.id)?)?;
         for &(s0, s1, j0, j1, n) in pieces {
+            // A run as a background job stops when it is cancelled.
+            fieldcraft_model::progress::check()?;
             let steps = n * per;
             // The piece's nodes (even points) and the middles between them (odd points), in one
             // walk along the curve.

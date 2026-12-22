@@ -425,6 +425,32 @@ impl Design {
     }
 }
 
+impl Design {
+    /// The design's sketches that have a drawn curve, in timeline order, as a form offers them to
+    /// mesh, without measuring any curve: each by its name, or by its feature id `F<id>` where
+    /// the name is another sketch's id (which `mesh.line.generate` reads first). A sketch the
+    /// command refuses is not offered: one whose name another sketch or a body shares (its members
+    /// would share their tags; renaming it makes it meshable).
+    pub fn sketch_names(&self) -> Vec<String> {
+        let Some(history) = self.history.as_deref() else { return Vec::new() };
+        let sketches = &history.state.sketches;
+        let mut uses: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for ss in sketches {
+            *uses.entry(ss.name.as_str()).or_default() += 1;
+        }
+        let ids: std::collections::BTreeSet<String> = sketches.iter().map(|ss| format!("F{}", ss.feature)).collect();
+        sketches
+            .iter()
+            .filter(|ss| ss.sketch.curves.iter().any(drawn) || ss.sketch.wires.iter().any(|w| w.ink_diameter.is_none()))
+            .filter(|ss| uses.get(ss.name.as_str()).copied().unwrap_or(0) == 1 && self.body(&ss.name).is_none())
+            .map(|ss| {
+                let own_id = format!("F{}", ss.feature);
+                if ss.name == own_id || !ids.contains(&ss.name) { ss.name.clone() } else { own_id }
+            })
+            .collect()
+    }
+}
+
 /// A curve on the plane that is drawn geometry, not construction.
 fn drawn(c: &solidcraft_doc::sketch::Curve) -> bool {
     !(c.construction || c.centerline || c.infinite || c.spline_guide_owner().is_some())
@@ -882,6 +908,49 @@ mod tests {
         assert!(circle.closed && close(circle.length, 2.0 * PI * 5.0, 1e-12), "{circle:?}");
         assert!(s.curves.iter().all(|c| c.exact && !c.three_d));
         assert!(s.curves[..4].iter().all(|c| !c.closed));
+    }
+
+    #[test]
+    fn sketches_with_drawn_curves_are_named() {
+        let d = design("XY", portal());
+        assert_eq!(d.sketch_names(), ["Frame"]);
+        let mut only_construction = Sketch::new();
+        let a = only_construction.add_point(Vec2::new(0.0, 0.0), None).unwrap();
+        let b = only_construction.add_point(Vec2::new(1.0, 0.0), None).unwrap();
+        let l = only_construction.add_line_pts(a, b, None).unwrap();
+        only_construction.curves[l].construction = true;
+        assert!(design("XY", only_construction).sketch_names().is_empty());
+    }
+
+    /// Two sketches of one name are not offered: the command refuses both.
+    #[test]
+    fn sketches_sharing_a_name_are_not_offered() {
+        let mut doc = Document::new("Two");
+        doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Origin { name: "XY".into() }, sketch: portal() }, Some("Rail")).unwrap();
+        // SolidCraft keeps names apart only within a component (sketches of two components may
+        // share one): the second takes the first's name after it is added.
+        let second =
+            doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Origin { name: "XZ".into() }, sketch: portal() }, Some("Rail 2")).unwrap();
+        doc.feature_mut(second).unwrap().name = "Rail".into();
+        let d = crate::design::rebuild(&doc).unwrap();
+        let all = d.sketch_curves().unwrap();
+        assert_eq!((all[0].name.as_str(), all[1].name.as_str()), ("Rail", "Rail"));
+        assert!(d.sketch_names().is_empty());
+    }
+
+    /// A sketch named after another sketch's feature id is offered by its own id, which names it
+    /// alone; the other keeps its name.
+    #[test]
+    fn a_name_that_is_another_sketchs_id_is_offered_as_an_id() {
+        let mut doc = Document::new("Two");
+        doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Origin { name: "XY".into() }, sketch: portal() }, Some("Alpha")).unwrap();
+        let first = crate::design::rebuild(&doc).unwrap().sketch_curves().unwrap()[0].sketch;
+        let posing = format!("F{first}");
+        doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Origin { name: "XZ".into() }, sketch: portal() }, Some(&posing)).unwrap();
+        let d = crate::design::rebuild(&doc).unwrap();
+        let second = d.sketch_curves().unwrap()[1].sketch;
+        assert_ne!(first, second);
+        assert_eq!(d.sketch_names(), ["Alpha".to_string(), format!("F{second}")]);
     }
 
     #[test]
