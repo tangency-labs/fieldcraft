@@ -1965,6 +1965,8 @@ pub struct StepInputs<'a> {
     ties: &'a BTreeMap<String, crate::Tie>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     bonds: &'a BTreeMap<String, crate::Bond>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    cyclic_symmetries: &'a BTreeMap<String, crate::CyclicSymmetry>,
     masses: &'a BTreeMap<String, crate::PointMass>,
     springs: &'a BTreeMap<String, crate::Spring>,
     connectors: &'a BTreeMap<String, crate::Connector>,
@@ -2066,6 +2068,7 @@ impl Model {
             contacts: &self.contacts,
             ties: &self.ties,
             bonds: &self.bonds,
+            cyclic_symmetries: &self.cyclic_symmetries,
             masses: &self.masses,
             springs: &self.springs,
             connectors: &self.connectors,
