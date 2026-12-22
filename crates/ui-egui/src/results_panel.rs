@@ -629,14 +629,14 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             }
         })
     });
-    let shown = plot.view.contour.map_or("None", Field::label);
+    let shown = plot.view.contour.map_or("None", |f| f.label_for(&plot.result));
     kit::row(ui, "Contours", |ui| {
         kit::bounded_dropdown_menu(ui, "fc_results_field", shown, ui.available_width(), |ui| {
             if ui.selectable_label(plot.view.contour.is_none(), "None").clicked() {
                 run.push(("results.contour", json!({"field": "none"})));
             }
             for f in Field::available(&plot.result) {
-                if ui.selectable_label(plot.view.contour == Some(f), f.label()).clicked() {
+                if ui.selectable_label(plot.view.contour == Some(f), f.label_for(&plot.result)).clicked() {
                     run.push(("results.contour", json!({"field": f.id()})));
                 }
             }
@@ -779,9 +779,19 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
     } else if let Kind::Magnetostatic(m) = plot.result.kind() {
         kit::divider(ui, "fc_results_magnetostatic");
         for b in &m.bodies {
-            let fx = shown_in(Quantity::ForcePerLength, b.force[0], &plot.units);
-            let fy = shown_in(Quantity::ForcePerLength, b.force[1], &plot.units);
-            let torque = shown_in(Quantity::Force, b.torque, &plot.units);
+            use fieldcraft_engine::results::MagneticBodyForce;
+            let (force, t) = match b.load {
+                MagneticBodyForce::Axisymmetric { axial_force } => {
+                    let f = shown_in(Quantity::Force, axial_force, &plot.units);
+                    let unit = unit_of(Quantity::Force, &plot.units);
+                    kit::status_line(ui, &format!("{} axial force Fz {}", b.name, with_unit(number(f), unit.as_deref())), kit::StatusTone::Dim);
+                    continue;
+                }
+                MagneticBodyForce::Planar { force, torque } => (force, torque),
+            };
+            let fx = shown_in(Quantity::ForcePerLength, force[0], &plot.units);
+            let fy = shown_in(Quantity::ForcePerLength, force[1], &plot.units);
+            let torque = shown_in(Quantity::Force, t, &plot.units);
             let force_unit = unit_of(Quantity::ForcePerLength, &plot.units);
             let torque_unit = unit_of(Quantity::Force, &plot.units);
             let text = format!(

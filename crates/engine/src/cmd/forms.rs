@@ -241,8 +241,9 @@ const ELECTROMAGNETIC: Field = group(
     &[
         positive("permittivity", "Relative permittivity", D::None).help("1 in vacuum and nearly so in air; PTFE ≈ 2.1, FR-4 ≈ 4.4.").hint("1"),
         positive("permeability", "Relative permeability", D::None).help("1 for almost every material but a magnetic one.").hint("1"),
-        vector("magnetization", "Magnetization", D::Of(Quantity::Magnetization), &["x", "y"])
-            .help("Remnant magnetization in the XY plane (A/m), for magnetostatic steps; zero when empty."),
+        vector("magnetization", "Magnetization (Mx, My or Mr, Mz)", D::Of(Quantity::Magnetization), &["x", "y"]).help(
+            "Remanent magnetization (A/m). Enter Mx, My for planar sections or Mr, Mz for axisymmetric sections (x = r, y = z). Empty means zero.",
+        ),
     ],
 )
 .help("How the material acts on electric and magnetic fields, for cavity and magnetostatic steps.");
@@ -529,7 +530,7 @@ pub const SECTION: &[Field] = &[
             ),
             variant(
                 "axisymmetric",
-                "Axisymmetric",
+                "Axisymmetric (x = r, y = z)",
                 &[flag("twist", "Twist")
                     .help("A third unknown per node, the hoop displacement, so the body can be twisted about its axis (torque loads).")
                     .def("false")],
@@ -719,8 +720,8 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                 "Magnetic potential",
                 &[
                     TARGET,
-                    num("value", "Az", D::Of(Quantity::MagneticVectorPotential))
-                        .help("The prescribed out-of-plane magnetic vector potential A_z (T·m). The far-field box of a magnetostatic step is usually 0.")
+                    num("value", "Az or Aφ", D::Of(Quantity::MagneticVectorPotential))
+                        .help("Prescribed magnetic potential (T·m). Axisymmetric sections use Aφ with Aφ = 0 automatically on x = r = 0. Usually zero at the far boundary.")
                         .req(),
                 ],
             ),
@@ -972,8 +973,8 @@ pub const LOAD: &[Field] = &[
                 "Current density",
                 &[
                     LOAD_SET,
-                    num("density", "Jz", D::Of(Quantity::ElectricCurrentDensity))
-                        .help("Uniform out-of-plane current density J_z (A/m²) in the set's plane elements, for magnetostatic steps.")
+                    num("density", "Jz or Jφ", D::Of(Quantity::ElectricCurrentDensity))
+                        .help("Uniform current density (A/m²), out of plane for planar sections or azimuthal about the y axis for axisymmetric sections.")
                         .req(),
                 ],
             ),
@@ -1745,7 +1746,7 @@ const PROCEDURE: Field = variants(
             .hint("steady state when off")],
         ),
         variant("coupled_temperature_displacement", "Coupled temperature–displacement", &[]),
-        variant("magnetostatic", "Magnetostatic (2D)", &[]),
+        variant("magnetostatic", "Magnetostatic (planar or axisymmetric)", &[]),
         variant(
             "cavity",
             "Electromagnetic cavity",
@@ -4113,7 +4114,8 @@ const CONTOUR_FIELDS: &[(&str, &str)] = &[
     ("displacement_imag_x", "Imaginary displacement X"),
     ("displacement_imag_y", "Imaginary displacement Y"),
     ("displacement_imag_z", "Imaginary displacement Z"),
-    ("magnetic_potential", "Magnetic potential Az"),
+    ("magnetic_potential", "Magnetic potential Az or Aφ"),
+    ("magnetic_field_r", "Radial magnetic field Br"),
     ("magnetic_field", "Magnetic field magnitude"),
     ("magnetic_field_x", "Magnetic field X"),
     ("magnetic_field_y", "Magnetic field Y"),

@@ -180,7 +180,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
             4 => Solved::Fluid(Box::new(codec::decode(payload).map_err(damaged)?)),
             5 => Solved::Implicit(StepResult::Cavity(codec::decode(payload).map_err(damaged)?)),
             6 => Solved::Implicit(StepResult::Harmonic(codec::decode(payload).map_err(damaged)?)),
-            7 => Solved::Implicit(StepResult::Magnetostatic(codec::decode(payload).map_err(damaged)?)),
+            7 => Solved::Implicit(StepResult::Magnetostatic(codec::decode::<PlanarMagnetics>(payload).map_err(damaged)?.into_result())),
             FLUID_FV_KIND => Solved::FluidFv(Box::new(codec::decode(payload).map_err(damaged)?)),
             DRIVEN_KIND => Solved::Implicit(StepResult::Driven(codec::decode(payload).map_err(damaged)?)),
             k => {
@@ -497,4 +497,45 @@ fn check_fluid(f: &FluidResult) -> std::result::Result<(), String> {
         return Err("a conducting solid has a cell outside the grid".into());
     }
     Ok(())
+}
+
+/// Kind 7 predates axisymmetry. The binary codec reads fields in declaration order.
+#[derive(serde::Deserialize)]
+struct PlanarMagnetics {
+    step: String,
+    nodes: Vec<u32>,
+    potential: Vec<f64>,
+    b: Vec<[f64; 3]>,
+    elements: Vec<fieldcraft_solver::ElementB>,
+    bodies: Vec<PlanarForce>,
+    stats: Stats,
+    warnings: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct PlanarForce {
+    name: String,
+    force: [f64; 2],
+    torque: f64,
+}
+
+impl PlanarMagnetics {
+    fn into_result(self) -> fieldcraft_solver::MagnetostaticResult {
+        use fieldcraft_solver::magnetostatic::{BodyForce, MagneticBodyForce, MagnetostaticResult};
+        MagnetostaticResult {
+            formulation: Default::default(),
+            step: self.step,
+            nodes: self.nodes,
+            potential: self.potential,
+            b: self.b,
+            elements: self.elements,
+            bodies: self
+                .bodies
+                .into_iter()
+                .map(|b| BodyForce { name: b.name, load: MagneticBodyForce::Planar { force: b.force, torque: b.torque } })
+                .collect(),
+            stats: self.stats,
+            warnings: self.warnings,
+        }
+    }
 }

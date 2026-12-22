@@ -1,20 +1,22 @@
-//! Linear 2D magnetostatics: nodal \(A_z\), coil current, magnetization, Maxwell-stress force.
+//! Linear 2D magnetostatics: nodal \(A_z\) or \(A_\phi\), coil current, magnetization, Maxwell-stress force.
 //!
 //! Every node of the plane elements carries one magnetic potential
 //! ([`fieldcraft_fem::magnetostatic::MAGNETOSTATIC_DOFS`]). The reluctivity \(K\) is assembled on
 //! the node graph in element-label order ([`fieldcraft_fem::magnetostatic`]); prescribed potentials
 //! are eliminated, the free ones numbered by nested dissection and solved by sparse Cholesky:
-//! \(K A = f\). \(\mathbf{B}=\nabla\times A_z\,\hat{\mathbf{z}}\) is reported at the integration
-//! points and averaged at the nodes. Force and torque on a named set of elements are the vacuum
-//! Maxwell stress integrated over the layer of air elements around it (Coulomb 1983; Henrotte et
-//! al. 2004; Griffiths 2013, §8.2.2), per unit depth (docs/rfc/0004-magnetostatics.md).
+//! \(K A = f\). The curl is reported at integration points and averaged at nodes.
+//! Integrate the vacuum Maxwell stress over the surrounding layer of air elements
+//! (Coulomb 1983, Henrotte et al. 2004, Griffiths 2013 §8.2.2). Planar models
+//! report force and torque per unit depth, revolved models total axial force.
 
 use std::collections::BTreeSet;
 
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
 use fieldcraft_fem::magnetostatic::{Magnetostatic, PointB};
 use fieldcraft_fem::{DofLayout, DofSet};
-use fieldcraft_model::{ElementKind, Load, MAGNETIC_POTENTIAL_DOF, Model, Procedure, Resolved, SectionKind, Step, VACUUM_PERMEABILITY};
+use fieldcraft_model::{
+    ElementKind, Extent, Load, MAGNETIC_POTENTIAL_DOF, MagnetostaticFormulation, Model, Procedure, Resolved, SectionKind, Step, VACUUM_PERMEABILITY,
+};
 
 use crate::cholesky::{Factor, FactorError, UpperColumns};
 use crate::constraints::{Budget, Reduction};
@@ -38,14 +40,15 @@ struct MagElem {
 }
 
 impl MagElem {
-    fn kernel(&self) -> Result<Magnetostatic<'_>> {
-        Magnetostatic::new(self.kind, &self.xyz).map_err(|e| Error::element(self.label, e))
+    fn kernel(&self, formulation: MagnetostaticFormulation) -> Result<Magnetostatic<'_>> {
+        Magnetostatic::with_formulation(self.kind, &self.xyz, formulation).map_err(|e| Error::element(self.label, e))
     }
 }
 
 /// The magnetostatic mesh: plane-element nodes by label, elements by label.
 #[derive(Debug, Clone)]
 struct MagMesh {
+    formulation: MagnetostaticFormulation,
     labels: Vec<u32>,
     xyz: Vec<[f64; 3]>,
     elements: Vec<MagElem>,
@@ -54,11 +57,16 @@ struct MagMesh {
 
 impl MagMesh {
     fn new(model: &Model, resolved: &Resolved, max_dofs: usize) -> Result<MagMesh> {
+        let formulation = match resolved.extent() {
+            Some(Extent::Revolved) => MagnetostaticFormulation::AxisymmetricAphi,
+            Some(Extent::Thickness(_)) => MagnetostaticFormulation::PlanarAz,
+            None => return Err(Error::NotSupported("magnetostatics requires 2D continuum sections".into())),
+        };
         let mut elements = Vec::new();
         for (name, section) in model.sections() {
-            if !matches!(section.kind, SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. }) {
+            if !matches!(section.kind, SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. }) {
                 return Err(Error::NotSupported(format!(
-                    "magnetostatics in {} sections (section `{name}`); it has plane elements so far (docs/rfc/0004-magnetostatics.md)",
+                    "magnetostatics in {} sections (section `{name}`); use planar or axisymmetric continua (docs/rfc/0004-magnetostatics.md)",
                     section.kind.name()
                 )));
             }
@@ -98,7 +106,7 @@ impl MagMesh {
             .iter()
             .map(|l| model.node(*l).map(|n| n.xyz).ok_or_else(|| Error::Invalid(format!("node {l} is missing"))))
             .collect::<Result<_>>()?;
-        let mut mesh = MagMesh { labels, xyz, elements: Vec::with_capacity(elements.len()), layout };
+        let mut mesh = MagMesh { formulation, labels, xyz, elements: Vec::with_capacity(elements.len()), layout };
         for (label, kind, nodes, nu, magnetization, air) in elements {
             let idx: Vec<usize> = nodes.iter().filter_map(|n| mesh.layout.node(*n)).collect();
             let xyz = idx.iter().filter_map(|i| mesh.xyz.get(*i).copied()).collect();
@@ -120,25 +128,31 @@ pub struct ElementB {
     pub points: Vec<PointB>,
 }
 
-/// Maxwell-stress force and torque per unit depth on a named set of elements.
+/// Vacuum stress integrated around a named body.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum MagneticBodyForce {
+    /// XY force in N/m and torque per unit depth in N.
+    Planar { force: [f64; 2], torque: f64 },
+    /// Signed force along the axis in N.
+    Axisymmetric { axial_force: f64 },
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BodyForce {
     pub name: String,
-    /// Force per unit depth (N/m) in the XY plane.
-    pub force: [f64; 2],
-    /// Torque per unit depth about the origin (N).
-    pub torque: f64,
+    pub load: MagneticBodyForce,
 }
 
 /// The result of a magnetostatic step.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MagnetostaticResult {
+    pub formulation: MagnetostaticFormulation,
     pub step: String,
     /// Node labels with a potential, sorted; per-node vectors follow this order.
     pub nodes: Vec<u32>,
-    /// Nodal \(A_z\).
+    /// Scalar nodal potential in T·m, Az or A_phi.
     pub potential: Vec<f64>,
-    /// \(\mathbf{B}\) averaged at the nodes.
+    /// Flux density averaged at nodes in model coordinates, [Br, Bz, 0] for Aφ.
     pub b: Vec<[f64; 3]>,
     /// \(\mathbf{B}\) at the integration points.
     pub elements: Vec<ElementB>,
@@ -171,7 +185,7 @@ pub fn solve_magnetostatic(model: &Model, step: Option<&str>, limits: &Limits) -
         let elements = mesh.elements.get(round).unwrap_or_default();
         let computed: Vec<_> = fieldcraft_parallel::map_grained(elements.len(), crate::analysis::GRAIN, |i| -> Result<_> {
             let e = elements.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
-            let kernel = e.kernel()?;
+            let kernel = e.kernel(mesh.formulation)?;
             let at = |err| Error::element(e.label, err);
             let reluctivity = kernel.reluctivity(e.nu).map_err(at)?.data;
             let mag = if e.magnetization != [0.0, 0.0] { Some(kernel.magnetization(e.magnetization).map_err(at)?) } else { None };
@@ -200,7 +214,7 @@ pub fn solve_magnetostatic(model: &Model, step: Option<&str>, limits: &Limits) -
             let e = mesh
                 .element(*label)
                 .ok_or_else(|| Error::Invalid(format!("load `{name}`: element {label} is not a plane element of the analysis")))?;
-            let q = e.kernel()?.current(*density).map_err(|err| Error::element(e.label, err))?;
+            let q = e.kernel(mesh.formulation)?.current(*density).map_err(|err| Error::element(e.label, err))?;
             add(&mut f, &e.nodes, &q);
             if *density != 0.0 {
                 driven.insert(*label);
@@ -232,16 +246,33 @@ pub fn solve_magnetostatic(model: &Model, step: Option<&str>, limits: &Limits) -
     let a = eqs.expand(&q, true);
     let (b, elements) = fields(&mesh, &a)?;
     let mut warnings = warnings;
-    let bodies = body_forces(&resolved, &mesh, &a, &driven, &mut warnings)?;
+    let bodies = body_forces(model, &resolved, &mesh, &a, &driven, &mut warnings)?;
     let stats = Stats { dofs: mesh.layout.dofs(), equations: eqs.neq(), factor_entries: factor.entries(), lanczos_vectors: 0 };
     if a.iter().any(|v| !v.is_finite()) || b.iter().flatten().any(|v| !v.is_finite()) {
         return Err(Error::Invalid("the magnetic potential is not finite".into()));
     }
-    Ok(MagnetostaticResult { step: step.name.clone(), nodes: mesh.labels, potential: a, b, elements, bodies, stats, warnings })
+    Ok(MagnetostaticResult {
+        formulation: mesh.formulation,
+        step: step.name.clone(),
+        nodes: mesh.labels,
+        potential: a,
+        b,
+        elements,
+        bodies,
+        stats,
+        warnings,
+    })
 }
 
 fn prescribed(model: &Model, resolved: &Resolved, mesh: &MagMesh, step: &Step) -> Result<Vec<Option<f64>>> {
     let mut out = vec![None; mesh.layout.dofs()];
+    if mesh.formulation == MagnetostaticFormulation::AxisymmetricAphi {
+        for (value, x) in out.iter_mut().zip(&mesh.xyz) {
+            if x[0] == 0.0 {
+                *value = Some(0.0);
+            }
+        }
+    }
     for name in &step.boundary_conditions {
         let bc = model.boundary_condition(name).ok_or_else(|| Error::Invalid(format!("boundary condition `{name}` is missing")))?;
         let Some(v) = bc.value(MAGNETIC_POTENTIAL_DOF) else { continue };
@@ -249,6 +280,11 @@ fn prescribed(model: &Model, resolved: &Resolved, mesh: &MagMesh, step: &Step) -
             let Some(n) = mesh.layout.node(label) else { continue };
             hold(out.get_mut(n), v, |old| format!("node {label} is held at both {old} and {v} (boundary condition `{name}` and another)"))?;
         }
+    }
+    // On an annulus C/r has zero curl. Polynomial elements can hide this
+    // null mode even when the continuous potential is undetermined.
+    if mesh.formulation == MagnetostaticFormulation::AxisymmetricAphi && out.iter().all(Option::is_none) {
+        return Err(Error::Invalid("a domain away from the axis needs a magnetic-potential boundary condition".into()));
     }
     Ok(out)
 }
@@ -259,7 +295,7 @@ fn fields(mesh: &MagMesh, a: &[f64]) -> Result<(Vec<[f64; 3]>, Vec<ElementB>)> {
     let mut out = Vec::with_capacity(mesh.elements.len());
     let mut extrapolations: Vec<(ElementKind, Extrapolation)> = Vec::new();
     for e in &mesh.elements {
-        let kernel = e.kernel()?;
+        let kernel = e.kernel(mesh.formulation)?;
         let at = |err| Error::element(e.label, err);
         let ae: Vec<f64> = e.nodes.iter().map(|n| a.get(*n).copied().unwrap_or(0.0)).collect();
         let points = kernel.b(&ae).map_err(at)?;
@@ -272,7 +308,12 @@ fn fields(mesh: &MagMesh, a: &[f64]) -> Result<(Vec<[f64; 3]>, Vec<ElementB>)> {
             }
         };
         let nodal = extrapolations.get(index).map(|(_, x)| x.apply(&padded)).unwrap_or_default();
-        for (n, v) in e.nodes.iter().zip(&nodal) {
+        for (i, (n, v)) in e.nodes.iter().zip(&nodal).enumerate() {
+            let v = if mesh.formulation == MagnetostaticFormulation::AxisymmetricAphi && e.xyz.get(i).is_some_and(|x| x[0] == 0.0) {
+                [0.0, kernel.axis_bz(&ae, i).map_err(at)?, 0.0]
+            } else {
+                [v[0], v[1], v[2]]
+            };
             if let (Some(s), Some(c)) = (sum.get_mut(*n), count.get_mut(*n)) {
                 for k in 0..3 {
                     s[k] += v[k];
@@ -289,9 +330,29 @@ fn fields(mesh: &MagMesh, a: &[f64]) -> Result<(Vec<[f64; 3]>, Vec<ElementB>)> {
 /// The stress over the air layer around each set (Coulomb 1983; Henrotte et al. 2004). A layer element
 /// that is not vacuum or carries current leaves the set out with a warning: there the stress is
 /// not divergence-free, so the layer's integral is not the force on the set.
-fn body_forces(resolved: &Resolved, mesh: &MagMesh, a: &[f64], driven: &BTreeSet<u32>, warnings: &mut Vec<String>) -> Result<Vec<BodyForce>> {
+fn body_forces(
+    model: &Model,
+    resolved: &Resolved,
+    mesh: &MagMesh,
+    a: &[f64],
+    driven: &BTreeSet<u32>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<BodyForce>> {
     let all: BTreeSet<u32> = mesh.elements.iter().map(|e| e.label).collect();
     let mut out = Vec::new();
+    // The virtual displacement must vanish on the exterior except on the
+    // symmetry axis, whose revolved surface has zero area.
+    let revolved = mesh.formulation == MagnetostaticFormulation::AxisymmetricAphi;
+    let mut exterior = BTreeSet::new();
+    if revolved {
+        for edge in model.exterior_edges() {
+            if let Some(nodes) = model.edge_nodes(edge)
+                && nodes.iter().any(|n| model.node(*n).is_some_and(|p| p.xyz[0] != 0.0))
+            {
+                exterior.extend(nodes);
+            }
+        }
+    }
     for (name, set) in resolved.sets.iter() {
         let body: BTreeSet<u32> = set.elements.iter().copied().filter(|l| mesh.element(*l).is_some()).collect();
         if body.is_empty() || body == all {
@@ -306,9 +367,15 @@ fn body_forces(resolved: &Resolved, mesh: &MagMesh, a: &[f64], driven: &BTreeSet
                 }
             }
         }
+        if exterior.iter().any(|n| mesh.layout.node(*n).and_then(|i| moved.get(i)).copied().unwrap_or(false)) {
+            warnings.push(format!("set `{name}`: no axial force, the body touches the exterior boundary"));
+            continue;
+        }
         let touches = |e: &MagElem| e.nodes.iter().any(|n| moved.get(*n).copied().unwrap_or(false));
         let mut force = [0.0; 2];
         let mut torque = 0.0;
+        let mut axial_force = 0.0;
+        let mut layer = false;
         let mut refused = None;
         for e in mesh.elements.iter().filter(|e| !body.contains(&e.label) && touches(e)) {
             if !e.air || driven.contains(&e.label) {
@@ -317,7 +384,12 @@ fn body_forces(resolved: &Resolved, mesh: &MagMesh, a: &[f64], driven: &BTreeSet
             }
             let ae: Vec<f64> = e.nodes.iter().map(|n| a.get(*n).copied().unwrap_or(0.0)).collect();
             let flags: Vec<bool> = e.nodes.iter().map(|n| moved.get(*n).copied().unwrap_or(false)).collect();
-            let (f, t) = e.kernel()?.shell_force(&ae, &flags).map_err(|err| Error::element(e.label, err))?;
+            layer = true;
+            if revolved {
+                axial_force += e.kernel(mesh.formulation)?.axial_force(&ae, &flags).map_err(|err| Error::element(e.label, err))?;
+                continue;
+            }
+            let (f, t) = e.kernel(mesh.formulation)?.shell_force(&ae, &flags).map_err(|err| Error::element(e.label, err))?;
             force[0] += f[0];
             force[1] += f[1];
             torque += t;
@@ -326,7 +398,18 @@ fn body_forces(resolved: &Resolved, mesh: &MagMesh, a: &[f64], driven: &BTreeSet
             Some(label) => warnings.push(format!(
                 "set `{name}`: no force or torque, element {label} at its surface is not air (permeability 1, no magnetization, no current)"
             )),
-            None => out.push(BodyForce { name: name.clone(), force, torque }),
+            None if revolved && !layer => warnings.push(format!("set `{name}`: no axial force, missing air layer")),
+            None => {
+                let load = if revolved {
+                    if !axial_force.is_finite() {
+                        return Err(Error::Invalid(format!("set `{name}`: non-finite axial force")));
+                    }
+                    MagneticBodyForce::Axisymmetric { axial_force }
+                } else {
+                    MagneticBodyForce::Planar { force, torque }
+                };
+                out.push(BodyForce { name: name.clone(), load });
+            }
         }
     }
     Ok(out)

@@ -146,7 +146,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Procedures | Implicit Dynamic — A linear implicit dynamic step: the transient response to step loads by Newmark's average acceleration or HHT-α, with Rayleigh and dashpot damping | ready | `model.step.create {"procedure":{"type":"implicit_dynamic"}}` |
 | Procedures | Harmonic — A steady-state harmonic step: the response to loads varying as F cos(ωt + φ) over a frequency sweep, with Rayleigh, structural and dashpot damping | ready | `model.step.create {"procedure":{"type":"harmonic"}}` |
 | Procedures | Cavity — The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity | ready | `model.step.create {"procedure":{"type":"cavity"}}` |
-| Procedures | Magnetostatic — Linear 2D magnetostatics: nodal A_z, coil current, magnetization, B and Maxwell-stress force | ready | `model.step.create {"procedure":{"type":"magnetostatic"}}` |
+| Procedures | Magnetostatic — Linear magnetostatics with planar A_z or axisymmetric A_phi, coil current, magnetization, B and Maxwell-stress force | ready | `model.step.create {"procedure":{"type":"magnetostatic"}}` |
 | Time | Amplitude — A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps | ready | `model.amplitude.create {"type":"tabular"}`, `model.amplitude.edit`, `model.amplitude.delete` |
 | Studies | Parameter Study — Run a model over a range of parameters | coming soon (M22) |  |
 | Studies | Optimise — Optimise parameters against a goal | coming soon (M22) |  |

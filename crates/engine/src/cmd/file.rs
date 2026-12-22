@@ -1672,6 +1672,72 @@ mod tests {
         format!("{:?}", s.latest_result(step).map(|(r, _)| r))
     }
 
+    #[test]
+    fn axisymmetric_magnet_and_coil_reopen_with_total_force_and_meridional_fields() {
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        s.execute("mesh.block", &json!({"body":"Domain","kind":"quad4","corners":[[0,-6,0],[6,-6,0],[6,6,0],[0,6,0]],"divisions":[24,48]})).unwrap();
+        let mut regions = [Vec::new(), Vec::new(), Vec::new()];
+        for j in 0..48 {
+            for i in 0..24 {
+                let region = if i < 4 && (20..28).contains(&j) {
+                    0
+                } else if (4..8).contains(&i) && (32..36).contains(&j) {
+                    1
+                } else {
+                    2
+                };
+                regions[region].push(1 + j * 24 + i);
+            }
+        }
+        for (name, elements) in ["Magnet", "Coil", "Air"].into_iter().zip(regions) {
+            s.execute("model.set.create", &json!({"name":name,"elements":elements})).unwrap();
+            let em = if name == "Magnet" { json!({"magnetization":[0,1024]}) } else { json!({}) };
+            s.execute("model.material.create", &json!({"name":name,"electromagnetic":em})).unwrap();
+            s.execute("model.section.create", &json!({"name":name,"set":name,"material":name,"kind":{"type":"axisymmetric"}})).unwrap();
+        }
+        let nodes: Vec<_> = s.model.nodes().iter().filter(|(_, n)| n.xyz[0] == 6.0 || n.xyz[1].abs() == 6.0).map(|(l, _)| *l).collect();
+        s.execute("model.set.create", &json!({"name":"outer","nodes":nodes})).unwrap();
+        s.execute("model.boundary_condition.create", &json!({"name":"far","type":"magnetic_potential","target":{"set":"outer"},"value":0})).unwrap();
+        s.execute("model.load.create", &json!({"name":"Winding","type":"current_density","set":"Coil","density":1024})).unwrap();
+        s.execute(
+            "model.step.create",
+            &json!({"name":"Field","procedure":{"type":"magnetostatic"},"boundary_conditions":["far"],"loads":["Winding"]}),
+        )
+        .unwrap();
+        s.execute("model.check", &json!({})).unwrap();
+        let reply = s.execute("solve.magnetostatic", &json!({"threads":1})).unwrap();
+        assert_eq!(reply["formulation"], "axisymmetric");
+        assert_eq!(reply["force_unit"], "N");
+        assert_eq!(reply["bodies"][1]["name"], "Magnet", "{reply}");
+        let f = reply["bodies"][1]["axial_force"].as_f64().unwrap();
+        assert!(f > 0.0 && reply["bodies"][1].get("torque").is_none());
+        assert_eq!(reply["bodies"], s.execute("solve.magnetostatic", &json!({"threads":2})).unwrap()["bodies"]);
+        assert_eq!(reply["bodies"], s.execute("solve.run", &json!({})).unwrap()["steps"][0]["summary"]["bodies"]);
+        let d = dir("aphi");
+        let path = d.join("coil.fc");
+        s.execute("file.save_as", &json!({"path":path})).unwrap();
+        let mut t = Session::default();
+        t.execute("file.open", &json!({"path":path})).unwrap();
+        assert_eq!(bits(&t, "Field"), bits(&s, "Field"));
+        for field in ["magnetic_potential", "magnetic_field", "magnetic_field_r", "magnetic_field_z"] {
+            let p = json!({"step":"Field","field":field});
+            assert_eq!(t.execute("results.contour", &p).unwrap(), s.execute("results.contour", &p).unwrap());
+        }
+        assert!(t.execute("results.contour", &json!({"field":"magnetic_field_x"})).is_err());
+        t.execute("model.units", &json!({"system":"in-lbf-s-psi"})).unwrap();
+        let probe = t.execute("solve.probe", &json!({"step":"Field","nodes":[601]})).unwrap();
+        assert_eq!(probe["force_unit"], "lbf");
+        assert_eq!(probe["magnetic_field_components"], json!(["Br", "Bz", "Bphi"]));
+        assert_eq!(probe["nodes"][0]["magnetic_field"][0], 0.0);
+        let displayed = t.units().express(fieldcraft_model::units::Quantity::Force, f).unwrap();
+        assert_eq!(probe["bodies"][1]["axial_force"], displayed);
+        let imperial = t.execute("solve.magnetostatic", &json!({})).unwrap();
+        assert_eq!(imperial["force_unit"], "lbf");
+        assert_eq!(imperial["bodies"], probe["bodies"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     /// Solved results are kept in the file (#644): a fresh session opens them current and shows
     /// them without solving, bit for bit; an edit marks them stale and undo makes them current
     /// again; a file saved with stale results opens them stale; `results: false` leaves them out.

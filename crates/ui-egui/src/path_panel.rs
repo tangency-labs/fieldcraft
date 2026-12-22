@@ -235,7 +235,7 @@ pub fn controls(app: &mut ModelApp, view: &crate::results::Plot, ui: &mut egui::
             editor.field = available.first().copied().unwrap_or(Field::Displacement);
         }
         let mut field = available.iter().position(|f| *f == editor.field).unwrap_or(0);
-        let labels: Vec<&str> = available.iter().map(|f| f.label()).collect();
+        let labels: Vec<&str> = available.iter().map(|f| f.label_for(result)).collect();
         kit::choice_row(ui, "Field", "fc_path_field", &mut field, &labels);
         if let Some(f) = available.get(field) {
             editor.field = *f;

@@ -627,6 +627,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         &[
             ("/max_b/value", Dim::Of(Quantity::MagneticFluxDensity)),
             ("/bodies/*/force", Dim::Of(Quantity::ForcePerLength)),
+            ("/bodies/*/axial_force", Dim::Of(Quantity::Force)),
             ("/bodies/*/torque", Dim::Of(Quantity::Force)),
         ],
     ),
@@ -1037,6 +1038,10 @@ fn rule_for(rules: &[(&'static str, Dim)], path: &[String]) -> Option<Dim> {
 /// Convert `reply` of command `id` from `from` (the command's frame) to `to` (the display
 /// system), and name the units it is in.
 pub fn convert_reply(id: &str, reply: &mut Value, from: &DisplaySystem, to: &DisplaySystem) -> Result<()> {
+    if id == "solve.magnetostatic" && reply.is_object() {
+        let q = if reply["formulation"] == "axisymmetric" { Quantity::Force } else { Quantity::ForcePerLength };
+        reply["force_unit"] = Value::String(to.symbol(q).to_string());
+    }
     let rules: Vec<(&'static str, Dim)> =
         REPLIES.iter().chain(GEOMETRY_REPLIES).filter(|(c, _)| *c == id).flat_map(|(_, rules)| rules.iter().copied()).collect();
     if rules.is_empty() {
