@@ -14,6 +14,16 @@ use crate::fluid_regions::MAX_FV_PROBES;
 use crate::fluid_zones::curve_value;
 use crate::{Error, Friction, Model, Result, check_name, context, finite, nonnegative, positive, require};
 
+/// The scalar potential selected by a magnetostatic study's continuum sections.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MagnetostaticFormulation {
+    #[default]
+    #[serde(rename = "planar")]
+    PlanarAz,
+    #[serde(rename = "axisymmetric")]
+    AxisymmetricAphi,
+}
+
 /// Most steps in a model.
 pub const MAX_STEPS: usize = 1000;
 
@@ -253,7 +263,7 @@ pub enum Procedure {
     /// The steady-state response to loads that vary harmonically in time, at each frequency of a
     /// sweep ([`Harmonic`]), solved directly: (K(1 + iη) + iω(αM + βK + C) − ω²M) U = F.
     Harmonic(Harmonic),
-    /// Linear 2D magnetostatics of a machine or actuator cross-section: nodal \(A_z\) on plane
+    /// Linear 2D magnetostatics of a machine or actuator cross-section: nodal \(A_z\) or \(A_\phi\) on 2D
     /// elements, coil current density and piecewise-constant magnetization, \(\mathbf{B}=\nabla\times\mathbf{A}\),
     /// force and torque by Maxwell stress (docs/rfc/0004-magnetostatics.md). Every material in use
     /// has electromagnetic properties; the far field is a prescribed magnetic potential.
@@ -1709,7 +1719,7 @@ impl Procedure {
         matches!(self, Procedure::Cavity { .. } | Procedure::Driven { .. } | Procedure::Magnetostatic {})
     }
 
-    /// Whether the procedure solves 2D magnetostatics (\(A_z\)).
+    /// Whether the procedure solves planar or axisymmetric magnetostatics.
     pub fn is_magnetostatic(&self) -> bool {
         matches!(self, Procedure::Magnetostatic {})
     }
@@ -1869,7 +1879,7 @@ pub enum OutputVariable {
     HeatFlux,
     /// The electric field of each mode (electromagnetic steps).
     ElectricField,
-    /// Nodal magnetic vector potential \(A_z\) (magnetostatic steps).
+    /// Nodal magnetic vector potential \(A_z\) or \(A_\phi\) (magnetostatic steps).
     MagneticPotential,
     /// Magnetic field \(\mathbf{B}\) at the nodes and integration points (magnetostatic steps).
     MagneticField,

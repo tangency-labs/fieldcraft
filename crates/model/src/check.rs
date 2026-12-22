@@ -547,11 +547,11 @@ impl Model {
         }
         if let Some(s) = self.steps.iter().find(|s| s.procedure.is_magnetostatic()) {
             for (name, section) in self.sections() {
-                if !matches!(section.kind, SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. }) {
+                if !matches!(section.kind, SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. }) {
                     d.error(
                         format!("section `{name}`"),
                         format!(
-                            "magnetostatic steps use plane stress or plane strain sections (docs/rfc/0004-magnetostatics.md); step `{}` is magnetostatic",
+                            "magnetostatic steps use plane stress, plane strain or axisymmetric continuum sections (docs/rfc/0004-magnetostatics.md); step `{}` is magnetostatic",
                             s.name
                         ),
                     );
@@ -939,7 +939,15 @@ impl Model {
                 }
                 Procedure::Magnetostatic {} => {
                     let bcs = s.boundary_conditions.iter().filter_map(|b| self.boundary_conditions.get(b));
-                    if !bcs.clone().any(BoundaryCondition::is_magnetostatic) {
+                    if resolved.extent() == Some(Extent::Revolved) {
+                        for bc in bcs.clone().filter(|b| b.is_magnetostatic() && b.drives()) {
+                            if let Some(label) =
+                                resolved.target_nodes(bc.target()).iter().find(|l| self.nodes.get(l).is_some_and(|n| n.xyz[0] == 0.0))
+                            {
+                                d.error(&subject, format!("magnetic potential A_phi must be zero on the axis (node {label})"));
+                            }
+                        }
+                    } else if !bcs.clone().any(BoundaryCondition::is_magnetostatic) {
                         d.warning(&subject, "no magnetic-potential boundary condition is active, so the magnetic potential is undetermined");
                     }
                     for b in s

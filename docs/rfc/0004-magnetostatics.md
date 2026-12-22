@@ -205,3 +205,32 @@ RFC, `Procedure::Magnetostatic`, `Load::CurrentDensity`, `BoundaryCondition::Mag
 `Electromagnetic.magnetization`, `DofKind::Az`, `fem::magnetostatic`, `solve.magnetostatic`,
 the infinite-wire and two-wire verifications, and the catalogue entry. Nonlinear iron, rotation
 and 3D wait.
+
+## 8. Axisymmetric continuum sections
+
+For a surface of revolution the model coordinates are $(x,y)=(r,z)$. Use one
+nodal $A_\phi$ in T·m, winding density $J_\phi$ in A/m² and remanent
+$(M_r,M_z)$ in A/m. Positive current follows the right hand rule about $+z$.
+The section selects this reduction of §1 before the scalar DOF layout is built.
+A future 3D vector potential (§5) would need a separate edge layout and gauge.
+
+Taking the cylindrical curl (Griffiths, 4th ed., §1.4.1) and applying the
+Galerkin argument of §1 gives $C(u)=(-u_{,z},u_{,r}+u/r)$ and $B=C(A_\phi)$,
+
+$$
+K_{ij}=2\pi\int \nu C(N_i)\cdot C(N_j)\,r\,dr\,dz,\qquad
+f_i=2\pi\int [J_\phi N_i+(M/\mu_r)\cdot C(N_i)]\,r\,dr\,dz.
+$$
+
+Only basis functions vanishing on the axis are admissible. Hold every axis
+node at zero, including midside nodes. Regularity gives $B_r=0$ and
+$B_z=2\partial_r A_\phi$ there. Evaluate the rational terms at interior
+quadrature points with the mass rule. The axial component of §1's vacuum
+stress on a body gives the total force in N,
+
+$$
+F_z=-2\pi\int (T_{zr}g_{,r}+T_{zz}g_{,z})\,r\,dr\,dz.
+$$
+
+The axis has zero surface area. All other sides of the body need a surrounding
+layer of source-free air. Radial tractions cancel around a ring.

@@ -136,8 +136,8 @@ pub enum Load {
     Radiation { set: String, emissivity: f64, ambient: f64 },
     /// Heat generated per volume in the set's elements.
     HeatSource { set: String, power: f64 },
-    /// Uniform current density \(J_z\) (A/m²) in the set's elements, in a magnetostatic step
-    /// (docs/rfc/0004-magnetostatics.md). The current the set carries is \(I=\int J_z\,dA\).
+    /// Uniform current density \(J_z\) or \(J_\phi\) (A/m²) in the set's elements, in a magnetostatic step
+    /// (docs/rfc/0004-magnetostatics.md). Integrate over the cross-section for the total current.
     CurrentDensity { set: String, density: f64 },
     /// A temperature field at the target's nodes in a stress step: it strains the material
     /// thermally (ε = α (T − T_ref)); nodes it does not reach stay at their material's reference

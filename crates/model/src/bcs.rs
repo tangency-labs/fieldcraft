@@ -233,8 +233,8 @@ pub enum BoundaryCondition {
     /// A prescribed temperature (degree of freedom [`TEMPERATURE_DOF`]) at the target's nodes,
     /// in heat transfer and coupled temperature–displacement steps.
     Temperature { target: Target, value: f64 },
-    /// A prescribed magnetic vector potential \(A_z\) (degree of freedom [`MAGNETIC_POTENTIAL_DOF`])
-    /// at the target's nodes, in magnetostatic steps: the far-field box holds \(A_z=0\)
+    /// A prescribed magnetic vector potential \(A_z\) or \(A_\phi\) (degree of freedom [`MAGNETIC_POTENTIAL_DOF`])
+    /// at the target's nodes, in magnetostatic steps: the far-field box usually holds zero
     /// (docs/rfc/0004-magnetostatics.md).
     MagneticPotential { target: Target, value: f64 },
     /// A perfect electric conductor on the faces of the target set, in electromagnetic steps: the
@@ -588,7 +588,7 @@ pub const MAX_PORTS: u32 = 64;
 /// The model's number of the temperature degree of freedom (the deck formats' convention).
 pub const TEMPERATURE_DOF: u8 = 11;
 
-/// The model's number of the 2D magnetic vector potential \(A_z\) (docs/rfc/0004-magnetostatics.md).
+/// The model's number of the 2D magnetic vector potential \(A_z\) or \(A_\phi\) (docs/rfc/0004-magnetostatics.md).
 pub const MAGNETIC_POTENTIAL_DOF: u8 = 12;
 
 impl BoundaryCondition {
