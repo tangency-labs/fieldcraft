@@ -47,7 +47,7 @@ pub enum DofKind {
     E1,
     /// The second (an edge's gradient function, a face's second function).
     E2,
-    /// The out-of-plane magnetic vector potential \(A_z\) of a 2D magnetostatic step
+    /// The scalar magnetic potential DOF (planar Az or axisymmetric Aφ)
     /// (docs/rfc/0004-magnetostatics.md). Appended so the edge-field indices stay bit-for-bit.
     Az,
 }
@@ -111,7 +111,7 @@ impl DofKind {
             DofKind::P => "pressure",
             DofKind::E1 => "its first field unknown",
             DofKind::E2 => "its second field unknown",
-            DofKind::Az => "magnetic potential Az",
+            DofKind::Az => "magnetic vector potential",
         }
     }
 
