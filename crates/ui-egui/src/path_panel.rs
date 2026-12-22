@@ -31,8 +31,10 @@ pub struct Editor {
     pub selected: Option<usize>,
 }
 
-fn fields(result: &StepResult) -> Vec<Field> {
-    Field::available(result).filter(|f| *f != Field::ContactStatus).collect()
+/// The fields a path can plot: those `results.path` takes for `result` in `model` (the fatigue
+/// fields of an assessed linear static step included), less the categorical contact status.
+fn fields(model: &fieldcraft_model::Model, result: &StepResult) -> Vec<Field> {
+    fieldcraft_engine::results::available_in(model, result).into_iter().filter(|f| *f != Field::ContactStatus).collect()
 }
 
 fn stored_frames(result: &StepResult, field: Field) -> usize {
@@ -54,8 +56,8 @@ fn stored_frames(result: &StepResult, field: Field) -> usize {
 }
 
 impl Editor {
-    fn new(step: String, result: &StepResult, contour: Option<Field>, pick: Pick) -> Self {
-        let available = fields(result);
+    fn new(step: String, model: &fieldcraft_model::Model, result: &StepResult, contour: Option<Field>, pick: Pick) -> Self {
+        let available = fields(model, result);
         let field = contour.filter(|f| available.contains(f)).or_else(|| available.first().copied()).unwrap_or(Field::Displacement);
         Self {
             step,
@@ -117,7 +119,7 @@ impl ModelApp {
         let visible = shown.filter(|v| v.step == step);
         let pick =
             visible.map(|v| crate::results::pick(v, &result, crate::results::frame(v, &result, self.now))).unwrap_or(Pick { mode: 1, frame: None });
-        let mut editor = Editor::new(step.clone(), &result, visible.and_then(|v| v.contour), pick);
+        let mut editor = Editor::new(step.clone(), &self.session.model, &result, visible.and_then(|v| v.contour), pick);
         if let Some(plot) = stored {
             editor.step = plot.step.clone();
             editor.field = plot.field;
@@ -230,7 +232,7 @@ pub fn controls(app: &mut ModelApp, view: &crate::results::Plot, ui: &mut egui::
             kit::status_line(ui, "Result is stale; solve it again", kit::StatusTone::Error);
             return;
         };
-        let available = fields(result);
+        let available = fields(&app.session.model, result);
         if !available.contains(&editor.field) {
             editor.field = available.first().copied().unwrap_or(Field::Displacement);
         }
@@ -466,9 +468,7 @@ pub fn overlay(app: &mut ModelApp, painter: &egui::Painter, rect: Rect, t: &Toke
             continue;
         }
         for i in [start, end.saturating_sub(1)] {
-            let at = path
-                .displayed_point(&app.session, i, &view.view.step, view.pick, factor)
-                .and_then(|p| crate::viewport::to_screen(app, Vec3::from(p)));
+            let at = path.station(&app.session, i, &view.view.step, view.pick, factor).and_then(|p| crate::viewport::to_screen(app, Vec3::from(p)));
             if let Some(at) = at.filter(|p| rect.contains(*p)) {
                 if let Some(before) = previous {
                     painter.line_segment([before, at], Stroke::new(2.0, t.accent));
@@ -484,7 +484,7 @@ pub fn overlay(app: &mut ModelApp, painter: &egui::Painter, rect: Rect, t: &Toke
     }
     if let Some(i) = selected
         && let Some(at) = path
-            .displayed_point(&app.session, i, &view.view.step, view.pick, factor)
+            .station(&app.session, i, &view.view.step, view.pick, factor)
             .and_then(|p| crate::viewport::to_screen(app, Vec3::from(p)))
             .filter(|p| rect.contains(*p))
     {
@@ -521,6 +521,36 @@ mod tests {
         editor.points = vec![[0.02, 0.005, 0.02], [0.08, 0.005, 0.02]];
         editor.samples = 17;
         editor.field = Field::StressXx;
+    }
+
+    /// The editor offers the fields `results.path` takes: the fatigue fields once the step has a
+    /// fatigue assessment and a material fatigue data, never the contact status.
+    #[test]
+    fn the_field_list_offers_the_fatigue_fields_of_an_assessed_step() {
+        let mut app = app();
+        let fatigue = [Field::FatigueLogLife, Field::FatigueDamage, Field::FatigueSafetyFactor];
+        let listed = |app: &ModelApp| fields(&app.session.model, app.session.result("Load").unwrap());
+        assert!(!listed(&app).iter().any(|f| fatigue.contains(f)));
+        app.session
+            .execute(
+                "model.material.fatigue",
+                &json!({"name": "Steel", "fatigue": {"curve": {"type": "basquin", "coefficient": 1000, "exponent": -0.1}, "endurance_limit": 50}}),
+            )
+            .unwrap();
+        app.session
+            .execute(
+                "model.fatigue.set",
+                &json!({"step": "Load", "loading": {"type": "stress_ratio", "ratio": -1}, "measure": "signed_von_mises", "mean_stress": "none"}),
+            )
+            .unwrap();
+        let with = listed(&app);
+        assert!(fatigue.iter().all(|f| with.contains(f)), "{with:?}");
+        assert!(!with.contains(&Field::ContactStatus));
+        // Each one samples through the command.
+        for f in fatigue {
+            let path = json!({"step": "Load", "field": f.id(), "points": [[20, 5, 10], [80, 5, 10]], "samples": 5});
+            app.session.execute("results.path", &path).unwrap();
+        }
     }
 
     #[test]

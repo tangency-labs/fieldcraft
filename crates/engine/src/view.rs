@@ -19,7 +19,7 @@ use fieldcraft_render::section::{Plane, clip_scene, mesh_caps, surface_caps};
 use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Orientation, Rgb, Scene, SceneLine, ScenePoint, SceneTri, SurfaceTri, Vec3};
 use serde_json::Value;
 
-use crate::results::{Kind, deformation_unit, displacements, field_values, range, shown_scale};
+use crate::results::{Kind, deformation_unit, displacements, field_values, shown_scale};
 use crate::{EngineError, Result, Session};
 
 /// The colours of a picture.
@@ -706,7 +706,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     }
     let mut scene = model_scene(s, &drawn, p);
     let contour = view.contour.and_then(|field| {
-        if field == crate::results::Field::SafetyFactor && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
+        if field.needs_current_solve() && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
             return None;
         }
         let mut values = field_values(&s.model, result, field, pick).ok()?;
@@ -717,16 +717,14 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
                 *v = f64::NAN;
             }
         }
-        let (min, max) = if field == crate::results::Field::SafetyFactor {
-            crate::results::safety_factor_plot_range(nodes, &values)?
-        } else {
-            range(nodes, &values)?
-        };
+        let (min, max) = crate::results::plot_range(field, nodes, &values)?;
         Some((field, min, max, values))
     });
     if let Some((field, min, max, mut values)) = contour {
         let extrema = if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_extrema(nodes, &values).unwrap_or((min, max))
+        } else if field.is_fatigue() {
+            crate::results::fatigue_extrema(nodes, &values).unwrap_or((min, max))
         } else {
             (min, max)
         };
@@ -734,6 +732,9 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         let mut bands = view.bands(min.1, max.1);
         if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_plot_values(&mut values, &mut bands);
+        } else if field.is_fatigue() {
+            // After the extrema: the infinite nodes are drawn at the top of the scale.
+            crate::results::fatigue_plot_values(&mut values, &bands);
         }
         let at = |label: u32| nodes.binary_search(&label).ok().and_then(|i| values.get(i).copied()).unwrap_or(f64::NAN);
         let color = |band: Option<u32>| band.map_or(p.no_result, |k| bands_color(&p.contour, p.contour_over, &bands, k));

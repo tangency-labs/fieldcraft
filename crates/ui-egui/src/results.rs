@@ -50,6 +50,15 @@ impl Contour {
     pub fn at(&self, nodes: &[u32], label: u32) -> f64 {
         nodes.binary_search(&label).ok().and_then(|i| self.values.get(i).copied()).unwrap_or(f64::NAN)
     }
+
+    /// The value a node is drawn at: [`Contour::at`], except that an infinite fatigue life or safety factor is
+    /// drawn at the top of the colour scale ([`fieldcraft_engine::results::fatigue_plot_value`]), so the band
+    /// interpolation of a face with finite and infinite corners has finite geometry. The probe reads
+    /// [`Contour::at`].
+    pub fn drawn_at(&self, nodes: &[u32], label: u32) -> f64 {
+        let value = self.at(nodes, label);
+        if self.field.is_fatigue() { fieldcraft_engine::results::fatigue_plot_value(value, &self.bands) } else { value }
+    }
 }
 
 /// A results plot ready to draw.
@@ -362,7 +371,7 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
     let units = session.units();
     let mut unavailable = false;
     let contour = view.contour.and_then(|field| {
-        if field == Field::SafetyFactor && !current {
+        if field.needs_current_solve() && !current {
             unavailable = true;
             return None;
         }
@@ -383,15 +392,11 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
                 *v = f64::NAN;
             }
         }
-        let (min, max) = if field == Field::SafetyFactor {
-            fieldcraft_engine::results::safety_factor_plot_range(result.nodes(), &values)?
-        } else {
-            range(result.nodes(), &values)?
-        };
+        let (min, max) = fieldcraft_engine::results::plot_range(field, result.nodes(), &values)?;
         let shown = |v: Option<f64>| v.map(|v| field.shown(result, v, units));
         // Keep one colour scale throughout a proportional animation. Rescaling each frame
         // to its current extremes would make a growing stress field look constant again.
-        let (lo, hi) = if view.animate && !field.is_thermal() && field != Field::SafetyFactor && amplitude(result, Some(0)).is_some() {
+        let (lo, hi) = if view.animate && follows_the_swing(field) && amplitude(result, Some(0)).is_some() {
             if result.kind().modal().is_some() && !matches!(field, Field::Displacement | Field::VonMises) {
                 let peak = min.1.abs().max(max.1.abs());
                 (-peak, peak)
@@ -422,6 +427,8 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
             let extrema = fieldcraft_engine::results::safety_factor_extrema(result.nodes(), &values).unwrap_or((min, max));
             fieldcraft_engine::results::safety_factor_plot_values(&mut values, &mut bands);
             extrema
+        } else if field.is_fatigue() {
+            fieldcraft_engine::results::fatigue_extrema(result.nodes(), &values).unwrap_or((min, max))
         } else {
             (min, max)
         };
@@ -437,6 +444,14 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
     Some(Prepared { scale: scale(view, result, pick, base, units), contour, flow, unavailable, flow_error })
 }
 
+/// Whether an animation's swing multiplies `field`'s values, as it does the load: not a
+/// temperature, and not a safety factor or a fatigue field, which assess the solved load (and
+/// its assessed history), not the illustrative deformation swing (a safety factor of 1.5 would
+/// read 0.75 halfway).
+fn follows_the_swing(field: Field) -> bool {
+    !field.is_thermal() && field != Field::SafetyFactor && !field.is_fatigue()
+}
+
 /// The plot of the session's results view on the model's display data at animation `frame`,
 /// with its [`prepare`]d part.
 pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Option<u64>, prepared: &Prepared) -> Option<Plot> {
@@ -448,8 +463,7 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
     let pick = pick(view, result, frame);
     let amplitude = amplitude(result, frame);
     let contour = prepared.contour.as_ref().map(|c| {
-        // A safety factor assesses the solved load, not the illustrative deformation swing.
-        let Some(factor) = amplitude.filter(|_| !c.field.is_thermal() && c.field != Field::SafetyFactor) else { return c.clone() };
+        let Some(factor) = amplitude.filter(|_| follows_the_swing(c.field)) else { return c.clone() };
         // A magnitude remains nonnegative when a mode swings through its negative shape.
         let factor = if matches!(c.field, Field::Displacement | Field::VonMises) { factor.abs() } else { factor };
         if factor == 1.0 {
@@ -543,11 +557,11 @@ fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::S
     let color = |band: Option<u32>| band.map_or(rgb(t.no_result), |k| bands_color(&stops, rgb(t.contour_over), &c.bands, k));
     s.tris.clear();
     for tri in &plot.display.tris {
-        banded(tri.p, tri.nodes.map(|l| c.at(nodes, l)), tri.normal, &c.bands, &color, &mut s.tris);
+        banded(tri.p, tri.nodes.map(|l| c.drawn_at(nodes, l)), tri.normal, &c.bands, &color, &mut s.tris);
     }
     s.tris.extend(fieldcraft_engine::view::context_tris(&plot.display, &palette));
     if let Some((x, plane)) = &section {
-        let at = |l: u32| c.at(nodes, l);
+        let at = |l: u32| c.drawn_at(nodes, l);
         let field = fieldcraft_engine::view::CapField { at: &at, bands: &c.bands, color: &color };
         fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, Some(field), &palette);
     }
@@ -997,6 +1011,114 @@ pub(crate) mod tests {
         assert_eq!(a.min, b.min);
         assert_eq!(a.max, b.max);
         assert_eq!(a.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), b.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    }
+
+    /// The fatigue fields assess the step's load under its fatigue assessment: the animation's
+    /// swing does not scale them (a safety factor of 1.5 read 0.75 halfway), nor stretch their
+    /// colour scale to zero. A life infinite at every node (below the endurance limit everywhere)
+    /// is still drawn, in the top band.
+    #[test]
+    fn fatigue_fields_do_not_change_with_deformation_animation() {
+        let mut s = Session::default();
+        s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        let data = |endurance: f64| json!({"name": "Steel", "fatigue": {"curve": {"type": "basquin", "coefficient": 1000, "exponent": -0.1}, "endurance_limit": endurance}});
+        s.execute("model.material.fatigue", &data(50.0)).unwrap();
+        s.execute(
+            "model.fatigue.set",
+            &json!({"step": "Load", "loading": {"type": "stress_ratio", "ratio": -1}, "measure": "signed_von_mises", "mean_stress": "none"}),
+        )
+        .unwrap();
+        s.execute("results.animate", &json!({})).unwrap();
+        let base = DisplayMesh::from_model(&s.model);
+        for field in ["fatigue_safety_factor", "fatigue_log_life", "fatigue_damage"] {
+            s.execute("results.contour", &json!({"step": "Load", "field": field})).unwrap();
+            let a = plot_at(&s, &base, Some(0)).unwrap().contour.unwrap();
+            let b = plot_at(&s, &base, Some(FRAMES / 2)).unwrap().contour.unwrap();
+            assert!(a.min.1.is_finite() && a.max.1 > a.min.1, "{field}: {:?} {:?}", a.min, a.max);
+            assert_eq!((a.min, a.max), (b.min, b.max), "{field}");
+            let bits = |c: &Contour| c.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&a), bits(&b), "{field}");
+            // The colour scale is the field's own range, not stretched to zero as a load's is.
+            assert_eq!((a.bands.min, a.bands.max), (a.min.1, a.max.1), "{field}");
+        }
+        // Below the endurance limit everywhere: every life infinite, drawn in the top band.
+        s.execute("model.material.fatigue", &data(500.0)).unwrap();
+        s.execute("results.contour", &json!({"step": "Load", "field": "fatigue_log_life", "bands": 6})).unwrap();
+        let c = plot_at(&s, &base, Some(0)).unwrap().contour.unwrap();
+        assert!(c.values.iter().filter(|v| !v.is_nan()).all(|v| *v == f64::INFINITY) && c.values.contains(&f64::INFINITY));
+        assert_eq!((c.min.1, c.max.1), (f64::INFINITY, f64::INFINITY), "no finite legend range");
+        assert_eq!(c.bands.band(f64::INFINITY), Some(5));
+    }
+
+    /// The cantilever solved, with fatigue data (endurance limit 50 MPa) and a steady-state-free cycle from zero to its
+    /// load read with Smith-Watson-Topper: a finite life (and safety factor) where the stress is tensile, an infinite
+    /// one where it is not.
+    fn mixed_fatigue_cantilever() -> Session {
+        let mut s = Session::default();
+        s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        let curve = json!({"curve": {"type": "basquin", "coefficient": 1000, "exponent": -0.1}, "endurance_limit": 50});
+        s.execute("model.material.fatigue", &json!({"name": "Steel", "fatigue": curve})).unwrap();
+        let loading = json!({"type": "constant_amplitude", "max": 1, "min": 0});
+        s.execute("model.fatigue.set", &json!({"step": "Load", "loading": loading, "measure": "signed_von_mises", "mean_stress": "swt"})).unwrap();
+        s
+    }
+
+    /// A fatigue contour with a finite life (or safety factor) next to an infinite one is drawn with finite geometry, the
+    /// infinite nodes in the top band, while the values the probe reads stay infinite.
+    #[test]
+    fn a_mixed_finite_and_infinite_fatigue_field_is_drawn_with_finite_geometry() {
+        let mut s = mixed_fatigue_cantilever();
+        let base = DisplayMesh::from_model(&s.model);
+        for field in ["fatigue_log_life", "fatigue_safety_factor"] {
+            s.execute("results.contour", &json!({"step": "Load", "field": field, "bands": 6})).unwrap();
+            let p = plot_at(&s, &base, None).unwrap();
+            let c = p.contour.clone().unwrap();
+            assert!(c.values.contains(&f64::INFINITY) && c.values.iter().any(|v| v.is_finite()), "{field}");
+            assert!(c.min.1.is_finite() && c.max.1.is_finite(), "{field}: the legend's range is the finite one");
+            let nodes = p.result.nodes();
+            for label in nodes.iter().copied().filter(|l| c.at(nodes, *l) == f64::INFINITY) {
+                assert_eq!(c.bands.band(c.drawn_at(nodes, label)), Some(5), "{field}: node {label} in the top band");
+                assert!(c.drawn_at(nodes, label).is_finite());
+            }
+            let t = Tokens::light();
+            let scene = scene(&p, Style::Shaded, crate::scene::Show::DEFAULT, &t, None);
+            assert!(scene.tris.iter().all(|t| t.p.iter().all(|q| q.x.is_finite() && q.y.is_finite() && q.z.is_finite())), "{field}: NaN geometry");
+            let top = band_color(&t.contour_stops(), 5, 6);
+            assert!(scene.tris.iter().any(|q| q.color == top), "{field}: something is in the top band");
+        }
+    }
+
+    /// A solve-affecting edit (a section given another material) leaves the stored stresses behind the model's
+    /// definitions: a fatigue contour is withheld (the plot says it is unavailable) as the safety factor is, and
+    /// an edit of the assessment alone, which keeps the solve current, still redraws.
+    #[test]
+    fn a_fatigue_contour_is_withheld_while_the_solve_is_stale() {
+        let mut s = mixed_fatigue_cantilever();
+        let base = DisplayMesh::from_model(&s.model);
+        let prepared = |s: &Session| {
+            let bodies: Vec<&str> = s.design.iter().flat_map(|d| &d.bodies).map(|b| b.name.as_str()).collect();
+            let (view, result, _) = shown(s).unwrap();
+            prepare(s, &base, pick(view, result, None), &bodies).unwrap()
+        };
+        s.execute("results.contour", &json!({"step": "Load", "field": "fatigue_log_life"})).unwrap();
+        assert!(prepared(&s).contour.is_some() && !prepared(&s).unavailable);
+        let loading = json!({"type": "constant_amplitude", "max": 1, "min": 0});
+        s.execute("model.fatigue.set", &json!({"step": "Load", "loading": loading, "measure": "signed_von_mises", "mean_stress": "none"})).unwrap();
+        assert!(s.latest_result("Load").unwrap().1, "the assessment keeps the solve current");
+        assert!(prepared(&s).contour.is_some(), "it redraws");
+        s.run_script(&json!([
+            {"command": "model.material.create", "params": {"name": "Alt", "elastic": {"type": "isotropic", "young": 100000, "poisson": 0.3}, "density": 7.85e-9}},
+            {"command": "model.material.fatigue", "params": {"name": "Alt", "fatigue": {"curve": {"type": "basquin", "coefficient": 1000, "exponent": -0.1}, "endurance_limit": 50}}},
+            {"command": "model.section.edit", "params": {"name": "Beam", "set": "beam", "material": "Alt", "kind": {"type": "solid"}}},
+        ]))
+        .unwrap();
+        assert!(!s.latest_result("Load").unwrap().1, "the solve is stale");
+        let p = prepared(&s);
+        assert!(p.contour.is_none() && p.unavailable, "withheld");
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        assert!(prepared(&s).contour.is_some());
     }
 
     #[test]
