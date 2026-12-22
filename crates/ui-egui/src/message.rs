@@ -227,6 +227,18 @@ fn line_mesh(v: &Value) -> Option<String> {
             }
         }
     }
+    // A beam frame's members: the sections made, and how many members have none. Rods take none.
+    let beams = v.get("kind").and_then(Value::as_str).is_some_and(|k| k.starts_with("beam"));
+    if beams && v.get("frame").is_some_and(Value::is_string) {
+        out.push_str(&format!("; {}", count(v.get("sections").and_then(Value::as_u64).unwrap_or(0), "beam section")));
+        // The reply's count, as `members` lists at most 100 of them.
+        let bare = v.get("unsectioned").and_then(Value::as_u64).unwrap_or_else(|| {
+            v.get("members").and_then(Value::as_array).map_or(0, |m| m.iter().filter(|m| m["unsectioned"].is_string()).count() as u64)
+        });
+        if bare > 0 {
+            out.push_str(&format!(" ({} without one)", count(bare, "member")));
+        }
+    }
     let unjoined = v.pointer("/unjoined/count").and_then(Value::as_u64).unwrap_or(0);
     if unjoined > 0 {
         let listed = v.pointer("/unjoined/listed").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
@@ -246,7 +258,8 @@ fn line_mesh(v: &Value) -> Option<String> {
     }
     let skipped = v.get("skipped").and_then(Value::as_array).map_or(0, Vec::len) as u64;
     if skipped > 0 {
-        out.push_str(&format!("; {} skipped", count(skipped, "curve")));
+        let what = if v.get("frame").is_some_and(Value::is_string) { "member" } else { "curve" };
+        out.push_str(&format!("; {} skipped", count(skipped, what)));
     }
     if v.get("checked") == Some(&Value::Bool(false)) {
         out.push_str("; the joint or crossing search stopped at its cap");
@@ -256,14 +269,17 @@ fn line_mesh(v: &Value) -> Option<String> {
 
 /// A model change whose reply needs the user's attention, so the desktop shows it whole: Line
 /// Mesh's crossings, unjoined ends, skipped curves and searches cut short, with every listed place
-/// and reason.
+/// and reason, and a beam frame's members left without a section, each with why (a rod frame's
+/// members take none by design).
 pub(crate) fn keeps_report(command: &str, v: &Value) -> bool {
     let some = |x: &Value| x.as_u64().is_some_and(|n| n > 0);
+    let beams = v["kind"].as_str().is_some_and(|k| k.starts_with("beam"));
     command == "mesh.line.generate"
         && (some(&v["crossings"]["count"])
             || some(&v["unjoined"]["count"])
             || v["checked"] == Value::Bool(false)
-            || v["skipped"].as_array().is_some_and(|a| !a.is_empty()))
+            || v["skipped"].as_array().is_some_and(|a| !a.is_empty())
+            || (beams && v["frame"].is_string() && some(&v["unsectioned"])))
 }
 
 /// Engine text as a sentence for a person: each name in backticks in the words `word` gives it
@@ -474,6 +490,19 @@ mod tests {
             "crossings": {"count": 1, "listed": [{"curves": ["l1", "l2"], "at": [500.0, 500.0, 0.0]}]}, "unjoined": {"count": 0, "listed": []}, "checked": true});
         assert_eq!(line("mesh.line.generate", crossed.clone()), "6 rod2 elements on 2 curves; 1 crossing not joined: l1 × l2 at (500, 500, 0) mm");
         assert_eq!(tone("mesh.line.generate", &crossed), Tone::Warning);
+        let portal = json!({"elements": 11, "kind": "beam2", "curves": 3, "frame": "Frame Member 1", "sections": 2,
+            "members": [{"unsectioned": null}, {"unsectioned": null}, {"unsectioned": "its rounded corners …"}],
+            "crossings": {"count": 0, "listed": []}, "unjoined": {"count": 0, "listed": []}, "checked": true});
+        assert_eq!(line("mesh.line.generate", portal.clone()), "11 beam2 elements on 3 curves; 2 beam sections (1 member without one)");
+        // The member without a section keeps the report, with its reason; a rod frame's do not.
+        let mut portal = portal;
+        portal["unsectioned"] = json!(1);
+        assert!(keeps_report("mesh.line.generate", &portal));
+        let mut rods = portal.clone();
+        rods["kind"] = json!("rod2");
+        rods["unsectioned"] = json!(3);
+        assert!(!keeps_report("mesh.line.generate", &rods));
+        assert_eq!(line("mesh.line.generate", rods), "11 rod2 elements on 3 curves");
         // A skipped curve is said, and keeps the report with its reason.
         let skipped = json!({"elements": 4, "kind": "beam2", "curves": 1, "skipped": [{"curve": "s1", "why": "it has no length"}],
             "crossings": {"count": 0, "listed": []}, "unjoined": {"count": 0, "listed": []}, "checked": true});

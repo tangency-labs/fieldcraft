@@ -27,6 +27,7 @@ pub mod exact;
 pub mod face_split;
 pub mod features;
 pub mod formats;
+pub mod frames;
 pub mod import_notes;
 pub mod instances;
 pub mod midsurface;
@@ -45,6 +46,7 @@ pub use design::{DESIGN_FORMAT, Design, FeatureError, MAX_DESIGN_BYTES, design_f
 pub use edges::{EDGE_TOLERANCE, Edge, Vertex};
 pub use features::{BodyFeatures, Curve, FeatureNode, ProfileGeometry, SketchGeometry};
 pub use fieldcraft_model::{Midsurface, PartInstance};
+pub use frames::{FrameMember, FrameMembers, MemberSection};
 pub use import_notes::{ImportNotes, Level as ImportLevel, Note as ImportNote};
 pub use partition::{Cut, CutReport};
 pub use virtual_faces::Merge;

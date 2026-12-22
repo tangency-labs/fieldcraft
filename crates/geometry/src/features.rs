@@ -45,6 +45,10 @@ pub(crate) struct History {
     pub(crate) placed_sketches: BTreeMap<u64, std::sync::Arc<solidcraft_doc::SolvedSketch>>,
     /// Error per feature id, from the rebuild.
     pub(crate) errors: BTreeMap<u64, String>,
+    /// The bodies [`crate::Design`] renamed from SolidCraft's names (the pieces of a split body,
+    /// numbered by position): (SolidCraft's, the design's). What SolidCraft's own records of the
+    /// bodies, such as its frame members', are read through.
+    pub(crate) renamed: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for History {
