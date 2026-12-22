@@ -2903,6 +2903,7 @@ pub const PLANAR: &[Field] = &[
 
 /// Line Mesh sizes its elements by a length or by a count per curve, not both.
 const LINE_SIZING: &str = "Size by";
+const LINE_MEMBER: Field = text("", "Member").help("A member of the frame, by its body's name.").req();
 const LINE_EDGE: Field = text("", "Edge").help("An edge of the body, by its persistent name (geometry.bodies).").req();
 const LINE_CURVE: Field = text("", "Curve").help("A drawn curve of the sketch, by its id (l3, a1, or a 3D curve's id).").req();
 pub const LINE_GENERATE: &[Field] = &[
@@ -2915,6 +2916,15 @@ pub const LINE_GENERATE: &[Field] = &[
     reference("body", "Body", C::Body).help("A body whose edges become members, in place of a sketch.").hint("instead of a sketch"),
     list("edges", "Edges", &LINE_EDGE, super::line_mesh::MAX_LINE_CURVES)
         .help("The body's edges, by persistent name; its shell or solid mesh's nodes on them are shared."),
+    text("frame", "Frame member")
+        .help("A SolidCraft Frame Member feature whose members become beams, by name or F<id>, in place of a sketch.")
+        .hint("instead of a sketch"),
+    list("members", "Members", &LINE_MEMBER, super::line_mesh::MAX_LINE_CURVES)
+        .help("The frame's members to mesh, by body name.")
+        .hint("every member"),
+    reference("material", "Material", C::Material)
+        .help("With a frame: each member whose profile is a beam profile gets a section of this material, oriented as it was drawn. Left empty, a first mesh makes no sections and a remesh keeps the material of the sections the last run made.")
+        .hint("no sections, or the last run's"),
     choice(
         "kind",
         "Element",

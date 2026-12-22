@@ -90,12 +90,15 @@ pub(super) fn bodies_for<'a>(design: &'a Design, body: &str) -> Vec<&'a Shape> {
     design.bodies.iter().filter(|b| b.name == body || design.cell_source(&b.name) == Some(body)).collect()
 }
 
-/// The curve ids of the design's sketches, by sketch name: line members (mesh.line.generate) are
-/// tagged on a body named after their sketch, each element with its curve as an edge and each end
-/// node with a vertex. A sketch whose name a body has is the body's (line meshing refuses it).
-/// Empty when the design has no timeline or its sketches cannot be read.
+/// The curve ids line members (mesh.line.generate) are tagged with that the design's bodies do
+/// not name themselves: by sketch name (a sketch's members are tagged on a body named after it,
+/// each element with its curve as an edge and each end node with a vertex; a sketch whose name a
+/// body has is the body's, as line meshing refuses it), and by frame member body (a member is
+/// tagged on its own body with the curve it follows, its ends with the curve's). Empty when the
+/// design has no timeline or its sketches cannot be read.
 pub(super) struct SketchNames {
     by_name: BTreeMap<String, BTreeSet<String>>,
+    members: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl SketchNames {
@@ -106,7 +109,7 @@ impl SketchNames {
                 by_name.entry(sk.name).or_default().extend(sk.curves.into_iter().map(|c| c.id));
             }
         }
-        Self { by_name }
+        Self { by_name, members: design.frame_member_curves() }
     }
 
     /// Whether `body` is a sketch's (not a body's).
@@ -118,6 +121,16 @@ impl SketchNames {
     /// its curves, or a curve's end (`l3.start`, `l3.end`). `None` when
     /// `r` is not on a sketch.
     pub(super) fn resolves(&self, r: &GeometryRef) -> Option<bool> {
+        // A frame member's body: the curve it follows and its ends are there; its own faces and
+        // edges are the body's (`None`).
+        if let Some(curves) = self.members.get(&r.body) {
+            let follows = match &r.entity {
+                Entity::Edge(id) => curves.contains(id),
+                Entity::Vertex(name) => name.strip_suffix(".start").or_else(|| name.strip_suffix(".end")).is_some_and(|id| curves.contains(id)),
+                Entity::Body | Entity::Face(_) => false,
+            };
+            return follows.then_some(true);
+        }
         let curves = self.by_name.get(&r.body)?;
         Some(match &r.entity {
             Entity::Body => true,
