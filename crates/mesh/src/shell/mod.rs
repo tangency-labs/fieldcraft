@@ -59,6 +59,12 @@
 //! triangles at the size carry Instant Meshes' orientation and position fields, whose lattice
 //! points each face is triangulated on and paired, so its rows run along the curves.
 //!
+//! **Second order** ([`ShellOptions::order`] 2, [`order`]): the finished mesh gets a node on the
+//! middle of every element edge, shared by the elements along it: on its chord, or with
+//! [`ShellOptions::project_midside`] on the curve or face the edge lies on, where one that would
+//! fold an element (its Jacobian not proven positive) goes back on its chord, and the report
+//! counts it.
+//!
 //! **Measures.** [`shell_quality`] gives the element counts, the spreads of corner angle, scaled
 //! Jacobian, warp and η, the share of regular interior vertices (d4) and the size efficiency τ of
 //! a finished mesh ([`measure`]).
@@ -78,6 +84,7 @@ mod imprint;
 mod lattice;
 mod mapped;
 mod measure;
+mod order;
 pub mod overlap;
 mod quad;
 mod repair;
@@ -88,6 +95,7 @@ mod tests;
 pub use imprint::Imprinted;
 pub use lattice::{LatticeReport, Leftover};
 pub use measure::{PERCENTILES, ShellQuality, Spread, shell_quality};
+pub use order::ExactGeometry;
 
 use segments::Segments;
 
@@ -172,6 +180,14 @@ pub struct ShellOptions {
     /// Where the field method's fields are smoothed ([`field::FieldBackend`]): the CPU, or the
     /// registered field device (a GPU). The mesh is made and checked on the CPU either way.
     pub backend: field::FieldBackend,
+    /// 1: first-order elements (tri3, quad4); 2: second order, a node on the middle of every edge
+    /// (tri6, quad8: [`order`]). Not with held curves yet.
+    pub order: u8,
+    /// Second order: put the mid-side nodes on the surface and its curves (the exact geometry
+    /// [`shell_mesh_on`] is given, else the tessellation's), each element checked and
+    /// straightened where a node would fold it ([`order`]); else they stay on their chords
+    /// (straight-sided elements, no extra work). Off by default.
+    pub project_midside: bool,
 }
 
 /// A curve [`shell_mesh`] keeps as given ([`ShellOptions::held`]).
@@ -237,6 +253,8 @@ impl Default for ShellOptions {
             held: Vec::new(),
             method: QuadMethod::Fast,
             backend: field::FieldBackend::Cpu,
+            order: 1,
+            project_midside: false,
         }
     }
 }
@@ -332,6 +350,16 @@ pub struct ShellReport {
     pub left_out: Vec<(u32, String)>,
     /// What the field method did ([`QuadMethod::Field`]).
     pub lattice: Option<LatticeReport>,
+    /// Second-order meshes: the mid-side nodes put back on their chords because on the surface
+    /// they would fold an element ([`order`]).
+    pub straightened: usize,
+    /// Second-order meshes: the elements those nodes would have folded, numbered as
+    /// [`ShellMesh::curve_edges`] numbers them (quadrilaterals first, then triangles).
+    pub straightened_elements: Vec<u32>,
+    /// Second-order meshes projected with exact geometry ([`shell_mesh_on`]): the mid-side nodes
+    /// it gave no point near the tessellation for, which stay on the tessellation's geometry
+    /// ([`order`]).
+    pub exact_fallbacks: usize,
 }
 
 /// Which sub-pass caps [`shell_mesh`] reached, each in the
@@ -361,8 +389,8 @@ impl Stopped {
     }
 }
 
-/// A shell mesh of triangles (tri3), quadrilaterals (quad4), or both (quad-dominant, the field
-/// method).
+/// A shell mesh of triangles (tri3), quadrilaterals (quad4), or both (quad-dominant). A
+/// second-order mesh also gives each element's mid-side nodes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShellMesh {
     pub points: Vec<P>,
@@ -376,6 +404,12 @@ pub struct ShellMesh {
     /// The element edges on curves: (element, edge number from 1 (edge k joins corners k and
     /// k + 1), curve). Elements count the quadrilaterals first, then the triangles.
     pub curve_edges: Vec<(u32, u8, u32)>,
+    /// Second-order meshes: each triangle's mid-side nodes, of its edges 1–2, 2–3 and 3–1 (the
+    /// model's tri6 order after the corners); else empty.
+    pub tri_mids: Vec<[u32; 3]>,
+    /// Second-order meshes: each quadrilateral's mid-side nodes, of its edges 1–2, 2–3, 3–4 and
+    /// 4–1 (the model's quad8 order after the corners); else empty.
+    pub quad_mids: Vec<[u32; 4]>,
     pub report: ShellReport,
 }
 
@@ -596,6 +630,12 @@ fn length_field(
 
 /// Mesh the faces of `input` with triangles of about `options.size`.
 pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMesh> {
+    shell_mesh_on(input, options, None)
+}
+
+/// [`shell_mesh`], with the exact geometry under `input` (the geometry kernel's closest points)
+/// for a second-order mesh's mid-side nodes ([`ShellOptions::project_midside`], [`order`]).
+pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&dyn ExactGeometry>) -> Result<ShellMesh> {
     let size = options.size;
     // Quadrilaterals split the triangles' edges in two: remesh at twice the size.
     let remesh = match options.kind {
@@ -614,6 +654,12 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     }
     if options.passes > MAX_PASSES {
         return Err(Error::Invalid(format!("at most {MAX_PASSES} passes, got {}", options.passes)));
+    }
+    if !(1..=2).contains(&options.order) {
+        return Err(Error::Invalid(format!("the element order is 1 or 2, got {}", options.order)));
+    }
+    if options.order == 2 && !options.held.is_empty() {
+        return Err(Error::Unsupported("second-order shell meshes with held curves".into()));
     }
     if input.triangles.is_empty() {
         return Err(Error::Invalid("the surface has no triangles".into()));
@@ -746,13 +792,23 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     w.flip(true);
     w.smooth();
     w.flip(true);
-    match (options.kind, options.method) {
+    let mesh = match (options.kind, options.method) {
         (ShellKind::Tri3, _) => w.finish(),
         (ShellKind::QuadDominant, QuadMethod::Field) => w.lattice_quads(device),
         (ShellKind::Quad4 | ShellKind::QuadDominant, _) => {
             w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps, options.corner_angle)
         }
-    }
+    }?;
+    if options.order == 2 { order::second_order(mesh, &target, exact, options.project_midside) } else { Ok(mesh) }
+}
+
+/// Whether no curve but `c` has its polyline within `reach` of `q` (`segments` indexes each of
+/// `curves`): the kernel's point for a node on `c` is on the B-rep edge nearest the node, which
+/// near a neighbouring edge may be that one rather than `c`'s own. An edge's points lie within the
+/// reach of its own polyline, so a point with only `c`'s that near is on `c`'s edge; with
+/// another's too either edge may own it, whichever polyline is the nearer.
+fn only_curve_near(curves: &[Curve], segments: &[Segments], c: u32, q: P, reach: f64) -> bool {
+    curves.get(c as usize).is_some() && curves.iter().zip(segments).enumerate().all(|(k, (other, s))| k == c as usize || !s.within(other, q, reach))
 }
 
 /// The held curves on `points` after welding: every node must be one of the points exactly, and
@@ -1965,6 +2021,8 @@ impl Work<'_> {
             quad_face: Vec::new(),
             curves: self.curves,
             curve_edges,
+            tri_mids: Vec::new(),
+            quad_mids: Vec::new(),
             report: self.report,
         })
     }

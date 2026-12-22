@@ -1984,3 +1984,166 @@ fn greedy_then_repaired<const N: usize>(w: &mut Work, greedy: [bool; N]) -> (rep
     let (done, _) = w.repair_pairing(&mut pairing, &edges, &groups, floor).unwrap();
     (pairing, done)
 }
+
+/// Second order (#1354): a cylinder's tri6 and quad8 meshes have the first-order mesh's corners
+/// and one mid-side node per edge, shared by the elements along it, every one on the cylinder as
+/// the geometry kernel gives it ([`KernelCylinder`]), the rims' included (the first-order rim
+/// nodes lie on the facets' polylines).
+#[test]
+fn second_order_mid_side_nodes_lie_on_the_cylinder() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 2.0, 24, 0);
+    let analytic = [Some(AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 })];
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &analytic,
+        imprint_distance: 1e-6,
+    };
+    let kernel = KernelCylinder { far: false, reach: 2.0 * (1.0 - (std::f64::consts::PI / 24.0).cos()) };
+    for kind in [ShellKind::Tri3, ShellKind::Quad4] {
+        let first = shell_mesh(&input, &ShellOptions { size: 0.3, kind, ..ShellOptions::default() }).unwrap();
+        let options = ShellOptions { size: 0.3, kind, order: 2, project_midside: true, ..ShellOptions::default() };
+        let m = shell_mesh_on(&input, &options, Some(&kernel)).unwrap();
+        assert_eq!(m.report.exact_fallbacks, 0, "{kind:?}");
+        assert_eq!((&m.triangles, &m.quads), (&first.triangles, &first.quads), "{kind:?}");
+        assert_eq!(m.points[..first.points.len()], first.points[..], "{kind:?}");
+        assert_eq!((m.tri_mids.len(), m.quad_mids.len()), (m.triangles.len(), m.quads.len()), "{kind:?}");
+        assert!(first.tri_mids.is_empty() && first.quad_mids.is_empty());
+        let mut edges: std::collections::BTreeMap<(u32, u32), u32> = std::collections::BTreeMap::new();
+        let tris = m.triangles.iter().zip(&m.tri_mids).map(|(c, x)| (c.to_vec(), x.to_vec()));
+        let quads = m.quads.iter().zip(&m.quad_mids).map(|(c, x)| (c.to_vec(), x.to_vec()));
+        for (c, mids) in tris.chain(quads) {
+            for k in 0..c.len() {
+                let (a, b) = (c[k], c[(k + 1) % c.len()]);
+                assert_eq!(*edges.entry((a.min(b), a.max(b))).or_insert(mids[k]), mids[k], "{kind:?}: edge {a}–{b}");
+            }
+        }
+        assert_eq!(m.points.len(), first.points.len() + edges.len(), "{kind:?}");
+        for &id in edges.values() {
+            let p = m.points[id as usize];
+            assert!((p[0].hypot(p[1]) - 1.0).abs() < 1e-9, "{kind:?}: a mid-side node at r {}", p[0].hypot(p[1]));
+            assert!(p[2] > -1e-12 && p[2] < 2.0 + 1e-12, "{kind:?}: {p:?}");
+        }
+        // Gently curved (a curvature angle per element): nothing to straighten.
+        assert_eq!(m.report.straightened, 0, "{kind:?}: {:?}", m.report.straightened_elements);
+        // Not asked to project: the same nodes, each mid-side node on its chord.
+        let straight = shell_mesh(&input, &ShellOptions { size: 0.3, kind, order: 2, ..ShellOptions::default() }).unwrap();
+        assert_eq!((&straight.tri_mids, &straight.quad_mids), (&m.tri_mids, &m.quad_mids), "{kind:?}");
+        for (&(a, b), &id) in &edges {
+            assert_eq!(straight.points[id as usize], mid(straight.points[a as usize], straight.points[b as usize]), "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn the_element_order_is_one_or_two_and_not_with_held_curves() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 2, 2, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    for order in [0, 3] {
+        assert!(matches!(shell_mesh(&input, &ShellOptions { size: 0.25, order, ..ShellOptions::default() }), Err(Error::Invalid(_))), "{order}");
+    }
+    let held = vec![HeldCurve { nodes: vec![[0.0; 3], [0.5, 0.0, 0.0]], mids: Vec::new(), geometry: vec![[0.0; 3], [0.5, 0.0, 0.0]] }];
+    assert!(matches!(shell_mesh(&input, &ShellOptions { size: 0.25, order: 2, held, ..ShellOptions::default() }), Err(Error::Unsupported(_))));
+    // A flat patch: every mid-side node on its chord, none counted as straightened.
+    let m = shell_mesh(&input, &ShellOptions { size: 0.25, order: 2, ..ShellOptions::default() }).unwrap();
+    assert!(m.points.iter().all(|p| p[2] == 0.0) && m.report.straightened == 0);
+    for (t, x) in m.triangles.iter().zip(&m.tri_mids) {
+        for k in 0..3 {
+            let (a, b) = (m.points[t[k] as usize], m.points[t[(k + 1) % 3] as usize]);
+            assert!(dist(m.points[x[k] as usize], mid(a, b)) < 1e-12);
+        }
+    }
+}
+
+/// The cylinder of radius 1 about Z from z = 0 to 2 as a geometry kernel answers for it
+/// ([`ExactGeometry`]): a face's point onto the cylinder, a curve's onto the rim circle at its
+/// height. With `far`, every answer is the point opposite (a search that reached the far side).
+struct KernelCylinder {
+    far: bool,
+    reach: f64,
+}
+
+impl KernelCylinder {
+    fn answer(&self, p: P, z: f64) -> Option<P> {
+        let r = p[0].hypot(p[1]);
+        let (x, y) = (p[0] / r, p[1] / r);
+        (r > 0.0).then_some(if self.far { [-x, -y, z] } else { [x, y, z] })
+    }
+}
+
+impl ExactGeometry for KernelCylinder {
+    fn face_points(&self, _face: u32, points: &[P]) -> Vec<Option<P>> {
+        points.iter().map(|&p| self.answer(p, p[2])).collect()
+    }
+    fn curve_point(&self, _curve: &Curve, p: P) -> Option<P> {
+        self.answer(p, if p[2] < 1.0 { 0.0 } else { 2.0 })
+    }
+    fn reach(&self) -> f64 {
+        self.reach
+    }
+}
+
+/// With exact geometry (#1354), every mid-side node goes onto it, the rims' onto their circles
+/// and the wall's onto the cylinder, where no face has a closed-form surface: without it they
+/// stay on the tessellation, whose chords lie inside the circle. An answer further from the
+/// tessellation than the reach is not kept, and each such node is counted.
+#[test]
+fn second_order_nodes_go_onto_the_exact_geometry() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 2.0, 24, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    let sagitta = 1.0 - (std::f64::consts::PI / 24.0).cos();
+    let options = ShellOptions { size: 0.3, order: 2, project_midside: true, ..ShellOptions::default() };
+    let mids = |m: &ShellMesh| -> Vec<P> { m.quad_mids.iter().flatten().chain(m.tri_mids.iter().flatten()).map(|&v| m.points[v as usize]).collect() };
+    let nodes = |m: &ShellMesh| m.quad_mids.iter().flatten().chain(m.tri_mids.iter().flatten()).collect::<std::collections::BTreeSet<_>>().len();
+    let rims = |m: &ShellMesh| -> Vec<f64> { mids(m).into_iter().filter(|p| p[2] == 0.0 || p[2] == 2.0).map(|p| p[0].hypot(p[1])).collect() };
+    let plain = shell_mesh(&input, &options).unwrap();
+    assert!(rims(&plain).len() >= 20 && rims(&plain).iter().any(|r| *r < 1.0 - 1e-6), "{:?}", rims(&plain));
+    assert_eq!(plain.report.exact_fallbacks, 0);
+    let kernel = KernelCylinder { far: false, reach: 2.0 * sagitta };
+    let exact = shell_mesh_on(&input, &options, Some(&kernel)).unwrap();
+    assert_eq!((exact.report.exact_fallbacks, exact.report.straightened), (0, 0));
+    assert_eq!(rims(&exact).len(), rims(&plain).len());
+    assert!(mids(&exact).iter().all(|p| (p[0].hypot(p[1]) - 1.0).abs() < 1e-12), "{:?}", rims(&exact));
+    // Answers past the reach are not kept: every node as without the kernel, each counted.
+    let far = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: true, ..kernel })).unwrap();
+    assert_eq!(far.points, plain.points);
+    assert_eq!(far.report.exact_fallbacks, nodes(&far));
+    // No reach to keep any answer: the same.
+    let none = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: false, reach: 0.0 })).unwrap();
+    assert_eq!((&none.points, none.report.exact_fallbacks), (&plain.points, nodes(&none)));
+    // Quad-dominant: the triangles' curve edges are kept with the quadrilaterals', numbered after
+    // them, so every rim node of either goes onto the circle.
+    let mixed = shell_mesh_on(&input, &ShellOptions { kind: ShellKind::QuadDominant, ..options.clone() }, Some(&kernel)).unwrap();
+    assert!(!mixed.quads.is_empty());
+    let elements: Vec<Vec<u32>> = mixed.quads.iter().map(|q| q.to_vec()).chain(mixed.triangles.iter().map(|t| t.to_vec())).collect();
+    for &(e, k, c) in &mixed.curve_edges {
+        let el = &elements[e as usize];
+        let (a, b) = (el[usize::from(k) - 1], el[usize::from(k) % el.len()]);
+        // On the curve's polyline: a remeshed node lies on its segments, between its points.
+        let on = |v: u32| {
+            let p = mixed.points[v as usize];
+            dist(Segments::new(&mixed.curves[c as usize]).nearest(&mixed.curves[c as usize], p), p) < 1e-9
+        };
+        assert!(on(a) && on(b), "element {e} edge {k} is not on curve {c}");
+    }
+    assert!(!rims(&mixed).is_empty() && rims(&mixed).iter().all(|r| (r - 1.0).abs() < 1e-12), "{:?}", rims(&mixed));
+}
