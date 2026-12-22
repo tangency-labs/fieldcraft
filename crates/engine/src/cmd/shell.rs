@@ -112,6 +112,9 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         kind,
         method,
         backend,
+        // First-order elements: the command takes no order yet.
+        order: 1,
+        project_midside: false,
     };
     // Each body tessellated to the tolerance given, or to a twentieth of the size (no coarser
     // than the volume meshers' default).

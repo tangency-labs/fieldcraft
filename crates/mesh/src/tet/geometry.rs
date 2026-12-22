@@ -709,6 +709,12 @@ impl Tessellation {
         self.analytic(face).is_some() || self.tri_piece.get(t as usize) == self.tri_piece.get(u as usize)
     }
 
+    /// The closest point to `p` of face `face`'s triangles: on the tessellation, within its
+    /// chordal tolerance of the face, whatever kind of surface the face is.
+    pub fn closest_on_face(&self, face: u32, p: P) -> Option<P> {
+        self.nearest_triangle(face, p).map(|(q, _)| q)
+    }
+
     /// The nearest triangle of face `face` to `p` and the closest point on it.
     fn nearest_triangle(&self, face: u32, p: P) -> Option<(P, u32)> {
         let accept = |t: u32| self.tri_face.get(t as usize) == Some(&face);

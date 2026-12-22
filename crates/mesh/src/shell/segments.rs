@@ -78,6 +78,12 @@ impl Segments {
         best.point
     }
 
+    /// Whether a segment of `curve` (the one these boxes are of) lies within `reach` of `p`; false
+    /// for a curve with no segment.
+    pub(super) fn within(&self, curve: &Curve, p: P, reach: f64) -> bool {
+        self.bound(1, p) <= reach && dist(p, self.nearest(curve, p)) <= reach
+    }
+
     /// No segment under `node` is nearer `p` than this; infinite for an empty node.
     fn bound(&self, node: usize, p: P) -> f64 {
         let &(lo, hi) = self.boxes.get(node).unwrap_or(&EMPTY);

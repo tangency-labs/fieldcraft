@@ -1495,6 +1495,31 @@ faces and bodies share an edge.
   |r × q|²/(1 + cos), which single precision does not round away for small turns; the
   hierarchy, the starts, the caps and the small levels kept on the CPU; the field checked
   against the CPU's within stated tolerances, and the mesh built and certified on the CPU.
+- **Second-order shells** (`shell::order`, `"order": 2`, #1354): a node on the middle of every
+  edge of the finished tri3 or quad4 mesh (tri6, quad8), one per edge whatever the elements along
+  it, on its chord unless asked to project (`"project_midside": true`, opt-in for its cost).
+  Projected, the geometry is the kernel's (`shell::ExactGeometry`, answered from
+  `Shape::exact_surfaces` (the seeded closest-point search, from the nearest of a 12 × 12 grid) and `Shape::closest_edge_point`, SolidCraft's closest-point
+  queries): inside a face the chord's midpoint, put on the face's tessellation, goes onto the
+  face's exact surface; on a curve, put on its polyline, onto the B-rep edge's own curve; any
+  surface or curve, with no recogniser per kind. An answer is kept only within twice the
+  tessellation's tolerance of the tessellation's point, else the node stays there and the reply
+  counts it (`exact_fallbacks`): on the face's triangles or the curve's polyline, within the
+  chordal tolerance. Validity: the Jacobian
+  against the element's normal is a polynomial (degree 2 on a tri6, bicubic on a quad8), and all
+  its Bernstein coefficients positive proves it positive over the whole element (the
+  convex-hull property): A. Johnen, J.-F. Remacle, C. Geuzaine, *Geometrical validity of
+  curvilinear finite elements*, J. Comput. Phys. 233:359–372, 2013; P. L. George,
+  H. Borouchaki, *Construction of tetrahedral meshes of degree two*, Int. J. Numer. Methods Eng.
+  90(9):1156–1182, 2012, DOI [10.1002/nme.3364](https://doi.org/10.1002/nme.3364). Implemented
+  from the papers only. The coefficients are computed relative to the element's first corner and
+  count as positive only above a bound on their rounding error, from the forward error bound
+  γₙ = nu/(1 − nu) of a sum of products (N. J. Higham, *Accuracy and Stability of Numerical
+  Algorithms*, 2nd ed., SIAM, 2002, §3.1), so cancellation never proves a degenerate element
+  valid. A node whose element fails the test goes back on its chord, the one
+  furthest from it first, and the reply counts it (`straighten`: false refuses instead). On a
+  curve, the kernel's point (on the B-rep edge nearest the node) is kept only when no other
+  curve's polyline lies nearer it than the node's own.
 
 ## Part C: Datasets and benchmarks
 

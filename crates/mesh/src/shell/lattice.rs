@@ -700,7 +700,18 @@ impl Work<'_> {
         let quads: Vec<[u32; 4]> = quads.iter().map(|q| q.map(renumber)).collect();
         // A cancel during any step above, the renumbering included, still stops the mesh.
         fieldcraft_model::progress::check()?;
-        Ok(ShellMesh { points, triangles, tri_face: self.face, quads, quad_face, curves: self.curves, curve_edges, report: self.report })
+        Ok(ShellMesh {
+            points,
+            triangles,
+            tri_face: self.face,
+            quads,
+            quad_face,
+            curves: self.curves,
+            curve_edges,
+            tri_mids: Vec::new(),
+            quad_mids: Vec::new(),
+            report: self.report,
+        })
     }
 }
 
