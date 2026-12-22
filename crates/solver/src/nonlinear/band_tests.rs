@@ -59,7 +59,7 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
     let mesh = Mesh::new(model, &resolved, limits.max_dofs).unwrap();
     let graph = pattern(&mesh);
     let mut warnings = Vec::new();
-    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
+    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
     let red = reduction(&setup, true, &graph, budget(&limits, &mesh, &graph, 1), &mut warnings).unwrap();
     assert_eq!(red.neq(), 4);
     let kinds: Vec<_> = mesh.elements.iter().map(|e| e.kernel().unwrap().dofs().node).collect();

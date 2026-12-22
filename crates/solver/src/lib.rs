@@ -35,6 +35,7 @@ pub mod cavity;
 pub mod cholesky;
 pub mod constraints;
 pub mod contact;
+mod cyclic;
 pub mod discrete;
 pub mod driven;
 pub(crate) mod edges;

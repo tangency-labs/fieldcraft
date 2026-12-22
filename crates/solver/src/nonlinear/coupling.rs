@@ -827,7 +827,7 @@ mod tests {
         let resolved = model.resolve().unwrap();
         let mesh = Mesh::new(&model, &resolved, usize::MAX).unwrap();
         let step_ref = model.step("Step").unwrap();
-        let setup = Setup { model: &model, resolved: &resolved, mesh: &mesh, step: step_ref };
+        let setup = Setup { model: &model, resolved: &resolved, mesh: &mesh, step: step_ref, sector: None };
         let graph = pattern(&mesh);
         let red =
             reduction(&setup, true, &graph, crate::constraints::Budget { max_bytes: usize::MAX, pattern_entries: 0, matrices: 1 }, &mut Vec::new())
@@ -911,7 +911,7 @@ mod tests {
         let resolved = model.resolve().unwrap();
         let mesh = Mesh::new(&model, &resolved, usize::MAX).unwrap();
         let step_ref = model.step("Step").unwrap();
-        let setup = Setup { model: &model, resolved: &resolved, mesh: &mesh, step: step_ref };
+        let setup = Setup { model: &model, resolved: &resolved, mesh: &mesh, step: step_ref, sector: None };
         let graph = pattern(&mesh);
         let red =
             reduction(&setup, true, &graph, crate::constraints::Budget { max_bytes: usize::MAX, pattern_entries: 0, matrices: 1 }, &mut Vec::new())

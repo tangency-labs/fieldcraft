@@ -1894,7 +1894,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
             None => MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref()),
         })
         .collect();
-    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
+    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
     let red = reduction_from(&setup, true, &graph, budget(limits, &mesh, &graph, 1), prev_state.map(|_| u0.as_slice()), &mut warnings)?;
     let couplings = FiniteCouplings::new(model, &resolved, &mesh, step, &red, settings.nonlinear_geometry)?;
     if prev_state.is_some() && !couplings.is_empty() {
@@ -2849,7 +2849,7 @@ mod tests {
         let mesh = Mesh::new(model, &resolved, limits.max_dofs).unwrap();
         let graph = pattern(&mesh);
         let mut warnings = Vec::new();
-        let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
+        let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
         let red = reduction(&setup, true, &graph, budget(&limits, &mesh, &graph, 1), &mut warnings).unwrap();
         let couplings = FiniteCouplings::new(model, &resolved, &mesh, step, &red, settings.nonlinear_geometry).unwrap();
         let dead = loads(model, &resolved, &mesh, step, &red.active).unwrap();
@@ -3289,7 +3289,7 @@ mod tests {
         let Procedure::NonlinearStatic(settings) = &step.procedure else { panic!("expected nonlinear static step") };
         let graph = pattern(mesh);
         let mut warnings = Vec::new();
-        let setup = Setup { model, resolved, mesh, step };
+        let setup = Setup { model, resolved, mesh, step, sector: None };
         let red = reduction(&setup, true, &graph, budget(&limits, mesh, &graph, 1), &mut warnings).unwrap();
         let couplings = FiniteCouplings::new(model, resolved, mesh, step, &red, settings.nonlinear_geometry).unwrap();
         let mut dead_end = loads(model, resolved, mesh, step, &red.active).unwrap();
