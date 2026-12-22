@@ -1,0 +1,99 @@
+{
+ "title": "Rotating disc with a central hole, one sector of twelve by cyclic symmetry",
+ "kind": "theory",
+ "source": "Timoshenko and Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, §32 (rotating disc of uniform thickness with a hole)",
+ "quantities": [
+  {
+   "id": "hoop_bore",
+   "quantity": "hoop stress σ_θ = σ_yy at the bore on the low cut (20, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Spin",
+     "at": [
+      [
+       20.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/1"
+   },
+   "value": 65.312,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "as in rotating-disc-plane-stress: stress extrapolated to the bore on 16 graded radial quadratic elements"
+  },
+  {
+   "id": "hoop_rim",
+   "quantity": "hoop stress σ_θ = σ_yy at the rim on the low cut (100, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Spin",
+     "at": [
+      [
+       100.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/1"
+   },
+   "value": 16.328,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "as at the bore"
+  },
+  {
+   "id": "ur_low",
+   "quantity": "radial displacement u_x at the rim on the low cut (100, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Spin",
+     "at": [
+      [
+       100.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.007775238095238095,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "quadratic elements resolve u_r to well under 0.1%"
+  },
+  {
+   "id": "uy_high",
+   "quantity": "u_y = u_r sin 30° at the rim on the high cut, 30° on",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Spin",
+     "at": [
+      [
+       86.60254037844388,
+       49.99999999999999,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/1"
+   },
+   "value": 0.003887619047619047,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "as on the low cut, turned by one sector"
+  }
+ ]
+}

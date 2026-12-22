@@ -1,0 +1,17 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "shear_bore": {
+      "band": 1.6826923076923076e-8,
+      "value": 16.760913930326755
+    },
+    "ut_low": {
+      "band": 5.555555555555556e-12,
+      "value": 0.005555555058604169
+    },
+    "ux_high": {
+      "band": 2.7777777777777777e-12,
+      "value": -0.002777777529302094
+    }
+  }
+}
