@@ -436,10 +436,18 @@ pub enum Field {
     /// The equivalent plastic strain (nonlinear static steps with a plastic material, averaged at
     /// the nodes over the plastic elements; explicit frames, averaged over the elements).
     PlasticStrain,
+    /// log₁₀ of the fatigue life: cycles of a constant amplitude loading, blocks of a history
+    /// (linear static steps with a fatigue assessment, [`crate::fatigue`]); infinite below the
+    /// endurance limit.
+    FatigueLogLife,
+    /// Palmgren–Miner fatigue damage of one cycle, or one block of a history.
+    FatigueDamage,
+    /// The fatigue safety factor against the endurance limit.
+    FatigueSafetyFactor,
 }
 
 impl Field {
-    pub const ALL: [Field; 49] = [
+    pub const ALL: [Field; 52] = [
         Field::Displacement,
         Field::DisplacementX,
         Field::DisplacementY,
@@ -489,6 +497,9 @@ impl Field {
         Field::Magnetic(MagneticField::X),
         Field::Magnetic(MagneticField::Y),
         Field::Magnetic(MagneticField::Z),
+        Field::FatigueLogLife,
+        Field::FatigueDamage,
+        Field::FatigueSafetyFactor,
     ];
 
     /// The id commands take (`von_mises`…).
@@ -527,6 +538,9 @@ impl Field {
             Field::Electric(e) => e.id(),
             Field::Harmonic(h) => h.id(),
             Field::Magnetic(m) => m.id(),
+            Field::FatigueLogLife => "fatigue_log_life",
+            Field::FatigueDamage => "fatigue_damage",
+            Field::FatigueSafetyFactor => "fatigue_safety_factor",
         }
     }
 
@@ -565,10 +579,14 @@ impl Field {
             Field::Electric(e) => e.label(),
             Field::Harmonic(h) => h.label(),
             Field::Magnetic(m) => m.label(),
+            Field::FatigueLogLife => "Fatigue life, log10 of cycles (blocks of a repeating history)",
+            Field::FatigueDamage => "Fatigue damage per cycle (per block of a history)",
+            Field::FatigueSafetyFactor => "Fatigue safety factor against the endurance limit",
         }
     }
 
-    /// What it measures; `None` for a code (a contact status).
+    /// What it measures; `None` for a code (a contact status) or a pure number (the fatigue
+    /// fields: shown as they are, an infinite life or safety factor in the top band).
     pub fn quantity(self) -> Option<Quantity> {
         Some(match self {
             Field::Displacement | Field::DisplacementX | Field::DisplacementY | Field::DisplacementZ | Field::ContactSlip | Field::ContactGap => {
@@ -579,9 +597,16 @@ impl Field {
             Field::Pressure => Quantity::Pressure,
             Field::Temperature => Quantity::Temperature,
             Field::HeatFlux | Field::WallHeatFlux => Quantity::HeatFlux,
-            // A status code; a ratio; a strain; a cavity mode's field, normalised; magnetostatic
-            // A_z and B in SI (the units system has no current dimension).
-            Field::ContactStatus | Field::SafetyFactor | Field::PlasticStrain | Field::Electric(_) | Field::Magnetic(_) => return None,
+            // A status code; a ratio; a strain; the fatigue fields are pure numbers; a cavity mode's
+            // field, normalised; magnetostatic A_z and B in SI (the units system has no current dimension).
+            Field::ContactStatus
+            | Field::SafetyFactor
+            | Field::PlasticStrain
+            | Field::Electric(_)
+            | Field::Magnetic(_)
+            | Field::FatigueLogLife
+            | Field::FatigueDamage
+            | Field::FatigueSafetyFactor => return None,
             Field::Harmonic(h) => h.quantity(),
             Field::ContactPressure
             | Field::ContactShear
@@ -672,6 +697,7 @@ impl Field {
             && !self.is_contact()
             && !self.is_electromagnetic()
             && !self.is_harmonic()
+            && !self.is_fatigue()
     }
 
     /// Whether it changes sign by nature, so its bands are symmetric about zero and drawn with the diverging map
@@ -695,6 +721,28 @@ impl Field {
         matches!(self, Field::Electric(_) | Field::Magnetic(_))
     }
 
+    /// Whether it is a fatigue quantity (computed from a linear static step's stress and its
+    /// fatigue assessment, [`crate::fatigue`]).
+    pub fn is_fatigue(self) -> bool {
+        matches!(self, Field::FatigueLogLife | Field::FatigueDamage | Field::FatigueSafetyFactor)
+    }
+
+    /// Whether it combines the stored stresses with the model's current definitions (the factor of
+    /// safety with the yield strength, a fatigue field with the sections' materials, their
+    /// fatigue data and the assessment), so that a stale solve cannot be drawn.
+    pub fn needs_current_solve(self) -> bool {
+        self == Field::SafetyFactor || self.is_fatigue()
+    }
+
+    /// Why a [`Field::needs_current_solve`] field is withheld while the solve is stale.
+    pub fn stale_message(self) -> &'static str {
+        if self.is_fatigue() {
+            "fatigue fields require a current static result; solve again"
+        } else {
+            "factor of safety requires a current static result; solve again"
+        }
+    }
+
     /// Whether it is a contact quantity.
     pub fn is_contact(self) -> bool {
         matches!(self, Field::ContactPressure | Field::ContactGap | Field::ContactStatus | Field::ContactShear | Field::ContactSlip)
@@ -712,7 +760,7 @@ impl Field {
         let view = s.results_view.as_ref();
         let step = step.or(view.map(|v| v.step.as_str()))?;
         let (result, _) = s.latest_result(step)?;
-        let mut ids: Vec<&'static str> = Field::available(result).map(Field::id).collect();
+        let mut ids: Vec<&'static str> = available_in(&s.model, result).into_iter().map(Field::id).collect();
         let shown = view.filter(|v| v.step == step).and_then(|v| v.contour).map(Field::id).filter(|id| ids.contains(id));
         let start = shown.or(ids.first().copied()).unwrap_or("none");
         ids.push("none");
@@ -765,6 +813,7 @@ impl Field {
         Field::ALL
             .into_iter()
             .filter(move |f| match f {
+                f if f.is_fatigue() => false,
                 Field::Velocity => velocity,
                 Field::SafetyFactor => matches!(r.kind(), Kind::Static(s) if !s.stress.is_empty()) && r.grid().is_none(),
                 Field::Pressure => false,
@@ -792,6 +841,23 @@ pub fn plot_units(r: &StepResult, display: &DisplaySystem) -> DisplaySystem {
     };
     let largest = modes.chain(frames).filter(|f| f.is_finite()).fold(0.0, |m: f64, f| m.max(f.abs()));
     display.settled(Quantity::Frequency, largest)
+}
+
+/// The fields `r` has in `model`: [`Field::available`] and, for a linear static step with a
+/// fatigue assessment, the fatigue fields (the safety factor when a material in use has an
+/// endurance limit).
+pub fn available_in(model: &Model, r: &StepResult) -> Vec<Field> {
+    let mut fields: Vec<Field> = Field::available(r).collect();
+    if let Ok(e) = crate::fatigue::availability(model, r) {
+        if !e.once {
+            fields.push(Field::FatigueLogLife);
+        }
+        fields.push(Field::FatigueDamage);
+        if e.endurance {
+            fields.push(Field::FatigueSafetyFactor);
+        }
+    }
+    fields
 }
 
 /// The unit of `q` in `display`: `None` for a number without one.
@@ -1208,6 +1274,9 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
         Field::StressXy => each(&|t| t[3]),
         Field::StressXz => each(&|t| t[4]),
         Field::StressYz => each(&|t| t[5]),
+        Field::FatigueLogLife => crate::fatigue::field(model, r, crate::fatigue::Quantity::LogLife),
+        Field::FatigueDamage => crate::fatigue::field(model, r, crate::fatigue::Quantity::Damage),
+        Field::FatigueSafetyFactor => crate::fatigue::field(model, r, crate::fatigue::Quantity::SafetyFactor),
     }
 }
 
@@ -1341,6 +1410,21 @@ pub fn safety_factor_plot_range(labels: &[u32], values: &[f64]) -> Option<((u32,
     }
 }
 
+/// The colour-scale bounds of a contour of `field`: [`range`], except for the fields that can be
+/// infinite at every node (the safety factor of an unloaded part, a fatigue life or safety factor
+/// below the endurance limit everywhere), which take [`safety_factor_plot_range`] so that they
+/// are still drawn.
+pub fn plot_range(field: Field, labels: &[u32], values: &[f64]) -> Option<((u32, f64), (u32, f64))> {
+    if field == Field::SafetyFactor || field.is_fatigue() { safety_factor_plot_range(labels, values) } else { range(labels, values) }
+}
+
+/// The extrema the legend of a fatigue field reports: its finite range, leaving out the infinite
+/// values (an infinite life or safety factor is drawn in the top band), and infinite only where
+/// every value is.
+pub fn fatigue_extrema(labels: &[u32], values: &[f64]) -> Option<((u32, f64), (u32, f64))> {
+    range(labels, values).or_else(|| safety_factor_extrema(labels, values))
+}
+
 /// Infinite factors occupy the over band. Replace infinity only in the geometry passed to
 /// the linear band interpolator, so its arithmetic stays finite.
 pub fn safety_factor_plot_values(values: &mut [f64], bands: &mut fieldcraft_render::contour::Bands) {
@@ -1352,6 +1436,29 @@ pub fn safety_factor_plot_values(values: &mut [f64], bands: &mut fieldcraft_rend
                 *value = over;
             }
         }
+    }
+}
+
+/// The value an infinite fatigue life or safety factor is drawn at: the top of the colour scale
+/// (`bands.max`, or just above it where the scale has an "over" band, which then is the top band),
+/// so the geometry the band interpolation cuts stays finite. An edge from a finite node to an
+/// infinite one is interpolated up to that value, so the top band starts where the value reaches
+/// the band's level. Everything else is drawn as it is.
+pub fn fatigue_plot_value(value: f64, bands: &fieldcraft_render::contour::Bands) -> f64 {
+    if value != f64::INFINITY {
+        value
+    } else if bands.over {
+        bands.max.next_up()
+    } else {
+        bands.max
+    }
+}
+
+/// [`fatigue_plot_value`] for every value (the geometry passed to the band interpolator; take the
+/// extrema first).
+pub fn fatigue_plot_values(values: &mut [f64], bands: &fieldcraft_render::contour::Bands) {
+    for value in values {
+        *value = fatigue_plot_value(*value, bands);
     }
 }
 
@@ -1384,8 +1491,8 @@ impl Session {
         if let Some(f) = v.contour
             && !matches!(r.kind(), Kind::Fluid(_))
         {
-            let values = if f == Field::SafetyFactor && !current {
-                Err(EngineError::Params("factor of safety requires a current static result; solve again".into()))
+            let values = if f.needs_current_solve() && !current {
+                Err(EngineError::Params(f.stale_message().into()))
             } else {
                 field_values(&self.model, r, f, v.pick())
             };
@@ -1630,6 +1737,15 @@ pub fn view_json(v: &ResultsView, r: Option<&StepResult>, display: &DisplaySyste
 
 #[cfg(test)]
 mod tests {
+    /// The legend and caption of a headless picture are drawn with a bitmap font that has only
+    /// ASCII glyphs and draws anything else as `?`, so every field label is plain ASCII.
+    #[test]
+    fn every_field_label_is_ascii() {
+        for f in Field::ALL {
+            assert!(f.label().is_ascii(), "{}: the label {:?} has a non-ASCII character", f.id(), f.label());
+        }
+    }
+
     #[test]
     fn factor_of_safety_infinity_is_not_a_finite_marker() {
         let labels = [1, 2, 3];
@@ -1872,8 +1988,8 @@ mod tests {
         assert_eq!(Field::available(modes).count(), 4);
         assert_eq!(
             Field::available(bend).count(),
-            Field::ALL.len() - 34,
-            "all but velocity, pressure, the thermal, the contact, the electromagnetic, the harmonic and the finite-volume fields"
+            Field::ALL.len() - 37,
+            "all but velocity, pressure, the thermal, the contact, the electromagnetic, the harmonic, the finite-volume and the fatigue fields"
         );
         assert!(field_values(&s.model, modes, Field::VonMises, Pick { mode: 1, frame: None }).is_err());
         assert!(field_values(&s.model, modes, Field::Displacement, Pick { mode: 9, frame: None }).is_err());

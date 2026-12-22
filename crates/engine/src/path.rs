@@ -89,18 +89,35 @@ pub struct Plot {
     /// At most 10000 triples; the exact accepted location, for deformation of the overlay.
     pub natural: Vec<Option<[f64; 3]>>,
     pub result: Weak<StepResult>,
+    /// A fatigue field's other inputs when it was sampled ([`crate::fatigue::inputs`]): an edit of
+    /// the assessment or of a material's fatigue data keeps the result current but changes the
+    /// field. `None` for every other field.
+    pub fatigue: Option<String>,
 }
 
 impl Plot {
+    /// Whether the plot still shows the session's state: the same result of its step and, for a
+    /// fatigue field, the same assessment and fatigue data.
     pub fn current(&self, session: &crate::Session) -> bool {
         session.result(&self.step).is_some_and(|r| self.result.upgrade().is_some_and(|a| Arc::ptr_eq(&a, r)))
+            && self.fatigue.as_ref().is_none_or(|was| *was == crate::fatigue::inputs(&session.model, &self.step))
     }
 
     /// The stored reference station plus the displayed frame/mode's interpolated displacement.
     /// `factor` is the existing viewport deformation scale * deformation_unit * animation swing.
     /// No guessed extrapolation is drawn across gaps; unrelated/stale views have no overlay.
     pub fn displayed_point(&self, session: &crate::Session, index: usize, display_step: &str, pick: Pick, factor: f64) -> Option<[f64; 3]> {
-        if display_step != self.step || !self.current(session) || !factor.is_finite() {
+        if !self.current(session) {
+            return None;
+        }
+        self.station(session, index, display_step, pick, factor)
+    }
+
+    /// [`Plot::displayed_point`] for a plot already known to be [`Plot::current`]: a caller that
+    /// draws many stations checks once, since the check of a fatigue plot serialises the whole
+    /// assessment and the materials' data.
+    pub fn station(&self, session: &crate::Session, index: usize, display_step: &str, pick: Pick, factor: f64) -> Option<[f64; 3]> {
+        if display_step != self.step || !factor.is_finite() {
             return None;
         }
         let point = *self.xyz.get(index)?;
@@ -420,6 +437,7 @@ impl Index {
             natural: Vec::with_capacity(samples),
             xyz,
             result: Arc::downgrade(result),
+            fatigue: field.is_fatigue().then(|| crate::fatigue::inputs(model, result.step())),
         };
         let nodes = result.nodes();
         for at in self.locate_all(model, &plot.xyz, |label, len, location| Self::scalar(model, nodes, values, label, len, location))? {
