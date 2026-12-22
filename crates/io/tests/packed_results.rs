@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 
 use fieldcraft_io::results::{Solved, StoredRef};
 use fieldcraft_io::store::pack_digest;
-use fieldcraft_io::{Error, Extras, FORMAT_VERSION, Geometry, JournalHeader, ModelFile, View, read, sha256_hex, write_with};
+use fieldcraft_io::{Error, Extras, FORMAT, Geometry, JournalHeader, ModelFile, View, read, sha256_hex, write_with};
 use fieldcraft_model::{ElementKind, Model};
 use fieldcraft_solver::{ElementStress, StaticResult, Stats, StepResult};
 use serde_json::{Value, json};
@@ -107,8 +107,7 @@ fn with_results_entries(entries: &[(String, Vec<u8>)], results: Vec<(String, Vec
 const DEF: [u8; 32] = [7; 32];
 
 #[test]
-fn format_seven_packs_the_results_under_results_with_an_aggregate() {
-    assert_eq!(FORMAT_VERSION, 7);
+fn a_file_packs_the_results_under_results_with_an_aggregate() {
     let solved = static_result("Static");
     let bytes = file_with(&[("Static", DEF, &solved)]);
     let all = entries(&bytes);
@@ -120,7 +119,7 @@ fn format_seven_packs_the_results_under_results_with_an_aggregate() {
     assert!(keys.windows(2).all(|w| w[0] < w[1]), "entries in key order");
     let digest = pack_digest(&packed).unwrap();
     let manifest = manifest_of(&all);
-    assert_eq!(manifest["format"], "fieldcraft/7");
+    assert_eq!(manifest["format"], FORMAT);
     assert_eq!(manifest["parts"]["results/"], json!({"bytes": digest.bytes, "sha256": digest.sha256, "entries": digest.entries}));
     assert!(manifest["parts"].get("results.bin").is_none());
     // The entries are stored: no compression between the manifest and the bytes.
@@ -195,16 +194,38 @@ fn a_results_entry_in_a_format_six_file_is_invalid() {
 }
 
 #[test]
-fn a_format_seven_file_listing_results_bin_is_invalid() {
+fn a_format_seven_or_later_file_listing_results_bin_is_invalid() {
     let solved = static_result("Static");
     let bytes = file_with(&[("Static", DEF, &solved)]);
     let mut all = entries(&bytes);
     all.push(("results.bin".into(), b"MCRSLT14".to_vec()));
     let listed = with_manifest(&all, |m| m["parts"]["results.bin"] = json!({"bytes": 8, "sha256": sha256_hex(b"MCRSLT14")}));
-    match read(&package(&listed)) {
-        Err(Error::Invalid(_)) => {}
-        other => panic!("expected an invalid file, got {other:?}"),
+    for format in ["fieldcraft/7", FORMAT] {
+        let tagged = with_manifest(&listed, |m| m["format"] = json!(format));
+        match read(&package(&tagged)) {
+            Err(Error::Invalid(m)) => assert!(m.contains("results.bin"), "{format}: {m}"),
+            other => panic!("{format}: expected an invalid file, got {other:?}"),
+        }
     }
+}
+
+/// Step 7 → 8 changes only the tag: a format 7 file opens with its packed results as they are, and is
+/// saved again as the format 8 file of the same model.
+#[test]
+fn a_format_seven_file_opens_with_its_packed_results() {
+    let solved = static_result("Static");
+    let current = file_with(&[("Static", DEF, &solved)]);
+    let seven = package(&with_manifest(&entries(&current), |m| m["format"] = json!("fieldcraft/7")));
+    let (back, format) = fieldcraft_io::read_versioned(&seven).unwrap();
+    assert_eq!(format, 7);
+    assert_eq!(back, read(&current).unwrap());
+    assert_eq!(back.results.len(), 1);
+    assert_eq!(back.results[0].result, solved);
+    let results: Vec<(&str, StoredRef<'_>)> =
+        back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
+    let extras = Extras { results, ..Default::default() };
+    let saved = write_with(&back.model, &back.geometry, &back.journal, &back.journal_header, &back.view, &extras).unwrap();
+    assert_eq!(saved, current);
 }
 
 #[test]

@@ -57,7 +57,7 @@ pub struct Parts {
 type Step = fn(&mut Parts) -> Result<()>;
 
 /// `STEPS[i]` takes format `i + 1` to `i + 2`.
-const STEPS: [Step; FORMAT_VERSION as usize - 1] = [v1_to_v2, v2_to_v3::v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7];
+const STEPS: [Step; FORMAT_VERSION as usize - 1] = [v1_to_v2, v2_to_v3::v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7, v7_to_v8];
 
 /// The format version a manifest declares, checked before anything else in it is read: a later
 /// format than this version reads is [`Error::Version`] (naming the program that wrote it), a
@@ -164,6 +164,14 @@ fn v5_to_v6(parts: &mut Parts) -> Result<()> {
 /// the tag changes here.
 fn v6_to_v7(parts: &mut Parts) -> Result<()> {
     set_format(parts, 7)
+}
+
+/// Format 7 → 8 (#1033). Format 8 adds optional stress-life fatigue data to a material and fatigue
+/// assessments to the model; a format 7 file has neither, so only the tag changes. FieldCraft
+/// 0.11 wrote format 7 and refuses fields it does not know: a later format is how it refuses a file
+/// that may carry them, with its "update FieldCraft" message.
+fn v7_to_v8(parts: &mut Parts) -> Result<()> {
+    set_format(parts, 8)
 }
 
 #[cfg(test)]
@@ -274,6 +282,16 @@ mod tests {
         let mut expected = p.clone();
         expected.manifest["format"] = json!("fieldcraft/7");
         step(&mut p, 6).unwrap();
+        assert_eq!(p, expected);
+    }
+
+    #[test]
+    fn v7_to_v8_changes_only_the_tag() {
+        let mut p = parts("fieldcraft/7");
+        p.model = json!({"materials": {"Steel": {"elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}}}});
+        let mut expected = p.clone();
+        expected.manifest["format"] = json!("fieldcraft/8");
+        step(&mut p, 7).unwrap();
         assert_eq!(p, expected);
     }
 

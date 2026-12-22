@@ -3,7 +3,7 @@
 //! A `.fieldcraft` file ([`write`], [`read`]; docs/formats/fieldcraft.md) is a ZIP package of four
 //! parts and the optional ones, stored uncompressed so each can be read with any unzip tool:
 //!
-//! - `fieldcraft.json`: the manifest. The format tag (`fieldcraft/6`), the program that wrote
+//! - `fieldcraft.json`: the manifest. The format tag (`fieldcraft/8`), the program that wrote
 //!   it, the geometry the model is built on (the SolidCraft design and the imported meshes,
 //!   each a path, the SHA-256 of its content and, for a mesh read in a unit of its own, that
 //!   unit; opened again when the model is), the view state
@@ -16,7 +16,7 @@
 //!   form ([`mesh`]).
 //! - `journal.json`: the commands that built the model, one per line, as typed: a script that
 //!   replays, headed by the unit system its bare numbers are in ([`JournalHeader`]).
-//! - `results/<key>` (optional, format 7): every solved step's result, packed as the entries of a
+//! - `results/<key>` (optional, from format 7): every solved step's result, packed as the entries of a
 //!   results store, with the manifest's count, size and SHA-256 over them ([`packed`]); formats 3
 //!   to 6 keep them in `results.bin` ([`results`]). A model opens with its results.
 //! - `external.bin` (optional): imported result frames with their visualization grids and fields.
@@ -67,10 +67,10 @@ use sha2::{Digest, Sha256};
 
 /// The format version of the files this version writes, and the latest it reads (it reads every
 /// earlier one through [`migrate`]).
-pub const FORMAT_VERSION: u32 = 7;
+pub const FORMAT_VERSION: u32 = 8;
 
 /// The format tag of the files this version writes: `fieldcraft/<FORMAT_VERSION>`.
-pub const FORMAT: &str = "fieldcraft/7";
+pub const FORMAT: &str = "fieldcraft/8";
 
 /// The file name extension a model is saved with.
 pub const EXTENSION: &str = "fc";
@@ -774,7 +774,7 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
     if format < 5 && manifest.get("external_view").is_some() {
         return invalid(format!("`{MANIFEST}` of format {format} cannot carry external_view"));
     }
-    // Format 6 keeps its results in `results.bin`; format 7 packs them under `results/`.
+    // Format 6 keeps its results in `results.bin`; format 7 and later pack them under `results/`.
     let optional = |name: &str| {
         (format >= 3 && ((format < 7 && name == results::PART) || check_geometry_part(name).is_ok()))
             || (format >= 5 && name == external::PART)
