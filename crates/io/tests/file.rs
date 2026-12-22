@@ -5,7 +5,7 @@ mod common;
 use std::io::{Cursor, Read, Write};
 
 use fieldcraft_io::{Error, Geometry, Item, ItemKind, ModelFile, SourceFile, View, mesh, read, write};
-use fieldcraft_model::{DisplaySystem, ElementKind, Entity, GeometryRef, Model};
+use fieldcraft_model::{DisplaySystem, ElementKind, Entity, GeometryRef, Model, Procedure, Step};
 use serde_json::{Value, json};
 
 /// A hex and a tet sharing a face, tagged on geometry, with a few definitions.
@@ -93,6 +93,32 @@ fn with_manifest(bytes: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     edit(&mut manifest);
     ps[0].1 = serde_json::to_vec(&manifest).unwrap();
     package(&ps)
+}
+
+/// Fatigue data (#1033) came with format 8: a file that holds it is never tagged with format 7, whose released
+/// reader refuses the fields, and a model without it writes neither.
+#[test]
+fn fatigue_data_is_written_as_format_eight() {
+    let mut f = sample();
+    f.model.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    let model_json = |bytes: &[u8]| -> Value { serde_json::from_slice(&parts(bytes)[1].1).unwrap() };
+    let without = model_json(&bytes_of(&f));
+    assert!(without.get("fatigue").is_none() && without["materials"]["Steel"].get("fatigue").is_none());
+
+    let data = json!({"curve": {"type": "basquin", "coefficient": 1.0e9, "exponent": -0.1}, "endurance_limit": 2.0e8});
+    let steel = json!({"elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}, "fatigue": data});
+    f.model.add_material("Fatigued", serde_json::from_value(steel).unwrap()).unwrap();
+    let loading = json!({"type": "stress_ratio", "ratio": -1.0});
+    let assessment = json!({"loading": loading, "measure": "signed_von_mises", "mean_stress": "none"});
+    f.model.set_fatigue("Load", serde_json::from_value(assessment).unwrap()).unwrap();
+    let bytes = bytes_of(&f);
+    let manifest: Value = serde_json::from_slice(&parts(&bytes)[0].1).unwrap();
+    assert_eq!(manifest["format"], fieldcraft_io::FORMAT);
+    assert!(fieldcraft_io::format_of(Cursor::new(&bytes)).unwrap() >= 8);
+    let written = model_json(&bytes);
+    assert_eq!(written["materials"]["Fatigued"]["fatigue"], data);
+    assert_eq!(written["fatigue"]["Load"]["loading"], loading);
+    assert_eq!(read(&bytes).unwrap(), f);
 }
 
 /// A format 4 archive retains its model and geometry units on migration. The reader checks
