@@ -3287,10 +3287,10 @@ mod tests {
         let limits = Limits::default();
         let step = model.step(step_name).unwrap();
         let Procedure::NonlinearStatic(settings) = &step.procedure else { panic!("expected nonlinear static step") };
-        let (graph, order) = pattern(mesh);
+        let graph = pattern(mesh);
         let mut warnings = Vec::new();
         let setup = Setup { model, resolved, mesh, step };
-        let red = reduction(&setup, true, &order, budget(&limits, mesh, &graph, 1), &mut warnings).unwrap();
+        let red = reduction(&setup, true, &graph, budget(&limits, mesh, &graph, 1), &mut warnings).unwrap();
         let couplings = FiniteCouplings::new(model, resolved, mesh, step, &red, settings.nonlinear_geometry).unwrap();
         let mut dead_end = loads(model, resolved, mesh, step, &red.active).unwrap();
         let field = temperature_loads(model, resolved, mesh, step).unwrap();
