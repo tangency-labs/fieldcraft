@@ -47,6 +47,7 @@ pub mod curves;
 pub mod cyclic;
 pub mod datums;
 pub mod discrete;
+pub mod fatigue;
 pub mod fluid_regions;
 pub mod fluid_zones;
 pub mod fluids;
@@ -90,6 +91,7 @@ pub use curves::{TableRange, TemperatureDependent, TemperatureTable};
 pub use cyclic::CyclicSymmetry;
 pub use datums::{Datum, Partition};
 pub use discrete::{Direction, Mass, PointMass, ResolvedDirection, ResolvedMass, ResolvedSpring, Spring};
+pub use fatigue::{Counting, FatigueAssessment, Loading, MeanStress, StressMeasure};
 pub use fluid_regions::{Depth, FluidRegion, PeriodicPair, RegionBoundary, RegionCondition};
 pub use fluid_zones::{ActuatorDisk, Axis, Fan, FanDirection, PorousZone, Resistance};
 pub use fluids::{
@@ -104,8 +106,8 @@ pub use instances::{PartInstance, check_rigid_transform};
 pub use line_axis::{AxisProblem, ORIENTATION_PARALLEL, check_line_axis};
 pub use loads::{Distribution, Load, STEFAN_BOLTZMANN, SurfaceRadiation, TRANSVERSE_ROUNDING, VACUUM_PERMEABILITY, centrifugal_acceleration};
 pub use materials::{
-    Damage, Directional, Elastic, Electromagnetic, Erosion, Fluid, Hardening, HardeningPoint, Hyperelastic, MAX_RELATIVE, Material, PhaseChange,
-    Plastic, Strength, Thermal,
+    Damage, Directional, Elastic, Electromagnetic, Erosion, Fatigue, Fluid, Hardening, HardeningPoint, Hyperelastic, MAX_RELATIVE, Material,
+    PhaseChange, Plastic, SnCurve, SnPoint, Strength, Thermal,
 };
 pub use mesh::{
     Element, ElementEdge, ElementFace, ElementKind, MIN_NORMALIZED_JACOBIAN, Node, admissible_jacobian, check_coordinates, normalized_jacobian,
@@ -302,6 +304,9 @@ pub struct Model {
     /// Placed part instances from the design's occurrences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     instances: Vec<PartInstance>,
+    /// Fatigue assessments of linear static steps, by step name ([`fatigue`]).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    fatigue: BTreeMap<String, FatigueAssessment>,
 }
 
 /// A [`Model`] as stored, before it is checked.
@@ -388,6 +393,8 @@ struct ModelData {
     midsurfaces: Vec<Midsurface>,
     #[serde(default)]
     instances: Vec<PartInstance>,
+    #[serde(default)]
+    fatigue: BTreeMap<String, FatigueAssessment>,
 }
 
 impl TryFrom<ModelData> for Model {
@@ -524,6 +531,9 @@ impl TryFrom<ModelData> for Model {
         }
         if !d.instances.is_empty() {
             m.set_instances(d.instances)?;
+        }
+        for (step, a) in d.fatigue {
+            m.set_fatigue(&step, a)?;
         }
         Ok(m)
     }
@@ -680,6 +690,7 @@ impl Model {
             defeatures: self.defeatures.clone(),
             midsurfaces: self.midsurfaces.clone(),
             instances: self.instances.clone(),
+            fatigue: self.fatigue.clone(),
         }
     }
 
