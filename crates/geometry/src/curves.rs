@@ -37,6 +37,9 @@ const ZERO_LENGTH: f64 = 1e-12; // unit-factors: relative to the sketch's size
 const LENGTH_AGREES: f64 = 1e-9; // unit-factors: relative to the curve's length
 /// The ends of a curve this close, relative to its length, close it.
 const CLOSES: f64 = 1e-9; // unit-factors: relative to the curve's length
+/// How far an arc's axes may be from unit length and from square to each other: rounding of
+/// directions computed from a plane or a record, not a different arc.
+const ORTHONORMAL: f64 = 1e-9; // unit-factors: a dot product of directions, not a conversion
 
 /// The curves of one sketch.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -164,14 +167,25 @@ fn kernel(e: impl std::fmt::Display) -> KernelError {
 }
 
 impl Piece {
-    /// Its numbers are finite and evaluate to points: an arc has a radius and a sweep above zero,
-    /// a free-form piece a length that is not negative, a polyline two points or more. A line may
-    /// have no length.
+    /// Its numbers are finite and evaluate to points: an arc has a radius and a sweep above zero
+    /// and axes of unit length square to each other (so its length is its radius times its
+    /// sweep), a free-form piece a length that is not negative, a polyline two points or more. A
+    /// line may have no length.
     fn sound(&self) -> bool {
         match self {
             Piece::Line { a, b } => finite(*a) && finite(*b),
             Piece::Arc { center, x_axis, y_axis, radius, sweep } => {
-                finite(*center) && finite(*x_axis) && finite(*y_axis) && radius.is_finite() && *radius > 0.0 && sweep.is_finite() && *sweep > 0.0
+                let orthonormal = (dot(*x_axis, *x_axis) - 1.0).abs() <= ORTHONORMAL
+                    && (dot(*y_axis, *y_axis) - 1.0).abs() <= ORTHONORMAL
+                    && dot(*x_axis, *y_axis).abs() <= ORTHONORMAL;
+                finite(*center)
+                    && finite(*x_axis)
+                    && finite(*y_axis)
+                    && orthonormal
+                    && radius.is_finite()
+                    && *radius > 0.0
+                    && sweep.is_finite()
+                    && *sweep > 0.0
             }
             Piece::FreeForm { length, .. } => length.is_finite() && *length >= 0.0,
             Piece::Polyline { points } => points.len() >= 2 && points.iter().all(|p| finite(*p)),
@@ -363,7 +377,12 @@ impl SketchCurve {
         let (first, last) = guard("ends of a sketch curve", || {
             let first = self.pieces.first().ok_or_else(|| KernelError::Invalid(format!("curve `{}` has no pieces", self.id)))?;
             let last = self.pieces.last().ok_or_else(|| KernelError::Invalid(format!("curve `{}` has no pieces", self.id)))?;
-            Ok((first.start()?, last.end()?))
+            let (start, end) = (first.start()?, last.end()?);
+            // An end whose numbers are finite may still not be a point (an arc far out).
+            if !(finite(start) && finite(end)) {
+                return Err(KernelError::Invalid(format!("curve `{}`: an end is not a finite point", self.id)));
+            }
+            Ok((start, end))
         })?;
         let inner: Vec<f64> = (1..divisions).map(|k| self.length * (k as f64 / divisions as f64)).collect();
         let mut out = Vec::with_capacity(divisions + 1);
@@ -712,6 +731,14 @@ mod tests {
         let far = Piece::Arc { center: [1e308, 0.0, 0.0], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0], radius: 1e308, sweep: 1.0 };
         let far = SketchCurve { id: "a1".into(), three_d: false, exact: true, closed: false, length: far.length(), pieces: vec![far] };
         assert!(far.point_at(0.0).is_err());
+        // Its ends too, which `points` takes as they are.
+        assert!(far.points(1).is_err());
+        // An arc whose axes are not a unit basis: its length is not its radius times its sweep.
+        for (x_axis, y_axis) in [([0.0; 3], [0.0; 3]), ([2.0, 0.0, 0.0], [0.0, 2.0, 0.0]), ([1.0, 0.0, 0.0], [1.0, 0.0, 0.0])] {
+            let arc = Piece::Arc { center: [0.0; 3], x_axis, y_axis, radius: 1.0, sweep: 1.0 };
+            let c = SketchCurve { id: "a1".into(), three_d: false, exact: true, closed: false, length: 1.0, pieces: vec![arc] };
+            assert!(c.point_at(0.5).is_err() && c.points(2).is_err(), "{x_axis:?} {y_axis:?}");
+        }
     }
 
     #[test]
