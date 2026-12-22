@@ -1,0 +1,21 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "hoop_bore": {
+      "band": 6.5312e-8,
+      "value": 65.23812109767817
+    },
+    "hoop_rim": {
+      "band": 1.636501510047417e-8,
+      "value": 16.36501510047417
+    },
+    "ur_low": {
+      "band": 7.775238095238094e-12,
+      "value": 0.007775222347545287
+    },
+    "uy_high": {
+      "band": 3.887619047619047e-12,
+      "value": 0.0038876111737720957
+    }
+  }
+}
