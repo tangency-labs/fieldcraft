@@ -35,6 +35,7 @@ fn square(step: &str) -> GridResult {
             kind: ElementKind::Tri3,
             element: GRID_LABELS + k as u32,
             face: 1,
+            wire: false,
         });
     }
     let stress: Vec<[f64; 6]> = corners.iter().map(|p| [STRESS + RISE * p[0], 0.0, 0.0, 0.0, 0.0, 0.0]).collect();

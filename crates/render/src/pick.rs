@@ -77,8 +77,14 @@ pub struct Hit {
 /// The first triangle `tris` (in order) that the ray hits: the nearest, the lowest index among
 /// equally near ones.
 pub fn first_hit(origin: Vec3, dir: Vec3, tris: impl IntoIterator<Item = [Vec3; 3]>) -> Option<Hit> {
+    first_hit_of(origin, dir, tris.into_iter().enumerate())
+}
+
+/// [`first_hit`] over triangles given with their own indices (a subset of a list keeps the
+/// list's indices in the [`Hit`]).
+pub fn first_hit_of(origin: Vec3, dir: Vec3, tris: impl IntoIterator<Item = (usize, [Vec3; 3])>) -> Option<Hit> {
     let mut best: Option<Hit> = None;
-    for (index, p) in tris.into_iter().enumerate() {
+    for (index, p) in tris {
         if let Some(t) = ray_triangle(origin, dir, &p)
             && best.is_none_or(|b| t < b.t)
         {

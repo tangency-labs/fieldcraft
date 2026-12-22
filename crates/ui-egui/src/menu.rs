@@ -150,6 +150,8 @@ pub enum Action {
     Hide,
     Show,
     Isolate,
+    /// Draw a meshed body as its element edges only (`true`), or shaded again.
+    Wireframe(bool),
     ShowAll,
     FitView,
     /// Switch a boundary condition or load on or off in a step.
@@ -241,6 +243,8 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         (Action::Show, Target::Body(_) | Target::Surface(_) | Target::Def(..)) => format!("Show this {noun} in the viewport"),
         (Action::Isolate, Target::MultiSelection { .. }) => "Show only the bodies of the selection".to_string(),
         (Action::Isolate, Target::Body(_) | Target::Surface(_) | Target::Def(..)) => format!("Show only this {noun}"),
+        (Action::Wireframe(true), _) => "Draw this body's mesh as its element edges only, to see what lies behind it".to_string(),
+        (Action::Wireframe(false), _) => "Draw this body's mesh shaded again".to_string(),
         (Action::Hide, Target::Part { .. }) => "Hide the bodies of this part in the viewport".to_string(),
         (Action::Show, Target::Part { .. }) => "Show the bodies of this part in the viewport".to_string(),
         (Action::Isolate, Target::Part { .. }) => "Show only the bodies of this part".to_string(),
@@ -458,6 +462,14 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
             push_entry(&mut items, target, true, "show", "Show", Action::Show);
         }
         push_entry(&mut items, target, true, "isolate", "Isolate", Action::Isolate);
+        // A meshed body's mesh may be drawn as wireframe while the others stay shaded.
+        if item.kind == ItemKind::Body && !app.session.model.body_elements(&item.name).is_empty() {
+            if app.session.wireframe.contains(&item.name) {
+                push_entry(&mut items, target, true, "shaded", "Shaded", Action::Wireframe(false));
+            } else {
+                push_entry(&mut items, target, true, "wireframe", "Wireframe", Action::Wireframe(true));
+            }
+        }
     } else if matches!(target, Target::MultiSelection { bodies, .. } if !bodies.is_empty()) {
         push_entry(&mut items, target, true, "isolate", "Isolate Bodies", Action::Isolate);
     }
@@ -569,6 +581,8 @@ pub fn picked(item: &kit::Item) -> Option<Action> {
         "hide" => Action::Hide,
         "show" => Action::Show,
         "isolate" => Action::Isolate,
+        "wireframe" => Action::Wireframe(true),
+        "shaded" => Action::Wireframe(false),
         "show_all" => Action::ShowAll,
         "fit_view" => Action::FitView,
         "delete" => Action::Delete,
@@ -757,6 +771,10 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
                 let shown = items(&*app, &target);
                 app.run("view.isolate", shown)
             }
+        },
+        Action::Wireframe(on) => match view_item(app, &target) {
+            Some(item) if item.kind == ItemKind::Body => app.run("view.wireframe", json!({"bodies": [item.name], "on": on})),
+            _ => Ok(Value::Null),
         },
         Action::ShowAll => app.run("view.show_all", json!({})),
         Action::FitView => {
@@ -2056,6 +2074,29 @@ mod tests {
         assert!(on_body.contains(&"hide".to_string()), "{on_body:?}");
         apply(&mut app, Target::Body(body.clone()), Action::Hide);
         assert!(!app.session.shows(ItemKind::Body, &body));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1177: a meshed body's menu offers Wireframe, which draws its mesh as edges only while the
+    /// other bodies stay shaded, then Shaded, which brings its faces back; a body without a mesh
+    /// offers neither.
+    #[test]
+    fn a_meshed_body_is_drawn_as_wireframe_from_its_menu() {
+        let (mut app, dir) = plate();
+        let bodies: Vec<String> = app.session.design.as_ref().unwrap().bodies.iter().map(|b| b.name.clone()).collect();
+        let (meshed, bare) = (bodies[0].clone(), bodies[1].clone());
+        app.run("mesh.tet.generate", json!({"body": meshed, "size": 10})).unwrap();
+        let ids = |app: &ModelApp, b: &str| items(app, &Target::Body(b.to_string())).into_iter().map(|i| i.id).collect::<Vec<_>>();
+        assert!(ids(&app, &meshed).contains(&"wireframe".to_string()), "{:?}", ids(&app, &meshed));
+        assert!(!ids(&app, &bare).iter().any(|i| i == "wireframe" || i == "shaded"), "{:?}", ids(&app, &bare));
+        let faces = app.display().tris.len();
+        assert!(faces > 0);
+        apply(&mut app, Target::Body(meshed.clone()), Action::Wireframe(true));
+        assert!(app.session.wireframe.contains(&meshed));
+        assert!(app.display().tris.iter().all(|t| t.wire) && app.display().edges.iter().all(|e| e.wire));
+        assert!(ids(&app, &meshed).contains(&"shaded".to_string()));
+        apply(&mut app, Target::Body(meshed.clone()), Action::Wireframe(false));
+        assert!(app.session.wireframe.is_empty() && app.display().tris.len() == faces);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

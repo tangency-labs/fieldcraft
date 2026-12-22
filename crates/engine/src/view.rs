@@ -185,10 +185,18 @@ const ENCLOSES: f64 = 1e-6; // unit-factors: relative to the area times the size
 /// The smallest sine of the half angle a perspective fit divides by.
 const MIN_SINE: f64 = 1e-6; // unit-factors: the sine of an angle
 
-/// Mesh outlines carry the element color when no shaded surface backs them.
+/// Mesh outlines carry the element color when no shaded surface backs them: in wireframe, and
+/// on a body drawn as wireframe ([`fieldcraft_render::DisplayEdge::wire`]), whose edges are drawn in every style.
+/// Shaded draws no other element edges. An edge the wire body shares with a shaded one is backed
+/// by the shaded face, so it takes the edge colour wherever the shaded body's edges are drawn.
 pub(crate) fn mesh_outlines<'a>(display: &'a DisplayMesh, style: Style, p: &Palette) -> impl Iterator<Item = SceneLine> + 'a {
-    let color = if style == Style::Wireframe { p.hex } else { p.mesh_edge };
-    display.edges.iter().map(move |e| SceneLine { a: e.p[0], b: e.p[1], color, width: EDGE_WIDTH })
+    let (bare, edge) = (p.hex, p.mesh_edge);
+    display.edges.iter().filter(move |e| style != Style::Shaded || e.wire).map(move |e| SceneLine {
+        a: e.p[0],
+        b: e.p[1],
+        color: if style == Style::Wireframe || (e.wire && (style == Style::Shaded || !e.shared)) { bare } else { edge },
+        width: EDGE_WIDTH,
+    })
 }
 
 /// The scene for `display` drawn in `style` with `p`'s colours: the one builder of the window's
@@ -201,17 +209,18 @@ pub(crate) fn mesh_outlines<'a>(display: &'a DisplayMesh, style: Style, p: &Pale
 pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Scene {
     let mut s = Scene { background: Some(p.background), ..Default::default() };
     // Geometry faces draw where no element faces cover them.
-    let mesh_faces = show.mesh && !display.tris.is_empty();
+    let mesh_faces = show.mesh && display.draws_mesh();
     if style != Style::Wireframe {
         if show.mesh {
-            s.tris = display.tris.iter().map(|d| SceneTri::flat(d.p, d.normal, p.element(d.kind))).collect();
+            // A wireframe body's faces are kept for a results plot only.
+            s.tris = display.tris.iter().filter(|d| !d.wire).map(|d| SceneTri::flat(d.p, d.normal, p.element(d.kind))).collect();
             s.tris.extend(display.beam_tris.iter().map(|d| SceneTri::flat(d.p, d.normal, p.element(d.kind))));
         }
         if show.geometry {
             s.tris.extend(surface_scene_tris(display, mesh_faces, p));
         }
     }
-    if style != Style::Shaded && show.mesh {
+    if show.mesh {
         s.lines = mesh_outlines(display, style, p).collect();
         s.lines.extend(display.beam_edges.iter().map(|e| SceneLine { a: e.p[0], b: e.p[1], color: p.mesh_edge, width: EDGE_WIDTH }));
     }
@@ -298,15 +307,21 @@ pub struct CapField<'a> {
 
 /// Cut `scene` (built from `drawn` by [`build`], with `show`) by `plane` and close the cut: the
 /// mesh's solid elements are sliced on the plane (coloured by kind, or banded by `field`), and
-/// the bodies drawn as faces get caps in their own colour. Hidden elements are not sliced. A
+/// the bodies drawn as faces get caps in their own colour. Hidden elements are not sliced, nor,
+/// in the model's view (no `field`), the elements of a body drawn as wireframe: a cap would hide
+/// what lies behind it; a contour plot keeps them, as its bands do. A
 /// surface a grid solve's result is sampled on has no elements: its cut is closed in the colour
 /// of a missing value, as its inside has none.
 pub fn cut_scene(scene: &mut Scene, s: &Session, drawn: &DisplayMesh, show: Show, plane: &Plane, field: Option<CapField<'_>>, p: &Palette) {
     clip_scene(scene, plane);
-    let mesh_faces = show.mesh && !drawn.tris.is_empty();
+    let mesh_faces = show.mesh && drawn.draws_mesh();
     if show.mesh {
         let pos = |label: u32| drawn.node_position(label);
-        let caps = mesh_caps(&s.model, &pos, &s.hidden_elements(), plane);
+        let mut skipped = s.hidden_elements();
+        if field.is_none() {
+            skipped.extend(s.wire_elements());
+        }
+        let caps = mesh_caps(&s.model, &pos, &skipped, plane);
         match &field {
             Some(f) => {
                 for c in &caps {
@@ -493,7 +508,7 @@ pub fn display(s: &Session) -> (DisplayMesh, Vec<String>) {
 fn display_parts(s: &Session) -> (DisplayMesh, Vec<String>, Vec<String>) {
     let mut bodies = Vec::new();
     let hidden = s.hidden_elements();
-    let mut d = DisplayMesh::from_model_hiding(&s.model, &hidden);
+    let mut d = DisplayMesh::from_model_view(&s.model, &hidden, &s.wire_elements());
     let mut failed = Vec::new();
     for body in s.design.iter().flat_map(|d| &d.bodies).filter(|b| s.shows(fieldcraft_io::ItemKind::Body, &b.name)) {
         // SolidCraft's display tessellation, each face in its own (u, v), with surface normals.
@@ -558,12 +573,13 @@ pub fn marked(s: &Session) -> std::collections::BTreeSet<u32> {
 }
 
 /// Colour the faces of the `marked` elements in `scene`, whose triangles start with the element
-/// faces of `display` in order (as [`model_scene`] and the app's viewport build them).
+/// faces of `display` in order (as [`model_scene`] and the app's viewport build them), less the
+/// wireframe bodies' faces, which [`build`] leaves out.
 pub fn mark(scene: &mut Scene, display: &DisplayMesh, marked: &std::collections::BTreeSet<u32>, color: Rgb) {
     if marked.is_empty() {
         return;
     }
-    for (t, d) in scene.tris.iter_mut().zip(&display.tris) {
+    for (t, d) in scene.tris.iter_mut().zip(display.tris.iter().filter(|d| !d.wire)) {
         if marked.contains(&d.element) {
             t.color = color;
         }
@@ -1990,5 +2006,56 @@ mod tests {
         assert_eq!(s.style, Style::Shaded);
         assert!(s.execute("view.style", &json!({"style": "glossy"})).is_err());
         assert_eq!(s.style, Style::Shaded);
+    }
+
+    /// A marked element of a wireframe body leaves the scene's colours alone: `mark` pairs the
+    /// scene's triangles with the shaded faces only, as `build` draws them (#1177).
+    #[test]
+    fn marking_skips_a_wireframe_bodys_faces() {
+        let mut m = fieldcraft_model::Model::default();
+        for (n, p) in
+            [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]].into_iter().enumerate()
+        {
+            m.set_node(n as u32 + 1, p).unwrap();
+            m.set_node(n as u32 + 11, [p[0] + 1.0, p[1], p[2]]).unwrap();
+        }
+        m.set_element(1, fieldcraft_model::ElementKind::Hex8, (1..=8).collect()).unwrap();
+        m.set_element(2, fieldcraft_model::ElementKind::Hex8, (11..=18).collect()).unwrap();
+        let mut d = DisplayMesh::from_model_view(&m, &Default::default(), &[1].into_iter().collect());
+        // A body without elements beside the mesh: its faces follow the element faces in the scene.
+        d.add_surface(&[[5.0, 0.0, 0.0], [6.0, 0.0, 0.0], [5.0, 1.0, 0.0]], &[[0, 1, 2]], &[0]);
+        d.meshed = vec![false];
+        let p = Palette::LIGHT;
+        let mut scene = build(&d, Style::ShadedEdges, Show::DEFAULT, &p);
+        assert_eq!(scene.tris.len(), 13, "the shaded cube's twelve and the context triangle");
+        let before: Vec<Rgb> = scene.tris.iter().map(|t| t.color).collect();
+        mark(&mut scene, &d, &[1].into_iter().collect(), Rgb(255, 0, 0));
+        assert_eq!(scene.tris.iter().map(|t| t.color).collect::<Vec<_>>(), before, "the wire element's faces are not drawn");
+        mark(&mut scene, &d, &[2].into_iter().collect(), Rgb(255, 0, 0));
+        assert_eq!(scene.tris.iter().filter(|t| t.color == Rgb(255, 0, 0)).count(), 12, "the shaded element's faces are");
+        assert_ne!(scene.tris[12].color, Rgb(255, 0, 0), "the context triangle keeps its colour");
+        // In Shaded, every edge of the wire cube is drawn, the four on the face it shares too.
+        let no_geometry = Show { geometry: false, ..Show::DEFAULT };
+        let lines = build(&d, Style::Shaded, no_geometry, &p).lines;
+        assert_eq!(lines.len(), 12, "{lines:?}");
+        assert!(lines.iter().all(|l| l.color == p.hex), "in the wire colour");
+        // With edges, the shaded cube's in the edge colour and the wire cube's in the wire colour.
+        assert_ne!(p.hex, p.mesh_edge);
+        let count = |lines: &[SceneLine], c: Rgb| lines.iter().filter(|l| l.color == c).count();
+        let lines = build(&d, Style::ShadedEdges, no_geometry, &p).lines;
+        assert_eq!((count(&lines, p.mesh_edge), count(&lines, p.hex)), (12, 12), "{lines:?}");
+        // Cubes sharing a face: the four edges on it are drawn once, as the shaded cube's, in the
+        // edge colour with its edges, in the wire colour in Shaded.
+        let mut m = fieldcraft_model::Model::default();
+        for (n, p) in (0..12).map(|n| (n as u32 + 1, [f64::from(n % 3), f64::from(n / 3 % 2), f64::from(n / 6)])) {
+            m.set_node(n, p).unwrap();
+        }
+        m.set_element(1, fieldcraft_model::ElementKind::Hex8, vec![1, 2, 5, 4, 7, 8, 11, 10]).unwrap();
+        m.set_element(2, fieldcraft_model::ElementKind::Hex8, vec![2, 3, 6, 5, 8, 9, 12, 11]).unwrap();
+        let d = DisplayMesh::from_model_view(&m, &Default::default(), &[1].into_iter().collect());
+        let lines = build(&d, Style::ShadedEdges, no_geometry, &p).lines;
+        assert_eq!((count(&lines, p.mesh_edge), count(&lines, p.hex)), (12, 8), "{lines:?}");
+        let lines = build(&d, Style::Shaded, no_geometry, &p).lines;
+        assert_eq!((count(&lines, p.mesh_edge), count(&lines, p.hex)), (0, 12), "{lines:?}");
     }
 }

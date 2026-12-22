@@ -17,7 +17,7 @@
 
 use fieldcraft_model::{ElementKind, Model};
 
-use crate::pick::{Hit, first_hit};
+use crate::pick::{Hit, first_hit, first_hit_of};
 use crate::{Aabb3, Vec3};
 
 /// One drawn triangle of an element face.
@@ -33,6 +33,9 @@ pub struct DisplayTri {
     /// [`ElementKind::faces`] numbers them; a shell's is 1, its top side).
     pub element: u32,
     pub face: u8,
+    /// A face of a body drawn as wireframe ([`DisplayMesh::from_model_view`]): the model's view
+    /// neither draws nor picks it; a results plot colours it as any other.
+    pub wire: bool,
 }
 
 impl DisplayTri {
@@ -53,6 +56,12 @@ pub struct DisplayEdge {
     pub corners: [u32; 2],
     /// The element edge lies on a geometry edge: a feature line of the mesh.
     pub feature: bool,
+    /// An edge of a body drawn as wireframe ([`DisplayMesh::from_model_view`]): its faces are not
+    /// drawn, its edges are in every style.
+    pub wire: bool,
+    /// A wire edge that a shaded body's face also lies along: it is kept once, as the wire
+    /// body's, and drawn with the shaded body's edges where those are drawn.
+    pub shared: bool,
 }
 
 /// A line element.
@@ -296,6 +305,22 @@ impl DisplayMesh {
     /// are not drawn, a face they share with a shown element is drawn as its boundary, and nodes
     /// only they use are left out (so nothing picks or frames them).
     pub fn from_model_hiding(model: &Model, hidden: &std::collections::BTreeSet<u32>) -> DisplayMesh {
+        DisplayMesh::from_model_view(model, hidden, &std::collections::BTreeSet::new())
+    }
+
+    /// Whether elements are drawn: their faces, or the edges of a body drawn as wireframe. While
+    /// they are, the geometry they mesh is drawn as its edges along them, not as faces.
+    pub fn draws_mesh(&self) -> bool {
+        !self.tris.is_empty() || self.edges.iter().any(|e| e.wire)
+    }
+
+    /// [`DisplayMesh::from_model_hiding`] with the `wire` elements (a body drawn as wireframe)
+    /// drawn as the edges of their own outer faces only ([`DisplayEdge::wire`]): their faces are
+    /// kept for a results plot to colour but marked [`DisplayTri::wire`], which the model's view
+    /// neither draws nor picks, and a face they share with another shown element is drawn as that
+    /// element's boundary, so what lies behind them is seen and nothing beside them has a hole.
+    /// Their nodes stay, so they are picked and framed.
+    pub fn from_model_view(model: &Model, hidden: &std::collections::BTreeSet<u32>, wire: &std::collections::BTreeSet<u32>) -> DisplayMesh {
         let mut out = DisplayMesh::default();
         let pos = |label: u32| model.node(label).map(|n| Vec3::from(n.xyz));
         let shown = |label: &u32| !hidden.contains(label);
@@ -329,18 +354,53 @@ impl DisplayMesh {
         }
         features.sort_unstable();
         features.dedup();
-        let elements = model.elements().iter().filter(|(l, _)| shown(l)).map(|(&label, e)| (label, e.kind, e.nodes.as_slice()));
-        // The native mesh shares node IDs across adjacent elements.
-        let mut keys: Vec<[u32; 4]> = elements
-            .clone()
-            .filter(|(_, kind, _)| kind.dimension() == 3)
-            .flat_map(|(_, kind, nodes)| drawn_faces(kind).iter().filter_map(move |f| face_key(nodes, f)))
-            .collect();
-        keys.sort_unstable();
-        let mut inner: Vec<_> = keys.windows(2).filter(|w| w.first() == w.get(1)).filter_map(|w| w.first().copied()).collect();
-        inner.dedup();
-        drop(keys);
-        out.add_elements(elements, pos, &features, |nodes, f| face_key(nodes, f).is_some_and(|k| inner.binary_search(&k).is_ok()), Vec::new());
+        // The shaded elements, then the wire ones, each with the faces they share among
+        // themselves inside: the native mesh shares node IDs across adjacent elements.
+        for drawn_wire in [false, true] {
+            if drawn_wire && wire.is_empty() {
+                break;
+            }
+            let elements = model
+                .elements()
+                .iter()
+                .filter(|(l, _)| shown(l) && wire.contains(l) == drawn_wire)
+                .map(|(&label, e)| (label, e.kind, e.nodes.as_slice()));
+            let mut keys: Vec<[u32; 4]> = elements
+                .clone()
+                .filter(|(_, kind, _)| kind.dimension() == 3)
+                .flat_map(|(_, kind, nodes)| drawn_faces(kind).iter().filter_map(move |f| face_key(nodes, f)))
+                .collect();
+            keys.sort_unstable();
+            let mut inner: Vec<_> = keys.windows(2).filter(|w| w.first() == w.get(1)).filter_map(|w| w.first().copied()).collect();
+            inner.dedup();
+            drop(keys);
+            let (tris, edges) = (out.tris.len(), out.edges.len());
+            out.add_elements(elements, pos, &features, |nodes, f| face_key(nodes, f).is_some_and(|k| inner.binary_search(&k).is_ok()), Vec::new());
+            if drawn_wire {
+                for t in out.tris.get_mut(tris..).unwrap_or_default() {
+                    t.wire = true;
+                }
+                // An edge the wire body shares with a shaded one is kept once: the shaded body's
+                // copy, marked wire so it is drawn in every style as the wire body's other edges.
+                let mine: std::collections::BTreeSet<[u32; 2]> = out.edges.get(edges..).unwrap_or_default().iter().map(|e| sorted(e.nodes)).collect();
+                let mut shared = std::collections::BTreeSet::new();
+                for e in out.edges.get_mut(..edges).unwrap_or_default() {
+                    if mine.contains(&sorted(e.nodes)) {
+                        e.wire = true;
+                        e.shared = true;
+                        shared.insert(sorted(e.nodes));
+                    }
+                }
+                let mut k = 0usize;
+                out.edges.retain(|e| {
+                    k += 1;
+                    k <= edges || !shared.contains(&sorted(e.nodes))
+                });
+                for e in out.edges.get_mut(edges..).unwrap_or_default() {
+                    e.wire = true;
+                }
+            }
+        }
         out.add_beam_profiles(model, hidden);
         out
     }
@@ -486,7 +546,7 @@ impl DisplayMesh {
                 }
                 for [a, b, c] in face_triangles(ring.len(), corners < ring.len()) {
                     if let (Some(&(pa, la)), Some(&(pb, lb)), Some(&(pc, lc))) = (ring.get(a), ring.get(b), ring.get(c)) {
-                        self.tris.push(DisplayTri { p: [pa, pb, pc], nodes: [la, lb, lc], normal, kind, element: label, face });
+                        self.tris.push(DisplayTri { p: [pa, pb, pc], nodes: [la, lb, lc], normal, kind, element: label, face, wire: false });
                     }
                 }
                 let step = ring.len() / corners.max(1);
@@ -501,7 +561,7 @@ impl DisplayMesh {
         edges.dedup();
         self.edges.extend(edges.into_iter().filter_map(|((a, b), corners)| {
             let feature = features.binary_search(&corners).is_ok();
-            Some(DisplayEdge { p: [pos(a)?, pos(b)?], nodes: [a, b], corners: [corners.0, corners.1], feature })
+            Some(DisplayEdge { p: [pos(a)?, pos(b)?], nodes: [a, b], corners: [corners.0, corners.1], feature, wire: false, shared: false })
         }));
         self.update_mesh_bounds();
     }
@@ -645,7 +705,8 @@ impl DisplayMesh {
     /// The element face triangle ([`DisplayMesh::tris`]) a ray (`origin`, `dir`) hits first
     /// ([`pick::first_hit`]).
     pub fn hit_element_face(&self, origin: Vec3, dir: Vec3) -> Option<Hit> {
-        first_hit(origin, dir, self.tris.iter().map(|t| t.p))
+        // A wireframe body's faces are not drawn, so a ray passes them; the others keep their index.
+        first_hit_of(origin, dir, self.tris.iter().enumerate().filter(|(_, t)| !t.wire).map(|(i, t)| (i, t.p)))
     }
 
     /// The geometry surface triangle ([`DisplayMesh::surface_tris`]) a ray hits first.
@@ -798,13 +859,18 @@ fn extrude_beam_profile(
             let next = (i + 1) % n;
             let (a0, a1, b0, b1) = (ra[i], ra[next], rb[i], rb[next]);
             let normal = (a1 - a0).cross(axis).normalized().unwrap_or(local1);
-            tris.push(DisplayTri { p: [a0, a1, b1], normal, nodes: [nodes[0], nodes[0], nodes[1]], kind, element, face: 0 });
-            tris.push(DisplayTri { p: [a0, b1, b0], normal, nodes: [nodes[0], nodes[1], nodes[1]], kind, element, face: 0 });
+            tris.push(DisplayTri { p: [a0, a1, b1], normal, nodes: [nodes[0], nodes[0], nodes[1]], kind, element, face: 0, wire: false });
+            tris.push(DisplayTri { p: [a0, b1, b0], normal, nodes: [nodes[0], nodes[1], nodes[1]], kind, element, face: 0, wire: false });
             edges.push(BeamEdge { p: [a0, a1], nodes: [nodes[0]; 2] });
             edges.push(BeamEdge { p: [b0, b1], nodes: [nodes[1]; 2] });
             edges.push(BeamEdge { p: [a0, b0], nodes });
         }
     }
+}
+
+/// The two node labels of an edge, lower first.
+fn sorted([a, b]: [u32; 2]) -> [u32; 2] {
+    [a.min(b), a.max(b)]
 }
 
 #[cfg(test)]
@@ -937,6 +1003,40 @@ mod tests {
         assert_eq!(d.tris.len(), 12, "one cube's six faces");
         assert_eq!(d.nodes.len(), 8);
         assert_eq!(d.bounds.max, Vec3::new(1.0, 1.0, 1.0));
+    }
+
+    /// A body drawn as wireframe (#1177): of two cubes side by side, the second's faces are kept
+    /// marked wire (a results plot colours them; the model's view neither draws nor picks them)
+    /// and its twelve edges are marked wire; the first cube is closed by its own face on the side
+    /// they share, so it has no hole; every node stays, for picking and framing.
+    #[test]
+    fn wire_elements_are_drawn_as_edges_only() {
+        let m = block(2, 1, 1);
+        let d = DisplayMesh::from_model_view(&m, &Default::default(), &[2].into_iter().collect());
+        assert_eq!(d.tris.iter().filter(|t| !t.wire).count(), 12, "one cube's six faces");
+        assert!(d.tris.iter().all(|t| (t.element == 2) == t.wire));
+        assert_eq!(d.tris.iter().filter(|t| t.wire).count(), 12, "the wire cube's six, kept for results");
+        // A ray along the row of cubes passes the wire cube and hits the shaded one.
+        let hit = d.hit_element_face(Vec3::new(3.0, 0.5, 0.5), Vec3::new(-1.0, 0.0, 0.0)).unwrap();
+        assert!(!d.tris[hit.index].wire && (hit.t - 2.0).abs() < 1e-12, "{hit:?}");
+        // The four edges of the shared face are listed once, marked wire with the wire cube's
+        // other eight, so every style draws the wire cube's twelve; the shaded cube keeps eight
+        // edges of its own.
+        let wire: Vec<&DisplayEdge> = d.edges.iter().filter(|e| e.wire).collect();
+        assert_eq!(wire.len(), 12, "{wire:?}");
+        assert!(wire.iter().all(|e| e.p.iter().all(|p| p.x >= 1.0)));
+        assert_eq!(d.edges.iter().filter(|e| !e.wire).count(), 8);
+        let mut once: Vec<[u32; 2]> = d.edges.iter().map(|e| sorted(e.nodes)).collect();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(once.len(), d.edges.len(), "an edge drawn twice");
+        assert_eq!(d.nodes.len(), 12);
+        assert_eq!(d.bounds.max, Vec3::new(2.0, 1.0, 1.0));
+        // Hidden wins: a hidden wire body is not drawn at all.
+        let hidden = DisplayMesh::from_model_view(&m, &[2].into_iter().collect(), &[2].into_iter().collect());
+        assert!(hidden.edges.iter().all(|e| !e.wire) && hidden.nodes.len() == 8);
+        // No wire elements: the same as hiding nothing.
+        assert_eq!(DisplayMesh::from_model_view(&m, &Default::default(), &Default::default()), DisplayMesh::from_model(&m));
     }
 
     #[test]

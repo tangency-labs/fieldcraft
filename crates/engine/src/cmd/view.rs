@@ -65,6 +65,40 @@ pub const SHOW_ALL: CommandSpec = CommandSpec {
     },
 };
 
+pub const WIREFRAME: CommandSpec = CommandSpec {
+    id: "view.wireframe",
+    label: "Wireframe Bodies",
+    params: concat!(
+        r#"{"bodies": ["Bracket"], "on"?: true}"#,
+        " — draws these bodies' meshes as their element edges only (`on` false: shaded again), in every display style,",
+        " while the other bodies stay shaded, so what lies behind them is seen. View state: not saved, no edit"
+    ),
+    form: Some(super::forms::VIEW_WIREFRAME),
+    kind: CommandKind::Session,
+    requires: &[],
+    run: wireframe,
+};
+
+fn wireframe(s: &mut Session, p: &Value) -> Result<Value> {
+    let bodies: Vec<String> = super::req(p, "bodies")?;
+    let on = p.get("on").map_or(Ok(true), |v| v.as_bool().ok_or_else(|| EngineError::Params("`on` must be true or false".into())))?;
+    if bodies.len() > MAX_HIDDEN {
+        return Err(EngineError::Params(format!("at most {MAX_HIDDEN} bodies")));
+    }
+    let known: BTreeSet<String> = names(s, ItemKind::Body).into_iter().collect();
+    if let Some(b) = bodies.iter().find(|b| !known.contains(*b)) {
+        return Err(EngineError::Params(format!("no body `{}`", b.chars().take(100).collect::<String>())));
+    }
+    for b in bodies {
+        if on {
+            s.wireframe.insert(b);
+        } else {
+            s.wireframe.remove(&b);
+        }
+    }
+    Ok(Value::Null)
+}
+
 pub const SECTION: CommandSpec = CommandSpec {
     id: "view.section",
     label: "Section View",
@@ -183,8 +217,10 @@ fn exists(s: &Session, item: &Item) -> bool {
     }
 }
 
-/// Forget hidden items the session no longer has.
+/// Forget hidden items and wireframe bodies the session no longer has.
 pub(crate) fn forget_missing(s: &mut Session) {
+    let bodies: BTreeSet<String> = names(s, ItemKind::Body).into_iter().collect();
+    s.wireframe.retain(|b| bodies.contains(b));
     if s.view.hidden.is_empty() {
         return;
     }
@@ -217,6 +253,11 @@ impl Session {
     /// The elements of the bodies the view hides: hiding a body hides its mesh and its results.
     pub fn hidden_elements(&self) -> std::collections::BTreeSet<u32> {
         self.view.hidden.iter().filter(|i| i.kind == ItemKind::Body).flat_map(|i| self.model.body_elements(&i.name)).collect()
+    }
+
+    /// The elements of the bodies the view draws as wireframe (and does not hide).
+    pub fn wire_elements(&self) -> std::collections::BTreeSet<u32> {
+        self.wireframe.iter().filter(|b| !self.view.is_hidden(ItemKind::Body, b)).flat_map(|b| self.model.body_elements(b)).collect()
     }
 
     /// Whether the view shows item `name` of `kind`.
@@ -260,6 +301,77 @@ mod tests {
 
     fn item(kind: ItemKind, name: &str) -> Value {
         json!({"kind": kind, "name": name})
+    }
+
+    /// #1177: a meshed body drawn as wireframe is view state like the display style (not saved,
+    /// no edit): its elements give edges, marked wire and drawn in every style, and no faces.
+    #[test]
+    fn a_body_drawn_as_wireframe_is_unsaved_view_state() {
+        use crate::view::{Palette, Show, Style, build, display};
+        let (mut s, dir) = plate();
+        let body = names(&s, ItemKind::Body).remove(0);
+        s.execute("mesh.tet.generate", &json!({"body": body, "size": 10})).unwrap();
+        let file = dir.join("wire.fieldcraft");
+        s.execute("file.save_as", &json!({"path": file.to_str().unwrap()})).unwrap();
+        let (journal, revision) = (s.journal.len(), s.revision());
+        let shaded = display(&s).0;
+        assert!(!shaded.tris.is_empty() && shaded.edges.iter().all(|e| !e.wire));
+
+        s.execute("view.wireframe", &json!({"bodies": [body]})).unwrap();
+        // Not saved: the file and the format stay as they are, the model clean.
+        assert!(!s.is_dirty());
+        assert_eq!((s.journal.len(), s.revision()), (journal, revision));
+        let wire = display(&s).0;
+        assert!(wire.tris.iter().all(|t| t.wire) && !wire.edges.is_empty() && wire.edges.iter().all(|e| e.wire));
+        assert_eq!(wire.nodes.len(), shaded.nodes.len());
+        // Its faces are all still there, marked: a results plot over this display colours them as
+        // it did, so contours on a wireframe body are unchanged.
+        assert_eq!(wire.tris.len(), shaded.tris.len());
+        // Its edges are drawn even in the shaded style, which draws no other element edge.
+        let p = Palette::LIGHT;
+        let lines = build(&wire, Style::Shaded, Show { geometry: false, ..Show::DEFAULT }, &p).lines;
+        assert_eq!(lines.len(), wire.edges.len());
+        assert!(lines.iter().all(|l| l.color == p.hex));
+        assert!(build(&shaded, Style::Shaded, Show { geometry: false, ..Show::DEFAULT }, &p).lines.is_empty());
+        // With the geometry shown, its faces stay hidden behind the wire mesh: nothing is filled.
+        assert!(build(&wire, Style::ShadedEdges, Show::DEFAULT, &p).tris.is_empty());
+        // A section through it closes no cap over the wire body (it would hide what lies behind);
+        // through the shaded body it does.
+        let mid = wire.bounds.min + (wire.bounds.max - wire.bounds.min) * 0.5;
+        let plane = fieldcraft_render::section::Plane::new(mid, fieldcraft_render::Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let caps = |s: &Session, d: &fieldcraft_render::DisplayMesh| {
+            let mut scene = build(d, Style::ShadedEdges, Show { geometry: false, ..Show::DEFAULT }, &p);
+            crate::view::cut_scene(&mut scene, s, d, Show { geometry: false, ..Show::DEFAULT }, &plane, None, &p);
+            scene.tris.len()
+        };
+        assert_eq!(caps(&s, &wire), 0);
+        s.execute("view.wireframe", &json!({"bodies": [body], "on": false})).unwrap();
+        assert!(caps(&s, &shaded) > 0);
+        s.execute("view.wireframe", &json!({"bodies": [body]})).unwrap();
+
+        // Not kept by the file: opened again, the body is shaded; `on: false` draws it shaded too.
+        s.execute("file.save", &json!({})).unwrap();
+        let mut t = Session::default();
+        t.execute("file.open", &json!({"path": file.to_str().unwrap()})).unwrap();
+        assert!(t.wireframe.is_empty() && t.view.is_empty() && display(&t).0 == shaded);
+        s.execute("view.wireframe", &json!({"bodies": [body], "on": false})).unwrap();
+        assert!(s.wireframe.is_empty() && display(&s).0 == shaded);
+
+        // Undo takes away a body made after it was drawn as wireframe: the name is forgotten.
+        let bodies = names(&t, ItemKind::Body).len();
+        t.execute("geometry.datum", &json!({"name": "Cut", "by": {"type": "offset", "plane": "yz", "offset": 15}})).unwrap();
+        t.execute("geometry.partition", &json!({"name": "Halves", "datum": "Cut"})).unwrap();
+        let cells = names(&t, ItemKind::Body);
+        assert!(cells.len() > bodies, "{cells:?}");
+        t.execute("view.wireframe", &json!({"bodies": [cells[0]]})).unwrap();
+        t.execute("edit.undo", &json!({})).unwrap();
+        assert!(!names(&t, ItemKind::Body).contains(&cells[0]) && t.wireframe.is_empty(), "{:?}", t.wireframe);
+
+        // Refused: a body there is not, `on` not a bool.
+        for bad in [json!({"bodies": ["Nope"]}), json!({"bodies": [body], "on": "yes"}), json!({"bodies": "x"})] {
+            assert!(t.execute("view.wireframe", &bad).is_err(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

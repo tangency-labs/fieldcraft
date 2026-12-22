@@ -3697,6 +3697,10 @@ pub const EXPORT_ANIMATION: &[Field] = &[
         .help("The clip to make: the pictures go beside it (clip_00000.png, …), with the ffmpeg command line that encodes them as it.")
         .req(),
 ];
+pub const VIEW_WIREFRAME: &[Field] = &[
+    references("bodies", "Bodies", C::Body).help("The bodies whose mesh is drawn as its element edges only.").req(),
+    flag("on", "Wireframe").help("Draw them as wireframe; off draws them shaded again.").def("true"),
+];
 pub const VIEW_ITEMS: &[Field] = &[rows(
     "items",
     "Items",

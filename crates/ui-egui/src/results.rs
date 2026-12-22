@@ -497,7 +497,7 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
         _ => (&[], 0.0),
     };
     // A fluid step does not move the part: it stays drawn as it is, geometry included.
-    let display = if result.kind().is_flow() {
+    let mut display = if result.kind().is_flow() {
         base.clone()
     } else {
         base.displaced(|label| {
@@ -509,6 +509,10 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
             })
         })
     };
+    // A plot colours a wireframe body's faces as any other, so they are drawn and picked here.
+    for t in &mut display.tris {
+        t.wire = false;
+    }
     Some(Plot {
         view: view.clone(),
         result: result.clone(),
