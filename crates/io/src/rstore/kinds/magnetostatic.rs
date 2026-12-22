@@ -5,8 +5,9 @@
 //! the flux density). The table `bodies` holds each body's name, force and torque.
 
 use fieldcraft_fem::magnetostatic::PointB;
+use fieldcraft_model::MagnetostaticFormulation;
 use fieldcraft_solver::analysis::Stats;
-use fieldcraft_solver::magnetostatic::{BodyForce, ElementB, MagnetostaticResult};
+use fieldcraft_solver::magnetostatic::{BodyForce, ElementB, MagneticBodyForce, MagnetostaticResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -16,12 +17,26 @@ use crate::store::{ReadStore, WriteStore};
 use crate::{Error, Result};
 
 pub const KIND: &str = "magnetostatic";
-pub const SCHEMA: u32 = 1;
+/// Newest schema this reader supports. Keep planar writes readable by schema-1 readers.
+pub const SCHEMA: u32 = 2;
 
-/// The head: the step's name and the stats.
+pub(super) fn schema(formulation: MagnetostaticFormulation) -> u32 {
+    match formulation {
+        MagnetostaticFormulation::PlanarAz => 1,
+        MagnetostaticFormulation::AxisymmetricAphi => SCHEMA,
+    }
+}
+
+fn is_planar(formulation: &MagnetostaticFormulation) -> bool {
+    *formulation == MagnetostaticFormulation::PlanarAz
+}
+
+/// A missing formulation identifies the original planar layout.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Head {
+    #[serde(skip_serializing_if = "is_planar")]
+    formulation: MagnetostaticFormulation,
     step: String,
     stats: Stats,
 }
@@ -51,8 +66,8 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
         write_elements(store, w, &r.elements)?;
     }
     w.strings(store, "warnings", &r.warnings)?;
-    write_bodies(store, w, &r.bodies)?;
-    let head = Head { step: r.step.clone(), stats: r.stats.clone() };
+    write_bodies(store, w, r)?;
+    let head = Head { formulation: r.formulation, step: r.step.clone(), stats: r.stats.clone() };
     Ok((head_value(&head, "the magnetostatic head")?, Vec::new()))
 }
 
@@ -65,12 +80,13 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Magnetostati
     let b = records::<3>(&r.field_f64("b", "nodes", 3)?)?;
     check_count("the magnetic field", b.len(), n, false)?;
     Ok(MagnetostaticResult {
+        formulation: head.formulation,
         step: head.step,
         nodes,
         potential,
         b,
         elements: read_elements(r)?,
-        bodies: read_bodies(r)?,
+        bodies: read_bodies(r, head.formulation)?,
         stats: head.stats,
         warnings: r.strings("warnings")?,
     })
@@ -96,31 +112,67 @@ fn point_of(v: [f64; 6]) -> PointB {
     PointB { xyz: [x, y, z], b: [bx, by, bz] }
 }
 
-fn write_bodies<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, bodies: &[BodyForce]) -> Result<()> {
+fn write_bodies<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, result: &MagnetostaticResult) -> Result<()> {
+    let bodies = &result.bodies;
     if bodies.is_empty() {
         return Ok(());
     }
     let names: Vec<String> = bodies.iter().map(|b| b.name.clone()).collect();
     w.strings(store, "tables/bodies/name", &names)?;
-    let force: Vec<f64> = bodies.iter().flat_map(|b| b.force).collect();
+    let mut force = Vec::new();
+    let mut torque = Vec::new();
+    for b in bodies {
+        match b.load {
+            MagneticBodyForce::Planar { force: f, torque: t } => {
+                force.extend(f);
+                torque.push(t);
+            }
+            MagneticBodyForce::Axisymmetric { axial_force } => force.push(axial_force),
+        }
+    }
+    if result.formulation == MagnetostaticFormulation::AxisymmetricAphi {
+        return w.column_f64(store, "bodies", "axial_force", 1, &force);
+    }
     w.column_f64(store, "bodies", "force", 2, &force)?;
-    let torque: Vec<f64> = bodies.iter().map(|b| b.torque).collect();
     w.column_f64(store, "bodies", "torque", 1, &torque)
 }
 
-fn read_bodies<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<BodyForce>> {
+fn read_bodies<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, formulation: MagnetostaticFormulation) -> Result<Vec<BodyForce>> {
     let names = r.strings("tables/bodies/name")?;
+    if formulation == MagnetostaticFormulation::AxisymmetricAphi {
+        let force = r.column_f64("bodies", "axial_force", 1)?;
+        check_count("the axial forces", force.len(), names.len(), false)?;
+        return Ok(names
+            .into_iter()
+            .zip(force)
+            .map(|(name, axial_force)| BodyForce { name, load: MagneticBodyForce::Axisymmetric { axial_force } })
+            .collect());
+    }
     let force = records::<2>(&r.column_f64("bodies", "force", 2)?)?;
     check_count("the body forces", force.len(), names.len(), false)?;
     let torque = r.column_f64("bodies", "torque", 1)?;
     check_count("the body torques", torque.len(), names.len(), false)?;
-    Ok(names.into_iter().zip(force).zip(torque).map(|((name, force), torque)| BodyForce { name, force, torque }).collect())
+    Ok(names
+        .into_iter()
+        .zip(force)
+        .zip(torque)
+        .map(|((name, force), torque)| BodyForce { name, load: MagneticBodyForce::Planar { force, torque } })
+        .collect())
 }
 
 /// A magnetostatic result is checked for what reading it relies on: ascending nodes and a potential and field per node.
 pub fn check(m: &MagnetostaticResult) -> Result<()> {
     if !ascending(&m.nodes) {
         return Err(Error::Invalid("its nodes do not ascend".into()));
+    }
+    for body in &m.bodies {
+        let formulation = match body.load {
+            MagneticBodyForce::Planar { .. } => MagnetostaticFormulation::PlanarAz,
+            MagneticBodyForce::Axisymmetric { .. } => MagnetostaticFormulation::AxisymmetricAphi,
+        };
+        if formulation != m.formulation {
+            return Err(Error::Invalid("body force does not match the magnetic formulation".into()));
+        }
     }
     check_count("the magnetic potential", m.potential.len(), m.nodes.len(), false)?;
     check_count("the magnetic field", m.b.len(), m.nodes.len(), false)

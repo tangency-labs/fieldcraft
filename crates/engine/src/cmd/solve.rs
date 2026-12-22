@@ -84,7 +84,7 @@ pub const HARMONIC: CommandSpec = CommandSpec {
 pub const MAGNETOSTATIC: CommandSpec = CommandSpec {
     id: "solve.magnetostatic",
     label: "Solve Magnetostatic Step",
-    params: r#"{"step": "Motor", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — linear 2D magnetostatics of a magnetostatic step (the only one when `step` is left out): nodal A_z, B and Maxwell-stress force and torque per unit depth on named element sets, kept in the session; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Motor", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — linear 2D magnetostatics of a magnetostatic step (the only one when `step` is left out): planar A_z with force and torque per depth or axisymmetric A_phi with total axial_force on named sets, B in model coordinates (Br, Bz, 0 for axisymmetry), kept in the session; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_STATIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -642,19 +642,15 @@ fn run_magnetostatic(s: &mut Session, p: &Value) -> Result<Value> {
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_magnetostatic(model, step.as_deref(), &limits))?;
     let b_mag = r.b.iter().map(|b| crate::results::magnitude(*b));
-    let summary = json!({
+    let mut summary = json!({
         "step": r.step,
         "dofs": r.stats.dofs,
         "equations": r.stats.equations,
         "factor_entries": r.stats.factor_entries,
         "max_b": largest(r.nodes.iter().copied().zip(b_mag)),
-        "bodies": r.bodies.iter().map(|b| json!({
-            "name": b.name,
-            "force": b.force,
-            "torque": b.torque,
-        })).collect::<Vec<_>>(),
         "warnings": r.warnings,
     });
+    crate::results::magnetic_summary(&mut summary, &r, crate::units::si());
     s.store_result(StepResult::Implicit(ImplicitResult::Magnetostatic(r)));
     Ok(summary)
 }
@@ -2077,7 +2073,7 @@ fn probe_quantity(r: &StepResult, display: &fieldcraft_model::DisplaySystem, key
     let q = match key {
         // A magnetostatic step's body forces are per unit depth, its torques about the origin per unit depth.
         "force" if magnetostatic => Q::ForcePerLength,
-        "torque" if magnetostatic => Q::Force,
+        "axial_force" | "torque" if magnetostatic => Q::Force,
         "potential" if magnetostatic => Q::MagneticVectorPotential,
         "magnetic_field" | "b" if magnetostatic => Q::MagneticFluxDensity,
         // A natural mode, mass-normalised: translations (and a reference point's rotations).
@@ -2408,7 +2404,11 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
                     Ok(json!({"node": l, "potential": r.potential.get(i), "magnetic_field": r.b.get(i)}))
                 })
                 .collect::<Result<Vec<Value>>>()?;
-            let mut response = json!({"step": step, "nodes": out, "bodies": r.bodies});
+            let mut response = json!({"step": step, "nodes": out});
+            crate::results::magnetic_summary(&mut response, r, crate::units::si());
+            if r.formulation == fieldcraft_model::MagnetostaticFormulation::AxisymmetricAphi {
+                response["magnetic_field_components"] = json!(["Br","Bz","Bphi"]);
+            }
             if !elements.is_empty() {
                 let found: Vec<Value> = elements
                     .iter()
