@@ -297,28 +297,16 @@ impl Shape {
     pub fn exact_faces(&self) -> Result<exact::ExactFaces> {
         let closed_form = self.projection_surfaces()?;
         let count = self.faces.len().max(closed_form.len());
-        // Per face: unseen, `Some(Some(b))` one B-rep face `b`, `Some(None)` several.
-        let mut brep_of: Vec<Option<Option<usize>>> = vec![None; count];
-        if !self.body.is_mesh() {
-            for b in 0..self.body.face_count() {
-                let v = if self.face_map.is_empty() { Some(b) } else { self.face_map.get(b).map(|&v| v as usize) };
-                if let Some(slot) = v.and_then(|v| brep_of.get_mut(v)) {
-                    *slot = Some(if slot.is_none() { Some(b) } else { None });
-                }
-            }
-            // A cut's new face lies on the surface of the face it was cut from (as
-            // `virtual_surfaces` gives it that face's closed form).
-            for c in &self.cuts {
-                let (a, b) = c.faces();
-                let parent = brep_of.get(a as usize).copied().flatten();
-                if let Some(slot) = brep_of.get_mut(b as usize) {
-                    *slot = parent;
-                }
-            }
-        }
-        let free_form: Vec<bool> = (0..count).map(|v| closed_form.get(v).is_none_or(Option::is_none)).collect();
-        let brep_of: Vec<Option<usize>> = brep_of.into_iter().zip(&free_form).map(|(b, &free)| b.flatten().filter(|_| free)).collect();
-        Ok(exact::ExactFaces::new(&self.body, &brep_of))
+        let free_form = |v: usize| closed_form.get(v).is_none_or(Option::is_none);
+        Ok(exact::ExactFaces::new(&self.body, &(0..count).map(|v| self.brep_face(v).filter(|_| free_form(v))).collect::<Vec<_>>()))
+    }
+
+    /// The exact surfaces of every face that lies on one B-rep face's surface (a face split by a
+    /// cut lies on its parent's), by face index, closed-form ones included ([`exact`]): for
+    /// meshers that put nodes on the geometry itself rather than on a classified surface. A face
+    /// merged from several, and the faces of a mesh body, have none.
+    pub fn exact_surfaces(&self) -> exact::ExactFaces {
+        exact::ExactFaces::new(&self.body, &(0..self.faces.len()).map(|v| self.brep_face(v)).collect::<Vec<_>>())
     }
 
     /// [`Shape::face_surfaces`] by B-rep face index (the pieces of [`Shape::tessellate_pieces`]).
@@ -345,6 +333,63 @@ impl Shape {
                 .collect())
         })
         .map_err(Error::from)
+    }
+
+    /// The point nearest `p` (millimetres) of the body's B-rep edge nearest it, exactly on that
+    /// edge's own curve, lines, arcs, ellipses and splines alike (`solidcraft_kernel::picks`:
+    /// `comb_edge_near`, then `edge_closest_point`). `None` for a mesh body, a point not finite, or
+    /// when the kernel finds no edge it can measure (a periodic face's own seam and a pole are left
+    /// out). Also `None` where the nearest edge is inside a face merged from several: the shape has
+    /// no such edge ([`Shape::tessellate`] lists none), so a point of it is no answer.
+    pub fn closest_edge_point(&self, p: [f64; 3]) -> Result<Option<[f64; 3]>> {
+        if self.body.is_mesh() || !p.iter().all(|c| c.is_finite()) {
+            return Ok(None);
+        }
+        let at = solidcore_record::Vec3 { x: p[0], y: p[1], z: p[2] };
+        guard("closest edge point", || {
+            let Some((_, edge)) = solidcraft_kernel::picks::comb_edge_near(&self.body, at)? else { return Ok(None) };
+            if !self.face_map.is_empty() {
+                let faces = self.body.topology().edge_faces(edge);
+                let merged = |f: usize| self.face_map.get(f).copied();
+                if faces.windows(2).any(|w| w[0] != w[1]) && faces.windows(2).all(|w| merged(w[0]) == merged(w[1])) {
+                    return Ok(None);
+                }
+            }
+            solidcraft_kernel::picks::edge_closest_point(&self.body, edge, at)
+        })
+        .map(|q| q.map(xyz).filter(|q| q.iter().all(|c| c.is_finite())))
+        .map_err(Error::from)
+    }
+
+    /// The one B-rep face that face `face` ([`Shape::tessellate`]'s numbering) is, a face split
+    /// along a plane followed back to the face it was cut from; `None` for a mesh body, a face
+    /// merged from several B-rep faces, or a face the shape does not have. Two faces with the same
+    /// B-rep face are pieces of one face, split along a plane: the curve between them lies on that
+    /// face, not on a B-rep edge.
+    pub fn brep_face(&self, face: usize) -> Option<usize> {
+        if self.body.is_mesh() {
+            return None;
+        }
+        let mut v = u32::try_from(face).ok()?;
+        for cut in self.cuts.iter().rev() {
+            let (a, b) = cut.faces();
+            if v == b {
+                v = a;
+            }
+        }
+        if self.face_map.is_empty() {
+            return ((v as usize) < self.body.face_count()).then_some(v as usize);
+        }
+        let mut found = None;
+        for (b, &m) in self.face_map.iter().enumerate() {
+            if m == v {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(b);
+            }
+        }
+        found
     }
 
     /// A characteristic size: the diagonal of the bounding box of the body's B-rep vertices
@@ -686,6 +731,25 @@ mod tests {
         let c = body.face_centre(&body.faces()[side].name).unwrap();
         assert!((c[0]).abs() < 1e-9 && (c[1] - 15.0).abs() < 1e-6 && (c[2] - 5.0).abs() < 1e-6, "{c:?}");
         assert!(body.face_centre("nope").is_err());
+    }
+
+    /// The kernel's closest points on the sample plate (40 × 30 × 10 with a 10 mm hole about
+    /// (15, 15)): a point beside the hole's rim goes onto the rim's circle (r 5 at z 0), and a
+    /// point inside the hole's wall onto the wall (r 5) at its height.
+    #[test]
+    fn the_plate_s_closest_points_are_on_its_hole() {
+        let d = open_design(&sample::plate_design(&sample::Plate::default()).unwrap()).unwrap();
+        let body = &d.bodies[0];
+        let r = |p: [f64; 3]| (p[0] - 15.0).hypot(p[1] - 15.0);
+        let q = body.closest_edge_point([20.1, 15.3, 0.05]).unwrap().unwrap();
+        assert!((r(q) - 5.0).abs() < 1e-9 && q[2].abs() < 1e-9, "{q:?}");
+        assert_eq!(body.closest_edge_point([f64::NAN, 0.0, 0.0]).unwrap(), None);
+        let surfaces = body.exact_surfaces();
+        let faces = body.faces().len() as u32;
+        let on_wall: Vec<[f64; 3]> =
+            (0..faces).filter_map(|f| surfaces.closest(f, [19.9, 15.0, 5.0])).filter(|q| (r(*q) - 5.0).abs() < 1e-9).collect();
+        assert!(on_wall.iter().any(|q| (q[2] - 5.0).abs() < 1e-9 && (q[0] - 20.0).abs() < 1e-9), "{on_wall:?}");
+        assert!((0..faces).all(|f| surfaces.has(f)) && !surfaces.has(faces));
     }
 
     #[test]
