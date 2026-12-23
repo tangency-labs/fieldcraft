@@ -1762,7 +1762,7 @@ impl System {
                         }
                     });
                 }
-                Load::Centrifugal { angular_velocity, point, axis, set } => {
+                Load::Centrifugal { angular_velocity, point, axis, set, .. } => {
                     let chosen: Option<&[u32]> = set.as_ref().map(|s| resolved.sets.get(s).map(|r| r.elements.as_slice()).unwrap_or_default());
                     let xyz = &self.xyz;
                     self.each_element(chosen, |nodes, weights, rho| {

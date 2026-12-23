@@ -598,7 +598,8 @@ fn two_dimensional_models_resolve_edges_and_check_their_rules() {
     let area = m.geometry_tag(&GeometryRef::face("Plate", "area").unwrap()).unwrap();
     m.tag_element(1, area).unwrap();
     m.add_load("lift", Load::Force { target: Target::Set("right".into()), vector: [0.0, 0.0, 1.0], distribution: Distribution::Total }).unwrap();
-    m.add_load("spin", Load::Centrifugal { angular_velocity: 10.0, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None }).unwrap();
+    m.add_load("spin", Load::Centrifugal { angular_velocity: 10.0, angular_acceleration: None, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None })
+        .unwrap();
     let e = errors(&m);
     assert!(e.iter().any(|e| e.contains("off the XY plane")), "{e:#?}");
     assert!(e.iter().any(|e| e.contains("clockwise")), "{e:#?}");
@@ -652,13 +653,32 @@ fn two_dimensional_models_resolve_edges_and_check_their_rules() {
     assert_eq!(serde_json::from_str::<Model>(&json).unwrap(), m);
     // Hostile centrifugal loads.
     for bad in [
-        Load::Centrifugal { angular_velocity: 0.0, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None },
-        Load::Centrifugal { angular_velocity: 1e200, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None },
-        Load::Centrifugal { angular_velocity: 1.0, point: [f64::NAN, 0.0, 0.0], axis: [0.0, 1.0, 0.0], set: None },
-        Load::Centrifugal { angular_velocity: 1.0, point: [0.0; 3], axis: [0.0; 3], set: None },
+        Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: None, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None },
+        Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(0.0), point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None },
+        Load::Centrifugal { angular_velocity: 1.0, angular_acceleration: Some(f64::NAN), point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None },
+        Load::Centrifugal { angular_velocity: 1e200, angular_acceleration: None, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None },
+        Load::Centrifugal { angular_velocity: 1.0, angular_acceleration: None, point: [f64::NAN, 0.0, 0.0], axis: [0.0, 1.0, 0.0], set: None },
+        Load::Centrifugal { angular_velocity: 1.0, angular_acceleration: None, point: [0.0; 3], axis: [0.0; 3], set: None },
     ] {
         assert!(m.add_load("hostile", bad.clone()).is_err(), "{bad:?}");
     }
+    // Axisymmetric models need twist for angular acceleration.
+    let mut no_twist = plate(SectionKind::Axisymmetric { twist: false }, 0.0);
+    no_twist
+        .add_load(
+            "euler",
+            Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(5.0), point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None },
+        )
+        .unwrap();
+    assert!(errors(&no_twist).iter().any(|e| e.contains("twisted section")), "{:#?}", errors(&no_twist));
+    let mut with_twist = plate(SectionKind::Axisymmetric { twist: true }, 0.0);
+    with_twist
+        .add_load(
+            "euler",
+            Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(5.0), point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None },
+        )
+        .unwrap();
+    assert!(errors(&with_twist).is_empty(), "{:#?}", errors(&with_twist));
 }
 
 #[test]

@@ -323,8 +323,11 @@ impl Quantities for Load {
             Load::Pressure { set: _, magnitude } => f(Q::Pressure, magnitude),
             Load::Gravity { acceleration, set: _ } => each(acceleration, Q::Acceleration, f),
             Load::BodyForce { set: _, vector } => each(vector, Q::ForcePerVolume, f),
-            Load::Centrifugal { angular_velocity, point, axis: _, set: _ } => {
+            Load::Centrifugal { angular_velocity, angular_acceleration, point, axis: _, set: _ } => {
                 f(Q::AngularVelocity, angular_velocity);
+                if let Some(a) = angular_acceleration {
+                    f(Q::AngularAcceleration, a);
+                }
                 each(point, Q::Length, f);
             }
             Load::SurfaceFlux { set: _, flux } => f(Q::HeatFlux, flux),

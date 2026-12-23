@@ -1268,7 +1268,7 @@ pub fn loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, activ
                     add_structural(&mut f, mesh, e, &forces)?;
                 }
             }
-            Load::Centrifugal { angular_velocity, point, axis, set } => {
+            Load::Centrifugal { angular_velocity, point, axis, set, .. } => {
                 let chosen: Option<&[u32]> = set.as_ref().map(|s| resolved.sets.get(s).map(|r| r.elements.as_slice()).unwrap_or_default());
                 if let Some(t) = mesh.trusses.iter().find(|t| chosen.is_none_or(|c| c.binary_search(&t.label).is_ok())) {
                     return Err(Error::NotSupported(format!("centrifugal loads on trusses (load `{name}`, element {})", t.label)));

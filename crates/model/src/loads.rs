@@ -118,11 +118,19 @@ pub enum Load {
     },
     /// A force per volume on the set's elements.
     BodyForce { set: String, vector: [f64; 3] },
-    /// The centrifugal load of a steady rotation at `angular_velocity` (radians per time unit)
-    /// about the axis through `point` along `axis`: a force per volume ρ ω² r on the mass of the
-    /// set's elements (or the whole model), r the distance from the axis, pointing away from it.
+    /// The rotational load of spinning at `angular_velocity` (rad/s) and accelerating at
+    /// `angular_acceleration` (rad/s², default 0) about the right-handed axis through `point`
+    /// along `axis`: the Euler and centrifugal D'Alembert body force per volume
+    /// ρ (ω² r⊥ − α × (x − p)) on the mass of the set's elements (or the whole model), plus the
+    /// rotary inertia couple −I α − ω × (I ω) on discrete rotational inertias (J. L. Meriam &
+    /// L. G. Kraige, *Engineering Mechanics: Dynamics*; for a hollow annular disk under uniform
+    /// angular acceleration, polar tangential equilibrium gives τ_rθ(r) = −ρ α (R⁴ − r⁴) / (4 r²),
+    /// S. P. Timoshenko & J. N. Goodier, *Theory of Elasticity*, 3rd ed., McGraw-Hill 1970, ch. 4).
     Centrifugal {
+        #[serde(default)]
         angular_velocity: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angular_acceleration: Option<f64>,
         point: [f64; 3],
         axis: [f64; 3],
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -309,15 +317,48 @@ pub fn step_temperatures(
     Ok(field)
 }
 
-/// The centrifugal acceleration ω² r at `x` of a rotation at `angular_velocity` about the axis
-/// through `point` along `axis` (any length, not zero): r is the part of `x − point` normal to
+/// The centrifugal acceleration ω² r⊥ at `x` of a rotation at `angular_velocity` about the axis
+/// through `point` along `axis` (any length, not zero): r⊥ is the part of `x − point` normal to
 /// the axis, so the acceleration points away from the axis.
 pub fn centrifugal_acceleration(angular_velocity: f64, point: [f64; 3], axis: [f64; 3], x: [f64; 3]) -> [f64; 3] {
-    let len2 = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
+    rotational_acceleration(angular_velocity, 0.0, point, axis, x)
+}
+
+fn unit_axis(axis: [f64; 3]) -> Option<[f64; 3]> {
+    let scale = axis[0].abs().max(axis[1].abs()).max(axis[2].abs());
+    if scale == 0.0 || !scale.is_finite() {
+        return None;
+    }
+    let s = [axis[0] / scale, axis[1] / scale, axis[2] / scale];
+    let norm = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+    Some(s.map(|c| c / norm))
+}
+
+/// The rotational vectors (ω, α) along the right-handed unit direction of `axis` (both zero if
+/// `axis` is zero).
+pub fn rotational_vectors(angular_velocity: f64, angular_acceleration: f64, axis: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let Some(u) = unit_axis(axis) else {
+        return ([0.0; 3], [0.0; 3]);
+    };
+    (u.map(|c| angular_velocity * c), u.map(|c| angular_acceleration * c))
+}
+
+/// The rotational acceleration ω² r⊥ − α × (x − point) at `x` of a frame spinning at
+/// `angular_velocity` and accelerating at `angular_acceleration` about the right-handed axis
+/// through `point` along `axis` (any length, not zero). Multiplied by density ρ it gives the
+/// D'Alembert body force per volume ρ (ω² r⊥ − α × (x − point)) (J. L. Meriam & L. G. Kraige,
+/// *Engineering Mechanics: Dynamics*).
+pub fn rotational_acceleration(angular_velocity: f64, angular_acceleration: f64, point: [f64; 3], axis: [f64; 3], x: [f64; 3]) -> [f64; 3] {
+    let u = unit_axis(axis).unwrap_or([0.0; 3]);
     let d = [x[0] - point[0], x[1] - point[1], x[2] - point[2]];
-    let along = if len2 > 0.0 { (d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]) / len2 } else { 0.0 };
+    let along = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
     let w2 = angular_velocity * angular_velocity;
-    [0, 1, 2].map(|k| w2 * (d[k] - along * axis[k]))
+    let alpha_cross_d = [
+        angular_acceleration * (u[1] * d[2] - u[2] * d[1]),
+        angular_acceleration * (u[2] * d[0] - u[0] * d[2]),
+        angular_acceleration * (u[0] * d[1] - u[1] * d[0]),
+    ];
+    [0, 1, 2].map(|k| w2 * (d[k] - along * u[k]) - alpha_cross_d[k])
 }
 
 impl Load {
@@ -412,12 +453,14 @@ impl Load {
                 finite("pressure", *magnitude)?;
                 return Ok(());
             }
-            Load::Centrifugal { angular_velocity, point, axis, .. } => {
+            Load::Centrifugal { angular_velocity, angular_acceleration, point, axis, .. } => {
                 let w = finite("angular velocity", *angular_velocity)?;
-                if w == 0.0 || !(w * w).is_finite() {
-                    return Err(Error::Invalid(format!(
-                        "a centrifugal load's angular velocity must be a non-zero number whose square is finite, got {w}"
-                    )));
+                if !(w * w).is_finite() {
+                    return Err(Error::Invalid(format!("a centrifugal load's angular velocity must have a finite square, got {w}")));
+                }
+                let a = angular_acceleration.map(|a| finite("angular acceleration", a)).transpose()?.unwrap_or(0.0);
+                if w == 0.0 && a == 0.0 {
+                    return Err(Error::Invalid("a centrifugal load needs a non-zero angular velocity or angular acceleration".into()));
                 }
                 for c in point.iter().chain(axis) {
                     finite("centrifugal axis", *c)?;
@@ -724,5 +767,30 @@ mod tests {
         // An old file's loads read as before.
         let old = read(json!({"type": "pressure", "set": "s", "magnitude": 2})).unwrap();
         assert_eq!(old, Load::Pressure { set: "s".into(), magnitude: 2.0 });
+        let spin = read(json!({"type": "centrifugal", "angular_velocity": 10, "point": [0, 0, 0], "axis": [0, 0, 1]})).unwrap();
+        assert_eq!(spin, Load::Centrifugal { angular_velocity: 10.0, angular_acceleration: None, point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None });
+        let json = serde_json::to_value(&spin).unwrap();
+        assert!(json.get("angular_acceleration").is_none());
+        let euler =
+            Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(4.0), point: [1.0, 2.0, 0.0], axis: [0.0, 0.0, 2.0], set: None };
+        assert!(euler.validate().is_ok());
+        let pure_euler = read(json!({"type": "centrifugal", "angular_acceleration": 4.0, "point": [1, 2, 0], "axis": [0, 0, 2]})).unwrap();
+        assert_eq!(pure_euler, euler);
+        assert_eq!(rotational_acceleration(0.0, 4.0, [1.0, 2.0, 0.0], [0.0, 0.0, 2.0], [3.0, 2.0, 5.0]), [0.0, -8.0, 0.0]);
+        assert_eq!(rotational_acceleration(0.0, 4.0, [1.0, 2.0, 0.0], [0.0, 0.0, 1e-200], [3.0, 2.0, 5.0]), [0.0, -8.0, 0.0]);
+        assert_eq!(rotational_acceleration(0.0, 4.0, [1.0, 2.0, 0.0], [0.0, 0.0, 1e200], [3.0, 2.0, 5.0]), [0.0, -8.0, 0.0]);
+        assert_eq!(rotational_vectors(3.0, 4.0, [0.0, 0.0, 2.0]), ([0.0, 0.0, 3.0], [0.0, 0.0, 4.0]));
+        assert_eq!(rotational_vectors(3.0, 4.0, [0.0, 0.0, 1e-200]), ([0.0, 0.0, 3.0], [0.0, 0.0, 4.0]));
+        assert_eq!(rotational_vectors(3.0, 4.0, [0.0, 0.0, 1e200]), ([0.0, 0.0, 3.0], [0.0, 0.0, 4.0]));
+        assert!(
+            Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(4.0), point: [0.0; 3], axis: [0.0, 0.0, 1e-200], set: None }
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(4.0), point: [0.0; 3], axis: [0.0, 0.0, 1e200], set: None }
+                .validate()
+                .is_ok()
+        );
     }
 }
