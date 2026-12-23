@@ -21,6 +21,18 @@
 //!   the sign is well defined on a surface with openings too (an open nozzle, a drain), and on an
 //!   open curved panel it is the side the panel curves around. A flat region encloses nothing and
 //!   is refused, as is a region whose normals cannot be made consistent (a Möbius strip).
+//!
+//! # Orienting
+//!
+//! `mesh.shell.orient` changes the normals themselves ([`Model::shells_to_orient`], then
+//! [`Model::flip_shells`]): over each connected region, found and made consistent by the same
+//! propagation over shared edges as `inside`, the normals are turned one way, decided per region:
+//! out of or into the enclosed volume (the sign of the signed volume), towards or away from a
+//! point or an axis (the sign of the solid angle the region takes up seen from the point, each
+//! element's own summed: the generalized winding number of Jacobson et al. 2013; from an axis, the
+//! same with the plane's 1/r law, `axial_flux`), or like a reference element, which keeps its own. A one-sided
+//! region (a Möbius strip) has no consistent normal and is refused, and so is a closed region whose
+//! point or axis lies outside it, where the sum is zero: part of it faces the point and part away.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -129,6 +141,8 @@ struct Shell {
     /// ∫ (x − centre)·n dA: what a curved quadratic element encloses with its own centre, three
     /// times over. Zero for a linear element, which counts as its flat projection.
     bulge: f64,
+    /// Its nodes in the order they run round it, mid-side nodes between their corners.
+    rim: Vec<[f64; 3]>,
     /// The farthest node from the centre.
     radius: f64,
     /// The largest distance of a node from the model's own origin: the size of the numbers the
@@ -162,6 +176,135 @@ impl Shell {
         let bound = 8.0 * f64::EPSILON * (norm(self.area) * (norm(d) + from) + self.edge_product() * norm(d));
         (dot(self.area, d), bound)
     }
+
+    /// The element as flat triangles turned like it: a tri3 itself, any other a fan from its centre
+    /// round its rim. Neighbours share the rim's pieces, so the triangles of a closed surface close.
+    fn triangles(&self) -> Vec<[[f64; 3]; 3]> {
+        if let [a, b, c] = self.rim.as_slice() {
+            return vec![[*a, *b, *c]];
+        }
+        self.rim.iter().zip(self.rim.iter().cycle().skip(1)).map(|(a, b)| [self.centre, *a, *b]).collect()
+    }
+
+    /// The part of the full view its triangles take up seen from `point`, or from the axis through
+    /// it along the unit vector `axis` ([`solid_angle`], [`axial_flux`]), positive when its normal
+    /// points towards the point or axis, with what rounding can make of it.
+    fn seen(&self, point: [f64; 3], axis: Option<[f64; 3]>) -> (f64, f64) {
+        self.triangles().into_iter().fold((0.0, 0.0), |(sum, bound), t| {
+            let (v, b) = match axis {
+                Some(u) => axial_flux(t, point, u),
+                None => solid_angle(t, point),
+            };
+            (sum - v, bound + b)
+        })
+    }
+}
+
+/// The signed solid angle the triangle takes up seen from `point`, positive when its normal points
+/// away (Van Oosterom & Strackee, "The solid angle of a plane triangle", IEEE Trans. Biomed. Eng.
+/// 30(2), 1983), and a bound on its rounding: the whole sphere when the point lies on the triangle,
+/// where the angle jumps. Summed over a surface it is 4π times the generalized winding number
+/// (Jacobson, Kavan & Sorkine-Hornung, "Robust inside-outside segmentation using generalized
+/// winding numbers", ACM Trans. Graph. 32(4), 2013): ±4π inside a closed surface, zero outside.
+fn solid_angle(triangle: [[f64; 3]; 3], point: [f64; 3]) -> (f64, f64) {
+    let [a, b, c] = triangle.map(|v| sub(v, point));
+    let (na, nb, nc) = (norm(a), norm(b), norm(c));
+    let edge = norm(sub(b, a)).max(norm(sub(c, a))).max(norm(sub(c, b)));
+    let far = na.max(nb).max(nc);
+    // The rounding of a position measured from the point.
+    let near = 4.0 * f64::EPSILON * (far + norm(point));
+    let volume = dot(a, cross(sub(b, a), sub(c, a)));
+    let volume_error = 4.0 * edge * (edge + far) * near;
+    let cosine = na * nb * nc + dot(a, b) * nc + dot(b, c) * na + dot(c, a) * nb;
+    let cosine_error = 12.0 * far * far * near;
+    let whole = 4.0 * std::f64::consts::PI;
+    if volume.abs() <= volume_error && cosine <= cosine_error {
+        return (0.0, whole);
+    }
+    let error = 2.0 * (cosine.abs() * volume_error + volume.abs() * cosine_error) / (volume * volume + cosine * cosine);
+    (2.0 * libm::atan2(volume, cosine), if error < whole { error } else { whole })
+}
+
+/// The same for an axis, the plane's 1/r law in place of the point's 1/r²: the flux ∫ n·r̂/r dA
+/// through the triangle of the field pointing straight away from the axis through `point` along the
+/// unit vector `u`, and a bound on its rounding. The field has no sources off the axis (the
+/// divergence theorem), so the flux out of a closed surface is 2π times the length of axis inside
+/// it, and zero when the axis runs outside.
+///
+/// With z along the axis and θ around it, r̂/r is the curl of −(z − z₀) ∇θ, so by Stokes' theorem the
+/// flux is −∮ (z − z₀) dθ round the triangle: z₀ is any height when the axis misses the triangle
+/// and the height it crosses at when it does not. Each edge integrates in closed form.
+fn axial_flux(triangle: [[f64; 3]; 3], point: [f64; 3], u: [f64; 3]) -> (f64, f64) {
+    // An edge this short beside its distance from the axis is integrated by its series. With s that ratio, the series
+    // leaves out at most s⁴/90 of the edge's rise (its next term, at the worst angle), and the closed form loses about
+    // ε/s of it (the rounding of ln(rq/rp), times 1/s): s = (90 ε)^(1/5), where the two are the same.
+    const SHORT: f64 = 1.8e-3;
+    // Two unit vectors that make a right-handed frame with the axis.
+    let least = if u[0].abs() <= u[1].abs() && u[0].abs() <= u[2].abs() {
+        [1.0, 0.0, 0.0]
+    } else if u[1].abs() <= u[2].abs() {
+        [0.0, 1.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let whole = f64::INFINITY;
+    let Some(e) = unit(cross(u, least)) else { return (0.0, whole) };
+    let f = cross(u, e);
+    let from = triangle.map(|v| sub(v, point));
+    let far = from.iter().map(|v| norm(*v)).fold(0.0, f64::max);
+    // The rounding of a position in that frame.
+    let near = 16.0 * f64::EPSILON * (far + norm(point));
+    let [a, b, c] = from.map(|v| ([dot(v, e), dot(v, f)], dot(v, u)));
+    let edges = [(a, b), (b, c), (c, a)];
+    let turn = |p: [f64; 2], q: [f64; 2]| p[0] * q[1] - p[1] * q[0];
+    let length = |p: [f64; 2]| (p[0] * p[0] + p[1] * p[1]).sqrt();
+    let across = |p: [f64; 2], q: [f64; 2]| [q[0] - p[0], q[1] - p[1]];
+    // The height the axis crosses the triangle's plane at, where it passes through the triangle or
+    // within rounding of it; a triangle along the axis has none.
+    let turns = edges.map(|((p, _), (q, _))| turn(p, q));
+    let slack = edges.map(|((p, _), (q, _))| near * (length(across(p, q)) + near));
+    let (twice, loose) = (turns.iter().sum::<f64>(), slack.iter().sum::<f64>());
+    let on = |sign: f64| turns.iter().zip(slack).all(|(t, s)| sign * t >= -s);
+    let height = c.1.max(a.1).max(b.1) - c.1.min(a.1).min(b.1);
+    let (origin, mut bound) = if twice.abs() > loose && (on(1.0) || on(-1.0)) {
+        let [ab, bc, ca] = turns;
+        ((bc * a.1 + ca * b.1 + ab * c.1) / twice, 2.0 * std::f64::consts::PI * (near + height * loose / twice.abs()))
+    } else {
+        (a.1, 0.0)
+    };
+    let mut flux = 0.0;
+    for ((p, zp), (q, zq)) in edges {
+        let d = across(p, q);
+        let (squared, cr) = (d[0] * d[0] + d[1] * d[1], turn(p, q));
+        let angle = libm::atan2(cr, p[0] * q[0] + p[1] * q[1]);
+        let (rise, middle) = (zq - zp, (zp + zq) / 2.0 - origin);
+        let (rp, rq) = (length(p), length(q));
+        // Where on the edge (0 to 1) it is nearest the axis, and how near.
+        let along = if squared > 0.0 { -(p[0] * d[0] + p[1] * d[1]) / squared } else { 0.0 };
+        let t = along.clamp(0.0, 1.0);
+        let r = length([p[0] + t * d[0], p[1] + t * d[1]]);
+        // ∫ (z − z₀) dθ = middle · angle + rise · ∫ (t − ½) dθ. The last integral loses its digits
+        // on an edge short beside its distance, where its series in that ratio takes over.
+        let l = squared.sqrt();
+        let part = if rp <= near || rq <= near {
+            // A radial edge turns through no angle.
+            0.0
+        } else if l <= SHORT * r {
+            let mid = length([(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0]);
+            middle * angle - rise * angle * ((rq - rp) / mid) * ((rq + rp) / mid) / 12.0
+        } else {
+            middle * angle + rise * ((along - 0.5) * angle + cr / squared * libm::log(rq / rp))
+        };
+        flux -= part;
+        // How far moving the edge by its rounding can turn it round the axis, at the height where
+        // it is nearest; and how that slides the rest of it.
+        let nearest = (middle + rise * (t - 0.5)).abs();
+        let reach = r.max(near);
+        bound += nearest * std::f64::consts::PI * (near / reach).min(2.0)
+            + 2.0 * near * rise.abs() / reach.max(l) * (1.0 + libm::log(1.0 + l / reach))
+            + near * std::f64::consts::PI;
+    }
+    (flux, bound)
 }
 
 /// The area vector ∫ n dA of a six-node triangle or eight-node quadrilateral `x` (positions from
@@ -413,7 +556,9 @@ impl Model {
             }
         };
         let radius = xyz.iter().map(|p| norm(sub(*p, centre))).fold(0.0, f64::max);
-        Ok(Shell { label, corners, centre, centroid, size, area, bulge, radius, far, quadratic })
+        let sides = if quadratic { xyz.get(corners.len()..).unwrap_or_default() } else { &[] };
+        let rim = xyz.iter().take(corners.len()).enumerate().flat_map(|(k, c)| [Some(*c), sides.get(k).copied()]).flatten().collect();
+        Ok(Shell { label, corners, rim, centre, centroid, size, area, bulge, radius, far, quadratic })
     }
 
     /// The shell elements `labels`, their positions measured from the first one's first node, so
@@ -646,78 +791,17 @@ impl Model {
     fn enclosed_side_faces(&self, shells: &[u32], inside: bool) -> std::result::Result<Vec<ElementFace>, String> {
         let name = if inside { "inside" } else { "outside" };
         let shells = self.local_shells(shells)?;
-        // Per undirected edge, the elements running it and whether each runs it from its smaller
-        // node.
-        let mut edges: BTreeMap<(u32, u32), Vec<(usize, bool)>> = BTreeMap::new();
-        for (i, s) in shells.iter().enumerate() {
-            let n = s.corners.len();
-            for k in 0..n {
-                let (Some(&a), Some(&b)) = (s.corners.get(k), s.corners.get((k + 1) % n)) else { continue };
-                if a != b {
-                    edges.entry((a.min(b), a.max(b))).or_default().push((i, a < b));
-                }
-            }
-        }
-        // Neighbours across manifold edges: the same orientation when they run the edge in
-        // opposite directions.
-        let mut next: Vec<Vec<(usize, bool)>> = vec![Vec::new(); shells.len()];
-        for users in edges.values() {
-            if let [(i, up_i), (j, up_j)] = users.as_slice()
-                && i != j
-            {
-                let same = up_i != up_j;
-                if let Some(v) = next.get_mut(*i) {
-                    v.push((*j, same));
-                }
-                if let Some(v) = next.get_mut(*j) {
-                    v.push((*i, same));
-                }
-            }
-        }
-        // Orientation of each element relative to its region's first: true when it agrees.
-        let mut agrees: Vec<Option<bool>> = vec![None; shells.len()];
-        let mut turned = vec![true; shells.len()];
+        let regions = orientation_regions(&shells);
         let mut out = Vec::with_capacity(shells.len());
-        for seed in 0..shells.len() {
-            if agrees.get(seed).copied().flatten().is_some() {
-                continue;
-            }
-            if let Some(a) = agrees.get_mut(seed) {
-                *a = Some(true);
-            }
-            let mut region = vec![seed];
-            let mut consistent = true;
-            let mut k = 0;
-            while let Some(&f) = region.get(k) {
-                k += 1;
-                let here = agrees.get(f).copied().flatten().unwrap_or(true);
-                for &(g, same) in next.get(f).map(Vec::as_slice).unwrap_or(&[]) {
-                    let want = if same { here } else { !here };
-                    match agrees.get(g).copied().flatten() {
-                        None => {
-                            if let Some(a) = agrees.get_mut(g) {
-                                *a = Some(want);
-                            }
-                            region.push(g);
-                        }
-                        Some(had) if had != want => consistent = false,
-                        Some(_) => {}
-                    }
-                }
-            }
-            let labels: Vec<u32> = region.iter().filter_map(|&i| shells.get(i).map(|s| s.label)).collect();
-            if !consistent {
+        for region in &regions.regions {
+            let labels = region_labels(&shells, &region.members);
+            if !region.consistent {
                 return Err(format!(
                     "side `{name}`: the normals of the region of elements {} cannot be made to agree (a one-sided surface), so it has no inside",
                     listed(&labels)
                 ));
             }
-            for &i in &region {
-                if let Some(t) = turned.get_mut(i) {
-                    *t = agrees.get(i).copied().flatten().unwrap_or(true);
-                }
-            }
-            let Some(volume) = self.region_volume(&shells, &region, &turned)? else {
+            let Some(volume) = self.region_volume(&shells, &region.members, &regions.agrees)? else {
                 return Err(format!(
                     "side `{name}`: the region of elements {} is flat and encloses no volume; choose a side towards a point or an axis, or positive or negative",
                     listed(&labels)
@@ -726,15 +810,248 @@ impl Model {
             // An element's normal points out when it agrees with the seed and the seed's normals
             // enclose a positive volume, or neither. The inside is then its face 2.
             let seed_out = volume > 0.0;
-            for &i in &region {
+            for &i in &region.members {
                 let Some(s) = shells.get(i) else { continue };
-                let points_out = turned.get(i).copied().unwrap_or(true) == seed_out;
+                let points_out = regions.agrees.get(i).copied().unwrap_or(true) == seed_out;
                 out.push(ElementFace { element: s.label, face: if points_out == inside { 2 } else { 1 } });
             }
         }
         out.sort_unstable();
         Ok(out)
     }
+
+    /// The shell elements of `shells` whose normals [`Model::flip_shells`] must reverse so that
+    /// every normal points as `to` says (module docs, "Orienting"), and how many connected regions
+    /// the shells form. Refused, naming the elements, when a region's normals cannot be made to
+    /// agree (a Möbius strip), when `to` cannot decide a region's way (a flat region has no
+    /// outside; a point in the plane of a flat region faces neither way; a region not joined to the
+    /// `like` element), when a label is not a shell element of the mesh (or is one of a
+    /// 2D continuum section, [`Model::continuum_2d_elements`]), and for the
+    /// `positive`/`negative` sides, which name the normals themselves.
+    pub fn shells_to_orient(&self, shells: &[u32], to: &ShellOrientation) -> Result<Oriented> {
+        let mut labels = shells.to_vec();
+        labels.sort_unstable();
+        labels.dedup();
+        let planar = self.continuum_2d_elements();
+        let continuum: Vec<u32> = labels.iter().copied().filter(|l| planar.contains(l)).collect();
+        if !continuum.is_empty() {
+            return Err(Error::Invalid(format!(
+                "elements {} belong to a plane stress, plane strain or axisymmetric section, not a shell: they have no normal to orient",
+                listed(&continuum)
+            )));
+        }
+        // A point or an axis is given in the model's own coordinates; volumes are measured near the
+        // shells.
+        let shells = match to {
+            ShellOrientation::Side(ShellSide::Inside {} | ShellSide::Outside {}) | ShellOrientation::Like(_) => self.local_shells(&labels),
+            ShellOrientation::Side(_) => labels.iter().map(|&l| self.shell(l, [0.0; 3])).collect(),
+        }
+        .map_err(Error::Invalid)?;
+        if let ShellOrientation::Side(side) = to {
+            side.validate()?;
+            if matches!(side, ShellSide::Positive {} | ShellSide::Negative {}) {
+                return Err(Error::Invalid(format!(
+                    "normal `{}` names the elements' own normals, so it orients nothing; reverse them with mesh.shell.flip",
+                    side.name()
+                )));
+            }
+        }
+        let like = match to {
+            ShellOrientation::Like(l) => Some(
+                shells
+                    .iter()
+                    .position(|s| s.label == *l)
+                    .ok_or_else(|| Error::Invalid(format!("element {l}, the one to orient like, is not one of the shell elements to orient")))?,
+            ),
+            ShellOrientation::Side(_) => None,
+        };
+        let regions = orientation_regions(&shells);
+        let agrees = |i: usize| regions.agrees.get(i).copied().unwrap_or(true);
+        let mut flip = Vec::new();
+        let mut unjoined = Vec::new();
+        for region in &regions.regions {
+            let labels = region_labels(&shells, &region.members);
+            if !region.consistent {
+                return Err(Error::Invalid(format!(
+                    "the normals of the region of elements {} cannot be made to agree across its shared edges: it is one-sided (a Möbius strip), so no orientation exists",
+                    listed(&labels)
+                )));
+            }
+            // Whether the region's seed already points the right way.
+            let seed_right = match (to, like) {
+                (ShellOrientation::Like(_), Some(l)) => {
+                    if !region.members.contains(&l) {
+                        unjoined.extend(labels);
+                        continue;
+                    }
+                    agrees(l)
+                }
+                (ShellOrientation::Like(_), None) => continue,
+                (ShellOrientation::Side(side @ (ShellSide::Inside {} | ShellSide::Outside {})), _) => {
+                    let Some(volume) = self.region_volume(&shells, &region.members, &regions.agrees).map_err(Error::Invalid)? else {
+                        return Err(Error::Invalid(format!(
+                            "normal `{}`: the region of elements {} is flat and encloses no volume; orient it towards a point or like an element",
+                            side.name(),
+                            listed(&labels)
+                        )));
+                    };
+                    (volume > 0.0) == matches!(side, ShellSide::Outside {})
+                }
+                (ShellOrientation::Side(side), _) => {
+                    let (point, axis, away) = match side {
+                        ShellSide::Towards { point } => (*point, None, false),
+                        ShellSide::AwayFrom { point } => (*point, None, true),
+                        ShellSide::TowardsAxis { point, direction } => (*point, unit(*direction), false),
+                        ShellSide::AwayFromAxis { point, direction } => (*point, unit(*direction), true),
+                        _ => continue,
+                    };
+                    // Each element's vote, the part of the view from the point (or axis) it takes
+                    // up, turned like the seed: the region goes the way of the sum. An area alone
+                    // would let the far side of a closed region outvote the near one.
+                    let (mut vote, mut bound) = (0.0, 0.0);
+                    for &i in &region.members {
+                        let Some(s) = shells.get(i) else { continue };
+                        // The rounding of each product and of the sum (Higham, §4.2).
+                        let (v, rounding) = s.seen(point, axis);
+                        vote += if agrees(i) { v } else { -v };
+                        bound += rounding + (region.members.len() as f64 + 4.0) * f64::EPSILON * v.abs();
+                    }
+                    if !(vote.abs() > bound) {
+                        return Err(Error::Invalid(format!(
+                            "normal `{}`: the region of elements {} faces neither way: the point or axis lies in its plane or on it, or outside the closed surface it forms; choose another point, or orient it inside or outside",
+                            side.name(),
+                            listed(&labels)
+                        )));
+                    }
+                    (vote > 0.0) != away
+                }
+            };
+            for &i in &region.members {
+                if agrees(i) != seed_right
+                    && let Some(s) = shells.get(i)
+                {
+                    flip.push(s.label);
+                }
+            }
+        }
+        if let ShellOrientation::Like(l) = to
+            && !unjoined.is_empty()
+        {
+            unjoined.sort_unstable();
+            return Err(Error::Invalid(format!(
+                "elements {} are not joined to element {l} across shared edges, so they cannot be oriented like it; orient them on their own",
+                listed(&unjoined)
+            )));
+        }
+        flip.sort_unstable();
+        Ok(Oriented { flip, regions: regions.regions.len() })
+    }
+}
+
+/// What `mesh.shell.orient` turns shell normals towards ([`Model::shells_to_orient`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ShellOrientation {
+    /// The normals point to this side: outside or inside the enclosed volume, towards or away from
+    /// a point or an axis (not `positive`/`negative`).
+    Side(ShellSide),
+    /// The normals agree with this element's, which keeps its own.
+    Like(u32),
+}
+
+/// The shells [`Model::shells_to_orient`] found pointing the wrong way, and how many connected
+/// regions the shells form.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Oriented {
+    pub flip: Vec<u32>,
+    pub regions: usize,
+}
+
+/// Shells joined by edges, with normals made consistent ([`orientation_regions`]).
+struct Regions {
+    regions: Vec<Region>,
+    /// Per shell: whether its normal agrees with its region's first shell once the region's
+    /// normals are made consistent.
+    agrees: Vec<bool>,
+}
+
+/// One connected region: its shells (indices, the first is the seed) and whether their normals
+/// could be made consistent (false for a one-sided surface such as a Möbius strip).
+struct Region {
+    members: Vec<usize>,
+    consistent: bool,
+}
+
+/// The labels of the shells at `members`, in order.
+fn region_labels(shells: &[Shell], members: &[usize]) -> Vec<u32> {
+    let mut labels: Vec<u32> = members.iter().filter_map(|&i| shells.get(i).map(|s| s.label)).collect();
+    labels.sort_unstable();
+    labels
+}
+
+/// The connected regions of `shells`, joined by edges exactly two of them share (by corner nodes,
+/// so a region stops at T-junctions), and each shell's orientation relative to its region's
+/// first: two neighbours with one consistent normal run their shared edge in opposite directions,
+/// so a neighbour that runs it the same way is turned the other way.
+fn orientation_regions(shells: &[Shell]) -> Regions {
+    // Per undirected edge, the shells running it and whether each runs it from its smaller node.
+    let mut edges: BTreeMap<(u32, u32), Vec<(usize, bool)>> = BTreeMap::new();
+    for (i, s) in shells.iter().enumerate() {
+        let n = s.corners.len();
+        for k in 0..n {
+            let (Some(&a), Some(&b)) = (s.corners.get(k), s.corners.get((k + 1) % n)) else { continue };
+            if a != b {
+                edges.entry((a.min(b), a.max(b))).or_default().push((i, a < b));
+            }
+        }
+    }
+    // Neighbours across manifold edges: the same orientation when they run the edge in opposite
+    // directions.
+    let mut next: Vec<Vec<(usize, bool)>> = vec![Vec::new(); shells.len()];
+    for users in edges.values() {
+        if let [(i, up_i), (j, up_j)] = users.as_slice()
+            && i != j
+        {
+            let same = up_i != up_j;
+            if let Some(v) = next.get_mut(*i) {
+                v.push((*j, same));
+            }
+            if let Some(v) = next.get_mut(*j) {
+                v.push((*i, same));
+            }
+        }
+    }
+    let mut agrees: Vec<Option<bool>> = vec![None; shells.len()];
+    let mut regions = Vec::new();
+    for seed in 0..shells.len() {
+        if agrees.get(seed).copied().flatten().is_some() {
+            continue;
+        }
+        if let Some(a) = agrees.get_mut(seed) {
+            *a = Some(true);
+        }
+        let mut members = vec![seed];
+        let mut consistent = true;
+        let mut k = 0;
+        while let Some(&f) = members.get(k) {
+            k += 1;
+            let here = agrees.get(f).copied().flatten().unwrap_or(true);
+            for &(g, same) in next.get(f).map(Vec::as_slice).unwrap_or(&[]) {
+                let want = if same { here } else { !here };
+                match agrees.get(g).copied().flatten() {
+                    None => {
+                        if let Some(a) = agrees.get_mut(g) {
+                            *a = Some(want);
+                        }
+                        members.push(g);
+                    }
+                    Some(had) if had != want => consistent = false,
+                    Some(_) => {}
+                }
+            }
+        }
+        regions.push(Region { members, consistent });
+    }
+    Regions { regions, agrees: agrees.into_iter().map(|a| a.unwrap_or(true)).collect() }
 }
 
 #[cfg(test)]
@@ -1299,6 +1616,218 @@ mod tests {
         let (four, eight) = (m.shell(1, [0.0; 3]).unwrap(), m.shell(2, [0.0; 3]).unwrap());
         assert!(norm(sub(four.centroid, eight.centroid)) < 1e-12 && (four.size - eight.size).abs() < 1e-12);
         assert!(four.size > 1.01 * norm(four.area), "{} {}", four.size, norm(four.area));
+    }
+
+    /// A flat strip of four quads, the second and fourth numbered the other way (normal down).
+    fn strip() -> Model {
+        let mut m = Model::default();
+        for i in 0..5u32 {
+            m.set_node(2 * i + 1, [f64::from(i), 0.0, 0.0]).unwrap();
+            m.set_node(2 * i + 2, [f64::from(i), 1.0, 0.0]).unwrap();
+        }
+        for e in 1..=4u32 {
+            let (a, b, c, d) = (2 * e - 1, 2 * e + 1, 2 * e + 2, 2 * e);
+            let nodes = if e % 2 == 0 { vec![a, d, c, b] } else { vec![a, b, c, d] };
+            m.set_element(e, ElementKind::Quad4, nodes).unwrap();
+        }
+        m
+    }
+
+    /// The z component of each quad's normal (corner diagonals' cross product).
+    fn normals_z(m: &Model) -> Vec<f64> {
+        m.elements().keys().map(|&l| m.shell(l, [0.0; 3]).unwrap().area[2].signum()).collect()
+    }
+
+    /// Orienting a strip whose normals alternate makes them agree: like its first element, or up
+    /// towards a point above it, or down away from it; a second run changes nothing.
+    #[test]
+    fn orient_makes_a_mixed_strip_agree() {
+        let all: Vec<u32> = (1..=4).collect();
+        let mut m = strip();
+        let like = m.shells_to_orient(&all, &ShellOrientation::Like(1)).unwrap();
+        assert_eq!(like, Oriented { flip: vec![2, 4], regions: 1 });
+        m.flip_shells(&like.flip).unwrap();
+        assert_eq!(normals_z(&m), vec![1.0; 4]);
+        assert!(m.shells_to_orient(&all, &ShellOrientation::Like(3)).unwrap().flip.is_empty());
+        let mut m = strip();
+        let up = ShellOrientation::Side(ShellSide::Towards { point: [2.0, 0.5, 5.0] });
+        assert_eq!(m.shells_to_orient(&all, &up).unwrap().flip, vec![2, 4]);
+        let down = ShellOrientation::Side(ShellSide::AwayFrom { point: [2.0, 0.5, 5.0] });
+        m.flip_shells(&m.shells_to_orient(&all, &down).unwrap().flip).unwrap();
+        assert_eq!(normals_z(&m), vec![-1.0; 4]);
+        assert!(m.shells_to_orient(&all, &down).unwrap().flip.is_empty());
+    }
+
+    /// A closed box with two faces numbered inward: outward normals flip those two, inward ones
+    /// the other four.
+    #[test]
+    fn orient_turns_a_box_out_or_in() {
+        let m = cube(&[2, 5]);
+        let all: Vec<u32> = (1..=6).collect();
+        let out = m.shells_to_orient(&all, &ShellOrientation::Side(ShellSide::Outside {})).unwrap();
+        assert_eq!(out.flip, vec![2, 5]);
+        let inward = m.shells_to_orient(&all, &ShellOrientation::Side(ShellSide::Inside {})).unwrap();
+        assert_eq!(inward.flip, vec![1, 3, 4, 6]);
+        let axis = ShellOrientation::Side(ShellSide::AwayFromAxis { point: [0.5, 0.5, 0.0], direction: [0.0, 0.0, 1.0] });
+        assert_eq!(m.shells_to_orient(&[3, 4, 5, 6], &axis).unwrap().flip, vec![5]);
+    }
+
+    /// Towards a point or an axis inside a closed box is into it, wherever inside it lies; from one
+    /// outside, part of the box faces it and part away, so nothing is decided. A box with a side left
+    /// out faces the point inside it still.
+    #[test]
+    fn orient_towards_a_point_outside_a_closed_box_is_refused() {
+        let m = cube(&[2, 5]);
+        let all: Vec<u32> = (1..=6).collect();
+        let z = [0.0, 0.0, 1.0];
+        let towards = |point| ShellOrientation::Side(ShellSide::Towards { point });
+        let axis = |point, direction| ShellOrientation::Side(ShellSide::TowardsAxis { point, direction });
+        for to in [
+            towards([0.5, 0.5, 0.5]),
+            towards([0.99, 0.02, 0.6]),
+            axis([0.5, 0.5, 7.0], z),
+            axis([0.9, 0.05, 0.0], z),
+            axis([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+            axis([0.4, 0.5, 0.5], [0.3, -0.2, 1.0]),
+        ] {
+            assert_eq!(m.shells_to_orient(&all, &to).unwrap().flip, vec![1, 3, 4, 6], "{to:?}");
+        }
+        for to in [
+            towards([10.0, 0.5, 0.5]),
+            towards([1.01, 0.2, 0.3]),
+            towards([-3.0, 4.0, 5.0]),
+            axis([10.0, 0.5, 0.0], z),
+            axis([1.01, 0.3, 0.0], z),
+            axis([4.0, 0.0, 0.0], [0.3, -0.2, 1.0]),
+        ] {
+            let e = m.shells_to_orient(&all, &to).unwrap_err().to_string();
+            assert!(e.contains("neither way") && e.contains("closed"), "{to:?}: {e}");
+        }
+        assert_eq!(m.shells_to_orient(&all[1..], &towards([0.5, 0.5, 0.5])).unwrap().flip, vec![3, 4, 6]);
+    }
+
+    /// The solid angles of a cube's faces from its centre are 4π/6 each, and the flux from an axis
+    /// through opposite faces is 2π times the length inside: closed forms, both.
+    #[test]
+    fn solid_angles_and_axial_flux_have_their_closed_forms() {
+        use std::f64::consts::PI;
+        let m = cube(&[]);
+        let seen = |e: u32, axis| m.shell(e, [0.0; 3]).unwrap().seen([0.5, 0.5, 0.5], axis).0;
+        for e in 1..=6 {
+            assert!((seen(e, None) + 4.0 * PI / 6.0).abs() < 1e-13, "{e}: {}", seen(e, None));
+        }
+        let axis = Some([0.0, 0.0, 1.0]);
+        for (e, expected) in [(1, 0.0), (2, 0.0), (3, PI / 2.0), (4, PI / 2.0), (5, PI / 2.0), (6, PI / 2.0)] {
+            assert!((seen(e, axis) + expected).abs() < 1e-13, "{e}: {}", seen(e, axis));
+        }
+        let tilted = unit([0.3, -0.2, 1.0]);
+        let total: f64 = (1..=6).map(|e| seen(e, tilted)).sum();
+        // The axis leaves the unit cube through its top and bottom: 1 / cos of its tilt long.
+        assert!((total + 2.0 * PI * 1.13f64.sqrt()).abs() < 1e-12, "{total}");
+    }
+
+    /// A Möbius strip of eight quads (a ring whose width turns half a turn) has no consistent
+    /// normal: orienting it is refused, by any rule, with the reason.
+    #[test]
+    fn orient_refuses_a_moebius_strip() {
+        let mut m = Model::default();
+        let n = 8u32;
+        let at = |k: u32, s: f64| {
+            let t = 2.0 * std::f64::consts::PI * f64::from(k) / f64::from(n);
+            let r = 3.0 + 0.5 * s * (t / 2.0).cos();
+            [r * t.cos(), r * t.sin(), 0.5 * s * (t / 2.0).sin()]
+        };
+        for k in 0..n {
+            m.set_node(2 * k + 1, at(k, 1.0)).unwrap();
+            m.set_node(2 * k + 2, at(k, -1.0)).unwrap();
+        }
+        for k in 0..n {
+            let (a, b) = (2 * k + 1, 2 * k + 2);
+            // The last quad closes the ring with its sides swapped: the half twist.
+            let (c, d) = if k + 1 == n { (2, 1) } else { (2 * k + 3, 2 * k + 4) };
+            m.set_element(k + 1, ElementKind::Quad4, vec![a, c, d, b]).unwrap();
+        }
+        let all: Vec<u32> = (1..=n).collect();
+        for to in [
+            ShellOrientation::Like(1),
+            ShellOrientation::Side(ShellSide::Outside {}),
+            ShellOrientation::Side(ShellSide::Towards { point: [0.0, 0.0, 10.0] }),
+        ] {
+            let e = m.shells_to_orient(&all, &to).unwrap_err().to_string();
+            assert!(e.contains("Möbius") && e.contains("elements 1, 2, 3, 4, 5 and 3 more"), "{e}");
+        }
+        // Cut open (one quad left out), it is an ordinary strip and orients.
+        assert_eq!(m.shells_to_orient(&all[..7], &ShellOrientation::Like(1)).unwrap().regions, 1);
+    }
+
+    /// An axis in a shell's plane orients nothing, however far along it its point is given; and
+    /// the elements of a plane stress section, which flipping refuses, are refused here already.
+    #[test]
+    fn orient_refuses_an_axis_in_the_plane_and_continuum_elements() {
+        use crate::{Elastic, Formulation, Material, Section, SectionKind};
+        let mut m = Model::default();
+        for (n, p) in (1..).zip([[1.0, 0.0, 3.0], [0.0, 1.0, 0.0], [-1.0, -1.0, -3.0]]) {
+            m.set_node(n, p).unwrap();
+        }
+        m.set_element(1, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        for k in [0.0, 1e6] {
+            let axis = ShellSide::TowardsAxis { point: [k, 2.0 * k, 3.0 * k], direction: [1.0, 2.0, 3.0] };
+            let e = m.shells_to_orient(&[1], &ShellOrientation::Side(axis)).unwrap_err().to_string();
+            assert!(e.contains("neither way"), "{k}: {e}");
+        }
+
+        let mut m = strip();
+        m.add_set("S", Set { elements: vec![2], ..Set::default() }).unwrap();
+        m.add_material("steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Material::default() }).unwrap();
+        let kind = SectionKind::PlaneStress { thickness: 2.0 };
+        m.add_section(
+            "plate",
+            Section { set: "S".into(), material: "steel".into(), kind, formulation: Formulation::default(), reference_point: None },
+        )
+        .unwrap();
+        let above = ShellOrientation::Side(ShellSide::Towards { point: [0.5, 0.5, 5.0] });
+        let e = m.shells_to_orient(&[1, 2], &above).unwrap_err().to_string();
+        assert!(e.contains("elements 2 belong") && e.contains("plane stress"), "{e}");
+        assert!(m.shells_to_orient(&[1], &above).is_ok());
+    }
+
+    /// What orient cannot decide is refused, naming the elements: a flat region has no outside, a
+    /// point in its plane faces neither way, the `like` element must be among them and reach every
+    /// region, `positive`/`negative` orient nothing, and only shells have normals.
+    #[test]
+    fn orient_refuses_what_it_cannot_decide() {
+        let m = strip();
+        let all: Vec<u32> = (1..=4).collect();
+        let e = m.shells_to_orient(&all, &ShellOrientation::Side(ShellSide::Outside {})).unwrap_err().to_string();
+        assert!(e.contains("flat"), "{e}");
+        let e = m.shells_to_orient(&all, &ShellOrientation::Side(ShellSide::Towards { point: [9.0, 0.5, 0.0] })).unwrap_err().to_string();
+        assert!(e.contains("neither way"), "{e}");
+        let e = m.shells_to_orient(&[1, 3], &ShellOrientation::Like(1)).unwrap_err().to_string();
+        assert!(e.contains("elements 3 ") && e.contains("not joined"), "{e}");
+        assert!(m.shells_to_orient(&[1, 2], &ShellOrientation::Like(4)).is_err());
+        assert!(m.shells_to_orient(&all, &ShellOrientation::Side(ShellSide::Positive {})).unwrap_err().to_string().contains("mesh.shell.flip"));
+        assert!(m.shells_to_orient(&[1, 99], &ShellOrientation::Like(1)).is_err());
+        let nan = ShellOrientation::Side(ShellSide::Towards { point: [f64::NAN, 0.0, 0.0] });
+        assert!(m.shells_to_orient(&all, &nan).is_err());
+        let zero = ShellOrientation::Side(ShellSide::TowardsAxis { point: [0.0; 3], direction: [0.0; 3] });
+        assert!(m.shells_to_orient(&all, &zero).is_err());
+        // A tet has four corners but no normal.
+        let mut m = Model::default();
+        for (n, p) in (1..).zip([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]) {
+            m.set_node(n, p).unwrap();
+        }
+        m.set_element(1, ElementKind::Tet4, vec![1, 2, 3, 4]).unwrap();
+        let e = m.shells_to_orient(&[1], &ShellOrientation::Like(1)).unwrap_err().to_string();
+        assert!(e.contains("not a shell"), "{e}");
+        // Two triangles in one tilted plane (z = 2x + 3y) have no outside, whatever the rounding.
+        let mut m = Model::default();
+        for (n, p) in (1..).zip([[0.0, 0.0, 0.0], [1.0, 0.0, 2.0], [1.0, 1.0, 5.0], [0.0, 1.0, 3.0]]) {
+            m.set_node(n, p).unwrap();
+        }
+        m.set_element(1, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        m.set_element(2, ElementKind::Tri3, vec![1, 3, 4]).unwrap();
+        let e = m.shells_to_orient(&[1, 2], &ShellOrientation::Side(ShellSide::Outside {})).unwrap_err().to_string();
+        assert!(e.contains("flat"), "{e}");
     }
 
     /// The side is kept in the set's JSON and read back; a set without one writes none.
