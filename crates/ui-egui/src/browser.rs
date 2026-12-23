@@ -1,8 +1,8 @@
 //! The browser (left): the model as a tree, with no row of its own (the document tab names it).
 //! Geometry (the parts and assemblies of [`crate::parts`], their bodies, datums and partitions)
 //! and Mesh (one row per part when there are several) with eye toggles, then the model's
-//! definitions (sets, materials, sections, steps, loads, boundary conditions and amplitudes,
-//! interactions)
+//! definitions in setup order (materials, sets, sections, fluid domains, interactions, loads,
+//! boundary conditions and amplitudes, steps)
 //! with counts (Loads & BCs and Interactions with eye toggles for their viewport symbols), and
 //! the solved steps' results. Clicking a definition, datum or partition selects it (its
 //! properties show on the right), a double click opens its edit form, and clicking a result step
@@ -32,8 +32,10 @@ use crate::parts::{self, Kind, PartMesh, Parts};
 use crate::theme::Tokens;
 use solidcraft_ui_kit as kit;
 
-/// The browser's top-level nodes below the model, in order (`ui.inspect`'s `browser`).
-pub const NODES: [&str; 10] = ["geometry", "mesh", "sets", "materials", "sections", "steps", "loads", "interactions", "fluids", "results"];
+/// The browser's top-level nodes below the model, in order (`ui.inspect`'s `browser`): the order a
+/// model is set up in, top to bottom, as the Stages dock and the ribbon read left to right
+/// (#1589): a step comes after the loads it activates, and the interactions before them.
+pub const NODES: [&str; 10] = ["geometry", "mesh", "materials", "sets", "sections", "fluids", "interactions", "loads", "steps", "results"];
 
 /// Whether `node` holds anything the tree lists under it: the tree draws only such nodes.
 fn holds(app: &ModelApp, node: &str) -> bool {
@@ -1249,18 +1251,18 @@ fn mesh_items(m: &Model) -> Vec<Item> {
 
 /// The definition groups below Mesh: key, label and the kinds each lists.
 const GROUPS: [(&str, &str, &[Def]); 7] = [
-    ("sets", "Sets", &[Def::Set]),
     ("materials", "Materials", &[Def::Material]),
+    ("sets", "Sets", &[Def::Set]),
     ("sections", "Sections", &[Def::Section]),
-    ("steps", "Steps", &[Def::Step]),
-    // The amplitudes are listed with the loads and boundary conditions they scale (#1587).
-    ("loads", "Loads & BCs", &[Def::BoundaryCondition, Def::Load, Def::InitialField, Def::Amplitude]),
+    ("fluids", "Fluid Domains", &[Def::FluidDomain, Def::FluidRegion]),
     (
         "interactions",
         "Interactions",
         &[Def::ReferencePoint, Def::Coupling, Def::Contact, Def::Tie, Def::Bond, Def::Spring, Def::Connector, Def::Mass],
     ),
-    ("fluids", "Fluid Domains", &[Def::FluidDomain, Def::FluidRegion]),
+    // The amplitudes are listed with the loads and boundary conditions they scale (#1587).
+    ("loads", "Loads & BCs", &[Def::BoundaryCondition, Def::Load, Def::InitialField, Def::Amplitude]),
+    ("steps", "Steps", &[Def::Step]),
 ];
 
 /// How many items the browser lists under the group `key` (`loads`, `interactions`…).
@@ -2093,13 +2095,49 @@ pub(crate) mod tests {
         assert!(row_texts().iter().all(|t| !t.starts_with(['+', '＋'])), "{:?}", row_texts());
     }
 
+    /// The tree reads in the setup order the Stages dock and the ribbon show (#1589): its groups
+    /// in the dock's order of their stages, and in the ribbon's order of the tabs that make them;
+    /// the tree's definitions are drawn in the order it lists for `ui.inspect`.
+    #[test]
+    fn the_tree_the_dock_and_the_ribbon_agree_on_the_setup_order() {
+        use fieldcraft_engine::catalogue::{Tab, Workspace, find};
+        use fieldcraft_engine::progress::Stage;
+        let drawn: Vec<&str> = GROUPS.iter().map(|(key, ..)| *key).collect();
+        let listed: Vec<&str> = NODES.iter().copied().filter(|n| drawn.contains(n)).collect();
+        assert_eq!(drawn, listed);
+        let at = |node: &str| NODES.iter().position(|n| *n == node).unwrap();
+        let stages = [
+            ("geometry", Stage::Geometry),
+            ("mesh", Stage::Mesh),
+            ("materials", Stage::Material),
+            ("sets", Stage::Sets),
+            ("sections", Stage::Section),
+            ("loads", Stage::BoundaryConditions),
+            ("steps", Stage::Step),
+            ("results", Stage::Results),
+        ];
+        let stage_at = |s: Stage| Stage::ALL.iter().position(|x| *x == s).unwrap();
+        for pair in stages.windows(2) {
+            let [(a, sa), (b, sb)] = pair else { continue };
+            assert!(at(a) < at(b) && stage_at(*sa) < stage_at(*sb), "{a} before {b}");
+        }
+        // The Model workspace's tabs, in the order its ribbon draws them, by the group each makes.
+        let tab_of = |kind: Def| find(kind.icon()).map(|c| c.tab).unwrap();
+        let tabs = [("materials", Def::Material), ("interactions", Def::Coupling), ("loads", Def::Load), ("steps", Def::Step)];
+        let tab_at = |t: Tab| Workspace::Model.tabs().iter().position(|x| *x == t).unwrap();
+        for pair in tabs.windows(2) {
+            let [(a, ka), (b, kb)] = pair else { continue };
+            assert!(at(a) < at(b) && tab_at(tab_of(*ka)) < tab_at(tab_of(*kb)), "{a} before {b}");
+        }
+    }
+
     /// A fresh sample shows only the nodes it fills: the cantilever has no interactions, fluid
     /// domains or results, and no row offers to add anything.
     #[test]
     fn a_sample_shows_only_its_non_empty_nodes() {
         let mut app = ModelApp::new(Session::default());
         app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
-        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "sets", "materials", "sections", "steps", "loads"]);
+        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "materials", "sets", "sections", "loads", "steps"]);
         inspect_matches_frame(&mut app);
         let rows = row_texts();
         assert!(!rows.is_empty() && rows.iter().all(|t| !t.starts_with(['+', '＋'])), "{rows:?}");
