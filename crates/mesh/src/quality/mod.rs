@@ -46,6 +46,11 @@ pub(crate) use shape::{planar_corner, quad_axes};
 use crate::predicates::{Point2, Point3, Sign, orient2d, snap_to_domain, tet_volume_sign};
 use crate::{Error, Result};
 
+/// The aspect ratio above which `mesh.quality.mark` marks an element by default: an element
+/// stretched further than this is one to look at, so a mesher that stretches elements on
+/// purpose (the shell's curvature metric, [`crate::shell`]) keeps them below it.
+pub const MARK_ASPECT_RATIO: f64 = 10.0;
+
 /// A quality metric. Angles are in degrees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Metric {
