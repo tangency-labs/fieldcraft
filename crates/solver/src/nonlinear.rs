@@ -3281,7 +3281,7 @@ mod tests {
                 .unwrap();
         }
         if with_thermal {
-            model.add_load("Heat", Load::Temperature { target: Target::Set("hot".into()), value: 220.0 }).unwrap();
+            model.add_load("Heat", Load::Temperature { target: Target::Set("hot".into()), value: 220.0, thickness_difference: None }).unwrap();
         }
         model
             .add_step(

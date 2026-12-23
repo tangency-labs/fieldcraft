@@ -134,7 +134,7 @@ fn thermal_strain_is_measured_from_the_initial_temperature() {
     hold_321(&mut g);
     let all: Vec<u32> = g.model.nodes().keys().copied().collect();
     g.model.add_set("nodes", Set { nodes: all, ..Set::default() }).unwrap();
-    g.load("room", Load::Temperature { target: Target::Set("nodes".into()), value: 20.0 });
+    g.load("room", Load::Temperature { target: Target::Set("nodes".into()), value: 20.0, thickness_difference: None });
     let values = g.model.nodes().iter().map(|(l, n)| (*l, 120.0 + gradient * n.xyz[2])).collect();
     g.model.set_initial_field("ejected", InitialField::Temperature { values, source: "mould".into() }).unwrap();
     let r = solve_static(&g.model, None, &Limits::default()).unwrap();

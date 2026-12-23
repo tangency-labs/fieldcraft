@@ -941,8 +941,8 @@ fn continued_nonlinear_steps_carry_and_ramp_temperatures() {
     g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
     g.node_set("everything", |_| true);
     g.node_set("tip", |p| near(p[0], 1.0));
-    g.model.add_load("heat1", Load::Temperature { target: Target::Set("everything".into()), value: 120.0 }).unwrap();
-    g.model.add_load("heat2", Load::Temperature { target: Target::Set("everything".into()), value: 70.0 }).unwrap();
+    g.model.add_load("heat1", Load::Temperature { target: Target::Set("everything".into()), value: 120.0, thickness_difference: None }).unwrap();
+    g.model.add_load("heat2", Load::Temperature { target: Target::Set("everything".into()), value: 70.0, thickness_difference: None }).unwrap();
     g.model
         .add_load("preload", Load::Force { target: Target::Set("tip".into()), vector: [25.0, 0.0, 0.0], distribution: Distribution::Total })
         .unwrap();
@@ -1011,7 +1011,7 @@ fn solve_nonlinear_from_rejects_short_end_state_vectors() {
     g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
     g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
     g.node_set("tip", |p| near(p[0], 1.0));
-    g.model.add_load("heat", Load::Temperature { target: Target::Set("tip".into()), value: 50.0 }).unwrap();
+    g.model.add_load("heat", Load::Temperature { target: Target::Set("tip".into()), value: 50.0, thickness_difference: None }).unwrap();
     g.model.add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [10.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
     g.model.set_load_active("Step", "heat", true).unwrap();
     g.model.set_load_active("Step", "push", true).unwrap();
@@ -1070,7 +1070,7 @@ fn arc_length_refuses_heated_predecessor() {
     g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
     g.node_set("everything", |_| true);
     g.node_set("tip", |p| near(p[0], 1.0));
-    g.model.add_load("heat", Load::Temperature { target: Target::Set("everything".into()), value: 80.0 }).unwrap();
+    g.model.add_load("heat", Load::Temperature { target: Target::Set("everything".into()), value: 80.0, thickness_difference: None }).unwrap();
     g.model.add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [10.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
     g.model.set_load_active("Step", "heat", true).unwrap();
 
@@ -1294,7 +1294,7 @@ fn an_arc_length_step_follows_a_step_back_at_the_reference_temperature() {
     g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
     g.node_set("everything", |_| true);
     g.node_set("tip", |p| near(p[0], 1.0));
-    g.model.add_load("heat", Load::Temperature { target: Target::Set("everything".into()), value: 80.0 }).unwrap();
+    g.model.add_load("heat", Load::Temperature { target: Target::Set("everything".into()), value: 80.0, thickness_difference: None }).unwrap();
     g.model.add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [10.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
     g.model.set_load_active("Step", "heat", true).unwrap();
     continue_step(&mut g, "Cool", "Step", settings.clone(), &[], &[]);

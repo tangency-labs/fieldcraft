@@ -599,7 +599,7 @@ fn heat(g: &mut Grid, alpha: f64, dt: f64) {
     g.model.replace_material("Mat", m).unwrap();
     let nodes: Vec<u32> = g.param.keys().copied().collect();
     g.model.add_set("hot", Set { nodes, ..Set::default() }).unwrap();
-    g.load("heat", Load::Temperature { target: Target::Set("hot".into()), value: 20.0 + dt });
+    g.load("heat", Load::Temperature { target: Target::Set("hot".into()), value: 20.0 + dt, thickness_difference: None });
 }
 
 #[test]

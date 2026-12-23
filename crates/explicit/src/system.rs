@@ -1577,6 +1577,13 @@ impl System {
     /// reached linearly over the step, like a prescribed displacement, so the thermal strain
     /// α ΔT grows at the rate α ΔT / end time (no thermal shock at the start).
     fn temperatures(&mut self, model: &Model, resolved: &Resolved, step: &Step, end_time: f64) -> Result<()> {
+        for name in &step.loads {
+            if let Some(Load::Temperature { thickness_difference, .. }) = model.load(name)
+                && thickness_difference.is_some_and(|d| d != 0.0)
+            {
+                return Err(Error::NotSupported(format!("through-thickness temperature difference (load `{name}`) in explicit dynamics")));
+            }
+        }
         let xyz = |label| self.node(label).and_then(|n| self.xyz.get(n).copied());
         let Some(by_label) = fieldcraft_model::step_temperatures(model, resolved, step, xyz)? else { return Ok(()) };
         let mut field: Vec<Option<f64>> = vec![None; self.labels.len()];

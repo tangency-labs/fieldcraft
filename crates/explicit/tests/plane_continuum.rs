@@ -827,8 +827,15 @@ fn loads_bcs_thickness_mass_scaling_and_mixed() {
     th_m.add_boundary_condition("sy", BoundaryCondition::Symmetry { target: Target::Set("y0".into()), plane: Symmetry::Y }).unwrap();
     th_m.set_boundary_condition_active("Dynamic", "sx", true).unwrap();
     th_m.set_boundary_condition_active("Dynamic", "sy", true).unwrap();
-    th_m.add_load("warm", Load::Temperature { target: Target::Set("all_nodes".into()), value: fieldcraft_model::units::celsius_to_kelvin(dt_temp) })
-        .unwrap();
+    th_m.add_load(
+        "warm",
+        Load::Temperature {
+            target: Target::Set("all_nodes".into()),
+            value: fieldcraft_model::units::celsius_to_kelvin(dt_temp),
+            thickness_difference: None,
+        },
+    )
+    .unwrap();
     th_m.set_load_active("Dynamic", "warm", true).unwrap();
     let th_r = solve_step(&th_m);
     let tip_idx = th_r.nodes.iter().position(|&l| l == 2).unwrap();
