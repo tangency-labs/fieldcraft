@@ -1228,6 +1228,60 @@ mod tests {
         assert_eq!(bc["target"], json!({"set": "Pin-set"}), "{bc}");
         assert_eq!(app.session.model.resolve_set("Pin-set").unwrap().nodes, [1, 2]);
         assert_eq!(app.selected, Some((crate::browser::Def::BoundaryCondition, "Pin".into())), "what OK made is selected");
+        // The picks the condition took are spent: the next form starts with nothing picked (#1590).
+        frame(&mut app, &ctx);
+        assert_eq!(call_in(&mut app, &ctx, "ui.selection", json!({}))["result"]["count"], 0);
+        let r = call_in(&mut app, &ctx, "ui.start", json!({"command": "model.load.create"}));
+        assert_eq!(r["ok"], true, "{r}");
+        let load = app.dialog.as_ref().map(|d| d.text.clone()).expect("the load form is open");
+        assert!(!load.contains("Pin-set"), "{load}");
+        app.close_dialog();
+        // A condition on a set that is not the picks leaves them picked.
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"nodes": [1, 2]}));
+        assert_eq!(r["result"]["count"], 2, "{r}");
+        call_in(&mut app, &ctx, "ui.start", json!({"command": "model.boundary_condition.create"}));
+        let held = json!({"name": "Held", "type": "fixed", "target": {"set": "end"}});
+        let r = call_in(&mut app, &ctx, "ui.dialog", json!({"params": held, "run": true}));
+        assert_eq!(r["ok"], true, "{r}");
+        frame(&mut app, &ctx);
+        assert_eq!(call_in(&mut app, &ctx, "ui.selection", json!({}))["result"]["count"], 2);
+        // The set the form names is the one checked, not the first set with the same members: one
+        // made while the form is open, sorting before it, does not keep the picks.
+        call_in(&mut app, &ctx, "ui.start", json!({"command": "model.boundary_condition.create"}));
+        let r = call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "Pin2", "type": "fixed"}, "use_selection": true}));
+        assert_eq!(r["ok"], true, "{r}");
+        app.run("model.set.create", json!({"name": "A-copy", "nodes": [1, 2]})).unwrap();
+        app.run_dialog().unwrap();
+        frame(&mut app, &ctx);
+        assert_eq!(call_in(&mut app, &ctx, "ui.selection", json!({}))["result"]["count"], 0);
+        // A form whose command runs as a background job (a long History edit) spends only the
+        // picks it was submitted with: picks the open form takes while it runs stay picked.
+        app.run("model.set.create", json!({"name": "one", "nodes": [1]})).unwrap();
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"nodes": [1, 2]}));
+        assert_eq!(r["result"]["count"], 2, "{r}");
+        call_in(&mut app, &ctx, "ui.start", json!({"command": "model.boundary_condition.create"}));
+        let r = call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "Pin3", "type": "fixed"}, "use_selection": true}));
+        assert_eq!(r["ok"], true, "{r}");
+        // A frame first, so the form follows the picks made after OK.
+        frame(&mut app, &ctx);
+        app.note_spent_picks();
+        let names =
+            |app: &ModelApp| app.dialog.as_ref().map(|d| (d.picked_set.as_ref().map(|p| p.0.clone()), d.spent_picks.as_ref().map(|p| p.0.clone())));
+        let spent = names(&app).and_then(|(_, spent)| spent);
+        assert!(spent.is_some(), "OK noted the picks it took");
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"nodes": [1]}));
+        assert_eq!(r["result"]["count"], 1, "{r}");
+        frame(&mut app, &ctx);
+        assert_eq!(names(&app), Some((Some("one".into()), spent.clone())), "the form follows the new picks; OK's stay noted");
+        // A second OK while the job runs is refused, and leaves the picks the job spends as they were.
+        app.start_job("model.info", json!({})).unwrap();
+        assert!(app.run_dialog().is_err());
+        assert_eq!(names(&app), Some((Some("one".into()), spent)));
+        app.cancel_loading();
+        app.form_done();
+        frame(&mut app, &ctx);
+        assert_eq!(call_in(&mut app, &ctx, "ui.selection", json!({}))["result"]["count"], 1);
+        app.close_dialog();
         // Escape clears the selection.
         call_in(&mut app, &ctx, "ui.key", json!({"key": "Escape"}));
         frame(&mut app, &ctx);
