@@ -142,7 +142,7 @@ fn refuse_fields_and_amplitudes(model: &Model, step: &Step) -> Result<()> {
 
 /// Whether set `set` names `body` as a whole.
 fn names_body(model: &Model, set: &str, body: &str) -> bool {
-    model.set(set).is_some_and(|set| set.geometry.iter().any(|g| g.body == body && g.entity == Entity::Body))
+    model.flat_set(set).is_some_and(|set| set.geometry.iter().any(|g| g.body == body && g.entity == Entity::Body))
 }
 
 /// Whether a section is assigned to `body`: one on a set that names the body as a whole.
@@ -294,8 +294,9 @@ impl Part {
 /// `Clamp`"), in the order of the parts; none for a part it names no face of. The set is to
 /// name whole faces of the bodies solved, at least one, and nothing else.
 fn faces_of(model: &Model, parts: &[&Part], set: &str, what: &str) -> Result<Vec<Vec<u32>>> {
-    let definition = model.set(set).ok_or_else(|| Error::Params(format!("{what}: no set `{}`", short(set))))?;
-    if !of_geometry(definition) {
+    // A union of sets: the members of the sets it includes.
+    let definition = model.flat_set(set).ok_or_else(|| Error::Params(format!("{what}: no set `{}`", short(set))))?;
+    if !of_geometry(&definition) {
         return Err(Error::Refused(format!(
             "{what}: set `{}` lists nodes, elements or element faces of a mesh; the grid has none and takes whole faces of the body (a set of geometry faces)",
             short(set)
@@ -500,17 +501,17 @@ fn loads(model: &Model, bodies: &[Body], step: &Step, warnings: &mut Vec<String>
             Load::Gravity { acceleration, set } => {
                 let named = match set {
                     Some(set) => {
-                        let definition = model.set(set).ok_or_else(|| Error::Params(format!("{what}: no set `{}`", short(set))))?;
-                        if !of_geometry(definition) || definition.geometry.iter().any(|g| g.entity != Entity::Body) {
+                        let definition = model.flat_set(set).ok_or_else(|| Error::Params(format!("{what}: no set `{}`", short(set))))?;
+                        if !of_geometry(&definition) || definition.geometry.iter().any(|g| g.entity != Entity::Body) {
                             return Err(Error::Refused(format!(
                                 "{what}: set `{}` is not a set of whole bodies; on the grid gravity acts on the whole body",
                                 short(set)
                             )));
                         }
-                        let named: Vec<&str> = definition.geometry.iter().map(|g| g.body.as_str()).collect();
+                        let named: Vec<String> = definition.geometry.iter().map(|g| g.body.clone()).collect();
                         // As a set of supports or loads: bodies solved, and nothing else; a set
                         // of other bodies only loads none of these.
-                        let solved = |name: &&str| parts.iter().any(|part| part.name() == *name);
+                        let solved = |name: &&String| parts.iter().any(|part| part.name() == name.as_str());
                         match (named.iter().find(|name| solved(name)), named.iter().find(|name| !solved(name))) {
                             (Some(_), Some(away)) => return Err(not_solved(&what, set, away, parts)),
                             (None, _) => warnings.push(format!(
@@ -525,7 +526,7 @@ fn loads(model: &Model, bodies: &[Body], step: &Step, warnings: &mut Vec<String>
                 };
                 for (body, loads) in bodies.iter().zip(&mut out) {
                     // Gravity of other bodies does not load this one.
-                    if named.as_ref().is_some_and(|named| !named.contains(&body.part.name())) {
+                    if named.as_ref().is_some_and(|named| !named.iter().any(|n| n == body.part.name())) {
                         continue;
                     }
                     if !(body.material.density > 0.0) {
@@ -838,7 +839,7 @@ fn bonds<'m>(model: &'m Model, bodies: &[Body], warnings: &mut Vec<String>) -> R
     for (name, bond) in model.bonds() {
         let what = format!("bond `{}`", short(name));
         // A set the model does not have is refused by `faces_of`.
-        let solved = |set: &str| model.set(set).is_none_or(|d| d.geometry.iter().any(|g| parts.iter().any(|part| part.name() == g.body)));
+        let solved = |set: &str| model.flat_set(set).is_none_or(|d| d.geometry.iter().any(|g| parts.iter().any(|part| part.name() == g.body)));
         if !solved(&bond.first) && !solved(&bond.second) {
             warnings.push(format!("{what} joins bodies that are not solved here"));
             continue;

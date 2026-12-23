@@ -1744,7 +1744,8 @@ fn takes(id: &str, params: &Value, key: &str) -> bool {
 /// parameters), if any.
 pub fn same_set(model: &Model, set: &Value) -> Option<String> {
     let wanted = members_set(set)?;
-    model.sets().iter().find(|(_, s)| **s == wanted).map(|(n, _)| n.clone())
+    // Another definition's own region is not shared (it goes when that definition goes).
+    model.sets().iter().find(|(_, s)| !s.is_owned() && **s == wanted).map(|(n, _)| n.clone())
 }
 
 /// Whether set `name` of `model` has exactly the members of `set` (`model.set.create`'s

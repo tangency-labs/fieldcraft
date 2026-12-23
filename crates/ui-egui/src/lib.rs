@@ -1736,6 +1736,9 @@ impl ModelApp {
             let name = set.get("name").and_then(Value::as_str);
             name.is_some() && [params.pointer("/target/set"), params.get("set")].into_iter().flatten().any(|v| v.as_str() == name)
         });
+        // A load's, boundary condition's or section's set is its own region (#1583): left out of
+        // Sets, deleted with it and renamed with it; model.set.from_region keeps it as a set.
+        let pending = pending.map(|set| owned_by(command, &params, set));
         if let Some(set) = &pending
             && let Err(e) = self.session.execute("model.set.create", set)
         {
@@ -3728,7 +3731,7 @@ impl ModelApp {
                         return Err("a section takes faces that shells fill: pick bodies, or only faces of a shell mesh".into());
                     }
                 }
-                let base = params.get("name").and_then(Value::as_str).map(|n| format!("{n}-set"));
+                let base = params.get("name").and_then(Value::as_str).map(|n| format!("{n}-region"));
                 let set = self.selection_set(base.as_deref())?;
                 // A set with exactly these members is used as it is; otherwise the new one is made
                 // on OK ([`ParamsDialog::pending_set`]) — except when editing in place, where
@@ -5050,6 +5053,24 @@ fn takes_picks_as_region(command: &str, text: &str, set: &str) -> bool {
     selection::region(command, &params) == Some(set)
 }
 
+/// `model.set.create`'s parameters `set` made the region of the load, boundary condition or
+/// section `command` creates or edits (by the name its `params` give), so it is not listed as a
+/// set of its own; any other command's set is returned unchanged.
+fn owned_by(command: &str, params: &Value, mut set: Value) -> Value {
+    let kind = match command {
+        "model.load.create" | "model.load.edit" => "load",
+        "model.boundary_condition.create" | "model.boundary_condition.edit" => "boundary_condition",
+        "model.section.create" | "model.section.edit" => "section",
+        _ => return set,
+    };
+    if let (Some(name), Some(obj)) = (params.get("name").and_then(Value::as_str), set.as_object_mut()) {
+        let mut owner = serde_json::Map::new();
+        owner.insert(kind.into(), json!(name));
+        obj.insert("owner".into(), Value::Object(owner));
+    }
+    set
+}
+
 #[cfg(test)]
 mod tests {
     use fieldcraft_render::Vec3;
@@ -5985,7 +6006,8 @@ mod tests {
     }
 
     /// Pick a face or a curve, click Boundary Condition on the ribbon: the form already targets
-    /// a set of the pick, which OK makes as an ordinary set (#1459). Cancel leaves no set.
+    /// a set of the pick, which OK makes as the condition's own region (#1459, #1583): not listed
+    /// under Sets, and deleted with it. Cancel leaves no set.
     #[test]
     fn a_ribbon_form_targets_the_picked_face_or_curve() {
         let mut app = ModelApp::new(Session::default());
@@ -6014,7 +6036,7 @@ mod tests {
             assert!(app.dialog.as_ref().unwrap().pending_set.is_some());
             app.close_dialog();
             assert_eq!(app.session.model.sets().len(), sets);
-            // OK: the condition holds a new, ordinary set of exactly the pick.
+            // OK: the condition holds a new set of exactly the pick, its own region.
             app.start("model.boundary_condition.create").unwrap();
             let d = app.dialog.as_mut().unwrap();
             let mut params: Value = serde_json::from_str(&d.text).unwrap();
@@ -6026,7 +6048,11 @@ mod tests {
             assert_eq!(app.session.model.sets().len(), sets + 1);
             let set = app.session.model.set(&target).unwrap();
             assert_eq!(set.geometry, vec![picked], "{target}");
+            assert_eq!(set.owner, Some(fieldcraft_model::Owner::BoundaryCondition(format!("Hold{n}"))));
         }
+        // Deleting a condition deletes its region.
+        app.run("model.boundary_condition.delete", json!({"name": "Hold0"})).unwrap();
+        assert!(app.session.model.owned_set(&fieldcraft_model::Owner::BoundaryCondition("Hold0".into())).is_none());
         // An edit keeps the region it has, whatever is picked.
         for edit in ["model.boundary_condition.edit", "model.load.edit", "model.section.edit"] {
             assert!(!app.selection_targets(edit), "{edit}");
