@@ -195,6 +195,12 @@ pub(crate) fn waits(id: &str, target: Option<Target>, params: &Map<String, Value
     let picks = match (id, target) {
         ("mesh.seed.edge", _) if empty("edges") => Some("Click the edges to seed in the view."),
         ("mesh.seed.face", _) if empty("faces") => Some("Click the faces to seed in the view."),
+        ("model.fluid_region.boundary", _) if empty("faces") => Some("Click the faces for this boundary in the view."),
+        ("model.fluid_region.boundary", _)
+            if params.get("faces").and_then(Value::as_array).is_some_and(|f| f.len() > fieldcraft_engine::schema::MAX_ROWS) =>
+        {
+            Some("Too many faces selected.")
+        }
         ("mesh.size.set", Some(Target::Faces)) if empty("faces") => Some("Click the faces to refine in the view."),
         ("mesh.size.set", Some(Target::Bodies)) if empty("bodies") => Some("Click the bodies to refine in the view."),
         ("geometry.midsurface", Some(Target::Body)) if empty("body") => Some("Click the solid in the view."),
@@ -286,5 +292,25 @@ mod tests {
         assert_eq!(picked_at(&at), GeometryRef::face("Plate", "F3:top").ok());
         assert!(hidden("geometry.datum.point", Some(Target::DatumPoint), &at).contains(&"by"));
         assert_eq!(picked_at(&p(json!({"by": {"type": "coordinates", "point": [0, 0, 0]}}))), None);
+    }
+
+    #[test]
+    fn fluid_region_boundary_waits_for_faces() {
+        let p = |v: Value| v.as_object().cloned().unwrap_or_default();
+        assert_eq!(hidden("model.fluid_region.boundary", Some(Target::Faces), &p(json!({}))), ["faces"]);
+        assert_eq!(
+            waits("model.fluid_region.boundary", Some(Target::Faces), &p(json!({})), false),
+            Some("Click the faces for this boundary in the view.")
+        );
+        assert_eq!(
+            waits("model.fluid_region.boundary", Some(Target::Faces), &p(json!({"faces": []})), false),
+            Some("Click the faces for this boundary in the view.")
+        );
+        assert_eq!(waits("model.fluid_region.boundary", Some(Target::Faces), &p(json!({"faces": [{"body": "Wake", "face": "left"}]})), false), None);
+        let too_many: Vec<Value> = (0..=fieldcraft_engine::schema::MAX_ROWS).map(|i| json!({"body": "Wake", "face": format!("F{i}")})).collect();
+        assert_eq!(
+            waits("model.fluid_region.boundary", Some(Target::Faces), &p(json!({"faces": too_many})), false),
+            Some("Too many faces selected.")
+        );
     }
 }

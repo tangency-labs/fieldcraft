@@ -1673,46 +1673,116 @@ impl Form<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn rows(&mut self, ui: &mut Ui, fields: &'static [Field], max: usize, obj: &mut Map<String, Value>, key: &str, path: &str, depth: usize) {
-        let Some(Value::Array(list)) = obj.get_mut(key) else {
-            match obj.get(key).cloned() {
-                // No rows yet: "+ Add" starts the table, so a required one without a default (a
-                // tabular amplitude's points, #1585) can be filled in.
-                None => {
-                    if max > 0 && kit::button(ui, "+ Add", kit::Button::Small).clicked() {
-                        obj.insert(key.to_string(), json!([schema::prefill(fields, &json!({}))]));
-                        self.touch(path);
-                    }
+        match obj.get(key) {
+            None | Some(Value::Null) | Some(Value::Array(_)) => {}
+            Some(v) => {
+                let v = v.clone();
+                if self.unshown(ui, &v).is_some() {
+                    obj.remove(key);
+                    self.touch(path);
                 }
-                Some(v) => {
-                    if self.unshown(ui, &v).is_some() {
-                        obj.remove(key);
-                        self.touch(path);
-                    }
-                }
+                return;
             }
-            return;
-        };
+        }
         let mut remove = None;
-        for (i, row) in list.iter_mut().enumerate().take(max) {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{}", i + 1)).small().color(self.style.dim));
-                if kit::button(ui, "×", kit::Button::Small).backing_on_hover_text("Remove").clicked() {
-                    remove = Some(i);
+        if let Some(Value::Array(list)) = obj.get_mut(key) {
+            for (i, row) in list.iter_mut().enumerate().take(max) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{}", i + 1)).small().color(self.style.dim));
+                    if kit::button(ui, "×", kit::Button::Small).backing_on_hover_text("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                if let Value::Object(child) = row {
+                    self.fields(ui, fields, fields, child, &format!("{path}/{i}"), depth + 1);
                 }
-            });
-            if let Value::Object(child) = row {
-                self.fields(ui, fields, fields, child, &format!("{path}/{i}"), depth + 1);
+            }
+            if let Some(i) = remove {
+                list.remove(i);
+                self.touch(path);
             }
         }
-        if let Some(i) = remove {
-            list.remove(i);
-            self.touch(path);
+        let face_rows = is_face_rows(fields);
+        let existing_len = obj.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+        let can_add = existing_len < max;
+        if !can_add && !face_rows {
+            return;
         }
-        if list.len() < max && kit::button(ui, "+ Add", kit::Button::Small).clicked() {
-            list.push(schema::prefill(fields, &json!({})));
-            self.touch(path);
-        }
+        ui.horizontal(|ui| {
+            if can_add && kit::button(ui, "+ Add", kit::Button::Small).clicked() {
+                let row = schema::prefill(fields, &json!({}));
+                if let Some(Value::Array(list)) = obj.get_mut(key) {
+                    list.push(row);
+                } else {
+                    obj.insert(key.into(), Value::Array(vec![row]));
+                }
+                self.touch(path);
+            }
+            if face_rows {
+                let existing = obj.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+                let existing_set: std::collections::HashSet<(&str, &str)> =
+                    existing.iter().filter_map(|r| Some((r.get("body").and_then(Value::as_str)?, r.get("face").and_then(Value::as_str)?))).collect();
+                let (mut selected, mut to_add) = (0usize, 0usize);
+                if let Some(sel) = self.cx.selection {
+                    for (body, face) in crate::selection::geometry_face_refs(sel) {
+                        selected += 1;
+                        if !existing_set.contains(&(body, face)) {
+                            to_add += 1;
+                        }
+                    }
+                }
+                let (label, tip) = if existing_len == 0 {
+                    (
+                        format!("Use selection ({selected} face{})", if selected == 1 { "" } else { "s" }),
+                        "The geometry faces picked in the viewport (Select: Faces)",
+                    )
+                } else {
+                    (
+                        format!("Add selection ({to_add} face{})", if to_add == 1 { "" } else { "s" }),
+                        "Add the selected geometry faces not already in this list (Select: Faces)",
+                    )
+                };
+                let total = existing_len.saturating_add(to_add);
+                let too_many = total > max;
+                let enabled = to_add > 0 && !too_many;
+                let disabled_tip = if too_many {
+                    format!("At most {max} faces can be assigned at once ({total} total)")
+                } else if selected > 0 {
+                    "Selected faces are already in this list".to_string()
+                } else {
+                    tip.to_string()
+                };
+                if kit::button(ui, label, kit::Button::Enabled(enabled))
+                    .backing_on_hover_text(tip)
+                    .backing_on_disabled_hover_text(disabled_tip)
+                    .clicked()
+                    && let Some(sel) = self.cx.selection
+                {
+                    let mut new_rows: Vec<Value> = crate::selection::geometry_face_refs(sel)
+                        .filter(|pair| !existing_set.contains(pair))
+                        .map(|(body, face)| json!({"body": body, "face": face}))
+                        .collect();
+                    if let Some(Value::Array(list)) = obj.get_mut(key) {
+                        list.append(&mut new_rows);
+                    } else {
+                        obj.insert(key.into(), Value::Array(new_rows));
+                    }
+                    self.touch(path);
+                }
+            }
+        });
     }
+}
+
+/// Whether `fields` is a two-field `(body, face)` row schema (`FACE_ROW`).
+fn is_face_rows(fields: &[Field]) -> bool {
+    matches!(
+        fields,
+        [
+            Field { key: "body", kind: Kind::Ref(Collection::Body), .. },
+            Field { key: "face", kind: Kind::Topology { entity: schema::Side3::Face, body_key: "body" }, .. },
+        ]
+    )
 }
 
 /// An optional group a form adds through its "+ Add <word>" link ([`Field::adds`]) rather than a
@@ -3352,5 +3422,62 @@ pub(crate) mod tests {
     fn open_design_keeps_or_starts_a_model_in_a_row() {
         let shown = drawn("geometry.open", &mm(), json!({}));
         assert!(shown.lines().any(|l| l == "Keep") && shown.lines().any(|l| l == "New"), "{shown}");
+    }
+
+    #[test]
+    fn fluid_region_boundary_rows_render_when_absent_and_take_selection() {
+        let fields = fieldcraft_engine::find_command("model.fluid_region.edit").and_then(|c| c.form).unwrap();
+        let shown = drawn("model.fluid_region.edit", &mm(), json!({"name": "Wake", "boundaries": [{"condition": {"type": "wall"}}]}));
+        assert!(shown.contains("+ Add") && shown.contains("Use selection (0 faces)"), "{shown}");
+
+        let (after_add, changed, _) = edit(fields, json!({"name": "Wake", "boundaries": [{"condition": {"type": "wall"}}]}), None, Some("+ Add"));
+        assert!(changed);
+        assert_eq!(after_add["boundaries"][0]["faces"], json!([{}]));
+
+        let mut sel = crate::selection::Selection::default();
+        sel.apply(
+            [crate::selection::Item::Geometry(fieldcraft_model::GeometryRef::face("Wake", "F1:left").unwrap())],
+            crate::selection::Mode::Replace,
+        );
+        let (after_sel, changed, _) =
+            edit(fields, json!({"name": "Wake", "boundaries": [{"condition": {"type": "wall"}}]}), Some(&sel), Some("Use selection (1 face)"));
+        assert!(changed);
+        assert_eq!(after_sel["boundaries"][0]["faces"], json!([{"body": "Wake", "face": "F1:left"}]));
+
+        // Selecting an already-present face disables Add selection and makes no change.
+        let (after_dup, changed_dup, texts_dup) = edit(fields, after_sel.clone(), Some(&sel), Some("Add selection (0 faces)"));
+        assert!(!changed_dup);
+        assert_eq!(after_dup, after_sel);
+        assert!(texts_dup.iter().any(|t| t == "Add selection (0 faces)"), "{texts_dup:?}");
+
+        // Selecting a new face on a populated list appends it without dropping the existing entry.
+        sel.apply(
+            [crate::selection::Item::Geometry(fieldcraft_model::GeometryRef::face("Wake", "F2:right").unwrap())],
+            crate::selection::Mode::Replace,
+        );
+        let (after_add_sel, changed_add_sel, _) = edit(fields, after_sel, Some(&sel), Some("Add selection (1 face)"));
+        assert!(changed_add_sel);
+        assert_eq!(after_add_sel["boundaries"][0]["faces"], json!([{"body": "Wake", "face": "F1:left"}, {"body": "Wake", "face": "F2:right"}]));
+
+        // Selecting more faces than `max` disables Use selection and leaves the field unchanged.
+        const CAPPED: &[Field] = &[schema::rows_up_to(
+            "faces",
+            "Faces",
+            &[schema::reference("body", "Body", Collection::Body).req(), schema::topology("face", "Face", schema::Side3::Face, "body").req()],
+            1,
+        )
+        .req()];
+        let mut two = crate::selection::Selection::default();
+        two.apply(
+            [
+                crate::selection::Item::Geometry(fieldcraft_model::GeometryRef::face("Wake", "F1:left").unwrap()),
+                crate::selection::Item::Geometry(fieldcraft_model::GeometryRef::face("Wake", "F2:right").unwrap()),
+            ],
+            crate::selection::Mode::Replace,
+        );
+        let (after_cap, changed_cap, texts_cap) = edit(CAPPED, json!({}), Some(&two), Some("Use selection (2 faces)"));
+        assert!(!changed_cap);
+        assert_eq!(after_cap, json!({}));
+        assert!(texts_cap.iter().any(|t| t == "Use selection (2 faces)"), "{texts_cap:?}");
     }
 }
