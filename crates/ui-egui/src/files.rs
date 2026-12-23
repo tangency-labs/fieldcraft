@@ -1349,6 +1349,7 @@ impl ModelApp {
             return;
         }
         let Ok((command, params)) = self.dialog_params() else { return };
+        self.note_spent_picks();
         let opening = self.dialog.as_ref().map(|d| d.opening);
         let (undo_len, _) = self.session.undo_depth();
         let oldest_undo = self.session.journal.len().saturating_sub(undo_len);
@@ -1404,6 +1405,7 @@ impl ModelApp {
             return;
         }
         let Ok((command, params)) = self.form_command() else { return };
+        self.note_spent_picks();
         self.submit_background(command, params);
     }
 

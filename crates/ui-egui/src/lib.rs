@@ -325,6 +325,14 @@ pub struct ParamsDialog {
     /// The parameter the picks last filled and what they put in it (an extrusion's faces, a set
     /// target): clearing the picks takes it out while the form still holds it.
     pub picked_into: Option<(&'static str, Value)>,
+    /// The set Use selection put in the form (made or found), the selection generation it was
+    /// taken from and the picks' set definition: OK clears the picks only while the form still
+    /// names it, they have not changed since, and the set still holds them (#1590).
+    pub picked_set: Option<(String, u64, Value)>,
+    /// [`Self::picked_set`] as OK submitted the form, when its command takes those picks as its
+    /// region ([`ModelApp::note_spent_picks`]): what a command run as a background job spends,
+    /// whatever the open form picks while it runs (#1590).
+    pub spent_picks: Option<(String, u64, Value)>,
     /// The selection generation the form's picks were last taken from ([`ModelApp::follow_form_picks`]);
     /// `None` until the form has looked at the selection.
     pub picks_seen: Option<u64>,
@@ -1436,6 +1444,8 @@ impl ModelApp {
                 back,
                 pending_set: None,
                 picked_into: None,
+                picked_set: None,
+                spent_picks: None,
                 picks_seen: None,
                 edit_index: None,
                 edit_revision: None,
@@ -1482,6 +1492,8 @@ impl ModelApp {
             back: None,
             pending_set: None,
             picked_into: None,
+            picked_set: None,
+            spent_picks: None,
             picks_seen: None,
             edit_index: Some(index),
             edit_revision: Some(self.session.revision()),
@@ -1640,12 +1652,42 @@ impl ModelApp {
         {
             self.selected = Some((kind, name.to_string()));
         }
+        // The set may have changed since (a script edited it): the picks are spent only if they
+        // have not changed since OK and the set the form named still holds exactly them.
+        let generation = self.pick.generation;
+        let used_picks = self
+            .dialog
+            .as_ref()
+            .and_then(|d| d.spent_picks.as_ref())
+            .is_some_and(|(set, seen, members)| *seen == generation && selection::set_holds(&self.session.model, set, members));
         self.dialog_done();
+        // The picks a load, boundary condition, section or coupling took are spent: the next
+        // command starts with nothing picked (#1590). Only when its set came from these picks,
+        // and quietly: the status is the command's.
+        if used_picks && !self.pick.selection.is_empty() {
+            self.pick.selection.clear();
+            self.pick.generation = self.pick.generation.wrapping_add(1);
+        }
+    }
+
+    /// As OK submits the open form: note the picks its command takes as its region
+    /// ([`ParamsDialog::spent_picks`]), for [`Self::form_done`] to clear once it succeeds, even
+    /// when it runs as a background job while the form picks on.
+    pub(crate) fn note_spent_picks(&mut self) {
+        // A job runs: this submission is refused, and the job keeps the picks it was given.
+        if self.busy().is_some() {
+            return;
+        }
+        if let Some(d) = self.dialog.as_mut() {
+            let spent = d.picked_set.clone().filter(|(set, ..)| d.back.is_none() && takes_picks_as_region(d.command, &d.text, set));
+            d.spent_picks = spent;
+        }
     }
 
     /// Run the open parameter form; it closes when the command succeeds.
     #[allow(clippy::disallowed_methods, reason = "creates the form's new set, and takes it back when the form's command fails")]
     pub fn run_dialog(&mut self) -> Result<Value, String> {
+        self.note_spent_picks();
         if let Some(index) = self.dialog.as_ref().and_then(|d| d.edit_index) {
             self.check_journal_edit_fresh(index)?;
             let (_, params) = self.dialog_params()?;
@@ -3549,6 +3591,7 @@ impl ModelApp {
                 // A set with exactly these members is used as it is; otherwise the new one is made
                 // on OK ([`ParamsDialog::pending_set`]) — except when editing in place, where
                 // creating a new set is not supported.
+                let members = set.clone();
                 let (name, pending) = match selection::same_set(&self.session.model, &set) {
                     Some(existing) => (existing, None),
                     None if editing => {
@@ -3556,8 +3599,10 @@ impl ModelApp {
                     }
                     None => (set.get("name").and_then(Value::as_str).unwrap_or_default().to_string(), Some(set)),
                 };
+                let generation = self.pick.generation;
                 if let Some(open) = self.dialog.as_mut() {
                     open.pending_set = pending;
+                    open.picked_set = Some((name.clone(), generation, members));
                 }
                 selection::with_set(&params, target, &name)
             }
@@ -4854,11 +4899,36 @@ fn line_key_of(selection: &LineSelection) -> u64 {
     h.finish().max(1)
 }
 
+/// Whether command `command`, with the form text `text`, acts on the view's picks: a load,
+/// boundary condition, section or coupling whose set is still `set`, the one Use selection made
+/// or found for them. A New Set keeps them, to be used again.
+fn takes_picks_as_region(command: &str, text: &str, set: &str) -> bool {
+    let params = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+    // Only the field the command takes its set from: a pressure's stale `target` is not its region.
+    selection::region(command, &params) == Some(set)
+}
+
 #[cfg(test)]
 mod tests {
     use fieldcraft_render::Vec3;
 
     use super::*;
+
+    /// OK spends the picks only when the field the command takes its set from names their set: a
+    /// pressure's `set`, a force's `target`, whatever the other field still holds (#1590).
+    #[test]
+    fn picks_are_spent_only_through_the_field_the_command_reads() {
+        let load = "model.load.create";
+        let pressure = |set: &str, target: &str| json!({"name": "p", "type": "pressure", "set": set, "target": {"set": target}}).to_string();
+        assert!(!takes_picks_as_region(load, &pressure("end", "picked"), "picked"));
+        assert!(takes_picks_as_region(load, &pressure("picked", "end"), "picked"));
+        let force = json!({"name": "f", "type": "force", "target": {"set": "picked"}, "set": "end"}).to_string();
+        assert!(takes_picks_as_region(load, &force, "picked"));
+        assert!(!takes_picks_as_region(load, &force, "end"));
+        let section = json!({"name": "s", "set": "picked", "target": {"set": "end"}}).to_string();
+        assert!(takes_picks_as_region("model.section.create", &section, "picked"));
+        assert!(!takes_picks_as_region("model.set.create", &json!({"name": "picked"}).to_string(), "picked"));
+    }
 
     /// probe_rows reads a finite-volume reply (`points[0]`): its pressure row and the vorticity row.
     #[test]

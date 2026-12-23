@@ -1694,7 +1694,7 @@ pub fn with_set(params: &Value, target: Target, set: &str) -> Value {
 
 /// The set command `id`'s parameters `params` are applied to, as [`with_set`] puts it: the
 /// target's set or the `set` field, by the command's [`target`].
-fn region<'a>(id: &str, params: &'a Value) -> Option<&'a str> {
+pub(crate) fn region<'a>(id: &str, params: &'a Value) -> Option<&'a str> {
     let set = match target(id, params)? {
         Target::TargetSet => params.pointer("/target/set"),
         Target::Set => params.get("set"),
@@ -1738,6 +1738,12 @@ fn takes(id: &str, params: &Value, key: &str) -> bool {
 pub fn same_set(model: &Model, set: &Value) -> Option<String> {
     let wanted = members_set(set)?;
     model.sets().iter().find(|(_, s)| **s == wanted).map(|(n, _)| n.clone())
+}
+
+/// Whether set `name` of `model` has exactly the members of `set` (`model.set.create`'s
+/// parameters), whatever other set has them too.
+pub fn set_holds(model: &Model, name: &str, set: &Value) -> bool {
+    members_set(set).is_some_and(|wanted| model.set(name) == Some(&wanted))
 }
 
 /// The members of a set given as `model.set.create`'s parameters (its name left out), as a
