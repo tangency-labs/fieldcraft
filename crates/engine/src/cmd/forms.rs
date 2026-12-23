@@ -1889,6 +1889,18 @@ const PROCEDURE: Field = variants(
                     ],
                 )
                 .help("Starting velocities of sets; the step starts at rest otherwise."),
+                rows(
+                    "initial_displacements",
+                    "Initial displacements",
+                    &[
+                        reference("set", "Set", C::Set).help("The set displaced.").req(),
+                        xyz("displacement", "Displacement", D::Length).help("Its starting displacement.").req(),
+                    ],
+                )
+                .help("Starting displacements of sets, which the model is released from; the step starts undeformed otherwise."),
+                reference("continues_from", "Continues from", C::Step)
+                    .help("An earlier implicit dynamic step whose final displacements and velocities this step starts from (then without initial velocities or displacements).")
+                    .hint("its own initial conditions when empty"),
             ],
         ),
         variant(
