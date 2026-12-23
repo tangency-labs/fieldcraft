@@ -515,3 +515,33 @@ fn relaxing_a_sample_is_stable_under_round_off() {
         assert!(no_worse(&ra), "{name} {mode}: {ra}");
     }
 }
+
+/// A shell mesh is refused in plain words, naming its surface body, not its tessellation's
+/// open edges (#1598); mesh.node.move on it is not.
+#[test]
+fn a_shell_mesh_is_refused_as_not_supported_yet() {
+    let commands = serde_json::json!([
+        {"command": "sketch.create", "params": {"plane": "XY"}},
+        {"command": "sketch.rectangle.two_point", "params": {"p0": [0, 0], "p1": [100, 60]}},
+        {"command": "sketch.finish", "params": {}},
+        {"command": "surface.patch", "params": {}},
+    ]);
+    let bytes = fieldcraft_geometry::script_design(&commands.to_string()).unwrap();
+    let (_dir, path) = crate::tests::design_file(&bytes);
+    let mut s = Session::default();
+    s.execute("geometry.open", &serde_json::json!({"path": path})).unwrap();
+    s.execute("mesh.shell", &serde_json::json!({"size": 20})).unwrap();
+    let element = *s.model.elements().keys().next().unwrap();
+    let journal = s.journal.len();
+    for p in [serde_json::json!({"around_element": element}), serde_json::json!({"around_element": element, "mode": "strong"})] {
+        let e = s.execute("mesh.node.relax", &p).unwrap_err().to_string();
+        assert!(e.contains("not supported yet") && e.contains("shell mesh") && e.contains("surface body"), "{e}");
+        assert!(!e.contains("open edge"), "{e}");
+    }
+    assert_eq!(s.journal.len(), journal);
+    // Moving a node shares the geometry loading but is no relaxation: it is not refused so.
+    let node = *s.model.nodes().keys().next().unwrap();
+    if let Err(e) = s.execute("mesh.node.move", &serde_json::json!({"nodes": [node], "by": [1, 0, 0]})) {
+        assert!(!e.to_string().contains("relaxing a shell mesh"), "{e}");
+    }
+}

@@ -256,7 +256,7 @@ fn prepare_framed(s: &Session, p: &Value, cap: Option<usize>) -> Result<Capped> 
                 nodes.extend(e.nodes.iter().copied());
             }
         }
-        Geometry::Design(design_geometry(s, &nodes)?)
+        Geometry::Design(design_geometry(s, &nodes, false)?)
     } else {
         Geometry::Free
     };
