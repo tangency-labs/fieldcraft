@@ -29,7 +29,7 @@ that the base reader rejects fail the whole read.
 An empty, heading-only or unknown-only file cannot replace the current project. Success
 replaces its mesh/definitions, clears old geometry/results/history/path, and leaves an unsaved
 model. Save it as a new `.fc` project. The command reply reports the counts of nodes,
-elements by kind, sets, materials, sections, steps, boundary conditions and loads alongside the
+elements by kind, sets, materials, sections, reference points, couplings, steps, boundary conditions and loads alongside the
 unit preset, unread keywords and warnings.
 
 In the desktop app, open **Read Abaqus Deck** from the command search or File commands,
@@ -68,6 +68,21 @@ the current document; save existing work before running it in a session you are 
   also name an element set. References resolve without changing their labels.
 - `SURFACE, TYPE=ELEMENT`: solid faces, shell sides and planar element edges, using an element
   label or element set.
+- `COUPLING` (`CONSTRAINT NAME=`, `REF NODE=`, `SURFACE=`) immediately followed by `KINEMATIC` or
+  `DISTRIBUTING` (with `WEIGHTING METHOD=UNIFORM` or omitted). `REF NODE` is a node label or
+  one-node `NSET` not used by any element and not in a set that also names elements or a surface;
+  it leaves the mesh and becomes `RP<label>`. `KINEMATIC` imports any non-empty DOF subset of
+  `1..=6` (default `1..=6` when omitted); `DISTRIBUTING` requires all three translations `1..=3`
+  alongside any subset of rotations `4..=6` (Abaqus requires `1..=3` whenever a rotation is
+  coupled; FieldCraft's writer and reader require `1..=3` on every distributing coupling).
+  Element-based surfaces mixing faces/edges with off-surface nodes from a same-name `NSET` or
+  `ELSET` stay unread. Node-based surfaces (`SURFACE, TYPE=NODE`) referenced by an imported
+  coupling are matched against element-face surfaces' consistent nodal weights `∫ Nᵢ dA` when
+  distributing (with omitted weights treated as `0.0` per Abaqus/Standard), or imported as a node
+  set when weights are explicitly positive and equal (and non-negative under `KINEMATIC`);
+  negative, zero, omitted or unequal node weights that match no element surface stay unread with a
+  line-numbered warning. `ORIENTATION`, `INFLUENCE RADIUS` and other `WEIGHTING METHOD` values also
+  stay unread.
 - `MATERIAL`, constant `ELASTIC` (isotropic or engineering constants) and constant `DENSITY`.
 - `PLASTIC` with isotropic hardening (a table of yield stress against plastic strain, or one line
   for perfect plasticity) or `HARDENING=KINEMATIC` (one or two lines, linear kinematic
@@ -84,10 +99,11 @@ the current document; save existing work before running it in a session you are 
   with `*SOLID SECTION, REF NODE=`. The reference node is a label or a node set holding exactly
   that node; it leaves the mesh and becomes the reference point `RP<label>` at its coordinates.
   Wider node sets (such as the set of every node) may hold it: the set keeps its mesh nodes, and a
-  `*BOUNDARY` or `*CLOAD` row on it splits by direction, FieldCraft's own choice:
-  directions 1-2 apply to the mesh nodes and 3-5 (out-of-plane translation, rotations about X and Y)
-  to the reference point. A row on the node's label or a one-node set applies every direction to
-  the point.
+  `*BOUNDARY` or `*CLOAD` row on it splits by direction for generalized plane strain reference
+  points, FieldCraft's own choice: directions 1-2 apply to the mesh nodes and 3-5 (out-of-plane
+  translation, rotations about X and Y) to the reference point. A row on the node's label, a
+  one-node set, or a wider node set holding a coupling reference point applies every direction to
+  the point (and to the mesh nodes for a wider set).
   The data line gives the length between the bounding planes (default one unit) with zero initial
   angles.
 - Axisymmetric shells: `SAX1` with `*SHELL SECTION`, thickness and optional point count. The point
@@ -179,13 +195,13 @@ The reply lists unread keywords with their original one-based physical lines. `u
 the first 100 records; `unknown_count` counts all of them. Read the warnings and this list before
 creating an analysis. No unknown text is stored in the model or re-emitted on export.
 
-Unsupported history, contact, coupling and other model extensions are not imported. Every
+Unsupported history, contact, rigid-body/MPC definitions and other model extensions are not imported. Every
 unsupported keyword inside a step stays reported, even if that keyword is supported at model
 level. A semantic history problem (unsupported mapping, missing target, duplicate/conflicting
 entry, or non-finite value) leaves that step and later steps unread with a line-numbered warning.
 An unsupported model-level boundary leaves all history unread. Nested, unmatched or truncated
-step scopes remain lexical errors. Node-based surfaces are reported as unread; they are not
-converted into element surfaces.
+step scopes remain lexical errors. Node-based surfaces not consumed by an imported coupling are
+reported as unread; they are not converted into element surfaces.
 
 `INCLUDE`, parts, assemblies and instances are refused. Global `SYSTEM` records are refused
 because later Cartesian nodes could otherwise be misread in local coordinates. `NODE, SYSTEM=R`
@@ -276,8 +292,9 @@ FieldCraft-generated decks, never a commercial CAE program's output or a vendor 
 
 The syntax and supported options follow Dassault Systemes' public documentation, cited by title
 and version: the "Input syntax rules" chapter of the *Abaqus 2017 Analysis User's Guide*, and
-the `*NODE`, `*ELEMENT`, `*NSET`, `*SURFACE`, `*ELASTIC` and `*SOLID SECTION` entries of the
-*Abaqus 2017 Keywords Reference Guide* and its `*BEAM SECTION` entry in the 2025 edition.
+the `*NODE`, `*ELEMENT`, `*NSET`, `*SURFACE`, `*ELASTIC`, `*SOLID SECTION`, `*COUPLING`,
+`*KINEMATIC` and `*DISTRIBUTING` entries of the *Abaqus 2017 Keywords Reference Guide* and its
+`*BEAM SECTION` entry in the 2025 edition.
 Generalized plane strain and axisymmetric shells follow the `*SOLID SECTION` and `*SHELL SECTION`
 entries (`REF NODE`, the data lines) of the *Abaqus 2016 Keywords Reference Guide* and §28.1.3
 "Two-dimensional solid element library" and §29.6.9 "Axisymmetric shell element library" of the

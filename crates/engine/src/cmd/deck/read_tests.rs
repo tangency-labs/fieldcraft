@@ -410,3 +410,35 @@ fn generalized_plane_strain_rows_on_a_set_with_the_reference_node_solve_to_theor
     let uz = reply["reference_points"][0]["displacement"][2].as_f64().unwrap();
     assert!(close(uz, expected, expected), "Uz {uz} vs {expected}");
 }
+
+#[test]
+fn kinematic_and_distributing_couplings_roundtrip_and_solve_the_same() {
+    for kind in ["kinematic", "distributing"] {
+        let dir = folder();
+        let path = dir.join(format!("{kind}.inp"));
+        let mut s = Session::default();
+        super::super::define::tests::defined_bar(&mut s);
+        if kind == "distributing" {
+            s.execute("model.coupling.edit", &json!({"name": "pad", "reference_point": "RP", "set": "end", "kind": "distributing"})).unwrap();
+        }
+        s.execute("solve.static", &json!({"step": "Bend"})).unwrap();
+        let before = displacement_field(&s, "Bend");
+        s.execute("deck.write", &json!({"format": "abaqus", "path": path, "units": "mm-t-s-N-MPa"})).unwrap();
+        let reply = s.execute("deck.read", &json!({"format": "abaqus", "path": path, "units": "mm-t-s-N-MPa"})).unwrap();
+        assert_eq!(reply["reference_points"], 1, "{kind}: {reply}");
+        assert_eq!(reply["couplings"], 1, "{kind}: {reply}");
+        assert_eq!(reply["history_imported"], true, "{kind}: {reply}");
+        assert_eq!(s.model.couplings().len(), 1);
+        s.execute("solve.static", &json!({"step": "Bend"})).unwrap();
+        let after = displacement_field(&s, "Bend");
+        let scale = before.iter().flat_map(|(_, u)| u.iter().map(|v| v.abs())).fold(0.0, f64::max);
+        assert!(scale > 0.0);
+        assert_eq!(before.len(), after.len());
+        for ((n, u), (m, v)) in before.iter().zip(&after) {
+            assert_eq!(n, m);
+            for c in 0..3 {
+                assert!(close(u[c], v[c], scale), "{kind} node {n} comp {c}: {} vs {}", u[c], v[c]);
+            }
+        }
+    }
+}
