@@ -50,7 +50,7 @@
 use fieldcraft_model::{AxisProblem, BeamTheory};
 
 use crate::basis::Basis;
-use crate::beam::{BeamForces, BeamSection, section_axes, section_stiffness};
+use crate::beam::{BeamForces, BeamSection, cross_section_load, section_axes, section_stiffness};
 use crate::dense::Matrix;
 use crate::dof::{DofSet, ElementDofs};
 use crate::frame::{Axes, Vec3, norm, to_local, unit};
@@ -68,6 +68,7 @@ const TYING: [(f64, f64); 2] = GAUSS2;
 /// The geometry at one point of the axis.
 #[derive(Debug, Clone, Copy)]
 struct Station {
+    xyz: Vec3,
     n: [f64; NODES],
     /// ∂Nᵢ/∂s.
     ds: [f64; NODES],
@@ -78,11 +79,12 @@ struct Station {
 fn station(xyz: &[[f64; 3]; NODES], orientation: Vec3, xi: f64) -> Result<Station> {
     let s = Basis::Line3.eval([xi, 0.0, 0.0]);
     let n: [f64; NODES] = std::array::from_fn(|i| s.n.get(i).copied().unwrap_or(0.0));
+    let pos: Vec3 = std::array::from_fn(|c| (0..NODES).map(|i| n[i] * xyz[i][c]).sum());
     let dn: [f64; NODES] = std::array::from_fn(|i| s.dn.get(i).map_or(0.0, |d| d[0]));
     let d: Vec3 = std::array::from_fn(|c| (0..NODES).map(|i| dn[i] * xyz[i][c]).sum());
     let jacobian = norm(d);
     let t = unit(d).ok_or_else(|| Error::Degenerate("the beam's axis has no tangent".into()))?;
-    Ok(Station { n, ds: dn.map(|v| v / jacobian), axes: section_axes(t, orientation)?, jacobian })
+    Ok(Station { xyz: pos, n, ds: dn.map(|v| v / jacobian), axes: section_axes(t, orientation)?, jacobian })
 }
 
 /// Rows of the strains Γ₁, Γ₂, Γ₃ (along e₁, e₂, e₃) over the element's unknowns:
@@ -265,15 +267,19 @@ impl Beam3 {
         Ok(m)
     }
 
-    /// Consistent nodal forces (global, 18; no moments) of a uniform force per volume b.
-    pub fn body_force(&self, b: [f64; 3]) -> Vec<f64> {
-        let area = self.section.properties.area;
+    /// Consistent nodal forces and moments (global, 18) of a spatially varying force per volume `b(x)`.
+    pub fn body_force_field(&self, b: impl Fn([f64; 3]) -> [f64; 3]) -> Vec<f64> {
         let mut f = vec![0.0; DOFS];
         for (p, _, w) in &self.gauss {
+            let ds = w * p.jacobian;
+            let (force, moment) = cross_section_load(p.xyz, p.axes, self.section.properties, &b);
             for i in 0..NODES {
-                for (c, bc) in b.iter().enumerate() {
+                for c in 0..3 {
                     if let Some(v) = f.get_mut(PER_NODE * i + c) {
-                        *v += w * p.jacobian * area * p.n[i] * bc;
+                        *v += ds * p.n[i] * force[c];
+                    }
+                    if let Some(v) = f.get_mut(PER_NODE * i + 3 + c) {
+                        *v += ds * p.n[i] * moment[c];
                     }
                 }
             }
@@ -281,14 +287,19 @@ impl Beam3 {
         f
     }
 
+    /// Consistent nodal forces (global, 18; no moments) of a uniform force per volume b.
+    pub fn body_force(&self, b: [f64; 3]) -> Vec<f64> {
+        self.body_force_field(|_| b)
+    }
+
     /// Section forces at the two ends for the nodal displacements and rotations `u` (global,
-    /// 18) under a uniform force per volume `body`.
-    pub fn forces(&self, u: &[f64], body: [f64; 3]) -> Result<BeamForces> {
+    /// 18) under a spatially varying force per volume `body(x)`.
+    pub fn forces_field(&self, u: &[f64], body: impl Fn([f64; 3]) -> [f64; 3]) -> Result<BeamForces> {
         if u.len() != DOFS {
             return Err(Error::Invalid(format!("{} values for a three-node beam with {DOFS} degrees of freedom", u.len())));
         }
         let ku = self.stiffness().mul_vec(u);
-        let r: Vec<f64> = ku.iter().zip(self.body_force(body)).map(|(a, b)| a - b).collect();
+        let r: Vec<f64> = ku.iter().zip(self.body_force_field(body)).map(|(a, b)| a - b).collect();
         let at = |i: usize| r.get(i).copied().unwrap_or(0.0);
         let end = |node: usize, sign: f64| -> [f64; 6] {
             let axes = self.ends[node];
@@ -297,6 +308,12 @@ impl Beam3 {
             [force[0], force[1], force[2], moment[0], moment[1], moment[2]].map(|v| sign * v)
         };
         Ok(BeamForces { axes: self.ends, ends: [end(0, -1.0), end(1, 1.0)] })
+    }
+
+    /// Section forces at the two ends for the nodal displacements and rotations `u` (global,
+    /// 18) under a uniform force per volume `body`.
+    pub fn forces(&self, u: &[f64], body: [f64; 3]) -> Result<BeamForces> {
+        self.forces_field(u, |_| body)
     }
 }
 
@@ -426,6 +443,21 @@ mod tests {
             assert!((lumped.get(6 * node, 6 * node) - share * mass).abs() < 1e-12 * mass);
             assert!((lumped.get(6 * node + 3, 6 * node + 3) - share * twist).abs() < 1e-12 * twist);
         }
+        let area = s.properties.area;
+        let f_lin = straight.body_force_field(|x| [x[0], 0.0, 0.0]);
+        let total = f_lin[0] + f_lin[6] + f_lin[12];
+        assert!((total - area * 60.0 * 60.0 / 2.0).abs() < 1e-12 * total, "{total}");
+        assert!((f_lin[6] - area * 60.0 * 60.0 / 6.0).abs() < 1e-12 * total);
+        assert!((f_lin[12] - area * 60.0 * 60.0 / 3.0).abs() < 1e-12 * total);
+        // Torsional and bending rotary inertia across the cross-section.
+        let ft = straight.body_force_field(|x| [0.0, -x[2], x[1]]);
+        let mx: f64 = [3, 9, 15].iter().map(|&i| ft[i]).sum();
+        let want_mx = (s.properties.iy + s.properties.iz) * 60.0;
+        assert!((mx - want_mx).abs() < 1e-12 * want_mx, "{mx} vs {want_mx}");
+        let fb = straight.body_force_field(|x| [x[2], 0.0, 0.0]);
+        let my: f64 = [4, 10, 16].iter().map(|&i| fb[i]).sum();
+        let want_my = s.properties.iy * 60.0;
+        assert!((my - want_my).abs() < 1e-12 * want_my, "{my} vs {want_my}");
     }
 
     #[test]

@@ -37,7 +37,7 @@ use std::f64::consts::PI;
 
 use crate::dense::Matrix;
 use crate::element::lump;
-use crate::frame::{Axes, tensor_to_global, translation};
+use crate::frame::{Axes, tensor_to_global};
 use crate::quadrature::gauss_legendre;
 use crate::shell::{ShellSection, ShellStress};
 use crate::{Error, Result};
@@ -57,6 +57,7 @@ const POINTS: usize = 2;
 pub struct AxiShell {
     /// Radii and axial positions of the two nodes.
     r: [f64; 2],
+    z: [f64; 2],
     length: f64,
     /// dr/ds, dz/ds.
     c: f64,
@@ -71,6 +72,8 @@ struct Point {
     bending: [[f64; 6]; 2],
     shear: [f64; 6],
     n: [f64; 2],
+    r: f64,
+    z: f64,
     /// 2π r ds/dξ.
     da: f64,
 }
@@ -94,7 +97,7 @@ impl AxiShell {
         if !(length > 0.0) {
             return Err(Error::Degenerate("an axisymmetric shell element has no length".into()));
         }
-        Ok(AxiShell { r: [a[0], b[0]], length, c: dr / length, s: dz / length, section })
+        Ok(AxiShell { r: [a[0], b[0]], z: [a[1], b[1]], length, c: dr / length, s: dz / length, section })
     }
 
     /// The element's meridian tangent, hoop direction and normal (global components).
@@ -112,6 +115,7 @@ impl AxiShell {
     fn point(&self, xi: f64) -> Result<Point> {
         let n = [(1.0 - xi) / 2.0, (1.0 + xi) / 2.0];
         let r = n[0] * self.r[0] + n[1] * self.r[1];
+        let z = n[0] * self.z[0] + n[1] * self.z[1];
         if !(r > 0.0) {
             return Err(Error::Degenerate("an axisymmetric shell element reaches the axis at an integration point".into()));
         }
@@ -129,7 +133,7 @@ impl AxiShell {
             shear[k + 1] = -c * d[i];
             shear[k + 2] = n[i];
         }
-        Ok(Point { membrane, bending, shear, n, da: 2.0 * PI * r * self.length / 2.0 })
+        Ok(Point { membrane, bending, shear, n, r, z, da: 2.0 * PI * r * self.length / 2.0 })
     }
 
     /// The plane stress modulus E/(1 − ν²), Poisson's ratio and the shear rigidity k G t.
@@ -211,13 +215,43 @@ impl AxiShell {
         Ok(out)
     }
 
-    /// Consistent nodal forces (totals over the circumference) of a uniform force per volume b
-    /// in the XY plane, over the 12 unknowns: the consistent mass of unit density times b.
-    pub fn body_force(&self, b: [f64; 3]) -> Result<Vec<f64>> {
-        if b[2] != 0.0 {
-            return Err(Error::NotSupported("hoop (Z) body forces on axisymmetric shells".into()));
+    /// Consistent nodal forces (totals over the circumference) of a spatially varying force per
+    /// volume `b(x)` in the XY plane, over the 12 unknowns, integrated across the thickness
+    /// `[-t/2, t/2]`.
+    pub fn body_force_field(&self, b: impl Fn([f64; 3]) -> [f64; 3]) -> Result<Vec<f64>> {
+        let t = self.section.thickness;
+        let g = 1.0 / 3.0f64.sqrt();
+        let zetas = [-0.5 * t * g, 0.5 * t * g];
+        let wz = 0.5 * t;
+        let mut f = vec![0.0; 2 * NODE_DOFS];
+        for &(xi, w) in gauss_legendre(POINTS) {
+            let p = self.point(xi)?;
+            for zeta in zetas {
+                let bv = b([p.r + zeta * self.s, p.z - zeta * self.c, 0.0]);
+                if bv[2] != 0.0 {
+                    return Err(Error::NotSupported("hoop (Z) body forces on axisymmetric shells".into()));
+                }
+                let bt = self.c * bv[0] + self.s * bv[1];
+                for i in 0..2 {
+                    let factor = wz * w * p.da * p.n[i];
+                    for c in 0..2 {
+                        if let Some(x) = f.get_mut(NODE_DOFS * i + c) {
+                            *x += factor * bv[c];
+                        }
+                    }
+                    if let Some(x) = f.get_mut(NODE_DOFS * i + 5) {
+                        *x += factor * zeta * bt;
+                    }
+                }
+            }
         }
-        Ok(self.mass(1.0)?.mul_vec(&translation(b, 2)))
+        Ok(f)
+    }
+
+    /// Consistent nodal forces (totals over the circumference) of a uniform force per volume b
+    /// in the XY plane, over the 12 unknowns.
+    pub fn body_force(&self, b: [f64; 3]) -> Result<Vec<f64>> {
+        self.body_force_field(|_| b)
     }
 
     /// Section forces (N_s, N_θ, 0, M_s, M_θ, 0, Q, 0 per unit length, in the element's axes:
@@ -367,6 +401,16 @@ mod tests {
         let f = e.body_force([0.0, -3.0, 0.0]).unwrap();
         assert!((f[1] + f[7] + 3.0 * 0.05 * e.area()).abs() < 1e-12 * total);
         assert!(e.body_force([0.0, 0.0, 1.0]).is_err());
+        // Radial body force b_r = r on cylinder r ∈ [0.5, 1.3]: ∫ r · 2π t r ds.
+        let flat = element([0.5, 0.0], [1.3, 0.0], 0.05);
+        let fr = flat.body_force_field(|x| [x[0], 0.0, 0.0]).unwrap();
+        let want = 0.05 * 2.0 * PI * (1.3f64.powi(3) - 0.5f64.powi(3)) / 3.0;
+        assert!(((fr[0] + fr[6]) - want).abs() < 1e-12 * want);
+        // Conical frustum under radial b_r = r develops through-thickness rotary couple (t³/12) c s A on θ.
+        let cone = element([1.0, 0.0], [2.0, 1.0], 0.2);
+        let fc = cone.body_force_field(|x| [x[0], 0.0, 0.0]).unwrap();
+        let want_mz = cone.area() * (0.2f64.powi(3) / 12.0) * 0.5;
+        assert!(((fc[5] + fc[11]) - want_mz).abs() < 1e-12 * want_mz);
     }
 
     #[test]

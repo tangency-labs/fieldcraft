@@ -203,18 +203,24 @@ impl<'a> Truss<'a> {
         Ok(diagonal.iter().map(|d| d * total / sum).collect())
     }
 
-    /// Consistent nodal forces of a force `b` per volume.
-    pub fn body_force(&self, b: [f64; 3], area: f64) -> Result<Vec<[f64; 3]>> {
+    /// Consistent nodal forces of a spatially varying force per volume `b(x)`.
+    pub fn body_force_field(&self, b: impl Fn([f64; 3]) -> [f64; 3], area: f64) -> Result<Vec<[f64; 3]>> {
         let mut f = vec![[0.0; 3]; self.nodes()];
         for p in self.points()? {
+            let bv = b(p.xyz);
             for (i, fi) in f.iter_mut().enumerate() {
                 let w = area * p.weight * p.jacobian * p.n[i];
                 for k in 0..3 {
-                    fi[k] += w * b[k];
+                    fi[k] += w * bv[k];
                 }
             }
         }
         Ok(f)
+    }
+
+    /// Consistent nodal forces of a force `b` per volume.
+    pub fn body_force(&self, b: [f64; 3], area: f64) -> Result<Vec<[f64; 3]>> {
+        self.body_force_field(|_| b, area)
     }
 
     /// At each integration point, the row that gives the axial strain from the element's
@@ -538,5 +544,9 @@ mod tests {
             assert!((a - b).abs() < 1e-9 * 2e5 * 2.0 * eps, "{a} vs {b}");
         }
         assert!(truss.thermal_load(2e5, 2.0, &ThermalStrain { alpha, delta: vec![1.0] }).is_err());
+        let f_lin = truss.body_force_field(|x| [x[0], 0.0, 0.0], 2.0).unwrap();
+        let sum_x: f64 = f_lin.iter().map(|v| v[0]).sum();
+        let want = 2.0 * 3.0 * (3.0 * t[0]) / 2.0;
+        assert!((sum_x - want).abs() < 1e-12 * want, "{sum_x} vs {want}");
     }
 }
