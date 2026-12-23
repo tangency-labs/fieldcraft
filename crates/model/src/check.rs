@@ -863,6 +863,45 @@ impl Model {
                     );
                 }
             }
+            // A uniform pressure on the inside or outside of shells that enclose a volume pushes a
+            // net force through each opening (free edges of the loaded surface): name them.
+            if let Load::Pressure { set, magnitude } = load
+                && self.sets.get(set).is_some_and(|s| matches!(s.side, Some(crate::ShellSide::Inside {} | crate::ShellSide::Outside {})))
+            {
+                let loops = self.open_loops(&set_of(set).faces).unwrap_or_else(|| {
+                    d.warning(
+                        &subject,
+                        format!("the openings of set `{set}`'s surface were not looked for: it has too many free edges along each other to compare"),
+                    );
+                    Vec::new()
+                });
+                if !loops.is_empty() {
+                    let show = |q: crate::units::Quantity, v: f64| q.format(v, &shown).unwrap_or_else(|_| format!("{v:e} {}", q.si_symbol()));
+                    let length = |v: f64| show(crate::units::Quantity::Length, v);
+                    let force = |a: [f64; 3]| show(crate::units::Quantity::Force, magnitude.abs() * a.iter().map(|c| c * c).sum::<f64>().sqrt());
+                    let net = loops.iter().fold([0.0; 3], |s, l| [s[0] + l.area[0], s[1] + l.area[1], s[2] + l.area[2]]);
+                    let each: Vec<String> = loops
+                        .iter()
+                        .take(LISTED)
+                        .map(|l| format!("around ({}, {}, {}): {}", length(l.centre[0]), length(l.centre[1]), length(l.centre[2]), force(l.area)))
+                        .collect();
+                    let more = loops.len().saturating_sub(LISTED);
+                    let more = if more > 0 { format!("; and {more} more") } else { String::new() };
+                    let plural = if loops.len() == 1 { "" } else { "s" };
+                    d.warning(
+                        &subject,
+                        format!(
+                            "set `{set}` is loaded on the {} of the volume its shells enclose, but the surface is open along {} loop{plural} of free edges, \
+                             where the pressure has nothing to push against: a net force of {}. {}{more}. Cover the openings, \
+                             or carry their thrust (the pressure times each opening's area) with a load",
+                            if matches!(self.sets.get(set).and_then(|s| s.side), Some(crate::ShellSide::Outside {})) { "outside" } else { "inside" },
+                            loops.len(),
+                            force(net),
+                            each.join("; ")
+                        ),
+                    );
+                }
+            }
             if resolved.is_planar() {
                 let generalized = load.reference_point().is_some_and(|p| self.sections.values().any(|s| s.reference_point.as_deref() == Some(p)));
                 Self::check_planar_load(load, resolved.extent(), resolved.twist, generalized, &subject, &mut d);
