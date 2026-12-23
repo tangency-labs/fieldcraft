@@ -131,6 +131,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Supports | Symmetry Plane — A symmetry condition on the faces of a datum plane | ready | `model.boundary_condition.symmetry` |
 | Supports | Remote Displacement — A point's translations and rotations imposed on a region | ready | `model.boundary_condition.remote` |
 | Loads | Load — Force, moment, pressure, traction, gravity or body force; hydrostatic pressure, bearing and remote loads; initial temperature and residual stress mapped from another analysis | ready | `model.load.create`, `model.load.edit`, `model.load.delete`, `model.initial_field.map`, `model.initial_field.delete` |
+| Time histories | Amplitude — A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps | ready | `model.amplitude.create {"type":"tabular"}`, `model.amplitude.edit`, `model.amplitude.delete` |
 | Flow | Inlet & Outlet — Velocity inlets, pressure outlets, walls, moving and slip walls, symmetry planes, periodic faces; held temperatures, heat fluxes and adiabatic faces; conducting solids' temperature limits | ready | `model.fluid_domain.boundary`, `model.fluid_domain.thermal_boundary`, `model.fluid_domain.limit`, `model.fluid_domain.absorbing_layer`, `model.fluid_domain.actuator_disk`, `model.fluid_region.boundary`, `model.fluid_region.check` |
 
 ## Steps
@@ -147,7 +148,6 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Procedures | Harmonic — A steady-state harmonic step: the response to loads varying as F cos(ωt + φ) over a frequency sweep, with Rayleigh, structural and dashpot damping | ready | `model.step.create {"procedure":{"type":"harmonic"}}` |
 | Procedures | Cavity — The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity | ready | `model.step.create {"procedure":{"type":"cavity"}}` |
 | Procedures | Magnetostatic — Linear 2D magnetostatics: nodal A_z, coil current, magnetization, B and Maxwell-stress force | ready | `model.step.create {"procedure":{"type":"magnetostatic"}}` |
-| Time | Amplitude — A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps | ready | `model.amplitude.create {"type":"tabular"}`, `model.amplitude.edit`, `model.amplitude.delete` |
 | Studies | Parameter Study — Run a model over a range of parameters | coming soon (M22) |  |
 | Studies | Optimise — Optimise parameters against a goal | coming soon (M22) |  |
 | Run | Solve — Solve every step in order and show the results; the drop-down lists every solver, each opening its form | ready | `solve.run`, `solve.static`, `solve.nonlinear`, `solve.buckle`, `solve.heat`, `solve.static.grid`, `solve.frequency`, `solve.harmonic`, `solve.explicit`, `solve.fluid`, `solve.settings`, `solve.outlet_reflection`, `solve.psd`, `solve.cavity`, `solve.driven`, `results.sparameters`, `results.port_modes`, `results.far_field`, `solve.implicit_dynamic`, `solve.magnetostatic` |
