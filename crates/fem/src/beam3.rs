@@ -284,11 +284,26 @@ impl Beam3 {
     /// Section forces at the two ends for the nodal displacements and rotations `u` (global,
     /// 18) under a uniform force per volume `body`.
     pub fn forces(&self, u: &[f64], body: [f64; 3]) -> Result<BeamForces> {
+        self.forces_with_inertia(u, body, None)
+    }
+
+    /// As [`Self::forces`], adding the element's consistent inertial nodal forces `M_e a_e`
+    /// (`(density, acceleration)` in global axes, 18 values) when inertia relief balances a free body.
+    pub fn forces_with_inertia(&self, u: &[f64], body: [f64; 3], inertia: Option<(f64, &[f64])>) -> Result<BeamForces> {
         if u.len() != DOFS {
             return Err(Error::Invalid(format!("{} values for a three-node beam with {DOFS} degrees of freedom", u.len())));
         }
         let ku = self.stiffness().mul_vec(u);
-        let r: Vec<f64> = ku.iter().zip(self.body_force(body)).map(|(a, b)| a - b).collect();
+        let ma = match inertia {
+            Some((density, accel)) => {
+                if accel.len() != DOFS {
+                    return Err(Error::Invalid(format!("{} acceleration values for a three-node beam with {DOFS} degrees of freedom", accel.len())));
+                }
+                self.mass(density).mul_vec(accel)
+            }
+            None => vec![0.0; DOFS],
+        };
+        let r: Vec<f64> = ku.iter().zip(self.body_force(body)).zip(ma).map(|((a, b), c)| a - b + c).collect();
         let at = |i: usize| r.get(i).copied().unwrap_or(0.0);
         let end = |node: usize, sign: f64| -> [f64; 6] {
             let axes = self.ends[node];

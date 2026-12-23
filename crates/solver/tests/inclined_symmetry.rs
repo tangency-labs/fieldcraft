@@ -57,7 +57,7 @@ fn cantilever(kind: ElementKind, formulation: Formulation, whole: bool, turn: &[
     let (l, b, h) = (10.0, 1.0, 1.0);
     let n = if whole { [8, 4, 2] } else { [8, 2, 2] };
     let mut g = grid(n, kind, |p| apply(turn, [l * p[0], if whole { b * (2.0 * p[1] - 1.0) } else { b * p[1] }, h * p[2]]));
-    g.define(iso(210e3, 0.3), None, formulation, Procedure::Static {});
+    g.define(iso(210e3, 0.3), None, formulation, Procedure::Static { inertia_relief: false });
     g.fixed("root", |p| near(p[0], 0.0));
     g.face_set("tip", |p| near(p[0], 1.0));
     g.load("push", Load::Traction { set: "tip".into(), vector: apply(turn, [0.0, 0.0, -10.0]) });
@@ -192,7 +192,7 @@ fn plate(n: usize, eighth: bool, procedure: Procedure) -> (Model, BTreeMap<u32, 
     if eighth {
         hold(&mut m, "diagonal", sym("diagonal", Symmetry::from_normal([1.0, -1.0, 0.0]).unwrap()), &|p| on(p[0], p[1]));
     }
-    if matches!(m.steps()[0].procedure, Procedure::Static {}) {
+    if matches!(m.steps()[0].procedure, Procedure::Static { .. }) {
         m.add_set("top", Set { faces, ..Set::default() }).unwrap();
         m.add_load("q", Load::Pressure { set: "top".into(), magnitude: 1.0 }).unwrap();
         m.set_load_active("Step", "q", true).unwrap();
@@ -206,8 +206,8 @@ fn plate(n: usize, eighth: bool, procedure: Procedure) -> (Model, BTreeMap<u32, 
 #[test]
 fn an_eighth_plate_on_the_diagonal_plane_matches_the_quarter() {
     let n = 16;
-    let (mq, quarter) = plate(n, false, Procedure::Static {});
-    let (me, eighth) = plate(n, true, Procedure::Static {});
+    let (mq, quarter) = plate(n, false, Procedure::Static { inertia_relief: false });
+    let (me, eighth) = plate(n, true, Procedure::Static { inertia_relief: false });
     let rq = solve_static(&mq, None, &Limits::default()).unwrap();
     let re = solve_static(&me, None, &Limits::default()).unwrap();
     let at = |r: &StaticResult, l: u32| r.nodes.binary_search(&l).unwrap();
@@ -272,7 +272,7 @@ fn conflicts() {
     let (_, r) = cantilever(ElementKind::Hex8, full(), false, &rotation([0.0, 0.0, 1.0], 0.3));
     assert!(!r.warnings.iter().any(|w| w.contains("reactions")), "{:?}", r.warnings);
     let mut g = grid([4, 1, 1], ElementKind::Hex8, |p| [4.0 * p[0], p[1], p[2]]);
-    g.define(iso(1e3, 0.3), None, full(), Procedure::Static {});
+    g.define(iso(1e3, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     g.fixed("root", |p| near(p[0], 0.0));
     g.symmetry("a", Symmetry::Normal([1.0, 1.0, 0.0]), |p| near(p[1], 0.0) && near(p[0], 1.0));
     g.symmetry("b", Symmetry::Normal([2.0, 2.0, 0.0]), |p| near(p[1], 0.0) && near(p[0], 1.0));
@@ -310,7 +310,7 @@ fn a_coupling_s_force_is_not_an_inclined_plane_s_reaction() {
         let mut model = Model::default();
         model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
         model.add_set("n", Set { nodes: vec![1], ..Set::default() }).unwrap();
-        model.add_step(Step::new("Step", Procedure::Static {}), None).unwrap();
+        model.add_step(Step::new("Step", Procedure::Static { inertia_relief: false }), None).unwrap();
         let n = Target::Set("n".into());
         for (name, dof, stiffness) in [("kx", 1, 300.0), ("ky", 2, 100.0), ("kz", 3, 50.0)] {
             model.add_spring(name, Spring::Spring { first: n.clone(), second: None, direction: Direction::Dof(dof), stiffness }).unwrap();

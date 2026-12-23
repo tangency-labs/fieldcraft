@@ -170,7 +170,7 @@ fn bar(harmonic: Harmonic) -> Model {
     .unwrap();
     m.add_load("pull", Load::Force { target: Target::Set("tip".into()), vector: [F, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
     for (name, procedure, loaded) in [
-        ("Pull", Procedure::Static {}, true),
+        ("Pull", Procedure::Static { inertia_relief: false }, true),
         ("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }, false),
         ("Shake", Procedure::Harmonic(harmonic), true),
     ] {

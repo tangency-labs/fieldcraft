@@ -663,7 +663,7 @@ fn prepare(
                         }
                     }
                 }
-                procedure = Some(Procedure::Static {});
+                procedure = Some(Procedure::Static { inertia_relief: false });
             }
             "FREQUENCY" | "BUCKLE" => {
                 allow(part, &["EIGENSOLVER"])?;
@@ -1649,7 +1649,7 @@ pub(super) fn import(text: &str, read: &mut Read, preset: Preset, limits: Limits
         imported_step_names.insert(step_key);
         let initial_used: BTreeSet<usize> = visible.values.values().filter_map(|driven| driven.initial).collect();
         consumed.extend(initial_used);
-        if matches!(procedure, Procedure::Static {}) {
+        if matches!(procedure, Procedure::Static { .. }) {
             state = next;
             seen_general_step = true;
         }
@@ -1716,7 +1716,7 @@ mod tests {
     }
 
     fn roundtrip_step(model: &mut Model, name: &str, boundaries: &[&str], loads: &[&str]) {
-        roundtrip_step_with(model, name, Procedure::Static {}, boundaries, loads);
+        roundtrip_step_with(model, name, Procedure::Static { inertia_relief: false }, boundaries, loads);
     }
 
     fn roundtrip_step_with(model: &mut Model, name: &str, procedure: Procedure, boundaries: &[&str], loads: &[&str]) {
@@ -2013,18 +2013,19 @@ mod tests {
         let whole_gravity = Load::Gravity { acceleration: [1.0, -2.0, -9.81], set: None };
         let body_force = Load::BodyForce { set: "Solid".into(), vector: [3.0, 0.0, -4.0] };
         let centrifugal = Load::Centrifugal { angular_velocity: 2.0, point: [0.0, 0.5, 0.0], axis: [0.0, 0.0, 1.0], set: Some("Solid".into()) };
-        let mut cleared_distributed = roundtrip_solid(&[("Press", pressure.clone()), ("Weight", gravity.clone())], Procedure::Static {});
+        let mut cleared_distributed =
+            roundtrip_solid(&[("Press", pressure.clone()), ("Weight", gravity.clone())], Procedure::Static { inertia_relief: false });
         roundtrip_step(&mut cleared_distributed, "S2", &["Clamp"], &[]);
-        let mut changed_distributed = roundtrip_solid(&[("Press", pressure.clone())], Procedure::Static {});
+        let mut changed_distributed = roundtrip_solid(&[("Press", pressure.clone())], Procedure::Static { inertia_relief: false });
         changed_distributed.add_load("Spin", centrifugal.clone()).unwrap();
         roundtrip_step(&mut changed_distributed, "S2", &["Clamp"], &["Spin"]);
 
         for (label, model) in [
-            ("surface pressure", roundtrip_solid(&[("Press", pressure.clone())], Procedure::Static {})),
-            ("gravity on a set", roundtrip_solid(&[("Weight", gravity.clone())], Procedure::Static {})),
-            ("whole-model gravity", roundtrip_solid(&[("Weight", whole_gravity)], Procedure::Static {})),
-            ("body force", roundtrip_solid(&[("Body", body_force)], Procedure::Static {})),
-            ("centrifugal", roundtrip_solid(&[("Spin", centrifugal)], Procedure::Static {})),
+            ("surface pressure", roundtrip_solid(&[("Press", pressure.clone())], Procedure::Static { inertia_relief: false })),
+            ("gravity on a set", roundtrip_solid(&[("Weight", gravity.clone())], Procedure::Static { inertia_relief: false })),
+            ("whole-model gravity", roundtrip_solid(&[("Weight", whole_gravity)], Procedure::Static { inertia_relief: false })),
+            ("body force", roundtrip_solid(&[("Body", body_force)], Procedure::Static { inertia_relief: false })),
+            ("centrifugal", roundtrip_solid(&[("Spin", centrifugal)], Procedure::Static { inertia_relief: false })),
             ("cleared distributed loads", cleared_distributed),
             ("changed distributed loads", changed_distributed),
             ("buckling under pressure", roundtrip_solid(&[("Press", pressure)], Procedure::Buckle { modes: 2, shift: None })),
@@ -2062,7 +2063,7 @@ mod tests {
         );
         let got = read_analysis_limited(&deck, Preset::MKgS, Limits::default()).unwrap();
         assert_eq!(got.model.steps().len(), 2);
-        assert!(matches!(got.model.steps()[0].procedure, Procedure::Static {}));
+        assert!(matches!(got.model.steps()[0].procedure, Procedure::Static { .. }));
         assert!(matches!(got.model.steps()[1].procedure, Procedure::Frequency { modes: 3, .. }));
         assert!(got.model.steps()[0].loads.len() == 1 && got.model.steps()[1].loads.is_empty());
         assert!(got.warnings.iter().any(|warning| warning.contains("buckling after a general analysis step")), "{:?}", got.warnings);
@@ -2104,7 +2105,7 @@ mod tests {
             Load::Force { target: Target::Set("Tip".into()), vector: [10.0, 0.0, 0.0], distribution: Distribution::PerNode },
         )
         .unwrap();
-        let mut step = Step::new("Static", Procedure::Static {});
+        let mut step = Step::new("Static", Procedure::Static { inertia_relief: false });
         step.boundary_conditions.insert("InpAnalysis1".into());
         step.loads.insert("InpAnalysis2".into());
         read.add_step(step, None).unwrap();
@@ -3373,7 +3374,7 @@ mod tests {
         model.add_boundary_condition("rpfix", fix).unwrap();
         model.add_load("pull", Load::Force { target: point.clone(), vector: [0.0, 0.0, 7.0], distribution: Distribution::Total }).unwrap();
         model.add_load("bend", Load::Moment { target: point, vector: [3.0, -2.0, 0.0], distribution: Distribution::Total }).unwrap();
-        let mut step = Step::new("Load", Procedure::Static {});
+        let mut step = Step::new("Load", Procedure::Static { inertia_relief: false });
         step.boundary_conditions.extend(["hold".to_string(), "rpfix".to_string()]);
         step.loads.extend(["pull".to_string(), "bend".to_string()]);
         model.add_step(step, None).unwrap();

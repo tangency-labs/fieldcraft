@@ -746,7 +746,7 @@ fn diagnostics(app: &ModelApp, ui: &mut egui::Ui, v: &Value, acts: &mut Vec<Act>
                 kit::text(ui, message, kit::Text::Report("fc_check:message", false));
                 if let Some((Def::Step, step_name)) = &def
                     && is_contact_linear_step_diagnostic(message)
-                    && app.session.model.step(step_name).is_some_and(|s| matches!(s.procedure, fieldcraft_model::Procedure::Static {}))
+                    && app.session.model.step(step_name).is_some_and(|s| matches!(s.procedure, fieldcraft_model::Procedure::Static { .. }))
                 {
                     ui.add_space(4.0);
                     if kit::button(ui, format!("Switch `{step_name}` to nonlinear static"), kit::Button::Normal)

@@ -311,9 +311,10 @@ impl Model {
         Ok(SectorPairs { pairs: pair_sector_nodes(&low, &high, c.axis_origin, c.axis_direction, c.sectors, tolerance)?, tolerance })
     }
 
-    /// Whether the solver ties a sector's cuts in `step` (linear static steps so far).
+    /// Whether the solver ties a sector's cuts in `step` (linear static steps without inertia
+    /// relief so far).
     pub fn solves_a_sector(step: &Step) -> bool {
-        matches!(step.procedure, Procedure::Static {})
+        matches!(step.procedure, Procedure::Static { inertia_relief: false })
     }
 
     pub fn cyclic_symmetries(&self) -> &BTreeMap<String, CyclicSymmetry> {
@@ -431,7 +432,7 @@ mod tests {
         for (set, node) in [("low", 1), ("high", 2)] {
             m.add_set(set, crate::Set { nodes: vec![node], ..Default::default() }).unwrap();
         }
-        m.add_step(Step::new("Spin", Procedure::Static {}), None).unwrap();
+        m.add_step(Step::new("Spin", Procedure::Static { inertia_relief: false }), None).unwrap();
         let inputs = |m: &Model| serde_json::to_string(&m.step_inputs("Spin").unwrap()).unwrap();
         let before = inputs(&m);
         let c = CyclicSymmetry { axis_origin: O, axis_direction: Z, sectors: 6, low: "low".into(), high: "high".into(), tolerance: None };
@@ -457,7 +458,7 @@ mod tests {
         assert!(!refused(&m), "a sector alone is no error");
         m.add_step(Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }), None).unwrap();
         assert!(refused(&m), "no step of the model can solve the sector");
-        m.add_step(Step::new("Spin", Procedure::Static {}), None).unwrap();
+        m.add_step(Step::new("Spin", Procedure::Static { inertia_relief: false }), None).unwrap();
         assert!(!refused(&m), "the static step can");
         m.add_cyclic_symmetry("another", c.clone()).unwrap();
         assert!(refused(&m), "one sector, one symmetry");

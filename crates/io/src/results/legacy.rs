@@ -239,6 +239,7 @@ impl Static {
             nonlinear,
             contacts,
             plastic_strain: Vec::new(),
+            inertia_relief: None,
         }
     }
 }

@@ -41,7 +41,7 @@ fn own_writer_plasticity_reads_back_and_writes_again_unchanged() {
         (Plastic::Table { points: table.clone() }, Plastic::Table { points: table }),
     ] {
         for preset in [Preset::MKgS, Preset::MmTonneS] {
-            let load = || fieldcraft_model::Step::new("Load", fieldcraft_model::Procedure::Static {});
+            let load = || fieldcraft_model::Step::new("Load", fieldcraft_model::Procedure::Static { inertia_relief: false });
             let mut source = read(&deck("")).unwrap().model;
             let steel = source.material("Steel").unwrap().clone();
             source.replace_material("Steel", Material { plastic: Some(written.clone()), ..steel }).unwrap();

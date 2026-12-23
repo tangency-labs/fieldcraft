@@ -11,7 +11,7 @@ use fieldcraft_fem::element::PointStress;
 use fieldcraft_fem::frame::Axes;
 use fieldcraft_fem::pipe::PipeStress;
 use fieldcraft_fem::shell::ShellStress;
-use fieldcraft_solver::analysis::{BeamResult, ElementStress, PointResult, ShellResult, StaticResult, Stats};
+use fieldcraft_solver::analysis::{BeamResult, ElementStress, InertiaReliefResult, PointResult, ShellResult, StaticResult, Stats};
 use fieldcraft_solver::contact::ContactResult;
 use fieldcraft_solver::nonlinear::{CriticalKind, CriticalPoint, EndState, Frame, History, Increment, Iteration, PointFrame};
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,8 @@ struct Head {
     reaction: bool,
     reaction_moment: bool,
     nonlinear: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inertia_relief: Option<InertiaReliefResult>,
     #[serde(flatten)]
     history: HistoryHead,
     /// The contact status names, in the order a status's index refers to; written when a result has contacts.
@@ -148,6 +150,7 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
         reaction,
         reaction_moment,
         nonlinear,
+        inertia_relief: r.inertia_relief.as_deref().copied(),
         history,
         contact_status_names,
     };
@@ -209,6 +212,7 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<StaticResult
         nonlinear,
         contacts: contact_list,
         plastic_strain,
+        inertia_relief: head.inertia_relief.map(Box::new),
     })
 }
 
@@ -943,6 +947,11 @@ pub fn check(s: &StaticResult) -> Result<()> {
     check_count("the von Mises stress", s.von_mises.len(), n, true)?;
     check_count("the temperature", s.temperature.as_ref().map_or(0, Vec::len), n, true)?;
     check_count("the plastic strain", s.plastic_strain.len(), n, true)?;
+    if let Some(ir) = &s.inertia_relief
+        && ir.linear.iter().chain(&ir.angular).chain(&ir.center_of_mass).any(|v| !v.is_finite())
+    {
+        return Err(Error::Invalid("the inertia relief acceleration is not finite".into()));
+    }
     if let Some(h) = &s.nonlinear {
         for f in &h.frames {
             check_count("a frame's displacement", f.displacement.len(), n, false)?;

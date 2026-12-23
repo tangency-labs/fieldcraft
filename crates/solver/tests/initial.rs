@@ -21,7 +21,7 @@ const H: f64 = 0.02;
 
 fn beam(kind: ElementKind, formulation: Formulation) -> Grid {
     let mut g = grid([8, 2, 2], kind, |p| [L * p[0], B * p[1], H * p[2]]);
-    g.define(iso(E, NU), None, formulation, Procedure::Static {});
+    g.define(iso(E, NU), None, formulation, Procedure::Static { inertia_relief: false });
     g
 }
 

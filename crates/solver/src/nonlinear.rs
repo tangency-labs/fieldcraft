@@ -2444,6 +2444,7 @@ fn finish(
         nonlinear: Some(history),
         contacts,
         plastic_strain,
+        inertia_relief: None,
     })
 }
 
@@ -3702,7 +3703,7 @@ mod tests {
         // conditioning-scaled Cholesky rounding and matches uncached evaluation within summation
         // rounding.
         let mut thermal_model = build_hex8_cantilever(3, 2, 2, [3.0, 1.0, 1.0], 0, [0.0; 3], true, false, false, 0.5);
-        thermal_model.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+        thermal_model.add_step(Step::new("Static", Procedure::Static { inertia_relief: false }), None).unwrap();
         thermal_model.set_boundary_condition_active("Static", "Clamp", true).unwrap();
         thermal_model.set_load_active("Static", "Heat", true).unwrap();
         let r_nl = assert_thread_determinism(&thermal_model, "Step");

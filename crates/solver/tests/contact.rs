@@ -628,7 +628,8 @@ fn what_implicit_contact_refuses() {
     let mut b = stacked(0.0, InitialPenetration::Adjust);
     // Holding and loading what the contact step does, so its contact is all it is refused for.
     let held = b.model.step("Step").unwrap().clone();
-    let linear = Step { boundary_conditions: held.boundary_conditions, loads: held.loads, ..Step::new("Linear", Procedure::Static {}) };
+    let linear =
+        Step { boundary_conditions: held.boundary_conditions, loads: held.loads, ..Step::new("Linear", Procedure::Static { inertia_relief: false }) };
     b.model.add_step(linear, None).unwrap();
     let e = fieldcraft_solver::solve_static(&b.model, Some("Linear"), &Limits::default()).unwrap_err().to_string();
     assert!(
@@ -849,7 +850,7 @@ fn a_tie_passes_the_patch_test() {
         (ElementKind::Tet4, ElementKind::Hex8, false, "hex8 on tet4"),
         (ElementKind::Hex8, ElementKind::Hex8, true, "hex8 on distorted hex8"),
     ] {
-        let (b, g) = tied(lower, upper, distorted, Procedure::Static {});
+        let (b, g) = tied(lower, upper, distorted, Procedure::Static { inertia_relief: false });
         let r = fieldcraft_solver::solve_static(&b.model, Some("Step"), &Limits::default()).unwrap();
         // The interface nodes follow the field too.
         let tol = if distorted { 1e-6 } else { 1e-11 };
@@ -885,7 +886,7 @@ fn a_tie_passes_the_patch_test() {
 
 #[test]
 fn what_ties_refuse() {
-    let (mut b, _) = tied(ElementKind::Hex8, ElementKind::Hex8, false, Procedure::Static {});
+    let (mut b, _) = tied(ElementKind::Hex8, ElementKind::Hex8, false, Procedure::Static { inertia_relief: false });
     // (Touching surfaces are tied within any tolerance.)
     b.model.replace_tie("glue", Tie { position_tolerance: Some(1e-9), ..Tie::new("lower_top", "upper_bottom") }).unwrap();
     let r = fieldcraft_solver::solve_static(&b.model, Some("Step"), &Limits::default()).unwrap();

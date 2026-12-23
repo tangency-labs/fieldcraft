@@ -460,7 +460,7 @@ mod tests {
     fn the_check_warns_when_a_linear_static_step_has_contact() {
         let mut m = Model::default();
         m.add_contact("all", Contact::new(ContactSurfaces::General { surface: None })).unwrap();
-        m.add_step(crate::Step::new("Linear", crate::Procedure::Static {}), None).unwrap();
+        m.add_step(crate::Step::new("Linear", crate::Procedure::Static { inertia_relief: false }), None).unwrap();
         let warnings: Vec<_> = m.check().into_iter().filter(|d| d.severity == crate::Severity::Warning).collect();
         assert!(
             warnings.iter().any(|d| d.subject == "step `Linear`"

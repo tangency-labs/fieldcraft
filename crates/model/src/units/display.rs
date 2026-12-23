@@ -58,6 +58,7 @@ const TABLE: &[Row] = {
         (Q::Time, ["s", "s", "ms", "ms", "s"]),
         (Q::Frequency, ["Hz", "Hz", "kHz", "kHz", "Hz"]),
         (Q::AngularVelocity, ["rad/s", "rad/s", "rad/ms", "rad/ms", "rad/s"]),
+        (Q::AngularAcceleration, ["rad/s²", "rad/s²", "rad/ms²", "rad/ms²", "rad/s²"]),
         (Q::StrainRate, ["1/s", "1/s", "1/ms", "1/ms", "1/s"]),
         (Q::Eigenvalue, ["1/s²", "1/s²", "1/ms²", "1/ms²", "1/s²"]),
         (Q::Velocity, ["m/s", "mm/s", "mm/ms", "mm/ms", "in/s"]),

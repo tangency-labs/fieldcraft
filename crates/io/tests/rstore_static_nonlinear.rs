@@ -49,6 +49,7 @@ fn base() -> StaticResult {
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: Vec::new(),
+        inertia_relief: None,
     }
 }
 

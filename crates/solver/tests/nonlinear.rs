@@ -369,7 +369,7 @@ fn small_loads_and_small_kinematics_give_the_linear_solution() {
             g.load("press", Load::Pressure { set: "top".into(), magnitude: 0.1 * scale });
             g
         };
-        let linear = solve_static(&build(Procedure::Static {}, 1e-3).model, None, &Limits::default()).unwrap();
+        let linear = solve_static(&build(Procedure::Static { inertia_relief: false }, 1e-3).model, None, &Limits::default()).unwrap();
         let small = NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() };
         let r = solve(&build(Procedure::NonlinearStatic(small), 1e-3));
         let tip = linear.displacement.iter().fold(0.0f64, |m, u| m.max(u[2].abs()));
@@ -392,7 +392,12 @@ fn loads_follow_their_own_load_paths() {
     let build = |push: f64, press: f64, paths: bool| {
         let mut g = grid([6, 1, 2], ElementKind::Hex20, |q| [6.0 * q[0], q[1], q[2]]);
         let step = NonlinearStatic { nonlinear_geometry: false, initial_increment: 0.2, max_increment: 0.2, ..NonlinearStatic::default() };
-        g.define(iso(1000.0, 0.3), None, full(), if paths { Procedure::NonlinearStatic(step.clone()) } else { Procedure::Static {} });
+        g.define(
+            iso(1000.0, 0.3),
+            None,
+            full(),
+            if paths { Procedure::NonlinearStatic(step.clone()) } else { Procedure::Static { inertia_relief: false } },
+        );
         g.fixed("root", |q| near(q[0], 0.0));
         g.face_set("tip", |q| near(q[0], 1.0));
         g.load("push", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 0.0, -push], distribution: Distribution::Total });
@@ -507,7 +512,7 @@ fn nonlinear_steps_fail_cleanly() {
     assert!(err.contains("singular at node"), "{err}");
     // A linear static step is not a nonlinear one.
     let mut lin = grid([1, 1, 1], ElementKind::Hex8, |q| q);
-    lin.define(iso(100.0, 0.3), None, full(), Procedure::Static {});
+    lin.define(iso(100.0, 0.3), None, full(), Procedure::Static { inertia_relief: false });
     assert!(solve_nonlinear(&lin.model, None, &Limits::default()).is_err());
 }
 
@@ -854,7 +859,7 @@ fn a_nearly_linear_elastic_step_converges_past_its_first_increment() {
         s.loads.insert("pull".into());
         s
     };
-    m.add_step(step("Linear", Procedure::Static {}), None).unwrap();
+    m.add_step(step("Linear", Procedure::Static { inertia_relief: false }), None).unwrap();
     m.add_step(step("Step", nonlinear()), None).unwrap();
 
     let linear = solve_static(&m, Some("Linear"), &Limits::default()).unwrap();

@@ -100,7 +100,7 @@ fn with_manifest(bytes: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
 #[test]
 fn fatigue_data_is_written_as_format_eight() {
     let mut f = sample();
-    f.model.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    f.model.add_step(Step::new("Load", Procedure::Static { inertia_relief: false }), None).unwrap();
     let model_json = |bytes: &[u8]| -> Value { serde_json::from_slice(&parts(bytes)[1].1).unwrap() };
     let without = model_json(&bytes_of(&f));
     assert!(without.get("fatigue").is_none() && without["materials"]["Steel"].get("fatigue").is_none());
@@ -692,6 +692,7 @@ fn results_round_trip_and_hostile_results_are_refused() {
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: Vec::new(),
+        inertia_relief: None,
     };
     let static_step = fieldcraft_solver::StepResult::Static(static_result.clone());
     assert_encode_refused("Static", SolvedRef::Implicit(&static_step), "the displacement has 0 values for 1");
