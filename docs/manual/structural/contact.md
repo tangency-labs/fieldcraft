@@ -40,7 +40,14 @@ the model defines contacts is refused with ``"contact needs a nonlinear static s
 To keep small-strain elasticity and run in a single load increment, switch step `X` to
 `"nonlinear_static"` with `"nonlinear_geometry": false` and `"initial_increment": 1.0` via
 `model.step.edit`. Both the contact dialogs and `model.check` detect linear static steps alongside
-contact and offer a one-click button to perform this conversion.
+contact and offer a one-click button to perform this conversion, which one undo takes back.
+
+The offer is withheld where that step would be refused too: with shells, beams, trusses,
+axisymmetric shells or twist, a plastic material in plane stress, a rate-dependent Johnson–Cook
+material, hyperelastic materials (they need `"nonlinear_geometry": true`), centrifugal loads, or
+temperature loads together with heat conditions. The message then names what stands in the way and
+what can be solved instead. Initial fields do not act in a nonlinear static step: the button says
+so beforehand, and `model.check` afterwards.
 
 ## Parameters
 
