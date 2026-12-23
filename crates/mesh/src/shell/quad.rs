@@ -386,7 +386,7 @@ impl Work<'_> {
         }
         let submapped = grids.len() - four_sided;
         for r in &plans.rings {
-            if let Some(g) = self.ring_grid(r, &curve_of, &mut mids)? {
+            if let Ok(g) = self.ring_grid(r, &curve_of, &mut mids)? {
                 grids.push((r.face, g));
             }
         }
