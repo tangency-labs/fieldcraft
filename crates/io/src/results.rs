@@ -92,6 +92,17 @@ pub struct StoredRef<'a> {
 /// built on (by their content's hash; a fluid step's obstacles come from them), or `None` when
 /// there is no such step. A result whose step's hash is the same describes the model as it is.
 pub fn definition_hash(model: &Model, step: &str, geometry: &Geometry) -> Option<[u8; 32]> {
+    hash_step_inputs(model.step_inputs(step), geometry)
+}
+
+/// Like [`definition_hash`], with a fluid step's planned length (`end_time`, `steps`, and the
+/// `time_step` that may follow from them) cleared so checkpoints can verify everything else
+/// separately on `extend: true`.
+pub fn base_definition_hash(model: &Model, step: &str, geometry: &Geometry) -> Option<[u8; 32]> {
+    hash_step_inputs(model.step_inputs_without_length(step), geometry)
+}
+
+fn hash_step_inputs(inputs: Option<fieldcraft_model::steps::StepInputs<'_>>, geometry: &Geometry) -> Option<[u8; 32]> {
     /// Hashes what is written to it.
     struct HashWriter(Sha256);
     impl std::io::Write for HashWriter {
@@ -103,7 +114,7 @@ pub fn definition_hash(model: &Model, step: &str, geometry: &Geometry) -> Option
             Ok(())
         }
     }
-    let inputs = model.step_inputs(step)?;
+    let inputs = inputs?;
     let mut h = HashWriter(Sha256::new());
     serde_json::to_writer(&mut h, &inputs).ok()?;
     for source in geometry.design.iter().chain(&geometry.meshes) {

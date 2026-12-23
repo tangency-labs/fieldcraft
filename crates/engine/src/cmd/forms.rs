@@ -4279,6 +4279,8 @@ pub const SOLVE_FLUID: &[Field] = &[
         .hint("no limit"),
     text("stop_at", "Stop at").help("A time to stop at, with its zone: 2027-01-31T18:30:00Z, or +02:00 in place of Z.").hint("no limit"),
     path("stop_file", "Stop file", false).help("The run stops when a file is at this path (looked for once a second).").hint("none"),
+    flag("extend", "Extend resumed run")
+        .help("On resume, allow a longer end_time or steps and a raised max_steps. Everything else must be unchanged, the time step included: a refusal gives the restart file's, to set on the step."),
     flag("estimate", "Estimate only").help("Return the run's memory estimate without solving."),
 ];
 /// A fluid wall a probe reads: a box face, an obstacle face's name, or body/face.

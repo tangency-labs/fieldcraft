@@ -397,7 +397,7 @@ pub fn solve_fluid_until(
     crate::memory::Memory::of(&setup, choice)?.check(limits)?;
     let flow = Flow::new(&setup, obstacles)?;
     let mut backend = crate::backend::backend(choice, flow, &setup)?;
-    run_checkpointed(&setup, backend.as_mut(), limits, None, halt)
+    run_checkpointed(&setup, backend.as_mut(), limits, None, halt, crate::checkpoint::Room::default())
 }
 
 /// An explicit CPU checkpoint/resume run. The store checks model/settings identity and owns
@@ -431,19 +431,21 @@ pub fn solve_fluid_checkpointed_until(
     // A restart fills one rebuilt flow in place, never keeps a second snapshot or file buffer.
     // Include retained histories and monitor windows, which the ordinary frame estimate omits.
     let groups = flow.groups().len() as u64;
-    let histories = MAX_HISTORY
-        .saturating_add(1)
-        .saturating_mul(8 + groups.saturating_mul(if setup.thermal.is_some() { 32 } else { 24 }) + (setup.zones.len() as u64).saturating_mul(24));
+    let samples = MAX_HISTORY.saturating_add(1);
+    let sample_bytes = 8 + groups.saturating_mul(if setup.thermal.is_some() { 32 } else { 24 }) + (setup.zones.len() as u64).saturating_mul(24);
+    let histories = samples.saturating_mul(sample_bytes);
+    let quantities = setup.steady.as_ref().map_or(0, |s| 1 + u64::from(setup.thermal.is_some()) + s.rule.monitors.len() as u64);
+    let windows = setup.steady.as_ref().map_or(0, |s| setup.steps / s.window + 1);
+    let window_bytes = quantities.saturating_mul(80).saturating_add(64);
     let monitoring = setup.steady.as_ref().map_or(0, |s| {
-        let q = 1 + u64::from(setup.thermal.is_some()) + s.rule.monitors.len() as u64;
         // Retained low/high fields plus the live sample's fluid indices/current quantity
         // (32 bytes/cell); Fields is already in readback. Reports allow doubled Vec capacity.
         (setup.grid.len() as u64)
             .saturating_mul(if setup.thermal.is_some() { 96 } else { 80 })
-            .saturating_add((setup.steps / s.window + 1).saturating_mul(q.saturating_mul(80).saturating_add(64)).saturating_mul(2))
+            .saturating_add(windows.saturating_mul(window_bytes).saturating_mul(2))
             // Up to three components per quantity, four running-statistic arrays, and their
             // final mean/RMS report. Allow doubled Vec capacity as for the history above.
-            .saturating_add(if s.average_from.is_some() { q.saturating_mul(6 * 3 * 8 * 2) } else { 0 })
+            .saturating_add(if s.average_from.is_some() { quantities.saturating_mul(6 * 3 * 8 * 2) } else { 0 })
     });
     let needed = flow
         .checkpoint_heap_bytes()?
@@ -460,7 +462,18 @@ pub fn solve_fluid_checkpointed_until(
         )));
     }
     store.checked_memory(needed);
-    run_checkpointed(&setup, &mut flow, limits, Some(store), halt)
+    let room = crate::checkpoint::Room {
+        needed,
+        max_memory: limits.max_memory,
+        max_frame_bytes: limits.max_frame_bytes,
+        frames: memory.frames,
+        frame_bytes: memory.frame_bytes / memory.frames.max(1),
+        samples,
+        sample_bytes: sample_bytes.saturating_mul(2),
+        windows,
+        window_bytes: window_bytes.saturating_mul(2),
+    };
+    run_checkpointed(&setup, &mut flow, limits, Some(store), halt, room)
 }
 
 /// Advance `steps` (at least 1) to a step whose wall forces are sampled, and return the forces of the step before
@@ -536,7 +549,7 @@ fn frame(setup: &Setup, flow: &mut dyn Backend, step: u64, validity: &mut crate:
 /// (an unstable flow then ends the run with the frames saved so far instead of an error); a
 /// frame is added at the stop when the flow is still sound.
 pub fn run(setup: &Setup, flow: &mut dyn Backend, limits: &Limits) -> Result<FluidResult> {
-    run_checkpointed(setup, flow, limits, None, None)
+    run_checkpointed(setup, flow, limits, None, None, crate::checkpoint::Room::default())
 }
 
 fn run_checkpointed(
@@ -545,6 +558,7 @@ fn run_checkpointed(
     limits: &Limits,
     mut store: Option<&mut dyn crate::checkpoint::Store>,
     mut halt: Option<&mut Halt>,
+    mut room: crate::checkpoint::Room,
 ) -> Result<FluidResult> {
     if store.is_some() && setup.domain.has_baffles() {
         return Err(Error::Invalid("baffles do not support checkpoint/resume yet".into()));
@@ -602,7 +616,7 @@ fn run_checkpointed(
     };
     let mut next_frame = 1u64;
     // Frame j (1..=frames) at step round(j · total / frames).
-    let frame_step = |j: u64| (j * total + frames / 2) / frames;
+    let frame_step = |j: u64| crate::checkpoint::frame_step(total, frames, j);
     fieldcraft_model::progress::stage("Fluid steps", Some(total as f64), "");
     let mut monitor = Monitor::new(setup, flow)?;
     if let Some(m) = monitor.as_mut() {
@@ -622,13 +636,17 @@ fn run_checkpointed(
     if let Some(h) = halt.as_mut() {
         h.halted = None;
     }
+    let mut segments = vec![crate::checkpoint::Segment { from_step: 0, total_steps: total }];
     let mut k = 0u64;
     let mut last_event = 0;
     let mut finished = false;
     if let Some(s) = store.as_mut() {
-        s.load(&mut |reader| {
+        let extend = s.extend();
+        let mut extension = None;
+        let loaded = s.load(&mut |reader| {
             let a = &mut crate::checkpoint::Reader(reader);
-            crate::checkpoint::RunState {
+            extension = crate::checkpoint::RunState {
+                segments: &mut segments,
                 k: &mut k,
                 last_event: &mut last_event,
                 next_frame: &mut next_frame,
@@ -643,13 +661,20 @@ fn run_checkpointed(
                 surface: &mut surface,
                 validity: &mut validity.samples,
             }
-            .archive(a, setup)?;
+            .archive(a, setup, extend, &mut room)?;
             flow.checkpoint(a)?;
             if flow.steps_done() != k {
                 return Err(Error::Invalid("checkpoint population and history steps differ".into()));
             }
             Ok(k)
         })?;
+        if loaded {
+            s.checked_memory(room.needed);
+            if let Some(ext) = extension {
+                validity.retarget(total);
+                s.extended(ext);
+            }
+        }
     }
     while k < total && !finished {
         fieldcraft_model::progress::check()?;
@@ -759,6 +784,7 @@ fn run_checkpointed(
             s.save(k, &mut |writer| {
                 let a = &mut crate::checkpoint::Writer(writer);
                 crate::checkpoint::RunState {
+                    segments: &mut segments,
                     k: &mut k,
                     last_event: &mut last_event,
                     next_frame: &mut next_frame,
@@ -773,7 +799,7 @@ fn run_checkpointed(
                     surface: &mut surface,
                     validity: &mut validity.samples,
                 }
-                .archive(a, setup)?;
+                .archive(a, setup, false, &mut room)?;
                 flow.checkpoint(a)
             })?;
         }
