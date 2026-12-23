@@ -122,7 +122,7 @@ pub use pvt::{Pvt, PvtDomain, PvtState, TaitDomain};
 pub use relaxations::{Relaxation, RelaxationCell};
 pub use sections::{BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, Section, SectionKind};
 pub use seeds::{Bias, BiasToward, Divisions, Seed, SeedConstraint};
-pub use sets::Set;
+pub use sets::{Owner, Set};
 pub use sizes::{SizeControl, SizeRegion};
 pub use steps::{
     ArcConstraint, ArcLength, Averaging, BulkViscosity, Collision, DEFAULT_HRR_SIGMA, Damping, DisplacementLimit, ExplicitDynamic, FlowMonitor,
@@ -434,7 +434,9 @@ impl TryFrom<ModelData> for Model {
         for (node, t) in d.classification.nodes {
             m.tag_node(node, t)?;
         }
-        for (n, v) in d.sets {
+        // Unions after the sets they include.
+        let (unions, plain): (Vec<_>, Vec<_>) = d.sets.into_iter().partition(|(_, v)| !v.sets.is_empty());
+        for (n, v) in plain.into_iter().chain(unions) {
             m.add_set(&n, v)?;
         }
         for (n, v) in d.materials {

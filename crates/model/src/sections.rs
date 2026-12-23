@@ -623,7 +623,9 @@ impl Model {
     }
 
     pub fn remove_section(&mut self, name: &str) -> Result<()> {
-        remove_existing(&mut self.sections, "section", name).map(|_| ())
+        remove_existing(&mut self.sections, "section", name)?;
+        self.remove_owned_sets(&crate::Owner::Section(name.to_string()));
+        Ok(())
     }
 }
 

@@ -2104,8 +2104,9 @@ impl Model {
             .iter()
             .filter(|(n, _)| step.loads.contains(*n))
             .any(|(_, l)| matches!(l, crate::Load::HydrostaticPressure { gravity, up, .. } if gravity.is_none() || up.is_none()));
+        let used = self.step_sets(step);
         StepOwn {
-            sets: self.sets.iter().filter(|(n, _)| self.step_uses_set(step, n)).map(|(n, s)| (n.as_str(), s)).collect(),
+            sets: self.sets.iter().filter(|(n, _)| used.contains(n.as_str())).map(|(n, s)| (n.as_str(), s)).collect(),
             boundary_conditions: self
                 .boundary_conditions
                 .iter()

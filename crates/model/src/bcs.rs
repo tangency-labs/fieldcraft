@@ -831,6 +831,7 @@ impl Model {
         not_in_use("boundary condition", name, self.boundary_condition_users(name))?;
         remove_existing(&mut self.boundary_conditions, "boundary condition", name)?;
         self.boundary_condition_amplitudes.remove(name);
+        self.remove_owned_sets(&crate::Owner::BoundaryCondition(name.to_string()));
         Ok(())
     }
 }
