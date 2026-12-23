@@ -64,6 +64,8 @@ pub struct Field {
     /// or empty, it is the unit the command's numbers are typed in, written in by the unit
     /// conversion ([`crate::units`]) so a journal replays it as typed.
     pub unit_of: Option<Quantity>,
+    /// Requires at least one entry (on [`Kind::Rows`]).
+    pub non_empty: bool,
 }
 
 /// Numbers inside a JSON value: (JSON pointer pattern, dimension). A `*` segment matches any key
@@ -657,6 +659,7 @@ const fn field(key: &'static str, label: &'static str, kind: Kind) -> Field {
         picture: "",
         existing: false,
         unit_of: None,
+        non_empty: false,
     }
 }
 
@@ -668,6 +671,10 @@ impl Field {
     /// Required.
     pub const fn req(self) -> Field {
         Field { required: true, ..self }
+    }
+    /// Requires at least one entry (on [`Kind::Rows`]).
+    pub const fn non_empty(self) -> Field {
+        Field { non_empty: true, ..self }
     }
     /// Starts with this JSON value.
     pub const fn def(self, json: &'static str) -> Field {
@@ -1556,6 +1563,7 @@ fn value_problem(f: &'static Field, v: &Value, path: &str, out: &mut Vec<Problem
             _ => Some(ProblemKind::Invalid(format!("a list of {}", items.iter().map(|i| i.label.to_lowercase()).collect::<Vec<_>>().join(", ")))),
         },
         Kind::Rows { fields, max } => match v.as_array() {
+            Some(a) if f.non_empty && a.is_empty() => Some(ProblemKind::Required),
             Some(a) if a.len() <= max => {
                 for (i, row) in a.iter().enumerate() {
                     let row_path = format!("{path}/{i}");
@@ -1670,7 +1678,13 @@ fn field_schema(f: &Field, depth: usize) -> Value {
             Kind::Unit => json!({"const": o.key}),
             _ => json!({"type": "object", "properties": {o.key: field_schema(o, depth + 1)}, "required": [o.key], "additionalProperties": false}),
         }).collect::<Vec<_>>()}),
-        Kind::Rows { fields, max } if depth <= MAX_DEPTH => json!({"type": "array", "items": object_schema(fields, depth + 1), "maxItems": max}),
+        Kind::Rows { fields, max } if depth <= MAX_DEPTH => {
+            let mut schema = json!({"type": "array", "items": object_schema(fields, depth + 1), "maxItems": max});
+            if f.non_empty {
+                schema["minItems"] = json!(1);
+            }
+            schema
+        }
         Kind::List { item, min, max } if depth <= MAX_DEPTH => {
             let mut s = json!({"type": "array", "items": field_schema(item, depth + 1), "maxItems": max});
             if min > 0 {
@@ -2126,5 +2140,22 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "documented but not in the form:\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn required_rows_require_at_least_one_entry_only_when_non_empty() {
+        const NON_EMPTY: &[Field] = &[rows("faces", "Faces", &[text("body", "Body").req()]).req().non_empty()];
+        const ALLOW_EMPTY: &[Field] = &[rows("items", "Items", &[text("body", "Body").req()]).req()];
+        const OPTIONAL: &[Field] = &[rows("faces", "Faces", &[text("body", "Body").req()])];
+        assert!(matches!(problems(NON_EMPTY, &json!({})).as_slice(), [p] if p.path == "faces" && p.kind == ProblemKind::Required));
+        assert!(matches!(problems(NON_EMPTY, &json!({"faces": []})).as_slice(), [p] if p.path == "faces" && p.kind == ProblemKind::Required));
+        assert!(problems(NON_EMPTY, &json!({"faces": [{"body": "Wake"}]})).is_empty());
+        assert!(problems(ALLOW_EMPTY, &json!({"items": []})).is_empty());
+        assert!(problems(OPTIONAL, &json!({"faces": []})).is_empty());
+
+        let non_empty_schema = json_schema(NON_EMPTY);
+        assert_eq!(non_empty_schema["properties"]["faces"]["minItems"], 1);
+        let allow_empty_schema = json_schema(ALLOW_EMPTY);
+        assert!(allow_empty_schema["properties"]["items"].get("minItems").is_none());
     }
 }
