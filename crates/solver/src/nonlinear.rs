@@ -1628,6 +1628,9 @@ fn temperatures(
 ) -> Result<Option<Vec<Option<f64>>>> {
     let conducts = step.boundary_conditions.iter().any(|b| model.boundary_conditions().get(b).is_some_and(BoundaryCondition::is_thermal))
         || step.loads.iter().any(|l| model.load(l).is_some_and(Load::is_thermal));
+    if step.loads.iter().any(|l| matches!(model.load(l), Some(Load::Temperature { thickness_difference: Some(d), .. }) if *d != 0.0)) {
+        return Err(Error::NotSupported("a through-thickness temperature difference acts on shells in linear static steps only".into()));
+    }
     let loads = temperature_loads(model, resolved, mesh, step)?;
     match (conducts, loads) {
         (true, Some(_)) => Err(Error::Invalid(format!(

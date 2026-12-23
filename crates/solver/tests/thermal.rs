@@ -537,3 +537,478 @@ fn steady_heat_refuses_amplitudes() {
     let e = solve_heat(&g.model, None, &Limits::default()).unwrap_err().to_string();
     assert!(e.contains("boundary condition `end` follows amplitude `a`") && e.contains("no time"), "{e}");
 }
+
+#[test]
+fn beams_expand_freely_and_carry_axial_force_when_clamped() {
+    let (e, nu, alpha, dt, len) = (2.0e11, 0.3, 1.2e-5, 50.0, 3.0);
+    let profile = BeamProfile::Rectangle { width: 0.04, height: 0.06 };
+    let area = profile.properties(nu).area;
+    let force_want = e * area * alpha * dt;
+    // 3D two-node beams (Timoshenko & Euler–Bernoulli) and three-node Timoshenko beams.
+    for (kind, theory) in
+        [(ElementKind::Beam2, BeamTheory::Timoshenko), (ElementKind::Beam2, BeamTheory::EulerBernoulli), (ElementKind::Beam3, BeamTheory::Timoshenko)]
+    {
+        for held in [false, true] {
+            let mut m = Model::default();
+            if kind == ElementKind::Beam3 {
+                m.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+                m.set_node(2, [len, 0.0, 0.0]).unwrap();
+                m.set_node(3, [0.5 * len, 0.0, 0.0]).unwrap();
+                m.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+                m.add_set("beam", Set { elements: vec![1], nodes: vec![1, 2, 3], ..Set::default() }).unwrap();
+            } else {
+                m.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+                m.set_node(3, [0.5 * len, 0.0, 0.0]).unwrap();
+                m.set_node(2, [len, 0.0, 0.0]).unwrap();
+                m.set_element(1, ElementKind::Beam2, vec![1, 3]).unwrap();
+                m.set_element(2, ElementKind::Beam2, vec![3, 2]).unwrap();
+                m.add_set("beam", Set { elements: vec![1, 2], nodes: vec![1, 2, 3], ..Set::default() }).unwrap();
+            }
+            m.add_set("a", Set { nodes: vec![1], ..Set::default() }).unwrap();
+            m.add_set("b", Set { nodes: vec![2], ..Set::default() }).unwrap();
+            let thermal = Thermal { expansion: Some(Directional::Isotropic(alpha)), reference_temperature: 20.0, ..Thermal::default() };
+            m.add_material("Mat", Material { elastic: Some(iso(e, nu)), thermal: Some(thermal), ..Material::default() }).unwrap();
+            m.add_section(
+                "beam",
+                Section {
+                    set: "beam".into(),
+                    material: "Mat".into(),
+                    kind: SectionKind::Beam { profile, orientation: [0.0, 1.0, 0.0] },
+                    formulation: Formulation { beam_theory: theory, ..Formulation::default() },
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+            let mut step = Step::new("Step", Procedure::Static {});
+            m.add_boundary_condition("a", BoundaryCondition::Fixed { target: Target::Set("a".into()) }).unwrap();
+            step.boundary_conditions.insert("a".into());
+            if held {
+                m.add_boundary_condition("b", BoundaryCondition::Fixed { target: Target::Set("b".into()) }).unwrap();
+                step.boundary_conditions.insert("b".into());
+            }
+            m.add_load("warm", Load::Temperature { target: Target::Set("beam".into()), value: 20.0 + dt, thickness_difference: None }).unwrap();
+            step.loads.insert("warm".into());
+            m.add_step(step, None).unwrap();
+            let r = solve_static(&m, None, &Limits::default()).unwrap();
+            assert!(!r.warnings.iter().any(|w| w.contains("no thermal strain")), "{:?}", r.warnings);
+            if held {
+                for b in &r.beams {
+                    for end in b.forces.ends {
+                        assert!((end[0] + force_want).abs() < 1e-8 * force_want, "{kind:?} {theory:?}: {end:?}");
+                    }
+                }
+                let rx_a = r.reaction[r.nodes.binary_search(&1).unwrap()][0];
+                let rx_b = r.reaction[r.nodes.binary_search(&2).unwrap()][0];
+                assert!((rx_a - force_want).abs() < 1e-8 * force_want && (rx_b + force_want).abs() < 1e-8 * force_want, "{rx_a} {rx_b}");
+            } else {
+                let u_end = r.displacement[r.nodes.binary_search(&2).unwrap()][0];
+                assert!((u_end - alpha * dt * len).abs() < 1e-12, "{kind:?} {theory:?}: {u_end}");
+                for b in &r.beams {
+                    assert!(b.forces.ends.iter().flatten().all(|v| v.abs() < 1e-8 * force_want), "{kind:?} {theory:?}: {:?}", b.forces);
+                }
+                assert!(r.reaction.iter().flatten().all(|v| v.abs() < 1e-8 * force_want));
+            }
+        }
+    }
+
+    // Curved 3-node beam: free expansion of a quarter circle expands radially and axially with zero forces.
+    let radius = 2.0;
+    let mut curved = Model::default();
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    curved.set_node(1, [radius, 0.0, 0.0]).unwrap();
+    curved.set_node(2, [0.0, radius, 0.0]).unwrap();
+    curved.set_node(3, [radius * s, radius * s, 0.0]).unwrap();
+    curved.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+    curved.add_set("beam", Set { elements: vec![1], nodes: vec![1, 2, 3], ..Set::default() }).unwrap();
+    curved.add_set("pin", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    let th = Thermal { expansion: Some(Directional::Isotropic(alpha)), reference_temperature: 0.0, ..Thermal::default() };
+    curved.add_material("Mat", Material { elastic: Some(iso(e, nu)), thermal: Some(th), ..Material::default() }).unwrap();
+    curved
+        .add_section(
+            "beam",
+            Section {
+                set: "beam".into(),
+                material: "Mat".into(),
+                kind: SectionKind::Beam { profile, orientation: [0.0, 0.0, 1.0] },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+    curved.add_boundary_condition("pin", BoundaryCondition::Fixed { target: Target::Set("pin".into()) }).unwrap();
+    curved.add_load("warm", Load::Temperature { target: Target::Set("beam".into()), value: dt, thickness_difference: None }).unwrap();
+    let mut step = Step::new("Step", Procedure::Static {});
+    step.boundary_conditions.insert("pin".into());
+    step.loads.insert("warm".into());
+    curved.add_step(step, None).unwrap();
+    let r = solve_static(&curved, None, &Limits::default()).unwrap();
+    let u2 = r.displacement[r.nodes.binary_search(&2).unwrap()];
+    assert!((u2[0] + alpha * dt * radius).abs() < 1e-11 && (u2[1] - alpha * dt * radius).abs() < 1e-11, "{u2:?}");
+    assert!(r.beams[0].forces.ends.iter().flatten().all(|v| v.abs() < 1e-6 * force_want), "{:?}", r.beams[0].forces);
+
+    // 2D plane-frame beam alongside a plane-stress plate: free and clamped axial response.
+    for held in [false, true] {
+        let mut p2 = Model::default();
+        p2.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        p2.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+        p2.set_node(3, [1.0, 1.0, 0.0]).unwrap();
+        p2.set_node(4, [0.0, 1.0, 0.0]).unwrap();
+        p2.set_node(5, [len, 0.0, 0.0]).unwrap();
+        p2.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+        p2.set_element(2, ElementKind::Beam2, vec![1, 5]).unwrap();
+        p2.add_set("plate", Set { elements: vec![1], ..Set::default() }).unwrap();
+        p2.add_set("beam", Set { elements: vec![2], nodes: vec![1, 5], ..Set::default() }).unwrap();
+        p2.add_set("all", Set { nodes: vec![1, 2, 3, 4, 5], ..Set::default() }).unwrap();
+        p2.add_set("left", Set { nodes: vec![1, 4], ..Set::default() }).unwrap();
+        p2.add_set("bot", Set { nodes: vec![1, 2], ..Set::default() }).unwrap();
+        p2.add_set("end", Set { nodes: vec![5], ..Set::default() }).unwrap();
+        let th = Thermal { expansion: Some(Directional::Isotropic(alpha)), reference_temperature: 0.0, ..Thermal::default() };
+        p2.add_material("Mat", Material { elastic: Some(iso(e, nu)), thermal: Some(th), ..Material::default() }).unwrap();
+        p2.add_section(
+            "plate",
+            Section {
+                set: "plate".into(),
+                material: "Mat".into(),
+                kind: SectionKind::PlaneStress { thickness: 0.1 },
+                formulation: full(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        p2.add_section(
+            "beam",
+            Section {
+                set: "beam".into(),
+                material: "Mat".into(),
+                kind: SectionKind::Beam { profile, orientation: [0.0, 0.0, 1.0] },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        p2.add_boundary_condition("x0", BoundaryCondition::Symmetry { target: Target::Set("left".into()), plane: Symmetry::X }).unwrap();
+        p2.add_boundary_condition("y0", BoundaryCondition::Symmetry { target: Target::Set("bot".into()), plane: Symmetry::Y }).unwrap();
+        let mut step = Step::new("Step", Procedure::Static {});
+        step.boundary_conditions.insert("x0".into());
+        step.boundary_conditions.insert("y0".into());
+        if held {
+            p2.add_boundary_condition("fix_end", BoundaryCondition::Fixed { target: Target::Set("end".into()) }).unwrap();
+            step.boundary_conditions.insert("fix_end".into());
+        }
+        p2.add_load("warm", Load::Temperature { target: Target::Set("all".into()), value: dt, thickness_difference: None }).unwrap();
+        step.loads.insert("warm".into());
+        p2.add_step(step, None).unwrap();
+        let r = solve_static(&p2, None, &Limits::default()).unwrap();
+        if held {
+            for end in r.beams[0].forces.ends {
+                assert!((end[0] + force_want).abs() < 1e-8 * force_want, "{end:?}");
+            }
+        } else {
+            let u5 = r.displacement[r.nodes.binary_search(&5).unwrap()][0];
+            assert!((u5 - alpha * dt * len).abs() < 1e-12, "{u5}");
+            assert!(r.beams[0].forces.ends.iter().flatten().all(|v| v.abs() < 1e-8 * force_want));
+        }
+    }
+}
+
+#[test]
+fn trusses_in_2d_expand_and_carry_axial_force() {
+    let (e, nu, alpha, dt, area, len) = (2.0e11, 0.3, 1.2e-5, 50.0, 1e-4, 2.0);
+    let force_want = e * area * alpha * dt;
+    for held in [false, true] {
+        let mut m = Model::default();
+        m.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        m.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+        m.set_node(3, [1.0, 1.0, 0.0]).unwrap();
+        m.set_node(4, [0.0, 1.0, 0.0]).unwrap();
+        m.set_node(5, [len, 0.0, 0.0]).unwrap();
+        m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+        m.set_element(2, ElementKind::Rod2, vec![1, 5]).unwrap();
+        m.add_set("plate", Set { elements: vec![1], ..Set::default() }).unwrap();
+        m.add_set("rod", Set { elements: vec![2], nodes: vec![1, 5], ..Set::default() }).unwrap();
+        m.add_set("all", Set { nodes: vec![1, 2, 3, 4, 5], ..Set::default() }).unwrap();
+        m.add_set("left", Set { nodes: vec![1, 4], ..Set::default() }).unwrap();
+        m.add_set("bot", Set { nodes: vec![1, 2], ..Set::default() }).unwrap();
+        m.add_set("end", Set { nodes: vec![5], ..Set::default() }).unwrap();
+        let th = Thermal { expansion: Some(Directional::Isotropic(alpha)), reference_temperature: 0.0, ..Thermal::default() };
+        m.add_material("Mat", Material { elastic: Some(iso(e, nu)), thermal: Some(th), ..Material::default() }).unwrap();
+        m.add_section(
+            "plate",
+            Section {
+                set: "plate".into(),
+                material: "Mat".into(),
+                kind: SectionKind::PlaneStress { thickness: 0.1 },
+                formulation: full(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        m.add_section(
+            "rod",
+            Section { set: "rod".into(), material: "Mat".into(), kind: SectionKind::Rod { area }, formulation: full(), reference_point: None },
+        )
+        .unwrap();
+        m.add_boundary_condition("x0", BoundaryCondition::Symmetry { target: Target::Set("left".into()), plane: Symmetry::X }).unwrap();
+        m.add_boundary_condition("y0", BoundaryCondition::Symmetry { target: Target::Set("bot".into()), plane: Symmetry::Y }).unwrap();
+        let mut step = Step::new("Step", Procedure::Static {});
+        step.boundary_conditions.insert("x0".into());
+        step.boundary_conditions.insert("y0".into());
+        if held {
+            m.add_boundary_condition("fix_end", BoundaryCondition::Fixed { target: Target::Set("end".into()) }).unwrap();
+            step.boundary_conditions.insert("fix_end".into());
+        } else {
+            m.add_boundary_condition("guide_end", BoundaryCondition::Symmetry { target: Target::Set("end".into()), plane: Symmetry::Y }).unwrap();
+            step.boundary_conditions.insert("guide_end".into());
+        }
+        m.add_load("warm", Load::Temperature { target: Target::Set("all".into()), value: dt, thickness_difference: None }).unwrap();
+        step.loads.insert("warm".into());
+        m.add_step(step, None).unwrap();
+        let r = solve_static(&m, None, &Limits::default()).unwrap();
+        if held {
+            let rx = r.reaction[r.nodes.binary_search(&5).unwrap()][0];
+            assert!((rx + force_want).abs() < 1e-8 * force_want, "{rx} vs -{force_want}");
+            let s_rod = r.elements.iter().find(|el| el.label == 2).unwrap().points[0].stress[0];
+            assert!((s_rod + e * alpha * dt).abs() < 1e-8 * e * alpha * dt);
+        } else {
+            let u5 = r.displacement[r.nodes.binary_search(&5).unwrap()][0];
+            assert!((u5 - alpha * dt * len).abs() < 1e-12, "{u5}");
+            let s_rod = r.elements.iter().find(|el| el.label == 2).unwrap().points[0].stress[0];
+            assert!(s_rod.abs() < 1e-8 * e * alpha * dt);
+        }
+    }
+}
+
+#[test]
+fn shells_expand_freely_and_bend_to_exact_thermal_curvature() {
+    let (e, nu, alpha, t, lx, ly) = (2.0e11, 0.3, 1.2e-5, 0.05, 4.0, 2.0);
+    let (dt_mid, dt_diff) = (60.0, 40.0);
+    let kappa = alpha * dt_diff / t;
+    let build_plate = |kind: ElementKind, offset: f64, poisson: f64| {
+        let mut m = Model::default();
+        let (nx, ny) = (4usize, 2usize);
+        let label = |i: usize, j: usize| (1 + i + (nx + 1) * j) as u32;
+        for j in 0..=ny {
+            for i in 0..=nx {
+                m.set_node(label(i, j), [lx * i as f64 / nx as f64, ly * j as f64 / ny as f64, 0.0]).unwrap();
+            }
+        }
+        let mut elems = Vec::new();
+        let mut el_id = 0u32;
+        for j in 0..ny {
+            for i in 0..nx {
+                let (a, b, c, d) = (label(i, j), label(i + 1, j), label(i + 1, j + 1), label(i, j + 1));
+                if kind == ElementKind::Quad4 {
+                    el_id += 1;
+                    m.set_element(el_id, ElementKind::Quad4, vec![a, b, c, d]).unwrap();
+                    elems.push(el_id);
+                } else {
+                    el_id += 1;
+                    m.set_element(el_id, ElementKind::Tri3, vec![a, b, c]).unwrap();
+                    elems.push(el_id);
+                    el_id += 1;
+                    m.set_element(el_id, ElementKind::Tri3, vec![a, c, d]).unwrap();
+                    elems.push(el_id);
+                }
+            }
+        }
+        let all_nodes: Vec<u32> = (1..=((nx + 1) * (ny + 1)) as u32).collect();
+        m.add_set("all", Set { elements: elems, nodes: all_nodes, ..Set::default() }).unwrap();
+        let th = Thermal { expansion: Some(Directional::Isotropic(alpha)), reference_temperature: 20.0, ..Thermal::default() };
+        m.add_material("Mat", Material { elastic: Some(iso(e, poisson)), thermal: Some(th), ..Material::default() }).unwrap();
+        m.add_section(
+            "shell",
+            Section {
+                set: "all".into(),
+                material: "Mat".into(),
+                kind: SectionKind::Shell { thickness: t, offset, points: 5 },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        m
+    };
+
+    for offset in [0.0, 0.25] {
+        for kind in [ElementKind::Quad4, ElementKind::Tri3] {
+            // 1. Free plate under uniform ΔT + through-thickness ΔT_diff (3-2-1 kinematic support on translations only).
+            let mut free = build_plate(kind, offset, nu);
+            free.add_set("origin", Set { nodes: vec![1], ..Set::default() }).unwrap();
+            free.add_set("x_end", Set { nodes: vec![5], ..Set::default() }).unwrap();
+            free.add_set("y_end", Set { nodes: vec![11], ..Set::default() }).unwrap();
+            free.add_boundary_condition(
+                "pin",
+                BoundaryCondition::Displacement { target: Target::Set("origin".into()), values: [Some(0.0), Some(0.0), Some(0.0), None, None, None] },
+            )
+            .unwrap();
+            free.add_boundary_condition(
+                "guide_x",
+                BoundaryCondition::Displacement { target: Target::Set("x_end".into()), values: [None, Some(0.0), Some(0.0), None, None, None] },
+            )
+            .unwrap();
+            free.add_boundary_condition(
+                "guide_y",
+                BoundaryCondition::Displacement { target: Target::Set("y_end".into()), values: [None, None, Some(0.0), None, None, None] },
+            )
+            .unwrap();
+            free.add_load("temp", Load::Temperature { target: Target::Set("all".into()), value: 20.0 + dt_mid, thickness_difference: Some(dt_diff) })
+                .unwrap();
+            let mut step = Step::new("Step", Procedure::Static {});
+            for bc in ["pin", "guide_x", "guide_y"] {
+                step.boundary_conditions.insert(bc.into());
+            }
+            step.loads.insert("temp".into());
+            free.add_step(step, None).unwrap();
+            let r = solve_static(&free, None, &Limits::default()).unwrap();
+            assert!(!r.warnings.iter().any(|w| w.contains("no thermal strain")), "{:?}", r.warnings);
+            let e_off = -offset * t;
+            let eps0 = alpha * dt_mid - e_off * kappa;
+            // Rigid tilts removing w(0, ly) = 0 and w(lx, 0) = 0.
+            let (tilt_rx, tilt_ry) = (0.5 * kappa * ly, -0.5 * kappa * lx);
+            for (i, &lbl) in r.nodes.iter().enumerate() {
+                let p = free.node(lbl).unwrap().xyz;
+                let (x, y) = (p[0], p[1]);
+                let want_u = eps0 * x;
+                let want_v = eps0 * y;
+                let want_w = -0.5 * kappa * (x * x + y * y - lx * x - ly * y);
+                let want_rx = -kappa * y + tilt_rx;
+                let want_ry = kappa * x + tilt_ry;
+                assert!((r.displacement[i][0] - want_u).abs() < 1e-11, "{kind:?} off={offset} u: {:?}", r.displacement[i]);
+                assert!((r.displacement[i][1] - want_v).abs() < 1e-11, "{kind:?} off={offset} v: {:?}", r.displacement[i]);
+                assert!((r.displacement[i][2] - want_w).abs() < 1e-11, "{kind:?} off={offset} w: {:?} vs {want_w}", r.displacement[i]);
+                assert!((r.rotation[i][0] - want_rx).abs() < 1e-11, "{kind:?} off={offset} rx: {:?}", r.rotation[i]);
+                assert!((r.rotation[i][1] - want_ry).abs() < 1e-11, "{kind:?} off={offset} ry: {:?}", r.rotation[i]);
+            }
+            for s in &r.shells {
+                assert!(s.stress.forces.iter().flatten().all(|v| v.abs() < 1e-7 * e * t * alpha * dt_mid), "{kind:?}: {:?}", s.stress.forces);
+            }
+            assert!(r.stress.iter().flatten().all(|v| v.abs() < 1e-7 * e * alpha * dt_mid));
+
+            // 2. Clamped outer patch (leaving interior node 8 free): uniform patch equilibrium gives u ≈ 0 and exact N, M everywhere.
+            let mut held = build_plate(kind, offset, nu);
+            held.add_set("clamp_ring", Set { nodes: (1..=15).filter(|&n| n != 8).collect(), ..Set::default() }).unwrap();
+            held.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("clamp_ring".into()) }).unwrap();
+            held.add_load("temp", Load::Temperature { target: Target::Set("all".into()), value: 20.0 + dt_mid, thickness_difference: Some(dt_diff) })
+                .unwrap();
+            let mut step = Step::new("Step", Procedure::Static {});
+            step.boundary_conditions.insert("fix".into());
+            step.loads.insert("temp".into());
+            held.add_step(step, None).unwrap();
+            let rh = solve_static(&held, None, &Limits::default()).unwrap();
+            let want_n = -e * t * alpha * dt_mid / (1.0 - nu);
+            let want_m = want_n * e_off - e * t * t * alpha * dt_diff / (12.0 * (1.0 - nu));
+            for s in &rh.shells {
+                for f in &s.stress.forces {
+                    assert!((f[0] - want_n).abs() < 1e-8 * want_n.abs() && (f[1] - want_n).abs() < 1e-8 * want_n.abs());
+                    assert!((f[3] - want_m).abs() < 1e-8 * want_m.abs() && (f[4] - want_m).abs() < 1e-8 * want_m.abs());
+                }
+            }
+        }
+    }
+
+    // Cantilever plate strip (clamped at x = 0, cylindrical bending along Y, ν = 0) under pure thickness_difference: tip deflection w(L) = -κ L² / 2.
+    let mut cant = build_plate(ElementKind::Quad4, 0.0, 0.0);
+    cant.add_set("root", Set { nodes: vec![1, 6, 11], ..Set::default() }).unwrap();
+    cant.add_set("strip", Set { nodes: vec![2, 3, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15], ..Set::default() }).unwrap();
+    cant.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    cant.add_boundary_condition(
+        "cylindrical",
+        BoundaryCondition::Displacement { target: Target::Set("strip".into()), values: [None, Some(0.0), None, Some(0.0), None, None] },
+    )
+    .unwrap();
+    cant.add_load("grad", Load::Temperature { target: Target::Set("all".into()), value: 20.0, thickness_difference: Some(dt_diff) }).unwrap();
+    let mut step = Step::new("Step", Procedure::Static {});
+    step.boundary_conditions.insert("clamp".into());
+    step.boundary_conditions.insert("cylindrical".into());
+    step.loads.insert("grad".into());
+    cant.add_step(step, None).unwrap();
+    let rc = solve_static(&cant, None, &Limits::default()).unwrap();
+    let want_tip = -0.5 * kappa * lx * lx;
+    for tip_node in [5u32, 10, 15] {
+        let idx = rc.nodes.binary_search(&tip_node).unwrap();
+        assert!((rc.displacement[idx][2] - want_tip).abs() < 1e-11, "tip node {tip_node}: {:?} vs {want_tip}", rc.displacement[idx]);
+        assert!((rc.rotation[idx][1] - kappa * lx).abs() < 1e-11);
+    }
+
+    // Axisymmetric shell: free circular plate under thickness_difference curls to exact spherical curvature u_y = ½ κ r².
+    let (r_max, n_seg) = (1.5, 4usize);
+    let mut axi = Model::default();
+    for i in 0..=n_seg {
+        axi.set_node(i as u32 + 1, [r_max * i as f64 / n_seg as f64, 0.0, 0.0]).unwrap();
+    }
+    for i in 1..=n_seg as u32 {
+        axi.set_element(i, ElementKind::Beam2, vec![i, i + 1]).unwrap();
+    }
+    axi.add_set("all", Set { elements: (1..=n_seg as u32).collect(), nodes: (1..=n_seg as u32 + 1).collect(), ..Set::default() }).unwrap();
+    axi.add_set("pole", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    let th = Thermal { expansion: Some(Directional::Isotropic(alpha)), reference_temperature: 0.0, ..Thermal::default() };
+    axi.add_material("Mat", Material { elastic: Some(iso(e, nu)), thermal: Some(th), ..Material::default() }).unwrap();
+    axi.add_section(
+        "wall",
+        Section {
+            set: "all".into(),
+            material: "Mat".into(),
+            kind: SectionKind::AxisymmetricShell { thickness: t },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    axi.add_boundary_condition("pole", BoundaryCondition::Fixed { target: Target::Set("pole".into()) }).unwrap();
+    axi.add_load("grad", Load::Temperature { target: Target::Set("all".into()), value: 0.0, thickness_difference: Some(dt_diff) }).unwrap();
+    let mut step = Step::new("Step", Procedure::Static {});
+    step.boundary_conditions.insert("pole".into());
+    step.loads.insert("grad".into());
+    axi.add_step(step, None).unwrap();
+    let ra = solve_static(&axi, None, &Limits::default()).unwrap();
+    for (i, &lbl) in ra.nodes.iter().enumerate() {
+        let r_pos = axi.node(lbl).unwrap().xyz[0];
+        let want_y = 0.5 * kappa * r_pos * r_pos;
+        assert!((ra.displacement[i][1] - want_y).abs() < 1e-11, "node {lbl}: {:?} vs {want_y}", ra.displacement[i]);
+        assert!((ra.rotation[i][2] - kappa * r_pos).abs() < 1e-11);
+    }
+    for s in &ra.shells {
+        assert!(s.stress.forces.iter().flatten().all(|v| v.abs() < 1e-7 * e * t * t * kappa), "{:?}", s.stress.forces);
+    }
+}
+
+#[test]
+fn through_thickness_temperature_difference_refuses_non_shells() {
+    // Solid element: refused cleanly.
+    let mut g = heated_bar(ElementKind::Hex8, full(), Directional::Isotropic(1.2e-5), 50.0, 0.3);
+    g.fixed("x0", |p| near(p[0], 0.0));
+    g.model
+        .replace_load("heat", Load::Temperature { target: Target::Set("everything".into()), value: 70.0, thickness_difference: Some(15.0) })
+        .unwrap();
+    let err = solve_static(&g.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(err.contains("through-thickness temperature difference acts on shells only"), "{err}");
+
+    // Beam element: refused cleanly.
+    let mut m = Model::default();
+    m.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    m.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+    m.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+    m.add_set("all", Set { elements: vec![1], nodes: vec![1, 2], ..Set::default() }).unwrap();
+    m.add_set("a", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    let th = Thermal { expansion: Some(Directional::Isotropic(1.2e-5)), reference_temperature: 20.0, ..Thermal::default() };
+    m.add_material("Mat", Material { elastic: Some(iso(2e11, 0.3)), thermal: Some(th), ..Material::default() }).unwrap();
+    m.add_section(
+        "beam",
+        Section {
+            set: "all".into(),
+            material: "Mat".into(),
+            kind: SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.1, height: 0.1 }, orientation: [0.0, 1.0, 0.0] },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    m.add_boundary_condition("a", BoundaryCondition::Fixed { target: Target::Set("a".into()) }).unwrap();
+    m.add_load("warm", Load::Temperature { target: Target::Set("all".into()), value: 50.0, thickness_difference: Some(10.0) }).unwrap();
+    let mut step = Step::new("Step", Procedure::Static {});
+    step.boundary_conditions.insert("a".into());
+    step.loads.insert("warm".into());
+    m.add_step(step, None).unwrap();
+    let err = solve_static(&m, None, &Limits::default()).unwrap_err().to_string();
+    assert!(err.contains("through-thickness temperature difference acts on shells only"), "{err}");
+}

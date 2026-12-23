@@ -21,7 +21,7 @@ use fieldcraft_fem::finite::{Kinematics, Temperature};
 use fieldcraft_fem::pipe::PipePressure;
 use fieldcraft_fem::plane::{GENERALIZED_KINDS, Plane, Theory};
 use fieldcraft_fem::plasticity::J2;
-use fieldcraft_fem::shell::{Shell, ShellSection};
+use fieldcraft_fem::shell::{Shell, ShellSection, ShellThermal};
 use fieldcraft_fem::truss::{Truss, young_modulus};
 use fieldcraft_fem::twist::Twisted;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, Elasticity, ElementDofs, PointStress, elasticity, face, plane};
@@ -414,6 +414,9 @@ pub struct Structural {
     pub xyz: Vec<[f64; 3]>,
     pub density: Option<f64>,
     pub section: Section,
+    /// The expansion coefficients along X, Y, Z and the reference temperature, when the
+    /// material expands.
+    pub expansion: Option<([f64; 3], f64)>,
 }
 
 /// The kernel of a shell or beam element.
@@ -437,6 +440,24 @@ impl Structural {
             Section::AxiShell(s) => AxiShell::new(&self.xyz, s).map(StructuralKernel::AxiShell),
         };
         k.map_err(|e| Error::element(self.label, e))
+    }
+
+    /// The beam's thermal strain in a temperature field, as for [`Elem::thermal_strain`].
+    pub fn thermal_strain(&self, field: &[Option<f64>], initial: &[Option<f64>]) -> Option<ThermalStrain> {
+        thermal_strain(self.expansion, &self.nodes, field, initial)
+    }
+
+    /// The shell's thermal strain and through-thickness temperature difference, as for
+    /// [`Elem::thermal_strain`]; `None` when the material does not expand or nothing changes.
+    pub fn shell_thermal(&self, field: &[Option<f64>], difference: Option<&[Option<f64>]>, initial: &[Option<f64>]) -> Option<ShellThermal> {
+        let (alpha, reference) = self.expansion?;
+        let start = |n: usize| initial.get(n).copied().flatten().unwrap_or(reference);
+        let delta: Vec<f64> = self.nodes.iter().map(|n| field.get(*n).copied().flatten().map_or(0.0, |t| t - start(*n))).collect();
+        let diff: Vec<f64> = match difference {
+            Some(d) => self.nodes.iter().map(|n| d.get(*n).copied().flatten().unwrap_or(0.0)).collect(),
+            None => vec![0.0; self.nodes.len()],
+        };
+        (delta.iter().any(|d| *d != 0.0) || diff.iter().any(|d| *d != 0.0)).then_some(ShellThermal { alpha, delta, difference: diff })
     }
 }
 
@@ -735,6 +756,7 @@ impl Mesh {
                 _ => None,
             };
             if let Some(body) = shared {
+                let expansion = material.thermal.and_then(|t| t.expansion.map(|a| (a.axes(), t.reference_temperature)));
                 for &label in &set.elements {
                     let el = model.element(label).ok_or_else(|| Error::Invalid(format!("element {label} is missing")))?;
                     let body = match body {
@@ -749,7 +771,7 @@ impl Mesh {
                         }
                         other => other,
                     };
-                    structural.push((label, el.kind, el.nodes.clone(), material.density, body));
+                    structural.push((label, el.kind, el.nodes.clone(), material.density, body, expansion));
                 }
                 continue;
             }
@@ -896,10 +918,10 @@ impl Mesh {
             let exyz: Vec<[f64; 3]> = idx.iter().filter_map(|i| mesh.xyz.get(*i).copied()).collect();
             mesh.trusses.push(Bar { label, kind, nodes: idx, xyz: exyz, young, area, density, expansion });
         }
-        for (label, kind, nodes, density, section) in structural {
+        for (label, kind, nodes, density, section, expansion) in structural {
             let idx: Vec<usize> = nodes.iter().filter_map(|n| mesh.node(*n)).collect();
             let exyz: Vec<[f64; 3]> = idx.iter().filter_map(|i| mesh.xyz.get(*i).copied()).collect();
-            mesh.structural.push(Structural { label, kind, nodes: idx, xyz: exyz, density, section });
+            mesh.structural.push(Structural { label, kind, nodes: idx, xyz: exyz, density, section, expansion });
         }
         mesh.discrete = crate::discrete::Discrete::new(&mesh, resolved)?;
         let mut generalized = BTreeSet::new();
@@ -1340,6 +1362,53 @@ pub fn temperature_loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: 
     Ok(Some(field))
 }
 
+/// The mid-surface temperature field and through-thickness temperature difference field of a
+/// step's temperature loads, per mesh node.
+pub fn temperature_fields(
+    model: &Model,
+    resolved: &Resolved,
+    mesh: &Mesh,
+    step: &Step,
+) -> Result<(Option<Vec<Option<f64>>>, Option<Vec<Option<f64>>>)> {
+    let field = temperature_loads(model, resolved, mesh, step)?;
+    let mut diff: Option<Vec<Option<f64>>> = None;
+    for name in &step.loads {
+        let Some(Load::Temperature { target, thickness_difference: Some(d), .. }) = model.load(name) else { continue };
+        let diff = diff.get_or_insert_with(|| vec![None; mesh.labels.len()]);
+        for &label in resolved.target_nodes(target) {
+            let Some(n) = mesh.node(label) else { continue };
+            hold(diff.get_mut(n), *d, |old| {
+                format!("node {label} is given thickness temperature differences {old} and {d} (temperature load `{name}` and another)")
+            })?;
+        }
+    }
+    Ok((field, diff))
+}
+
+/// Refuse a nonzero through-thickness temperature difference at any node that belongs to no shell
+/// or axisymmetric shell element.
+pub fn check_shell_only_differences(mesh: &Mesh, diff: &[Option<f64>]) -> Result<()> {
+    let mut is_shell = vec![false; mesh.labels.len()];
+    for s in &mesh.structural {
+        if matches!(s.section, Section::Shell(_) | Section::AxiShell(_)) {
+            for &n in &s.nodes {
+                if let Some(slot) = is_shell.get_mut(n) {
+                    *slot = true;
+                }
+            }
+        }
+    }
+    for (n, d) in diff.iter().enumerate() {
+        if d.is_some_and(|v| v != 0.0) && !is_shell.get(n).copied().unwrap_or(false) {
+            let label = mesh.labels.get(n).copied().unwrap_or(0);
+            return Err(Error::NotSupported(format!(
+                "a through-thickness temperature difference acts on shells only (node {label} belongs to no shell element)"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Set a node's value, refusing a different one already there (`conflict` names both).
 pub(crate) fn hold(slot: Option<&mut Option<f64>>, value: f64, conflict: impl FnOnce(f64) -> String) -> Result<()> {
     let slot = slot.ok_or_else(|| Error::Internal("node index".into()))?;
@@ -1355,6 +1424,21 @@ pub(crate) fn hold(slot: Option<&mut Option<f64>>, value: f64, conflict: impl Fn
 /// Add the equivalent nodal forces of the thermal strains of a temperature field, measured from
 /// the initial temperatures.
 pub fn add_thermal_loads(f: &mut [f64], mesh: &Mesh, field: &[Option<f64>], initial: &[Option<f64>]) -> Result<()> {
+    add_thermal_loads_with(f, mesh, field, None, initial)
+}
+
+/// As [`add_thermal_loads`], with an optional per-node through-thickness temperature difference
+/// for shell elements.
+pub fn add_thermal_loads_with(
+    f: &mut [f64],
+    mesh: &Mesh,
+    field: &[Option<f64>],
+    difference: Option<&[Option<f64>]>,
+    initial: &[Option<f64>],
+) -> Result<()> {
+    if let Some(diff) = difference {
+        check_shell_only_differences(mesh, diff)?;
+    }
     add_element_thermal_loads(f, mesh, field, initial, |_| true)?;
     for t in &mesh.trusses {
         let Some(th) = t.thermal_strain(field, initial) else { continue };
@@ -1362,6 +1446,27 @@ pub fn add_thermal_loads(f: &mut [f64], mesh: &Mesh, field: &[Option<f64>], init
         for (node, v) in t.nodes.iter().zip(forces) {
             add(f, &translations(mesh, *node)?, v);
         }
+    }
+    for s in &mesh.structural {
+        let forces = match s.kernel()? {
+            StructuralKernel::Shell(shell) => {
+                let Some(th) = s.shell_thermal(field, difference, initial) else { continue };
+                shell.thermal_load(&th).map_err(|err| Error::element(s.label, err))?
+            }
+            StructuralKernel::AxiShell(shell) => {
+                let Some(th) = s.shell_thermal(field, difference, initial) else { continue };
+                shell.thermal_load(&th).map_err(|err| Error::element(s.label, err))?
+            }
+            StructuralKernel::Beam(beam) => {
+                let Some(th) = s.thermal_strain(field, initial) else { continue };
+                beam.thermal_load(&th).map_err(|err| Error::element(s.label, err))?
+            }
+            StructuralKernel::Beam3(beam) => {
+                let Some(th) = s.thermal_strain(field, initial) else { continue };
+                beam.thermal_load(&th).map_err(|err| Error::element(s.label, err))?
+            }
+        };
+        add_structural(f, mesh, s, &forces)?;
     }
     Ok(())
 }
