@@ -868,69 +868,78 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     ready("model.step.activate", "Activate", Steps, "Steps", "Choose which loads and boundary conditions act in a step"),
     ready("model.activity", "Step Table", Steps, "Steps", "The step by load and boundary condition table").short("Table"),
+    // Each procedure is a row of the Steps drop-down, its form preset to it; the Step form chooses
+    // among them too, so they are not buttons of their own (#1586).
     variant(
         "model.step.nonlinear",
         "Nonlinear",
         Steps,
-        "Procedures",
+        "Steps",
         "A nonlinear static step: large deformation, increments and load paths",
         "model.step.create",
         r#"{"procedure": {"type": "nonlinear_static"}}"#,
-    ),
+    )
+    .row_only(),
     variant(
         "model.step.explicit",
         "Explicit",
         Steps,
-        "Procedures",
+        "Steps",
         "An explicit dynamic step: impact and fast transients by central differences",
         "model.step.create",
         r#"{"procedure": {"type": "explicit_dynamic"}}"#,
-    ),
+    )
+    .row_only(),
     variant(
         "model.step.heat",
         "Heat Transfer",
         Steps,
-        "Procedures",
+        "Steps",
         "A steady or transient heat transfer step",
         "model.step.create",
         r#"{"procedure": {"type": "heat_transfer"}}"#,
-    ).short("Heat"),
+    ).short("Heat")
+    .row_only(),
     variant(
         "model.step.implicit_dynamic",
         "Implicit Dynamic",
         Steps,
-        "Procedures",
+        "Steps",
         "A linear implicit dynamic step: the transient response to step loads by Newmark's average acceleration or HHT-α, with Rayleigh and dashpot damping",
         "model.step.create",
         r#"{"procedure": {"type": "implicit_dynamic"}}"#,
-    ),
+    )
+    .row_only(),
     variant(
         "model.step.harmonic",
         "Harmonic",
         Steps,
-        "Procedures",
+        "Steps",
         "A steady-state harmonic step: the response to loads varying as F cos(ωt + φ) over a frequency sweep, with Rayleigh, structural and dashpot damping",
         "model.step.create",
         r#"{"procedure": {"type": "harmonic"}}"#,
-    ),
+    )
+    .row_only(),
     variant(
         "model.step.cavity",
         "Cavity",
         Steps,
-        "Procedures",
+        "Steps",
         "The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity",
         "model.step.create",
         r#"{"procedure": {"type": "cavity"}}"#,
-    ),
+    )
+    .row_only(),
     variant(
         "model.step.magnetostatic",
         "Magnetostatic",
         Steps,
-        "Procedures",
+        "Steps",
         "Linear 2D magnetostatics: nodal A_z, coil current, magnetization, B and Maxwell-stress force",
         "model.step.create",
         r#"{"procedure": {"type": "magnetostatic"}}"#,
-    ),
+    )
+    .row_only(),
     soon("model.study.parameter", "Parameter Study", Steps, "Studies", "M22", "Run a model over a range of parameters"),
     soon("model.study.optimise", "Optimise", Steps, "Studies", "M22", "Optimise parameters against a goal"),
     ready_more(
@@ -1189,6 +1198,24 @@ pub fn stage_tab(command: &str) -> Option<Tab> {
     entry_of(command).map(|c| c.tab).filter(|t| *t != Tab::Tools)
 }
 
+/// The icon of a step of procedure `kind` (its `type`, `"explicit_dynamic"`): the entry that
+/// presets the Step form to it, else the Step entry's (a static, frequency or buckling step).
+pub fn procedure_icon(kind: &str) -> &'static str {
+    // The step variants by their procedure's type, read from the presets once: the browser asks
+    // for every step row on every frame.
+    static BY_TYPE: std::sync::OnceLock<std::collections::BTreeMap<String, &'static str>> = std::sync::OnceLock::new();
+    let by_type = BY_TYPE.get_or_init(|| {
+        let mut map = std::collections::BTreeMap::new();
+        for c in CATALOGUE.iter().filter(|c| matches!(c.status, Status::Variant { command: "model.step.create", .. })) {
+            if let Some(t) = c.preset().pointer("/procedure/type").and_then(serde_json::Value::as_str) {
+                map.entry(t.to_string()).or_insert(c.id);
+            }
+        }
+        map
+    });
+    by_type.get(kind).copied().unwrap_or("model.step.create")
+}
+
 /// The entries of a tab (one run of the catalogue).
 pub fn tab_entries(tab: Tab) -> &'static [Capability] {
     let start = CATALOGUE.iter().position(|c| c.tab == tab).unwrap_or(CATALOGUE.len());
@@ -1415,6 +1442,15 @@ mod tests {
         assert_eq!(tag("model.step.heat"), Some(serde_json::json!("heat_transfer")));
         assert_eq!(tag("model.step.harmonic"), Some(serde_json::json!("harmonic")));
         assert_eq!(tag("model.step.magnetostatic"), Some(serde_json::json!("magnetostatic")));
+        // A step's icon follows its procedure (#1586).
+        assert_eq!(procedure_icon("explicit_dynamic"), "model.step.explicit");
+        assert_eq!(procedure_icon("implicit_dynamic"), "model.step.implicit_dynamic");
+        assert_eq!(procedure_icon("static"), "model.step.create");
+        assert_eq!(procedure_icon("no_such"), "model.step.create");
+        // The procedures are rows of the Steps drop-down, not buttons.
+        let steps: Vec<&Capability> = tab_entries(Tab::Steps).iter().filter(|c| c.panel == "Steps").collect();
+        assert!(steps.iter().filter(|c| matches!(c.status, Status::Variant { command: "model.step.create", .. })).all(|c| c.row_only));
+        assert!(!tab_entries(Tab::Steps).iter().any(|c| c.panel == "Procedures"));
         // Every preset is an object that parses (it is JSON text in the table).
         for c in CATALOGUE {
             if let Status::Variant { preset, .. } = c.status {

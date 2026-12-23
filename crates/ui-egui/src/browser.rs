@@ -990,6 +990,8 @@ fn item_icon(m: &Model, kind: Def, name: &str) -> (&'static str, bool) {
             Some(l) if l.is_thermal() || l.is_temperature() => (HEAT, false),
             _ => (kind.icon(), false),
         },
+        // A step carries its procedure's icon, as its form's header does (#1586).
+        Def::Step => (m.step(name).map_or(kind.icon(), |s| fieldcraft_engine::catalogue::procedure_icon(s.procedure.name())), false),
         _ => (kind.icon(), false),
     }
 }
@@ -2157,6 +2159,15 @@ pub(crate) mod tests {
     }
 
     /// Ties are listed under Interactions, read back and edited like the others (#366).
+    /// A step's row carries its procedure's icon: the impact sample's explicit step the Explicit
+    /// entry's (#1586).
+    #[test]
+    fn a_steps_icon_follows_its_procedure() {
+        let app = every_kind();
+        assert_eq!(item_icon(&app.session.model, Def::Step, "Impact"), ("model.step.explicit", false));
+        assert_eq!(item_icon(&app.session.model, Def::Step, "gone"), ("model.step.create", false));
+    }
+
     #[test]
     fn ties_are_interactions() {
         let mut app = ModelApp::new(Session::default());
