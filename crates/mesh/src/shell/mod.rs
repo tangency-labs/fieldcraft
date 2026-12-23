@@ -14,13 +14,17 @@
 //! 4. moves every vertex towards the average of its neighbours in its tangent plane,
 //!
 //! and puts every new or moved vertex back on the geometry. The target length is the size, or
-//! less near a curved face: at most its radius of curvature times the tet mesher's curvature
-//! angle per element ([`crate::tet::DEFAULT_CURVATURE_ANGLE`]; the geometric size map of Frey and
-//! George, *Mesh Generation*, 2nd ed., Wiley–ISTE 2008), so a small hole or a narrow cylinder keeps
-//! enough elements round it that none spans across it, growing away from it by at most
-//! [`ShellOptions::growth`] per unit length; split and collapse read it per edge, as in the
-//! adaptive remeshing of Dunyach, Vanderhaeghe, Barthe and Botsch (*Adaptive remeshing for
-//! real-time mesh deformation*, Eurographics 2013 short papers).
+//! less on a curved face: along each principal direction at most that direction's radius of
+//! curvature times the tet mesher's curvature angle per element
+//! ([`crate::tet::DEFAULT_CURVATURE_ANGLE`]; the geometric metric of Frey and George, *Mesh
+//! Generation*, 2nd ed., Wiley–ISTE 2008, ch. 10), so a small hole or a narrow cylinder keeps
+//! enough elements round it that none spans across it, while a fillet or a torus knuckle is fine
+//! only across, keeping the spacing of the faces beside it along its length (an element at most
+//! [`MAX_STRETCH`] times longer one way than the other). What grades into the faces round it
+//! grows away by at most [`ShellOptions::growth`] per unit length; split and collapse read the
+//! length per edge, along its direction ([`directed_length`]), as in the adaptive remeshing of
+//! Dunyach, Vanderhaeghe, Barthe and Botsch (*Adaptive remeshing for real-time mesh
+//! deformation*, Eurographics 2013 short papers).
 //! Last, edges inside faces are flipped
 //! to the Delaunay criterion (the two angles facing an edge add up to at most 180°; Lawson,
 //! *Software for C¹ surface interpolation*, Mathematical Software III, Academic Press 1977), which
@@ -108,7 +112,7 @@ use segments::Segments;
 use crate::predicates::Sign;
 use crate::size::SizeField;
 use crate::surface::weld::weld;
-use crate::tet::geometry::{AnalyticSurface, GradedSize, Tessellation};
+use crate::tet::geometry::{AnalyticSurface, GradedSize, Principal, Tessellation};
 use crate::vec3::{add, cross, dist, dot, mid, norm, scale, sub};
 use crate::{Error, Result};
 
@@ -199,6 +203,11 @@ pub struct ShellOptions {
     /// would fold ([`corners`]); nothing without one. Either order. Not with held curves. Off by
     /// default: it moves the nodes of every first-order mesh with curved edges.
     pub project_corners: bool,
+    /// Whether curvature sizes the elements along each principal direction of an exact surface
+    /// by that direction's own radius (the default: a fillet is fine across, not along;
+    /// [`directed_length`]), or by the smallest radius in every direction (a surface a volume
+    /// mesher fills, whose tetrahedra want faces without a long side).
+    pub anisotropic: bool,
 }
 
 /// A curve [`shell_mesh`] keeps as given ([`ShellOptions::held`]).
@@ -267,6 +276,7 @@ impl Default for ShellOptions {
             order: 1,
             project_midside: false,
             project_corners: false,
+            anisotropic: true,
         }
     }
 }
@@ -564,6 +574,12 @@ struct Work<'a> {
     size: f64,
     /// The target length ([`length_field`]).
     lengths: GradedSize,
+    /// The curvature metric's length per unit radius of curvature and its floor
+    /// ([`curvature_scale`], [`directed_length`]), and whether edges read it
+    /// ([`ShellOptions::anisotropic`]).
+    per_radius: f64,
+    min_length: f64,
+    anisotropic: bool,
     /// The held edges ([`ShellOptions::held`]) by vertices (low, high), with their midpoints.
     held: std::collections::BTreeMap<(u32, u32), Option<P>>,
     /// The held curves, each edge's curve, and every node of them (never moved or removed).
@@ -577,18 +593,79 @@ struct Work<'a> {
     report: ShellReport,
 }
 
+/// The most the curvature metric stretches an element: along a curved face's flatter principal
+/// direction its length is at most this many times its length along the more curved one. The
+/// remesh keeps an edge between [`COLLAPSE_BELOW`] and [`SPLIT_ABOVE`] of its target length, so
+/// an element made to this ratio may come out up to `SPLIT_ABOVE / COLLAPSE_BELOW` times more
+/// stretched: this ratio (6) keeps it within [`crate::quality::MARK_ASPECT_RATIO`], the aspect
+/// ratio the quality check marks, so a nearly flat direction (a narrow fillet's length) makes no
+/// needles.
+const MAX_STRETCH: f64 = crate::quality::MARK_ASPECT_RATIO * COLLAPSE_BELOW / SPLIT_ABOVE;
+
+/// The geometric metric of a curved face at `p`: its principal frame and the target length along
+/// each principal direction, `per_radius` times that direction's radius of curvature (at least
+/// `floor`), the longer at most [`MAX_STRETCH`] times the shorter (Frey and George 2008, ch. 10:
+/// the geometric metric from the principal curvatures). Returns (frame, hoop length, meridian
+/// length); `None` where the face has no principal frame (a plane, or on an axis).
+fn principal_lengths(s: &AnalyticSurface, p: P, per_radius: f64, floor: f64) -> Option<(Principal, f64, f64)> {
+    let k = s.principal_at(p)?;
+    let (hoop, meridian) = ((per_radius * k.hoop_radius).max(floor), (per_radius * k.meridian_radius).max(floor));
+    let fine = hoop.min(meridian);
+    Some((k, hoop.min(MAX_STRETCH * fine), meridian.min(MAX_STRETCH * fine)))
+}
+
+/// The target length of an edge from `a` to `b` on the curved face `s`, from its geometric metric
+/// ([`principal_lengths`]): `M = Σ eᵢ eᵢᵀ / hᵢ²` over the principal directions `eᵢ` and lengths
+/// `hᵢ`, in which an edge along the unit tangent `t` is one unit long at `1 / √(tᵀ M t)` (Frey
+/// and George 2008, ch. 10). Along the hoop that is the hoop's length, across it the meridian's,
+/// so a fillet is fine across and keeps the spacing of the faces beside it along its length.
+/// Infinite on a plane; on an axis, where the face has no frame, the smallest radius's length in
+/// every direction.
+fn directed_length(s: &AnalyticSurface, a: P, b: P, per_radius: f64, floor: f64) -> f64 {
+    let m = mid(a, b);
+    let Some((k, hoop, meridian)) = principal_lengths(s, m, per_radius, floor) else {
+        return match s {
+            AnalyticSurface::Plane { .. } => f64::INFINITY,
+            _ => (per_radius * s.radius_at(m)).max(floor),
+        };
+    };
+    // The edge's direction in the tangent plane.
+    let d = sub(b, a);
+    let t = sub(d, scale(k.normal, dot(d, k.normal)));
+    let l = norm(t);
+    if !(l > 0.0) {
+        return hoop.min(meridian);
+    }
+    let along = dot(t, k.hoop) / l;
+    let across = (1.0 - along * along).max(0.0);
+    let q = along * along / (hoop * hoop) + across / (meridian * meridian);
+    if q > 0.0 { 1.0 / q.sqrt() } else { f64::INFINITY }
+}
+
 /// The remesh's target length: `remesh` (the size, twice it for quadrilaterals), less near
-/// curved faces, graded. Each input vertex on a face of radius of curvature `ρ` there asks for
-/// `θ ρ` per element ([`crate::tet::DEFAULT_CURVATURE_ANGLE`], at least
-/// [`crate::tet::DEFAULT_MIN_SIZE`] of the size), and the length grows away from it by at most
-/// `growth` per unit length ([`GradedSize`], as the tet mesher's field), so a fillet's fine strip
-/// relaxes into the faces beside it over a few rows. `ρ` is the exact surface's where the face
-/// has one, else the turn of the normal between an edge's two triangles over the distance between
-/// their centroids (as [`crate::tet::geometry::curvature_radii`]). Lengths are the elements':
-/// quadrilaterals halve the remesh's edges, so its samples and growth are scaled by
-/// `remesh / size`. `held`: remesh lengths sampled along the held curves, so a region's inside is
-/// the graded extension of its boundary's spacing (Persson 2006). `surface`: its points,
-/// triangles and each triangle's face.
+/// curved faces, graded. An exact surface's curvature is anisotropic: each principal direction
+/// asks for `θ ρ` per element along it, ρ its own radius of curvature
+/// ([`crate::tet::DEFAULT_CURVATURE_ANGLE`], at least [`crate::tet::DEFAULT_MIN_SIZE`] of the
+/// size), so a torus's knuckle is fine across (its minor radius) and as coarse round the axis as
+/// its hoop radius allows. That direction-dependent part is the remesh's own, per edge
+/// ([`directed_length`]); this isotropic field carries what grades into the faces round it:
+/// - each input vertex of an exact face asks for its longer principal length (a sphere's one
+///   length, a torus's hoop's, a cylinder's or cone's generator's: [`MAX_STRETCH`] times its
+///   hoop's), which the face's elements reach in every direction;
+/// - each input edge along a curve asks for the length along it on every exact face it bounds
+///   (a small hole's rim the hole's `θ ρ`, a fillet's straight edge nothing),
+///
+/// and the length grows away from them by at most `growth` per unit length ([`GradedSize`], as
+/// the tet mesher's field), so a hole's fine rim relaxes into the plate round it over a few rows
+/// while a fillet's edges keep the spacing of the faces beside it. A face without an exact
+/// surface asks for `θ ρ` in every direction, ρ the turn of the normal between an edge's two
+/// triangles over the distance between their centroids (as
+/// [`crate::tet::geometry::curvature_radii`]). Lengths are the elements': quadrilaterals halve
+/// the remesh's edges, so its samples and growth are scaled by `remesh / size`. `held`: remesh
+/// lengths sampled along the held curves, so a region's inside is the graded extension of its
+/// boundary's spacing (Persson 2006). `surface`: its points, triangles and each triangle's face.
+/// Not `anisotropic` ([`ShellOptions::anisotropic`]): each input vertex of an exact face asks
+/// for its smallest radius's length, in every direction, and the curves ask for nothing more.
 fn length_field(
     remesh: f64,
     size: f64,
@@ -596,23 +673,28 @@ fn length_field(
     surface: (&[P], &[[u32; 3]], &[u32]),
     analytic: &[Option<AnalyticSurface>],
     held: &[(P, f64)],
+    anisotropic: bool,
 ) -> GradedSize {
     let (points, tris, face) = surface;
     let scale_up = remesh / size;
-    let per_radius = crate::tet::DEFAULT_CURVATURE_ANGLE * scale_up;
-    let floor = crate::tet::DEFAULT_MIN_SIZE * remesh;
+    let (per_radius, floor) = curvature_scale(remesh, size);
     let pt = |v: u32| points.get(v as usize).copied().unwrap_or([0.0; 3]);
+    let exact = |f: u32| analytic.get(f as usize).and_then(Option::as_ref);
     let mut samples: Vec<(P, f64)> = Vec::new();
-    let mut ask = |p: P, r: f64| {
-        let h = (per_radius * r).max(floor);
+    let mut ask = |p: P, h: f64| {
         if h < remesh {
             samples.push((p, h));
         }
     };
     for (t, f) in tris.iter().zip(face) {
-        if let Some(Some(s)) = analytic.get(*f as usize) {
+        if let Some(s) = exact(*f) {
             for &v in t {
-                ask(pt(v), s.radius_at(pt(v)));
+                let p = pt(v);
+                let h = match principal_lengths(s, p, per_radius, floor).filter(|_| anisotropic) {
+                    Some((_, hoop, meridian)) => hoop.max(meridian),
+                    None => (per_radius * s.radius_at(p)).max(floor),
+                };
+                ask(p, h);
             }
         }
     }
@@ -624,9 +706,34 @@ fn length_field(
     let centroid = |t: &[u32; 3]| scale(add(add(pt(t[0]), pt(t[1])), pt(t[2])), 1.0 / 3.0);
     let edges = edge_list(tris);
     for (a, b, r) in edge_groups(&edges) {
-        let Some(&[(_, _, i), (_, _, j)]) = edges.get(r) else { continue };
-        let (Some(&f), Some(&g)) = (face.get(i as usize), face.get(j as usize)) else { continue };
-        if f != g || analytic.get(f as usize).is_some_and(Option::is_some) {
+        let Some(group) = edges.get(r) else { continue };
+        let faces: Vec<u32> = group.iter().filter_map(|e| face.get(e.2 as usize).copied()).collect();
+        let inside = match faces.as_slice() {
+            [f, g] => f == g,
+            _ => false,
+        };
+        if !inside {
+            if !anisotropic {
+                continue;
+            }
+            // A curve edge: the length along it on each exact face it bounds.
+            let mut seen: Vec<u32> = Vec::with_capacity(faces.len());
+            for f in faces {
+                if seen.contains(&f) {
+                    continue;
+                }
+                seen.push(f);
+                if let Some(s) = exact(f) {
+                    let h = directed_length(s, pt(a), pt(b), per_radius, floor);
+                    ask(pt(a), h);
+                    ask(pt(b), h);
+                }
+            }
+            continue;
+        }
+        let &[(_, _, i), (_, _, j)] = group else { continue };
+        let Some(&f) = face.get(i as usize) else { continue };
+        if exact(f).is_some() {
             continue;
         }
         let (Some(t), Some(u)) = (tris.get(i as usize), tris.get(j as usize)) else { continue };
@@ -635,8 +742,8 @@ fn length_field(
         let turn = norm(sub(n, m));
         let d = dist(centroid(t), centroid(u));
         if turn > crate::tet::geometry::MIN_TURN && d > 0.0 {
-            ask(pt(a), d / turn);
-            ask(pt(b), d / turn);
+            ask(pt(a), (per_radius * d / turn).max(floor));
+            ask(pt(b), (per_radius * d / turn).max(floor));
         }
     }
     let (lo, hi) = points
@@ -644,6 +751,13 @@ fn length_field(
         .fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| ([0, 1, 2].map(|k| lo[k].min(p[k])), [0, 1, 2].map(|k| hi[k].max(p[k]))));
     samples.extend_from_slice(held);
     GradedSize::new(remesh, &samples, &[], lo, hi, growth * scale_up)
+}
+
+/// The remesh's curvature lengths for `remesh` and the element `size`: `θ` per unit radius of
+/// curvature ([`crate::tet::DEFAULT_CURVATURE_ANGLE`], scaled by `remesh / size` as the remesh's
+/// lengths are) and the floor ([`crate::tet::DEFAULT_MIN_SIZE`] of the remesh length).
+fn curvature_scale(remesh: f64, size: f64) -> (f64, f64) {
+    (crate::tet::DEFAULT_CURVATURE_ANGLE * remesh / size, crate::tet::DEFAULT_MIN_SIZE * remesh)
 }
 
 /// Mesh the faces of `input` with triangles of about `options.size`.
@@ -774,7 +888,8 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         })
         .flatten()
         .collect();
-    let lengths = length_field(remesh, size, options.growth, (&points, &tris, &tface), input.analytic, &held_lengths);
+    let lengths = length_field(remesh, size, options.growth, (&points, &tris, &tface), input.analytic, &held_lengths, options.anisotropic);
+    let (per_radius, min_length) = curvature_scale(remesh, size);
     let mut w = Work {
         points,
         place: Vec::new(),
@@ -787,6 +902,9 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         target: &target,
         size: remesh,
         lengths,
+        per_radius,
+        min_length,
+        anisotropic: options.anisotropic,
         held,
         held_chains,
         held_chain,
@@ -926,9 +1044,64 @@ impl Work<'_> {
         self.points.get(v as usize).copied().unwrap_or([0.0; 3])
     }
 
-    /// The target length of edge `a`–`b`: the field's at its midpoint.
+    /// The target length of edge `a`–`b` along a curve chain: [`Work::edge_length_in`] given no
+    /// triangle.
     fn edge_length(&self, a: u32, b: u32) -> f64 {
-        self.lengths.size(mid(self.pt(a), self.pt(b))).min(self.size)
+        self.edge_length_in(a, b, [0u32; 0])
+    }
+
+    /// The target length of edge `a`–`b`: the field's at its midpoint, and no more than the
+    /// curvature metric's along it on the exact face it lies on ([`directed_length`]), so the
+    /// remesh is fine across a fillet and keeps its neighbours' spacing along it. `tris`: the
+    /// edge's triangles. With both ends on curves or corners, the edge takes the least metric of
+    /// its triangles' faces (a curve edge both of its faces', a chord across a cap between two
+    /// seam nodes only the cap's), or, given no triangle, of its curve's faces when it runs
+    /// between two corners a curve joins (another face may touch both), else of the faces both
+    /// ends lie on.
+    fn edge_length_in(&self, a: u32, b: u32, tris: impl IntoIterator<Item = u32>) -> f64 {
+        let (pa, pb) = (self.pt(a), self.pt(b));
+        let field = self.lengths.size(mid(pa, pb)).min(self.size);
+        if !self.anisotropic {
+            return field;
+        }
+        let metric = |f: u32| self.target.analytic(f).map_or(f64::INFINITY, |s| directed_length(s, pa, pb, self.per_radius, self.min_length));
+        let along = match (self.place_of(a), self.place_of(b)) {
+            (Place::Face(f), _) | (_, Place::Face(f)) => metric(f),
+            _ => {
+                let mut faces: Vec<u32> = tris.into_iter().filter_map(|t| self.face.get(t as usize).copied()).collect();
+                if faces.is_empty() {
+                    let joined = match (self.place_of(a), self.place_of(b)) {
+                        (Place::Corner, Place::Corner) => self.edge_curve(a, b).and_then(|c| self.curves.get(c as usize)),
+                        _ => None,
+                    };
+                    faces = match joined {
+                        Some(curve) => curve.faces.clone(),
+                        None => {
+                            let (fa, fb) = (self.faces_at(a), self.faces_at(b));
+                            fa.into_iter().filter(|f| fb.contains(f)).collect()
+                        }
+                    };
+                }
+                faces.sort_unstable();
+                faces.dedup();
+                faces.into_iter().map(metric).fold(f64::INFINITY, f64::min)
+            }
+        };
+        field.min(along)
+    }
+
+    /// The faces vertex `v` lies on: its face, its curve's faces, or a corner's, those of the
+    /// curves that end at it; sorted, without repeats.
+    fn faces_at(&self, v: u32) -> Vec<u32> {
+        let curves: Vec<u32> = match self.place_of(v) {
+            Place::Face(f) => return vec![f],
+            Place::Curve(c) => vec![c],
+            Place::Corner => self.corner_curves.get(&v).cloned().unwrap_or_default(),
+        };
+        let mut faces: Vec<u32> = curves.iter().filter_map(|&c| self.curves.get(c as usize)).flat_map(|k| k.faces.iter().copied()).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        faces
     }
 
     /// The most edges chain `nodes` may be split into beside a freely meshed face: as many as
@@ -1203,7 +1376,7 @@ impl Work<'_> {
                 .filter(|(a, b, _)| !self.held.contains_key(&(*a, *b)))
                 .filter_map(|(a, b, r)| {
                     let l = dist(self.pt(a), self.pt(b));
-                    let long = SPLIT_ABOVE * self.edge_length(a, b);
+                    let long = SPLIT_ABOVE * self.edge_length_in(a, b, edges.get(r.clone()).unwrap_or_default().iter().map(|e| e.2));
                     (l > long).then_some((l, a, b, r))
                 })
                 .collect();
@@ -1343,7 +1516,7 @@ impl Work<'_> {
                 .into_iter()
                 .filter_map(|(a, b, r)| {
                     let l = dist(self.pt(a), self.pt(b));
-                    let short = COLLAPSE_BELOW * self.edge_length(a, b);
+                    let short = COLLAPSE_BELOW * self.edge_length_in(a, b, edges.get(r.clone()).unwrap_or_default().iter().map(|e| e.2));
                     (l < short).then_some((l, a, b, r))
                 })
                 .collect();
@@ -1444,10 +1617,17 @@ impl Work<'_> {
             if !la.is_empty() && link_edges(b, a, tb).iter().any(|e| la.binary_search(e).is_ok()) {
                 continue;
             }
+            // Each new edge no longer than `long`, or 4/3 of its target length on the faces of the
+            // triangles it will be an edge of (`from`'s with `u`, not the collapsed edge's).
             let fits = |from: u32, to: u32, n_from: &[u32], t_from: &[u32]| {
                 let p = self.pt(to);
+                let all = &self.tris;
+                let new_tris =
+                    |u: u32| t_from.iter().copied().filter(move |&t| all.get(t as usize).is_some_and(|tri| tri.contains(&u) && !tri.contains(&to)));
                 may_go(from, to)
-                    && n_from.iter().all(|&u| u == to || dist(self.pt(u), p) <= long.unwrap_or_else(|| SPLIT_ABOVE * self.edge_length(u, to)))
+                    && n_from
+                        .iter()
+                        .all(|&u| u == to || dist(self.pt(u), p) <= long.unwrap_or_else(|| SPLIT_ABOVE * self.edge_length_in(u, to, new_tris(u))))
                     && self.keeps_triangles(from, p, t_from, &edge_tris)
             };
             let pair = if fits(a, b, &na, ta) {
