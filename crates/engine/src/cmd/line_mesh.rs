@@ -323,6 +323,7 @@ impl Stops {
     fn of(curve: &SketchCurve, nodes: &BTreeMap<u32, [f64; 3]>, tol: f64, work: &mut u64) -> Result<Stops> {
         let mut at = BTreeMap::new();
         for (n, x) in nodes {
+            fieldcraft_model::progress::check()?;
             if *work > CHECK_WORK {
                 break;
             }
@@ -1331,6 +1332,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut mesh_edged = vec![false; curves.len()];
     if source.edges {
         for (ci, c) in curves.iter().enumerate() {
+            fieldcraft_model::progress::check()?;
             let tags = s.model.classification().tags_selected_by(&edge(ci, &c.id)?);
             let mut along_mesh: Vec<[u32; 3]> = Vec::new();
             for (label, t) in s.model.classification().elements() {
@@ -1432,6 +1434,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
                 let xyz = |n: u32| s.model.node(n).map(|node| node.xyz);
                 let mut taken: Option<(u32, u32)> = None;
                 for candidate in candidates {
+                    fieldcraft_model::progress::check()?;
                     let pair = (candidate[0], candidate[1]);
                     if taken == Some(pair) {
                         continue;
@@ -1789,6 +1792,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut tested: u64 = 0;
     let mut known_curves: Vec<&SketchCurve> = curves.clone();
     'kept_chords: for (ki, k) in kept_curves.iter().enumerate() {
+        fieldcraft_model::progress::check()?;
         known_curves.push(*k);
         let kept = kept_curve_elements.get(&k.id).map(Vec::as_slice).unwrap_or_default();
         let nodes: BTreeMap<u32, [f64; 3]> = kept
@@ -1834,6 +1838,9 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     order.sort_by(|a, b| low(*a).total_cmp(&low(*b)).then(a.cmp(b)));
     let mut active: Vec<usize> = Vec::new();
     'sweep: for &i in &order {
+        // A cancelled run stops here too: the sweep and its confirmations are bounded only by
+        // the work cap.
+        fieldcraft_model::progress::check()?;
         active.retain(|&k| high(k) >= low(i));
         let Some(first) = chords.get(i) else { continue };
         for &k in &active {
