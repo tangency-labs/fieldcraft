@@ -47,6 +47,8 @@ Procedure fields go inside `"procedure": {"type": "implicit_dynamic", ...}`:
 | `history_interval` | > 0, at most 10⁶ samples | `end_time` / 1000 | time between history samples, rounded to whole increments |
 | `history_nodes` | set | none | nodes whose displacement and velocity are recorded as histories |
 | `initial_velocities` | `[{"set", "velocity": [vx, vy, vz]}]`, at most 10 000 | none | velocities at the start; a node in several sets takes the last one listed |
+| `initial_displacements` | `[{"set", "displacement": [ux, uy, uz]}]`, at most 10 000 | none | displacements at the start, which the model is released from; a node in several sets takes the last one listed |
+| `continues_from` | an earlier implicit dynamic step; not with initial velocities or displacements | none | start from that step's final displacements and velocities (see [Continuing a step](#continuing-a-step)) |
 
 Step-level fields belong beside `procedure` (not inside it):
 
@@ -163,14 +165,30 @@ beyond any physical damping while keeping `C` products, unit-system rescalings, 
 factors finite in IEEE 754 `f64`. A `structural` loss factor is refused in the time domain
 (`Damping::validate_viscous`).
 
+### Continuing a step
+
+A step with `continues_from` starts from the final displacements and velocities of the step it
+names, over its own free equations: what its boundary conditions, couplings and ties hold starts
+as held, and a warning counts what that changed. Its acceleration comes from the same equilibrium
+as any start, M a₀ = F(0) − C v₀ − K u₀, with its own loads and damping (the start of the method
+from initial conditions: Hughes 2000, §9.3; Chung & Hulbert 1993). A load that starts or stops
+between the steps therefore changes the acceleration at once, as the equation of motion says.
+Under Newmark's method (α = 0, no ρ∞) each increment's equation is that equilibrium at tₙ₊₁, so
+when nothing changes the acceleration is the one the previous step ended with, to round-off, and
+two steps give the response of one long step. HHT-α and generalised-α balance a weighted mean over
+the increment, so their restart differs from carrying on by the scheme's own truncation error.
+The step's time, its frames and history samples, and its amplitudes start again at 0. Solving a
+continued step solves the steps it continues from first (their results are not kept by that
+solve). `initial_displacements` starts a step from a displaced shape the same way.
+
 ### The energy account
 
 Each history sample carries the kinetic energy ½ vᵀMv, the internal energy ½ uᵀKu, the work of
-the loads (Fᵀu for step loads, the trapezoidal sum above for those that follow an amplitude),
-the energy the damping has dissipated Σ h v̄ᵀC v̄ (v̄ the mean velocity of each increment;
-`viscous` in the reply and in the histories) and the balance
-kinetic + internal + dissipated − work − initial kinetic. At α = 0 the scheme satisfies this
-account exactly (the energy identity of the trapezoidal rule), so the balance is round-off; below
+the loads since the step's start (Fᵀ(u − u₀) for step loads, the trapezoidal sum above for those
+that follow an amplitude), the energy the damping has dissipated Σ h v̄ᵀC v̄ (v̄ the mean velocity
+of each increment; `viscous` in the reply and in the histories) and the balance
+kinetic + internal + dissipated − work − initial kinetic − initial internal (½ u₀ᵀKu₀). At α = 0
+the scheme satisfies this account exactly (the energy identity of the trapezoidal rule), so the balance is round-off; below
 0, and under generalised-α with ρ∞ < 1, the balance is the error of this discrete physical-energy
 account. It takes in the energy the method itself removes, but it is not that energy and its sign
 is not guaranteed: an oscillator with m = k = c = F = 1 starting at rest gains about 9 × 10⁻⁶ in
@@ -208,8 +226,10 @@ first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
    unknown held: "every degree of freedom is held; nothing moves".
 3. **Assemble** K, M and the dashpots' C_d on one pattern, reduce them, and form
    C = C_d + α_R M + β_R K on the free equations.
-4. **Start.** u₀ = 0; v₀ from `initial_velocities` (those on held or constrained unknowns are left
-   out, with a warning); a₀ from M a₀ = F(0) − C v₀. M is factored even when the right-hand side is
+4. **Start.** u₀ and v₀ from `initial_displacements` and `initial_velocities` (zero by default;
+   those on held or constrained unknowns are left out, with a warning), or, with `continues_from`,
+   the end of that step (solved first, the chain from its first step); a₀ from
+   M a₀ = F(0) − C v₀ − K u₀. M is factored even when the right-hand side is
    zero (only the substitution is skipped, a₀ = 0), so a massless free unknown stops the solve
    whether or not anything loads it: "the mass is singular at …", naming it.
 5. **Factor** A = (1 − α_m) M + (1 − α_f)γh C + (1 − α_f)βh² K once by sparse Cholesky
@@ -235,7 +255,7 @@ first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
 | `energy_balance` | \|balance\| relative to the largest energy |
 | `frames`, `history_samples` | the counts stored |
 | `max_displacement` | `{node, value}`: the largest displacement over the frames |
-| `warnings` | left-out initial velocities, shell and beam stresses not kept, and the model's warnings |
+| `warnings` | left-out initial velocities or displacements, what a continued step holds that moved at the end of the step before, shell and beam stresses not kept, and the model's warnings |
 
 The result is stored as an explicit step's is (field frames and histories), so `solve.history`,
 `solve.probe` (`frame`), `results.frame`, `results.xy` against time and the saved file read it
@@ -265,6 +285,10 @@ the same way. The acceleration is not stored.
 | Hex8 block, HHT-α and Rayleigh damping, 1 and 4 threads | determinism | identical | exact | `the_result_does_not_depend_on_the_thread_count` |
 | Prescribed motion (one following an amplitude too), temperature load, massless unknown, plastic material, output and size caps, wrong step | refusals | — | — | `refusals_and_limits` |
 | The spring–mass without its mass, unloaded, from v₀ = 1.5 or at rest; with its mass, at rest | refusal with the loaded case's message; at rest nothing moves | message identical; u = v = 0 | exact | `a_massless_free_unknown_is_refused_without_a_load` |
+| Damped spring–mass (k = 400, m = 4, ζ = 0.05 by Rayleigh α and as much by a dashpot) under F = 8 from v₀ = 1.5: 2 s in one step against two steps of 1 s, the second continuing the first, h = 10⁻³ | theory: Newmark's increment balances M a + C v + K u = F at tₙ₊₁, so the restart's acceleration is the one carried | Newmark: the second step is the long step's second half to round-off, its start the first's end bit for bit, its energy balance round-off; generalised-α ρ∞ = 0.8: within its truncation error | 10⁻¹⁰ and 10⁻⁵ of the response, 10⁻⁹ | `a_continued_step_is_the_rest_of_one_long_step` |
+| Undamped spring–mass under F = 8 for 1 s, then free in a step that continues without the force, h = 2 × 10⁻⁴ | theory: the free vibration after a rectangular pulse, (F/k)(cos ω(t − t₁) − cos ωt) (Chopra §4.7) | within Newmark's period error (about 1.3 × 10⁻⁵ F/k); energy kept to round-off | 10⁻⁴ F/k, 10⁻¹¹ | `a_force_removed_by_the_next_step_leaves_the_free_vibration_of_a_pulse` |
+| Spring–mass released from u₀ = 0.02: undamped, 20 increments per period over 5 periods; damped (ζ = 0.05) at h = 10⁻⁴ over 1 s | theory: uₙ = u₀ cos(nθ), θ = 2 atan(ωh/2) (Hughes 2000, §9.3.2); u₀ e^{−ζωt}(cos ω_d t + ζ/√(1 − ζ²) sin ω_d t) (Chopra §2.2) | discrete cosine to round-off, energy ½ k u₀² kept; closed form within the period error, Newmark and ρ∞ = 0.8 | 10⁻⁹ u₀, 10⁻¹²; 10⁻⁵ and 10⁻⁴ u₀ | `an_oscillator_released_from_an_initial_displacement_follows_the_closed_form` |
+| Continued and released steps defined: order, kind, refusals with initial conditions, rename, removal, inputs | definitions | refused or followed | exact | `continued_implicit_dynamic_steps_validate_order_kind_rename_and_inputs` |
 | Solve, histories, `results.xy`, save and reopen | round trip | bit for bit | exact | `solve_run_keeps_frames_and_histories_that_reopen` |
 
 ## Limitations
@@ -274,10 +298,11 @@ the same way. The acceleration is not stored.
   reports the shells' stresses and the beams' section forces.
 - The boundary conditions hold at zero: no prescribed motion or base excitation yet (one that
   follows an amplitude is refused).
-- Constant increments; no initial displacement.
+- Constant increments.
 - Modal superposition is not implemented.
-- Steps are solved independently from rest: a step does not continue the motion of the one
-  before.
+- A step continues only from another implicit dynamic step (not from a static, nonlinear or
+  explicit step), and the steps it continues from are solved again with it: solving every step of a
+  chain of N steps takes N(N + 1)/2 step solves. Solving only the last one takes N.
 - Not written to Abaqus, Nastran or LS-DYNA decks: every writer refuses the step by name.
 
 ## Implementation
