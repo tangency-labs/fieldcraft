@@ -915,7 +915,7 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
     .req()
     .def("\"fixed\""),
     reference("amplitude", "Amplitude", C::Amplitude)
-        .help("A time history that scales a prescribed displacement or temperature in explicit dynamic and transient heat steps: the value times its factor at each time. Steps without a time refuse it.")
+        .help("A time history that scales a prescribed displacement or temperature in explicit dynamic and transient heat steps: the value times its factor at each time. Steps without a time, and implicit dynamic steps, refuse it.")
         .hint("none: the value as given"),
 ];
 
@@ -1139,7 +1139,7 @@ pub const LOAD: &[Field] = &[
     .req()
     .def("\"force\""),
     reference("amplitude", "Amplitude", C::Amplitude)
-        .help("A time history that scales a force, moment, traction, pressure, gravity, body force, surface flux or heat source in explicit dynamic and transient heat steps: the load times its factor at each time. Steps without a time refuse it.")
+        .help("A time history that scales a force, moment, traction, pressure, gravity, body force, surface flux or heat source in explicit and implicit dynamic and transient heat steps: the load times its factor at each time. Steps without a time refuse it.")
         .hint("none: the load in full"),
 ];
 
