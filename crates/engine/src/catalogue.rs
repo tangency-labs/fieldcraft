@@ -1026,7 +1026,7 @@ pub static CATALOGUE: &[Capability] = &[
         &[],
     ),
     ready_more("results.reactions", "Reactions", Evaluate, "Values", "Reaction force and moment sums per set", &[]),
-    ready("results.free_body", "Free Body", Evaluate, "Values", "Free-body forces and moments across a cut"),
+    ready("results.free_body", "Free Body", Evaluate, "Values", "Free-body forces and moments across a cut or tie"),
     soon("results.extremes", "Max / Min", Evaluate, "Values", "M9", "The largest and smallest values of a field, located"),
     ready(
         "results.linearize",

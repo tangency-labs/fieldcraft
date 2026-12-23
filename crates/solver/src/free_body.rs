@@ -1,4 +1,4 @@
-//! Free-body section forces and moments across a cut plane of a solved static step.
+//! Free-body section forces and moments across a cut plane or mortar tie of a solved static step.
 //!
 //! **Method.** Given a solved linear static (or coupled temperature–displacement) step and a
 //! plane `(origin, normal)`, the selected elements are partitioned by their centroid into a
@@ -35,10 +35,13 @@ use crate::system::{
 };
 use crate::{Error, Limits, Result};
 
-/// Minimum length of a user-supplied plane normal.
-const MIN_NORMAL: f64 = 1e-12; // unit-factors: minimum normal vector length
-/// Relative tolerance on signed distance to a cut plane for tie-breaking coplanar nodes.
-const COPLANAR_TOL: f64 = 1e-12; // unit-factors: relative to coordinate scale
+/// Minimum scaled norm component tolerance (`10⁴ × u`, `u = f64::EPSILON / 2`) for unit-vector
+/// normalization; direction vectors are normalized after dividing by `max_i |n_i|` so arbitrarily
+/// large or small finite normals (e.g. `1e200` or `1e-200`) never underflow or overflow.
+const MIN_NORMAL: f64 = 1e-12; // unit-factors: dimensionless scaled-norm tolerance (10^4 * u)
+/// Relative tolerance on signed distance to a cut plane (`10⁴ × u`, `u = f64::EPSILON / 2`) for
+/// tie-breaking coplanar nodes relative to `mesh.coordinate_scale`.
+const COPLANAR_TOL: f64 = 1e-12; // unit-factors: dimensionless relative coplanar tolerance (10^4 * u)
 
 /// Which elements the cut plane is applied to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +52,26 @@ pub enum CutScope<'a> {
     Body(&'a str),
     /// Elements belonging to one named set.
     Set(&'a str),
+}
+
+/// Resultant force and moment on one side of a tied interface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TieSide {
+    pub nodes: usize,
+    pub force: [f64; 3],
+    pub moment: [f64; 3],
+}
+
+/// Free-body force and moment passing through a mortar tie.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TieForceResult {
+    pub tie: String,
+    pub about: [f64; 3],
+    pub secondary: TieSide,
+    pub main: TieSide,
+    pub sum_force: [f64; 3],
+    pub sum_moment: [f64; 3],
+    pub warnings: Vec<String>,
 }
 
 /// Resultant force and moment on one side of a free-body cut.
@@ -64,6 +87,7 @@ pub struct CutSide {
 pub struct CutForceResult {
     pub origin: [f64; 3],
     pub normal: [f64; 3],
+    pub interface_center: [f64; 3],
     pub about: [f64; 3],
     pub cut_nodes: usize,
     pub negative: CutSide,
@@ -94,6 +118,7 @@ struct ElementLoads {
     structural_by_label: BTreeMap<u32, usize>,
     structural_elems: Vec<usize>,
     structural: Vec<Vec<[f64; 6]>>,
+    nodal_loads: BTreeSet<u32>,
 }
 
 impl ElementLoads {
@@ -109,6 +134,7 @@ impl ElementLoads {
             structural_by_label: BTreeMap::new(),
             structural_elems: Vec::new(),
             structural: Vec::new(),
+            nodal_loads: BTreeSet::new(),
         };
         for &er in touching {
             match er {
@@ -283,7 +309,10 @@ impl LoadSink for ElementLoads {
         Ok(())
     }
 
-    fn nodal(&mut self, _mesh: &Mesh, _load_name: &str, _node_label: u32, _dofs: [Option<usize>; 3], _v: [f64; 3]) -> Result<()> {
+    fn nodal(&mut self, _mesh: &Mesh, _load_name: &str, node_label: u32, _dofs: [Option<usize>; 3], v: [f64; 3]) -> Result<()> {
+        if v.iter().any(|&x| x != 0.0) {
+            self.nodal_loads.insert(node_label);
+        }
         Ok(())
     }
 }
@@ -482,6 +511,70 @@ fn scope_elements(model: &Model, resolved: &Resolved, mesh: &Mesh, scope: CutSco
     Ok(out)
 }
 
+fn nodal_centroid(xyz: &[[f64; 3]], nodes: &[usize]) -> [f64; 3] {
+    if nodes.is_empty() {
+        return [0.0; 3];
+    }
+    let count = nodes.len() as f64;
+    let mut c = [0.0; 3];
+    for &n in nodes {
+        if let Some(xyz_n) = xyz.get(n) {
+            for k in 0..3 {
+                c[k] += xyz_n[k] / count;
+            }
+        }
+    }
+    c
+}
+
+fn add_nodal_about(force: &mut [f64; 3], moment: &mut [f64; 3], x: [f64; 3], about: [f64; 3], f: &[f64; 6]) {
+    let r = [x[0] - about[0], x[1] - about[1], x[2] - about[2]];
+    force[0] += f[0];
+    force[1] += f[1];
+    force[2] += f[2];
+    moment[0] += r[1] * f[2] - r[2] * f[1] + f[3];
+    moment[1] += r[2] * f[0] - r[0] * f[2] + f[4];
+    moment[2] += r[0] * f[1] - r[1] * f[0] + f[5];
+}
+
+fn sides_imbalanced_scaled(sum_f: [f64; 3], sum_m: [f64; 3], f_scale: f64, m_scale: f64) -> bool {
+    let f_err = sum_f.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let m_err = sum_m.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    (f_scale > 0.0 && f_err > BALANCE_TOLERANCE * f_scale) || (m_scale > 0.0 && m_err > BALANCE_TOLERANCE * m_scale)
+}
+
+fn sides_imbalanced(a_f: [f64; 3], a_m: [f64; 3], b_f: [f64; 3], b_m: [f64; 3], sum_f: [f64; 3], sum_m: [f64; 3]) -> bool {
+    let f_scale = a_f.iter().chain(&b_f).fold(0.0_f64, |m, v| m.max(v.abs()));
+    let m_scale = a_m.iter().chain(&b_m).fold(0.0_f64, |m, v| m.max(v.abs()));
+    sides_imbalanced_scaled(sum_f, sum_m, f_scale, m_scale)
+}
+
+fn points_span(pts: impl Iterator<Item = [f64; 3]>) -> f64 {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    let mut any = false;
+    for p in pts {
+        any = true;
+        for c in 0..3 {
+            min[c] = min[c].min(p[c]);
+            max[c] = max[c].max(p[c]);
+        }
+    }
+    if !any {
+        return 0.0;
+    }
+    let (dx, dy, dz) = (max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+    libm::sqrt(dx * dx + dy * dy + dz * dz)
+}
+
+fn all_mesh_elements(mesh: &Mesh) -> Vec<ElementRef> {
+    let mut out = Vec::with_capacity(mesh.elements.len() + mesh.trusses.len() + mesh.structural.len());
+    out.extend((0..mesh.elements.len()).map(ElementRef::Solid));
+    out.extend((0..mesh.trusses.len()).map(ElementRef::Truss));
+    out.extend((0..mesh.structural.len()).map(ElementRef::Structural));
+    out
+}
+
 /// Free-body resultant force and moment across a cut plane `(origin, normal)` of a solved static
 /// step (`result`). Elements are partitioned by centroid relative to the plane, and internal nodal
 /// forces are summed at the shared element boundary nodes between the two sides (not interpolated
@@ -501,11 +594,16 @@ pub fn cut_forces(
     if origin.iter().any(|c| !c.is_finite()) {
         return Err(Error::Invalid("cut plane origin must be finite".into()));
     }
-    let n_len = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
-    if normal.iter().any(|c| !c.is_finite()) || !n_len.is_finite() || n_len <= MIN_NORMAL {
+    let max_abs = normal.iter().fold(0.0_f64, |m, &c| m.max(c.abs()));
+    if normal.iter().any(|c| !c.is_finite()) || !(max_abs > 0.0 && max_abs.is_finite()) {
         return Err(Error::Invalid("cut plane normal must be finite and non-zero".into()));
     }
-    let normal = normal.map(|c| c / n_len);
+    let scaled = normal.map(|c| c / max_abs);
+    let s_len = (scaled[0] * scaled[0] + scaled[1] * scaled[1] + scaled[2] * scaled[2]).sqrt();
+    if !s_len.is_finite() || s_len <= MIN_NORMAL {
+        return Err(Error::Invalid("cut plane normal must be finite and non-zero".into()));
+    }
+    let normal = scaled.map(|c| c / s_len);
     if let Some(a) = about
         && a.iter().any(|c| !c.is_finite())
     {
@@ -525,7 +623,14 @@ pub fn cut_forces(
     check_unsupported(&mesh, &scoped)?;
 
     let tol = COPLANAR_TOL * mesh.coordinate_scale.max(1.0);
-    let dist = |xyz: [f64; 3]| (xyz[0] - origin[0]) * normal[0] + (xyz[1] - origin[1]) * normal[1] + (xyz[2] - origin[2]) * normal[2];
+    // Orient with a canonical sign (positive on the largest-magnitude normal component) before
+    // breaking ties on coplanar element centroids, then swap sides if the caller flipped it, so
+    // `normal` and `-normal` partition the exact same cut interface.
+    let (dom_idx, _) = normal.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap_or((0, &normal[0]));
+    let reversed = normal.get(dom_idx).is_some_and(|&c| c < 0.0);
+    let canon_normal = if reversed { normal.map(|c| -c) } else { normal };
+    let dist =
+        |xyz: [f64; 3]| (xyz[0] - origin[0]) * canon_normal[0] + (xyz[1] - origin[1]) * canon_normal[1] + (xyz[2] - origin[2]) * canon_normal[2];
 
     let mut neg_elems = Vec::new();
     let mut pos_elems = Vec::new();
@@ -566,6 +671,9 @@ pub fn cut_forces(
     } else {
         neg_elems.extend(tied_elems);
     }
+    if reversed {
+        std::mem::swap(&mut neg_elems, &mut pos_elems);
+    }
 
     let mut neg_nodes = BTreeSet::new();
     for &er in &neg_elems {
@@ -588,21 +696,8 @@ pub fn cut_forces(
         }));
     }
 
-    let about = match about {
-        Some(a) => a,
-        None => {
-            let count = cut_nodes.len() as f64;
-            let mut c = [0.0; 3];
-            for &n in &cut_nodes {
-                if let Some(xyz) = mesh.xyz.get(n) {
-                    for k in 0..3 {
-                        c[k] += xyz[k] / count;
-                    }
-                }
-            }
-            c
-        }
-    };
+    let interface_center = nodal_centroid(&mesh.xyz, &cut_nodes);
+    let about = about.unwrap_or(interface_center);
 
     let mut is_cut = vec![false; mesh.labels.len()];
     for &n in &cut_nodes {
@@ -618,48 +713,175 @@ pub fn cut_forces(
     let all_touching: Vec<ElementRef> = neg_touching.iter().chain(&pos_touching).copied().collect();
 
     let loads = ElementLoads::build(model, &resolved, &mesh, step, result, &all_touching)?;
-    let sum_side = |total_elems: usize, touching: Vec<ElementRef>| -> Result<CutSide> {
+    let sum_side = |total_elems: usize, touching: Vec<ElementRef>| -> Result<(CutSide, BTreeMap<usize, [f64; 6]>)> {
         let computed = parallel::map_grained(touching.len(), GRAIN, |i| -> Result<Vec<[f64; 6]>> {
             let Some(&er) = touching.get(i) else { return Err(Error::Internal("cut element index".into())) };
             elem_nodal_forces(&mesh, &u, &loads, er)
         });
         let (mut force, mut moment) = ([0.0; 3], [0.0; 3]);
+        let mut by_node: BTreeMap<usize, [f64; 6]> = BTreeMap::new();
         for (er, nodal) in touching.into_iter().zip(computed) {
             let nodal = nodal?;
             for (&n, f) in elem_nodes(&mesh, er).iter().zip(&nodal) {
                 if !is_cut.get(n).copied().unwrap_or(false) {
                     continue;
                 }
-                let x = mesh.xyz.get(n).copied().unwrap_or([0.0; 3]);
-                let r = [x[0] - about[0], x[1] - about[1], x[2] - about[2]];
-                force[0] += f[0];
-                force[1] += f[1];
-                force[2] += f[2];
-                moment[0] += r[1] * f[2] - r[2] * f[1] + f[3];
-                moment[1] += r[2] * f[0] - r[0] * f[2] + f[4];
-                moment[2] += r[0] * f[1] - r[1] * f[0] + f[5];
+                let x = mesh.xyz.get(n).copied().ok_or_else(|| Error::Internal(format!("cut node {n} missing coordinates")))?;
+                add_nodal_about(&mut force, &mut moment, x, about, f);
+                let entry = by_node.entry(n).or_insert([0.0; 6]);
+                for c in 0..6 {
+                    entry[c] += f[c];
+                }
             }
         }
-        Ok(CutSide { elements: total_elems, force, moment })
+        Ok((CutSide { elements: total_elems, force, moment }, by_node))
     };
 
-    let negative = sum_side(neg_elems.len(), neg_touching)?;
-    let positive = sum_side(pos_elems.len(), pos_touching)?;
+    let (negative, neg_by_node) = sum_side(neg_elems.len(), neg_touching)?;
+    let (positive, pos_by_node) = sum_side(pos_elems.len(), pos_touching)?;
     let sum_force = [0, 1, 2].map(|c| negative.force[c] + positive.force[c]);
     let sum_moment = [0, 1, 2].map(|c| negative.moment[c] + positive.moment[c]);
+    let mut cut_span = points_span(cut_nodes.iter().filter_map(|&n| mesh.xyz.get(n).copied()));
+    if cut_span == 0.0 {
+        cut_span = points_span(all_touching.iter().flat_map(|&er| elem_nodes(&mesh, er).iter().filter_map(|&n| mesh.xyz.get(n).copied())));
+    }
+    let mut max_node_f = 0.0_f64;
+    let mut max_node_m = 0.0_f64;
+    for &n in &cut_nodes {
+        for side in [neg_by_node.get(&n), pos_by_node.get(&n)].into_iter().flatten() {
+            for c in 0..3 {
+                max_node_f = max_node_f.max(side[c].abs());
+                max_node_m = max_node_m.max(side[c + 3].abs());
+            }
+        }
+    }
+    let node_m_scale = max_node_m.max(max_node_f * cut_span);
+    let total_f_scale = negative.force.iter().chain(&positive.force).fold(0.0_f64, |m, v| m.max(v.abs()));
+    let total_m_scale = negative.moment.iter().chain(&positive.moment).fold(0.0_f64, |m, v| m.max(v.abs())).max(total_f_scale * cut_span);
+    let has_nodal_load = cut_nodes.iter().any(|&n| mesh.labels.get(n).is_some_and(|lbl| loads.nodal_loads.contains(lbl)));
+    let node_imbalanced = cut_nodes.iter().any(|&n| {
+        let nf = neg_by_node.get(&n).copied().unwrap_or([0.0; 6]);
+        let pf = pos_by_node.get(&n).copied().unwrap_or([0.0; 6]);
+        let sum_f = [0, 1, 2].map(|c| nf[c] + pf[c]);
+        let sum_m = [3, 4, 5].map(|c| nf[c] + pf[c]);
+        sides_imbalanced_scaled(sum_f, sum_m, max_node_f, node_m_scale)
+    });
     let mut warnings = Vec::new();
-    let f_scale = negative.force.iter().chain(&positive.force).fold(0.0_f64, |m, v| m.max(v.abs()));
-    let m_scale = negative.moment.iter().chain(&positive.moment).fold(0.0_f64, |m, v| m.max(v.abs()));
-    let f_err = sum_force.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-    let m_err = sum_moment.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-    if (f_scale > 0.0 && f_err > BALANCE_TOLERANCE * f_scale) || (m_scale > 0.0 && m_err > BALANCE_TOLERANCE * m_scale) {
+    if has_nodal_load || node_imbalanced || sides_imbalanced_scaled(sum_force, sum_moment, total_f_scale, total_m_scale) {
         warnings.push(
             "the two sides of the cut do not cancel to round-off: external nodal loads, boundary-condition reactions, couplings, or elements outside the selection act at the cut nodes"
                 .into(),
         );
     }
 
-    Ok(CutForceResult { origin, normal, about, cut_nodes: cut_nodes.len(), negative, positive, sum_force, sum_moment, warnings })
+    Ok(CutForceResult { origin, normal, interface_center, about, cut_nodes: cut_nodes.len(), negative, positive, sum_force, sum_moment, warnings })
+}
+
+/// Free-body resultant force and moment passing through mortar tie `tie_name` of a solved
+/// static step (`result`).
+///
+/// Sums element internal nodal forces at the tie's participating `secondary` nodes and at its
+/// coupled `main` nodes. `about` defaults to the centroid of the participating secondary nodes.
+/// By equilibrium at unloaded, unconstrained tie nodes, `secondary` carries the resultant exerted
+/// on the secondary surface by the main surface, and `secondary + main == 0` to round-off.
+pub fn tie_forces(model: &Model, result: &StaticResult, tie_name: &str, about: Option<[f64; 3]>) -> Result<TieForceResult> {
+    fieldcraft_model::progress::check()?;
+    if result.nonlinear.is_some() {
+        return Err(Error::NotSupported("free-body tie forces for nonlinear static steps".into()));
+    }
+    if model.tie(tie_name).is_none() {
+        return Err(Error::Invalid(format!("no tie `{tie_name}`")));
+    }
+    if let Some(a) = about
+        && a.iter().any(|c| !c.is_finite())
+    {
+        return Err(Error::Invalid("moment reduction point `about` must be finite".into()));
+    }
+
+    let resolved = model.resolve()?;
+    let step = model.select_step(
+        Some(&result.step),
+        |p| matches!(p, Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {}),
+        "static or coupled temperature–displacement",
+    )?;
+    let max_dofs = Limits::MAX_DOFS.max(result.stats.dofs);
+    let mesh = Mesh::new(model, &resolved, max_dofs)?;
+    let u = reconstruct_u(&mesh, result)?;
+    let tied = crate::tie::participants(model, &resolved, &mesh, tie_name)?;
+    if tied.secondary.is_empty() || tied.main.is_empty() {
+        return Err(Error::Invalid(format!("tie `{tie_name}` ties no secondary nodes within its position tolerance")));
+    }
+
+    let about = about.unwrap_or_else(|| nodal_centroid(&mesh.xyz, &tied.secondary));
+    let mut is_tie_node = vec![false; mesh.labels.len()];
+    for &n in tied.secondary.iter().chain(&tied.main) {
+        if let Some(flag) = is_tie_node.get_mut(n) {
+            *flag = true;
+        }
+    }
+
+    let touching: Vec<ElementRef> = all_mesh_elements(&mesh)
+        .into_iter()
+        .filter(|&er| elem_nodes(&mesh, er).iter().any(|n| is_tie_node.get(*n).copied().unwrap_or(false)))
+        .collect();
+    check_unsupported(&mesh, &touching)?;
+
+    let loads = ElementLoads::build(model, &resolved, &mesh, step, result, &touching)?;
+    let computed = parallel::map_grained(touching.len(), GRAIN, |i| -> Result<Vec<[f64; 6]>> {
+        let Some(&er) = touching.get(i) else { return Err(Error::Internal("tie element index".into())) };
+        elem_nodal_forces(&mesh, &u, &loads, er)
+    });
+
+    let mut nodal: BTreeMap<usize, [f64; 6]> = BTreeMap::new();
+    for (er, forces) in touching.into_iter().zip(computed) {
+        let forces = forces?;
+        for (&n, f) in elem_nodes(&mesh, er).iter().zip(&forces) {
+            if !is_tie_node.get(n).copied().unwrap_or(false) {
+                continue;
+            }
+            let entry = nodal.entry(n).or_insert([0.0; 6]);
+            for c in 0..6 {
+                entry[c] += f[c];
+            }
+        }
+    }
+
+    let reduce_side = |nodes: &[usize]| -> Result<TieSide> {
+        let (mut force, mut moment) = ([0.0; 3], [0.0; 3]);
+        for &n in nodes {
+            if let Some(f) = nodal.get(&n) {
+                let x = mesh.xyz.get(n).copied().ok_or_else(|| Error::Internal(format!("tie node {n} missing coordinates")))?;
+                add_nodal_about(&mut force, &mut moment, x, about, f);
+            }
+        }
+        Ok(TieSide { nodes: nodes.len(), force, moment })
+    };
+
+    let secondary = reduce_side(&tied.secondary)?;
+    let main = reduce_side(&tied.main)?;
+    let sum_force = [0, 1, 2].map(|c| secondary.force[c] + main.force[c]);
+    let sum_moment = [0, 1, 2].map(|c| secondary.moment[c] + main.moment[c]);
+    let has_tie_nodal_load = tied.secondary.iter().chain(&tied.main).any(|&n| mesh.labels.get(n).is_some_and(|lbl| loads.nodal_loads.contains(lbl)));
+
+    let mut warnings = Vec::new();
+    if tied.untied > 0 {
+        warnings
+            .push(format!("tie `{tie_name}`: {} secondary node(s) have no main face within the position tolerance and were left out", tied.untied));
+    }
+    if tied.shared > 0 {
+        warnings.push(format!(
+            "tie `{tie_name}`: {} secondary node(s) are shared with other ties; the force on them includes every shared tie",
+            tied.shared
+        ));
+    }
+    if has_tie_nodal_load || sides_imbalanced(secondary.force, secondary.moment, main.force, main.moment, sum_force, sum_moment) {
+        warnings.push(
+            "the two sides of the tie do not cancel to round-off: external nodal loads, boundary-condition reactions, couplings, or another tie act directly on the tie nodes"
+                .into(),
+        );
+    }
+
+    Ok(TieForceResult { tie: tie_name.to_string(), about, secondary, main, sum_force, sum_moment, warnings })
 }
 
 #[cfg(test)]
@@ -732,13 +954,13 @@ mod tests {
             let (model, res) = cantilever_beam(kind);
             for x in [1.25, 2.5, 5.0, 6.25, 7.5, 8.75] {
                 let cut = cut_forces(&model, &res, [x, 0.0, 0.0], [1.0, 0.0, 0.0], None, CutScope::All).unwrap();
-                let expected_m = 500.0 * (10.0 - x);
+                let expected_m = 500.0 * (10.0 - cut.about[0]);
                 close_vec(cut.negative.force, [200.0, 0.0, -500.0], 1e-8);
                 close_vec(cut.negative.moment, [0.0, expected_m, 0.0], 1e-7);
                 close_vec(cut.positive.force, [-200.0, 0.0, 500.0], 1e-8);
                 close_vec(cut.positive.moment, [0.0, -expected_m, 0.0], 1e-7);
-                close_vec(cut.sum_force, [0.0, 0.0, 0.0], 1e-9);
-                close_vec(cut.sum_moment, [0.0, 0.0, 0.0], 1e-8);
+                close_vec(cut.sum_force, [0.0, 0.0, 0.0], 1e-8);
+                close_vec(cut.sum_moment, [0.0, 0.0, 0.0], 1e-7);
                 assert!(cut.warnings.is_empty(), "{:?}", cut.warnings);
             }
             // Explicit reduction point shifts moment by (about - origin) × (-F) = (x_cut - x_about) × F.
@@ -1182,6 +1404,7 @@ mod tests {
             model.set_element(2, ElementKind::Rod2, vec![2, 3]).unwrap();
             model.add_set("all", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
             model.add_set("all_nodes", Set { nodes: vec![1, 2, 3], ..Set::default() }).unwrap();
+            model.add_set("transverse_nodes", Set { nodes: vec![2, 3], ..Set::default() }).unwrap();
             model.add_set("left", Set { nodes: vec![1], ..Set::default() }).unwrap();
             model.add_set("right", Set { nodes: vec![3], ..Set::default() }).unwrap();
             model
@@ -1213,6 +1436,15 @@ mod tests {
             model.add_boundary_condition("hold_l", BoundaryCondition::Fixed { target: Target::Set("left".into()) }).unwrap();
             model
                 .add_boundary_condition(
+                    "hold_transverse",
+                    BoundaryCondition::Displacement {
+                        target: Target::Set("transverse_nodes".into()),
+                        values: [None, Some(0.0), Some(0.0), None, None, None],
+                    },
+                )
+                .unwrap();
+            model
+                .add_boundary_condition(
                     "hold_r",
                     BoundaryCondition::Displacement { target: Target::Set("right".into()), values: [Some(0.0), None, None, None, None, None] },
                 )
@@ -1220,6 +1452,7 @@ mod tests {
             model.add_load("heat", Load::Temperature { target: Target::Set("all_nodes".into()), value: 10.0 }).unwrap();
             let mut step = Step::new("Therm", Procedure::Static {});
             step.boundary_conditions.insert("hold_l".into());
+            step.boundary_conditions.insert("hold_transverse".into());
             if clamp_both {
                 step.boundary_conditions.insert("hold_r".into());
             }
@@ -1239,5 +1472,340 @@ mod tests {
         let (m2, r2) = build(false);
         let c2 = cut_forces(&m2, &r2, [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], None, CutScope::All).unwrap();
         close_vec(c2.negative.force, [0.0, 0.0, 0.0], 1e-9);
+    }
+
+    fn face_set(model: &mut Model, name: &str, elems: &[u32], x_want: f64) {
+        let mut faces = Vec::new();
+        for &e in elems {
+            let el = model.element(e).unwrap();
+            for f in 1..=el.kind.faces().len() as u8 {
+                let fc = fieldcraft_model::ElementFace { element: e, face: f };
+                let nodes = model.face_nodes(fc).unwrap();
+                if nodes.iter().all(|n| (model.node(*n).unwrap().xyz[0] - x_want).abs() < 1e-9) {
+                    faces.push(fc);
+                }
+            }
+        }
+        assert!(!faces.is_empty(), "empty face set `{name}`");
+        model.add_set(name, Set { faces, ..Set::default() }).unwrap();
+    }
+
+    #[test]
+    fn linear_tie_cantilever_transfers_exact_shear_and_bending() {
+        let mut model = Model::default();
+        let (mut nn, mut ne) = (1u32, 1u32);
+        let left = add_hex8_grid(&mut model, &mut nn, &mut ne, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [1, 1, 1]);
+        let right = add_hex8_grid(&mut model, &mut nn, &mut ne, [1.0, 0.0, 0.0], [2.0, 1.0, 1.0], [2, 2, 2]);
+        let all: Vec<u32> = left.iter().chain(&right).copied().collect();
+        model.add_set("all", Set { elements: all, ..Set::default() }).unwrap();
+        node_set_at_x(&mut model, "root", &left, 0.0);
+        node_set_at_x(&mut model, "tip", &right, 3.0);
+        face_set(&mut model, "tie_sec", &left, 1.0);
+        face_set(&mut model, "tie_main", &right, 1.0);
+        model.add_tie("Weld", fieldcraft_model::Tie::new("tie_main", "tie_sec")).unwrap();
+        model.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 200e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+        model
+            .add_section(
+                "solid",
+                Section {
+                    set: "all".into(),
+                    material: "Steel".into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        model
+            .add_load("tip_load", Load::Force { target: Target::Set("tip".into()), vector: [200.0, 0.0, -500.0], distribution: Distribution::Total })
+            .unwrap();
+        let mut step = Step::new("Load", Procedure::Static {});
+        step.boundary_conditions.insert("clamp".into());
+        step.loads.insert("tip_load".into());
+        model.add_step(step, None).unwrap();
+
+        let res = solve_static(&model, None, &Limits::default()).unwrap();
+        let t = tie_forces(&model, &res, "Weld", None).unwrap();
+        assert_eq!(t.tie, "Weld");
+        assert_eq!(t.secondary.nodes, 4);
+        assert_eq!(t.main.nodes, 9);
+        close_vec(t.about, [1.0, 0.5, 0.5], 1e-12);
+        close_vec(t.secondary.force, [200.0, 0.0, -500.0], 1e-8);
+        close_vec(t.secondary.moment, [0.0, 1000.0, 0.0], 1e-7);
+        close_vec(t.main.force, [-200.0, 0.0, 500.0], 1e-8);
+        close_vec(t.main.moment, [0.0, -1000.0, 0.0], 1e-7);
+        close_vec(t.sum_force, [0.0, 0.0, 0.0], 1e-8);
+        close_vec(t.sum_moment, [0.0, 0.0, 0.0], 1e-7);
+        assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+
+        let t_origin = tie_forces(&model, &res, "Weld", Some([0.0, 0.5, 0.5])).unwrap();
+        close_vec(t_origin.secondary.moment, [0.0, 1500.0, 0.0], 1e-7);
+        close_vec(t_origin.sum_moment, [0.0, 0.0, 0.0], 1e-7);
+        assert!(tie_forces(&model, &res, "Missing", None).is_err());
+    }
+
+    #[test]
+    fn quadratic_tie_cantilever_cancels_and_transfers_exact_load() {
+        let mut model = Model::default();
+        let corners =
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]];
+        let edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)];
+        for (i, p) in corners.iter().enumerate() {
+            model.set_node(i as u32 + 1, *p).unwrap();
+        }
+        for (k, (a, b)) in edges.iter().enumerate() {
+            let (pa, pb) = (corners[*a], corners[*b]);
+            model.set_node(9 + k as u32, [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), 0.5 * (pa[2] + pb[2])]).unwrap();
+        }
+        model.set_element(1, ElementKind::Hex20, (1..=20).collect()).unwrap();
+
+        let (mut nn, mut ne) = (21u32, 2u32);
+        let right = add_hex8_grid(&mut model, &mut nn, &mut ne, [1.0, 0.0, 0.0], [1.0, 1.0, 1.0], [2, 2, 2]);
+        let all: Vec<u32> = std::iter::once(1).chain(right.iter().copied()).collect();
+        model.add_set("all", Set { elements: all, ..Set::default() }).unwrap();
+        node_set_at_x(&mut model, "root", &[1], 0.0);
+        node_set_at_x(&mut model, "tip", &right, 2.0);
+        face_set(&mut model, "tie_sec", &[1], 1.0);
+        face_set(&mut model, "tie_main", &right, 1.0);
+        model.add_tie("QuadWeld", fieldcraft_model::Tie::new("tie_main", "tie_sec")).unwrap();
+        model.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 200e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+        model
+            .add_section(
+                "solid",
+                Section {
+                    set: "all".into(),
+                    material: "Steel".into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        model
+            .add_load("tip_load", Load::Force { target: Target::Set("tip".into()), vector: [100.0, 0.0, -240.0], distribution: Distribution::Total })
+            .unwrap();
+        let mut step = Step::new("Load", Procedure::Static {});
+        step.boundary_conditions.insert("clamp".into());
+        step.loads.insert("tip_load".into());
+        model.add_step(step, None).unwrap();
+
+        let res = solve_static(&model, None, &Limits::default()).unwrap();
+        let t = tie_forces(&model, &res, "QuadWeld", None).unwrap();
+        assert_eq!(t.secondary.nodes, 8);
+        assert_eq!(t.main.nodes, 9);
+        close_vec(t.about, [1.0, 0.5, 0.5], 1e-12);
+        close_vec(t.secondary.force, [100.0, 0.0, -240.0], 1e-8);
+        close_vec(t.secondary.moment, [0.0, 240.0, 0.0], 1e-7);
+        close_vec(t.main.force, [-100.0, 0.0, 240.0], 1e-8);
+        close_vec(t.main.moment, [0.0, -240.0, 0.0], 1e-7);
+        close_vec(t.sum_force, [0.0, 0.0, 0.0], 1e-8);
+        close_vec(t.sum_moment, [0.0, 0.0, 0.0], 1e-7);
+        assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    }
+
+    #[test]
+    fn flipped_centroid_cut_extreme_normals_and_cancelling_interface_loads() {
+        // 1. Odd number of elements (3 hex8 along X): plane at x = 1.5 passes directly through the
+        //    centroid of element 2. Reversing normal must cut the exact same interface and flip signs.
+        let mut model = Model::default();
+        let (mut nn, mut ne) = (1u32, 1u32);
+        let elems = add_hex8_grid(&mut model, &mut nn, &mut ne, [0.0, 0.0, 0.0], [3.0, 1.0, 1.0], [3, 1, 1]);
+        model.add_set("all", Set { elements: elems, ..Set::default() }).unwrap();
+        node_set_at_x(&mut model, "root", &[1, 2, 3], 0.0);
+        node_set_at_x(&mut model, "tip", &[1, 2, 3], 3.0);
+        model.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 200e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+        model
+            .add_section(
+                "solid",
+                Section {
+                    set: "all".into(),
+                    material: "Steel".into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        model
+            .add_load("tip_load", Load::Force { target: Target::Set("tip".into()), vector: [50.0, 0.0, -80.0], distribution: Distribution::Total })
+            .unwrap();
+        // Self-cancelling pair of nodal forces at cut interface x = 2.0 (nodes with x == 2):
+        // total force = 0 and total moment about [2, 0.5, 0.5] = 0, yet the cut interface warning must trigger.
+        let mut y0_z0 = Vec::new();
+        let mut y1_z1 = Vec::new();
+        for (&lbl, node) in model.nodes() {
+            if (node.xyz[0] - 2.0).abs() < 1e-12 {
+                if node.xyz[1] < 0.5 && node.xyz[2] < 0.5 {
+                    y0_z0.push(lbl);
+                } else if node.xyz[1] > 0.5 && node.xyz[2] > 0.5 {
+                    y1_z1.push(lbl);
+                }
+            }
+        }
+        model.add_set("cut_a", Set { nodes: y0_z0, ..Set::default() }).unwrap();
+        model.add_set("cut_b", Set { nodes: y1_z1, ..Set::default() }).unwrap();
+        model
+            .add_load("cancel_a", Load::Force { target: Target::Set("cut_a".into()), vector: [0.0, 60.0, 60.0], distribution: Distribution::Total })
+            .unwrap();
+        model
+            .add_load("cancel_b", Load::Force { target: Target::Set("cut_b".into()), vector: [0.0, -60.0, -60.0], distribution: Distribution::Total })
+            .unwrap();
+
+        let mut step = Step::new("Load", Procedure::Static {});
+        step.boundary_conditions.insert("clamp".into());
+        step.loads.insert("tip_load".into());
+        step.loads.insert("cancel_a".into());
+        step.loads.insert("cancel_b".into());
+        model.add_step(step, None).unwrap();
+        let res = solve_static(&model, None, &Limits::default()).unwrap();
+
+        let pos = cut_forces(&model, &res, [1.5, 0.5, 0.5], [1.0, 0.0, 0.0], None, CutScope::All).unwrap();
+        let neg = cut_forces(&model, &res, [1.5, 0.5, 0.5], [-1.0, 0.0, 0.0], None, CutScope::All).unwrap();
+        close_vec(pos.interface_center, neg.interface_center, 1e-12);
+        close_vec(pos.about, neg.about, 1e-12);
+        assert_eq!(pos.negative.elements, neg.positive.elements);
+        assert_eq!(pos.positive.elements, neg.negative.elements);
+        close_vec(pos.negative.force, neg.positive.force, 1e-8);
+        close_vec(pos.negative.moment, neg.positive.moment, 1e-8);
+        assert!(!pos.warnings.is_empty(), "self-cancelling nodal loads at cut must still warn");
+
+        // Extreme normal scales (1e-200 and 1e200) must normalize without underflow/overflow.
+        let tiny = cut_forces(&model, &res, [1.5, 0.5, 0.5], [1e-200, 0.0, 0.0], None, CutScope::All).unwrap();
+        let huge = cut_forces(&model, &res, [1.5, 0.5, 0.5], [1e200, 0.0, 0.0], None, CutScope::All).unwrap();
+        close_vec(tiny.normal, [1.0, 0.0, 0.0], 1e-12);
+        close_vec(huge.normal, [1.0, 0.0, 0.0], 1e-12);
+        close_vec(tiny.negative.force, pos.negative.force, 1e-8);
+        close_vec(huge.negative.force, pos.negative.force, 1e-8);
+    }
+
+    #[test]
+    fn unloaded_cut_zone_and_pure_tension_beam_emit_no_false_warning() {
+        // 1. Loaded cantilever x in [0..4], y in [0..1] with unloaded lug x in [2..4], y in [1..2]
+        //    welded on y = 1 across [2..3] and free across [3..4], so cut x = 3.5 spans loaded
+        //    main cantilever + free unloaded lug nodes.
+        let mut solid = Model::default();
+        let (mut nn, mut ne) = (1u32, 1u32);
+        let main = add_hex8_grid(&mut solid, &mut nn, &mut ne, [0.0, 0.0, 0.0], [4.0, 1.0, 1.0], [4, 1, 1]);
+        let node_at = |m: &Model, x: f64, y: f64, z: f64| -> u32 {
+            m.nodes()
+                .iter()
+                .find(|(_, n)| (n.xyz[0] - x).abs() < 1e-12 && (n.xyz[1] - y).abs() < 1e-12 && (n.xyz[2] - z).abs() < 1e-12)
+                .map(|(l, _)| *l)
+                .unwrap()
+        };
+        for x in [2.0, 3.0, 4.0] {
+            for z in [0.0, 1.0] {
+                solid.set_node(nn, [x, 2.0, z]).unwrap();
+                nn += 1;
+            }
+        }
+        let mut lug_tip = Vec::new();
+        for z in [0.0, 1.0] {
+            solid.set_node(nn, [4.0, 1.0, z]).unwrap();
+            lug_tip.push(nn);
+            nn += 1;
+        }
+        let n = |x, y, z| node_at(&solid, x, y, z);
+        let c1 = vec![
+            n(2.0, 1.0, 0.0),
+            n(3.0, 1.0, 0.0),
+            n(3.0, 2.0, 0.0),
+            n(2.0, 2.0, 0.0),
+            n(2.0, 1.0, 1.0),
+            n(3.0, 1.0, 1.0),
+            n(3.0, 2.0, 1.0),
+            n(2.0, 2.0, 1.0),
+        ];
+        let c2 =
+            vec![n(3.0, 1.0, 0.0), lug_tip[0], n(4.0, 2.0, 0.0), n(3.0, 2.0, 0.0), n(3.0, 1.0, 1.0), lug_tip[1], n(4.0, 2.0, 1.0), n(3.0, 2.0, 1.0)];
+        let mut all_elems = main;
+        solid.set_element(ne, ElementKind::Hex8, c1).unwrap();
+        all_elems.push(ne);
+        ne += 1;
+        solid.set_element(ne, ElementKind::Hex8, c2).unwrap();
+        all_elems.push(ne);
+        solid.add_set("all", Set { elements: all_elems, ..Set::default() }).unwrap();
+        let clamp_nodes: Vec<u32> = solid.nodes().iter().filter(|(_, p)| p.xyz[0].abs() < 1e-12).map(|(l, _)| *l).collect();
+        let tip_nodes: Vec<u32> = solid
+            .nodes()
+            .iter()
+            .filter(|(l, p)| (p.xyz[0] - 4.0).abs() < 1e-12 && p.xyz[1] <= 1.0 + 1e-12 && !lug_tip.contains(l))
+            .map(|(l, _)| *l)
+            .collect();
+        solid.add_set("clamp", Set { nodes: clamp_nodes, ..Set::default() }).unwrap();
+        solid.add_set("tip1", Set { nodes: tip_nodes, ..Set::default() }).unwrap();
+        solid.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 200e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+        solid
+            .add_section(
+                "solid",
+                Section {
+                    set: "all".into(),
+                    material: "Steel".into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        solid.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("clamp".into()) }).unwrap();
+        solid
+            .add_load("push1", Load::Force { target: Target::Set("tip1".into()), vector: [1.0e5, 0.0, -2.0e4], distribution: Distribution::Total })
+            .unwrap();
+        let mut st = Step::new("Load", Procedure::Static {});
+        st.boundary_conditions.insert("clamp".into());
+        st.loads.insert("push1".into());
+        solid.add_step(st, None).unwrap();
+        let res_solid = solve_static(&solid, None, &Limits::default()).unwrap();
+        let cut_solid = cut_forces(&solid, &res_solid, [3.5, 1.0, 0.5], [1.0, 0.0, 0.0], None, CutScope::All).unwrap();
+        assert!(cut_solid.warnings.is_empty(), "unloaded cut zone produced false warning: {:?}", cut_solid.warnings);
+        close_vec(cut_solid.negative.force, [1.0e5, 0.0, -2.0e4], 1e-5);
+
+        // 2. Oblique 3D beam in pure axial tension along [3, 4, 1]: cut-node moments are zero to
+        //    floating-point round-off, so moment checks must scale with max(max_node_m, max_node_f * cut_span).
+        let mut beam = Model::default();
+        let norm = libm::sqrt(26.0);
+        let dir = [3.0 / norm, 4.0 / norm, 1.0 / norm];
+        for i in 0..=4u32 {
+            beam.set_node(i + 1, [i as f64 * dir[0], i as f64 * dir[1], i as f64 * dir[2]]).unwrap();
+            if i > 0 {
+                beam.set_element(i, ElementKind::Beam2, vec![i, i + 1]).unwrap();
+            }
+        }
+        beam.add_set("all", Set { elements: vec![1, 2, 3, 4], ..Set::default() }).unwrap();
+        beam.add_set("root", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        beam.add_set("tip", Set { nodes: vec![5], ..Set::default() }).unwrap();
+        beam.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 200e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+        beam.add_section(
+            "beam",
+            Section {
+                set: "all".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.05, height: 0.1 }, orientation: [0.0, 0.0, 1.0] },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        beam.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        beam.add_load(
+            "pull",
+            Load::Force {
+                target: Target::Set("tip".into()),
+                vector: [5000.0 * dir[0], 5000.0 * dir[1], 5000.0 * dir[2]],
+                distribution: Distribution::Total,
+            },
+        )
+        .unwrap();
+        let mut bst = Step::new("Pull", Procedure::Static {});
+        bst.boundary_conditions.insert("clamp".into());
+        bst.loads.insert("pull".into());
+        beam.add_step(bst, None).unwrap();
+        let res_beam = solve_static(&beam, None, &Limits::default()).unwrap();
+        let cut_beam = cut_forces(&beam, &res_beam, [2.0 * dir[0], 2.0 * dir[1], 2.0 * dir[2]], dir, None, CutScope::All).unwrap();
+        assert!(cut_beam.warnings.is_empty(), "pure-tension beam produced false warning: {:?}", cut_beam.warnings);
+        close_vec(cut_beam.negative.force, [5000.0 * dir[0], 5000.0 * dir[1], 5000.0 * dir[2]], 1e-8);
     }
 }

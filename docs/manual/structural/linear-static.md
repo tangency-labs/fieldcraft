@@ -240,16 +240,16 @@ stresses; per beam end forces. `solve.probe` reads them at nodes (`nodes`, `set`
 nodes to points `at`) with the principal stresses, and with `elements` per element.
 `results.contour` draws `displacement`, `displacement_x/y/z`, `von_mises`,
 `max/mid/min_principal` and `stress_xx` … `stress_yz`; `results.reactions` sums reaction forces
-and moments over sets about a point; `results.free_body` sums element internal nodal forces and
-moments across a cut plane (optionally limited to a `body` or `set`). Elements are partitioned into
-the negative and positive sides by their centroid relative to `(origin, normal)` (elements crossing
-the plane go to one side), and the resultant is summed over the shared element boundary nodes
-between the two sides rather than interpolated onto the geometric plane itself (`origin` locates
-the partitioning plane, while `about` defaults to the centroid of those cut boundary nodes);
-element volume, surface, thermal, pipe-wall initial-strain, and initial-stress loads are subtracted
-from each element through the solver's load assembly so both sides cancel to round-off across
-loaded faces and bodies. `results.export.vtu` writes displacement, rotation, reaction, stress and
-von Mises for ParaView.
+and moments over sets about a point; `results.free_body` sums element internal nodal forces and moments across a cut plane (optionally
+limited to a `body` or `set`) or through a mortar `tie` (`secondary` vs `main`). For a cut plane,
+elements are partitioned into the negative and positive sides by their centroid relative to
+`(origin, normal)` (elements crossing the plane go to one side), and the resultant is summed over
+the shared element boundary nodes between the two sides rather than interpolated onto the
+geometric plane itself (`origin` locates the partitioning plane, while `about` defaults to the
+centroid of those cut boundary nodes); element volume, surface, thermal, pipe-wall initial-strain,
+and initial-stress loads are subtracted from each element through the solver's load assembly so
+both sides cancel to round-off across loaded faces and bodies. `results.export.vtu` writes
+displacement, rotation, reaction, stress and von Mises for ParaView.
 
 ## Worked example
 
