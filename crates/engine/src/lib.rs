@@ -28,6 +28,7 @@ pub use cmd::analytic_surfaces;
 pub use cmd::define::fitting_section_kind;
 pub use cmd::edit::is_journal_step_editable;
 pub use cmd::file::OpenFileKind;
+pub use cmd::mesh_on_geometry;
 pub use cmd::replace::{MESHERS, Replacement, grouped, replacement, thousands};
 pub use cmd::spacemouse_driver::use_installed_driver_folder;
 pub use cmd::update::enable_checks as enable_update_checks;

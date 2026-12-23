@@ -420,7 +420,7 @@ pub static CATALOGUE: &[Capability] = &[
         Geometry,
         "Regions",
         "A set of nodes, elements and faces, or of named geometry that survives remeshing",
-        &["model.set.edit", "model.set.delete", "model.set.resolve"],
+        &["model.set.edit", "model.set.delete", "model.set.resolve", "mesh.on_geometry"],
     ),
     ready_more(
         "model.reference_point.create",

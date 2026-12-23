@@ -191,7 +191,7 @@ impl Model {
     }
 
     /// Resolve a definition, and list the members that are not on the mesh.
-    pub(crate) fn resolve_definition(&self, set: &Set) -> (ResolvedSet, Vec<String>) {
+    pub fn resolve_definition(&self, set: &Set) -> (ResolvedSet, Vec<String>) {
         let c = &self.classification;
         let mut nodes = Vec::new();
         let mut elements = Vec::new();
