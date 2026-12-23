@@ -550,7 +550,17 @@ mod tests {
             edge_lengths: Vec::new(),
         }];
         let (model, index) = (Model::default(), Index::default());
-        let p = Picker { display: &display, names: &names, model: &model, index: &index, elements: false, geometry: true, curves: true };
+        let p = Picker {
+            display: &display,
+            names: &names,
+            model: &model,
+            index: &index,
+            elements: false,
+            geometry: true,
+            curves: true,
+            section: None,
+            caps: &[],
+        };
         let f = |n: &str| Item::Geometry(GeometryRef::face("P", n).unwrap());
         let e = |n: &str| Item::Geometry(GeometryRef::new("P", Entity::Edge(n.into())).unwrap());
         assert_eq!(grow(&p, vec![f("a")], GROW_DEGREES.to_radians()), vec![f("a"), f("b")]);
@@ -585,7 +595,17 @@ mod tests {
         let hidden = BTreeSet::from([1]);
         let display = DisplayMesh::from_model_hiding(&m, &hidden);
         let index = Index::new(&m, &display, &hidden);
-        let p = Picker { display: &display, names: &[], model: &m, index: &index, elements: true, geometry: false, curves: false };
+        let p = Picker {
+            display: &display,
+            names: &[],
+            model: &m,
+            index: &index,
+            elements: true,
+            geometry: false,
+            curves: false,
+            section: None,
+            caps: &[],
+        };
         let edges = p.pick_box(&end_view(&display), [0.0, 0.0, 400.0, 300.0], Filter::ElementEdges, true);
         assert!(!edges.is_empty() && edges.iter().all(|i| matches!(i, Item::Edge(ElementEdge { element: 2, .. }))), "{edges:?}");
         let s = Scene3::new(m);

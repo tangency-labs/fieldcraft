@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_model::{ElementEdge, ElementFace, Entity, GeometryRef, Model, Set, check_name};
 use fieldcraft_render::pick::{DepthMap, Projector, segment_distance};
+use fieldcraft_render::section::{CapTri, Plane, clip_segment, clip_triangle};
 use fieldcraft_render::{DisplayMesh, Rgb, Scene, SceneLine, ScenePoint, SceneTri, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,6 +46,12 @@ const OUTLINE_WIDTH: f64 = 2.5;
 /// of the model's diagonal, and at least (metres).
 const SLACK: f64 = 1e-4;
 const MIN_SLACK: f64 = 1e-9; // unit-factors: a floor in metres (SI)
+/// How far past a section view's plane a point still counts as on it, as a fraction of the slack:
+/// a rounding error, for the crossing points clipping puts on the plane.
+const ON_PLANE: f64 = 1e-3; // unit-factors: a fraction of the slack
+/// The smallest area of a cap triangle that holds a point, as a fraction of its longest edge
+/// squared: below it the triangle is degenerate (its corners at one node or on one line).
+const MIN_CAP_AREA: f64 = 1e-12; // unit-factors: a ratio of areas
 
 /// What a pick selects.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -448,6 +455,49 @@ pub struct Picker<'a> {
     pub geometry: bool,
     /// The geometry's B-rep edges are drawn (and picked), over the mesh too.
     pub curves: bool,
+    /// The section view's plane: what lies on its far side is not drawn, so it is not picked,
+    /// and a pick ray starts where it enters the kept side (#1591).
+    pub section: Option<Plane>,
+    /// The section view's caps on the mesh's solid elements ([`mesh_caps`]): a click on one picks
+    /// the element it cuts. Empty without a section view.
+    pub caps: &'a [CapTri],
+}
+
+/// Whether `q`, a point on the plane of triangle `t` whose normal is `n`, lies on the triangle
+/// (its edges included, either winding). A triangle with no area seen along `n` holds no point
+/// (a cap through a node, its corners coinciding, would hold every one).
+/// Whether triangle `t` has an area: its corners neither at one point nor on one line (the area
+/// as a fraction of its longest edge squared, [`MIN_CAP_AREA`]). A section view's clipped pieces
+/// and caps collapse so where the plane meets a node; such a piece is not drawn.
+fn has_area(t: &[Vec3; 3]) -> bool {
+    let c = (t[1] - t[0]).cross(t[2] - t[0]);
+    let scale = [t[1] - t[0], t[2] - t[0], t[2] - t[1]].iter().map(|e| e.dot(*e)).fold(0.0, f64::max);
+    c.dot(c).sqrt() > MIN_CAP_AREA * scale
+}
+
+fn on_triangle(t: [Vec3; 3], n: Vec3, q: Vec3) -> bool {
+    let area = (t[1] - t[0]).cross(t[2] - t[0]).dot(n).abs();
+    let scale = (t[1] - t[0]).dot(t[1] - t[0]).max((t[2] - t[0]).dot(t[2] - t[0]));
+    if !(area > MIN_CAP_AREA * scale) {
+        return false;
+    }
+    let side = |a: Vec3, b: Vec3| (b - a).cross(q - a).dot(n);
+    let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+    s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
+}
+
+/// Where a ray `o + t d` is on the kept side of `plane` (the side [`Plane::distance`] is at most
+/// 0): from `t0` to `t1` (infinite when it never leaves). `None` when it never reaches it.
+pub fn kept_span(plane: &Plane, o: Vec3, d: Vec3) -> Option<(f64, f64)> {
+    let (at, along) = (plane.distance(o), d.dot(plane.normal));
+    if at > 0.0 {
+        // Starts on the side taken away: kept from where it crosses, if it heads back.
+        (along < 0.0).then(|| (-at / along, f64::INFINITY))
+    } else if along > 0.0 {
+        Some((0.0, -at / along))
+    } else {
+        Some((0.0, f64::INFINITY))
+    }
 }
 
 /// The candidate nearest on screen within `radius` whose point passes `visible`: candidates are
@@ -465,12 +515,23 @@ enum Surface {
     Element(usize, f64),
     /// A geometry surface triangle ([`DisplayMesh::surface_tris`]).
     Geometry(usize, f64),
+    /// A section view's cap triangle ([`Picker::caps`]).
+    Cap(usize, f64),
 }
 
 impl Surface {
     fn t(self) -> f64 {
         match self {
-            Surface::Element(_, t) | Surface::Geometry(_, t) => t,
+            Surface::Element(_, t) | Surface::Geometry(_, t) | Surface::Cap(_, t) => t,
+        }
+    }
+
+    /// The same hit, `by` further along its ray.
+    fn later(self, by: f64) -> Surface {
+        match self {
+            Surface::Element(i, t) => Surface::Element(i, t + by),
+            Surface::Geometry(i, t) => Surface::Geometry(i, t + by),
+            Surface::Cap(i, t) => Surface::Cap(i, t + by),
         }
     }
 }
@@ -480,8 +541,89 @@ impl Picker<'_> {
         self.model.classification().entity(tag)
     }
 
-    /// The first drawn face a ray hits; an element face wins a tie with a geometry face.
+    /// Whether `p` is drawn: not on the far side of a section view's plane. A point the clipping
+    /// put on the plane counts as on it within a rounding error ([`ON_PLANE`] of the slack).
+    fn kept(&self, p: Vec3) -> bool {
+        self.section.is_none_or(|plane| plane.distance(p) <= self.slack() * ON_PLANE)
+    }
+
+    /// The part of segment `a`–`b` a section view draws (all of it without one).
+    fn clip(&self, a: Vec3, b: Vec3) -> Option<(Vec3, Vec3)> {
+        match &self.section {
+            Some(plane) => clip_segment(plane, a, b),
+            None => Some((a, b)),
+        }
+    }
+
+    /// The triangles a section view draws of triangle `p` (`p` itself without one).
+    fn clip_tri(&self, p: [Vec3; 3]) -> Vec<[Vec3; 3]> {
+        match &self.section {
+            // A piece the plane collapses to a point or a line is not drawn (review of #1620).
+            Some(plane) => clip_triangle(plane, p).into_iter().filter(has_area).collect(),
+            None => vec![p],
+        }
+    }
+
+    /// The distance along ray `o + t d` to the first drawn point: on a face, or on a section
+    /// view's cap; `None` when it hits nothing drawn.
+    pub fn first_hit(&self, o: Vec3, d: Vec3) -> Option<f64> {
+        self.surface(o, d).map(Surface::t)
+    }
+
+    /// The design's own triangle first along the ray on a section view's kept side, drawn or not.
+    fn design_hit(&self, o: Vec3, d: Vec3) -> Option<Surface> {
+        let (t0, t1) = match &self.section {
+            Some(plane) => kept_span(plane, o, d)?,
+            None => (0.0, f64::INFINITY),
+        };
+        let h = self.display.hit_surface(o + d * t0, d)?;
+        (h.t + t0 <= t1).then_some(Surface::Geometry(h.index, h.t + t0))
+    }
+
+    /// [`nearest_passing`] among the candidates whose point a section view keeps: those it takes
+    /// away are never visible, so they do not use up the visibility checks.
+    fn nearest_kept(&self, mut near: Vec<(usize, f64, Vec3)>, radius: f64, visible: impl Fn(Vec3) -> bool) -> Option<usize> {
+        near.retain(|c| self.kept(c.2));
+        nearest_passing(near, radius, visible)
+    }
+
+    /// The screen distance from `at` to the drawn part of segment `a`–`b`, and its point nearest
+    /// `at`: the candidate a segment makes for a click.
+    fn segment_candidate(&self, proj: &Projector, at: [f64; 2], a: Vec3, b: Vec3) -> Option<(f64, Vec3)> {
+        let (a, b) = self.clip(a, b)?;
+        let (sa, sb) = (proj.screen(a)?, proj.screen(b)?);
+        let (distance, k) = segment_distance(at, [sa[0], sa[1]], [sb[0], sb[1]]);
+        Some((distance, proj.along(a, b, k)))
+    }
+
+    /// The first drawn face a ray hits; an element face wins a tie with a geometry face. With a
+    /// section view, only on the kept side: the ray starts where it enters it and ends where it
+    /// leaves it.
     fn surface(&self, o: Vec3, d: Vec3) -> Option<Surface> {
+        let Some(plane) = &self.section else { return self.first_surface(o, d) };
+        let (t0, t1) = kept_span(plane, o, d)?;
+        let start = o + d * t0;
+        // Entering through the plane where a cap closes the cut: the cut element is what shows.
+        if t0 > 0.0
+            && self.elements
+            && let Some(i) = self.caps.iter().position(|c| on_triangle(c.positions(), plane.normal, start))
+        {
+            return Some(Surface::Cap(i, t0));
+        }
+        if let Some(s) = self.first_surface(start, d).map(|s| s.later(t0)).filter(|s| s.t() <= t1) {
+            return Some(s);
+        }
+        // Leaving through the plane where a cap closes the cut (an eye inside the kept part): the
+        // cap is what shows there, a kept face before it having won above.
+        let end = o + d * t1;
+        (t1.is_finite() && self.elements)
+            .then(|| self.caps.iter().position(|c| on_triangle(c.positions(), plane.normal, end)))
+            .flatten()
+            .map(|i| Surface::Cap(i, t1))
+    }
+
+    /// [`Picker::surface`] of everything drawn before a section view cuts it.
+    fn first_surface(&self, o: Vec3, d: Vec3) -> Option<Surface> {
         let e = self.elements.then(|| self.display.hit_element_face(o, d)).flatten().map(|h| Surface::Element(h.index, h.t));
         let g = self.geometry.then(|| self.display.hit_surface(o, d)).flatten().map(|h| Surface::Geometry(h.index, h.t));
         match (e, g) {
@@ -490,10 +632,12 @@ impl Picker<'_> {
         }
     }
 
-    /// The drawn faces' triangles (for a depth map).
+    /// The drawn faces' triangles (for a depth map): with a section view, their kept pieces and
+    /// its caps.
     fn drawn(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
         let e = self.display.tris.iter().filter(|_| self.elements).map(|t| t.p);
-        e.chain(self.display.surface_tris.iter().filter(|_| self.geometry).map(|t| t.p))
+        let drawn = e.chain(self.display.surface_tris.iter().filter(|_| self.geometry).map(|t| t.p)).flat_map(|p| self.clip_tri(p));
+        drawn.chain(self.caps.iter().filter(|_| self.elements).map(CapTri::positions))
     }
 
     /// The shown element edge of the lowest label on `corners`.
@@ -547,6 +691,9 @@ impl Picker<'_> {
 
     /// Whether `p` is in front, counting it on the first face along its ray within `slack`.
     fn visible_within(&self, proj: &Projector, p: Vec3, slack: f64) -> bool {
+        if !self.kept(p) {
+            return false;
+        }
         let Some([x, y, _]) = proj.screen(p) else { return false };
         let (o, d) = proj.ray(x, y);
         let along = (p - o).dot(d);
@@ -555,7 +702,7 @@ impl Picker<'_> {
 
     /// The candidate nearest on screen to `at` within `radius` that is visible ([`nearest_passing`]).
     fn nearest_visible(&self, proj: &Projector, near: Vec<(usize, f64, Vec3)>, radius: f64) -> Option<usize> {
-        nearest_passing(near, radius, |p| self.visible(proj, p))
+        self.nearest_kept(near, radius, |p| self.visible(proj, p))
     }
 
     /// Whether a point of a B-rep edge is in front. The edge's polyline and the drawn faces are
@@ -571,11 +718,10 @@ impl Picker<'_> {
             return None;
         }
         let near = self.display.curves.iter().enumerate().filter_map(|(i, c)| {
-            let (sa, sb) = (proj.screen(c.a)?, proj.screen(c.b)?);
-            let (distance, k) = segment_distance(at, [sa[0], sa[1]], [sb[0], sb[1]]);
-            (distance <= EDGE_RADIUS).then(|| (i, distance, c.a + (c.b - c.a) * k))
+            let (distance, p) = self.segment_candidate(proj, at, c.a, c.b)?;
+            (distance <= EDGE_RADIUS).then_some((i, distance, p))
         });
-        let i = nearest_passing(near.collect(), EDGE_RADIUS, |p| self.curve_visible(proj, p))?;
+        let i = self.nearest_kept(near.collect(), EDGE_RADIUS, |p| self.curve_visible(proj, p))?;
         let c = self.display.curves.get(i)?;
         self.names.get(c.body as usize)?.edge(c.edge)
     }
@@ -588,6 +734,8 @@ impl Picker<'_> {
                 let t = self.display.surface_tris.get(i)?;
                 self.names.get(t.body as usize)?.face(t.face)
             }
+            // A cap lies inside a body, on no face of it.
+            Surface::Cap(..) => None,
         }
     }
 
@@ -599,6 +747,11 @@ impl Picker<'_> {
                 self.entity(tag)?.body.clone()
             }
             Surface::Geometry(i, _) => self.names.get(self.display.surface_tris.get(i)?.body as usize)?.name.clone(),
+            Surface::Cap(i, _) => {
+                let element = self.caps.get(i)?.element;
+                let tag = self.model.classification().elements().get(&element)?.region?;
+                self.entity(tag)?.body.clone()
+            }
         };
         GeometryRef::body(name).ok()
     }
@@ -609,8 +762,8 @@ impl Picker<'_> {
     fn on_geometry(&self, o: Vec3, d: Vec3, resolve: impl Fn(Surface) -> Option<GeometryRef>) -> Option<GeometryRef> {
         let first = self.surface(o, d)?;
         resolve(first).or_else(|| match first {
-            Surface::Element(..) => resolve(self.display.hit_surface(o, d).map(|h| Surface::Geometry(h.index, h.t))?),
-            Surface::Geometry(..) => None,
+            Surface::Element(..) => resolve(self.design_hit(o, d)?),
+            Surface::Geometry(..) | Surface::Cap(..) => None,
         })
     }
 
@@ -629,27 +782,27 @@ impl Picker<'_> {
                     let t = self.display.tris.get(i)?;
                     Some(Item::Face(ElementFace { element: t.element, face: t.seen_face(d) }))
                 }
-                Surface::Geometry(..) => None,
+                // A cap is a cut through an element, none of its faces.
+                Surface::Geometry(..) | Surface::Cap(..) => None,
             },
             Filter::Elements => {
                 let lines = self.display.lines.iter().enumerate().filter_map(|(i, l)| {
-                    let (a, b) = (proj.screen(l.a)?, proj.screen(l.b)?);
-                    let (distance, k) = segment_distance(at, [a[0], a[1]], [b[0], b[1]]);
-                    Some((i, distance, l.a + (l.b - l.a) * k))
+                    let (distance, p) = self.segment_candidate(proj, at, l.a, l.b)?;
+                    Some((i, distance, p))
                 });
                 if let Some(l) = self.nearest_visible(proj, lines.collect(), EDGE_RADIUS).and_then(|i| self.display.lines.get(i)) {
                     return Some(Item::Element(l.element));
                 }
                 match self.surface(o, d)? {
                     Surface::Element(i, _) => self.display.tris.get(i).map(|t| Item::Element(t.element)),
+                    Surface::Cap(i, _) => self.caps.get(i).map(|c| Item::Element(c.element)),
                     Surface::Geometry(..) => None,
                 }
             }
             Filter::ElementEdges => {
                 let near = self.display.edges.iter().enumerate().filter_map(|(i, e)| {
-                    let (sa, sb) = (proj.screen(e.p[0])?, proj.screen(e.p[1])?);
-                    let (distance, k) = segment_distance(at, [sa[0], sa[1]], [sb[0], sb[1]]);
-                    Some((i, distance, e.p[0] + (e.p[1] - e.p[0]) * k))
+                    let (distance, p) = self.segment_candidate(proj, at, e.p[0], e.p[1])?;
+                    Some((i, distance, p))
                 });
                 let e = self.display.edges.get(self.nearest_visible(proj, near.collect(), EDGE_RADIUS)?)?;
                 self.lowest_owner(e.corners).map(Item::Edge)
@@ -663,7 +816,7 @@ impl Picker<'_> {
                 if self.curves {
                     let design: Vec<(&BodyNames, &(String, Vec3))> = self.names.iter().flat_map(|b| b.vertices.iter().map(move |v| (b, v))).collect();
                     let near = design.iter().enumerate().filter_map(|(i, (_, (_, p)))| Some((i, screen(*p)?, *p))).collect();
-                    if let Some((b, (name, _))) = nearest_passing(near, POINT_RADIUS, |p| self.curve_visible(proj, p)).and_then(|i| design.get(i)) {
+                    if let Some((b, (name, _))) = self.nearest_kept(near, POINT_RADIUS, |p| self.curve_visible(proj, p)).and_then(|i| design.get(i)) {
                         return b.vertex(name).map(Item::Geometry);
                     }
                 }
@@ -690,10 +843,9 @@ impl Picker<'_> {
                     .collect();
                 tagged.extend(self.display.lines.iter().zip(&self.index.line_tag).filter_map(|(l, t)| Some((l.a, l.b, (*t)?))));
                 let near = tagged.iter().enumerate().filter_map(|(i, (a, b, _))| {
-                    let (sa, sb) = (proj.screen(*a)?, proj.screen(*b)?);
-                    // The edge's point nearest the pointer on screen is the one checked.
-                    let (distance, k) = segment_distance(at, [sa[0], sa[1]], [sb[0], sb[1]]);
-                    Some((i, distance, *a + (*b - *a) * k))
+                    // The drawn part's point nearest the pointer on screen is the one checked.
+                    let (distance, p) = self.segment_candidate(proj, at, *a, *b)?;
+                    Some((i, distance, p))
                 });
                 let (_, _, tag) = tagged.get(self.nearest_visible(proj, near.collect(), EDGE_RADIUS)?)?;
                 self.entity(*tag).cloned().map(Item::Geometry)
@@ -718,8 +870,11 @@ impl Picker<'_> {
             return Vec::new();
         }
         let seen = |p: Vec3| depth.as_ref().is_none_or(|d| d.visible(p));
-        // Per item: every drawn piece inside, and some piece seen.
+        // Per item: every drawn piece inside, and some piece seen. With a section view the pieces
+        // are what it draws: a triangle's or segment's kept part, nothing of what it takes away
+        // (an element the plane cuts is drawn, capped, so it counts).
         let mut found: BTreeMap<Item, (bool, bool)> = BTreeMap::new();
+        // Callers pass only drawn pieces: clipped triangles and segments, kept points.
         let mut piece = |item: Item, points: &[Vec3], centre: Vec3| {
             let e = found.entry(item).or_insert((true, false));
             e.0 &= points.iter().all(|p| inside(*p));
@@ -729,7 +884,7 @@ impl Picker<'_> {
         let elements = self.display.tris.iter().enumerate().filter(|_| self.elements);
         match filter {
             Filter::Nodes => {
-                for n in &self.display.nodes {
+                for n in self.display.nodes.iter().filter(|n| self.kept(n.p)) {
                     piece(Item::Node(n.label), &[n.p], n.p);
                 }
             }
@@ -743,18 +898,28 @@ impl Picker<'_> {
                     } else {
                         Item::Element(t.element)
                     };
-                    piece(item, &t.p, centre);
+                    for q in self.clip_tri(t.p) {
+                        piece(item.clone(), &q, tri_centre(&q));
+                    }
                 }
                 if !faces {
                     for l in &self.display.lines {
-                        piece(Item::Element(l.element), &[l.a, l.b], (l.a + l.b) * 0.5);
+                        if let Some((a, b)) = self.clip(l.a, l.b) {
+                            piece(Item::Element(l.element), &[a, b], (a + b) * 0.5);
+                        }
+                    }
+                    // A section view's caps: an element inside the body, whose faces are all
+                    // hidden, is drawn by its cap alone.
+                    for c in self.caps.iter().filter(|c| self.elements && has_area(&c.positions())) {
+                        let p = c.positions();
+                        piece(Item::Element(c.element), &p, tri_centre(&p));
                     }
                 }
             }
             Filter::ElementEdges => {
                 for e in &self.display.edges {
-                    if let Some(edge) = self.lowest_owner(e.corners) {
-                        piece(Item::Edge(edge), &e.p, (e.p[0] + e.p[1]) * 0.5);
+                    if let (Some(edge), Some((a, b))) = (self.lowest_owner(e.corners), self.clip(e.p[0], e.p[1])) {
+                        piece(Item::Edge(edge), &[a, b], (a + b) * 0.5);
                     }
                 }
             }
@@ -762,42 +927,57 @@ impl Picker<'_> {
                 let item = |s: Surface| if filter == Filter::Faces { self.geometry_face(s) } else { self.body(s) };
                 for (i, t) in elements {
                     if let Some(g) = item(Surface::Element(i, 0.0)) {
-                        piece(Item::Geometry(g), &t.p, tri_centre(&t.p));
+                        for q in self.clip_tri(t.p) {
+                            piece(Item::Geometry(g.clone()), &q, tri_centre(&q));
+                        }
                     }
                 }
                 for (i, t) in self.display.surface_tris.iter().enumerate().filter(|_| self.geometry) {
                     if let Some(g) = item(Surface::Geometry(i, 0.0)) {
-                        piece(Item::Geometry(g), &t.p, tri_centre(&t.p));
+                        for q in self.clip_tri(t.p) {
+                            piece(Item::Geometry(g.clone()), &q, tri_centre(&q));
+                        }
+                    }
+                }
+                // A cut body's caps are its own (a cap is no face): seen from the side taken
+                // away, they may be all of the body that shows.
+                if filter == Filter::Bodies {
+                    for (i, c) in self.caps.iter().enumerate().filter(|(_, c)| self.elements && has_area(&c.positions())) {
+                        if let Some(g) = self.body(Surface::Cap(i, 0.0)) {
+                            let p = c.positions();
+                            piece(Item::Geometry(g), &p, tri_centre(&p));
+                        }
                     }
                 }
             }
             Filter::Edges => {
                 for c in self.display.curves.iter().filter(|_| self.curves) {
-                    if let Some(g) = self.names.get(c.body as usize).and_then(|b| b.edge(c.edge)) {
-                        piece(Item::Geometry(g), &[c.a, c.b], (c.a + c.b) * 0.5);
+                    if let (Some(g), Some((a, b))) = (self.names.get(c.body as usize).and_then(|b| b.edge(c.edge)), self.clip(c.a, c.b)) {
+                        piece(Item::Geometry(g), &[a, b], (a + b) * 0.5);
                     }
                 }
                 for e in &self.display.edges {
-                    if let Some(g) = self.index.edge_tag.get(&edge_key(e.corners[0], e.corners[1])).and_then(|t| self.entity(*t)) {
-                        piece(Item::Geometry(g.clone()), &e.p, (e.p[0] + e.p[1]) * 0.5);
+                    let g = self.index.edge_tag.get(&edge_key(e.corners[0], e.corners[1])).and_then(|t| self.entity(*t));
+                    if let (Some(g), Some((a, b))) = (g, self.clip(e.p[0], e.p[1])) {
+                        piece(Item::Geometry(g.clone()), &[a, b], (a + b) * 0.5);
                     }
                 }
                 for (l, t) in self.display.lines.iter().zip(&self.index.line_tag) {
-                    if let Some(g) = t.and_then(|t| self.entity(t)) {
-                        piece(Item::Geometry(g.clone()), &[l.a, l.b], (l.a + l.b) * 0.5);
+                    if let (Some(g), Some((a, b))) = (t.and_then(|t| self.entity(t)), self.clip(l.a, l.b)) {
+                        piece(Item::Geometry(g.clone()), &[a, b], (a + b) * 0.5);
                     }
                 }
             }
             Filter::Vertices => {
                 for body in self.names.iter().filter(|_| self.curves) {
-                    for (name, p) in &body.vertices {
+                    for (name, p) in body.vertices.iter().filter(|(_, p)| self.kept(*p)) {
                         if let Some(g) = body.vertex(name) {
                             piece(Item::Geometry(g), &[*p], *p);
                         }
                     }
                 }
                 for (n, t) in &self.index.vertices {
-                    if let (Some(p), Some(g)) = (self.display.node_position(*n), self.entity(*t)) {
+                    if let (Some(p), Some(g)) = (self.display.node_position(*n).filter(|p| self.kept(*p)), self.entity(*t)) {
                         piece(Item::Geometry(g.clone()), &[p], p);
                     }
                 }
@@ -1715,7 +1895,17 @@ pub(crate) mod tests {
             Scene3 { model, display, index }
         }
         pub(in crate::selection) fn picker(&self) -> Picker<'_> {
-            Picker { display: &self.display, names: &[], model: &self.model, index: &self.index, elements: true, geometry: false, curves: false }
+            Picker {
+                display: &self.display,
+                names: &[],
+                model: &self.model,
+                index: &self.index,
+                elements: true,
+                geometry: false,
+                curves: false,
+                section: None,
+                caps: &[],
+            }
         }
     }
 
@@ -1760,6 +1950,100 @@ pub(crate) mod tests {
         assert_eq!(p.pick(&proj, [2.0, 2.0], Filter::Faces), None);
         assert_eq!(p.pick(&proj, [f64::NAN, 1.0], Filter::Nodes), None);
         assert_eq!(p.pick(&proj, [1e300, -1e300], Filter::Edges), None);
+    }
+
+    /// With a section view on, what the cut takes away is not picked: a click on the cut shows
+    /// and picks the element the plane cuts, nodes behind the cap or beyond the plane are not
+    /// picked, and a box takes nothing beyond the plane (#1591).
+    #[test]
+    fn a_section_view_picks_what_it_draws() {
+        let s = Scene3::new(bar(4, 2, 2));
+        let proj = end_view(&s.display);
+        // Away: x > 2.5, so the end column (i = 3) is gone and i = 2 is cut through its middle.
+        let plane = Plane::new(Vec3::new(2.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let caps = fieldcraft_render::section::mesh_caps(&s.model, &|l| s.display.node_position(l), &BTreeSet::new(), &plane);
+        assert!(!caps.is_empty());
+        let p = Picker { section: Some(plane), caps: &caps, ..s.picker() };
+        let at = pixel(&proj, Vec3::new(2.5, 0.5, 1.5));
+        // Element 1 + 2 + 0·4 + 1·8 = 11 is cut there; 12, at the end, was drawn in front before.
+        assert_eq!(s.picker().pick(&proj, at, Filter::Elements), Some(Item::Element(12)));
+        assert_eq!(p.pick(&proj, at, Filter::Elements), Some(Item::Element(11)));
+        assert_eq!(p.pick(&proj, at, Filter::ElementFaces), None, "a cap is no element face");
+        assert_eq!(p.pick(&proj, at, Filter::Bodies), Some(Item::Geometry(GeometryRef::body("Bar").unwrap())));
+        // The end's corner node is cut away; the nodes behind the cap are hidden by it.
+        let corner = pixel(&proj, Vec3::new(4.0, 1.0, 2.0));
+        assert_eq!(p.pick(&proj, [corner[0] + 3.0, corner[1] - 2.0], Filter::Nodes), None);
+        let v = pixel(&proj, Vec3::new(4.0, 0.0, 0.0));
+        assert!(s.picker().pick(&proj, v, Filter::Vertices).is_some());
+        assert_eq!(p.pick(&proj, v, Filter::Vertices), None, "the vertex at x = 4 is cut away");
+        // A box over everything: through or not, no node beyond the plane.
+        let all = [0.0, 0.0, 400.0, 300.0];
+        let x = |n: &Item| match n {
+            Item::Node(l) => s.model.node(*l).map_or(f64::NAN, |n| n.xyz[0]),
+            _ => f64::NAN,
+        };
+        let through = p.pick_box(&proj, all, Filter::Nodes, true);
+        assert_eq!(through.len(), 3 * 3 * 3, "the layers x = 0, 1 and 2");
+        assert!(p.pick_box(&proj, all, Filter::Nodes, false).iter().all(|n| x(n) <= 2.5));
+        assert!(through.iter().all(|n| x(n) <= 2.5));
+        // Visible only: every kept node (x <= 2) lies behind the cap at x = 2.5, which the depth
+        // map holds, so none is taken (review of #1620).
+        assert!(p.pick_box(&proj, all, Filter::Nodes, false).is_empty());
+        // Seen from the end taken away, the caps are what shows of the body: a visible box over
+        // them takes it.
+        assert_eq!(p.pick_box(&proj, all, Filter::Bodies, false), vec![Item::Geometry(GeometryRef::body("Bar").unwrap())]);
+    }
+
+    /// A plane through a layer of nodes makes caps with no area (their corners at a node): they
+    /// hold no point, so a click in empty space picks nothing; an element inside the body, all
+    /// its faces hidden, is boxed by its cap alone.
+    #[test]
+    fn a_section_through_nodes_picks_nothing_in_empty_space_and_boxes_inner_elements_by_their_caps() {
+        let s = Scene3::new(bar(4, 2, 2));
+        let proj = end_view(&s.display);
+        let plane = Plane::new(Vec3::new(2.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let caps = fieldcraft_render::section::mesh_caps(&s.model, &|l| s.display.node_position(l), &BTreeSet::new(), &plane);
+        let p = Picker { section: Some(plane), caps: &caps, ..s.picker() };
+        for corner in [[1.0, 1.0], [399.0, 1.0], [1.0, 299.0], [399.0, 299.0]] {
+            assert_eq!(p.pick(&proj, corner, Filter::Elements), None, "{corner:?}");
+        }
+        assert!(p.pick(&proj, pixel(&proj, Vec3::new(2.0, 0.5, 0.5)), Filter::Elements).is_some());
+
+        let s = Scene3::new(bar(4, 3, 3));
+        let proj = end_view(&s.display);
+        let plane = Plane::new(Vec3::new(2.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let caps = fieldcraft_render::section::mesh_caps(&s.model, &|l| s.display.node_position(l), &BTreeSet::new(), &plane);
+        let p = Picker { section: Some(plane), caps: &caps, ..s.picker() };
+        // Element 1 + 2 + 1·4 + 1·12 = 19, the middle of the cut layer.
+        let boxed = p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::Elements, true);
+        assert!(boxed.contains(&Item::Element(19)), "{boxed:?}");
+        assert!(!boxed.contains(&Item::Element(20)), "beyond the plane: {boxed:?}");
+    }
+
+    /// A tet the plane keeps only a corner of is drawn as nothing: its clipped faces and cap
+    /// collapse to that corner, and a box around it takes neither the element nor its faces
+    /// (review of #1620).
+    #[test]
+    fn a_box_takes_nothing_of_pieces_a_section_collapses_to_a_point() {
+        let mut m = Model::default();
+        for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 1.0, 0.0]), (3, [1.0, 1.0, 1.0]), (4, [1.0, 0.0, 1.0])] {
+            m.set_node(label, xyz).unwrap();
+        }
+        m.set_element(1, ElementKind::Tet4, vec![1, 2, 3, 4]).unwrap();
+        let s = Scene3::new(m);
+        let proj = end_view(&s.display);
+        let plane = Plane::new(Vec3::ZERO, Vec3::X).unwrap();
+        let caps = fieldcraft_render::section::mesh_caps(&s.model, &|l| s.display.node_position(l), &BTreeSet::new(), &plane);
+        let p = Picker { section: Some(plane), caps: &caps, ..s.picker() };
+        let at = pixel(&proj, Vec3::ZERO);
+        let around = [at[0] - 3.0, at[1] - 3.0, at[0] + 3.0, at[1] + 3.0];
+        for filter in [Filter::Elements, Filter::ElementFaces] {
+            for through in [true, false] {
+                assert_eq!(p.pick_box(&proj, around, filter, through), vec![], "{filter:?}, through: {through}");
+            }
+        }
+        // Without the section view the whole tet is drawn and the box over it takes it.
+        assert_eq!(s.picker().pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::Elements, true), vec![Item::Element(1)]);
     }
 
     /// Nodes behind the end face are not picked through it, even right under the pointer.
@@ -1821,7 +2105,17 @@ pub(crate) mod tests {
         }];
         let model = Model::default();
         let index = Index::new(&model, &display, &BTreeSet::new());
-        let p = Picker { display: &display, names: &names, model: &model, index: &index, elements: false, geometry: true, curves: true };
+        let p = Picker {
+            display: &display,
+            names: &names,
+            model: &model,
+            index: &index,
+            elements: false,
+            geometry: true,
+            curves: true,
+            section: None,
+            caps: &[],
+        };
         let mut cam = Camera::default();
         cam.set_view(StandardView::Top);
         cam.fit(&display.bounds);
