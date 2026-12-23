@@ -347,8 +347,9 @@ clamps the legend at 100 MPa (deformation scale 173).
 ## Limitations
 
 - Conduction in solid elements only: 2D, shell, beam and truss sections are refused in heat
-  transfer and coupled steps.
-- Shells and beams take no thermal strain (a warning says so in static steps).
+  transfer and coupled steps (linear static steps strain beams, trusses and shells under
+  `temperature` and `temperature_field` loads; nonlinear static and explicit steps do not strain
+  beams or shells thermally).
 - Coupled steps are steady and one way; transient coupled analysis is not implemented.
 - Radiation goes to the surroundings only: faces do not exchange radiation with each other (no
   view factors, no enclosures), surfaces are gray and the emissivity is constant.
@@ -370,8 +371,8 @@ clamps the legend at 100 MPa (deformation scale 173).
 | `crates/solver/src/heat.rs` | `HeatMesh`, `solve_heat`, `run` (steady and θ-method), `temperatures_at`, `fluxes`, `load_flows`, `MAX_TEMPERATURE_VALUES` |
 | `crates/fem/src/heat.rs` | `Conduction` (conductivity, capacity, source, flux), `face_weights`, `face_film`, `HEAT_DOFS` |
 | `crates/solver/src/analysis.rs` | `static_on`: the coupled step's temperatures and thermal loads |
-| `crates/solver/src/system.rs` | `temperature_loads`, `add_thermal_loads` |
-| `crates/fem/src/element.rs`, `plane.rs`, `truss.rs`, `hybrid.rs` | `thermal_load`, `stresses_with` |
+| `crates/solver/src/system.rs` | `temperature_loads`, `temperature_fields`, `add_thermal_loads`, `add_thermal_loads_with` |
+| `crates/fem/src/element.rs`, `plane.rs`, `truss.rs`, `hybrid.rs`, `shell.rs`, `axishell.rs`, `beam.rs`, `beam3.rs` | `thermal_load`, `stresses_with`, `forces_with` |
 | `crates/model/src/steps.rs` | `Transient` and its validation, `MAX_HEAT_INCREMENTS` |
 | `crates/engine/src/results.rs` | `heat_flows` |
 

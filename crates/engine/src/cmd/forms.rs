@@ -1093,7 +1093,16 @@ pub const LOAD: &[Field] = &[
                         .req(),
                 ],
             ),
-            variant("temperature", "Temperature", &[TARGET, num("value", "Temperature", D::Temperature).help("The prescribed temperature.").req()]),
+            variant(
+                "temperature",
+                "Temperature",
+                &[
+                    TARGET,
+                    num("value", "Temperature", D::Temperature).help("The prescribed temperature.").req(),
+                    num("thickness_difference", "Through-thickness difference", D::TemperatureDifference)
+                        .help("Optional temperature difference across a shell's thickness (top minus bottom): adds a thermal curvature."),
+                ],
+            ),
             variant(
                 "temperature_field",
                 "Temperature field",

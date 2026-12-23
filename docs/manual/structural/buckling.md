@@ -74,8 +74,7 @@ Pressures are dead loads: the load stiffness of a follower pressure is not part 
   interpolated by the corner functions as the element's displacements are (Cook et al. 2002,
   ch. 18). The forces are those the preload reports per node, interpolated back to the
   integration points. The bending moments' share, of order t² against the membrane's, and the
-  drilling rotation get none; shells take no thermal strain, so a temperature load does not
-  stress them in the preload.
+  drilling rotation get none.
 
 K is positive definite for a supported structure, while K_σ is indefinite. The eigenproblem is
 solved in the K inner product (Grimes, Lewis & Simon 1994, §3):
@@ -233,7 +232,7 @@ the column slightly. The verification case `buckle-euler-cantilever` uses ν = 0
 
 - Beams and axisymmetric shells are refused: they have no initial-stress stiffness yet (#694).
 - Shells: the membrane forces only (no share of the bending moments, a term of order t² against
-  the membrane's), flat facets, and no thermal strain in the preload.
+  the membrane's) and flat facets.
 - Linearised buckling about the undeformed state: the preload is linear, pressures are dead loads
   (no load stiffness), and material nonlinearity is left out (plastic materials take their
   elastic constants, with a warning).
