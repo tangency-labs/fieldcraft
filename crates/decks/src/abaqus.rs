@@ -1200,7 +1200,7 @@ impl<'a> StepLoads<'a> {
                     gravity.push(ElementLoad { elsets: everything.0.clone(), elements: &everything.1, vector: *acceleration })
                 }
                 Some(Load::BodyForce { set, vector }) => body.push(ElementLoad::on_set(r, set, *vector)),
-                Some(Load::Centrifugal { angular_velocity, point, axis, set }) => {
+                Some(Load::Centrifugal { angular_velocity, point, axis, set, .. }) => {
                     let w2 = angular_velocity * angular_velocity;
                     match set {
                         Some(set) => s.centrifugal.push((set, w2, *point, *axis)),
