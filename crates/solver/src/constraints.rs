@@ -130,7 +130,7 @@ impl Source {
 }
 
 /// A coefficient below this fraction of a row's largest one is round-off, not a constraint.
-const NEGLIGIBLE: f64 = 1e-10;
+pub(crate) const NEGLIGIBLE: f64 = 1e-10;
 
 /// A tie row whose free coefficients, once the constraints before it are substituted, are all
 /// below this fraction of the coefficients that cancelled to give them nearly repeats those
