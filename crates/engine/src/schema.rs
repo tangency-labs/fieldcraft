@@ -57,6 +57,9 @@ pub struct Field {
     /// draws with the help's words where the field is one value with its label beside it (not for
     /// a row of options, a list or a group). Empty for none. Form-only.
     pub picture: &'static str,
+    /// For a reference: it names one that exists already (the step a new step goes before), so a
+    /// form offers no button to create one from it. Form-only.
+    pub existing: bool,
 }
 
 /// Numbers inside a JSON value: (JSON pointer pattern, dimension). A `*` segment matches any key
@@ -634,6 +637,7 @@ const fn field(key: &'static str, label: &'static str, kind: Kind) -> Field {
         adds: "",
         one_of: "",
         picture: "",
+        existing: false,
     }
 }
 
@@ -670,6 +674,10 @@ impl Field {
     /// What adding it is called, for an optional group ([`Field::adds`]).
     pub const fn adds(self, adds: &'static str) -> Field {
         Field { adds, ..self }
+    }
+    /// A reference to one that exists already: no button to create one ([`Field::existing`]).
+    pub const fn existing(self) -> Field {
+        Field { existing: true, ..self }
     }
     /// One of the alternatives under row `row` ([`Field::one_of`]).
     pub const fn one_of(self, row: &'static str) -> Field {
