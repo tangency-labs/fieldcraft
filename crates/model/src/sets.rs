@@ -219,8 +219,25 @@ impl Model {
         self.resolve_definition(set).0
     }
 
-    /// Resolve a definition, and list the members that are not on the mesh.
+    /// Resolve a definition (one of the model's sets), and list the members that are not on the
+    /// mesh and why a shell side could not be decided.
     pub fn resolve_definition(&self, set: &Set) -> (ResolvedSet, Vec<String>) {
+        let (resolved, mut missing, refusal) = self.resolve_as(None, set);
+        missing.extend(refusal);
+        (resolved, missing)
+    }
+
+    /// Resolve a definition not in the model yet (a form's preview), as it would once it is set
+    /// `name`: a section on that set takes the draft's elements, not the stored ones. Members that
+    /// are not on the mesh are left out; the error says why the shell side cannot be decided.
+    pub fn resolve_draft(&self, name: Option<&str>, set: &Set) -> std::result::Result<ResolvedSet, String> {
+        let (resolved, _, refusal) = self.resolve_as(name, set);
+        refusal.map_or(Ok(resolved), Err)
+    }
+
+    /// Resolve `set`, standing in for the stored set `name` if one is given: what it holds, the
+    /// members that are not on the mesh (summarised), and why its shell side cannot be decided.
+    fn resolve_as(&self, name: Option<&str>, set: &Set) -> (ResolvedSet, Vec<String>, Option<String>) {
         let c = &self.classification;
         let mut nodes = Vec::new();
         let mut elements = Vec::new();
@@ -337,7 +354,9 @@ impl Model {
         }
         elements.sort_unstable();
         elements.dedup();
-        // The faces on the set's side of its shell elements.
+        // The faces on the set's side of its shell elements; why the side cannot be decided is
+        // kept apart from the missing members, so their summary never drops it.
+        let mut side_error = None;
         if let Some(side) = &set.side {
             // Plane stress, plane strain and axisymmetric elements are 2D too, but their surface
             // loads act on their edges: only the other 2D elements are shells. (Their sections'
@@ -346,14 +365,14 @@ impl Model {
                 .sections
                 .values()
                 .filter(|s| s.kind.is_continuum_2d())
-                .filter_map(|s| self.sets.get(&s.set))
+                .filter_map(|s| if name == Some(s.set.as_str()) { Some(set) } else { self.sets.get(&s.set) })
                 .flat_map(|s| self.resolve_definition(&Set { side: None, ..s.clone() }).0.elements)
                 .collect();
             let shells: Vec<u32> =
                 elements.iter().copied().filter(|l| !planar.contains(l) && self.elements.get(l).is_some_and(|e| e.kind.dimension() == 2)).collect();
             match self.shell_side_faces(&shells, side) {
                 Ok(on_side) => faces.extend(on_side),
-                Err(m) => missing.push(m),
+                Err(m) => side_error = Some(m),
             }
         }
         faces.sort_unstable();
@@ -377,7 +396,7 @@ impl Model {
             missing.truncate(20);
             missing.push(format!("and {more} more"));
         }
-        (ResolvedSet { nodes, elements, faces, edges }, missing)
+        (ResolvedSet { nodes, elements, faces, edges }, missing, side_error)
     }
 
     /// The node labels of an element edge, in the edge's order ([`crate::ElementKind::edges`]:

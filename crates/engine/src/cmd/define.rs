@@ -34,6 +34,33 @@ fn fields<T: DeserializeOwned>(p: &Value, what: &str) -> Result<T> {
     serde_json::from_value(Value::Object(obj)).map_err(|e| EngineError::Params(format!("{what}: {e}")))
 }
 
+/// The element faces a set form's parameters (`params`, as the form holds them: bare numbers in
+/// the session's input units) would load: the set resolved against the current mesh with its
+/// `side`, before OK. `None` while the parameters name no side or are not a set yet (the form
+/// says what is missing); `Err` says why the side cannot be decided, as `model.set.create` would.
+pub fn side_preview(s: &Session, params: &Value) -> Option<std::result::Result<Vec<fieldcraft_model::ElementFace>, String>> {
+    params.get("side").filter(|v| !v.is_null())?;
+    let si = match crate::units::convert_params(super::forms::SET, params, s.input_units(), crate::units::si()) {
+        Ok(si) => si,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    let set = match fields::<Set>(&si, "set") {
+        Ok(set) => set,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    // Nothing picked yet: nothing to preview.
+    if set.is_empty() {
+        return None;
+    }
+    let set = match set.normalized() {
+        Ok(set) => set,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    // A missing member is the form's to say; only the side's own refusal stops the preview.
+    let name = params.get("name").and_then(Value::as_str);
+    Some(s.model.resolve_draft(name, &set).map(|resolved| resolved.faces))
+}
+
 /// Create, edit and delete commands for one kind of definition.
 macro_rules! definition_commands {
     ($what:literal, $ty:ty, $id:literal, $label:literal, $doc:literal, $form:expr, $delete_form:expr, $add:ident, $replace:ident, $remove:ident,
@@ -1336,6 +1363,44 @@ pub(crate) mod tests {
         assert_eq!(direction, [0.0, 0.0, 2.0]);
         let zero = json!({"name": "bad", "elements": [1], "side": {"type": "towards_axis", "point": [0, 0, 0], "direction": [0, 0, 0]}});
         assert!(s.execute("model.set.create", &zero).is_err());
+    }
+
+    /// The set form's preview resolves its picks with the side before OK, reading the point in
+    /// the display units (500 mm below a plate at 1 m, not 500 m above it); a point in the plate's
+    /// plane gives the side's own refusal, and no side or no picks give no preview.
+    #[test]
+    fn a_set_side_preview_reads_the_form_in_display_units() {
+        use fieldcraft_model::ElementFace;
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        for (label, xyz) in [(1, [0, 0, 1000]), (2, [1000, 0, 1000]), (3, [0, 1000, 1000]), (4, [1000, 1000, 1000])] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        // Element 1's normal points up, element 2's down.
+        s.execute("mesh.element.add", &json!({"label": 1, "kind": "tri3", "nodes": [1, 2, 3]})).unwrap();
+        s.execute("mesh.element.add", &json!({"label": 2, "kind": "tri3", "nodes": [2, 3, 4]})).unwrap();
+        let below = json!({"name": "S", "elements": [1, 2], "side": {"type": "towards", "point": [300, 300, 500]}});
+        let faces = super::side_preview(&s, &below).unwrap().unwrap();
+        assert_eq!(faces, vec![ElementFace { element: 1, face: 2 }, ElementFace { element: 2, face: 1 }]);
+        let in_plane = json!({"name": "S", "elements": [1, 2], "side": {"type": "towards", "point": [300, 300, 1000]}});
+        let why = super::side_preview(&s, &in_plane).unwrap().unwrap_err();
+        assert!(why.contains("face neither way"), "{why}");
+        // More missing labels than the summary lists still leave the side's refusal.
+        let labels: Vec<u32> = (1..=2).chain(100..121).collect();
+        let many_missing = json!({"name": "S", "elements": labels, "side": {"type": "towards", "point": [300, 300, 1000]}});
+        let why = super::side_preview(&s, &many_missing).unwrap().unwrap_err();
+        assert!(why.contains("face neither way"), "{why}");
+        assert!(super::side_preview(&s, &json!({"name": "S", "elements": [1, 2]})).is_none());
+        // An edit is previewed as it will be: the elements it adds to a plane stress section's set
+        // are no shells, as they will not be after OK.
+        s.execute("model.set.create", &json!({"name": "P", "elements": [1]})).unwrap();
+        s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
+        let plate = json!({"name": "plate", "set": "P", "material": "Steel", "kind": {"type": "plane_stress", "thickness": 2}});
+        s.execute("model.section.create", &plate).unwrap();
+        let edited = |name: &str| super::side_preview(&s, &json!({"name": name, "elements": [1, 2], "side": {"type": "positive"}})).unwrap().unwrap();
+        assert_eq!(edited("P"), vec![]);
+        assert_eq!(edited("other"), vec![ElementFace { element: 2, face: 1 }]);
+        assert!(super::side_preview(&s, &json!({"name": "S", "side": {"type": "positive"}})).is_none());
     }
 
     #[test]
