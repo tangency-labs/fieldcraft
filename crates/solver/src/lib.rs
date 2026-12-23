@@ -41,6 +41,7 @@ pub mod driven;
 pub(crate) mod edges;
 pub mod eigen;
 pub mod excitation;
+pub mod free_body;
 pub mod harmonic;
 pub mod heat;
 pub mod implicit_dynamic;
@@ -67,6 +68,7 @@ pub use driven::{
     DrivenField, DrivenPoint, DrivenResult, FarFieldPoint, FarFieldRequest, PatternPoint, PortMode, decibels_and_phase, magnitude_and_phase,
     solve_driven, solve_driven_fields, solve_driven_with,
 };
+pub use free_body::{CutForceResult, CutScope, CutSide, cut_forces};
 pub use harmonic::{HarmonicFrame, HarmonicOptions, HarmonicResult, solve_harmonic};
 pub use heat::{HeatResult, solve_heat};
 pub use implicit_dynamic::{DynamicEnergy, DynamicFrame, DynamicHistory, DynamicResult, ImplicitDynamicOptions, solve_implicit_dynamic};

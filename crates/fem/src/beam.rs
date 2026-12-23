@@ -340,11 +340,19 @@ impl Beam {
         self.section.wall.ok_or_else(|| Error::Invalid("a pipe pressure acts on a beam with a pipe profile that has a bore".into()))
     }
 
+    /// Nodal forces (global, 12) of a pressure inside and around a pipe split into:
+    /// - total load `(1 − 2ν) A A_w` (closed-end thrust + wall Poisson initial strain), assembled into global `f`;
+    /// - initial-strain part `−2ν A A_w` (wall Poisson strain alone), subtracted from `K_e u_e` to
+    ///   recover the wall internal force in free-body cuts (matching [`Self::forces`]).
+    pub fn pressure_load_parts(&self, pressure: PipePressure) -> Result<(Vec<f64>, Vec<f64>)> {
+        let [end, poisson] = self.pressure_pairs(pressure)?;
+        Ok((rotate_to_global(&axial_pair(end + poisson), &self.axes), rotate_to_global(&axial_pair(poisson), &self.axes)))
+    }
+
     /// Nodal forces (global, 12) of a pressure inside and around a pipe: the axial pair
     /// (1 − 2ν) A A_w of the closed-end force and the wall's Poisson strain.
     pub fn pressure_load(&self, pressure: PipePressure) -> Result<Vec<f64>> {
-        let [end, poisson] = self.pressure_pairs(pressure)?;
-        Ok(rotate_to_global(&axial_pair(end + poisson), &self.axes))
+        self.pressure_load_parts(pressure).map(|(total, _)| total)
     }
 
     /// The wall stresses of a pipe under `pressure` whose end forces are `forces`.

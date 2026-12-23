@@ -801,6 +801,21 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "results.free_body",
+        &[
+            ("/plane/origin", Dim::Length),
+            ("/about", Dim::Length),
+            ("/force", Dim::Force),
+            ("/moment", Dim::Moment),
+            ("/negative/force", Dim::Force),
+            ("/negative/moment", Dim::Moment),
+            ("/positive/force", Dim::Force),
+            ("/positive/moment", Dim::Moment),
+            ("/sum/force", Dim::Force),
+            ("/sum/moment", Dim::Moment),
+        ],
+    ),
+    (
         "results.linearize",
         &[
             ("/from", Dim::Length),

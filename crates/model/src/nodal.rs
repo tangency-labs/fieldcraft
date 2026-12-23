@@ -12,6 +12,18 @@ use std::collections::BTreeMap;
 
 use crate::{ElementEdge, ElementFace, Error, Extent, Model, Result};
 
+/// How a resolved nodal load is distributed: either per element (from consistent integration over
+/// element faces or 2D element edges, so each element's share is known) or purely at nodes
+/// (concentrated forces/moments, node-only sets, reference points, axisymmetric twist).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ElementNodalLoad {
+    /// Per-element consistent nodal contributions: `(element_label, node_label, [fx, fy, fz])`
+    /// (or `[mx, my, mz]` for `Load::Moment`).
+    ByElement(Vec<(u32, u32, [f64; 3])>),
+    /// Purely nodal loads not owned by a single element: `(node_label, [fx, fy, fz])`.
+    Nodal(Vec<(u32, [f64; 3])>),
+}
+
 /// Shape functions and their derivatives at one point of a reference face.
 struct Shape {
     n: Vec<f64>,
@@ -326,26 +338,40 @@ pub fn surface_fit(patches: &[(Vec<usize>, Vec<[f64; 3]>)], node_count: usize) -
 }
 
 impl Model {
-    /// The nodal weights `∫ N_i e dL` of a set of 2D element edges (e the out-of-plane extent of
-    /// each element in `planar`), summed per node. Their sum is the area of the surface the
-    /// edges stand for: length times thickness, or the surface of revolution.
-    pub fn edge_weights(&self, edges: &[ElementEdge], planar: &BTreeMap<u32, Extent>) -> Result<BTreeMap<u32, f64>> {
-        let mut out: BTreeMap<u32, f64> = BTreeMap::new();
+    /// Per-edge consistent nodal weights `∫_g N_i e dL` of 2D element edges, returning
+    /// `(edge.element, [(node_label, weight), ...])` in `edges` order.
+    pub fn planar_edge_weights(&self, edges: &[ElementEdge], planar: &BTreeMap<u32, Extent>) -> Result<Vec<(u32, Vec<(u32, f64)>)>> {
+        let mut out = Vec::with_capacity(edges.len());
         for &g in edges {
             let extent = planar.get(&g.element).copied().ok_or_else(|| Error::Invalid(format!("element {} is not a 2D element", g.element)))?;
             let labels = self.edge_nodes(g).ok_or_else(|| Error::NotFound(format!("element {} edge {}", g.element, g.edge)))?;
             let xyz: Vec<[f64; 3]> =
                 labels.iter().map(|n| self.node(*n).map(|p| p.xyz).ok_or_else(|| Error::NotFound(format!("node {n}")))).collect::<Result<_>>()?;
+            let mut weights = vec![0.0; labels.len()];
             integrate_edge(&xyz, |n, x, t| {
                 let dl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt() * extent.at(x);
-                for (label, ni) in labels.iter().zip(n) {
-                    *out.entry(*label).or_default() += ni * dl;
+                for (slot, ni) in weights.iter_mut().zip(n) {
+                    *slot += ni * dl;
                 }
             })
             .map_err(|e| match e {
                 Error::Invalid(m) => Error::Invalid(format!("element {} edge {}: {m}", g.element, g.edge)),
                 e => e,
             })?;
+            out.push((g.element, labels.into_iter().zip(weights).collect()));
+        }
+        Ok(out)
+    }
+
+    /// The nodal weights `∫ N_i e dL` of a set of 2D element edges (e the out-of-plane extent of
+    /// each element in `planar`), summed per node. Their sum is the area of the surface the
+    /// edges stand for: length times thickness, or the surface of revolution.
+    pub fn edge_weights(&self, edges: &[ElementEdge], planar: &BTreeMap<u32, Extent>) -> Result<BTreeMap<u32, f64>> {
+        let mut out: BTreeMap<u32, f64> = BTreeMap::new();
+        for (_, nodes) in self.planar_edge_weights(edges, planar)? {
+            for (label, w) in nodes {
+                *out.entry(label).or_default() += w;
+            }
         }
         Ok(out)
     }
@@ -375,24 +401,38 @@ impl Model {
         Ok(out)
     }
 
-    /// The nodal weights `∫ N_i dA` of a set of element faces, summed per node. Their sum is the
-    /// faces' area.
-    pub fn surface_weights(&self, faces: &[ElementFace]) -> Result<BTreeMap<u32, f64>> {
-        let mut out: BTreeMap<u32, f64> = BTreeMap::new();
+    /// Per-face consistent nodal weights `∫_f N_i dA` of element faces, returning
+    /// `(face.element, [(node_label, weight), ...])` in `faces` order.
+    pub fn face_weights(&self, faces: &[ElementFace]) -> Result<Vec<(u32, Vec<(u32, f64)>)>> {
+        let mut out = Vec::with_capacity(faces.len());
         for &f in faces {
             let labels = self.face_nodes(f).ok_or_else(|| Error::NotFound(format!("element {} face {}", f.element, f.face)))?;
             let xyz: Vec<[f64; 3]> =
                 labels.iter().map(|n| self.node(*n).map(|p| p.xyz).ok_or_else(|| Error::NotFound(format!("node {n}")))).collect::<Result<_>>()?;
+            let mut weights = vec![0.0; labels.len()];
             integrate_face(&xyz, |n, nda| {
                 let da = (nda[0] * nda[0] + nda[1] * nda[1] + nda[2] * nda[2]).sqrt();
-                for (label, ni) in labels.iter().zip(n) {
-                    *out.entry(*label).or_default() += ni * da;
+                for (slot, ni) in weights.iter_mut().zip(n) {
+                    *slot += ni * da;
                 }
             })
             .map_err(|e| match e {
                 Error::Invalid(m) => Error::Invalid(format!("element {} face {}: {m}", f.element, f.face)),
                 e => e,
             })?;
+            out.push((f.element, labels.into_iter().zip(weights).collect()));
+        }
+        Ok(out)
+    }
+
+    /// The nodal weights `∫ N_i dA` of a set of element faces, summed per node. Their sum is the
+    /// faces' area.
+    pub fn surface_weights(&self, faces: &[ElementFace]) -> Result<BTreeMap<u32, f64>> {
+        let mut out: BTreeMap<u32, f64> = BTreeMap::new();
+        for (_, nodes) in self.face_weights(faces)? {
+            for (label, w) in nodes {
+                *out.entry(label).or_default() += w;
+            }
         }
         Ok(out)
     }
