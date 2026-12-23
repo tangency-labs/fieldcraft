@@ -24,7 +24,7 @@
 //! traction on the set acts there (`crate::shell_side`). Plane stress, plane strain and
 //! axisymmetric elements are not shells: their surface loads act on the set's edges.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -342,13 +342,7 @@ impl Model {
             // Plane stress, plane strain and axisymmetric elements are 2D too, but their surface
             // loads act on their edges: only the other 2D elements are shells. (Their sections'
             // sets are resolved without a side, which adds no elements.)
-            let planar: BTreeSet<u32> = self
-                .sections
-                .values()
-                .filter(|s| s.kind.is_continuum_2d())
-                .filter_map(|s| self.sets.get(&s.set))
-                .flat_map(|s| self.resolve_definition(&Set { side: None, ..s.clone() }).0.elements)
-                .collect();
+            let planar = self.continuum_2d_elements();
             let shells: Vec<u32> =
                 elements.iter().copied().filter(|l| !planar.contains(l) && self.elements.get(l).is_some_and(|e| e.kind.dimension() == 2)).collect();
             match self.shell_side_faces(&shells, side) {

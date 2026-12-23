@@ -315,6 +315,16 @@ impl Classification {
         }
     }
 
+    /// Give an element's tagged faces and edges their new numbers (a flipped shell's,
+    /// [`crate::ElementKind::flipped_face`]); `face` and `edge` must map distinct numbers to
+    /// distinct numbers.
+    pub(crate) fn renumber_element_sides(&mut self, label: u32, face: &dyn Fn(u8) -> u8, edge: &dyn Fn(u8) -> u8) {
+        if let Some(tags) = self.elements.get_mut(&label) {
+            tags.faces = std::mem::take(&mut tags.faces).into_iter().map(|(k, t)| (face(k), t)).collect();
+            tags.edges = std::mem::take(&mut tags.edges).into_iter().map(|(k, t)| (edge(k), t)).collect();
+        }
+    }
+
     /// Tag a node with a tag already interned (the caller checked both).
     pub(crate) fn tag_node_unchecked(&mut self, label: u32, tag: u32) {
         self.nodes.insert(label, tag);
