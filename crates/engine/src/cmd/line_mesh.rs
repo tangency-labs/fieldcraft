@@ -1077,9 +1077,20 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.model.remove_unused_nodes(&freed);
     // Freed nodes another member still uses: a branch meshed later that ended on one of these
-    // curves took its node there, untagged. They stay joints, so the curve meshed again keeps
-    // the branch joined.
+    // curves took its node there, untagged. Those a line member uses stay joints, so the curve
+    // meshed again keeps the branch joined. A node only the body's own shell or solid mesh still
+    // uses (a corner or a quadratic element's middle node the members shared) is no joint: the
+    // curve meshed again finds it on the mesh as the first run did, and a middle node made a
+    // joint would split the element edge it is the middle of.
     let survivors: BTreeSet<u32> = freed.iter().copied().filter(|n| s.model.node(*n).is_some()).collect();
+    let branch_ends: BTreeSet<u32> = s
+        .model
+        .elements()
+        .values()
+        .filter(|e| e.kind.dimension() == 1)
+        .flat_map(|e| e.nodes.iter().copied())
+        .filter(|n| survivors.contains(n))
+        .collect();
     let old_vertex_xyz: Vec<[f64; 3]> = old_vertices.iter().map(|(x, _)| *x).collect();
     let mut old_vertex_grid = Grid::new(tol);
     for (i, x) in old_vertex_xyz.iter().enumerate() {
@@ -1257,7 +1268,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
             .get(n)
             .and_then(|t| s.model.classification().entity(*t))
             .is_some_and(|g| joined.contains(&g.body) && matches!(g.entity, Entity::Vertex(_)));
-        if (at_vertex || survivors.contains(n)) && !joint_nodes.contains(&Some(*n)) {
+        if (at_vertex || branch_ends.contains(n)) && !joint_nodes.contains(&Some(*n)) {
             let j = joints.len();
             joints.push(*x);
             joint_names.push(String::new());
@@ -2764,6 +2775,22 @@ mod tests {
         let xyz = |n: u32| Some([libm::cos(0.1), if n == 1 { libm::sin(0.1) } else { -libm::sin(0.1) }, 0.0]);
         for (reach, follow) in [(0.004, false), (0.006, true)] {
             assert_eq!(follows(&circle, &on, &xyz, [1, 2, 0], true, reach, &mut 0).unwrap(), follow, "{reach}");
+        }
+    }
+
+    /// Meshing a body's edge again with quadratic members, over a quadratic mesh whose middle node
+    /// the first run shared, gives the same single conformed member: the middle node the body's
+    /// mesh still uses is no joint that would split its element edge.
+    #[test]
+    fn a_quadratic_remesh_over_a_quadratic_mesh_keeps_its_members() {
+        let (_dir, mut s, body, diameter) = d_with_a_tri6([0.0; 3]);
+        for _ in 0..2 {
+            let r = mesh(&mut s, json!({"body": body, "edges": [diameter], "kind": "beam3", "divisions": 2}));
+            assert_eq!((r["conformed"].as_u64(), r["elements"].as_u64(), r["nodes"].as_u64()), (Some(1), Some(1), Some(0)), "{r}");
+            let members: Vec<&fieldcraft_model::Element> =
+                s.model.elements().values().filter(|e| e.kind == fieldcraft_model::ElementKind::Beam3).collect();
+            assert_eq!(members.len(), 1);
+            assert_eq!(members[0].nodes[2], 4, "{:?}", members[0]);
         }
     }
 
