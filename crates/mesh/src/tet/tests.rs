@@ -265,7 +265,7 @@ mod pipeline {
         let s = box_surface();
         let cdt = tetrahedralize(&s, &CdtOptions::default()).unwrap();
         let h = 1.0;
-        let control = LocalSize { region: Region::Box { lo: [0.0; 3], hi: [0.0, 10.0, 10.0] }, size: h };
+        let control = LocalSize { region: Region::Box { lo: [0.0; 3], hi: [0.0, 10.0, 10.0] }, size: h, growth: None };
         let o = QualityOptions { size: Some(5.0), grading: 0.5, locals: vec![control], ..QualityOptions::default() };
         let m = quality_mesh(&s, &cdt, Vec::new(), &o).unwrap();
         let mut on_face = std::collections::BTreeSet::new();

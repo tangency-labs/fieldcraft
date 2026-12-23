@@ -3243,6 +3243,9 @@ pub const SIZE_SET: &[Field] = &[
         ],
     )
     .help("A sphere to refine."),
+    range("growth", "Growth rate", D::None, 0.05, 2.0)
+        .help("How fast elements grow away from this region: the largest change of element size per unit length, so neighbouring elements differ by about 1 + rate (0.1: about 1.1 times, 0.5: about 1.5 times).")
+        .hint("the model's rate"),
 ];
 
 pub const SIZE_GLOBAL: &[Field] = &[positive("size", "Element size", D::Length)
