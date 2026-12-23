@@ -369,12 +369,16 @@ fn production_reader_preserves_supported_written_model_data() {
                     "*NSET",
                     "*ELSET",
                     "*SURFACE, TYPE=ELEMENT",
+                    "*SURFACE, TYPE=NODE",
                     "*MATERIAL",
                     "*ELASTIC",
                     "*DENSITY",
                     "*SOLID SECTION",
                     "*SHELL SECTION",
                     "*BEAM SECTION",
+                    "*COUPLING",
+                    "*KINEMATIC",
+                    "*DISTRIBUTING",
                 ]
                 .iter()
                 .any(|prefix| line == *prefix || line.starts_with(&format!("{prefix},")));
@@ -393,9 +397,20 @@ fn production_reader_preserves_supported_written_model_data() {
         let written = abaqus::write(&original).unwrap();
         let mut imported = fieldcraft_decks::abaqus::read_in(&written, Preset::MmTonneS).unwrap();
         let si = common::si(&original);
-        let mut expected_nodes = si.nodes().clone();
-        expected_nodes.extend(si.reference_points().values().map(|p| (p.label, fieldcraft_model::Node { xyz: p.xyz })));
-        assert_eq!(&expected_nodes, imported.model.nodes());
+        assert_eq!(si.nodes(), imported.model.nodes());
+        assert_eq!(si.reference_points().len(), imported.model.reference_points().len());
+        for point in si.reference_points().values() {
+            assert!(imported.model.reference_points().values().any(|other| other == point));
+        }
+        assert_eq!(si.couplings().len(), imported.model.couplings().len());
+        for (name, coupling) in si.couplings() {
+            let other = imported.model.coupling(name).unwrap();
+            assert_eq!((&other.set, other.kind, other.dofs), (&coupling.set, coupling.kind, coupling.dofs));
+            assert_eq!(
+                imported.model.reference_point(&other.reference_point).map(|p| p.label),
+                si.reference_point(&coupling.reference_point).map(|p| p.label)
+            );
+        }
         assert_eq!(si.elements(), imported.model.elements());
         assert_eq!(si.materials(), imported.model.materials());
         for section in si.sections().values() {

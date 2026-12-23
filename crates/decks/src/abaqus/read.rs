@@ -1,9 +1,10 @@
 //! Flat model-data import, designed from the public Abaqus keyword reference.
 //!
 //! Syntax: Dassault Systemes, *Abaqus 2017 Analysis User's Guide*, "Input syntax rules", and the
-//! *NODE, *ELEMENT, *NSET, *ELSET, *SURFACE, *MATERIAL, *ELASTIC, *DENSITY, *PLASTIC and section
-//! entries of the *Abaqus 2017 Keywords Reference Guide*. Material scope: *Abaqus 2025 Materials
-//! Guide*, "Material data definition"; the rate-independent `*PLASTIC` forms are in [`plastic`].
+//! *NODE, *ELEMENT, *NSET, *ELSET, *SURFACE, *MATERIAL, *ELASTIC, *DENSITY, *PLASTIC,
+//! *COUPLING (*KINEMATIC, *DISTRIBUTING) and section entries of the *Abaqus 2017 Keywords
+//! Reference Guide*. Material scope: *Abaqus 2025 Materials Guide*, "Material data definition";
+//! the rate-independent `*PLASTIC` forms are in [`plastic`], and couplings in [`coupling`].
 //! Only original handwritten or FieldCraft-writer-generated decks are used in tests.
 //! The model-data reader does not import assembly, includes, raw-keyword passthrough, or history;
 //! [`read_analysis_limited`] adds the writer's supported linear history. Numbers in a deck have no
@@ -14,6 +15,7 @@
 //! sections take an odd Simpson point count of at least three, which a closed-form section equals
 //! (*SOLID SECTION, *SHELL SECTION; Analysis User's Guide 2016 §28.1.3, §29.6.9).
 
+mod coupling;
 mod history;
 mod lex;
 mod plastic;
@@ -72,8 +74,8 @@ pub struct Read {
     pub unknown_count: usize,
     pub warnings: Vec<String>,
     pub(crate) transforms: Vec<TransformRecord>,
-    /// Node-set names (upper case) that hold generalized plane strain reference nodes, mapped to
-    /// those reference nodes' labels (sorted).
+    /// Node-set names (upper case) that hold generalized plane strain or coupling reference nodes,
+    /// mapped to those reference nodes' labels (sorted).
     pub(crate) reference_sets: BTreeMap<String, Vec<u32>>,
 }
 
@@ -344,17 +346,23 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
     let mut elements = Vec::new();
     let mut element_labels = BTreeSet::new();
     let mut surfaces = Vec::new();
+    let mut element_surface_names = BTreeSet::new();
+    let mut raw_node_surfaces = Vec::new();
+    let mut raw_couplings = Vec::new();
     let mut sections = Vec::new();
     let (mut unknown, mut unknown_all, mut unknown_count) = (Vec::new(), Vec::new(), 0usize);
     let mut transform_targets = Vec::new();
     let mut warnings = Vec::new();
-    let (mut surface_warnings, mut plastic_warnings) = (0usize, 0usize);
+    let (mut surface_warnings, mut plastic_warnings, mut coupling_warnings) = (0usize, 0usize, 0usize);
     let (mut material, mut history) = (None, None);
     // Last opened material, kept across unrecognized keywords until a recognized non-material
     // option so a later `*RATE DEPENDENT` or `*POTENTIAL` still leaves `*PLASTIC` unread.
     let mut last_material: Option<String> = None;
     let mut budget = 0usize;
-    for block in &blocks {
+    let mut block_idx = 0usize;
+    while let Some(block) = blocks.get(block_idx) {
+        let header_idx = block_idx;
+        block_idx += 1;
         progress::check()?;
         let k = block.keyword.as_str();
         let line = block.line;
@@ -393,7 +401,19 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
             material = None;
             if matches!(
                 k,
-                "HEADING" | "NODE" | "ELEMENT" | "NSET" | "ELSET" | "SURFACE" | "SOLIDSECTION" | "SHELLSECTION" | "BEAMSECTION" | "TRANSFORM"
+                "HEADING"
+                    | "NODE"
+                    | "ELEMENT"
+                    | "NSET"
+                    | "ELSET"
+                    | "SURFACE"
+                    | "SOLIDSECTION"
+                    | "SHELLSECTION"
+                    | "BEAMSECTION"
+                    | "TRANSFORM"
+                    | "COUPLING"
+                    | "KINEMATIC"
+                    | "DISTRIBUTING"
             ) {
                 last_material = None;
             }
@@ -546,6 +566,10 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
                 }
             }
             "SURFACE" => {
+                if block.value("TYPE").is_some_and(|t| canonical(t) == "NODE") {
+                    raw_node_surfaces.push(coupling::parse_node_surface(block)?);
+                    continue;
+                }
                 block.only(&["TYPE", "NAME"])?;
                 if block.value("TYPE").is_some_and(|t| canonical(t) != "ELEMENT") {
                     unknown_count += 1;
@@ -564,7 +588,8 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
                     continue;
                 }
                 let name = named(block.required("NAME")?, line)?;
-                name_entry(&mut names, &name, line)?;
+                let upper = name_entry(&mut names, &name, line)?;
+                element_surface_names.insert(upper);
                 let mut rows = Vec::new();
                 for (index, row) in block.rows.iter().enumerate() {
                     check_work(index)?;
@@ -673,6 +698,37 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
                             warnings.push(format!("line {line}: {reason}; *PLASTIC is unread"));
                         }
                     }
+                }
+            }
+            "COUPLING" => {
+                if let Some(sub) = blocks.get(block_idx)
+                    && matches!(sub.keyword.as_str(), "KINEMATIC" | "DISTRIBUTING")
+                {
+                    raw_couplings.push((header_idx, block_idx));
+                    block_idx += 1;
+                } else {
+                    unknown_count += 1;
+                    let record = Unknown { keyword: k.to_string(), line };
+                    unknown_all.push(record.clone());
+                    if unknown.len() < MAX_UNKNOWN_SHOWN {
+                        unknown.push(record);
+                    }
+                    if coupling_warnings < MAX_UNKNOWN_SHOWN {
+                        coupling_warnings += 1;
+                        warnings.push(format!("line {line}: *COUPLING is not followed by *KINEMATIC or *DISTRIBUTING; *COUPLING is unread"));
+                    }
+                }
+            }
+            "KINEMATIC" | "DISTRIBUTING" => {
+                unknown_count += 1;
+                let record = Unknown { keyword: k.to_string(), line };
+                unknown_all.push(record.clone());
+                if unknown.len() < MAX_UNKNOWN_SHOWN {
+                    unknown.push(record);
+                }
+                if coupling_warnings < MAX_UNKNOWN_SHOWN {
+                    coupling_warnings += 1;
+                    warnings.push(format!("line {line}: *{k} outside a *COUPLING block; *{k} is unread"));
                 }
             }
             _ => {
@@ -910,6 +966,31 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
             "{unassigned} mesh elements have no section: their input family/formulation is not stored on the mesh element. Assign compatible sections before analysis; reduced/hybrid/shell/plane context is not retained without them."
         ));
     }
+    let mut coupling_unread = Vec::new();
+    coupling::resolve(
+        &blocks,
+        &raw_couplings,
+        raw_node_surfaces,
+        &element_surface_names,
+        &mut model,
+        &units,
+        &mut names,
+        &expanded_nodes,
+        &expanded_elements,
+        &mut reference_sets,
+        limits,
+        &mut budget,
+        &mut coupling_unread,
+        &mut warnings,
+        &mut surface_warnings,
+        &mut coupling_warnings,
+    )?;
+    if !coupling_unread.is_empty() {
+        unknown_count += coupling_unread.len();
+        unknown_all.append(&mut coupling_unread);
+        unknown_all.sort_by_key(|u| u.line);
+        unknown = unknown_all.iter().take(MAX_UNKNOWN_SHOWN).cloned().collect();
+    }
     Ok(Read { model, unknown, unknown_all, unknown_count, warnings, transforms, reference_sets })
 }
 
@@ -1088,6 +1169,8 @@ fn section_kind(raw: &SectionRecord, typ: Type, units: &DisplaySystem) -> Result
     Ok(typ.section(amount))
 }
 
+#[cfg(test)]
+mod coupling_tests;
 #[cfg(test)]
 mod plastic_tests;
 #[cfg(test)]
