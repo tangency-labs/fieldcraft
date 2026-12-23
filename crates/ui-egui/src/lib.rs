@@ -2802,6 +2802,8 @@ impl ModelApp {
                 elements: false,
                 geometry: false,
                 curves: false,
+                section: None,
+                caps: &[],
             });
         }
         let index = self.pick_index();
@@ -2809,6 +2811,13 @@ impl ModelApp {
         let (show_mesh, show_geometry) = (self.ui.show_mesh, self.ui.show_geometry);
         let display = plot.as_ref().map_or(&self.display.1, |p| &p.display);
         let mesh_faces = show_mesh && !display.tris.is_empty();
+        // A section view's caps, where the drawn mesh is cut (#1591).
+        let caps = match (&self.session.section, show_mesh) {
+            (Some(plane), true) => {
+                fieldcraft_render::section::mesh_caps(&self.session.model, &|l| display.node_position(l), &self.session.hidden_elements(), plane)
+            }
+            _ => Vec::new(),
+        };
         let picker = selection::Picker {
             display,
             names: &self.pick.names,
@@ -2817,6 +2826,8 @@ impl ModelApp {
             elements: show_mesh,
             geometry: show_geometry && !mesh_faces,
             curves: show_geometry,
+            section: self.session.section,
+            caps: &caps,
         };
         f(&picker)
     }
@@ -2836,9 +2847,13 @@ impl ModelApp {
         }
         let rect = self.viewport.rect.filter(|r| r.contains(at))?;
         let (o, d) = self.cam.ray(f64::from(at.x - rect.left()), f64::from(at.y - rect.top()), f64::from(rect.width()), f64::from(rect.height()));
-        let t = if let Some(plot) = self.plot() {
+        let t = if let Some(plane) = self.session.section {
+            self.section_hit(&plane, o, d)
+        } else if let Some(plot) = self.plot() {
+            // A result plot's faces are drawn with the Mesh toggle off too (only their edges go).
             plot.display.hit_element_face(o, d).map(|h| h.t)
         } else {
+            // Whatever is drawn, a body shown beside a mesh included.
             let (mesh, geometry) = (self.ui.show_mesh, self.ui.show_geometry);
             let display = self.display();
             let faces = mesh.then(|| display.hit_element_face(o, d)).flatten().map(|h| h.t);
@@ -2847,6 +2862,61 @@ impl ModelApp {
         }?;
         let p = o + d * t;
         p.is_finite().then_some(p)
+    }
+
+    /// On a section view, the distance along ray `o + t d` to the first point drawn on the kept
+    /// side (#1591), its caps included, as a click there would land: a result plot's faces and
+    /// caps (drawn with the Mesh toggle off too: only their edges go) or the shown elements'
+    /// faces and caps, and the shown geometry with its caps as it is drawn: every body while no
+    /// element faces are, else the bodies beside the mesh (not the design under the meshed ones).
+    /// The surface a grid solve is sampled on has no elements: its cap closes it as drawn, with
+    /// the Mesh toggle on ([`fieldcraft_engine::view::cut_scene`]).
+    fn section_hit(&mut self, plane: &fieldcraft_render::section::Plane, o: Vec3, d: Vec3) -> Option<f64> {
+        let index = self.pick_index();
+        let plot = self.plot();
+        let display = plot.as_ref().map_or(&self.display.1, |p| &p.display);
+        let faces = (plot.is_some() || self.ui.show_mesh) && !display.tris.is_empty();
+        let caps = if faces {
+            fieldcraft_render::section::mesh_caps(&self.session.model, &|l| display.node_position(l), &self.session.hidden_elements(), plane)
+        } else {
+            Vec::new()
+        };
+        let picker = selection::Picker {
+            display,
+            names: &self.pick.names,
+            model: &self.session.model,
+            index: &index,
+            elements: faces,
+            geometry: false,
+            curves: false,
+            section: Some(*plane),
+            caps: &caps,
+        };
+        let mesh = picker.first_hit(o, d);
+        // The caps that close surfaces rather than elements lie on the plane, where the ray meets
+        // it: at an end of the kept span.
+        let mut closing: Vec<[Vec3; 3]> = Vec::new();
+        if self.ui.show_mesh {
+            let sampled = display.tris.iter().filter(|t| t.element >= fieldcraft_engine::results::GRID_LABELS).map(|t| t.p);
+            closing.extend(fieldcraft_render::section::surface_caps(sampled, plane));
+        }
+        if self.ui.show_geometry {
+            for body in (0..display.bodies).filter(|b| !faces || display.is_context(*b)) {
+                let tris = display.surface_tris.iter().filter(|t| t.body == body).map(|t| t.p);
+                closing.extend(fieldcraft_render::section::surface_caps(tris, plane));
+            }
+        }
+        let cap = fieldcraft_render::pick::first_hit(o, d, closing).map(|h| h.t);
+        let geometry = if self.ui.show_geometry {
+            selection::kept_span(plane, o, d).and_then(|(t0, t1)| {
+                let drawn = display.surface_tris.iter().filter(|s| !faces || display.is_context(s.body)).map(|s| s.p);
+                let h = fieldcraft_render::pick::first_hit(o + d * t0, d, drawn)?;
+                (h.t + t0 <= t1).then_some(h.t + t0)
+            })
+        } else {
+            None
+        };
+        mesh.into_iter().chain(cap).chain(geometry).min_by(f64::total_cmp)
     }
 
     /// What an orbit that starts on empty space turns about: the centre of what is drawn (the
@@ -6694,6 +6764,57 @@ mod tests {
                 assert!(app.framed(), "{} view, perspective {perspective}: {:?}", v.label(), app.cam);
             }
         }
+    }
+
+    /// On a section view over a result plot, the point under the cursor (where zoom and orbit
+    /// anchor) is on the plot's faces or caps with the Mesh toggle off too: it hides only their
+    /// edges (review of #1620).
+    #[test]
+    fn a_sectioned_plot_anchors_on_its_faces_with_the_mesh_toggle_off() {
+        let mut app = solved_app();
+        app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
+        assert!(app.plot().is_some());
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        app.viewport.rect = Some(rect);
+        app.set_view(StandardView::Iso);
+        app.fit_view();
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        assert!(app.session.section.is_some());
+        let on = app.surface_point(rect.center()).expect("the cut plot is under the centre");
+        app.ui.show_mesh = false;
+        let off = app.surface_point(rect.center());
+        assert!(off.is_some_and(|p| p.dist(on) < 1e-9), "{on:?} -> {off:?}");
+    }
+
+    /// Looking into a cut, the point under the cursor is on the cap that closes it, not on the
+    /// skin behind: an unmeshed body's, and a grid result's sampled surface's, whose cap is drawn
+    /// with the Mesh toggle on only (review of #1620).
+    #[test]
+    fn a_cut_surface_anchors_on_its_cap() {
+        let mut app = ModelApp::new(results::tests::hanging_block());
+        let centre = |app: &mut ModelApp| {
+            let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+            app.viewport.rect = Some(rect);
+            let plane = app.session.section.unwrap();
+            let p = app.surface_point(rect.center()).expect("the cut body is under the centre");
+            plane.distance(p).abs()
+        };
+        app.set_view(StandardView::Right);
+        app.fit_view();
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        let on_cap = centre(&mut app);
+        assert!(on_cap < 1e-9, "{on_cap} from the cut");
+        app.run("view.section", json!({"off": true})).unwrap();
+        app.run("solve.static.grid", json!({"cell_size": 5, "degree": 2, "max_dofs": 4000})).unwrap();
+        app.run("results.contour", json!({"step": "Hang", "field": "von_mises"})).unwrap();
+        app.run("results.deformed", json!({"show": false})).unwrap();
+        assert!(app.plot().is_some());
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        let on_cap = centre(&mut app);
+        assert!(on_cap < 1e-9, "{on_cap} from the cut");
+        app.ui.show_mesh = false;
+        let behind = centre(&mut app);
+        assert!(behind > 1e-4, "no cap is drawn: the skin behind shows, {behind} from the cut");
     }
 
     /// A selection over result contours is drawn as an outline, as the hover is (#207): its
