@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use egui::{Id, RichText, Ui};
 use fieldcraft_engine::schema::{self, Collection, Field, Kind, MAX_DEPTH, MAX_ROWS, join};
 use fieldcraft_model::DisplaySystem;
+use fieldcraft_model::units::{Quantity, choices};
 use serde_json::{Map, Value, json};
 
 use crate::fields::{self, NumberEdit, Style};
@@ -156,6 +157,14 @@ fn wrapped_width(ui: &Ui, label: &str, required: bool, help: bool, mut lo: f32, 
 
 /// Narrowest box of a vector component on a shared line: wide enough for `-12000.5`.
 const VECTOR_MIN: f32 = 64.0;
+
+/// The quantity of a `model.units` override field (`overrides/density`), whose value is a unit.
+fn override_quantity(path: &str) -> Option<Quantity> {
+    path.strip_prefix("overrides/").and_then(Quantity::from_name)
+}
+
+/// The option of a unit override that keeps the system's unit.
+const SYSTEM_UNIT: &str = "System's";
 
 /// A definition's name field (`name`, `new_name`), whose text must be a deck-safe name.
 fn is_name(f: &Field) -> bool {
@@ -508,6 +517,7 @@ impl Form<'_> {
                 self.number(ui, id, value, f.hint, false, fill(ui), unit.as_deref())
             }
             Kind::Integer { .. } => self.number(ui, id, value, f.hint, true, fill(ui), None),
+            Kind::Text if override_quantity(path).is_some() => self.unit_override(ui, id, value, path),
             Kind::Text | Kind::Path { .. } | Kind::Topology { .. } => {
                 let mut text = value.and_then(Value::as_str).unwrap_or_default().to_string();
                 let clear = f.clearable && kit::button(ui, "Clear", kit::Button::Small).clicked();
@@ -605,6 +615,23 @@ impl Form<'_> {
             | Kind::Seq(_)
             | Kind::NameOrValue { .. } => None,
         }
+    }
+
+    /// A unit override of `model.units` (`overrides/density`): a drop-down of the units its
+    /// quantity is offered in ([`choices`]) after the system's own, which is no override (#1592).
+    /// A unit typed elsewhere that the list lacks stays listed.
+    fn unit_override(&mut self, ui: &mut Ui, id: Id, value: Option<&Value>, path: &str) -> Option<Value> {
+        let q = override_quantity(path)?;
+        let current = value.and_then(Value::as_str).filter(|u| !u.is_empty());
+        let mut units: Vec<&str> = choices(q);
+        if let Some(c) = current.filter(|c| !units.contains(c)) {
+            units.push(c);
+        }
+        let labels: Vec<&str> = std::iter::once(SYSTEM_UNIT).chain(units.iter().copied()).collect();
+        let selected = current.unwrap_or(SYSTEM_UNIT);
+        let picked = fields::combo(ui, id, selected, &labels, fill(ui))?;
+        let next = picked.checked_sub(1).and_then(|i| units.get(i)).map_or(Value::Null, |u| json!(u));
+        (next.as_str() != current).then_some(next)
     }
 
     /// The chosen option's value of an [`Kind::Either`] field, on its own row.
@@ -2902,6 +2929,17 @@ pub(crate) mod tests {
         let load = drawn("model.load.create", &si, json!({"type": "force"}));
         let lines: Vec<&str> = load.lines().collect();
         assert!(["X", "Y", "Z", "N"].iter().all(|w| lines.contains(w)), "{load}");
+    }
+
+    /// A model's unit overrides are picked from the units each quantity is offered in, the
+    /// system's own first (#1592).
+    #[test]
+    fn unit_overrides_are_pickers() {
+        assert_eq!(override_quantity("overrides/density"), Some(Quantity::Density));
+        assert_eq!((override_quantity("density"), override_quantity("overrides/warp")), (None, None));
+        let units = drawn("model.units", &mm(), json!({"system": "mm-t-s-N-MPa", "overrides": {"density": "kg/m³", "energy": "lbf·in"}}));
+        let lines: Vec<&str> = units.lines().collect();
+        assert!(["kg/m³", "lbf·in", SYSTEM_UNIT].iter().all(|w| lines.contains(w)), "{units}");
     }
 
     /// Label lists, point lists, multi-choices and number-or-auto are typed fields (#169): a
