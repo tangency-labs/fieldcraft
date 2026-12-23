@@ -54,7 +54,7 @@ Step-level fields belong beside `procedure` (not inside it):
 |---|---|---|---|
 | `output` | subset of `["displacement", "stress", "strain"]` | `["displacement", "stress"]` | frame fields saved; every frame keeps nodal displacements and velocities; `"strain"` adds element strains; shells and beams keep neither stress nor strain (warned) |
 | `boundary_conditions` | names | none | held at zero; a prescribed motion is refused |
-| `loads` | names | none | applied in full from t = 0⁺ and held (a step load); temperature loads are refused |
+| `loads` | names | none | applied in full from t = 0⁺ and held (a step load), or, for a load that follows an [amplitude](#loads-that-follow-an-amplitude), times its factor a(t); temperature loads are refused |
 
 ### `solve.implicit_dynamic`
 
@@ -116,7 +116,38 @@ damps the modes the increment resolves less than HHT-α does for the same ρ∞ 
 two are one method, and HHT-α reaches no ρ∞ below ½): at ωh = 0.3 the algorithmic damping
 ratio ξ̄ = −ln|λ|/arg λ of the principal roots λ is 1.8 × 10⁻⁵ at ρ∞ = 0.8 against HHT-α's
 2.8 × 10⁻⁴ at α = −1/9 (also ρ∞ = 0.8). ρ∞ = 1 (α_m = α_f = ½, β = ¼, γ = ½) gives the average
-acceleration method's response, and ρ∞ = ½ (α_m = 0, α_f = ⅓) is HHT-α at α = −⅓.
+acceleration method's response under step loads, and under loads that follow an amplitude while
+each amplitude is linear over every increment ([below](#loads-that-follow-an-amplitude)); ρ∞ = ½
+(α_m = 0, α_f = ⅓) is HHT-α at α = −⅓.
+
+### Loads that follow an amplitude
+
+A load that follows an amplitude (`model.load.create` with `"amplitude"`; tabular, smooth step
+or periodic, `crates/model/src/amplitudes.rs`) acts as a(t) times its value; the others are
+step loads, F(t) = F_c + Σₖ aₖ(t) Fₖ. Each increment takes the load at the time the method
+balances the elastic and damping forces, F(tₙ₊₁ − α_f h): F(tₙ₊₁) under Newmark's method,
+F(tₙ₊₁ + α h) under HHT-α (Hilber, Hughes & Taylor 1977) and F(tₙ₊₁₋α_f) under generalised-α
+(Chung & Hulbert 1993). Taken at tₙ₊₁ instead, generalised-α's error under a ramp fell only as
+h; at tₙ₊₁₋α_f it keeps its second order. a₀ starts from F(0).
+
+The work of the loads that follow an amplitude is summed over the increments by the trapezoidal
+rule, Σ ½(aₖ(tₙ) + aₖ(tₙ₊₁)) Fₖᵀ(uₙ₊₁ − uₙ), the work the average acceleration method balances,
+so at α = 0 the [energy account](#the-energy-account) still closes to round-off; the step loads'
+work stays F_cᵀu.
+
+With α_f ≠ 0 the equation takes the load at tₙ₊₁ − α_f h while the work is the trapezoid at the
+increment's ends. They agree where each amplitude is linear over the increment and α_f = ½ (the
+midpoint of a line is the mean of its ends), so generalised-α at ρ∞ = 1 then gives the average
+acceleration method's response. Where an amplitude bends inside an increment they do not: for m = k = h = 1
+from rest and a unit force following (0, 0), (0.5, 1), (1, 1), ρ∞ = 1 gives u₁ = 0.4 against
+Newmark's 0.2, and its balance is 0.2 of an energy of 0.4. Nor does the balance keep a sign under
+a linear amplitude: under the straight ramp (0, 0), (1, 1), ρ∞ = 0 (α_f = 0, α_m = −1) gives an energy
+of 13/72 for a work of 1/6, a positive balance of 1/72. The balance of such a step is a
+discretisation error of the response and of the work's quadrature as well as the method's
+dissipation; it falls as the increment resolves the amplitudes, and its sign tells nothing.
+
+A prescribed motion (base excitation) is not taken yet: a boundary condition that follows an
+amplitude is refused by the model check in an implicit dynamic step.
 
 ### Rayleigh damping
 
@@ -135,14 +166,18 @@ factors finite in IEEE 754 `f64`. A `structural` loss factor is refused in the t
 ### The energy account
 
 Each history sample carries the kinetic energy ½ vᵀMv, the internal energy ½ uᵀKu, the work of
-the loads Fᵀu, the energy the damping has dissipated Σ h v̄ᵀC v̄ (v̄ the mean velocity of each
-increment; `viscous` in the reply and in the histories) and the balance
+the loads (Fᵀu for step loads, the trapezoidal sum above for those that follow an amplitude),
+the energy the damping has dissipated Σ h v̄ᵀC v̄ (v̄ the mean velocity of each increment;
+`viscous` in the reply and in the histories) and the balance
 kinetic + internal + dissipated − work − initial kinetic. At α = 0 the scheme satisfies this
 account exactly (the energy identity of the trapezoidal rule), so the balance is round-off; below
 0, and under generalised-α with ρ∞ < 1, the balance is the error of this discrete physical-energy
 account. It takes in the energy the method itself removes, but it is not that energy and its sign
 is not guaranteed: an oscillator with m = k = c = F = 1 starting at rest gains about 9 × 10⁻⁶ in
-its first increment of h = 0.1 at ρ∞ = 0.
+its first increment of h = 0.1 at ρ∞ = 0. With loads that follow an amplitude it also takes in
+the difference between the load the equation takes and the trapezoidal work
+([above](#loads-that-follow-an-amplitude)), at ρ∞ = 1 too where an amplitude is not linear over
+an increment.
 
 ### The constraint force
 
@@ -157,8 +192,8 @@ g = M aₙ₊₁ + (1 + α)(C vₙ₊₁ + K uₙ₊₁) − α (C vₙ + K uₙ
 g vanishes on the free equations, so a frictionless inclined symmetry plane takes a force along
 its normal only: its row's multiplier, seen through the couplings and ties, so the force a
 coupling carries past the plane to a reference point that nothing holds is not counted as the
-plane's (as in a static step). The sample is reported at its time tₙ₊₁: the inertia and the load are those of
-tₙ₊₁, and the elastic and damping forces are the α-weighted mean over the increment, i.e. at
+plane's (as in a static step). The sample is reported at its time tₙ₊₁: the inertia is that of
+tₙ₊₁, the load that of tₙ₊₁ − α_f h (the same for a step load), and the elastic and damping forces are the α-weighted mean over the increment, i.e. at
 tₙ₊₁ + α h, where HHT-α balances them. Under generalised-α g = M aₙ₊₁₋α_m + C vₙ₊₁₋α_f +
 K uₙ₊₁₋α_f − F, the inertia weighted too. At α = 0 every term is at tₙ₊₁ (M a + C v + K u − F); the
 first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
@@ -174,14 +209,14 @@ first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
 3. **Assemble** K, M and the dashpots' C_d on one pattern, reduce them, and form
    C = C_d + α_R M + β_R K on the free equations.
 4. **Start.** u₀ = 0; v₀ from `initial_velocities` (those on held or constrained unknowns are left
-   out, with a warning); a₀ from M a₀ = F − C v₀. M is factored even when the right-hand side is
+   out, with a warning); a₀ from M a₀ = F(0) − C v₀. M is factored even when the right-hand side is
    zero (only the substitution is skipped, a₀ = 0), so a massless free unknown stops the solve
    whether or not anything loads it: "the mass is singular at …", naming it.
 5. **Factor** A = (1 − α_m) M + (1 − α_f)γh C + (1 − α_f)βh² K once by sparse Cholesky
    (HHT-α: α_m = 0, α_f = −α).
 6. **March.** Each increment: the predictors ũ = uₙ + h vₙ + (½ − β)h² aₙ and
    ṽ = vₙ + (1 − γ)h aₙ; the solve
-   A aₙ₊₁ = F − α_m M aₙ − K((1 − α_f)ũ + α_f uₙ) − C((1 − α_f)ṽ + α_f vₙ); the correctors uₙ₊₁ = ũ + βh² aₙ₊₁ and vₙ₊₁ = ṽ + γh aₙ₊₁. A response that is not finite stops the
+   A aₙ₊₁ = F(tₙ₊₁ − α_f h) − α_m M aₙ − K((1 − α_f)ũ + α_f uₙ) − C((1 − α_f)ṽ + α_f vₙ); the correctors uₙ₊₁ = ũ + βh² aₙ₊₁ and vₙ₊₁ = ṽ + γh aₙ₊₁. A response that is not finite stops the
    solve, naming the time.
 7. **Output.** At every `output_interval` (and at the end) a frame: the displacement and velocity
    at every node and the elements' mean stress and strain as `output` asks. At every
@@ -218,15 +253,17 @@ the same way. The acceleration is not stored.
 | Generalised-α on the spring–mass (k = 400, m = 4, v₀ = 1.5), ρ∞ = 0, ½, 0.8, 1 at ωh = 0.3 and 100 | theory: Chung & Hulbert's scalar recurrence; spectral radius ρ∞ at ωh = 10⁹ (HHT-α's 0.8 at α = −1/9); decay and phase per increment = the principal roots of the amplification matrix (ξ̄, T̄/T of Hughes 2000, §9.3.2) | 10⁻¹⁰ of the response; 10⁻⁴; 10⁻⁹; ξ̄ 1.8 × 10⁻⁵ against HHT-α's 2.8 × 10⁻⁴ at ρ∞ = 0.8 | as stated; ξ̄ under a fifth of HHT-α's | `generalised_alpha_follows_chung_and_hulbert_s_recurrence_and_spectrum` |
 | Generalised-α ρ∞ = 1 and ½ on the free spring–mass, 20 increments per period over 50 periods | theory: ρ∞ = 1 is the average acceleration method, ρ∞ = ½ is HHT-α at α = −⅓ | Newmark's response to round-off, energy kept; HHT-α's bits | 10⁻¹⁰; exact | `generalised_alpha_at_one_is_average_acceleration_and_at_one_half_is_hht` |
 | Generalised-α ρ∞ = 0.8 on the damped spring–mass, step force | theory: the closed-form step response | 2.6 × 10⁻⁶ F/k at h = 2 × 10⁻⁴; ratio 4.0 for h → h/2 | 10⁻⁴ F/k, 3.8 to 4.2 | `generalised_alpha_follows_the_step_response_to_second_order` |
+| Undamped spring–mass (k = 400, m = 4) under a force ramped to F₀ = 8 over 0.3 s and held (tabular amplitude), Newmark and generalised-α ρ∞ = 0.8 | theory: the closed-form ramp response (Chopra §4.5) | 1.5 × 10⁻⁵ and 1.6 × 10⁻⁵ F₀/k at h = 5 × 10⁻⁴; ratio 4.0 for h → h/2 (at tₙ₊₁ instead of tₙ₊₁₋α_f, generalised-α's ratio was 2.0); Newmark's energy balance round-off | 10⁻⁴ F₀/k, 3.8 to 4.2, 10⁻⁹ of the work | `a_ramped_force_follows_the_closed_form_to_second_order` |
+| Damped spring–mass (ζ = 0.05, Rayleigh α) under F₀ sin Ωt, r = Ω/ω = 0.6 (periodic amplitude), from rest over 40 s | theory: the complete solution and the steady amplitude (F₀/k)/√((1 − r²)² + (2ζr)²) (Chopra §3.2) | 1.5 × 10⁻⁴ u₀ (Newmark) and 1.8 × 10⁻⁴ u₀ (ρ∞ = 0.8) at h = 2 × 10⁻³, ratio 4.0 for h → h/2; steady peak within 3.2 × 10⁻⁵ of u₀; Newmark's energy balance round-off | 5 × 10⁻⁴ u₀, 3.8 to 4.2, 10⁻⁴, 10⁻⁸ of the dissipation | `a_harmonic_force_reaches_the_closed_form_steady_amplitude` |
 | Hex8 (incompatible) cantilever, 4 × 1 × 1, 20 increments (smoke) | theory: Craig & Kurdila §12.4 (T₁ ≈ 19.57 s); Chopra §9.1–§9.3 (swing towards 2 δ_st ≈ 8.05); impulse–momentum equilibrium | energy balance round-off, support = 1 + p/T | 10⁻¹⁰, 10⁻⁸ | `a_cantilever_smoke_test_checks_swing_and_support_equilibrium` |
 | Hex20 cantilever under a sudden tip load, 10 × 1 × 1, 40 increments per first period over 4 periods (heavy) | theory: Craig & Kurdila §12.4 (f₁_EB = 0.05109 Hz, T₁_EB = 19.57 s); Chopra §9.1–§9.3 (mean δ_st = 4.024, peak 2 δ_st) | mean, period < 1 %; peak < 5 %; support force = load + inertia to 10⁻⁸ | 1 %, 5 %, 10⁻⁸ | `a_cantilever_swings_about_its_static_deflection_at_its_first_frequency` |
-| Hex8 block whose coupled end is held by a reference point carrying F = (3, −2, 5) | theory: nothing moves, the point's condition carries the load | constraint force −F | 10⁻¹² | `a_load_on_a_held_reference_point_is_in_the_constraint_force` |
+| Hex8 block whose coupled end is held by a reference point carrying F = (3, −2, 5); then the same following a ramp, α = −0.1 | theory: nothing moves, the point's condition carries the load | constraint force −F; −a(tₙ₊₁ − α_f h) F | 10⁻¹² | `a_load_on_a_held_reference_point_is_in_the_constraint_force` |
 | Point mass on springs k_x = 300, k_y = 100, sliding on the plane normal to (1, 1, 0), α = −0.1, F = (6, 0, 0) | theory: the HHT-α equilibrium; tangential reaction 0, normal (1 + α) 100 sₙ₊₁ − α 100 sₙ − 6/√2 | round-off | 10⁻¹⁰ F | `hht_reactions_leave_no_tangential_force_on_a_frictionless_inclined_plane` |
 | The same under generalised-α, ρ∞ = 0.8 | theory: the generalised-α equilibrium (inertia weighted); tangential reaction 0, normal 100((1 − α_f) sₙ₊₁ + α_f sₙ) − 6/√2 | round-off | 10⁻¹⁰ F | `generalised_alpha_reactions_leave_no_tangential_force_on_a_frictionless_inclined_plane` |
 | Point mass m = 2 on the plane normal to (1, 1, 0), X coupled to a free reference point at the same place, +1 on the node and −1 on the point; and without the coupling | theory: nothing moves, the plane's multiplier is 0; without the coupling a = (¼, −¼, 0) and the reaction M a − F = (−½, −½, 0) | constraint force (0, 0, 0) exactly; (−½, −½, 0) to round-off | exact, 10⁻¹² | `a_coupling_s_force_is_not_an_inclined_plane_s_reaction` |
 | Beam2 cantilever with stress and strain asked for | shells and beams keep no stresses | frames without stresses, a warning | exact | `shells_and_beams_keep_no_stress_and_say_so` |
 | Hex8 block, HHT-α and Rayleigh damping, 1 and 4 threads | determinism | identical | exact | `the_result_does_not_depend_on_the_thread_count` |
-| Prescribed motion, temperature load, massless unknown, plastic material, output and size caps, wrong step | refusals | — | — | `refusals_and_limits` |
+| Prescribed motion (one following an amplitude too), temperature load, massless unknown, plastic material, output and size caps, wrong step | refusals | — | — | `refusals_and_limits` |
 | The spring–mass without its mass, unloaded, from v₀ = 1.5 or at rest; with its mass, at rest | refusal with the loaded case's message; at rest nothing moves | message identical; u = v = 0 | exact | `a_massless_free_unknown_is_refused_without_a_load` |
 | Solve, histories, `results.xy`, save and reopen | round trip | bit for bit | exact | `solve_run_keeps_frames_and_histories_that_reopen` |
 
@@ -235,8 +272,8 @@ the same way. The acceleration is not stored.
 - Linear: small displacements and elastic materials; no contact, no temperature loads.
 - The frames keep no stress or strain for shells and beams (a warning says so); a static step
   reports the shells' stresses and the beams' section forces.
-- Loads are step loads, constant over the step: no amplitudes (time functions) yet.
-- The boundary conditions hold at zero: no prescribed motion or base excitation yet.
+- The boundary conditions hold at zero: no prescribed motion or base excitation yet (one that
+  follows an amplitude is refused).
 - Constant increments; no initial displacement.
 - Modal superposition is not implemented.
 - Steps are solved independently from rest: a step does not continue the motion of the one
