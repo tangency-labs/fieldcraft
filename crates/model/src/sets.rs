@@ -46,6 +46,11 @@ pub struct Set {
     pub faces: Vec<ElementFace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edges: Vec<ElementEdge>,
+    /// Why the labels it lists no longer mean what they did: the mesh they were on was replaced
+    /// by a remesh, whose new elements and nodes may carry the same labels ([`Model::mark_sets_stale`]).
+    /// `None` while they still name what they were made on. Defining the set again clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale: Option<String>,
 }
 
 impl Set {
@@ -128,6 +133,16 @@ impl Model {
             })
             .map(|(name, _)| name.clone())
             .collect()
+    }
+
+    /// Mark sets `names` stale for `why` (a remesh replaced the mesh their labels were on): the
+    /// check refuses them while a definition uses them, as their labels now name other elements.
+    pub fn mark_sets_stale(&mut self, names: &[String], why: &str) {
+        for name in names {
+            if let Some(s) = self.sets.get_mut(name) {
+                s.stale = Some(why.to_string());
+            }
+        }
     }
 
     pub fn remove_set(&mut self, name: &str) -> Result<()> {

@@ -430,6 +430,13 @@ impl Def {
             })?,
             _ => (self.command("edit"), definition(m, self, name)?),
         };
+        let mut params = params;
+        if self == Def::Set
+            && let Some(o) = params.as_object_mut()
+        {
+            // The mark a remesh leaves, not a parameter: defining the set again clears it.
+            o.remove("stale");
+        }
         // The model is in SI, the form in the display units: an edit that changes nothing must
         // give back the same values.
         let shown = fieldcraft_engine::units::shown_params(&command, &params, units).ok()?;
@@ -2177,6 +2184,20 @@ pub(crate) mod tests {
         assert_eq!(Def::Tie.names(&app.session.model), ["glue"]);
         assert_eq!(Def::Tie.edit(&app.session.model, "glue", app.session.units()).map(|(c, _)| c).as_deref(), Some("interaction.tie.edit"));
         assert!(crate::describe::rows(&app.session.model, Def::Tie, "glue", app.session.units()).is_some_and(|r| !r.is_empty()));
+    }
+
+    /// A set a remesh marked stale opens for editing without the mark, which its command does not
+    /// take, and OK clears it (#1599).
+    #[test]
+    fn a_stale_set_is_edited_without_its_mark() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        app.run("model.set.create", json!({"name": "Picked", "nodes": [1, 2]})).unwrap();
+        app.session.model.mark_sets_stale(&["Picked".to_string()], "a remesh replaced the mesh they were on");
+        let (command, params) = Def::Set.edit(&app.session.model, "Picked", app.session.units()).unwrap();
+        assert_eq!((command.as_str(), &params), ("model.set.edit", &json!({"name": "Picked", "nodes": [1, 2]})));
+        app.run(&command, params).unwrap();
+        assert!(app.session.model.set("Picked").is_some_and(|s| s.stale.is_none()));
     }
 
     #[test]
