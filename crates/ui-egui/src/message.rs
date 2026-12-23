@@ -201,6 +201,7 @@ fn elements(v: &Value, units: &DisplaySystem) -> Option<String> {
     });
     let n = fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
     let stopped = if stopped(v, 0) { "; a pass stopped at its cap (mesh again with more passes)" } else { "" };
+    let stopped = if stopped.is_empty() && field_stopped(v) { "; a pass of the field method stopped at its cap" } else { stopped };
     Some(format!("{n} {kind} elements{quality}{}{stopped}", octree.unwrap_or_default()))
 }
 
@@ -313,6 +314,7 @@ pub(crate) fn tone(command: &str, v: &Value) -> Tone {
         || warnings(v).is_some()
         || crate::reply::import_notes(v).iter().any(|n| n.check)
         || stopped(v, 0)
+        || field_stopped(v)
         || (command == "model.check" && (positive(&v["errors"]) || positive(&v["warnings"])))
         || (command == "mesh.check.duplicates" && v["counts"].as_object().is_some_and(|c| c.values().any(positive)))
         || keeps_report(command, v);
@@ -337,6 +339,13 @@ fn stopped(v: &Value, depth: usize) -> bool {
         Value::Array(a) => a.iter().any(|x| stopped(x, depth + 1)),
         _ => false,
     }
+}
+
+/// Whether the field shell mesher's `field` says one of its passes stopped at its cap: the
+/// fields' `stopped` levels, `repair_stopped` or `move_stopped`.
+fn field_stopped(v: &Value) -> bool {
+    let early = |x: &Value| *x == Value::Bool(true) || x.as_u64().is_some_and(|n| n > 0);
+    v.get("field").and_then(Value::as_object).is_some_and(|o| o.iter().any(|(k, x)| k.ends_with("stopped") && early(x)))
 }
 
 /// The reply's warnings, joined: "cell `B/a` has a boundary no mesher takes (…); …". A CAD
@@ -551,6 +560,15 @@ mod tests {
         assert_eq!(tone("mesh.shell", &shell), Tone::Warning);
         let mesh_units = DisplaySystem::default();
         assert!(general(&shell, &mesh_units).is_some_and(|l| l.ends_with("a pass stopped at its cap (mesh again with more passes)")));
+        // The field method's own caps, each in its key; none reached is clean.
+        for (key, at, clean) in
+            [("stopped", json!(2), json!(0)), ("repair_stopped", json!(true), json!(false)), ("move_stopped", json!(true), json!(false))]
+        {
+            let field = |value: Value| json!({"kind": "quad4", "elements": 994, "field": {key: value}});
+            assert_eq!(tone("mesh.shell", &field(at.clone())), Tone::Warning, "{key}");
+            assert!(general(&field(at), &mesh_units).is_some_and(|l| l.ends_with("a pass of the field method stopped at its cap")), "{key}");
+            assert_eq!(tone("mesh.shell", &field(clean)), Tone::Ok, "{key}");
+        }
         let tet = json!({"kind": "tet4", "elements": 9, "bodies": [{"quality": {"mesh": {"min_dihedral": 30.0}, "stopped": ["improve: pass cap"]}}]});
         assert_eq!(tone("mesh.tet.generate", &tet), Tone::Warning);
         let clean_tet = json!({"kind": "tet4", "elements": 9, "bodies": [{"quality": {"stopped": []}}]});

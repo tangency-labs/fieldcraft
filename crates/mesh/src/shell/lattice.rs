@@ -39,8 +39,9 @@
 //!    near-square lattice have an obvious partner. A pair whose worst corner
 //!    is further from square than [`MIN_QUAD_QUALITY`] stays two triangles (quad-dominant). Then
 //!    the triangles left are paired along short augmenting paths, a diagonal between two of them
-//!    flipped where that opens one ([`super::repair`]), and each one left is counted by its cause
-//!    ([`Leftover`]).
+//!    flipped where that opens one, then two still side by side by moving a corner of their
+//!    quadrilateral inside the face ([`super::repair`]), and each one left is counted by its
+//!    cause ([`Leftover`]).
 //! 6. **Exact checks.** Every corner of every quadrilateral turns left about its face's normal,
 //!    and every triangle faces its face, decided exactly; a face whose triangulation fails that,
 //!    that cannot be flattened (a closed tube), that shares a node inside it with another face
@@ -121,6 +122,11 @@ pub struct LatticeReport {
     pub repaired: usize,
     pub flips: usize,
     pub repair_stopped: bool,
+    /// Then, triangle pairs left side by side joined by moving a corner of their quadrilateral
+    /// inside the face (two triangles fewer each; [`super::repair`]); `move_stopped` when its cap
+    /// on the pairs tried was reached with another still to try.
+    pub moved: usize,
+    pub move_stopped: bool,
     /// The triangles left, by cause.
     pub leftover: Leftover,
     /// Faces meshed from the lattice, and faces whose triangles of the size were paired instead
@@ -634,6 +640,7 @@ impl Work<'_> {
         let (mut pairing, floor) = self.greedy_pairing(&edges, &groups, MIN_QUAD_QUALITY)?;
         let (repaired, nbr) = self.repair_pairing(&mut pairing, &edges, &groups, floor)?;
         (report.repaired, report.flips, report.repair_stopped) = (repaired.pairs, repaired.flips, repaired.stopped);
+        (report.moved, report.move_stopped) = self.pair_by_moving(&mut pairing, &nbr, MIN_QUAD_QUALITY, super::repair::MAX_MOVE_TRIES)?;
         let (pairs, used) = (pairing.pairs(), pairing.used());
         report.leftover = self.classify_leftovers(&used, &nbr, causes)?;
         fieldcraft_model::progress::check()?;
@@ -775,17 +782,24 @@ impl Work<'_> {
     /// exactly. Two triangles wound the same way along the edge are no pair: the quadrilateral
     /// would turn the second over.
     pub(super) fn quad_of(&self, t1: u32, t2: u32, a: u32, b: u32, keep: &impl Fn(f64) -> bool) -> Result<Option<(f64, [u32; 4])>> {
-        let (Some(x), Some(y)) = (self.tris.get(t1 as usize), self.tris.get(t2 as usize)) else { return Ok(None) };
-        // Turn the first triangle to run u → v → c1 along the shared edge; the second runs
-        // v → u → c2, and the quadrilateral u, c2, v, c1 keeps both orientations.
-        let Some(k) = (0..3).find(|&k| (x[k] == a && x[(k + 1) % 3] == b) || (x[k] == b && x[(k + 1) % 3] == a)) else { return Ok(None) };
-        let (u, v, c1) = (x[k], x[(k + 1) % 3], x[(k + 2) % 3]);
-        let Some(c2) = (0..3).find(|&k| y[k] == v && y[(k + 1) % 3] == u).map(|k| y[(k + 2) % 3]) else { return Ok(None) };
-        let quad = [u, c2, v, c1];
+        let Some(quad) = self.pair_corners(t1, t2, a, b) else { return Ok(None) };
         let f = self.face.get(t1 as usize).copied().unwrap_or(0);
         let Some(n) = self.quad_normal(quad, f) else { return Ok(None) };
         let q = self.quad_quality(quad, n);
         Ok((keep(q) && self.quad_valid(quad, n)?).then_some((q, quad)))
+    }
+
+    /// The corners of the quadrilateral of triangles `t1` and `t2` across their edge `a`–`b`, in
+    /// their turning order, whatever its shape; `None` when they do not share that edge wound
+    /// opposite ways (the quadrilateral would turn the second over).
+    pub(super) fn pair_corners(&self, t1: u32, t2: u32, a: u32, b: u32) -> Option<[u32; 4]> {
+        let (x, y) = (self.tris.get(t1 as usize)?, self.tris.get(t2 as usize)?);
+        // Turn the first triangle to run u → v → c1 along the shared edge; the second runs
+        // v → u → c2, and the quadrilateral u, c2, v, c1 keeps both orientations.
+        let k = (0..3).find(|&k| (x[k] == a && x[(k + 1) % 3] == b) || (x[k] == b && x[(k + 1) % 3] == a))?;
+        let (u, v, c1) = (x[k], x[(k + 1) % 3], x[(k + 2) % 3]);
+        let c2 = (0..3).find(|&k| y[k] == v && y[(k + 1) % 3] == u).map(|k| y[(k + 2) % 3])?;
+        Some([u, c2, v, c1])
     }
 
     /// Greedy recombination: every edge inside a face whose two triangles make a quadrilateral
