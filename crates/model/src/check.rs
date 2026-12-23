@@ -1172,6 +1172,19 @@ impl Model {
         // Amplitudes are functions of the step time ([`crate::amplitudes`]): a step that applies
         // its loads and prescribed values without a time refuses them rather than guess one.
         for s in &self.steps {
+            // An implicit dynamic step scales its loads by their amplitudes; a prescribed motion
+            // that follows one (base excitation) it does not take yet.
+            if matches!(s.procedure, Procedure::ImplicitDynamic(_)) {
+                for (name, amplitude) in s.boundary_conditions.iter().filter_map(|b| self.boundary_condition_amplitude(b).map(|a| (b, a))) {
+                    d.error(
+                        format!("step `{}`", s.name),
+                        format!(
+                            "boundary condition `{name}` follows amplitude `{amplitude}`: an implicit dynamic step does not take a prescribed motion yet (its loads may follow amplitudes; its boundary conditions hold at zero)"
+                        ),
+                    );
+                }
+                continue;
+            }
             if s.procedure.takes_amplitudes() || !s.procedure.applies_loads() {
                 continue;
             }
@@ -1182,7 +1195,7 @@ impl Model {
                 d.error(
                     format!("step `{}`", s.name),
                     format!(
-                        "{what} `{name}` follows amplitude `{amplitude}`, but a {kind} step has no time to evaluate it at: amplitudes act in explicit dynamic and transient heat transfer steps (leave the amplitude out here, or give a nonlinear step a load path)"
+                        "{what} `{name}` follows amplitude `{amplitude}`, but a {kind} step has no time to evaluate it at: amplitudes act in explicit and implicit dynamic and transient heat transfer steps (leave the amplitude out here, or give a nonlinear step a load path)"
                     ),
                 );
             }
