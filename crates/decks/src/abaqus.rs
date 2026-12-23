@@ -596,6 +596,14 @@ fn check_expressible(model: &Model) -> Result<()> {
             ));
         }
     }
+    for (name, load) in model.loads() {
+        if let Load::Centrifugal { angular_acceleration: Some(a), .. } = load
+            && *a != 0.0
+            && !model.load_users(name).is_empty()
+        {
+            bad.insert(format!("load `{name}`: angular acceleration on a centrifugal load (not written to Abaqus decks yet)"));
+        }
+    }
     unsupported(FORMAT, bad)
 }
 
