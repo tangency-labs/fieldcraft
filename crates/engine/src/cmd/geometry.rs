@@ -123,7 +123,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let (opened, import_notes) = open_geometry(path, &bytes)?;
     // The model's partitions cut the design again (a new model has none), and its names are
     // brought to the design's (#605).
-    let (design, names) = if new_model {
+    let (mut design, names) = if new_model {
         (opened, super::names::Report::default())
     } else {
         let cut = super::datum::partitioned(&opened, &s.model)?;
@@ -157,7 +157,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         // One a midsurface made is the person's own asking.
         .chain(surface_bodies.iter().filter(|b| !design.midsurfaces().iter().any(|m| m.body == **b)).map(|b| surface_body_note(b)))
         .collect();
-    if let Err(e) = super::instances::sync_model_instances(&mut s.model, &design, true) {
+    if let Err(e) = super::instances::reconcile_instances_and_design(&mut s.model, &mut design, true) {
         let _ = s.model.set_instances(Vec::new());
         warnings.push(format!("the design's instances could not be synced ({e})"));
     }

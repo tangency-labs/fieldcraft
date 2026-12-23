@@ -3833,6 +3833,22 @@ pub const ASSEMBLY_INSTANCE_RENAME: &[Field] = &[
     text("component", "Component").help("Rename this component on every instance placed from it instead of one instance.").one_of("Rename"),
     text("to", "New name").help("The new name; another instance (or component) must not already have it.").req(),
 ];
+const TRANSFORM_ENTRY: Field = num("", "Entry", D::None).help("Entry of the 4×4 row-major rigid transform.");
+pub const ASSEMBLY_INSTANCE_MOVE: &[Field] = &[
+    reference("instance", "Instance", C::Instance).help("The instance to move or rotate, by id, hierarchical path or unique display name.").req(),
+    xyz("translate", "Translate", D::Length).help("Shift along world X, Y, Z after any rotation.").one_of("Method"),
+    xyz("origin", "Rotation origin", D::Length).help("Point on the rotation axis in world coordinates.").hint("[0, 0, 0]"),
+    vector("axis", "Rotation axis", D::None, &["x", "y", "z"]).help("Direction of the rotation axis.").hint("[0, 0, 1]"),
+    num("angle", "Angle", D::Degree).help("Rotation angle about the axis (right-hand rule).").hint("0"),
+    choice("from", "From", &[("current", "Current position"), ("initial", "Initial position")])
+        .help("Apply the translation and rotation from the current placement or from the design's initial placement.")
+        .def("\"current\""),
+    list("transform", "Transform matrix", &TRANSFORM_ENTRY, 16)
+        .numbers(&[("/3", D::Length), ("/7", D::Length), ("/11", D::Length)])
+        .help("Explicit 4×4 row-major rigid world transform (translations in the display length unit).")
+        .one_of("Method"),
+    flag("reset", "Reset to initial").help("Return the instance and its children to their initial placements.").def("false").one_of("Method"),
+];
 pub const ASSEMBLY_INSTANCE_SET: &[Field] = &[
     NAME,
     reference("instance", "Instance", C::Instance).help("An instance by id, hierarchical path or unique display name.").one_of("Set of"),

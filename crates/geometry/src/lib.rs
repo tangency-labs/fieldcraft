@@ -573,6 +573,40 @@ impl Shape {
     pub fn has_merged_faces(&self) -> bool {
         !self.face_map.is_empty()
     }
+
+    /// Rigidly transform this body by the 4×4 row-major matrix `m` (translations in millimetres),
+    /// keeping its persistent face names, merged faces and face-split planes.
+    pub fn transformed(&self, m: &[f64; 16]) -> Result<Shape> {
+        if *m == PartInstance::IDENTITY_TRANSFORM {
+            return Ok(self.clone());
+        }
+        fieldcraft_model::check_rigid_transform(m).map_err(|why| Error::Invalid(why.into()))?;
+        let col_major = [[m[0], m[4], m[8], m[12]], [m[1], m[5], m[9], m[13]], [m[2], m[6], m[10], m[14]], [m[3], m[7], m[11], m[15]]];
+        let body = guard("transform body", || solidcraft_kernel::ops::transform_matrix(&self.body, col_major))?;
+        let faces = self
+            .faces
+            .iter()
+            .map(|f| Face {
+                name: f.name.clone(),
+                exact: f.exact,
+                members: f.members.clone(),
+                kept_surface: f.kept_surface.map(|s| transform_surface(s, m)),
+            })
+            .collect();
+        let cuts = self.cuts.iter().map(|c| c.transformed(m)).collect();
+        Ok(Shape { name: self.name.clone(), body, faces, face_map: self.face_map.clone(), cuts, color: self.color })
+    }
+}
+
+fn transform_surface(s: FaceSurface, m: &[f64; 16]) -> FaceSurface {
+    use fieldcraft_model::{transform_point_with as pt, transform_vector_with as vec};
+    match s {
+        FaceSurface::Plane { normal, point } => FaceSurface::Plane { normal: vec(m, normal), point: pt(m, point) },
+        FaceSurface::Cylinder { origin, axis, radius } => FaceSurface::Cylinder { origin: pt(m, origin), axis: vec(m, axis), radius },
+        FaceSurface::Cone { apex, axis, half_angle } => FaceSurface::Cone { apex: pt(m, apex), axis: vec(m, axis), half_angle },
+        FaceSurface::Sphere { center, radius } => FaceSurface::Sphere { center: pt(m, center), radius },
+        FaceSurface::Torus { center, axis, major, minor } => FaceSurface::Torus { center: pt(m, center), axis: vec(m, axis), major, minor },
+    }
 }
 
 /// Maximum ratio between `solidcore_tess`'s `sag::worst` tangent-plane normal projection and

@@ -909,6 +909,11 @@ impl Model {
             f(Q::Length, &mut inst.transform[3]);
             f(Q::Length, &mut inst.transform[7]);
             f(Q::Length, &mut inst.transform[11]);
+            if let Some(init) = &mut inst.initial_transform {
+                f(Q::Length, &mut init[3]);
+                f(Q::Length, &mut init[7]);
+                f(Q::Length, &mut init[11]);
+            }
         }
     }
 
@@ -1044,6 +1049,7 @@ mod tests {
             component: "Part".into(),
             parent: None,
             transform: [1.0, 0.0, 0.0, tx, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            initial_transform: None,
             bodies: vec![format!("B_{id}")],
             visible: true,
             suppressed: false,

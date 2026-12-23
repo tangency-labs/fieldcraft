@@ -841,6 +841,15 @@ pub struct Material {
 }
 
 impl Material {
+    /// Whether the material has any orthotropic property aligned with the global axes
+    /// (orthotropic elasticity, thermal conductivity or thermal expansion).
+    pub fn is_orthotropic(&self) -> bool {
+        matches!(self.elastic, Some(Elastic::EngineeringConstants { .. }))
+            || self.thermal.as_ref().is_some_and(|t| {
+                matches!(t.conductivity, Some(Directional::Orthotropic(_))) || matches!(t.expansion, Some(Directional::Orthotropic(_)))
+            })
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.elastic.is_none()
             && self.density.is_none()

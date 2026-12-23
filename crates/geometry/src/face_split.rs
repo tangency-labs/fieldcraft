@@ -50,6 +50,15 @@ impl Cut {
     pub(crate) fn faces(&self) -> (u32, u32) {
         (self.a, self.b)
     }
+
+    pub(crate) fn transformed(&self, m: &[f64; 16]) -> Self {
+        Self {
+            a: self.a,
+            b: self.b,
+            point: fieldcraft_model::transform_point_with(m, self.point),
+            normal: fieldcraft_model::transform_vector_with(m, self.normal),
+        }
+    }
 }
 
 fn signed(c: &Cut, p: [f64; 3]) -> f64 {

@@ -192,6 +192,8 @@ pub enum Action {
     SelectInstances,
     /// Select the mesh on a body or a face (`mesh.on_geometry`), of the filter's mesh kind.
     SelectMesh,
+    /// Move or rotate a part or sub-assembly instance (`assembly.instance.move`).
+    MoveInstance,
 }
 
 /// Whether `target` is active in each step (boundary conditions and loads; empty for the rest).
@@ -257,6 +259,7 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         (Action::SelectMesh, Target::Body(_) | Target::SubGeometry(_)) => {
             format!("Select the mesh on this {noun}, of the kind the selection filter picks (else its elements, element faces or nodes)")
         }
+        (Action::MoveInstance, Target::Part { instance: Some(_), .. }) => "Move or rotate this instance, in its form".to_string(),
         (Action::ShowAll, _) => "Show everything that is hidden".to_string(),
         (Action::FitView, _) => "Frame everything drawn in the viewport".to_string(),
         (Action::Active { step, .. }, Target::Def(..)) => format!("Apply this {noun} in step {step}, or leave it out of that step"),
@@ -296,6 +299,7 @@ pub fn disabled_tip(target: &Target, action: &Action) -> Option<&'static str> {
     match (action, target) {
         (Action::Edit, Target::Def(..)) => Some("Not editable: delete it and make it again"),
         (Action::Edit, Target::RigidWall { .. }) => Some("Its step no longer has this rigid wall"),
+        (Action::MoveInstance, Target::Part { instance: None, .. }) => Some("Select an instance to move or rotate it"),
         _ => None,
     }
 }
@@ -541,6 +545,9 @@ fn part_items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
         keyed(&mut items, "F2");
     }
     items.push(kit::Item::sep());
+    if component.is_some() {
+        push_entry(&mut items, target, instance.is_some(), "move_instance", "Position…", Action::MoveInstance);
+    }
     for id in PART_PLANNED {
         if let Some(c) = fieldcraft_engine::catalogue::find(id) {
             let tip = format!("{} (planned, {})", c.tip, c.milestone().unwrap_or("later"));
@@ -551,7 +558,7 @@ fn part_items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
 }
 
 /// The part entries still to come, greyed with their milestone (catalogue ids).
-const PART_PLANNED: [&str; 2] = ["assembly.instance.move", "assembly.instance.pattern"];
+const PART_PLANNED: [&str; 1] = ["assembly.instance.pattern"];
 
 /// The prefix of an "Active in step" row's id; the step's name follows.
 const ACTIVE: &str = "active:";
@@ -587,6 +594,7 @@ pub fn picked(item: &kit::Item) -> Option<Action> {
         "fit_part" => Action::FitPart,
         "select_instances" => Action::SelectInstances,
         "select_mesh" => Action::SelectMesh,
+        "move_instance" => Action::MoveInstance,
         id => Action::Active { step: id.strip_prefix(ACTIVE)?.to_string(), active: !item.checked? },
     })
 }
@@ -872,6 +880,12 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
                 let bodies: Vec<String> =
                     app.session.model.instances().iter().filter(|i| &i.component == c).flat_map(|i| i.bodies.iter().cloned()).collect();
                 select_bodies(app, bodies);
+            }
+            Ok(Value::Null)
+        }
+        Action::MoveInstance => {
+            if let Target::Part { instance: Some(id), .. } = &target {
+                app.open_form("assembly.instance.move", json!({"instance": id}));
             }
             Ok(Value::Null)
         }
@@ -2095,6 +2109,7 @@ mod tests {
             component: component.into(),
             parent: parent.map(str::to_string),
             transform: fieldcraft_model::PartInstance::IDENTITY_TRANSFORM,
+            initial_transform: None,
             bodies,
             visible: true,
             suppressed: false,
@@ -2163,6 +2178,7 @@ mod tests {
             component: component.into(),
             parent: parent.map(str::to_string),
             transform: fieldcraft_model::PartInstance::IDENTITY_TRANSFORM,
+            initial_transform: None,
             bodies: Vec::new(),
             visible: true,
             suppressed: false,
@@ -2172,13 +2188,20 @@ mod tests {
         let jaw2 = Target::Part { label: "Jaw:2".into(), bodies: Vec::new(), component: Some("Jaw".into()), instance: Some("1/3".into()) };
         let rename = items(&app, &jaw2).into_iter().find(|i| picked(i) == Some(Action::Rename)).unwrap();
         assert_eq!(rename.shortcut, "F2");
-        apply(&mut app, jaw2, Action::Rename);
+        apply(&mut app, jaw2.clone(), Action::Rename);
         let (command, params) = open_form_of(&app);
         assert_eq!(command, "assembly.instance.rename");
         assert_eq!(params["instance"], "1/3", "{params}");
         let jaw = Target::Part { label: "Jaw".into(), bodies: Vec::new(), component: Some("Jaw".into()), instance: None };
         apply(&mut app, jaw, Action::Rename);
         assert_eq!(open_form_of(&app).1["component"], "Jaw");
+
+        let move_item = items(&app, &jaw2).into_iter().find(|i| picked(i) == Some(Action::MoveInstance)).unwrap();
+        assert!(move_item.enabled);
+        apply(&mut app, jaw2, Action::MoveInstance);
+        let (command, params) = open_form_of(&app);
+        assert_eq!(command, "assembly.instance.move");
+        assert_eq!(params["instance"], "1/3", "{params}");
     }
 
     /// Seed on a face opens Seed Faces, on an edge Seed Edges, each with that entity; it runs.

@@ -539,6 +539,10 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/instances/*/transform/11", Dim::Length),
         ],
     ),
+    (
+        "assembly.instance.move",
+        &[("/origin", Dim::Length), ("/transform/3", Dim::Length), ("/transform/7", Dim::Length), ("/transform/11", Dim::Length)],
+    ),
     ("deck.openfoam", &[("/location", Dim::Length)]),
     ("results.view.save", &[("/bound", Dim::Of(Quantity::StrainRate))]),
     (
