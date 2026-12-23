@@ -1,7 +1,8 @@
 //! The browser (left): the model as a tree, with no row of its own (the document tab names it).
 //! Geometry (the parts and assemblies of [`crate::parts`], their bodies, datums and partitions)
 //! and Mesh (one row per part when there are several) with eye toggles, then the model's
-//! definitions (sets, materials, sections, steps, loads and boundary conditions, interactions)
+//! definitions (sets, materials, sections, steps, loads, boundary conditions and amplitudes,
+//! interactions)
 //! with counts (Loads & BCs and Interactions with eye toggles for their viewport symbols), and
 //! the solved steps' results. Clicking a definition, datum or partition selects it (its
 //! properties show on the right), a double click opens its edit form, and clicking a result step
@@ -105,10 +106,12 @@ pub enum Def {
     MeshPlan,
     /// A relaxation field kept by `mesh.node.relax`, applied by `mesh.node.relax.apply`.
     Relaxation,
+    /// A named time history that scales loads and boundary conditions (`model.amplitude.create`).
+    Amplitude,
 }
 
 impl Def {
-    pub const ALL: [Def; 27] = [
+    pub const ALL: [Def; 28] = [
         Def::Set,
         Def::Material,
         Def::Section,
@@ -136,6 +139,7 @@ impl Def {
         Def::InitialField,
         Def::MeshPlan,
         Def::Relaxation,
+        Def::Amplitude,
     ];
 
     /// The kind `model.rename` takes for it; `None` for a partition (its cut faces are named
@@ -159,6 +163,7 @@ impl Def {
             Def::Mass => "point_mass",
             Def::Spring => "spring",
             Def::Connector => "connector",
+            Def::Amplitude => "amplitude",
             Def::Partition
             | Def::SizeControl
             | Def::FaceMerge
@@ -202,7 +207,8 @@ impl Def {
             | Def::Midsurface
             | Def::InitialField
             | Def::MeshPlan
-            | Def::Relaxation => return None,
+            | Def::Relaxation
+            | Def::Amplitude => return None,
         })
     }
 
@@ -236,6 +242,7 @@ impl Def {
             Def::InitialField => Collection::InitialField,
             Def::MeshPlan => Collection::MeshPlan,
             Def::Relaxation => Collection::Relaxation,
+            Def::Amplitude => Collection::Amplitude,
         }
     }
 
@@ -270,6 +277,7 @@ impl Def {
             Def::InitialField => "initial_field",
             Def::MeshPlan => "mesh_plan",
             Def::Relaxation => "relaxation",
+            Def::Amplitude => "amplitude",
         }
     }
 
@@ -302,6 +310,7 @@ impl Def {
             Def::InitialField => "Initial Field",
             Def::MeshPlan => "Mesh Plan",
             Def::Relaxation => "Relaxation Field",
+            Def::Amplitude => "Amplitude",
         }
     }
 
@@ -337,6 +346,8 @@ impl Def {
             Def::InitialField => "model.load.create",
             Def::MeshPlan => "mesh.plan",
             Def::Relaxation => "mesh.node.relax",
+            // Its own entry, the create command's icon (Loads & BCs › Amplitude).
+            Def::Amplitude => "model.amplitude",
         }
     }
 
@@ -450,6 +461,7 @@ impl Def {
             Def::FluidDomain => m.fluid_domain_users(name),
             Def::FluidRegion => Vec::new(),
             Def::Datum => m.datum_users(name),
+            Def::Amplitude => m.amplitude_users(name),
             Def::Section
             | Def::Step
             | Def::Coupling
@@ -502,6 +514,7 @@ impl Def {
             Def::InitialField => m.initial_fields().len(),
             Def::MeshPlan => m.mesh_plans().len(),
             Def::Relaxation => m.relaxations().len(),
+            Def::Amplitude => m.amplitudes().len(),
         }
     }
 
@@ -535,6 +548,7 @@ impl Def {
             Def::InitialField => m.initial_field(name).is_some(),
             Def::MeshPlan => m.mesh_plan(name).is_some(),
             Def::Relaxation => m.relaxation(name).is_some(),
+            Def::Amplitude => m.amplitude(name).is_some(),
         }
     }
 
@@ -568,6 +582,7 @@ impl Def {
             Def::InitialField => m.initial_fields().keys().cloned().collect(),
             Def::MeshPlan => m.mesh_plans().keys().cloned().collect(),
             Def::Relaxation => m.relaxations().keys().cloned().collect(),
+            Def::Amplitude => m.amplitudes().keys().cloned().collect(),
         }
     }
 }
@@ -584,6 +599,7 @@ pub fn definition_exists(m: &Model, kind: Def, name: &str) -> bool {
         Def::InitialField => m.initial_field(name).is_some(),
         Def::MeshPlan => m.mesh_plan(name).is_some(),
         Def::Relaxation => m.relaxation(name).is_some(),
+        Def::Amplitude => m.amplitude(name).is_some(),
         Def::Mass => m.mass(name).is_some(),
         Def::Spring => m.spring(name).is_some(),
         Def::Connector => m.connector(name).is_some(),
@@ -636,6 +652,7 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
             let r = m.relaxation(name)?;
             Ok(json!({"bodies": r.bodies, "reapply": r.reapply}))
         }
+        Def::Amplitude => serde_json::to_value(m.amplitude(name)?),
         Def::Mass => serde_json::to_value(m.mass(name)?),
         Def::Spring => serde_json::to_value(m.spring(name)?),
         Def::Connector => serde_json::to_value(m.connector(name)?),
@@ -1236,7 +1253,8 @@ const GROUPS: [(&str, &str, &[Def]); 7] = [
     ("materials", "Materials", &[Def::Material]),
     ("sections", "Sections", &[Def::Section]),
     ("steps", "Steps", &[Def::Step]),
-    ("loads", "Loads & BCs", &[Def::BoundaryCondition, Def::Load, Def::InitialField]),
+    // The amplitudes are listed with the loads and boundary conditions they scale (#1587).
+    ("loads", "Loads & BCs", &[Def::BoundaryCondition, Def::Load, Def::InitialField, Def::Amplitude]),
     (
         "interactions",
         "Interactions",
@@ -1797,6 +1815,8 @@ pub(crate) mod tests {
         m.set_relaxation("Relax1", fieldcraft_model::Relaxation { bodies: vec!["Base".into()], cells: Vec::new(), reapply: false }).unwrap();
         let plan = json!({"body": "Base", "size": 2.0, "layers": 2, "mesher": "sweep"});
         m.set_mesh_plan("Plan-Base", serde_json::from_value(plan).unwrap()).unwrap();
+        let ramp = json!({"name": "Ramp", "type": "tabular", "points": [{"time": 0, "value": 0}, {"time": 1, "value": 1}]});
+        app.run("model.amplitude.create", ramp).unwrap();
         app.run("view.save", json!({"name": "Front", "camera": {"yaw": 0, "pitch": 0}, "results": false})).unwrap();
         app.run("results.render.save", json!({"name": "Clip", "view": "Front", "step": "Impact"})).unwrap();
         app
@@ -1846,9 +1866,13 @@ pub(crate) mod tests {
             Def::InitialField,
             Def::MeshPlan,
             Def::Relaxation,
+            Def::Amplitude,
         ] {
             assert!(!kind.names(&app.session.model).is_empty(), "the fixture has a {kind:?}");
         }
+        // Amplitudes are listed with the loads and boundary conditions they scale (#1587).
+        let loads = group_items(&app.session.model, "loads", &[Def::BoundaryCondition, Def::Load, Def::InitialField, Def::Amplitude]);
+        assert!(loads.iter().any(|i| i.target == Target::Def(Def::Amplitude, "Ramp".into())));
         assert!(listed.contains(&Target::RigidWall { step: "Impact".into(), index: 0 }), "{listed:?}");
         assert!(listed.contains(&Target::View("Front".into())) && listed.contains(&Target::Render("Clip".into())));
         // Each kind sits in one place.

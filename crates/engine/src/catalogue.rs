@@ -821,6 +821,20 @@ pub static CATALOGUE: &[Capability] = &[
         "Force, moment, pressure, traction, gravity or body force; hydrostatic pressure, bearing and remote loads; initial temperature and residual stress mapped from another analysis",
         &["model.load.edit", "model.load.delete", "model.initial_field.map", "model.initial_field.delete"],
     ),
+    // An entry of its own (its icon's id) running the create command, its form opening on the
+    // tabular kind; beside the loads and boundary conditions it scales (#1587).
+    Capability {
+        more: &["model.amplitude.edit", "model.amplitude.delete"],
+        ..variant(
+            "model.amplitude",
+            "Amplitude",
+            Loads,
+            "Time histories",
+            "A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps",
+            "model.amplitude.create",
+            r#"{"type": "tabular"}"#,
+        )
+    },
     ready_more(
         "model.fluid_domain.boundary",
         "Inlet & Outlet",
@@ -909,20 +923,6 @@ pub static CATALOGUE: &[Capability] = &[
         "model.step.create",
         r#"{"procedure": {"type": "magnetostatic"}}"#,
     ),
-    // An entry of its own (its icon's id) running the create command, its form opening on the
-    // tabular kind.
-    Capability {
-        more: &["model.amplitude.edit", "model.amplitude.delete"],
-        ..variant(
-            "model.amplitude",
-            "Amplitude",
-            Steps,
-            "Time",
-            "A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps",
-            "model.amplitude.create",
-            r#"{"type": "tabular"}"#,
-        )
-    },
     soon("model.study.parameter", "Parameter Study", Steps, "Studies", "M22", "Run a model over a range of parameters"),
     soon("model.study.optimise", "Optimise", Steps, "Studies", "M22", "Optimise parameters against a goal"),
     ready_more(
@@ -1264,6 +1264,8 @@ mod tests {
         assert_eq!(stage_tab("model.material.create"), Some(Tab::Materials));
         assert_eq!(stage_tab("model.material.edit"), Some(Tab::Materials));
         assert_eq!(stage_tab("model.load.create"), Some(Tab::Loads));
+        // Amplitudes sit beside the loads and boundary conditions they scale (#1587).
+        assert_eq!(stage_tab("model.amplitude.create"), Some(Tab::Loads));
         assert_eq!(stage_tab("solve.static"), Some(Tab::Steps));
         assert_eq!(stage_tab("results.contour"), Some(Tab::View));
         assert_eq!(stage_tab("edit.undo"), None);
