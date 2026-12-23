@@ -1,6 +1,6 @@
 //! Nodes and elements.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -228,6 +228,41 @@ impl ElementKind {
                 &[3, 7, 19],
             ],
         }
+    }
+}
+
+impl ElementKind {
+    /// The node order that reverses a shell's normal, as positions in its node list: the first
+    /// corner kept, the others in the reverse cyclic order, and each mid-side node following its
+    /// edge (the order of the shell's face 2). The flipped element's face 1 is the old face 2
+    /// ([`ElementKind::flipped_face`]) and its edge k the old edge n + 1 − k for n corners
+    /// ([`ElementKind::flipped_edge`]). `None` for line and solid elements, which have no normal
+    /// to flip.
+    pub fn flipped(self) -> Option<&'static [usize]> {
+        match self {
+            ElementKind::Tri3 => Some(&[0, 2, 1]),
+            ElementKind::Tri6 => Some(&[0, 2, 1, 5, 4, 3]),
+            ElementKind::Quad4 => Some(&[0, 3, 2, 1]),
+            ElementKind::Quad8 => Some(&[0, 3, 2, 1, 7, 6, 5, 4]),
+            _ => None,
+        }
+    }
+
+    /// The number a shell's face `face` takes once the shell is flipped: 1 and 2 swap (the same
+    /// physical side). A number the shell does not have keeps its value.
+    pub fn flipped_face(self, face: u8) -> u8 {
+        match (self.dimension(), face) {
+            (2, 1) => 2,
+            (2, 2) => 1,
+            _ => face,
+        }
+    }
+
+    /// The number a shell's edge `edge` takes once the shell is flipped: n + 1 − k for n corners
+    /// (the same nodes, run the other way). A number the shell does not have keeps its value.
+    pub fn flipped_edge(self, edge: u8) -> u8 {
+        let n = u8::try_from(self.corner_count()).unwrap_or(0);
+        if self.dimension() == 2 && (1..=n).contains(&edge) { n + 1 - edge } else { edge }
     }
 }
 
@@ -510,6 +545,105 @@ impl Model {
         Ok(())
     }
 
+    /// The elements of plane stress, plane strain, generalized plane strain and axisymmetric
+    /// sections: 2D elements that are not shells (their sets resolved without a shell side, which
+    /// adds no elements).
+    pub fn continuum_2d_elements(&self) -> BTreeSet<u32> {
+        self.sections
+            .values()
+            .filter(|s| s.kind.is_continuum_2d())
+            .filter_map(|s| self.sets.get(&s.set))
+            .flat_map(|s| self.resolve_definition(&crate::Set { side: None, ..s.clone() }).0.elements)
+            .collect()
+    }
+
+    /// The shell elements whose section puts its reference surface off the mid-surface, and that
+    /// section's name.
+    fn offset_shells(&self) -> BTreeMap<u32, &str> {
+        self.sections
+            .iter()
+            .filter(|(_, s)| matches!(s.kind, crate::SectionKind::Shell { offset, .. } if offset != 0.0))
+            .filter_map(|(name, s)| Some((name, self.sets.get(&s.set)?)))
+            .flat_map(|(name, s)| {
+                let elements = self.resolve_definition(&crate::Set { side: None, ..s.clone() }).0.elements;
+                elements.into_iter().map(move |e| (e, name.as_str()))
+            })
+            .collect()
+    }
+
+    /// Reverse the normals of the shell elements `labels` ([`ElementKind::flipped`]): each
+    /// element's node order is reversed, its mid-side nodes kept on their edges, and everything
+    /// that names its faces and edges by number follows, so it still names the same physical side
+    /// and the same nodes: the element faces and edges of sets (and so the loads, boundary
+    /// conditions and contacts on them) and the element's geometry tags. A set's `side` keeps its
+    /// rule: `positive` and `negative` follow the new normal. Refused, with nothing changed, when a
+    /// label is not a shell element of the mesh, or is an element of a plane stress, plane strain
+    /// or axisymmetric section ([`Model::continuum_2d_elements`]), or has a section with an offset:
+    /// that is measured along the normal, so the flip would move the plate to the other side of its
+    /// nodes. A label listed twice is flipped once.
+    pub fn flip_shells(&mut self, labels: &[u32]) -> Result<()> {
+        let mut labels = labels.to_vec();
+        labels.sort_unstable();
+        labels.dedup();
+        let planar = self.continuum_2d_elements();
+        let offset = self.offset_shells();
+        if let Some((label, name)) = labels.iter().find_map(|l| Some((l, offset.get(l)?))) {
+            return Err(Error::Invalid(format!(
+                "element {label} has section `{name}`, whose offset is measured along the shell's normal: flipping it would move the plate to the other side of its nodes; set the section's offset to 0, flip, then set the offset for the new normals"
+            )));
+        }
+        let mut flipped: Vec<(u32, Vec<u32>)> = Vec::with_capacity(labels.len());
+        let mut kinds: BTreeMap<u32, ElementKind> = BTreeMap::new();
+        for &label in &labels {
+            let e = self.elements.get(&label).ok_or_else(|| Error::NotFound(format!("element {label}")))?;
+            if planar.contains(&label) {
+                return Err(Error::Invalid(format!(
+                    "element {label} is a {} of a plane stress, plane strain or axisymmetric section, not a shell: its nodes run counter-clockwise in the XY plane, so it has no normal to flip",
+                    e.kind.name()
+                )));
+            }
+            let order = e.kind.flipped().ok_or_else(|| {
+                Error::Invalid(format!("element {label} is a {}, not a shell: only shell elements have a normal to flip", e.kind.name()))
+            })?;
+            let nodes: Vec<u32> = order.iter().filter_map(|&i| e.nodes.get(i).copied()).collect();
+            if nodes.len() != e.nodes.len() {
+                return Err(Error::Invalid(format!("element {label} has {} nodes, not the {} of a {}", e.nodes.len(), order.len(), e.kind.name())));
+            }
+            kinds.insert(label, e.kind);
+            flipped.push((label, nodes));
+        }
+        for (label, nodes) in flipped {
+            if let Some(e) = self.elements.get_mut(&label) {
+                e.nodes = nodes;
+            }
+        }
+        for set in self.sets.values_mut() {
+            let mut changed = false;
+            for f in &mut set.faces {
+                if let Some(kind) = kinds.get(&f.element) {
+                    f.face = kind.flipped_face(f.face);
+                    changed = true;
+                }
+            }
+            for e in &mut set.edges {
+                if let Some(kind) = kinds.get(&e.element) {
+                    e.edge = kind.flipped_edge(e.edge);
+                    changed = true;
+                }
+            }
+            if changed {
+                set.faces.sort_unstable();
+                set.faces.dedup();
+                set.edges.sort_unstable();
+                set.edges.dedup();
+            }
+        }
+        for (&label, &kind) in &kinds {
+            self.classification.renumber_element_sides(label, &|f: u8| kind.flipped_face(f), &|e: u8| kind.flipped_edge(e));
+        }
+        Ok(())
+    }
+
     /// Give nodes and elements new labels: `nodes[old]` and `elements[old]` (labels not listed
     /// keep theirs). Everything that names them follows: element connectivity, set members,
     /// geometry tags and an arc-length step's displacement limit. The new labels must be valid,
@@ -692,6 +826,156 @@ mod tests {
             }
         }
         xyz
+    }
+
+    /// A flipped shell's node order is its face 2, its mid-side nodes stay on their edges, its
+    /// face numbers swap and its edge k is the old edge n + 1 − k on the same nodes.
+    #[test]
+    fn a_flipped_shell_keeps_its_sides_and_edges() {
+        for kind in ElementKind::ALL {
+            let Some(order) = kind.flipped() else {
+                assert_ne!(kind.dimension(), 2, "{kind:?}");
+                continue;
+            };
+            assert_eq!(order, kind.faces()[1], "{kind:?}");
+            let old: Vec<usize> = (0..kind.node_count()).collect();
+            let new: Vec<usize> = order.to_vec();
+            for (k, edge) in kind.edges().iter().enumerate() {
+                let k = k as u8 + 1;
+                let mut before: Vec<usize> = edge.iter().map(|&i| old[i]).collect();
+                let mut after: Vec<usize> = kind.edges()[usize::from(kind.flipped_edge(k)) - 1].iter().map(|&i| new[i]).collect();
+                // The mid-side node (last) is the same one; the corners run the other way.
+                assert_eq!(before.get(2), after.get(2), "{kind:?} edge {k}");
+                before.sort_unstable();
+                after.sort_unstable();
+                assert_eq!(before, after, "{kind:?} edge {k}");
+                assert_eq!(kind.flipped_edge(kind.flipped_edge(k)), k);
+            }
+            for face in 1..=2u8 {
+                let before: Vec<usize> = kind.faces()[usize::from(face) - 1].iter().map(|&i| old[i]).collect();
+                let after: Vec<usize> = kind.faces()[usize::from(kind.flipped_face(face)) - 1].iter().map(|&i| new[i]).collect();
+                assert_eq!(before, after, "{kind:?} face {face}: the same nodes in the same order");
+            }
+        }
+        assert_eq!(ElementKind::Hex8.flipped_face(1), 1);
+        assert_eq!(ElementKind::Quad4.flipped_edge(9), 9);
+    }
+
+    /// A section's offset is measured along the normal, so flipping its shells would move the plate:
+    /// refused, naming the section, with nothing changed. Without an offset they flip, and so do
+    /// shells of other sections.
+    #[test]
+    fn flipping_shells_with_a_section_offset_is_refused() {
+        use crate::{Elastic, Formulation, Material, Section, SectionKind};
+        let mut m = Model::default();
+        for (label, xyz) in (1..).zip([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]]) {
+            m.set_node(label, xyz).unwrap();
+        }
+        m.set_element(1, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        m.set_element(2, ElementKind::Tri3, vec![2, 4, 3]).unwrap();
+        m.add_set("skin", crate::Set { elements: vec![2], ..crate::Set::default() }).unwrap();
+        m.add_material("steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Material::default() }).unwrap();
+        let section = |offset| Section {
+            set: "skin".into(),
+            material: "steel".into(),
+            kind: SectionKind::Shell { thickness: 0.01, offset, points: 5 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        };
+        let mut plain = m.clone();
+        m.add_section("offset_skin", section(0.5)).unwrap();
+        let before = m.clone();
+        let e = m.flip_shells(&[1, 2]).unwrap_err().to_string();
+        assert!(e.contains("element 2 ") && e.contains("`offset_skin`"), "{e}");
+        assert_eq!(m, before);
+        assert!(m.flip_shells(&[1]).is_ok());
+        plain.add_section("skin", section(0.0)).unwrap();
+        assert!(plain.flip_shells(&[1, 2]).is_ok());
+    }
+
+    /// One tri6 and one quad8 shell, a set naming their faces and edges, and geometry tags on
+    /// their edges: after a flip every face and edge of the set names the same nodes, the tags
+    /// stay on the same nodes, and a second flip gives back the model as it was.
+    #[test]
+    fn flipping_shells_keeps_sets_and_tags_on_the_same_nodes() {
+        let mut m = Model::default();
+        for (label, xyz) in
+            (1..).zip([[0., 0., 0.], [2., 0., 0.], [0., 2., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [2., 2., 0.], [2., 1., 0.], [1., 2., 0.]])
+        {
+            m.set_node(label, xyz).unwrap();
+        }
+        m.set_element(1, ElementKind::Tri6, vec![1, 2, 3, 4, 5, 6]).unwrap();
+        m.set_element(2, ElementKind::Quad8, vec![2, 7, 3, 1, 8, 9, 5, 4]).unwrap();
+        m.set_node(10, [0., 0., 1.]).unwrap();
+        m.set_element(3, ElementKind::Rod2, vec![1, 10]).unwrap();
+        let edge_tag = m.geometry_tag(&crate::GeometryRef::new("B", crate::geometry::Entity::Edge("e".into())).unwrap()).unwrap();
+        m.tag_element_edge(1, 1, edge_tag).unwrap();
+        m.tag_element_edge(2, 3, edge_tag).unwrap();
+        let faces = vec![ElementFace { element: 1, face: 1 }, ElementFace { element: 2, face: 2 }];
+        let edges = vec![ElementEdge { element: 1, edge: 2 }, ElementEdge { element: 2, edge: 1 }, ElementEdge { element: 2, edge: 4 }];
+        m.add_set("s", crate::Set { faces, edges, ..crate::Set::default() }).unwrap();
+        let original = m.clone();
+        let face_nodes = |m: &Model| m.set("s").unwrap().faces.iter().map(|f| m.face_nodes(*f).unwrap()).collect::<Vec<_>>();
+        let edge_nodes = |m: &Model| {
+            let mut all: Vec<Vec<u32>> = m
+                .set("s")
+                .unwrap()
+                .edges
+                .iter()
+                .map(|e| {
+                    let mut n = m.edge_nodes(*e).unwrap();
+                    n.sort_unstable();
+                    n
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let tagged = |m: &Model| {
+            let mut all: Vec<Vec<u32>> = m
+                .classification()
+                .elements()
+                .iter()
+                .flat_map(|(&e, t)| {
+                    t.edges.keys().map(move |&k| {
+                        let mut n = m.edge_nodes(ElementEdge { element: e, edge: k }).unwrap();
+                        n.sort_unstable();
+                        n
+                    })
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let (f0, e0, t0) = (face_nodes(&m), edge_nodes(&m), tagged(&m));
+        m.flip_shells(&[1, 2, 2]).unwrap();
+        assert_eq!(m.element(1).unwrap().nodes, vec![1, 3, 2, 6, 5, 4]);
+        assert_eq!(m.element(2).unwrap().nodes, vec![2, 1, 3, 7, 4, 5, 9, 8]);
+        assert_eq!(m.set("s").unwrap().faces, vec![ElementFace { element: 1, face: 2 }, ElementFace { element: 2, face: 1 }]);
+        assert_eq!((face_nodes(&m), edge_nodes(&m), tagged(&m)), (f0, e0, t0));
+        m.flip_shells(&[2, 1]).unwrap();
+        assert_eq!(m, original, "flipping twice is the identity");
+        // A solid, line or missing element is refused, and nothing changes.
+        assert!(m.flip_shells(&[1, 3]).is_err());
+        assert!(m.flip_shells(&[1, 99]).is_err());
+        assert_eq!(m, original);
+        // So is a 2D continuum element: its nodes must stay counter-clockwise.
+        use crate::{Elastic, Formulation, Material, Section, SectionKind};
+        m.add_set("plate", crate::Set { elements: vec![2], ..crate::Set::default() }).unwrap();
+        m.add_material("steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Material::default() }).unwrap();
+        let section = Section {
+            set: "plate".into(),
+            material: "steel".into(),
+            kind: SectionKind::PlaneStress { thickness: 1.0 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        };
+        m.add_section("plate", section).unwrap();
+        assert_eq!(m.continuum_2d_elements(), BTreeSet::from([2]));
+        let before = m.clone();
+        let e = m.flip_shells(&[1, 2]).unwrap_err().to_string();
+        assert!(e.contains("element 2") && e.contains("plane stress"), "{e}");
+        assert_eq!(m, before);
     }
 
     #[test]
