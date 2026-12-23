@@ -12,8 +12,12 @@
 //!    reached. The edge may cross from one face to the next on its way.
 //!
 //! Only free edges move or split, by at most the distance, and every split keeps the triangles'
-//! orientation and faces; a segment that cannot be followed (it leaves the face) is left free and
-//! counted. The walk is the straight walk through a triangulation (O. Devillers, S. Pion,
+//! orientation and faces. A move, merge or split that would turn one of the free edge's own
+//! triangles over, leave it without area or fold it by more than [`super::FOLD_ANGLE`] is not made
+//! ([`keeps`]): the distance can be wider than those triangles (a tube's facets beside its trimmed
+//! edge), and the remesher keeps every triangle facing as it was given (#1640). A vertex that
+//! cannot move stays free; a segment that cannot be followed (it leaves the face, or every way
+//! through would turn its triangles over) is left free and counted. The walk is the straight walk through a triangulation (O. Devillers, S. Pion,
 //! M. Teillaud, *Walking in a triangulation*, IJFCS 13(2):181–199, 2002), its crossings
 //! inserted as Steiner points on the edges crossed, as a conforming triangulation inserts a
 //! segment. Which edge it leaves through is decided by exact orientations ([`wedge`]).
@@ -326,6 +330,35 @@ impl Soup<'_> {
         self.merged.insert(from, into);
     }
 
+    /// Whether putting vertex `v` at `x` keeps every live triangle at it facing as it does,
+    /// with area and unfolded ([`keeps`]); with `into`, `v` merges into that vertex, and the
+    /// triangles with both go.
+    fn moves_cleanly(&self, v: u32, x: P, into: Option<u32>) -> bool {
+        self.vt.get(v as usize).into_iter().flatten().all(|&t| {
+            let Some(tri) = self.tri(t) else { return true };
+            if into.is_some_and(|w| tri.contains(&w)) {
+                return true;
+            }
+            keeps(tri.map(|u| self.pt(u)), tri.map(|u| if u == v { x } else { self.pt(u) }))
+        })
+    }
+
+    /// Whether splitting every live triangle on edge `u`–`v` at `x` leaves two halves that each
+    /// keep facing as it does, with area and unfolded ([`keeps`]).
+    fn splits_cleanly(&self, u: u32, v: u32, x: P) -> bool {
+        self.edge_tris(u, v).into_iter().all(|t| {
+            let Some(tri) = self.tri(t) else { return true };
+            let Some(k) = (0..3).find(|&k| {
+                let (a, b) = (tri[k], tri[(k + 1) % 3]);
+                (a == u && b == v) || (a == v && b == u)
+            }) else {
+                return true;
+            };
+            let (a, b, c) = (self.pt(tri[k]), self.pt(tri[(k + 1) % 3]), self.pt(tri[(k + 2) % 3]));
+            keeps([a, b, c], [a, x, c]) && keeps([a, b, c], [x, b, c])
+        })
+    }
+
     /// Whether every vertex now at `v`'s place, put at `x`, stays within [`MAX_MOVE`] distances
     /// of where it was given.
     fn may_move(&self, v: u32, x: P) -> bool {
@@ -468,7 +501,7 @@ impl Soup<'_> {
         // Snaps move the vertex no further than the distance from where it was.
         let reach = self.distance;
         if let Some(k) = (0..3)
-            .filter(|&k| dist(q, x[k]) <= snap && dist(p, x[k]) <= reach && self.may_move(v, x[k]))
+            .filter(|&k| dist(q, x[k]) <= snap && dist(p, x[k]) <= reach && self.may_move(v, x[k]) && self.moves_cleanly(v, x[k], Some(tri[k])))
             .min_by(|&a, &b| dist(q, x[a]).total_cmp(&dist(q, x[b])))
         {
             let w = tri[k];
@@ -480,10 +513,12 @@ impl Soup<'_> {
                 let (a, b) = (x[k], x[(k + 1) % 3]);
                 (crate::tet::geometry::closest_on_segment(q, a, b), k)
             })
-            .filter(|(c, _)| dist(*c, q) <= snap && dist(*c, p) <= reach && self.may_move(v, *c))
+            .filter(|(c, _)| dist(*c, q) <= snap && dist(*c, p) <= reach && self.may_move(v, *c) && self.moves_cleanly(v, *c, None))
             .min_by(|a, b| dist(a.0, q).total_cmp(&dist(b.0, q)));
-        // Where the vertex would go must keep every corner merged into it within reach.
-        if !self.may_move(v, on_edge.map_or(q, |(c, _)| c)) {
+        // Where the vertex would go must keep every corner merged into it within reach, and its
+        // own triangles facing their way.
+        let to = on_edge.map_or(q, |(c, _)| c);
+        if !self.may_move(v, to) || !self.moves_cleanly(v, to, None) {
             return Ok(None);
         }
         if let Some(pv) = self.points.get_mut(v as usize) {
@@ -540,14 +575,20 @@ impl Soup<'_> {
             }
             let Some((_, p, q, x, len)) = exit else { return Ok(false) };
             let snap = self.snap(len);
-            let next = if dist(x, self.pt(p)) <= snap {
+            // The free edge goes through the crossing, or a vertex of the other face beside it,
+            // only where its own triangles keep facing their way; the edge's far end needs no
+            // split.
+            let through = |s: &Self, w: u32| w == b || s.splits_cleanly(cur, b, s.pt(w));
+            let next = if dist(x, self.pt(p)) <= snap && through(self, p) {
                 p
-            } else if dist(x, self.pt(q)) <= snap {
+            } else if dist(x, self.pt(q)) <= snap && through(self, q) {
                 q
-            } else {
+            } else if self.splits_cleanly(cur, b, x) {
                 let nv = self.add_point(x)?;
                 self.split_edge(p, q, nv)?;
                 nv
+            } else {
+                return Ok(false);
             };
             if next == cur {
                 return Ok(false);
@@ -618,6 +659,13 @@ pub fn imprint(points: &mut Vec<P>, tris: &mut Vec<[u32; 3]>, face: &mut Vec<u32
     *tris = new_tris;
     *face = new_face;
     Ok(report)
+}
+
+/// Whether triangle `after`, replacing `before`, has area, faces the same way (exactly) and turns
+/// by at most [`super::FOLD_ANGLE`]: the remesher's own rule for a move.
+fn keeps(before: [P; 3], after: [P; 3]) -> bool {
+    let (nb, na) = (normal(before[0], before[1], before[2]), normal(after[0], after[1], after[2]));
+    dot(nb, na) > FOLD_COSINE * norm(nb) * norm(na) && super::exact::same_facing(before, after)
 }
 
 /// The coordinate axis most nearly along `n`: dropping it projects a plane of normal `n` with the
@@ -756,6 +804,30 @@ mod tests {
             .unwrap();
         assert_eq!(t, brute.1);
         assert!((dist(p, q) - brute.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_free_vertex_is_not_put_into_another_face_where_its_own_triangle_would_turn_over() {
+        // A sliver of face 0 (its corner at the origin 0.02 above the line through its other two)
+        // over a floor of face 1 0.08 below: putting the corner on the floor would carry it across
+        // that line and turn the sliver over (#1640), so it stays free.
+        let mut points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [-1.0, 0.0, -0.04], [-0.3, -0.3, -0.08], [0.3, -0.3, -0.08], [0.0, 0.3, -0.08]];
+        let mut tris = vec![[0, 1, 2], [3, 4, 5]];
+        let mut face = vec![0, 1];
+        let report = imprint(&mut points, &mut tris, &mut face, 0.1, 1000).unwrap();
+        assert_eq!(report.vertices, 0, "{report:?}");
+        assert_eq!(points[0], [0.0, 0.0, 0.0]);
+        for (tri, f) in tris.iter().zip(&face) {
+            let n = normal(points[tri[0] as usize], points[tri[1] as usize], points[tri[2] as usize]);
+            assert!(if *f == 0 { n[1] > 0.0 } else { n[2] > 0.0 }, "face {f}: {n:?}");
+        }
+        // Wider, the same sliver's corner goes onto the floor: the check refuses only a turn.
+        let mut points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.5], [-0.3, -0.3, -0.08], [0.3, -0.3, -0.08], [0.0, 0.3, -0.08]];
+        let mut tris = vec![[0, 1, 2], [3, 4, 5]];
+        let mut face = vec![0, 1];
+        let report = imprint(&mut points, &mut tris, &mut face, 0.1, 1000).unwrap();
+        assert_eq!(report.vertices, 1, "{report:?}");
+        assert!((points[0][2] + 0.08).abs() < 1e-12, "{:?}", points[0]);
     }
 
     #[test]
