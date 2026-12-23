@@ -195,7 +195,7 @@ fn outlet_reflection(_: &mut Session, p: &Value) -> Result<Value> {
 pub const FLUID: CommandSpec = CommandSpec {
     id: "solve.fluid",
     label: "Solve Fluid Step",
-    params: r#"{"step": "Flow", "backend": "cpu", "max_cells": 16000000, "max_steps": 10000000, "max_cell_updates": 1e12, "max_frame_bytes": 2e9, "threads": 8, "estimate": false} — runs a fluid step with the lattice Boltzmann solver (the only fluid step when `step` is left out): obstacles are triangulated from the open design or taken from imported surfaces; returns `execution` (`completed` or `diverged`), the time step, relaxation time, Mach number (`mach`: an estimate from the characteristic velocity), `max_mach` and `max_lattice_speed` (the true largest local Mach number and lattice speed over every fluid cell at the sampled steps, open layers included; a run above Mach 0.1 warns; `mach_basis` is `lattice` for these), mass, `validity` (density ratios and local Mach extrema including open layers, measured on the field reads the run makes anyway (frames, steady-monitor samples, the final field), at most one per `field_every_steps`, with the caps; force peak/jump ratios; the proposed 0.02 density-departure and 0.2 Mach envelope is a study diagnostic, never validation; excursions between samples are unknown), the largest speed of all frames (`max_speed`, at `max_speed_time`) and of the last frame (`final_max_speed`), over interior fluid cells (the open-boundary layers are excluded, convective outlets too, because a wake reaching a uniform pressure outlet distorts the last layer), the final force on every wall and, with heat, the thermal relaxation time, the fluid's temperature range and the heat into every wall, and per conducting solid (`solids`) its temperature range and mean, its power, the heat its faces give the fluid, its `peak` temperature (at `peak_time`: the steady value when the run reached steady state, else the highest over the frames), its `limit`, the `margin` (limit less peak; negative over it) and `ok`, and over them `components_ok` (null when no solid has a limit); `ports` reports each open box face's separate inflow and outflow: volume flow, reference-density mass flow, flow-weighted temperature and static gauge pressure, and advective sensible heat relative to its stated temperature reference (not a complete energy balance); the same ports follow the displayed frame in results.* replies and Results > Inlets and outlets; with fans, porous zones and actuator disks, each one's volume flow and its pressure rise (a fan's operating point: `pressure_rise` from its curve, and `measured_pressure_rise`; an actuator disk's `pressure_rise` is its imposed thrust over its effective area) or `pressure_drop`; the measured values are the static-pressure difference between the fluid cell layers just outside the zone, so they include the wall friction over its thickness plus one cell (final and mean over the last quarter of the run); an actuator disk with no fluid cell on one side to read (an obstacle or the box's end) has a null `measured_pressure_rise`: not measured; with a free surface, `free_surface`: the liquid's `initial_mass`, its `mass` at the end, what the inlets `injected` and the `mass_error` of that balance (round-off when all is well), the `fill` share of the fluid cells that is liquid and the counts of liquid, interface and gas cells; with a steady rule, `stop`: why and when the run stopped, its monitors' history (in the display units, `units`) and, with averaging, `averages`: per quantity its mean, its root mean square about the mean (`rms`, a difference: a temperature's in `rms_unit`, without the scale's offset) and its extremes over the samples averaged from `from` on; `backend` is `cpu` (the default: double precision, the same result on every machine) or `gpu` (the step on the GPU `FIELDCRAFT_GPU` picks, single precision, within the backend's stated tolerance of the CPU; an error when the build has none); left out, it is FIELDCRAFT_SOLVE_BACKEND's when that is set, else the step's saved preference (solve.settings), which on a machine with no suitable GPU falls back as it says, with a `notice` (the reply's `backend_choice` says what chose it), else the CPU; `max_steps` may only be lowered; `max_cells` (16000000 by default), `max_cell_updates` (1e12) and `max_frame_bytes` (2e9) may be raised up to what the machine's memory bound holds (half its physical memory), and a run with a raised `max_cells` or `max_frame_bytes` must fit in that bound; the reply's `memory` gives the run's estimate (`flow_bytes`, `frame_bytes` at about 16 bytes per cell per frame, 20 with heat, `total_bytes`) against `bound_bytes`, the `frames_that_fit` and each cap's `ceilings`, and on the GPU the population buffer against the device's limit per buffer; `"estimate": true` returns only that, without solving; a run over a cap is refused before it starts, saying what to change; `checkpoint` is an explicit native CPU restart path; `checkpoint_every` is required with a checkpoint path (including on resume) and saves every N steps and at a sound final stop; choose its interval for the run size and storage cost; `resume: true` restores it with matching model, triangulated geometry and solver settings; `extend: true` with `resume: true` allows a longer `end_time`/`steps` and a raised `max_steps`, at the checkpoint's time step (a refusal gives it, to set as the step's `time_step`): saved frames and histories stay, later ones follow the new length's schedule, and `extended` reports both; thread count and checkpoint cadence may change; checkpoints are kept after success/cancellation, use atomic replacement and report last_checkpoint/resumed_from; GPU/browser/other solvers and automatic discovery are not supported yet; `threads` as for solve.static"#,
+    params: r#"{"step": "Flow", "backend": "cpu", "max_cells": 16000000, "max_steps": 10000000, "max_cell_updates": 1e12, "max_frame_bytes": 2e9, "threads": 8, "estimate": false} — runs a fluid step with the lattice Boltzmann solver (the only fluid step when `step` is left out): obstacles are triangulated from the open design or taken from imported surfaces; returns `execution` (`completed` or `diverged`), the time step, relaxation time, Mach number (`mach`: an estimate from the characteristic velocity), `max_mach` and `max_lattice_speed` (the true largest local Mach number and lattice speed over every fluid cell at the sampled steps, open layers included; a run above Mach 0.1 warns; `mach_basis` is `lattice` for these), mass, `validity` (density ratios and local Mach extrema including open layers, measured on the field reads the run makes anyway (frames, steady-monitor samples, the final field), at most one per `field_every_steps`, with the caps; force peak/jump ratios; the proposed 0.02 density-departure and 0.2 Mach envelope is a study diagnostic, never validation; excursions between samples are unknown), the largest speed of all frames (`max_speed`, at `max_speed_time`) and of the last frame (`final_max_speed`), over interior fluid cells (the open-boundary layers are excluded, convective outlets too, because a wake reaching a uniform pressure outlet distorts the last layer), the final force on every wall and, with heat, the thermal relaxation time, the fluid's temperature range and the heat into every wall, and per conducting solid (`solids`) its temperature range and mean, its power, the heat its faces give the fluid, its `peak` temperature (at `peak_time`: the steady value when the run reached steady state, else the highest over the frames), its `limit`, the `margin` (limit less peak; negative over it) and `ok`, and over them `components_ok` (null when no solid has a limit); `ports` reports each open box face's separate inflow and outflow: volume flow, reference-density mass flow, flow-weighted temperature and static gauge pressure, and advective sensible heat relative to its stated temperature reference (not a complete energy balance); the same ports follow the displayed frame in results.* replies and Results > Inlets and outlets; with fans, porous zones and actuator disks, each one's volume flow and its pressure rise (a fan's operating point: `pressure_rise` from its curve, and `measured_pressure_rise`; an actuator disk's `pressure_rise` is its imposed thrust over its effective area) or `pressure_drop`; the measured values are the static-pressure difference between the fluid cell layers just outside the zone, so they include the wall friction over its thickness plus one cell (final and mean over the last quarter of the run); an actuator disk with no fluid cell on one side to read (an obstacle or the box's end) has a null `measured_pressure_rise`: not measured; with a free surface, `free_surface`: the liquid's `initial_mass`, its `mass` at the end, what the inlets `injected` and the `mass_error` of that balance (round-off when all is well), the `fill` share of the fluid cells that is liquid and the counts of liquid, interface and gas cells; with a steady rule, `stop`: why and when the run stopped, its monitors' history (in the display units, `units`) and, with averaging, `averages`: per quantity its mean, its root mean square about the mean (`rms`, a difference: a temperature's in `rms_unit`, without the scale's offset) and its extremes over the samples averaged from `from` on; `backend` is `cpu` (the default: double precision, the same result on every machine) or `gpu` (the step on the GPU `FIELDCRAFT_GPU` picks, single precision, within the backend's stated tolerance of the CPU; an error when the build has none); left out, it is FIELDCRAFT_SOLVE_BACKEND's when that is set, else the step's saved preference (solve.settings), which on a machine with no suitable GPU falls back as it says, with a `notice` (the reply's `backend_choice` says what chose it), else the CPU; `max_steps` may only be lowered; `max_cells` (16000000 by default), `max_cell_updates` (1e12) and `max_frame_bytes` (2e9) may be raised up to what the machine's memory bound holds (half its physical memory), and a run with a raised `max_cells` or `max_frame_bytes` must fit in that bound; the reply's `memory` gives the run's estimate (`flow_bytes`, `frame_bytes` at about 16 bytes per cell per frame, 20 with heat, `total_bytes`) against `bound_bytes`, the `frames_that_fit` and each cap's `ceilings`, and on the GPU the population buffer against the device's limit per buffer; `"estimate": true` returns only that, without solving; a run over a cap is refused before it starts, saying what to change; `checkpoint` is an explicit native CPU restart path; `checkpoint_every` is required with a checkpoint path (including on resume) and saves every N steps and at a sound final stop; choose its interval for the run size and storage cost; `checkpoint_keep` is `1` (default) or `2` (keeps the previous generation beside `<checkpoint>` as `<checkpoint>.prev`, rotated atomically; both files count together against the memory bound); `resume: true` restores the newest generation (or `resume: "previous"` the older `<checkpoint>.prev`) with matching model, triangulated geometry and solver settings; a fresh run refuses to replace an existing checkpoint of the same identity unless `overwrite: true` is passed; `extend: true` with `resume` allows a longer `end_time`/`steps` and a raised `max_steps`, at the checkpoint's time step (a refusal gives it, to set as the step's `time_step`): saved frames and histories stay, later ones follow the new length's schedule, and `extended` reports both; thread count and checkpoint cadence may change; checkpoints are kept after success/cancellation, use atomic replacement and report last_checkpoint/resumed_from; GPU/browser/other solvers and automatic discovery are not supported yet; `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_FLUID),
     kind: CommandKind::Model,
     requires: &[Requirement::FluidAnalysis, Requirement::Step],
@@ -1151,19 +1151,40 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
     if checkpoint_path.as_ref().is_some_and(|p| p.trim().is_empty()) {
         return Err(EngineError::Params("checkpoint must name a nonempty native restart file".into()));
     }
-    let resume = opt::<bool>(p, "resume")?.unwrap_or(false);
+    let resume = match p.get("resume") {
+        None => fieldcraft_io::checkpoint::ResumeMode::None,
+        Some(Value::Bool(false)) => fieldcraft_io::checkpoint::ResumeMode::None,
+        Some(Value::Bool(true)) => fieldcraft_io::checkpoint::ResumeMode::Newest,
+        Some(Value::String(s)) if s == "previous" => fieldcraft_io::checkpoint::ResumeMode::Previous,
+        Some(_) => return Err(EngineError::Params("resume must be a boolean or \"previous\"".into())),
+    };
+    let resuming = resume != fieldcraft_io::checkpoint::ResumeMode::None;
     let extend = opt::<bool>(p, "extend")?.unwrap_or(false);
+    let overwrite = opt::<bool>(p, "overwrite")?.unwrap_or(false);
+    let checkpoint_keep: u8 = match p.get("checkpoint_keep") {
+        None => 1,
+        Some(v) => match whole(v) {
+            Some(1) => 1,
+            Some(2) => 2,
+            _ => return Err(EngineError::Params("checkpoint_keep must be 1 or 2".into())),
+        },
+    };
     let checkpoint_every = match p.get("checkpoint_every") {
         Some(v) => whole(v)
             .filter(|n| *n > 0 && *n <= fieldcraft_lbm::Limits::MAX_STEPS)
             .ok_or_else(|| EngineError::Params("checkpoint_every must be a whole step count from 1 to 10000000".into()))?,
         None => 0,
     };
-    if checkpoint_path.is_none() && (resume || extend || p.get("checkpoint_every").is_some()) {
-        return Err(EngineError::Params("resume, extend and checkpoint_every require an explicit checkpoint path".into()));
+    if checkpoint_path.is_none() && (resuming || extend || overwrite || p.get("checkpoint_every").is_some() || p.get("checkpoint_keep").is_some()) {
+        return Err(EngineError::Params(
+            "resume, extend, overwrite, checkpoint_every and checkpoint_keep require an explicit checkpoint path".into(),
+        ));
     }
-    if extend && !resume {
-        return Err(EngineError::Params("extend requires resume: true".into()));
+    if overwrite && resuming {
+        return Err(EngineError::Params("overwrite and resume cannot both be true".into()));
+    }
+    if extend && !resuming {
+        return Err(EngineError::Params("extend requires resume: true or resume: \"previous\"".into()));
     }
     if checkpoint_path.is_some() && checkpoint_every == 0 {
         return Err(EngineError::Params("checkpoint requires an explicit checkpoint_every step interval, including on resume".into()));
@@ -1193,9 +1214,12 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
     if opt::<bool>(p, "estimate")? == Some(true) {
         let mut reply = json!({"memory": estimate.to_json()});
         if checkpoint_path.is_some() {
-            reply["checkpoint_estimate"] = json!(
+            let note = if checkpoint_keep == 2 {
+                "The final checkpoint run also checks restored flow, retained histories, monitor windows and a 64 KiB streaming buffer against the memory bound after preparing topology; this frame estimate excludes those extra histories/windows. With checkpoint_keep: 2, the memory bound also caps the checkpoint files, and counts both <checkpoint> and <checkpoint>.prev together."
+            } else {
                 "The final checkpoint run also checks restored flow, retained histories, monitor windows and a 64 KiB streaming buffer against the memory bound after preparing topology; this frame estimate excludes those extra histories/windows."
-            );
+            };
+            reply["checkpoint_estimate"] = json!(note);
         }
         return Ok(reply);
     }
@@ -1209,8 +1233,17 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
     let mut checkpoint = if let Some(path) = checkpoint_path {
         use fieldcraft_io::roots::Access;
         let path = s.checked_path(&path, Access::Write)?;
-        if resume || fieldcraft_io::fs::is_file(std::path::Path::new(&path)) {
+        if resuming || fieldcraft_io::fs::is_file(std::path::Path::new(&path)) {
             s.checked_path(&path, Access::Read)?;
+        }
+        let prev_path = fieldcraft_io::checkpoint::previous_path(std::path::Path::new(&path));
+        if let Some(prev_str) = prev_path.to_str()
+            && (checkpoint_keep == 2 || resume == fieldcraft_io::checkpoint::ResumeMode::Previous)
+        {
+            s.checked_path(prev_str, Access::Write)?;
+            if resuming || fieldcraft_io::fs::is_file(&prev_path) {
+                s.checked_path(prev_str, Access::Read)?;
+            }
         }
         let definition = fieldcraft_io::results::definition_hash(&s.model, &selected_step, &s.sources)
             .ok_or_else(|| EngineError::Params("checkpoint step inputs are unavailable".into()))?;
@@ -1230,7 +1263,14 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
             _ => (None, None),
         };
         let run_id = fieldcraft_io::checkpoint::RunIdentity { full, base, steps: step_count, end_time, max_steps: limits.max_steps };
-        let opts = fieldcraft_io::checkpoint::CheckpointOptions { every: checkpoint_every, resume, extend, max_bytes: limits.max_memory };
+        let opts = fieldcraft_io::checkpoint::CheckpointOptions {
+            every: checkpoint_every,
+            resume,
+            extend,
+            keep: checkpoint_keep,
+            overwrite,
+            max_bytes: limits.max_memory,
+        };
         Some(fieldcraft_io::checkpoint::CpuCheckpoint::described(path.into(), run_id, inputs, opts)?)
     } else {
         None
@@ -1256,7 +1296,22 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
     summary["backend_choice"] = chosen.to_json();
     if let Some(c) = checkpoint {
         summary["checkpoint_every"] = json!(checkpoint_every);
-        summary["last_checkpoint"] = json!({"path":c.path(),"step":c.last_step,"kept":true});
+        let mut last_checkpoint = json!({"path": c.path(), "step": c.last_step, "kept": true});
+        if c.keep() == 2 {
+            let mut gens = Vec::new();
+            if let Some(step) = c.last_step {
+                gens.push(json!({"generation": "newest", "path": c.path(), "step": step}));
+            }
+            if c.has_previous {
+                let prev_path = c.previous_path();
+                last_checkpoint["previous"] = json!({"path": prev_path, "step": c.previous_step});
+                gens.push(json!({"generation": "previous", "path": prev_path, "step": c.previous_step}));
+            } else {
+                last_checkpoint["previous"] = Value::Null;
+            }
+            last_checkpoint["generations"] = json!(gens);
+        }
+        summary["last_checkpoint"] = last_checkpoint;
         summary["resumed_from"] = json!(c.resumed_from);
         summary["checkpoint_solver_bytes"] = json!(c.checked_solver_bytes);
         if let Some(ext) = c.extension {
@@ -3108,6 +3163,74 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn cpu_checkpoints_keep_previous_generation_recover_from_damage_and_require_overwrite() {
+        let dir = std::env::temp_dir().join(format!("fieldcraft-cpu-checkpoint-keep2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("couette.restart");
+        let prev_path = fieldcraft_io::checkpoint::previous_path(&path);
+        let mut s = Session::default();
+        couette(&mut s);
+        let mut st = s.model.step("Shear").unwrap().clone();
+        if let Procedure::Fluid { end_time, steps, time_step, .. } = &mut st.procedure {
+            *end_time = None;
+            *steps = Some(30);
+            *time_step = Some(0.025);
+        }
+        s.model.replace_step(st).unwrap();
+        let uninterrupted = s.clone().execute("solve.fluid", &json!({"backend": "cpu"})).unwrap();
+
+        let est = s
+            .clone()
+            .execute("solve.fluid", &json!({"backend": "cpu", "checkpoint": path, "checkpoint_every": 10, "checkpoint_keep": 2, "estimate": true}))
+            .unwrap();
+        assert!(est["checkpoint_estimate"].as_str().is_some_and(|n| n.contains(".prev")), "{est}");
+
+        let saved =
+            s.clone().execute("solve.fluid", &json!({"backend": "cpu", "checkpoint": path, "checkpoint_every": 10, "checkpoint_keep": 2})).unwrap();
+        assert_eq!(saved["last_checkpoint"]["step"], 30);
+        assert_eq!(saved["last_checkpoint"]["previous"]["step"], 20);
+        assert_eq!(saved["last_checkpoint"]["generations"].as_array().map(Vec::len), Some(2));
+        assert!(path.is_file() && prev_path.is_file());
+
+        // New run on existing checkpoint without overwrite is refused; with overwrite it starts over.
+        let refused = s
+            .clone()
+            .execute("solve.fluid", &json!({"backend": "cpu", "checkpoint": path, "checkpoint_every": 10, "checkpoint_keep": 2}))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("resume") && refused.contains("overwrite"), "{refused}");
+        let overwritten = s
+            .clone()
+            .execute("solve.fluid", &json!({"backend": "cpu", "checkpoint": path, "checkpoint_every": 12, "checkpoint_keep": 2, "overwrite": true}))
+            .unwrap();
+        assert_eq!(overwritten["last_checkpoint"]["step"], 30);
+        assert_eq!(overwritten["last_checkpoint"]["previous"]["step"], 24);
+
+        // Corrupt newest; default resume reports damage, while resume: "previous" recovers to uninterrupted bits.
+        let mut bytes = std::fs::read(&path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(
+            s.clone()
+                .execute("solve.fluid", &json!({"backend": "cpu", "checkpoint": path, "checkpoint_every": 12, "checkpoint_keep": 2, "resume": true}))
+                .is_err()
+        );
+        let recovered = s
+            .execute(
+                "solve.fluid",
+                &json!({"backend": "cpu", "checkpoint": path, "checkpoint_every": 12, "checkpoint_keep": 2, "resume": "previous"}),
+            )
+            .unwrap();
+        assert_eq!(recovered["resumed_from"], 24);
+        assert_eq!(recovered["final_max_speed"], uninterrupted["final_max_speed"]);
+        assert_eq!(recovered["forces"], uninterrupted["forces"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #590: `max_speed` is the largest speed of all frames (the start-up may pass the final
     /// state), with its time; `final_max_speed` the last frame's.
     #[test]
@@ -3987,6 +4110,12 @@ pub(crate) mod tests {
             json!({"checkpoint":""}),
             json!({"checkpoint":3}),
             json!({"checkpoint":"flow.restart","resume":"yes"}),
+            json!({"checkpoint":"flow.restart","checkpoint_every":64,"checkpoint_keep":0}),
+            json!({"checkpoint":"flow.restart","checkpoint_every":64,"checkpoint_keep":3}),
+            json!({"checkpoint":"flow.restart","checkpoint_every":64,"checkpoint_keep":"two"}),
+            json!({"checkpoint_keep":2}),
+            json!({"overwrite":true}),
+            json!({"checkpoint":"flow.restart","checkpoint_every":64,"overwrite":true,"resume":true}),
             json!({"extend":true}),
             json!({"checkpoint":"flow.restart","checkpoint_every":64,"extend":true}),
             json!({"checkpoint":"flow.restart","checkpoint_every":64,"resume":true,"extend":"yes"}),

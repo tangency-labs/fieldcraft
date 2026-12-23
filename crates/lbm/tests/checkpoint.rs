@@ -662,3 +662,54 @@ fn shortening_or_changing_time_step_with_extend_is_refused() {
     let e = solve_fluid_checkpointed(&wrong_dt, None, &[], &Limits::default(), &mut store).unwrap_err().to_string();
     assert!(e.contains("time step"), "{e}");
 }
+
+#[derive(Default)]
+struct DualMemoryStore {
+    newest: Vec<u8>,
+    previous: Vec<u8>,
+    resume_previous: bool,
+    fail_on_write: usize,
+    writes: usize,
+    interval: u64,
+}
+
+impl Store for DualMemoryStore {
+    fn every(&self) -> u64 {
+        self.interval
+    }
+    fn load(&mut self, f: &mut dyn FnMut(&mut dyn std::io::Read) -> fieldcraft_lbm::Result<u64>) -> fieldcraft_lbm::Result<bool> {
+        let src = if self.resume_previous { &self.previous } else { &self.newest };
+        if src.is_empty() {
+            return Ok(false);
+        }
+        f(&mut std::io::Cursor::new(src))?;
+        Ok(true)
+    }
+    fn save(&mut self, _step: u64, f: &mut dyn FnMut(&mut dyn std::io::Write) -> fieldcraft_lbm::Result<()>) -> fieldcraft_lbm::Result<()> {
+        let mut next = Vec::new();
+        f(&mut next)?;
+        self.writes += 1;
+        if self.writes == self.fail_on_write {
+            return Err(Error::Invalid("interrupted before atomic rotate".into()));
+        }
+        self.previous = std::mem::replace(&mut self.newest, next);
+        Ok(())
+    }
+}
+
+#[test]
+fn resuming_from_previous_generation_matches_uninterrupted_run_bit_for_bit() {
+    let m = couette_steps(40, 4, None);
+    let normal = solve_fluid(&m, None, &[], &Limits::default()).unwrap();
+    let mut store = DualMemoryStore { interval: 10, fail_on_write: 4, ..Default::default() };
+    // Writes at steps 10, 20, 30 succeed (newest=30, previous=20); write at step 40 fails before rotating.
+    assert!(solve_fluid_checkpointed(&m, None, &[], &Limits::default(), &mut store).is_err());
+    assert!(!store.newest.is_empty() && !store.previous.is_empty());
+    // Corrupt newest and resume from previous (step 20).
+    let last = store.newest.len() - 1;
+    store.newest[last] ^= 1;
+    store.fail_on_write = 0;
+    store.resume_previous = true;
+    let recovered = solve_fluid_checkpointed(&m, None, &[], &Limits::default(), &mut store).unwrap();
+    assert_eq!(recovered, normal, "previous generation recovers to uninterrupted run bits");
+}

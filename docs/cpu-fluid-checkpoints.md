@@ -40,9 +40,12 @@ longer needed. A completed checkpoint returns its saved result without advancing
 Use a separate checkpoint path for each simultaneous job; cross-process writer locking is
 outside this first slice.
 
+A new run given the path of an existing checkpoint of the same run is refused: resume it, or pass
+`"overwrite": true` to start over from step 0 and replace it at the first save.
+
 ## A longer run
 
-`"extend": true` with `"resume": true` continues a checkpoint to a longer `end_time` or `steps` than it was
+`"extend": true` with `resume` continues a checkpoint to a longer `end_time` or `steps` than it was
 planned for, and accepts a raised `max_steps`:
 
 ```json
@@ -70,6 +73,22 @@ schedules:
 The reply's `extended` gives the original and new lengths, the resumed step, the history intervals and
 the frames kept and added. Once the extended run has saved, it resumes at its new length without
 `extend`. Checkpoints in the `FCLBM001` container resume as before but cannot be extended.
+
+## Two generations
+
+`"checkpoint_keep": 2` keeps the checkpoint before the newest as `<checkpoint>.prev`, for a newest one
+that is damaged, or was saved while the run was already going wrong. Each save is written and synced
+beside the pair, the current file is copied over `.prev` by an atomic replacement, and then the new one
+replaces the current file. A save that fails while it is written leaves both as they were; one that
+stops between the two replacements leaves two copies of the same complete checkpoint.
+
+`"resume": true` always takes the newest and reports its damage; it never falls back by itself.
+`"resume": "previous"` (a command parameter: the form resumes the newest) takes `.prev`, and the next
+save replaces the newest file without moving it to `.prev`. After an extension, `.prev` may still have
+the shorter length and then needs `extend` too. `last_checkpoint` gives both generations with their
+steps; the newest one's is null when the previous one was resumed and nothing was saved since. The
+memory bound also caps the size of the two files together. A `.prev` that is a directory, or not a
+checkpoint of the same run, is refused.
 
 ## What is saved
 
