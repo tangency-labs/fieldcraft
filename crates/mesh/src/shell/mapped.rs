@@ -34,8 +34,10 @@
 //! cut the count of its mean length at the element size, and each block is a transfinite grid.
 //! Where an arc cannot take its side's count (a flange's bore against its rim), the block steps
 //! its count down by the 1:3 edge-refinement template ([`Work::stepped_ring`]; Garimella, IMR 2009;
-//! Schneiders 1996), two edges per template, in one or a few concentric transition rows, each a
-//! whole circle round the ring, with plain mapped bands between them. A round outline round a round
+//! Schneiders 1996), two edges per template, in the layers where the size field asks for it and
+//! by at most the growth rate per layer ([`ring_steps`]), with plain mapped layers between them; a
+//! ring that cannot step so in the layers across it is left to the free method, which grades by
+//! the field. A round outline round a round
 //! hole (an annulus) is the same ring, its corners and the hole's cut nodes both circles' quarter
 //! nodes.
 //!
@@ -235,6 +237,81 @@ fn curve_arc(poly: &[P], along: &[f64], p: P) -> f64 {
 /// A mapped grid's quadrilaterals, each with the curve of its element edges 1–4 on the face's
 /// boundary (`None` inside the face or on no known curve).
 pub(super) type Grid = Vec<([u32; 4], [Option<u32>; 4])>;
+
+/// A ring's or band's grid, or why it is not made (the reason [`super::ShellReport::left_out`]
+/// gives).
+pub(super) type Built = std::result::Result<Grid, &'static str>;
+
+/// Why a ring's or band's grid is not made when a corner of it would turn over.
+pub(super) const TURNED_OVER: &str = "its grid would turn a corner over";
+
+/// Why a ring's or band's grid is not made when its blocks cannot step their counts as the size
+/// field asks ([`ring_steps`]).
+pub(super) const STEPS_TOO_FAST: &str = "its count cannot step from one loop to the other within the growth rate in the rows across it, \
+                                          so the free method grades it by the size field";
+
+/// Points sampled across a block, from one cut to the other, to measure a row of it against the
+/// size field ([`Work::stepped_ring`]): a quarter circle's chords between them fall short of its
+/// arc by under 0.1%.
+const ROW_SAMPLES: usize = 16;
+
+/// The transition templates of each layer of a block whose count steps from `fine` edges (its
+/// level 0) to `coarse` (its level `levels`), placed where the size field asks for them, or `None`
+/// when the count cannot step so (the face is left to the free method, which grades by the field).
+///
+/// A template (Garimella 2009, fig. 1(b)) turns three edges of its layer into one, so a layer of
+/// `n` edges with `t` templates leaves `n - 2t`. Walking from the finer chain, a layer steps where
+/// the elements round its upper level, at the count so far, would be shorter than the field asks
+/// (`want(j)`: the count the field asks for at level `j`, its length over the target) by more
+/// than the growth allows (`n > (1 + growth) want`), and steps to the field's count. The size field
+/// grades by at most `growth` per unit length, so neighbouring elements differ by at most
+/// `1 + growth` (Persson, *Mesh size functions for implicit geometries and PDE-based gradient
+/// limiting*, Engineering with Computers 22:95–109, 2006): no layer steps by more than that, its
+/// count at least `n / (1 + growth)`, except that one template is always allowed (the smallest
+/// step the 1:3 template makes) and none takes more than a third of its layer's edges. A layer
+/// also steps as far as it must for the rest to reach `coarse` by the last level within those
+/// limits; where even that cannot (more steps than the layers across the block hold), `None`.
+pub(super) fn ring_steps(fine: usize, coarse: usize, levels: usize, growth: f64, want: impl Fn(usize) -> f64) -> Option<Vec<usize>> {
+    if coarse > fine || !(fine - coarse).is_multiple_of(2) || levels == 0 || !(growth > 0.0 && growth.is_finite()) {
+        return None;
+    }
+    // The most templates a layer of `n` edges may take: at most a third of its edges, and as many
+    // as step its count by `1 + growth`: n / (n - 2t) ≤ 1 + growth, at least one.
+    let per_edge = growth / (2.0 * (1.0 + growth));
+    let most = |n: usize| -> usize { ((n as f64 * per_edge).floor() as usize).max(1).min(n / 3) };
+    // `highest[j]`: the most edges level `j` may have and still step down to `coarse` by the last
+    // level. A layer of `n` edges ends with at least `n - 2 most(n)`, which never falls as `n`
+    // rises, so every count from `coarse` up to it can too.
+    let mut highest = vec![coarse; levels.saturating_add(1)];
+    for j in (0..levels).rev() {
+        let below = highest.get(j + 1).copied().unwrap_or(coarse);
+        let mut m = below;
+        while m + 2 <= fine && m + 2 - 2 * most(m + 2) <= below {
+            m += 2;
+        }
+        if let Some(h) = highest.get_mut(j) {
+            *h = m;
+        }
+    }
+    if highest.first().is_none_or(|&h| h < fine) {
+        return None;
+    }
+    let mut n = fine;
+    let mut out = Vec::with_capacity(levels);
+    for j in 0..levels {
+        let forced = n.saturating_sub(highest.get(j + 1).copied().unwrap_or(coarse)) / 2;
+        let goal = want(j + 1);
+        let asked =
+            if goal.is_finite() && goal > 0.0 && n as f64 > (1.0 + growth) * goal { (((n as f64 - goal) / 2.0).round() as usize).max(1) } else { 0 };
+        let t = asked.max(forced).min(most(n)).min((n - coarse) / 2);
+        if t < forced {
+            return None;
+        }
+        out.push(t);
+        n -= 2 * t;
+    }
+    (n == coarse).then_some(out)
+}
 
 impl Work<'_> {
     /// The triangles of each face (of `only`, when given), by face number.
@@ -794,19 +871,19 @@ impl Work<'_> {
         }
         for r in &rings {
             match self.ring_grid(r, &curve_of, &mut mids)? {
-                None => {
-                    failed.insert(r.face, "its grid would turn a corner over");
+                Err(why) => {
+                    failed.insert(r.face, why);
                 }
-                Some(g) if poor(self, &g) => {
+                Ok(g) if poor(self, &g) => {
                     failed.insert(r.face, POOR_GRID);
                 }
-                Some(_) => {}
+                Ok(_) => {}
             }
         }
         for d in &disks {
             match self.disk_grid(d, &curve_of, &mut mids)? {
                 None => {
-                    failed.insert(d.face, "its grid would turn a corner over");
+                    failed.insert(d.face, TURNED_OVER);
                 }
                 Some(g) if poor(self, &g) => {
                     failed.insert(d.face, POOR_GRID);
@@ -1545,13 +1622,14 @@ impl Work<'_> {
 
     /// The O-grid of `r`: four transfinite blocks on its sides, its hole's arcs and the cuts
     /// between, on the side nodes and their midpoints (made in `mids`, as the split makes them),
-    /// or `None` when a corner of it would not turn left about the face normal.
+    /// or why not: a corner of it would not turn left about the face normal ([`TURNED_OVER`]), or
+    /// its blocks cannot step their counts at the growth rate ([`Work::stepped_ring`]).
     pub(super) fn ring_grid(
         &mut self,
         r: &Ringed,
         curve_of: &BTreeMap<(u32, u32), Option<u32>>,
         mids: &mut BTreeMap<(u32, u32), u32>,
-    ) -> Result<Option<Grid>> {
+    ) -> Result<Built> {
         let f = r.face;
         let mut finals: Vec<(Vec<u32>, Vec<Option<u32>>)> = Vec::with_capacity(8);
         for chain in r.sides.iter().chain(&r.arcs) {
@@ -1559,14 +1637,14 @@ impl Work<'_> {
         }
         let (sides, arcs) = finals.split_at(4);
         if sides.iter().zip(arcs).any(|(s, a)| s.0.len() < 2 || a.0.len() < 2) {
-            return Ok(None);
+            return Ok(Err(TURNED_OVER));
         }
         // The cuts: corner k (side k's start) to the held node at arc k's end, all with one count.
         let corner = |k: usize| sides.get(k).and_then(|s| s.0.first().copied());
         let held = |k: usize| arcs.get(k).and_then(|a| a.0.last().copied());
         let mut ends = Vec::with_capacity(4);
         for k in 0..4 {
-            let (Some(c), Some(h)) = (corner(k), held(k)) else { return Ok(None) };
+            let (Some(c), Some(h)) = (corner(k), held(k)) else { return Ok(Err(TURNED_OVER)) };
             ends.push((c, h));
         }
         let mean = ends.iter().map(|&(c, h)| dist(self.pt(c), self.pt(h))).sum::<f64>() / 4.0;
@@ -1581,7 +1659,7 @@ impl Work<'_> {
         let mut blocks: Vec<(Vec<P>, usize)> = Vec::with_capacity(4);
         for k in 0..4 {
             let (Some(side), Some(arc), Some(left), Some(right)) = (sides.get(k), arcs.get(k), cut_pos.get(k), cut_pos.get((k + 1) % 4)) else {
-                return Ok(None);
+                return Ok(Err(TURNED_OVER));
             };
             let bottom: Vec<P> = side.0.iter().map(|&v| self.pt(v)).collect();
             let top: Vec<P> = arc.0.iter().rev().map(|&v| self.pt(v)).collect();
@@ -1600,9 +1678,9 @@ impl Work<'_> {
                     let c =
                         [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(a, b)| pos.get(b * (nu + 1) + a).copied().unwrap_or([f64::NAN; 3]));
                     for q in 0..4 {
-                        let Some(n) = self.face_normal_at(f, c[q]) else { return Ok(None) };
+                        let Some(n) = self.face_normal_at(f, c[q]) else { return Ok(Err(TURNED_OVER)) };
                         if corner_turn_sign(c[(q + 3) % 4], c[q], c[(q + 1) % 4], n)? != Sign::Positive {
-                            return Ok(None);
+                            return Ok(Err(TURNED_OVER));
                         }
                     }
                 }
@@ -1625,7 +1703,7 @@ impl Work<'_> {
         let mut out = Grid::new();
         for (k, (pos, nu)) in blocks.into_iter().enumerate() {
             let (Some(side), Some(arc), Some(left), Some(right)) = (sides.get(k), arcs.get(k), cuts.get(k), cuts.get((k + 1) % 4)) else {
-                return Ok(None);
+                return Ok(Err(TURNED_OVER));
             };
             let top: Vec<u32> = arc.0.iter().rev().copied().collect();
             let top_halves: Vec<Option<u32>> = arc.1.iter().rev().copied().collect();
@@ -1659,7 +1737,7 @@ impl Work<'_> {
                 }
             }
         }
-        Ok(Some(out))
+        Ok(Ok(out))
     }
 
     /// The butterfly of `d`: a square about its centre with its corners at [`BUTTERFLY_INSET`] of
@@ -1803,19 +1881,20 @@ impl Work<'_> {
     }
 
     /// An O-grid whose sides and arcs differ in count: each block between side `k` (bottom) and
-    /// arc `k` (top) in layers, every layer stepping its count down from the finer chain towards
-    /// the coarser by the 1:3 edge-refinement template (a quadrilateral with one edge trisected
-    /// cut into four through two inner nodes: R. Garimella, *Conformal refinement of unstructured
+    /// arc `k` (top) in `layers` layers, stepping its count down from the finer chain towards the
+    /// coarser by the 1:3 edge-refinement template (a quadrilateral with one edge trisected cut
+    /// into four through two inner nodes: R. Garimella, *Conformal refinement of unstructured
     /// quadrilateral meshes*, 18th International Meshing Roundtable, 2009, fig. 1(b); R.
     /// Schneiders, *Refining quadrilateral and hexahedral element meshes*, 5th International
-    /// Conference on Numerical Grid Generation, 1996). The count steps in as few transition rows
-    /// as fit (a template takes three edges of its row into one), each row a whole circle round
-    /// the ring, the rows evenly between the side and the arc with plain mapped bands between
-    /// them, and each row's templates evenly along it. Each step takes two edges, so a block's
-    /// chains must differ by an even count. The layers' nodes are on the block's Coons patch, at
-    /// parameters blending from the finer chain's to the coarser's; the cuts take one count
-    /// `layers` (at least two per transition row and one more). `None` when a block's counts differ by an odd count or a corner
-    /// would not turn left about the face normal.
+    /// Conference on Numerical Grid Generation, 1996). Each block's layers step where the size
+    /// field asks, each by at most the growth rate ([`ring_steps`]; #1594), the templates of a
+    /// layer evenly along it and plain mapped layers between; blocks on a ring the field grades
+    /// alike step in the same layers, so each transition row runs round the ring. Each template
+    /// takes two edges, so a block's chains must differ by an even count. The layers' nodes are on
+    /// the block's Coons patch, at parameters blending from the finer chain's to the coarser's; the
+    /// cuts take `layers` steps. Why not, when a block's counts differ by an odd count or cannot
+    /// step at the growth rate in its layers ([`STEPS_TOO_FAST`]: the free method grades the face
+    /// instead), or a corner would not turn left about the face normal.
     fn stepped_ring(
         &mut self,
         f: u32,
@@ -1823,7 +1902,7 @@ impl Work<'_> {
         arcs: &[(Vec<u32>, Vec<Option<u32>>)],
         ends: &[(u32, u32)],
         layers: usize,
-    ) -> Result<Option<Grid>> {
+    ) -> Result<Built> {
         /// A node of the ring: an existing one, a new one (by its index in `news`), or the inner
         /// node of cut `k` at level `j`.
         #[derive(Clone, Copy)]
@@ -1835,69 +1914,25 @@ impl Work<'_> {
         // Per block: its bottom (side) and top (arc, reversed to run as the side does) nodes.
         let mut chains: Vec<(Vec<u32>, Vec<u32>)> = Vec::with_capacity(4);
         for k in 0..4 {
-            let (Some(side), Some(arc)) = (sides.get(k), arcs.get(k)) else { return Ok(None) };
+            let (Some(side), Some(arc)) = (sides.get(k), arcs.get(k)) else { return Ok(Err(TURNED_OVER)) };
             let top: Vec<u32> = arc.0.iter().rev().copied().collect();
             let (b, t) = (side.0.len() - 1, top.len() - 1);
             if (b + t) % 2 != 0 {
-                return Ok(None);
+                return Ok(Err("a block of its ring steps by an odd count"));
             }
             chains.push((side.0.clone(), top));
         }
-        // The templates of each transition row of one block, its count stepping from its finer
-        // chain (`fine` edges) to its coarser (`coarse`) in `rows` rows of templates, the counts
-        // between in geometric progression, each row taking at most a third of its edges (a
-        // template turns three into one); `None` when they do not fit.
-        let split = |fine: usize, coarse: usize, rows: usize| -> Option<Vec<usize>> {
-            let mut n = fine;
-            let mut out = Vec::with_capacity(rows);
-            for i in 0..rows {
-                let next = if i + 1 == rows {
-                    coarse
-                } else {
-                    let goal = fine as f64 * libm::pow(coarse as f64 / fine as f64, (i + 1) as f64 / rows as f64);
-                    let mut g = (goal.round() as usize).min(n);
-                    if !(n - g).is_multiple_of(2) {
-                        g += 1;
-                    }
-                    g.clamp((n - 2 * (n / 3)).max(coarse), n)
-                };
-                if next > n || !(n - next).is_multiple_of(2) || (n - next) / 2 > n / 3 {
-                    return None;
-                }
-                out.push((n - next) / 2);
-                n = next;
-            }
-            (n == coarse).then_some(out)
-        };
-        // The fewest transition rows every block fits in, the same rows for all four so each row
-        // is a whole circle round the ring.
-        let most_steps = chains.iter().map(|(b, t)| b.len().abs_diff(t.len()) / 2).max().unwrap_or(0);
-        let mut rows_of_steps = 1;
-        let plans: Vec<Vec<usize>> = loop {
-            let plans: Option<Vec<Vec<usize>>> =
-                chains.iter().map(|(b, t)| split((b.len() - 1).max(t.len() - 1), (b.len() - 1).min(t.len() - 1), rows_of_steps)).collect();
-            if let Some(p) = plans {
-                break p;
-            }
-            rows_of_steps += 1;
-            if rows_of_steps > most_steps.max(1) {
-                return Ok(None);
-            }
-        };
-        // The transition rows evenly between the finer chain and the coarser, plain mapped bands
-        // between them.
-        let levels = layers.max(2 * rows_of_steps + 1);
-        let at: Vec<usize> = (0..rows_of_steps).map(|i| (i + 1) * levels / (rows_of_steps + 1)).collect();
+        let levels = layers.max(1);
         // The rows of one block (fine indices surviving to each level) and the templates' starts
-        // in each: a transition row's templates evenly along it (a share of the row each, the
-        // template in its middle), the others plain.
+        // in each: a layer's templates (`plan`, per layer) evenly along it (a share of the row
+        // each, the template in its middle), the others plain.
         let steps = |fine: usize, coarse: usize, plan: &[usize]| -> Option<(Vec<Vec<usize>>, Vec<Vec<usize>>)> {
             let mut rows: Vec<Vec<usize>> = vec![(0..=fine).collect()];
             let mut starts_by_layer: Vec<Vec<usize>> = Vec::with_capacity(levels);
             for j in 0..levels {
                 let row = rows.last()?;
                 let n = row.len() - 1;
-                let t = at.iter().position(|&x| x == j).and_then(|i| plan.get(i)).copied().unwrap_or(0);
+                let t = plan.get(j).copied().unwrap_or(0);
                 if 3 * t > n {
                     return None;
                 }
@@ -1950,11 +1985,25 @@ impl Work<'_> {
             let (fine_ids, coarse_ids, fine_fr, coarse_fr) =
                 if fine_bottom { (bottom_ids, top_ids, &fb, &ft) } else { (top_ids, bottom_ids, &ft, &fb) };
             let (nf, nc) = (fine_ids.len() - 1, coarse_ids.len() - 1);
+            // The count the size field asks for round canonical level `j`: the level's length
+            // across the block, on the face, over the elements' target length along it.
+            let want = |j: usize| -> f64 {
+                let sc = j as f64 / levels as f64;
+                let s = if fine_bottom { sc } else { 1.0 - sc };
+                let pts: Vec<P> = (0..=ROW_SAMPLES).map(|i| self.on_geometry(Place::Face(f), coons(i as f64 / ROW_SAMPLES as f64, s))).collect();
+                pts.windows(2)
+                    .map(|w| {
+                        let h = self.element_length_at(scale(add(w[0], w[1]), 0.5));
+                        if h > 0.0 && h.is_finite() { dist(w[0], w[1]) / h } else { 0.0 }
+                    })
+                    .sum()
+            };
+            let Some(plan) = ring_steps(nf, nc, levels, self.growth, want) else { return Ok(Err(STEPS_TOO_FAST)) };
             // Rows of fine indices, and the templates' starts in each.
-            let Some((rows, templates)) = plans.get(k).and_then(|plan| steps(nf, nc, plan)) else { return Ok(None) };
-            let Some(last) = rows.last() else { return Ok(None) };
+            let Some((rows, templates)) = steps(nf, nc, &plan) else { return Ok(Err(TURNED_OVER)) };
+            let Some(last) = rows.last() else { return Ok(Err(TURNED_OVER)) };
             if last.len() != coarse_ids.len() {
-                return Ok(None);
+                return Ok(Err(TURNED_OVER));
             }
             // Each fine index's parameter on the coarser chain: its survivors' there, linear
             // between them.
@@ -2038,9 +2087,9 @@ impl Work<'_> {
         for q in blocks.iter().flatten() {
             let c = q.map(pos);
             for i in 0..4 {
-                let Some(n) = self.face_normal_at(f, c[i]) else { return Ok(None) };
+                let Some(n) = self.face_normal_at(f, c[i]) else { return Ok(Err(TURNED_OVER)) };
                 if corner_turn_sign(c[(i + 3) % 4], c[i], c[(i + 1) % 4], n)? != Sign::Positive {
-                    return Ok(None);
+                    return Ok(Err(TURNED_OVER));
                 }
             }
         }
@@ -2083,7 +2132,7 @@ impl Work<'_> {
             let tag = |i: usize| on.get(&(v[i].min(v[(i + 1) % 4]), v[i].max(v[(i + 1) % 4]))).copied().flatten();
             out.push((v, [tag(0), tag(1), tag(2), tag(3)]));
         }
-        Ok(Some(out))
+        Ok(Ok(out))
     }
 
     /// The boundary segments of `r` grouped by the interval they span (along u, then along v),

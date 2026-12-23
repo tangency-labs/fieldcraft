@@ -357,6 +357,7 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         target,
         size,
         lengths: GradedSize::new(size, &[], &[], [0.0; 3], [1.0; 3], fieldcraft_model::sizes::DEFAULT_GROWTH),
+        growth: fieldcraft_model::sizes::DEFAULT_GROWTH,
         held: Default::default(),
         held_chains: Default::default(),
         held_chain: Default::default(),
@@ -1214,6 +1215,63 @@ fn a_flange_face_is_a_ring_stepping_down_to_its_bore() {
         .collect();
     let (lo, hi) = bore.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), &l| (lo.min(l), hi.max(l)));
     assert!(!bore.is_empty() && lo >= 0.5 * hi, "bore edges {lo} to {hi}");
+}
+
+/// The steps of a block from its finer chain to its coarser, each layer's count after it.
+fn counts_after(fine: usize, plan: &[usize]) -> Vec<usize> {
+    plan.iter()
+        .scan(fine, |n, &t| {
+            *n -= 2 * t;
+            Some(*n)
+        })
+        .collect()
+}
+
+/// A quarter of a wide cone's ring (#1594's tank top: rim 994 round a cap of 82, a target of 40,
+/// 23 layers across), its rim fine (62 edges, a knuckle's curvature beside it) and its cap coarse
+/// (4): the layers step where the field asks, so the length round every level stays within the
+/// growth rate of the target (not 20 to 90 as in the issue), and no layer steps by more than
+/// `1 + growth` except by one template, the least a step can be.
+#[test]
+fn a_ring_steps_where_the_size_field_asks() {
+    let (rim, cap, h, levels, growth) = (994.0, 82.0, 40.0, 23usize, 0.3);
+    let radius = |j: usize| rim - (rim - cap) * j as f64 / levels as f64;
+    let quarter = |j: usize| std::f64::consts::FRAC_PI_2 * radius(j);
+    let plan = super::mapped::ring_steps(62, 4, levels, growth, |j| quarter(j) / h).expect("the cone's ring steps");
+    assert_eq!(plan.len(), levels);
+    let counts = counts_after(62, &plan);
+    assert_eq!(counts.last(), Some(&4));
+    let mut n = 62;
+    for (j, (&t, &next)) in plan.iter().zip(&counts).enumerate() {
+        assert!(t <= 1 || n as f64 / next as f64 <= 1.0 + growth + 1e-12, "layer {j}: {n} to {next}");
+        let around = quarter(j + 1) / next as f64;
+        assert!(around > h / (1.0 + growth) && around < h * (1.0 + growth), "level {}: {around} round, {next} edges", j + 1);
+        n = next;
+    }
+    // The rows go where the field asks, not evenly: none in the middle of the cone, where the
+    // count round still fits the field.
+    assert!(plan.iter().filter(|&&t| t > 0).count() < levels, "{plan:?}");
+}
+
+/// A block's count cannot step faster than its layers allow: 14 edges down to 4 need five layers
+/// of one template each (a template's least step, 14 → 12 → … → 4), so two layers refuse (the
+/// face goes to the free method), as do an odd difference, a coarser "finer" chain and no layers;
+/// equal counts step nowhere, whatever the field asks.
+#[test]
+fn a_ring_that_cannot_step_within_the_growth_rate_is_refused() {
+    let field = |_: usize| 4.0;
+    assert!(super::mapped::ring_steps(14, 4, 2, 0.3, field).is_none());
+    assert!(super::mapped::ring_steps(14, 4, 4, 0.3, field).is_none());
+    let five = super::mapped::ring_steps(14, 4, 5, 0.3, field).expect("five layers are enough");
+    assert_eq!(counts_after(14, &five), vec![12, 10, 8, 6, 4]);
+    assert!(super::mapped::ring_steps(14, 5, 6, 0.3, field).is_none());
+    assert!(super::mapped::ring_steps(4, 14, 6, 0.3, field).is_none());
+    assert!(super::mapped::ring_steps(14, 4, 0, 0.3, field).is_none());
+    assert_eq!(super::mapped::ring_steps(8, 8, 3, 0.3, |_| 1.0), Some(vec![0, 0, 0]));
+    // A hostile field (not finite, negative) asks for nothing: only the steps the counts force.
+    for odd in [f64::NAN, f64::INFINITY, -1.0] {
+        assert_eq!(counts_after(14, &super::mapped::ring_steps(14, 4, 5, 0.3, |_| odd).unwrap()), vec![12, 10, 8, 6, 4]);
+    }
 }
 
 /// An open tube (one face between two circles) is a band of four mapped blocks along its wall:

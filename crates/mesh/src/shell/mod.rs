@@ -451,6 +451,9 @@ struct Work<'a> {
     size: f64,
     /// The target length ([`length_field`]).
     lengths: GradedSize,
+    /// The largest change of the element size per unit length ([`ShellOptions::growth`]): the
+    /// elements' sizes, so two neighbours differ by at most `1 + growth`.
+    growth: f64,
     /// The held edges ([`ShellOptions::held`]) by vertices (low, high), with their midpoints.
     held: std::collections::BTreeMap<(u32, u32), Option<P>>,
     /// The held curves, each edge's curve, and every node of them (never moved or removed).
@@ -653,6 +656,7 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
         target: &target,
         size: remesh,
         lengths,
+        growth: options.growth,
         held,
         held_chains,
         held_chain,
@@ -743,6 +747,12 @@ impl Work<'_> {
     /// The target length of edge `a`–`b`: the field's at its midpoint.
     fn edge_length(&self, a: u32, b: u32) -> f64 {
         self.lengths.size(mid(self.pt(a), self.pt(b))).min(self.size)
+    }
+
+    /// The elements' target length at `p`: the field's, a remesh length, over the element edges
+    /// each remesh edge makes ([`Work::per_edge`]).
+    fn element_length_at(&self, p: P) -> f64 {
+        self.lengths.size(p).min(self.size) / self.per_edge() as f64
     }
 
     /// The most edges chain `nodes` may be split into beside a freely meshed face: as many as
