@@ -63,6 +63,32 @@ pub struct ResultsSetup {
     pub streamlines: Option<Params>,
 }
 
+/// Which categories of the model and setup are drawn (the browser's top-level eye toggles).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Show {
+    /// The open design and imported surfaces.
+    pub geometry: bool,
+    /// Elements.
+    pub mesh: bool,
+    pub nodes: bool,
+    /// Boundary conditions and loads.
+    pub loads: bool,
+    /// Reference points, couplings and rigid walls.
+    pub interactions: bool,
+}
+
+impl Show {
+    /// Geometry, mesh and the analysis setup, without nodes.
+    pub const DEFAULT: Show = Show { geometry: true, mesh: true, nodes: false, loads: true, interactions: true };
+}
+
+impl Default for Show {
+    fn default() -> Self {
+        Show::DEFAULT
+    }
+}
+
 /// A named view: a camera and what the results display shows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +104,14 @@ pub struct SavedView {
     pub external_camera: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub results: Option<ResultsSetup>,
+    /// Category visibility when the view was saved (`None` on views saved before visibility was
+    /// stored: restoring leaves what is currently shown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show: Option<Show>,
+    /// Items hidden (`view.hide`) when the view was saved (`None` on views saved before
+    /// visibility was stored: restoring leaves what is currently hidden).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<BTreeSet<crate::Item>>,
 }
 
 /// Which frames a render draws: every one, or those from `from` to `to` (inclusive, from 0).
@@ -231,6 +265,13 @@ pub(crate) fn check(views: &[SavedView], current: Option<&str>, renders: &[Rende
         if let Some(r) = &v.results {
             fieldcraft_model::check_name("step", &r.step).map_err(|e| Error::Invalid(format!("view `{}`: {e}", v.name)))?;
         }
+        if let Some(h) = &v.hidden {
+            crate::check_hidden(h).map_err(|e| match e {
+                Error::Invalid(m) => Error::Invalid(format!("view `{}`: {m}", v.name)),
+                Error::Limit(m) => Error::Limit(format!("view `{}`: {m}", v.name)),
+                e => e,
+            })?;
+        }
     }
     if let Some(c) = current
         && !names.contains(c)
@@ -290,7 +331,15 @@ mod tests {
 
     #[test]
     fn views_and_renders_refer_to_each_other() {
-        let view = |name: &str| SavedView { name: name.into(), units: DisplaySystem::default(), camera: None, external_camera: false, results: None };
+        let view = |name: &str| SavedView {
+            name: name.into(),
+            units: DisplaySystem::default(),
+            camera: None,
+            external_camera: false,
+            results: None,
+            show: None,
+            hidden: None,
+        };
         let render = |name: &str, view: &str| Render { name: name.into(), view: view.into(), ..Render::default() };
         assert!(check(&[view("A"), view("B")], Some("B"), &[render("R", "A")]).is_ok());
         assert!(check(&[view("A"), view("A")], None, &[]).is_err());
@@ -301,5 +350,18 @@ mod tests {
         assert!(check(&[view("a\nb")], None, &[]).is_err());
         let many: Vec<SavedView> = (0..=MAX_VIEWS).map(|i| view(&format!("V{i}"))).collect();
         assert!(matches!(check(&many, None, &[]), Err(Error::Limit(_))));
+        let bad_hidden =
+            SavedView { hidden: Some(BTreeSet::from([crate::Item { kind: crate::ItemKind::Body, name: String::new() }])), ..view("Bad") };
+        assert!(matches!(check(&[bad_hidden], None, &[]), Err(Error::Invalid(_))));
+        let legacy: SavedView = serde_json::from_value(json!({"name": "Legacy", "units": "mm-t-s-N-MPa"})).unwrap();
+        assert_eq!((legacy.show, legacy.hidden), (None, None));
+        let with_vis = SavedView {
+            show: Some(Show { geometry: false, ..Show::DEFAULT }),
+            hidden: Some(BTreeSet::from([crate::Item { kind: crate::ItemKind::Body, name: "Pipe".into() }])),
+            ..view("Vis")
+        };
+        let round: SavedView = serde_json::from_value(serde_json::to_value(&with_vis).unwrap()).unwrap();
+        assert_eq!(round, with_vis);
+        assert!(serde_json::from_value::<SavedView>(json!({"name": "X", "units": "mm-t-s-N-MPa", "show": {"bogus": true}})).is_err());
     }
 }

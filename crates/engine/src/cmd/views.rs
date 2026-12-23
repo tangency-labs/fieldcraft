@@ -188,6 +188,8 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
         camera: camera.and_then(|a| a.json().as_object().cloned()),
         external_camera,
         results,
+        show: None,
+        hidden: None,
     };
     let replaced = match s.view.views.iter_mut().find(|v| v.name == name) {
         Some(v) => {

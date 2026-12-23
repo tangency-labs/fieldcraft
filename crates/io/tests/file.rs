@@ -968,7 +968,7 @@ fn buckling_results_round_trip_and_old_files_open_as_buckling_results() {
 /// parameter shapes, outside the model part; references and names are checked.
 #[test]
 fn saved_views_round_trip_and_are_checked() {
-    use fieldcraft_io::views::{ResultsSetup, SavedView};
+    use fieldcraft_io::views::{ResultsSetup, SavedView, Show};
     let mut f = sample();
     let camera = json!({"yaw": -70, "pitch": 18, "fit": true}).as_object().cloned();
     let contour = json!({"field": "temperature", "range": {"min": 25, "max": 45}}).as_object().cloned();
@@ -979,6 +979,8 @@ fn saved_views_round_trip_and_are_checked() {
         camera,
         external_camera: false,
         results: Some(ResultsSetup { step: "Flow".into(), contour, slice, frame: Some(10), ..ResultsSetup::default() }),
+        show: Some(Show { geometry: false, ..Show::DEFAULT }),
+        hidden: Some([Item { kind: ItemKind::Body, name: "Pipe".into() }].into_iter().collect()),
     }];
     f.view.current = Some("Cutaway".into());
     f.view.renders = vec![fieldcraft_io::views::Render {
@@ -1003,6 +1005,8 @@ fn saved_views_round_trip_and_are_checked() {
         ("a current view not saved", "current", json!("Nope")),
         ("an unknown key in a view", "views", json!([{"name": "V", "units": "mm-t-s-N-MPa", "zoom": 2}])),
         ("a view with a bad step", "views", json!([{"name": "V", "units": "mm-t-s-N-MPa", "results": {"step": ""}}])),
+        ("a view with an empty hidden item", "views", json!([{"name": "V", "units": "mm-t-s-N-MPa", "hidden": [{"kind": "body", "name": ""}]}])),
+        ("a view with an unknown show field", "views", json!([{"name": "V", "units": "mm-t-s-N-MPa", "show": {"bogus": true}}])),
         ("a view without units", "views", json!([{"name": "V"}])),
         ("two views of one name", "views", json!([{"name": "V", "units": "mm-t-s-N-MPa"}, {"name": "V", "units": "mm-t-s-N-MPa"}])),
         ("a render of a view not saved", "renders", json!([{"name": "R", "view": "Nope"}])),
