@@ -255,6 +255,73 @@ impl Diagnostics {
 }
 
 impl Model {
+    /// What of the model or of linear static `step` a small-sliding, one-increment nonlinear
+    /// static step does not take, and what to do instead; `None` when the switch can solve. The
+    /// solvers' own refusals stay the last word (`check_supported` of the nonlinear solver). It
+    /// reads the sections, not the elements, so that a form can ask at every frame.
+    pub fn nonlinear_small_sliding_blocker(&self, step: &crate::Step) -> Option<String> {
+        let section = |f: &dyn Fn(&SectionKind) -> bool| self.sections.values().any(|s| f(&s.kind));
+        let material = |f: &dyn Fn(&crate::Section, &crate::Material) -> bool| {
+            self.sections.values().any(|s| self.materials.get(&s.material).is_some_and(|m| f(s, m)))
+        };
+        let load = |f: &dyn Fn(&Load) -> bool| step.loads.iter().any(|l| self.loads.get(l).is_some_and(f));
+        let plane_stress = section(&|k| matches!(k, SectionKind::PlaneStress { .. }));
+        let generalized_plane_strain = section(&|k| matches!(k, SectionKind::GeneralizedPlaneStrain { .. }));
+        let explicit_blocked = !self.couplings.is_empty() || !self.ties.is_empty() || !self.connectors.is_empty();
+        let conducts = load(&Load::is_thermal)
+            || step.boundary_conditions.iter().any(|b| self.boundary_conditions.get(b).is_some_and(BoundaryCondition::is_thermal));
+
+        // No step carries contact with these.
+        let mut never = Vec::new();
+        if section(&SectionKind::twist) {
+            never.push("axisymmetric elements with twist");
+        }
+        if section(&|k| matches!(k, SectionKind::Shell { .. })) {
+            never.push("shells");
+        }
+        if section(&|k| matches!(k, SectionKind::Beam { .. })) {
+            never.push("beams");
+        }
+        if section(&|k| matches!(k, SectionKind::AxisymmetricShell { .. })) {
+            never.push("axisymmetric shells");
+        }
+        if material(&|s, m| matches!(s.kind, SectionKind::PlaneStress { .. }) && m.plastic.is_some()) {
+            never.push("plastic materials in plane stress");
+        }
+        // Explicit dynamics takes these, and contact on 3D solids only.
+        let mut explicit = Vec::new();
+        if section(&|k| matches!(k, SectionKind::Rod { .. })) {
+            explicit.push("trusses");
+        }
+        let continuum = |k: &SectionKind| matches!(k, SectionKind::Solid {}) || k.is_continuum_2d();
+        if material(&|s, m| continuum(&s.kind) && matches!(m.plastic, Some(crate::Plastic::JohnsonCook { c, .. }) if c != 0.0)) {
+            explicit.push("the Johnson–Cook strain-rate term");
+        }
+        if load(&|l| matches!(l, Load::Centrifugal { .. })) {
+            explicit.push("centrifugal loads");
+        }
+        let hyperelastic = material(&|_, m| m.hyperelastic.is_some());
+        let two_temperatures = conducts && load(&|l| matches!(l, Load::Temperature { .. }));
+
+        let mut what = [never.as_slice(), explicit.as_slice()].concat();
+        let instead = if what.is_empty() && !two_temperatures && hyperelastic && !plane_stress && !generalized_plane_strain {
+            "make it a nonlinear static step with `nonlinear_geometry` true"
+        } else if what.is_empty() && two_temperatures && !hyperelastic {
+            "keep the temperature loads or the heat conditions, not both"
+        } else if never.is_empty() && !conducts && !section(&SectionKind::is_continuum_2d) && !explicit_blocked {
+            "solve an explicit dynamic step, or leave the contacts out to solve this one"
+        } else {
+            "explicit dynamic steps do not carry contact in this model either, so leave the contacts out to solve this step"
+        };
+        if hyperelastic {
+            what.push("hyperelastic materials");
+        }
+        if two_temperatures {
+            what.push("temperature loads together with heat conditions");
+        }
+        (!what.is_empty()).then(|| format!("{}: {instead}", what.join(", ")))
+    }
+
     /// Everything that keeps the model from being analysed or looks wrong, errors first, each
     /// naming its item.
     pub fn check(&self) -> Vec<Diagnostic> {
@@ -917,10 +984,21 @@ impl Model {
                         d.warning(&subject, "nothing loads the model in this step");
                     }
                     if !self.contacts.is_empty() {
-                        d.warning(
-                            &subject,
-                            format!("{CONTACT_LINEAR_STEP_HINT}: change step `{}`'s procedure (one increment is enough for small sliding)", s.name),
-                        );
+                        match self.nonlinear_small_sliding_blocker(s) {
+                            None => d.warning(
+                                &subject,
+                                format!(
+                                    "{CONTACT_LINEAR_STEP_HINT}: change step `{}`'s procedure (one increment is enough for small sliding)",
+                                    s.name
+                                ),
+                            ),
+                            Some(blocker) => d.warning(
+                                &subject,
+                                format!(
+                                    "this model has contacts, which linear static steps do not carry, and a small-sliding nonlinear static step does not take {blocker}"
+                                ),
+                            ),
+                        }
                     }
                 }
                 Procedure::Buckle { .. } => {
@@ -938,6 +1016,7 @@ impl Model {
                     if s.loads.is_empty() && !prescribes_motion && n.continues_from.is_none() {
                         d.warning(&subject, "nothing loads the model in this step");
                     }
+                    d.warning_if(&subject, crate::initial::left_out(self, s));
                 }
                 Procedure::Frequency { .. } => {
                     if !s.loads.is_empty() {
@@ -1888,5 +1967,77 @@ mod side_tests {
         assert!(side_warnings(m.clone(), vec![face(1, 4), face(3, 4)]).is_empty());
         let w = side_warnings(m, vec![face(1, 4), face(4, 6)]);
         assert!(w.len() == 1 && w[0].contains("elements 4 of"), "{w:?}");
+    }
+
+    #[test]
+    fn nonlinear_small_sliding_blocker_withholds_unsupported_gps_hyperelastic_and_explicit_advice() {
+        let mut m = Model::default();
+        m.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        m.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+        m.set_node(3, [1.0, 1.0, 0.0]).unwrap();
+        m.set_node(4, [0.0, 1.0, 0.0]).unwrap();
+        m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+        m.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+        m.add_reference_point("RP", crate::ReferencePoint { label: 10, xyz: [0.0; 3] }).unwrap();
+        let rubber = crate::Material {
+            elastic: Some(crate::Elastic::Isotropic { young: 1.0e6, poisson: 0.45 }),
+            hyperelastic: Some(crate::Hyperelastic::NeoHookean {}),
+            ..Default::default()
+        };
+        m.add_material("Rubber", rubber).unwrap();
+        m.add_section(
+            "gps",
+            crate::Section {
+                set: "all".into(),
+                material: "Rubber".into(),
+                kind: SectionKind::GeneralizedPlaneStrain { thickness: 1.0 },
+                formulation: Default::default(),
+                reference_point: Some("RP".into()),
+            },
+        )
+        .unwrap();
+        let step = crate::Step {
+            name: "Load".into(),
+            procedure: Procedure::Static {},
+            boundary_conditions: BTreeSet::new(),
+            loads: BTreeSet::new(),
+            output: BTreeSet::new(),
+        };
+        // Generalized plane strain + hyperelastic must not advise nonlinear_geometry: true with contact.
+        let msg = m.nonlinear_small_sliding_blocker(&step).expect("gps hyperelastic blocker");
+        assert!(!msg.contains("nonlinear_geometry"), "{msg}");
+        assert!(msg.contains("leave the contacts out"), "{msg}");
+
+        // Truss + coupling must not advise explicit dynamics (explicit refuses couplings/ties/connectors).
+        let mut m2 = Model::default();
+        m2.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        m2.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+        m2.set_element(1, ElementKind::Rod2, vec![1, 2]).unwrap();
+        m2.add_set("rod", Set { elements: vec![1], nodes: vec![1, 2], ..Set::default() }).unwrap();
+        m2.add_reference_point("RP", crate::ReferencePoint { label: 10, xyz: [0.0; 3] }).unwrap();
+        let steel = crate::Material { elastic: Some(crate::Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Default::default() };
+        m2.add_material("Steel", steel).unwrap();
+        m2.add_section(
+            "rod_sec",
+            crate::Section {
+                set: "rod".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Rod { area: 1e-4 },
+                formulation: Default::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        // Without coupling/tie/connector, explicit dynamics is offered for trusses.
+        let msg_no_cpl = m2.nonlinear_small_sliding_blocker(&step).expect("truss blocker");
+        assert!(msg_no_cpl.contains("solve an explicit dynamic step"), "{msg_no_cpl}");
+        m2.add_coupling(
+            "C",
+            crate::Coupling { reference_point: "RP".into(), set: "rod".into(), kind: crate::CouplingKind::Kinematic, dofs: crate::Dofs::all() },
+        )
+        .unwrap();
+        let msg_with_cpl = m2.nonlinear_small_sliding_blocker(&step).expect("truss+coupling blocker");
+        assert!(!msg_with_cpl.contains("solve an explicit dynamic step"), "{msg_with_cpl}");
+        assert!(msg_with_cpl.contains("explicit dynamic steps do not carry contact"), "{msg_with_cpl}");
     }
 }
