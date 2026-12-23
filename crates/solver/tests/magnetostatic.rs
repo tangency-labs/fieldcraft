@@ -14,6 +14,13 @@ use fieldcraft_model::{
 };
 use fieldcraft_solver::{Limits, MagnetostaticResult, solve_magnetostatic};
 
+use fieldcraft_solver::magnetostatic::{BodyForce, MagneticBodyForce};
+
+fn planar(body: &BodyForce) -> ([f64; 2], f64) {
+    let MagneticBodyForce::Planar { force, torque } = body.load else { panic!("expected planar force") };
+    (force, torque)
+}
+
 const KINDS: [ElementKind; 4] = [ElementKind::Tri3, ElementKind::Quad4, ElementKind::Tri6, ElementKind::Quad8];
 
 fn near(a: f64, b: f64, tol: f64) -> bool {
@@ -221,7 +228,7 @@ fn two_wire_force(per_side: usize, kind: ElementKind, sign: f64) -> [f64; 2] {
     let held = box_nodes(&g, half, filaments);
     g.define(&regions, &held);
     let r = g.solve();
-    r.bodies.iter().find(|b| b.name == "left").map(|b| b.force).unwrap()
+    r.bodies.iter().find(|b| b.name == "left").map(|b| planar(b).0).unwrap()
 }
 
 fn ampere(d: f64) -> f64 {
@@ -291,7 +298,7 @@ fn a_symmetric_body_keeps_its_zero_force() {
     let r = g.solve();
     let body = r.bodies.iter().find(|b| b.name == "wire").expect("the wire has an entry");
     let scale = ampere(0.1);
-    assert!(body.force.iter().all(|f| f.abs() < 1e-9 * scale) && body.torque.abs() < 1e-9 * scale, "{body:?}");
+    assert!(planar(body).0.iter().all(|f| f.abs() < 1e-9 * scale) && planar(body).1.abs() < 1e-9 * scale, "{body:?}");
 }
 
 #[test]
@@ -342,7 +349,7 @@ fn a_body_with_a_cell_of_air_to_iron_keeps_its_force() {
     let r = g.solve();
     let wire = r.bodies.iter().find(|b| b.name == "wire").expect("the wire has a force");
     let iron = r.bodies.iter().find(|b| b.name == "iron").expect("the iron has a force");
-    assert!(wire.force[0] > 0.0 && iron.force[0] < 0.0, "{wire:?} {iron:?}");
+    assert!(planar(wire).0[0] > 0.0 && planar(iron).0[0] < 0.0, "{wire:?} {iron:?}");
 }
 
 #[test]
@@ -359,4 +366,185 @@ fn solid_sections_are_refused() {
     g.model.add_step(step, None).unwrap();
     let e = solve_magnetostatic(&g.model, None, &Limits::default()).unwrap_err().to_string();
     assert!(e.contains("plane"), "{e}");
+}
+
+impl Grid {
+    fn revolve(&mut self, regions: &[Region], held: &[(u32, f64)]) {
+        self.define(regions, held);
+        for region in regions {
+            let mut sec = section(region.name, region.name);
+            sec.kind = SectionKind::Axisymmetric { twist: false };
+            self.model.replace_section(region.name, sec).unwrap();
+        }
+    }
+}
+
+#[test]
+fn azimuthal_potential_has_the_regular_axis_limit() {
+    // A_phi = r(1+Gz)/2, B = (-Gr/2, 1+Gz). A triangle needs order 2 for rz.
+    for kind in KINDS {
+        for inner in [0.0, 0.5] {
+            let mut g = grid([6, 8], [inner, -1.0], [1.0, 2.0], kind);
+            let grad = if kind == ElementKind::Tri3 { 0.0 } else { 1.0 };
+            let a = |[r, z]: [f64; 2]| 0.5 * r * (1.0 + grad * z);
+            let held: Vec<_> = g
+                .xyz
+                .iter()
+                .filter(|(_, p)| p[0] > 0.0 && (p[0] == inner || p[0] == inner + 1.0 || p[1].abs() == 1.0))
+                .map(|(l, p)| (*l, a(*p)))
+                .collect();
+            g.revolve(
+                &[Region { name: "Air", elements: g.elements_where(|_| true), permeability: 1.0, magnetization: [0.0; 2], current: None }],
+                &held,
+            );
+            let result = g.solve();
+            for ((label, b), v) in result.nodes.iter().zip(&result.b).zip(&result.potential) {
+                let [r, z] = g.xyz[label];
+                assert!((v - a([r, z])).abs() < 1e-11, "{kind:?} {r} {z} {v}");
+                assert!((b[0] + grad * r / 2.0).abs() < 1e-10 && (b[1] - 1.0 - grad * z).abs() < 1e-10, "{kind:?} {r} {z} {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_annulus_needs_a_magnetic_potential_reference() {
+    let mut g = grid([3, 2], [1.0, 0.0], [1.0, 1.0], ElementKind::Quad4);
+    g.revolve(&[Region { name: "Coil", elements: g.elements_where(|_| true), permeability: 1.0, magnetization: [0.0; 2], current: Some(1.0) }], &[]);
+    let error = solve_magnetostatic(&g.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(error.contains("magnetic-potential boundary condition"), "{error}");
+}
+
+#[test]
+fn thick_solenoid_obeys_amperes_law() {
+    // Translation invariance: natural conditions at the ends and at r=3
+    // impose H_r=0 and H_z=0 respectively. Ampère gives Bz/mu0 = 1, 2-r, 0.
+    for n in [4, 8, 16] {
+        let mut g = grid([3 * n, 2], [0.0, 0.0], [3.0, 1.0], ElementKind::Quad4);
+        let coil = |[r, _]: [f64; 2]| (1.0..2.0).contains(&r);
+        g.revolve(
+            &[
+                Region { name: "Air", elements: g.elements_where(|p| !coil(p)), permeability: 1.0, magnetization: [0.0; 2], current: None },
+                Region { name: "Coil", elements: g.elements_where(coil), permeability: 1.0, magnetization: [0.0; 2], current: Some(1.0) },
+            ],
+            &[],
+        );
+        let result = g.solve();
+        assert!(result.bodies.is_empty());
+        for p in result.elements.iter().flat_map(|e| &e.points) {
+            let exact = (2.0 - p.xyz[0]).clamp(0.0, 1.0);
+            assert!((p.b[1] / VACUUM_PERMEABILITY - exact).abs() < 1.0 / n as f64, "{p:?}");
+        }
+    }
+}
+
+fn axial(result: &MagnetostaticResult, name: &str) -> f64 {
+    let b = result.bodies.iter().find(|b| b.name == name).unwrap();
+    let MagneticBodyForce::Axisymmetric { axial_force } = b.load else { panic!("expected axial force") };
+    axial_force
+}
+
+// Cylinder of radius and half-height 1 in a box of half-width L. Superpose
+// the source-free gradient field above by prescribing its trace on the box.
+fn cylinder(n: usize, l: usize, gradient: f64, coil: bool, sphere: bool, mu: f64) -> MagnetostaticResult {
+    let size = l as f64;
+    let mut g = grid([n * l, 2 * n * l], [0.0, -size], [size, 2.0 * size], ElementKind::Quad4);
+    let magnet = |[r, z]: [f64; 2]| if sphere { r * r + z * z < 1.0 } else { r < 1.0 && z.abs() < 1.0 };
+    let winding = |[r, z]: [f64; 2]| coil && (1.0..2.0).contains(&r) && (2.0..3.0).contains(&z);
+    let mut regions = vec![
+        Region { name: "Air", elements: g.elements_where(|p| !magnet(p) && !winding(p)), permeability: 1.0, magnetization: [0.0; 2], current: None },
+        Region { name: "Magnet", elements: g.elements_where(magnet), permeability: mu, magnetization: [0.0, 1.0], current: None },
+    ];
+    if coil {
+        regions.push(Region { name: "Coil", elements: g.elements_where(winding), permeability: 1.0, magnetization: [0.0; 2], current: Some(1.0) });
+    }
+    let held = box_nodes(&g, size, |[r, z]| gradient * r * z / 2.0);
+    g.revolve(&regions, &held);
+    g.solve()
+}
+
+#[test]
+fn axial_stress_measures_total_force_in_a_gradient() {
+    // Fz = M V dBz/dz (Griffiths §6.1), M=1, V=2 pi. The magnet's
+    // own field has zero net force by reflection symmetry about z=0.
+    let scale = std::f64::consts::TAU * VACUUM_PERMEABILITY;
+    // Relative errors at 2,4,8 cells per radius: 3.37%, 1.06%, 0.31%.
+    let mut previous = 0.04;
+    for (n, l, sign) in [(2, 3, 1.0), (4, 3, 1.0), (8, 3, 1.0), (8, 5, 1.0), (4, 3, -1.0), (4, 3, 0.0)] {
+        let r = cylinder(n, l, sign * VACUUM_PERMEABILITY, false, false, 1.0);
+        let f = axial(&r, "Magnet") / scale;
+        let error = (f - sign).abs();
+        if l == 3 && sign > 0.0 {
+            assert!(error < previous, "{n} cells per radius: {error}");
+            previous = error;
+        }
+        let bound = if sign == 0.0 {
+            1e-12
+        } else if n == 8 {
+            0.004
+        } else {
+            0.04
+        };
+        assert!(error < bound, "n={n} L={l} sign={sign}, F/(MVG)={f}");
+    }
+}
+
+#[test]
+fn cylinder_and_sphere_axis_fields() {
+    // Bound current on the cylinder = finite solenoid (Griffiths §5.4);
+    // sphere H = -M_total/3 (§6.2), with M_total = M + (mu_r-1) H.
+    for (sphere, mu, exact) in [(false, 1.0, 1.0 / 2.0f64.sqrt()), (true, 1.0, 2.0 / 3.0), (true, 2.0, 0.5)] {
+        // The sphere is stair-stepped. Compare the center field on three
+        // grids, then double-check the fine grid in a larger air box.
+        let mut previous: Option<f64> = None;
+        for (n, l) in [(2, 5), (4, 5), (8, 5), (8, 8)] {
+            let r = cylinder(n, l, 0.0, false, sphere, mu);
+            let center = r.b[n * l * (n * l + 1)][1] / VACUUM_PERMEABILITY;
+            if let Some(old) = previous {
+                if l == 5 && sphere {
+                    assert!((center - exact).abs() < (old - exact).abs());
+                }
+                if l == 8 {
+                    assert!(near(center, exact, 0.012), "sphere={sphere}, mu={mu}: {center}");
+                    if !sphere {
+                        assert!((center - exact).abs() < (old - exact).abs());
+                    }
+                }
+            }
+            previous = Some(center);
+        }
+    }
+}
+
+#[test]
+fn magnet_coil_forces_converge_to_the_lorentz_integral() {
+    // J_phi = 1. Integrate -J_phi Br over the winding independently of
+    // the stress layer, using the quad4 full rule on squares of side 1/n.
+    let mut previous = 0.06;
+    for (n, l) in [(2, 6), (4, 6), (8, 6), (8, 9), (8, 12)] {
+        let r = cylinder(n, l, 0.0, true, false, 1.0);
+        let lorentz: f64 = r
+            .elements
+            .iter()
+            .flat_map(|e| &e.points)
+            .filter(|p| (1.0..2.0).contains(&p.xyz[0]) && (2.0..3.0).contains(&p.xyz[1]))
+            .map(|p| -std::f64::consts::TAU * p.xyz[0] * p.b[0] / (4 * n * n) as f64)
+            .sum();
+        assert!(lorentz < 0.0);
+        let f = axial(&r, "Coil");
+        let error = (f / lorentz - 1.0).abs();
+        if l == 6 {
+            // 5.17%, 1.01%, 0.23% on consecutive grids.
+            assert!(error < previous);
+            previous = error;
+        }
+        if n == 8 {
+            assert!(error < 0.003);
+        }
+        // A finite box can carry stress. At L >= 9 the residual imbalance
+        // is below the fine-grid stress integration error.
+        if l >= 9 {
+            assert!(near(axial(&r, "Magnet"), -f, 0.003));
+        }
+    }
 }

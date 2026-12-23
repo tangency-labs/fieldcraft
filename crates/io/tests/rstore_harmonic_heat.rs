@@ -15,7 +15,7 @@ use fieldcraft_model::ElementKind;
 use fieldcraft_solver::analysis::Stats;
 use fieldcraft_solver::harmonic::{HarmonicFrame, HarmonicResult};
 use fieldcraft_solver::heat::{ElementFlux, HeatResult, LoadFlow};
-use fieldcraft_solver::magnetostatic::{BodyForce, ElementB, MagnetostaticResult};
+use fieldcraft_solver::magnetostatic::{BodyForce, ElementB, MagneticBodyForce, MagnetostaticResult};
 use serde_json::{Value, json};
 
 const BUDGET: u64 = 1 << 30;
@@ -126,6 +126,7 @@ fn heat_transient() -> HeatResult {
 /// Two elements over three nodes, with two bodies, a potential and a field.
 fn magnetostatic() -> MagnetostaticResult {
     MagnetostaticResult {
+        formulation: Default::default(),
         step: "Magnetostatic".into(),
         nodes: vec![1, 2, 3],
         potential: vec![0.1, -0.2, 0.3],
@@ -139,8 +140,8 @@ fn magnetostatic() -> MagnetostaticResult {
             ElementB { label: 4, kind: ElementKind::Quad4, points: vec![PointB { xyz: [0.0, 1.0, 0.0], b: [0.5, 0.5, 0.0] }] },
         ],
         bodies: vec![
-            BodyForce { name: "rotor".into(), force: [1.0, -2.0], torque: 0.5 },
-            BodyForce { name: "stator".into(), force: [0.0, 0.0], torque: 0.0 },
+            BodyForce { name: "rotor".into(), load: MagneticBodyForce::Planar { force: [1.0, -2.0], torque: 0.5 } },
+            BodyForce { name: "stator".into(), load: MagneticBodyForce::Planar { force: [0.0, 0.0], torque: 0.0 } },
         ],
         stats: Stats { dofs: 3, equations: 3, factor_entries: 3, lanczos_vectors: 0 },
         warnings: vec!["magnetic".into()],
@@ -269,10 +270,52 @@ fn heat_transient_without_flux_round_trip() -> Result<(), Error> {
     Ok(())
 }
 
+/// The index and head must agree so a schema-1 reader can still open new planar results.
+#[test]
+fn magnetostatic_schema_follows_the_saved_formulation() -> Result<(), Error> {
+    use fieldcraft_io::results::Solved;
+    use fieldcraft_io::rstore::kinds::{read_solved, write_solved};
+    use fieldcraft_solver::StepResult;
+
+    let planar = magnetostatic();
+    let mut axial = planar.clone();
+    axial.formulation = fieldcraft_model::MagnetostaticFormulation::AxisymmetricAphi;
+    axial.bodies.clear();
+    for (result, schema) in [(planar, 1), (axial, 2)] {
+        let expected_head = if schema == 1 {
+            json!({"step": result.step, "stats": result.stats})
+        } else {
+            json!({"step": result.step, "stats": result.stats, "formulation": "axisymmetric"})
+        };
+        let solved = Solved::Implicit(StepResult::Magnetostatic(result));
+        let mut store = MemoryStore::new(BUDGET);
+        let written = write_solved(&mut store, key(STEP)?, solved.as_ref(), magnetostatic::KIND, Encoding::LOSSLESS)?;
+        assert_eq!(written.schema, schema);
+        assert_eq!(StepReader::open(&store, key(STEP)?, &ReadBudget::new(BUDGET))?.head(), &expected_head);
+        assert_eq!(read_solved(&store, key(STEP)?, written.kind, written.schema, &ReadBudget::new(BUDGET))?, solved);
+    }
+    Ok(())
+}
+
 /// Two elements and two bodies: reads back equal.
 #[test]
 fn magnetostatic_round_trip() -> Result<(), Error> {
-    let r = magnetostatic();
+    let mut r = magnetostatic();
+    assert_eq!(round_trip_magnetostatic(&r)?, r);
+    // Earlier builds of the axisymmetric solver wrote an explicit planar formulation.
+    let mut store = MemoryStore::new(BUDGET);
+    let mut w = StepWriter::create(&mut store, key(STEP)?)?;
+    let (mut head, frames) = magnetostatic::write(&mut store, &mut w, &r, Encoding::LOSSLESS)?;
+    head["formulation"] = json!("planar");
+    commit(&mut store, &mut w, &head, &frames)?;
+    assert_eq!(read_magnetostatic(&store)?, r);
+    r.formulation = fieldcraft_model::MagnetostaticFormulation::AxisymmetricAphi;
+    let bad = fieldcraft_solver::StepResult::Magnetostatic(r.clone());
+    let solved = fieldcraft_io::results::SolvedRef::Implicit(&bad);
+    assert!(fieldcraft_io::rstore::kinds::write_solved(&mut store, key(STEP)?, solved, magnetostatic::KIND, Encoding::LOSSLESS).is_err());
+    assert_eq!(read_magnetostatic(&store)?, magnetostatic());
+    assert!(round_trip_magnetostatic(&r).is_err());
+    r.bodies = vec![BodyForce { name: "coil".into(), load: MagneticBodyForce::Axisymmetric { axial_force: -1.25 } }];
     assert_eq!(round_trip_magnetostatic(&r)?, r);
     Ok(())
 }
@@ -386,7 +429,7 @@ fn non_finite_totals_loads_and_bodies_read_back_bit_for_bit() {
     common::assert_bit_exact(SolvedRef::Implicit(&StepResult::Heat(h)));
     let mut m = magnetostatic();
     for body in &mut m.bodies {
-        (body.force, body.torque) = ([down, payload], up);
+        body.load = MagneticBodyForce::Planar { force: [down, payload], torque: up };
     }
     m.potential.iter_mut().for_each(|v| *v = signalling);
     common::assert_bit_exact(SolvedRef::Implicit(&StepResult::Magnetostatic(m)));

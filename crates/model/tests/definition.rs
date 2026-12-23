@@ -1171,4 +1171,9 @@ fn a_current_density_needs_elements_and_a_magnetic_potential_drives_the_field() 
     let text: Vec<String> = m.check().iter().map(ToString::to_string).collect();
     assert!(text.iter().any(|t| t.contains("has no elements to carry the current")), "{text:?}");
     assert!(text.iter().all(|t| !t.contains("field is zero")), "{text:?}");
+
+    let mut section = m.section("air").unwrap().clone();
+    section.kind = SectionKind::Axisymmetric { twist: false };
+    m.replace_section("air", section).unwrap();
+    assert!(m.check().iter().any(|d| d.to_string().contains("must be zero on the axis")));
 }

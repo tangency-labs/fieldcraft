@@ -1,6 +1,6 @@
-//! 2D magnetostatic kernels: reluctivity, coil current, magnetization, \(\mathbf{B}=\nabla\times A_z\).
+//! 2D magnetostatic kernels: reluctivity, coil current, magnetization, \(\mathbf{B}=\nabla\times\mathbf A\).
 //!
-//! The Galerkin form of linear magnetostatics \(\nabla\times(\nu\nabla\times\mathbf{A})=\mathbf{J}_f+\nabla\times\mathbf{M}\)
+//! The Galerkin form of linear magnetostatics \(\nabla\times(\nu\nabla\times\mathbf{A})=\mathbf{J}_f+\nabla\times(\mathbf{M}/\mu_r)\)
 //! with \(\mathbf{A}=A_z\,\hat{\mathbf{z}}\) in the XY plane (J.-M. Jin, *The Finite Element Method
 //! in Electromagnetics*, 3rd ed., Wiley 2014, §8.2) gives, element by element, with one potential
 //! per node ([`ElementDofs`] `MAGNETIC_POTENTIAL`):
@@ -12,6 +12,9 @@
 //!   \(\mathbf{B}=\mu_0\mu_r\mathbf{H}+\mu_0\mathbf{M}\) the source is \(\nabla\times(\mathbf{M}/\mu_r)\);
 //! - \(\mathbf{B}=(\partial A_z/\partial y,\;-\partial A_z/\partial x,\;0)\) at the integration points.
 //!
+//! In a meridional section the same weak form uses the azimuthal basis, its
+//! curl (−∂z N, ∂r N + N/r), and the weight 2πr. See RFC 0004 §8.
+//!
 //! Force and torque are the vacuum Maxwell stress (Griffiths, *Introduction to Electrodynamics*,
 //! 4th ed., Pearson 2013, §8.2.2) integrated over the layer of air elements around the body
 //! ([`Magnetostatic::shell_force`]), the virtual-work form of Coulomb (J. L. Coulomb, *IEEE Trans.
@@ -21,7 +24,7 @@
 //! J. P. Webb, D. A. Lowther, *IEEE Trans. Magn.* 24(1), 1988, 439–442; A. Bossavit, *J. Appl.
 //! Phys.* 67(9), 1990, 5812–5814).
 
-use fieldcraft_model::{ElementKind, VACUUM_PERMEABILITY};
+use fieldcraft_model::{ElementKind, MagnetostaticFormulation, VACUUM_PERMEABILITY};
 
 use crate::basis::Basis;
 use crate::dense::Matrix;
@@ -31,7 +34,7 @@ use crate::plane::plane_type;
 use crate::quadrature::Rule;
 use crate::{Error, Result};
 
-/// What a 2D magnetostatic element carries: one \(A_z\) per node.
+/// What a 2D magnetostatic element carries: one scalar vector-potential component per node.
 pub const MAGNETOSTATIC_DOFS: ElementDofs = ElementDofs::new(DofSet::MAGNETIC_POTENTIAL);
 
 /// \(\mathbf{B}\) at one integration point.
@@ -45,18 +48,61 @@ pub struct PointB {
 #[derive(Debug, Clone, Copy)]
 pub struct Magnetostatic<'a> {
     pub ty: &'static ElementType,
+    formulation: MagnetostaticFormulation,
     basis: Basis,
     xyz: &'a [[f64; 3]],
 }
 
 impl<'a> Magnetostatic<'a> {
     pub fn new(kind: ElementKind, xyz: &'a [[f64; 3]]) -> Result<Magnetostatic<'a>> {
+        Self::with_formulation(kind, xyz, MagnetostaticFormulation::PlanarAz)
+    }
+
+    pub fn with_formulation(kind: ElementKind, xyz: &'a [[f64; 3]], formulation: MagnetostaticFormulation) -> Result<Self> {
         let ty = plane_type(kind)?;
         if xyz.len() != ty.nodes {
             return Err(Error::Invalid(format!("a {} element has {} nodes, got {}", kind.name(), ty.nodes, xyz.len())));
         }
         fieldcraft_model::check_coordinates(xyz.as_flattened()).map_err(|e| Error::Invalid(e.to_string()))?;
-        Ok(Magnetostatic { ty, basis: Basis::of(kind), xyz })
+        if formulation == MagnetostaticFormulation::AxisymmetricAphi && xyz.iter().any(|p| p[0] < 0.0) {
+            return Err(Error::Invalid("negative radius in an axisymmetric magnetic element".into()));
+        }
+        Ok(Magnetostatic { formulation, ty, basis: Basis::of(kind), xyz })
+    }
+
+    /// Cylindrical curl of each admissible azimuthal basis function and the
+    /// revolved volume measure (Griffiths §1.4.1, Jin §8.2, RFC 0004 §8).
+    /// Axis DOFs are eliminated. Their shape gradients still contribute to
+    /// the *displacement* weight in the Maxwell stress integral.
+    fn revolved(&self, rule: Rule, mut visit: impl FnMut(&[f64], &[[f64; 3]], &[[f64; 2]], [f64; 3], f64)) -> Result<()> {
+        for p in rule.points() {
+            let s = self.basis.eval(p.xi);
+            let g = self.basis.gradients(&s, self.xyz)?;
+            let mut xyz = [0.0; 3];
+            for (ni, x) in s.values().iter().zip(self.xyz) {
+                xyz[0] += ni * x[0];
+                xyz[1] += ni * x[1];
+            }
+            let r = xyz[0];
+            if !(r > 0.0 && r.is_finite()) {
+                return Err(Error::Invalid("invalid quadrature radius in an axisymmetric magnetic element".into()));
+            }
+            let mut curl = [[0.0; 2]; crate::shape::MAX_NODES];
+            for (((ci, ni), gi), x) in curl.iter_mut().zip(s.values()).zip(g.gradients()).zip(self.xyz) {
+                if x[0] != 0.0 {
+                    *ci = [-gi[1], gi[0] + ni / r];
+                }
+            }
+            visit(s.values(), g.gradients(), &curl, xyz, std::f64::consts::TAU * r * g.det * p.weight);
+        }
+        Ok(())
+    }
+
+    /// At an axis node the regular limit of A_phi/r is its radial derivative.
+    pub fn axis_bz(&self, a: &[f64], local: usize) -> Result<f64> {
+        let xi = self.basis.nodes().get(local).ok_or_else(|| Error::Invalid("invalid magnetic node".into()))?;
+        let g = self.basis.gradients(&self.basis.eval(*xi), self.xyz)?;
+        Ok(2.0 * g.gradients().iter().zip(a).map(|(gi, ai)| gi[0] * ai).sum::<f64>())
     }
 
     /// Visit the points of `rule`: shape values, physical gradients and the weight w det J.
@@ -72,6 +118,16 @@ impl<'a> Magnetostatic<'a> {
     /// \(K=\int\nu\,\nabla N^T\nabla N\,dA\), n × n. Reluctivity is isotropic in the plane.
     pub fn reluctivity(&self, nu: f64) -> Result<Matrix> {
         let mut m = Matrix::zeros(self.ty.nodes);
+        if self.formulation == MagnetostaticFormulation::AxisymmetricAphi {
+            self.revolved(self.ty.mass, |n, _, c, _, w| {
+                for (i, ci) in c.iter().take(n.len()).enumerate() {
+                    for (j, cj) in c.iter().take(n.len()).enumerate() {
+                        m.add(i, j, w * nu * (ci[0] * cj[0] + ci[1] * cj[1]));
+                    }
+                }
+            })?;
+            return Ok(m);
+        }
         self.each(self.ty.full, |_, g, w| {
             for (i, gi) in g.iter().enumerate() {
                 for (j, gj) in g.iter().enumerate() {
@@ -85,6 +141,16 @@ impl<'a> Magnetostatic<'a> {
     /// \(f=\int J_z N\,dA\) for a uniform current density.
     pub fn current(&self, jz: f64) -> Result<Vec<f64>> {
         let mut f = vec![0.0; self.ty.nodes];
+        if self.formulation == MagnetostaticFormulation::AxisymmetricAphi {
+            self.revolved(self.ty.mass, |n, _, _, _, w| {
+                for ((fi, ni), x) in f.iter_mut().zip(n).zip(self.xyz) {
+                    if x[0] != 0.0 {
+                        *fi += w * jz * ni;
+                    }
+                }
+            })?;
+            return Ok(f);
+        }
         self.each(self.ty.mass, |n, _, w| {
             for (fi, ni) in f.iter_mut().zip(n) {
                 *fi += w * jz * ni;
@@ -96,12 +162,35 @@ impl<'a> Magnetostatic<'a> {
     /// \(f=\int(m_x\partial N/\partial y-m_y\partial N/\partial x)\,dA\) for \(\mathbf{m}=\mathbf{M}/\mu_r\).
     pub fn magnetization(&self, m: [f64; 2]) -> Result<Vec<f64>> {
         let mut f = vec![0.0; self.ty.nodes];
+        if self.formulation == MagnetostaticFormulation::AxisymmetricAphi {
+            self.revolved(self.ty.mass, |_, _, c, _, w| {
+                for (fi, ci) in f.iter_mut().zip(c) {
+                    *fi += w * (m[0] * ci[0] + m[1] * ci[1]);
+                }
+            })?;
+            return Ok(f);
+        }
         self.each(self.ty.full, |_, g, w| {
             for (fi, gi) in f.iter_mut().zip(g) {
                 *fi += w * (m[0] * gi[1] - m[1] * gi[0]);
             }
         })?;
         Ok(f)
+    }
+
+    /// Total axial Maxwell traction through a revolved air layer (RFC 0004 §8).
+    pub fn axial_force(&self, a: &[f64], moved: &[bool]) -> Result<f64> {
+        if a.len() != self.ty.nodes || moved.len() != self.ty.nodes {
+            return Err(Error::Invalid("wrong number of magnetic potentials or displacement flags".into()));
+        }
+        let mut force = 0.0;
+        self.revolved(self.ty.mass, |_, g, c, _, w| {
+            let [br, bz, _] = meridional_field(c, a);
+            for (gi, _) in g.iter().zip(moved).filter(|(_, flag)| **flag) {
+                force -= w * (br * bz * gi[0] + 0.5 * (bz * bz - br * br) * gi[1]) / VACUUM_PERMEABILITY;
+            }
+        })?;
+        Ok(force)
     }
 
     /// Force and torque about the origin, per unit depth, that this air element passes to its nodes
@@ -135,12 +224,16 @@ impl<'a> Magnetostatic<'a> {
         Ok((force, torque))
     }
 
-    /// \(\mathbf{B}=(\partial A_z/\partial y,\;-\partial A_z/\partial x,\;0)\) at the full rule's points.
+    /// Flux density in model coordinates at the full rule's points.
     pub fn b(&self, a: &[f64]) -> Result<Vec<PointB>> {
         if a.len() != self.ty.nodes {
             return Err(Error::Invalid(format!("{} potentials for a {}-node element", a.len(), self.ty.nodes)));
         }
         let mut out = Vec::new();
+        if self.formulation == MagnetostaticFormulation::AxisymmetricAphi {
+            self.revolved(self.ty.full, |_, _, c, xyz, _| out.push(PointB { xyz, b: meridional_field(c, a) }))?;
+            return Ok(out);
+        }
         self.each(self.ty.full, |n, g, _| {
             let (mut grad, mut xyz) = ([0.0; 3], [0.0; 3]);
             for ((gi, ai), (ni, xi)) in g.iter().zip(a).zip(n.iter().zip(self.xyz)) {
@@ -155,6 +248,10 @@ impl<'a> Magnetostatic<'a> {
     }
 }
 
+fn meridional_field(curl: &[[f64; 2]], a: &[f64]) -> [f64; 3] {
+    curl.iter().zip(a).fold([0.0; 3], |b, (c, v)| [b[0] + v * c[0], b[1] + v * c[1], 0.0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +259,31 @@ mod tests {
 
     fn unit_quad() -> Vec<[f64; 3]> {
         vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
+    }
+
+    #[test]
+    fn revolved_patch_has_regular_field_and_revolved_sources() {
+        let xyz = unit_quad();
+        let e = Magnetostatic::with_formulation(ElementKind::Quad4, &xyz, MagnetostaticFormulation::AxisymmetricAphi).unwrap();
+        let a = [0.0, 0.5, 0.5, 0.0];
+        let k = e.reluctivity(1.0).unwrap();
+        let m = e.magnetization([0.0, 1.0]).unwrap();
+        // C(A) = (0, 1), so K A is the magnetization load for m = (0, 1).
+        for (ka, mi) in k.mul_vec(&a).iter().zip(m) {
+            assert!((ka - mi).abs() < 1e-13);
+        }
+        for p in e.b(&a).unwrap() {
+            assert!(p.b[0].abs() < 1e-14 && (p.b[1] - 1.0).abs() < 1e-14);
+        }
+        assert_eq!(e.axis_bz(&a, 0).unwrap(), 1.0);
+        // The free basis functions sum to r, so integral r dV = 2 pi / 3.
+        assert!((e.current(1.0).unwrap().iter().sum::<f64>() - std::f64::consts::TAU / 3.0).abs() < 1e-13);
+        // Aφ = rz gives Br = -r. The radial magnetization load contracted
+        // with this potential is therefore -2π/3 for unit Mr.
+        let radial = e.magnetization([1.0, 0.0]).unwrap();
+        assert!((radial[2] + std::f64::consts::TAU / 3.0).abs() < 1e-13);
+        let f = e.axial_force(&a, &[true, true, false, false]).unwrap();
+        assert!((f * VACUUM_PERMEABILITY - std::f64::consts::FRAC_PI_2).abs() < 1e-13);
     }
 
     #[test]

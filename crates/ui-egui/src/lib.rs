@@ -4493,6 +4493,16 @@ fn probe_rows(reply: &Value, plot: Option<&results::Plot>, units: &DisplaySystem
         let p = fieldcraft_engine::results::principal(&t);
         rows.push((titled("Principal", stress_unit.as_deref()), results::components(&p, scale)));
     }
+    if reply.get("formulation").and_then(Value::as_str) == Some("axisymmetric")
+        && let Some(a) = at.get("potential").and_then(Value::as_f64)
+        && let Some(b) = vector("magnetic_field")
+    {
+        rows.push(("Aφ".into(), results::with_unit(results::number(a), unit(Quantity::MagneticVectorPotential).as_deref())));
+        for (label, value) in [("Br", b[0]), ("Bz", b[1]), ("|B|", magnitude(b))] {
+            rows.push((label.into(), results::with_unit(results::number(value), unit(Quantity::MagneticFluxDensity).as_deref())));
+        }
+        return rows;
+    }
     if let Some(t) = at.get("temperature").and_then(Value::as_f64) {
         rows.push(("T".into(), results::with_unit(results::number(t), unit(Quantity::Temperature).as_deref())));
     }
@@ -4532,6 +4542,14 @@ mod tests {
     use fieldcraft_render::Vec3;
 
     use super::*;
+
+    #[test]
+    fn probe_rows_use_meridional_components() {
+        let reply = serde_json::json!({"formulation":"axisymmetric","nodes":[{"potential":1,"magnetic_field":[3,4,0]}]});
+        let rows = probe_rows(&reply, None, &DisplaySystem::default(), 1, 1);
+        assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["Aφ", "Br", "Bz", "|B|"]);
+        assert!(rows[3].1.contains('5') && rows[3].1.contains('T'));
+    }
 
     /// probe_rows reads a finite-volume reply (`points[0]`): its pressure row and the vorticity row.
     #[test]

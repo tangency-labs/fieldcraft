@@ -905,7 +905,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Magnetostatic",
         Steps,
         "Procedures",
-        "Linear 2D magnetostatics: nodal A_z, coil current, magnetization, B and Maxwell-stress force",
+        "Linear magnetostatics with planar A_z or axisymmetric A_phi, coil current, magnetization, B and Maxwell-stress force",
         "model.step.create",
         r#"{"procedure": {"type": "magnetostatic"}}"#,
     ),

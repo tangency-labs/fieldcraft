@@ -62,6 +62,7 @@ impl ElectricField {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MagneticField {
     Potential,
+    R,
     Magnitude,
     X,
     Y,
@@ -69,12 +70,14 @@ pub enum MagneticField {
 }
 
 impl MagneticField {
-    pub const ALL: [MagneticField; 5] = [MagneticField::Potential, MagneticField::Magnitude, MagneticField::X, MagneticField::Y, MagneticField::Z];
+    pub const ALL: [MagneticField; 6] =
+        [MagneticField::Potential, MagneticField::R, MagneticField::Magnitude, MagneticField::X, MagneticField::Y, MagneticField::Z];
 
     pub fn id(self) -> &'static str {
         match self {
             MagneticField::Potential => "magnetic_potential",
             MagneticField::Magnitude => "magnetic_field",
+            MagneticField::R => "magnetic_field_r",
             MagneticField::X => "magnetic_field_x",
             MagneticField::Y => "magnetic_field_y",
             MagneticField::Z => "magnetic_field_z",
@@ -85,6 +88,7 @@ impl MagneticField {
         match self {
             MagneticField::Potential => "Magnetic potential Az",
             MagneticField::Magnitude => "Magnetic field magnitude",
+            MagneticField::R => "Radial magnetic field Br",
             MagneticField::X => "Magnetic field X",
             MagneticField::Y => "Magnetic field Y",
             MagneticField::Z => "Magnetic field Z",
@@ -96,7 +100,8 @@ impl MagneticField {
         match self {
             MagneticField::Potential => r.potential.clone(),
             MagneticField::Magnitude => r.b.iter().map(|b| magnitude(*b)).collect(),
-            MagneticField::X => r.b.iter().map(|b| b[0]).collect(),
+            MagneticField::R | MagneticField::X => r.b.iter().map(|b| b[0]).collect(),
+            MagneticField::Z if r.formulation == fieldcraft_model::MagnetostaticFormulation::AxisymmetricAphi => r.b.iter().map(|b| b[1]).collect(),
             MagneticField::Y => r.b.iter().map(|b| b[1]).collect(),
             MagneticField::Z => r.b.iter().map(|b| b[2]).collect(),
         }
