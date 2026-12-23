@@ -1256,7 +1256,7 @@ mod tests {
                 let mut material = model.material("Mat").unwrap().clone();
                 material.thermal = Some(Thermal { expansion: Some(Directional::Isotropic(1e-5)), ..Thermal::default() });
                 model.replace_material("Mat", material).unwrap();
-                model.add_load("warm", Load::Temperature { target: Target::Set("top".into()), value: 40.0 }).unwrap();
+                model.add_load("warm", Load::Temperature { target: Target::Set("top".into()), value: 40.0, thickness_difference: None }).unwrap();
                 model.set_load_active("Buckle", "warm", true).unwrap();
             }
             let before = model.clone();

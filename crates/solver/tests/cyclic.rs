@@ -638,7 +638,11 @@ fn what_does_not_repeat_is_refused_by_name() {
         },
         &["boundary condition `f`", off],
     );
-    refused("a temperature on one cut", |g| g.load("hot", Load::Temperature { target: set("high"), value: 400.0 }), &["temperature", "high cut"]);
+    refused(
+        "a temperature on one cut",
+        |g| g.load("hot", Load::Temperature { target: set("high"), value: 400.0, thickness_difference: None }),
+        &["temperature", "high cut"],
+    );
     refused(
         "a reference point",
         |g| g.couple("rp", ORIGIN, fieldcraft_model::CouplingKind::Kinematic, &[1, 2, 3], |q| near(q[0], 1.0)),

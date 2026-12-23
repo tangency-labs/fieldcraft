@@ -128,7 +128,7 @@ fn heated_confined_block_carries_the_bulk_thermal_stress() {
             g.symmetry(set, plane, |x| near(x[k], v));
         }
         g.node_set("everything", |_| true);
-        g.load("warm", Load::Temperature { target: Target::Set("everything".into()), value: dt });
+        g.load("warm", Load::Temperature { target: Target::Set("everything".into()), value: dt, thickness_difference: None });
         let r = solve_static(&g.model, None, &Limits::default()).unwrap();
         let want = -3.0 * bulk * alpha * dt;
         for s in &r.stress {

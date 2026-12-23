@@ -193,7 +193,7 @@ fn heated_bar(kind: ElementKind, f: Formulation, alpha: Directional, dt: f64, po
     g.define(iso(2e5, poisson), None, f, Procedure::Static {});
     thermal(&mut g, iso(2e5, poisson), None, Thermal { expansion: Some(alpha), reference_temperature: 20.0, ..Thermal::default() });
     g.node_set("everything", |_| true);
-    g.load("heat", Load::Temperature { target: Target::Set("everything".into()), value: 20.0 + dt });
+    g.load("heat", Load::Temperature { target: Target::Set("everything".into()), value: 20.0 + dt, thickness_difference: None });
     g
 }
 
@@ -280,7 +280,7 @@ fn bimetal_strip_bends_as_timoshenko_says() {
     g.model.add_step(Step::new("Step", Procedure::Static {}), None).unwrap();
     g.fixed("root", |p| near(p[0], 0.0));
     g.node_set("everything", |_| true);
-    g.load("heat", Load::Temperature { target: Target::Set("everything".into()), value: dt });
+    g.load("heat", Load::Temperature { target: Target::Set("everything".into()), value: dt, thickness_difference: None });
     let r = solve_static(&g.model, None, &Limits::default()).unwrap();
     let kappa = 1.5 * (a2 - a1) * dt / (2.0 * t);
     let want = -kappa * len * len / 2.0;
@@ -336,7 +336,7 @@ fn coupled_step_matches_heat_then_static() {
     for k in 0..=8 {
         let name = format!("plane{k}");
         s.node_set(&name, |p| near(p[0], k as f64 / 8.0));
-        s.load(&name, Load::Temperature { target: Target::Set(name.clone()), value: 20.0 + 20.0 * 4.0 * k as f64 / 8.0 });
+        s.load(&name, Load::Temperature { target: Target::Set(name.clone()), value: 20.0 + 20.0 * 4.0 * k as f64 / 8.0, thickness_difference: None });
     }
     let sr = solve_static(&s.model, None, &Limits::default()).unwrap();
     let scale = sr.displacement.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
@@ -426,7 +426,7 @@ fn heated_rod(kind: ElementKind, len: f64, alpha: [f64; 3], dt: f64, held: bool)
         m.add_boundary_condition(name, BoundaryCondition::Displacement { target: Target::Set(name.into()), values }).unwrap();
         step.boundary_conditions.insert(name.into());
     }
-    m.add_load("warm", Load::Temperature { target: Target::Set("rod".into()), value: dt }).unwrap();
+    m.add_load("warm", Load::Temperature { target: Target::Set("rod".into()), value: dt, thickness_difference: None }).unwrap();
     step.loads.insert("warm".into());
     m.add_step(step, None).unwrap();
     solve_static(&m, None, &Limits::default()).unwrap()

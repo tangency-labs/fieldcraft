@@ -446,7 +446,7 @@ mod tests {
         m.add_set("s", Set { nodes: vec![1], ..Set::default() }).unwrap();
         m.add_amplitude("ramp", table(&[(0.0, 0.0), (1.0, 1.0)])).unwrap();
         m.add_load("push", Load::Force { target: Target::Set("s".into()), vector: [1.0, 0.0, 0.0], distribution: Default::default() }).unwrap();
-        m.add_load("warm", Load::Temperature { target: Target::Set("s".into()), value: 300.0 }).unwrap();
+        m.add_load("warm", Load::Temperature { target: Target::Set("s".into()), value: 300.0, thickness_difference: None }).unwrap();
         m.add_boundary_condition(
             "move",
             BoundaryCondition::Displacement { target: Target::Set("s".into()), values: [Some(1.0), None, None, None, None, None] },
@@ -470,7 +470,7 @@ mod tests {
         let e = m.remove_amplitude("ramp").unwrap_err();
         assert!(matches!(&e, Error::InUse(t) if t.contains("load `push`") && t.contains("boundary condition `move`")), "{e}");
         // The load's kind cannot change to one that takes no amplitude while it follows one.
-        assert!(m.replace_load("push", Load::Temperature { target: Target::Set("s".into()), value: 1.0 }).is_err());
+        assert!(m.replace_load("push", Load::Temperature { target: Target::Set("s".into()), value: 1.0, thickness_difference: None }).is_err());
         m.set_load_amplitude("push", None).unwrap();
         m.remove_boundary_condition("move").unwrap();
         assert!(m.boundary_condition_amplitudes().is_empty(), "a removed condition takes its attachment with it");
