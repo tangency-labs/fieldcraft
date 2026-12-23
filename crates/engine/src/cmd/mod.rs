@@ -50,6 +50,7 @@ mod fluid_forces;
 mod fluid_load;
 mod fluid_measure;
 mod fluid_region;
+mod free_body;
 mod library;
 mod mass;
 mod midsurface;
@@ -345,6 +346,7 @@ pub static ALL: &[CommandSpec] = &[
     results::SURFACE,
     results::STREAMLINES,
     results::REACTIONS,
+    free_body::FREE_BODY,
     fluid_measure::MEASURE,
     fluid_exchanger::ENERGY,
     fluid_exchanger::EXCHANGER,

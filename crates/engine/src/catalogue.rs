@@ -1033,7 +1033,7 @@ pub static CATALOGUE: &[Capability] = &[
         &[],
     ),
     ready_more("results.reactions", "Reactions", Evaluate, "Values", "Reaction force and moment sums per set", &[]),
-    soon("results.free_body", "Free Body", Evaluate, "Values", "M9", "Free-body forces across a cut"),
+    ready("results.free_body", "Free Body", Evaluate, "Values", "Free-body forces and moments across a cut"),
     ready("results.difference", "Difference", Evaluate, "Values", "A nodal field of one result less that of another, node by node: load cases or frames"),
     soon("results.extremes", "Max / Min", Evaluate, "Values", "M9", "The largest and smallest values of a field, located"),
     ready(
