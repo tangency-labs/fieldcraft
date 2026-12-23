@@ -447,6 +447,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let relax_note = app.relax_note().or_else(|| app.node_move_note());
     let fluid_note = app.fluid_note();
     let contact_linear_steps = app.contact_linear_steps();
+    let has_initial_fields = !app.session.model.initial_fields().is_empty();
     let units = app.session.units().clone();
     // Escape closes an open menu or the command search, not the form under it.
     let escape_elsewhere = app.ui.menu.is_some() || app.ui.palette;
@@ -825,21 +826,30 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     kit::status_line(ui, problem, kit::StatusTone::Error);
                 }
             }
-            for step in &contact_linear_steps {
-                let note =
-                    format!("Contact needs a nonlinear static step: change step `{step}`'s procedure (one increment is enough for small sliding).");
+            for (step, blocker) in &contact_linear_steps {
                 kit::check_status_line(
                     ui,
                     &format!("fc_contact_linear:{step}"),
                     &format!("Step `{step}` is linear static"),
                     kit::CheckStatus::Warning,
                 );
-                kit::status_line(ui, &note, kit::StatusTone::Dim);
-                if kit::button(ui, format!("Switch `{step}` to nonlinear static"), kit::Button::Enabled(running.is_none()))
-                    .backing_on_hover_text("Change this step's procedure to nonlinear static (small sliding, one increment)")
-                    .clicked()
-                {
-                    switch_step = Some(step.clone());
+                if let Some(why) = blocker {
+                    let note = format!("It does not carry contact, and a small-sliding nonlinear static step does not take {why}.");
+                    kit::status_line(ui, &note, kit::StatusTone::Dim);
+                } else {
+                    let note = format!(
+                        "Contact needs a nonlinear static step: change step `{step}`'s procedure (one increment is enough for small sliding)."
+                    );
+                    kit::status_line(ui, &note, kit::StatusTone::Dim);
+                    if has_initial_fields {
+                        kit::status_line(ui, crate::INITIAL_FIELDS_NOTE, kit::StatusTone::Dim);
+                    }
+                    if kit::button(ui, format!("Switch `{step}` to nonlinear static"), kit::Button::Enabled(running.is_none()))
+                        .backing_on_hover_text("Change this step's procedure to nonlinear static (small sliding, one increment)")
+                        .clicked()
+                    {
+                        switch_step = Some(step.clone());
+                    }
                 }
             }
             // Read after the fields are drawn: a field holding something that is not a value, or
@@ -2168,6 +2178,11 @@ mod tests {
             solidcraft_ui_registry::rect_of("dialog:button::Switch `Load` to nonlinear static").is_none(),
             "the warning and button clear once the step is nonlinear static"
         );
+        app.run("edit.undo", json!({})).unwrap();
+        assert!(
+            matches!(app.session.model.step("Load").unwrap().procedure, fieldcraft_model::Procedure::Static {}),
+            "the one-click switch undoes in one step"
+        );
     }
 
     #[test]
@@ -2205,6 +2220,71 @@ mod tests {
         assert!(
             solidcraft_ui_registry::rect_of("dialog:button::Switch `Load` to nonlinear static").is_none(),
             "the 1-click button clears once the step is nonlinear static"
+        );
+        app.run("edit.undo", json!({})).unwrap();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 2);
+        assert!(
+            matches!(app.session.model.step("Load").unwrap().procedure, fieldcraft_model::Procedure::Static {}),
+            "the one-click switch undoes in one step"
+        );
+    }
+
+    #[test]
+    fn contact_offer_is_withheld_for_unsupported_elements() {
+        let ctx = egui::Context::default();
+        let mut s = fieldcraft_engine::Session::default();
+        s.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        s.execute("mesh.node.add", &json!({"label": 9001, "xyz": [0.0, 0.0, 0.0]})).unwrap();
+        s.execute("mesh.node.add", &json!({"label": 9002, "xyz": [10.0, 0.0, 0.0]})).unwrap();
+        s.execute("mesh.element.add", &json!({"label": 9001, "kind": "beam2", "nodes": [9001, 9002]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "ribs", "elements": [9001]})).unwrap();
+        let material = s.model.materials().keys().next().unwrap().clone();
+        s.execute(
+            "model.section.create",
+            &json!({"name": "ribs", "set": "ribs", "material": material, "kind": {"type": "beam", "profile": {"type": "circle", "radius": 1}, "orientation": [0, 0, 1]}}),
+        )
+        .unwrap();
+        let mut app = ModelApp::new(s);
+        app.start("interaction.contact.pair").unwrap();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
+        assert!(
+            solidcraft_ui_registry::rect_of("dialog:button::Switch `Load` to nonlinear static").is_none(),
+            "must not offer a nonlinear static switch when beams are present"
+        );
+        app.close_dialog();
+        app.run("interaction.contact.general", json!({"name": "all"})).unwrap();
+        app.run("model.check", json!({})).unwrap();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
+        assert!(
+            solidcraft_ui_registry::rect_of("dialog:button::Switch `Load` to nonlinear static").is_none(),
+            "model.check must not offer a switch that fails on beams"
+        );
+    }
+
+    #[test]
+    fn contact_offer_warns_when_initial_fields_will_be_left_out() {
+        let ctx = egui::Context::default();
+        let mut s = fieldcraft_engine::Session::default();
+        s.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        s.model
+            .set_initial_field("Pretemp", fieldcraft_model::InitialField::Temperature { values: [(1, 350.0)].into(), source: String::new() })
+            .unwrap();
+        let mut app = ModelApp::new(s);
+        app.start("interaction.contact.pair").unwrap();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
+        let btn = solidcraft_ui_registry::rect_of("dialog:button::Switch `Load` to nonlinear static").expect("the 1-click nonlinear static offer");
+        click(&mut app, &ctx, btn.center());
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 2);
+        assert!(
+            app.status.as_ref().is_some_and(|st| st.warning && st.text.contains("initial fields")),
+            "switching warns that initial fields no longer act: {:?}",
+            app.status
+        );
+        let check = app.session.execute("model.check", &json!({})).unwrap();
+        let diags = check["diagnostics"].as_array().unwrap();
+        assert!(
+            diags.iter().any(|d| d["subject"] == "step `Load`" && d["message"].as_str().is_some_and(|m| m.contains("initial fields"))),
+            "{diags:?}"
         );
     }
 }

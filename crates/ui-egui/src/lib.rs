@@ -114,6 +114,9 @@ pub use solidcraft_ui_kit::panel_runtime::NativeMonitor;
 /// The viewport height symbols are sized for before the viewport is first drawn (points).
 const DEFAULT_VIEW_HEIGHT: f64 = 800.0;
 
+/// Beside the switch to a nonlinear static step, in a model with initial fields.
+pub(crate) const INITIAL_FIELDS_NOTE: &str = "The model's initial fields do not act in a nonlinear static step: switching leaves them out.";
+
 /// The version shown in Help, by `fieldcraft --version` and over the control channel: the one the
 /// build was packaged as (a nightly's carries its suffix), [`fieldcraft_update::VERSION`].
 pub const VERSION: &str = fieldcraft_update::VERSION;
@@ -2479,14 +2482,20 @@ impl ModelApp {
         ))
     }
 
-    /// Linear static steps of the model, by name, for the contact dialog and Check Model's
-    /// one-click conversion to nonlinear static.
-    pub(crate) fn linear_static_steps(&self) -> Vec<String> {
-        self.session.model.steps().iter().filter(|s| matches!(s.procedure, fieldcraft_model::Procedure::Static {})).map(|s| s.name.clone()).collect()
+    /// Linear static steps of the model, by name, and any reason small-sliding nonlinear static
+    /// would refuse them (`None` when the one-click switch can run).
+    pub(crate) fn linear_static_steps(&self) -> Vec<(String, Option<String>)> {
+        self.session
+            .model
+            .steps()
+            .iter()
+            .filter(|s| matches!(s.procedure, fieldcraft_model::Procedure::Static {}))
+            .map(|s| (s.name.clone(), self.session.model.nonlinear_small_sliding_blocker(s)))
+            .collect()
     }
 
     /// Linear static steps to warn about while a contact dialog is open.
-    pub(crate) fn contact_linear_steps(&self) -> Vec<String> {
+    pub(crate) fn contact_linear_steps(&self) -> Vec<(String, Option<String>)> {
         let Some(d) = self.dialog.as_ref() else { return Vec::new() };
         let contact = matches!(d.command, "interaction.contact.pair" | "interaction.contact.general" | "interaction.contact.edit")
             || (d.command == "interaction.contact.find"
@@ -2495,9 +2504,9 @@ impl ModelApp {
     }
 
     /// Switch linear static step `step` to a small-sliding, one-increment nonlinear static step
-    /// via `model.step.edit`.
+    /// via `model.step.edit`, warning if initial fields will no longer act.
     pub(crate) fn make_step_nonlinear(&mut self, step: &str) -> Result<Value, String> {
-        self.run(
+        let value = self.run(
             "model.step.edit",
             json!({
                 "name": step,
@@ -2507,7 +2516,11 @@ impl ModelApp {
                     "initial_increment": 1.0,
                 }
             }),
-        )
+        )?;
+        if let Some(warning) = self.session.model.step(step).and_then(|s| fieldcraft_model::initial::left_out(&self.session.model, s)) {
+            self.set_warning(warning);
+        }
+        Ok(value)
     }
 
     /// Whether the Relax Nodes form is open.
