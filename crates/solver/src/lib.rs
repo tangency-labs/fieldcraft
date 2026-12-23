@@ -70,7 +70,9 @@ pub use driven::{
 };
 pub use harmonic::{HarmonicFrame, HarmonicOptions, HarmonicResult, solve_harmonic};
 pub use heat::{HeatResult, solve_heat};
-pub use implicit_dynamic::{DynamicEnergy, DynamicFrame, DynamicHistory, DynamicResult, ImplicitDynamicOptions, solve_implicit_dynamic};
+pub use implicit_dynamic::{
+    DynamicEndState, DynamicEnergy, DynamicFrame, DynamicHistory, DynamicResult, ImplicitDynamicOptions, solve_implicit_dynamic,
+};
 pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetostatic};
 pub use nonlinear::{solve_nonlinear, solve_nonlinear_chain, solve_nonlinear_from};
 pub use psd::{PsdDamping, PsdInput, PsdInterpolation, PsdResult, solve_psd};

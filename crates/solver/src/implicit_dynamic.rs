@@ -3,8 +3,9 @@
 //!
 //! The equations of motion of the discretised structure, M ü + C u̇ + K u = F, with K the
 //! stiffness, M the mass (consistent or lumped) and C = αM + βK + C_d (the step's Rayleigh damping
-//! and the model's dashpots), are integrated from the undeformed model (u₀ = 0, v₀ the step's
-//! initial velocities) in n constant increments h by the HHT-α method (H. M. Hilber,
+//! and the model's dashpots), are integrated from the step's initial state (u₀ and v₀ its initial
+//! displacements and velocities, zero by default, or the end of the step it continues from, see
+//! below) in n constant increments h by the HHT-α method (H. M. Hilber,
 //! T. J. R. Hughes, R. L. Taylor, *Improved numerical dissipation for time integration algorithms
 //! in structural dynamics*, Earthquake Eng. Struct. Dyn. 5:283–292, 1977; T. J. R. Hughes, *The
 //! Finite Element Method*, Dover 2000, §9.3):
@@ -40,7 +41,8 @@
 //! gives the average acceleration method's response (under loads that follow an amplitude, while
 //! each amplitude is linear over every increment: see the energy account); ρ∞ = 0 damps the
 //! unresolved modes the most, their spectral radius tending to 0 as ωh → ∞ (an asymptotic limit:
-//! the motion of such a mode is not gone after one increment) ([`ImplicitDynamic::integrator`]).
+//! the motion of such a mode is not gone after one increment)
+//! ([`fieldcraft_model::steps::ImplicitDynamic::integrator`]).
 //!
 //! Each increment solves for the acceleration:
 //!
@@ -68,6 +70,19 @@
 //! without mass even when the right-hand side is zero, and only the substitution is skipped then),
 //! so a load's jump at t = 0 is taken exactly and the scheme keeps its second order.
 //!
+//! A step that continues from another starts from that step's final displacements and velocities
+//! (over the free equations of its own boundary conditions, couplings and ties; what it holds
+//! starts as held, with a warning) and takes its acceleration from the same equilibrium,
+//! M a₀ = F(0) − C v₀ − K u₀, with its own loads and damping: the start of the method from given
+//! initial conditions (Hughes 2000, §9.3; Chung & Hulbert 1993, whose a₀ is this one). A load
+//! that starts or stops between the steps then changes the acceleration at once, as the equation
+//! of motion says. Under Newmark's method (α_m = α_f = 0) the increment's own equation is this
+//! equilibrium at tₙ₊₁, so when nothing changes between the steps the acceleration is the one the
+//! previous step ended with, to round-off, and two steps are one long step; HHT-α and
+//! generalised-α balance a weighted mean over the increment instead, so their restart differs from
+//! carrying on by the scheme's own truncation error. Each step's time (and its amplitudes) starts
+//! at 0. Solving a continued step solves the steps it continues from first.
+//!
 //! The boundary conditions hold their degrees of freedom at zero and are eliminated with the
 //! couplings and ties as in the static and frequency solves ([`crate::constraints`]); a
 //! prescribed motion (one that follows an amplitude is refused by the model check), contact,
@@ -75,8 +90,8 @@
 //!
 //! The energy account of each history sample: kinetic ½ vᵀMv, internal ½ uᵀKu, the work of the
 //! loads, the damping's dissipation Σ h v̄ᵀC v̄ (v̄ the mean velocity of each increment), and
-//! the balance kinetic + internal + damping − external − the initial kinetic energy. The work of
-//! the constant loads is F_cᵀu; that of the loads following an amplitude is summed over the
+//! the balance kinetic + internal + damping − external − the initial kinetic and internal energy.
+//! The work of the constant loads is F_cᵀ(u − u₀); that of the loads following an amplitude is summed over the
 //! increments by the trapezoidal rule, Σ ½(aₖ(tₙ) + aₖ(tₙ₊₁)) Fₖᵀ(uₙ₊₁ − uₙ), the work the
 //! average acceleration method's equations at tₙ and tₙ₊₁ balance. With α = 0 the scheme
 //! satisfies this account exactly (the trapezoidal rule's energy identity), so the balance is
@@ -120,13 +135,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::{DofKind, PointStress};
-use fieldcraft_model::steps::{Damping, ImplicitDynamic, Integrator};
+use fieldcraft_model::steps::{Damping, Integrator};
 use fieldcraft_model::{Amplitude, Load, Model, OutputVariable, Procedure, Resolved, Step};
 use fieldcraft_parallel as parallel;
 
 use crate::analysis::{Assembled, GRAIN, MassKind, Setup, Stats, assemble, budget, factor_error, factor_raw, pattern, reduction, split};
 use crate::cholesky::FactorError;
-use crate::constraints::Reduction;
+use crate::constraints::{NEGLIGIBLE, Reduction};
 use crate::sparse::Csr;
 use crate::system::{Mesh, loads, refuse_contact};
 use crate::{Error, Limits, Result};
@@ -163,9 +178,9 @@ pub struct DynamicEnergy {
     pub internal: f64,
     /// The energy the damping (Rayleigh and dashpots) has dissipated.
     pub damping: f64,
-    /// The work of the loads, Fᵀ u.
+    /// The work of the loads since the start of the step.
     pub external: f64,
-    /// kinetic + internal + damping − external − the initial kinetic energy.
+    /// kinetic + internal + damping − external − the initial kinetic and internal energy.
     pub balance: f64,
 }
 
@@ -202,6 +217,14 @@ pub struct DynamicHistory {
     pub velocity: Vec<Vec<[f64; 3]>>,
 }
 
+/// The state at the end of an implicit dynamic step, over every degree of freedom of the layout:
+/// what a step that continues from it starts from.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DynamicEndState {
+    pub displacement: Vec<f64>,
+    pub velocity: Vec<f64>,
+}
+
 /// The result of an implicit dynamic step.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DynamicResult {
@@ -227,6 +250,11 @@ pub struct DynamicResult {
     /// The energy account at the end.
     pub energy: DynamicEnergy,
     pub initial_kinetic: f64,
+    /// ½ u₀ᵀ K u₀: the strain energy the step starts with (from its initial displacements or
+    /// the step it continues from).
+    pub initial_internal: f64,
+    /// The displacements and velocities at the end.
+    pub end_state: DynamicEndState,
     pub stats: Stats,
     pub warnings: Vec<String>,
 }
@@ -239,12 +267,63 @@ enum Stressed {
     Truss(usize),
 }
 
-/// Solve an implicit dynamic step (the step named `step`, or the model's only one).
+/// Solve an implicit dynamic step (the step named `step`, or the model's only one). A step that
+/// continues from another is solved after the steps it continues from, each from the end of the
+/// one before; only its own result is returned, with the warnings of the steps before it that it
+/// does not repeat, each naming its step.
 pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &ImplicitDynamicOptions, limits: &Limits) -> Result<DynamicResult> {
     // A job cancelled before it starts stops here, before any setup work.
     fieldcraft_model::progress::check()?;
     let resolved: Resolved = model.resolve()?;
-    let step = model.select_step(step, |p| matches!(p, Procedure::ImplicitDynamic(_)), "implicit dynamic")?;
+    let chosen = model.select_step(step, |p| matches!(p, Procedure::ImplicitDynamic(_)), "implicit dynamic")?;
+    // The steps it continues from, the first first.
+    let mut chain: Vec<&Step> = vec![chosen];
+    let mut cursor = chosen;
+    while let Some(name) = cursor.procedure.continues_from() {
+        if chain.len() > model.steps().len() {
+            return Err(Error::Invalid(format!("step `{name}` continues in a cycle")));
+        }
+        cursor = model.step(name).ok_or_else(|| Error::Invalid(format!("step `{name}` is missing")))?;
+        if !matches!(cursor.procedure, Procedure::ImplicitDynamic(_)) {
+            return Err(Error::Invalid(format!("step `{name}` is not an implicit dynamic step")));
+        }
+        chain.push(cursor);
+    }
+    chain.reverse();
+    chain.pop();
+    // Of a step continued from, only its end state and warnings are kept: its frames and history
+    // go before the next step is solved, so one step's output is held at a time.
+    let mut from: Option<(String, DynamicEndState)> = None;
+    let mut before: Vec<(String, String)> = Vec::new();
+    let after = |from: &Option<(String, DynamicEndState)>, link: &Step| {
+        let start = from.as_ref().map(|(name, end)| (name.as_str(), end));
+        solve_step(model, &resolved, link, start, options, limits)
+    };
+    for link in chain {
+        let DynamicResult { step, end_state, warnings, .. } = after(&from, link)?;
+        before.extend(warnings.into_iter().map(|w| (step.clone(), w)));
+        from = Some((step, end_state));
+    }
+    let mut result = after(&from, chosen)?;
+    // What every step says of the model is in the last one's already.
+    let mut warnings: Vec<String> =
+        before.into_iter().filter(|(_, w)| !result.warnings.contains(w)).map(|(step, w)| format!("step `{step}`: {w}")).collect();
+    warnings.append(&mut result.warnings);
+    result.warnings = warnings;
+    Ok(result)
+}
+
+/// Solve one implicit dynamic step, from `start` (the name and end state of the step it
+/// continues from) or from its own initial conditions.
+fn solve_step(
+    model: &Model,
+    resolved: &Resolved,
+    step: &Step,
+    start: Option<(&str, &DynamicEndState)>,
+    options: &ImplicitDynamicOptions,
+    limits: &Limits,
+) -> Result<DynamicResult> {
+    fieldcraft_model::progress::check()?;
     let Procedure::ImplicitDynamic(settings) = &step.procedure else {
         return Err(Error::Internal("implicit dynamic step".into()));
     };
@@ -256,7 +335,7 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
         )));
     }
     refuse_inelastic(model)?;
-    let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
+    let mesh = Mesh::new(model, resolved, limits.max_dofs)?;
     let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).chain(mesh.warnings.iter().cloned()).collect();
     warnings.extend(fieldcraft_model::initial::left_out(model, step));
 
@@ -296,7 +375,7 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     }
 
     let graph = pattern(&mesh);
-    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
+    let setup = Setup { model, resolved, mesh: &mesh, step, sector: None };
     let red = reduction(&setup, true, &graph, budget(limits, &mesh, &graph, 3), &mut warnings)?;
     let prescribed = red.largest_prescribed();
     if prescribed != 0.0 {
@@ -327,10 +406,10 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
         )));
     }
     let f = if followed.is_empty() {
-        loads(model, &resolved, &mesh, step, &red.active)?
+        loads(model, resolved, &mesh, step, &red.active)?
     } else {
         let constant = Step { loads: step.loads.iter().filter(|l| model.load_amplitude(l).is_none()).cloned().collect(), ..step.clone() };
-        loads(model, &resolved, &mesh, &constant, &red.active)?
+        loads(model, resolved, &mesh, &constant, &red.active)?
     };
     let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
     let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
@@ -344,7 +423,7 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     for (name, names) in followed {
         let amplitude = model.amplitude(name).ok_or_else(|| Error::Invalid(format!("amplitude `{name}` does not exist")))?;
         group.loads = names;
-        let full = loads(model, &resolved, &mesh, &group, &red.active)?;
+        let full = loads(model, resolved, &mesh, &group, &red.active)?;
         let reduced = red.rhs(&full, &k);
         scaled.push(Scaled { amplitude, full, reduced });
     }
@@ -356,12 +435,40 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     let cd = cd.val.iter().any(|v| *v != 0.0).then_some(cd);
     let total_mass = translational_mass(&m, &mesh);
 
-    // The initial state: undeformed, with the step's initial velocities.
-    let mut u = vec![0.0; neq];
-    let mut v = initial_velocities(settings, &resolved, &mesh, &red, &mut warnings)?;
+    // The initial state: the end of the step it continues from, or the step's initial
+    // displacements and velocities (undeformed and at rest by default).
+    let (mut u, mut v) = match start {
+        Some((from, end)) => carried(from, end, &red, &mut warnings)?,
+        None => (
+            initial_values(
+                settings.initial_displacements.iter().map(|d| (d.set.as_str(), d.displacement)),
+                "displacements",
+                resolved,
+                &mesh,
+                &red,
+                &mut warnings,
+            )?,
+            initial_values(
+                settings.initial_velocities.iter().map(|v| (v.set.as_str(), v.velocity)),
+                "velocities",
+                resolved,
+                &mesh,
+                &red,
+                &mut warnings,
+            )?,
+        ),
+    };
+    // a₀ from M a₀ = F(0) − C v₀ − K u₀.
     let mut a = fq.clone();
     if !scaled.is_empty() {
         load_at(&fq, &scaled, false, 0.0, &mut a);
+    }
+    let displaced = u.iter().any(|x| *x != 0.0);
+    if displaced {
+        let ku = product(&kq, &u);
+        for (x, y) in a.iter_mut().zip(&ku) {
+            *x -= y;
+        }
     }
     if damped {
         let cv = product(&cq, &v);
@@ -370,11 +477,11 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
         }
     }
     // M is factored whatever the right-hand side, so a free equation without mass is refused even
-    // when F − C v₀ = 0 (a start from rest, or from a velocity alone), where A, positive definite
+    // when F − C v₀ − K u₀ = 0 (a start from rest, or from a velocity alone), where A, positive definite
     // through K, would hide it; only the substitution is skipped then (a₀ = 0).
     let mass = factor_raw(&mq, limits).map_err(|e| match e {
         FactorError::NotPositiveDefinite { column } => Error::Singular(format!(
-            "the mass is singular at {}: the initial acceleration M a₀ = F − C v₀ needs mass at every free degree of freedom (give it a density, a point mass or rotary inertia)",
+            "the mass is singular at {}: the initial acceleration M a₀ = F − C v₀ − K u₀ needs mass at every free degree of freedom (give it a density, a point mass or rotary inertia)",
             describe(column, &mesh, &red)
         )),
         e => factor_error(e, &mesh, &red),
@@ -406,21 +513,23 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     }
 
     let kinetic0 = 0.5 * dot(&v, &product(&mq, &v));
+    let internal0 = if displaced { 0.5 * dot(&u, &product(&kq, &u)) } else { 0.0 };
     let mut rec = Recorder {
         mesh: &mesh,
         red: &red,
         full: Full { k: &k, m: &m, cd: cd.as_ref(), f: &f, rayleigh },
         reduced: Reduced { k: &kq, m: &mq, f: &fq },
         scaled: &scaled,
-        u_last: if scaled.is_empty() { Vec::new() } else { vec![0.0; neq] },
+        u_last: if scaled.is_empty() { Vec::new() } else { u.clone() },
         scaled_work: 0.0,
+        constant_work0: dot(&fq, &u),
         scheme,
         increment: h,
         history_slots: &history_slots,
         stressed: &stressed,
         want_stress,
         want_strain,
-        kinetic0,
+        initial: kinetic0 + internal0,
         frames: Vec::new(),
         history: DynamicHistory { nodes: history_slots.iter().filter_map(|s| mesh.labels.get(*s)).copied().collect(), ..DynamicHistory::default() },
     };
@@ -525,6 +634,8 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
         total_mass,
         energy,
         initial_kinetic: kinetic0,
+        initial_internal: internal0,
+        end_state: DynamicEndState { displacement: red.expand(&u, false), velocity: red.expand(&v, false) },
         stats: Stats { dofs: mesh.dofs(), equations: neq, factor_entries: factor.entries(), lanczos_vectors: 0 },
         warnings,
     })
@@ -546,15 +657,22 @@ fn refuse_inelastic(model: &Model) -> Result<()> {
     Ok(())
 }
 
-/// The step's initial velocities on the free equations: each set's nodes take its velocity (the
-/// last set listed wins); a held or constrained degree of freedom keeps what holds it, with a
-/// warning.
-fn initial_velocities(settings: &ImplicitDynamic, resolved: &Resolved, mesh: &Mesh, red: &Reduction, warnings: &mut Vec<String>) -> Result<Vec<f64>> {
+/// The step's initial displacements or velocities (`what`) on the free equations: each set's
+/// nodes take its vector (the last set listed wins); a held or constrained degree of freedom keeps
+/// what holds it, with a warning.
+fn initial_values<'s>(
+    values: impl Iterator<Item = (&'s str, [f64; 3])>,
+    what: &str,
+    resolved: &Resolved,
+    mesh: &Mesh,
+    red: &Reduction,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<f64>> {
     let mut full = vec![0.0; mesh.dofs()];
-    for iv in &settings.initial_velocities {
-        let set = resolved.sets.get(&iv.set).ok_or_else(|| Error::Invalid(format!("set `{}` does not exist", iv.set)))?;
+    for (name, vector) in values {
+        let set = resolved.sets.get(name).ok_or_else(|| Error::Invalid(format!("set `{name}` does not exist")))?;
         for slot in set.nodes.iter().filter_map(|l| mesh.node(*l)) {
-            for (kind, value) in [DofKind::Ux, DofKind::Uy, DofKind::Uz].into_iter().zip(iv.velocity) {
+            for (kind, value) in [DofKind::Ux, DofKind::Uy, DofKind::Uz].into_iter().zip(vector) {
                 if let Some(x) = mesh.layout.dof(slot, kind).and_then(|d| full.get_mut(d)) {
                     *x = value;
                 }
@@ -570,10 +688,48 @@ fn initial_velocities(settings: &ImplicitDynamic, resolved: &Resolved, mesh: &Me
     let left_out = full.iter().zip(&free).filter(|(v, f)| **v != 0.0 && !**f).count();
     if left_out > 0 {
         warnings.push(format!(
-            "the initial velocities of {left_out} held or constrained degrees of freedom are left out: they start as what holds or constrains them"
+            "the initial {what} of {left_out} held or constrained degrees of freedom are left out: they start as what holds or constrains them"
         ));
     }
     Ok(red.eq_dof.iter().map(|d| full.get(*d).copied().unwrap_or(0.0)).collect())
+}
+
+/// The displacements and velocities on this step's free equations from the end state of step
+/// `from`, which it continues from. Where this step holds or constrains what moved freely there
+/// (its own boundary conditions, couplings and ties), the state it can represent differs from the
+/// end state; a warning says so.
+///
+/// Both steps' constraints, reduced apart, may give a degree of freedom as different combinations
+/// of free ones. A reduction takes a coefficient below [`NEGLIGIBLE`] of its row's largest for
+/// zero, so of a row of n terms each may be off by that much, and the degree of freedom by
+/// n · `NEGLIGIBLE` · the largest coefficient · the largest value: a smaller difference is no
+/// change of the motion.
+fn carried(from: &str, end: &DynamicEndState, red: &Reduction, warnings: &mut Vec<String>) -> Result<(Vec<f64>, Vec<f64>)> {
+    let pick = |x: &[f64]| -> Vec<f64> { red.eq_dof.iter().map(|d| x.get(*d).copied().unwrap_or(0.0)).collect() };
+    let (u, v) = (pick(&end.displacement), pick(&end.velocity));
+    let mut differ = 0usize;
+    for (q, whole) in [(&u, &end.displacement), (&v, &end.velocity)] {
+        let back = red.expand(q, false);
+        if back.len() != whole.len() {
+            return Err(Error::Internal(format!(
+                "the end state of step `{from}` has {} degrees of freedom; this step has {}",
+                whole.len(),
+                back.len()
+            )));
+        }
+        let scale = whole.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        let round_off = |d: usize| {
+            let (terms, largest) = red.free_row(d).fold((0usize, 1.0_f64), |(n, m), (_, c)| (n + 1, m.max(c.abs())));
+            terms.max(1) as f64 * NEGLIGIBLE * largest * scale
+        };
+        differ += back.iter().zip(whole).enumerate().filter(|(d, (b, w))| (*b - *w).abs() > round_off(*d)).count();
+    }
+    if differ > 0 {
+        warnings.push(format!(
+            "this step holds or constrains {differ} displacements and velocities that move at the end of step `{from}`: they start as what holds or constrains them"
+        ));
+    }
+    Ok((u, v))
 }
 
 /// What a free equation is, in the user's terms.
@@ -720,6 +876,8 @@ struct Recorder<'a> {
     u_last: Vec<f64>,
     /// The work of the loads that follow an amplitude so far (see the module documentation).
     scaled_work: f64,
+    /// F_cᵀu₀: the constant loads' work counts from the starting displacements.
+    constant_work0: f64,
     /// The method's parameters: α_f weights the reactions' elastic and damping forces, α_m their
     /// inertia.
     scheme: Integrator,
@@ -729,7 +887,8 @@ struct Recorder<'a> {
     stressed: &'a [(u32, Stressed)],
     want_stress: bool,
     want_strain: bool,
-    kinetic0: f64,
+    /// The kinetic and internal energy at the start.
+    initial: f64,
     frames: Vec<DynamicFrame>,
     history: DynamicHistory,
 }
@@ -786,8 +945,8 @@ impl Recorder<'_> {
         let r = &self.reduced;
         let kinetic = 0.5 * dot(v, &product(r.m, v));
         let internal = 0.5 * dot(u, &product(r.k, u));
-        let external = dot(r.f, u) + self.scaled_work;
-        let balance = kinetic + internal + dissipated - external - self.kinetic0;
+        let external = dot(r.f, u) - self.constant_work0 + self.scaled_work;
+        let balance = kinetic + internal + dissipated - external - self.initial;
         let (uf, vf, af) = (self.red.expand(u, false), self.red.expand(v, false), self.red.expand(a, false));
         // The displacement and velocity the elastic and damping forces are taken at, and the
         // acceleration of the inertia: those of tₙ₊₁, or (1 − α_f)(·)ₙ₊₁ + α_f (·)ₙ and

@@ -1278,3 +1278,223 @@ fn nafems_test_5t_simply_supported_deep_beam_step_response() {
     assert!((peak_u - (-1.043e-3)).abs() / 1.043e-3 < 1.5e-2, "peak u_z = {peak_u} m vs NAFEMS -1.043e-3 m");
     assert!(r.energy.balance.abs() <= 1e-10 * r.energy.external, "energy balance {:?}", r.energy);
 }
+
+/// The oscillator (k = 400, m = 4) with step `Step` of `first` and step `Ring` of `second`, held
+/// in Y and Z in both, with force `f` along X in `Step`, and in `Ring` too when `f_in_ring`.
+fn two_steps(first: ImplicitDynamic, second: ImplicitDynamic, f: f64, f_in_ring: bool) -> Model {
+    let mut model = oscillator(400.0, 4.0, first);
+    model.add_step(Step::new("Ring", Procedure::ImplicitDynamic(second)), None).unwrap();
+    model.set_boundary_condition_active("Ring", "yz", true).unwrap();
+    model.add_load("F", Load::Force { target: Target::Set("n".into()), vector: [f, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    model.set_load_active("Step", "F", true).unwrap();
+    if f_in_ring {
+        model.set_load_active("Ring", "F", true).unwrap();
+    }
+    model
+}
+
+fn solve_step(model: &Model, step: &str) -> DynamicResult {
+    solve_implicit_dynamic(model, Some(step), &ImplicitDynamicOptions::default(), &Limits::default()).unwrap()
+}
+
+/// Step → Ring → Rest: `Ring` holds what moves at the end of `Step`, and `Rest`, which holds it
+/// too, starts from rest with nothing of its own to say of it. Its result still tells of the
+/// motion `Ring` stopped, naming that step.
+#[test]
+fn a_continued_step_keeps_the_warnings_of_the_steps_before_it() {
+    let after = |from: &str| ImplicitDynamic { continues_from: Some(from.into()), ..ImplicitDynamic::new(0.05, 0.01) };
+    let mut model = two_steps(ImplicitDynamic::new(0.05, 0.01), after("Step"), 8.0, false);
+    model.add_step(Step::new("Rest", Procedure::ImplicitDynamic(after("Ring"))), None).unwrap();
+    let hold = BoundaryCondition::Displacement { target: Target::Set("n".into()), values: [Some(0.0), None, None, None, None, None] };
+    model.add_boundary_condition("x", hold).unwrap();
+    // A second node on a spring of its own keeps a free unknown in every step.
+    model.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+    model.add_set("free", Set { nodes: vec![2], ..Set::default() }).unwrap();
+    let free = Target::Set("free".into());
+    model.add_spring("k2", Spring::Spring { first: free.clone(), second: None, direction: Direction::Dof(1), stiffness: 400.0 }).unwrap();
+    model.add_mass("m2", PointMass { target: free.clone(), mass: Some(Mass::Isotropic(4.0)), inertia: None }).unwrap();
+    model
+        .add_boundary_condition("yz2", BoundaryCondition::Displacement { target: free, values: [None, Some(0.0), Some(0.0), None, None, None] })
+        .unwrap();
+    for (step, bc) in [("Step", "yz2"), ("Ring", "yz2"), ("Ring", "x"), ("Rest", "yz"), ("Rest", "yz2"), ("Rest", "x")] {
+        model.set_boundary_condition_active(step, bc, true).unwrap();
+    }
+    let told = |r: &DynamicResult| r.warnings.iter().filter(|w| w.contains("at the end of step `Step`")).cloned().collect::<Vec<_>>();
+    let ring = told(&solve_step(&model, "Ring"));
+    assert_eq!(ring.len(), 1, "{ring:?}");
+    let rest = solve_step(&model, "Rest");
+    assert_eq!(told(&rest), vec![format!("step `Ring`: {}", ring[0])], "{:?}", rest.warnings);
+}
+
+/// Starts so far out that squares overflow. From u₀ = 1e200 the motion is finite and its strain
+/// energy ½ k u₀² is not: refused. From u₀ = 1e150 the energies are finite, and a force of 1e200
+/// scaled to 1 by its amplitude does finite work on it, though 1e200 · u₀ is not a number.
+#[test]
+fn energies_too_large_to_account_for_are_refused_and_the_rest_kept() {
+    let released = |u0: f64| ImplicitDynamic {
+        initial_displacements: vec![InitialDisplacement { set: "n".into(), displacement: [u0, 0.0, 0.0] }],
+        ..ImplicitDynamic::new(1.0, 1.0)
+    };
+    let refused =
+        solve_implicit_dynamic(&oscillator(1.0, 1.0, released(1e200)), None, &ImplicitDynamicOptions::default(), &Limits::default()).unwrap_err();
+    assert!(refused.to_string().contains("energies"), "{refused}");
+    let small = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 1e-200 }].into() };
+    let e = solve(&with_amplitude_force(oscillator(1.0, 1.0, released(1e150)), 1e200, small)).energy;
+    // cos θ = (1 − ¼)/(1 + ¼) = 0.6, so u₁ − u₀ = −0.4 u₀, the work of the unit force.
+    assert!((e.external / -0.4e150 - 1.0).abs() < 1e-9, "{e:?}");
+    assert!(e.balance.abs() < 1e-9 * e.internal, "{e:?}");
+}
+
+/// Two steps are one long step: the damped oscillator (k = 400, m = 4, ζ = 0.05 from Rayleigh's
+/// mass term, and a dashpot as much again) under a force F = 8 from t = 0⁺ and started at
+/// v₀ = 1.5, over 2 s in increments of 1 ms, against the same in two steps of 1 s, the second
+/// continuing from the first. The second starts from the first's final displacement and velocity
+/// exactly, and takes its acceleration from M a₀ = F − C v₀ − K u₀. Under Newmark's method each
+/// increment's equation is that equilibrium at tₙ₊₁ (Newmark 1959; Hughes 2000, §9.3), so the
+/// acceleration the first step ends with is the same to round-off and the second step follows the
+/// long one's second half to round-off (1e-10 of the response, far below any truncation error).
+/// Its energy account, which starts from the kinetic and strain energy it inherits and counts the
+/// force's work from the displacement it starts at, closes to round-off (the trapezoidal rule's
+/// energy identity). Under generalised-α (ρ∞ = 0.8) the restart from equilibrium differs from
+/// carrying on only by the scheme's truncation error, which is far below 1e-5 of the response at
+/// ωh = 0.01.
+#[test]
+fn a_continued_step_is_the_rest_of_one_long_step() {
+    let (k, m, f, v0, zeta) = (400.0_f64, 4.0_f64, 8.0_f64, 1.5_f64, 0.05_f64);
+    let omega = (k / m).sqrt();
+    let h = 1e-3;
+    let size = f / k + v0 / omega;
+    for (rho, tolerance) in [(None, 1e-10), (Some(0.8), 1e-5)] {
+        let common = ImplicitDynamic {
+            history_interval: Some(h),
+            history_nodes: Some("n".into()),
+            damping: Damping::rayleigh(2.0 * zeta * omega, 0.0),
+            rho_infinity: rho,
+            ..ImplicitDynamic::new(1.0, h)
+        };
+        let started = ImplicitDynamic { initial_velocities: vec![InitialVelocity { set: "n".into(), velocity: [v0, 0.0, 0.0] }], ..common.clone() };
+        let damped = |mut model: Model| {
+            let n = Target::Set("n".into());
+            model
+                .add_spring("c", Spring::Dashpot { first: n, second: None, direction: Direction::Dof(1), coefficient: 2.0 * zeta * (k * m).sqrt() })
+                .unwrap();
+            model
+        };
+        let long = damped({
+            let mut model = oscillator(k, m, ImplicitDynamic { end_time: 2.0, ..started.clone() });
+            model.add_load("F", Load::Force { target: Target::Set("n".into()), vector: [f, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+            model.set_load_active("Step", "F", true).unwrap();
+            model
+        });
+        let split = damped(two_steps(started.clone(), ImplicitDynamic { continues_from: Some("Step".into()), ..common.clone() }, f, true));
+        let whole = solve(&long);
+        let (first, second) = (solve_step(&split, "Step"), solve_step(&split, "Ring"));
+        assert_eq!((whole.increments, first.increments, second.increments), (2000, 1000, 1000));
+        // The start is the first step's end, bit for bit.
+        assert_eq!(second.history.displacement[0], *first.history.displacement.last().unwrap());
+        assert_eq!(second.history.velocity[0], *first.history.velocity.last().unwrap());
+        let (u_whole, u_second) = (history_x(&whole), history_x(&second));
+        let mut worst = 0.0_f64;
+        for (j, x) in u_second.iter().enumerate() {
+            worst = worst.max((x - u_whole[1000 + j]).abs());
+            let (vs, vw) = (second.history.velocity[j][0][0], whole.history.velocity[1000 + j][0][0]);
+            worst = worst.max((vs - vw).abs() / omega);
+        }
+        eprintln!("ρ∞ {rho:?}: two steps against one, largest difference {:.3e} of the response", worst / size);
+        assert!(worst < tolerance * size, "{rho:?}: {worst}");
+        assert!(second.initial_internal > 0.0 && second.initial_kinetic >= 0.0, "{second:?}");
+        if rho.is_none() {
+            let e = second.energy;
+            let scale = second.initial_kinetic + second.initial_internal + e.damping + e.external.abs();
+            assert!(e.balance.abs() < 1e-9 * scale, "{e:?}");
+            assert!(second.history.energies[0].balance.abs() < 1e-12 * scale, "{:?}", second.history.energies[0]);
+        }
+    }
+}
+
+/// A force that stops between two steps: the undamped oscillator (ω = 10) under F = 8 from rest
+/// for 1 s, then free for 1 s in a step that continues from the first without the force. By
+/// superposition the closed form is u = (F/k)(1 − cos ωt) up to t₁ = 1 and
+/// u = (F/k)(cos ω(t − t₁) − cos ωt) after (Chopra, *Dynamics of Structures*, §4.7: a rectangular
+/// pulse). The continued step starts with the acceleration of its own equilibrium, −ω² u, the
+/// jump the force's removal makes, and follows the closed form within Newmark's period error
+/// (about ωt (ωh)²/12 of the amplitude 2F/k: 1.3e-5 F/k at h = 2e-4); its energy, which no force
+/// works on, stays what it inherited to round-off.
+#[test]
+fn a_force_removed_by_the_next_step_leaves_the_free_vibration_of_a_pulse() {
+    let (k, f) = (400.0_f64, 8.0_f64);
+    let omega = 10.0_f64;
+    let h = 2e-4;
+    let first = ImplicitDynamic { history_interval: Some(h), history_nodes: Some("n".into()), ..ImplicitDynamic::new(1.0, h) };
+    let second = ImplicitDynamic { continues_from: Some("Step".into()), ..first.clone() };
+    let model = two_steps(first, second, f, false);
+    let r = solve_step(&model, "Ring");
+    let u = history_x(&r);
+    let worst =
+        r.history.time.iter().zip(&u).map(|(t, x)| (x - f / k * ((omega * t).cos() - (omega * (t + 1.0)).cos())).abs()).fold(0.0, f64::max) / (f / k);
+    eprintln!("pulse, free vibration after it: largest error {worst:.3e} of F/k");
+    assert!(worst < 1e-4, "{worst}");
+    let start = r.initial_kinetic + r.initial_internal;
+    assert!(start > 0.0);
+    for e in &r.history.energies {
+        assert_eq!(e.external, 0.0);
+        assert!(((e.kinetic + e.internal) / start - 1.0).abs() < 1e-11, "{e:?}");
+        assert!(e.balance.abs() < 1e-11 * start, "{e:?}");
+    }
+}
+
+/// An oscillator released from an initial displacement u₀ follows u₀ cos ωt, damped:
+/// u₀ e^{−ζωt}(cos ω_d t + ζ/√(1 − ζ²) sin ω_d t), ω_d = ω√(1 − ζ²) (Chopra, *Dynamics of
+/// Structures*, §2.2). Undamped by the average acceleration method the discrete motion is
+/// exactly uₙ = u₀ cos(nθ) with θ = 2 atan(ωh/2): the trapezoidal rule maps (ωu, v) by a rotation
+/// of θ (Hughes 2000, §9.3.2), and from rest it starts at the crest; to 1e-9 of u₀ over five
+/// periods at twenty increments a period. The account starts with ½ k u₀² of strain energy and no
+/// kinetic energy and stays balanced to round-off. Damped (ζ = 0.05 by Rayleigh's mass term) at
+/// h = 1e-4 over 1 s, the closed form is followed within the period error (about
+/// ωt (ωh)²/12 = 8e-7 of u₀): to 1e-5 of u₀ by Newmark's method and 1e-4 by generalised-α
+/// (ρ∞ = 0.8).
+#[test]
+fn an_oscillator_released_from_an_initial_displacement_follows_the_closed_form() {
+    let (k, m, u0) = (400.0_f64, 4.0_f64, 0.02_f64);
+    let omega = (k / m).sqrt();
+    let period = 2.0 * PI / omega;
+    let h = period / 20.0;
+    let released = vec![InitialDisplacement { set: "n".into(), displacement: [u0, 0.0, 0.0] }];
+    let step = ImplicitDynamic {
+        history_interval: Some(h),
+        history_nodes: Some("n".into()),
+        initial_displacements: released.clone(),
+        ..ImplicitDynamic::new(5.0 * period, h)
+    };
+    let r = solve(&oscillator(k, m, step));
+    let theta = 2.0 * (omega * r.increment / 2.0).atan();
+    for (n, x) in history_x(&r).iter().enumerate() {
+        assert!((x - u0 * (n as f64 * theta).cos()).abs() < 1e-9 * u0, "increment {n}: {x}");
+    }
+    let e0 = r.history.energies[0];
+    assert_eq!((e0.kinetic, e0.balance), (0.0, 0.0));
+    assert!((e0.internal / (0.5 * k * u0 * u0) - 1.0).abs() < 1e-14, "{e0:?}");
+    assert_eq!(r.initial_internal, e0.internal);
+    for e in &r.history.energies {
+        assert!(e.balance.abs() < 1e-12 * e0.internal, "{e:?}");
+    }
+
+    let zeta = 0.05_f64;
+    let wd = omega * (1.0 - zeta * zeta).sqrt();
+    let exact = |t: f64| u0 * (-zeta * omega * t).exp() * ((wd * t).cos() + zeta / (1.0 - zeta * zeta).sqrt() * (wd * t).sin());
+    for (rho, tolerance) in [(None, 1e-5), (Some(0.8), 1e-4)] {
+        let h = 1e-4;
+        let step = ImplicitDynamic {
+            history_interval: Some(h),
+            history_nodes: Some("n".into()),
+            initial_displacements: released.clone(),
+            damping: Damping::rayleigh(2.0 * zeta * omega, 0.0),
+            rho_infinity: rho,
+            ..ImplicitDynamic::new(1.0, h)
+        };
+        let r = solve(&oscillator(k, m, step));
+        let worst = r.history.time.iter().zip(history_x(&r)).map(|(t, x)| (x - exact(*t)).abs()).fold(0.0, f64::max) / u0;
+        eprintln!("released, damped, ρ∞ {rho:?}: largest error {worst:.3e} of u₀");
+        assert!(worst < tolerance, "{rho:?}: {worst}");
+    }
+}
