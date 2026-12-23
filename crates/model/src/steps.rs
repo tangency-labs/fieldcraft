@@ -1413,7 +1413,8 @@ fn no_hht(alpha: &f64) -> bool {
 }
 
 /// The settings of an implicit dynamic step: M ü + C u̇ + K u = F integrated from the undeformed
-/// model (at rest, apart from `initial_velocities`) to `end_time` in constant increments by the
+/// model (at rest, apart from `initial_displacements` and `initial_velocities`), or from the end
+/// of the implicit dynamic step it `continues_from`, to `end_time` in constant increments by the
 /// HHT-α method (Hilber, Hughes & Taylor 1977) with `hht_alpha` α ∈ [−1/3, 0], β = (1 − α)²/4 and
 /// γ = ½ − α; α = 0 is Newmark's average acceleration (β = ¼, γ = ½), which neither damps nor
 /// amplifies any mode. With `rho_infinity` ρ∞ the step is integrated by the generalised-α method
@@ -1465,6 +1466,16 @@ pub struct ImplicitDynamic {
     /// the last one listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub initial_velocities: Vec<InitialVelocity>,
+    /// Displacements of the nodes of sets at the start of the step (a node in several sets takes
+    /// the last one listed); the model is released from them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial_displacements: Vec<InitialDisplacement>,
+    /// An earlier implicit dynamic step to continue from: this step starts from its final
+    /// displacements and velocities instead of the undeformed model at rest. Its time starts again
+    /// at 0 (amplitudes are read in this step's time). Not with initial velocities or
+    /// displacements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues_from: Option<String>,
 }
 
 impl ImplicitDynamic {
@@ -1481,6 +1492,8 @@ impl ImplicitDynamic {
             history_interval: None,
             history_nodes: None,
             initial_velocities: Vec::new(),
+            initial_displacements: Vec::new(),
+            continues_from: None,
         }
     }
 
@@ -1544,7 +1557,11 @@ impl ImplicitDynamic {
 
     /// The sets the step refers to.
     pub fn sets(&self) -> impl Iterator<Item = &str> {
-        self.history_nodes.iter().map(String::as_str).chain(self.initial_velocities.iter().map(|v| v.set.as_str()))
+        self.history_nodes
+            .iter()
+            .map(String::as_str)
+            .chain(self.initial_velocities.iter().map(|v| v.set.as_str()))
+            .chain(self.initial_displacements.iter().map(|d| d.set.as_str()))
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -1588,6 +1605,21 @@ impl ImplicitDynamic {
                 finite("initial velocity", c)?;
             }
         }
+        if self.initial_displacements.len() > MAX_STEP_ITEMS {
+            return Err(Error::Limit(format!("a step lists at most {MAX_STEP_ITEMS} initial displacements")));
+        }
+        for d in &self.initial_displacements {
+            for c in d.displacement {
+                finite("initial displacement", c)?;
+            }
+        }
+        if let Some(from) = &self.continues_from
+            && !(self.initial_velocities.is_empty() && self.initial_displacements.is_empty())
+        {
+            return Err(Error::Invalid(format!(
+                "a step that continues from `{from}` starts from that step's final displacements and velocities; it takes no initial velocities or displacements"
+            )));
+        }
         Ok(())
     }
 }
@@ -1614,6 +1646,14 @@ pub struct Integrator {
 pub struct InitialVelocity {
     pub set: String,
     pub velocity: [f64; 3],
+}
+
+/// A displacement given to the nodes of a set at the start of an implicit dynamic step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitialDisplacement {
+    pub set: String,
+    pub displacement: [f64; 3],
 }
 
 /// A fixed rigid plane through `point`. Its `normal` points to the side the nodes of `set` stay
@@ -1783,6 +1823,16 @@ impl Procedure {
     /// Whether the procedure solves for temperatures.
     pub fn is_thermal(&self) -> bool {
         matches!(self, Procedure::HeatTransfer { .. } | Procedure::CoupledTemperatureDisplacement {})
+    }
+
+    /// The earlier step this one continues from: a nonlinear static or an implicit dynamic
+    /// step's `continues_from`.
+    pub fn continues_from(&self) -> Option<&str> {
+        match self {
+            Procedure::NonlinearStatic(n) => n.continues_from.as_deref(),
+            Procedure::ImplicitDynamic(d) => d.continues_from.as_deref(),
+            _ => None,
+        }
     }
 
     /// Whether the procedure is transient dynamics (it needs mass; a free body is legitimate).
@@ -2123,8 +2173,7 @@ impl Model {
         let own = self.step_own(step);
         let mut continues_from = Vec::new();
         let mut cursor = step;
-        while let Procedure::NonlinearStatic(n) = &cursor.procedure
-            && let Some(pred) = &n.continues_from
+        while let Some(pred) = cursor.procedure.continues_from()
             && continues_from.len() < self.steps.len()
         {
             cursor = self.step(pred)?;
@@ -2325,6 +2374,25 @@ impl Model {
                 }
             }
         }
+        if let Procedure::ImplicitDynamic(d) = &step.procedure
+            && let Some(pred_name) = &d.continues_from
+        {
+            if pred_name == &step.name {
+                return Err(context("step", &step.name, Error::Invalid("cannot continue from itself".into())));
+            }
+            let pred_idx = self.step_index(pred_name).map_err(|e| context("step", &step.name, e))?;
+            if pred_idx >= at {
+                return Err(context("step", &step.name, Error::Invalid(format!("continues from `{pred_name}`, which does not come before it"))));
+            }
+            let pred = self.steps.get(pred_idx).ok_or_else(|| Error::NotFound(format!("step `{pred_name}`")))?;
+            if !matches!(pred.procedure, Procedure::ImplicitDynamic(_)) {
+                return Err(context(
+                    "step",
+                    &step.name,
+                    Error::Invalid(format!("continues from `{pred_name}`, which is a {} step, not an implicit_dynamic one", pred.procedure.name())),
+                ));
+            }
+        }
         if let Procedure::Harmonic(h) = &step.procedure
             && let Some(p) = h.phases.iter().find(|p| !step.loads.contains(&p.load))
         {
@@ -2356,6 +2424,16 @@ impl Model {
         let at = self.step_index(&step.name)?;
         self.check_step(&step, at)?;
         for later in self.steps.iter().skip(at + 1) {
+            if let Procedure::ImplicitDynamic(ld) = &later.procedure
+                && ld.continues_from.as_deref() == Some(step.name.as_str())
+                && !matches!(step.procedure, Procedure::ImplicitDynamic(_))
+            {
+                return Err(context(
+                    "step",
+                    &later.name,
+                    Error::Invalid(format!("continues from `{}`, so `{}` must remain an implicit_dynamic step", step.name, step.name)),
+                ));
+            }
             if let Procedure::NonlinearStatic(ln) = &later.procedure
                 && ln.continues_from.as_deref() == Some(step.name.as_str())
             {
@@ -2408,13 +2486,9 @@ impl Model {
             .steps
             .iter()
             .filter_map(|s| {
-                if let Procedure::NonlinearStatic(n) = &s.procedure
-                    && (n.continues_from.as_deref() == Some(name) || n.imperfection.as_ref().is_some_and(|imp| imp.step == name))
-                {
-                    Some(format!("step `{}`", s.name))
-                } else {
-                    None
-                }
+                let imperfection =
+                    matches!(&s.procedure, Procedure::NonlinearStatic(n) if n.imperfection.as_ref().is_some_and(|imp| imp.step == name));
+                (s.procedure.continues_from() == Some(name) || imperfection).then(|| format!("step `{}`", s.name))
             })
             .collect();
         crate::not_in_use("step", name, referrers)?;
@@ -3047,6 +3121,53 @@ mod tests {
             o.extend(e.clone());
         }
         v
+    }
+
+    #[test]
+    fn continued_implicit_dynamic_steps_validate_order_kind_rename_and_inputs() {
+        let mut m = Model::default();
+        m.add_set("s", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        m.add_step(Step::new("Lin", Procedure::Static {}), None).unwrap();
+        m.add_step(Step::new("Shake", Procedure::ImplicitDynamic(ImplicitDynamic::new(1.0, 0.01))), None).unwrap();
+        let cont = |from: &str| ImplicitDynamic { continues_from: Some(from.into()), ..ImplicitDynamic::new(1.0, 0.01) };
+        // Self, missing, another kind of step, a later step.
+        for (name, from, before) in [("Me", "Me", None), ("Missing", "Nope", None), ("FromLin", "Lin", None), ("Early", "Shake", Some("Shake"))] {
+            assert!(m.add_step(Step::new(name, Procedure::ImplicitDynamic(cont(from))), before).is_err(), "{name}");
+        }
+        // Not with initial velocities or displacements: the step starts from its predecessor's end.
+        let with_v = ImplicitDynamic { initial_velocities: vec![InitialVelocity { set: "s".into(), velocity: [1.0, 0.0, 0.0] }], ..cont("Shake") };
+        assert!(Procedure::ImplicitDynamic(with_v).validate().is_err());
+        let with_u =
+            ImplicitDynamic { initial_displacements: vec![InitialDisplacement { set: "s".into(), displacement: [0.0, 0.0, 0.1] }], ..cont("Shake") };
+        assert!(Procedure::ImplicitDynamic(with_u).validate().is_err());
+        let bad_u = ImplicitDynamic {
+            initial_displacements: vec![InitialDisplacement { set: "s".into(), displacement: [f64::INFINITY, 0.0, 0.0] }],
+            ..ImplicitDynamic::new(1.0, 0.01)
+        };
+        assert!(Procedure::ImplicitDynamic(bad_u).validate().is_err());
+        // Initial displacements are read and written, and name their sets.
+        let p: Procedure = serde_json::from_value(serde_json::json!({
+            "type": "implicit_dynamic", "end_time": 1, "increment": 0.01, "initial_displacements": [{"set": "s", "displacement": [0.001, 0, 0]}]
+        }))
+        .unwrap();
+        assert_eq!(serde_json::from_value::<Procedure>(serde_json::to_value(&p).unwrap()).unwrap(), p);
+        assert_eq!(p.sets().collect::<Vec<_>>(), ["s"]);
+
+        m.add_step(Step::new("Ring", Procedure::ImplicitDynamic(cont("Shake"))), None).unwrap();
+        assert_eq!(m.step("Ring").and_then(|s| s.procedure.continues_from()), Some("Shake"));
+        // Shake cannot be removed, nor become another kind of step, while Ring continues from it.
+        assert!(matches!(m.remove_step("Shake"), Err(Error::InUse(_))));
+        assert!(m.replace_step(Step::new("Shake", Procedure::Static {})).is_err());
+        m.replace_step(Step::new("Shake", Procedure::ImplicitDynamic(ImplicitDynamic::new(2.0, 0.01)))).unwrap();
+        // Ring's result follows what Shake reads too.
+        let before = serde_json::to_string(&m.step_inputs("Ring").unwrap()).unwrap();
+        m.replace_step(Step::new("Shake", Procedure::ImplicitDynamic(ImplicitDynamic::new(3.0, 0.01)))).unwrap();
+        assert_ne!(serde_json::to_string(&m.step_inputs("Ring").unwrap()).unwrap(), before);
+        // A rename follows into continues_from.
+        m.rename(crate::rename::Kind::Step, "Shake", "Quake").unwrap();
+        assert_eq!(m.step("Ring").and_then(|s| s.procedure.continues_from()), Some("Quake"));
+        m.remove_step("Ring").unwrap();
+        m.remove_step("Quake").unwrap();
     }
 
     #[test]

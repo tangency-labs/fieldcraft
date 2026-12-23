@@ -1037,9 +1037,12 @@ impl Model {
                         d.warning(&subject, "nothing loads or moves the model in this step");
                     }
                 }
-                // The loads act from the start; the boundary conditions hold at zero.
+                // The loads act from the start; the boundary conditions hold at zero; a continued
+                // step moves as the step before it left the model.
                 Procedure::ImplicitDynamic(i) => {
-                    let moves = i.initial_velocities.iter().any(|v| v.velocity.iter().any(|c| *c != 0.0));
+                    let moves = i.continues_from.is_some()
+                        || i.initial_velocities.iter().any(|v| v.velocity.iter().any(|c| *c != 0.0))
+                        || i.initial_displacements.iter().any(|d| d.displacement.iter().any(|c| *c != 0.0));
                     if s.loads.is_empty() && !moves {
                         d.warning(&subject, "nothing loads or moves the model in this step");
                     }
