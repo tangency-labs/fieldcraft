@@ -58,8 +58,14 @@ pub(super) fn centre_weights(n: usize) -> Option<(f64, f64)> {
 /// tilted against its face's normal scores a little lower), the floor proposed on
 /// #1353 (question 2) for a quadrilateral worth keeping.
 const POOR_QUAD: f64 = 0.5;
-/// Compass-search steps per node (the planar mesher's).
+/// Compass-search steps per node ([`Work::compass_search`]; the planar mesher's).
 const SEARCH_STEPS: usize = 48;
+/// The compass search's first step over the distance to the farthest node round the one moved (the
+/// planar mesher's): a trial stays well inside the elements round it.
+const SEARCH_START: f64 = 0.25;
+/// The step, over the first one, below which the compass search stops (the planar mesher's): a
+/// move that small changes no score that matters.
+const SEARCH_STOP: f64 = 1e-4;
 
 /// The state of the quadrilaterals around a node ([`Work::patch`]): whether they are all valid,
 /// and their worst score (a scaled Jacobian when they are, a corner area when not).
@@ -709,6 +715,20 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// The eight directions of a compass search on face `f` at `p`, in its tangent plane there:
+    /// along two unit tangents (the axis furthest from the normal, across it, and the third),
+    /// back, and between. `None` without a normal.
+    pub(super) fn compass(&self, f: u32, p: P) -> Option<[P; 8]> {
+        let n = self.face_normal_at(f, p)?;
+        let k = (0..3).fold(0, |k, i| if n[i].abs() < n[k].abs() { i } else { k });
+        let mut axis = [0.0; 3];
+        axis[k] = 1.0;
+        let s = unit(cross(n, axis))?;
+        let t = cross(n, s);
+        const D: f64 = std::f64::consts::FRAC_1_SQRT_2;
+        Some([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [D, D], [-D, D], [-D, -D], [D, -D]].map(|[a, b]| add(scale(s, a), scale(t, b))))
+    }
+
     /// Where node `v` makes the worst corner around it best, by the compass search of the planar
     /// mesher ([`crate::quad`]'s smoothing) on the surface: eight directions in the face's tangent
     /// plane at the node, or the two along its curve, each trial put back on the geometry; the
@@ -739,29 +759,40 @@ impl Work<'_> {
             Place::Corner => Vec::new(),
             Place::Curve(_) => along.iter().filter_map(|&u| unit(sub(self.pt(u), old))).collect(),
             Place::Face(f) => {
-                let Some(n) = self.face_normal_at(f, old) else { return Ok(None) };
-                // Two unit tangents: the axis furthest from the normal, across it, and the third.
-                let k = (0..3).fold(0, |k, i| if n[i].abs() < n[k].abs() { i } else { k });
-                let mut axis = [0.0; 3];
-                axis[k] = 1.0;
-                let Some(s) = unit(cross(n, axis)) else { return Ok(None) };
-                let t = cross(n, s);
-                const D: f64 = std::f64::consts::FRAC_1_SQRT_2;
-                [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [D, D], [-D, D], [-D, -D], [D, -D]]
-                    .map(|[a, b]| add(scale(s, a), scale(t, b)))
-                    .to_vec()
+                let Some(d) = self.compass(f, old) else { return Ok(None) };
+                d.to_vec()
             }
         };
         let reach = nbr.iter().map(|&u| norm(sub(self.pt(u), old))).fold(0.0, f64::max);
+        self.compass_search(v, place, &directions, reach, start, |w| w.patch(quads, quad_face, incident), better)
+    }
+
+    /// Where node `v` at `place` measures best, by compass search: a trial along each of
+    /// `directions` in turn, put back on the geometry, the first `better` one taken; the step
+    /// starts at [`SEARCH_START`] of `reach` (the distance to the farthest node round `v`), halves
+    /// where none is better, and ends below [`SEARCH_STOP`] of its start or after [`SEARCH_STEPS`].
+    /// `start` is the measure where the node is; a trial `measure` gives `None` for is passed
+    /// over. `None` when no trial is better. The node is left where it was.
+    pub(super) fn compass_search<M: Copy>(
+        &mut self,
+        v: u32,
+        place: Place,
+        directions: &[P],
+        reach: f64,
+        start: M,
+        measure: impl Fn(&Self) -> Result<Option<M>>,
+        better: impl Fn(M, M) -> bool,
+    ) -> Result<Option<P>> {
+        let old = self.pt(v);
         let (mut at, mut best) = (old, start);
-        let mut step = 0.25 * reach;
-        let least = 1e-4 * step;
+        let mut step = SEARCH_START * reach;
+        let least = SEARCH_STOP * step;
         for _ in 0..SEARCH_STEPS {
             if !(step > least) {
                 break;
             }
             let mut moved = false;
-            for d in &directions {
+            for d in directions {
                 let trial = self.on_geometry(place, add(at, scale(*d, step)));
                 if !trial.iter().all(|x| x.is_finite()) {
                     continue;
@@ -769,7 +800,7 @@ impl Work<'_> {
                 if let Some(x) = self.points.get_mut(v as usize) {
                     *x = trial;
                 }
-                let Some(here) = self.patch(quads, quad_face, incident)? else { continue };
+                let Some(here) = measure(&*self)? else { continue };
                 if better(here, best) {
                     (at, best) = (trial, here);
                     moved = true;
