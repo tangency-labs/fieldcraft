@@ -704,6 +704,10 @@ fn size_params(c: &fieldcraft_model::SizeControl) -> Value {
     };
     let mut v = region;
     v["size"] = json!(c.size);
+    // A rate of its own goes with it, so editing the control keeps it.
+    if let Some(g) = c.growth {
+        v["growth"] = json!(g);
+    }
     v
 }
 

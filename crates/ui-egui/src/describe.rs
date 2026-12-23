@@ -387,7 +387,7 @@ mod tests {
         use fieldcraft_model::{GeometryRef, SizeControl, SizeRegion};
         let mut m = Model::default();
         let faces = vec![GeometryRef::face("Case", "F3:+z").unwrap(), GeometryRef::face("Case", "F4:-z").unwrap()];
-        m.set_size_control("Top", SizeControl { region: SizeRegion::Geometry(faces), size: 0.002 }).unwrap();
+        m.set_size_control("Top", SizeControl { region: SizeRegion::Geometry(faces), size: 0.002, growth: None }).unwrap();
         let top = text(&rows(&m, Def::SizeControl, "Top", &DisplaySystem::default()).unwrap());
         assert!(top.contains("Faces: F3:+z of Case, F4:-z of Case"), "{top}");
         assert!(!top.contains("row"), "{top}");

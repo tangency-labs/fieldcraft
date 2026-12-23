@@ -720,7 +720,8 @@ impl Quantities for Seed {
 
 impl Quantities for SizeControl {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
-        let SizeControl { region, size } = self;
+        // The growth rate is a ratio of lengths: no unit.
+        let SizeControl { region, size, .. } = self;
         f(Q::Length, size);
         match region {
             SizeRegion::Geometry(_) => {}
