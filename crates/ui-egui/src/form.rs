@@ -566,7 +566,7 @@ impl Form<'_> {
             }
             Kind::Vector { labels, nullable, .. } => self.vector(ui, id, value, f, labels, nullable, None),
             Kind::Tuple { labels, whole, .. } => self.tuple(ui, id, value, labels, whole),
-            Kind::Ref(c) => self.reference(ui, id, path, value, c, f.hint, f.required),
+            Kind::Ref(c) => self.reference(ui, id, path, value, c, f),
             Kind::RefList(c) => self.reference_list(ui, path, value, c),
             Kind::RefChoices(c, options) => self.reference_choices(ui, id, value, c, options),
             Kind::RefText(c) => self.reference_text(ui, id, value, c, f.hint),
@@ -745,16 +745,19 @@ impl Form<'_> {
     }
 
     /// A drop-down of the collection's items; never free text. With none, the drop-down is
-    /// greyed and a button opens the command that makes one ([`Outcome::create`]).
-    #[allow(clippy::too_many_arguments)]
-    fn reference(&mut self, ui: &mut Ui, id: Id, path: &str, value: Option<&Value>, c: Collection, hint: &str, required: bool) -> Option<Value> {
+    /// greyed and a button opens the command that makes one ([`Outcome::create`]), unless the
+    /// field names one that exists already ([`Field::existing`]).
+    fn reference(&mut self, ui: &mut Ui, id: Id, path: &str, value: Option<&Value>, c: Collection, f: &Field) -> Option<Value> {
+        let (hint, required) = (f.hint, f.required);
         let current = value.and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
         let names = self.names(c).to_vec();
         if names.is_empty() {
             ui.vertical(|ui| {
                 let none = format!("No {} yet", plural(c.label()));
                 ui.add_enabled_ui(false, |ui| fields::combo(ui, id, current.as_deref().unwrap_or(&none), &[], fill(ui)));
-                self.create_button(ui, c, path);
+                if !f.existing {
+                    self.create_button(ui, c, path);
+                }
             });
             return None;
         }
@@ -2989,6 +2992,19 @@ pub(crate) mod tests {
         };
         assert!(draw(true).contains("Create set"));
         assert!(!draw(false).contains("Create set"));
+    }
+
+    /// A reference to one that exists already offers no Create button: the New Step form's
+    /// Insert before opens no second New Step form (#1588), while its other references keep theirs.
+    #[test]
+    fn a_reference_to_an_existing_one_offers_no_create_button() {
+        let form = fieldcraft_engine::find_command("model.step.create").and_then(|c| c.form).unwrap();
+        let before = form.iter().find(|f| f.key == "before").unwrap();
+        assert!(before.existing && matches!(before.kind, Kind::Ref(Collection::Step)));
+        let (_, _, texts) = edit(form, json!({"name": "Load", "procedure": {"type": "static"}}), None, None);
+        assert!(!texts.iter().any(|t| t.to_lowercase().starts_with("create step")), "{texts:?}");
+        let section = fieldcraft_engine::find_command("model.section.create").and_then(|c| c.form).unwrap();
+        assert!(section.iter().all(|f| !f.existing), "a section's set and material can still be made from its form");
     }
 
     /// `fields` drawn from `params` frame after frame at the context panel's width, clicking each

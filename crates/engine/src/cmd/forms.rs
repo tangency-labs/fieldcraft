@@ -1542,6 +1542,7 @@ const PROCEDURE: Field = variants(
                     .help("Account for large displacements and rotations. Needed for buckling-like and large-deflection problems.")
                     .def("true"),
                 reference("continues_from", "Continues from", C::Step)
+                    .existing()
                     .help("An earlier nonlinear static step whose final displacements, stresses, plastic history and contact state this step starts from.")
                     .hint("undeformed when empty"),
                 range("initial_increment", "Initial increment", D::None, 0.0, 1.0)
@@ -1576,7 +1577,7 @@ const PROCEDURE: Field = variants(
                     "imperfection",
                     "Imperfection",
                     &[
-                        reference("step", "Buckling step", C::Step).help("The solved buckling step whose mode is used.").req(),
+                        reference("step", "Buckling step", C::Step).help("The solved buckling step whose mode is used.").req().existing(),
                         int("mode", "Mode", 1, 100_000).help("Which buckling mode, from 1.").req().def("1"),
                         num("scale", "Largest component", D::Length)
                             .help("The largest displacement of the scaled mode, e.g. 1 % of the thickness.")
@@ -1916,7 +1917,7 @@ pub const STEP_CREATE: &[Field] = &[
     OUTPUT,
     STEP_BCS,
     STEP_LOADS,
-    reference("before", "Insert before", C::Step).help("The step the new one goes before; last when empty.").hint("last"),
+    reference("before", "Insert before", C::Step).help("The step the new one goes before; last when empty.").hint("last").existing(),
 ];
 
 pub const STEP_EDIT: &[Field] = &[reference("name", "Step", C::Step).help("The step to change.").req(), PROCEDURE, OUTPUT, STEP_BCS, STEP_LOADS];
