@@ -544,18 +544,7 @@ impl Work<'_> {
 
         // Quality and edge counts on the final mesh. Corner angles are quality's (a reflex corner
         // reads over 180°), so the report agrees with the reply's spread and with mesh.quality.
-        let (mut lo, mut hi, mut poor) = (360.0f64, 0.0f64, 0usize);
-        for q in &quads {
-            let mut least = 360.0f64;
-            for a in crate::quality::shape::quad_corner_angles(q.map(|v| self.pt(v))) {
-                least = least.min(a);
-                lo = lo.min(a);
-                hi = hi.max(a);
-            }
-            if least < super::POOR_ANGLE {
-                poor += 1;
-            }
-        }
+        let (lo, hi, poor) = super::corner_angles(&self.points, quads.iter().map(|q| &q[..]));
         let mut uses: std::collections::BTreeMap<(u32, u32), usize> = std::collections::BTreeMap::new();
         for q in &quads {
             for k in 0..4 {
