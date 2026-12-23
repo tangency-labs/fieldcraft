@@ -489,9 +489,18 @@ fn length(v: P) -> f64 {
 }
 
 /// The weighted mean of points, in their order (the plain mean when the weights add up to
-/// nothing; the origin for no points).
+/// nothing; the origin for no points). Weights so small that their sum's reciprocal overflows
+/// (subnormal) are taken relative to the largest first.
 fn mean(pts: impl Iterator<Item = (P, f64)>) -> P {
-    let (s, w, c, k) = pts.fold(([0.0; 3], 0.0, [0.0; 3], 0usize), |(s, w, c, k), (p, a)| (add(s, scale(p, a)), w + a, add(c, p), k + 1));
+    let pts: Vec<(P, f64)> = pts.collect();
+    let sum = |pts: &[(P, f64)], unit: f64| {
+        pts.iter().fold(([0.0; 3], 0.0, [0.0; 3], 0usize), |(s, w, c, k), &(p, a)| (add(s, scale(p, a / unit)), w + a / unit, add(c, p), k + 1))
+    };
+    let (mut s, mut w, c, k) = sum(&pts[..], 1.0);
+    if w > 0.0 && !(1.0 / w).is_finite() {
+        let top = pts.iter().fold(0.0f64, |m, &(_, a)| m.max(a));
+        (s, w, _, _) = sum(&pts[..], top);
+    }
     if w > 0.0 { scale(s, 1.0 / w) } else { scale(c, 1.0 / k.max(1) as f64) }
 }
 
