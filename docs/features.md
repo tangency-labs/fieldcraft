@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+136 ready, 46 coming soon.
 
 ## Geometry
 
@@ -186,7 +186,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Frequency | Spectrum — The frequency content of a response | coming soon (M16) |  |
 | Frequency | PSD Response — Random vibration response over frequency | coming soon (M16) |  |
 | Frequency | S-Parameters — Scattering parameters over frequency | coming soon (M19) |  |
-| Studies | Convergence — Mesh convergence studies | coming soon (M9) |  |
+| Studies | Convergence — Mesh convergence studies | ready | `results.convergence` |
 | Studies | Mode Participation — How much each mode contributes to a response | coming soon (M16) |  |
 
 ## Evaluate
