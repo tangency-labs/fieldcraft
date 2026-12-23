@@ -1222,7 +1222,11 @@ fn a_union_of_sets_resolves_to_every_member_once_and_follows_renames() {
     let mut old = m.clone();
     old.add_load("p", Load::Pressure { set: "ends".into(), magnitude: 1.0 }).unwrap();
     old.mark_sets_stale(&["end".to_string()], "a remesh replaced the mesh they were on");
-    assert!(old.check().iter().any(|d| d.severity == Severity::Error && d.subject == "set `end`" && d.message.contains("remesh")), "{:?}", old.check());
+    assert!(
+        old.check().iter().any(|d| d.severity == Severity::Error && d.subject == "set `end`" && d.message.contains("remesh")),
+        "{:?}",
+        old.check()
+    );
     let region = Set { nodes: vec![1], owner: Some(Owner::BoundaryCondition("hold".into())), ..Set::default() };
     old.add_set("hold-region", region).unwrap();
     old.mark_sets_stale(&["hold-region".to_string()], "a remesh replaced the mesh they were on");

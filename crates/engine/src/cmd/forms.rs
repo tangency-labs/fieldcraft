@@ -33,6 +33,13 @@ macro_rules! existing {
 }
 
 pub const SET_DELETE: &[Field] = existing!("Set", C::Set);
+pub const SET_FROM_REGION: &[Field] = &[
+    choice("kind", "Kind", &[("load", "Load"), ("boundary_condition", "Boundary condition"), ("section", "Section")])
+        .help("The kind of definition whose picked region becomes a set.")
+        .req(),
+    text("of", "Definition").help("The load, boundary condition or section, by name.").req(),
+    text("name", "Set name").help("The new set: listed with the other sets, and kept when the definition is deleted.").req(),
+];
 pub const MATERIAL_DELETE: &[Field] = existing!("Material", C::Material);
 pub const MATERIAL_LIBRARY_LIST: &[Field] =
     &[choice("family", "Family", fieldcraft_model::library::FAMILIES).help("Optional family filter; empty lists every cited entry.")];

@@ -2120,7 +2120,8 @@ mod tests {
             let Some(form) = spec.form else { continue };
             let keys = accepted_keys(form, &Value::Null);
             for key in doc_keys(spec.params) {
-                if !keys.contains(&key) {
+                // A key the command reads beside its form (crate::UNLISTED) is accepted too.
+                if !keys.contains(&key) && !crate::unlisted(spec.id, key) {
                     wrong.push(format!("{}: `{key}`", spec.id));
                 }
             }
