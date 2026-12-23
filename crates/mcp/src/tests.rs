@@ -494,3 +494,17 @@ fn invalid_prompt_requests_are_bounded_protocol_errors_and_leave_the_server_usab
         2
     );
 }
+
+/// `select {on_geometry: null}` reaches the window as null, which turns picking on geometry
+/// off; leaving the key out keeps the window's setting.
+#[test]
+fn select_forwards_a_null_on_geometry() {
+    let args = |v: Value| v.as_object().cloned().unwrap();
+    let p = crate::tools::select_params(&args(json!({"on_geometry": null, "filter": "nodes"}))).unwrap();
+    assert_eq!(p, json!({"on_geometry": null, "filter": "nodes"}));
+    assert_eq!(crate::tools::select_params(&args(json!({"on_geometry": null}))).unwrap(), json!({"on_geometry": null}));
+    let p = crate::tools::select_params(&args(json!({"filter": "nodes", "mode": null}))).unwrap();
+    assert_eq!(p, json!({"filter": "nodes"}), "other nulls are still left out");
+    assert!(crate::tools::select_params(&args(json!({}))).is_err());
+    assert!(crate::tools::check_arguments("select", &json!({"on_geometry": null})).is_ok());
+}

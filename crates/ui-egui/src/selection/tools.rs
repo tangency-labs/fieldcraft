@@ -86,6 +86,9 @@ pub struct Tool {
     pub ids_error: Option<String>,
     /// The form opening whose members were read into the selection.
     pub loaded: Option<u64>,
+    /// Select on geometry: while the filter picks the mesh, picks are of this geometry kind and
+    /// select the mesh on it (`mesh.on_geometry`).
+    pub on_geometry: Option<Filter>,
 }
 
 impl Default for Tool {
@@ -101,6 +104,7 @@ impl Default for Tool {
             ids_missing: Vec::new(),
             ids_error: None,
             loaded: None,
+            on_geometry: None,
         }
     }
 }
@@ -112,6 +116,16 @@ pub fn grows(filter: Filter) -> bool {
 }
 
 impl Tool {
+    /// The kind a click or a box picks with `filter`: the geometry kind of Select on geometry
+    /// while the filter is a mesh kind, else the filter's own. Grow follows this kind, as
+    /// [`Tool::refine`] is given it.
+    pub fn picks(&self, filter: Filter) -> Filter {
+        match self.on_geometry {
+            Some(on) if on.geometry() && !filter.geometry() => on,
+            _ => filter,
+        }
+    }
+
     /// The active filters in a few words: `Visible · Bracket · in Holes · ≤ 20°`.
     pub fn summary(&self, filter: Filter) -> String {
         let mut words = vec![if self.through { "Through".to_string() } else { "Visible".to_string() }];
@@ -121,8 +135,11 @@ impl Tool {
         if let Some(s) = &self.in_set {
             words.push(format!("in {s}"));
         }
-        if self.grow && grows(filter) {
+        if self.grow && grows(self.picks(filter)) {
             words.push(format!("≤ {}°", crate::fields::format_number(self.grow_angle.to_degrees())));
+        }
+        if let Some(on) = self.on_geometry.filter(|_| !filter.geometry()) {
+            words.push(format!("on {}", on.label().to_lowercase()));
         }
         words.join(" · ")
     }
@@ -661,5 +678,12 @@ mod tests {
         t.grow = true;
         assert_eq!(t.summary(Filter::Faces), "Through · Bracket · in Holes · ≤ 20°");
         assert_eq!(t.summary(Filter::Nodes), "Through · Bracket · in Holes");
+        // Grow follows the kind picked: nodes picked on faces grow, element faces on bodies don't.
+        t.on_geometry = Some(Filter::Faces);
+        assert_eq!(t.picks(Filter::Nodes), Filter::Faces);
+        assert_eq!(t.summary(Filter::Nodes), "Through · Bracket · in Holes · ≤ 20° · on faces");
+        t.on_geometry = Some(Filter::Bodies);
+        assert_eq!(t.summary(Filter::ElementFaces), "Through · Bracket · in Holes · on bodies");
+        assert_eq!(t.picks(Filter::Faces), Filter::Faces, "a geometry filter picks its own kind");
     }
 }

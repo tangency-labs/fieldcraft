@@ -51,6 +51,7 @@ pub mod icons;
 pub mod inbox;
 pub mod links;
 pub mod menu;
+mod mesh_on;
 mod mesher_form;
 mod message;
 mod midsurface_form;
@@ -1169,6 +1170,12 @@ impl ModelApp {
             && let Ok(v) = &r
         {
             self.select_duplicates(v);
+        }
+        // What the mesh on geometry found is selected (#1584).
+        if id == "mesh.on_geometry"
+            && let Ok(v) = &r
+        {
+            self.select_reply(v);
         }
         if r.is_ok() && id == "deck.read" {
             self.imported_document = Some(self.session.opened());
@@ -2970,7 +2977,7 @@ impl ModelApp {
     pub fn pick_at(&mut self, at: egui::Pos2) -> Option<selection::Item> {
         let rect = self.viewport.rect.filter(|r| r.contains(at))?;
         let proj = self.projector()?;
-        let filter = self.pick.filter;
+        let filter = self.pick_filter();
         let local = [f64::from(at.x - rect.left()), f64::from(at.y - rect.top())];
         self.with_picker(|p| p.pick(&proj, local, filter))
     }
@@ -2978,8 +2985,18 @@ impl ModelApp {
     /// Change the selection by `items` (see [`selection::Mode`]); the status bar says what is
     /// selected.
     pub fn select(&mut self, items: impl IntoIterator<Item = selection::Item>, mode: selection::Mode) {
+        self.select_found(items, mode, false);
+    }
+
+    /// [`Self::select`] of `items` a search found; `capped` when it listed only some of what it
+    /// found (`mesh.on_geometry`'s `capped`), which marks the selection capped as one cut at
+    /// [`selection::MAX_SELECTION`] is.
+    pub(crate) fn select_found(&mut self, items: impl IntoIterator<Item = selection::Item>, mode: selection::Mode, capped: bool) {
         if self.pick.selection.apply(items, mode) {
             self.pick.generation = self.pick.generation.wrapping_add(1);
+        }
+        if capped {
+            self.pick.selection.mark_capped();
         }
         // The filter label follows what the selection holds (a seed picked in the browser selects
         // its edge whatever the filter was, #341).
@@ -2998,8 +3015,11 @@ impl ModelApp {
     }
 
     pub fn clear_selection(&mut self) {
-        if !self.pick.selection.is_empty() {
-            self.pick.selection.clear();
+        // A capped selection toggled off is empty but keeps its mark, and the status its "at most",
+        // until it is cleared.
+        let had = !self.pick.selection.is_empty() || self.pick.selection.capped();
+        self.pick.selection.clear();
+        if had {
             self.pick.generation = self.pick.generation.wrapping_add(1);
             if !self.form_takes_picks() {
                 self.set_status("Selection cleared", false);
@@ -3088,14 +3108,14 @@ impl ModelApp {
     /// the selection. Returns what was picked.
     pub fn select_at(&mut self, at: egui::Pos2, mode: selection::Mode) -> Option<selection::Item> {
         // A click where the hover was just worked out picks what is highlighted.
-        let current =
-            self.pick.hover_key.as_ref().is_some_and(|k| k.0 == Some(at) && k.1 == self.cam && k.2 == self.scene_key() && k.3 == self.pick.filter);
+        let key = (Some(at), self.cam, self.scene_key(), self.pick_filter(), self.viewport.rect);
+        let current = self.pick.hover_key == Some(key);
         let item = if current { self.pick.hover.clone() } else { self.pick_at(at) };
         match &item {
             Some(i) => {
-                let (tool, filter) = (self.pick.tool.clone(), self.pick.filter);
+                let (tool, filter) = (self.pick.tool.clone(), self.pick_filter());
                 let items = self.with_picker(|p| tool.refine(p, filter, vec![i.clone()]));
-                self.select(items, mode);
+                self.select_picked(items, mode);
             }
             None if mode == selection::Mode::Replace => self.clear_selection(),
             None => {}
@@ -3107,12 +3127,12 @@ impl ModelApp {
     /// faces or elements, with the filter); returns how many items it held.
     pub fn select_box(&mut self, a: egui::Pos2, b: egui::Pos2, mode: selection::Mode) -> usize {
         let (Some(rect), Some(proj)) = (self.viewport.rect, self.projector()) else { return 0 };
-        let filter = self.pick.filter;
+        let filter = self.pick_filter();
         let r = [a.x - rect.left(), a.y - rect.top(), b.x - rect.left(), b.y - rect.top()].map(f64::from);
         let tool = self.pick.tool.clone();
         let items = self.with_picker(|p| tool.refine(p, filter, p.pick_box(&proj, r, filter, tool.through)));
         let n = items.len();
-        self.select(items, mode);
+        self.select_picked(items, mode);
         n
     }
 

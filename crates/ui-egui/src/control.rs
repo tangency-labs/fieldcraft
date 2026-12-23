@@ -99,7 +99,7 @@ fn render_dim(p: &Value, key: &str, default: usize) -> Result<usize, String> {
 
 /// The keys that make `ui.select` change the viewport's selection (without them it selects a
 /// definition in the browser, `{kind, name}`).
-pub const VIEWPORT_SELECT: [&str; 10] = ["filter", "box_mode", "mode", "clear", "at", "box", "geometry", "nodes", "elements", "faces"];
+pub const VIEWPORT_SELECT: [&str; 11] = ["filter", "box_mode", "on_geometry", "mode", "clear", "at", "box", "geometry", "nodes", "elements", "faces"];
 
 /// The viewport's selection: the filter, the items, their set members and the hover.
 pub fn selection_json(app: &ModelApp) -> Value {
@@ -107,6 +107,7 @@ pub fn selection_json(app: &ModelApp) -> Value {
     json!({
         "filter": app.pick.filter,
         "box_mode": app.pick.tool.by == crate::selection::tools::By::Box,
+        "on_geometry": app.pick.tool.on_geometry,
         "count": s.len(),
         "capped": s.capped(),
         "summary": s.summary(),
@@ -135,14 +136,34 @@ fn points<const N: usize>(v: &Value, key: &str, what: &str) -> Result<[f32; N], 
 /// the selection by `mode`; `clear` empties it first.
 fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
     use crate::selection::{Filter, Mode, items_from_params};
-    if let Some(f) = p.get("filter") {
-        app.pick.filter = serde_json::from_value::<Filter>(f.clone())
-            .map_err(|_| format!("`filter` must be one of {}", Filter::ALL.map(|f| json!(f).as_str().unwrap_or_default().to_string()).join(", ")))?;
-    }
-    if let Some(on) = p.get("box_mode") {
-        let on = on.as_bool().ok_or("`box_mode` must be true or false")?;
-        app.pick.tool.by = if on { crate::selection::tools::By::Box } else { crate::selection::tools::By::Click };
-    }
+    // Every setting is read first and applied only once the whole request is valid: a refused
+    // request leaves the filter, box mode and geometry picking as they were.
+    let filter = p
+        .get("filter")
+        .map(|f| {
+            serde_json::from_value::<Filter>(f.clone())
+                .map_err(|_| format!("`filter` must be one of {}", Filter::ALL.map(|f| json!(f).as_str().unwrap_or_default().to_string()).join(", ")))
+        })
+        .transpose()?;
+    let by = p
+        .get("box_mode")
+        .map(|on| {
+            let on = on.as_bool().ok_or("`box_mode` must be true or false")?;
+            Ok::<_, String>(if on { crate::selection::tools::By::Box } else { crate::selection::tools::By::Click })
+        })
+        .transpose()?;
+    // Select on geometry: picks of a mesh kind are made on this geometry kind (null: off).
+    let on_geometry = p
+        .get("on_geometry")
+        .map(|on| match on {
+            Value::Null => Ok(None),
+            v => serde_json::from_value::<Filter>(v.clone())
+                .ok()
+                .filter(|f| f.geometry())
+                .map(Some)
+                .ok_or_else(|| "`on_geometry` must be bodies, faces, edges, vertices or null".to_string()),
+        })
+        .transpose()?;
     let mode = match p.get("mode") {
         None => Mode::Replace,
         Some(m) => serde_json::from_value::<Mode>(m.clone()).map_err(|_| "`mode` must be replace, add, remove or toggle".to_string())?,
@@ -153,6 +174,15 @@ fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
         return Err("the viewport has not been drawn yet".into());
     }
     let items = items_from_params(p)?;
+    if let Some(f) = filter {
+        app.pick.filter = f;
+    }
+    if let Some(by) = by {
+        app.pick.tool.by = by;
+    }
+    if let Some(on) = on_geometry {
+        app.pick.tool.on_geometry = on;
+    }
     if p.get("clear").and_then(Value::as_bool) == Some(true) {
         app.clear_selection();
     }
@@ -569,12 +599,13 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 (Some("isolate"), _) => crate::menu::Action::Isolate,
                 (Some("show_all"), _) => crate::menu::Action::ShowAll,
                 (Some("delete"), _) => crate::menu::Action::Delete,
+                (Some("select_mesh"), _) => crate::menu::Action::SelectMesh,
                 (Some(a @ ("activate" | "deactivate")), Some(step)) => {
                     crate::menu::Action::Active { step: step.to_string(), active: a == "activate" }
                 }
                 (a, _) => {
                     return err(format!(
-                        "`action` {a:?}: edit, rename, suppress, unsuppress, hide, show, isolate, show_all, delete, or activate/deactivate with `step`"
+                        "`action` {a:?}: edit, rename, suppress, unsuppress, hide, show, isolate, show_all, delete, select_mesh, or activate/deactivate with `step`"
                     ));
                 }
             };
@@ -1084,6 +1115,41 @@ mod tests {
         let (slot, why) = app.hex_refusal().unwrap();
         assert!(slot == crate::selection::Slot::Surface && why.contains("is the source face"), "{why}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Select on geometry (#1584): with element faces or nodes picked on faces, a click on the
+    /// cantilever's free end selects the mesh of that kind on the end face; Cmd (toggle) takes it
+    /// out again, and with it off a click picks one element face.
+    #[test]
+    fn a_click_on_a_face_selects_the_mesh_on_it() {
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        let ctx = egui::Context::default();
+        assert_eq!(call_in(&mut app, &ctx, "ui.view", json!({"view": "right"}))["ok"], true);
+        app.fit_view();
+        frame(&mut app, &ctx);
+        let at = crate::viewport::to_screen(&app, crate::results::tests::mm([100.0, 2.5, 7.5])).unwrap();
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"filter": "element_faces", "on_geometry": "faces", "at": [at.x, at.y]}));
+        assert_eq!((&r["result"]["count"], &r["result"]["on_geometry"]), (&json!(8), &json!("faces")), "{r}");
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"filter": "nodes", "at": [at.x, at.y]}));
+        assert_eq!(r["result"]["count"], 15, "{r}");
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"at": [at.x, at.y], "mode": "toggle"}));
+        assert_eq!(r["result"]["count"], 0, "{r}");
+        assert_eq!(call_in(&mut app, &ctx, "ui.select", json!({"on_geometry": "nodes"}))["ok"], false);
+        // A refused request changes none of the pick settings it carried.
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"filter": "elements", "box_mode": true, "on_geometry": null, "mode": "sideways"}));
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(app.pick.filter == crate::selection::Filter::Nodes, "the filter stays");
+        assert!(app.pick.tool.on_geometry == Some(crate::selection::Filter::Faces), "geometry picking stays");
+        assert!(app.pick.tool.by == crate::selection::tools::By::Click, "box mode stays off");
+        let r = call_in(&mut app, &ctx, "ui.select", json!({"on_geometry": null, "filter": "element_faces", "at": [at.x, at.y]}));
+        assert_eq!((&r["result"]["count"], &r["result"]["on_geometry"]), (&json!(1), &Value::Null), "{r}");
+        // The end face's menu offers Select Mesh on This, which selects its element faces.
+        let r = call_in(&mut app, &ctx, "ui.item", json!({"kind": "mesh", "name": "Beam", "action": "select_mesh"}));
+        assert_eq!(r["ok"], true, "{r}");
+        let picked = &app.pick.selection;
+        assert!(picked.filter() == Some(crate::selection::Filter::ElementFaces) && picked.len() > 8, "the beam's skin: {}", picked.summary());
     }
 
     /// The cantilever's free end (x = 100), looked at from +x: picked by a simulated click and
