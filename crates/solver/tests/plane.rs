@@ -470,7 +470,7 @@ fn rotating_solid_disc_and_cylinder() {
         g.define(SectionKind::PlaneStress { thickness: 0.05 }, young, nu, Some(rho), formulation, Procedure::Static {});
         g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
         g.symmetry("x0", Symmetry::X, |q| near(q[1], 1.0));
-        g.load("spin", Load::Centrifugal { angular_velocity: w, point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None });
+        g.load("spin", Load::Centrifugal { angular_velocity: w, angular_acceleration: None, point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None });
         let r = g.solve();
         let mut e: f64 = 0.0;
         for (label, s) in r.nodes.iter().zip(&r.stress) {
@@ -493,7 +493,7 @@ fn rotating_solid_disc_and_cylinder() {
         let mut g = grid([n, 2], kind, |q| [b * q[0], 0.2 * q[1]]);
         g.define(AXI, young, nu, Some(rho), formulation, Procedure::Static {});
         g.symmetry("ends", Symmetry::Y, |q| near(q[1], 0.0) || near(q[1], 1.0));
-        g.load("spin", Load::Centrifugal { angular_velocity: w, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None });
+        g.load("spin", Load::Centrifugal { angular_velocity: w, angular_acceleration: None, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None });
         let r = g.solve();
         let cyl_peak = cylinder(0.0)[0];
         let mut e: f64 = 0.0;

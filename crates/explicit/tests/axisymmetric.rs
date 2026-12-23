@@ -388,7 +388,11 @@ fn solid_cylinder_on_axis_r0_centrifugal_thermal_and_energy_conservation() {
         m.add_boundary_condition("fix_z1", BoundaryCondition::Symmetry { target: Target::Set("top".into()), plane: Symmetry::Y }).unwrap();
         // Load::Centrifugal takes no amplitude in FieldCraft; run 50 wave transits (c = 1000) under
         // constant spin and compare time-averaged steady-state stresses against Timoshenko & Goodier.
-        m.add_load("spin", Load::Centrifugal { angular_velocity: omega, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None }).unwrap();
+        m.add_load(
+            "spin",
+            Load::Centrifugal { angular_velocity: omega, angular_acceleration: None, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None },
+        )
+        .unwrap();
 
         let mut step = ExplicitDynamic::new(0.05);
         step.dt_scale = 0.8;

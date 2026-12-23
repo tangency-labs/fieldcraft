@@ -43,7 +43,7 @@ fn plate(kind: SectionKind, element: ElementKind, formulation: Formulation) -> M
     m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("left".into()) }).unwrap();
     m.add_load("press", Load::Pressure { set: "right".into(), magnitude: 5.0 }).unwrap();
     let axis = if matches!(kind, SectionKind::Axisymmetric { .. }) { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
-    m.add_load("spin", Load::Centrifugal { angular_velocity: 100.0, point: [0.0; 3], axis, set: None }).unwrap();
+    m.add_load("spin", Load::Centrifugal { angular_velocity: 100.0, angular_acceleration: None, point: [0.0; 3], axis, set: None }).unwrap();
     let mut s = Step::new("Load", Procedure::Static {});
     s.boundary_conditions.insert("hold".into());
     s.loads.extend(["press".to_string(), "spin".to_string()]);
@@ -136,7 +136,11 @@ fn nastran_writes_plane_stress_membranes_and_refuses_the_rest() {
         assert!(why.contains("differ between dialects"), "{why}");
     }
     let mut m = plate(SectionKind::PlaneStress { thickness: 2.0 }, ElementKind::Quad4, Formulation::default());
-    m.replace_load("spin", Load::Centrifugal { angular_velocity: 1.0, point: [5.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0], set: None }).unwrap();
+    m.replace_load(
+        "spin",
+        Load::Centrifugal { angular_velocity: 1.0, angular_acceleration: None, point: [5.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0], set: None },
+    )
+    .unwrap();
     assert!(unsupported(nastran::write(&m)).contains("misses the origin"));
 }
 

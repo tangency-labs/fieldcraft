@@ -866,8 +866,9 @@ fn load_identity(load: &Load) -> Option<String> {
         Load::Pressure { set, magnitude } => Some(format!("pressure:{set}:{:016x}", magnitude.to_bits())),
         Load::Gravity { acceleration, set } => Some(format!("gravity:{set:?}:{}", bits(acceleration))),
         Load::BodyForce { set, vector } => Some(format!("body_force:{set}:{}", bits(vector))),
-        Load::Centrifugal { angular_velocity, point, axis, set } => {
-            Some(format!("centrifugal:{set:?}:{:016x}:{}:{}", angular_velocity.to_bits(), bits(point), bits(axis)))
+        Load::Centrifugal { angular_velocity, angular_acceleration, point, axis, set } => {
+            let alpha = angular_acceleration.map_or(0, f64::to_bits);
+            Some(format!("centrifugal:{set:?}:{:016x}:{alpha:016x}:{}:{}", angular_velocity.to_bits(), bits(point), bits(axis)))
         }
         _ => None,
     }
@@ -1118,6 +1119,7 @@ fn materialize(
                     let length = |value: f64| quantity(units, Quantity::Length, value, line);
                     Load::Centrifugal {
                         angular_velocity: quantity(units, Quantity::AngularVelocity, driven.value.sqrt(), line)?,
+                        angular_acceleration: None,
                         point: [length(d0)?, length(d1)?, length(d2)?],
                         axis: [d3, d4, d5],
                         set: Some(set),
@@ -1847,7 +1849,7 @@ mod tests {
                     }
                     continue;
                 }
-                Load::Centrifugal { angular_velocity, point, axis, set } => {
+                Load::Centrifugal { angular_velocity, point, axis, set, .. } => {
                     for set in roundtrip_element_sets(model, set) {
                         distributed.insert(format!(
                             "centrifugal:{set}:{angular_velocity:.12e}:{}:{}",
@@ -2012,7 +2014,13 @@ mod tests {
         let gravity = Load::Gravity { acceleration: [0.0, 0.0, -9.81], set: Some("Solid".into()) };
         let whole_gravity = Load::Gravity { acceleration: [1.0, -2.0, -9.81], set: None };
         let body_force = Load::BodyForce { set: "Solid".into(), vector: [3.0, 0.0, -4.0] };
-        let centrifugal = Load::Centrifugal { angular_velocity: 2.0, point: [0.0, 0.5, 0.0], axis: [0.0, 0.0, 1.0], set: Some("Solid".into()) };
+        let centrifugal = Load::Centrifugal {
+            angular_velocity: 2.0,
+            angular_acceleration: None,
+            point: [0.0, 0.5, 0.0],
+            axis: [0.0, 0.0, 1.0],
+            set: Some("Solid".into()),
+        };
         let mut cleared_distributed = roundtrip_solid(&[("Press", pressure.clone()), ("Weight", gravity.clone())], Procedure::Static {});
         roundtrip_step(&mut cleared_distributed, "S2", &["Clamp"], &[]);
         let mut changed_distributed = roundtrip_solid(&[("Press", pressure.clone())], Procedure::Static {});
@@ -3254,6 +3262,7 @@ mod tests {
         assert!(loads.contains(&Load::BodyForce { set: "Solid".into(), vector: [2.0, 0.0, -3.0] }));
         assert!(loads.contains(&Load::Centrifugal {
             angular_velocity: 2.0,
+            angular_acceleration: None,
             point: [0.0, 1.0, 0.0],
             axis: [0.0, 0.0, 1.0],
             set: Some("Solid".into())

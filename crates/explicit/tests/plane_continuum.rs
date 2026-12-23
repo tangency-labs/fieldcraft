@@ -794,7 +794,7 @@ fn loads_bcs_thickness_mass_scaling_and_mixed() {
     for (lname, load) in [
         ("grav", Load::Gravity { acceleration: [0.0, -9.81, 0.0], set: None }),
         ("body", Load::BodyForce { set: "all".into(), vector: [1.0, 0.0, 0.0] }),
-        ("spin", Load::Centrifugal { angular_velocity: 2.0, point: [0.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0], set: None }),
+        ("spin", Load::Centrifugal { angular_velocity: 2.0, angular_acceleration: None, point: [0.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0], set: None }),
     ] {
         m.add_load(lname, load).unwrap();
         m.set_load_active("Dynamic", lname, true).unwrap();
