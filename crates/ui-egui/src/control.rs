@@ -1226,8 +1226,12 @@ mod tests {
         let r = call_in(&mut app, &ctx, "ui.dialog", json!({"params": {"name": "Pin", "type": "fixed"}, "use_selection": true, "run": true}));
         assert_eq!(r["ok"], true, "{r}");
         let bc = serde_json::to_value(app.session.model.boundary_conditions().get("Pin").unwrap()).unwrap();
-        assert_eq!(bc["target"], json!({"set": "Pin-set"}), "{bc}");
-        assert_eq!(app.session.model.resolve_set("Pin-set").unwrap().nodes, [1, 2]);
+        assert_eq!(bc["target"], json!({"set": "Pin-region"}), "{bc}");
+        assert_eq!(app.session.model.resolve_set("Pin-region").unwrap().nodes, [1, 2]);
+        // The set is the boundary condition's own region (#1583): not listed under Sets.
+        let owner = fieldcraft_model::Owner::BoundaryCondition("Pin".into());
+        assert_eq!(app.session.model.owned_set(&owner), Some("Pin-region"));
+        assert!(!crate::browser::Def::Set.names(&app.session.model).contains(&"Pin-region".to_string()));
         assert_eq!(app.selected, Some((crate::browser::Def::BoundaryCondition, "Pin".into())), "what OK made is selected");
         // The picks the condition took are spent: the next form starts with nothing picked (#1590).
         frame(&mut app, &ctx);

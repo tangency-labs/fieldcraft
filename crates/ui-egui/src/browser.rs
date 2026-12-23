@@ -496,7 +496,8 @@ impl Def {
     /// How many definitions of this kind the model has.
     pub fn count(self, m: &Model) -> usize {
         match self {
-            Def::Set => m.sets().len(),
+            // A load's, boundary condition's or section's own region is shown with it, not here.
+            Def::Set => m.sets().values().filter(|s| !s.is_owned()).count(),
             Def::Material => m.materials().len(),
             Def::Section => m.sections().len(),
             Def::Step => m.steps().len(),
@@ -564,7 +565,7 @@ impl Def {
     /// The names of this kind's definitions, in the model's order.
     pub fn names(self, m: &Model) -> Vec<String> {
         match self {
-            Def::Set => m.sets().keys().cloned().collect(),
+            Def::Set => m.sets().iter().filter(|(_, s)| !s.is_owned()).map(|(n, _)| n.clone()).collect(),
             Def::Material => m.materials().keys().cloned().collect(),
             Def::Section => m.sections().keys().cloned().collect(),
             Def::Step => m.steps().iter().map(|s| s.name.clone()).collect(),
