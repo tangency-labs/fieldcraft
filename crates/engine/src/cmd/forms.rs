@@ -3992,6 +3992,8 @@ pub const SOLVE_FLUID: &[Field] = &[
         .hint("required with a restart file"),
     flag("resume", "Resume CPU restart")
         .help("Restore the explicit restart file using the same model, geometry and CPU settings. Thread count and checkpoint cadence may change. GPU and browser restart are not supported yet."),
+    flag("extend", "Extend resumed run")
+        .help("On resume, allow a longer end_time or steps and a raised max_steps. Everything else must be unchanged, the time step included: a refusal gives the restart file's, to set on the step."),
     flag("estimate", "Estimate only").help("Return the run's memory estimate without solving."),
 ];
 /// A fluid wall a probe reads: a box face, an obstacle face's name, or body/face.

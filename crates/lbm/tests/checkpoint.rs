@@ -12,6 +12,8 @@ use fieldcraft_model::{
 struct MemoryStore {
     bytes: Vec<u8>,
     resume: bool,
+    extend: bool,
+    extension: Option<fieldcraft_lbm::checkpoint::Extension>,
     stop_after: usize,
     writes: usize,
     interval: u64,
@@ -19,6 +21,12 @@ struct MemoryStore {
 impl Store for MemoryStore {
     fn every(&self) -> u64 {
         if self.interval == 0 { 11 } else { self.interval }
+    }
+    fn extend(&self) -> bool {
+        self.extend
+    }
+    fn extended(&mut self, info: fieldcraft_lbm::checkpoint::Extension) {
+        self.extension = Some(info);
     }
     fn load(&mut self, f: &mut dyn FnMut(&mut dyn std::io::Read) -> fieldcraft_lbm::Result<u64>) -> fieldcraft_lbm::Result<bool> {
         if !self.resume {
@@ -478,4 +486,179 @@ fn a_checkpoint_with_the_trace_relaxation_is_refused_by_a_model_without_it() {
     store.stop_after = 0;
     let refused = solve_fluid_checkpointed(&trace_duct(false), None, &[], &Limits::default(), &mut store);
     assert!(refused.is_err(), "a run without the relaxation resumed from one with it");
+}
+
+fn couette_steps(steps: u64, frames: u32, steady: Option<Steady>) -> Model {
+    let mut d = domain([0.0; 3], [0.125, 1.0, 0.125], 0.125);
+    for f in [&mut d.faces.x_min, &mut d.faces.x_max, &mut d.faces.z_min, &mut d.faces.z_max] {
+        *f = FaceCondition::Periodic {};
+    }
+    d.faces.y_max = FaceCondition::MovingWall { velocity: [0.1, 0.0, 0.0] };
+    let p = Procedure::Fluid {
+        domain: "Flow".into(),
+        end_time: None,
+        steps: Some(steps),
+        time_step: Some(0.025),
+        frames,
+        magic: None,
+        sigma: None,
+        collision: Some(Collision::Trt),
+        turbulence: None,
+        steady,
+        walls: Default::default(),
+        inlet_ramp: None,
+        trace_bulk_one: false,
+    };
+    model(1.0, 0.1, d, p)
+}
+
+#[test]
+fn extending_a_run_matches_the_uninterrupted_final_state_bit_for_bit() {
+    let full = solve_fluid(&couette_steps(80, 4, None), None, &[], &Limits::default()).unwrap();
+
+    // Case 1: N = 40 runs to completion, then extends to 2N = 80.
+    let mut store = MemoryStore { interval: 15, ..Default::default() };
+    let part = solve_fluid_checkpointed(&couette_steps(40, 4, None), None, &[], &Limits::default(), &mut store).unwrap();
+    assert_eq!(part.frames.iter().map(|f| f.step).collect::<Vec<_>>(), [0, 10, 20, 30, 40]);
+    store.resume = true;
+    store.extend = true;
+    let extended = solve_fluid_checkpointed(&couette_steps(80, 4, None), None, &[], &Limits::default(), &mut store).unwrap();
+    assert_eq!(extended.frames.last(), full.frames.last(), "final fields match bit for bit");
+    assert_eq!(extended.forces, full.forces);
+    assert_eq!(extended.stats.steps, 80);
+    assert_eq!(extended.frames.iter().map(|f| f.step).collect::<Vec<_>>(), [0, 10, 20, 30, 40, 60, 80]);
+    let ext = store.extension.as_ref().expect("extension info");
+    assert_eq!((ext.resumed_from, ext.original_steps, ext.new_steps), (40, 40, 80));
+
+    // Case 2: interrupted mid-run at step 30, extended to 80, interrupted again at step 45,
+    // then resumed at 80 WITHOUT extend.
+    let mut seg = MemoryStore { interval: 15, stop_after: 2, ..Default::default() };
+    assert!(solve_fluid_checkpointed(&couette_steps(40, 4, None), None, &[], &Limits::default(), &mut seg).is_err());
+    seg.resume = true;
+    seg.extend = true;
+    seg.writes = 0;
+    seg.stop_after = 1; // stops after saving at step 45
+    assert!(solve_fluid_checkpointed(&couette_steps(80, 4, None), None, &[], &Limits::default(), &mut seg).is_err());
+    seg.resume = true;
+    seg.extend = false;
+    seg.stop_after = 0;
+    let resumed_no_extend = solve_fluid_checkpointed(&couette_steps(80, 4, None), None, &[], &Limits::default(), &mut seg).unwrap();
+    assert_eq!(resumed_no_extend.frames.last(), full.frames.last());
+    assert_eq!(resumed_no_extend.frames.iter().map(|f| f.step).collect::<Vec<_>>(), [0, 10, 20, 30, 40, 60, 80]);
+}
+
+#[test]
+fn extending_a_long_run_recomputes_history_schedule_and_validity() {
+    let model_n = |steps| {
+        let mut d = domain([0.0; 3], [2.0; 3], 1.0);
+        d.faces.y_max = FaceCondition::MovingWall { velocity: [0.01, 0.0, 0.0] };
+        let p = Procedure::Fluid {
+            domain: "Flow".into(),
+            end_time: None,
+            steps: Some(steps),
+            time_step: Some(1.0),
+            frames: 2,
+            magic: None,
+            sigma: None,
+            collision: None,
+            turbulence: None,
+            steady: None,
+            walls: Default::default(),
+            inlet_ramp: None,
+            trace_bulk_one: false,
+        };
+        model(1.0, 0.1, d, p)
+    };
+    let mut store = MemoryStore { interval: 10_000, stop_after: 1, ..Default::default() };
+    assert!(solve_fluid_checkpointed(&model_n(20_000), None, &[], &Limits::default(), &mut store).is_err());
+    store.resume = true;
+    store.extend = true;
+    store.stop_after = 0;
+    let extended = solve_fluid_checkpointed(&model_n(30_000), None, &[], &Limits::default(), &mut store).unwrap();
+    let ext = store.extension.as_ref().unwrap();
+    assert_eq!((ext.original_history_every, ext.new_history_every), (2, 3));
+    // Up to 10_000: every 2 steps (5_000 samples); 10_002..=30_000: every 3 steps (6_667 samples).
+    assert_eq!(extended.history_times.len(), 5_000 + 6_667);
+    assert_eq!(extended.history_times.get(4_999).copied(), Some(10_000.0));
+    assert_eq!(extended.history_times.get(5_000).copied(), Some(10_002.0));
+    assert_eq!(extended.history_times.last().copied(), Some(30_000.0));
+    assert!(extended.stats.validity.as_ref().is_some_and(|v| v.samples.len() <= fieldcraft_lbm::validity::MAX_SAMPLES));
+}
+
+#[test]
+fn steady_windows_and_averaging_span_extension_and_resume_without_extend() {
+    let make = |steps, window, start| {
+        let mut d = domain([0.0; 3], [8.0, 16.0, 8.0], 1.0);
+        for f in BoxFace::ALL {
+            *d.faces.get_mut(f) = FaceCondition::Periodic {};
+        }
+        let mut p = step(steps as f64, 1.0, None);
+        if let Procedure::Fluid { end_time, steps: s, turbulence, steady, frames, .. } = &mut p {
+            *end_time = None;
+            *s = Some(steps);
+            *frames = 4;
+            *turbulence = Some(Turbulence::Smagorinsky { constant: 0.2, prandtl: 0.9, van_driest: None, wall_model: None });
+            *steady =
+                Some(Steady { window, tolerance: 1e-6, min_time: None, divergence: None, monitors: vec![], averaging: Some(Averaging { start }) });
+        }
+        model(1.0, 0.1, d, p)
+    };
+    let full = solve_fluid(&make(96, Some(16.0), 17.0), None, &[], &Limits::default()).unwrap();
+    assert_eq!(full.stats.steps, 64);
+
+    // Extension inside the averaging period (resumed at step 40 of 48, extended to 96,
+    // interrupted again at step 50, then resumed without extend).
+    let mut store = MemoryStore { interval: 40, stop_after: 1, ..Default::default() };
+    assert!(solve_fluid_checkpointed(&make(48, Some(16.0), 17.0), None, &[], &Limits::default(), &mut store).is_err());
+    store.resume = true;
+    store.extend = true;
+    store.interval = 10;
+    store.writes = 0;
+    store.stop_after = 1; // stops after saving at step 50
+    assert!(solve_fluid_checkpointed(&make(96, Some(16.0), 17.0), None, &[], &Limits::default(), &mut store).is_err());
+    store.resume = true;
+    store.extend = false;
+    store.stop_after = 0;
+    let extended = solve_fluid_checkpointed(&make(96, Some(16.0), 17.0), None, &[], &Limits::default(), &mut store).unwrap();
+    assert_eq!(extended.stats.steps, full.stats.steps);
+    assert_eq!(extended.steady, full.steady);
+    assert_eq!(extended.frames.last(), full.frames.last());
+
+    // Default steady window (`None`) and averaging start past N (`start = 30.0` with N = 20 -> extended to 80).
+    let mut def_store = MemoryStore { interval: 10, stop_after: 1, ..Default::default() };
+    assert!(solve_fluid_checkpointed(&make(20, None, 30.0), None, &[], &Limits::default(), &mut def_store).is_err());
+    def_store.resume = true;
+    def_store.extend = true;
+    def_store.stop_after = 1;
+    def_store.writes = 0;
+    assert!(solve_fluid_checkpointed(&make(80, None, 30.0), None, &[], &Limits::default(), &mut def_store).is_err());
+    def_store.resume = true;
+    def_store.extend = false;
+    def_store.stop_after = 0;
+    let res = solve_fluid_checkpointed(&make(80, None, 30.0), None, &[], &Limits::default(), &mut def_store).unwrap();
+    assert_eq!(res.steady.as_ref().unwrap().averages[0].from, 30.0);
+}
+
+#[test]
+fn shortening_or_changing_time_step_with_extend_is_refused() {
+    let mut store = MemoryStore { interval: 20, ..Default::default() };
+    solve_fluid_checkpointed(&couette_steps(40, 4, None), None, &[], &Limits::default(), &mut store).unwrap();
+
+    store.resume = true;
+    store.extend = false;
+    let e = solve_fluid_checkpointed(&couette_steps(80, 4, None), None, &[], &Limits::default(), &mut store).unwrap_err().to_string();
+    assert!(e.contains("extend"), "{e}");
+
+    store.extend = true;
+    let e = solve_fluid_checkpointed(&couette_steps(20, 4, None), None, &[], &Limits::default(), &mut store).unwrap_err().to_string();
+    assert!(e.contains("shorten"), "{e}");
+
+    let mut wrong_dt = couette_steps(80, 4, None);
+    let mut s = wrong_dt.step("Run").unwrap().clone();
+    if let Procedure::Fluid { time_step, .. } = &mut s.procedure {
+        *time_step = Some(0.02);
+    }
+    wrong_dt.replace_step(s).unwrap();
+    let e = solve_fluid_checkpointed(&wrong_dt, None, &[], &Limits::default(), &mut store).unwrap_err().to_string();
+    assert!(e.contains("time step"), "{e}");
 }

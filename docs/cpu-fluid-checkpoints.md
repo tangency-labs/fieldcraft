@@ -40,6 +40,39 @@ longer needed. A completed checkpoint returns its saved result without advancing
 Use a separate checkpoint path for each simultaneous job; cross-process writer locking is
 outside this first slice.
 
+## A longer run
+
+`"extend": true` with `"resume": true` continues a checkpoint to a longer `end_time` or `steps` than it was
+planned for, and accepts a raised `max_steps`:
+
+```json
+{"command":"solve.fluid","params":{"backend":"cpu","checkpoint":"cooling.restart","checkpoint_every":2000,"resume":true,"extend":true}}
+```
+
+Change the step's length in the model first. Everything else must still match: a shorter length, a
+lower `max_steps`, or another model, geometry or setting (`frames`, the other caps and the steady rule
+included) is refused. The time step must be the same to the last bit. A step without a `time_step`
+divides its `end_time` into whole steps, so a longer one may take another: the refusal gives the
+checkpoint's time step, to set as the step's `time_step`.
+
+The flow at every step is the uninterrupted run's, bit for bit. What is recorded follows two
+schedules:
+
+- The frames, force, heat and zone histories saved so far stay as they are. After the resumed step
+  they follow the schedule of the new length, so an extended run usually keeps more frames than a run
+  of that length, and its histories may change interval. They all count against `max_frame_bytes` and
+  the memory bound.
+- The steady windows keep the length of the first run, also when the rule leaves it to a twentieth of
+  the step, and the running averages go on. A minimum time or an averaging start beyond the
+  earlier end applies where the rule puts it. A run that had stopped as steady stays stopped.
+- The `validity` samples merge to the new interval, keeping the extremes of those they replace.
+
+The reply's `extended` gives the original and new lengths, the resumed step, the history intervals and
+the frames kept and added. Once the extended run has saved, it resumes at its new length without
+`extend`. Checkpoints in the `FCLBM001` container resume as before but cannot be extended.
+
+## What is saved
+
 The state retains both momentum and thermal population buffers, cell forces and velocities,
 convective-outlet history, relaxed fan state, conducting-solid temperatures and interface
 working state, the absolute step and output cursors, all retained frames/force/heat/zone
@@ -56,10 +89,14 @@ transient.
 A domain with a characteristic outflow (`outflow: "characteristic"`) has no restart layout yet: a
 checkpoint path with one is refused before the solve starts.
 
-Numbers are stored as little-endian IEEE bits. The versioned `FCLBM001` container includes the
-input/settings identity and a SHA-256 of the streamed state; lengths, finite values and
+Numbers are stored as little-endian IEEE bits. The versioned `FCLBM002` container includes the
+input/settings identity, the same without the step's length and `max_steps`, those two, the step
+saved, the materials, fluid domains, step and caps as JSON (up to 256 KiB, to name what changed when a
+resume is refused), and a SHA-256 of all this and the streamed state; lengths, finite values and
 expected shapes are validated, and truncation, a bad checksum or trailing bytes are refused.
-Its solver-state version is `FCRST7` (since the matched wall, whose boundary nodes archive their sample cell); older
+Its solver-state version is `FCRST8`, which adds the time step and the lengths the run has had. The
+`FCLBM001` container and its `FCRST7` state (since the matched wall, whose boundary nodes archive
+their sample cell), without them, are still read; older
 solver-state layouts are refused, so a checkpoint written before it (`FCRST6` and earlier, among them
 FieldCraft 0.8.1's `FCRST5`) cannot be resumed: start the run again. The solver's
 checkpoint code names every field of the flow, its temperature lattice, its wall cells and the

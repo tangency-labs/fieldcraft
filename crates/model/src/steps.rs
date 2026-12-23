@@ -1997,6 +1997,22 @@ pub struct StepInputs<'a> {
     continues_from: Vec<StepOwn<'a>>,
 }
 
+/// The part of a fluid step's inputs a person edits as such, small enough to keep beside its
+/// checkpoint, so a refusal can name what changed.
+#[derive(Debug, Serialize)]
+pub struct FlowInputs<'a> {
+    materials: &'a BTreeMap<String, crate::Material>,
+    fluid_domains: &'a BTreeMap<String, crate::FluidDomain>,
+    fluid_regions: &'a BTreeMap<String, crate::FluidRegion>,
+    step: &'a Step,
+}
+
+impl StepInputs<'_> {
+    pub fn flow(&self) -> FlowInputs<'_> {
+        FlowInputs { materials: self.materials, fluid_domains: self.fluid_domains, fluid_regions: self.fluid_regions, step: &self.step }
+    }
+}
+
 /// What one step reads that is its own: the sets, boundary conditions and loads it uses.
 #[derive(Debug, Serialize)]
 struct StepOwn<'a> {
@@ -2021,13 +2037,23 @@ static NO_FIELDS: BTreeMap<String, crate::InitialField> = BTreeMap::new();
 
 impl Step {
     /// The step as its solve reads it: display settings (a finite-volume step's saved vorticity range) cleared, so changing
-    /// them leaves its result current.
-    fn as_solved(&self) -> std::borrow::Cow<'_, Step> {
+    /// them leaves its result current; when `keep_fluid_length` is false, a fluid step's `end_time`,
+    /// `steps` and `time_step` are cleared too for length-split checkpoint identities.
+    fn as_solved(&self, keep_fluid_length: bool) -> std::borrow::Cow<'_, Step> {
         match &self.procedure {
             Procedure::FluidFv(f) if f.vorticity_range.is_some() => {
                 let mut step = self.clone();
                 if let Procedure::FluidFv(f) = &mut step.procedure {
                     f.vorticity_range = None;
+                }
+                std::borrow::Cow::Owned(step)
+            }
+            Procedure::Fluid { .. } if !keep_fluid_length => {
+                let mut step = self.clone();
+                if let Procedure::Fluid { end_time, steps, time_step, .. } = &mut step.procedure {
+                    *end_time = None;
+                    *steps = None;
+                    *time_step = None;
                 }
                 std::borrow::Cow::Owned(step)
             }
@@ -2043,6 +2069,19 @@ impl Model {
     /// its own), and so are the meshing inputs (datums, partitions, seeds: the mesh they made is
     /// in). `None` when there is no such step.
     pub fn step_inputs(&self, name: &str) -> Option<StepInputs<'_>> {
+        self.step_inputs_with(name, true)
+    }
+
+    /// Like [`Self::step_inputs`], with a fluid step's planned length (`end_time` and `steps`)
+    /// cleared so checkpoints can tell a length extension from a model or setting change. Its
+    /// `time_step` is cleared with them: left out, it follows from the length, so a longer step
+    /// may have to name the one its checkpoint was solved with. The checkpoint's state holds the
+    /// time step solved with, and must match it bit for bit.
+    pub fn step_inputs_without_length(&self, name: &str) -> Option<StepInputs<'_>> {
+        self.step_inputs_with(name, false)
+    }
+
+    fn step_inputs_with(&self, name: &str, keep_fluid_length: bool) -> Option<StepInputs<'_>> {
         let step = self.step(name)?;
         let own = self.step_own(step);
         let mut continues_from = Vec::new();
@@ -2077,7 +2116,7 @@ impl Model {
             initial_fields: if crate::initial::acts_in(&step.procedure) { &self.initial_fields } else { &NO_FIELDS },
             fluid_domains: &self.fluid_domains,
             fluid_regions: &self.fluid_regions,
-            step: step.as_solved(),
+            step: step.as_solved(keep_fluid_length),
             imperfection: own.imperfection,
             continues_from,
         })
@@ -3072,5 +3111,68 @@ mod tests {
             assert!(e.contains("rises from 0 to 1"), "{e}");
         }
         assert!(step(&rising, Some("A")).validate().is_ok());
+    }
+
+    #[test]
+    fn step_inputs_without_length_ignores_only_fluid_duration() {
+        let mut m = Model::default();
+        m.add_material(
+            "Water",
+            crate::Material { density: Some(1000.0), fluid: Some(crate::Fluid::Newtonian { viscosity: 1e-3 }), ..Default::default() },
+        )
+        .unwrap();
+        let domain = crate::FluidDomain {
+            material: "Water".into(),
+            min: [0.0; 3],
+            max: [1.0; 3],
+            spacing: 0.5,
+            faces: crate::BoxFaces::default(),
+            obstacles: vec![],
+            surfaces: vec![],
+            initial_velocity: [0.0; 3],
+            acceleration: [0.0; 3],
+            tolerance: None,
+            thermal: None,
+            porous: vec![],
+            fans: vec![],
+            actuator_disks: vec![],
+            baffles: vec![],
+            free_surface: None,
+            layers: vec![],
+            refinement: vec![],
+        };
+        m.add_fluid_domain("Flow", domain).unwrap();
+        let timed = |steps: Option<u64>, end_time: Option<f64>, frames: u32, time_step: Option<f64>| Procedure::Fluid {
+            domain: "Flow".into(),
+            end_time,
+            steps,
+            time_step,
+            frames,
+            magic: None,
+            sigma: None,
+            collision: None,
+            turbulence: None,
+            steady: None,
+            walls: Default::default(),
+            inlet_ramp: None,
+            trace_bulk_one: false,
+        };
+        let fluid = |steps, end_time, frames| timed(steps, end_time, frames, Some(0.1));
+        m.add_step(Step::new("Run", fluid(Some(10), None, 4)), None).unwrap();
+        let base_a = serde_json::to_vec(&m.step_inputs_without_length("Run").unwrap()).unwrap();
+        let full_a = serde_json::to_vec(&m.step_inputs("Run").unwrap()).unwrap();
+
+        m.replace_step(Step::new("Run", fluid(Some(20), None, 4))).unwrap();
+        assert_eq!(serde_json::to_vec(&m.step_inputs_without_length("Run").unwrap()).unwrap(), base_a);
+        assert_ne!(serde_json::to_vec(&m.step_inputs("Run").unwrap()).unwrap(), full_a);
+
+        m.replace_step(Step::new("Run", fluid(None, Some(2.0), 4))).unwrap();
+        assert_eq!(serde_json::to_vec(&m.step_inputs_without_length("Run").unwrap()).unwrap(), base_a);
+
+        m.replace_step(Step::new("Run", timed(None, Some(2.0), 4, None))).unwrap();
+        assert_eq!(serde_json::to_vec(&m.step_inputs_without_length("Run").unwrap()).unwrap(), base_a);
+
+        m.replace_step(Step::new("Run", fluid(Some(20), None, 5))).unwrap();
+        assert_ne!(serde_json::to_vec(&m.step_inputs_without_length("Run").unwrap()).unwrap(), base_a);
     }
 }
