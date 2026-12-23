@@ -1,5 +1,5 @@
-//! `results.free_body`: free-body resultant force and moment across a cut plane of a solved
-//! static step.
+//! `results.free_body`: free-body resultant force and moment across a cut plane or mortar tie
+//! of a solved static step.
 
 use serde_json::{Value, json};
 
@@ -10,15 +10,15 @@ use crate::requirement::Requirement;
 use crate::results::Kind;
 use crate::schema::ProblemKind;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
-use fieldcraft_solver::{CutScope, cut_forces};
+use fieldcraft_solver::{CutScope, cut_forces, tie_forces};
 
 pub const FREE_BODY: CommandSpec = CommandSpec {
     id: "results.free_body",
     label: "Free Body",
     params: concat!(
         r#"{"step"?: "Load", "plane": "x" | "y" | "z", "at"?: 5.0, "flip"?: false, "body"?: "Body1", "set"?: "Beam", "about"?: [x, y, z], "side"?: "negative" | "positive"} | "#,
-        r#"{"origin": [x, y, z], "normal": [nx, ny, nz], …} | {"datum": "Mid", …}"#,
-        " — resultant internal force and moment across a cut plane of a solved linear static (or coupled temperature–displacement) step, summed from element internal nodal forces at the shared interface nodes. Elements are partitioned into `negative` and `positive` sides by their centroid relative to the plane `(origin, normal)` (elements crossing the plane go to one side), and the resultant is summed along the shared element boundary nodes between the two sides rather than interpolated on the geometric plane itself. `about` defaults to the centroid of those cut boundary nodes and is always returned. `side` defaults to `negative` (outward normal `+normal`, positive in tension along `+normal`); both `negative` and `positive` sides and their `sum` are returned. Optional `body` or `set` restricts the cut to those elements. Refuses cuts that divide no element interface, axisymmetric elements/models, nonlinear static steps, grid solves, and stale results. A query: not journalled"
+        r#"{"origin": [x, y, z], "normal": [nx, ny, nz], …} | {"datum": "Mid", …} | {"tie": "Weld", "about"?: [x, y, z], "side"?: "secondary" | "main"}"#,
+        " — resultant internal force and moment across a cut plane or mortar tie of a solved linear static (or coupled temperature–displacement) step, summed from element internal nodal forces at the shared interface nodes. For a cut plane, elements are partitioned into `negative` and `positive` sides by their centroid relative to the plane `(origin, normal)` (elements crossing the plane go to one side), and the resultant is summed along the shared element boundary nodes between the two sides rather than interpolated on the geometric plane itself (`interface_center` reports that boundary centroid). `about` defaults to the centroid of those cut boundary nodes (or of the participating secondary tie nodes) and is always returned. For a cut plane, `side` defaults to `negative` (outward normal `+normal`, positive in tension along `+normal`); for a `tie`, `side` defaults to `secondary`. Both sides and their `sum` are returned. Optional `body` or `set` restricts a cut to those elements. Refuses empty cuts, axisymmetric elements/models, nonlinear static steps, grid solves, and stale results. A query: not journalled"
     ),
     form: Some(super::forms::RESULTS_FREE_BODY),
     kind: CommandKind::Session,
@@ -78,10 +78,10 @@ fn free_body(s: &mut Session, p: &Value) -> Result<Value> {
     let obj = p.as_object().ok_or_else(|| EngineError::Params("expected an object of parameters".into()))?;
     if let Some(k) = obj
         .keys()
-        .find(|k| !matches!(k.as_str(), "step" | "plane" | "at" | "flip" | "origin" | "normal" | "datum" | "body" | "set" | "about" | "side"))
+        .find(|k| !matches!(k.as_str(), "step" | "plane" | "at" | "flip" | "origin" | "normal" | "datum" | "tie" | "body" | "set" | "about" | "side"))
     {
         return Err(EngineError::Params(format!(
-            "unknown field `{}` (step, plane, at, flip, origin, normal, datum, body, set, about, side)",
+            "unknown field `{}` (step, plane, at, flip, origin, normal, datum, tie, body, set, about, side)",
             k.chars().take(40).collect::<String>()
         )));
     }
@@ -110,16 +110,17 @@ fn free_body(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::invalid("body", format!("body `{name}` has no mesh elements")));
         }
     }
-    if let Some(name) = set.as_deref() {
-        if s.model.set(name).is_none() {
-            return Err(EngineError::invalid("set", format!("no set `{name}`")));
-        }
+    if let Some(name) = set.as_deref()
+        && s.model.set(name).is_none()
+    {
+        return Err(EngineError::invalid("set", format!("no set `{name}`")));
     }
 
     let plane_axis = p.get("plane").filter(|v| !v.is_null());
     let origin_arg = finite_triple(p, "origin")?;
     let normal_arg = finite_triple(p, "normal")?;
     let datum_arg = opt::<String>(p, "datum")?;
+    let tie_arg = opt::<String>(p, "tie")?;
     let at_arg = match p.get("at").filter(|v| !v.is_null()) {
         Some(v) => Some(
             v.as_f64()
@@ -129,19 +130,67 @@ fn free_body(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let flip = opt::<bool>(p, "flip")?.unwrap_or(false);
+    let about = finite_triple(p, "about")?;
+    let side_arg = opt::<String>(p, "side")?;
 
     let has_plane = plane_axis.is_some();
     let has_origin_normal = origin_arg.is_some() || normal_arg.is_some();
     let has_datum = datum_arg.is_some();
-    let mode_count = usize::from(has_plane) + usize::from(has_origin_normal) + usize::from(has_datum);
+    let has_tie = tie_arg.is_some();
+    let mode_count = usize::from(has_plane) + usize::from(has_origin_normal) + usize::from(has_datum) + usize::from(has_tie);
     if mode_count == 0 {
-        return Err(EngineError::Params("give one of `plane` (x, y or z), `origin` and `normal`, or `datum`".into()));
+        return Err(EngineError::Params("give one of `plane` (x, y or z), `origin` and `normal`, `datum`, or `tie`".into()));
     }
     if mode_count > 1 {
-        return Err(EngineError::Params("give only one of `plane`, `origin` and `normal`, or `datum`".into()));
+        return Err(EngineError::Params("give only one of `plane`, `origin` and `normal`, `datum`, or `tie`".into()));
     }
     if at_arg.is_some() && !has_plane {
         return Err(EngineError::invalid("at", "is for `plane` (x, y or z)"));
+    }
+
+    if let Some(tie_name) = tie_arg {
+        if flip {
+            return Err(EngineError::invalid("flip", "`flip` reverses a cut plane, not a `tie`"));
+        }
+        if body.is_some() {
+            return Err(EngineError::invalid("body", "cannot restrict a `tie` with `body`"));
+        }
+        if set.is_some() {
+            return Err(EngineError::invalid("set", "cannot restrict a `tie` with `set`"));
+        }
+        if s.model.tie(&tie_name).is_none() {
+            return Err(EngineError::invalid("tie", format!("no tie `{tie_name}`")));
+        }
+        let side = match side_arg.as_deref() {
+            None | Some("secondary") => "secondary",
+            Some("main") => "main",
+            Some(_) => return Err(EngineError::invalid("side", "must be \"secondary\" or \"main\" for a `tie`")),
+        };
+        let t = tie_forces(&s.model, static_res, &tie_name, about)?;
+        let chosen = if side == "main" { t.main } else { t.secondary };
+        return Ok(json!({
+            "step": step,
+            "tie": t.tie,
+            "about": t.about,
+            "side": side,
+            "force": chosen.force,
+            "moment": chosen.moment,
+            "secondary": {
+                "nodes": t.secondary.nodes,
+                "force": t.secondary.force,
+                "moment": t.secondary.moment,
+            },
+            "main": {
+                "nodes": t.main.nodes,
+                "force": t.main.force,
+                "moment": t.main.moment,
+            },
+            "sum": {
+                "force": t.sum_force,
+                "moment": t.sum_moment,
+            },
+            "warnings": t.warnings,
+        }));
     }
 
     let (origin, normal) = if let Some(axis_val) = plane_axis {
@@ -155,10 +204,10 @@ fn free_body(s: &mut Session, p: &Value) -> Result<Value> {
             None => [0.0; 3],
         };
         let mut origin = centre;
-        if let Some(along) = at_arg {
-            if let Some(c) = origin.get_mut(axis) {
-                *c = along;
-            }
+        if let Some(along) = at_arg
+            && let Some(c) = origin.get_mut(axis)
+        {
+            *c = along;
         }
         let mut normal = [0.0; 3];
         if let Some(c) = normal.get_mut(axis) {
@@ -183,11 +232,10 @@ fn free_body(s: &mut Session, p: &Value) -> Result<Value> {
         (origin, normal)
     };
 
-    let about = finite_triple(p, "about")?;
-    let side = match opt::<String>(p, "side")?.as_deref() {
+    let side = match side_arg.as_deref() {
         None | Some("negative") => "negative",
         Some("positive") => "positive",
-        Some(_) => return Err(EngineError::invalid("side", "must be \"negative\" or \"positive\"")),
+        Some(_) => return Err(EngineError::invalid("side", "must be \"negative\" or \"positive\" for a cut plane")),
     };
 
     let scope = match (body.as_deref(), set.as_deref()) {
@@ -204,6 +252,7 @@ fn free_body(s: &mut Session, p: &Value) -> Result<Value> {
             "origin": cut.origin,
             "normal": cut.normal,
         },
+        "interface_center": cut.interface_center,
         "about": cut.about,
         "side": side,
         "force": chosen.force,
@@ -323,6 +372,62 @@ mod tests {
             json!({"plane": "x", "side": "left"}),
             json!({"plane": "x", "about": [1.0, 2.0]}),
             json!({"datum": "Mid", "at": 100.0}),
+        ] {
+            assert!(s.execute("results.free_body", &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn free_body_tie_units_and_hostile_params() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+            {"command": "mesh.block", "params": {"body": "Left", "kind": "hex8",
+                "corners": [[0,0,0],[100,0,0],[100,20,0],[0,20,0],[0,0,20],[100,0,20],[100,20,20],[0,20,20]],
+                "divisions": [1,1,1], "faces": {"6": "root", "4": "left_tie"}}},
+            {"command": "mesh.block", "params": {"body": "Right", "kind": "hex8",
+                "corners": [[100,0,0],[300,0,0],[300,20,0],[100,20,0],[100,0,20],[300,0,20],[300,20,20],[100,20,20]],
+                "divisions": [2,2,2], "merge": 0, "faces": {"6": "right_tie", "4": "tip"}}},
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Left"}, {"body": "Right"}]}},
+            {"command": "model.set.create", "params": {"name": "root", "geometry": [{"body": "Left", "face": "root"}]}},
+            {"command": "model.set.create", "params": {"name": "tip", "geometry": [{"body": "Right", "face": "tip"}]}},
+            {"command": "model.set.create", "params": {"name": "tie_sec", "geometry": [{"body": "Left", "face": "left_tie"}]}},
+            {"command": "model.set.create", "params": {"name": "tie_main", "geometry": [{"body": "Right", "face": "right_tie"}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "interaction.tie", "params": {"name": "Weld", "main": "tie_main", "secondary": "tie_sec"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "tip"}, "vector": [50.0, 0.0, -100.0]}},
+            {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"},
+                "boundary_conditions": ["clamp"], "loads": ["push"]}},
+        ]))
+        .unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+
+        let r = s.execute("results.free_body", &json!({"tie": "Weld"})).unwrap();
+        close(&nums(&r["about"]), &[100.0, 10.0, 10.0], 1e-9);
+        close(&nums(&r["force"]), &[50.0, 0.0, -100.0], 1e-8);
+        close(&nums(&r["moment"]), &[0.0, 20_000.0, 0.0], 1e-6);
+        close(&nums(&r["main"]["force"]), &[-50.0, 0.0, 100.0], 1e-8);
+        close(&nums(&r["sum"]["force"]), &[0.0, 0.0, 0.0], 1e-9);
+        close(&nums(&r["sum"]["moment"]), &[0.0, 0.0, 0.0], 1e-6);
+        assert_eq!(r["units"]["length"], "mm");
+        assert_eq!(r["units"]["force"], "N");
+        assert_eq!(r["units"]["moment"], "N·mm");
+
+        let rm = s.execute("results.free_body", &json!({"tie": "Weld", "side": "main", "about": [0.0, 10.0, 10.0]})).unwrap();
+        close(&nums(&rm["force"]), &[-50.0, 0.0, 100.0], 1e-8);
+        close(&nums(&rm["moment"]), &[0.0, -30_000.0, 0.0], 1e-5);
+
+        for bad in [
+            json!({"tie": "Nope"}),
+            json!({"tie": "Weld", "plane": "x"}),
+            json!({"tie": "Weld", "flip": true}),
+            json!({"tie": "Weld", "at": 100.0}),
+            json!({"tie": "Weld", "body": "Left"}),
+            json!({"tie": "Weld", "set": "all"}),
+            json!({"tie": "Weld", "side": "negative"}),
+            json!({"plane": "x", "at": 150.0, "side": "secondary"}),
         ] {
             assert!(s.execute("results.free_body", &bad).is_err(), "{bad}");
         }
