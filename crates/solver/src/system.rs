@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fieldcraft_model::{
-    Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, centrifugal_acceleration, step_temperatures,
+    Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, rotational_acceleration, step_temperatures,
 };
 
 use crate::analysis::MassKind;
@@ -112,16 +112,16 @@ impl Kernel<'_> {
         match self {
             Kernel::Solid(s) => s.body_force(b),
             Kernel::Plane(p) => Ok(p.body_force_field(|_| b)?.into_iter().map(|v| [v[0], v[1], 0.0]).collect()),
-            Kernel::Twist(t) => Ok(t.plane().body_force_field(|_| b)?.into_iter().map(|v| [v[0], v[1], 0.0]).collect()),
+            Kernel::Twist(t) => t.body_force(b),
         }
     }
 
-    /// Consistent nodal forces of a force per volume b(x), as 3-vectors (Z zero for 2D).
+    /// Consistent nodal forces of a force per volume b(x), as 3-vectors (Z zero for 2D without twist).
     pub fn body_force_field(&self, b: impl Fn([f64; 3]) -> [f64; 3]) -> fieldcraft_fem::Result<Vec<[f64; 3]>> {
         match self {
             Kernel::Solid(s) => s.body_force_field(b),
             Kernel::Plane(p) => Ok(p.body_force_field(b)?.into_iter().map(|v| [v[0], v[1], 0.0]).collect()),
-            Kernel::Twist(t) => Ok(t.plane().body_force_field(b)?.into_iter().map(|v| [v[0], v[1], 0.0]).collect()),
+            Kernel::Twist(t) => t.body_force_field(b),
         }
     }
 
@@ -466,11 +466,16 @@ impl StructuralKernel {
 
     /// Consistent nodal forces and moments of a uniform force per volume, six per node.
     pub fn body_force(&self, b: [f64; 3]) -> fieldcraft_fem::Result<Vec<f64>> {
+        self.body_force_field(|_| b)
+    }
+
+    /// Consistent nodal forces and moments of a spatially varying force per volume `b(x)`, six per node.
+    pub fn body_force_field(&self, b: impl Fn([f64; 3]) -> [f64; 3]) -> fieldcraft_fem::Result<Vec<f64>> {
         match self {
-            StructuralKernel::Shell(s) => s.body_force(b),
-            StructuralKernel::Beam(beam) => Ok(beam.body_force(b)),
-            StructuralKernel::AxiShell(a) => a.body_force(b),
-            StructuralKernel::Beam3(beam) => Ok(beam.body_force(b)),
+            StructuralKernel::Shell(s) => s.body_force_field(b),
+            StructuralKernel::Beam(beam) => Ok(beam.body_force_field(b)),
+            StructuralKernel::AxiShell(a) => a.body_force_field(b),
+            StructuralKernel::Beam3(beam) => Ok(beam.body_force_field(b)),
         }
     }
 }
@@ -1268,29 +1273,46 @@ pub fn loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, activ
                     add_structural(&mut f, mesh, e, &forces)?;
                 }
             }
-            Load::Centrifugal { angular_velocity, point, axis, set, .. } => {
+            Load::Centrifugal { angular_velocity, angular_acceleration, point, axis, set } => {
+                let alpha = angular_acceleration.unwrap_or(0.0);
+                if mesh.theory == Some(Theory::Axisymmetric) && !mesh.twist && alpha != 0.0 {
+                    return Err(Error::NotSupported(format!(
+                        "angular acceleration on a centrifugal load in an axisymmetric model without twist (load `{name}`)"
+                    )));
+                }
                 let chosen: Option<&[u32]> = set.as_ref().map(|s| resolved.sets.get(s).map(|r| r.elements.as_slice()).unwrap_or_default());
-                if let Some(t) = mesh.trusses.iter().find(|t| chosen.is_none_or(|c| c.binary_search(&t.label).is_ok())) {
-                    return Err(Error::NotSupported(format!("centrifugal loads on trusses (load `{name}`, element {})", t.label)));
-                }
-                if let Some(e) = mesh.structural.iter().find(|e| chosen.is_none_or(|c| c.binary_search(&e.label).is_ok())) {
-                    return Err(Error::NotSupported(format!("centrifugal loads on shells and beams (load `{name}`, element {})", e.label)));
-                }
-                if set.is_none() && !mesh.discrete.masses.is_empty() {
-                    return Err(Error::NotSupported(format!("centrifugal loads on point masses (load `{name}`)")));
-                }
+                let field = |rho: f64| move |x: [f64; 3]| rotational_acceleration(*angular_velocity, alpha, *point, *axis, x).map(|a| rho * a);
                 for e in &mesh.elements {
                     if chosen.is_some_and(|c| c.binary_search(&e.label).is_err()) {
                         continue;
                     }
                     let rho = e.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", e.label)))?;
-                    let forces = e
-                        .kernel()?
-                        .body_force_field(|x| centrifugal_acceleration(*angular_velocity, *point, *axis, x).map(|a| rho * a))
-                        .map_err(|err| Error::element(e.label, err))?;
+                    let forces = e.kernel()?.body_force_field(field(rho)).map_err(|err| Error::element(e.label, err))?;
                     for (node, v) in e.nodes.iter().zip(forces) {
                         add(&mut f, &translations(mesh, *node)?, v);
                     }
+                }
+                for t in &mesh.trusses {
+                    if chosen.is_some_and(|c| c.binary_search(&t.label).is_err()) {
+                        continue;
+                    }
+                    let rho = t.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", t.label)))?;
+                    let forces = t.truss()?.body_force_field(field(rho), t.area).map_err(|err| Error::element(t.label, err))?;
+                    for (node, v) in t.nodes.iter().zip(forces) {
+                        add(&mut f, &translations(mesh, *node)?, v);
+                    }
+                }
+                for e in &mesh.structural {
+                    if chosen.is_some_and(|c| c.binary_search(&e.label).is_err()) {
+                        continue;
+                    }
+                    let rho = e.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", e.label)))?;
+                    let forces = e.kernel()?.body_force_field(field(rho)).map_err(|err| Error::element(e.label, err))?;
+                    add_structural(&mut f, mesh, e, &forces)?;
+                }
+                // Point masses and rotary inertias take rotational loads on the whole model.
+                if set.is_none() {
+                    mesh.discrete.add_rotational(&mut f, *angular_velocity, alpha, *point, *axis, mesh);
                 }
             }
         }
@@ -1489,6 +1511,27 @@ pub fn structural_body_forces(model: &Model, resolved: &Resolved, mesh: &Mesh, s
                 }
             }
             _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Active rotational load terms `(rho, angular_velocity, angular_acceleration, point, axis)` per
+/// shell and beam element ([`Mesh::structural`] order): beam end forces subtract them alongside
+/// the uniform body forces.
+pub fn structural_spin_loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step) -> Result<Vec<Vec<(f64, f64, f64, [f64; 3], [f64; 3])>>> {
+    let mut out = vec![Vec::new(); mesh.structural.len()];
+    for name in &step.loads {
+        let load = model.load(name).ok_or_else(|| Error::Invalid(format!("load `{name}` is missing")))?;
+        let Load::Centrifugal { angular_velocity, angular_acceleration, point, axis, set } = load else { continue };
+        let alpha = angular_acceleration.unwrap_or(0.0);
+        let chosen: Option<&[u32]> = set.as_ref().map(|s| resolved.sets.get(s).map(|r| r.elements.as_slice()).unwrap_or_default());
+        for (e, spins) in mesh.structural.iter().zip(out.iter_mut()) {
+            if chosen.is_some_and(|c| c.binary_search(&e.label).is_err()) {
+                continue;
+            }
+            let rho = e.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", e.label)))?;
+            spins.push((rho, *angular_velocity, alpha, *point, *axis));
         }
     }
     Ok(out)

@@ -663,3 +663,83 @@ fn plane_truss_stiffens_a_plane_stress_plate() {
         assert_eq!(r.stats.dofs, 2 * b.m.nodes().len(), "two unknowns per node in a 2D model");
     }
 }
+
+/// Truss pinned on the rotation axis spinning at ω, with and without a tip point mass: axial force
+/// ½ ρ A ω² (L² − x²) + m ω² L and tip displacement ρ ω² L³ / (3 E) + m ω² L² / (E A).
+#[test]
+fn spinning_truss_and_tip_mass_match_closed_form() {
+    let (l, area, young, rho, omega, tip_mass) = (8.0f64, 0.5, 200e3, 7.8e-9, 80.0, 2.5e-5);
+    for (kind, elems) in [(ElementKind::Rod2, 4usize), (ElementKind::Rod3, 2usize)] {
+        let mid = kind == ElementKind::Rod3;
+        for with_mass in [false, true] {
+            let mut b = Build::statics();
+            let steps = if mid { 2 * elems } else { elems };
+            for i in 0..=steps {
+                b.node(i as u32 + 1, [l * (i as f64) / (steps as f64), 0.0, 0.0]);
+            }
+            let mut members = Vec::new();
+            for e in 0..elems {
+                let nodes = if mid { vec![(2 * e + 1) as u32, (2 * e + 3) as u32, (2 * e + 2) as u32] } else { vec![(e + 1) as u32, (e + 2) as u32] };
+                members.push((e as u32 + 1, nodes));
+            }
+            b.members("bar", kind, &members, area, young, Some(rho));
+            let root = b.nodes("root", &[1]);
+            b.fix("root", root);
+            // Restrain transverse Y and Z at intermediate/tip nodes so the bar stays along X without mechanism.
+            let rest: Vec<u32> = (2..=(steps + 1) as u32).collect();
+            let guide = b.nodes("guide", &rest);
+            b.bc("guide", guide, [None, Some(0.0), Some(0.0), None, None, None]);
+            let m_tip = if with_mass { tip_mass } else { 0.0 };
+            let tip_node = (steps + 1) as u32;
+            if with_mass {
+                let tip = b.nodes("tip", &[tip_node]);
+                b.mass("tip", tip, Some(Mass::Isotropic(tip_mass)), None);
+            }
+            b.load(
+                "spin",
+                Load::Centrifugal { angular_velocity: omega, angular_acceleration: None, point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None },
+            );
+            let r = b.solve();
+            let want_u = rho * omega * omega * l.powi(3) / (3.0 * young) + m_tip * omega * omega * l * l / (young * area);
+            let want_rx = -(0.5 * rho * area * omega * omega * l * l + m_tip * omega * omega * l);
+            let got_u = r.displacement[r.nodes.binary_search(&tip_node).unwrap()][0];
+            let got_rx = r.reaction[r.nodes.binary_search(&1).unwrap()][0];
+            assert!((got_u - want_u).abs() < 1e-11 * want_u, "{kind:?} m={with_mass}: {got_u} vs {want_u}");
+            assert!((got_rx - want_rx).abs() < 1e-11 * want_rx.abs(), "{kind:?} m={with_mass}: {got_rx} vs {want_rx}");
+            // Member axial force: constant over `[0, h]` for linear rod2 (L² projection ½ ρ A ω² (L² − h²/3)),
+            // linear (L² projection of ½ ρ A ω² (L² − x²) onto P₁([0, h]): ½ ρ A ω² (L² − h x + h²/6))
+            // at the first Gauss point for quadratic rod3.
+            let forces = member_forces(&b.m, &r, |_| area);
+            let elem_len = l / (elems as f64);
+            let want_n = if mid {
+                let x_gp = elem_len * 0.5 * (1.0 - (3.0f64 / 5.0).sqrt());
+                0.5 * rho * area * omega * omega * (l * l - (elem_len * x_gp - elem_len * elem_len / 6.0)) + m_tip * omega * omega * l
+            } else {
+                0.5 * rho * area * omega * omega * (l * l - elem_len * elem_len / 3.0) + m_tip * omega * omega * l
+            };
+            assert!((forces[0].1 - want_n).abs() < 1e-10 * want_n, "{kind:?}: {} vs {want_n}", forces[0].1);
+        }
+    }
+}
+
+/// Rotary inertia carries −I α − ω × (I ω) (Euler and unbalance couples) at a reference point.
+#[test]
+fn rotary_inertia_carries_euler_and_unbalance_couples() {
+    let mut b = Build::statics();
+    b.m.add_reference_point("RP", ReferencePoint { xyz: [0.0; 3], label: 0 }).unwrap();
+    let rp = Target::ReferencePoint("RP".into());
+    b.bc("hold_u", rp.clone(), [Some(0.0), Some(0.0), Some(0.0), None, None, None]);
+    // Symmetric positive definite inertia with I_xz = -4 (H = J ω).
+    b.mass("inertia", rp.clone(), None, Some([10.0, 20.0, 30.0, 0.0, -4.0, 0.0]));
+    let k = 1.0e4;
+    for d in [4u8, 5, 6] {
+        b.spring(&format!("rot{d}"), rp.clone(), None, Direction::Dof(d), k);
+    }
+    b.load("spin", Load::Centrifugal { angular_velocity: 5.0, angular_acceleration: Some(3.0), point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None });
+    let r = b.solve();
+    let u = r.reference_points[0].displacement;
+    // Load: −I α = [12, 0, −90]; −ω × (I ω) = [0, 100, 0] -> [12, 100, −90].
+    for (got, want) in [u[3], u[4], u[5]].into_iter().zip([12.0 / k, 100.0 / k, -90.0 / k]) {
+        assert!((got - want).abs() < 1e-13, "{got} vs {want}");
+    }
+}
