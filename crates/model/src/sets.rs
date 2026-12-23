@@ -206,6 +206,16 @@ impl Model {
         if missing.is_empty() { Ok(resolved) } else { Err(Error::NotFound(format!("set `{name}`: {}", missing.join("; ")))) }
     }
 
+    /// Resolve one set's members against the current mesh without its shell side: its nodes,
+    /// elements, element faces and edges, but not the faces the side adds (for what acts on the
+    /// shells themselves, such as turning their normals, which must not wait on the side being
+    /// decidable). The error names every member that is not on the mesh.
+    pub fn resolve_set_members(&self, name: &str) -> Result<ResolvedSet> {
+        let set = self.sets.get(name).ok_or_else(|| Error::NotFound(format!("set `{name}`")))?;
+        let (resolved, missing) = self.resolve_definition(&Set { side: None, ..set.clone() });
+        if missing.is_empty() { Ok(resolved) } else { Err(Error::NotFound(format!("set `{name}`: {}", missing.join("; ")))) }
+    }
+
     /// Resolve one set against the current mesh, leaving out the members that are not on it
     /// (for display: a set with a missing member still shows what it has). `None` when there is
     /// no set called `name`.

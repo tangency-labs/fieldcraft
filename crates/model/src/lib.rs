@@ -124,7 +124,7 @@ pub use relaxations::{Relaxation, RelaxationCell};
 pub use sections::{BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, Section, SectionKind};
 pub use seeds::{Bias, BiasToward, Divisions, Seed, SeedConstraint};
 pub use sets::Set;
-pub use shell_side::ShellSide;
+pub use shell_side::{Oriented, ShellOrientation, ShellSide};
 pub use sizes::{SizeControl, SizeRegion};
 pub use steps::{
     ArcConstraint, ArcLength, Averaging, BulkViscosity, Collision, DEFAULT_HRR_SIGMA, Damping, DisplacementLimit, ExplicitDynamic, FlowMonitor,
