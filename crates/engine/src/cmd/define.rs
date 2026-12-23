@@ -24,6 +24,13 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 fn fields<T: DeserializeOwned>(p: &Value, what: &str) -> Result<T> {
     let mut obj = p.as_object().cloned().ok_or_else(|| EngineError::Params(format!("the parameters of a {what} are a JSON object")))?;
     obj.remove("name");
+    // The mark a remesh leaves on a set of labels ([`fieldcraft_model::Set::stale`]) is the
+    // model's own: a definition given here is new, and its labels mean the mesh of now.
+    if what == "set" && obj.contains_key("stale") {
+        return Err(EngineError::Params(
+            "set: `stale` is set by a remesh, not by a command: leave it out, and defining the set again clears it".into(),
+        ));
+    }
     serde_json::from_value(Value::Object(obj)).map_err(|e| EngineError::Params(format!("{what}: {e}")))
 }
 
@@ -1016,6 +1023,25 @@ pub(crate) mod tests {
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar"}, "elements": [1, 2]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "left"}, "faces": [{"element": 1, "face": 6}]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "right"}, "faces": [{"element": 2, "face": 4}]})).unwrap();
+    }
+
+    /// Only a remesh marks a set stale: the set commands refuse the mark, whatever it says, and
+    /// an edit without it clears it (#1599).
+    #[test]
+    fn a_command_cannot_mark_a_set_stale_or_keep_the_mark() {
+        let mut s = Session::default();
+        tagged_bar(&mut s);
+        let e = s.execute("model.set.create", &json!({"name": "s", "nodes": [1], "stale": "anything"})).unwrap_err();
+        assert!(e.to_string().contains("`stale`"), "{e}");
+        assert!(s.model.set("s").is_none());
+        s.execute("model.set.create", &json!({"name": "s", "nodes": [1]})).unwrap();
+        s.model.mark_sets_stale(&["s".to_string()], "a remesh replaced the mesh they were on");
+        for stale in [json!("a remesh replaced the mesh they were on"), json!(null)] {
+            assert!(s.execute("model.set.edit", &json!({"name": "s", "nodes": [1, 2], "stale": stale})).is_err());
+        }
+        assert!(s.model.set("s").is_some_and(|set| set.stale.is_some() && set.nodes == [1]), "a refused edit changes nothing");
+        s.execute("model.set.edit", &json!({"name": "s", "nodes": [1, 2]})).unwrap();
+        assert!(s.model.set("s").is_some_and(|set| set.stale.is_none()));
     }
 
     #[test]
