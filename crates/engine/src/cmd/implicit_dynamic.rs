@@ -24,7 +24,7 @@ use crate::{CommandKind, CommandSpec, Result, Session, StepResult};
 pub const IMPLICIT_DYNAMIC: CommandSpec = CommandSpec {
     id: "solve.implicit_dynamic",
     label: "Solve Implicit Dynamic Step",
-    params: r#"{"step": "Shake", "mass": "consistent|lumped", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_output_values": 50000000, "threads": 8} — the linear transient response of an implicit dynamic step (the only one when `step` is left out) by the HHT-α method of its `hht_alpha` (Newmark's average acceleration at 0, which keeps the energy of an undamped model), or by the generalised-α method of its `rho_infinity` (Chung & Hulbert 1993), in its constant increments, on one Cholesky factorization of (1 − α_m) M + (1 − α_f)(γh C + βh² K) (HHT-α: α_m = 0, α_f = −α, β = (1 − α)²/4, γ = ½ − α; generalised-α: α_m = (2ρ∞ − 1)/(ρ∞ + 1), α_f = ρ∞/(ρ∞ + 1), γ = ½ − α_m + α_f, β = (1 − α_m + α_f)²/4): the step's loads act in full from t = 0⁺, or times the factor of the amplitude they follow at the time the method balances them (tₙ₊₁ − α_f h), its Rayleigh damping and the model's dashpots damp it, its boundary conditions hold at zero (a prescribed motion, one following an amplitude included, contact, temperature loads and plastic, damaged or hyperelastic materials are refused), and it starts undeformed with its initial velocities. Keeps its field frames (displacement, velocity, and the elements' mean stress and strain as the step's output asks) and histories (energies, momentum, constraint force, history nodes) in the session as an explicit step's are: solve.history, solve.probe, results.frame and results.xy against time read them. Replies with the increments, `hht_alpha` and `rho_infinity` (null under HHT-α), the energy account (`viscous` is the damping's dissipation) and its balance relative to the largest energy (round-off at α = 0, and at ρ∞ = 1 while every amplitude is linear over each increment; otherwise the discrete account's error, with no guaranteed sign: it takes in the method's own dissipation and, for a load following an amplitude, the difference between the load the equation takes at tₙ₊₁ − α_f h and the trapezoidal work at the increment's ends), and the largest displacement over the frames. `mass` is the mass matrix (consistent by default); `max_dofs` and `max_output_values` (the values its frames and histories keep) may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Shake", "mass": "consistent|lumped", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_output_values": 50000000, "threads": 8} — the linear transient response of an implicit dynamic step (the only one when `step` is left out) by the HHT-α method of its `hht_alpha` (Newmark's average acceleration at 0, which keeps the energy of an undamped model), or by the generalised-α method of its `rho_infinity` (Chung & Hulbert 1993), in its constant increments, on one Cholesky factorization of (1 − α_m) M + (1 − α_f)(γh C + βh² K) (HHT-α: α_m = 0, α_f = −α, β = (1 − α)²/4, γ = ½ − α; generalised-α: α_m = (2ρ∞ − 1)/(ρ∞ + 1), α_f = ρ∞/(ρ∞ + 1), γ = ½ − α_m + α_f, β = (1 − α_m + α_f)²/4): the step's loads act in full from t = 0⁺, or times the factor of the amplitude they follow at the time the method balances them (tₙ₊₁ − α_f h), its Rayleigh damping and the model's dashpots damp it, its boundary conditions hold at zero (a prescribed motion, one following an amplitude included, contact, temperature loads and plastic, damaged or hyperelastic materials are refused), and it starts from its initial displacements and velocities (undeformed and at rest by default), or, with `continues_from`, from the final displacements and velocities of that step (solved first, again), its acceleration from M a₀ = F(0) − C v₀ − K u₀. Keeps its field frames (displacement, velocity, and the elements' mean stress and strain as the step's output asks) and histories (energies, momentum, constraint force, history nodes) in the session as an explicit step's are: solve.history, solve.probe, results.frame and results.xy against time read them. Replies with the increments, `hht_alpha` and `rho_infinity` (null under HHT-α), the energy account (`viscous` is the damping's dissipation) and its balance relative to the largest energy (round-off at α = 0, and at ρ∞ = 1 while every amplitude is linear over each increment; otherwise the discrete account's error, with no guaranteed sign: it takes in the method's own dissipation and, for a load following an amplitude, the difference between the load the equation takes at tₙ₊₁ − α_f h and the trapezoidal work at the increment's ends), and the largest displacement over the frames. `mass` is the mass matrix (consistent by default); `max_dofs` and `max_output_values` (the values its frames and histories keep) may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_IMPLICIT_DYNAMIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -47,7 +47,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
 /// What `solve.implicit_dynamic` replies.
 fn summary(r: &DynamicResult) -> Value {
     let e = r.energy;
-    let scale = [r.initial_kinetic, e.kinetic, e.internal, e.damping, e.external.abs()].into_iter().fold(0.0, f64::max);
+    let scale = [r.initial_kinetic + r.initial_internal, e.kinetic, e.internal, e.damping, e.external.abs()].into_iter().fold(0.0, f64::max);
     let mut largest: Option<(u32, f64)> = None;
     for f in &r.frames {
         for (label, u) in r.nodes.iter().zip(&f.displacement) {
@@ -324,6 +324,44 @@ mod tests {
         assert!(z.iter().all(|x| x.is_finite()) && z.iter().any(|x| *x != 0.0), "{z:?}");
         let ratio = mean_over_static(&mut s, "Ring");
         assert!((ratio - 1.0).abs() < 0.02, "mean over static {ratio}");
+    }
+
+    /// A step that continues from another carries on its motion: the cantilever shaken for two
+    /// periods in `First` and two more in `Then`, which continues from it, is the second half of the
+    /// four-period step `Shake` (Newmark's method, whose increment balances M a + C v + K u = F at
+    /// tₙ₊₁, so the restart's acceleration is the one carried: to round-off). Solving `First` on
+    /// its own afterwards leaves `Then` current, and `First` cannot be deleted while `Then`
+    /// continues from it.
+    #[test]
+    fn a_continued_step_carries_on_the_motion() {
+        let mut s = Session::default();
+        let period = shaken(&mut s);
+        let half = json!({
+            "type": "implicit_dynamic", "end_time": 2.0 * period, "increment": period / 40.0, "history_interval": period / 40.0,
+            "history_nodes": "tip"
+        });
+        s.execute("model.step.create", &json!({"name": "First", "procedure": half, "boundary_conditions": ["clamp"], "loads": ["push"]})).unwrap();
+        let mut then = half.clone();
+        then["continues_from"] = json!("First");
+        s.execute("model.step.create", &json!({"name": "Then", "procedure": then, "boundary_conditions": ["clamp"], "loads": ["push"]})).unwrap();
+        s.execute("solve.implicit_dynamic", &json!({"step": "Shake"})).unwrap();
+        let r = s.execute("solve.implicit_dynamic", &json!({"step": "Then"})).unwrap();
+        assert_eq!(r["increments"], 80, "{r}");
+        let z = |s: &mut Session, step: &str| -> Vec<f64> {
+            let h = s.execute("solve.history", &json!({"step": step})).unwrap();
+            h["nodes"][0]["displacement"].as_array().unwrap().iter().map(|d| d[2].as_f64().unwrap()).collect()
+        };
+        let (whole, rest) = (z(&mut s, "Shake"), z(&mut s, "Then"));
+        assert_eq!((whole.len(), rest.len()), (161, 81));
+        let scale = whole.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        assert!(scale > 0.0);
+        for (j, x) in rest.iter().enumerate() {
+            assert!((x - whole[80 + j]).abs() < 1e-9 * scale, "sample {j}: {x} vs {}", whole[80 + j]);
+        }
+        // `Then` integrated `First` again itself; storing `First`'s own result leaves it current.
+        s.execute("solve.implicit_dynamic", &json!({"step": "First"})).unwrap();
+        assert_eq!(s.latest_result("Then").map(|(_, current)| current), Some(true));
+        assert!(s.execute("model.step.delete", &json!({"name": "First"})).is_err());
     }
 
     /// The catalogue's step entry opens the step form at an implicit dynamic step, which runs with
