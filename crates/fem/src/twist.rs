@@ -103,6 +103,27 @@ impl<'a> Twisted<'a> {
         Ok(k)
     }
 
+    /// Consistent nodal forces of a spatially varying force per volume `b(x)` (components along
+    /// u_r, u_z and u_θ): fᵢ = ∫ Nᵢ b(x) dV.
+    pub fn body_force_field(&self, b: impl Fn([f64; 3]) -> [f64; 3]) -> Result<Vec<[f64; 3]>> {
+        let mut f = vec![[0.0; 3]; self.plane.ty.nodes];
+        for p in self.plane.ty.mass.points() {
+            let a = self.plane.at(&p)?;
+            let bv = b(a.x);
+            for (fi, n) in f.iter_mut().zip(a.shape.values()) {
+                for k in 0..3 {
+                    fi[k] += n * bv[k] * a.dv;
+                }
+            }
+        }
+        Ok(f)
+    }
+
+    /// Consistent nodal forces of a uniform force per volume `b` (u_r, u_z, u_θ).
+    pub fn body_force(&self, b: [f64; 3]) -> Result<Vec<[f64; 3]>> {
+        self.body_force_field(|_| b)
+    }
+
     /// Strain and stress at every integration point for the nodal displacements `u`
     /// (u_r, u_z, u_θ) and, if given, a thermal strain (which has no shear): the meridian
     /// element's, with γ_rθ, γ_zθ and their stresses in components xz and yz.
@@ -273,5 +294,10 @@ mod tests {
         let on_axis = sq.map(|p| [p[0] - 1.0, p[1], 0.0]);
         let e = Twisted::new(Plane::new(ElementKind::Quad4, &on_axis, Formulation::IncompatibleModes, Theory::Axisymmetric).unwrap()).unwrap();
         assert!(e.stiffness(&d).is_ok());
+        // Torque of hoop body force b_θ(r) = α r over r ∈ [0, 1], z ∈ [0, 1]: ∫ r (α r) 2π r dr dz = ½ π α.
+        let alpha = 3.0;
+        let f = e.body_force_field(|x| [0.0, 0.0, alpha * x[0]]).unwrap();
+        let torque: f64 = on_axis.iter().zip(&f).map(|(p, fi)| p[0] * fi[2]).sum();
+        assert!((torque - std::f64::consts::FRAC_PI_2 * alpha).abs() < 1e-12 * alpha, "{torque}");
     }
 }
