@@ -1200,3 +1200,36 @@ fn a_set_of_labels_from_a_replaced_mesh_is_refused_while_used() {
 fn of_set_is_clean(m: &Model, name: &str) -> bool {
     m.check().iter().all(|d| d.subject != format!("set `{name}`"))
 }
+
+/// One warp rule for quad4 shells (#1597): a flat quadrilateral has none, one with its corners
+/// far off its plane is past MAX_QUAD_WARP, and model.check names such an element of a shell
+/// section before the solve refuses it.
+#[test]
+fn a_warped_shell_quad_is_flagged_by_the_elements_own_rule() {
+    let flat = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    assert_eq!(quad_warp(&flat), Some(0.0));
+    let warped = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.3], [1.0, 1.0, 0.0], [0.0, 1.0, 0.3]];
+    assert!(quad_warp(&warped).is_some_and(|w| w > MAX_QUAD_WARP), "{:?}", quad_warp(&warped));
+    assert!(quad_too_warped(&warped) && !quad_too_warped(&flat));
+    assert_eq!(quad_warp(&[[0.0; 3]; 4]), None, "no mean plane");
+
+    let mut m = Model::default();
+    for (i, xyz) in flat.iter().chain(&warped).enumerate() {
+        m.set_node(i as u32 + 1, [xyz[0] + if i >= 4 { 2.0 } else { 0.0 }, xyz[1], xyz[2]]).unwrap();
+    }
+    m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+    m.set_element(2, ElementKind::Quad4, vec![5, 6, 7, 8]).unwrap();
+    m.add_set("skin", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+    m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Material::default() }).unwrap();
+    let section = Section {
+        set: "skin".into(),
+        material: "Steel".into(),
+        kind: SectionKind::Shell { thickness: 0.01, offset: 0.0, points: 3 },
+        formulation: Formulation::default(),
+        reference_point: None,
+    };
+    m.add_section("skin", section).unwrap();
+    let errors: Vec<String> = m.check().into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.to_string()).collect();
+    assert!(errors.iter().any(|e| e.contains("section `skin`") && e.contains("quad4 elements 2 are warped")), "{errors:#?}");
+    assert!(!errors.iter().any(|e| e.contains("elements 1,") || e.contains("elements 1 ")), "{errors:#?}");
+}
