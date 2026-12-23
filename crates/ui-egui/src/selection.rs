@@ -215,13 +215,20 @@ impl Selection {
         self.capped = false;
     }
 
+    /// Mark the selection capped: what it was given was itself cut short (a `mesh.on_geometry`
+    /// reply that listed only the first [`MAX_SELECTION`] of what it found).
+    pub fn mark_capped(&mut self) {
+        self.capped = true;
+    }
+
     /// Change the selection by `items` as `mode` says; anything past [`MAX_SELECTION`] is left
     /// out and marks the selection capped. Returns whether the items changed.
     pub fn apply(&mut self, items: impl IntoIterator<Item = Item>, mode: Mode) -> bool {
         let mut changed = false;
-        if mode == Mode::Replace && !self.is_empty() {
-            // A replacement counts as a change, even by the same items.
-            changed = true;
+        if mode == Mode::Replace {
+            // A replacement counts as a change, even by the same items; one of nothing still
+            // drops the capped mark a toggle left on it.
+            changed = !self.is_empty();
             self.clear();
         }
         for item in items {
