@@ -22,8 +22,8 @@ use crate::ldlt::{Kind, Symmetric};
 use crate::mass::{drilling_products, model_mass, rotated};
 use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter};
 use crate::system::{
-    InitialState, Mesh, StructuralKernel, add_thermal_loads, inelastic_warnings, kind_block, kind_spread, loads, pipe_pressures, prescribed,
-    structural_body_forces, temperature_loads, translation_block,
+    InitialState, Mesh, StructuralKernel, add_thermal_loads_with, inelastic_warnings, kind_block, kind_spread, loads, pipe_pressures, prescribed,
+    structural_body_forces, temperature_fields, translation_block,
 };
 use crate::{Error, Limits, Result};
 
@@ -647,27 +647,38 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     // The temperature field: the coupled step's own heat solution, or the step's temperature
     // loads.
     let mut table_ranges = Vec::new();
-    let (field, temperature) = match step.procedure {
+    let (field, diff, temperature) = match step.procedure {
         Procedure::CoupledTemperatureDisplacement {} => {
+            let (_, active_diff) = temperature_fields(model, resolved, mesh, step)?;
+            if let Some(d) = active_diff
+                && d.iter().any(|v| v.is_some_and(|x| x != 0.0))
+            {
+                return Err(Error::NotSupported(
+                    "a through-thickness temperature difference is not supported in coupled temperature-displacement steps".into(),
+                ));
+            }
             let field = crate::heat::temperatures_at(model, resolved, step, limits, &mesh.labels, &mut warnings, &mut table_ranges)?;
             let temperature = field.iter().map(|t| t.unwrap_or(0.0)).collect();
-            (Some(field), Some(temperature))
+            (Some(field), None, Some(temperature))
         }
-        _ => (temperature_loads(model, resolved, mesh, step)?, None),
+        _ => {
+            let (field, diff) = temperature_fields(model, resolved, mesh, step)?;
+            (field, diff, None)
+        }
     };
     let initial = InitialState::new(model, mesh, step, &mut warnings)?;
     if let Some(sector) = sector {
-        sector.check_fields(mesh, &[field.as_deref().unwrap_or_default(), &initial.temperature], &initial.stress)?;
-    }
-    if field.is_some() && !mesh.structural.is_empty() {
-        warnings.push("shells and beams take no thermal strain yet; the temperatures strain the solid, 2D and truss elements only".into());
+        // Shell thermal assembly treats a missing thickness difference as zero, so normalize
+        // `None` to `Some(0.0)` before comparing cyclic cut partners.
+        let diff_effective: Vec<Option<f64>> = diff.as_ref().map(|d| d.iter().map(|v| Some(v.unwrap_or(0.0))).collect()).unwrap_or_default();
+        sector.check_fields(mesh, &[field.as_deref().unwrap_or_default(), &diff_effective, &initial.temperature], &initial.stress)?;
     }
     let graph = pattern(mesh);
     ignored_dashpots(mesh, &mut warnings);
     let red = reduction(setup, true, &graph, budget(limits, mesh, &graph, 1), &mut warnings)?;
     let mut f = loads(model, resolved, mesh, step, &red.active)?;
     if let Some(field) = &field {
-        add_thermal_loads(&mut f, mesh, field, &initial.temperature)?;
+        add_thermal_loads_with(&mut f, mesh, field, diff.as_deref(), &initial.temperature)?;
     }
     initial.add_stress_loads(&mut f, mesh)?;
     let k = assemble(mesh, &graph, None)?.k;
@@ -770,10 +781,17 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         let own: Vec<f64> = dofs.iter().map(|d| u.get(*d).copied().unwrap_or(0.0)).collect();
         let ue = kind_spread(&own, s.nodes.len(), DofSet::STRUCTURAL, structural);
         let stress = match s.kernel()? {
-            StructuralKernel::Shell(shell) => shell.stresses(&ue).map_err(at)?,
-            StructuralKernel::AxiShell(shell) => shell.stresses(&ue).map_err(at)?,
+            StructuralKernel::Shell(shell) => {
+                let thermal = field.as_deref().and_then(|f| s.shell_thermal(f, diff.as_deref(), &initial.temperature));
+                shell.stresses_with(&ue, thermal.as_ref()).map_err(at)?
+            }
+            StructuralKernel::AxiShell(shell) => {
+                let thermal = field.as_deref().and_then(|f| s.shell_thermal(f, diff.as_deref(), &initial.temperature));
+                shell.stresses_with(&ue, thermal.as_ref()).map_err(at)?
+            }
             StructuralKernel::Beam(beam) => {
-                let forces = beam.forces(&ue, *body, *pressure).map_err(at)?;
+                let thermal = field.as_deref().and_then(|f| s.thermal_strain(f, &initial.temperature));
+                let forces = beam.forces_with(&ue, *body, *pressure, thermal.as_ref()).map_err(at)?;
                 let pipe = pressure.map(|p| beam.pipe_stress(&forces, p)).transpose().map_err(at)?;
                 beams.push(BeamResult { label: s.label, kind: s.kind, forces, pipe });
                 continue;
@@ -782,7 +800,8 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
                 if pressure.is_some() {
                     return Err(Error::NotSupported(format!("a pipe pressure on the three-node beam {}", s.label)));
                 }
-                let forces = beam.forces(&ue, *body).map_err(at)?;
+                let thermal = field.as_deref().and_then(|f| s.thermal_strain(f, &initial.temperature));
+                let forces = beam.forces_with(&ue, *body, thermal.as_ref()).map_err(at)?;
                 beams.push(BeamResult { label: s.label, kind: s.kind, forces, pipe: None });
                 continue;
             }
