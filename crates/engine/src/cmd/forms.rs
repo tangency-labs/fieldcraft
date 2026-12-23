@@ -305,7 +305,7 @@ pub const MATERIAL: &[Field] = &[
     ELASTIC,
     group("strength", "Strength", STRENGTH_FIELDS).help("Explicit strengths for post-processing; separate from constitutive plasticity."),
     positive("density", "Density", D::Density)
-        .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³."),
+        .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³. Type a value with its unit (7850 kg/m³) to give it in another unit than the field's."),
     PLASTIC.adds(BEHAVIOUR),
     HYPERELASTIC.adds(BEHAVIOUR),
     DAMAGE.adds(BEHAVIOUR),

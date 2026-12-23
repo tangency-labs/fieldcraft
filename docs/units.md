@@ -88,7 +88,10 @@ confirmation.
 - **Forms, panels, legends, probes, XY plots**: the UI reads the model and results in SI and
   shows them through the display system (`describe.rs`, `results.rs`, `results_panel.rs`); an
   edit form is filled with the definition converted to the display system, so OK without a
-  change gives back the same model.
+  change gives back the same model. A form's number field shows its unit and, like a command,
+  takes a value typed with another unit of its quantity (`7850 kg/m³` in a t/mm³ field), which
+  it converts into the field's. A density outside the plausible range (`units::check_magnitude`)
+  is flagged under its field as it is typed.
 - **Viewport**: the scene is drawn in metres; a click that places something (a relax sphere, a
   node drag) writes the display units into the form. `ui.camera`'s distance and target and
   `ui.worldToScreen`'s points are in the display units.

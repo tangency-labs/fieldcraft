@@ -608,10 +608,16 @@ impl Dim {
     /// dependent dimensions give the unit of their usual case (a translation, a spring along
     /// a direction).
     pub fn unit(self, display: &DisplaySystem) -> Option<String> {
+        self.unit_in(display, None)
+    }
+
+    /// Its unit in `display` for a value held in `parent` ([`Dim::resolve`]): a rotational
+    /// spring's stiffness in N·mm/rad, not N/mm.
+    pub fn unit_in(self, display: &DisplaySystem, parent: Option<&Value>) -> Option<String> {
         if let Some(fixed) = self.fixed() {
             return Some(fixed.to_string());
         }
-        let q = self.resolve(None, 0)?;
+        let q = self.resolve(parent, 0)?;
         let symbol = display.symbol(q);
         (symbol != "1").then(|| symbol.to_string())
     }
@@ -705,8 +711,14 @@ impl Field {
 
     /// The help as the form's tooltip shows it: [`Field::help`] and the unit.
     pub fn help_text(&self, display: &DisplaySystem) -> String {
+        self.help_text_in(display, None)
+    }
+
+    /// [`Field::help_text`] for a value held in `parent` ([`Dim::unit_in`]): a rotational
+    /// spring's stiffness says N·mm/rad, as its field shows it, not N/mm.
+    pub fn help_text_in(&self, display: &DisplaySystem, parent: Option<&Value>) -> String {
         let mut out = self.help.to_string();
-        if let Some(unit) = self.unit_label(display) {
+        if let Some(unit) = self.dim().and_then(|d| d.unit_in(display, parent)) {
             if !out.is_empty() {
                 out.push('\n');
             }
@@ -1806,6 +1818,11 @@ mod tests {
         assert_eq!(Dim::SpringStiffness.resolve(Some(&json!({"direction": "line"})), 0), Some(Quantity::Stiffness));
         assert_eq!(Dim::Motion.resolve(None, 4), Some(Quantity::Angle));
         assert_eq!(Dim::FanCurve.resolve(None, 1), Some(Quantity::Pressure));
+        // The tooltip names the unit the field shows: a torsional spring's, not a linear one's.
+        let k = num("stiffness", "Stiffness", Dim::SpringStiffness);
+        let rotational = format!("Unit: {}.", mm.symbol(Quantity::RotationalStiffness));
+        assert!(k.help_text_in(&mm, Some(&torsional)).contains(&rotational), "{}", k.help_text_in(&mm, Some(&torsional)));
+        assert!(k.help_text(&mm).contains(&format!("Unit: {}.", mm.symbol(Quantity::Stiffness))));
     }
 
     const LOADISH: &[Field] = &[

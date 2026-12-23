@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use egui::{Id, RichText, Ui};
 use fieldcraft_engine::schema::{self, Collection, Field, Kind, MAX_DEPTH, MAX_ROWS, join};
 use fieldcraft_model::DisplaySystem;
-use fieldcraft_model::units::{Quantity, choices};
+use fieldcraft_model::units::{DENSITY_RANGE, Quantity, Unit, check_magnitude, choices};
 use serde_json::{Map, Value, json};
 
 use crate::fields::{self, NumberEdit, Style};
@@ -161,6 +161,12 @@ const VECTOR_MIN: f32 = 64.0;
 /// The quantity of a `model.units` override field (`overrides/density`), whose value is a unit.
 fn override_quantity(path: &str) -> Option<Quantity> {
     path.strip_prefix("overrides/").and_then(Quantity::from_name)
+}
+
+/// A value typed with its own unit (`7850 kg/m³`), of quantity `q`, in the unit `into` its field
+/// shows; `None` when the text is not a value of `q` with a unit it takes.
+fn typed_value(text: &str, q: Quantity, into: &Unit, display: &DisplaySystem) -> Option<f64> {
+    q.express(q.parse(text, display).ok()?, into).ok()
 }
 
 /// The option of a unit override that keeps the system's unit.
@@ -473,8 +479,12 @@ impl Form<'_> {
             Kind::Topology { entity, body_key } => self.topology(ui, f, entity, body_key, obj, &path),
             _ => {
                 let value = obj.get(f.key).cloned();
+                // The object holding a number whose quantity depends on its siblings (a
+                // rotational spring's stiffness, a rotational DOF's displacement): its unit and
+                // typed values follow them, as the engine reads them (`Dim::resolve`).
+                let parent = f.dim().filter(|d| d.quantity().is_none() && *d != schema::Dim::None).map(|_| Value::Object(obj.clone()));
                 let style = self.style;
-                let help = f.help_text(self.cx.units);
+                let help = f.help_text_in(self.cx.units, parent.as_ref());
                 let new = match self.choice_row(ui, f, value.as_ref(), &path) {
                     Some(picked) => picked,
                     None if stacked(ui, f, style.label_width) => {
@@ -483,9 +493,11 @@ impl Form<'_> {
                         if !help.is_empty() {
                             label.backing_on_hover_text(&help);
                         }
-                        self.scalar(ui, f, value.as_ref(), &path)
+                        self.scalar(ui, f, value.as_ref(), &path, parent.as_ref())
                     }
-                    None => fields::pictured_row(ui, &style, f.label, f.required, &help, f.picture, |ui| self.scalar(ui, f, value.as_ref(), &path)),
+                    None => fields::pictured_row(ui, &style, f.label, f.required, &help, f.picture, |ui| {
+                        self.scalar(ui, f, value.as_ref(), &path, parent.as_ref())
+                    }),
                 };
                 if let Some(new) = new {
                     match new {
@@ -500,6 +512,7 @@ impl Form<'_> {
                 if let Some(note) = f.note(obj.get(f.key).and_then(Value::as_str)) {
                     fields::note(ui, &self.style, note, self.style.dim);
                 }
+                self.magnitude_note(ui, f, obj.get(f.key));
                 if let Kind::Either(options) = f.kind {
                     self.either_value(ui, f, options, obj, &path);
                 }
@@ -508,14 +521,12 @@ impl Form<'_> {
         self.problem_note(ui, &path);
     }
 
-    /// A one-row field; returns its new value (`Null` removes it).
-    fn scalar(&mut self, ui: &mut Ui, f: &Field, value: Option<&Value>, path: &str) -> Option<Value> {
+    /// A one-row field; returns its new value (`Null` removes it). `parent` is the object holding
+    /// it, for a number whose quantity depends on its siblings.
+    fn scalar(&mut self, ui: &mut Ui, f: &Field, value: Option<&Value>, path: &str, parent: Option<&Value>) -> Option<Value> {
         let id = self.id(path);
         match f.kind {
-            Kind::Number { .. } => {
-                let unit = f.unit_label(self.cx.units);
-                self.number(ui, id, value, f.hint, false, fill(ui), unit.as_deref())
-            }
+            Kind::Number { .. } => self.number_with_unit(ui, id, value, f, parent),
             Kind::Integer { .. } => self.number(ui, id, value, f.hint, true, fill(ui), None),
             Kind::Text if override_quantity(path).is_some() => self.unit_override(ui, id, value, path),
             Kind::Text | Kind::Path { .. } | Kind::Topology { .. } => {
@@ -660,6 +671,42 @@ impl Form<'_> {
                 None
             }
             NumberEdit::Unchanged => None,
+        }
+    }
+
+    /// A number field `f` of a quantity: shown with its unit, and taking a value typed with
+    /// another unit of the quantity (`7850 kg/m³`, `0.3 in`), which is converted (#1592). The
+    /// quantity and unit of a dependent dimension come from `parent`, the object holding it.
+    fn number_with_unit(&mut self, ui: &mut Ui, id: Id, value: Option<&Value>, f: &Field, parent: Option<&Value>) -> Option<Value> {
+        let unit = f.dim().and_then(|d| d.unit_in(self.cx.units, parent));
+        let current = value.and_then(Value::as_f64);
+        if let Some(v) = value.filter(|v| !v.is_null() && current.is_none()) {
+            return self.unshown(ui, v);
+        }
+        let quantity = f.dim().and_then(|d| d.resolve(parent, 0));
+        let units = self.cx.units;
+        let shown_in = unit.as_deref().and_then(|u| Unit::parse(u).ok());
+        let typed = |text: &str| -> Option<f64> { typed_value(text, quantity?, shown_in.as_ref()?, units) };
+        match fields::number_typed(ui, id, current, f.hint, false, fill(ui), unit.as_deref(), &typed) {
+            NumberEdit::Set(Some(x)) => Some(json!(x)),
+            NumberEdit::Set(None) => Some(Value::Null),
+            NumberEdit::Invalid => {
+                self.out.invalid += 1;
+                None
+            }
+            NumberEdit::Unchanged => None,
+        }
+    }
+
+    /// A warning under a density field whose value no material has (`units::check_magnitude`):
+    /// most often a number typed in another unit than the field's, such as kg/m³ in t/mm³ (#1592).
+    fn magnitude_note(&self, ui: &mut Ui, f: &Field, value: Option<&Value>) {
+        if !matches!(f.kind, Kind::Number { dim: schema::Dim::Density, .. }) {
+            return;
+        }
+        let Some(si) = value.and_then(Value::as_f64).and_then(|v| self.cx.units.to_si(Quantity::Density, v).ok()) else { return };
+        if let Some(warning) = check_magnitude("Density", Quantity::Density, si, DENSITY_RANGE, self.cx.units) {
+            fields::note(ui, &self.style, &warning, solidcraft_theme::Tokens::get().warning);
         }
     }
 
@@ -2913,6 +2960,52 @@ pub(crate) mod tests {
         let units = drawn("model.units", &mm(), json!({"system": "mm-t-s-N-MPa", "overrides": {"density": "kg/m³", "energy": "lbf·in"}}));
         let lines: Vec<&str> = units.lines().collect();
         assert!(["kg/m³", "lbf·in", SYSTEM_UNIT].iter().all(|w| lines.contains(w)), "{units}");
+    }
+
+    /// A number typed with its own unit is converted into the field's (#1592): steel's density
+    /// in kg/m³ into a t/mm³ field, a length in inches into millimetres; text that is no value of
+    /// the quantity is not one.
+    #[test]
+    fn a_value_typed_with_its_unit_is_converted() {
+        let t_mm3 = Unit::parse("t/mm³").unwrap();
+        let steel = typed_value("7850 kg/m^3", Quantity::Density, &t_mm3, &mm()).unwrap();
+        assert!((steel - 7.85e-9).abs() <= 1e-21, "{steel}");
+        let g_cm3 = typed_value("7.85 g/cm³", Quantity::Density, &t_mm3, &mm()).unwrap();
+        assert!((g_cm3 - 7.85e-9).abs() <= 1e-21, "{g_cm3}");
+        let inch = typed_value("2 in", Quantity::Length, &Unit::parse("mm").unwrap(), &mm()).unwrap();
+        assert!((inch - 50.8).abs() <= 1e-9, "{inch}");
+        assert_eq!(typed_value("7850 MPa", Quantity::Density, &t_mm3, &mm()), None, "another dimension");
+        assert_eq!(typed_value("steel", Quantity::Density, &t_mm3, &mm()), None);
+    }
+
+    /// A dependent number takes its quantity from the object holding it (#1592): a rotational
+    /// spring's stiffness shows, and is typed in, the rotational stiffness unit; a spring along
+    /// a translation the translational one.
+    #[test]
+    fn a_dependent_number_follows_the_object_holding_it() {
+        let spring = |dof: u64| json!({"name": "k", "type": "spring", "first": {"set": "n"}, "direction": {"dof": dof}, "stiffness": 1.0});
+        let (rot, lin) = (mm().symbol(Quantity::RotationalStiffness).to_string(), mm().symbol(Quantity::Stiffness).to_string());
+        assert_ne!(rot, lin);
+        let rotational = drawn("model.spring.create", &mm(), spring(4));
+        assert!(rotational.lines().any(|l| l == rot) && !rotational.lines().any(|l| l == lin), "{rotational}");
+        let translational = drawn("model.spring.create", &mm(), spring(1));
+        assert!(translational.lines().any(|l| l == lin) && !translational.lines().any(|l| l == rot), "{translational}");
+        let parent = spring(4);
+        let q = schema::Dim::SpringStiffness.resolve(Some(&parent), 0).unwrap();
+        let typed = typed_value("2 N·m/rad", q, &Unit::parse(&rot).unwrap(), &mm()).unwrap();
+        assert!((mm().to_si(q, typed).unwrap() - 2.0).abs() <= 1e-9, "{typed} {rot}");
+    }
+
+    /// A density no material has is flagged under its field as it is typed (#1592): 7850 in a
+    /// t/mm³ field (kg/m³ meant) is, steel's 7.85e-9 is not.
+    #[test]
+    fn an_implausible_density_is_flagged_at_entry() {
+        let slip = drawn("model.material.create", &mm(), json!({"name": "Steel", "density": 7850.0}));
+        assert!(slip.contains("outside the plausible"), "{slip}");
+        let steel = drawn("model.material.create", &mm(), json!({"name": "Steel", "density": 7.85e-9}));
+        assert!(!steel.contains("outside the plausible"), "{steel}");
+        let si = DisplaySystem::new(fieldcraft_model::units::Preset::MKgS);
+        assert!(!drawn("model.material.create", &si, json!({"name": "Steel", "density": 7850.0})).contains("outside the plausible"));
     }
 
     /// Label lists, point lists, multi-choices and number-or-auto are typed fields (#169): a
