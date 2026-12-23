@@ -1902,7 +1902,6 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let mut warnings: Vec<String> =
         notes.into_iter().chain(resolved.warnings.iter().map(ToString::to_string)).chain(mesh.warnings.iter().cloned()).collect();
     check_supported(model, &resolved, &mesh, step, settings, &mut warnings)?;
-    warnings.extend(fieldcraft_model::initial::left_out(model, step));
     let graph = pattern(&mesh);
     ignored_dashpots(&mesh, &mut warnings);
     let ndofs = mesh.dofs();
