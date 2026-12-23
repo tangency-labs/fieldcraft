@@ -1420,7 +1420,8 @@ fn no_hht(alpha: &f64) -> bool {
 /// (Chung & Hulbert 1993) instead ([`Self::integrator`]). The step is linear: small displacements,
 /// elastic materials, C the step's Rayleigh `damping` plus the model's dashpots.
 ///
-/// The step's loads act in full from the start (a step load, constant from t = 0⁺); the boundary
+/// The step's loads act in full from the start (a step load, constant from t = 0⁺), or as a(t)
+/// times their value when they follow an amplitude ([`crate::amplitudes`]); the boundary
 /// conditions hold their degrees of freedom at zero (a prescribed motion is not supported yet).
 /// The increment taken is `end_time` / n with n = ⌈`end_time` / `increment`⌉, so the step ends
 /// exactly at `end_time`. Field frames are written every `output_interval` (a twentieth of the step
@@ -1440,7 +1441,8 @@ pub struct ImplicitDynamic {
     /// The generalised-α method (Chung & Hulbert 1993) with this spectral radius at ωh → ∞, from
     /// 0 (the strongest damping of the modes the increment does not resolve: their spectral
     /// radius tends to 0, which does not stop them in one increment) to 1 (no numerical damping:
-    /// the average acceleration method's response); none: the HHT-α method of
+    /// the average acceleration method's response, under loads that follow an amplitude while
+    /// each amplitude is linear over every increment); none: the HHT-α method of
     /// `hht_alpha`. Not with a nonzero `hht_alpha`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rho_infinity: Option<f64>,

@@ -23,6 +23,14 @@
 //!   less low-frequency damping than HHT-α at the same ρ∞; ρ∞ = 1 is the average acceleration
 //!   method (energy kept) and ρ∞ = ½ is HHT-α at α = −⅓, bit for bit; a step response converges
 //!   as h²; the unresolved mode of the two-mass chain is damped away.
+//! - Loads that follow an amplitude: the undamped oscillator under a ramp to a held force (the
+//!   closed form of Chopra, *Dynamics of Structures*, §4.5) and the damped one under a harmonic
+//!   force from rest (the complete solution of Chopra §3.2, transient and steady state, the
+//!   steady amplitude (F₀/k)/√((1 − r²)² + (2ζr)²)) follow the closed forms with second-order
+//!   errors, by Newmark's method and by generalised-α, whose load is taken at tₙ₊₁₋α_f (at tₙ₊₁
+//!   the prototype's error fell only as h); the energy account closes with the trapezoidal work;
+//!   a time-varying load on a held reference point is in the constraint force at the scheme's
+//!   load time.
 //! - Shells and beams keep no stresses in the frames, with a warning.
 //! - The same bits on 1 and 4 threads; every refusal and limit.
 #![allow(clippy::needless_range_loop)]
@@ -486,6 +494,148 @@ fn generalised_alpha_follows_the_step_response_to_second_order() {
     assert!((3.8..4.2).contains(&ratio), "second order: {ratio}");
 }
 
+/// The oscillator of `oscillator` with a force `f` along X on its node that follows `amplitude`.
+fn with_amplitude_force(mut model: Model, f: f64, amplitude: Amplitude) -> Model {
+    model.add_amplitude("a", amplitude).unwrap();
+    model.add_load("F", Load::Force { target: Target::Set("n".into()), vector: [f, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    model.set_load_amplitude("F", Some("a")).unwrap();
+    model.set_load_active("Step", "F", true).unwrap();
+    model
+}
+
+/// The undamped oscillator (k = 400, m = 4: ω = 10) under a force rising linearly from 0 to
+/// F₀ = 8 over t_r = 0.3 and held (a tabular amplitude), from rest. Chopra, *Dynamics of
+/// Structures*, §4.5:
+///
+/// ```text
+/// u(t) = (F₀/k) (t/t_r − sin ωt/(ω t_r))                       t ≤ t_r
+/// u(t) = (F₀/k) (1 − (sin ωt − sin ω(t − t_r))/(ω t_r))        t ≥ t_r
+/// ```
+///
+/// Over 1.5 s by Newmark's method and by generalised-α (ρ∞ = 0.8) the largest error is under
+/// 1e-4 of F₀/k at h = 5e-4 (1.5e-5 and 1.6e-5 in the prototype) and falls as h² (ratio 4.00
+/// for 2e-3 → 1e-3 in both: generalised-α takes the load at tₙ₊₁₋α_f; at tₙ₊₁ its error fell
+/// only as h, 5.9e-3 → 2.9e-3). The work Σ ½(F(tₙ) + F(tₙ₊₁))(uₙ₊₁ − uₙ) closes Newmark's energy
+/// account to round-off (2e-15 of the work in the prototype); generalised-α's balance is its own
+/// dissipation, small and negative (−1.9e-7 of the work at h = 5e-4).
+#[test]
+fn a_ramped_force_follows_the_closed_form_to_second_order() {
+    let (k, m, f, rise) = (400.0_f64, 4.0_f64, 8.0_f64, 0.3_f64);
+    let omega = (k / m).sqrt();
+    let exact = |t: f64| {
+        if t <= rise {
+            f / k * (t / rise - (omega * t).sin() / (omega * rise))
+        } else {
+            f / k * (1.0 - ((omega * t).sin() - (omega * (t - rise)).sin()) / (omega * rise))
+        }
+    };
+    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: rise, value: 1.0 }].into() };
+    for rho_infinity in [None, Some(0.8)] {
+        let mut errors = Vec::new();
+        for h in [5e-4, 2e-3, 1e-3] {
+            let step = ImplicitDynamic { rho_infinity, history_interval: Some(h), history_nodes: Some("n".into()), ..ImplicitDynamic::new(1.5, h) };
+            let r = solve(&with_amplitude_force(oscillator(k, m, step), f, ramp.clone()));
+            assert_eq!(r.history.time.len(), r.increments as usize + 1);
+            let u = history_x(&r);
+            assert_eq!((u[0], r.history.energies[0].external), (0.0, 0.0));
+            let worst = r.history.time.iter().zip(&u).map(|(t, x)| (x - exact(*t)).abs()).fold(0.0, f64::max) / (f / k);
+            let e = r.energy;
+            eprintln!("ramp, ρ∞ {rho_infinity:?}, h = {h}: largest error {worst:.3e} of F/k, balance {:.3e} of the work", e.balance / e.external);
+            errors.push(worst);
+            assert!(e.external > 0.0, "{e:?}");
+            if rho_infinity.is_none() {
+                assert!(e.balance.abs() < 1e-9 * e.external, "{e:?}");
+            } else {
+                assert!(e.balance <= 0.0 && e.balance.abs() < 1e-5 * e.external, "{e:?}");
+            }
+        }
+        assert!(errors[0] < 1e-4, "ρ∞ {rho_infinity:?}: {errors:?}");
+        let ratio = errors[1] / errors[2];
+        assert!((3.8..4.2).contains(&ratio), "ρ∞ {rho_infinity:?}: second order {ratio}");
+    }
+}
+
+/// The damped oscillator (k = 400, m = 4, ω = 10, ζ = 0.05 by Rayleigh's α = 2ζω) under
+/// F₀ sin Ωt, F₀ = 8, Ω = 6 (r = 0.6; a periodic amplitude), from rest. Chopra, *Dynamics of
+/// Structures*, §3.2, the complete solution:
+///
+/// ```text
+/// u(t) = e^{−ζωt} (A cos ω_D t + B sin ω_D t) + C sin Ωt + D cos Ωt
+/// C = (F₀/k)(1 − r²)/Δ,   D = −(F₀/k) 2ζr/Δ,   Δ = (1 − r²)² + (2ζr)²
+/// A = −D,   B = (ζωA − ΩC)/ω_D             (u(0) = 0, u̇(0) = 0)
+/// ```
+///
+/// with the steady amplitude u₀ = √(C² + D²) = (F₀/k)/√Δ = 0.0311136. Over 40 s (the transient
+/// falls to e^{−20}) the largest error is under 5e-4 of u₀ at h = 2e-3 (1.5e-4 by Newmark's
+/// method, 1.8e-4 by generalised-α at ρ∞ = 0.8 in the prototype) and Newmark's falls as h²
+/// (ratio 4.0 to h = 1e-3); the largest |u| over t ≥ 35 s is u₀ to 1e-4 (1.3e-5 and 3.2e-5).
+/// Newmark's energy account closes to round-off: the trapezoidal work equals the kinetic and
+/// strain energy plus what the damping took.
+#[test]
+fn a_harmonic_force_reaches_the_closed_form_steady_amplitude() {
+    let (k, m, zeta, f, big) = (400.0_f64, 4.0_f64, 0.05_f64, 8.0_f64, 6.0_f64);
+    let omega = (k / m).sqrt();
+    let wd = omega * (1.0 - zeta * zeta).sqrt();
+    let r = big / omega;
+    let delta = (1.0 - r * r).powi(2) + (2.0 * zeta * r).powi(2);
+    let (c, d) = (f / k * (1.0 - r * r) / delta, -f / k * 2.0 * zeta * r / delta);
+    let (a, b) = (-d, (zeta * omega * -d - big * c) / wd);
+    let exact = |t: f64| (-zeta * omega * t).exp() * (a * (wd * t).cos() + b * (wd * t).sin()) + c * (big * t).sin() + d * (big * t).cos();
+    let u0 = f / k / delta.sqrt();
+    assert!((u0 - c.hypot(d)).abs() < 1e-15 && (u0 - 0.031_113_6).abs() < 1e-7, "{u0}");
+    let sine = Amplitude::Periodic { frequency: big, start_time: 0.0, a0: 0.0, terms: vec![PeriodicTerm { a: 0.0, b: 1.0 }] };
+    let mut newmark = Vec::new();
+    for (rho_infinity, h) in [(None, 2e-3), (None, 1e-3), (Some(0.8), 2e-3)] {
+        let step = ImplicitDynamic {
+            rho_infinity,
+            damping: Damping::rayleigh(2.0 * zeta * omega, 0.0),
+            history_interval: Some(h),
+            history_nodes: Some("n".into()),
+            output_interval: Some(10.0),
+            ..ImplicitDynamic::new(40.0, h)
+        };
+        let result = solve(&with_amplitude_force(oscillator(k, m, step), f, sine.clone()));
+        let u = history_x(&result);
+        let time = &result.history.time;
+        let worst = time.iter().zip(&u).map(|(t, x)| (x - exact(*t)).abs()).fold(0.0, f64::max) / u0;
+        let late = time.iter().zip(&u).filter(|(t, _)| **t >= 35.0).map(|(_, x)| x.abs()).fold(0.0, f64::max);
+        let e = result.energy;
+        eprintln!(
+            "harmonic, ρ∞ {rho_infinity:?}, h = {h}: largest error {worst:.3e} of u₀, steady peak {:.3e} off u₀, balance {:.3e} of the dissipation",
+            late / u0 - 1.0,
+            e.balance / e.damping
+        );
+        assert!(worst < 5e-4, "ρ∞ {rho_infinity:?}, h = {h}: {worst}");
+        assert!((late / u0 - 1.0).abs() < 1e-4, "ρ∞ {rho_infinity:?}, h = {h}: steady peak {late} vs {u0}");
+        assert!(e.damping > 0.0 && e.external > 0.0, "{e:?}");
+        if rho_infinity.is_none() {
+            assert!(e.balance.abs() < 1e-8 * e.damping, "{e:?}");
+            newmark.push(worst);
+        }
+    }
+    let ratio = newmark[0] / newmark[1];
+    assert!((3.8..4.2).contains(&ratio), "second order: {ratio}");
+}
+
+/// A load along a held direction moves nothing, so only the constraint force shows that its
+/// factor times the force (1e308 · 2) is not a number: the solve refuses it. At 1e307 it is kept.
+#[test]
+fn a_held_load_too_large_to_scale_is_refused() {
+    let solve_at = |factor: f64| {
+        let mut model = oscillator(1.0, 1.0, ImplicitDynamic::new(1.0, 0.1));
+        model.add_amplitude("a", Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: factor }].into() }).unwrap();
+        let load = Load::Force { target: Target::Set("n".into()), vector: [0.0, 2.0, 0.0], distribution: Distribution::Total };
+        model.add_load("F", load).unwrap();
+        model.set_load_amplitude("F", Some("a")).unwrap();
+        model.set_load_active("Step", "F", true).unwrap();
+        solve_implicit_dynamic(&model, None, &ImplicitDynamicOptions::default(), &Limits::default())
+    };
+    let refused = solve_at(1e308).unwrap_err().to_string();
+    assert!(refused.contains("constraint force"), "{refused}");
+    let kept = solve_at(1e307).unwrap();
+    assert!((kept.history.constraint_force[0][1] / -2e307 - 1.0).abs() < 1e-12, "{:?}", kept.history.constraint_force[0]);
+}
+
 /// Fast smoke test on a 4 × 1 × 1 hex8 (incompatible modes) cantilever (L = 10, 1 × 1, E = 1000,
 /// ν = 0, ρ = 1) under a unit tip traction applied at t = 0⁺: 20 increments over half of the
 /// Euler–Bernoulli fundamental period T₁ = 2π L² / (1.875104² √(EI/(ρA))) ≈ 19.573 s (Craig &
@@ -642,6 +792,27 @@ fn a_load_on_a_held_reference_point_is_in_the_constraint_force() {
             assert_eq!(p[k], 0.0, "{p:?}");
         }
     }
+    assert!(r.frames.iter().all(|f| f.displacement.iter().flatten().all(|x| *x == 0.0)));
+
+    // The same load following a ramp a(t) = t / 0.1, by HHT-α with α = −0.1: still nothing moves,
+    // and the constraint force is −a(t − α_f h) F at each sample after the first (α_f = −α = 0.1,
+    // the time the scheme balances the load: 0.09 at t = 0.01, 0.99 at the end), −a(0) F = 0 at
+    // the first.
+    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 0.1, value: 1.0 }].into() };
+    g.model.add_amplitude("ramp", ramp.clone()).unwrap();
+    g.model.set_load_amplitude("pull", Some("ramp")).unwrap();
+    let mut step = g.model.step("Step").unwrap().clone();
+    step.procedure = Procedure::ImplicitDynamic(ImplicitDynamic { hht_alpha: -0.1, ..ImplicitDynamic::new(0.1, 0.01) });
+    g.model.replace_step(step).unwrap();
+    let r = solve(&g.model);
+    assert_eq!(r.history.constraint_force.len(), 11);
+    for (j, (c, t)) in r.history.constraint_force.iter().zip(&r.history.time).enumerate() {
+        let factor = if j == 0 { 0.0 } else { ramp.value(t - 0.1 * r.increment) };
+        for k in 0..3 {
+            assert!((c[k] + factor * force[k]).abs() < 1e-12, "t = {t}: constraint force {c:?}, expected −{factor} F");
+        }
+    }
+    assert!((ramp.value(r.history.time[1] - 0.1 * r.increment) - 0.09).abs() < 1e-12);
     assert!(r.frames.iter().all(|f| f.displacement.iter().flatten().all(|x| *x == 0.0)));
 }
 
@@ -899,6 +1070,15 @@ fn refusals_and_limits() {
     m.set_boundary_condition_active("Step", "push", true).unwrap();
     let e = err(&m, &defaults.0, &defaults.1);
     assert!(e.contains("a prescribed motion is not supported yet"), "{e}");
+    // One that follows an amplitude (base excitation): the model check refuses it by name.
+    m.add_amplitude(
+        "ramp",
+        Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1.0, value: 1.0 }].into() },
+    )
+    .unwrap();
+    m.set_boundary_condition_amplitude("push", Some("ramp")).unwrap();
+    let e = err(&m, &defaults.0, &defaults.1);
+    assert!(e.contains("boundary condition `push` follows amplitude `ramp`") && e.contains("does not take a prescribed motion yet"), "{e}");
 
     // A temperature load.
     let mut m = base();
@@ -929,6 +1109,23 @@ fn refusals_and_limits() {
     assert!(e.contains("limit is 100") && e.contains("max_output_values"), "{e}");
     let e = err(&base(), &defaults.0, &Limits { max_dofs: 1, ..Limits::default() });
     assert!(e.contains("limit"), "{e}");
+    // Each amplitude keeps its loads for the whole solve: a thousand of them on one node keep
+    // more values than max_factor_entries 2000 allows (1000 × (degrees of freedom + equations)),
+    // refused before anything is assembled; one fits in the same limit.
+    let small = Limits { max_factor_entries: 2_000, ..Limits::default() };
+    let mut m = base();
+    for i in 0..1000 {
+        let (amplitude, load) = (format!("a{i}"), format!("G{i}"));
+        m.add_amplitude(&amplitude, Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 1.0 }].into() }).unwrap();
+        m.add_load(&load, Load::Force { target: Target::Set("n".into()), vector: [1e-3, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+        m.set_load_amplitude(&load, Some(amplitude.as_str())).unwrap();
+        m.set_load_active("Step", &load, true).unwrap();
+    }
+    let e = err(&m, &defaults.0, &small);
+    assert!(e.contains("follow 1000 amplitudes") && e.contains("max_factor_entries"), "{e}");
+    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1.0, value: 1.0 }].into() };
+    let one = with_amplitude_force(oscillator(400.0, 4.0, ImplicitDynamic::new(1.0, 0.01)), 8.0, ramp);
+    assert!(solve_implicit_dynamic(&one, None, &defaults.0, &small).is_ok());
     let mut m = base();
     m.add_step(Step::new("Bend", Procedure::Static {}), None).unwrap();
     m.set_boundary_condition_active("Bend", "yz", true).unwrap();
