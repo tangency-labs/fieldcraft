@@ -114,8 +114,8 @@ pub use materials::{
     PhaseChange, Plastic, SnCurve, SnPoint, Strength, Thermal,
 };
 pub use mesh::{
-    Element, ElementEdge, ElementFace, ElementKind, MIN_NORMALIZED_JACOBIAN, Node, admissible_jacobian, check_coordinates, normalized_jacobian,
-    tet4_jacobian,
+    Element, ElementEdge, ElementFace, ElementKind, MAX_QUAD_WARP, MIN_NORMALIZED_JACOBIAN, Node, admissible_jacobian, check_coordinates,
+    normalized_jacobian, quad_too_warped, quad_warp, tet4_jacobian,
 };
 pub use mesh_plans::{CutRole, MeshPlan, PlanCut, PlanFeature, PlanMesher, PlanRing, PlanUnmapped, RingKind};
 pub use pvt::{Pvt, PvtDomain, PvtState, TaitDomain};
