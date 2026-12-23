@@ -32,6 +32,17 @@
 //! - **Stresses.** Section forces at the two Gauss points extrapolated linearly to the nodes, the
 //!   shear force the one-point value; surface stresses σ = N/t ± 6 M/t² at the top and bottom,
 //!   N/t and the peak transverse shear 3/2 Q/t at the middle.
+//! - **Thermal loads.** A mid-surface temperature change ΔT_mid and a linear through-thickness
+//!   temperature difference ΔT_diff = T(+t/2) − T(−t/2) induce meridional and hoop thermal
+//!   membrane strains ε_th = (α_s, α_θ) ΔT_mid and thermal curvatures
+//!   κ_th = (α_s, α_θ) ΔT_diff / t, with isotropic clamped resultants
+//!   N_th = E t α ΔT_mid / (1 − ν) and M_th = E t² α ΔT_diff / (12 (1 − ν))
+//!   (S. Timoshenko, S. Woinowsky-Krieger, *Theory of Plates and Shells*, 2nd ed., McGraw-Hill
+//!   1959). Consistent nodal loads are integrated over the surface of revolution as
+//!   f_th = ∫ (B_mᵀ N_th + B_bᵀ M_th) 2π r ds at the two Gauss points, and stress recovery
+//!   subtracts ε_th and κ_th before applying the section constitutive matrices (R. D. Cook,
+//!   D. S. Malkus, M. E. Plesha, R. J. Witt, *Concepts and Applications of Finite Element
+//!   Analysis*, 4th ed., Wiley 2002).
 
 use std::f64::consts::PI;
 
@@ -39,7 +50,7 @@ use crate::dense::Matrix;
 use crate::element::lump;
 use crate::frame::{Axes, tensor_to_global, translation};
 use crate::quadrature::gauss_legendre;
-use crate::shell::{ShellSection, ShellStress};
+use crate::shell::{ShellSection, ShellStress, ShellThermal};
 use crate::{Error, Result};
 
 /// Unknowns per node in the element matrices: six, as shells and beams.
@@ -220,11 +231,63 @@ impl AxiShell {
         Ok(self.mass(1.0)?.mul_vec(&translation(b, 2)))
     }
 
+    /// Global expansion coefficients projected onto the meridional and hoop axes `(alpha_s, alpha_theta)`.
+    fn local_alpha(&self, alpha: [f64; 3]) -> [f64; 2] {
+        [alpha[0] * self.c * self.c + alpha[1] * self.s * self.s, alpha[2]]
+    }
+
+    /// Consistent nodal forces and moments (12 unknowns, totals over the circumference) of a
+    /// shell thermal load: `∫ (B_mᵀ N_th + B_bᵀ M_th) 2π r ds` (Timoshenko & Woinowsky-Krieger
+    /// 1959; Cook, Malkus, Plesha & Witt 2002).
+    pub fn thermal_load(&self, thermal: &ShellThermal) -> Result<Vec<f64>> {
+        thermal.check(2)?;
+        let (e_ps, nu, _) = self.rigidities();
+        let t = self.section.thickness;
+        let [as_, ath] = self.local_alpha(thermal.alpha);
+        let [Some(&d0), Some(&d1)] = [thermal.delta.first(), thermal.delta.get(1)] else {
+            return Err(Error::Invalid("an axisymmetric shell needs two nodal temperatures".into()));
+        };
+        let [Some(&df0), Some(&df1)] = [thermal.difference.first(), thermal.difference.get(1)] else {
+            return Err(Error::Invalid("an axisymmetric shell needs two thickness differences".into()));
+        };
+        let mut f6 = [0.0; 6];
+        for &(xi, w) in gauss_legendre(POINTS) {
+            let p = self.point(xi)?;
+            let dt_mid = p.n[0] * d0 + p.n[1] * d1;
+            let dt_diff = p.n[0] * df0 + p.n[1] * df1;
+            let n_th = law(as_ * dt_mid, ath * dt_mid, nu).map(|v| e_ps * t * v);
+            let m_th = law(as_ * dt_diff / t, ath * dt_diff / t, nu).map(|v| e_ps * t * t * t / 12.0 * v);
+            for i in 0..6 {
+                f6[i] += w * p.da * (p.membrane[0][i] * n_th[0] + p.membrane[1][i] * n_th[1] + p.bending[0][i] * m_th[0] + p.bending[1][i] * m_th[1]);
+            }
+        }
+        if !f6.iter().all(|v| v.is_finite()) {
+            return Err(Error::Invalid("the loads of a thermal strain are not finite".into()));
+        }
+        let mut out = vec![0.0; 2 * NODE_DOFS];
+        for (i, v) in f6.into_iter().enumerate() {
+            if let Some(&g) = ACTIVE.get(i) {
+                out[g] = v;
+            }
+        }
+        Ok(out)
+    }
+
     /// Section forces (N_s, N_θ, 0, M_s, M_θ, 0, Q, 0 per unit length, in the element's axes:
     /// meridian, hoop, normal) and stresses at the nodes, from the element's 12 unknowns.
     pub fn stresses(&self, u: &[f64]) -> Result<ShellStress> {
+        self.stresses_with(u, None)
+    }
+
+    /// Section forces and surface stresses as [`Self::stresses`], subtracting an optional
+    /// thermal strain and through-thickness thermal curvature (Timoshenko & Woinowsky-Krieger
+    /// 1959; Cook, Malkus, Plesha & Witt 2002).
+    pub fn stresses_with(&self, u: &[f64], thermal: Option<&ShellThermal>) -> Result<ShellStress> {
         if u.len() != 2 * NODE_DOFS {
             return Err(Error::Invalid(format!("{} displacements for an axisymmetric shell element's 12", u.len())));
+        }
+        if let Some(th) = thermal {
+            th.check(2)?;
         }
         let a = ACTIVE.map(|i| u.get(i).copied().unwrap_or(0.0));
         let dot = |row: &[f64; 6]| row.iter().zip(&a).map(|(b, x)| b * x).sum::<f64>();
@@ -235,8 +298,17 @@ impl AxiShell {
         let g = 1.0 / 3f64.sqrt();
         let (lower, upper) = (self.point(-g)?, self.point(g)?);
         let resultants = |p: &Point| {
-            let [n, m] = [(&p.membrane, e * t), (&p.bending, e * t * t * t / 12.0)]
-                .map(|(rows, rigidity)| law(dot(&rows[0]), dot(&rows[1]), nu).map(|v| rigidity * v));
+            let (em, eb) = match thermal {
+                Some(th) => {
+                    let [as_, ath] = self.local_alpha(th.alpha);
+                    let dt_mid = p.n[0] * th.delta.first().copied().unwrap_or(0.0) + p.n[1] * th.delta.get(1).copied().unwrap_or(0.0);
+                    let dt_diff = p.n[0] * th.difference.first().copied().unwrap_or(0.0) + p.n[1] * th.difference.get(1).copied().unwrap_or(0.0);
+                    ([as_ * dt_mid, ath * dt_mid], [as_ * dt_diff / t, ath * dt_diff / t])
+                }
+                None => ([0.0; 2], [0.0; 2]),
+            };
+            let n = law(dot(&p.membrane[0]) - em[0], dot(&p.membrane[1]) - em[1], nu).map(|v| e * t * v);
+            let m = law(dot(&p.bending[0]) - eb[0], dot(&p.bending[1]) - eb[1], nu).map(|v| e * t * t * t / 12.0 * v);
             (n, m)
         };
         let ((n1, m1), (n2, m2)) = (resultants(&lower), resultants(&upper));
@@ -383,5 +455,41 @@ mod tests {
             assert!(AxiShell::new(&xyz, section).is_err(), "{xyz:?}");
         }
         assert!(AxiShell::new(&[[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]], ShellSection::new(0.1, 0.25, &STEEL).unwrap()).is_err());
+    }
+
+    #[test]
+    fn thermal_expansion_and_thickness_curvature_match_exact_fields() {
+        let (t, alpha, dt_mid, dt_diff) = (0.02, 1.2e-5, 50.0, 40.0);
+        // Free cylinder under uniform ΔT: u_r = α R ΔT, u_z = α z ΔT, zero stress.
+        let (r, l) = (1.5, 0.8);
+        let cyl = element([r, 0.0], [r, l], t);
+        let th_cyl = ShellThermal { alpha: [alpha; 3], delta: vec![dt_mid; 2], difference: vec![0.0; 2] };
+        let mut u_cyl = vec![0.0; 12];
+        u_cyl[0] = alpha * dt_mid * r;
+        u_cyl[6] = alpha * dt_mid * r;
+        u_cyl[7] = alpha * dt_mid * l;
+        let f_cyl = cyl.thermal_load(&th_cyl).unwrap();
+        let ku_cyl = cyl.stiffness().unwrap().mul_vec(&u_cyl);
+        let scale = f_cyl.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        for (a, b) in ku_cyl.iter().zip(&f_cyl) {
+            assert!((a - b).abs() < 1e-9 * scale, "{a} vs {b}");
+        }
+        let st_cyl = cyl.stresses_with(&u_cyl, Some(&th_cyl)).unwrap();
+        assert!(st_cyl.forces.iter().flatten().all(|v| v.abs() < 1e-8 * 2.0e11 * t * alpha * dt_mid), "{:?}", st_cyl.forces);
+
+        // Flat circular plate along +X (meridian e1 = +X, normal e3 = -Y) under pure thickness_difference:
+        // exact spherical curvature κ = α ΔT_diff / t with θ = κ r, u_y = ½ κ r² and zero stress.
+        let (r1, r2) = (0.5, 1.2);
+        let plate = element([r1, 0.0], [r2, 0.0], t);
+        let th_plate = ShellThermal { alpha: [alpha; 3], delta: vec![0.0; 2], difference: vec![dt_diff; 2] };
+        let kappa = alpha * dt_diff / t;
+        let mut u_plate = vec![0.0; 12];
+        u_plate[1] = 0.5 * kappa * r1 * r1;
+        u_plate[5] = kappa * r1;
+        u_plate[7] = 0.5 * kappa * r2 * r2;
+        u_plate[11] = kappa * r2;
+        let st_plate = plate.stresses_with(&u_plate, Some(&th_plate)).unwrap();
+        assert!(st_plate.forces.iter().flatten().all(|v| v.abs() < 1e-8 * 2.0e11 * t * t * kappa), "{:?}", st_plate.forces);
+        assert!(plate.thermal_load(&ShellThermal { alpha: [alpha; 3], delta: vec![0.0], difference: vec![dt_diff; 2] }).is_err());
     }
 }
