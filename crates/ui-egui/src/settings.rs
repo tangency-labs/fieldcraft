@@ -21,7 +21,7 @@
 //! [`ModelApp::save_prefs`] keeps); Cancel puts the snapshot back through them.
 
 use fieldcraft_model::DisplaySystem;
-use fieldcraft_model::units::Preset;
+use fieldcraft_model::units::{AUTO, Preset, Quantity, choices};
 use serde_json::{Value, json};
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::BackingTooltipExt as _;
@@ -693,6 +693,62 @@ pub(crate) fn note(ui: &mut egui::Ui, id: &str) {
     kit::text(ui, tr(id), kit::Text::Note(id));
 }
 
+/// `units` on another preset, keeping its overrides (an override the new preset's own unit
+/// matches is no longer one, except a per-degree quantity's: `DisplaySystem::with_override`).
+fn with_preset(units: &DisplaySystem, preset: Preset) -> DisplaySystem {
+    units.overrides().fold(DisplaySystem::new(preset), |d, (q, unit)| d.clone().with_override(q, unit).unwrap_or(d))
+}
+
+/// A quantity's name as a row label: `specific_heat` reads "Specific heat".
+fn quantity_label(q: Quantity) -> String {
+    let words = q.name().replace('_', " ");
+    let mut chars = words.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// A quantity's unit picker: its entries (`None` is the unit the system gives it, which clears
+/// the override: the preset's, or the temperature's step for a per-degree quantity under a
+/// temperature override), their labels, and the one selected. The other entries are the units
+/// it is offered in ([`fieldcraft_model::units::choices`]), the preset's own among them when it
+/// differs from the inherited one, and an override typed elsewhere that no picker offers.
+fn unit_picker(units: &DisplaySystem, q: Quantity) -> (Vec<Option<String>>, Vec<String>, usize) {
+    let inherited = units.clone().without_override(q).symbol(q).to_string();
+    let mut values: Vec<Option<String>> = vec![None];
+    values.extend(choices(q).into_iter().filter(|u| *u != inherited).map(|u| Some(u.to_string())));
+    let current = units.is_overridden(q).then(|| if units.is_auto(q) { AUTO.to_string() } else { units.symbol(q).to_string() });
+    if let Some(c) = current.as_ref().filter(|c| !values.iter().any(|v| v.as_ref() == Some(*c))) {
+        values.push(Some(c.clone()));
+    }
+    let labels = values.iter().map(|v| v.clone().unwrap_or_else(|| format!("{inherited} ({})", tr("settings.units_preset_unit")))).collect();
+    let selected = current.and_then(|c| values.iter().position(|v| v.as_deref() == Some(c.as_str()))).unwrap_or(0);
+    (values, labels, selected)
+}
+
+/// One row per quantity with a picker over the units it can be shown in ([`unit_picker`]), the
+/// first being the system's own (#1592); the display system with the unit picked, if one was.
+fn quantity_units(ui: &mut egui::Ui, units: &DisplaySystem) -> Option<DisplaySystem> {
+    let mut changed = None;
+    for &q in Quantity::ALL {
+        let (values, labels, initial) = unit_picker(units, q);
+        let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let mut selected = initial;
+        let id = format!("fc_settings_unit_{}", q.name());
+        kit::row(ui, &quantity_label(q), |ui| kit::dropdown(ui, &id, &mut selected, &shown));
+        if selected != initial {
+            match values.get(selected) {
+                Some(None) => changed = Some(units.clone().without_override(q)),
+                Some(Some(unit)) => {
+                    if let Ok(next) = units.clone().with_override(q, unit) {
+                        changed = Some(next);
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    changed
+}
+
 /// General: the display units, where History stands, and the window's own cards and bars.
 fn general(ui: &mut egui::Ui, app: &mut ModelApp) {
     kit::settings_page(ui, |ui| {
@@ -705,7 +761,7 @@ fn general(ui: &mut egui::Ui, app: &mut ModelApp) {
                 kit::dropdown(ui, "fc_settings_units", &mut selected, &labels).backing_on_hover_text(tr("settings.units_display_hint"))
             });
             if let Some(preset) = Preset::ALL.get(selected).copied().filter(|p| *p != current) {
-                app.set_default_units(DisplaySystem::new(preset));
+                app.set_default_units(with_preset(&app.prefs.units, preset));
             }
         });
         kit::settings_section(ui, "history", tr("settings.history"), |ui| {
@@ -767,6 +823,15 @@ fn general(ui: &mut egui::Ui, app: &mut ModelApp) {
                 app.set_workspace_mode(*mode);
             }
             note(ui, "settings.workspace_mode_hint");
+        });
+        // Last on the page, so the sections above keep their place whether it is open or not.
+        kit::settings_section(ui, "units_by_quantity", tr("settings.units_by_quantity"), |ui| {
+            note(ui, "settings.units_by_quantity_hint");
+            egui::CollapsingHeader::new(tr("settings.units_by_quantity_show")).id_salt("fc_settings_units_by_quantity").show(ui, |ui| {
+                if let Some(units) = quantity_units(ui, &app.prefs.units) {
+                    app.set_default_units(units);
+                }
+            });
         });
     });
 }

@@ -1148,3 +1148,47 @@ fn the_window_opens_in_the_day_theme_while_the_system_is_unknown() {
     let app = app(&prefs);
     assert!(!app.ui.dark, "no Dark-to-Light flash");
 }
+
+/// Settings › Units lists each quantity with its units (#1592): a density override survives a
+/// change of preset, and an override back to the new preset's own unit is none.
+#[test]
+fn unit_overrides_follow_a_change_of_preset() {
+    let kg = DisplaySystem::default().with_override(Quantity::Density, "kg/m³").unwrap().with_override(Quantity::Energy, "J").unwrap();
+    let si = with_preset(&kg, Preset::MKgS);
+    assert_eq!(si.symbol(Quantity::Density), "kg/m³");
+    assert_eq!(si, DisplaySystem::new(Preset::MKgS), "SI's own units are no overrides");
+    let ms = with_preset(&kg, Preset::MmKgMs);
+    assert_eq!((ms.symbol(Quantity::Density), ms.symbol(Quantity::Energy), ms.symbol(Quantity::Length)), ("kg/m³", "J", "mm"));
+    assert_eq!(quantity_label(Quantity::SpecificHeat), "Specific heat");
+    assert_eq!(quantity_label(Quantity::Density), "Density");
+}
+
+/// The quantity pickers draw for every quantity and change nothing until one is picked.
+#[test]
+fn the_quantity_pickers_draw_without_changing_the_units() {
+    let ctx = egui::Context::default();
+    let units = DisplaySystem::default().with_override(Quantity::Density, "lb/ft³").unwrap().with_override(Quantity::Frequency, AUTO).unwrap();
+    let mut changed = Some(DisplaySystem::default());
+    let _ = ctx.run_ui(egui::RawInput::default(), |ui| changed = quantity_units(ui, &units));
+    assert_eq!(changed, None);
+}
+
+/// A per-degree quantity's picker starts from the unit it inherits (#1592): under mm-t-s with
+/// temperatures in °F, ΔT's first entry is °F, the system's, and K is a choice of its own that
+/// stays picked and survives a change of preset; the first entry clears it again.
+#[test]
+fn a_per_degree_picker_starts_from_the_inherited_unit() {
+    let q = Quantity::TemperatureDifference;
+    let f = DisplaySystem::new(Preset::MmTonneS).with_override(Quantity::Temperature, "°F").unwrap();
+    let (values, labels, selected) = unit_picker(&f, q);
+    assert_eq!((values.first(), selected), (Some(&None), 0));
+    assert!(labels.first().is_some_and(|l| l.starts_with("°F (")), "{labels:?}");
+    let k = values.iter().position(|v| v.as_deref() == Some("K")).unwrap();
+    let picked = f.clone().with_override(q, "K").unwrap();
+    assert_eq!(picked.symbol(q), "K");
+    assert_eq!(unit_picker(&picked, q).2, k);
+    let si = with_preset(&picked, Preset::MKgS);
+    assert_eq!((si.symbol(q), si.symbol(Quantity::SpecificHeat)), ("K", "J/(kg·°F)"));
+    let cleared = picked.without_override(q);
+    assert_eq!((cleared.symbol(q), unit_picker(&cleared, q).2), ("°F", 0));
+}

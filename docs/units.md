@@ -47,6 +47,13 @@ Which system applies, in order:
 2. the user's setting (Settings › General, `prefs.json`; `ui.settings {set: {units}}`),
 3. `mm-t-s-N-MPa` with °C.
 
+Settings › General › Units by quantity (last on the page) and the model's units (`model.units`)
+both list each quantity with a picker over the units it is offered in (`units::choices`: its unit
+in each preset, then a few that datasheets use, such as g/cm³ for density), the system's own
+first; a unit typed in a script that the list lacks is kept. Changing the preset in Settings keeps the overrides. A per-degree
+quantity's first entry is the unit it inherits (°F under a °F temperature override); picking the
+preset's own unit for it (ΔT in K) is kept as an override, so it stays put whichever is set first.
+
 A model migrated from format 2 keeps the system its file declared (`unspecified` displays as
 mm-t-s-N-MPa), so it shows the numbers it showed before. The defaults are pending the owner's
 confirmation.
