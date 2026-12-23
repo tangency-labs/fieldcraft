@@ -967,6 +967,13 @@ fn property_rows(app: &mut ModelApp, kind: Def, name: &str) -> Option<std::sync:
 /// The selected definition's fields (`rows`), with Edit (its form, filled in) and Delete.
 fn properties(app: &mut ModelApp, ui: &mut egui::Ui, kind: Def, name: &str, rows: &[(String, String)]) {
     property_grid(ui, "fc_properties", rows);
+    // What the model check says about a load, before a solve: a pressure on the inside of shells
+    // names each opening of its surface and the net force it leaves (#1358).
+    if kind == Def::Load {
+        for (tone, message) in check_findings(app, &format!("load `{name}`")) {
+            kit::status_line(ui, &message, tone);
+        }
+    }
     ui.add_space(solidcraft_theme::Tokens::get().space_6);
     let (mut edit, mut delete) = (false, false);
     let editing = kind.edit_command(&app.session.model, name);
@@ -985,6 +992,23 @@ fn properties(app: &mut ModelApp, ui: &mut egui::Ui, kind: Def, name: &str, rows
     } else if delete {
         app.ask_delete(kind, name);
     }
+}
+
+/// The model check's findings about `subject` (``load `P` ``), errors first, with their tone.
+fn check_findings(app: &mut ModelApp, subject: &str) -> Vec<(kit::StatusTone, String)> {
+    let all = crate::study::diagnostics(app);
+    let mut found: Vec<&fieldcraft_model::Diagnostic> = all.iter().filter(|d| d.subject == subject).collect();
+    found.sort_by_key(|d| d.severity);
+    found
+        .into_iter()
+        .map(|d| {
+            let tone = match d.severity {
+                fieldcraft_model::Severity::Error => kit::StatusTone::Error,
+                fieldcraft_model::Severity::Warning => kit::StatusTone::Warning,
+            };
+            (tone, d.message.clone())
+        })
+        .collect()
 }
 
 /// The selected seed: its edge or face, divisions, bias and constraint, with Edit (the Seed Edges
@@ -1145,6 +1169,26 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A load's card lists what the model check says about it: a pressure on shells whose set
+    /// names no side is refused with what to do (#1358).
+    #[test]
+    fn a_loads_card_lists_its_check_findings() {
+        let mut session = fieldcraft_engine::Session::default();
+        let m = &mut session.model;
+        for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [0.0, 1.0, 0.0])] {
+            m.set_node(label, xyz).unwrap();
+        }
+        m.set_element(1, fieldcraft_model::ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+        let mut app = ModelApp::new(session);
+        app.run("model.set.create", json!({"name": "Plate", "elements": [1]})).unwrap();
+        app.run("model.load.create", json!({"name": "P", "type": "pressure", "set": "Plate", "magnitude": 1})).unwrap();
+        let found = check_findings(&mut app, "load `P`");
+        let messages: Vec<&str> = found.iter().map(|(_, m)| m.as_str()).collect();
+        assert!(found.iter().any(|(tone, m)| matches!(tone, kit::StatusTone::Error) && m.contains("`side`")), "{messages:?}");
+        app.run("model.set.edit", json!({"name": "Plate", "elements": [1], "side": {"type": "positive"}})).unwrap();
+        assert!(check_findings(&mut app, "load `P`").iter().all(|(_, m)| !m.contains("to press on")));
+    }
 
     /// Every field a form folds under Advanced is one of its command's.
     #[test]
