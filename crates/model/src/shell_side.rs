@@ -986,6 +986,34 @@ mod tests {
         assert_eq!(resolved.edges, vec![ElementEdge { element: 1, edge: 1 }]);
     }
 
+    /// A union (#1583) has the faces of the sides its sets name, and its own side goes over the shells of all of them:
+    /// the halves of a box enclose it together. A union with a planar section, one of whose sets has a side, resolves.
+    #[test]
+    fn a_union_takes_its_sets_sides_and_one_of_its_own() {
+        use crate::{Elastic, Formulation, Material, Section, SectionKind};
+        let mut m = cube(&[2, 5]);
+        let half = |elements: Vec<u32>, side: Option<ShellSide>| Set { elements, side, ..Set::default() };
+        m.add_set("A", half(vec![1, 2, 3], Some(ShellSide::Positive {}))).unwrap();
+        m.add_set("B", half(vec![4, 5, 6], None)).unwrap();
+        m.add_set("U", Set::of_sets(vec!["A".into(), "B".into()])).unwrap();
+        assert_eq!(m.resolve_set("U").unwrap().faces, vec![face(1, 1), face(2, 1), face(3, 1)]);
+        m.replace_set("A", half(vec![1, 2, 3], None)).unwrap();
+        m.replace_set("U", Set { side: Some(ShellSide::Inside {}), ..Set::of_sets(vec!["A".into(), "B".into()]) }).unwrap();
+        let inside: Vec<ElementFace> = (1..=6).map(|e| face(e, if [2, 5].contains(&e) { 1 } else { 2 })).collect();
+        assert_eq!(m.resolve_set("U").unwrap().faces, inside);
+
+        m.replace_set("A", half(vec![1, 2, 3], Some(ShellSide::Positive {}))).unwrap();
+        m.add_material("steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Material::default() }).unwrap();
+        let kind = SectionKind::PlaneStress { thickness: 2.0 };
+        m.add_section(
+            "plate",
+            Section { set: "U".into(), material: "steel".into(), kind, formulation: Formulation::default(), reference_point: None },
+        )
+        .unwrap();
+        assert!(m.resolve_set("A").unwrap().faces.is_empty(), "planar elements have no side");
+        assert!(m.resolve_set("U").unwrap().faces.is_empty());
+    }
+
     /// A pressure on the inside of a box with its top left out warns of the opening and the net
     /// force it leaves (p × its area); on the closed box it is quiet.
     #[test]
