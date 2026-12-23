@@ -22,7 +22,7 @@
 //!   open curved panel it is the side the panel curves around. A flat region encloses nothing and
 //!   is refused, as is a region whose normals cannot be made consistent (a Möbius strip).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -264,6 +264,94 @@ fn enclosed_volume(shells: &[Shell], agrees: &[bool]) -> Option<f64> {
     (volume.abs() > bound).then_some(volume)
 }
 
+/// A loop of free edges of a loaded surface (an opening): its centre and its vector area
+/// ½ ∮ x × dx, run the way the faces beside it run their corners.
+pub(crate) struct OpenLoop {
+    pub centre: [f64; 3],
+    pub area: [f64; 3],
+}
+
+/// An edge as a face runs it: from, to and its mid-side node.
+type FaceEdge = (u32, u32, Option<u32>);
+
+/// The most work cutting free edges at the corners on them may take: a corner compared with an
+/// edge counts one, a cut made [`CUT_COST`] for the piece it stores. A second's work and some
+/// hundred megabytes, reached only by a surface with tens of thousands of free edges side by side.
+const MAX_CUT_WORK: usize = 100_000_000;
+const CUT_COST: usize = 32;
+
+/// The most faces along one edge whose curves are compared pair by pair ([`lone_curves`]).
+const PAIRED_CURVES: usize = 32;
+
+/// The whole numbers up to here are all floats, each apart from the next: 2^53.
+const WHOLE_NUMBERS: f64 = (1u64 << f64::MANTISSA_DIGITS) as f64;
+
+/// Of the curves between two corners, given by their middles, which run alone: no other's middle
+/// is within `tolerance`. Past [`PAIRED_CURVES`] of them, more than a junction of plates has, the
+/// middles are sorted into cells half the tolerance wide: two in one cell are within it, and one
+/// alone in its cell is compared only with the cells it reaches, so the work stays in proportion
+/// to their number.
+fn lone_curves(middles: &[[f64; 3]], tolerance: f64) -> Vec<bool> {
+    if middles.len() <= PAIRED_CURVES {
+        let near = |i: usize, p: &[f64; 3]| middles.iter().enumerate().any(|(j, q)| i != j && norm(sub(*p, *q)) <= tolerance);
+        return middles.iter().enumerate().map(|(i, p)| !near(i, p)).collect();
+    }
+    let cell = 0.5 * tolerance;
+    let widest = middles.iter().flatten().fold(0.0f64, |m, c| m.max(c.abs()));
+    // The cells' numbers are ones a float tells apart.
+    if cell > 0.0 && widest / cell < WHOLE_NUMBERS {
+        let of = |p: &[f64; 3]| p.map(|c| (c / cell).floor() as i64);
+        let mut cells: BTreeMap<[i64; 3], Vec<[f64; 3]>> = BTreeMap::new();
+        for p in middles {
+            cells.entry(of(p)).or_default().push(*p);
+        }
+        let reached = || (-2i64..=2).flat_map(|i| (-2i64..=2).flat_map(move |j| (-2i64..=2).map(move |k| [i, j, k])));
+        let lone = |p: &[f64; 3]| {
+            let c = of(p);
+            cells.get(&c).is_none_or(|own| own.len() == 1)
+                && !reached().filter(|d| *d != [0i64; 3]).any(|d: [i64; 3]| {
+                    let there = cells.get(&[c[0] + d[0], c[1] + d[1], c[2] + d[2]]);
+                    there.is_some_and(|there| there.iter().any(|q| norm(sub(*p, *q)) <= tolerance))
+                })
+        };
+        return middles.iter().map(lone).collect();
+    }
+    // A tolerance below the coordinates' own rounding: middles at exactly one place. Adding 0
+    // makes −0 and 0 one place.
+    let place = |p: &[f64; 3]| p.map(|c| (c + 0.0).to_bits());
+    let mut at: BTreeMap<[u64; 3], usize> = BTreeMap::new();
+    for p in middles {
+        *at.entry(place(p)).or_default() += 1;
+    }
+    middles.iter().map(|p| at.get(&place(p)).copied() == Some(1)).collect()
+}
+
+/// The vector area ½ ∫ x × dx of one edge from `a` to `b`, straight or the quadratic curve
+/// through the mid-side node `m` (points relative to any origin). On the quadratic curve
+/// x(t) = a (1 − t)(1 − 2t) + 4 m t (1 − t) + b t (2t − 1), x × x' is a cubic in t, so Simpson's
+/// rule over t ∈ [0, 1] is exact; on a straight edge it gives ½ a × b.
+fn segment_area(a: [f64; 3], m: Option<[f64; 3]>, b: [f64; 3]) -> [f64; 3] {
+    let Some(m) = m else {
+        let c = cross(a, b);
+        return [c[0] / 2.0, c[1] / 2.0, c[2] / 2.0];
+    };
+    let comb = |ka: f64, km: f64, kb: f64| [ka * a[0] + km * m[0] + kb * b[0], ka * a[1] + km * m[1] + kb * b[1], ka * a[2] + km * m[2] + kb * b[2]];
+    // x' at t = 0, ½ and 1.
+    let (d0, dh, d1) = (comb(-3.0, 4.0, -1.0), sub(b, a), comb(1.0, -4.0, 3.0));
+    let s = add_scaled(add_scaled(cross(a, d0), cross(m, dh), 4.0), cross(b, d1), 1.0);
+    [s[0] / 12.0, s[1] / 12.0, s[2] / 12.0]
+}
+
+/// Whether all `points` lie on one line, within the rounding of their coordinates: such a loop
+/// encloses no area. (A loop of zero vector area need not: a figure eight's lobes cancel.)
+fn collinear(points: &[[f64; 3]]) -> bool {
+    let Some(&p) = points.first() else { return true };
+    let (far, along) = points.iter().map(|q| sub(*q, p)).fold((0.0, [0.0; 3]), |(f, u), d| if norm(d) > f { (norm(d), d) } else { (f, u) });
+    let Some(u) = unit(along) else { return true };
+    let bound = 8.0 * f64::EPSILON * (norm(p) + far);
+    points.iter().all(|q| norm(cross(sub(*q, p), u)) <= bound)
+}
+
 /// The labels of the first few elements, for a message.
 fn listed(labels: &[u32]) -> String {
     const SHOWN: usize = 5;
@@ -384,6 +472,174 @@ impl Model {
             }
             ShellSide::Inside {} | ShellSide::Outside {} => self.enclosed_side_faces(shells, matches!(side, ShellSide::Inside {})),
         }
+    }
+
+    /// The openings of a surface of element faces: the loops of the edges that one face alone
+    /// runs (an edge two or more faces share is not free; faces that share its corners but curve
+    /// through mid-side nodes at different places do not share it, and leave the gap between the
+    /// curves open; a linear face's edge is straight, so it runs through the chord's middle). By Stokes' theorem the faces' summed
+    /// area vector Σ n dA equals the loops' summed vector area, so a uniform pressure p on the
+    /// faces pushes a net force −p Σ area: zero on a closed surface, p × each opening's area on an
+    /// open one. The edges of quadratic faces are the curves through their mid-side nodes, as in
+    /// the pressure's integration. A loop whose points all lie on one line (a T-junction node on
+    /// an edge of a closed surface) encloses nothing and is no opening. `None` when the free edges
+    /// are too many to tell which run along each other ([`MAX_CUT_WORK`]).
+    pub(crate) fn open_loops(&self, faces: &[ElementFace]) -> Option<Vec<OpenLoop>> {
+        let xyz = |n: u32| self.nodes.get(&n).map(|p| p.xyz);
+        // A mid-side node in the middle of its chord leaves the edge straight.
+        let curved = |a: u32, b: u32, m: &u32| {
+            let (Some(a), Some(b), Some(m)) = (xyz(a), xyz(b), xyz(*m)) else { return false };
+            let chord = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0];
+            norm(sub(m, chord)) > 16.0 * f64::EPSILON * (norm(a) + norm(b))
+        };
+        // Per undirected corner edge, the faces running it: from, to and the mid-side node.
+        let mut edges: BTreeMap<(u32, u32), Vec<FaceEdge>> = BTreeMap::new();
+        for f in faces {
+            let nodes = self.face_nodes(*f).unwrap_or_default();
+            // A face lists its corners, then for a quadratic element as many mid-side nodes, the
+            // k-th on the edge from corner k to corner k + 1 ([`crate::ElementKind::faces`]).
+            let quadratic = self.elements.get(&f.element).is_some_and(|e| e.kind.is_quadratic());
+            let n = if quadratic { nodes.len() / 2 } else { nodes.len() };
+            let (corners, mids) = nodes.split_at_checked(n).unwrap_or_default();
+            for k in 0..n {
+                let (Some(&a), Some(&b)) = (corners.get(k), corners.get((k + 1) % n)) else { continue };
+                let mid = if quadratic { mids.get(k).copied().filter(|m| curved(a, b, m)) } else { None };
+                if a != b {
+                    edges.entry((a.min(b), a.max(b))).or_default().push((a, b, mid));
+                }
+            }
+        }
+        // A straight edge that runs through corners of other free edges (a coarse side on a finer
+        // one) is cut there, so that it meets the finer side's pieces as they are.
+        let mut next: BTreeMap<u32, Vec<(u32, Option<u32>)>> = BTreeMap::new();
+        // Per straight piece, by its corners: how many more times it is run up than down. Runs
+        // opposite ways close it; runs the same way (two surfaces side by side) add.
+        let mut runs: BTreeMap<(u32, u32), i64> = BTreeMap::new();
+        for (a, b, m) in self.cut_at_corners(&self.lone_edges(&edges), MAX_CUT_WORK)? {
+            if m.is_some() {
+                next.entry(a).or_default().push((b, m));
+            } else {
+                *runs.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
+            }
+        }
+        for ((low, high), up) in runs {
+            let (a, b) = if up > 0 { (low, high) } else { (high, low) };
+            for _ in 0..up.unsigned_abs() {
+                next.entry(a).or_default().push((b, None));
+            }
+        }
+        let starts: Vec<u32> = next.keys().copied().collect();
+        let mut out = Vec::new();
+        for start in starts {
+            while let Some((first, mid)) = next.get_mut(&start).and_then(Vec::pop) {
+                // The walk so far, and where in it each corner is left from.
+                let mut chain = vec![(start, first, mid)];
+                let mut left_at = BTreeMap::from([(start, 0usize)]);
+                let mut current = first;
+                // Each turn takes a free edge, once each, or is the last.
+                loop {
+                    // Back at a corner of the walk: the edges since are an opening of their own
+                    // (two that touch at a corner are two), and the walk goes on from there.
+                    if let Some(&k) = left_at.get(&current) {
+                        let round = chain.split_off(k);
+                        for (a, _, _) in &round {
+                            left_at.remove(a);
+                        }
+                        out.extend(self.open_loop(&round));
+                        if chain.is_empty() {
+                            break;
+                        }
+                    }
+                    let Some((n, m)) = next.get_mut(&current).and_then(Vec::pop) else {
+                        // A walk that stopped short is closed by a straight segment.
+                        chain.push((current, start, None));
+                        out.extend(self.open_loop(&chain));
+                        break;
+                    };
+                    left_at.insert(current, chain.len());
+                    chain.push((current, n, m));
+                    current = n;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Of the edges `edges` (the faces running each, by its corners), those one face alone runs.
+    /// Two uses of an edge between the same corners run the same curve when their middles are at
+    /// one place within the rounding of the coordinates (one mid-side node, or two there).
+    fn lone_edges(&self, edges: &BTreeMap<(u32, u32), Vec<FaceEdge>>) -> Vec<FaceEdge> {
+        let xyz = |n: u32| self.nodes.get(&n).map(|p| p.xyz);
+        let mut out = Vec::new();
+        for (&(a, b), users) in edges {
+            let (a, b) = (xyz(a).unwrap_or_default(), xyz(b).unwrap_or_default());
+            let chord = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0];
+            let middles: Vec<[f64; 3]> = users.iter().map(|u| u.2.and_then(xyz).unwrap_or(chord)).collect();
+            let lone = lone_curves(&middles, 16.0 * f64::EPSILON * (norm(a) + norm(b)));
+            out.extend(users.iter().zip(lone).filter(|(_, lone)| *lone).map(|(user, _)| *user));
+        }
+        out
+    }
+
+    /// The free edges `free` with each straight one cut at the corners of the others that lie on
+    /// it within the rounding of the coordinates; `None` when that takes more than `budget`
+    /// ([`MAX_CUT_WORK`]).
+    fn cut_at_corners(&self, free: &[FaceEdge], budget: usize) -> Option<Vec<FaceEdge>> {
+        let xyz = |n: u32| self.nodes.get(&n).map(|p| p.xyz);
+        let corners: BTreeSet<u32> = free.iter().flat_map(|e| [e.0, e.1]).collect();
+        let mut along_x: Vec<([f64; 3], u32)> = corners.into_iter().filter_map(|n| Some((xyz(n)?, n))).collect();
+        along_x.sort_by(|p, q| p.0[0].total_cmp(&q.0[0]).then(p.1.cmp(&q.1)));
+        let (mut out, mut work) = (Vec::with_capacity(free.len()), 0usize);
+        for &(a, b, m) in free {
+            let (Some(p), Some(q), None) = (xyz(a), xyz(b), m) else {
+                out.push((a, b, m));
+                continue;
+            };
+            let near = 16.0 * f64::EPSILON * (norm(p) + norm(q));
+            let (d, length) = (sub(q, p), norm(sub(q, p)));
+            let from = along_x.partition_point(|c| c.0[0] < p[0].min(q[0]) - near);
+            let mut on: Vec<(f64, u32)> = Vec::new();
+            for &(x, n) in along_x.iter().skip(from).take_while(|c| c.0[0] <= p[0].max(q[0]) + near) {
+                work = work.saturating_add(1);
+                if work > budget {
+                    return None;
+                }
+                let t = dot(sub(x, p), d) / (length * length);
+                let inside = t * length > near && (1.0 - t) * length > near;
+                if n != a && n != b && inside && norm(sub(x, add_scaled(p, d, t))) <= near {
+                    on.push((t, n));
+                    work = work.saturating_add(CUT_COST);
+                }
+            }
+            on.sort_by(|s, t| s.0.total_cmp(&t.0).then(s.1.cmp(&t.1)));
+            let mut last = a;
+            for (_, n) in on {
+                out.push((last, n, None));
+                last = n;
+            }
+            out.push((last, b, None));
+        }
+        Some(out)
+    }
+
+    /// The opening the closed walk `chain` bounds (its edges: from, to and mid-side node); `None`
+    /// when it encloses nothing.
+    fn open_loop(&self, chain: &[FaceEdge]) -> Option<OpenLoop> {
+        let xyz = |n: u32| self.nodes.get(&n).map(|p| p.xyz);
+        let corners: Vec<[f64; 3]> = chain.iter().filter_map(|&(a, _, _)| xyz(a)).collect();
+        let points: Vec<[f64; 3]> = corners.iter().copied().chain(chain.iter().filter_map(|&(_, _, m)| m.and_then(xyz))).collect();
+        if corners.len() < 2 || collinear(&points) {
+            return None;
+        }
+        let k = 1.0 / corners.len() as f64;
+        let centre = corners.iter().fold([0.0; 3], |c, p| add_scaled(c, *p, k));
+        let mut area = [0.0; 3];
+        for &(a, b, m) in chain {
+            let (Some(a), Some(b)) = (xyz(a), xyz(b)) else { continue };
+            let m = m.and_then(xyz);
+            area = add_scaled(area, segment_area(sub(a, centre), m.map(|m| sub(m, centre)), sub(b, centre)), 1.0);
+        }
+        Some(OpenLoop { centre, area })
     }
 
     /// The faces of `shells` facing the volume they enclose (`inside`) or away from it.
@@ -728,6 +984,253 @@ mod tests {
         let resolved = m.resolve_set("S").unwrap();
         assert!(resolved.faces.is_empty(), "{:?}", resolved.faces);
         assert_eq!(resolved.edges, vec![ElementEdge { element: 1, edge: 1 }]);
+    }
+
+    /// A pressure on the inside of a box with its top left out warns of the opening and the net
+    /// force it leaves (p × its area); on the closed box it is quiet.
+    #[test]
+    fn an_opening_in_an_enclosing_pressure_is_named() {
+        let warnings = |elements: Vec<u32>| {
+            let mut m = cube(&[3]);
+            m.add_set("S", Set { elements, side: Some(ShellSide::Inside {}), ..Set::default() }).unwrap();
+            m.add_load("P", crate::Load::Pressure { set: "S".into(), magnitude: 2.0 }).unwrap();
+            let loops = m.open_loops(&m.resolve_set("S").unwrap().faces).unwrap();
+            let net = loops.iter().fold([0.0; 3], |s, l| add_scaled(s, l.area, 1.0));
+            let messages: Vec<String> = m.check().into_iter().filter(|d| d.subject == "load `P`").map(|d| d.message).collect();
+            (loops.len(), norm(net), messages)
+        };
+        let (loops, net, messages) = warnings(vec![1, 3, 4, 5, 6]);
+        assert_eq!(loops, 1);
+        assert!((net - 1.0).abs() < 1e-12, "{net}");
+        assert!(messages.iter().any(|m| m.contains("open along 1 loop")), "{messages:?}");
+        let (loops, net, messages) = warnings((1..=6).collect());
+        assert_eq!((loops, net), (0, 0.0));
+        assert!(!messages.iter().any(|m| m.contains("open along")), "{messages:?}");
+    }
+
+    /// A quadratic edge bowed out by its mid-side node widens the opening by the area between
+    /// the chord and the curve (⅔ × chord × bow): the unit square with one edge bowed 0.3 out
+    /// opens 1.2, as the pressure integrates it; with straight edges it opens 1.
+    #[test]
+    fn a_curved_edge_bounds_the_opening_it_draws() {
+        let mut m = Model::default();
+        let points = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, -0.3], [1.0, 0.5], [0.5, 1.0], [0.0, 0.5]];
+        for (n, [x, y]) in (1..).zip(points) {
+            m.set_node(n, [x, y, 0.0]).unwrap();
+        }
+        m.set_element(1, ElementKind::Quad8, (1..=8).collect()).unwrap();
+        m.set_element(2, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+        let opening = |element: u32| {
+            let loops = m.open_loops(&[face(element, 1)]).unwrap();
+            assert_eq!(loops.len(), 1);
+            loops.first().unwrap().area
+        };
+        let curved = opening(1);
+        assert!((curved[2] - 1.2).abs() < 1e-12 && curved[0].abs() < 1e-12 && curved[1].abs() < 1e-12, "{curved:?}");
+        assert!((opening(2)[2] - 1.0).abs() < 1e-12);
+    }
+
+    /// The four faces of a tet10 close its surface: no opening, though each face lists six
+    /// nodes (three corners and three mid-side nodes).
+    #[test]
+    fn a_closed_quadratic_solid_surface_has_no_opening() {
+        let mut m = Model::default();
+        let points = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.5, 0.0, 0.0],
+            [0.5, 0.5, 0.0],
+            [0.0, 0.5, 0.0],
+            [0.0, 0.0, 0.5],
+            [0.5, 0.0, 0.5],
+            [0.0, 0.5, 0.5],
+        ];
+        for (n, p) in (1..).zip(points) {
+            m.set_node(n, p).unwrap();
+        }
+        m.set_element(1, ElementKind::Tet10, (1..=10).collect()).unwrap();
+        assert!(m.open_loops(&(1..=4).map(|f| face(1, f)).collect::<Vec<_>>()).unwrap().is_empty());
+        assert_eq!(m.open_loops(&[face(1, 1), face(1, 2), face(1, 3)]).unwrap().len(), 1);
+    }
+
+    /// Two quadratic faces between the same corners whose mid-side nodes differ leave the gap
+    /// between their curves open; mid-side nodes at one place, or a straight quadratic edge beside a
+    /// linear one, leave none.
+    #[test]
+    fn edges_with_different_mid_side_nodes_leave_a_gap() {
+        // Two unit squares side by side, sharing the edge x = 1 (nodes 2 and 3).
+        let gap = |x: f64, linear: bool| {
+            let mut m = Model::default();
+            let points = [
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [1.0, 1.0],
+                [0.0, 1.0],
+                [0.5, 0.0],
+                [1.0, 0.5],
+                [0.5, 1.0],
+                [0.0, 0.5],
+                [2.0, 0.0],
+                [2.0, 1.0],
+                [1.5, 0.0],
+                [2.0, 0.5],
+                [1.5, 1.0],
+                [x, 0.5],
+            ];
+            for (n, [x, y]) in (1..).zip(points) {
+                m.set_node(n, [x, y, 0.0]).unwrap();
+            }
+            m.set_element(1, ElementKind::Quad8, (1..=8).collect()).unwrap();
+            if linear {
+                m.set_element(2, ElementKind::Quad4, vec![2, 9, 10, 3]).unwrap();
+            } else {
+                m.set_element(2, ElementKind::Quad8, vec![2, 9, 10, 3, 11, 12, 13, 14]).unwrap();
+            }
+            let loops = m.open_loops(&[face(1, 1), face(2, 1)]).unwrap();
+            // The rim's loop, and the gap's if there is one; together the area of the two faces.
+            (loops.len(), loops.iter().map(|l| l.area[2]).sum::<f64>())
+        };
+        for linear in [false, true] {
+            let (loops, area) = gap(1.0, linear);
+            assert_eq!(loops, 1, "linear {linear}");
+            assert!((area - 2.0).abs() < 1e-12, "{area}");
+        }
+        // The second face's edge bows 0.3 away: ⅔ × 1 × 0.3 of its area is missing.
+        let (_, area) = gap(1.3, false);
+        assert!((area - 1.8).abs() < 1e-12, "{area}");
+    }
+
+    /// A closed box whose top is split in two where its walls are not leaves free edges along the
+    /// T-junctions, but their loops lie on a line and enclose nothing: no opening is named.
+    #[test]
+    fn a_t_junction_on_a_closed_surface_is_no_opening() {
+        let mut m = cube(&[]);
+        m.remove_element(2).unwrap();
+        m.set_node(9, [0.5, 0.0, 1.0]).unwrap();
+        m.set_node(10, [0.5, 1.0, 1.0]).unwrap();
+        m.set_element(7, ElementKind::Quad4, vec![5, 9, 10, 8]).unwrap();
+        m.set_element(8, ElementKind::Quad4, vec![9, 6, 7, 10]).unwrap();
+        let all = vec![1, 3, 4, 5, 6, 7, 8];
+        let inside = faces_on(&mut m, all.clone(), ShellSide::Inside {}).unwrap();
+        assert_eq!(inside, all.iter().map(|&e| face(e, 2)).collect::<Vec<_>>());
+        assert!(m.open_loops(&inside).unwrap().is_empty());
+    }
+
+    /// A closed surface whose finer side meets a coarser one all round a square is closed: the
+    /// cube's top replaced by a low roof of eight triangles, its rim nodes in the middle of the
+    /// walls' top edges. Without one triangle, that triangle's hole is the only opening.
+    #[test]
+    fn a_finer_side_round_a_whole_square_is_no_opening() {
+        let mut m = cube(&[]);
+        m.remove_element(2).unwrap();
+        for (n, at) in (9..).zip([[0.5, 0.0, 1.0], [1.0, 0.5, 1.0], [0.5, 1.0, 1.0], [0.0, 0.5, 1.0], [0.5, 0.5, 1.1]]) {
+            m.set_node(n, at).unwrap();
+        }
+        let rim = [5, 9, 6, 10, 7, 11, 8, 12];
+        for (e, k) in (7..).zip(0..8) {
+            m.set_element(e, ElementKind::Tri3, vec![rim[k], rim[(k + 1) % 8], 13]).unwrap();
+        }
+        let faces: Vec<ElementFace> = [1, 3, 4, 5, 6].into_iter().chain(7..15).map(|e| face(e, 1)).collect();
+        assert!(m.open_loops(&faces).unwrap().is_empty());
+        let holed: Vec<ElementFace> = faces.iter().copied().filter(|f| f.element != 7).collect();
+        let loops = m.open_loops(&holed).unwrap();
+        assert_eq!(loops.len(), 1);
+        // Triangle 5–9–13's own area vector: ½ (0.5, 0, 0) × (0.5, 0.5, 0.1), either way round.
+        let (area, own) = (loops[0].area, [0.0, -0.025, 0.125]);
+        assert!((norm(area) - norm(own)).abs() < 1e-12 && (dot(area, own).abs() - dot(own, own)).abs() < 1e-12, "{area:?}");
+    }
+
+    /// An axis direction of any length is the same axis.
+    #[test]
+    fn a_tiny_or_huge_direction_is_a_direction() {
+        for k in [1e-320, 1e-200, 1e-160, 1.0, 1e200] {
+            assert_eq!(unit([0.0, 0.0, k]), Some([0.0, 0.0, 1.0]), "{k}");
+        }
+        let u = unit([1.6e-162, 0.0, 1.6e-162]).unwrap();
+        assert!((u[0] - 0.5f64.sqrt()).abs() < 1e-15 && u[0] == u[2], "{u:?}");
+        assert_eq!((unit([0.0; 3]), unit([f64::NAN, 0.0, 0.0])), (None, None));
+    }
+
+    /// Two openings that touch at a corner are two, each with its own centre and area: a 4 × 4
+    /// plate of unit cells without two cells that share only the corner in its middle.
+    #[test]
+    fn openings_that_touch_at_a_corner_are_two() {
+        let mut m = Model::default();
+        let node = |i: u32, j: u32| 1 + i + 5 * j;
+        for j in 0..5 {
+            for i in 0..5 {
+                m.set_node(node(i, j), [f64::from(i), f64::from(j), 0.0]).unwrap();
+            }
+        }
+        let mut faces = Vec::new();
+        for (e, (i, j)) in (1..).zip((0..4).flat_map(|j| (0..4).map(move |i| (i, j))).filter(|c| ![(1, 1), (2, 2)].contains(c))) {
+            m.set_element(e, ElementKind::Quad4, vec![node(i, j), node(i + 1, j), node(i + 1, j + 1), node(i, j + 1)]).unwrap();
+            faces.push(face(e, 1));
+        }
+        let mut loops: Vec<([f64; 3], f64)> = m.open_loops(&faces).unwrap().iter().map(|l| (l.centre, l.area[2])).collect();
+        loops.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+        assert_eq!(loops, [([1.5, 1.5, 0.0], -1.0), ([2.0, 2.0, 0.0], 16.0), ([2.5, 2.5, 0.0], -1.0)]);
+    }
+
+    /// The same with quadratic walls, whose straight rim edges keep their middle nodes on the
+    /// roof's rim.
+    #[test]
+    fn a_finer_side_on_straight_quadratic_edges_is_no_opening() {
+        let mut m = cube(&[]);
+        for e in 1..=6 {
+            let corners = m.elements().get(&e).unwrap().nodes.clone();
+            m.remove_element(e).unwrap();
+            if e == 2 {
+                continue;
+            }
+            let mut nodes = corners.clone();
+            for k in 0..4 {
+                let (a, b) = (corners[k], corners[(k + 1) % 4]);
+                let label = 100 * a.min(b) + a.max(b);
+                let (p, q) = (m.node(a).unwrap().xyz, m.node(b).unwrap().xyz);
+                m.set_node(label, std::array::from_fn(|i| 0.5 * (p[i] + q[i]))).unwrap();
+                nodes.push(label);
+            }
+            m.set_element(e, ElementKind::Quad8, nodes).unwrap();
+        }
+        m.set_node(13, [0.5, 0.5, 1.1]).unwrap();
+        let rim = [5, 506, 6, 607, 7, 708, 8, 508];
+        for (e, k) in (7..).zip(0..8) {
+            m.set_element(e, ElementKind::Tri3, vec![rim[k], rim[(k + 1) % 8], 13]).unwrap();
+        }
+        let faces: Vec<ElementFace> = [1, 3, 4, 5, 6].into_iter().chain(7..15).map(|e| face(e, 1)).collect();
+        assert!(m.open_loops(&faces).unwrap().is_empty());
+    }
+
+    /// Two surfaces whose free edges run along each other the same way both keep their share:
+    /// the openings' areas still sum to the faces'. Too little work allowed is no answer.
+    #[test]
+    fn edges_that_run_the_same_way_add() {
+        let mut m = Model::default();
+        let at =
+            [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 0.0, 1.0], [1.0, 0.0, 1.0]];
+        for (n, p) in (1..).zip(at) {
+            m.set_node(n, p).unwrap();
+        }
+        m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+        m.set_element(2, ElementKind::Quad4, vec![5, 6, 7, 8]).unwrap();
+        let sum = m.open_loops(&[face(1, 1), face(2, 1)]).unwrap().iter().fold([0.0; 3], |s, l| add_scaled(s, l.area, 1.0));
+        assert!(norm(sub(sum, [0.0, -2.0, 2.0])) < 1e-12, "{sum:?}");
+        assert!(m.cut_at_corners(&[(1, 2, None), (5, 6, None)], 3).is_none());
+        assert_eq!(m.cut_at_corners(&[(1, 2, None), (5, 6, None)], 1000).unwrap(), [(1, 5, None), (5, 2, None), (5, 2, None), (2, 6, None)]);
+    }
+
+    /// Curves between two corners pair up within the tolerance, a crowd of them too, in time
+    /// proportional to their number.
+    #[test]
+    fn curves_along_one_edge_pair_up_and_a_crowd_does_in_proportion() {
+        assert_eq!(lone_curves(&[[0.0; 3], [1e-9, 0.0, 0.0], [1.0, 0.0, 0.0]], 1e-8), [false, false, true]);
+        let mut crowd: Vec<[f64; 3]> = (0..5_000).map(|k| [f64::from(k), 0.0, 0.0]).collect();
+        crowd.push([7.0 + 0.9e-8, -0.0, 0.0]);
+        let lone = lone_curves(&crowd, 1e-8);
+        assert_eq!(lone.iter().enumerate().filter(|(_, l)| !**l).map(|(i, _)| i).collect::<Vec<_>>(), [7, 5_000]);
     }
 
     /// An open strip of tapered quadrilaterals has the outside of the same strip cut into
