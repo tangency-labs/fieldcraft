@@ -294,11 +294,176 @@ pub struct LoadPhase {
     pub phase: f64,
 }
 
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// How a harmonic step solves the frequency sweep.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HarmonicMethod {
+    /// Direct complex-symmetric LDLᵀ factorization at every frequency (the default).
+    Direct {},
+    /// Modal superposition over the lowest natural modes ([`ModalHarmonic`]).
+    Modal(ModalHarmonic),
+}
+
+impl Default for HarmonicMethod {
+    fn default() -> Self {
+        HarmonicMethod::Direct {}
+    }
+}
+
+impl HarmonicMethod {
+    pub fn is_direct(&self) -> bool {
+        matches!(self, HarmonicMethod::Direct {})
+    }
+}
+
+/// Settings of modal superposition for a harmonic step: extract up to `modes` natural modes
+/// (optionally restricted to `[min_hz, max_hz]`) and superpose their frequency responses with
+/// uniform (`damping_ratio`) or per-mode (`modal_damping`) critical damping ratios `ζ_r` in
+/// addition to the step's Rayleigh and structural damping.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModalHarmonic {
+    pub modes: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_hz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hz: Option<f64>,
+    /// Uniform critical damping ratio `ζ ≥ 0` applied to every elastic mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping_ratio: Option<f64>,
+    /// Per-mode critical damping ratios `ζ_r ≥ 0` (one entry per mode).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modal_damping: Vec<f64>,
+}
+
+impl ModalHarmonic {
+    /// Modal superposition over `modes` modes with no extra modal damping ratio (uses the step's
+    /// Rayleigh and structural damping).
+    pub fn new(modes: u32) -> Self {
+        Self { modes, min_hz: None, max_hz: None, damping_ratio: None, modal_damping: Vec::new() }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=MAX_MODES).contains(&self.modes) {
+            return Err(Error::Invalid(format!("a modal harmonic step extracts 1 to {MAX_MODES} modes, got {}", self.modes)));
+        }
+        for f in [self.min_hz, self.max_hz].into_iter().flatten() {
+            if finite("frequency", f)? < 0.0 {
+                return Err(Error::Invalid(format!("frequencies are not negative, got {f}")));
+            }
+            if f > MAX_HZ {
+                return Err(Error::Invalid(format!("frequencies are at most {MAX_HZ:e} Hz, got {f}")));
+            }
+        }
+        if let (Some(lo), Some(hi)) = (self.min_hz, self.max_hz)
+            && lo >= hi
+        {
+            return Err(Error::Invalid(format!("the frequency range {lo}..{hi} is empty")));
+        }
+        if self.damping_ratio.is_some() && !self.modal_damping.is_empty() {
+            return Err(Error::Invalid("give either `damping_ratio` or `modal_damping`, not both".into()));
+        }
+        if let Some(z) = self.damping_ratio
+            && !(0.0..=MAX_DAMPING).contains(&z)
+        {
+            return Err(Error::Invalid(format!("the modal damping ratio is a number from 0 to {MAX_DAMPING:e}, got {z}")));
+        }
+        if self.modal_damping.len() > MAX_STEP_ITEMS {
+            return Err(Error::Limit(format!("a modal harmonic step lists at most {MAX_STEP_ITEMS} per-mode damping entries")));
+        }
+        for (i, &z) in self.modal_damping.iter().enumerate() {
+            if !(0.0..=MAX_DAMPING).contains(&z) {
+                return Err(Error::Invalid(format!("modal_damping[{i}] is a number from 0 to {MAX_DAMPING:e}, got {z}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether no per-mode or uniform critical damping ratio is set (or all given entries are zero).
+    pub fn is_undamped(&self) -> bool {
+        self.damping_ratio.is_none_or(|z| z == 0.0) && self.modal_damping.iter().all(|&z| z == 0.0)
+    }
+}
+
+/// Which physical quantity a harmonic base excitation prescribes on the rigid base.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaseExcitationKind {
+    /// Uniform base acceleration `a_b cos(ωt + φ)` (default).
+    #[default]
+    Acceleration,
+    /// Uniform base velocity `v_b cos(ωt + φ)`.
+    Velocity,
+    /// Uniform base displacement `u_b cos(ωt + φ)`.
+    Displacement,
+}
+
+impl BaseExcitationKind {
+    pub fn is_acceleration(&self) -> bool {
+        *self == BaseExcitationKind::Acceleration
+    }
+}
+
+/// Whether a base-excited harmonic step reports displacement relative to the base or total
+/// displacement in space (`u_total = u_relative + u_base`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaseOutput {
+    /// Displacement relative to the moving base (default; held base stays at zero).
+    #[default]
+    Relative,
+    /// Total displacement in space (`u_relative + u_base`).
+    Total,
+}
+
+impl BaseOutput {
+    pub fn is_relative(&self) -> bool {
+        *self == BaseOutput::Relative
+    }
+}
+
+/// Uniform rigid-base harmonic excitation `vector * cos(ωt + phase)` acting through the modal
+/// participation factors `Γ_r = φ_rᵀ M r` (Chopra, *Dynamics of Structures*).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BaseExcitation {
+    #[serde(default, skip_serializing_if = "BaseExcitationKind::is_acceleration")]
+    pub kind: BaseExcitationKind,
+    /// Excitation amplitude vector `[x, y, z]` in SI (`m/s²`, `m/s`, or `m`).
+    pub vector: [f64; 3],
+    /// Excitation phase `φ` in radians.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub phase: f64,
+    /// Reported displacements: relative to the base (default) or total in space.
+    #[serde(default, skip_serializing_if = "BaseOutput::is_relative")]
+    pub output: BaseOutput,
+}
+
+impl BaseExcitation {
+    pub fn validate(&self) -> Result<()> {
+        for &c in &self.vector {
+            finite("base excitation vector", c)?;
+        }
+        let mag2 = self.vector[0] * self.vector[0] + self.vector[1] * self.vector[1] + self.vector[2] * self.vector[2];
+        if !(mag2 > 0.0 && mag2.is_finite()) {
+            return Err(Error::Invalid("base excitation vector must be finite and non-zero".into()));
+        }
+        finite("base excitation phase", self.phase)?;
+        Ok(())
+    }
+}
+
 /// A steady-state harmonic step: every load of the step acts as F cos(ωt + φ) (φ its phase, 0
 /// unless `phases` gives one) at each of `points` frequencies from `start_hz` to `stop_hz`
 /// (cycles per time unit), spaced by `spacing`; the response u(t) = Re(U e^{iωt}) is found at
-/// each, with the step's damping and the model's dashpots. The boundary conditions hold their
-/// degrees of freedom at zero (a prescribed motion, base excitation, is not supported yet).
+/// each, with the step's damping and the model's dashpots (direct method), or by modal
+/// superposition with optional uniform/per-mode critical damping and uniform base excitation.
+/// Boundary conditions hold their degrees of freedom at zero (a nonzero prescribed displacement
+/// boundary condition is not supported yet).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Harmonic {
@@ -312,12 +477,25 @@ pub struct Harmonic {
     pub damping: Damping,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phases: Vec<LoadPhase>,
+    #[serde(default, skip_serializing_if = "HarmonicMethod::is_direct")]
+    pub method: HarmonicMethod,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_excitation: Option<BaseExcitation>,
 }
 
 impl Harmonic {
-    /// An undamped sweep of `points` frequencies, evenly spaced, with every load at phase 0.
+    /// An undamped direct sweep of `points` frequencies, evenly spaced, with every load at phase 0.
     pub fn new(start_hz: f64, stop_hz: f64, points: u32) -> Harmonic {
-        Harmonic { start_hz, stop_hz, points, spacing: Spacing::Linear, damping: Damping::default(), phases: Vec::new() }
+        Harmonic {
+            start_hz,
+            stop_hz,
+            points,
+            spacing: Spacing::Linear,
+            damping: Damping::default(),
+            phases: Vec::new(),
+            method: HarmonicMethod::Direct {},
+            base_excitation: None,
+        }
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -348,6 +526,12 @@ impl Harmonic {
             if self.phases.iter().take(i).any(|q| q.load == p.load) {
                 return Err(Error::Invalid(format!("load `{}` is given a phase twice", p.load)));
             }
+        }
+        if let HarmonicMethod::Modal(m) = &self.method {
+            m.validate()?;
+        }
+        if let Some(base) = &self.base_excitation {
+            base.validate()?;
         }
         Ok(())
     }
@@ -2825,9 +3009,56 @@ mod tests {
             damped(0.0, 0.0, 2.0 * MAX_DAMPING),
             phased(&[("push", f64::INFINITY)]),
             phased(&[("push", 0.5), ("push", 1.0)]),
+            // Modal harmonic method & base excitation validations.
+            Harmonic { method: HarmonicMethod::Modal(ModalHarmonic::new(0)), ..sweep(1.0, 2.0, 2) },
+            Harmonic {
+                method: HarmonicMethod::Modal(ModalHarmonic { min_hz: Some(10.0), max_hz: Some(5.0), ..ModalHarmonic::new(5) }),
+                ..sweep(1.0, 2.0, 2)
+            },
+            Harmonic { method: HarmonicMethod::Modal(ModalHarmonic { damping_ratio: Some(-0.01), ..ModalHarmonic::new(5) }), ..sweep(1.0, 2.0, 2) },
+            Harmonic {
+                method: HarmonicMethod::Modal(ModalHarmonic { damping_ratio: Some(0.02), modal_damping: vec![0.02], ..ModalHarmonic::new(5) }),
+                ..sweep(1.0, 2.0, 2)
+            },
+            Harmonic {
+                method: HarmonicMethod::Modal(ModalHarmonic { modal_damping: vec![0.02, f64::NAN], ..ModalHarmonic::new(5) }),
+                ..sweep(1.0, 2.0, 2)
+            },
+            Harmonic {
+                method: HarmonicMethod::Modal(ModalHarmonic::new(2)),
+                base_excitation: Some(BaseExcitation {
+                    kind: BaseExcitationKind::Acceleration,
+                    vector: [0.0, 0.0, 0.0],
+                    phase: 0.0,
+                    output: BaseOutput::Relative,
+                }),
+                ..sweep(1.0, 2.0, 2)
+            },
+            Harmonic {
+                method: HarmonicMethod::Modal(ModalHarmonic::new(2)),
+                base_excitation: Some(BaseExcitation {
+                    kind: BaseExcitationKind::Displacement,
+                    vector: [1.0, 0.0, 0.0],
+                    phase: f64::INFINITY,
+                    output: BaseOutput::Total,
+                }),
+                ..sweep(1.0, 2.0, 2)
+            },
         ] {
             assert!(Procedure::Harmonic(h.clone()).validate().is_err(), "{h:?}");
         }
+        // Valid modal + base excitation round-trips through JSON.
+        let modal_p: Procedure = serde_json::from_value(serde_json::json!({
+            "type": "harmonic",
+            "start_hz": 1.0,
+            "stop_hz": 50.0,
+            "points": 5,
+            "method": {"type": "modal", "modes": 4, "modal_damping": [0.02, 0.03]},
+            "base_excitation": {"kind": "displacement", "vector": [0.0, 0.0, 0.01], "phase": 0.5, "output": "total"}
+        }))
+        .unwrap();
+        assert!(modal_p.validate().is_ok());
+        assert_eq!(serde_json::from_value::<Procedure>(serde_json::to_value(&modal_p).unwrap()).unwrap(), modal_p);
     }
 
     /// The one damping type serves the frequency and the time domain: Rayleigh α and β alone for a
