@@ -54,6 +54,9 @@
 //! **Band.** A curved face between two round loops on one axis (a bore's or a boss's wall) is the
 //! same ring of four blocks between its rims' quarter nodes, which face each other, so each block
 //! runs straight along the wall; the rims take one count where they can, else the blocks step.
+//! The cuts across a curved band take the count the face's curvature asks for across it where
+//! that is more than the size's (a torus knuckle's minor radius; [`super::directed_length`]),
+//! while its rims keep the count round the axis that the hoop's own radius asks for.
 //!
 //! **Butterfly.** A planar face bounded by one round loop (a disk: a pipe end, a cylinder's cap,
 //! a boss's top) is the five-block butterfly of the projection mesher's round sections
@@ -94,6 +97,10 @@ pub(super) const BUTTERFLY_INSET: f64 = 0.55;
 /// size: far below the half spacing at which two lattice lines would be confused, far above the
 /// rounding of nodes spaced along a straight side.
 const LATTICE_MATCH: f64 = 1e-6; // unit-factors: a fraction of the element size
+/// The pieces a cut across a curved ring or band is measured in for its curvature count
+/// ([`Work::curvature_count`]): a knuckle's arc of up to a quarter turn turns by under 6° in each
+/// piece, whose chord is then within 0.1% of its arc.
+const CUT_PIECES: usize = 16;
 
 /// A four-sided face: each side runs from one corner to the next with the face on its left
 /// (the order of the face's triangles), the first side from the loop's first corner.
@@ -1578,6 +1585,29 @@ impl Work<'_> {
             .collect()
     }
 
+    /// The element count a cut from `c` to `h` across the curved face `f` takes from the face's
+    /// curvature metric ([`super::directed_length`]: across a torus's knuckle, its minor radius's
+    /// length), measured along the cut on the face in [`CUT_PIECES`] pieces; `None` where the
+    /// metric asks for no less than the remesh length anywhere along it (a plane, a cylinder's
+    /// or cone's straight generator), which keeps the size's count.
+    fn curvature_count(&self, f: u32, c: u32, h: u32) -> Option<f64> {
+        if !self.anisotropic {
+            return None;
+        }
+        let s = self.target.analytic(f)?;
+        let line = self.cut_line(f, c, h, CUT_PIECES);
+        let mut finer = false;
+        let count: f64 = line
+            .windows(2)
+            .map(|w| {
+                let l = super::directed_length(s, w[0], w[1], self.per_radius, self.min_length);
+                finer |= l < self.size;
+                dist(w[0], w[1]) / l.min(self.size)
+            })
+            .sum();
+        (finer && count.is_finite()).then_some(self.per_edge() as f64 * count)
+    }
+
     /// The nodes of a cut from `c` to `h` at the fractions `steps` of it, its ends exact (the blocks' grids
     /// match their sides' corners exactly) and, on a curved face, its inner points on the face.
     fn cut_line(&self, f: u32, c: u32, h: u32, steps: &[f64]) -> Vec<P> {
@@ -1801,7 +1831,13 @@ impl Work<'_> {
         let mean = ends.iter().map(|&(c, h)| dist(self.pt(c), self.pt(h))).sum::<f64>() / 4.0;
         // The remesh runs at twice the elements' size.
         let size = self.size / self.per_edge() as f64;
-        let count = ((mean / size).round() as usize).max(1);
+        let mut count = ((mean / size).round() as usize).max(1);
+        // A band across a curved face (a knuckle) takes the count its curvature asks for across.
+        let curved: Vec<f64> = ends.iter().filter_map(|&(c, h)| self.curvature_count(f, c, h)).collect();
+        if !curved.is_empty() {
+            let across = curved.iter().sum::<f64>() / curved.len() as f64;
+            count = count.max((across.round() as usize).max(1));
+        }
         if sides.iter().zip(arcs).any(|(s, a)| s.0.len() != a.0.len()) {
             return self.stepped_ring(f, sides, arcs, &ends, count);
         }
