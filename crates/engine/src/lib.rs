@@ -1378,6 +1378,8 @@ mod tests {
             json!({"name": "A", "set": "all", "material": "Steel", "kind": {"type": "axisymmetric", "axis": "x"}}),
             json!({"name": "A", "set": "all", "material": "Steel", "kind": {"type": "axisymmetric", "twist": "yes"}}),
             json!({"name": "A", "type": "centrifugal", "angular_velocity": 1e300, "point": [0, 0, 0], "axis": [0, 1, 0]}),
+            json!({"name": "A", "type": "centrifugal", "angular_velocity": 0, "point": [0, 0, 0], "axis": [0, 0, 1]}),
+            json!({"name": "A", "type": "centrifugal", "angular_velocity": 0, "angular_acceleration": 0, "point": [0, 0, 0], "axis": [0, 0, 1]}),
             json!({"name": "A", "type": "centrifugal", "angular_velocity": 1, "point": [0, 0, 0], "axis": [0, 0, 0]}),
             json!({"name": "A", "edges": [{"element": u32::MAX, "edge": 0}]}),
             json!({"name": "A", "reference_point": "RP", "set": "end", "kind": "rigid", "dofs": [0, 7]}),

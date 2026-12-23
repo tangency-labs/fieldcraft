@@ -886,7 +886,7 @@ fn is_zero_load(load: &Load) -> bool {
             vector.iter().all(|value| *value == 0.0)
         }
         Load::Pressure { magnitude, .. } => *magnitude == 0.0,
-        Load::Centrifugal { angular_velocity, .. } => *angular_velocity == 0.0,
+        Load::Centrifugal { angular_velocity, angular_acceleration, .. } => *angular_velocity == 0.0 && angular_acceleration.unwrap_or(0.0) == 0.0,
         _ => false,
     }
 }
