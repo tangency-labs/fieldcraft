@@ -28,19 +28,37 @@ fn lbm(e: Error) -> fieldcraft_lbm::Error {
     fieldcraft_lbm::Error::Invalid(e.to_string())
 }
 
+/// Which checkpoint generation to resume from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResumeMode {
+    #[default]
+    None,
+    Newest,
+    Previous,
+}
+
 /// Storage policy and byte bound for [`CpuCheckpoint::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckpointOptions {
     pub every: u64,
-    pub resume: bool,
+    pub resume: ResumeMode,
     pub extend: bool,
+    pub keep: u8,
+    pub overwrite: bool,
     pub max_bytes: u64,
 }
 
 impl CheckpointOptions {
     pub fn fresh(every: u64, max_bytes: u64) -> Self {
-        Self { every, resume: false, extend: false, max_bytes }
+        Self { every, resume: ResumeMode::None, extend: false, keep: 1, overwrite: false, max_bytes }
     }
+}
+
+/// Path of the previous checkpoint generation beside `path` (`<path>.prev`).
+pub fn previous_path(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(".prev");
+    PathBuf::from(s)
 }
 
 /// Full and length-split checkpoint identities.
@@ -91,13 +109,16 @@ impl Write for Capped {
     }
 }
 
+/// Most differing input fields named in one mismatch error.
+const MAX_CHANGED_FIELDS: usize = 4;
+
 /// The first few fields whose values differ between two descriptions, as `` `a.b`, `c` ``.
 fn changed(old: &[u8], new: &[u8]) -> Option<String> {
     fn walk(old: &serde_json::Value, new: &serde_json::Value, path: &str, out: &mut Vec<String>) {
         use serde_json::Value::{Array, Object};
         let below = |key: &str| if path.is_empty() { key.to_string() } else { format!("{path}.{key}") };
         match (old, new) {
-            _ if old == new || out.len() >= 4 => {}
+            _ if old == new || out.len() >= MAX_CHANGED_FIELDS => {}
             (Object(a), Object(b)) => {
                 for (key, v) in a {
                     walk(v, b.get(key).unwrap_or(&serde_json::Value::Null), &below(key), out);
@@ -193,13 +214,16 @@ mod tests {
         store.save(7, &mut |w| w.write_all(bytes).map_err(|e| fieldcraft_lbm::Error::Invalid(e.to_string())))
     }
     fn load(store: &mut CpuCheckpoint, expected: &[u8]) -> fieldcraft_lbm::Result<bool> {
+        load_at(store, expected, 7)
+    }
+    fn load_at(store: &mut CpuCheckpoint, expected: &[u8], step: u64) -> fieldcraft_lbm::Result<bool> {
         store.load(&mut |r| {
             let mut b = vec![0; expected.len()];
             r.read_exact(&mut b).map_err(|e| fieldcraft_lbm::Error::Invalid(e.to_string()))?;
             if b != expected {
                 return Err(fieldcraft_lbm::Error::Invalid("wrong payload".into()));
             }
-            Ok(7)
+            Ok(step)
         })
     }
     #[test]
@@ -223,7 +247,7 @@ mod tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 1, "no partial temp remains");
-        let resume_opts = CheckpointOptions { every: 19, resume: true, ..CheckpointOptions::fresh(19, 4096) };
+        let resume_opts = CheckpointOptions { every: 19, resume: ResumeMode::Newest, ..CheckpointOptions::fresh(19, 4096) };
         let mut resumed = CpuCheckpoint::new(path.clone(), id, resume_opts).unwrap();
         assert!(load(&mut resumed, b"original state").unwrap());
         assert_eq!(resumed.resumed_from, Some(7));
@@ -285,9 +309,10 @@ mod tests {
         bytes.extend_from_slice(&sum);
         std::fs::write(&path, &bytes).unwrap();
         let id = RunIdentity { full, base: [8; 32], steps: Some(10), end_time: None, max_steps: 100 };
-        let mut ok = CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: true, ..CheckpointOptions::fresh(5, 4096) }).unwrap();
+        let mut ok =
+            CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Newest, ..CheckpointOptions::fresh(5, 4096) }).unwrap();
         assert!(load(&mut ok, payload).unwrap());
-        let err = CpuCheckpoint::new(path, id, CheckpointOptions { resume: true, extend: true, ..CheckpointOptions::fresh(5, 4096) })
+        let err = CpuCheckpoint::new(path, id, CheckpointOptions { resume: ResumeMode::Newest, extend: true, ..CheckpointOptions::fresh(5, 4096) })
             .err()
             .unwrap()
             .to_string();
@@ -305,7 +330,7 @@ mod tests {
         let options = CheckpointOptions::fresh(10, 4096);
         let id = RunIdentity::exact([1; 32], 100);
         save(&mut CpuCheckpoint::described(path.clone(), id, old.to_vec(), options).unwrap(), b"state").unwrap();
-        let resume = CheckpointOptions { resume: true, ..options };
+        let resume = CheckpointOptions { resume: ResumeMode::Newest, ..options };
         assert!(load(&mut CpuCheckpoint::described(path.clone(), id, old.to_vec(), resume).unwrap(), b"state").unwrap());
         let e = CpuCheckpoint::described(path, RunIdentity::exact([2; 32], 100), new.to_vec(), resume).err().unwrap().to_string();
         assert!(e.contains("differ (`faces`, `materials.Oil.viscosity`"), "{e}");
@@ -333,7 +358,7 @@ mod tests {
         save(&mut store, b"state").unwrap();
 
         let id_longer = RunIdentity { full: [2; 32], base, steps: Some(200), end_time: None, max_steps: 300 };
-        let resume_no_ext = CheckpointOptions { resume: true, ..CheckpointOptions::fresh(10, 4096) };
+        let resume_no_ext = CheckpointOptions { resume: ResumeMode::Newest, ..CheckpointOptions::fresh(10, 4096) };
         let resume_ext = CheckpointOptions { extend: true, ..resume_no_ext };
         assert!(CpuCheckpoint::new(path.clone(), id_longer, resume_no_ext).is_err(), "changing length without extend");
         let mut extended = CpuCheckpoint::new(path.clone(), id_longer, resume_ext).unwrap();
@@ -351,6 +376,210 @@ mod tests {
         let err = CpuCheckpoint::new(path, id_other_base, resume_ext).err().unwrap().to_string();
         assert!(err.contains("differ"), "{err}");
     }
+    #[test]
+    fn two_generations_rotate_atomically_recover_from_damage_and_respect_overwrite_and_cap() {
+        let temp = Temp::new().unwrap();
+        let path = temp.file();
+        let prev_path = previous_path(&path);
+        let id = RunIdentity::exact([7; 32], 10_000_000);
+        let keep2 = CheckpointOptions { keep: 2, ..CheckpointOptions::fresh(10, 4096) };
+        let mut store = CpuCheckpoint::new(path.clone(), id, keep2).unwrap();
+        store.save(10, &mut |w| w.write_all(b"gen one").map_err(|e| fieldcraft_lbm::Error::Invalid(e.to_string()))).unwrap();
+        assert!(path.is_file() && !prev_path.exists());
+        let gen1 = std::fs::read(&path).unwrap();
+
+        store.save(20, &mut |w| w.write_all(b"gen two").map_err(|e| fieldcraft_lbm::Error::Invalid(e.to_string()))).unwrap();
+        assert_eq!(std::fs::read(&prev_path).unwrap(), gen1);
+        let gen2 = std::fs::read(&path).unwrap();
+        assert_eq!(store.previous_step, Some(10));
+        assert_eq!(store.last_step, Some(20));
+
+        // A failed save leaves both generations intact.
+        assert!(
+            store
+                .save(30, &mut |w| {
+                    w.write_all(b"partial").unwrap();
+                    Err(fieldcraft_lbm::Error::Invalid("interrupted writer".into()))
+                })
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), gen2);
+        assert_eq!(std::fs::read(&prev_path).unwrap(), gen1);
+        assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 2, "no partial temp remains");
+
+        // A new run on an existing checkpoint without overwrite is refused; with overwrite it starts over.
+        let refuse = CpuCheckpoint::new(path.clone(), id, keep2).err().unwrap().to_string();
+        assert!(refuse.contains("resume") && refuse.contains("overwrite"), "{refuse}");
+        let mut over = CpuCheckpoint::new(path.clone(), id, CheckpointOptions { overwrite: true, ..keep2 }).unwrap();
+        over.save(5, &mut |w| w.write_all(b"restarted").map_err(|e| fieldcraft_lbm::Error::Invalid(e.to_string()))).unwrap();
+        assert!(!prev_path.exists(), "overwrite clears stale previous generation on first save");
+        over.save(10, &mut |w| w.write_all(b"restarted 2").map_err(|e| fieldcraft_lbm::Error::Invalid(e.to_string()))).unwrap();
+        assert!(prev_path.is_file());
+        let saved_prev = std::fs::read(&prev_path).unwrap();
+
+        // Corrupt newest: default resume reports the damage; resume: Previous loads the older generation.
+        let mut damaged = std::fs::read(&path).unwrap();
+        damaged[HEADER] ^= 1;
+        std::fs::write(&path, &damaged).unwrap();
+        let mut newest = CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Newest, ..keep2 }).unwrap();
+        assert!(load(&mut newest, b"restarted 2").is_err());
+
+        let mut prev_store = CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Previous, ..keep2 }).unwrap();
+        assert!(load_at(&mut prev_store, b"restarted", 5).unwrap());
+        assert_eq!(prev_store.resumed_from, Some(5));
+        // Saving after resuming from previous replaces the damaged newest without rotating it over .prev.
+        prev_store.save(15, &mut |w| w.write_all(b"recovered 15").map_err(|e| fieldcraft_lbm::Error::Invalid(e.to_string()))).unwrap();
+        assert_eq!(std::fs::read(&prev_path).unwrap(), saved_prev);
+
+        // Combined byte cap counts both files.
+        let both = std::fs::metadata(&path).unwrap().len() + std::fs::metadata(&prev_path).unwrap().len();
+        assert!(CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Newest, max_bytes: both - 1, ..keep2 }).is_err());
+        let mut capped = CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Newest, max_bytes: both, ..keep2 }).unwrap();
+        assert!(
+            capped
+                .save(20, &mut |w| w.write_all(b"too large when paired with newest").map_err(|e| fieldcraft_lbm::Error::Invalid(e.to_string())))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&prev_path).unwrap(), saved_prev);
+    }
+    #[test]
+    fn after_an_extension_the_shorter_previous_generation_stays_usable() {
+        let temp = Temp::new().unwrap();
+        let path = temp.file();
+        let short = RunIdentity { full: [1; 32], base: [5; 32], steps: Some(100), end_time: None, max_steps: 200 };
+        let long = RunIdentity { full: [2; 32], steps: Some(200), max_steps: 300, ..short };
+        let keep2 = CheckpointOptions { keep: 2, ..CheckpointOptions::fresh(10, 4096) };
+        let newest = CheckpointOptions { resume: ResumeMode::Newest, ..keep2 };
+        save(&mut CpuCheckpoint::new(path.clone(), short, keep2).unwrap(), b"short").unwrap();
+        let mut extended = CpuCheckpoint::new(path.clone(), long, CheckpointOptions { extend: true, ..newest }).unwrap();
+        assert!(load(&mut extended, b"short").unwrap());
+        save(&mut extended, b"long").unwrap();
+        // The newest is at the new length, the previous one still at the shorter: resuming the
+        // newest needs no `extend`, resuming the previous one does.
+        let mut again = CpuCheckpoint::new(path.clone(), long, newest).unwrap();
+        assert_eq!((again.has_previous, again.previous_step), (true, Some(7)));
+        assert!(load(&mut again, b"long").unwrap());
+        let previous = CheckpointOptions { resume: ResumeMode::Previous, ..keep2 };
+        let e = CpuCheckpoint::new(path.clone(), long, previous).err().unwrap().to_string();
+        assert!(e.contains("extend"), "{e}");
+        let mut back = CpuCheckpoint::new(path.clone(), long, CheckpointOptions { extend: true, ..previous }).unwrap();
+        assert!(load(&mut back, b"short").unwrap());
+        // The newest file was not read: no step is claimed for it before a save.
+        assert_eq!((back.last_step, back.previous_step), (None, Some(7)));
+        // Starting over clears both.
+        let mut over = CpuCheckpoint::new(path.clone(), long, CheckpointOptions { overwrite: true, ..keep2 }).unwrap();
+        save(&mut over, b"new").unwrap();
+        assert!(!previous_path(&path).exists() && !over.has_previous);
+    }
+    #[test]
+    fn overwriting_a_single_generation_leaves_a_file_named_prev_alone() {
+        let temp = Temp::new().unwrap();
+        let path = temp.file();
+        let id = RunIdentity::exact([1; 32], 10_000_000);
+        std::fs::write(previous_path(&path), b"notes").unwrap();
+        let one = CheckpointOptions::fresh(10, 4096);
+        save(&mut CpuCheckpoint::new(path.clone(), id, one).unwrap(), b"first").unwrap();
+        save(&mut CpuCheckpoint::new(path.clone(), id, CheckpointOptions { overwrite: true, ..one }).unwrap(), b"second").unwrap();
+        assert_eq!(std::fs::read(previous_path(&path)).unwrap(), b"notes");
+        // Kept beside two generations, it is refused rather than replaced.
+        assert!(CpuCheckpoint::new(path, id, CheckpointOptions { overwrite: true, keep: 2, ..one }).is_err());
+    }
+    #[test]
+    fn hostile_previous_generation_is_refused() {
+        let temp = Temp::new().unwrap();
+        let path = temp.file();
+        let prev_path = previous_path(&path);
+        let id = RunIdentity::exact([1; 32], 10_000_000);
+        let keep2 = CheckpointOptions { keep: 2, ..CheckpointOptions::fresh(10, 4096) };
+        let mut store = CpuCheckpoint::new(path.clone(), id, keep2).unwrap();
+        save(&mut store, b"newest").unwrap();
+
+        // Missing .prev with resume: Previous.
+        let err = CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Previous, ..keep2 }).err().unwrap().to_string();
+        assert!(err.contains("previous checkpoint"), "{err}");
+
+        // .prev from another model.
+        let mut other = CpuCheckpoint::new(prev_path.clone(), RunIdentity::exact([2; 32], 10_000_000), CheckpointOptions::fresh(10, 4096)).unwrap();
+        save(&mut other, b"other model").unwrap();
+        assert!(CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Previous, ..keep2 }).is_err());
+        assert!(CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Newest, ..keep2 }).is_err());
+
+        // .prev is a directory.
+        std::fs::remove_file(&prev_path).unwrap();
+        std::fs::create_dir(&prev_path).unwrap();
+        let err = CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Previous, ..keep2 }).err().unwrap().to_string();
+        assert!(err.contains("directory"), "{err}");
+        let err = CpuCheckpoint::new(path, id, CheckpointOptions { resume: ResumeMode::Newest, ..keep2 }).err().unwrap().to_string();
+        assert!(err.contains("directory"), "{err}");
+    }
+
+    #[test]
+    fn corrupt_previous_payload_is_refused_and_keep_one_from_previous_enforces_pair_bound() {
+        let temp = Temp::new().unwrap();
+        let path = temp.file();
+        let prev_path = previous_path(&path);
+        let id = RunIdentity::exact([5; 32], 10_000_000);
+        let keep2 = CheckpointOptions { keep: 2, ..CheckpointOptions::fresh(10, 4096) };
+        let mut store = CpuCheckpoint::new(path.clone(), id, keep2).unwrap();
+        save(&mut store, b"first payload bytes").unwrap();
+        save(&mut store, b"second payload bytes").unwrap();
+        let valid_prev = std::fs::read(&prev_path).unwrap();
+        let mut corrupt_prev = valid_prev.clone();
+        corrupt_prev[HEADER + 1] ^= 0xff;
+        std::fs::write(&prev_path, &corrupt_prev).unwrap();
+        let err = CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Newest, ..keep2 }).err().unwrap().to_string();
+        assert!(err.contains("damaged"), "{err}");
+        std::fs::write(&prev_path, &valid_prev).unwrap();
+        let main_len = std::fs::metadata(&path).unwrap().len();
+        let prev_len = valid_prev.len() as u64;
+        // Admission rejects an existing pair that already exceeds max_bytes, even with keep: 1.
+        let too_tight_for_pair = CheckpointOptions { resume: ResumeMode::Previous, keep: 1, ..CheckpointOptions::fresh(10, main_len + prev_len - 1) };
+        let err = CpuCheckpoint::new(path.clone(), id, too_tight_for_pair).err().unwrap().to_string();
+        assert!(err.contains("byte bound"), "{err}");
+        // When the existing pair fits at admission, a larger save still counts the preserved .prev.
+        let tight_for_larger_save = CheckpointOptions { resume: ResumeMode::Previous, keep: 1, ..CheckpointOptions::fresh(10, main_len + prev_len) };
+        let mut store = CpuCheckpoint::new(path.clone(), id, tight_for_larger_save).unwrap();
+        assert!(load(&mut store, b"first payload bytes").unwrap());
+        let err = save(&mut store, b"third payload much larger than second").unwrap_err().to_string();
+        assert!(err.contains("byte bound"), "{err}");
+
+        // With overwrite: true and keep: 2, the stale .prev counts in the byte budget until removed.
+        let overwrite_tight = CheckpointOptions { overwrite: true, keep: 2, ..CheckpointOptions::fresh(10, prev_len + HEADER as u64 + 32 + 5) };
+        let mut fresh = CpuCheckpoint::new(path.clone(), id, overwrite_tight).unwrap();
+        let err = save(&mut fresh, b"payload longer than 5").unwrap_err().to_string();
+        assert!(err.contains("byte bound"), "{err}");
+        let overwrite_ok = CheckpointOptions { overwrite: true, keep: 2, ..CheckpointOptions::fresh(10, prev_len + HEADER as u64 + 32 + 64) };
+        let mut fresh = CpuCheckpoint::new(path.clone(), id, overwrite_ok).unwrap();
+        save(&mut fresh, b"fresh generation").unwrap();
+        assert!(!prev_path.exists(), "stale .prev removed once the fresh save succeeds");
+
+        // Resuming A's .prev refuses to overwrite an intact newest checkpoint from another run B,
+        // while still allowing recovery when the newest checkpoint is damaged.
+        let mut run_a =
+            CpuCheckpoint::new(path.clone(), id, CheckpointOptions { overwrite: true, keep: 2, ..CheckpointOptions::fresh(10, 4096) }).unwrap();
+        save(&mut run_a, b"run A gen 1").unwrap();
+        save(&mut run_a, b"run A gen 2").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let other_id = RunIdentity::exact([9; 32], 10_000_000);
+        let mut run_b = CpuCheckpoint::new(path.clone(), other_id, CheckpointOptions { keep: 1, ..CheckpointOptions::fresh(10, 4096) }).unwrap();
+        save(&mut run_b, b"run B intact").unwrap();
+        let run_b_bytes = std::fs::read(&path).unwrap();
+        let err =
+            CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Previous, keep: 2, ..CheckpointOptions::fresh(10, 4096) })
+                .err()
+                .unwrap()
+                .to_string();
+        assert!(err.contains("another model"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), run_b_bytes, "foreign newest checkpoint must remain untouched");
+
+        // Corrupt the newest checkpoint: recovery from A's .prev must still succeed.
+        let mut damaged_main = run_b_bytes;
+        damaged_main[HEADER + 1] ^= 0xff;
+        std::fs::write(&path, &damaged_main).unwrap();
+        let mut recover =
+            CpuCheckpoint::new(path, id, CheckpointOptions { resume: ResumeMode::Previous, keep: 2, ..CheckpointOptions::fresh(10, 4096) }).unwrap();
+        assert!(load(&mut recover, b"run A gen 1").unwrap());
+    }
 }
 
 /// One explicitly granted destination. Checkpoints are kept after success and cancellation;
@@ -361,10 +590,21 @@ pub struct CpuCheckpoint {
     /// What [`describe`] gave for the run.
     inputs: Vec<u8>,
     every: u64,
-    resume: bool,
+    resume: ResumeMode,
     extend: bool,
+    keep: u8,
+    /// The next save replaces the newest file without keeping it: a fresh run's `overwrite`, or a
+    /// resume of the previous generation, whose newer one may be damaged.
+    discard_newest: bool,
+    /// A verified previous generation of the run being overwritten: gone after the first save.
+    stale_previous: bool,
     max_bytes: u64,
+    /// The step in the newest file; `None` until this run has read or written that file.
     pub last_step: Option<u64>,
+    /// Whether `<path>.prev` holds a generation of this run (looked at when two are kept, or it is
+    /// resumed), and its step: `None` in a `FCLBM001` file, whose header has none.
+    pub has_previous: bool,
+    pub previous_step: Option<u64>,
     pub resumed_from: Option<u64>,
     pub checked_solver_bytes: Option<u64>,
     pub extension: Option<fieldcraft_lbm::checkpoint::Extension>,
@@ -384,17 +624,74 @@ impl CpuCheckpoint {
         if options.every == 0 {
             return Err(invalid("checkpoint_every must be a positive step count"));
         }
-        if options.extend && !options.resume {
-            return Err(invalid("extend requires resume: true"));
+        if !matches!(options.keep, 1 | 2) {
+            return Err(invalid("checkpoint_keep must be 1 or 2"));
+        }
+        if options.overwrite && options.resume != ResumeMode::None {
+            return Err(invalid("overwrite and resume cannot both be true"));
+        }
+        if options.extend && options.resume == ResumeMode::None {
+            return Err(invalid("extend requires resume: true or resume: \"previous\""));
         }
         if options.max_bytes < HEADER as u64 + 32 {
             return Err(Error::Limit("checkpoint byte bound is too small".into()));
         }
-        if fs::is_file(&path) {
-            // A new run cannot overwrite an unrelated output or another model's restart.
-            fs::read_stream(&path, options.max_bytes, |r| Header::read(r)?.0.admits(&identity, &inputs, options.extend))?;
-        } else if options.resume {
-            return Err(invalid(format!("checkpoint to resume does not exist: {}", path.display())));
+        let prev_path = previous_path(&path);
+        let main_len = fs::regular_file_len(&path)?;
+        let prev_len = if options.keep == 2 || options.resume == ResumeMode::Previous { fs::regular_file_len(&prev_path)? } else { None };
+        let mut previous_step = None;
+        match options.resume {
+            ResumeMode::Previous => {
+                let Some(plen) = prev_len else {
+                    return Err(invalid(format!("previous checkpoint generation does not exist: {}", prev_path.display())));
+                };
+                previous_step = fs::read_stream(&prev_path, options.max_bytes, |r| {
+                    let (header, _) = Header::read(r)?;
+                    header.admits(&identity, &inputs, options.extend)?;
+                    Ok(header.step())
+                })?;
+                if let Some(mlen) = main_len {
+                    if mlen.saturating_add(plen) > options.max_bytes {
+                        return Err(Error::Limit(format!("checkpoint pair exceeds configured byte bound ({mlen} + {plen} > {})", options.max_bytes)));
+                    }
+                    check_newest_not_foreign(&path, &identity, options.max_bytes)?;
+                }
+            }
+            ResumeMode::Newest => {
+                let Some(mlen) = main_len else {
+                    return Err(invalid(format!("checkpoint to resume does not exist: {}", path.display())));
+                };
+                fs::read_stream(&path, options.max_bytes, |r| Header::read(r)?.0.admits(&identity, &inputs, options.extend))?;
+                if options.keep == 2
+                    && let Some(plen) = prev_len
+                {
+                    // Not the one resumed: after an extension it still has the shorter length.
+                    previous_step = kept_beside(&prev_path, &identity, options.max_bytes)?;
+                    if mlen.saturating_add(plen) > options.max_bytes {
+                        return Err(Error::Limit(format!("checkpoint pair exceeds configured byte bound ({mlen} + {plen} > {})", options.max_bytes)));
+                    }
+                }
+            }
+            ResumeMode::None => {
+                if main_len.is_some() {
+                    fs::read_stream(&path, options.max_bytes, |r| Header::read(r)?.0.admits(&identity, &inputs, false))?;
+                    if !options.overwrite {
+                        return Err(invalid(format!(
+                            "checkpoint already exists at {}; pass `resume: true` to continue from it or `overwrite: true` to start over",
+                            path.display()
+                        )));
+                    }
+                }
+                if prev_len.is_some() {
+                    kept_beside(&prev_path, &identity, options.max_bytes)?;
+                    if !options.overwrite && main_len.is_none() {
+                        return Err(invalid(format!(
+                            "previous checkpoint generation already exists at {}; pass `resume: \"previous\"` to continue from it or `overwrite: true` to start over",
+                            prev_path.display()
+                        )));
+                    }
+                }
+            }
         }
         Ok(Self {
             path,
@@ -403,8 +700,13 @@ impl CpuCheckpoint {
             every: options.every,
             resume: options.resume,
             extend: options.extend,
+            keep: options.keep,
+            discard_newest: options.overwrite || options.resume == ResumeMode::Previous,
+            stale_previous: options.resume == ResumeMode::None && prev_len.is_some(),
             max_bytes: options.max_bytes,
             last_step: None,
+            has_previous: options.resume != ResumeMode::None && prev_len.is_some(),
+            previous_step,
             resumed_from: None,
             checked_solver_bytes: None,
             extension: None,
@@ -413,6 +715,68 @@ impl CpuCheckpoint {
     pub fn path(&self) -> &Path {
         &self.path
     }
+    pub fn previous_path(&self) -> PathBuf {
+        previous_path(&self.path)
+    }
+    pub fn keep(&self) -> u8 {
+        self.keep
+    }
+}
+
+/// When resuming `.prev`, refuse to silently overwrite an intact newest checkpoint at `path`
+/// that belongs to another run. A missing or damaged newest file is allowed so recovery succeeds.
+fn check_newest_not_foreign(path: &Path, identity: &RunIdentity, max_bytes: u64) -> Result<()> {
+    let header = read_verified_header(path, max_bytes);
+    match header {
+        Ok(h) if !h.split.as_ref().map_or(h.full == identity.full, |s| s.base == identity.base) => Err(invalid(format!(
+            "newest checkpoint at {} belongs to another model, geometry or solver settings; refusing to overwrite it while resuming `.prev`",
+            path.display()
+        ))),
+        Ok(_) | Err(_) => Ok(()),
+    }
+}
+
+/// Stream-read and verify a checkpoint's header and trailing SHA-256 checksum.
+fn read_verified_header(path: &Path, max_bytes: u64) -> Result<Header> {
+    fs::read_stream(path, max_bytes, |r| {
+        let (header, mut hash) = Header::read(r)?;
+        // Stream remaining bytes while retaining a 32-byte tail for the trailing SHA-256 digest.
+        let mut tail = Vec::with_capacity(64 * 1024 + 32);
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = r.read(&mut buf).map_err(io)?;
+            if n == 0 {
+                break;
+            }
+            tail.extend_from_slice(&buf[..n]);
+            if tail.len() > 32 {
+                let feed = tail.len() - 32;
+                hash.update(&tail[..feed]);
+                tail.drain(..feed);
+            }
+        }
+        if tail.len() != 32 {
+            return Err(invalid("checkpoint state checksum is missing; the file is damaged"));
+        }
+        if <[u8; 32]>::from(hash.finalize()) != tail.as_slice() {
+            return Err(invalid("checkpoint state checksum differs; the file is damaged"));
+        }
+        Ok(header)
+    })
+}
+
+/// Check that the previous generation at `path`, beside the checkpoint used, is the same run's at
+/// any length, so it may be replaced; its step, when its header holds one.
+fn kept_beside(path: &Path, identity: &RunIdentity, max_bytes: u64) -> Result<Option<u64>> {
+    let header = read_verified_header(path, max_bytes);
+    match header {
+        Ok(h) if h.split.as_ref().map_or(h.full == identity.full, |s| s.base == identity.base) => Ok(h.step()),
+        Ok(_) => Err("it is a checkpoint of another model, geometry or solver settings".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+    .map_err(|e| {
+        invalid(format!("the previous generation at {} cannot be replaced: {e}; move it away or choose a new checkpoint path", path.display()))
+    })
 }
 
 /// What a checkpoint file says of itself before the solver's state.
@@ -583,11 +947,13 @@ impl Store for CpuCheckpoint {
         self.extension = Some(info);
     }
     fn load(&mut self, restore: &mut dyn FnMut(&mut dyn Read) -> fieldcraft_lbm::Result<u64>) -> fieldcraft_lbm::Result<bool> {
-        if !self.resume {
-            return Ok(false);
-        }
+        let source = match self.resume {
+            ResumeMode::None => return Ok(false),
+            ResumeMode::Newest => self.path.clone(),
+            ResumeMode::Previous => self.previous_path(),
+        };
         let extend = self.extend;
-        let step = fs::read_stream(&self.path, self.max_bytes, |r| {
+        let step = fs::read_stream(&source, self.max_bytes, |r| {
             let (header, hash) = Header::read(r)?;
             header.admits(&self.identity, &self.inputs, extend)?;
             let (step, hash) = {
@@ -610,21 +976,34 @@ impl Store for CpuCheckpoint {
             Ok(step)
         })
         .map_err(lbm)?;
-        self.last_step = Some(step);
         self.resumed_from = Some(step);
-        self.resume = false;
+        match self.resume {
+            ResumeMode::Previous => self.previous_step = Some(step),
+            _ => self.last_step = Some(step),
+        }
+        self.resume = ResumeMode::None;
         Ok(true)
     }
     fn save(&mut self, step: u64, save: &mut dyn FnMut(&mut dyn Write) -> fieldcraft_lbm::Result<()>) -> fieldcraft_lbm::Result<()> {
+        let prev_path = self.previous_path();
+        let existing_main = fs::regular_file_len(&self.path).map_err(lbm)?;
+        let should_rotate = self.keep == 2 && !self.discard_newest && existing_main.is_some();
+        let prev_after = if should_rotate {
+            existing_main.unwrap_or(0)
+        } else if self.has_previous || self.stale_previous {
+            fs::regular_file_len(&prev_path).map_err(lbm)?.unwrap_or(0)
+        } else {
+            0
+        };
         let header = header_bytes(&self.identity, &self.inputs, step);
-        if self.max_bytes < header.len() as u64 + 32 {
-            return Err(lbm(Error::Limit("checkpoint exceeds its configured byte bound".into())));
+        let allowed = self.max_bytes.saturating_sub(prev_after);
+        if allowed < header.len() as u64 + 32 {
+            return Err(lbm(Error::Limit("checkpoint pair exceeds its configured byte bound".into())));
         }
-        fs::write_output_stream(&self.path, |w| {
+        fs::write_output_stream_rotated(&self.path, should_rotate.then_some(prev_path.as_path()), |w| {
             w.write_all(&header).map_err(io)?;
             let hash = {
-                let mut writer =
-                    HashWriter { inner: w, hash: Sha256::new_with_prefix(&header), bytes: header.len() as u64, max: self.max_bytes - 32 };
+                let mut writer = HashWriter { inner: w, hash: Sha256::new_with_prefix(&header), bytes: header.len() as u64, max: allowed - 32 };
                 save(&mut writer).map_err(|e| invalid(e.to_string()))?;
                 <[u8; 32]>::from(writer.hash.finalize())
             };
@@ -632,6 +1011,16 @@ impl Store for CpuCheckpoint {
             Ok(())
         })
         .map_err(lbm)?;
+        if should_rotate {
+            self.has_previous = true;
+            self.previous_step = self.last_step;
+            self.stale_previous = false;
+        }
+        if self.stale_previous && fs::remove(&prev_path).is_ok() {
+            // Keep counting a stale .prev in the byte budget until removal actually succeeds.
+            self.stale_previous = false;
+        }
+        self.discard_newest = false;
         self.last_step = Some(step);
         Ok(())
     }
