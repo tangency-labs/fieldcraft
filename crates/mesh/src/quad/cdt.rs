@@ -794,14 +794,19 @@ impl Cdt {
                     continue;
                 }
                 let circumcentre = [a[0] + ux, a[1] + uy];
-                // The gap's own lattice point, inside the circumcircle (strictly: the triangle is
-                // then in its cavity).
-                let near = |q: &[f64; 2]| (q[0] - circumcentre[0]).powi(2) + (q[1] - circumcentre[1]).powi(2) < r * r;
-                let own = lattice.filter(|_| too_big).and_then(|f| f(circumcentre)).filter(near);
-                let candidates = [(own, Fill::Lattice), (Some(circumcentre), Fill::Circumcentre), (too_big.then_some(centroid), Fill::Centroid)];
+                // The gap's own lattice point, as it would go in, inside the circumcircle
+                // (strictly: the triangle is then in its cavity), decided exactly.
+                let own = match lattice.filter(|_| too_big).and_then(|f| f(circumcentre)).and_then(steiner_point) {
+                    Some(q) if incircle(self.p(tri.v[0])?, self.p(tri.v[1])?, self.p(tri.v[2])?, &q) == Sign::Positive => Some(q),
+                    _ => None,
+                };
+                let candidates = [
+                    (own, Fill::Lattice),
+                    (steiner_point(circumcentre), Fill::Circumcentre),
+                    (too_big.then_some(centroid).and_then(steiner_point), Fill::Centroid),
+                ];
                 for (c, kind) in candidates {
-                    let Some(c) = c else { continue };
-                    if let Some(p) = steiner_point(c).filter(|p| allows(p, h))
+                    if let Some(p) = c.filter(|p| allows(p, h))
                         && self.try_steiner(p, t, CLEARANCE * h)?
                     {
                         if self.pts.len() > max_len {
