@@ -637,6 +637,48 @@ fn what_implicit_contact_refuses() {
             && e.contains("contact needs a nonlinear static step: change step `Linear`'s procedure (one increment is enough for small sliding)"),
         "{e}"
     );
+    // The offered change solves; where the nonlinear solver refuses it, the linear refusal says
+    // what stands in the way instead of offering it.
+    let switched = |m: &Model| {
+        let small = NonlinearStatic { nonlinear_geometry: false, initial_increment: 1.0, ..NonlinearStatic::default() };
+        let mut m = m.clone();
+        m.replace_step(Step { procedure: Procedure::NonlinearStatic(small), ..m.step("Linear").unwrap().clone() }).unwrap();
+        solve_nonlinear(&m, Some("Linear"), &Limits::default())
+    };
+    switched(&b.model).unwrap();
+    let withheld = |m: &Model, what: &str| {
+        let e = fieldcraft_solver::solve_static(m, Some("Linear"), &Limits::default()).unwrap_err().to_string();
+        assert!(e.contains(what) && !e.contains(fieldcraft_model::check::CONTACT_LINEAR_STEP_HINT), "{e}");
+        let e = switched(m).unwrap_err();
+        assert!(matches!(&e, Error::NotSupported(why) if why.contains(what)), "{e}");
+    };
+    let mut spinning = b.model.clone();
+    let dense = Material { density: Some(1.0), ..spinning.material("Mat").unwrap().clone() };
+    spinning.replace_material("Mat", dense).unwrap();
+    let spin = Load::Centrifugal { angular_velocity: 1.0, point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None };
+    spinning.add_load("spin", spin).unwrap();
+    let mut step = spinning.step("Linear").unwrap().clone();
+    step.loads.insert("spin".into());
+    spinning.replace_step(step).unwrap();
+    withheld(&spinning, "centrifugal loads");
+    let mut with_truss = b.model.clone();
+    with_truss.set_node(9001, [0.0, 0.0, 0.0]).unwrap();
+    with_truss.set_node(9002, [1.0, 0.0, 0.0]).unwrap();
+    with_truss.set_element(9001, ElementKind::Rod2, vec![9001, 9002]).unwrap();
+    with_truss.add_set("truss", Set { elements: vec![9001], ..Set::default() }).unwrap();
+    with_truss
+        .add_section(
+            "truss",
+            Section {
+                set: "truss".into(),
+                material: "Mat".into(),
+                kind: SectionKind::Rod { area: 1e-4 },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+    withheld(&with_truss, "trusses");
     // Arc-length control.
     let mut b = stacked(0.0, InitialPenetration::Adjust);
     let arc = NonlinearStatic { arc_length: Some(ArcLength::default()), ..NonlinearStatic::default() };

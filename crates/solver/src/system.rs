@@ -944,19 +944,25 @@ pub fn refuse_contact(model: &Model, analysis: &str) -> Result<()> {
     refuse_contact_in(model, None, analysis)
 }
 
-/// [`refuse_contact`], naming the step when it is a linear static step that can be switched to
-/// nonlinear static.
+/// [`refuse_contact`] of a step: a linear static step that can be switched to nonlinear static is
+/// named with that change, another with what stands in its way.
 pub fn refuse_contact_in_step(model: &Model, step: &Step, analysis: &str) -> Result<()> {
-    let linear_step = matches!(step.procedure, fieldcraft_model::Procedure::Static {}).then_some(step.name.as_str());
+    let linear_step = matches!(step.procedure, fieldcraft_model::Procedure::Static {}).then_some(step);
     refuse_contact_in(model, linear_step, analysis)
 }
 
-fn refuse_contact_in(model: &Model, linear_step: Option<&str>, analysis: &str) -> Result<()> {
+fn refuse_contact_in(model: &Model, linear_step: Option<&Step>, analysis: &str) -> Result<()> {
     match (model.contacts().keys().next(), linear_step) {
-        (Some(name), Some(step)) => Err(Error::NotSupported(format!(
-            "contact (`{name}`) in {analysis} steps: {}: change step `{step}`'s procedure (one increment is enough for small sliding)",
-            fieldcraft_model::check::CONTACT_LINEAR_STEP_HINT
-        ))),
+        (Some(name), Some(step)) => match model.nonlinear_small_sliding_blocker(step) {
+            None => Err(Error::NotSupported(format!(
+                "contact (`{name}`) in {analysis} steps: {}: change step `{}`'s procedure (one increment is enough for small sliding)",
+                fieldcraft_model::check::CONTACT_LINEAR_STEP_HINT,
+                step.name
+            ))),
+            Some(blocker) => Err(Error::NotSupported(format!(
+                "contact (`{name}`) in {analysis} steps: a model's contacts apply to all its steps, and a small-sliding nonlinear static step does not take {blocker}"
+            ))),
+        },
         (Some(name), None) => Err(Error::NotSupported(format!(
             "contact (`{name}`) in {analysis} steps: a model's contacts apply to all its steps, so solve its nonlinear static or explicit dynamic steps, or remove the contacts to solve this one"
         ))),
