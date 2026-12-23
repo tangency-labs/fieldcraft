@@ -1,5 +1,6 @@
 //! `solve.implicit_dynamic`: linear transient dynamics of an implicit dynamic step by the HHT-α
-//! method, Newmark's average acceleration at α = 0 ([`fieldcraft_solver::implicit_dynamic`]).
+//! method, Newmark's average acceleration at α = 0, or the generalised-α method
+//! ([`fieldcraft_solver::implicit_dynamic`]).
 //!
 //! The result is kept as an explicit dynamic step's ([`ExplicitResult`]): field frames of the
 //! nodes' displacement and velocity and, as the step's output asks, the elements' mean stress and
@@ -23,7 +24,7 @@ use crate::{CommandKind, CommandSpec, Result, Session, StepResult};
 pub const IMPLICIT_DYNAMIC: CommandSpec = CommandSpec {
     id: "solve.implicit_dynamic",
     label: "Solve Implicit Dynamic Step",
-    params: r#"{"step": "Shake", "mass": "consistent|lumped", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_output_values": 50000000, "threads": 8} — the linear transient response of an implicit dynamic step (the only one when `step` is left out) by the HHT-α method of its `hht_alpha` (Newmark's average acceleration at 0, which keeps the energy of an undamped model) in its constant increments, on one Cholesky factorization of M + (1 + α)γh C + (1 + α)βh² K (β = (1 − α)²/4, γ = ½ − α): the step's loads act in full from t = 0⁺, its Rayleigh damping and the model's dashpots damp it, its boundary conditions hold at zero (a prescribed motion, contact, temperature loads and plastic, damaged or hyperelastic materials are refused), and it starts undeformed with its initial velocities. Keeps its field frames (displacement, velocity, and the elements' mean stress and strain as the step's output asks) and histories (energies, momentum, constraint force, history nodes) in the session as an explicit step's are: solve.history, solve.probe, results.frame and results.xy against time read them. Replies with the increments, the energy account (`viscous` is the damping's dissipation) and its balance relative to the largest energy (round-off at α = 0; the method's own dissipation below 0), and the largest displacement over the frames. `mass` is the mass matrix (consistent by default); `max_dofs` and `max_output_values` (the values its frames and histories keep) may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Shake", "mass": "consistent|lumped", "max_dofs": 6000000, "max_factor_entries": 400000000, "max_output_values": 50000000, "threads": 8} — the linear transient response of an implicit dynamic step (the only one when `step` is left out) by the HHT-α method of its `hht_alpha` (Newmark's average acceleration at 0, which keeps the energy of an undamped model), or by the generalised-α method of its `rho_infinity` (Chung & Hulbert 1993), in its constant increments, on one Cholesky factorization of (1 − α_m) M + (1 − α_f)(γh C + βh² K) (HHT-α: α_m = 0, α_f = −α, β = (1 − α)²/4, γ = ½ − α; generalised-α: α_m = (2ρ∞ − 1)/(ρ∞ + 1), α_f = ρ∞/(ρ∞ + 1), γ = ½ − α_m + α_f, β = (1 − α_m + α_f)²/4): the step's loads act in full from t = 0⁺, its Rayleigh damping and the model's dashpots damp it, its boundary conditions hold at zero (a prescribed motion, contact, temperature loads and plastic, damaged or hyperelastic materials are refused), and it starts undeformed with its initial velocities. Keeps its field frames (displacement, velocity, and the elements' mean stress and strain as the step's output asks) and histories (energies, momentum, constraint force, history nodes) in the session as an explicit step's are: solve.history, solve.probe, results.frame and results.xy against time read them. Replies with the increments, `hht_alpha` and `rho_infinity` (null under HHT-α), the energy account (`viscous` is the damping's dissipation) and its balance relative to the largest energy (round-off at α = 0 and ρ∞ = 1; otherwise the discrete account's error, which takes in the method's own dissipation but has no guaranteed sign), and the largest displacement over the frames. `mass` is the mass matrix (consistent by default); `max_dofs` and `max_output_values` (the values its frames and histories keep) may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_IMPLICIT_DYNAMIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -65,6 +66,7 @@ fn summary(r: &DynamicResult) -> Value {
         "increment": r.increment,
         "time": r.time,
         "hht_alpha": r.hht_alpha,
+        "rho_infinity": r.rho_infinity,
         "total_mass": r.total_mass,
         "energy": {"kinetic": e.kinetic, "internal": e.internal, "viscous": e.damping, "external": e.external, "balance": e.balance},
         "energy_balance": if scale > 0.0 { e.balance.abs() / scale } else { 0.0 },
@@ -164,6 +166,21 @@ mod tests {
         v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect()
     }
 
+    /// The tip's time-mean deflection over a step's history (the trapezoidal rule) against its
+    /// static deflection in step `Bend`, solved here when it is not yet.
+    fn mean_over_static(s: &mut Session, step: &str) -> f64 {
+        let h = s.execute("solve.history", &json!({"step": step})).unwrap();
+        let time = numbers(&h["time"]);
+        let z: Vec<f64> = h["nodes"][0]["displacement"].as_array().unwrap().iter().map(|d| d[2].as_f64().unwrap()).collect();
+        let end = time[time.len() - 1];
+        let mean = (1..z.len()).map(|i| 0.5 * (z[i] + z[i - 1]) * (time[i] - time[i - 1])).sum::<f64>() / end;
+        if s.latest_result("Bend").is_none() {
+            s.execute("solve.static", &json!({"step": "Bend"})).unwrap();
+        }
+        let bend = s.execute("solve.probe", &json!({"step": "Bend", "nodes": [TIP]})).unwrap();
+        mean / bend["nodes"][0]["displacement"][2].as_f64().unwrap()
+    }
+
     /// Equal but for the last bits a unit conversion may leave.
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() <= 1e-12 * a.abs().max(b.abs())
@@ -196,10 +213,8 @@ mod tests {
         let time = numbers(&h["time"]);
         assert_eq!(time.len(), 161);
         let z: Vec<f64> = h["nodes"][0]["displacement"].as_array().unwrap().iter().map(|d| d[2].as_f64().unwrap()).collect();
-        let mean = (1..z.len()).map(|i| 0.5 * (z[i] + z[i - 1]) * (time[i] - time[i - 1])).sum::<f64>() / time[160];
-        let bend = s.execute("solve.probe", &json!({"step": "Bend", "nodes": [TIP]})).unwrap();
-        let statics = bend["nodes"][0]["displacement"][2].as_f64().unwrap();
-        assert!((mean / statics - 1.0).abs() < 0.02, "mean {mean} vs static {statics}");
+        let ratio = mean_over_static(&mut s, "Shake");
+        assert!((ratio - 1.0).abs() < 0.02, "mean over static {ratio}");
         assert!((time[160] - 4.0 * period).abs() < 1e-9 * period);
 
         // results.xy: a frame field and a history node against time.
@@ -247,6 +262,10 @@ mod tests {
             json!({"type": "implicit_dynamic", "end_time": 1e300, "increment": 1e-300}),
             json!({"type": "implicit_dynamic", "end_time": 1, "increment": 0.1, "hht_alpha": 0.2}),
             json!({"type": "implicit_dynamic", "end_time": 1, "increment": 0.1, "hht_alpha": -0.5}),
+            json!({"type": "implicit_dynamic", "end_time": 1, "increment": 0.1, "rho_infinity": 1.5}),
+            json!({"type": "implicit_dynamic", "end_time": 1, "increment": 0.1, "rho_infinity": -0.1}),
+            json!({"type": "implicit_dynamic", "end_time": 1, "increment": 0.1, "rho_infinity": "high"}),
+            json!({"type": "implicit_dynamic", "end_time": 1, "increment": 0.1, "rho_infinity": 0.8, "hht_alpha": -0.1}),
             json!({"type": "implicit_dynamic", "end_time": 1, "increment": 0.1, "damping": {"alpha": -1}}),
             json!({"type": "implicit_dynamic", "end_time": 1, "increment": 0.1, "damping": {"structural": 0.02}}),
             json!({"type": "implicit_dynamic", "end_time": 1, "increment": 0.1, "damping": {"zeta": 0.1}}),
@@ -275,6 +294,36 @@ mod tests {
         // A lumped mass solves too.
         let r = s.execute("solve.implicit_dynamic", &json!({"step": "Shake", "mass": "lumped", "threads": 2})).unwrap();
         assert_eq!(r["increments"], 160);
+        assert_eq!((r["hht_alpha"].as_f64(), &r["rho_infinity"]), (Some(0.0), &Value::Null), "{r}");
+    }
+
+    /// A step with `rho_infinity` is solved by generalised-α, which the reply names; with ρ∞ < 1
+    /// the method dissipates (the balance is no longer round-off) and the motion is the same
+    /// swing about the static deflection: the mean over four periods within 2 % of it, as
+    /// undamped. At 40 increments a period (ωh = π/20) generalised-α with ρ∞ = 0.5 hardly damps
+    /// the first mode (Chung & Hulbert 1993: its damping ratio is third order in ωh); a single
+    /// mode's step response by its recurrence has a four-period mean 0.3 % above the static
+    /// deflection (0.2 % at ρ∞ = 1), and the damped higher modes only bring it closer.
+    #[test]
+    fn generalised_alpha_solves_and_says_so() {
+        let mut s = Session::default();
+        let period = shaken(&mut s);
+        let procedure = json!({
+            "type": "implicit_dynamic", "end_time": 4.0 * period, "increment": period / 40.0, "history_interval": period / 40.0,
+            "output_interval": period / 4.0, "history_nodes": "tip", "rho_infinity": 0.5
+        });
+        s.execute("model.step.create", &json!({"name": "Ring", "procedure": procedure, "boundary_conditions": ["clamp"], "loads": ["push"]}))
+            .unwrap();
+        let r = s.execute("solve.implicit_dynamic", &json!({"step": "Ring"})).unwrap();
+        assert_eq!((r["rho_infinity"].as_f64(), r["increments"].as_u64()), (Some(0.5), Some(160)), "{r}");
+        assert!(r["energy"]["balance"].as_f64().unwrap() < 0.0, "{r}");
+        let h = s.execute("solve.history", &json!({"step": "Ring"})).unwrap();
+        let time = numbers(&h["time"]);
+        assert!((time[160] - 4.0 * period).abs() < 1e-9 * period);
+        let z: Vec<f64> = h["nodes"][0]["displacement"].as_array().unwrap().iter().map(|d| d[2].as_f64().unwrap()).collect();
+        assert!(z.iter().all(|x| x.is_finite()) && z.iter().any(|x| *x != 0.0), "{z:?}");
+        let ratio = mean_over_static(&mut s, "Ring");
+        assert!((ratio - 1.0).abs() < 0.02, "mean over static {ratio}");
     }
 
     /// The catalogue's step entry opens the step form at an implicit dynamic step, which runs with
