@@ -381,6 +381,17 @@ pub struct View {
     pub renders: Vec<views::Render>,
 }
 
+/// Validate a set of hidden items against [`MAX_HIDDEN`] and [`MAX_HIDDEN_NAME`].
+pub(crate) fn check_hidden(hidden: &BTreeSet<Item>) -> Result<()> {
+    if hidden.len() > MAX_HIDDEN {
+        return Err(Error::Limit(format!("a view hides at most {MAX_HIDDEN} items")));
+    }
+    if hidden.iter().any(|i| i.name.is_empty() || i.name.len() > MAX_HIDDEN_NAME) {
+        return invalid(format!("a hidden item's name is 1 to {MAX_HIDDEN_NAME} bytes"));
+    }
+    Ok(())
+}
+
 impl View {
     pub fn is_empty(&self) -> bool {
         self.hidden.is_empty() && self.views.is_empty() && self.current.is_none() && self.renders.is_empty()
@@ -401,13 +412,7 @@ impl View {
     }
 
     pub fn check(&self) -> Result<()> {
-        if self.hidden.len() > MAX_HIDDEN {
-            return Err(Error::Limit(format!("a view hides at most {MAX_HIDDEN} items")));
-        }
-        if self.hidden.iter().any(|i| i.name.is_empty() || i.name.len() > MAX_HIDDEN_NAME) {
-            return invalid(format!("{MANIFEST}: a hidden item's name is 1 to {MAX_HIDDEN_NAME} bytes"));
-        }
-        views::check(&self.views, self.current.as_deref(), &self.renders).map_err(|e| match e {
+        check_hidden(&self.hidden).and_then(|()| views::check(&self.views, self.current.as_deref(), &self.renders)).map_err(|e| match e {
             Error::Invalid(m) => Error::Invalid(format!("{MANIFEST}: {m}")),
             e => e,
         })
