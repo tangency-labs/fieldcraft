@@ -577,6 +577,9 @@ type DatumPreview = (Option<(u64, &'static str, String)>, Option<fieldcraft_mode
 type MergePreview = (Option<(u64, String)>, Arc<Vec<u32>>);
 /// The open Relax Nodes form's preview, by model revision and form text.
 type RelaxPreview = (Option<(u64, String)>, Option<Arc<fieldcraft_engine::cmd::RelaxPreview>>);
+/// The element faces the open set form's shell side would load, or why the side cannot be
+/// decided, by model revision and form text.
+type SidePreview = (Option<(u64, String, fieldcraft_model::DisplaySystem)>, Option<Result<Arc<Vec<fieldcraft_model::ElementFace>>, String>>);
 /// The open mesher form's automatic size (SI, smallest and largest over its bodies), by model
 /// revision, command and form text.
 type AutoSize = (Option<(u64, &'static str, String)>, Option<(f64, f64)>);
@@ -648,6 +651,10 @@ pub struct ModelApp {
     preview: std::cell::RefCell<DatumPreview>,
     merge_preview: std::cell::RefCell<MergePreview>,
     relax_preview: std::cell::RefCell<RelaxPreview>,
+    side_preview: std::cell::RefCell<SidePreview>,
+    /// Whether the mesh has 2D elements, with the model revision it is of: the set form offers a
+    /// shell side only then.
+    has_shells: std::cell::Cell<Option<(u64, bool)>>,
     face_words: std::cell::RefCell<FaceWordsCache>,
     /// The Hex form's active pick box, chosen for one opening and method, and why the last pick
     /// aimed at it was refused, with the selection generation refused: (opening, method, slot,
@@ -923,6 +930,8 @@ impl ModelApp {
             preview: Default::default(),
             merge_preview: Default::default(),
             relax_preview: Default::default(),
+            side_preview: Default::default(),
+            has_shells: Default::default(),
             face_words: Default::default(),
             hex_slot: None,
             hex_detect: Default::default(),
@@ -2202,6 +2211,78 @@ impl ModelApp {
         cache.1.clone()
     }
 
+    /// The element faces the open New or Edit Set form would load with its shell side, or why
+    /// the side cannot be decided: worked out once per form text, model revision and input units
+    /// (the form's bare numbers are in them). `None` without that form, a side or picks.
+    pub fn set_side_preview(&self) -> Option<Result<Arc<Vec<fieldcraft_model::ElementFace>>, String>> {
+        let d = self.dialog.as_ref().filter(|d| set_form::is_set_form(d.command))?;
+        let units = self.session.input_units();
+        let mut cache = self.side_preview.borrow_mut();
+        if cache.0.as_ref().is_none_or(|(revision, text, u)| *revision != self.revision || *text != d.text || u != units) {
+            let preview = serde_json::from_str::<Value>(&d.text).ok().and_then(|p| fieldcraft_engine::cmd::set_side_preview(&self.session, &p));
+            *cache = (Some((self.revision, d.text.clone(), units.clone())), preview.map(|r| r.map(Arc::new)));
+        }
+        cache.1.clone()
+    }
+
+    /// Whether the mesh has 2D elements (shells), worked out once per model revision.
+    pub(crate) fn has_shells(&self) -> bool {
+        match self.has_shells.get() {
+            Some((revision, has)) if revision == self.revision => has,
+            _ => {
+                let has = self.session.model.elements().values().any(|e| e.kind.dimension() == 2);
+                self.has_shells.set(Some((self.revision, has)));
+                has
+            }
+        }
+    }
+
+    /// The set whose shell faces the view marks with their loaded side: the open load form's,
+    /// else that of the load or the set selected in the browser.
+    fn side_set(&self) -> Option<String> {
+        if let Some(d) = self.dialog.as_ref().filter(|d| matches!(d.command, "model.load.create" | "model.load.edit")) {
+            // A pressure names its set; a force, moment or temperature its target, a set or a
+            // reference point (which has no shells).
+            let p = serde_json::from_str::<Value>(&d.text).ok()?;
+            return p.get("set").or_else(|| p.get("target")?.get("set")).and_then(Value::as_str).map(str::to_string);
+        }
+        match &self.selected {
+            Some((browser::Def::Set, name)) => Some(name.clone()),
+            Some((browser::Def::Load, name)) => self.session.model.load(name)?.set().map(str::to_string),
+            _ => None,
+        }
+    }
+
+    /// The element faces whose loaded side the view marks: the open set form's preview while it
+    /// has one, else the faces of [`Self::side_set`], read from the set picked in the open form when
+    /// OK has yet to make it. Faces of elements the view hides are left out, as the mesh is.
+    fn side_faces(&self) -> Option<Arc<Vec<fieldcraft_model::ElementFace>>> {
+        if self.dialog.as_ref().is_some_and(|d| set_form::is_set_form(d.command)) {
+            return self.set_side_preview()?.ok().map(|faces| self.shown_faces(faces));
+        }
+        let name = self.side_set()?;
+        let pending =
+            self.dialog.as_ref().and_then(|d| d.pending_set.as_ref()).filter(|set| set.get("name").and_then(Value::as_str) == Some(name.as_str()));
+        let resolved = match pending {
+            Some(set) => {
+                let mut set = set.clone();
+                set.as_object_mut()?.remove("name");
+                self.session.model.resolve_draft(Some(&name), &serde_json::from_value(set).ok()?).ok()?
+            }
+            None => self.session.model.resolve_set_partial(&name)?,
+        };
+        Some(self.shown_faces(Arc::new(resolved.faces)))
+    }
+
+    /// `faces` without those of elements the view hides.
+    fn shown_faces(&self, faces: Arc<Vec<fieldcraft_model::ElementFace>>) -> Arc<Vec<fieldcraft_model::ElementFace>> {
+        let hidden = self.session.hidden_elements();
+        if hidden.is_empty() {
+            return faces;
+        }
+        Arc::new(faces.iter().copied().filter(|f| !hidden.contains(&f.element)).collect())
+    }
+
     /// The element size, in SI, the open mesher form meshes at without a global size (smallest and
     /// largest over its bodies; one size for a structured hex or shell run), worked out once per
     /// model revision and form text (the tet mesher's base size, which it refines at curves and
@@ -3244,10 +3325,20 @@ impl ModelApp {
         let mid_key = self.dialog.as_ref().filter(|d| d.command == midsurface_form::COMMAND).map(|d| d.text.clone());
         // Only what the Line Mesh form selects redraws its curves, not its size or element kind.
         let line_key = self.dialog.as_ref().filter(|d| d.command == "mesh.line.generate").map(|d| line_selection(&d.text));
+        // The shell sides drawn follow the set or load form's text, read in the input units, the
+        // set it has picked for OK to make, and the browser's selection.
+        let side_key = (
+            self.dialog
+                .as_ref()
+                .filter(|d| set_form::is_set_form(d.command) || matches!(d.command, "model.load.create" | "model.load.edit"))
+                .map(|d| (d.text.clone(), format!("{:?}", self.session.input_units()), d.pending_set.as_ref().map(Value::to_string))),
+            self.selected.clone(),
+        );
         // Over result contours the selection is an outline, as the hover is (#207).
         let fill = self.plot.1.is_none();
-        let selected =
-            hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, &mid_key, &line_key, fill).hash(h));
+        let selected = hash(&|h| {
+            (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, &mid_key, &line_key, &side_key, fill).hash(h)
+        });
         let key = hash(&|h| (selected, self.pick.hover_generation).hash(h));
         if self.pick.overlay.0 == Some(key) {
             return (key, self.pick.overlay.1.clone());
@@ -3269,6 +3360,12 @@ impl ModelApp {
                 s.tris.extend(m.tris);
                 s.lines.extend(m.lines);
                 s.points.extend(m.points);
+            }
+            // The loaded side of the shells of the set or load in hand (#1358): an arrow onto
+            // each face from the side a pressure pushes from. Not over a results plot, whose
+            // shape is deformed.
+            if fill && let Some(faces) = self.side_faces() {
+                scene::shell_sides(&mut s, &self.session.model, &faces, &t);
             }
             // The bodies the open Partition form would cut (#347).
             if !cut.is_empty() {
