@@ -55,6 +55,9 @@ pub const MAX_TOUCHES: usize = 1 << 16;
 /// grid holds no more numbers than this, and no more boxes.
 pub const MAX_BOX_ENTRIES: usize = 1 << 24;
 
+/// Looks taken between two checks of whether the command was cancelled.
+const LOOKS_A_CHECK: usize = 1 << 12;
+
 /// Two faces of two bodies that touch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Touch {
@@ -72,13 +75,30 @@ pub struct Touch {
 /// is the chordal tolerance body `body` was triangulated within (a length, or none): a pair
 /// of triangles of which one is seen edge-on within it is passed over ([`edge_on`]). Refused
 /// with [`Error::Limit`] past [`MAX_TOUCH_LOOKS`] looks, [`MAX_BOX_ENTRIES`] triangles in the
-/// boxes of a body or [`MAX_TOUCHES`] pairs.
+/// boxes of a body or [`MAX_TOUCHES`] pairs. Once this thread's command is cancelled the search
+/// stops with an error that says so ([`Error::is_cancelled`]).
 pub fn touching(surfaces: &[&BoundarySurface], tolerance: impl Fn(usize, usize) -> f64, chordal: impl Fn(usize) -> f64) -> Result<Vec<Touch>> {
     touching_within(surfaces, tolerance, chordal, MAX_TOUCH_LOOKS)
 }
 
 /// [`touching`] with at most `looks` looks.
 pub(super) fn touching_within(
+    surfaces: &[&BoundarySurface],
+    tolerance: impl Fn(usize, usize) -> f64,
+    chordal: impl Fn(usize) -> f64,
+    looks: usize,
+) -> Result<Vec<Touch>> {
+    // Before the triangles of all the bodies are gathered, which takes no looks, and once more
+    // at the end: a command cancelled since the last check is said to be, whatever was found
+    // and whether or not it was refused.
+    Error::check()?;
+    let found = search(surfaces, tolerance, chordal, looks);
+    Error::check()?;
+    found
+}
+
+/// The search of [`touching_within`].
+fn search(
     surfaces: &[&BoundarySurface],
     tolerance: impl Fn(usize, usize) -> f64,
     chordal: impl Fn(usize) -> f64,
@@ -98,19 +118,14 @@ pub(super) fn touching_within(
             }
         })
         .collect::<Result<Vec<f64>>>()?;
-    let mut left = looks;
-    let too_many = || {
-        Error::Limit(format!(
-            "finding where faces touch takes more than {looks} looks at boxes and pairs of triangles, or more than {MAX_BOX_ENTRIES} triangles in the boxes of a body (use coarser triangulations, or a smaller tolerance)"
-        ))
-    };
+    let mut looks = Looks::new(looks);
     let bodies: Vec<Vec<Facet>> = surfaces.iter().map(|s| facets(s)).collect();
     // How far each surface reaches: a pair's cuts are rounded by the farther of its two, as
     // the solve rounds them, and no other body changes that.
     let reaches: Vec<f64> = surfaces.iter().map(|s| s.points().iter().flatten().fold(0.0f64, |most, x| most.max(x.abs()))).collect();
     let mut areas: BTreeMap<((usize, u32), (usize, u32)), f64> = BTreeMap::new();
     for (second, theirs) in bodies.iter().enumerate() {
-        let Some(grid) = Boxes::of(theirs, &mut left).ok_or_else(too_many)? else { continue };
+        let Some(grid) = Boxes::of(theirs, &mut looks)? else { continue };
         for (first, ours) in bodies.iter().enumerate().take(second) {
             let tolerance = tolerance(first, second);
             let reach = [first, second].map(|body| reaches.get(body).copied().unwrap_or(0.0)).iter().fold(0.0f64, |a, b| a.max(*b));
@@ -122,11 +137,11 @@ pub(super) fn touching_within(
             }
             for facet in ours {
                 let (lo, hi) = reach_of(&facet.corners, tolerance);
-                let mut near = grid.near(lo, hi, &mut left).ok_or_else(too_many)?;
+                let mut near = grid.near(lo, hi, &mut looks)?;
                 near.sort_unstable();
                 near.dedup();
                 for index in near {
-                    left = left.checked_sub(1).ok_or_else(too_many)?;
+                    looks.take(1)?;
                     let Some(other) = theirs.get(index) else { continue };
                     if (0..3).any(|a| other.lo[a] > hi[a] || other.hi[a] < lo[a]) {
                         continue;
@@ -144,6 +159,42 @@ pub(super) fn touching_within(
         }
     }
     Ok(areas.into_iter().map(|((first, second), area)| Touch { first, second, area }).collect())
+}
+
+/// The looks a search may take, counted as it takes them: a box at a time, a pair of triangles
+/// at a time, and the triangles of a box at once, which are only copied. So the search is
+/// stopped here once its command was cancelled.
+struct Looks {
+    most: usize,
+    left: usize,
+    /// Looks taken since the last check of whether the command was cancelled.
+    unchecked: usize,
+}
+
+impl Looks {
+    /// `most` looks, none taken.
+    fn new(most: usize) -> Looks {
+        Looks { most, left: most, unchecked: 0 }
+    }
+
+    /// Takes `count` looks: refused past the most, and stopped where the command was cancelled.
+    fn take(&mut self, count: usize) -> Result<()> {
+        self.left = self.left.checked_sub(count).ok_or_else(|| self.too_many())?;
+        self.unchecked = self.unchecked.saturating_add(count);
+        if self.unchecked >= LOOKS_A_CHECK {
+            self.unchecked = 0;
+            Error::check()?;
+        }
+        Ok(())
+    }
+
+    /// The refusal of a search past its limits.
+    fn too_many(&self) -> Error {
+        Error::Limit(format!(
+            "finding where faces touch takes more than {} looks at boxes and pairs of triangles, or more than {MAX_BOX_ENTRIES} triangles in the boxes of a body (use coarser triangulations, or a smaller tolerance)",
+            self.most
+        ))
+    }
 }
 
 /// Twice the area in which the triangles `ours` and `theirs` of two bodies meet, measured on
@@ -225,17 +276,17 @@ type Span = [(i64, i64); 3];
 
 impl Boxes {
     /// The grid of `facets`, with boxes as large as the largest side of their boxes is on
-    /// average; `None` past `left` looks or [`MAX_BOX_ENTRIES`] entries, `Some(None)` for a
-    /// body with no triangles.
-    fn of(facets: &[Facet], left: &mut usize) -> Option<Option<Boxes>> {
+    /// average, or `None` for a body with no triangles; refused past the `looks` or
+    /// [`MAX_BOX_ENTRIES`] entries.
+    fn of(facets: &[Facet], looks: &mut Looks) -> Result<Option<Boxes>> {
         if facets.is_empty() {
-            return Some(None);
+            return Ok(None);
         }
         let largest = |f: &Facet| (0..3).map(|a| f.hi[a] - f.lo[a]).fold(0.0f64, f64::max);
         let size = facets.iter().map(largest).sum::<f64>() / facets.len() as f64;
         // A body of flat triangles in one plane, each a point along an axis, still has a size
         // along the others; one whose triangles are all points has no facet at all.
-        let size = if size > 0.0 && size.is_finite() { size } else { return Some(None) };
+        let size = if size > 0.0 && size.is_finite() { size } else { return Ok(None) };
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for facet in facets {
             (lo, hi) = ([0, 1, 2].map(|a| lo[a].min(facet.lo[a])), [0, 1, 2].map(|a| hi[a].max(facet.hi[a])));
@@ -243,13 +294,16 @@ impl Boxes {
         let mut grid = Boxes { size, lists: BTreeMap::new(), lo, hi };
         let mut entries = MAX_BOX_ENTRIES;
         for (index, facet) in facets.iter().enumerate() {
-            let (span, count) = grid.span(facet.lo, facet.hi)?;
-            let count = count?;
-            *left = left.checked_sub(count)?;
-            entries = entries.checked_sub(count)?;
-            for_each_box(&span, |key| grid.lists.entry(key).or_default().push(index));
+            let (span, count) = grid.span(facet.lo, facet.hi).ok_or_else(|| looks.too_many())?;
+            let count = count.ok_or_else(|| looks.too_many())?;
+            entries = entries.checked_sub(count).ok_or_else(|| looks.too_many())?;
+            for_each_box(&span, |key| {
+                looks.take(1)?;
+                grid.lists.entry(key).or_default().push(index);
+                Ok(())
+            })?;
         }
-        Some(Some(grid))
+        Ok(Some(grid))
     }
 
     /// The boxes that reach from `lo` to `hi`, counted from the corner of the grid, and how
@@ -267,53 +321,53 @@ impl Boxes {
     }
 
     /// The triangles in the boxes that reach from `lo` to `hi`, in the order of the boxes:
-    /// none where that misses the box of them all; `None` past `left` looks. Only the boxes
+    /// none where that misses the box of them all; refused past the `looks`. Only the boxes
     /// within the box of them all are looked at: a look far wider than the body (a large
     /// tolerance) holds no triangle beyond it.
-    fn near(&self, lo: [f64; 3], hi: [f64; 3], left: &mut usize) -> Option<Vec<usize>> {
+    fn near(&self, lo: [f64; 3], hi: [f64; 3], looks: &mut Looks) -> Result<Vec<usize>> {
         let mut out = Vec::new();
         if (0..3).any(|a| lo[a] > self.hi[a] || hi[a] < self.lo[a]) {
-            return Some(out);
+            return Ok(out);
         }
         let (lo, hi) = ([0, 1, 2].map(|a| lo[a].max(self.lo[a])), [0, 1, 2].map(|a| hi[a].min(self.hi[a])));
-        let (span, count) = self.span(lo, hi)?;
-        let mut take = |list: &Vec<usize>, left: &mut usize| -> Option<()> {
-            *left = left.checked_sub(list.len())?;
+        let (span, count) = self.span(lo, hi).ok_or_else(|| looks.too_many())?;
+        let mut take = |list: &Vec<usize>, looks: &mut Looks| -> Result<()> {
+            looks.take(list.len())?;
             out.extend_from_slice(list);
-            Some(())
+            Ok(())
         };
-        if let Some(count) = count.filter(|count| *count <= self.lists.len()) {
-            *left = left.checked_sub(count)?;
-            let mut found = Some(());
+        if count.is_some_and(|count| count <= self.lists.len()) {
             for_each_box(&span, |key| {
-                if let (Some(()), Some(list)) = (found, self.lists.get(&key)) {
-                    found = take(list, left);
-                }
-            });
-            found?;
+                looks.take(1)?;
+                self.lists.get(&key).map_or(Ok(()), |list| take(list, looks))
+            })?;
         } else {
             // Fewer boxes hold triangles than the look spans (more than a `usize` counts, it may
             // be): those, in the same order.
-            *left = left.checked_sub(self.lists.len())?;
             let within = |key: &[i64; 3]| (0..3).all(|a| span.get(a).is_some_and(|(from, to)| (*from..=*to).contains(&key[a])));
-            for (_, list) in self.lists.iter().filter(|(key, _)| within(key)) {
-                take(list, left)?;
+            for (key, list) in &self.lists {
+                looks.take(1)?;
+                if within(key) {
+                    take(list, looks)?;
+                }
             }
         }
-        Some(out)
+        Ok(out)
     }
 }
 
-/// Calls `f` with every box of `span`, in the order of the boxes (by x, then y, then z).
-fn for_each_box(span: &Span, mut f: impl FnMut([i64; 3])) {
+/// Calls `f` with every box of `span`, in the order of the boxes (by x, then y, then z), up to
+/// the first it fails for.
+fn for_each_box(span: &Span, mut f: impl FnMut([i64; 3]) -> Result<()>) -> Result<()> {
     let [x, y, z] = *span;
     for i in x.0..=x.1 {
         for j in y.0..=y.1 {
             for k in z.0..=z.1 {
-                f([i, j, k]);
+                f([i, j, k])?;
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -321,6 +375,7 @@ mod tests {
     use super::*;
     use crate::solve::tests::blocks;
     use fieldcraft_mesh::surface::SurfaceOptions;
+    use fieldcraft_model::progress::{self, Progress};
 
     fn found(surfaces: &[&BoundarySurface], tolerance: f64) -> Vec<((usize, u32), (usize, u32), f64)> {
         touching(surfaces, |_, _| tolerance, |_| 0.0).unwrap().into_iter().map(|t| (t.first, t.second, t.area)).collect()
@@ -485,6 +540,62 @@ mod tests {
         assert!(matches!(touching(&many, |_, _| 1e-9, |_| 0.0), Err(Error::Limit(_))));
         assert!(matches!(touching_within(&[&one, &two], |_, _| 1e-9, |_| 0.0, 20), Err(Error::Limit(_))));
         assert_eq!(touching_within(&[&one, &two], |_, _| 1e-9, |_| 0.0, 10_000).map(|t| t.len()).ok(), Some(1));
+    }
+
+    /// Every box, every triangle of a box and every pair compared is a look.
+    #[test]
+    fn every_look_is_counted() {
+        let [one, two] = [0.0, 1.0].map(|z| blocks(&[([0.0, 0.0, z], [1.0; 3])]));
+        // The boxes are as large as the cubes, and a corner at 1 lies in the next: each cube has
+        // 2 × 2 × 2, and each of its 12 triangles lies in 4 of them.
+        let grids = 2 * 12 * 4;
+        // Of the lower cube the 2 triangles of the top and the 8 of the sides reach the upper,
+        // whose 4 lowest boxes hold 6 triangles each: 2 of its bottom and 2 of a side along x
+        // and along y. The top and the sides at 1 look at the 4 boxes and compare the 10
+        // triangles in them; the sides at 0 look at 2 boxes and compare 8.
+        let wide = 4 + 4 * 6 + 10;
+        let narrow = 2 + 2 * 6 + 8;
+        let looks = grids + (2 + 4) * wide + 4 * narrow;
+        let within = |looks: usize| touching_within(&[&one, &two], |_, _| 1e-9, |_| 0.0, looks);
+        assert_eq!(within(looks).unwrap().len(), 1);
+        assert!(matches!(within(looks - 1), Err(Error::Limit(_))));
+    }
+
+    /// A search whose command is cancelled while it looks stops as cancelled.
+    #[test]
+    fn a_cancelled_search_stops() {
+        let sides = 64;
+        let [under, on] = [0.0, 1.0].map(|z| drum([0.0, 0.0, z], 1.0, 1.0, sides));
+        // As far from the round wall as its chords are, so that the walls touch nothing.
+        let chordal = 1.0 - libm::cos(std::f64::consts::PI / f64::from(sides));
+        let progress = Progress::new();
+        // The tolerance is asked for once the later body lies in its boxes, before a pair is looked at.
+        let search = |cancel: bool| {
+            let tolerance = |_, _| {
+                if cancel {
+                    progress.cancel();
+                }
+                1e-9
+            };
+            progress::scoped(Some(progress.clone()), || touching(&[&under, &on], tolerance, |_| chordal))
+        };
+        assert_eq!(search(false).unwrap().len(), 1);
+        let stopped = search(true);
+        assert!(stopped.as_ref().is_err_and(Error::is_cancelled), "{stopped:?}");
+        // Cancelled before it starts, it stops before anything else, a length it would refuse too.
+        let before = progress::scoped(Some(progress), || touching(&[&under, &on], |_, _| 1e-9, |_| f64::NAN));
+        assert!(before.as_ref().is_err_and(Error::is_cancelled), "{before:?}");
+        // Cancelled in a search too short for a check while it looks, whether it ends or is refused.
+        let [one, two] = [0.0, 1.0].map(|z| blocks(&[([0.0, 0.0, z], [1.0; 3])]));
+        for looks in [LOOKS_A_CHECK - 1, 100] {
+            let progress = Progress::new();
+            let cancel = |_, _| {
+                progress.cancel();
+                1e-9
+            };
+            let short = progress::scoped(Some(progress.clone()), || touching_within(&[&one, &two], cancel, |_| 0.0, looks));
+            assert!(short.as_ref().is_err_and(Error::is_cancelled), "{looks}: {short:?}");
+        }
     }
 
     /// Each pair of bodies is searched within its own tolerance.
