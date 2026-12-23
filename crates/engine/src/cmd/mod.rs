@@ -76,6 +76,7 @@ pub(crate) mod stitch;
 mod supports;
 mod symmetry;
 mod tags;
+pub use tags::mesh_on_geometry;
 mod tet_join;
 pub(crate) mod typed_path;
 pub mod update;
@@ -198,6 +199,7 @@ pub static ALL: &[CommandSpec] = &[
     node_move::MOVE,
     tags::TAG,
     tags::TAG_CLEAR,
+    tags::MESH_ON,
     model::UNITS,
     model::CHECK,
     model::SET_RESOLVE,

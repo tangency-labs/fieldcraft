@@ -3282,6 +3282,24 @@ pub const TAG: &[Field] = &[
     labels("nodes", "Nodes", LabelOf::Node).help("Node labels."),
 ];
 
+pub const MESH_ON: &[Field] = &[
+    rows(
+        "geometry",
+        "Geometry",
+        &[
+            reference("body", "Body", C::Body).help("A body of the open design.").req(),
+            topology("face", "Face", Side3::Face, "body").help("A persistent face name of the body; the whole body when empty."),
+            topology("edge", "Edge", Side3::Edge, "body").help("A persistent edge name of the body."),
+            topology("vertex", "Vertex", Side3::Vertex, "body").help("A persistent vertex name of the body."),
+        ],
+    )
+    .help("The bodies, faces, edges or vertices whose mesh to find.")
+    .req(),
+    choice("kind", "Find", &[("nodes", "Nodes"), ("elements", "Elements"), ("faces", "Element faces"), ("edges", "Element edges")])
+        .help("What to find on the geometry: its nodes, its elements (those filling it and those touching it by a face or edge), its element faces or its element edges.")
+        .req(),
+];
+
 // ---- Geometry and files ----
 
 pub const EXPORT_STEP: &[Field] =
