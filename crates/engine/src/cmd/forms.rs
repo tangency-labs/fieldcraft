@@ -2971,6 +2971,9 @@ pub const SHELL: &[Field] = &[
     flag("straighten", "Straighten folding nodes")
         .help("With projected mid-side nodes: one that would fold an element stays on its chord; off, such a mesh is refused.")
         .def("true"),
+    flag("project_corners", "Nodes on exact edges")
+        .help("Move the nodes along each edge from its tessellation onto the edge's exact curve (arcs, ellipses, splines), where no element would fold. Off: they follow the tessellation.")
+        .def("false"),
 ];
 
 pub const QUALITY: &[Field] = &[
