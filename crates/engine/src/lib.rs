@@ -333,6 +333,9 @@ pub struct Limits {
     pub max_tets: usize,
     /// `mesh.hex.octree`'s `max_elements`.
     pub max_hex_elements: usize,
+    /// Solver DOF cap for commands that assemble a mesh without their own `max_dofs` parameter
+    /// (such as `model.load_case.import`); defaults to [`fieldcraft_solver::Limits::MAX_DOFS`].
+    pub max_dofs: usize,
     /// Threads the solvers use (the `solve.*` commands' `threads`): by default
     /// `FIELDCRAFT_THREADS` or the available cores, 1 to [`fieldcraft_parallel::MAX_THREADS`].
     /// Results do not depend on it.
@@ -354,6 +357,7 @@ impl Default for Limits {
             max_steiner: cdt.max_steiner,
             max_tets: cdt.max_tets,
             max_hex_elements: cmd::octree::DEFAULT_MAX_ELEMENTS,
+            max_dofs: fieldcraft_solver::Limits::MAX_DOFS,
             threads: fieldcraft_parallel::default_threads(),
             memory: machine::memory_bound(),
         }
