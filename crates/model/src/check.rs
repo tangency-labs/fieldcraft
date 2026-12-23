@@ -790,7 +790,15 @@ impl Model {
                     d.error(&subject, format!("{target} has no nodes with rotations; apply the moment to a reference point coupled to it"))
                 }
                 Load::Pressure { set, .. } if set_of(set).faces.is_empty() && resolved.planar_edges(set).is_empty() => {
-                    d.error(&subject, format!("set `{set}` has no element faces (or 2D element edges) to press on"))
+                    // Shells have two faces, one per side: the set names which one.
+                    let shells =
+                        !resolved.is_planar() && set_of(set).elements.iter().any(|l| self.elements.get(l).is_some_and(|e| e.kind.dimension() == 2));
+                    let hint = if shells {
+                        "; its shell elements have two sides: give the set a `side` (positive, negative, inside, outside, or towards a point or an axis) to choose the one it presses on"
+                    } else {
+                        ""
+                    };
+                    d.error(&subject, format!("set `{set}` has no element faces (or 2D element edges) to press on{hint}"))
                 }
                 Load::CurrentDensity { set, .. } if set_of(set).elements.is_empty() => {
                     d.error(&subject, format!("set `{set}` has no elements to carry the current"))
@@ -1821,6 +1829,32 @@ mod side_tests {
 
     fn face(element: u32, face: u8) -> ElementFace {
         ElementFace { element, face }
+    }
+
+    /// A pressure on a set of shell elements is refused until the set names a side, with a
+    /// message that says so; with one, it presses on the faces on that side.
+    #[test]
+    fn a_pressure_on_shells_presses_on_the_side_its_set_names() {
+        let press = |side: Option<crate::ShellSide>| {
+            let mut m = strip(3, &[2]);
+            m.add_set("S", Set { elements: vec![1, 2, 3], side, ..Set::default() }).unwrap();
+            m.add_load("P", Load::Pressure { set: "S".into(), magnitude: 1.0 }).unwrap();
+            let resolved = m.resolve_set("S").unwrap();
+            let messages: Vec<String> = m.check().into_iter().filter(|d| d.subject == "load `P`").map(|d| d.message).collect();
+            (resolved.faces, messages)
+        };
+        let (faces, messages) = press(None);
+        assert!(faces.is_empty());
+        assert!(messages.iter().any(|m| m.contains("to press on") && m.contains("`side`")), "{messages:?}");
+        // Towards a point above the strip: face 1 of the elements whose normal points up, face 2
+        // of the one numbered the other way, and no flip between them.
+        let (faces, messages) = press(Some(crate::ShellSide::Towards { point: [1.5, 0.5, 2.0] }));
+        assert_eq!(faces, vec![face(1, 1), face(2, 2), face(3, 1)]);
+        assert!(!messages.iter().any(|m| m.contains("press on") || m.contains("other side")), "{messages:?}");
+        // Positive takes face 1 throughout, which flips on element 2: the check names it.
+        let (faces, messages) = press(Some(crate::ShellSide::Positive {}));
+        assert_eq!(faces, vec![face(1, 1), face(2, 1), face(3, 1)]);
+        assert!(messages.iter().any(|m| m.contains("elements 2 of set `S`")), "{messages:?}");
     }
 
     /// Face 1 of a shell is the side its normal points to: on a strip whose second element is

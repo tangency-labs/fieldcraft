@@ -813,7 +813,7 @@ impl Model {
             classification: _,
             fluid_regions,
             display_units: _,
-            sets: _,
+            sets,
             materials,
             sections,
             reference_points,
@@ -853,6 +853,14 @@ impl Model {
         } = self;
         for n in nodes.values_mut() {
             each(&mut n.xyz, Q::Length, f);
+        }
+        // A shell side's point is a position; its axis direction is dimensionless.
+        for set in sets.values_mut() {
+            match &mut set.side {
+                Some(ShellSide::Towards { point } | ShellSide::AwayFrom { point })
+                | Some(ShellSide::TowardsAxis { point, direction: _ } | ShellSide::AwayFromAxis { point, direction: _ }) => each(point, Q::Length, f),
+                Some(ShellSide::Positive {} | ShellSide::Negative {} | ShellSide::Inside {} | ShellSide::Outside {}) | None => {}
+            }
         }
         materials.values_mut().for_each(|x| x.quantities(f));
         sections.values_mut().for_each(|x| x.quantities(f));
@@ -981,6 +989,7 @@ impl Model {
             }
         }
         let (c, b) = (converted_base, base);
+        keep_map(&self.sets, &c.sets, &b.sets, &mut out.sets);
         keep_map(&self.materials, &c.materials, &b.materials, &mut out.materials);
         keep_map(&self.sections, &c.sections, &b.sections, &mut out.sections);
         keep_map(&self.reference_points, &c.reference_points, &b.reference_points, &mut out.reference_points);

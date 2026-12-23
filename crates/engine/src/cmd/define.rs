@@ -166,7 +166,7 @@ definition_commands!(
     Set,
     "set",
     "Set",
-    r#"{"name": "root", "geometry": [{"body": "Body1", "face": "F2:top"}, {"body": "Body1", "edge": "…"}, {"body": "Body1", "vertex": "…"}, {"body": "Body1"}], "nodes": [labels], "elements": [labels], "faces": [{"element": 1, "face": 3}], "edges": [{"element": 1, "edge": 2}]} — any of the member lists (element edges: where a 2D model's surface loads act); geometry members resolve against the mesh's geometry tags after every remesh (a face name also selects its split pieces `name#0`, `name#1`, …)"#,
+    r#"{"name": "root", "geometry": [{"body": "Body1", "face": "F2:top"}, {"body": "Body1", "edge": "…"}, {"body": "Body1", "vertex": "…"}, {"body": "Body1"}], "nodes": [labels], "elements": [labels], "faces": [{"element": 1, "face": 3}], "edges": [{"element": 1, "edge": 2}], "side"?: {"type": "inside"} | {"type": "outside"} | {"type": "towards", "point": [x, y, z]} | {"type": "away_from", "point": [x, y, z]} | {"type": "towards_axis", "point": [x, y, z], "direction": [dx, dy, dz]} | {"type": "away_from_axis", …} | {"type": "positive"} | {"type": "negative"}} — any of the member lists (element edges: where a 2D model's surface loads act); `side` makes each shell element of the set (by geometry or label) add its face on that side, so a pressure or traction on it acts there (not contact, which shells do not take yet; plane stress, plane strain and axisymmetric elements are not shells): inside/outside of the volume the shells enclose (openings allowed; a flat region is refused), towards or away from a point or an axis, or face 1/2 by the element's own normal; decided again after every remesh; geometry members resolve against the mesh's geometry tags after every remesh (a face name also selects its split pieces `name#0`, `name#1`, …)"#,
     super::forms::SET,
     super::forms::SET_DELETE,
     add_set,
@@ -1317,6 +1317,25 @@ pub(crate) mod tests {
         let along = json!({"name": "bad", "type": "bearing_load", "set": "end", "origin": [0, 0, 0], "axis": [1, 0, 0], "force": [5, 0, 0]});
         assert!(s.execute("model.load.create", &along).is_err());
         assert!(s.execute("model.load.create", &json!({"name": "bad", "type": "remote_load", "set": "end", "point": [0, 0, 0]})).is_err());
+    }
+
+    /// A set's shell side takes its point in the display units and stores SI (1000 mm is
+    /// 1 m); its axis direction keeps its numbers. A zero axis is refused.
+    #[test]
+    fn a_shell_side_point_is_stored_si() {
+        use fieldcraft_model::ShellSide;
+        let mut s = Session::default();
+        tagged_bar(&mut s);
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        let side = json!({"type": "towards_axis", "point": [1000, 0, 500], "direction": [0, 0, 2]});
+        s.execute("model.set.create", &json!({"name": "wall", "elements": [1], "side": side})).unwrap();
+        let Some(ShellSide::TowardsAxis { point, direction }) = s.model.set("wall").and_then(|set| set.side) else {
+            panic!("{:?}", s.model.set("wall"))
+        };
+        assert!((point[0] - 1.0).abs() < 1e-12 && point[1] == 0.0 && (point[2] - 0.5).abs() < 1e-12, "{point:?}");
+        assert_eq!(direction, [0.0, 0.0, 2.0]);
+        let zero = json!({"name": "bad", "elements": [1], "side": {"type": "towards_axis", "point": [0, 0, 0], "direction": [0, 0, 0]}});
+        assert!(s.execute("model.set.create", &zero).is_err());
     }
 
     #[test]
