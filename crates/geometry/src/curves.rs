@@ -595,11 +595,14 @@ fn distance_of(a: [f64; 3]) -> f64 {
 
 /// The arc length along `piece` of its closest point to `p`, and the distance there.
 fn piece_closest(piece: &Piece, p: [f64; 3]) -> std::result::Result<(f64, f64), KernelError> {
+    // Projected on the segment's unit direction, not on the segment itself: a point far off
+    // projects to a finite length, where its terms with the segment's would overflow and cancel.
     let along_segment = |a: [f64; 3], b: [f64; 3]| {
         let ab = sub(b, a);
-        let l2 = dot(ab, ab);
-        let t = if l2 > 0.0 { (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
-        (t * libm::sqrt(l2), distance_of(sub(add(a, scale(ab, t)), p)))
+        let l = distance_of(ab);
+        let s = if l > 0.0 { dot(sub(p, a), ab.map(|c| c / l)).clamp(0.0, l) } else { 0.0 };
+        let t = if l > 0.0 { s / l } else { 0.0 };
+        (s, distance_of(sub(add(a, scale(ab, t)), p)))
     };
     match piece {
         Piece::Line { a, b } => Ok(along_segment(*a, *b)),
@@ -1133,6 +1136,11 @@ mod tests {
         };
         let (s, d) = line.closest([0.0, 1e200, 0.0]).unwrap();
         assert!(s == 0.0 && (d / 1e200 - 1.0).abs() < 1e-12, "{s} {d}");
+        // Across a diagonal, the projection's terms are each past the largest finite number and
+        // cancel: projected on the unit direction it is 0, the distance finite.
+        let diagonal = SketchCurve { length: 8f64.sqrt(), pieces: vec![Piece::Line { a: [0.0; 3], b: [2.0, 2.0, 0.0] }], ..line };
+        let (s, d) = diagonal.closest([1e308, -1e308, 0.0]).unwrap();
+        assert!(s.abs() < 1e-9 && (d / (2f64.sqrt() * 1e308) - 1.0).abs() < 1e-12, "{s} {d}");
     }
 
     #[test]
