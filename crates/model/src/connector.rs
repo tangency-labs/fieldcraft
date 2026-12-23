@@ -413,7 +413,7 @@ mod tests {
         )
         .unwrap();
         m.add_reference_point("rp1", ReferencePoint { xyz: [1.0, 0.0, 0.0], label: 10 }).unwrap();
-        m.add_step(crate::Step::new("Step", crate::Procedure::Static {}), None).unwrap();
+        m.add_step(crate::Step::new("Step", crate::Procedure::Static { inertia_relief: false }), None).unwrap();
         m.add_connector(
             "j1",
             Connector {
@@ -539,7 +539,7 @@ mod tests {
         g.add_connector("ground", Connector::rigid(Target::ReferencePoint("rp".into()), None)).unwrap();
         g.add_load("f", Load::Force { target: Target::ReferencePoint("rp".into()), vector: [10.0, 0.0, 0.0], distribution: Distribution::Total })
             .unwrap();
-        let mut step = Step::new("Static", Procedure::Static {});
+        let mut step = Step::new("Static", Procedure::Static { inertia_relief: false });
         step.loads.insert("f".into());
         g.add_step(step, None).unwrap();
         let diag = g.check();
@@ -573,7 +573,7 @@ mod tests {
             )
             .unwrap();
         two_beams.add_connector("ground_a", Connector::rigid(Target::Set("beam_a_root".into()), None)).unwrap();
-        two_beams.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+        two_beams.add_step(Step::new("Static", Procedure::Static { inertia_relief: false }), None).unwrap();
         let diag = two_beams.check();
         assert!(
             diag.iter().any(|d| d.message.contains("free to move as a rigid body")),
@@ -618,7 +618,7 @@ mod tests {
         )
         .unwrap();
         s.add_reference_point("rp_sep", ReferencePoint { xyz: [2.0, 0.0, 0.0], label: 10 }).unwrap();
-        s.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+        s.add_step(Step::new("Static", Procedure::Static { inertia_relief: false }), None).unwrap();
         s.add_connector(
             "sph",
             Connector {
@@ -708,7 +708,7 @@ mod tests {
                 },
             )
             .unwrap();
-            m.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+            m.add_step(Step::new("Static", Procedure::Static { inertia_relief: false }), None).unwrap();
             m
         };
         let twist_diag = make_axi(true).check();
@@ -772,7 +772,7 @@ mod tests {
                 },
             )
             .unwrap();
-            m.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+            m.add_step(Step::new("Static", Procedure::Static { inertia_relief: false }), None).unwrap();
             m
         };
         let planar_ok = make_planar(Some([0.0, 0.0, 1.0]), Some([1.0, 0.0, 0.0]), [0.0, 100.0, 100.0, 50.0, 0.0, 0.0]).check();
@@ -832,7 +832,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            m.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+            m.add_step(Step::new("Static", Procedure::Static { inertia_relief: false }), None).unwrap();
             m.check()
         };
         assert!(make_two_beams(false).iter().any(|d| d.message.contains("free to move as a rigid body")));

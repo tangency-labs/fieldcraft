@@ -390,7 +390,7 @@ mod tests {
         m.add_load("p", Load::Pressure { set: "s".into(), magnitude: 1.0 }).unwrap();
         m.add_load("f", Load::Force { target: Target::ReferencePoint("rp".into()), vector: [1.0, 0.0, 0.0], distribution: Default::default() })
             .unwrap();
-        m.add_step(Step::new("go", Procedure::Static {}), None).unwrap();
+        m.add_step(Step::new("go", Procedure::Static { inertia_relief: false }), None).unwrap();
         m.set_boundary_condition_active("go", "fix", true).unwrap();
         m.set_load_active("go", "p", true).unwrap();
         m.set_load_active("go", "f", true).unwrap();

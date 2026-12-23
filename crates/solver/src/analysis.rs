@@ -82,6 +82,15 @@ pub struct PointResult {
     pub reaction: [f64; 6],
 }
 
+/// Rigid-body acceleration of an inertia-relief static step, at [`Self::center_of_mass`]:
+/// any point `x` accelerates as `linear + angular × (x − center_of_mass)`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, serde::Deserialize)]
+pub struct InertiaReliefResult {
+    pub linear: [f64; 3],
+    pub angular: [f64; 3],
+    pub center_of_mass: [f64; 3],
+}
+
 /// The result of a static step.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StaticResult {
@@ -133,6 +142,9 @@ pub struct StaticResult {
     /// plastic.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plastic_strain: Vec<f64>,
+    /// Rigid-body acceleration of an inertia-relief static step (`None` otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inertia_relief: Option<Box<InertiaReliefResult>>,
 }
 
 /// One natural mode.
@@ -627,7 +639,7 @@ pub fn solve_static(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     let resolved = model.resolve_sector()?;
     let step = model.select_step(
         step,
-        |p| matches!(p, Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {}),
+        |p| matches!(p, Procedure::Static { .. } | Procedure::CoupledTemperatureDisplacement {}),
         "static or coupled temperature–displacement",
     )?;
     crate::system::refuse_contact_in_step(model, step, "linear static")?;
@@ -662,37 +674,52 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     }
     let graph = pattern(mesh);
     ignored_dashpots(mesh, &mut warnings);
-    let red = reduction(setup, true, &graph, budget(limits, mesh, &graph, 1), &mut warnings)?;
+    let inertia_relief = matches!(step.procedure, Procedure::Static { inertia_relief: true });
+    let red = reduction(setup, true, &graph, budget(limits, mesh, &graph, if inertia_relief { 2 } else { 1 }), &mut warnings)?;
     let mut f = loads(model, resolved, mesh, step, &red.active)?;
     if let Some(field) = &field {
         add_thermal_loads(&mut f, mesh, field, &initial.temperature)?;
     }
     initial.add_stress_loads(&mut f, mesh)?;
-    let k = assemble(mesh, &graph, None)?.k;
+    let Assembled { k, m } = assemble(mesh, &graph, inertia_relief.then_some(MassKind::Consistent))?;
     if red.neq() == 0 {
         return Err(Error::Invalid("every degree of freedom is prescribed; there is nothing to solve".into()));
     }
-    let [kff] = red.reduce([&k])?;
-    let chol = factor_raw(&kff, limits).map_err(|e| factor_error(e, mesh, &red))?;
-    drop(kff);
-    let mut q = red.rhs(&f, &k);
-    chol.solve(&mut q)?;
-    let u = red.expand(&q, true);
-    if u.iter().any(|x| !x.is_finite()) {
-        return Err(Error::Singular("the solution is not finite; the model is ill-conditioned".into()));
-    }
+    let (u, factor_entries, inertia_accel, ma_full, inertia_summary) = if inertia_relief {
+        let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
+        let solved = crate::inertia_relief::solve_inertia_relief(mesh, &red, &k, &m, &f, limits, &mut warnings)?;
+        (solved.u, solved.factor_entries, Some(solved.a_full), Some(solved.ma_full), Some(Box::new(solved.summary)))
+    } else {
+        let [kff] = red.reduce([&k])?;
+        let chol = factor_raw(&kff, limits).map_err(|e| factor_error(e, mesh, &red))?;
+        drop(kff);
+        let mut q = red.rhs(&f, &k);
+        chol.solve(&mut q)?;
+        let u = red.expand(&q, true);
+        if u.iter().any(|x| !x.is_finite()) {
+            return Err(Error::Singular("the solution is not finite; the model is ill-conditioned".into()));
+        }
+        (u, chol.entries(), None, None, None)
+    };
     let (displacement, rotation, point_motion) = split(&u, mesh);
+    let f_balanced: Vec<f64> = match &ma_full {
+        Some(ma) => f.iter().zip(ma).map(|(fv, mav)| fv - mav).collect(),
+        None => f.clone(),
+    };
     let reactions = match sector {
-        None => red.reactions(&k, &u, &f),
-        Some(sector) => sector.reactions(mesh, &red, &k, &u, &f),
+        None => red.reactions(&k, &u, &f_balanced),
+        Some(sector) => sector.reactions(mesh, &red, &k, &u, &f_balanced),
     };
     let (reaction, reaction_moment, point_reaction) = split(&reactions, mesh);
-    let (mut applied_total, mut reaction_total) = ([0.0; 3], [0.0; 3]);
+    let (mut applied_total, mut inertial_total, mut reaction_total) = ([0.0; 3], [0.0; 3], [0.0; 3]);
     for (dof, (fv, rv)) in f.iter().zip(&reactions).enumerate() {
         let Some(d) = mesh.kind(dof).and_then(DofKind::direction) else { continue };
-        if let (Some(a), Some(r)) = (applied_total.get_mut(d), reaction_total.get_mut(d)) {
+        if let (Some(a), Some(r), Some(iner)) = (applied_total.get_mut(d), reaction_total.get_mut(d), inertial_total.get_mut(d)) {
             *a += fv;
             *r += rv;
+            if let Some(ma) = ma_full.as_ref().and_then(|v| v.get(dof)) {
+                *iner -= ma;
+            }
         }
     }
     let reference_points = mesh
@@ -767,11 +794,16 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
             mesh.layout.element_dofs(&s.nodes, structural).ok_or_else(|| Error::Internal(format!("element {} degrees of freedom", s.label)))?;
         let own: Vec<f64> = dofs.iter().map(|d| u.get(*d).copied().unwrap_or(0.0)).collect();
         let ue = kind_spread(&own, s.nodes.len(), DofSet::STRUCTURAL, structural);
+        let inertia = inertia_accel.as_deref().map(|a_full| {
+            let a_own: Vec<f64> = dofs.iter().map(|d| a_full.get(*d).copied().unwrap_or(0.0)).collect();
+            let ae = kind_spread(&a_own, s.nodes.len(), DofSet::STRUCTURAL, structural);
+            (s.density.unwrap_or(0.0), ae)
+        });
         let stress = match s.kernel()? {
             StructuralKernel::Shell(shell) => shell.stresses(&ue).map_err(at)?,
             StructuralKernel::AxiShell(shell) => shell.stresses(&ue).map_err(at)?,
             StructuralKernel::Beam(beam) => {
-                let forces = beam.forces(&ue, *body, *pressure).map_err(at)?;
+                let forces = beam.forces_with_inertia(&ue, *body, *pressure, inertia.as_ref().map(|(rho, ae)| (*rho, ae.as_slice()))).map_err(at)?;
                 let pipe = pressure.map(|p| beam.pipe_stress(&forces, p)).transpose().map_err(at)?;
                 beams.push(BeamResult { label: s.label, kind: s.kind, forces, pipe });
                 continue;
@@ -780,7 +812,7 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
                 if pressure.is_some() {
                     return Err(Error::NotSupported(format!("a pipe pressure on the three-node beam {}", s.label)));
                 }
-                let forces = beam.forces(&ue, *body).map_err(at)?;
+                let forces = beam.forces_with_inertia(&ue, *body, inertia.as_ref().map(|(rho, ae)| (*rho, ae.as_slice()))).map_err(at)?;
                 beams.push(BeamResult { label: s.label, kind: s.kind, forces, pipe: None });
                 continue;
             }
@@ -804,9 +836,10 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     let directions = if mesh.twist { 2 } else { 3 };
     let in_balance = |v: &[f64; 3]| if mesh.twist { [v[0], v[1], 0.0] } else { *v };
     let scale =
-        crate::system::balance_scale(&in_balance(&applied_total), &in_balance(&reaction_total), &reaction.iter().map(in_balance).collect::<Vec<_>>());
+        crate::system::balance_scale(&in_balance(&applied_total), &in_balance(&reaction_total), &reaction.iter().map(in_balance).collect::<Vec<_>>())
+            .max(in_balance(&inertial_total).iter().fold(0.0f64, |m, v| m.max(v.abs())));
     let ground = mesh.discrete.ground_force(&u, mesh);
-    let imbalance = (0..directions).map(|c| (applied_total[c] + reaction_total[c] + ground[c]).abs()).fold(0.0, f64::max);
+    let imbalance = (0..directions).map(|c| (applied_total[c] + inertial_total[c] + reaction_total[c] + ground[c]).abs()).fold(0.0, f64::max);
     if let Some(sector) = sector {
         warnings.extend(sector.imbalance(mesh, &f, &reactions));
     } else if scale > 0.0 && imbalance > crate::system::BALANCE_TOLERANCE * scale {
@@ -814,16 +847,19 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     }
     if mesh.twist {
         // Applied and reaction torques, and the largest nodal one for the scale.
-        let (mut applied, mut reacted, mut largest) = (0.0, 0.0, 0.0f64);
+        let (mut applied, mut inertial, mut reacted, mut largest) = (0.0, 0.0, 0.0, 0.0f64);
         for (dof, (fv, rv)) in f.iter().zip(&reactions).enumerate() {
             let Some((slot, DofKind::Uz)) = mesh.layout.locate(dof) else { continue };
             let radius = mesh.xyz.get(slot).map_or(0.0, |p| p[0]);
             applied += radius * fv;
             reacted += radius * rv;
+            if let Some(ma) = ma_full.as_ref().and_then(|v| v.get(dof)) {
+                inertial -= radius * ma;
+            }
             largest = largest.max((radius * rv).abs());
         }
-        let scale = largest.max(applied.abs()).max(reacted.abs());
-        let imbalance = (applied + reacted).abs();
+        let scale = largest.max(applied.abs()).max(inertial.abs()).max(reacted.abs());
+        let imbalance = (applied + inertial + reacted).abs();
         if scale > 0.0 && imbalance > crate::system::BALANCE_TOLERANCE * scale {
             warnings.push(format!(
                 "the torques of the loads and reactions about the axis differ by {imbalance:.3e} (relative {:.1e})",
@@ -846,88 +882,37 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         reference_points,
         applied_total,
         reaction_total,
-        stats: Stats { dofs: mesh.dofs(), equations: red.neq(), factor_entries: chol.entries(), lanczos_vectors: 0 },
+        stats: Stats { dofs: mesh.dofs(), equations: red.neq(), factor_entries, lanczos_vectors: 0 },
         warnings,
         table_ranges,
         temperature,
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: Vec::new(),
+        inertia_relief: inertia_summary,
     })
 }
 
-struct ShiftInvert<'a> {
-    m: &'a Csr,
-    factor: &'a Factor,
+/// The six geometric rigid-body influence vectors and mass properties computed from the
+/// assembled mass matrix `m`.
+pub(crate) struct RigidBasis {
+    pub(crate) r_full: [Vec<f64>; 6],
+    pub(crate) mr_full: [Vec<f64>; 6],
+    pub(crate) total_mass_axis: [f64; 3],
+    pub(crate) total_mass: f64,
+    pub(crate) center_of_mass: [f64; 3],
+    pub(crate) total_inertia: [f64; 3],
+    pub(crate) active: [bool; 6],
 }
 
-impl Operator for ShiftInvert<'_> {
-    fn n(&self) -> usize {
-        self.m.n
-    }
-    fn mass(&self, x: &[f64], y: &mut [f64]) {
-        self.m.mul(x, y);
-    }
-    fn solve(&self, x: &mut [f64]) -> Result<()> {
-        self.factor.solve(x)
-    }
-    fn solve_many(&self, xs: &mut [Vec<f64>]) -> Result<()> {
-        self.factor.solve_many(&mut xs.iter_mut().map(Vec::as_mut_slice).collect::<Vec<_>>())
-    }
-}
-
-/// Block size of the Lanczos iteration: enough for the six rigid-body modes of a free body.
-pub(crate) const BLOCK: usize = 6;
-
-/// Most Lanczos vectors for `neq` equations: the basis (vectors and their mass products) costs
-/// 2 n × vectors, capped with the factor's entry limit.
-pub(crate) fn lanczos_basis(limits: &Limits, neq: usize) -> usize {
-    let by_memory = limits.max_factor_entries / (2 * neq).max(1);
-    limits.max_lanczos_vectors.min(by_memory).max(BLOCK.min(neq))
-}
-
-/// A free body's frequency shift, as a fraction of the mean squared angular frequency of its
-/// diagonal (stiffness over mass): below the rigid-body modes, above round-off.
-const RIGID_SHIFT: f64 = 1e-6; // unit-factors: relative to the diagonal's ratio
-
-/// Relative residual of an accepted Ritz pair: a value θ of the shift-inverted problem is
-/// accepted at a residual below `TOLERANCE` · θ, which for a symmetric problem bounds θ's error.
-pub const TOLERANCE: f64 = 1e-9; // unit-factors: a relative residual
-
-/// Solve a frequency step (the step named `step`, or the model's only frequency step): the
-/// lowest natural modes within the step's frequency range.
-pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOptions, limits: &Limits) -> Result<FrequencyResult> {
-    // A job cancelled before it starts stops here, before any setup work.
-    fieldcraft_model::progress::check()?;
-    let resolved: Resolved = model.resolve()?;
-    let step = model.select_step(step, |p| matches!(p, Procedure::Frequency { .. }), "frequency")?;
-    let Procedure::Frequency { modes, min_hz, max_hz } = step.procedure else {
-        return Err(Error::Internal("frequency step".into()));
-    };
-    if let Some(s) = options.shift
-        && !s.is_finite()
-    {
-        return Err(Error::Invalid(format!("the shift must be a finite number, got {s}")));
-    }
-    crate::system::refuse_contact(model, "frequency")?;
-    let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
-    let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).chain(mesh.warnings.iter().cloned()).collect();
-    warnings.extend(inelastic_warnings(model));
-    warnings.extend(fieldcraft_model::initial::left_out(model, step));
-    let graph = pattern(&mesh);
-    ignored_dashpots(&mesh, &mut warnings);
-    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
-    let red = reduction(&setup, false, &graph, budget(limits, &mesh, &graph, 2), &mut warnings)?;
-    let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
-    fieldcraft_model::progress::check()?;
-    let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
-    // Rigid-body influence vectors r_0..r_5 (unit translations along X, Y, Z, then unit rotations
-    // about X, Y, Z through the centre of mass) on the full DOF space. r_dᵀ M r_d is the mass along
-    // axis d, and the first moments give the exact centre of mass (consistent mass, lumped mass,
-    // beams, shells, point masses). Only motions that are rigid in the model's own space count: a
-    // plane model has X and Y translation and rotation about Z; an axisymmetric model (axis Y, the
-    // body of revolution) has axial translation and, with twist, rotation about its axis; a
-    // radial translation or a rotation about a radial axis is not axisymmetric.
+/// Rigid-body influence vectors r_0..r_5 (unit translations along X, Y, Z, then unit rotations
+/// about X, Y, Z through the centre of mass) on the full DOF space. `r_dᵀ M r_d` is the mass
+/// along axis `d`, and the first moments give the exact centre of mass (consistent mass, lumped
+/// mass, beams, shells, point masses). Only motions that are rigid in the model's own space
+/// count: a plane model has X and Y translation and rotation about Z; an axisymmetric model
+/// (axis Y, the body of revolution) has axial translation and, with twist, rotation about its
+/// axis; a radial translation or a rotation about a radial axis is not axisymmetric.
+pub(crate) fn rigid_body_basis(mesh: &Mesh, m: &Csr) -> Result<RigidBasis> {
     let theory = mesh.theory;
     let rigid_translation = match theory {
         None => [true; 3],
@@ -946,8 +931,8 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
             .or_else(|| slot.checked_sub(mesh.labels.len()).and_then(|k| mesh.points.get(k)).map(|p| p.xyz))
             .ok_or_else(|| Error::Internal(format!("degree of freedom slot {slot} has no position")))
     };
-    let mut r_full: Vec<Vec<f64>> = vec![vec![0.0; m.n]; 6];
-    let mut mr_full: Vec<Vec<f64>> = vec![vec![0.0; m.n]; 6];
+    let mut r_full: [Vec<f64>; 6] = std::array::from_fn(|_| vec![0.0; m.n]);
+    let mut mr_full: [Vec<f64>; 6] = std::array::from_fn(|_| vec![0.0; m.n]);
     for dof in 0..m.n {
         let Some((_, kind)) = mesh.layout.locate(dof) else { continue };
         let axis = match kind {
@@ -1031,7 +1016,79 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
         m.mul(&r_full[d], &mut mr_full[d]);
         total_inertia[a] = r_full[d].iter().zip(&mr_full[d]).map(|(u, v)| u * v).sum();
     }
-    drop(r_full);
+    let active = [rigid_translation[0], rigid_translation[1], rigid_translation[2], rigid_rotation[0], rigid_rotation[1], rigid_rotation[2]];
+    Ok(RigidBasis { r_full, mr_full, total_mass_axis, total_mass, center_of_mass, total_inertia, active })
+}
+
+struct ShiftInvert<'a> {
+    m: &'a Csr,
+    factor: &'a Factor,
+}
+
+impl Operator for ShiftInvert<'_> {
+    fn n(&self) -> usize {
+        self.m.n
+    }
+    fn mass(&self, x: &[f64], y: &mut [f64]) {
+        self.m.mul(x, y);
+    }
+    fn solve(&self, x: &mut [f64]) -> Result<()> {
+        self.factor.solve(x)
+    }
+    fn solve_many(&self, xs: &mut [Vec<f64>]) -> Result<()> {
+        self.factor.solve_many(&mut xs.iter_mut().map(Vec::as_mut_slice).collect::<Vec<_>>())
+    }
+}
+
+/// Block size of the Lanczos iteration: enough for the six rigid-body modes of a free body.
+pub(crate) const BLOCK: usize = 6;
+
+/// Most Lanczos vectors for `neq` equations: the basis (vectors and their mass products) costs
+/// 2 n × vectors, capped with the factor's entry limit.
+pub(crate) fn lanczos_basis(limits: &Limits, neq: usize) -> usize {
+    let by_memory = limits.max_factor_entries / (2 * neq).max(1);
+    limits.max_lanczos_vectors.min(by_memory).max(BLOCK.min(neq))
+}
+
+/// A free body's frequency shift, as a fraction of the mean squared angular frequency of its
+/// diagonal (stiffness over mass): below the rigid-body modes, above round-off.
+const RIGID_SHIFT: f64 = 1e-6; // unit-factors: relative to the diagonal's ratio
+
+/// Relative residual of an accepted Ritz pair: a value θ of the shift-inverted problem is
+/// accepted at a residual below `TOLERANCE` · θ, which for a symmetric problem bounds θ's error.
+pub const TOLERANCE: f64 = 1e-9; // unit-factors: a relative residual
+
+/// Solve a frequency step (the step named `step`, or the model's only frequency step): the
+/// lowest natural modes within the step's frequency range.
+pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOptions, limits: &Limits) -> Result<FrequencyResult> {
+    // A job cancelled before it starts stops here, before any setup work.
+    fieldcraft_model::progress::check()?;
+    let resolved: Resolved = model.resolve()?;
+    let step = model.select_step(step, |p| matches!(p, Procedure::Frequency { .. }), "frequency")?;
+    let Procedure::Frequency { modes, min_hz, max_hz } = step.procedure else {
+        return Err(Error::Internal("frequency step".into()));
+    };
+    if let Some(s) = options.shift
+        && !s.is_finite()
+    {
+        return Err(Error::Invalid(format!("the shift must be a finite number, got {s}")));
+    }
+    crate::system::refuse_contact(model, "frequency")?;
+    let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
+    let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).chain(mesh.warnings.iter().cloned()).collect();
+    warnings.extend(inelastic_warnings(model));
+    warnings.extend(fieldcraft_model::initial::left_out(model, step));
+    let graph = pattern(&mesh);
+    ignored_dashpots(&mesh, &mut warnings);
+    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
+    let red = reduction(&setup, false, &graph, budget(limits, &mesh, &graph, 2), &mut warnings)?;
+    let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
+    fieldcraft_model::progress::check()?;
+    let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
+    let basis = rigid_body_basis(&mesh, &m)?;
+    let (mr_full, total_mass, total_mass_axis, center_of_mass, total_inertia) =
+        (basis.mr_full, basis.total_mass, basis.total_mass_axis, basis.center_of_mass, basis.total_inertia);
+    drop(basis.r_full);
     let neq = red.neq();
     if neq == 0 {
         return Err(Error::Invalid("every degree of freedom is held; there is nothing to vibrate".into()));
@@ -1234,7 +1291,7 @@ mod tests {
     fn static_reference(model: &Model) -> StaticResult {
         let mut model = model.clone();
         let mut step = model.steps()[0].clone();
-        step.procedure = Procedure::Static {};
+        step.procedure = Procedure::Static { inertia_relief: false };
         model.replace_step(step).unwrap();
         solve_static(&model, Some("Buckle"), &Limits::default()).unwrap()
     }
@@ -1350,7 +1407,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let mut step = Step::new("Static", Procedure::Static {});
+        let mut step = Step::new("Static", Procedure::Static { inertia_relief: false });
         step.boundary_conditions.insert("hold".into());
         step.loads.insert("force".into());
         model.add_step(step, None).unwrap();
@@ -1568,7 +1625,7 @@ mod tests {
                 Load::Force { target: Target::Set("loaded_end".into()), vector: [1000.0, 250.0, -150.0], distribution: Distribution::Total },
             )
             .unwrap();
-        let mut static_step = Step::new("Static", Procedure::Static {});
+        let mut static_step = Step::new("Static", Procedure::Static { inertia_relief: false });
         static_step.boundary_conditions.insert("fix".into());
         static_step.loads.insert("push".into());
         model.add_step(static_step, None).unwrap();
@@ -1799,7 +1856,7 @@ mod tests {
             model
                 .add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [500.0, 100.0, -50.0], distribution: Distribution::Total })
                 .unwrap();
-            let mut step = Step::new("Static", Procedure::Static {});
+            let mut step = Step::new("Static", Procedure::Static { inertia_relief: false });
             step.boundary_conditions.insert("fix".into());
             step.loads.insert("push".into());
             model.add_step(step, None).unwrap();
@@ -1935,7 +1992,7 @@ mod tests {
                 },
             )
             .unwrap();
-        model.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+        model.add_step(Step::new("Static", Procedure::Static { inertia_relief: false }), None).unwrap();
         let resolved = model.resolve().unwrap();
         let mesh = Mesh::new(&model, &resolved, Limits::default().max_dofs).unwrap();
         let graph = NodeGraph::new(mesh.block_count(), mesh.blocks());

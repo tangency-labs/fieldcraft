@@ -331,7 +331,10 @@ fn solution(steps: &[&Step]) -> std::result::Result<u32, String> {
     if let Some(s) = steps.iter().find(|s| s.procedure.is_electromagnetic() || s.procedure.is_thermal()) {
         return Err(format!("step `{}`: {} steps (not written to Nastran decks yet)", s.name, s.procedure.name()));
     }
-    let statics = steps.iter().find(|s| matches!(s.procedure, Procedure::Static {}));
+    if let Some(s) = steps.iter().find(|s| matches!(s.procedure, Procedure::Static { inertia_relief: true })) {
+        return Err(format!("step `{}`: inertia relief (not written to Nastran decks yet)", s.name));
+    }
+    let statics = steps.iter().find(|s| matches!(s.procedure, Procedure::Static { .. }));
     let modes = steps.iter().find(|s| matches!(s.procedure, Procedure::Frequency { .. }));
     match (statics, modes) {
         (Some(_), None) => Ok(101),
@@ -877,7 +880,7 @@ impl<'m> Deck<'m> {
                     self.problems.insert(format!("load `{name}`: an electromagnetic source (Nastran decks carry no electromagnetic steps)"));
                 }
             }
-            if !matches!(sub.step.procedure, Procedure::Static {}) {
+            if !matches!(sub.step.procedure, Procedure::Static { .. }) {
                 continue;
             }
             let mut sids = Vec::new();

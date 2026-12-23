@@ -34,7 +34,7 @@ pub const RUN: CommandSpec = CommandSpec {
 pub const STATIC: CommandSpec = CommandSpec {
     id: "solve.static",
     label: "Solve Static Step",
-    params: r#"{"step": "Load", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — solves a linear static or coupled temperature–displacement step (the only one when `step` is left out) and keeps the result in the session; `max_dofs` may only be lowered; `max_factor_entries` defaults to 400000000 and may be deliberately raised up to 2000000000 (8 bytes per factor value; indices and workspace are additional); `threads` (1 to 256, by default the session's: `FIELDCRAFT_THREADS` or the cores) changes only the time, never the result"#,
+    params: r#"{"step": "Load", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — solves a linear static or coupled temperature–displacement step (the only one when `step` is left out) and keeps the result in the session; when the step has `inertia_relief: true`, replies with `inertia_relief` (`linear`, `angular`, `center_of_mass`); `max_dofs` may only be lowered; `max_factor_entries` defaults to 400000000 and may be deliberately raised up to 2000000000 (8 bytes per factor value; indices and workspace are additional); `threads` (1 to 256, by default the session's: `FIELDCRAFT_THREADS` or the cores) changes only the time, never the result"#,
     form: Some(super::forms::SOLVE_STATIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -301,7 +301,7 @@ fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
         .iter()
         .map(|st| {
             let (solve, id): (Solve, &str) = match st.procedure {
-                Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {} => (run_static, "solve.static"),
+                Procedure::Static { .. } | Procedure::CoupledTemperatureDisplacement {} => (run_static, "solve.static"),
                 Procedure::HeatTransfer { .. } => (run_heat, "solve.heat"),
                 Procedure::Frequency { .. } => (run_frequency, "solve.frequency"),
                 Procedure::Harmonic(_) => (run_harmonic, "solve.harmonic"),
@@ -374,7 +374,7 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_static(model, step.as_deref(), &limits))?;
 
-    let summary = json!({
+    let mut summary = json!({
         "step": r.step,
         "dofs": r.stats.dofs,
         "equations": r.stats.equations,
@@ -392,6 +392,15 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
         "max_temperature": r.temperature.as_ref().map(|t| largest(r.nodes.iter().copied().zip(t.iter().copied()))),
         "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: "),
     });
+    if let Some(ir) = &r.inertia_relief {
+        summary["inertia_relief"] = json!({
+            "linear": ir.linear,
+            "angular": ir.angular,
+            "center_of_mass": ir.center_of_mass,
+        });
+    }
+    // Check unit conversion overflow (e.g., extreme acceleration in mm/s²) before overwriting the stored result.
+    crate::units::convert_reply("solve.static", &mut summary.clone(), crate::units::si(), s.units())?;
     s.store_result(StepResult::Implicit(ImplicitResult::Static(r)));
     Ok(summary)
 }
@@ -6087,6 +6096,51 @@ pub(crate) mod tests {
                 }
                 Ok(reply) => panic!("{id} {p} was accepted: {reply}"),
             }
+        }
+    }
+
+    #[test]
+    fn inertia_relief_solves_free_body_in_display_units_and_refuses_hostile_params() {
+        let mut s = Session::default();
+        // Default display units are mm-t-s-N-MPa.
+        for (cmd, params) in [
+            (
+                "mesh.block",
+                json!({"body": "Bar", "kind": "hex8", "corners": [[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0], [1000.0, 100.0, 0.0], [0.0, 100.0, 0.0], [0.0, 0.0, 100.0], [1000.0, 0.0, 100.0], [1000.0, 100.0, 100.0], [0.0, 100.0, 100.0]], "divisions": [4, 1, 1], "faces": {"6": "left"}}),
+            ),
+            ("model.set.create", json!({"name": "all", "geometry": [{"body": "Bar"}]})),
+            ("model.set.create", json!({"name": "left", "geometry": [{"body": "Bar", "face": "left"}]})),
+            (
+                "model.material.create",
+                json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}, "density": 7.85e-9}),
+            ),
+            ("model.section.create", json!({"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}})),
+            (
+                "model.load.create",
+                json!({"name": "push", "type": "force", "target": {"set": "left"}, "vector": [1000.0, 0.0, 0.0], "distribution": "total"}),
+            ),
+            ("model.step.create", json!({"name": "Free", "procedure": {"type": "static", "inertia_relief": true}, "loads": ["push"]})),
+        ] {
+            s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        }
+        let reply = s.execute("solve.static", &json!({"step": "Free"})).unwrap();
+        let ir = &reply["inertia_relief"];
+        // m = 7850 kg/m³ * 1 m * 0.1 m * 0.1 m = 78.5 kg; a_x = 1000 N / 78.5 kg in mm/s².
+        let want_ax_mm_s2 = 1000.0 / 78.5 * 1000.0;
+        let got_ax = ir["linear"][0].as_f64().unwrap();
+        assert!((got_ax - want_ax_mm_s2).abs() < 1e-9 * want_ax_mm_s2, "{reply}");
+        assert!((ir["center_of_mass"][0].as_f64().unwrap() - 500.0).abs() < 1e-9, "{reply}");
+        assert_eq!(reply["units"]["acceleration"], "mm/s²");
+        assert_eq!(reply["units"]["angular_acceleration"], "rad/s²");
+
+        // Hostile parameters never panic and leave the model untouched.
+        let before = s.model.clone();
+        for bad in [
+            json!({"name": "Bad1", "procedure": {"type": "static", "inertia_relief": "yes"}}),
+            json!({"name": "Bad2", "procedure": {"type": "static", "inertia_relief": true, "extra": 1}}),
+        ] {
+            assert!(s.execute("model.step.create", &bad).is_err());
+            assert_eq!(s.model, before);
         }
     }
 }

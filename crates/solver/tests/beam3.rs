@@ -132,7 +132,7 @@ fn a_straight_cantilever_is_exact_at_its_nodes() {
             ([0.0; 3], z.map(|c| load * c), z, false, load * length / (e * p.iz)),
         ];
         for (case, (force, moment, along, translation, want)) in cases.into_iter().enumerate() {
-            let mut b = Build::new(e, nu, Procedure::Static {});
+            let mut b = Build::new(e, nu, Procedure::Static { inertia_relief: false });
             b.line(n, |s| dir.map(|c| c * length * s));
             b.section(profile, orientation);
             b.hold("clamp", vec![1], [HELD; 6]);
@@ -243,7 +243,7 @@ fn a_quarter_circle_cantilever_converges_without_locking() {
             std::array::from_fn(|c| {
                 let mut force = [0.0; 3];
                 force[c] = 1.0;
-                let mut b = Build::new(e, nu, Procedure::Static {});
+                let mut b = Build::new(e, nu, Procedure::Static { inertia_relief: false });
                 b.line(n, quarter(radius));
                 b.section(profile, [0.0, 0.0, 1.0]);
                 b.hold("clamp", vec![1], [HELD; 6]);
@@ -286,7 +286,7 @@ fn a_pinched_ring_converges_to_castigliano() {
     let ei = stiffnesses(profile, e, nu)[4];
     let want = load * radius.powi(3) / ei * (FRAC_PI_4 - 2.0 / PI) + load * radius * FRAC_PI_4 * (1.0 / ea + 1.0 / gas);
     let shortening = |n: usize| {
-        let mut b = Build::new(e, nu, Procedure::Static {});
+        let mut b = Build::new(e, nu, Procedure::Static { inertia_relief: false });
         b.line(n, quarter(radius));
         b.section(profile, [0.0, 0.0, 1.0]);
         let (side, top) = (1, 2 * n as u32 + 1);
@@ -315,7 +315,7 @@ fn a_planar_curved_beam_is_the_in_plane_block() {
         force[c] = 1.0;
         let tip = 9;
         let solve = |planar: bool| {
-            let mut b = Build::new(e, nu, Procedure::Static {});
+            let mut b = Build::new(e, nu, Procedure::Static { inertia_relief: false });
             b.line(4, quarter(radius));
             b.section(profile, [0.0, 0.0, 1.0]);
             b.hold("clamp", vec![1], [HELD; 6]);

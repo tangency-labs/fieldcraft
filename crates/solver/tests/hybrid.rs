@@ -27,7 +27,7 @@ fn block_in_uniaxial_strain() {
     let m = e * (1.0 - NU) / ((1.0 + NU) * (1.0 - 2.0 * NU));
     for (kind, name) in hybrids() {
         let mut g = grid([2, 2, 2], kind, |x| x);
-        g.define(iso(e, NU), None, hybrid(), Procedure::Static {});
+        g.define(iso(e, NU), None, hybrid(), Procedure::Static { inertia_relief: false });
         g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
         g.symmetry("x1", Symmetry::X, |x| near(x[0], 1.0));
         g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
@@ -54,7 +54,7 @@ fn cylinder(kind: ElementKind, formulation: Formulation, n: [usize; 3]) -> (f64,
         let (r, t) = (a + (b - a) * x[0], std::f64::consts::FRAC_PI_2 * x[1]);
         [r * t.cos(), r * t.sin(), 0.2 * x[2]]
     });
-    g.define(iso(e, NU), None, formulation, Procedure::Static {});
+    g.define(iso(e, NU), None, formulation, Procedure::Static { inertia_relief: false });
     g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
     g.symmetry("x0", Symmetry::X, |x| near(x[1], 1.0));
     g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
@@ -88,7 +88,7 @@ fn nearly_incompressible_thick_cylinder_does_not_lock() {
 /// Why a one-cell hybrid model of `kind` and `elastic` cannot be solved.
 fn refusal(kind: ElementKind, elastic: Elastic) -> String {
     let mut g = grid([1, 1, 1], kind, |x| x);
-    g.define(elastic, None, hybrid(), Procedure::Static {});
+    g.define(elastic, None, hybrid(), Procedure::Static { inertia_relief: false });
     g.fixed("base", |x| near(x[2], 0.0));
     g.face_set("top", |x| near(x[2], 1.0));
     g.load("press", Load::Pressure { set: "top".into(), magnitude: 1.0 });
@@ -114,7 +114,7 @@ fn heated_confined_block_carries_the_bulk_thermal_stress() {
     let bulk = e / (3.0 * (1.0 - 2.0 * NU));
     for (kind, name) in hybrids() {
         let mut g = grid([2, 2, 2], kind, |x| x);
-        g.define(iso(e, NU), None, hybrid(), Procedure::Static {});
+        g.define(iso(e, NU), None, hybrid(), Procedure::Static { inertia_relief: false });
         let thermal = Thermal { expansion: Some(Directional::Isotropic(alpha)), reference_temperature: 0.0, ..Thermal::default() };
         g.model.replace_material("Mat", Material { elastic: Some(iso(e, NU)), thermal: Some(thermal), ..Material::default() }).unwrap();
         for (set, plane, k, v) in [

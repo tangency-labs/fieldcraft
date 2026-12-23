@@ -1024,6 +1024,9 @@ const STATIC: &[(&str, Dim)] = &[
     ("/reference_points/*/displacement", Dim::Motion),
     ("/reference_points/*/reaction", Dim::Reaction),
     ("/max_temperature/value", Dim::Temperature),
+    ("/inertia_relief/linear", Dim::Acceleration),
+    ("/inertia_relief/angular", Dim::Of(Quantity::AngularAcceleration)),
+    ("/inertia_relief/center_of_mass", Dim::Length),
 ];
 
 /// The summary of a static step solved on a grid.

@@ -69,7 +69,7 @@ fn cantilever_mesh() -> Model {
 fn cantilever() -> Model {
     let mut m = cantilever_mesh();
     m.add_load("end", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 0.0, -100.0], distribution: Distribution::Total }).unwrap();
-    m.add_step(step("Bend", Procedure::Static {}, &["clamp"], &["end"]), None).unwrap();
+    m.add_step(step("Bend", Procedure::Static { inertia_relief: false }, &["clamp"], &["end"]), None).unwrap();
     m
 }
 
@@ -103,7 +103,7 @@ fn plate() -> Model {
     m.add_boundary_condition("sym", BoundaryCondition::Symmetry { target: Target::Set("mid".into()), plane: Symmetry::X }).unwrap();
     m.add_load("wind", Load::Pressure { set: "top".into(), magnitude: 0.01 }).unwrap();
     m.add_load("weight", Load::Gravity { acceleration: [0.0, 0.0, -9810.0], set: None }).unwrap();
-    m.add_step(step("Load", Procedure::Static {}, &["clamp", "sym"], &["wind", "weight"]), None).unwrap();
+    m.add_step(step("Load", Procedure::Static { inertia_relief: false }, &["clamp", "sym"], &["wind", "weight"]), None).unwrap();
     m
 }
 
@@ -117,10 +117,10 @@ fn frequency() -> Model {
     m.add_load("twist", Load::Moment { target: rp(), vector: [5000.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
     m.add_load("swell", Load::BodyForce { set: "all".into(), vector: [0.0, 1e-3, 0.0] }).unwrap();
     m.add_boundary_condition("lift", BoundaryCondition::Displacement { target: rp(), values: [None, None, Some(0.5), None, None, None] }).unwrap();
-    m.add_step(step("Twist", Procedure::Static {}, &["clamp"], &["twist"]), None).unwrap();
+    m.add_step(step("Twist", Procedure::Static { inertia_relief: false }, &["clamp"], &["twist"]), None).unwrap();
     m.add_step(step("Modes", Procedure::Frequency { modes: 6, min_hz: Some(1.0), max_hz: None }, &["clamp", "lift"], &[]), None).unwrap();
-    m.add_step(step("Lift", Procedure::Static {}, &["clamp", "lift"], &["twist", "swell"]), None).unwrap();
-    let mut release = step("Release", Procedure::Static {}, &["clamp"], &[]);
+    m.add_step(step("Lift", Procedure::Static { inertia_relief: false }, &["clamp", "lift"], &["twist", "swell"]), None).unwrap();
+    let mut release = step("Release", Procedure::Static { inertia_relief: false }, &["clamp"], &[]);
     release.output = [OutputVariable::Displacement].into_iter().collect();
     m.add_step(release, None).unwrap();
     m
@@ -145,7 +145,7 @@ fn general_frame(girder: BeamProfile) -> Model {
     m.add_set("end", Set { nodes: vec![3], ..Set::default() }).unwrap();
     m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("foot".into()) }).unwrap();
     m.add_load("push", Load::Force { target: Target::Set("end".into()), vector: [0.0, 500.0, -1000.0], distribution: Distribution::Total }).unwrap();
-    m.add_step(step("Load", Procedure::Static {}, &["clamp"], &["push"]), None).unwrap();
+    m.add_step(step("Load", Procedure::Static { inertia_relief: false }, &["clamp"], &["push"]), None).unwrap();
     m
 }
 
@@ -286,7 +286,7 @@ fn the_end_force_is_shared_by_area_and_keeps_its_total() {
 fn a_remote_load_is_written_as_nodal_forces() {
     let mut m = cantilever_mesh();
     m.add_load("far", Load::RemoteLoad { set: "tip".into(), point: [110.0, 5.0, 5.0], force: [0.0, 0.0, -100.0], moment: [0.0; 3] }).unwrap();
-    m.add_step(step("Bend", Procedure::Static {}, &["clamp"], &["far"]), None).unwrap();
+    m.add_step(step("Bend", Procedure::Static { inertia_relief: false }, &["clamp"], &["far"]), None).unwrap();
     let deck = abaqus::write(&m).unwrap();
     let cload: Vec<&str> = deck.lines().skip_while(|l| !l.starts_with("*CLOAD")).skip(1).take_while(|l| !l.starts_with('*')).collect();
     let mut seen = BTreeSet::new();
@@ -402,7 +402,7 @@ fn production_reader_preserves_supported_written_model_data() {
             assert!(imported.model.sections().values().any(|other| other == section));
         }
         // History is deliberately unread; add a new ordinary step for the writer's model check.
-        imported.model.add_step(Step::new("Imported", Procedure::Static {}), None).unwrap();
+        imported.model.add_step(Step::new("Imported", Procedure::Static { inertia_relief: false }), None).unwrap();
         let rewritten = fieldcraft_decks::abaqus::write(&imported.model, Preset::MmTonneS).unwrap();
         assert_eq!(model_data(&written), model_data(&rewritten));
     }
@@ -934,7 +934,7 @@ fn pipes() -> Model {
     m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
     m.add_load("steam", Load::PipePressure { set: "line".into(), internal: 10.0, external: 0.0 }).unwrap();
     m.add_load("sea", Load::PipePressure { set: "thick".into(), internal: 2.0, external: 3.0 }).unwrap();
-    m.add_step(step("Press", Procedure::Static {}, &["clamp"], &["steam", "sea"]), None).unwrap();
+    m.add_step(step("Press", Procedure::Static { inertia_relief: false }, &["clamp"], &["steam", "sea"]), None).unwrap();
     m
 }
 
@@ -1143,7 +1143,7 @@ fn nonlinear_steps_and_hyperelastic_materials_are_written() {
     assert!((values[0] - c10).abs() < 1e-9 * c10 && values[1..3] == [-50.0, 2.0] && (values[3] - d1).abs() < 1e-9 * d1, "{line}");
     m.replace_material("Steel", Material { hyperelastic: Some(Hyperelastic::NeoHookean {}), ..steel() }).unwrap();
 
-    m.add_step(step("Linear", Procedure::Static {}, &["clamp"], &["end"]), None).unwrap();
+    m.add_step(step("Linear", Procedure::Static { inertia_relief: false }, &["clamp"], &["end"]), None).unwrap();
     assert!(unsupported(&m).contains("step `Linear`: a linear static step beside nonlinear steps of hyperelastic material `Steel`"));
     m.remove_step("Bend").unwrap();
     assert!(abaqus::write(&m).unwrap().contains("*ELASTIC, TYPE=ISOTROPIC\n"), "with linear steps only, the elastic constants are the whole of it");
@@ -1200,7 +1200,7 @@ fn buckling_steps() {
     let mut shifted = m.clone();
     shifted.replace_step(step("Buckle", Procedure::Buckle { modes: 4, shift: Some(2.0) }, &["clamp"], &["end"])).unwrap();
     assert!(abaqus::write(&shifted).unwrap_err().to_string().contains("shift"));
-    m.add_step(step("Bend", Procedure::Static {}, &["clamp"], &["end"]), Some("Buckle")).unwrap();
+    m.add_step(step("Bend", Procedure::Static { inertia_relief: false }, &["clamp"], &["end"]), Some("Buckle")).unwrap();
     assert!(abaqus::write(&m).unwrap_err().to_string().contains("after a general step"));
     assert!(lsdyna::write(&m).is_err() && nastran::write(&m).is_err());
 }
@@ -1248,7 +1248,7 @@ fn a_riks_step_ends_the_deck_and_an_unrelated_step_exports_beside_a_chain() {
     assert!(abaqus::write(&m).unwrap().contains("*STATIC, RIKS"));
     // A step that does not depend on the chain exports alone; the dependent without its
     // predecessor does not.
-    m.add_step(step("Lin", Procedure::Static {}, &["clamp"], &["end"]), Some("Preload")).unwrap();
+    m.add_step(step("Lin", Procedure::Static { inertia_relief: false }, &["clamp"], &["end"]), Some("Preload")).unwrap();
     let only = |names: &[&str]| fieldcraft_decks::with_steps(&m, &names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
     let alone = only(&["Lin"]).unwrap();
     assert_eq!(alone.steps().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Lin"]);
@@ -1307,7 +1307,7 @@ fn three_node_beams_are_b32_or_refused_by_name() {
     m.add_section("arc", Section { set: "arc".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
         .unwrap();
     m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
-    m.add_step(step("Load", Procedure::Static {}, &["clamp"], &[]), None).unwrap();
+    m.add_step(step("Load", Procedure::Static { inertia_relief: false }, &["clamp"], &[]), None).unwrap();
     let deck = abaqus::write(&m).unwrap();
     assert!(deck.contains("*ELEMENT, TYPE=B32\n1, 1, 3, 2\n"), "{deck}");
     assert!(deck.contains("*BEAM SECTION, SECTION=RECT, ELSET=arc, MATERIAL=Steel\n10.0, 20.0\n0.0, 0.0, 1.0\n"), "{deck}");
@@ -1319,6 +1319,14 @@ fn three_node_beams_are_b32_or_refused_by_name() {
             other => panic!("{format}: expected unsupported, got {other:?}"),
         }
     }
+    let mut ir = m.clone();
+    ir.replace_step(step("Load", Procedure::Static { inertia_relief: true }, &[], &[])).unwrap();
+    ir.remove_boundary_condition("clamp").unwrap();
+    match abaqus::write(&ir) {
+        Err(Error::Unsupported { what, .. }) => assert!(what.contains("inertia relief"), "{what}"),
+        other => panic!("expected inertia-relief refusal, got {other:?}"),
+    }
+
     let mut section = m.section("arc").unwrap().clone();
     section.formulation.beam_theory = BeamTheory::EulerBernoulli;
     m.replace_section("arc", section).unwrap();

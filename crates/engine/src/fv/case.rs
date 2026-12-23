@@ -894,7 +894,7 @@ pub(crate) mod tests {
         assert!(matches!(case(&nothing.model, "Flow", &limits()), Err(EngineError::Params(_))), "a row selecting no face");
 
         let mut other = channel([8, 4, 1]);
-        other.model.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+        other.model.add_step(Step::new("Static", Procedure::Static { inertia_relief: false }), None).unwrap();
         assert!(matches!(case(&other.model, "Static", &limits()), Err(EngineError::Params(_))), "not a finite-volume step");
         assert!(matches!(case(&other.model, "Missing", &limits()), Err(EngineError::Params(_))), "no such step");
     }

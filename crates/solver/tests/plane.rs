@@ -187,7 +187,7 @@ fn patch_test_every_element_and_theory() {
                 // patch test holds only to the rule's accuracy.
                 straighten(&mut g.model);
             }
-            g.define(theory, young, nu, None, formulation, Procedure::Static {});
+            g.define(theory, young, nu, None, formulation, Procedure::Static { inertia_relief: false });
             let boundary = g.nodes_where(|p| near(p[0], 0.0) || near(p[0], 1.0) || near(p[1], 0.0) || near(p[1], 1.0));
             for (i, label) in boundary.into_iter().enumerate() {
                 let u = field(g.model.node(label).unwrap().xyz);
@@ -240,7 +240,7 @@ fn uniform_traction_is_exact() {
         for (kind, formulation, name) in variants() {
             // Axisymmetric: a tube r ∈ [1, 2], pulled along its axis (Y); plane: pulled along X.
             let mut g = grid([3, 2], kind, |p| [1.0 + p[0], 2.0 * p[1]]);
-            g.define(theory, young, nu, None, formulation, Procedure::Static {});
+            g.define(theory, young, nu, None, formulation, Procedure::Static { inertia_relief: false });
             if theory == AXI {
                 g.symmetry("bottom", Symmetry::Y, |p| near(p[1], 0.0));
                 g.edge_set("top", |p| near(p[1], 1.0));
@@ -281,7 +281,7 @@ fn uniform_traction_is_exact() {
 fn cantilever_tip(kind: ElementKind, formulation: Formulation, n: [usize; 2]) -> f64 {
     let (l, h, t, young, p) = (10.0, 1.0, 1.0, 1000.0, 1.0);
     let mut g = grid(n, kind, |q| [l * q[0], h * q[1]]);
-    g.define(SectionKind::PlaneStress { thickness: t }, young, 0.0, None, formulation, Procedure::Static {});
+    g.define(SectionKind::PlaneStress { thickness: t }, young, 0.0, None, formulation, Procedure::Static { inertia_relief: false });
     g.fixed("root", |q| near(q[0], 0.0));
     g.edge_set("end", |q| near(q[0], 1.0));
     g.load("shear", Load::Traction { set: "end".into(), vector: [0.0, -p / (h * t), 0.0] });
@@ -344,7 +344,7 @@ fn kirsch_plate_with_hole() {
         (ElementKind::Quad4, incompatible(), [24, 32], "quad4 incompatible"),
     ] {
         let mut g = grid(n, kind, map);
-        g.define(SectionKind::PlaneStress { thickness: 0.1 }, 1000.0, 0.3, None, formulation, Procedure::Static {});
+        g.define(SectionKind::PlaneStress { thickness: 0.1 }, 1000.0, 0.3, None, formulation, Procedure::Static { inertia_relief: false });
         g.symmetry("x0", Symmetry::X, |q| near(q[1], 1.0));
         g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
         g.edge_set("right", |q| near(q[0], 1.0) && q[1] <= 0.5 + 1e-9);
@@ -383,7 +383,7 @@ fn lame_thick_cylinder() {
             let (r, th) = (a + (b - a) * q[0], PI / 2.0 * q[1]);
             [r * th.cos(), r * th.sin()]
         });
-        g.define(STRAIN, young, nu, None, formulation, Procedure::Static {});
+        g.define(STRAIN, young, nu, None, formulation, Procedure::Static { inertia_relief: false });
         g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
         g.symmetry("x0", Symmetry::X, |q| near(q[1], 1.0));
         g.edge_set("bore", |q| near(q[0], 0.0));
@@ -412,7 +412,7 @@ fn lame_thick_cylinder() {
 
         // Axisymmetric slice r ∈ [a, b], 0 ≤ y ≤ 0.5, held axially on both faces.
         let mut g = grid([n[1], 2], kind, |q| [a + (b - a) * q[0], 0.5 * q[1]]);
-        g.define(AXI, young, nu, None, formulation, Procedure::Static {});
+        g.define(AXI, young, nu, None, formulation, Procedure::Static { inertia_relief: false });
         g.symmetry("ends", Symmetry::Y, |q| near(q[1], 0.0) || near(q[1], 1.0));
         g.edge_set("bore", |q| near(q[0], 0.0));
         g.load("p", Load::Pressure { set: "bore".into(), magnitude: p });
@@ -467,7 +467,7 @@ fn rotating_solid_disc_and_cylinder() {
             let (r, th) = (b * (0.02 + 0.98 * q[0]), PI / 2.0 * q[1]);
             [r * th.cos(), r * th.sin()]
         });
-        g.define(SectionKind::PlaneStress { thickness: 0.05 }, young, nu, Some(rho), formulation, Procedure::Static {});
+        g.define(SectionKind::PlaneStress { thickness: 0.05 }, young, nu, Some(rho), formulation, Procedure::Static { inertia_relief: false });
         g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
         g.symmetry("x0", Symmetry::X, |q| near(q[1], 1.0));
         g.load("spin", Load::Centrifugal { angular_velocity: w, point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None });
@@ -491,7 +491,7 @@ fn rotating_solid_disc_and_cylinder() {
         // Axisymmetric solid cylinder 0 ≤ r ≤ b, a slice held axially on both faces: nodes on the
         // axis are held radially by the solver.
         let mut g = grid([n, 2], kind, |q| [b * q[0], 0.2 * q[1]]);
-        g.define(AXI, young, nu, Some(rho), formulation, Procedure::Static {});
+        g.define(AXI, young, nu, Some(rho), formulation, Procedure::Static { inertia_relief: false });
         g.symmetry("ends", Symmetry::Y, |q| near(q[1], 0.0) || near(q[1], 1.0));
         g.load("spin", Load::Centrifugal { angular_velocity: w, point: [0.0; 3], axis: [0.0, 1.0, 0.0], set: None });
         let r = g.solve();
@@ -549,7 +549,7 @@ fn an_axisymmetric_body_has_only_axial_rigid_motion() {
 fn two_dimensional_results_are_deterministic_and_errors_name_the_problem() {
     let make = || {
         let mut g = grid([4, 2], ElementKind::Quad4, |p| [1.0 + p[0] + 0.1 * p[1] * p[0], p[1]]);
-        g.define(AXI, 1000.0, 0.3, Some(1.0), incompatible(), Procedure::Static {});
+        g.define(AXI, 1000.0, 0.3, Some(1.0), incompatible(), Procedure::Static { inertia_relief: false });
         g.symmetry("bottom", Symmetry::Y, |p| near(p[1], 0.0));
         g.edge_set("bore", |p| near(p[0], 0.0));
         g.load("p", Load::Pressure { set: "bore".into(), magnitude: 3.0 });
@@ -581,7 +581,7 @@ fn two_dimensional_results_are_deterministic_and_errors_name_the_problem() {
     assert!(e.contains("Z component"), "{e}");
     // No support: singular, naming a node and direction.
     let mut g = grid([2, 1], ElementKind::Quad4, |p| [p[0], p[1]]);
-    g.define(STRESS, 1000.0, 0.3, None, full(), Procedure::Static {});
+    g.define(STRESS, 1000.0, 0.3, None, full(), Procedure::Static { inertia_relief: false });
     g.edge_set("right", |p| near(p[0], 1.0));
     g.load("p", Load::Pressure { set: "right".into(), magnitude: 1.0 });
     let e = solve_static(&g.model, None, &Limits::default()).unwrap_err().to_string();
@@ -614,7 +614,7 @@ fn thermal_expansion_in_every_theory() {
         {
             let axisymmetric = matches!(section, SectionKind::Axisymmetric { .. });
             let mut g = grid([2, 2], kind, |p| [0.5 + 2.0 * p[0] + 0.2 * p[1], p[1]]);
-            g.define(section, e, nu, None, f, Procedure::Static {});
+            g.define(section, e, nu, None, f, Procedure::Static { inertia_relief: false });
             heat(&mut g, alpha, dt);
             g.symmetry("bottom", Symmetry::Y, |p| near(p[1], 0.0) && near(p[0], 0.0));
             if !axisymmetric {
@@ -650,7 +650,7 @@ fn a_plate_held_on_every_edge_carries_the_biaxial_thermal_stress() {
     let want = -e * alpha * dt / (1.0 - nu);
     for (kind, f, name) in variants() {
         let mut g = grid([2, 2], kind, |p| [p[0], p[1]]);
-        g.define(SectionKind::PlaneStress { thickness: 1.0 }, e, nu, None, f, Procedure::Static {});
+        g.define(SectionKind::PlaneStress { thickness: 1.0 }, e, nu, None, f, Procedure::Static { inertia_relief: false });
         heat(&mut g, alpha, dt);
         g.symmetry("x0", Symmetry::X, |p| near(p[0], 0.0));
         g.symmetry("x1", Symmetry::X, |p| near(p[0], 1.0));
@@ -675,7 +675,7 @@ fn shaft(kind: ElementKind, formulation: Formulation, n: [usize; 2], r0: f64) ->
     let polar = PI * (b.powi(4) - r0.powi(4)) / 2.0;
     let kappa = torque / (shear * polar);
     let mut g = grid(n, kind, |p| [r0 + (b - r0) * p[0], length * p[1]]);
-    g.define(TWIST, young, nu, None, formulation, Procedure::Static {});
+    g.define(TWIST, young, nu, None, formulation, Procedure::Static { inertia_relief: false });
     g.fixed("bottom", |p| near(p[1], 0.0));
     g.edge_set("top", |p| near(p[1], 1.0));
     g.load("torque", Load::Moment { target: Target::Set("top".into()), vector: [0.0, torque, 0.0], distribution: Distribution::Total });
@@ -730,7 +730,7 @@ fn tube(kind: ElementKind, n: usize) -> f64 {
     let shear = young / (2.0 * (1.0 + nu));
     let exact = |r: f64| tau * b * b / (2.0 * shear) * r * (1.0 / (a * a) - 1.0 / (r * r));
     let mut g = grid([n, 1], kind, |p| [a + (b - a) * p[0], 0.5 * p[1]]);
-    g.define(TWIST, young, nu, None, full(), Procedure::Static {});
+    g.define(TWIST, young, nu, None, full(), Procedure::Static { inertia_relief: false });
     g.fixed("bore", |p| near(p[0], 0.0));
     g.edge_set("outside", |p| near(p[0], 1.0));
     g.load("shear", Load::Traction { set: "outside".into(), vector: [0.0, 0.0, tau] });
@@ -769,7 +769,7 @@ fn cone(kind: ElementKind, formulation: Formulation, n: [usize; 2]) -> (f64, f64
         let z = z1 + (z2 - z1) * p[1];
         [p[0] * z * alpha.tan(), z]
     });
-    g.define(TWIST, young, nu, None, formulation, Procedure::Static {});
+    g.define(TWIST, young, nu, None, formulation, Procedure::Static { inertia_relief: false });
     for (i, label) in g.nodes_where(|p| near(p[1], 0.0) || near(p[1], 1.0)).into_iter().enumerate() {
         let u = exact(g.model.node(label).unwrap().xyz);
         let set = format!("end{i}");
@@ -909,7 +909,7 @@ fn a_free_prism_in_generalized_plane_strain_expands_without_stress() {
     let (e, nu, alpha, dt, t) = (2e5, 0.3, 1.2e-5, 80.0, 0.5);
     for (kind, f, name) in variants() {
         let mut g = grid([2, 2], kind, |p| [0.5 + 2.0 * p[0] + 0.2 * p[1], p[1]]);
-        g.define(STRAIN, e, nu, None, f, Procedure::Static {});
+        g.define(STRAIN, e, nu, None, f, Procedure::Static { inertia_relief: false });
         generalize(&mut g, t, [1.0, 0.4], f);
         heat(&mut g, alpha, dt);
         pin(&mut g);
@@ -943,7 +943,7 @@ fn an_axial_force_on_the_reference_point_is_tension_or_eccentric_tension() {
     let c = [b / 2.0, h / 2.0];
     let load = |kind, f, rp: [f64; 2]| {
         let mut g = grid([2, 2], kind, |p| [b * p[0], h * p[1]]);
-        g.define(STRAIN, e, nu, None, f, Procedure::Static {});
+        g.define(STRAIN, e, nu, None, f, Procedure::Static { inertia_relief: false });
         generalize(&mut g, t, rp, f);
         pin(&mut g);
         g.load("N", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [0.0, 0.0, n], distribution: Distribution::Total });
@@ -1005,7 +1005,7 @@ fn a_prism_in_pure_bending_follows_beam_theory() {
         // About X through the centroid, then about Y through a reference point off it.
         for (moment, rp) in [([m, 0.0, 0.0], c), ([0.0, m, 0.0], [0.0, 0.0])] {
             let mut g = grid(n, kind, |p| [b * p[0], h * p[1]]);
-            g.define(STRAIN, e, nu, None, f, Procedure::Static {});
+            g.define(STRAIN, e, nu, None, f, Procedure::Static { inertia_relief: false });
             generalize(&mut g, t, rp, f);
             pin(&mut g);
             g.load("M", Load::Moment { target: Target::ReferencePoint("RP".into()), vector: moment, distribution: Distribution::Total });
@@ -1053,7 +1053,7 @@ fn lame_thick_cylinder_with_free_and_closed_ends() {
                 let (r, th) = (a + (b - a) * q[0], PI / 2.0 * q[1]);
                 [r * th.cos(), r * th.sin()]
             });
-            g.define(STRAIN, young, nu, None, formulation, Procedure::Static {});
+            g.define(STRAIN, young, nu, None, formulation, Procedure::Static { inertia_relief: false });
             generalize(&mut g, t, [0.0, 0.0], formulation);
             g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
             g.symmetry("x0", Symmetry::X, |q| near(q[1], 1.0));
@@ -1121,7 +1121,7 @@ fn generalized_plane_strain_patch_test() {
     let mu = young / (2.0 * (1.0 + nu));
     for (kind, formulation, name) in variants() {
         let mut g = grid([2, 2], kind, map);
-        g.define(STRAIN, young, nu, None, formulation, Procedure::Static {});
+        g.define(STRAIN, young, nu, None, formulation, Procedure::Static { inertia_relief: false });
         generalize(&mut g, t, rp, formulation);
         let boundary = g.nodes_where(|p| near(p[0], 0.0) || near(p[0], 1.0) || near(p[1], 0.0) || near(p[1], 1.0));
         for (i, label) in boundary.into_iter().enumerate() {
@@ -1176,8 +1176,8 @@ fn a_held_reference_point_is_plane_strain() {
             g.fixed("root", |p| near(p[0], 0.0));
             g
         };
-        let mut plane = make(None, Procedure::Static {});
-        let mut held = make(Some(true), Procedure::Static {});
+        let mut plane = make(None, Procedure::Static { inertia_relief: false });
+        let mut held = make(Some(true), Procedure::Static { inertia_relief: false });
         for g in [&mut plane, &mut held] {
             g.edge_set("tip", |p| near(p[0], 1.0));
             g.load("pull", Load::Traction { set: "tip".into(), vector: [3.0, -1.0, 0.0] });
@@ -1224,7 +1224,7 @@ fn generalized_plane_strain_is_refused_where_it_has_no_formulation() {
         assert!(e.contains("not supported yet") && e.contains("generalized plane strain") && e.contains(what), "{e}");
     }
     let mut g = grid([1, 1], ElementKind::Quad4, |p| [p[0], p[1]]);
-    g.define(STRAIN, 1000.0, 0.25, None, full(), Procedure::Static {});
+    g.define(STRAIN, 1000.0, 0.25, None, full(), Procedure::Static { inertia_relief: false });
     generalize(&mut g, 1.0, [0.5, 0.5], full());
     pin(&mut g);
     g.load("side", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [1.0, 0.0, 0.0], distribution: Distribution::Total });
@@ -1475,7 +1475,7 @@ fn a_small_load_in_a_nonlinear_step_is_the_linear_result() {
     };
     // Default tolerances and increments: a force tolerance below the residual's resolution
     // (about 2e-9 of the force scale here) could not be met in double precision.
-    let linear = run(Procedure::Static {}).solve();
+    let linear = run(Procedure::Static { inertia_relief: false }).solve();
     let nonlinear = solve_nonlinear_grid(&run(Procedure::NonlinearStatic(NonlinearStatic::default())));
     let scale = linear.displacement.iter().flatten().chain(&reference(&linear)[2..5]).fold(0.0f64, |m, v| m.max(v.abs()));
     let nl_rp = nonlinear.reference_points.iter().find(|p| p.name == "RP").unwrap();

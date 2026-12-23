@@ -41,7 +41,7 @@ fn plate(in_modes: bool) -> Model {
     let plane = Symmetry::from_normal([1.0, -1.0, 0.0]).unwrap();
     m.add_boundary_condition("sym", BoundaryCondition::Symmetry { target: Target::Set("diagonal".into()), plane }).unwrap();
     m.add_load("q", Load::Pressure { set: "top".into(), magnitude: 0.01 }).unwrap();
-    let mut load = Step::new("Load", Procedure::Static {});
+    let mut load = Step::new("Load", Procedure::Static { inertia_relief: false });
     load.boundary_conditions = ["clamp", "sym"].map(String::from).into();
     load.loads = ["q".to_string()].into();
     m.add_step(load, None).unwrap();

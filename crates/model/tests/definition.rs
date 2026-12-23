@@ -78,7 +78,7 @@ fn defined() -> Model {
     m.add_load("push", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [0.0, 0.0, -100.0], distribution: Distribution::Total })
         .unwrap();
     m.add_load("press", Load::Pressure { set: "end".into(), magnitude: 1.0 }).unwrap();
-    let mut s = Step::new("Bend", Procedure::Static {});
+    let mut s = Step::new("Bend", Procedure::Static { inertia_relief: false });
     s.boundary_conditions.insert("clamp".into());
     s.loads.extend(["push".to_string(), "press".to_string()]);
     m.add_step(s, None).unwrap();
@@ -272,7 +272,7 @@ fn three_node_beams_are_checked() {
     }
     m.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
     m.add_set("arc", Set { elements: vec![1], ..Set::default() }).unwrap();
-    m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    m.add_step(Step::new("Load", Procedure::Static { inertia_relief: false }), None).unwrap();
     m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210e9, poisson: 0.3 }), ..Material::default() }).unwrap();
     let section = |orientation, theory| Section {
         set: "arc".into(),
@@ -475,7 +475,7 @@ fn a_total_force_on_a_face_is_the_same_on_every_mesh() {
     m.add_load("total", force(Distribution::Total)).unwrap();
     m.add_load("each", force(Distribution::PerNode)).unwrap();
     m.add_load("drag", Load::Traction { set: "end".into(), vector: [0.0, 2.0, 0.0] }).unwrap();
-    let mut s = Step::new("Pull", Procedure::Static {});
+    let mut s = Step::new("Pull", Procedure::Static { inertia_relief: false });
     s.loads.extend(["total".to_string(), "each".to_string(), "drag".to_string()]);
     m.add_step(s, None).unwrap();
 
@@ -567,7 +567,7 @@ fn plate(kind: SectionKind, x0: f64) -> Model {
     m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("left".into()) }).unwrap();
     m.add_load("pull", Load::Traction { set: "right".into(), vector: [10.0, 0.0, 0.0] }).unwrap();
     m.add_load("total", Load::Force { target: Target::Set("right".into()), vector: [0.0, 6.0, 0.0], distribution: Distribution::Total }).unwrap();
-    let mut s = Step::new("Pull", Procedure::Static {});
+    let mut s = Step::new("Pull", Procedure::Static { inertia_relief: false });
     s.boundary_conditions.insert("clamp".into());
     s.loads.extend(["pull".to_string(), "total".to_string()]);
     m.add_step(s, None).unwrap();
@@ -769,7 +769,7 @@ fn meridian(points: &[[f64; 2]], kind: SectionKind) -> Model {
         .unwrap();
     m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("ends".into()) }).unwrap();
     m.add_load("press", Load::Pressure { set: "skin".into(), magnitude: 5.0 }).unwrap();
-    let mut s = Step::new("Load", Procedure::Static {});
+    let mut s = Step::new("Load", Procedure::Static { inertia_relief: false });
     s.boundary_conditions.insert("hold".into());
     s.loads.insert("press".into());
     m.add_step(s, None).unwrap();
@@ -889,7 +889,7 @@ fn whole_body_sets_resolve_beam3_and_axisymmetric_shell_meridians() {
         },
     )
     .unwrap();
-    m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    m.add_step(Step::new("Load", Procedure::Static { inertia_relief: false }), None).unwrap();
     assert!(errors(&m).is_empty(), "{:#?}", errors(&m));
     let resolved = m.resolve_set("arch").unwrap();
     assert_eq!(resolved.elements, vec![1, 2]);

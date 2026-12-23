@@ -60,6 +60,7 @@ fn square(step: &str) -> GridResult {
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: Vec::new(),
+        inertia_relief: None,
     };
     GridResult {
         design: DesignStamp::default(),

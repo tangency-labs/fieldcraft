@@ -167,7 +167,7 @@ fn to_global(local: [f64; 6]) -> [f64; 6] {
 /// The patch with a prescribed exact field on its boundary nodes 1–4: returns the worst nodal
 /// error of the inner nodes (relative to the field's size) and the solution.
 fn patch(kind: ElementKind, field: impl Fn([f64; 2]) -> [f64; 6]) -> (f64, StaticResult, Build) {
-    let mut b = Build::new(Elastic::Isotropic { young: 1e6, poisson: 0.25 }, 1.0, Procedure::Static {});
+    let mut b = Build::new(Elastic::Isotropic { young: 1e6, poisson: 0.25 }, 1.0, Procedure::Static { inertia_relief: false });
     for (i, p) in PATCH.iter().enumerate() {
         b.node(i as u32 + 1, tilted(*p));
     }
@@ -290,7 +290,7 @@ fn plate(kind: ElementKind, n: usize, procedure: Procedure) -> Build {
     b.hold("y0", [FREE, FREE, Some(0.0), FREE, Some(0.0), FREE], |p| on(p[1], 0.0));
     b.hold("xs", [Some(0.0), FREE, FREE, FREE, Some(0.0), Some(0.0)], |p| on(p[0], a / 2.0));
     b.hold("ys", [FREE, Some(0.0), FREE, Some(0.0), FREE, Some(0.0)], |p| on(p[1], a / 2.0));
-    if matches!(b.model.steps()[0].procedure, Procedure::Static {}) {
+    if matches!(b.model.steps()[0].procedure, Procedure::Static { .. }) {
         let faces = elements.iter().map(|e| ElementFace { element: *e, face: 1 }).collect();
         b.model.add_set("top", Set { faces, ..Set::default() }).unwrap();
         b.load("q", Load::Pressure { set: "top".into(), magnitude: 1.0 });
@@ -307,7 +307,7 @@ fn simply_supported_plate_deflection_and_frequency() {
     for kind in [ElementKind::Quad4, ElementKind::Tri3] {
         let mut errors = Vec::new();
         for n in [4, 8, 16] {
-            let b = plate(kind, n, Procedure::Static {});
+            let b = plate(kind, n, Procedure::Static { inertia_relief: false });
             let r = b.solve();
             let centre = b.nodes_where(|p| (p[0] - 0.5).abs() < 1e-9 && (p[1] - 0.5).abs() < 1e-9)[0];
             let got = -r.displacement[at(&r, centre)][2];
@@ -357,7 +357,7 @@ fn cantilever_beam_deflection_is_exact() {
     let (e, g) = (210e3, 210e3 / 2.6);
     for n in [1, 4] {
         for (along_y, name) in [(true, "weak"), (false, "strong")] {
-            let (mut b, y, z) = cantilever(n, length, profile, Procedure::Static {});
+            let (mut b, y, z) = cantilever(n, length, profile, Procedure::Static { inertia_relief: false });
             let d = if along_y { y } else { z };
             b.force("tip", vec![n as u32 + 1], d.map(|c| 1000.0 * c));
             let r = b.solve();
@@ -389,7 +389,7 @@ fn a_general_profile_solves_like_the_shape_it_describes() {
     let p = shape.properties(0.3);
     let general = BeamProfile::General { area: p.area, iy: p.iy, iz: p.iz, torsion: p.torsion, shear_y: p.shear_y, shear_z: p.shear_z };
     let statics = |profile| {
-        let (mut b, y, z) = cantilever(4, 1000.0, profile, Procedure::Static {});
+        let (mut b, y, z) = cantilever(4, 1000.0, profile, Procedure::Static { inertia_relief: false });
         b.force("tip", vec![5], [0, 1, 2].map(|k| 1000.0 * (y[k] + 2.0 * z[k])));
         let r = b.solve();
         (r.displacement[at(&r, 5)], r.beams[0].forces.ends)
@@ -444,7 +444,7 @@ fn portal_frame_matches_the_slope_deflection_solution() {
     let column = BeamProfile::Rectangle { width: 100.0, height: 100.0 };
     let girder = BeamProfile::Rectangle { width: 100.0, height: 200.0 };
     let e = 210e3;
-    let mut b = Build::new(Elastic::Isotropic { young: e, poisson: 0.3 }, 7.85e-9, Procedure::Static {});
+    let mut b = Build::new(Elastic::Isotropic { young: e, poisson: 0.3 }, 7.85e-9, Procedure::Static { inertia_relief: false });
     let n = 8;
     // Nodes: left column 1..=n+1 (base to top), beam to the right column top, right column down.
     let mut path = Vec::new();
@@ -506,7 +506,7 @@ fn euler_bernoulli_cantilever_deflection_is_exact() {
     let (e, g) = (210e3, 210e3 / 2.6);
     for n in [1, 4] {
         for (along_y, name) in [(true, "weak"), (false, "strong")] {
-            let (mut b, y, z) = cantilever(n, length, profile, Procedure::Static {});
+            let (mut b, y, z) = cantilever(n, length, profile, Procedure::Static { inertia_relief: false });
             b.euler_bernoulli("beam");
             let d = if along_y { y } else { z };
             b.force("tip", vec![n as u32 + 1], d.map(|c| 1000.0 * c));
@@ -535,7 +535,7 @@ fn euler_bernoulli_cantilever_deflection_is_exact() {
 /// the sway, the joints' rotation about Y, the left joint's lift and the left base's moment about Y.
 fn sway_frame(n: usize, shear_rigid: bool) -> [f64; 4] {
     let (h, l, load) = (SWAY_FRAME.0, SWAY_FRAME.1, SWAY_FRAME.2);
-    let mut b = Build::new(Elastic::Isotropic { young: SWAY_FRAME_YOUNG, poisson: 0.3 }, 7.85e-9, Procedure::Static {});
+    let mut b = Build::new(Elastic::Isotropic { young: SWAY_FRAME_YOUNG, poisson: 0.3 }, 7.85e-9, Procedure::Static { inertia_relief: false });
     let mut path = Vec::new();
     for i in 0..=n {
         path.push([0.0, 0.0, h * i as f64 / n as f64]);
@@ -693,7 +693,7 @@ fn a_closed_pipe_under_pressure_follows_lame() {
     let dir = [2.0 / 3.0, 2.0 / 3.0, 1.0 / 3.0];
     let along = |v: [f64; 3]| v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2];
     for held in [false, true] {
-        let (mut b, _, _) = cantilever(4, length, profile, Procedure::Static {});
+        let (mut b, _, _) = cantilever(4, length, profile, Procedure::Static { inertia_relief: false });
         if held {
             b.hold_nodes("end", [Some(0.0); 6], vec![5]);
         }
@@ -721,17 +721,17 @@ fn a_closed_pipe_under_pressure_follows_lame() {
         }
     }
     // Two pressures on the same pipes add up; without one a pipe reports no wall stress.
-    let (mut b, _, _) = cantilever(2, length, profile, Procedure::Static {});
+    let (mut b, _, _) = cantilever(2, length, profile, Procedure::Static { inertia_relief: false });
     b.load("inside", Load::PipePressure { set: "beam".into(), internal, external: 0.0 });
     b.load("outside", Load::PipePressure { set: "beam".into(), internal: 0.0, external });
     let r = b.solve();
     assert!((r.beams[0].pipe.unwrap().hoop[0] - 60.0).abs() < 1e-9 * 100.0, "{:?}", r.beams[0].pipe);
     assert!((r.beams[1].forces.ends[1][0] - mean * area).abs() < 1e-9 * scale, "{:?}", r.beams[1].forces);
-    let (mut b, _, _) = cantilever(2, length, profile, Procedure::Static {});
+    let (mut b, _, _) = cantilever(2, length, profile, Procedure::Static { inertia_relief: false });
     b.force("tip", vec![3], [1.0, 0.0, 0.0]);
     assert!(b.solve().beams.iter().all(|beam| beam.pipe.is_none()));
     // A pressure on a beam that is no pipe is refused by the model's check.
-    let (mut b, _, _) = cantilever(2, length, BeamProfile::Circle { radius: 20.0 }, Procedure::Static {});
+    let (mut b, _, _) = cantilever(2, length, BeamProfile::Circle { radius: 20.0 }, Procedure::Static { inertia_relief: false });
     b.load("steam", Load::PipePressure { set: "beam".into(), internal, external });
     let err = solve_static(&b.model, None, &Limits::default()).unwrap_err();
     assert!(err.to_string().contains("pipe profile that has a bore"), "{err}");
@@ -756,7 +756,7 @@ fn a_pressurised_pipe_loop_between_two_anchors() {
     let p = profile.properties(nu);
     let mean = lame_mean(profile, internal, 0.0);
     let (end_force, strain) = (mean * p.area, (1.0 - 2.0 * nu) * mean / e);
-    let mut b = Build::new(Elastic::Isotropic { young: e, poisson: nu }, 7.85e-9, Procedure::Static {});
+    let mut b = Build::new(Elastic::Isotropic { young: e, poisson: nu }, 7.85e-9, Procedure::Static { inertia_relief: false });
     let path = [[0.0, 0.0, 0.0], [0.0, 0.0, h / 2.0], [0.0, 0.0, h], [w / 2.0, 0.0, h], [w, 0.0, h], [w, 0.0, h / 2.0], [w, 0.0, 0.0]];
     for (i, x) in path.iter().enumerate() {
         b.node(i as u32 + 1, *x);
@@ -820,7 +820,7 @@ fn planar_cantilever_beam_is_exact() {
     let (dir, across) = ([0.6, 0.8, 0.0], [-0.8, 0.6, 0.0]);
     for n in [1usize, 4] {
         for case in ["shear", "tension", "moment"] {
-            let mut b = Build::new(Elastic::Isotropic { young: e, poisson: 0.3 }, 7.85e-9, Procedure::Static {});
+            let mut b = Build::new(Elastic::Isotropic { young: e, poisson: 0.3 }, 7.85e-9, Procedure::Static { inertia_relief: false });
             for i in 0..=n {
                 let s = length * i as f64 / n as f64;
                 b.node(i as u32 + 1, dir.map(|c| c * s));
@@ -880,7 +880,7 @@ fn planar_portal_frame_matches_the_slope_deflection_solution() {
     let column = BeamProfile::Rectangle { width: 100.0, height: 100.0 };
     let girder = BeamProfile::Rectangle { width: 100.0, height: 200.0 };
     let e = 210e3;
-    let mut b = Build::new(Elastic::Isotropic { young: e, poisson: 0.3 }, 7.85e-9, Procedure::Static {});
+    let mut b = Build::new(Elastic::Isotropic { young: e, poisson: 0.3 }, 7.85e-9, Procedure::Static { inertia_relief: false });
     let n = 8;
     let mut path = Vec::new();
     for i in 0..=n {
@@ -939,7 +939,7 @@ fn planar_portal_frame_matches_the_slope_deflection_solution() {
 fn plane_beams_stiffen_a_plane_stress_plate() {
     let (l, w, t, young, force) = (4.0, 1.0, 0.2, 1000.0, 30.0);
     let profile = BeamProfile::Rectangle { width: 0.1, height: 0.25 };
-    let mut b = Build::new(Elastic::Isotropic { young, poisson: 0.0 }, 1.0, Procedure::Static {});
+    let mut b = Build::new(Elastic::Isotropic { young, poisson: 0.0 }, 1.0, Procedure::Static { inertia_relief: false });
     for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [l, 0.0, 0.0]), (3, [l, w, 0.0]), (4, [0.0, w, 0.0])] {
         b.node(label, xyz);
     }
@@ -1027,7 +1027,7 @@ fn pin_ended_double_cross_in_plane_frequencies() {
 fn planar_beam_models_that_cannot_be_solved_are_errors() {
     // A beam from a plate's corner; the plate's base held, and the corner's rotation.
     let build = |orientation: [f64; 3], z: f64, plate: SectionKind| {
-        let mut b = Build::new(Elastic::Isotropic { young: 1.0, poisson: 0.0 }, 1.0, Procedure::Static {});
+        let mut b = Build::new(Elastic::Isotropic { young: 1.0, poisson: 0.0 }, 1.0, Procedure::Static { inertia_relief: false });
         for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [0.5, 1.0, z]), (901, [0.0, -1.0, 0.0]), (902, [1.0, -1.0, 0.0])] {
             b.node(label, xyz);
         }
@@ -1140,7 +1140,7 @@ fn discrete_elements_that_leave_the_plane_of_a_2d_model_are_refused() {
 #[test]
 fn rods_continue_a_solid_column() {
     let e = 1000.0;
-    let mut b = Build::new(Elastic::Isotropic { young: e, poisson: 0.0 }, 1.0, Procedure::Static {});
+    let mut b = Build::new(Elastic::Isotropic { young: e, poisson: 0.0 }, 1.0, Procedure::Static { inertia_relief: false });
     let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     for z in 0..3 {
         for (i, c) in corners.iter().enumerate() {
@@ -1176,7 +1176,7 @@ fn rods_continue_a_solid_column() {
 #[test]
 fn shell_skin_on_a_solid_slab() {
     let (e, length, width, depth, skin) = (1000.0, 4.0, 2.0, 1.0, 0.1);
-    let mut b = Build::new(Elastic::Isotropic { young: e, poisson: 0.0 }, 1.0, Procedure::Static {});
+    let mut b = Build::new(Elastic::Isotropic { young: e, poisson: 0.0 }, 1.0, Procedure::Static { inertia_relief: false });
     let (nx, ny) = (4usize, 2usize);
     let label = |i: usize, j: usize, k: usize| (1 + i + (nx + 1) * (j + (ny + 1) * k)) as u32;
     for k in 0..2 {
@@ -1322,7 +1322,7 @@ fn beams_in_buckling_steps_are_refused_by_name() {
 #[test]
 fn structural_models_that_cannot_be_solved_are_errors() {
     // A beam whose orientation is along it.
-    let (mut b, _, _) = cantilever(2, 100.0, BeamProfile::Circle { radius: 1.0 }, Procedure::Static {});
+    let (mut b, _, _) = cantilever(2, 100.0, BeamProfile::Circle { radius: 1.0 }, Procedure::Static { inertia_relief: false });
     b.model
         .replace_section(
             "beam",
@@ -1341,7 +1341,7 @@ fn structural_models_that_cannot_be_solved_are_errors() {
 
     // A quad8 shell is not supported yet; a degenerate quad4 is an error naming the element.
     for (kind, nodes, want) in [(ElementKind::Quad8, 8, "not supported"), (ElementKind::Quad4, 4, "degenerate")] {
-        let mut b = Build::new(Elastic::Isotropic { young: 1.0, poisson: 0.0 }, 1.0, Procedure::Static {});
+        let mut b = Build::new(Elastic::Isotropic { young: 1.0, poisson: 0.0 }, 1.0, Procedure::Static { inertia_relief: false });
         for i in 0..nodes {
             b.node(i as u32 + 1, [f64::from(i as u8 % 2), 0.0, 0.0]);
         }
@@ -1352,7 +1352,7 @@ fn structural_models_that_cannot_be_solved_are_errors() {
     }
 
     // A moment on the nodes of a rod: they have no rotations.
-    let mut b = Build::new(Elastic::Isotropic { young: 1.0, poisson: 0.0 }, 1.0, Procedure::Static {});
+    let mut b = Build::new(Elastic::Isotropic { young: 1.0, poisson: 0.0 }, 1.0, Procedure::Static { inertia_relief: false });
     b.node(1, [0.0; 3]);
     b.node(2, [1.0, 0.0, 0.0]);
     let el = b.element(ElementKind::Rod2, vec![1, 2]);

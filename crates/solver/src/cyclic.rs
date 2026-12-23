@@ -146,6 +146,9 @@ impl<'m> Sector<'m> {
         // The model check refuses a second one.
         let Some((name, c)) = model.cyclic_symmetries().iter().next() else { return Ok(None) };
         let own = |e: &dyn std::fmt::Display| Error::Invalid(format!("cyclic symmetry `{name}`: {e}"));
+        if matches!(step.procedure, fieldcraft_model::Procedure::Static { inertia_relief: true }) {
+            return Err(Error::NotSupported(format!("cyclic symmetry `{name}` with inertia relief in step `{}`", step.name)));
+        }
         if !Model::solves_a_sector(step) {
             return Err(Error::NotSupported(format!("cyclic symmetry `{name}` in step `{}`: {SECTOR_STEPS}", step.name)));
         }

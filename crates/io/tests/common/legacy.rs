@@ -48,7 +48,8 @@ fn payload(solved: SolvedRef<'_>, out: &mut Vec<u8>) -> std::result::Result<(), 
     }
 }
 
-/// Kind 0 as the encoding holds it: a static result's fields before the equivalent plastic strain at the nodes.
+/// Kind 0 as the encoding holds it: a static result's fields before the equivalent plastic strain at the nodes
+/// and `inertia_relief`.
 #[derive(serde::Serialize)]
 struct StaticRef<'a> {
     step: &'a str,

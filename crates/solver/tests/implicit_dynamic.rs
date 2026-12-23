@@ -300,7 +300,7 @@ fn a_cantilever_smoke_test_checks_swing_and_support_equilibrium() {
 fn a_cantilever_swings_about_its_static_deflection_at_its_first_frequency() {
     let (l, young) = (10.0, 1000.0);
     let mut g = grid([10, 1, 1], ElementKind::Hex20, |q| [l * q[0], q[1], q[2]]);
-    g.define(iso(young, 0.0), Some(1.0), full(), Procedure::Static {});
+    g.define(iso(young, 0.0), Some(1.0), full(), Procedure::Static { inertia_relief: false });
     g.fixed("root", |q| near(q[0], 0.0));
     g.face_set("end", |q| near(q[0], 1.0));
     g.node_set("tip", |q| near(q[0], 1.0));
@@ -648,7 +648,7 @@ fn refusals_and_limits() {
     let e = err(&base(), &defaults.0, &Limits { max_dofs: 1, ..Limits::default() });
     assert!(e.contains("limit"), "{e}");
     let mut m = base();
-    m.add_step(Step::new("Bend", Procedure::Static {}), None).unwrap();
+    m.add_step(Step::new("Bend", Procedure::Static { inertia_relief: false }), None).unwrap();
     m.set_boundary_condition_active("Bend", "yz", true).unwrap();
     m.set_load_active("Bend", "F", true).unwrap();
     let e = solve_implicit_dynamic(&m, Some("Bend"), &defaults.0, &defaults.1).unwrap_err();
@@ -762,7 +762,7 @@ fn nafems_test_5t_simply_supported_deep_beam_step_response() {
     };
 
     // 1. Static check against NAFEMS R0016 static value (−0.538 mm) and closed-form Timoshenko beam.
-    let stat = solve_static(&build(Procedure::Static {}), Some("Step"), &Limits::default()).unwrap();
+    let stat = solve_static(&build(Procedure::Static { inertia_relief: false }), Some("Step"), &Limits::default()).unwrap();
     let mid_idx = stat.nodes.iter().position(|&l| l == mid_label).unwrap();
     let uz_stat = stat.displacement[mid_idx][2];
     let inertia = width * height * height * height / 12.0;

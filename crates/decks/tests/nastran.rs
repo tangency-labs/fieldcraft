@@ -169,7 +169,7 @@ fn bar(n: u32) -> Model {
 }
 
 fn static_step(name: &str, bcs: &[&str], loads: &[&str]) -> Step {
-    let mut s = Step::new(name, Procedure::Static {});
+    let mut s = Step::new(name, Procedure::Static { inertia_relief: false });
     s.boundary_conditions = bcs.iter().map(|s| s.to_string()).collect();
     s.loads = loads.iter().map(|s| s.to_string()).collect();
     s
@@ -973,4 +973,10 @@ fn nonlinear_static_steps_are_refused_by_name() {
     s.set_procedure(Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic::default()));
     m.replace_step(s).unwrap();
     assert!(unsupported(&m).contains(&format!("step `{name}`: nonlinear static steps (Nastran's SOL 400")), "{}", unsupported(&m));
+
+    let mut ir = cantilever();
+    let mut ir_step = ir.steps()[0].clone();
+    ir_step.set_procedure(Procedure::Static { inertia_relief: true });
+    ir.replace_step(ir_step).unwrap();
+    assert!(unsupported(&ir).contains(&format!("step `{}`: inertia relief", ir.steps()[0].name)), "{}", unsupported(&ir));
 }

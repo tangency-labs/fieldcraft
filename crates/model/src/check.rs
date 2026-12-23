@@ -270,7 +270,7 @@ impl Model {
             defined
                 && s.boundary_conditions.is_empty()
                 && s.loads.is_empty()
-                && matches!(s.procedure, Procedure::Static {} | Procedure::NonlinearStatic(_) | Procedure::Buckle { .. })
+                && matches!(s.procedure, Procedure::Static { .. } | Procedure::NonlinearStatic(_) | Procedure::Buckle { .. })
         })
     }
 
@@ -540,7 +540,8 @@ impl Model {
                     Procedure::ExplicitDynamic(_) => "is dynamic",
                     Procedure::HeatTransfer { transient: Some(_) } => "is transient heat transfer",
                     Procedure::ImplicitDynamic(_) => "is implicit dynamic",
-                    Procedure::Static {}
+                    Procedure::Static { inertia_relief: true } => "uses inertia relief",
+                    Procedure::Static { inertia_relief: false }
                     | Procedure::Buckle { .. }
                     | Procedure::NonlinearStatic(_)
                     | Procedure::Fluid { .. }
@@ -912,7 +913,7 @@ impl Model {
                 }
             }
             match &s.procedure {
-                Procedure::Static {} => {
+                Procedure::Static { .. } => {
                     if s.loads.is_empty() && !prescribes_motion {
                         d.warning(&subject, "nothing loads the model in this step");
                     }
@@ -1081,6 +1082,7 @@ impl Model {
             if s.procedure.is_structural()
                 && s.boundary_conditions.iter().filter_map(|b| self.boundary_conditions.get(b)).all(BoundaryCondition::is_thermal)
                 && !s.procedure.is_dynamic()
+                && !matches!(s.procedure, Procedure::Static { inertia_relief: true })
                 && !*all_grounded.get_or_init(|| self.all_components_grounded(&resolved))
             {
                 d.warning(&subject, "no boundary condition is active, so the model is free to move as a rigid body");
@@ -1090,7 +1092,7 @@ impl Model {
         // its loads and prescribed values without a time refuses them rather than guess one.
         for s in &self.steps {
             let timeless = match &s.procedure {
-                Procedure::Static {}
+                Procedure::Static { .. }
                 | Procedure::NonlinearStatic(_)
                 | Procedure::Harmonic(_)
                 | Procedure::ImplicitDynamic(_)
@@ -1888,5 +1890,48 @@ mod side_tests {
         assert!(side_warnings(m.clone(), vec![face(1, 4), face(3, 4)]).is_empty());
         let w = side_warnings(m, vec![face(1, 4), face(4, 6)]);
         assert!(w.len() == 1 && w[0].contains("elements 4 of"), "{w:?}");
+    }
+
+    #[test]
+    fn inertia_relief_requires_density_and_omits_free_body_warning() {
+        use crate::{Formulation, Material, Section, Step};
+
+        let mut m = Model::default();
+        for (i, p) in
+            [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]].into_iter().enumerate()
+        {
+            m.set_node(i as u32 + 1, p).unwrap();
+        }
+        m.set_element(1, ElementKind::Hex8, (1..=8).collect()).unwrap();
+        m.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+        m.add_set("face", Set { nodes: vec![1, 4, 5, 8], ..Set::default() }).unwrap();
+        m.add_material("Mat", Material { elastic: Some(Elastic::Isotropic { young: 1e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+        m.add_section(
+            "s",
+            Section {
+                set: "all".into(),
+                material: "Mat".into(),
+                kind: SectionKind::Solid {},
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        m.add_load("f", Load::Force { target: Target::Set("face".into()), vector: [1.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+        let mut step = Step::new("Free", Procedure::Static { inertia_relief: true });
+        step.loads.insert("f".into());
+        m.add_step(step, None).unwrap();
+
+        let diags = m.check();
+        assert!(diags.iter().any(|d| d.severity == Severity::Error && d.message.contains("uses inertia relief")), "{diags:?}");
+        assert!(!diags.iter().any(|d| d.message.contains("free to move as a rigid body")), "{diags:?}");
+
+        m.replace_material(
+            "Mat",
+            Material { elastic: Some(Elastic::Isotropic { young: 1e9, poisson: 0.3 }), density: Some(1000.0), ..Material::default() },
+        )
+        .unwrap();
+        let diags = m.check();
+        assert!(diags.is_empty(), "{diags:?}");
     }
 }

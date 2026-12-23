@@ -185,7 +185,7 @@ fn all_writer_beam_profiles_and_engineering_elasticity_retain_their_dimensions()
                 },
             )
             .unwrap();
-        got.model.add_step(fieldcraft_model::Step::new("Load", fieldcraft_model::Procedure::Static {}), None).unwrap();
+        got.model.add_step(fieldcraft_model::Step::new("Load", fieldcraft_model::Procedure::Static { inertia_relief: false }), None).unwrap();
         let written = super::super::write(&got.model, Preset::MmTonneS).unwrap();
         let again = read_in(&written, Preset::MmTonneS).unwrap();
         assert_eq!(got.model.sections(), again.model.sections());
@@ -203,10 +203,10 @@ fn original_tetra_preserves_labels_surfaces_and_explicit_units() {
     assert_eq!(read.model.set("Bottom").unwrap().faces, vec![ElementFace { element: 10, face: 1 }]);
     assert_eq!(read.model.material("Steel").unwrap().density, Some(Quantity::Density.parse("7.85e-9 t/mm^3", &si).unwrap()));
     assert_eq!(read.unknown_count, 0);
-    read.model.add_step(fieldcraft_model::Step::new("Load", fieldcraft_model::Procedure::Static {}), None).unwrap();
+    read.model.add_step(fieldcraft_model::Step::new("Load", fieldcraft_model::Procedure::Static { inertia_relief: false }), None).unwrap();
     let written = super::super::write(&read.model, Preset::MmTonneS).unwrap();
     let mut again = read_in(&written, Preset::MmTonneS).unwrap();
-    again.model.add_step(fieldcraft_model::Step::new("Load", fieldcraft_model::Procedure::Static {}), None).unwrap();
+    again.model.add_step(fieldcraft_model::Step::new("Load", fieldcraft_model::Procedure::Static { inertia_relief: false }), None).unwrap();
     assert_eq!(read.model.nodes(), again.model.nodes());
     assert_eq!(read.model.elements(), again.model.elements());
     assert_eq!(written, super::super::write(&again.model, Preset::MmTonneS).unwrap());
@@ -557,7 +557,7 @@ fn the_writers_generalized_plane_strain_and_shell_decks_read_back() {
         )
         .unwrap();
 
-    plate.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    plate.add_step(Step::new("Load", Procedure::Static { inertia_relief: false }), None).unwrap();
     let back = read(&super::super::write(&plate, Preset::MKgS).unwrap()).unwrap().model;
     assert_eq!(back.nodes().len(), plate.nodes().len());
     assert!(back.node(900).is_none());
@@ -571,7 +571,7 @@ fn the_writers_generalized_plane_strain_and_shell_decks_read_back() {
     let point = b.reference_point.as_deref().and_then(|name| back.reference_point(name));
     assert_eq!(point.map(|p| (p.label, p.xyz)), Some((900, [1.0, 0.5, 0.0])));
 
-    shells.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    shells.add_step(Step::new("Load", Procedure::Static { inertia_relief: false }), None).unwrap();
     let back = read(&super::super::write(&shells, Preset::MKgS).unwrap()).unwrap().model;
     assert_eq!(back.element(2).map(|e| e.kind), Some(K::Beam2));
     let (a, b) = (shells.sections().values().next().unwrap(), back.sections().values().next().unwrap());

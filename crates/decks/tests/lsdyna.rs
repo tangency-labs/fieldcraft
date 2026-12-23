@@ -73,7 +73,7 @@ fn cantilever() -> Model {
     )
     .unwrap();
     m.add_load("tip_load", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 0.0, -100.0], distribution: Distribution::Total }).unwrap();
-    m.add_step(step("Bend", Procedure::Static {}, &["clamp"], &["tip_load"]), None).unwrap();
+    m.add_step(step("Bend", Procedure::Static { inertia_relief: false }, &["clamp"], &["tip_load"]), None).unwrap();
     m
 }
 
@@ -93,7 +93,7 @@ fn cantilever_modes() -> Model {
         .unwrap();
     m.add_load("push", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [0.0, -10.0, 0.0], distribution: Distribution::Total })
         .unwrap();
-    m.add_step(step("Bend", Procedure::Static {}, &["clamp"], &["push", "twist"]), None).unwrap();
+    m.add_step(step("Bend", Procedure::Static { inertia_relief: false }, &["clamp"], &["push", "twist"]), None).unwrap();
     m.add_step(step("Modes", Procedure::Frequency { modes: 6, min_hz: Some(1.0), max_hz: Some(5000.0) }, &["clamp"], &[]), None).unwrap();
     m
 }
@@ -130,7 +130,7 @@ fn plate() -> Model {
     m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("edge".into()) }).unwrap();
     m.add_load("press", Load::Pressure { set: "top".into(), magnitude: 0.01 }).unwrap();
     m.add_load("weight", Load::Gravity { acceleration: [0.0, 0.0, -9810.0], set: None }).unwrap();
-    m.add_step(step("Sag", Procedure::Static {}, &["hold"], &["press", "weight"]), None).unwrap();
+    m.add_step(step("Sag", Procedure::Static { inertia_relief: false }, &["hold"], &["press", "weight"]), None).unwrap();
     m
 }
 
@@ -195,7 +195,7 @@ fn solids() -> Model {
     m.add_load("drag", Load::Traction { set: "lid".into(), vector: [1000.0, 0.0, 0.0] }).unwrap();
     m.add_load("pull", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [0.0, 0.0, 50.0], distribution: Distribution::Total })
         .unwrap();
-    m.add_step(step("Load", Procedure::Static {}, &["hold", "lift"], &["drag", "pull"]), None).unwrap();
+    m.add_step(step("Load", Procedure::Static { inertia_relief: false }, &["hold", "lift"], &["drag", "pull"]), None).unwrap();
     m
 }
 
@@ -236,7 +236,7 @@ fn frame() -> Model {
     m.add_load("push", Load::Force { target: Target::Set("corner".into()), vector: [500.0, 0.0, -1000.0], distribution: Distribution::Total })
         .unwrap();
     m.add_load("turn", Load::Moment { target: Target::Set("corner".into()), vector: [0.0, 2e5, 0.0], distribution: Distribution::Total }).unwrap();
-    m.add_step(step("Load", Procedure::Static {}, &["clamp"], &["push", "turn"]), None).unwrap();
+    m.add_step(step("Load", Procedure::Static { inertia_relief: false }, &["clamp"], &["push", "turn"]), None).unwrap();
     m
 }
 
@@ -747,7 +747,7 @@ fn unsupported(m: &Model, needle: &str) {
 fn what_lsdyna_cannot_take_is_named() {
     let mut m = cantilever();
     m.add_load("heat", Load::BodyForce { set: "all".into(), vector: [0.0, 0.0, 1.0] }).unwrap();
-    m.replace_step(step("Bend", Procedure::Static {}, &["clamp"], &["tip_load", "heat"])).unwrap();
+    m.replace_step(step("Bend", Procedure::Static { inertia_relief: false }, &["clamp"], &["tip_load", "heat"])).unwrap();
     unsupported(&m, "load `heat`");
 
     let mut m = cantilever();
@@ -778,7 +778,7 @@ fn what_lsdyna_cannot_take_is_named() {
 
     let mut m = cantilever_modes();
     m.add_boundary_condition("hold_rp", BoundaryCondition::Fixed { target: Target::ReferencePoint("RP".into()) }).unwrap();
-    m.replace_step(step("Bend", Procedure::Static {}, &["clamp", "hold_rp"], &["push"])).unwrap();
+    m.replace_step(step("Bend", Procedure::Static { inertia_relief: false }, &["clamp", "hold_rp"], &["push"])).unwrap();
     unsupported(&m, "boundary condition `hold_rp`");
 
     let mut m = plate();
@@ -1016,7 +1016,7 @@ fn nonlinear_static_steps() {
     m.replace_material("Steel", Material { hyperelastic: Some(Hyperelastic::NeoHookean {}), ..steel() }).unwrap();
     unsupported(&m, "hyperelastic material `Steel` in a nonlinear step");
     // In a linear step the elastic constants are the whole of a hyperelastic material.
-    m.replace_step(step("Bend", Procedure::Static {}, &["clamp"], &["tip_load"])).unwrap();
+    m.replace_step(step("Bend", Procedure::Static { inertia_relief: false }, &["clamp"], &["tip_load"])).unwrap();
     assert!(lsdyna::write(&m).unwrap().text.contains("*MAT_ELASTIC_TITLE"));
 }
 
@@ -1048,9 +1048,13 @@ fn amplitudes_are_refused_by_name() {
     let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1e-3, value: 1.0 }].into() };
     m.add_amplitude("ramp", ramp).unwrap();
     assert_eq!(lsdyna::write(&m).unwrap(), lsdyna::write(&cantilever()).unwrap(), "an amplitude nothing follows changes nothing");
-    m.replace_step(step("Bend", Procedure::Static {}, &["clamp"], &[])).unwrap();
+    m.replace_step(step("Bend", Procedure::Static { inertia_relief: false }, &["clamp"], &[])).unwrap();
     m.add_step(step("Impact", Procedure::ExplicitDynamic(ExplicitDynamic::new(1e-3)), &["clamp"], &["tip_load"]), None).unwrap();
     m.set_load_amplitude("tip_load", Some("ramp")).unwrap();
     unsupported(&m, "load `tip_load`: follows amplitude `ramp` (amplitudes are not written to decks yet)");
     unsupported(&m, "step `Impact`: explicit dynamic");
+
+    let mut ir = cantilever();
+    ir.replace_step(step("Bend", Procedure::Static { inertia_relief: true }, &["clamp"], &["tip_load"])).unwrap();
+    unsupported(&ir, "step `Bend`: inertia relief");
 }

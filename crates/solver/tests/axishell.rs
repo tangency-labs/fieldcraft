@@ -60,7 +60,7 @@ fn hold(m: &mut Model, name: &str, set: &str, dofs: &[usize]) {
 }
 
 fn static_step() -> Procedure {
-    Procedure::Static {}
+    Procedure::Static { inertia_relief: false }
 }
 
 fn solve(m: &Model) -> StaticResult {

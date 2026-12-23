@@ -190,7 +190,7 @@ fn transient_conduction_into_a_semi_infinite_solid() {
 /// A 4 × 1 × 1 bar of `kind` heated by `dt` through a temperature load, held as `hold` says.
 fn heated_bar(kind: ElementKind, f: Formulation, alpha: Directional, dt: f64, poisson: f64) -> Grid {
     let mut g = grid([4, 1, 1], kind, |p| [4.0 * p[0], p[1], p[2]]);
-    g.define(iso(2e5, poisson), None, f, Procedure::Static {});
+    g.define(iso(2e5, poisson), None, f, Procedure::Static { inertia_relief: false });
     thermal(&mut g, iso(2e5, poisson), None, Thermal { expansion: Some(alpha), reference_temperature: 20.0, ..Thermal::default() });
     g.node_set("everything", |_| true);
     g.load("heat", Load::Temperature { target: Target::Set("everything".into()), value: 20.0 + dt });
@@ -277,7 +277,7 @@ fn bimetal_strip_bends_as_timoshenko_says() {
             Section { set: "top".into(), material: "High".into(), kind: SectionKind::Solid {}, formulation: full(), reference_point: None },
         )
         .unwrap();
-    g.model.add_step(Step::new("Step", Procedure::Static {}), None).unwrap();
+    g.model.add_step(Step::new("Step", Procedure::Static { inertia_relief: false }), None).unwrap();
     g.fixed("root", |p| near(p[0], 0.0));
     g.node_set("everything", |_| true);
     g.load("heat", Load::Temperature { target: Target::Set("everything".into()), value: dt });
@@ -329,7 +329,7 @@ fn coupled_step_matches_heat_then_static() {
     assert_eq!(hr.temperature(), temps.as_slice());
     // A static step with the same field as temperature loads (one per plane x = const) gives the
     // same displacements and stresses.
-    let mut s = build(Procedure::Static {});
+    let mut s = build(Procedure::Static { inertia_relief: false });
     s.symmetry("x0", Symmetry::X, |p| near(p[0], 0.0));
     s.symmetry("y0", Symmetry::Y, |p| near(p[1], 0.0));
     s.symmetry("z0", Symmetry::Z, |p| near(p[2], 0.0));
@@ -419,7 +419,7 @@ fn heated_rod(kind: ElementKind, len: f64, alpha: [f64; 3], dt: f64, held: bool)
         Section { set: "rod".into(), material: "Mat".into(), kind: SectionKind::Rod { area: 4.0 }, formulation: full(), reference_point: None },
     )
     .unwrap();
-    let mut step = Step::new("Step", Procedure::Static {});
+    let mut step = Step::new("Step", Procedure::Static { inertia_relief: false });
     let lateral = [None, Some(0.0), Some(0.0)];
     for (name, v) in [("a", [Some(0.0); 3]), ("b", if held { [Some(0.0); 3] } else { lateral }), ("c", lateral)] {
         let values = [v[0], v[1], v[2], None, None, None];

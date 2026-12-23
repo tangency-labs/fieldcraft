@@ -34,7 +34,7 @@ impl Build {
     }
 
     fn statics() -> Build {
-        Build::new(Procedure::Static {})
+        Build::new(Procedure::Static { inertia_relief: false })
     }
 
     fn modes(n: u32) -> Build {
