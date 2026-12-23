@@ -3139,6 +3139,33 @@ pub const NODE_MERGE: &[Field] = &[
 
 pub const CHECK_DUPLICATES: &[Field] = &[MERGE_TOLERANCE];
 
+/// The shell elements whose normals change.
+const SHELL_SET: Field = reference("set", "Set", C::Set).help("The shell elements of this set.");
+const SHELL_ELEMENTS: Field = labels("elements", "Elements", LabelOf::Element).help("Instead of a set: these shell elements.").hint("none");
+
+/// The way `mesh.shell.orient` turns the normals.
+const ORIENT_BY: &str = "Orient";
+
+const SHELL_NORMAL: &[Variant] = &[
+    variant("outside", "Out of the enclosed volume", &[]),
+    variant("inside", "Into the enclosed volume", &[]),
+    variant("towards", "Towards a point", &[SIDE_POINT]),
+    variant("away_from", "Away from a point", &[SIDE_POINT]),
+    variant("towards_axis", "Towards an axis", SIDE_AXIS),
+    variant("away_from_axis", "Away from an axis", SIDE_AXIS),
+];
+
+pub const SHELL_ORIENT: &[Field] = &[
+    SHELL_SET.hint("every shell element"),
+    SHELL_ELEMENTS,
+    variants("normal", "Normals point", SHELL_NORMAL)
+        .help("The way the normals point, decided per connected region: out of or into the volume the shells enclose, or towards or away from a point or an axis.")
+        .one_of(ORIENT_BY),
+    int("like", "Like element", 1, 99_999_999).help("Instead: the normals agree with this element's, which keeps its own.").one_of(ORIENT_BY),
+];
+
+pub const SHELL_FLIP: &[Field] = &[SHELL_SET.hint("give a set or elements"), SHELL_ELEMENTS];
+
 pub const NODE_RELAX: &[Field] = &[
     xyz("center", "Centre", D::Length).help("The centre of the sphere of influence; click the mesh to place it.").hint("click the mesh"),
     positive("radius", "Radius", D::Length).help("Nodes closer to the centre than this move; Alt + scroll over the view changes it."),
