@@ -143,13 +143,13 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Steps | Step — A linear or nonlinear static, frequency, heat or explicit step with its output | ready | `model.step.create`, `model.step.edit`, `model.step.delete` |
 | Steps | Activate — Choose which loads and boundary conditions act in a step | ready | `model.step.activate` |
 | Steps | Step Table — The step by load and boundary condition table | ready | `model.activity` |
-| Procedures | Nonlinear — A nonlinear static step: large deformation, increments and load paths | ready | `model.step.create {"procedure":{"type":"nonlinear_static"}}` |
-| Procedures | Explicit — An explicit dynamic step: impact and fast transients by central differences | ready | `model.step.create {"procedure":{"type":"explicit_dynamic"}}` |
-| Procedures | Heat Transfer — A steady or transient heat transfer step | ready | `model.step.create {"procedure":{"type":"heat_transfer"}}` |
-| Procedures | Implicit Dynamic — A linear implicit dynamic step: the transient response to step loads by Newmark's average acceleration or HHT-α, with Rayleigh and dashpot damping | ready | `model.step.create {"procedure":{"type":"implicit_dynamic"}}` |
-| Procedures | Harmonic — A steady-state harmonic step: the response to loads varying as F cos(ωt + φ) over a frequency sweep, with Rayleigh, structural and dashpot damping | ready | `model.step.create {"procedure":{"type":"harmonic"}}` |
-| Procedures | Cavity — The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity | ready | `model.step.create {"procedure":{"type":"cavity"}}` |
-| Procedures | Magnetostatic — Linear 2D magnetostatics: nodal A_z, coil current, magnetization, B and Maxwell-stress force | ready | `model.step.create {"procedure":{"type":"magnetostatic"}}` |
+| Steps | Nonlinear — A nonlinear static step: large deformation, increments and load paths | ready | `model.step.create {"procedure":{"type":"nonlinear_static"}}` |
+| Steps | Explicit — An explicit dynamic step: impact and fast transients by central differences | ready | `model.step.create {"procedure":{"type":"explicit_dynamic"}}` |
+| Steps | Heat Transfer — A steady or transient heat transfer step | ready | `model.step.create {"procedure":{"type":"heat_transfer"}}` |
+| Steps | Implicit Dynamic — A linear implicit dynamic step: the transient response to step loads by Newmark's average acceleration or HHT-α, with Rayleigh and dashpot damping | ready | `model.step.create {"procedure":{"type":"implicit_dynamic"}}` |
+| Steps | Harmonic — A steady-state harmonic step: the response to loads varying as F cos(ωt + φ) over a frequency sweep, with Rayleigh, structural and dashpot damping | ready | `model.step.create {"procedure":{"type":"harmonic"}}` |
+| Steps | Cavity — The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity | ready | `model.step.create {"procedure":{"type":"cavity"}}` |
+| Steps | Magnetostatic — Linear 2D magnetostatics: nodal A_z, coil current, magnetization, B and Maxwell-stress force | ready | `model.step.create {"procedure":{"type":"magnetostatic"}}` |
 | Studies | Parameter Study — Run a model over a range of parameters | coming soon (M22) |  |
 | Studies | Optimise — Optimise parameters against a goal | coming soon (M22) |  |
 | Run | Solve — Solve every step in order and show the results; the drop-down lists every solver, each opening its form | ready | `solve.run`, `solve.static`, `solve.nonlinear`, `solve.buckle`, `solve.heat`, `solve.static.grid`, `solve.frequency`, `solve.harmonic`, `solve.explicit`, `solve.fluid`, `solve.settings`, `solve.outlet_reflection`, `solve.psd`, `solve.cavity`, `solve.driven`, `results.sparameters`, `results.port_modes`, `results.far_field`, `solve.implicit_dynamic`, `solve.magnetostatic` |
