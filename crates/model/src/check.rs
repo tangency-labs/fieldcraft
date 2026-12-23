@@ -255,6 +255,71 @@ impl Diagnostics {
 }
 
 impl Model {
+    /// What of the model or of linear static `step` a small-sliding, one-increment nonlinear
+    /// static step does not take, and what to do instead; `None` when the switch can solve. The
+    /// solvers' own refusals stay the last word (`check_supported` of the nonlinear solver). It
+    /// reads the sections, not the elements, so that a form can ask at every frame.
+    pub fn nonlinear_small_sliding_blocker(&self, step: &crate::Step) -> Option<String> {
+        let section = |f: &dyn Fn(&SectionKind) -> bool| self.sections.values().any(|s| f(&s.kind));
+        let material = |f: &dyn Fn(&crate::Section, &crate::Material) -> bool| {
+            self.sections.values().any(|s| self.materials.get(&s.material).is_some_and(|m| f(s, m)))
+        };
+        let load = |f: &dyn Fn(&Load) -> bool| step.loads.iter().any(|l| self.loads.get(l).is_some_and(f));
+        let plane_stress = section(&|k| matches!(k, SectionKind::PlaneStress { .. }));
+        let conducts = load(&Load::is_thermal)
+            || step.boundary_conditions.iter().any(|b| self.boundary_conditions.get(b).is_some_and(BoundaryCondition::is_thermal));
+
+        // No step carries contact with these.
+        let mut never = Vec::new();
+        if section(&SectionKind::twist) {
+            never.push("axisymmetric elements with twist");
+        }
+        if section(&|k| matches!(k, SectionKind::Shell { .. })) {
+            never.push("shells");
+        }
+        if section(&|k| matches!(k, SectionKind::Beam { .. })) {
+            never.push("beams");
+        }
+        if section(&|k| matches!(k, SectionKind::AxisymmetricShell { .. })) {
+            never.push("axisymmetric shells");
+        }
+        if material(&|s, m| matches!(s.kind, SectionKind::PlaneStress { .. }) && m.plastic.is_some()) {
+            never.push("plastic materials in plane stress");
+        }
+        // Explicit dynamics takes these, and contact on 3D solids only.
+        let mut explicit = Vec::new();
+        if section(&|k| matches!(k, SectionKind::Rod { .. })) {
+            explicit.push("trusses");
+        }
+        let continuum = |k: &SectionKind| matches!(k, SectionKind::Solid {}) || k.is_continuum_2d();
+        if material(&|s, m| continuum(&s.kind) && matches!(m.plastic, Some(crate::Plastic::JohnsonCook { c, .. }) if c != 0.0)) {
+            explicit.push("the Johnson–Cook strain-rate term");
+        }
+        if load(&|l| matches!(l, Load::Centrifugal { .. })) {
+            explicit.push("centrifugal loads");
+        }
+        let hyperelastic = material(&|_, m| m.hyperelastic.is_some());
+        let two_temperatures = conducts && load(&|l| matches!(l, Load::Temperature { .. }));
+
+        let mut what = [never.as_slice(), explicit.as_slice()].concat();
+        let instead = if what.is_empty() && !two_temperatures && hyperelastic && !plane_stress {
+            "make it a nonlinear static step with `nonlinear_geometry` true"
+        } else if what.is_empty() && two_temperatures && !hyperelastic {
+            "keep the temperature loads or the heat conditions, not both"
+        } else if never.is_empty() && !conducts && !section(&SectionKind::is_continuum_2d) {
+            "solve an explicit dynamic step, or leave the contacts out to solve this one"
+        } else {
+            "explicit dynamic steps do not carry contact in this model either, so leave the contacts out to solve this step"
+        };
+        if hyperelastic {
+            what.push("hyperelastic materials");
+        }
+        if two_temperatures {
+            what.push("temperature loads together with heat conditions");
+        }
+        (!what.is_empty()).then(|| format!("{}: {instead}", what.join(", ")))
+    }
+
     /// Everything that keeps the model from being analysed or looks wrong, errors first, each
     /// naming its item.
     pub fn check(&self) -> Vec<Diagnostic> {
@@ -875,10 +940,21 @@ impl Model {
                         d.warning(&subject, "nothing loads the model in this step");
                     }
                     if !self.contacts.is_empty() {
-                        d.warning(
-                            &subject,
-                            format!("{CONTACT_LINEAR_STEP_HINT}: change step `{}`'s procedure (one increment is enough for small sliding)", s.name),
-                        );
+                        match self.nonlinear_small_sliding_blocker(s) {
+                            None => d.warning(
+                                &subject,
+                                format!(
+                                    "{CONTACT_LINEAR_STEP_HINT}: change step `{}`'s procedure (one increment is enough for small sliding)",
+                                    s.name
+                                ),
+                            ),
+                            Some(blocker) => d.warning(
+                                &subject,
+                                format!(
+                                    "this model has contacts, which linear static steps do not carry, and a small-sliding nonlinear static step does not take {blocker}"
+                                ),
+                            ),
+                        }
                     }
                 }
                 Procedure::Buckle { .. } => {
@@ -896,6 +972,7 @@ impl Model {
                     if s.loads.is_empty() && !prescribes_motion && n.continues_from.is_none() {
                         d.warning(&subject, "nothing loads the model in this step");
                     }
+                    d.warning_if(&subject, crate::initial::left_out(self, s));
                 }
                 Procedure::Frequency { .. } => {
                     if !s.loads.is_empty() {
