@@ -58,6 +58,18 @@ pub enum AnalyticSurface {
     },
 }
 
+/// A surface's principal curvatures at a point ([`AnalyticSurface::principal_at`]): its unit
+/// normal, the unit tangent of its parallel (`hoop`) and the radii of curvature along the hoop
+/// and along the tangent normal to it (the meridian), either infinite where the surface is
+/// straight that way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Principal {
+    pub normal: P,
+    pub hoop: P,
+    pub hoop_radius: f64,
+    pub meridian_radius: f64,
+}
+
 fn unit(v: P) -> Option<P> {
     let l = norm(v);
     (l > 0.0 && l.is_finite()).then(|| scale(v, 1.0 / l))
@@ -237,6 +249,46 @@ impl AnalyticSurface {
             AnalyticSurface::Plane { .. } => f64::INFINITY,
             AnalyticSurface::Cylinder { radius, .. } | AnalyticSurface::Sphere { radius, .. } => radius.abs(),
             AnalyticSurface::Torus { minor, .. } => minor.abs(),
+        }
+    }
+
+    /// The principal curvatures at `p` (on the surface or near it), as radii with the direction
+    /// of the first: the surface's two radii of curvature, each along its own direction, where
+    /// [`AnalyticSurface::radius_at`] gives only the smaller. A cylinder, cone or torus is a
+    /// surface of revolution, whose principal directions are its parallel (the circle round the
+    /// axis, the `hoop`) and its meridian. The parallel's normal curvature is its own curvature
+    /// `1/ρ` (ρ the distance to the axis) times the cosine of the angle between the surface
+    /// normal and the parallel's principal normal (Meusnier's theorem), so its radius is
+    /// `ρ / |n · r̂|` (r̂ the unit direction away from the axis); the meridian's is a torus's
+    /// minor radius, and none (a straight line) on a cylinder or cone (M. P. do Carmo,
+    /// *Differential Geometry of Curves and Surfaces*, Prentice-Hall 1976, §3-2 and §3-3,
+    /// example 4). A sphere's curvature is the same in every direction, so any tangent is its
+    /// hoop. `None` on a plane (no curvature) and on the axis of a surface of revolution (no
+    /// parallel through the point).
+    pub fn principal_at(&self, p: P) -> Option<Principal> {
+        let normal = self.normal_at(p)?;
+        let revolution = |origin: P, axis: P, meridian_radius: f64| -> Option<Principal> {
+            let a = unit(axis)?;
+            let d = sub(p, origin);
+            let out = sub(d, scale(a, dot(d, a)));
+            let rho = norm(out);
+            let radial = unit(out)?;
+            let hoop = unit(cross(a, radial))?;
+            let hoop_radius = rho / dot(normal, radial).abs().max(MIN_COSINE);
+            Some(Principal { normal, hoop, hoop_radius, meridian_radius })
+        };
+        match *self {
+            AnalyticSurface::Plane { .. } => None,
+            AnalyticSurface::Sphere { radius, .. } => {
+                let across = if normal[0].abs() < 0.5 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+                let hoop = unit(cross(normal, across))?;
+                Some(Principal { normal, hoop, hoop_radius: radius.abs(), meridian_radius: radius.abs() })
+            }
+            AnalyticSurface::Cylinder { origin, axis, radius } => {
+                revolution(origin, axis, f64::INFINITY).map(|c| Principal { hoop_radius: radius.abs(), ..c })
+            }
+            AnalyticSurface::Cone { apex, axis, .. } => revolution(apex, axis, f64::INFINITY),
+            AnalyticSurface::Torus { center, axis, minor, .. } => revolution(center, axis, minor.abs()),
         }
     }
 
@@ -1357,6 +1409,45 @@ mod tests {
         assert!((q[2] - 1.9).abs() < 1e-12 && near.exact_fallbacks() == 1, "{q:?}");
         let inside = near.project_trimmed(0, [0.0, 0.0, 1.95]).unwrap();
         assert!(measure::dist(inside, [0.0, 0.0, 2.0]) < 1e-12 && near.exact_fallbacks() == 1, "{inside:?}");
+    }
+
+    /// The principal radii of the exact surfaces (#1596): a torus's minor radius across and its
+    /// parallel's by Meusnier's theorem round the axis, a cylinder's and a cone's generators
+    /// straight, a sphere's one radius, and none on a plane or on an axis.
+    #[test]
+    fn principal_curvatures_of_the_exact_surfaces() {
+        let t = AnalyticSurface::Torus { center: [0.0; 3], axis: [0.0, 0.0, 1.0], major: 5.0, minor: 1.0 };
+        // The outer equator: the parallel, of radius 6, lies in the normal plane.
+        let k = t.principal_at([6.0, 0.0, 0.0]).unwrap();
+        assert!((k.hoop_radius - 6.0).abs() < 1e-12 && (k.meridian_radius - 1.0).abs() < 1e-12, "{k:?}");
+        assert!((k.hoop[1].abs() - 1.0).abs() < 1e-12, "{k:?}");
+        // The inner equator: radius 4.
+        let k = t.principal_at([4.0, 0.0, 0.0]).unwrap();
+        assert!((k.hoop_radius - 4.0).abs() < 1e-12, "{k:?}");
+        // The top: the parallel lies in the tangent plane, so the surface is straight that way.
+        let k = t.principal_at([5.0, 0.0, 1.0]).unwrap();
+        assert!(k.hoop_radius > 1e9, "{k:?}");
+        // 45° up the outside: ρ = 5 + cos 45°, and n · r̂ = cos 45°.
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        let k = t.principal_at([5.0 + c, 0.0, c]).unwrap();
+        assert!((k.hoop_radius - (5.0 + c) / c).abs() < 1e-9, "{k:?}");
+        let cyl = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 2.0], radius: 3.0 };
+        let k = cyl.principal_at([0.0, 3.0, 1.0]).unwrap();
+        assert_eq!((k.hoop_radius, k.meridian_radius), (3.0, f64::INFINITY));
+        assert!((k.hoop[0].abs() - 1.0).abs() < 1e-12, "{k:?}");
+        let cone = AnalyticSurface::Cone { apex: [0.0; 3], axis: [0.0, 0.0, 1.0], half_angle: std::f64::consts::FRAC_PI_4 };
+        let k = cone.principal_at([1.0, 0.0, 1.0]).unwrap();
+        assert!((k.hoop_radius - cone.radius_at([1.0, 0.0, 1.0])).abs() < 1e-9 && k.meridian_radius.is_infinite(), "{k:?}");
+        let sphere = AnalyticSurface::Sphere { center: [0.0; 3], radius: 2.0 };
+        let k = sphere.principal_at([0.0, 0.0, 2.0]).unwrap();
+        assert_eq!((k.hoop_radius, k.meridian_radius), (2.0, 2.0));
+        assert!(dot(k.hoop, k.normal).abs() < 1e-12 && (norm(k.hoop) - 1.0).abs() < 1e-12, "{k:?}");
+        assert!(AnalyticSurface::Plane { normal: [0.0, 0.0, 1.0], point: [0.0; 3] }.principal_at([1.0, 2.0, 0.0]).is_none());
+        // On the axis no parallel passes through the point.
+        assert!(cone.principal_at([0.0, 0.0, 1.0]).is_none());
+        // Data that is not finite gives none.
+        let nan = AnalyticSurface::Cylinder { origin: [f64::NAN; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+        assert!(nan.principal_at([1.0, 0.0, 0.0]).is_none());
     }
 
     #[test]
