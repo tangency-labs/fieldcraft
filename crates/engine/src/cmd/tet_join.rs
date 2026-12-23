@@ -484,7 +484,9 @@ fn build(
         analytic: &analytic,
         imprint_distance: reach,
     };
-    let mesh = match shell_mesh(&shell, &ShellOptions { size, max_elements: DEFAULT_MAX_ELEMENTS, ..ShellOptions::default() }) {
+    // The tet mesher fills this surface: curvature sizes it the same in every direction, so no
+    // face of a tetrahedron is stretched along a fillet.
+    let mesh = match shell_mesh(&shell, &ShellOptions { size, max_elements: DEFAULT_MAX_ELEMENTS, anisotropic: false, ..ShellOptions::default() }) {
         Ok(mesh) => mesh,
         Err(e @ fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled)) => return Err(e.into()),
         Err(e) => {
