@@ -1554,7 +1554,8 @@ impl Form<'_> {
                 self.touch(path);
             }
         }
-        if !on {
+        // A required table with no rows yet is still drawn, for its "+ Add" ([`Self::rows`]).
+        if !on && !(f.required && matches!(f.kind, Kind::Rows { .. })) {
             return;
         }
         ui.horizontal(|ui| {
@@ -1596,11 +1597,21 @@ impl Form<'_> {
     #[allow(clippy::too_many_arguments)]
     fn rows(&mut self, ui: &mut Ui, fields: &'static [Field], max: usize, obj: &mut Map<String, Value>, key: &str, path: &str, depth: usize) {
         let Some(Value::Array(list)) = obj.get_mut(key) else {
-            if let Some(v) = obj.get(key).cloned()
-                && self.unshown(ui, &v).is_some()
-            {
-                obj.remove(key);
-                self.touch(path);
+            match obj.get(key).cloned() {
+                // No rows yet: "+ Add" starts the table, so a required one without a default (a
+                // tabular amplitude's points, #1585) can be filled in.
+                None => {
+                    if max > 0 && kit::button(ui, "+ Add", kit::Button::Small).clicked() {
+                        obj.insert(key.to_string(), json!([schema::prefill(fields, &json!({}))]));
+                        self.touch(path);
+                    }
+                }
+                Some(v) => {
+                    if self.unshown(ui, &v).is_some() {
+                        obj.remove(key);
+                        self.touch(path);
+                    }
+                }
             }
             return;
         };
@@ -2793,6 +2804,19 @@ pub(crate) mod tests {
         assert!(changed && after["walls"] == json!(["F2:top"]), "{after}");
         let (after, _, _) = edit(WALLS, json!({}), None, Some("+ Add"));
         assert_eq!(after["walls"].as_array().map(Vec::len), Some(1), "{after}");
+    }
+
+    /// A required table with no rows yet still shows "+ Add", which starts it with one row: the
+    /// tabular amplitude's points (#1585).
+    #[test]
+    fn a_table_with_no_rows_yet_shows_add() {
+        let form = fieldcraft_engine::find_command("model.amplitude.create").and_then(|c| c.form).unwrap();
+        let (_, changed, texts) = edit(form, json!({"name": "ramp", "type": "tabular"}), None, None);
+        assert!(!changed);
+        assert!(texts.iter().any(|t| t == "+ Add"), "{texts:?}");
+        let (after, changed, _) = edit(form, json!({"name": "ramp", "type": "tabular"}), None, Some("+ Add"));
+        assert!(changed, "{after}");
+        assert_eq!(after["points"].as_array().map(Vec::len), Some(1), "{after}");
     }
 
     /// A name-or-value is a choice between the two, then the chosen one's widget (asks/P1-2).
