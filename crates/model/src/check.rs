@@ -341,6 +341,7 @@ impl Model {
         }
         // Sets.
         for (name, set) in &self.sets {
+            let subject = self.set_subject(name);
             // Labels of a mesh a remesh replaced name other elements now, or none (#1599).
             if let Some(why) = &set.stale {
                 let mut listed = Vec::new();
@@ -359,14 +360,14 @@ impl Model {
                     listed.join(", ")
                 );
                 if self.set_users(name).is_empty() {
-                    d.warning(format!("set `{name}`"), message);
+                    d.warning(&subject, message);
                 } else {
-                    d.error(format!("set `{name}`"), message);
+                    d.error(&subject, message);
                 }
             }
             let (r, missing) = self.resolve_definition(set);
             for m in missing {
-                d.error(format!("set `{name}`"), m);
+                d.error(&subject, m);
             }
             if r.is_empty() {
                 // Name what it lists that the mesh lacks: a face the design renamed or lost.
@@ -380,9 +381,9 @@ impl Model {
                     )
                 };
                 if self.set_users(name).is_empty() {
-                    d.warning(format!("set `{name}`"), message);
+                    d.warning(&subject, message);
                 } else {
-                    d.error(format!("set `{name}`"), message);
+                    d.error(&subject, message);
                 }
             }
             resolved.sets.insert(name.clone(), r);

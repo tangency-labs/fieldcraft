@@ -584,6 +584,7 @@ impl Model {
         not_in_use("load", name, self.load_users(name))?;
         remove_existing(&mut self.loads, "load", name)?;
         self.load_amplitudes.remove(name);
+        self.remove_owned_sets(&crate::Owner::Load(name.to_string()));
         Ok(())
     }
 }
