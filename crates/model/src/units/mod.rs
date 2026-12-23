@@ -17,7 +17,7 @@ mod quantity;
 mod unit;
 
 pub use dimension::Dimension;
-pub use display::{AUTO, DisplaySystem, Preset};
+pub use display::{AUTO, DisplaySystem, Preset, choices};
 pub use geometry::{
     MIN_GEOMETRY_LENGTH, geometry_amount, geometry_frame, geometry_length, geometry_point, min_geometry_length, to_geometry_length, to_geometry_point,
 };
