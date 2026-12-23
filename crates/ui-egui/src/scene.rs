@@ -52,6 +52,16 @@ pub fn datum_preview(s: &mut Scene, datum: fieldcraft_model::Datum, bounds: &Aab
     fieldcraft_render::glyphs::datums(&model, bounds, &|_| true, Some(NAME), &t.glyph_colors(), s)
 }
 
+/// The loaded side of the shell faces among `faces` (element faces of `model`): an arrow onto
+/// each from the side a pressure on it pushes from, in the colour of load symbols, which reads
+/// over the selection's fill ([`fieldcraft_render::glyphs::face_sides`]). Faces of solid elements are left out: their
+/// side is always the outside. Returns how many arrows were drawn.
+pub fn shell_sides(s: &mut Scene, model: &fieldcraft_model::Model, faces: &[fieldcraft_model::ElementFace], t: &Tokens) -> usize {
+    let shells: Vec<fieldcraft_model::ElementFace> =
+        faces.iter().copied().filter(|f| model.element(f.element).is_some_and(|e| e.kind.dimension() == 2)).collect();
+    fieldcraft_render::glyphs::face_sides(model, &shells, t.glyph_colors().load, s)
+}
+
 /// A sphere drawn translucent (a tool's region of influence, such as Relax Nodes'), with its
 /// three great circles as lines.
 pub fn sphere(s: &mut Scene, c: Vec3, r: f64, color: Rgb) {
