@@ -390,7 +390,7 @@ fn tuning(id: &str) -> &'static [&'static str] {
         crate::reply::GRID_SOLVE => {
             &["degree", "basis", "refine", "settle", "gaps", "gap_levels", "solver", "tolerance", "at", "max_dofs", "max_factor_entries", "threads"]
         }
-        "geometry.check" => &["short_edge", "small_face", "sliver", "gap", "parallel_angle"],
+        "geometry.check" => &["short_edge", "small_face", "sliver", "gap", "parallel_angle", "interference"],
         "mesh.surface.check" => &["tolerance", "weld", "weld_distance", "feature_angle"],
         "geometry.tessellate" => &["tolerance"],
         "mesh.quality" | "mesh.verify" => &["bins"],
