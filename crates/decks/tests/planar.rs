@@ -114,6 +114,14 @@ fn abaqus_writes_plane_and_axisymmetric_elements() {
     m.set_element(9, ElementKind::Tri6, vec![10, 12, 14, 11, 13, 15]).unwrap();
     m.replace_set("all", Set { elements: vec![1, 2, 9], ..Set::default() }).unwrap();
     assert!(abaqus::write(&m).is_err());
+    let mut euler = plate(SectionKind::PlaneStress { thickness: 1.0 }, ElementKind::Quad4, full);
+    euler
+        .replace_load(
+            "spin",
+            Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(10.0), point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None },
+        )
+        .unwrap();
+    assert!(unsupported(abaqus::write(&euler)).contains("angular acceleration"));
 }
 
 #[test]
@@ -142,6 +150,12 @@ fn nastran_writes_plane_stress_membranes_and_refuses_the_rest() {
     )
     .unwrap();
     assert!(unsupported(nastran::write(&m)).contains("misses the origin"));
+    m.replace_load(
+        "spin",
+        Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(5.0), point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None },
+    )
+    .unwrap();
+    assert!(unsupported(nastran::write(&m)).contains("angular acceleration"));
 }
 
 #[test]
@@ -164,6 +178,14 @@ fn lsdyna_writes_one_point_plane_forms_and_refuses_the_rest() {
     assert!(why(&plate(SectionKind::Axisymmetric { twist: false }, ElementKind::Tri3, red)).contains("centrifugal"));
     assert!(why(&plate(SectionKind::PlaneStrain { thickness: 2.0 }, ElementKind::Tri3, red)).contains("per unit thickness"));
     assert!(why(&plate(SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Tri3, red)).contains("centrifugal"));
+    let mut euler = plate(SectionKind::PlaneStress { thickness: 2.0 }, ElementKind::Quad4, red);
+    euler
+        .replace_load(
+            "spin",
+            Load::Centrifugal { angular_velocity: 0.0, angular_acceleration: Some(10.0), point: [0.0; 3], axis: [0.0, 0.0, 1.0], set: None },
+        )
+        .unwrap();
+    assert!(why(&euler).contains("angular acceleration"));
 }
 
 /// Plane strain quad4 in LS-DYNA is form 13 with NIP 4 and no *HOURGLASS; reduced, hybrid and incompatible-mode plane elements are refused by name.

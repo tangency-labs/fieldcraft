@@ -1762,7 +1762,10 @@ impl System {
                         }
                     });
                 }
-                Load::Centrifugal { angular_velocity, point, axis, set, .. } => {
+                Load::Centrifugal { angular_velocity, angular_acceleration, point, axis, set } => {
+                    if angular_acceleration.is_some_and(|a| a != 0.0) {
+                        return Err(Error::NotSupported(format!("angular acceleration on a centrifugal load (load `{name}`)")));
+                    }
                     let chosen: Option<&[u32]> = set.as_ref().map(|s| resolved.sets.get(s).map(|r| r.elements.as_slice()).unwrap_or_default());
                     let xyz = &self.xyz;
                     self.each_element(chosen, |nodes, weights, rho| {

@@ -1,0 +1,14 @@
+[
+ {"command": "mesh.block", "params": {"body": "Disc", "kind": "quad8", "corners": [[20.0, 0, 0], [100.0, 0, 0], [86.60254037844388, 49.99999999999999, 0], [17.320508075688775, 9.999999999999998, 0]], "divisions": [32, 6], "edges": [{"corners": [2, 3], "arc": {"center": [0, 0, 0]}, "name": "rim"}, {"corners": [1, 4], "arc": {"center": [0, 0, 0]}, "name": "bore"}, {"corners": [1, 2], "name": "low"}, {"corners": [3, 4], "name": "high"}]}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Disc", "face": "area"}]}},
+ {"command": "model.set.create", "params": {"name": "low", "geometry": [{"body": "Disc", "edge": "low"}]}},
+ {"command": "model.set.create", "params": {"name": "high", "geometry": [{"body": "Disc", "edge": "high"}]}},
+ {"command": "model.set.create", "params": {"name": "bore", "geometry": [{"body": "Disc", "edge": "bore"}]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}, "density": 7.85e-09}},
+ {"command": "model.section.create", "params": {"name": "disc", "set": "all", "material": "Steel", "kind": {"type": "plane_stress", "thickness": 5.0}}},
+ {"command": "model.cyclic_symmetry.create", "params": {"name": "Cyc", "origin": [0, 0, 0], "direction": [0, 0, 1], "sectors": 12, "low": "low", "high": "high"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "hub", "type": "fixed", "target": {"set": "bore"}}},
+ {"command": "model.load.create", "params": {"name": "euler", "type": "centrifugal", "angular_velocity": 0.0, "angular_acceleration": 1000.0, "point": [0, 0, 0], "axis": [0, 0, 1]}},
+ {"command": "model.step.create", "params": {"name": "Euler", "procedure": {"type": "static"}, "boundary_conditions": ["hub"], "loads": ["euler"]}},
+ {"command": "solve.static", "params": {}, "id": "solve"}
+]
