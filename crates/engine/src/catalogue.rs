@@ -913,7 +913,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Implicit Dynamic",
         Steps,
         "Steps",
-        "A linear implicit dynamic step: the transient response to step loads by Newmark's average acceleration or HHT-α, with Rayleigh and dashpot damping",
+        "A linear implicit dynamic step: the transient response to step loads by Newmark's average acceleration, HHT-α or generalised-α, with Rayleigh and dashpot damping",
         "model.step.create",
         r#"{"procedure": {"type": "implicit_dynamic"}}"#,
     )
