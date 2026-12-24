@@ -84,8 +84,9 @@
 //! after the material history and solve them element by element at every evaluation, so the
 //! solver's history contract is unchanged. Springs act along their fixed directions. Elastic quad4 and
 //! tri3 shells ([`fieldcraft_fem::finite_shell`]) and beams ([`fieldcraft_fem::finite_beam`]) take
-//! finite rotations with nonlinear geometry; both without it or with contact, beams in 2D models,
-//! pipe pressures, trusses, axisymmetric shells, plane stress and
+//! finite rotations with nonlinear geometry, and so do elastic two-node axisymmetric shells
+//! ([`fieldcraft_fem::finite_axishell`]), whose one rotation per node adds up as any unknown does; all of
+//! them without it or with contact, beams in 2D models, pipe pressures, trusses, plane stress and
 //! centrifugal loads are refused by name.
 //!
 //! **Thermal strain.** The step's temperatures are its temperature loads, or, when it has
@@ -135,6 +136,7 @@ use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Extrapolation, ThermalStrain, extrapolation};
 use fieldcraft_fem::finite::{Kinematics, Temperature};
+use fieldcraft_fem::finite_axishell::FiniteAxiShell;
 use fieldcraft_fem::finite_beam::FiniteBeam;
 use fieldcraft_fem::finite_shell::{FiniteResponse, FiniteShell};
 use fieldcraft_fem::plane::GENERALIZED_DOFS;
@@ -445,7 +447,7 @@ struct Problem<'a> {
     /// Springs (linear along their fixed directions), on the pattern.
     springs: Option<Csr>,
     /// The finite-rotation shells and beams, in the order of the mesh's structural elements, and each one's
-    /// global degrees of freedom (six per node).
+    /// global degrees of freedom (six per node; three in a 2D model).
     structural: Vec<FiniteKernel>,
     structural_dofs: Vec<Vec<usize>>,
     /// The forces per volume on the structural elements, which the beams' section forces at their
@@ -520,15 +522,7 @@ struct Scheduled {
 enum FiniteKernel {
     Shell(Box<FiniteShell>),
     Beam(Box<FiniteBeam>),
-}
-
-impl FiniteKernel {
-    fn response(&self, u: &[[f64; 3]], q: &[Mat3], tangent: bool) -> fieldcraft_fem::Result<FiniteResponse> {
-        match self {
-            FiniteKernel::Shell(s) => s.response(u, q, tangent),
-            FiniteKernel::Beam(b) => b.response(u, q, tangent),
-        }
-    }
+    AxiShell(Box<FiniteAxiShell>),
 }
 
 /// Forces per volume on the structural elements (in their order) at factor 1, and the load path
@@ -847,6 +841,29 @@ impl Problem<'_> {
         dofs.as_chunks::<6>().0.iter().map(|&[x, y, z, rx, ry, rz]| (at(&[x, y, z]), exp_so3(at(&[rx, ry, rz])))).unzip()
     }
 
+    /// The in-plane displacements and the rotation about Z, node by node, of structural element `i` of a 2D model.
+    fn planar_motion(&self, i: usize, u: &[f64]) -> Vec<[f64; 3]> {
+        let dofs = self.structural_dofs.get(i).map(Vec::as_slice).unwrap_or_default();
+        dofs.as_chunks::<3>().0.iter().map(|d| d.map(|k| u.get(k).copied().unwrap_or(0.0))).collect()
+    }
+
+    /// The forces of structural element `i` at `u`, and its tangent when `tangent`.
+    fn structural_response(&self, i: usize, u: &[f64], tangent: bool) -> Result<FiniteResponse> {
+        let (kernel, element) = self.structural_element(i)?;
+        match kernel {
+            FiniteKernel::AxiShell(s) => s.response(&self.planar_motion(i, u), tangent),
+            FiniteKernel::Shell(s) => {
+                let (x, q) = self.structural_motion(i, u);
+                s.response(&x, &q, tangent)
+            }
+            FiniteKernel::Beam(b) => {
+                let (x, q) = self.structural_motion(i, u);
+                b.response(&x, &q, tangent)
+            }
+        }
+        .map_err(|err| Error::element(element.label, err))
+    }
+
     /// Shell or beam `i` with the mesh element it is.
     fn structural_element(&self, i: usize) -> Result<(&FiniteKernel, &Structural)> {
         self.structural.get(i).zip(self.mesh.structural.get(i)).ok_or_else(|| Error::Internal("structural element index".into()))
@@ -872,13 +889,8 @@ impl Problem<'_> {
         for round in parallel::blocks(self.structural.len(), ROUND) {
             let first = round.start;
             let tangent = k.is_some();
-            let computed: Vec<FiniteResponse> = parallel::map_grained(round.len(), GRAIN, |i| -> Result<FiniteResponse> {
-                let (kernel, element) = self.structural_element(first + i)?;
-                let (x, q) = self.structural_motion(first + i, u);
-                kernel.response(&x, &q, tangent).map_err(|err| Error::element(element.label, err))
-            })
-            .into_iter()
-            .collect::<Result<_>>()?;
+            let computed: Vec<FiniteResponse> =
+                parallel::map_grained(round.len(), GRAIN, |i| self.structural_response(first + i, u, tangent)).into_iter().collect::<Result<_>>()?;
             for (dofs, r) in self.structural_dofs.iter().skip(first).zip(&computed) {
                 for (d, v) in dofs.iter().zip(&r.force) {
                     if let Some(x) = internal.get_mut(*d) {
@@ -1695,7 +1707,7 @@ fn check_supported(
 }
 
 /// Refuse the structural elements a nonlinear step cannot take yet: all but elastic quad4 and tri3
-/// shells and beams of 3D models, with nonlinear geometry and without contact.
+/// shells and beams of 3D models and axisymmetric shells, with nonlinear geometry and without contact.
 fn check_structural(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, settings: &NonlinearStatic) -> Result<()> {
     let at = |what: String| Error::NotSupported(format!("{what} in nonlinear steps (step `{}`)", step.name));
     let Some(first) = mesh.structural.first() else { return Ok(()) };
@@ -1708,9 +1720,8 @@ fn check_structural(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step
     }
     for s in &mesh.structural {
         let refused = match s.section {
-            Section::AxiShell(_) => "axisymmetric shells, whose large rotations are not implemented yet",
             Section::Beam { .. } if mesh.theory.is_some() => "beams of a 2D model (model the frame in 3D, held in its plane)",
-            Section::Shell(_) | Section::Beam { .. } => continue,
+            Section::Shell(_) | Section::AxiShell(_) | Section::Beam { .. } => continue,
         };
         return Err(at(format!("{refused} (element {})", s.label)));
     }
@@ -1727,7 +1738,7 @@ fn check_structural(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step
         return Err(at(format!("shells and beams in a model with contact (element {}, contact `{name}`)", first.label)));
     }
     for (name, section) in model.sections() {
-        if matches!(section.kind, SectionKind::Shell { .. } | SectionKind::Beam { .. })
+        if matches!(section.kind, SectionKind::Shell { .. } | SectionKind::AxisymmetricShell { .. } | SectionKind::Beam { .. })
             && model.material(&section.material).is_some_and(|m| m.plastic.is_some() || m.hyperelastic.is_some())
         {
             return Err(at(format!(
@@ -1748,7 +1759,7 @@ fn finite_structural(mesh: &Mesh) -> Result<(Vec<FiniteKernel>, Vec<Vec<usize>>)
         let kernel = match s.section {
             Section::Shell(section) => FiniteShell::new(s.kind, &s.xyz, section).map(|e| FiniteKernel::Shell(Box::new(e))),
             Section::Beam { section, orientation } => FiniteBeam::new(s.kind, &s.xyz, orientation, section).map(|b| FiniteKernel::Beam(Box::new(b))),
-            Section::AxiShell(_) => return Err(Error::Internal("an axisymmetric shell in a nonlinear step".into())),
+            Section::AxiShell(section) => FiniteAxiShell::new(&s.xyz, section).map(|e| FiniteKernel::AxiShell(Box::new(e))),
         };
         kernels.push(kernel.map_err(|e| Error::element(s.label, e))?);
         dofs.push(mesh.layout.element_dofs(&s.nodes, kinds).ok_or_else(|| Error::Internal(format!("element {} degrees of freedom", s.label)))?);
@@ -2130,7 +2141,9 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
                 step.name, s.label
             )));
         }
-        let slots: BTreeSet<usize> = mesh.structural.iter().flat_map(|s| s.nodes.iter().copied()).collect();
+        // A 2D model's rotations are all about Z and add up: they stay ordinary unknowns.
+        let turning: &[Structural] = if mesh.theory.is_some() { &[] } else { mesh.structural.as_slice() };
+        let slots: BTreeSet<usize> = turning.iter().flat_map(|s| s.nodes.iter().copied()).collect();
         couplings.add_structural_nodes(&slots.into_iter().collect::<Vec<_>>(), &mesh, step, &red)?;
     }
     if red.neq() == 0 {
@@ -2721,11 +2734,15 @@ fn stresses(mesh: &Mesh, problem: &Problem, u: &[f64], displacement: &[[f64; 3]]
     }
     let computed = parallel::map_grained(problem.structural.len(), GRAIN, |i| -> Result<StructuralStress> {
         let (kernel, element) = problem.structural_element(i)?;
-        let (x, q) = problem.structural_motion(i, u);
         let at = |err| Error::element(element.label, err);
         match kernel {
-            FiniteKernel::Shell(shell) => shell.stresses(&x, &q).map(StructuralStress::Shell).map_err(at),
+            FiniteKernel::AxiShell(shell) => shell.stresses(&problem.planar_motion(i, u)).map(StructuralStress::Shell).map_err(at),
+            FiniteKernel::Shell(shell) => {
+                let (x, q) = problem.structural_motion(i, u);
+                shell.stresses(&x, &q).map(StructuralStress::Shell).map_err(at)
+            }
             FiniteKernel::Beam(beam) => {
+                let (x, q) = problem.structural_motion(i, u);
                 let loads = element.kernel()?.body_force(problem.body_force(i, lambda)).map_err(at)?;
                 beam.forces(&x, &q, &loads).map(|f| StructuralStress::Beam(Box::new(f))).map_err(at)
             }

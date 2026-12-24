@@ -13,7 +13,7 @@ materials from locking.
 | **Step procedure** | `"nonlinear_static"` |
 | **Solver** | `crates/solver` (CPU, f64): `fieldcraft_solver::nonlinear`, `fieldcraft_solver::contact`; element and material kernels in `crates/fem` |
 | **Method** | Total Lagrangian finite strain, Newton–Raphson with the consistent tangent (Bathe 2014 §8.4; Crisfield 1991 ch. 9); J2 plasticity by Simo's exponential return map (Simo 1992) or the Lagrangian logarithmic-strain return (Miehe, Apel & Lambrecht 2002); arc length after Riks (1979) and Crisfield (1981) |
-| **Verified by** | `crates/solver/tests/{nonlinear,nonlinear_shells,nonlinear_beams,plasticity,hybrid,nonlinear_thermal,arc_length}.rs`; oracle cases `nl-*`, `j2-bauschinger`, `j2-heated-bar`, `plastic-thick-cylinder`, `plastic-hinge-cantilever`, `arc-shallow-arch` |
+| **Verified by** | `crates/solver/tests/{nonlinear,nonlinear_shells,nonlinear_beams,nonlinear_axishells,plasticity,hybrid,nonlinear_thermal,arc_length}.rs`; oracle cases `nl-*`, `j2-bauschinger`, `j2-heated-bar`, `plastic-thick-cylinder`, `plastic-hinge-cantilever`, `arc-shallow-arch` |
 
 ## Synopsis
 
@@ -190,7 +190,8 @@ of its forces.
 | plane stress | refused |
 | shells (quad4, tri3) | total Lagrangian MITC4 and MITC3 with finite rotations, elastic, with nonlinear geometry only: see [Shells](#shells) |
 | beams (beam2, beam3) | geometrically exact (Simo–Reissner), elastic, with nonlinear geometry only: see [Beams](#beams) |
-| trusses, axisymmetric shells | refused |
+| axisymmetric shells (beam2) | Reissner's shell of revolution at finite rotations, elastic, with nonlinear geometry only: see [Axisymmetric shells](#axisymmetric-shells) |
+| trusses | refused |
 
 Without nonlinear geometry (`"nonlinear_geometry": false`) an elastic element is the linear one
 (K u), and an element of a plastic material runs the same loops with small strain
@@ -514,6 +515,25 @@ Rotations, moments and reported rotation vectors follow the same rules as the sh
 forces are given at each element's ends along the section's axes as they have turned. An element
 whose nodes turn by a third of a turn against each other is refused: use more elements.
 
+### Axisymmetric shells
+
+A two-node axisymmetric shell with `nonlinear_geometry` follows finite rotations of its meridian
+(`fieldcraft_fem::finite_axishell`; Reissner 1950, 1969). With t and n the meridian's tangent and normal
+turned by the nodes' rotation θ, and x′ the position's derivative along the reference meridian:
+
+ε_s = t·x′ − 1, γ = n·x′, ε_θ = u_r/r₀, κ_s = θ′, κ_θ = (n_r − n₀_r)/r₀.
+
+The section is the linear element's, elastic, on the reference surface and with a constant thickness, so
+strains stay small while rotations do not. ε_s and γ are taken at the middle of the element, the other
+strains at its two Gauss points: at rest the tangent is the linear element's stiffness, and an element whose
+nodes keep their distance and turn equally from it to either side is bent without being stretched. It is a straight
+chord: on a circular arc of the same length it would be shorter by a fraction of about φ²/24 for a turn φ between its
+nodes, so take elements short enough for that. All rotations are about Z, so they add up: the
+reported rotation counts whole turns, and a moment is about Z at any rotation.
+
+A pressure follows the turning wall and the radius it has moved to. An element whose nodes turn by a
+third of a turn against each other is refused: use more elements.
+
 ## Verification
 
 Oracle cases ([results](../../oracle.md)):
@@ -581,14 +601,17 @@ Tests:
   full circle by an end moment (exact with six elements); the elastica; a round bar wound into a
   helix by an oblique end moment, with its order of convergence; the shallow arch's snap-through;
   a curved bar's end state by few and many increments.
+- `crates/solver/tests/nonlinear_axishells.rs`: axisymmetric shells against closed forms: a wide ring
+  rolled into a torus by an end moment (eight elements); a cylinder blown up by a follower pressure at 16 % hoop
+  strain; Hencky's clamped circular membrane (0.25 % at 40 elements, w/t = 33); the linear solution under a small load.
 - `crates/solver/tests/arc_length.rs`: the shallow arch's snap-through (path within 1.9 % of the
   closed form, both limit points, inertia 0 → 1 → 0) and the refusals.
 
 ## Limitations
 
-- Trusses and axisymmetric shells are refused (their large rotations are not implemented).
-- Shells (quad4 and tri3) and beams (beam2 and beam3): linear elastic, with nonlinear geometry
-  only. Refused by name: plastic or hyperelastic sections, contact in a model with shells or beams,
+- Trusses are refused (their large rotations are not implemented).
+- Shells (quad4 and tri3), axisymmetric shells and beams (beam2 and beam3): linear elastic, with nonlinear
+  geometry only. Refused by name: plastic or hyperelastic sections, contact in a model with shells or beams,
   beams of 2D models, pressure in pipes, a step continued from an earlier one, a
   node that holds one of its three rotations and leaves the other two free, and rotational
   springs and connectors on shell and beam nodes. Temperatures strain the solids only (a warning says
@@ -644,6 +667,7 @@ Tests:
 - `crates/fem/src/elastoplastic.rs`: finite- and small-strain J2 with consistent tangents;
   `crates/fem/src/plasticity.rs`: `J2::radial_return`, `J2::tangent`.
 - `crates/fem/src/finite.rs`: total Lagrangian element loops, `Kinematics`, `Temperature`.
+- `crates/fem/src/finite_axishell.rs`: `FiniteAxiShell`, the finite-rotation axisymmetric shell.
 - `crates/fem/src/finite_beam.rs`: `FiniteBeam`, the geometrically exact beam2 and beam3.
 - `crates/fem/src/finite_shell.rs`: `FiniteShell`, the finite-rotation MITC4 and MITC3 shells.
 - `crates/fem/src/hybrid.rs`, `crates/fem/src/plane.rs`: hybrid pressure fields and mean
@@ -677,6 +701,10 @@ Tests:
 - J. C. Nagtegaal, D. M. Parks, J. R. Rice. *On numerically accurate finite element solutions in the fully plastic range.* CMAME 4(2):153–177, 1974.
 - F. Brezzi, M. Fortin. *Mixed and Hybrid Finite Element Methods*, Springer 1991 (ch. VI).
 - K. Schweizerhof, E. Ramm. *Displacement dependent pressure loads in nonlinear finite element analyses.* Comput. Struct. 18(6):1099–1114, 1984.
+- E. Reissner. *On axisymmetrical deformations of thin shells of revolution.* Proc. Symp. Appl. Math. 3:27–52, 1950.
+- E. Reissner. *On finite symmetrical deflections of thin shells of revolution.* J. Appl. Mech. 36:267–270, 1969.
+- H. Hencky. *Über den Spannungszustand in kreisrunden Platten mit verschwindender Biegungssteifigkeit.* Z. Math. Phys. 63:311–317, 1915.
+- W. B. Fichter. *Some solutions for the large deflections of uniformly loaded circular membranes.* NASA TP-3658, 1997.
 - E. Reissner. *On finite deformations of space-curved beams.* ZAMP 32:734–744, 1981.
 - J. C. Simo. *A finite strain beam formulation: the three-dimensional dynamic problem, part I.* CMAME 49:55–70, 1985.
 - M. A. Crisfield, G. Jelenić. *Objectivity of strain measures in the geometrically exact three-dimensional beam theory and its finite-element implementation.* Proc. R. Soc. Lond. A 455:1125–1147, 1999.

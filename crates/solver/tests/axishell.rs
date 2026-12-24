@@ -216,22 +216,12 @@ fn a_cylinder_breathes_at_the_ring_frequency() {
     assert!(error.abs() < 1e-9, "{error:e}");
 }
 
-/// Buckling and nonlinear steps refuse axisymmetric shells by name.
+/// Buckling steps refuse axisymmetric shells by name.
 #[test]
 fn axisymmetric_shells_are_refused_where_they_have_no_formulation() {
-    let points = [[1.0, 0.0], [1.0, 0.5], [1.0, 1.0]];
-    for (procedure, refused, what) in [
-        (Procedure::Buckle { modes: 1, shift: None }, "axisymmetric shells", "buckling"),
-        (Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic::default()), "axisymmetric shells", "large rotations"),
-    ] {
-        let mut m = meridian(&points, 0.01, procedure.clone());
-        hold(&mut m, "bottom", "first", &[1, 2, 6]);
-        load(&mut m, "pull", Load::Force { target: Target::Set("last".into()), vector: [0.0, -1.0, 0.0], distribution: Distribution::Total });
-        let e = match procedure {
-            Procedure::Buckle { .. } => fieldcraft_solver::solve_buckle(&m, Some("Step"), &Limits::default()).map(|_| ()),
-            _ => fieldcraft_solver::solve_nonlinear(&m, Some("Step"), &Limits::default()).map(|_| ()),
-        };
-        let message = e.unwrap_err().to_string();
-        assert!(message.contains(refused) && message.contains(what), "{message}");
-    }
+    let mut m = meridian(&[[1.0, 0.0], [1.0, 0.5], [1.0, 1.0]], 0.01, Procedure::Buckle { modes: 1, shift: None });
+    hold(&mut m, "bottom", "first", &[1, 2, 6]);
+    load(&mut m, "pull", Load::Force { target: Target::Set("last".into()), vector: [0.0, -1.0, 0.0], distribution: Distribution::Total });
+    let message = fieldcraft_solver::solve_buckle(&m, Some("Step"), &Limits::default()).map(|_| ()).unwrap_err().to_string();
+    assert!(message.contains("axisymmetric shells") && message.contains("buckling"), "{message}");
 }
