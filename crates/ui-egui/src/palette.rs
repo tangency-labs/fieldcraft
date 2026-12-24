@@ -20,6 +20,113 @@ const MAX_RESULTS: usize = 60;
 /// The longest query the search field takes, in characters.
 const MAX_QUERY: usize = 4096;
 
+/// Most labels one search finds (`elements 1-200000` is refused, not listed).
+const MAX_FOUND: usize = 100_000;
+
+/// Mesh items typed by number in the search: `3445`, `e 3445`, `elements 3445-3460, 3500`,
+/// `n 12` (what a check or a reply names by its number).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Find {
+    Elements(Vec<u32>),
+    Nodes(Vec<u32>),
+}
+
+impl Find {
+    /// The search row's text.
+    pub fn label(&self) -> String {
+        let (one, many, labels) = match self {
+            Find::Elements(l) => ("element", "elements", l),
+            Find::Nodes(l) => ("node", "nodes", l),
+        };
+        let shown: Vec<u64> = labels.iter().map(|&l| u64::from(l)).collect();
+        let noun = if labels.len() == 1 { one } else { many };
+        format!("Show {noun} {}", crate::fields::format_labels(&shown))
+    }
+}
+
+/// What a line typed in the search finds by number: a word naming elements or nodes (`e`,
+/// `element(s)`, `n`, `node(s)`) before the numbers finds those; numbers alone find either,
+/// elements first. Nothing when the line is not numbers.
+pub fn find_query(line: &str) -> Vec<Find> {
+    let line = line.trim();
+    let first = line.split(|c: char| c.is_whitespace() || c.is_ascii_digit()).next().unwrap_or("").to_lowercase();
+    let (kinds, rest): (&[bool], &str) = match first.as_str() {
+        "" => (&[true, false], line),
+        "e" | "el" | "elem" | "element" | "elements" => (&[true], line.get(first.len()..).unwrap_or("")),
+        "n" | "node" | "nodes" => (&[false], line.get(first.len()..).unwrap_or("")),
+        _ => return Vec::new(),
+    };
+    let Some(labels) = crate::fields::parse_labels(rest, MAX_FOUND) else { return Vec::new() };
+    let Ok(mut labels) = labels.into_iter().map(u32::try_from).collect::<Result<Vec<u32>, _>>() else { return Vec::new() };
+    // Each once, in overlapping ranges too: what is selected and counted.
+    labels.sort_unstable();
+    labels.dedup();
+    if labels.is_empty() {
+        return Vec::new();
+    }
+    kinds.iter().map(|&elements| if elements { Find::Elements(labels.clone()) } else { Find::Nodes(labels.clone()) }).collect()
+}
+
+/// Select and frame what `find` names, saying in the status what a hidden body has and what the
+/// mesh does not have.
+pub fn show_found(app: &mut ModelApp, find: &Find) {
+    let model = &app.session.model;
+    let (have, missing, what): (Vec<u32>, Vec<u32>, &str) = match find {
+        Find::Elements(l) => {
+            let (have, missing) = l.iter().partition(|&&e| model.element(e).is_some());
+            (have, missing, "element")
+        }
+        Find::Nodes(l) => {
+            let (have, missing) = l.iter().partition(|&&n| model.node(n).is_some());
+            (have, missing, "node")
+        }
+    };
+    let listed = |l: &[u32]| crate::fields::format_labels(&l.iter().map(|&x| u64::from(x)).collect::<Vec<_>>());
+    if have.is_empty() {
+        app.set_status(format!("the mesh has no {what} {}", listed(&missing)), true);
+        return;
+    }
+    if app.external_drawn().is_some() {
+        app.set_status("The view shows an imported result, not the model: hide it to find elements and nodes", true);
+        return;
+    }
+    // What only a hidden body has, or a results plot leaves out (a grid solve's draws its cells),
+    // is not drawn: it is named, not selected where nothing shows.
+    let plot = app.plot();
+    let (drawn, hidden): (Vec<u32>, Vec<u32>) = match find {
+        Find::Elements(_) => {
+            let hidden = app.session.hidden_elements();
+            let model = &app.session.model;
+            let plotted =
+                |e: u32| plot.as_ref().is_none_or(|p| model.element(e).is_some_and(|e| e.nodes.iter().any(|n| p.node_position(*n).is_some())));
+            have.iter().partition(|&&e| !hidden.contains(&e) && plotted(e))
+        }
+        Find::Nodes(_) => {
+            let display = app.display();
+            have.iter().partition(|&&n| plot.as_ref().map_or_else(|| display.node_position(n), |p| p.node_position(n)).is_some())
+        }
+    };
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let mut said = Vec::new();
+    if !drawn.is_empty() {
+        // Shown means seen: a mesh switched off comes back with what was asked for.
+        app.ui.show_mesh = true;
+        match find {
+            Find::Elements(_) => app.show_elements(&drawn),
+            Find::Nodes(_) => app.show_nodes(&drawn),
+        }
+        said.push(format!("Showing {} {what}{}", drawn.len(), plural(drawn.len())));
+    }
+    if !hidden.is_empty() {
+        let whose = if plot.is_some() { "in a hidden body or not in the result shown" } else { "in a hidden body (show it in the browser)" };
+        said.push(format!("{what}{} {} {whose}", plural(hidden.len()), listed(&hidden)));
+    }
+    if !missing.is_empty() {
+        said.push(format!("the mesh has no {what} {}", listed(&missing)));
+    }
+    app.set_status(said.join("; "), !(hidden.is_empty() && missing.is_empty()));
+}
+
 /// One search result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -115,6 +222,10 @@ fn submit_line(app: &mut ModelApp, line: &str) {
         }
         return;
     }
+    if let Some(find) = find_query(line).first() {
+        show_found(app, find);
+        return;
+    }
     match matches(line).into_iter().find(|h| h.soon.is_none()) {
         Some(h) => {
             let _ = app.start(h.id);
@@ -141,6 +252,7 @@ pub fn popup(app: &mut ModelApp, ctx: &egui::Context) {
     }
     let mut picked: Option<&'static str> = None;
     let mut run_typed = false;
+    let mut found: Option<Find> = None;
     let k = solidcraft_theme::Tokens::get();
     let width = kit::CommandSearch::width();
     // Opened over the ribbon's field, its right edge kept; centred near the top without one.
@@ -171,9 +283,12 @@ pub fn popup(app: &mut ModelApp, ctx: &egui::Context) {
         let list = app.search.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
         // `id {json}` typed here (say, typing began with no field focused) runs as typed.
         let typed = typed_command(&app.palette_text).is_some();
+        let finds = if typed { Vec::new() } else { find_query(&app.palette_text) };
         if entered {
             if typed {
                 run_typed = true;
+            } else if let Some(f) = finds.first() {
+                found = Some(f.clone());
             } else {
                 picked = list.iter().find(|h| h.soon.is_none() && app.unavailable(h.id).is_none()).map(|h| h.id);
             }
@@ -191,9 +306,24 @@ pub fn popup(app: &mut ModelApp, ctx: &egui::Context) {
                         run_typed = true;
                     }
                 }
+                for (i, f) in finds.iter().enumerate() {
+                    let text = f.label();
+                    let mut row = kit::MenuItem::new(if i == 0 { "search:find0" } else { "search:find1" }, &text, "");
+                    row.highlighted = i == 0;
+                    if i == 0 {
+                        row.shortcut = "Enter";
+                    }
+                    if row.search_row(ui, "", "Selects them and zooms the view to them", None).clicked() {
+                        found = Some(f.clone());
+                    }
+                }
                 kit::CommandSearch::heading(ui, "search.commands", list.len().min(MAX_RESULTS));
                 // Enter starts the first command that can run: lit as the keyboard's row.
-                let first = list.iter().take(MAX_RESULTS).position(|h| h.soon.is_none() && app.unavailable(h.id).is_none());
+                let first = if finds.is_empty() {
+                    list.iter().take(MAX_RESULTS).position(|h| h.soon.is_none() && app.unavailable(h.id).is_none())
+                } else {
+                    None
+                };
                 for (i, h) in list.iter().take(MAX_RESULTS).enumerate() {
                     // Coming soon, or missing what its command needs: listed, greyed, with why.
                     let missing = app.unavailable(h.id);
@@ -211,7 +341,7 @@ pub fn popup(app: &mut ModelApp, ctx: &egui::Context) {
                         picked = Some(h.id);
                     }
                 }
-                if list.is_empty() && !typed {
+                if list.is_empty() && !typed && finds.is_empty() {
                     kit::status_line(ui, &solidcraft_ui_text::format("search.no_match", &[("query", query.trim())]), kit::StatusTone::Dim);
                 }
             });
@@ -220,7 +350,11 @@ pub fn popup(app: &mut ModelApp, ctx: &egui::Context) {
     app.place("palette", shown.response.rect);
     let clicked_outside =
         ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p) && !field.contains(p)));
-    if run_typed {
+    if let Some(f) = found {
+        app.palette_text.clear();
+        app.ui.palette = false;
+        show_found(app, &f);
+    } else if run_typed {
         let line = std::mem::take(&mut app.palette_text);
         app.ui.palette = false;
         submit(app, &line);
@@ -281,6 +415,95 @@ mod tests {
         assert!(app.status.as_ref().is_some_and(|s| s.error));
         submit(&mut app, "zzzz qqqq");
         assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("no command")));
+    }
+
+    /// Numbers typed in the search find elements or nodes: a word says which, numbers alone
+    /// offer both, elements first; anything else is searched for as a command.
+    #[test]
+    fn the_search_finds_elements_and_nodes_by_number() {
+        assert_eq!(find_query("3445"), vec![Find::Elements(vec![3445]), Find::Nodes(vec![3445])]);
+        assert_eq!(find_query("e 3445-3447, 3500"), vec![Find::Elements(vec![3445, 3446, 3447, 3500])]);
+        assert_eq!(find_query("elements3445"), vec![Find::Elements(vec![3445])]);
+        assert_eq!(find_query(" Node 12 "), vec![Find::Nodes(vec![12])]);
+        assert_eq!(find_query("n 1-10,5-15"), vec![Find::Nodes((1..=15).collect())], "each once");
+        for not in ["", "e", "material", "e 0", "e 5-3", "e 1-200000", "e 1,2,1-18446744073709551615", "mesh.node.add", "n 99999999999"] {
+            assert!(find_query(not).is_empty(), "{not}");
+        }
+        assert_eq!(Find::Elements(vec![1, 2, 3, 7]).label(), "Show elements 1-3, 7");
+        assert_eq!(Find::Nodes(vec![12]).label(), "Show node 12");
+        // Enter shows them: selected, and what the mesh lacks is said.
+        let mut app = ModelApp::new(Session::default());
+        for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [0.0, 1.0, 0.0])] {
+            app.session.execute("mesh.node.add", &serde_json::json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        app.session.execute("mesh.element.add", &serde_json::json!({"label": 7, "kind": "tri3", "nodes": [1, 2, 3]})).unwrap();
+        submit(&mut app, "e 7, 8");
+        assert_eq!(app.pick.selection.items().iter().cloned().collect::<Vec<_>>(), vec![crate::selection::Item::Element(7)]);
+        assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("no element 8")), "{:?}", app.status);
+        submit(&mut app, "n 2");
+        assert_eq!(app.pick.selection.items().iter().cloned().collect::<Vec<_>>(), vec![crate::selection::Item::Node(2)]);
+        submit(&mut app, "e 99");
+        assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("no element 99")));
+        // A mesh switched off is shown again, but not for what it lacks.
+        for (line, shown) in [("e 99", false), ("e 7", true)] {
+            app.ui.show_mesh = false;
+            submit(&mut app, line);
+            assert_eq!(app.ui.show_mesh, shown, "{line}");
+        }
+    }
+
+    /// A node found while a deformed step shows is framed where the plot draws it.
+    #[test]
+    fn the_search_frames_a_deformed_node_where_it_is_drawn() {
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        app.run("results.deformed", serde_json::json!({"scale": "auto"})).unwrap();
+        app.ui.select_workspace(fieldcraft_engine::catalogue::Workspace::Results);
+        let plot = app.plot().unwrap();
+        let off = |p: fieldcraft_render::Vec3, at: [f64; 3]| (p.x - at[0]).hypot(p.y - at[1]).hypot(p.z - at[2]);
+        let nodes = app.session.model.nodes().iter();
+        let drawn = nodes.filter_map(|(l, n)| Some((*l, n.xyz, plot.node_position(*l)?)));
+        let (label, place, at) = drawn.max_by(|x, y| off(x.2, x.1).total_cmp(&off(y.2, y.1))).unwrap();
+        let by = off(at, place);
+        assert!(by > 0.0);
+        submit(&mut app, &format!("n {label}"));
+        // The view turns about where the node is drawn, not about its place in the model.
+        let t = app.cam.target;
+        assert!(off(t, [at.x, at.y, at.z]) < 0.5 * by && off(t, place) > 0.5 * by, "{t:?} for a node drawn at {at:?}, {by} off {place:?}");
+    }
+
+    /// An imported result in the view covers the model: the search says so and leaves the view.
+    #[test]
+    fn the_search_does_not_claim_to_show_the_model_under_an_imported_result() {
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/recipes/vtu-bending-strip/bending.pvd");
+        app.run("results.import.vtu", serde_json::json!({"path": source})).unwrap();
+        app.ui.select_workspace(fieldcraft_engine::catalogue::Workspace::Results);
+        assert!(app.external_drawn().is_some());
+        let label = *app.session.model.nodes().keys().next().unwrap();
+        let before = app.cam;
+        submit(&mut app, &format!("n {label}"));
+        assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("imported result")), "{:?}", app.status);
+        assert!(app.pick.selection.is_empty() && app.cam == before);
+    }
+
+    /// What only a hidden body has is not drawn: the search says so, and the selection stays.
+    #[test]
+    fn the_search_names_what_a_hidden_body_has() {
+        let mut app = ModelApp::new(crate::results::tests::hanging_block());
+        for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [0.0, 1.0, 0.0]), (4, [0.0, 0.0, 1.0])] {
+            app.session.execute("mesh.node.add", &serde_json::json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        app.session.execute("mesh.element.add", &serde_json::json!({"label": 7, "kind": "tet4", "nodes": [1, 2, 3, 4]})).unwrap();
+        app.run("mesh.tag", serde_json::json!({"geometry": {"body": "Block"}, "elements": [7]})).unwrap();
+        submit(&mut app, "n 2");
+        assert!(app.status.as_ref().is_some_and(|s| !s.error && s.text == "Showing 1 node"), "{:?}", app.status);
+        app.run("view.hide", serde_json::json!({"items": [{"kind": "body", "name": "Block"}]})).unwrap();
+        app.select([crate::selection::Item::Node(1)], crate::selection::Mode::Replace);
+        for (line, named) in [("n 2, 3", "nodes 2, 3 in a hidden body"), ("e 7", "element 7 in a hidden body")] {
+            submit(&mut app, line);
+            assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains(named) && !s.text.contains("Showing")), "{:?}", app.status);
+            assert_eq!(app.pick.selection.items().iter().cloned().collect::<Vec<_>>(), vec![crate::selection::Item::Node(1)]);
+        }
     }
 
     #[test]

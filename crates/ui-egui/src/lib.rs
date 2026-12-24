@@ -3412,15 +3412,37 @@ impl ModelApp {
         self.frame_elements(labels);
     }
 
-    /// Frame elements `labels` (as drawn undeformed), keeping the direction of view; a tiny
+    /// Select nodes `labels` in the viewport and frame them.
+    pub fn show_nodes(&mut self, labels: &[u32]) {
+        self.select(labels.iter().map(|l| selection::Item::Node(*l)), selection::Mode::Replace);
+        let points = self.drawn_nodes(labels.iter().copied());
+        self.frame_points(&points);
+    }
+
+    /// Where nodes `labels` are drawn: in the results plot when one shows, deformed as it is, else
+    /// (and for a node it does not draw) in the model.
+    fn drawn_nodes(&mut self, labels: impl Iterator<Item = u32>) -> Vec<[f64; 3]> {
+        let plot = self.plot();
+        let model = &self.session.model;
+        let drawn = |l: u32| plot.as_ref().and_then(|p| p.node_position(l)).map(|p| [p.x, p.y, p.z]);
+        labels.filter_map(|l| drawn(l).or_else(|| model.node(l).map(|n| n.xyz))).collect()
+    }
+
+    /// Frame elements `labels` (as drawn, deformed in a results plot), keeping the direction of view; a tiny
     /// element is framed with some of the model around it.
     pub fn frame_elements(&mut self, labels: &[u32]) {
         let model = &self.session.model;
+        let nodes: Vec<u32> = labels.iter().filter_map(|l| model.element(*l)).flat_map(|e| e.nodes.iter().copied()).collect();
+        let points = self.drawn_nodes(nodes.into_iter());
+        self.frame_points(&points);
+    }
+
+    /// Frame `points`, keeping the direction of view; a small cluster is framed with some of the
+    /// model around it.
+    fn frame_points(&mut self, points: &[[f64; 3]]) {
         let mut b = Aabb3::EMPTY;
-        for e in labels.iter().filter_map(|l| model.element(*l)) {
-            for n in e.nodes.iter().filter_map(|n| model.node(*n)) {
-                b.add(Vec3::from(n.xyz));
-            }
+        for p in points {
+            b.add(Vec3::from(*p));
         }
         if b.is_empty() {
             return;
