@@ -157,7 +157,7 @@ fn serve_survives_huge_lines_and_bad_bytes() {
     input.extend(br#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#);
     input.push(b'\n');
     let mut out = Vec::new();
-    s.serve(input.as_slice(), &mut out).unwrap();
+    s.serve(std::io::Cursor::new(input), &mut out).unwrap();
     let replies: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(replies.len(), 4, "{replies:?}");
     assert_eq!(replies[0]["id"], 1);
@@ -507,4 +507,146 @@ fn select_forwards_a_null_on_geometry() {
     assert_eq!(p, json!({"filter": "nodes"}), "other nulls are still left out");
     assert!(crate::tools::select_params(&args(json!({}))).is_err());
     assert!(crate::tools::check_arguments("select", &json!({"on_geometry": null})).is_ok());
+}
+
+/// A backend whose `slow` command runs until it is cancelled, saying when it has begun.
+struct Slow {
+    begun: std::sync::mpsc::Sender<()>,
+    ran: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    roots: Roots,
+}
+
+impl crate::Backend for Slow {
+    fn execute(&mut self, command: &str, _params: Value) -> Result<Value, String> {
+        use fieldcraft_model::progress;
+        progress::check().map_err(|e| e.to_string())?;
+        self.ran.lock().unwrap().push(command.to_string());
+        if command == "slow" {
+            self.begun.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while std::time::Instant::now() < deadline {
+                progress::check().map_err(|e| e.to_string())?;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            panic!("`slow` was not cancelled while it ran");
+        }
+        Ok(json!(command))
+    }
+    fn commands(&mut self) -> Result<Value, String> {
+        Ok(json!([]))
+    }
+    fn picture(&mut self, _: &crate::PictureRequest) -> Result<crate::Picture, String> {
+        Err("no picture".into())
+    }
+    fn window(&mut self, _: &str, _: Value) -> Result<Value, String> {
+        Err("no window".into())
+    }
+    fn roots(&self) -> &Roots {
+        &self.roots
+    }
+    fn describe(&self) -> String {
+        "slow".into()
+    }
+}
+
+#[test]
+fn a_cancel_stops_the_running_call_and_the_waiting_ones_it_names() {
+    use std::io::Write;
+    let (begun, has_begun) = std::sync::mpsc::channel();
+    let ran = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = Server::new(Box::new(Slow { begun, ran: ran.clone(), roots: Roots::default() }));
+    let (input, mut client) = std::io::pipe().unwrap();
+    let writer = std::thread::spawn(move || {
+        let call = |id: Value, tool: &str, arguments: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
+        let cancel = |id: Value| json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id, "reason": "not needed"}});
+        let steps = json!({"commands": [{"command": "first"}, {"command": "slow"}, {"command": "never"}]});
+        for m in [
+            call(json!(1), "batch", steps),
+            call(json!("1"), "execute", json!({"command": "kept"})),
+            call(json!(2), "execute", json!({"command": "dropped"})),
+        ] {
+            writeln!(client, "{m}").unwrap();
+        }
+        has_begun.recv().unwrap();
+        // The call still waiting first, then an id nobody used and malformed cancels, then the running one.
+        for m in [
+            cancel(json!(2)),
+            cancel(json!(99)),
+            cancel(Value::Null),
+            json!({"jsonrpc": "2.0", "method": "notifications/cancelled"}),
+            // Refused for its id, so it does not cancel the call waiting under "1".
+            json!({"jsonrpc": "2.0", "id": null, "method": "notifications/cancelled", "params": {"requestId": "1"}}),
+            cancel(json!(1)),
+        ] {
+            writeln!(client, "{m}").unwrap();
+        }
+        writeln!(client, "{}", json!({"jsonrpc": "2.0", "id": 3, "method": "ping"})).unwrap();
+    });
+    let mut out = Vec::new();
+    s.serve(std::io::BufReader::new(input), &mut out).unwrap();
+    writer.join().unwrap();
+    let replies: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let ids: Vec<&Value> = replies.iter().map(|r| &r["id"]).collect();
+    assert_eq!(ids, [&json!("1"), &Value::Null, &json!(3)], "no response to the cancelled calls: {replies:?}");
+    assert_eq!(*ran.lock().unwrap(), ["first", "slow", "kept"]);
+    // A later call by the same id is a new one.
+    assert_eq!(ok(&mut s, "execute", json!({"command": "again"})), json!("again"));
+}
+
+/// An input that says when it is dropped, which the reader does once it has read it all.
+struct Watched(std::io::Cursor<String>, #[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+impl std::io::Read for Watched {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(to)
+    }
+}
+
+/// An output that takes nothing, and fails only when the input was read to its end.
+struct Closed(std::sync::mpsc::Receiver<()>);
+
+impl std::io::Write for Closed {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        // Nothing is sent: this returns when the input's sender goes.
+        let _ = self.0.recv();
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_cancel_left_by_a_failed_serve_is_not_a_later_calls() {
+    let (begun, _has_begun) = std::sync::mpsc::channel();
+    let ran = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = Server::new(Box::new(Slow { begun, ran, roots: Roots::default() }));
+    let call = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "execute", "arguments": {"command": "kept"}}});
+    let input = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+        call.clone(),
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7}}),
+    ];
+    let lines: String = input.iter().map(|m| format!("{m}\n")).collect();
+    let (open, closed) = std::sync::mpsc::channel();
+    let input = std::io::BufReader::new(Watched(std::io::Cursor::new(lines), open));
+    assert!(s.serve(input, Closed(closed)).is_err());
+    let reply: Value = serde_json::from_str(&s.handle_line(&call.to_string()).expect("the call is answered")).unwrap();
+    assert_eq!(reply["id"], 7);
+}
+
+#[test]
+fn a_cancelled_headless_command_changes_nothing() {
+    use crate::Backend;
+    let mut b = Headless::default();
+    let cancelled = fieldcraft_model::progress::Progress::new();
+    cancelled.cancel();
+    let before = b.session.model.clone();
+    let node = json!({"label": 1, "xyz": [0, 0, 0]});
+    let r = fieldcraft_model::progress::scoped(Some(cancelled), || b.execute("mesh.node.add", node.clone()));
+    assert_eq!(r.unwrap_err(), "cancelled");
+    assert!(b.session.model == before);
+    // Uncancelled, the same parameters do add a node.
+    b.execute("mesh.node.add", node).unwrap();
+    assert!(b.session.model != before);
 }

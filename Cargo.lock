@@ -2468,6 +2468,7 @@ dependencies = [
  "fieldcraft-geometry",
  "fieldcraft-gpu",
  "fieldcraft-io",
+ "fieldcraft-model",
  "fieldcraft-render",
  "fieldcraft-testkit",
  "serde_json",
