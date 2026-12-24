@@ -931,6 +931,54 @@ impl Work<'_> {
         out
     }
 
+    /// The stretches of side `a` of a four-sided face and those of its opposite side `b` facing
+    /// them, between held nodes at the same place along both (nearer each other than half an
+    /// element, where one grid line ends at both): other faces' cuts that meet both sides, as a
+    /// plate's two faces cut alike do on its edge. With as many edges in each pair, the grid's
+    /// lines run straight from cut to cut. None when no held nodes face each other.
+    fn facing_stretches(&self, a: &[u32], b: &[u32]) -> Vec<[Vec<u32>; 2]> {
+        let back: Vec<u32> = b.iter().rev().copied().collect();
+        // Each held node inside a side: its position in it and its fraction of the length.
+        let held = |side: &[u32]| -> (Vec<(usize, f64)>, f64) {
+            let mut length = 0.0;
+            let mut at = Vec::new();
+            for (i, w) in side.windows(2).enumerate() {
+                if i > 0 && self.place_of(w[0]) == Place::Corner {
+                    at.push((i, length));
+                }
+                length += dist(self.pt(w[0]), self.pt(w[1]));
+            }
+            (at.into_iter().map(|(i, l)| (i, l / length.max(f64::MIN_POSITIVE))).collect(), length)
+        };
+        let ((ha, la), (hb, lb)) = (held(a), held(&back));
+        let near = 0.5 * self.size / la.max(lb).max(f64::MIN_POSITIVE);
+        let (mut i, mut j) = (0, 0);
+        let mut pairs = Vec::new();
+        while let (Some(&(p, x)), Some(&(q, y))) = (ha.get(i), hb.get(j)) {
+            if (x - y).abs() < near {
+                pairs.push((p, q));
+                (i, j) = (i + 1, j + 1);
+            } else if x < y {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+        if pairs.is_empty() {
+            return Vec::new();
+        }
+        pairs.push((a.len().saturating_sub(1), back.len().saturating_sub(1)));
+        let mut from = (0, 0);
+        let mut out = Vec::new();
+        for to in pairs {
+            if let (Some(x), Some(y)) = (a.get(from.0..=to.0), back.get(from.1..=to.1)) {
+                out.push([x.to_vec(), y.to_vec()]);
+            }
+            from = to;
+        }
+        out
+    }
+
     /// Interval assignment on the grids' runs (Mitchell, *High fidelity interval assignment*,
     /// 6th IMR, 1997, increments only): each constraint (a four-sided face's opposite sides, a
     /// submapped face's segments across one interval, an O-grid's side and the arc facing it, a
@@ -938,7 +986,8 @@ impl Work<'_> {
     /// raises its shorter chains' runs to the longest's count, one edge at a time to the run
     /// with the longest edges. An O-grid's side and arc are a preference: where the arc cannot
     /// take the side's count (a flange's bore against its rim), the preference is given up and
-    /// the block steps its count by transition templates ([`Work::ring_grid`]), the face kept. A run beside a face meshed freely may rise only to the most edges
+    /// the block steps its count by transition templates ([`Work::ring_grid`]), the face kept. So
+    /// are the facing stretches of a four-sided face's sides ([`Work::facing_stretches`]). A run beside a face meshed freely may rise only to the most edges
     /// its length field allows before the remesher would collapse them
     /// ([`super::COLLAPSE_BELOW`]), or its count as it is when that is more: the face whose
     /// constraint asks for more is not a grid, and the assignment starts over without it, so a
@@ -953,12 +1002,16 @@ impl Work<'_> {
         disks: &[Disked],
     ) -> (BTreeSet<u32>, BTreeMap<(u32, u32, u32), usize>) {
         // Each constraint: its face, whether it is a preference (an O-grid's side and arc, whose
-        // block steps its count by transition templates when they differ), and the chains (as run
+        // block steps its count by transition templates when they differ, or the facing stretches
+        // of a four-sided face's sides, whose grid leans where they differ), and the chains (as run
         // keys) whose counts it makes equal.
         let mut constraints: Vec<(u32, bool, Vec<Vec<(u32, u32, u32)>>)> = Vec::new();
         let keys = |chain: &[u32]| self.chain_runs(chain).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
         for s in sided {
             for k in 0..2 {
+                for facing in self.facing_stretches(&s.sides[k], &s.sides[k + 2]) {
+                    constraints.push((s.face, true, facing.iter().map(|part| keys(part.as_slice())).collect()));
+                }
                 constraints.push((s.face, false, vec![keys(s.sides[k].as_slice()), keys(s.sides[k + 2].as_slice())]));
             }
         }
@@ -1056,30 +1109,61 @@ impl Work<'_> {
     }
 
     /// Face `f`'s outline with its four corners' positions in it, its hole loop, the hole's
-    /// centre and the face normal, when `f` is planar with an outline of four corners, or a round
-    /// one ([`Work::quarters`]), round one round hole.
+    /// centre and the face normal (its mean on a cylinder), when `f` is planar or a patch of a
+    /// cylinder with an outline of four corners, or planar with a round one ([`Work::quarters`]),
+    /// round one round hole. A cylinder's patch faces its hole all over (every node's normal
+    /// within a quarter turn of the mean), so the cuts drawn along the mean normal reach the hole.
     fn hole_parts(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<(Vec<u32>, [usize; 4], Vec<u32>, P, P)> {
         let (outer, hole, round_outer) = self.annulus_loops(f, tris, cos_corner)?;
         let turns: [usize; 4] = if round_outer { self.quarters(&outer)? } else { self.turning(&outer, cos_corner).try_into().ok()? };
         let normal = tris.iter().filter_map(|&t| self.tris.get(t)).fold([0.0; 3], |s, t| add(s, self.tri_normal(t)));
         let ln = norm(normal);
-        // The hole's circle from its curves' own points: its nodes' box is off centre wherever
-        // no node sits on an extreme of the circle.
-        let (centre, _) = self.circle_of(&hole)?;
-        (ln > 0.0).then(|| (outer, turns, hole, centre, scale(normal, 1.0 / ln)))
+        if ln <= 0.0 {
+            return None;
+        }
+        let normal = scale(normal, 1.0 / ln);
+        let centre = if matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. })) {
+            // The hole's circle from its curves' own points: its nodes' box is off centre
+            // wherever no node sits on an extreme of the circle.
+            self.circle_of(&hole)?.0
+        } else {
+            if !outer.iter().all(|&v| self.face_normal_at(f, self.pt(v)).is_some_and(|n| dot(n, normal) > 0.0)) {
+                return None;
+            }
+            self.curve_centroid(&hole)?
+        };
+        Some((outer, turns, hole, centre, normal))
+    }
+
+    /// The middle of the curve round loop `cycle` by its length, from its nodes: on the axis of a
+    /// round hole through a cylinder, whose rim lies in no plane.
+    fn curve_centroid(&self, cycle: &[u32]) -> Option<P> {
+        let (mut sum, mut length) = ([0.0; 3], 0.0);
+        for (i, &v) in cycle.iter().enumerate() {
+            let (a, b) = (self.pt(v), self.pt(*cycle.get((i + 1) % cycle.len())?));
+            let l = dist(a, b);
+            sum = add(sum, scale(add(a, b), 0.5 * l));
+            length += l;
+        }
+        (length > 0.0).then(|| scale(sum, 1.0 / length))
     }
 
     /// Face `f`'s outline and hole, and whether the outline is round, when `f` is planar with
-    /// two loops, the hole round (an annulus's outline is the larger circle).
+    /// two loops, the hole round (an annulus's outline is the larger circle), or a patch of a
+    /// cylinder with two, one of them round.
     fn annulus_loops(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<(Vec<u32>, Vec<u32>, bool)> {
-        if !matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. })) {
-            return None;
-        }
+        let curved = match self.target.analytic(f) {
+            Some(AnalyticSurface::Plane { .. }) => false,
+            Some(AnalyticSurface::Cylinder { .. }) => true,
+            _ => return None,
+        };
         let loops = self.boundary_loops(tris)?;
         let [a, b] = loops.as_slice() else { return None };
         let (outer, hole, round_outer) = match (self.round_loop(f, a, cos_corner), self.round_loop(f, b, cos_corner)) {
             (false, true) => (a, b, false),
             (true, false) => (b, a, false),
+            // A cylinder between two rims is a band ([`Work::band_parts`]).
+            (true, true) if curved => return None,
             (true, true) => {
                 let size = |c: &[u32]| {
                     let (lo, hi) = self.loop_box(c);
