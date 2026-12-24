@@ -1955,7 +1955,7 @@ impl Backend for GpuFlow {
     }
 
     fn name(&self) -> String {
-        format!("gpu: {}, {} streaming", self.adapter, if self.aa { "in-place" } else { "two-buffer" })
+        format!("{}{}, {} streaming", fieldcraft_lbm::solve::GPU, self.adapter, if self.aa { "in-place" } else { "two-buffer" })
     }
 
     fn advance(&mut self, steps: u64) -> Result<()> {

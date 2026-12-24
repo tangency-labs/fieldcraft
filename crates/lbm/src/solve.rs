@@ -169,6 +169,47 @@ pub struct ShearDependentTau {
     pub range: [f64; 2],
 }
 
+/// How the CPU solver names itself in [`FluidStats::backend`].
+pub const CPU: &str = "cpu";
+/// How a GPU's name starts there: its adapter follows.
+pub const GPU: &str = "gpu: ";
+/// How the name of a case read back from OpenFOAM starts there: its solver follows.
+pub const OPENFOAM: &str = "openfoam ";
+
+/// What a fluid result comes from ([`FluidStats::origin`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin<'a> {
+    Cpu,
+    /// The adapter.
+    Gpu(&'a str),
+    /// The solver, in parentheses.
+    OpenFoam(&'a str),
+    /// A name this version does not know, as it is.
+    Other(&'a str),
+}
+
+impl<'a> Origin<'a> {
+    /// What the backend's `name` says.
+    fn of(name: &'a str) -> Origin<'a> {
+        if name == CPU {
+            Origin::Cpu
+        } else if let Some(adapter) = name.strip_prefix(GPU) {
+            Origin::Gpu(adapter)
+        } else if let Some(solver) = name.strip_prefix(OPENFOAM) {
+            Origin::OpenFoam(solver)
+        } else {
+            Origin::Other(name)
+        }
+    }
+}
+
+impl FluidStats {
+    /// What [`FluidStats::backend`] names.
+    pub fn origin(&self) -> Origin<'_> {
+        Origin::of(&self.backend)
+    }
+}
+
 /// Run statistics.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FluidStats {
@@ -201,7 +242,8 @@ pub struct FluidStats {
     pub mach: f64,
     /// Fluid cells times steps.
     pub cell_updates: u64,
-    /// What stepped the flow: `cpu`, or `gpu: <adapter>`.
+    /// What stepped the flow, or what it was read from: [`CPU`], [`GPU`] and its adapter, or [`OPENFOAM`] and its solver
+    /// ([`FluidStats::origin`]).
     pub backend: String,
     /// The scalar lattice's relaxation time, with heat.
     pub tau_thermal: Option<f64>,
@@ -907,4 +949,17 @@ fn run_checkpointed(
         solids,
         surface,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_says_what_it_comes_from() {
+        assert_eq!(Origin::of(CPU), Origin::Cpu);
+        assert_eq!(Origin::of("gpu: Llvmpipe, in-place streaming"), Origin::Gpu("Llvmpipe, in-place streaming"));
+        assert_eq!(Origin::of("openfoam (pimpleFoam)"), Origin::OpenFoam("(pimpleFoam)"));
+        assert_eq!(Origin::of("tpu"), Origin::Other("tpu"));
+    }
 }

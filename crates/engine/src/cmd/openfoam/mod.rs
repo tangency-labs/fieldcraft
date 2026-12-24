@@ -104,7 +104,8 @@ impl Marker {
 }
 mod nearest;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use fieldcraft_decks::openfoam::{CaseOptions, GasConditions, MeshOptions, ObstacleSurface, PressureBox, RefineBox, gas, write_case};
 use fieldcraft_io::roots::Access;
@@ -179,9 +180,69 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+/// Case directories being written: a cancelled write may still be removing its files when the command runs again.
+static WRITING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn writing() -> MutexGuard<'static, Vec<PathBuf>> {
+    WRITING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One write's hold on its case directory.
+struct Held(PathBuf);
+
+impl Held {
+    fn take(root: &Path) -> Result<Self> {
+        let mut held = writing();
+        if held.iter().any(|p| p == root) {
+            return Err(crate::EngineError::invalid("path", "an earlier write still holds this case directory: try again shortly"));
+        }
+        held.push(root.to_path_buf());
+        Ok(Held(root.to_path_buf()))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        writing().retain(|p| *p != self.0);
+    }
+}
+
+/// Write `files` (each its path under `root`, and its text): all of them, or none when one fails or the job is cancelled
+/// before the last is written. Their total size in bytes.
+fn write_whole(root: &Path, files: &[(&str, &str)]) -> Result<usize> {
+    let mut written = Vec::new();
+    let mut each = || -> Result<usize> {
+        let mut bytes = 0;
+        for (rel, text) in files {
+            fieldcraft_model::progress::check()?;
+            let path = root.join(rel);
+            if let Some(parent) = path.parent() {
+                fieldcraft_io::fs::create_dir_all(parent)?;
+            }
+            fieldcraft_io::fs::write_output(&path, text.as_bytes())?;
+            written.push(path);
+            bytes += text.len();
+        }
+        fieldcraft_model::progress::check()?;
+        Ok(bytes)
+    };
+    let result = each();
+    if result.is_err() {
+        for path in &written {
+            let _ = std::fs::remove_file(path);
+        }
+        // The folders made for them, innermost first; one that holds anything else stays.
+        for folder in written.iter().flat_map(|p| p.ancestors().skip(1).take_while(|a| *a != root)) {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+    result
+}
+
 fn write(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = super::file_param(s, p, "path", Access::Write)?;
     let root = Path::new(&dir);
+    let _held = Held::take(root)?;
     // Nothing of an earlier case is overwritten or mixed in: a directory holding anything is refused.
     if !fieldcraft_io::fs::is_empty_dir(root)? {
         return Err(crate::EngineError::invalid("path", "the case directory is not empty: choose a new or empty directory"));
@@ -208,6 +269,7 @@ fn write(s: &mut Session, p: &Value) -> Result<Value> {
     let mut meshes = Vec::with_capacity(domain.obstacles.len());
     let mut solids = Vec::with_capacity(domain.obstacles.len());
     for body in &domain.obstacles {
+        fieldcraft_model::progress::check()?;
         let (mesh, faces) = super::solve::obstacle_mesh(s, body, tolerance)?;
         let positions: Vec<[f64; 3]> = mesh.positions.iter().map(|q| crate::units::geometry_point(*q)).collect();
         let weld = SurfaceOptions { weld_distance: crate::units::geometry_length(mesh.weld_distance), ..SurfaceOptions::default() };
@@ -254,15 +316,8 @@ fn write(s: &mut Session, p: &Value) -> Result<Value> {
         }),
     };
     let marker_text = serde_json::to_string_pretty(&marker).map_err(|e| crate::EngineError::Params(e.to_string()))?;
-    let mut bytes = 0;
-    for (rel, text) in case.files.iter().map(|(k, v)| (k.as_str(), v.as_str())).chain([(MARKER, marker_text.as_str())]) {
-        let path = root.join(rel);
-        if let Some(parent) = path.parent() {
-            fieldcraft_io::fs::create_dir_all(parent)?;
-        }
-        fieldcraft_io::fs::write_output(&path, text.as_bytes())?;
-        bytes += text.len();
-    }
+    let files: Vec<(&str, &str)> = case.files.iter().map(|(k, v)| (k.as_str(), v.as_str())).chain([(MARKER, marker_text.as_str())]).collect();
+    let bytes = write_whole(root, &files)?;
     Ok(json!({"format": "openfoam", "path": dir, "step": step_name, "solver": case.solver, "files": case.files.keys().collect::<Vec<_>>(),
         "bytes": bytes, "background_cells": case.background_cells, "location": options.location, "patches": case.patches,
         "gas": case.gas.map(|g| json!({"gamma": g.gamma(), "prandtl": g.prandtl()})),

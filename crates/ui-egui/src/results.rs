@@ -932,6 +932,14 @@ pub(crate) mod tests {
         let p = plot_at(&s, &base, None).unwrap();
         assert!(p.is_fluid() && p.flow.is_some());
         assert_eq!(p.display.surface_tris, base.surface_tris, "the part stays");
+        // The panel says how it was run (#1166).
+        let Kind::Fluid(f) = p.result.kind() else { panic!("a fluid step") };
+        let run = crate::results_panel::run_rows(f, &p.units);
+        let row = |label: &str| run.iter().find(|(l, _)| *l == label).map(|(_, text)| text.clone());
+        assert_eq!(row("Solved on").as_deref(), Some("CPU"));
+        assert_eq!(row("Time steps"), Some(count(f.stats.steps)));
+        assert_eq!(row("Mach (estimate)"), Some(number(f.stats.mach)));
+        assert!(row("Max Mach (U/c)").is_none(), "that is a case's read back from OpenFOAM");
         let legend = p.contour.clone().unwrap();
         assert!(legend.field == Field::Velocity && legend.max.1 > legend.min.1, "{legend:?}");
         let at = p.extreme_position(legend.max.0).unwrap();

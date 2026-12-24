@@ -27,9 +27,20 @@ pub struct Reply {
     pub can_rerun: bool,
 }
 
-/// The solvers whose reply is a step's summary ([`solve_summary`]).
-const SOLVES: [&str; 8] =
-    ["solve.static", GRID_SOLVE, "solve.nonlinear", "solve.heat", "solve.frequency", "solve.buckle", "solve.explicit", "solve.implicit_dynamic"];
+/// The commands whose reply is a step's summary ([`solve_summary`]): the solvers, and a fluid
+/// step's results read back from OpenFOAM.
+const SOLVES: [&str; 10] = [
+    "solve.static",
+    GRID_SOLVE,
+    "solve.nonlinear",
+    "solve.heat",
+    "solve.frequency",
+    "solve.buckle",
+    "solve.explicit",
+    "solve.implicit_dynamic",
+    "solve.fluid",
+    "results.openfoam",
+];
 
 /// The solve with no mesh. Its summary says where its peaks are, what it was solved on and, in
 /// its warnings, what the solver did other than what was asked.
@@ -77,7 +88,9 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
         return Some(one_line(s));
     }
     if SOLVES.contains(&command) {
-        return Some(one_line(&solve_line(v, Some(units))));
+        // An estimate alone has none of a solve's numbers.
+        let line = solve_line(v, Some(units));
+        return (!line.is_empty()).then(|| one_line(&line));
     }
     let count = |key: &str| v.get(key).map_or(0, |x| x.as_array().map(Vec::len).or_else(|| x.as_object().map(Map::len)).unwrap_or(0));
     let line = match command {
@@ -121,6 +134,9 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
             Some(h) => format!("{held}; {}", h.trim_end_matches(" (details in the panel)")),
             None => held,
         }),
+        "deck.openfoam" => {
+            v["path"].as_str().map(|p| format!("Wrote {} (OpenFOAM, {})", crate::files::file_name(p), v["solver"].as_str().unwrap_or("case")))
+        }
         "results.reactions" => serde_json::from_value::<Vec<f64>>(v["total"]["force"].clone())
             .ok()
             .map(|f| format!("total reaction force ({})", with_unit(components(&f, 0.0), unit(Quantity::Force, Some(units)).as_deref()))),
@@ -1130,6 +1146,24 @@ fn solve_line(v: &Value, units: Option<&DisplaySystem>) -> String {
             parts.push(format!("first load factor {}", number(l)));
         }
     }
+    // A fluid step: its fastest flow, how compressible the run was, and its cells.
+    if let Some(x) = v["max_speed"].as_f64() {
+        parts.push(format!("max speed {}", with_unit(number(x), unit(Quantity::Velocity, units).as_deref())));
+    }
+    if let Some(x) = v["max_mach"].as_f64() {
+        parts.push(format!("max Mach {}", number(x)));
+    }
+    if let Some(n) = v["fluid_cells"].as_u64() {
+        parts.push(format!("{} fluid cells", count(n)));
+    } else if v["solver"] == "finite_volume" {
+        // A finite-volume step, whose cells are all fluid.
+        if let Some(x) = v["mach"].as_f64() {
+            parts.push(format!("Mach {}", number(x)));
+        }
+        if let (Some(cells), Some(steps)) = (v["cells"].as_u64(), v["steps"].as_u64()) {
+            parts.push(format!("{} cells, {} steps", count(cells), count(steps)));
+        }
+    }
     if let Some(n) = v["dofs"].as_u64() {
         parts.push(format!("{} DOFs", count(n)));
     }
@@ -1153,7 +1187,9 @@ enum Row {
 /// was solved on, and lists its bodies, bonds and reactions ([`grid_tables`]).
 fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&DisplaySystem>, face: &dyn Fn(&str, &str) -> String) {
     let Some(m) = v.as_object() else { return value(ui, t, egui::Id::unique("fc_reply_solve"), v, 0) };
-    let steady = m.get("frames").and_then(Value::as_u64).is_some_and(|n| n <= 1);
+    // One frame read back from OpenFOAM (`source`) or of a finite-volume run can be of a transient flow: it is said.
+    let transient = m.contains_key("source") || v["solver"] == "finite_volume";
+    let steady = !transient && m.get("frames").and_then(Value::as_u64).is_some_and(|n| n <= 1);
     // A grid solve of several bodies lists what is each body's own under `parts`, and names a
     // face with its body.
     let several = m.contains_key("parts");
@@ -1161,7 +1197,7 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         let word = face(body, name);
         if several { format!("{word} of {body}") } else { word }
     };
-    let rows: [(&str, &str, Row); 31] = [
+    let rows: [(&str, &str, Row); 44] = [
         ("step", "Step", Row::Text),
         ("body", "Body", Row::Text),
         ("material", "Material", Row::Text),
@@ -1195,14 +1231,28 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         ("volume", "Volume in the cells", Row::Number(Quantity::Volume)),
         ("surface_volume", "Volume of the body", Row::Number(Quantity::Volume)),
         ("strain_energy", "Strain energy", Row::Number(Quantity::Energy)),
+        // A fluid step.
+        ("execution", "Run", Row::Text),
+        ("max_speed", "Max speed", Row::Number(Quantity::Velocity)),
+        ("final_max_speed", "Max speed at the end", Row::Number(Quantity::Velocity)),
+        ("max_mach", max_mach_label(v), Row::Number(Quantity::Dimensionless)),
+        ("mach", "Mach (estimate)", Row::Number(Quantity::Dimensionless)),
+        ("tau", "Relaxation time \u{3c4}", Row::Number(Quantity::Dimensionless)),
+        ("time_step", "Time step", Row::Number(Quantity::Time)),
+        ("steps", "Time steps", Row::Count),
+        ("cells", "Cells", Row::Count),
+        ("fluid_cells", "Fluid cells", Row::Count),
+        ("backend", "Solved on", Row::Text),
+        ("solver", "Solver", Row::Text),
+        ("source", "Read from", Row::Text),
     ];
     let mut shown: Vec<&str> = Vec::new();
     {
         for (key, label, row) in &rows {
             let Some(x) = m.get(*key).filter(|x| !x.is_null()) else { continue };
-            shown.push(key);
             // A steady step has no time, and one frame.
             if steady && matches!(*key, "end_time" | "frames") {
+                shown.push(key);
                 continue;
             }
             let text = match row {
@@ -1217,7 +1267,9 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
                 Row::Count => x.as_u64().map(count),
                 Row::Text => inline(x),
             };
+            // A value of another kind (a list of frame times) stays under Details.
             if let Some(text) = text {
+                shown.push(key);
                 kit::row(ui, label, |ui| kit::text(ui, &text, kit::Text::Cell));
             }
             if matches!(row, Row::Peak(_)) {
@@ -1228,6 +1280,8 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
             }
         }
     }
+    // Its row's label says which Mach number it is.
+    shown.push("mach_basis");
     // Heat removed is the supplied flow with the other sign: one row says it.
     shown.push("heat_removed");
     // One body is named in its row, several in their table.
@@ -1272,6 +1326,12 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
             value(ui, t, egui::Id::unique("fc_reply_solve_details"), &rest, 1);
         });
     }
+}
+
+/// What a fluid reply's `max_mach` is called: the lattice's Mach number, or the flow's own (a case
+/// read back from OpenFOAM), by its `mach_basis`.
+fn max_mach_label(v: &Value) -> &'static str {
+    if v["mach_basis"] == "lattice" { "Max Mach (lattice)" } else { "Max Mach (U/c)" }
 }
 
 /// Where the peak `x` of a solve on a grid is, in rows under its own: the point, the face it is
@@ -1758,6 +1818,15 @@ mod tests {
             summary_in("solve.static", &solved, &DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS)),
             "max |U| 0.05063 mm, max Mises 1,368 MPa, 115,665 DOFs"
         );
+        // A fluid step says its speed, its Mach number and its cells (#1166).
+        let flow = json!({"max_speed": 12.5, "max_mach": 0.0625, "mach_basis": "lattice", "fluid_cells": 64000, "frames": [0.0, 1.0]});
+        assert_eq!(
+            summary_in("solve.fluid", &flow, &DisplaySystem::new(fieldcraft_model::units::Preset::MKgS)),
+            format!("max speed {} m/s, max Mach {}, 64,000 fluid cells", number(12.5), number(0.0625))
+        );
+        assert_eq!(max_mach_label(&flow), "Max Mach (lattice)");
+        assert_eq!(max_mach_label(&json!({"max_mach": 1.8, "mach_basis": "physical U/c"})), "Max Mach (U/c)");
+        assert_eq!(summary("deck.openfoam", &json!({"path": "/tmp/case", "solver": "pimpleFoam"})), "Wrote case (OpenFOAM, pimpleFoam)");
         assert_eq!(summary("any", &json!({"summary": "a\nb"})), "a b");
         assert_eq!(summary("any", &json!({})), "Nothing to report");
         assert!(summary("any", &json!({"summary": "x".repeat(500)})).chars().count() <= MAX_LINE + 1);

@@ -71,6 +71,8 @@ used to judge FieldCraft's own.
   directories, each rank's centres and fields joined in rank order.
 - Fewer frames: `from` and `to` (the written times in this range, input units, inclusive) and
   `every` (every n-th of them, always with the last).
+- In the app both commands run in the background with Cancel, and a case read back opens the Results
+  workspace; the panel's Run section says what it was read from.
 
 What is refused, rather than read as something else:
 - a directory without `fieldcraft.json`, or one whose record lacks a value;
