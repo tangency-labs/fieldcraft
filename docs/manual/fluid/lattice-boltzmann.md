@@ -268,7 +268,7 @@ The reply of `solve.fluid`, in the display units (its `units` names them):
 | `frames` | The time of every frame. |
 | `max_speed`, `max_speed_time`, `final_max_speed` | The largest speed over all frames, its time, and the last frame's, over interior fluid cells (the open-boundary layers excluded). |
 | `mass` | `first`, `last` and `relative_change` of the fluid mass. |
-| `forces` | Per wall with a non-zero history: `name`, `body`, `final` force and `mean` over the last quarter of the history. |
+| `forces` | Per wall with a non-zero history: `name`, `body`, `final` force and `mean` over the last quarter of the history (its evenly spaced samples: the one a steady stop adds between two is only in `final`). |
 | `tau_thermal`, `temperature`, `heat`, `solids`, `components_ok` | With heat ([Heat transfer](heat-transfer.md)). |
 | `zones` | Fans and porous zones ([Fans and vents](fans-and-vents.md)). |
 | `stop` | With a steady rule ([Steady state and averaging](steady-state-and-averaging.md)). |

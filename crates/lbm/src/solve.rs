@@ -294,6 +294,17 @@ impl FluidResult {
         })
     }
 
+    /// How many samples of the histories are evenly spaced: all of them, but for the one a steady rule's stop adds
+    /// between two that were due. A mean that gives every sample the same weight takes these; that last sample stands
+    /// for less time than the others.
+    pub fn even_samples(&self) -> usize {
+        let n = self.history_times.len();
+        // The first sample is due after one interval.
+        let every = self.history_times.first().map_or(0.0, |t| (t / self.stats.time_step).round()) as u64;
+        let stopped = self.steady.as_ref().is_some_and(|s| s.reason == StopReason::Steady);
+        if stopped && n > 1 && every > 0 && !self.stats.steps.is_multiple_of(every) { n - 1 } else { n }
+    }
+
     /// The cell containing a point and the frame's velocity, pressure and temperature (`None`
     /// without heat) there (`None` outside the grid; zeros in a solid cell).
     pub fn probe(&self, frame: usize, p: [f64; 3]) -> Option<(usize, [f32; 3], f32, Option<f64>)> {
@@ -648,9 +659,19 @@ fn run_checkpointed(
             fieldcraft_model::progress::live_set(|l| (l.steps, l.time) = (k, live_time(k)));
         }
         let sampled = if force_sample { Some(two_step_forces(before, flow.forces()?)?) } else { None };
-        if k.is_multiple_of(every) || k == total {
+        let stop = match monitor.as_mut().filter(|m| m.samples_at(k)) {
+            Some(m) => {
+                // A monitor sample is a force sample (see `force_sample`): its wall forces were read with the chunk.
+                let forces = sampled.as_deref().ok_or_else(|| Error::Invalid("a monitor sample without its wall forces".into()))?;
+                m.sample_observed(setup, flow, k, Some(&mut validity), forces)?
+            }
+            None => None,
+        };
+        let settled = stop.is_some_and(|reason| reason != StopReason::Diverged);
+        // The histories reach the last frame wherever the run stops, not only where a sample is due.
+        if k.is_multiple_of(every) || k == total || settled {
             history_times.push(k as f64 * setup.time_step);
-            // The force sample of this step (read with the chunk: `force_sample` holds at every history sample).
+            // The force sample of this step (read with the chunk: `force_sample` holds at every history and monitor sample).
             let wall_forces = sampled.as_deref().ok_or_else(|| Error::Invalid("a history sample without its wall forces".into()))?;
             for ((h, f), g) in forces.iter_mut().zip(wall_forces).zip(flow.groups()) {
                 h.push(f.map(|c| c * fs));
@@ -687,18 +708,12 @@ fn run_checkpointed(
             fieldcraft_model::progress::live_point("max_mach", "Largest local Mach number", None, live_time(sample.step), sample.mach_max);
         }
         mach_reported = validity.samples.len();
-        if let Some(m) = monitor.as_mut()
-            && m.samples_at(k)
-        {
-            // A monitor sample is a force sample (see `force_sample`): its wall forces were read with the chunk.
-            let forces = sampled.as_deref().ok_or_else(|| Error::Invalid("a monitor sample without its wall forces".into()))?;
-            if let Some(reason) = m.sample_observed(setup, flow, k, Some(&mut validity), forces)? {
-                sound = reason != StopReason::Diverged;
-                if sound && out_frames.last().is_some_and(|f| f.step != k) {
-                    out_frames.push(frame(setup, flow, k, &mut validity)?);
-                }
-                finished = true;
+        if stop.is_some() {
+            sound = settled;
+            if settled && out_frames.last().is_some_and(|f| f.step != k) {
+                out_frames.push(frame(setup, flow, k, &mut validity)?);
             }
+            finished = true;
         }
         if sound
             && let Some(s) = store.as_mut()

@@ -143,8 +143,9 @@ In progress, in this order of landing:
 6. The analysis video regenerated with the setup's symbols, captions and an orbit.
 7. A Scordelis–Lo refinement study (32×32×2, 64×64×4, hex20 full and reduced) separating
    discretisation error from the solid-versus-shell model difference (−0.33 % today).
-8. M12 derived exchanger results (#837): arbitrary face sets, time-window averages,
-   effectiveness/LMTD and the complete energy balance.
+8. M12 derived exchanger results (#837): arbitrary face sets, and conduction through the open
+   faces in the energy balance (`results.fluid.energy`; effectiveness and LMTD are in
+   `results.fluid.exchanger`).
 9. Finite-volume flow (M26): the kernel byte reductions (#1363), CPU thread scaling, receiver ports
    on the GPU, and the exchange with the lattice (S2).
 10. Static analysis with no mesh (`solve.static.grid`, the finite cell solver of

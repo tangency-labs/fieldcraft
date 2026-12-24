@@ -4454,6 +4454,29 @@ pub const FLUID_MEASURE: &[Field] = &[
     text("from", "Pressure from").help("Open box face (x_min, x_max, y_min, y_max, z_min, z_max); supply both faces for a pressure drop."),
     text("to", "Pressure to").help("Open box face to subtract from the first face's area-mean static pressure."),
 ];
+pub const FLUID_ENERGY: &[Field] = &[SOLVED, WINDOW_START, WINDOW_END];
+const WINDOW_START: Field = num("start", "Window start", D::Time).help("Average over the saved frames from this time.").hint("the last two frames");
+const WINDOW_END: Field = num("end", "Window end", D::Time).help("Average over the saved frames up to this time.").hint("the last frame");
+/// The box faces a stream enters or leaves by.
+const PORTS: &[(&str, &str)] =
+    &[("x_min", "X min"), ("x_max", "X max"), ("y_min", "Y min"), ("y_max", "Y max"), ("z_min", "Z min"), ("z_max", "Z max")];
+/// One side of an exchanger.
+const EXCHANGER_SIDE: &[Field] = &[
+    text("step", "Step").help("The solved fluid step the stream is in.").hint("the step shown"),
+    choice("inlet", "Inlet", PORTS).help("The open box face the stream enters by: what flows in there."),
+    choice("outlet", "Outlet", PORTS).help("The open box face it leaves by: what flows out there."),
+    num("temperature", "Held temperature", D::Temperature)
+        .help("Instead of a stream: the temperature this side is held at, such as a surface or a condensing fluid."),
+];
+pub const FLUID_EXCHANGER: &[Field] = &[
+    group("hot", "Hot side", EXCHANGER_SIDE).help("The side that gives the heat: a stream or a held temperature.").req(),
+    group("cold", "Cold side", EXCHANGER_SIDE).help("The side that takes the heat: a stream or a held temperature.").req(),
+    choice("arrangement", "Arrangement", &[("counterflow", "Counterflow"), ("parallel", "Parallel flow")])
+        .help("Which ends face each other, for the log-mean temperature difference.")
+        .def("\"counterflow\""),
+    WINDOW_START,
+    WINDOW_END,
+];
 pub const STREAMLINES: &[Field] = &[
     SOLVED,
     choice("field", "Field", &[("velocity", "Velocity"), ("pressure", "Pressure (plain lines)"), ("temperature", "Temperature")])

@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+137 ready, 47 coming soon.
 
 ## Geometry
 
@@ -203,6 +203,8 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Assess | Failure Criteria — Failure indices of composite layups | coming soon (M18) |  |
 | Assess | Buckling Factors — Buckling load factors of a buckling step | coming soon (M9) |  |
 | Flow | Fluid Measurements — Saved-frame face averages, flow, heat rates and pressure drop, with CSV | ready | `results.fluid.measure` |
+| Flow | Heat Balance — Heat in, out, into the walls and stored over a time window, with what is left over | ready | `results.fluid.energy` |
+| Flow | Heat Exchanger — A hot and a cold stream's duty, effectiveness, log-mean temperature difference and transfer units | ready | `results.fluid.exchanger` |
 | Flow | Forces — A finite-volume step's wall forces: C_d and C_l over an averaging window, and the Strouhal number | ready | `results.fluid.forces` |
 | Flow | Energy Balance — Energy balance of a transient step | coming soon (M9) |  |
 

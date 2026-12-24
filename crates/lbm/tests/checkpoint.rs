@@ -217,6 +217,21 @@ fn two_consecutive_steady_windows_and_the_unscheduled_final_frame_survive_resume
     parity(&m, &[]);
 }
 
+/// A run of more steps than history samples stops between two that were due: the stop's own sample is saved and restored.
+#[test]
+fn a_steady_stop_between_history_samples_survives_resume() {
+    let mut p = step(20_001.0, 1.0, None);
+    if let Procedure::Fluid { steady, .. } = &mut p {
+        *steady = Some(Steady { window: Some(16.0), tolerance: 1e-6, min_time: None, divergence: None, monitors: vec![], averaging: None });
+    }
+    let m = model(1.0, 0.1, domain([0.0; 3], [2.0; 3], 1.0), p);
+    let normal = solve_fluid(&m, None, &[], &Limits::default()).unwrap();
+    assert_eq!(normal.stats.steps, 32);
+    // Every third step is due, and the stop.
+    assert_eq!((normal.history_times.len(), normal.history_times.last()), (11, Some(&32.0)));
+    parity(&m, &[]);
+}
+
 #[test]
 fn quiet_windows_before_a_late_minimum_are_retained_even_beyond_two() {
     let mut p = step(137.0, 1.0, None);

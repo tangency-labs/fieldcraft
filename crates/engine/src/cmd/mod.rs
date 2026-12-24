@@ -44,6 +44,7 @@ pub use relax::{Preview as RelaxPreview, preview as relax_preview, sphere as rel
 pub use sizes::automatic_size;
 pub use solve::{FluidEstimate, fluid_estimate};
 mod external;
+mod fluid_exchanger;
 mod fluid_forces;
 mod fluid_measure;
 mod fluid_region;
@@ -338,6 +339,8 @@ pub static ALL: &[CommandSpec] = &[
     results::STREAMLINES,
     results::REACTIONS,
     fluid_measure::MEASURE,
+    fluid_exchanger::ENERGY,
+    fluid_exchanger::EXCHANGER,
     fluid_forces::FORCES,
     results::EXPORT_CSV,
     results::EXPORT_VTU,
