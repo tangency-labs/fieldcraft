@@ -503,6 +503,8 @@ pub enum Dim {
     FanCurve,
     /// A base-acceleration PSD table's `[frequency, spectral density]` rows.
     PsdCurve,
+    /// A property's `[temperature, value]` rows.
+    AgainstTemperature(Quantity),
     /// A mass-normalised mode's participation factors `[Γ_x, Γ_y, Γ_z, Γ_rx, Γ_ry, Γ_rz]`: √mass for
     /// the translations, √mass·length for the rotations (a half power of the mass unit, which no
     /// [`Quantity`] holds).
@@ -528,6 +530,7 @@ impl Dim {
             | Dim::DofDisplacement
             | Dim::FanCurve
             | Dim::PsdCurve
+            | Dim::AgainstTemperature(_)
             | Dim::Participation
             | Dim::Finding => {
                 return None;
@@ -595,6 +598,7 @@ impl Dim {
             }
             Dim::FanCurve => Some(if index == 0 { Q::VolumeFlow } else { Q::Pressure }),
             Dim::PsdCurve => Some(if index == 0 { Q::Frequency } else { Q::AccelerationPsd }),
+            Dim::AgainstTemperature(q) => Some(if index == 0 { Q::Temperature } else { q }),
             Dim::Finding => Some(if parent.and_then(|p| p.get("kind")).and_then(Value::as_str) == Some("small_face") { Q::Area } else { Q::Length }),
             d => d.quantity(),
         }
@@ -613,6 +617,7 @@ impl Dim {
             Dim::DofDisplacement => "displacement",
             Dim::FanCurve => "volume flow and pressure",
             Dim::PsdCurve => "frequency and acceleration PSD",
+            Dim::AgainstTemperature(_) => "temperature and property",
             Dim::Participation => "participation factor",
             Dim::Finding => "length",
             d => d.quantity().map(Quantity::name)?,
@@ -629,10 +634,15 @@ impl Dim {
     /// Its unit in `display` for a value held in `parent` ([`Dim::resolve`]): a rotational
     /// spring's stiffness in N·mm/rad, not N/mm.
     pub fn unit_in(self, display: &DisplaySystem, parent: Option<&Value>) -> Option<String> {
+        self.unit_at(display, parent, 0)
+    }
+
+    /// [`Dim::unit_in`] of entry `index`: a table's columns and a motion's rotations have their own.
+    pub fn unit_at(self, display: &DisplaySystem, parent: Option<&Value>, index: usize) -> Option<String> {
         if let Some(fixed) = self.fixed() {
             return Some(fixed.to_string());
         }
-        let q = self.resolve(parent, 0)?;
+        let q = self.resolve(parent, index)?;
         let symbol = display.symbol(q);
         (symbol != "1").then(|| symbol.to_string())
     }
@@ -743,6 +753,18 @@ impl Field {
     /// spring's stiffness says N·mm/rad, as its field shows it, not N/mm.
     pub fn help_text_in(&self, display: &DisplaySystem, parent: Option<&Value>) -> String {
         let mut out = self.help.to_string();
+        // A table whose columns measure different things names every column's unit.
+        if let Kind::Points { dim, columns, .. } = self.kind {
+            let units: Vec<String> = (0..columns.len()).map(|c| dim.unit_at(display, parent, c).unwrap_or_else(|| "none".into())).collect();
+            if units.windows(2).any(|w| matches!(w, [a, b] if a != b)) {
+                let named: Vec<String> = columns.iter().zip(&units).map(|(c, u)| format!("{c} {u}")).collect();
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&format!("Units: {}.", named.join(", ")));
+                return out;
+            }
+        }
         if let Some(unit) = self.dim().and_then(|d| d.unit_in(display, parent)) {
             if !out.is_empty() {
                 out.push('\n');
@@ -1880,6 +1902,22 @@ mod tests {
         .req()
         .def("\"force\""),
     ];
+
+    /// Each column of a table has its own unit, and a table whose columns differ names them all.
+    #[test]
+    fn a_tables_columns_have_their_own_units() {
+        let si = DisplaySystem::new(fieldcraft_model::units::Preset::MKgS);
+        let units = |d: Dim| [d.unit_at(&si, None, 0), d.unit_at(&si, None, 1)];
+        let symbol = |q| Some(si.symbol(q).to_string());
+        assert_eq!(units(Dim::FanCurve), [symbol(Quantity::VolumeFlow), symbol(Quantity::Pressure)]);
+        let conductivity = Dim::AgainstTemperature(Quantity::ThermalConductivity);
+        assert_eq!(units(conductivity), [symbol(Quantity::Temperature), symbol(Quantity::ThermalConductivity)]);
+        let text = |dim, columns: &'static [&'static str]| table("t", "Table", dim, columns, 10).help("A table.").help_text(&si);
+        let own = format!("Units: temperature {}, conductivity {}.", si.symbol(Quantity::Temperature), si.symbol(Quantity::ThermalConductivity));
+        assert_eq!(text(conductivity, &["temperature", "conductivity"]), format!("A table.\n{own}"));
+        let one = text(Dim::Length, &["x", "y"]);
+        assert!(!one.contains("Units:") && one.contains("Unit: "), "{one}");
+    }
 
     /// The typed lists check their values and describe themselves in JSON Schema (#169).
     #[test]

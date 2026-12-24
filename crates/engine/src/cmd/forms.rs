@@ -229,7 +229,7 @@ const THERMAL: Field = group(
         positive("specific_heat", "Specific heat", D::SpecificHeat).help("Heat that raises a unit mass by one degree. Steel ≈ 460 J/(kg·K)."),
         per_axis("expansion", "Expansion", D::Expansion, None, AXES_123)
             .help("Thermal expansion coefficient, one value or one per material axis. Steel ≈ 1.2e-5, aluminium ≈ 2.3e-5."),
-        num("reference_temperature", "Reference temperature", D::Temperature)
+        num("reference_temperature", "Stress-free temperature", D::Temperature)
             .help("The temperature at which there is no thermal strain.")
             .hint("0 °C"),
     ],
@@ -347,6 +347,26 @@ const FATIGUE: Field = group(
 .help("Stress-life data for the fatigue post-processing of linear static results (model.fatigue.set). The strengths it needs are the material's own (Strength). Your own data: FieldCraft ships none.")
 .hint("fatigue post-processing only");
 
+/// A property's `[temperature, value]` table.
+const fn against_temperature(key: &'static str, label: &'static str, q: Quantity) -> Field {
+    table(key, label, D::AgainstTemperature(q), &["temperature", "value"], fieldcraft_model::curves::MAX_POINTS)
+}
+
+const TEMPERATURE_DEPENDENT: Field = group(
+    "temperature_dependent",
+    "Temperature tables",
+    &[
+        against_temperature("conductivity", "Conductivity", Quantity::ThermalConductivity)
+            .help("Conductivity against temperature, at least 2 rows. Needs an isotropic conductivity under Thermal."),
+        against_temperature("specific_heat", "Specific heat", Quantity::SpecificHeat)
+            .help("Specific heat against temperature, at least 2 rows. Needs a specific heat under Thermal."),
+        against_temperature("density", "Density", Quantity::Density).help("Density against temperature, at least 2 rows. Needs a density."),
+        against_temperature("viscosity", "Viscosity", Quantity::DynamicViscosity)
+            .help("Dynamic viscosity against temperature, at least 2 rows. Needs a Newtonian fluid."),
+    ],
+)
+.help("Properties that follow the temperature, linear between rows of rising temperature. Heat transfer follows the conductivity, specific heat and density, a fluid step with heat the viscosity; the other solvers use the constants.");
+
 /// What a material's optional groups are called in its form.
 const BEHAVIOUR: &str = "behaviour";
 
@@ -365,6 +385,7 @@ pub const MATERIAL: &[Field] = &[
     PVT.adds(BEHAVIOUR),
     PHASE_CHANGE.adds(BEHAVIOUR),
     FATIGUE.adds(BEHAVIOUR),
+    TEMPERATURE_DEPENDENT.adds(BEHAVIOUR),
     variants(
         "fluid",
         "Fluid",

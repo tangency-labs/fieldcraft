@@ -732,7 +732,8 @@ impl Form<'_> {
         };
         let mut next = current.clone();
         let mut changed = false;
-        let unit = f.unit_label(self.cx.units);
+        // Each component's own unit: a fan curve's flow and pressure, a motion's angles.
+        let units: Vec<Option<String>> = (0..labels.len()).map(|i| f.dim().and_then(|d| d.unit_at(self.cx.units, None, i))).collect();
         // Up to three components share a line when each still shows a value such as -12000
         // whole; otherwise each takes a line of its own.
         let gap = 3.0;
@@ -759,7 +760,8 @@ impl Form<'_> {
                         }
                         let slot = current.get(i).cloned().unwrap_or(Value::Null);
                         let shown = (!slot.is_null()).then_some(&slot);
-                        if let Some(v) = self.number(ui, id.with(i), shown, "", false, width, unit.as_deref()) {
+                        let unit = units.get(i).and_then(|u| u.as_deref());
+                        if let Some(v) = self.number(ui, id.with(i), shown, "", false, width, unit) {
                             if let Some(n) = next.get_mut(i) {
                                 *n = v;
                             }
