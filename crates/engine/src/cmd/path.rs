@@ -178,7 +178,9 @@ fn path(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    let plot = Arc::new(index.sample(&s.model, &result, field, pick, points, samples, &values)?);
+    let mut plot = index.sample(&s.model, &result, field, pick, points, samples, &values)?;
+    plot.direction_given = p.get("direction").is_some_and(|v| !v.is_null());
+    let plot = Arc::new(plot);
     let shown = |q, v| s.units().express(q, v).map_err(|e| EngineError::Params(e.to_string()));
     let distance = plot.distance.iter().map(|v| shown(Quantity::Length, *v)).collect::<Result<Vec<_>>>()?;
     let xyz = plot
