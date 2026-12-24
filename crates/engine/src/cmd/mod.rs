@@ -278,6 +278,7 @@ pub static ALL: &[CommandSpec] = &[
     define::FLUID_REGION_EDIT,
     define::FLUID_REGION_DELETE,
     fluid_region::FLUID_REGION_BOUNDARY,
+    fluid_region::FLUID_REGION_LAYER,
     fluid_region::FLUID_REGION_CHECK,
     define::FLUID_BOUNDARY,
     define::FLUID_THERMAL_BOUNDARY,

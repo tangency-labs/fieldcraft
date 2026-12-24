@@ -93,7 +93,7 @@ pub use cyclic::CyclicSymmetry;
 pub use datums::{Datum, Partition};
 pub use discrete::{Direction, Mass, PointMass, ResolvedDirection, ResolvedMass, ResolvedSpring, Spring};
 pub use fatigue::{Counting, FatigueAssessment, Loading, MeanStress, StressMeasure};
-pub use fluid_regions::{Depth, FluidRegion, PeriodicPair, RegionBoundary, RegionCondition};
+pub use fluid_regions::{Depth, FluidRegion, PeriodicPair, RegionBoundary, RegionCondition, RegionLayer};
 pub use fluid_zones::{ActuatorDisk, Axis, Fan, FanDirection, PorousZone, Resistance};
 pub use fluids::{
     AbsorbingLayer, BoxFace, BoxFaces, BoxThermalFaces, ConductingSolid, FaceCondition, FluidBoundary, FluidDomain, FluidThermal, FreeSurface,

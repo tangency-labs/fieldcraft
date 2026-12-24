@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fv::Limits;
+use fieldcraft_fv::absorb::{Layer, Layers};
 use fieldcraft_fv::boundary::{Boundaries, Condition, Start};
 use fieldcraft_fv::mesh::{Mesh, PERIODIC_MATCH, Periodic};
 use fieldcraft_fv::result::Reference;
@@ -12,6 +13,9 @@ use fieldcraft_fv::step::{Fluid, Solver};
 use fieldcraft_model::{Classification, Depth, ElementKind, Fluid as ModelFluid, FluidRegion, GeometryRef, Model, Procedure, RegionCondition};
 
 use crate::{EngineError, Result};
+
+/// How far from its plane, as a fraction of the layer's width, a face with an absorbing layer may lie.
+const FLATNESS: f64 = 1e-6; // unit-factors: a ratio of two lengths, not a conversion
 
 /// The Mach number of the artificial sound speed when the region sets none: the compressibility error is O(Ma²), 1e-4.
 pub const DEFAULT_MACH: f64 = 0.01;
@@ -251,7 +255,8 @@ pub fn case(model: &Model, step: &str, limits: &Limits) -> Result<FvCase> {
         boundary_tags.push((index32(f.cell)?, local, patch16(f.patch)?));
     }
     let mesh = Mesh::new(&cells.points, &cells.kinds, &cells.conn, &boundary_tags, &periodic, limits)?;
-    let boundaries = Boundaries::new(&mesh, conditions)?;
+    let boundaries = Boundaries::new(&mesh, conditions)?
+        .with_layers(Layers { layers: absorbing_layers(region, name, &boundary, &cells, &mesh, classification)?, ramp: ramp.value })?;
 
     let viscous = Solver::viscous_time_step(&mesh, &boundaries, &fluid)?;
     let convective = CONVECTIVE_NUMBER * smallest_cell(&mesh) / (SPEED_FACTOR * speed);
@@ -660,6 +665,62 @@ fn side_of(classification: &Classification, sides: &[PatchSide<'_>], tag: u32) -
     sides.iter().position(|s| s.refs.iter().any(|g| names(g, face)))
 }
 
+/// The region's absorbing layers with the planes of their faces.
+fn absorbing_layers(
+    region: &FluidRegion,
+    name: &str,
+    boundary: &[BoundaryFace],
+    cells: &Cells,
+    mesh: &Mesh,
+    classification: &Classification,
+) -> Result<Vec<Layer>> {
+    // Sound square to an inflow meets the far field's pressure too: the one the flow leaves at.
+    let outflows: Vec<f64> = region
+        .boundaries
+        .iter()
+        .filter_map(|r| match r.condition {
+            RegionCondition::Outflow { pressure } => Some(pressure),
+            _ => None,
+        })
+        .collect();
+    let outflow = outflows.first().copied().unwrap_or(0.0);
+    let mut layers = Vec::with_capacity(region.layers.len());
+    for l in &region.layers {
+        let refused = |why: &str| params(format!("the absorbing layer on {} of fluid region `{name}` {why}", l.face));
+        let named: Vec<&BoundaryFace> =
+            boundary.iter().filter(|f| f.tag.and_then(|t| classification.entity(t)).is_some_and(|e| names(&l.face, e))).collect();
+        let faces: Vec<_> = named.iter().filter_map(|f| mesh.faces().get(mesh.local_face(f.cell, f.local)?)).collect();
+        let area = faces.iter().fold([0.0; 3], |s, f| add(s, f.area));
+        let normal = unit(area).ok_or_else(|| refused("has no boundary face of the cells, or one that closes on itself"))?;
+        // A face of another row by a name of its own (a piece of this one) has that row's far field.
+        let row = region.boundaries.iter().position(|r| r.faces.contains(&l.face));
+        if named.iter().any(|f| Some(f.patch) != row) {
+            return Err(refused("covers faces that another boundary row takes: give each its own layer"));
+        }
+        // From one of the centres, so a region far from the origin loses no digits.
+        let from = faces.first().map(|f| f.centre).unwrap_or_default();
+        let point = add(from, scale(faces.iter().fold([0.0; 3], |s, f| add(s, sub(f.centre, from))), 1.0 / faces.len() as f64));
+        let mut flat = faces.iter().all(|f| dot(f.area, normal) >= (1.0 - FLATNESS) * norm(f.area));
+        for f in &named {
+            // The corners too: a warped face has its centre on its own mean plane.
+            flat &= cells.face_points(f.cell, f.local)?.iter().all(|x| dot(sub(*x, point), normal).abs() <= FLATNESS * l.width);
+        }
+        if !flat {
+            return Err(refused("needs a flat face: the layer is measured from its plane"));
+        }
+        let (velocity, pressure) = match (region.condition_of(&l.face), l.reference_velocity) {
+            (Some(RegionCondition::Inflow { .. }), _) if outflows.iter().any(|p| *p != outflow) => {
+                return Err(refused("is on an inflow, and takes the outflow's pressure as the far field's: the outflows' pressures differ"));
+            }
+            (Some(RegionCondition::Inflow { velocity, .. }), _) => (*velocity, outflow),
+            (Some(RegionCondition::Outflow { pressure }), Some(v)) => (v, *pressure),
+            _ => return Err(refused("is on no inflow or outflow")),
+        };
+        layers.push(Layer { point, normal, width: l.width, reflection: l.reflection, velocity, pressure });
+    }
+    Ok(layers)
+}
+
 fn names_of(refs: &[GeometryRef]) -> String {
     refs.iter().map(|g| g.entity.name().unwrap_or(g.body.as_str())).collect::<Vec<_>>().join(", ")
 }
@@ -717,7 +778,9 @@ pub(crate) mod tests {
     use fieldcraft_fv::boundary::Condition;
     use fieldcraft_fv::mesh::Side;
     use fieldcraft_model::steps::FluidFv;
-    use fieldcraft_model::{Depth, Fluid as ModelFluid, FluidRegion, GeometryRef, Material, Procedure, RegionBoundary, RegionCondition, Step};
+    use fieldcraft_model::{
+        Depth, Fluid as ModelFluid, FluidRegion, GeometryRef, Material, Procedure, RegionBoundary, RegionCondition, RegionLayer, Step,
+    };
     use serde_json::json;
 
     const CORNERS: [[f64; 3]; 8] =
@@ -762,6 +825,7 @@ pub(crate) mod tests {
             bodies: vec![],
             boundaries,
             periodic: vec![],
+            layers: vec![],
             depth: Depth::Auto,
             initial_velocity: [0.0; 3],
             acceleration: [0.0; 3],
@@ -845,6 +909,36 @@ pub(crate) mod tests {
         ));
         assert_eq!((given.dt.value, given.dt.rule), (0.01, "given"));
         assert_eq!((given.ramp.value, given.ramp.rule), (0.3, "given"));
+    }
+
+    #[test]
+    fn an_absorbing_layer_takes_its_faces_plane_and_far_field() {
+        let mut r = region(vec![
+            row("left", RegionCondition::Inflow { velocity: [1.0, 0.0, 0.0], gust: None }),
+            row("right", RegionCondition::Outflow { pressure: 0.25 }),
+        ]);
+        let layer = |name: &str, width, reference_velocity| RegionLayer {
+            face: GeometryRef::face("Wake", name).unwrap(),
+            width,
+            reflection: 0.01,
+            reference_velocity,
+        };
+        r.layers = vec![layer("left", 0.5, None), layer("right", 1.0, Some([0.8, 0.0, 0.0]))];
+        // Outflows at two pressures leave an inflow's layer no far field; an outflow's layer has its own.
+        let mut two = r.clone();
+        two.boundaries.push(row("top", RegionCondition::Outflow { pressure: 0.5 }));
+        let e = case(&with_flow(wake([8, 4, 1]), two.clone(), flow(None, None)).model, "Flow", &limits()).err().unwrap().to_string();
+        assert!(e.contains("pressures differ"), "{e}");
+        two.layers.remove(0);
+        assert_eq!(built(&with_flow(wake([8, 4, 1]), two, flow(None, None))).boundaries.layers().layers[0].pressure, 0.25);
+        let c = built(&with_flow(wake([8, 4, 1]), r, flow(None, Some(0.3))));
+        let layers = c.boundaries.layers();
+        assert_eq!(layers.ramp, 0.3, "the far field rises with the inflow");
+        let [inlet, outlet] = layers.layers.as_slice() else { panic!("two layers: {layers:?}") };
+        assert!((inlet.normal[0] + 1.0).abs() < 1e-12 && inlet.point[0].abs() < 1e-12, "{inlet:?}");
+        assert!((outlet.normal[0] - 1.0).abs() < 1e-12 && (outlet.point[0] - 4.0).abs() < 1e-12, "{outlet:?}");
+        assert_eq!((inlet.velocity, inlet.pressure, inlet.width), ([1.0, 0.0, 0.0], 0.25, 0.5));
+        assert_eq!((outlet.velocity, outlet.pressure, outlet.width), ([0.8, 0.0, 0.0], 0.25, 1.0));
     }
 
     #[test]

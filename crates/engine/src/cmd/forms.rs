@@ -1520,6 +1520,7 @@ pub const FLUID_REGION: &[Field] = &[
         ],
     )
     .help("Two face groups whose cells are matched across a translation."),
+    rows("layers", "Absorbing layers", REGION_LAYER).help("Layers next to inflow and outflow faces that let sound leave. The CPU solves them."),
     choice("depth", "Depth", &[("auto", "Auto: one cell deep is 2D"), ("three_dimensional", "Three-dimensional")])
         .help("Auto pairs the two plane faces of a mesh one cell deep periodic, which makes it two-dimensional.")
         .def("\"auto\""),
@@ -1535,6 +1536,36 @@ pub const FLUID_REGION_BOUNDARY: &[Field] = &[
     reference("region", "Region", C::FluidRegion).help("The fluid region to change.").req(),
     face_rows("faces", "Faces").help("Pick faces in the view, then Use selection.").req(),
     variants("condition", "Condition", REGION_CONDITION).help("What the flow does at those faces.").req(),
+];
+
+const LAYER_FACE: Field = group(
+    "face",
+    "Face",
+    &[
+        reference("body", "Body", C::Body).help("The body the face is on.").req(),
+        topology("face", "Face", Side3::Face, "body").help("A flat inflow or outflow face.").req(),
+    ],
+)
+.help("The face the layer sits next to.")
+.req();
+const LAYER_WIDTH: Field = above_zero("width", "Width", D::Length)
+    .help("How far the layer reaches from the face into the region: about the wavelength of the sound to absorb. Its cells are not physical flow.");
+const LAYER_REFLECTION: Field =
+    between("reflection", "Reflection", D::None, 0.0, 1.0).help("The fraction of a sound wave's size the layer may send back, above 0 and below 1.");
+const LAYER_VELOCITY: Field = xyz("reference_velocity", "Reference velocity", D::Velocity)
+    .help("Outflow only: the far-field velocity the layer pulls the flow toward. Leave empty at an inflow.");
+
+/// An absorbing layer of a fluid region: its face, width, reflection and far-field velocity.
+const REGION_LAYER: &[Field] = &[LAYER_FACE, LAYER_WIDTH.req(), LAYER_REFLECTION.req(), LAYER_VELOCITY];
+
+pub const FLUID_REGION_LAYER: &[Field] = &[
+    reference("region", "Region", C::FluidRegion).help("The fluid region whose face gets the layer.").req(),
+    LAYER_FACE,
+    // Needed unless the layer is removed, which the command checks.
+    LAYER_WIDTH,
+    LAYER_REFLECTION,
+    LAYER_VELOCITY,
+    flag("remove", "Remove").help("Clear this face's absorbing layer; the other fields are then left out."),
 ];
 
 /// The region numbers check: a finite-volume step, or else a region.
