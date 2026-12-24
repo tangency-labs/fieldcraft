@@ -99,6 +99,10 @@ fn poiseuille_flow_stops_at_steady_state_with_the_long_run_s_profile() {
 /// The de Vahl Davis cavity at Ra 10³ on 16 cells, as in the thermal tests: hot wall at 1 on
 /// x_min, cold wall at 0 on x_max, Pr 0.71.
 fn cavity(steady: Option<Steady>) -> Model {
+    cavity_for(4.0, steady)
+}
+
+fn cavity_for(end_time: f64, steady: Option<Steady>) -> Model {
     let (h, pr, ra, u_max) = (1.0, 0.71, 1e3, 3.65);
     let dx = h / 16.0;
     let (alpha, nu) = (1.0, pr);
@@ -111,7 +115,7 @@ fn cavity(steady: Option<Steady>) -> Model {
     t.faces.x_max = ThermalCondition::Temperature { value: kelvin(0.0) };
     d.thermal = Some(t);
     let dt = (0.05 * dx / u_max).min(dx * dx / 4.0);
-    hot_model(1.0, nu, alpha, d, fluid(4.0, dt, steady))
+    hot_model(1.0, nu, alpha, d, fluid(end_time, dt, steady))
 }
 
 fn hot_wall(r: &FluidResult) -> f64 {
@@ -149,6 +153,28 @@ fn the_de_vahl_davis_cavity_stops_at_steady_state_with_the_long_run_s_heat() {
     // relaxation time, at this τ_T 1.38, 4.5e-4 and 1.3e-4).
     let mean = report.samples.last().unwrap().values[4][0];
     assert!((mean - kelvin(0.5)).abs() < 1.5e-3, "{mean}");
+}
+
+/// A run that stops as steady between two history samples records its histories there too, so the heat balance at its last
+/// frame has the walls' heat.
+#[test]
+fn a_run_that_stops_between_history_samples_records_where_it_stops() {
+    // 1 009 990 steps of the cavity's time step: a history sample every 101. The window, no shorter than that, is 96
+    // steps (8 samples of 12), and the two do not meet before step 9696.
+    let dt = 0.05 / 16.0 / 3.65;
+    let run = solve(&cavity_for(1_009_990.0 * dt, Some(rule(1e-4)))).unwrap();
+    assert_eq!(run.steady.as_ref().unwrap().reason, StopReason::Steady);
+    assert!(!run.stats.steps.is_multiple_of(101), "{}", run.stats.steps);
+    let last = run.frames.last().unwrap();
+    assert_eq!(last.step, run.stats.steps);
+    assert!((run.history_times.last().unwrap() - last.time).abs() < 1e-12);
+    assert!(run.heat.iter().all(|w| w.power.len() == run.history_times.len()));
+    // The added sample is not one of the evenly spaced ones a plain mean takes.
+    assert_eq!(run.even_samples(), run.history_times.len() - 1);
+    assert_eq!(run.even_samples() as u64, run.stats.steps / 101);
+    let balance = run.energy_balance(&run.window(None, None).unwrap()).unwrap();
+    // What the hot wall gives the cold one takes, to the stop rule.
+    assert!(balance.fraction.unwrap().abs() < 0.02, "{balance:?}");
 }
 
 /// A periodic box under a body force with no walls accelerates without bound: the stability

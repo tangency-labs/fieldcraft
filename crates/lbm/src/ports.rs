@@ -231,7 +231,7 @@ impl FluidResult {
 
 /// `values` at `time`, linearly between the strictly increasing `times`; None outside them or
 /// for malformed input.
-fn interpolate(times: &[f64], values: &[f64], time: f64) -> Option<f64> {
+pub(crate) fn interpolate(times: &[f64], values: &[f64], time: f64) -> Option<f64> {
     if !time.is_finite()
         || times.len() != values.len()
         || times.is_empty()

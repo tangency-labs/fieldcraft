@@ -67,6 +67,7 @@
 pub mod backend;
 pub mod baffle;
 pub mod bounce;
+pub mod budget;
 pub mod checkpoint;
 pub mod conduction;
 pub mod distance;

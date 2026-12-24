@@ -246,6 +246,93 @@ fn a_solved_heated_flow_s_ports_carry_its_inflow_and_its_heat() {
     let rise = outlet.outflow.temperature.unwrap() - 273.15;
     assert!((rise * rho * cp * q_in / power - 1.0).abs() < 0.02, "outlet rise {rise}");
     assert!((carried / power - 1.0).abs() < 0.02, "{carried} carried vs {power} generated");
+    // The energy balance over the last two frames: the block gives the fluid its power, the outlet carries it out, and
+    // what is left over is within the same 2 %.
+    let b = r.energy_balance(&r.window(None, None).unwrap()).unwrap();
+    let given = -b.walls.iter().sum::<f64>();
+    println!(
+        "energy balance {} to {} s: walls {given:.6e}, storage {:?}, residual {:.3e} ({:?})",
+        b.window.from, b.window.to, b.storage, b.residual, b.fraction
+    );
+    assert!((given / power - 1.0).abs() < 0.02, "{given} from the walls vs {power} generated");
+    assert!(b.fraction.unwrap().abs() < 0.02, "{b:?}");
+}
+
+/// Known integrals: a steady stream entering at 20 and leaving at 25 heated by a wall, then still fluid warmed by it.
+/// Every term is exact by hand, and what the wall gives too much is the residual.
+#[test]
+fn an_energy_balance_adds_known_terms() {
+    let mut r = saved();
+    r.solid.fill(false);
+    let mut warm = r.frames.last().unwrap().clone();
+    // 1 m³/s in through x_min's four cells at 20, out through x_max's at 25: ρ c Q ΔT = 10 · 4 · 5 = 200 W out.
+    for (c, v) in warm.velocity.iter_mut().enumerate() {
+        v[0] = 1.0;
+        warm.temperature[c] = if c % 2 == 0 { 20.0 } else { 25.0 };
+    }
+    // The same fields at both ends: nothing is stored.
+    let mut start = warm.clone();
+    (start.time, warm.time) = (1.0, 3.0);
+    r.frames = vec![start, warm];
+    r.history_times = vec![0.5, 3.5];
+    r.heat = vec![HeatHistory { name: "plate".into(), body: None, power: vec![-200.0, -200.0] }];
+    let window = r.window(None, None).unwrap();
+    assert_eq!((window.from, window.to, window.frames.clone()), (1.0, 3.0, vec![(0, 0.5), (1, 0.5)]));
+    let b = r.energy_balance(&window).unwrap();
+    close(b.reference, 293.15);
+    close(b.ports[0].1, 0.0);
+    close(b.ports[1].2, 200.0);
+    close(b.walls[0], -200.0);
+    close(b.storage.unwrap(), 0.0);
+    close(b.residual, 0.0);
+    // The wall giving 50 W more is a fifth of all the heat the fluid gets.
+    r.heat[0].power = vec![-250.0, -250.0];
+    let b = r.energy_balance(&window).unwrap();
+    close(b.residual, 50.0);
+    close(b.fraction.unwrap(), 0.2);
+    // Two streams of 1 W/K run opposite ways through the same faces, 400 K cooling to 340 K and 300 K warming to 360 K,
+    // the wall giving 10 W. From the 350 K they enter at on average, the fluid is given 50 (hot, in), 10 (hot, out below
+    // the average) and 10 W (wall), and gives up 10 (cold, out) and 50 W (cold, in below it): 10 W left of 70.
+    let mut both = r.clone();
+    both.port_properties = Some(PortProperties { density: 2.0, specific_heat: Some(4.0) });
+    both.temperature_reference = 0.0;
+    both.heat[0].power = vec![-10.0, -10.0];
+    for f in &mut both.frames {
+        for (c, (v, t)) in f.velocity.iter_mut().zip(&mut f.temperature).enumerate() {
+            let hot = (c / 2) % 2 == 0;
+            *v = [if hot { 0.0625 } else { -0.0625 }, 0.0, 0.0];
+            *t = match (hot, c % 2 == 0) {
+                (true, true) => 400.0,
+                (true, false) => 340.0,
+                (false, true) => 360.0,
+                (false, false) => 300.0,
+            };
+        }
+    }
+    let b = both.energy_balance(&window).unwrap();
+    close(b.reference, 350.0);
+    close(b.residual, 10.0);
+    close(b.fraction.unwrap(), 1.0 / 7.0);
+    // Still fluid that warms: only storage and the wall. 8 cells of 1 m³, ρ c 10, 10 K in 2 s: 400 W.
+    r.heat[0].power = vec![-400.0, -400.0];
+    for (f, t) in r.frames.iter_mut().zip([20.0, 30.0]) {
+        f.velocity.fill([0.0; 3]);
+        f.temperature.fill(t);
+    }
+    let b = r.energy_balance(&window).unwrap();
+    close(b.storage.unwrap(), 400.0);
+    close(b.residual, 0.0);
+    // One frame cannot tell the storage; a window before the wall's history, or with no frame, is refused.
+    let one = r.window(Some(2.0), None).unwrap();
+    assert_eq!(one.frames, vec![(1, 1.0)]);
+    assert_eq!(r.energy_balance(&one).unwrap().storage, None);
+    assert!(r.window(Some(1.5), Some(2.5)).is_err() && r.window(Some(f64::NAN), None).is_err());
+    r.history_times = vec![2.0, 3.5];
+    assert!(r.energy_balance(&window).unwrap_err().to_string().contains("start it at 2 s"));
+    r.history_times = vec![0.5, 2.5];
+    assert!(r.energy_balance(&window).unwrap_err().to_string().contains("end it at 2.5 s"));
+    r.heat.clear();
+    assert!(r.energy_balance(&window).is_err());
 }
 
 /// Two open faces of one flow's saved frame, compared stream by stream (`close` for values).
