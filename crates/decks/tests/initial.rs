@@ -43,3 +43,22 @@ fn every_format_reports_initial_fields_as_unsupported() {
         assert!(what.contains("initial field `Residual`: initial stress fields (not written to decks yet)"), "{what}");
     }
 }
+
+#[test]
+fn every_format_reports_submodel_boundary_conditions_as_unsupported() {
+    let mut m = model();
+    m.remove_initial_field("Residual").unwrap();
+    m.add_boundary_condition(
+        "Cut",
+        BoundaryCondition::Submodel {
+            target: Target::Set("base".into()),
+            values: [(1, [0.0; 3]), (2, [0.0; 3]), (3, [0.0; 3])].into(),
+            dofs: fieldcraft_model::Dofs::try_from(vec![1, 2, 3]).unwrap(),
+            source: String::new(),
+        },
+    )
+    .unwrap();
+    for what in [unsupported(abaqus::write(&m)), unsupported(nastran::write(&m)), unsupported(lsdyna::write(&m))] {
+        assert!(what.contains("boundary condition `Cut`: submodel boundary conditions (not written to decks yet"), "{what}");
+    }
+}

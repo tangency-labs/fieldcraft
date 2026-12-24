@@ -766,6 +766,26 @@ impl Model {
             {
                 d.error(&subject, format!("set `{s}` has no element faces (or 2D element edges) whose normal a frictionless support holds"));
             }
+            if let BoundaryCondition::Submodel { target: Target::Set(s), values, .. } = bc {
+                let set_nodes = &set_of(s).nodes;
+                let cut_nodes: BTreeSet<u32> = set_nodes.iter().copied().collect();
+                if !set_nodes.is_empty() {
+                    let missing = set_nodes.iter().filter(|n| !values.contains_key(n)).count();
+                    if missing > 0 {
+                        d.error(
+                            &subject,
+                            format!(
+                                "{missing} of the {} nodes in set `{s}` have no mapped submodel displacement (remap from the global model)",
+                                set_nodes.len()
+                            ),
+                        );
+                    }
+                }
+                let extra = values.keys().filter(|n| !self.nodes.contains_key(n) || !cut_nodes.contains(n)).count();
+                if extra > 0 {
+                    d.warning(&subject, format!("{extra} of its {} mapped nodes are no longer in set `{s}` or the mesh", values.len()));
+                }
+            }
         }
 
         // Point masses, springs, dashpots and connectors.
@@ -883,11 +903,16 @@ impl Model {
                 d.error(&subject, format!("activates none of the model's {}: activate them in the step (Steps › Activate)", left.join(" and ")));
                 continue;
             }
-            let prescribes_motion = s
-                .boundary_conditions
-                .iter()
-                .filter_map(|b| self.boundary_conditions.get(b))
-                .any(|b| (1..=6).any(|dof| b.value(dof).is_some_and(|v| v != 0.0)) || (b.holds_directions() && b.drives()));
+            let prescribes_motion = s.boundary_conditions.iter().filter_map(|b| self.boundary_conditions.get(b)).any(|b| match b {
+                BoundaryCondition::Submodel { target: Target::Set(set_name), values, dofs, .. } => {
+                    let cut_nodes: BTreeSet<u32> = set_of(set_name).nodes.iter().copied().collect();
+                    values.iter().any(|(n, u)| cut_nodes.contains(n) && (0..3).any(|i| dofs.contains((i + 1) as u8) && u[i] != 0.0))
+                }
+                _ => {
+                    let own = b.holds_directions();
+                    (1..=6).any(|dof| b.value(dof).is_some_and(|v| v != 0.0)) || (own && b.drives())
+                }
+            });
             for set in s.procedure.sets() {
                 if set_of(set).nodes.is_empty() {
                     d.error(&subject, format!("set `{set}` has no nodes"));
