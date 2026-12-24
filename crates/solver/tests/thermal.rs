@@ -479,7 +479,7 @@ fn heat_source_follows_a_ramp_amplitude() {
     g.define(iso(2e5, 0.3), Some(rho), full(), Procedure::HeatTransfer { transient: Some(tr) });
     thermal(&mut g, iso(2e5, 0.3), Some(rho), Thermal { specific_heat: Some(c), ..conductor(K) });
     g.load("q", Load::HeatSource { set: "all".into(), power: q });
-    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: end, value: 1.0 }] };
+    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: end, value: 1.0 }].into() };
     g.model.add_amplitude("ramp", ramp).unwrap();
     g.model.set_load_amplitude("q", Some("ramp")).unwrap();
     let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
@@ -532,7 +532,7 @@ fn steady_heat_refuses_amplitudes() {
     g.define(iso(2e5, 0.3), Some(7.8), full(), Procedure::HeatTransfer { transient: None });
     thermal(&mut g, iso(2e5, 0.3), Some(7.8), conductor(K));
     hold(&mut g, "end", 300.0, |p| near(p[0], 0.0));
-    g.model.add_amplitude("a", Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 1.0 }] }).unwrap();
+    g.model.add_amplitude("a", Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 1.0 }].into() }).unwrap();
     g.model.set_boundary_condition_amplitude("end", Some("a")).unwrap();
     let e = solve_heat(&g.model, None, &Limits::default()).unwrap_err().to_string();
     assert!(e.contains("boundary condition `end` follows amplitude `a`") && e.contains("no time"), "{e}");
