@@ -37,7 +37,7 @@
 
 pub mod checkpoint;
 pub mod codec;
-
+pub mod csv;
 pub mod external;
 pub mod fs;
 pub mod gmsh;
@@ -566,7 +566,7 @@ struct JournalFile {
 fn journal_file(bytes: &[u8]) -> Result<JournalFile> {
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[') {
         return invalid(format!(
-            "`{JOURNAL}` of format {FORMAT_VERSION} is an object naming the units its numbers were typed in, {{\"units\": â€¦, \"commands\": [â€¦]}}; this one is a bare list of commands, as format 2 and older wrote it"
+            "`{JOURNAL}` of format {FORMAT_VERSION} is an object naming the units its numbers were typed in, {{\"units\": …, \"commands\": […]}}; this one is a bare list of commands, as format 2 and older wrote it"
         ));
     }
     serde_json::from_slice(bytes).map_err(|e| json_error(JOURNAL, e))
