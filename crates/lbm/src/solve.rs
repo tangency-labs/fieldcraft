@@ -408,7 +408,7 @@ pub fn solve_fluid_until(
     crate::memory::Memory::of(&setup, choice)?.check(limits)?;
     let flow = Flow::new(&setup, obstacles)?;
     let mut backend = crate::backend::backend(choice, flow, &setup)?;
-    run_checkpointed(&setup, backend.as_mut(), limits, None, halt)
+    run_checkpointed(&setup, backend.as_mut(), limits, None, halt, None)
 }
 
 /// An explicit CPU checkpoint/resume run. The store checks model/settings identity and owns
@@ -420,7 +420,7 @@ pub fn solve_fluid_checkpointed(
     limits: &Limits,
     store: &mut dyn crate::checkpoint::Store,
 ) -> Result<FluidResult> {
-    solve_fluid_checkpointed_until(model, step, obstacles, limits, store, None)
+    solve_restartable(model, step, obstacles, limits, store, None, None).map(|(r, _)| r)
 }
 
 /// [`solve_fluid_checkpointed`], saved and ended early when `halt` asks for it.
@@ -432,6 +432,71 @@ pub fn solve_fluid_checkpointed_until(
     store: &mut dyn crate::checkpoint::Store,
     halt: Option<&mut Halt>,
 ) -> Result<FluidResult> {
+    solve_restartable(model, step, obstacles, limits, store, halt, None).map(|(r, _)| r)
+}
+
+/// [`solve_fluid`] on the CPU, with checkpoints when a `store` is given, sampling the run's health as `health` says
+/// ([`crate::health`]). A checkpoint holds the samples so far, so a run resumed with the same `health` stops where the
+/// uninterrupted one does.
+pub fn solve_fluid_watched(
+    model: &Model,
+    step: Option<&str>,
+    obstacles: &[Obstacle],
+    limits: &Limits,
+    store: Option<&mut dyn crate::checkpoint::Store>,
+    health: &crate::health::Health,
+) -> Result<(FluidResult, crate::health::Report)> {
+    solve_fluid_watched_until(model, step, obstacles, limits, store, None, health)
+}
+
+/// [`solve_fluid_watched`], saved and ended early when `halt` asks for it. An unhealthy run ends as one: `halt` is
+/// asked only while the samples are sound.
+pub fn solve_fluid_watched_until(
+    model: &Model,
+    step: Option<&str>,
+    obstacles: &[Obstacle],
+    limits: &Limits,
+    store: Option<&mut dyn crate::checkpoint::Store>,
+    halt: Option<&mut Halt>,
+    health: &crate::health::Health,
+) -> Result<(FluidResult, crate::health::Report)> {
+    let (result, report) = match store {
+        Some(store) => solve_restartable(model, step, obstacles, limits, store, halt, Some(health))?,
+        None => {
+            let setup = Setup::new(model, step, obstacles, limits)?;
+            crate::memory::Memory::of(&setup, Choice::Cpu)?.check(limits)?;
+            let mut flow = Flow::new(&setup, obstacles)?;
+            let mut watch = crate::health::Watch::new(health, &setup, &mut flow)?;
+            let result = run_checkpointed(&setup, &mut flow, limits, None, halt, Some(&mut watch))?;
+            let report = watch.report();
+            (result, Some(report))
+        }
+    };
+    let report = report.ok_or_else(|| Error::Invalid("a watched run without its health report".into()))?;
+    Ok((result, report))
+}
+
+/// [`run`], sampling the run's health as `health` says.
+pub fn run_watched(
+    setup: &Setup,
+    flow: &mut dyn Backend,
+    limits: &Limits,
+    health: &crate::health::Health,
+) -> Result<(FluidResult, crate::health::Report)> {
+    let mut watch = crate::health::Watch::new(health, setup, flow)?;
+    let result = run_checkpointed(setup, flow, limits, None, None, Some(&mut watch))?;
+    Ok((result, watch.report()))
+}
+
+fn solve_restartable(
+    model: &Model,
+    step: Option<&str>,
+    obstacles: &[Obstacle],
+    limits: &Limits,
+    store: &mut dyn crate::checkpoint::Store,
+    halt: Option<&mut Halt>,
+    health: Option<&crate::health::Health>,
+) -> Result<(FluidResult, Option<crate::health::Report>)> {
     let setup = Setup::new(model, step, obstacles, limits)?;
     let memory = crate::memory::Memory::of(&setup, Choice::Cpu)?;
     memory.check(limits)?;
@@ -471,7 +536,9 @@ pub fn solve_fluid_checkpointed_until(
         )));
     }
     store.checked_memory(needed);
-    run_checkpointed(&setup, &mut flow, limits, Some(store), halt)
+    let mut watch = health.map(|h| crate::health::Watch::new(h, &setup, &mut flow)).transpose()?;
+    let result = run_checkpointed(&setup, &mut flow, limits, Some(store), halt, watch.as_mut())?;
+    Ok((result, watch.map(crate::health::Watch::report)))
 }
 
 /// Advance `steps` (at least 1) to a step whose wall forces are sampled, and return the forces of the step before
@@ -547,7 +614,7 @@ fn frame(setup: &Setup, flow: &mut dyn Backend, step: u64, validity: &mut crate:
 /// (an unstable flow then ends the run with the frames saved so far instead of an error); a
 /// frame is added at the stop when the flow is still sound.
 pub fn run(setup: &Setup, flow: &mut dyn Backend, limits: &Limits) -> Result<FluidResult> {
-    run_checkpointed(setup, flow, limits, None, None)
+    run_checkpointed(setup, flow, limits, None, None, None)
 }
 
 fn run_checkpointed(
@@ -556,6 +623,7 @@ fn run_checkpointed(
     limits: &Limits,
     mut store: Option<&mut dyn crate::checkpoint::Store>,
     mut halt: Option<&mut Halt>,
+    mut watch: Option<&mut crate::health::Watch>,
 ) -> Result<FluidResult> {
     if store.is_some() && setup.domain.has_baffles() {
         return Err(Error::Invalid("baffles do not support checkpoint/resume yet".into()));
@@ -636,6 +704,8 @@ fn run_checkpointed(
     let mut k = 0u64;
     let mut last_event = 0;
     let mut finished = false;
+    // Why the health samples stopped the run, if they did.
+    let mut unhealthy: Option<crate::health::Stop> = None;
     if let Some(s) = store.as_mut() {
         s.load(&mut |reader| {
             let a = &mut crate::checkpoint::Reader(reader);
@@ -652,6 +722,7 @@ fn run_checkpointed(
                 zones: &mut zones,
                 monitor: &mut monitor,
                 surface: &mut surface,
+                watch: watch.as_deref_mut(),
                 validity: &mut validity.samples,
             }
             .archive(a, setup)?;
@@ -662,7 +733,7 @@ fn run_checkpointed(
             Ok(k)
         })?;
     }
-    while k < total && !finished {
+    while k < total && !finished && unhealthy.is_none() {
         fieldcraft_model::progress::check()?;
         // Up to the next event: a history sample, a frame, a progress count.
         let mut next = total.min(k + 64 - k % 64);
@@ -677,14 +748,17 @@ fn run_checkpointed(
         if let Some(period) = k.checked_div(checkpoint_every) {
             next = next.min((period + 1).saturating_mul(checkpoint_every));
         }
+        if let Some(w) = &watch {
+            next = next.min(w.next(k));
+        }
         let force_sample = next.is_multiple_of(every) || next == total || monitor.as_ref().is_some_and(|m| m.samples_at(next));
         let mut before = None;
         let advanced = if force_sample { advance_to_force_sample(flow, next - k).map(|b| before = b) } else { flow.advance(next - k) };
         match (advanced, monitor.as_mut()) {
             (Ok(()), _) => {}
             (Err(Error::Unstable(e)), Some(m)) => {
-                if store.is_some() {
-                    // An added save boundary may lie inside the chunk the ordinary loop
+                if store.is_some() || watch.is_some() {
+                    // An added save or health boundary may lie inside the chunk the ordinary loop
                     // would have attempted. Preserve its last completed reporting event.
                     k = last_event;
                 }
@@ -766,8 +840,25 @@ fn run_checkpointed(
             }
             finished = true;
         }
-        let halted = if k < total && !finished { halt.as_mut().and_then(|h| (h.ask)()) } else { None };
+        // A sound finish takes the sample its step is due as any other step does; a diverged one has nothing to sample.
+        if sound && let Some(w) = watch.as_deref_mut().filter(|w| w.samples_at(k)) {
+            unhealthy = w.sample(flow, k)?;
+        }
+        if let Some(stop) = &unhealthy {
+            // The live counts above are of every 64th step: the monitor ends at the one it stopped at.
+            fieldcraft_model::progress::count(k as f64);
+            fieldcraft_model::progress::live_set(|l| (l.steps, l.time) = (k, live_time(k)));
+            if out_frames.last().is_some_and(|f| f.step != k) {
+                out_frames.push(frame(setup, flow, k, &mut validity)?);
+            }
+            if let Some(m) = monitor.as_mut() {
+                m.unstable(stop.message());
+            }
+        }
+        let halted = if k < total && !finished && unhealthy.is_none() { halt.as_mut().and_then(|h| (h.ask)()) } else { None };
+        // An unhealthy state is not saved: the last checkpoint stays.
         if sound
+            && unhealthy.is_none()
             && let Some(s) = store.as_mut()
             && (k.is_multiple_of(checkpoint_every) || k == total || finished || halted.is_some())
         {
@@ -786,6 +877,7 @@ fn run_checkpointed(
                     zones: &mut zones,
                     monitor: &mut monitor,
                     surface: &mut surface,
+                    watch: watch.as_deref_mut(),
                     validity: &mut validity.samples,
                 }
                 .archive(a, setup)?;
@@ -811,6 +903,12 @@ fn run_checkpointed(
         warnings.push(format!("the run was stopped early by `{}` after {} of {} steps: its results end there", h.by, h.step, h.planned));
     }
     let steady = monitor.map(Monitor::report);
+    if let Some(stop) = &unhealthy
+        && steady.is_none()
+    {
+        warnings.push(format!("the run was stopped at time {}: {}; the frames end there", k as f64 * setup.time_step, stop.message()));
+    }
+    warnings.extend(watch.iter().flat_map(|w| w.warnings()));
     if let Some(r) = &steady {
         match r.reason {
             StopReason::Diverged => warnings.push(format!(
@@ -950,6 +1048,7 @@ fn run_checkpointed(
     let reason = match steady.as_ref().map(|r| &r.reason) {
         Some(StopReason::Steady) => "steady",
         Some(StopReason::Diverged) => "diverged",
+        Some(StopReason::MaxTime) | None if unhealthy.is_some() => "diverged",
         _ if halted.is_some() => "stopped",
         Some(StopReason::MaxTime) | None => "completed",
     };

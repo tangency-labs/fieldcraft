@@ -37,6 +37,8 @@ pub(crate) fn is_solve(id: &str) -> bool {
 fn stopped(v: &Value) -> Option<(&Value, &'static str)> {
     match v.pointer("/stop/reason").and_then(Value::as_str) {
         Some("diverged") => Some((v, "the steady solve diverged")),
+        // A health limit ends a run without a steady rule to report it under `stop`.
+        _ if v.get("execution").and_then(Value::as_str) == Some("diverged") => Some((v, "a health sample stopped the solve")),
         Some("max_time") => Some((v, "the steady solve reached its time cap before settling")),
         _ if v.get("completed") == Some(&Value::Bool(false)) => Some((v, "the explicit solve stopped before completing its requested time")),
         _ => None,
@@ -130,6 +132,14 @@ mod tests {
         assert!(solver_failure(&EngineError::Fluid(fieldcraft_lbm::Error::NoDevice)));
         assert!(!solver_failure(&EngineError::Fluid(fieldcraft_lbm::Error::Invalid("GPU: invalid input".into()))));
         assert!(!solver_failure(&EngineError::Fluid(fieldcraft_lbm::Error::Invalid("no GPU backend is available input".into()))));
+    }
+
+    /// #908: a run its health samples stopped is recorded without a steady rule's `stop`; a budget's stop is not.
+    #[test]
+    fn a_health_stop_is_a_failure_of_the_solve() {
+        assert!(stopped(&json!({"execution": "diverged", "stop": null, "health": {"stop": {"rule": "limit"}}})).is_some());
+        assert!(stopped(&json!({"execution": "stopped", "stop": {"reason": "budget"}})).is_none());
+        assert!(stopped(&json!({"execution": "completed", "stop": null})).is_none());
     }
 
     #[test]
