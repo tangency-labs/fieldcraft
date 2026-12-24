@@ -12,6 +12,7 @@ use fieldcraft_engine::Session;
 use fieldcraft_engine::view::{Aim, Palette, Section, Shown, Target};
 use fieldcraft_gpu::Renderer;
 use fieldcraft_io::roots::Roots;
+use fieldcraft_model::progress;
 use fieldcraft_render::{Orientation, StandardView};
 use serde_json::{Value, json};
 
@@ -82,7 +83,8 @@ pub struct Picture {
 
 /// Something that runs FieldCraft commands and draws pictures.
 pub trait Backend {
-    /// Run a command (`engine.execute`).
+    /// Run a command (`engine.execute`); none starts once the tool call was cancelled
+    /// ([`progress::check`]).
     fn execute(&mut self, command: &str, params: Value) -> Result<Value, String>;
     /// Every command with its parameter docs (`engine.commands`).
     fn commands(&mut self) -> Result<Value, String>;
@@ -148,6 +150,7 @@ impl Headless {
 
 impl Backend for Headless {
     fn execute(&mut self, command: &str, params: Value) -> Result<Value, String> {
+        progress::check().map_err(|e| e.to_string())?;
         let result = self.session.execute(command, &params);
         // A stopped result names its record itself (`diagnostic_report`); an error gets it after
         // its message, with the home folder shown as `~`.
@@ -254,6 +257,8 @@ impl Remote {
         if self.conn.is_none() {
             self.reconnect()?;
         }
+        // Connecting takes a while: a request cancelled meanwhile is not sent.
+        progress::check().map_err(|e| std::io::Error::other(e.to_string()))?;
         let Some((reader, writer)) = self.conn.as_mut() else { return Err(std::io::Error::other("not connected")) };
         let sent = writer.write_all(line.as_bytes()).and_then(|()| writer.write_all(b"\n")).and_then(|()| writer.flush());
         if let Err(e) = sent {
@@ -276,15 +281,19 @@ impl Remote {
         Ok(reply)
     }
 
-    /// One control-channel request.
+    /// One control-channel request; none is sent once the tool call was cancelled.
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        progress::check().map_err(|e| e.to_string())?;
         let id = self.next_id;
         self.next_id += 1;
         let line = json!({"id": id, "method": method, "params": params}).to_string();
         let reply = match self.roundtrip(&line) {
             Ok(r) => r,
             // One retry on a fresh connection (the app may have restarted).
-            Err(_) => self.roundtrip(&line).map_err(|e| format!("FieldCraft at {}: {e}", self.addr))?,
+            Err(_) => {
+                progress::check().map_err(|e| e.to_string())?;
+                self.roundtrip(&line).map_err(|e| format!("FieldCraft at {}: {e}", self.addr))?
+            }
         };
         let v: Value = serde_json::from_str(&reply).map_err(|e| format!("bad reply from the app: {e}"))?;
         if v.get("ok").and_then(Value::as_bool) == Some(true) {

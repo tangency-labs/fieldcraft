@@ -288,6 +288,21 @@ When `mesh.quality` shows a handful of spikes in an otherwise good mesh:
    then one guarded smoothing sweep); with `"reapply": true` on the relaxation every remesh does
    it by itself (the mesher's reply lists `relaxations_applied`).
 
+## Cancelling a call
+
+`notifications/cancelled` with the `requestId` of a `tools/call` stops it. A headless session stops
+the running command at its next check (an increment, a time step, a refinement pass), as
+`job.cancel` does in the app, and leaves the model as it was. `solve.run` keeps the results of the
+steps it had finished: each is complete. A `batch` or a tool
+that runs several commands starts no further one; the commands it had finished stay applied. A call
+still waiting for an earlier one never starts. A cancelled call gets no response, as the protocol
+asks; one that had just finished when the cancel arrived has taken effect all the same.
+
+Bridged to the app, a cancel drops the calls and batch steps that have not started. The command the
+app is running goes on to its end: `job.cancel` stops whatever job the app runs, which may be the
+user's own, so it is left to the Cancel button. Up to 16 messages are read ahead of the one being
+answered; a cancel sent behind more than that is seen when the queue moves.
+
 ## Limits
 
 The server treats its input as hostile. A message line may be at most 16 MiB (the control
