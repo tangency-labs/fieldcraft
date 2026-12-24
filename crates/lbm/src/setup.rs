@@ -372,6 +372,9 @@ fn refuse_refined_features(base: &Setup) -> Result<()> {
     if base.thermal.is_some() {
         return refuse("heat");
     }
+    if !base.domain.layers.is_empty() {
+        return refuse("absorbing layers");
+    }
     if base.surface.is_some() {
         return refuse("a free surface");
     }
@@ -1144,8 +1147,15 @@ impl Setup {
         }
         let walls = *walls;
         let domain = domain.clone();
-        if !domain.layers.is_empty() {
-            return Err(Error::Invalid("not supported yet: absorbing layers (`layers`) in the fluid solve; remove them (model.fluid_domain.absorbing_layer with remove) to solve".into()));
+        if let Some(l) = domain.layers.first() {
+            let refuse =
+                |what: &str| Err(Error::Invalid(format!("not supported yet: absorbing layers (`layers`, on `{}`) with {what}", l.face.name())));
+            if domain.free_surface.is_some() {
+                return refuse("a free surface (`free_surface`)");
+            }
+            if domain.characteristic_outlets().any(|(face, _)| domain.layers.iter().any(|l| l.face == face)) {
+                return refuse("a characteristic outflow on the same face: use the uniform or convective outflow with a layer");
+            }
         }
         let (smagorinsky, vreman, spalart_allmaras, turbulent_prandtl, van_driest, wall_model) = match turbulence {
             None => (0.0, 0.0, None, 0.9, None, None),
@@ -1337,6 +1347,10 @@ impl Setup {
                 FaceCondition::Pressure { pressure, .. } => pressures.push(pressure),
                 FaceCondition::Wall {} | FaceCondition::Slip {} | FaceCondition::Symmetry {} | FaceCondition::Periodic {} => {}
             }
+        }
+        // An absorbing layer pulls the flow toward its reference velocity.
+        for v in domain.layers.iter().filter_map(|l| l.reference_velocity) {
+            u_char = u_char.max(norm(v));
         }
         for sb in &domain.surfaces {
             if let SurfaceCondition::MovingWall { velocity } = sb.condition {
@@ -1535,6 +1549,7 @@ impl Setup {
         };
         // The smallest τ⁺ a cell takes, for the stability warnings below: a table's thinnest.
         let smallest_tau = table_tau.map_or(tau_plus, |[thinnest, _]| thinnest);
+        warnings.extend(crate::absorb::warnings(&domain, tau_plus));
         let magic_given = magic.is_some();
         let magic = magic.unwrap_or(DEFAULT_MAGIC);
         let tau_minus = 0.5 + magic / (tau_plus - 0.5);
