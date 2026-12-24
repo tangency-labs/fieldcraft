@@ -737,9 +737,18 @@ fn diagnostics(app: &ModelApp, ui: &mut egui::Ui, v: &Value, acts: &mut Vec<Act>
                 }
             } else if subject == "model"
                 && let Some((text, act)) = model_fix(message)
-                && kit::button(ui, text, kit::Button::Small).clicked()
             {
-                acts.push(act);
+                if kit::button(ui, text, kit::Button::Small).clicked() {
+                    acts.push(act);
+                }
+                // The message lists a few of them: Show selects and frames them all.
+                if message.contains("have no section")
+                    && kit::button(ui, "Show", kit::Button::Small).backing_on_hover_text("Select and frame every element without a section").clicked()
+                {
+                    let mut l = app.session.model.unsectioned_elements();
+                    l.truncate(MAX_SELECT);
+                    acts.push(Act::Elements(l));
+                }
             }
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 kit::check_status_line(ui, &format!("fc_check:{i}"), subject, status).backing_on_hover_text(tip);

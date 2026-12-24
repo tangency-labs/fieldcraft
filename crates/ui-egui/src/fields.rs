@@ -331,7 +331,8 @@ pub fn parse_labels(text: &str, max: usize) -> Option<Vec<u64>> {
                 (n, n)
             }
         };
-        if a == 0 || b < a || out.len() as u64 + (b - a) >= max as u64 {
+        // Against what room is left, so no range, however long, overflows the count or is expanded.
+        if a == 0 || b < a || b - a >= (max as u64).saturating_sub(out.len() as u64) {
             return None;
         }
         out.extend(a..=b);
@@ -468,6 +469,10 @@ mod tests {
         assert_eq!(format_labels(&[7, 3, 4, 5]), "7, 3-5", "the order is kept");
         assert_eq!(parse_labels("1-5, 8 10,11", 100), Some(vec![1, 2, 3, 4, 5, 8, 10, 11]));
         assert_eq!(parse_labels("", 100), Some(vec![]));
+        // A range as long as the numbers go, after others: refused, not expanded.
+        assert_eq!(parse_labels("1,2,1-18446744073709551615", 100), None);
+        assert_eq!(parse_labels("1,2,3-100", 100).map(|l| l.len()), Some(100));
+        assert_eq!(parse_labels("1,2,3-101", 100), None);
         for bad in ["0", "x", "5-3", "1-", "-4", "1-1000"] {
             assert_eq!(parse_labels(bad, 100), None, "{bad}");
         }
