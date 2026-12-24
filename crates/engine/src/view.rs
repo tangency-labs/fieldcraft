@@ -139,30 +139,21 @@ impl Style {
     }
 }
 
-/// What is shown (the browser's eye toggles).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Show {
-    /// The open design and imported surfaces.
-    pub geometry: bool,
-    /// Elements.
-    pub mesh: bool,
-    pub nodes: bool,
-    /// Boundary conditions and loads.
-    pub loads: bool,
-    /// Reference points, couplings and rigid walls.
-    pub interactions: bool,
+pub use fieldcraft_io::views::Show;
+
+/// Display helpers for [`Show`].
+pub trait ShowExt {
+    /// The extent of model primitives in these visibility settings.
+    fn extent(self, display: &DisplayMesh) -> Aabb3;
+    fn glyphs(self) -> GlyphShow;
 }
 
-impl Show {
-    /// Geometry, mesh and the analysis setup, without nodes.
-    pub const DEFAULT: Show = Show { geometry: true, mesh: true, nodes: false, loads: true, interactions: true };
-
-    /// The extent of model primitives in these visibility settings.
-    pub fn extent(self, display: &DisplayMesh) -> Aabb3 {
+impl ShowExt for Show {
+    fn extent(self, display: &DisplayMesh) -> Aabb3 {
         display.visible_bounds(self.mesh, self.geometry, self.nodes)
     }
 
-    pub fn glyphs(self) -> GlyphShow {
+    fn glyphs(self) -> GlyphShow {
         GlyphShow { loads: self.loads, interactions: self.interactions }
     }
 }
@@ -484,18 +475,23 @@ pub(crate) fn axis_section(bounds: Aabb3, axis: Vec3, at: Option<f64>, flip: boo
 
 /// The model's display data with the open design's bodies and the imported surfaces.
 pub fn display(s: &Session) -> (DisplayMesh, Vec<String>) {
-    let (d, failed, _) = display_parts(s);
+    let (d, failed, _, _) = display_parts(s);
     (d, failed)
 }
 
 /// [`display`], and the names of the bodies drawn in the order of their surfaces
 /// ([`fieldcraft_render::SurfaceTri::body`]).
-fn display_parts(s: &Session) -> (DisplayMesh, Vec<String>, Vec<String>) {
+fn display_parts(s: &Session) -> (DisplayMesh, Vec<String>, Vec<String>, Vec<String>) {
     let mut bodies = Vec::new();
+    let mut hidden_bodies = Vec::new();
     let hidden = s.hidden_elements();
     let mut d = DisplayMesh::from_model_hiding(&s.model, &hidden);
     let mut failed = Vec::new();
-    for body in s.design.iter().flat_map(|d| &d.bodies).filter(|b| s.shows(fieldcraft_io::ItemKind::Body, &b.name)) {
+    for body in s.design.iter().flat_map(|d| &d.bodies) {
+        if !s.shows(fieldcraft_io::ItemKind::Body, &body.name) {
+            hidden_bodies.push(body.name.clone());
+            continue;
+        }
         // SolidCraft's display tessellation, each face in its own (u, v), with surface normals.
         match body.display_mesh() {
             Ok((mut m, normals)) => {
@@ -519,7 +515,7 @@ fn display_parts(s: &Session) -> (DisplayMesh, Vec<String>, Vec<String>) {
     }
     let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
     (d.meshed, d.colors) = body_context(s, &names);
-    (d, failed, bodies)
+    (d, failed, bodies, hidden_bodies)
 }
 
 /// Move every point within `distance` of an earlier one (in x order) onto it, so copies of one
@@ -547,9 +543,30 @@ fn weld_points(positions: &mut [[f64; 3]], distance: f64) {
     }
 }
 
-/// The model drawn in the session's style (`view.style`; shaded with element edges by default).
+/// The model drawn in the session's style (`view.style`; shaded with element edges by default)
+/// and category visibility (`Session::show`).
 fn model_scene(s: &Session, d: &DisplayMesh, p: &Palette) -> Scene {
-    build(d, s.style, Show::DEFAULT, p)
+    build(d, s.style, s.show, p)
+}
+
+/// The bounding box of the mesh and nodes of `d` that `show` draws (excluding geometry surfaces).
+fn mesh_bounds(d: &DisplayMesh, show: Show) -> Aabb3 {
+    let mut b = Aabb3::EMPTY;
+    if show.mesh {
+        for p in d.tris.iter().flat_map(|t| t.p) {
+            b.add(p);
+        }
+        for l in &d.lines {
+            b.add(l.a);
+            b.add(l.b);
+        }
+    }
+    if show.nodes {
+        for n in &d.nodes {
+            b.add(n.p);
+        }
+    }
+    b
 }
 
 /// The elements `mesh.quality.mark` marked (its set), drawn in the marker colour.
@@ -585,6 +602,10 @@ struct Picture {
     datums: Aabb3,
     /// The bodies drawn, in the order of their surfaces.
     bodies: Vec<String>,
+    /// Bodies present in the design that are currently hidden by `view.hide`.
+    hidden_bodies: Vec<String>,
+    /// What categories were drawn (controls symbol groups and default camera target).
+    show: Show,
 }
 
 impl Picture {
@@ -592,7 +613,7 @@ impl Picture {
     /// own; notes the definitions drawn with a sample. Returns the box around them.
     fn symbols(&mut self, unit: f64, into: &mut Scene) -> Aabb3 {
         let drawn = &self.drawn;
-        let view = GlyphView { show: Show::DEFAULT.glyphs(), colors: &self.colors, unit, extent: self.extent, highlight: None };
+        let view = GlyphView { show: self.show.glyphs(), colors: &self.colors, unit, extent: self.extent, highlight: None };
         let d = self.glyphs.draw(|label| drawn.node_position(label), &view, into);
         self.shown.sampled = d.notes;
         d.bounds
@@ -635,61 +656,89 @@ impl Session {
     }
 }
 
+/// Bounds for picture radius/clipping: preserve `d.bounds` (including unused orphan nodes) when
+/// both geometry and mesh are shown, otherwise exclude hidden categories.
+fn picture_bounds(d: &DisplayMesh, show: Show) -> Aabb3 {
+    if show.geometry && show.mesh {
+        d.bounds
+    } else if show.geometry {
+        show.extent(d)
+    } else {
+        mesh_bounds(d, show)
+    }
+}
+
 fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> Picture {
     if let Some((frame, view)) = crate::external_view::visible(s) {
         let cut = section.map(|c| (Section { at: c.at.map(|x| length_si(s, x)), ..c }, toward));
-        let (scene, drawn, shown) = crate::external_view::scene(frame, view, Style::ShadedEdges, Show::DEFAULT, p, s.external_bands(), cut);
+        let (scene, drawn, shown) = crate::external_view::scene(frame, view, s.style, s.show, p, s.external_bands(), cut);
+        let extent = Show { mesh: true, ..s.show }.extent(&drawn);
         return Picture {
             scene,
             bounds: drawn.bounds,
-            extent: Show::DEFAULT.extent(&drawn),
-            framing_bounds: Show::DEFAULT.extent(&drawn),
+            extent,
+            framing_bounds: extent,
             shown,
             drawn,
             glyphs: Glyphs::default(),
             colors: p.glyphs,
             datums: Aabb3::EMPTY,
             bodies: Vec::new(),
+            hidden_bodies: Vec::new(),
+            show: s.show,
         };
     }
-    let (base, failed, bodies) = display_parts(s);
-    let extent = Show::DEFAULT.extent(&base);
+    let (base, failed, bodies, hidden_bodies) = display_parts(s);
+    let extent = s.show.extent(&base);
     let plane = section_plane(s, section, &base, toward);
     let mut shown = Shown { failed, ..Shown::default() };
     // A result with nothing to draw (a grid solve's result on a hidden body) leaves the model.
     let plot = s.results_view.as_ref().and_then(|v| s.latest_result(&v.step).map(|(r, _)| (v, r))).filter(|(_, r)| r.drawn_in(s));
     // Over a results plot, the symbols of what its step used.
     let glyphs = s.glyphs(&base, plot.map(|(v, _)| v.step.as_str()));
-    let anchors = |display, extent| glyphs.anchor_bounds(display, Show::DEFAULT.glyphs(), extent);
+    let anchors = |display, show: Show, extent| glyphs.anchor_bounds(display, show.glyphs(), extent);
     let Some((view, result)) = plot else {
+        let show = s.show;
         let mut scene = model_scene(s, &base, p);
-        mark(&mut scene, &base, &marked(s), p.marked);
+        if show.mesh && s.style != Style::Wireframe {
+            mark(&mut scene, &base, &marked(s), p.marked);
+        }
         // `bodies` names the drawn surfaces in order.
         let drawn: Vec<&str> = bodies.iter().map(String::as_str).collect();
-        if base.tris.is_empty() {
+        let faces = s.style != Style::Wireframe && !(show.mesh && !base.tris.is_empty());
+        if show.geometry && faces {
             draw_merged_faces(&mut scene, &base, s, &drawn, p.merged);
         }
-        if let Some(marks) = geometry_marks(s) {
-            draw_geometry_marks(&mut scene, &base, &drawn, marks, base.tris.is_empty(), p.marked);
+        if show.geometry
+            && let Some(marks) = geometry_marks(s)
+        {
+            draw_geometry_marks(&mut scene, &base, &drawn, marks, faces, p.marked);
         }
-        let bounds = base.bounds;
+        let bounds = picture_bounds(&base, show);
         let mut framing_bounds = extent;
-        framing_bounds.union(anchors(&base, extent));
+        framing_bounds.union(anchors(&base, show, extent));
         if let Some(plane) = &plane {
-            cut_scene(&mut scene, s, &base, Show::DEFAULT, plane, None, p);
+            cut_scene(&mut scene, s, &base, show, plane, None, p);
         }
-        let shows = |n: &str| s.shows(fieldcraft_io::ItemKind::Datum, n);
-        let datums = fieldcraft_render::glyphs::datums(&s.model, &extent, &shows, None, &p.glyphs, &mut scene);
-        return Picture { scene, drawn: base, bounds, extent, framing_bounds, shown, glyphs, colors: p.glyphs, datums, bodies };
+        let datums = if show.geometry {
+            let shows = |n: &str| s.shows(fieldcraft_io::ItemKind::Datum, n);
+            fieldcraft_render::glyphs::datums(&s.model, &extent, &shows, None, &p.glyphs, &mut scene)
+        } else {
+            Aabb3::EMPTY
+        };
+        return Picture { scene, drawn: base, bounds, extent, framing_bounds, shown, glyphs, colors: p.glyphs, datums, bodies, hidden_bodies, show };
     };
     shown.step = Some(view.step.clone());
     let colors = p.glyphs.over_results(p.background.1);
     if matches!(result.kind(), Kind::Fluid(_) | Kind::FluidFv(_)) {
-        // The part as it is, with the flow drawn through and around it.
-        let mut scene = model_scene(s, &base, p);
-        let mut bounds = base.bounds;
+        // The part as it is (when geometry is shown), with the flow drawn through and around it;
+        // hiding the mesh still keeps fluid result surfaces drawn and framed cleanly.
+        let (style, show) = if s.show.mesh { (s.style, s.show) } else { (Style::Shaded, Show { mesh: true, ..s.show }) };
+        let mut scene = build(&base, style, show, p);
+        let extent = show.extent(&base);
+        let mut bounds = picture_bounds(&base, show);
         let mut framing_bounds = extent;
-        framing_bounds.union(anchors(&base, extent));
+        framing_bounds.union(anchors(&base, show, extent));
         let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
         if let Ok(fp) = crate::flow::plot_with_surfaces(view, result, &s.traced, s, &base, &names) {
             if let Some(c) = &fp.contour {
@@ -700,7 +749,20 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             bounds.union(fp.bounds());
             framing_bounds.union(fp.bounds());
         }
-        return Picture { scene, drawn: base, bounds, extent, framing_bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies };
+        return Picture {
+            scene,
+            drawn: base,
+            bounds,
+            extent,
+            framing_bounds,
+            shown,
+            glyphs,
+            colors,
+            datums: Aabb3::EMPTY,
+            bodies,
+            hidden_bodies,
+            show,
+        };
     }
     // A grid solve's result is drawn on the surface it was sampled on, not on the model's mesh.
     let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
@@ -727,7 +789,9 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         let sampled = drawn.tris.iter().filter_map(|t| Some(SurfaceTri { p: t.p, normal: t.normal, normals: None, body: body(t)?, face: u32::MAX }));
         drawn.surface_tris.extend(sampled.collect::<Vec<_>>());
     }
-    let mut scene = model_scene(s, &drawn, p);
+    // Over a plot, hiding the mesh hides the element edges: the result itself never vanishes with them.
+    let (style, show) = if s.show.mesh { (s.style, s.show) } else { (Style::Shaded, Show { mesh: true, ..s.show }) };
+    let mut scene = build(&drawn, style, show, p);
     let contour = view.contour.and_then(|field| {
         if field.needs_current_solve() && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
             return None;
@@ -761,23 +825,28 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         }
         let at = |label: u32| nodes.binary_search(&label).ok().and_then(|i| values.get(i).copied()).unwrap_or(f64::NAN);
         let color = |band: Option<u32>| band.map_or(p.no_result, |k| bands_color(&p.contour, p.contour_over, &bands, k));
-        scene.tris.clear();
-        for tri in &drawn.tris {
-            banded(tri.p, tri.nodes.map(at), tri.normal, &bands, &color, &mut scene.tris);
+        if style != Style::Wireframe {
+            scene.tris.clear();
+            for tri in &drawn.tris {
+                banded(tri.p, tri.nodes.map(at), tri.normal, &bands, &color, &mut scene.tris);
+            }
+            if show.geometry {
+                scene.tris.extend(context_tris(&drawn, p));
+            }
         }
-        scene.tris.extend(context_tris(&drawn, p));
         if let Some(plane) = &plane {
-            cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, Some(CapField { at: &at, bands: &bands, color: &color }), p);
+            let cap = (style != Style::Wireframe).then_some(CapField { at: &at, bands: &bands, color: &color });
+            cut_scene(&mut scene, s, &drawn, show, plane, cap, p);
         }
     } else if let Some(plane) = &plane {
-        cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, None, p);
+        cut_scene(&mut scene, s, &drawn, show, plane, None, p);
     }
-    let mut bounds = base.bounds;
-    bounds.union(drawn.bounds);
-    let extent = Show::DEFAULT.extent(&drawn);
+    let mut bounds = picture_bounds(base, show);
+    let extent = show.extent(&drawn);
+    bounds.union(picture_bounds(&drawn, show));
     let mut framing_bounds = extent;
-    framing_bounds.union(anchors(&drawn, extent));
-    Picture { scene, drawn, bounds, extent, framing_bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies }
+    framing_bounds.union(anchors(&drawn, show, extent));
+    Picture { scene, drawn, bounds, extent, framing_bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies, hidden_bodies, show }
 }
 
 /// The scene of the session (the model, or the results view's plot) with the setup's symbols
@@ -1044,15 +1113,23 @@ fn centre_of_mass<'a>(tris: impl Iterator<Item = &'a [Vec3; 3]>) -> Option<Vec3>
 }
 
 /// The point and box of the named bodies' surfaces.
-fn named_target<'a>(target: &Target, names: &[&str], surfaces: impl Iterator<Item = (usize, &'a [Vec3; 3])>, extent: Aabb3) -> Result<(Vec3, Aabb3)> {
+fn named_target<'a>(
+    target: &Target,
+    names: &[&str],
+    hidden_bodies: &[String],
+    surfaces: impl Iterator<Item = (usize, &'a [Vec3; 3])>,
+    extent: Aabb3,
+) -> Result<(Vec3, Aabb3)> {
     let mut picked = Vec::new();
     for name in target.bodies().unwrap_or_default() {
         let i = names.iter().position(|&b| b == name.as_str()).ok_or_else(|| {
-            EngineError::Params(format!(
-                "camera: no body `{}` is drawn (drawn: {})",
-                name.chars().take(80).collect::<String>(),
-                if names.is_empty() { "none".into() } else { names.join(", ") }
-            ))
+            let shown = if names.is_empty() { "none".into() } else { names.join(", ") };
+            let short = name.chars().take(80).collect::<String>();
+            if hidden_bodies.iter().any(|b| b == name) {
+                EngineError::Params(format!("camera: body `{short}` is hidden (drawn: {shown})"))
+            } else {
+                EngineError::Params(format!("camera: no body `{short}` is drawn (drawn: {shown})"))
+            }
         })?;
         picked.push(i);
     }
@@ -1152,9 +1229,16 @@ impl Picture {
         aimed(aim, cam, aspect, self.framing_bounds, |target| {
             if target.bodies().is_some() {
                 let names: Vec<&str> = self.bodies.iter().map(String::as_str).collect();
-                return named_target(target, &names, self.drawn.surface_tris.iter().map(|t| (t.body as usize, &t.p)), self.extent);
+                return named_target(
+                    target,
+                    &names,
+                    &self.hidden_bodies,
+                    self.drawn.surface_tris.iter().map(|t| (t.body as usize, &t.p)),
+                    self.extent,
+                );
             }
-            Ok((model_target(target, &self.drawn, Show::DEFAULT, self.extent), self.framing_bounds))
+            let frame_extent = if self.extent.is_empty() { self.framing_bounds } else { self.extent };
+            Ok((model_target(target, &self.drawn, self.show, frame_extent), self.framing_bounds))
         })
     }
 }
@@ -1190,10 +1274,10 @@ pub fn aim_in_view(s: &Session, request: &Aim, cam: Camera, aspect: f64, display
         let Some(d) = display else {
             // Imported results own their display in the external renderer.
             if target.bodies().is_some() {
-                return named_target(target, &[], std::iter::empty(), bounds);
+                return named_target(target, &[], &[], std::iter::empty(), bounds);
             }
             let pic = picture(s, &Palette::LIGHT, None, cam.back());
-            return Ok((model_target(target, &pic.drawn, Show::DEFAULT, pic.extent), bounds));
+            return Ok((model_target(target, &pic.drawn, pic.show, pic.extent), bounds));
         };
         let extent = d.show.extent(d.drawn);
         if target.bodies().is_some() {
@@ -1211,7 +1295,7 @@ pub fn aim_in_view(s: &Session, request: &Aim, cam: Camera, aspect: f64, display
                 let body = t.body as usize;
                 (!places.contains(&Some(body))).then_some((body, &t.p))
             });
-            return named_target(target, d.bodies, cad.chain(sampled), extent);
+            return named_target(target, d.bodies, &[], cad.chain(sampled), extent);
         }
         Ok((model_target(target, d.drawn, d.show, extent), bounds))
     })
@@ -1528,6 +1612,43 @@ mod tests {
         assert!(!scene.lines.iter().any(|l| l.color == Palette::LIGHT.glyphs.constraint));
     }
 
+    #[test]
+    fn hidden_geometry_and_mesh_affect_fluid_and_structural_scenes() {
+        let p = Palette::LIGHT;
+        let mut fluid = crate::flow::tests::plate_in_a_tank();
+        fluid.execute("results.contour", &json!({"field": "velocity"})).unwrap();
+        fluid.execute("results.slice", &json!({"axis": "y", "position": 15})).unwrap();
+        let (shown, ..) = super::scene(&fluid, &p);
+        fluid.show.geometry = false;
+        let (hidden, ..) = super::scene(&fluid, &p);
+        assert!(!hidden.tris.is_empty() && hidden.tris.len() < shown.tris.len());
+        assert!(hidden.lines.iter().all(|l| l.color != p.geometry_edge));
+
+        // Structural contour beside an unmeshed context body.
+        let spec = json!({"commands": [{
+            "command": "solid.box",
+            "params": {"corner": [0, 50, 0], "length": 10, "width": 10, "height": 10, "body_name": "Context"}
+        }]});
+        let bytes = fieldcraft_geometry::script_design(&spec.to_string()).unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut structural = Session::default();
+        structural.run_script(&crate::sample::cantilever_mesh()).unwrap();
+        structural.execute("geometry.open", &json!({"path": path})).unwrap();
+        structural.execute("solve.static", &json!({})).unwrap();
+        structural.execute("results.contour", &json!({"field": "von_mises"})).unwrap();
+        let (with_context, ..) = super::scene(&structural, &p);
+        assert!(with_context.tris.iter().any(|t| t.color == p.geometry));
+        structural.show.geometry = false;
+        let (no_context, ..) = super::scene(&structural, &p);
+        assert!(!no_context.tris.is_empty());
+        assert!(!no_context.tris.iter().any(|t| t.color == p.geometry));
+        assert!(no_context.lines.iter().all(|l| l.color != p.geometry_edge));
+        structural.show.mesh = false;
+        let (no_edges, ..) = super::scene(&structural, &p);
+        assert_eq!(no_edges.tris, no_context.tris);
+        assert!(no_edges.lines.iter().all(|l| l.color != p.mesh_edge));
+    }
+
     /// A session of hex8 boxes `[min, max]`, one element each.
     fn boxes(b: &[([f64; 3], [f64; 3])]) -> Session {
         let mut s = Session::default();
@@ -1705,7 +1826,7 @@ mod tests {
         let all = aim(&s, &camera(&json!({"yaw": 0, "pitch": 0, "fit": true})).unwrap(), cam, 1.5).unwrap();
         let names: Vec<&str> = pic.bodies.iter().map(String::as_str).collect();
         let surfaces = pic.drawn.surface_tris.iter().map(|t| (t.body as usize, &t.p));
-        let (centre, b) = named_target(&Target::Bbox(Some(vec!["B".into()])), &names, surfaces, pic.extent).unwrap();
+        let (centre, b) = named_target(&Target::Bbox(Some(vec!["B".into()])), &names, &[], surfaces, pic.extent).unwrap();
         assert!(one.target.dist(centre) < 1e-12 && centre.dist(b.center()) < 1e-12, "{:?}", one.target);
         assert!((b.max.z - b.min.z - 0.06).abs() < 1e-9, "{b:?}");
         assert!(one.target.dist(all.target) > 1e-4 && one.distance != all.distance);
@@ -1990,5 +2111,74 @@ mod tests {
         assert_eq!(s.style, Style::Shaded);
         assert!(s.execute("view.style", &json!({"style": "glossy"})).is_err());
         assert_eq!(s.style, Style::Shaded);
+    }
+
+    #[test]
+    fn camera_target_naming_a_hidden_body_reports_that_it_is_hidden() {
+        let bytes = fieldcraft_geometry::script_design(
+            &json!({"commands": [
+                {"command": "solid.box", "params": {"length": 40, "width": 20, "height": 10, "body_name": "A"}},
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 60, "body_name": "B", "operation": "new"}},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        let cam = Camera::default();
+        s.execute("view.hide", &json!({"items": [{"kind": "body", "name": "A"}]})).unwrap();
+        let hidden_err = aim(&s, &camera(&json!({"yaw": 0, "pitch": 0, "target": {"center_of": "mass", "bodies": ["A"]}})).unwrap(), cam, 1.5)
+            .unwrap_err()
+            .to_string();
+        assert!(hidden_err.contains("is hidden"), "{hidden_err}");
+        assert!(hidden_err.contains("(drawn: B)"), "{hidden_err}");
+        s.execute("view.hide", &json!({"items": [{"kind": "body", "name": "B"}]})).unwrap();
+        let all_hidden_err = aim(&s, &camera(&json!({"yaw": 0, "pitch": 0, "target": {"center_of": "bbox", "bodies": ["B"]}})).unwrap(), cam, 1.5)
+            .unwrap_err()
+            .to_string();
+        assert!(all_hidden_err.contains("is hidden"), "{all_hidden_err}");
+        assert!(all_hidden_err.contains("(drawn: none)"), "{all_hidden_err}");
+        let unknown_err = aim(&s, &camera(&json!({"yaw": 0, "pitch": 0, "target": {"center_of": "mass", "bodies": ["Nope"]}})).unwrap(), cam, 1.5)
+            .unwrap_err()
+            .to_string();
+        assert!(unknown_err.contains("no body `Nope` is drawn"), "{unknown_err}");
+    }
+
+    #[test]
+    fn hidden_mesh_is_excluded_from_geometry_framing_and_flow_domain_fits_when_geometry_hidden() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [100, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [100, 10, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 4, "xyz": [0, 10, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "quad4", "nodes": [1, 2, 3, 4]}},
+        ]))
+        .unwrap();
+        s.show.mesh = false;
+        s.show.geometry = true;
+        let pic = picture(&s, &Palette::LIGHT, None, Vec3::Z);
+        assert!(pic.bounds.is_empty(), "hidden mesh must stay excluded from picture bounds: {:?}", pic.bounds);
+        // LBM fluid domain with geometry hidden: extent is empty, so aim falls back to framing_bounds center cleanly.
+        let flow_box = Aabb3 { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(0.02, 0.01, 0.01) };
+        let flow_pic = Picture {
+            scene: Scene::default(),
+            drawn: DisplayMesh::default(),
+            bounds: flow_box,
+            extent: Aabb3::EMPTY,
+            framing_bounds: flow_box,
+            shown: Shown::default(),
+            glyphs: Glyphs::default(),
+            colors: Palette::LIGHT.glyphs,
+            datums: Aabb3::EMPTY,
+            bodies: Vec::new(),
+            hidden_bodies: Vec::new(),
+            show: Show { geometry: false, mesh: false, ..Show::DEFAULT },
+        };
+        let fitted = flow_pic
+            .aim(&camera(&json!({"yaw": 0, "pitch": 0, "target": {"center_of": "bbox"}, "fit": true})).unwrap(), Camera::default(), 1.5)
+            .unwrap();
+        assert!(fitted.target.x > 0.0 && fitted.distance.is_finite(), "expected finite flow-domain fit: {fitted:?}");
     }
 }

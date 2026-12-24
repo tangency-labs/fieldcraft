@@ -440,6 +440,10 @@ pub struct Session {
     pub section: Option<fieldcraft_render::section::Plane>,
     /// How pictures draw the model (`view.style`): shaded with element edges by default.
     pub style: view::Style,
+    /// Which categories of the model and setup are drawn (mirrors the app's Browser toggles).
+    pub show: view::Show,
+    /// Counts category visibility requests, so a host updates its toggles once per saved view shown.
+    show_requests: u64,
     /// The default work caps of commands; a file replacing the session keeps them.
     pub limits: Limits,
     /// The folders commands may read and write files in (an automation client's roots,
@@ -1051,6 +1055,13 @@ impl Session {
         self.camera_requests = self.camera_requests.wrapping_add(1);
     }
 
+    /// Ask the hosts to match `show` (a saved view shown): it becomes the session's category
+    /// visibility and [`Session::show_requests`] counts one more.
+    pub fn request_show(&mut self, show: view::Show) {
+        self.show = show;
+        self.show_requests = self.show_requests.wrapping_add(1);
+    }
+
     /// An empty session to open a whole model into off the host's thread: this one's work caps,
     /// file access, crash journal, command origin, usage recorder and display units, and its count
     /// of camera requests, so a view the opened model shows is a request the host has not seen yet.
@@ -1063,6 +1074,8 @@ impl Session {
             origin: self.origin,
             usage: self.usage.clone(),
             default_units: self.default_units.clone(),
+            show: self.show,
+            show_requests: self.show_requests,
             camera_requests: self.camera_requests,
             spacemouse: self.spacemouse,
             ..Session::default()
@@ -1072,6 +1085,11 @@ impl Session {
     /// How many cameras were asked for: a host that saw fewer aims at [`Session::camera`].
     pub fn camera_requests(&self) -> u64 {
         self.camera_requests
+    }
+
+    /// How many visibility updates were asked for: a host that saw fewer updates from [`Session::show`].
+    pub fn show_requests(&self) -> u64 {
+        self.show_requests
     }
 
     /// The current state is what `path` now holds.

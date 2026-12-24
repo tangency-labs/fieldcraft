@@ -108,7 +108,7 @@ pub use control::ControlRequest;
 pub use files::{FilePicker, Filter, Services};
 #[cfg(not(target_arch = "wasm32"))]
 pub use panels::native::canonicalize_monitors;
-pub use scene::Style;
+pub use scene::{ShowExt as _, Style};
 #[cfg(not(target_arch = "wasm32"))]
 pub use solidcraft_ui_kit::panel_runtime::NativeMonitor;
 

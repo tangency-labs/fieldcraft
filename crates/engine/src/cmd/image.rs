@@ -139,4 +139,26 @@ mod tests {
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "nothing written");
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    #[test]
+    fn save_image_respects_hidden_geometry_on_fluid_slice() {
+        let d = dir("cfd-hidden");
+        let mut s = crate::flow::tests::plate_in_a_tank();
+        s.execute("results.contour", &json!({"field": "velocity"})).unwrap();
+        s.execute("results.slice", &json!({"axis": "y", "position": 15})).unwrap();
+        let cam = json!({"yaw": -70, "pitch": 18, "distance": 150, "target": [20, 15, 5]});
+        let shown = d.join("shown.png");
+        s.execute("view.image.save", &json!({"path": shown, "size": [96, 64], "camera": cam})).unwrap();
+        s.show.geometry = false;
+        let hidden = d.join("hidden.png");
+        s.execute("view.image.save", &json!({"path": hidden, "size": [96, 64], "camera": cam})).unwrap();
+        let hidden_bytes = std::fs::read(&hidden).unwrap();
+        assert_ne!(std::fs::read(&shown).unwrap(), hidden_bytes);
+        s.show.geometry = true;
+        s.execute("view.hide", &json!({"items": [{"kind": "body", "name": "Body1"}]})).unwrap();
+        let body_hidden = d.join("body_hidden.png");
+        s.execute("view.image.save", &json!({"path": body_hidden, "size": [96, 64], "camera": cam})).unwrap();
+        assert_eq!(std::fs::read(&body_hidden).unwrap(), hidden_bytes);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
