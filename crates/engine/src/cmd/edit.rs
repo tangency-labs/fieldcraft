@@ -258,6 +258,7 @@ fn prepare_replay_session(s: &Session, undo_budget: Option<usize>) -> Session {
         result_inputs: s.result_inputs.clone(),
         results_stored: s.results_stored,
         saved_results: s.saved_results,
+        kept_results: s.kept_results,
         external: s.external.clone(),
         external_generation: s.external_generation,
         saved_external_generation: s.saved_external_generation,

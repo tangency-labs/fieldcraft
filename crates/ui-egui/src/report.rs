@@ -232,6 +232,7 @@ fn kind_label(kind: &str) -> &'static str {
         "unclean_exit" => "FieldCraft closed unexpectedly",
         "command_panic" => "A command hit an internal error",
         "solver_error" => "A solve stopped",
+        "graphics_lost" => "The graphics device was lost",
         _ => "FieldCraft hit an internal error",
     }
 }
@@ -253,6 +254,7 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
                         ui,
                         match first.kind.as_str() {
                             "unclean_exit" => "FieldCraft closed unexpectedly the last time it ran.",
+                            "graphics_lost" => "FieldCraft lost the graphics device the last time it ran and could not draw its window any more.",
                             _ => "FieldCraft hit an internal error the last time it ran.",
                         },
                     );

@@ -284,6 +284,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 "viewport": app.viewport.rect.map(|r| json!([r.left(), r.top(), r.width(), r.height()])),
                 "renderer": if app.viewport.gpu.is_some() { "gpu" } else { "cpu" },
                 "gpu": app.gpu_info,
+                "graphics_lost": app.graphics_lost,
                 "dialog": app.dialog.as_ref().map(|d| json!({"command": d.command, "text": d.text, "error": d.error})),
                 "file_picker": app.picker.is_some(),
                 "status": app.status,

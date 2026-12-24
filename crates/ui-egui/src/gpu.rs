@@ -61,10 +61,29 @@ struct Resources {
     overlay: Keyed,
 }
 
+/// What a lost device means for the user, or `None` when it was only let go (the window closing).
+fn loss(reason: wgpu::DeviceLostReason, message: &str) -> Option<String> {
+    if matches!(reason, wgpu::DeviceLostReason::Destroyed) {
+        return None;
+    }
+    let text: String = message.trim().chars().take(MAX_ERROR_LEN).collect();
+    Some(if text.is_empty() { "the graphics device was lost".into() } else { format!("the graphics device was lost: {text}") })
+}
+
 /// Create the pipelines. Call once with the app's render state and its depth and MSAA settings.
 /// Device errors are logged and kept in `errors` for the status bar (`ctx` is repainted so it
-/// shows), replacing wgpu's default handler, which panics.
-pub fn install(rs: &egui_wgpu::RenderState, depth_bits: u8, samples: u32, errors: GpuErrors, ctx: egui::Context) -> GpuTarget {
+/// shows), replacing wgpu's default handler, which panics. A device that is lost is not an error
+/// to that handler: it goes to `lost`, for the host to act on ([`crate::ModelApp::take_graphics_loss`]).
+pub fn install(rs: &egui_wgpu::RenderState, depth_bits: u8, samples: u32, errors: GpuErrors, lost: GpuErrors, ctx: egui::Context) -> GpuTarget {
+    let repaint = ctx.clone();
+    rs.device.set_device_lost_callback(move |reason, message| {
+        let Some(text) = loss(reason, &message) else { return };
+        log::error!("{text}");
+        if let Ok(mut slot) = lost.lock() {
+            *slot = Some(text);
+        }
+        repaint.request_repaint();
+    });
     rs.device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
         let text: String = e.to_string().chars().take(MAX_ERROR_LEN).collect();
         log::error!("graphics device error: {text}");
@@ -121,6 +140,15 @@ mod tests {
     use fieldcraft_render::{Orientation, StandardView};
 
     use super::*;
+
+    #[test]
+    fn only_a_device_that_was_not_let_go_is_lost() {
+        use egui_wgpu::wgpu::DeviceLostReason::{Destroyed, Unknown};
+        assert_eq!(loss(Destroyed, "Device dropped."), None);
+        assert_eq!(loss(Unknown, " driver reset "), Some("the graphics device was lost: driver reset".into()));
+        assert_eq!(loss(Unknown, ""), Some("the graphics device was lost".into()));
+        assert!(loss(Unknown, &"x".repeat(10_000)).unwrap().len() < 600);
+    }
 
     /// The window draws what a headless capture draws, byte for byte: the sample model, its
     /// symbols and an overlay go through the window's paint callback (slots, `prepare`,

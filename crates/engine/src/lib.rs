@@ -416,6 +416,9 @@ pub struct Session {
     results_stored: u64,
     /// [`Session::results_stored`] as last saved (or opened).
     saved_results: u64,
+    /// [`Session::results_stored`] as last written or opened; `None` when the file was saved without results, or there
+    /// is none.
+    kept_results: Option<u64>,
     /// Imported solution values belong to their own grids. Session snapshots share the data.
     external: Option<Arc<fieldcraft_io::external::Series>>,
     /// Changes when an import replaces the dataset even if the model revision stays current.
@@ -875,8 +878,23 @@ impl Session {
             || self.view != self.saved_view
             || self.external_view != self.saved_external_view
             || self.external_generation != self.saved_external_generation
-            || self.results_stored != self.saved_results
+            || self.has_unsaved_results()
             || self.run != self.saved_run
+    }
+
+    /// Whether a result was solved since the last save.
+    fn has_unsaved_results(&self) -> bool {
+        self.results_stored != self.saved_results
+    }
+
+    /// Whether closing now would lose a result: recovery keeps no solved one ([`autosave`]), a save may have left
+    /// them out, and a grid solve's is in no file. Recovery keeps imported frames, but only of a session with unsaved
+    /// changes: a file saved without them has none.
+    pub fn would_lose_results(&self) -> bool {
+        let solved = !self.results.is_empty() && self.kept_results != Some(self.results_stored);
+        let grid = self.results.values().any(|(_, r)| r.grid().is_some());
+        let imported = self.external.is_some() && self.kept_results.is_none() && !self.is_dirty();
+        solved || grid || imported
     }
 
     /// The stored result of a step, if it was solved in the current state (an edit makes it stale;
