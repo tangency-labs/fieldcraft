@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Result, fs};
 
-const MAGIC: &[u8; 8] = b"FCLBM001";
+const MAGIC: &[u8; 8] = b"FCLBM002";
 const HEADER: usize = 40;
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -205,7 +205,7 @@ fn check_header(reader: &mut dyn Read, identity: &[u8; 32]) -> Result<()> {
     let mut bytes = [0u8; HEADER];
     reader.read_exact(&mut bytes).map_err(io)?;
     if bytes.get(..8) != Some(MAGIC.as_slice()) {
-        return Err(invalid("not a supported CPU-fluid checkpoint (format FCLBM001)"));
+        return Err(invalid("not a supported CPU-fluid checkpoint (format FCLBM002)"));
     }
     if bytes.get(8..) != Some(identity.as_slice()) {
         return Err(invalid("checkpoint model, geometry or solver settings differ; use the original inputs or choose a new checkpoint path"));
