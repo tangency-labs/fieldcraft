@@ -234,7 +234,11 @@ mod tests {
     fn a_rename_moves_every_use_and_the_mesh_tag() {
         let mut m = Model::default();
         m.add_set("cut", Set::of_geometry(vec![face("F9:face:4"), face("F1:top")])).unwrap();
-        m.set_size_control("Fine", SizeControl { region: SizeRegion::Geometry(vec![face("F9:face:4")]), size: 1.0, growth: None }).unwrap();
+        m.set_size_control(
+            "Fine",
+            SizeControl { region: SizeRegion::Geometry(vec![face("F9:face:4")]), size: 1.0, growth: None, project_midside: None },
+        )
+        .unwrap();
         m.set_seed(Seed::new(face("F9:face:4"), Divisions::Count(3), None, SeedConstraint::Exact).unwrap()).unwrap();
         m.add_face_merge(FaceMerge { name: "M".into(), body: "B".into(), faces: vec!["F9:face:4".into(), "F1:top".into()], into: None }).ok();
         m.add_datum("D", crate::Datum::Plane { point: [0.0; 3], normal: [0.0, 0.0, 1.0] }).unwrap();
