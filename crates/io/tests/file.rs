@@ -453,6 +453,7 @@ fn heat_result() -> fieldcraft_solver::HeatResult {
         stats: Default::default(),
         warnings: vec!["a note".into()],
         table_ranges: Vec::new(),
+        history: None,
     }
 }
 

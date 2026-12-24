@@ -1742,7 +1742,7 @@ impl ModelApp {
         }
         // A CAD file's import notes are told in the panel; the status line only counts them.
         let notes = crate::reply::import_notes(&o.reply);
-        let warnings = crate::message::other_warnings(&o.reply);
+        let warnings = crate::message::warning_list(&o.reply);
         let mut done = o.done;
         // An opened design says what it holds, then what of the model no longer resolves.
         if o.command == "geometry.open"
