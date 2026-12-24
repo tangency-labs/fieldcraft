@@ -360,6 +360,7 @@ pub static ALL: &[CommandSpec] = &[
     diagnostics::BUG_REPORT,
     diagnostics::CRASH_TEST,
     update::CHECK,
+    crate::provenance::VERSION,
 ];
 
 /// The problem with required parameter `key`: [`ProblemKind::Required`] when it is left out,

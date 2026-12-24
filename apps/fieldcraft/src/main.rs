@@ -396,6 +396,14 @@ fn parse_args(args: impl IntoIterator<Item = String>, env_port: Option<String>) 
 }
 
 fn main() -> eframe::Result {
+    // What this binary was built from, for `app.version` and a solve's provenance.
+    fieldcraft_engine::provenance::register(fieldcraft_engine::provenance::Build {
+        commit: fieldcraft_build_info::COMMIT,
+        modified: fieldcraft_build_info::modified(),
+        target: fieldcraft_build_info::TARGET,
+        profile: fieldcraft_build_info::PROFILE,
+        rustc: fieldcraft_build_info::RUSTC,
+    });
     // The lattice Boltzmann GPU backend, for `solve.fluid` with `backend: "gpu"`.
     fieldcraft_lbm_gpu::register();
     // The finite-volume GPU stepper, for `solve.fluid` on a finite-volume step.
