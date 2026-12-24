@@ -1562,9 +1562,14 @@ impl ModelApp {
             "model.reference_point.create" => ("RP", Collection::ReferencePoint),
             "mesh.size.set" => ("Size", Collection::SizeControl),
             midsurface_form::COMMAND => ("Mid", Collection::Midsurface),
+            "geometry.em_region.create" => ("Vacuum", Collection::EmRegion),
             _ => return None,
         };
-        let taken = self.session.names(collection);
+        let mut taken = self.session.names(collection);
+        // A region's name is its body's.
+        if collection == Collection::EmRegion {
+            taken.extend(self.session.names(Collection::Body));
+        }
         let bare = collection == Collection::Midsurface;
         (1..=fieldcraft_engine::schema::MAX_NAMES)
             .map(|n| if bare && n == 1 { base.to_string() } else { format!("{base}-{n}") })
@@ -5611,11 +5616,18 @@ mod tests {
             ("geometry.face.split", "Split-1"),
             ("model.reference_point.create", "RP-1"),
             ("geometry.midsurface", "Mid"),
+            ("geometry.em_region.create", "Vacuum-1"),
         ] {
             assert_eq!(app.default_name(id).as_deref(), Some(name), "{id}");
         }
         app.run("model.reference_point.create", json!({"name": "RP-1", "xyz": [0, 0, 0]})).unwrap();
         assert_eq!(app.default_name("model.reference_point.create").as_deref(), Some("RP-2"));
+        // A region is a body too: a body's name is taken.
+        let plate = fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap();
+        let mut design = fieldcraft_geometry::open_design(&plate).unwrap();
+        design.bodies[0].name = "Vacuum-1".into();
+        app.session.design = Some(std::sync::Arc::new(design));
+        assert_eq!(app.default_name("geometry.em_region.create").as_deref(), Some("Vacuum-2"));
     }
 
     /// Sweep Hex opens the Hex form on Sweep, as Revolve Hex opens it on Revolve.

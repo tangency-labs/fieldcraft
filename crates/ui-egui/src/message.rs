@@ -68,6 +68,12 @@ pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
             let surfaces = count(v["sheets"].as_array()?.len() as u64, "surface");
             Some(format!("{} › {}: {surfaces}, {area}, {thickness}", v.get("solid")?.as_str()?, v.get("name")?.as_str()?))
         }
+        "geometry.em_region.create" => {
+            let ports = count(v["ports"].as_array()?.len() as u64, "port");
+            let volume = quantity(crate::describe::sig3(v.get("volume")?.as_f64()?));
+            let unit = v.pointer("/units/volume").and_then(Value::as_str).map(|u| format!(" {u}")).unwrap_or_default();
+            Some(format!("Vacuum body {}: {ports}, {volume}{unit}", v.get("body")?.as_str()?))
+        }
         "assembly.instance" => Some(match n("count")? {
             0 => "No assembly instances in the design".to_string(),
             c => format!("{}, {} active", count(c, "instance"), n("active").unwrap_or(0)),
@@ -534,6 +540,8 @@ mod tests {
         let beam = json!({"name": "Mid", "solid": "Beam", "area": 13600.0, "sheets": vec![json!({}); 3],
             "thicknesses": [{"thickness": 3.0}, {"thickness": 4.0}], "units": {"length": "mm", "area": "mm²"}});
         assert_eq!(line("geometry.midsurface", beam), "Beam › Mid: 3 surfaces, 13,600 mm², 3–4 mm");
+        let guide = json!({"name": "WG", "body": "WG", "volume": 9290.304, "ports": [{}, {}], "units": {"volume": "mm³"}});
+        assert_eq!(line("geometry.em_region.create", guide), "Vacuum body WG: 2 ports, 9,290 mm³");
         assert_eq!(
             line("assembly.instance", json!({"count": 0, "active": 0, "suppressed": 0, "instances": []})),
             "No assembly instances in the design"

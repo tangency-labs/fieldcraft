@@ -3785,6 +3785,31 @@ pub const MIDSURFACE: &[Field] = &[
     flag("review", "Walls to decide too").help("Without a list of walls: also build the ones Propose Midsurface says need a decision."),
 ];
 pub const MIDSURFACE_DELETE: &[Field] = existing!("Midsurface", C::Midsurface);
+pub const EM_REGION: &[Field] = &[
+    NAME,
+    references("metal", "Metal", C::Body).help("The metal bodies that enclose the vacuum; every solid body when empty.").hint("every solid body"),
+    rows_up_to(
+        "ports",
+        "Ports",
+        &[
+            reference("body", "Body", C::Body).help("The metal body the port's flange face is on.").req(),
+            topology("face", "Face", Side3::Face, "body").help("The planar face of the metal the waveguide opens in, by persistent name.").req(),
+            int("port", "Port", 1, 64).help("The port's number in the S-matrix.").hint("its place in the list"),
+            xyz("opening", "Opening", D::Length).help("A point at the opening meant, when the face has several.").hint("the face's only opening"),
+        ],
+        fieldcraft_model::MAX_PORTS as usize,
+    )
+    .help("The waveguide ports, each closed across the rectangular opening in its face; an empty list is a closed cavity.")
+    .req()
+    .def("[]"),
+    above_zero("conductivity", "Conductivity", D::Of(Quantity::ElectricalConductivity))
+        .help("The metal's electrical conductivity: its walls then absorb power (copper ≈ 5.8e7 S/m, aluminium ≈ 3.8e7 S/m).")
+        .hint("a perfect conductor"),
+    above_zero("permeability", "Relative permeability", D::None)
+        .help("The metal's relative permeability, with a conductivity: 1 for copper, aluminium, silver and gold.")
+        .hint("1"),
+];
+pub const EM_REGION_DELETE: &[Field] = existing!("EM region", C::EmRegion);
 pub const MIDSURFACE_PROPOSE: &[Field] = &[
     reference("body", "Body", C::Body).help("The solid whose walls to list.").req(),
     above_zero("max_thickness", "Largest thickness", D::Length).help("The thickest wall looked for.").hint("what takes in every clear wall"),

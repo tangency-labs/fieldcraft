@@ -468,6 +468,24 @@ fn check_run(run: &Run) -> Result<()> {
     Ok(())
 }
 
+/// The shape each meshed body of an electromagnetic region had when the model was saved, by region:
+/// `None` where the region made no body and the mesh of its name is another's.
+pub type EmShapes = BTreeMap<String, Option<fieldcraft_model::EmShape>>;
+
+fn check_em_shapes(shapes: &EmShapes) -> Result<()> {
+    let most = fieldcraft_model::em_regions::MAX_EM_REGIONS;
+    if shapes.len() > most {
+        return Err(Error::Limit(format!("{MANIFEST}: em_shapes for at most {most} regions")));
+    }
+    for (region, shape) in shapes {
+        fieldcraft_model::check_name("em region", region).map_err(|e| Error::Invalid(format!("{MANIFEST}: em_shapes: {e}")))?;
+        if shape.as_ref().is_some_and(|s| s.ports.len() > fieldcraft_model::MAX_PORTS as usize) {
+            return Err(Error::Limit(format!("{MANIFEST}: em_shapes: region `{region}` has at most {} ports", fieldcraft_model::MAX_PORTS)));
+        }
+    }
+    Ok(())
+}
+
 /// One journal entry: a command id and its parameters.
 pub type JournalEntry = (String, Value);
 
@@ -506,6 +524,8 @@ pub struct ModelFile {
     pub embedded: BTreeMap<String, Vec<u8>>,
     /// The steps' preferred run settings.
     pub run: Run,
+    /// The shapes the meshes of the electromagnetic regions' bodies were made in.
+    pub em_shapes: EmShapes,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -519,6 +539,8 @@ struct Manifest {
     view: View,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     run: Run,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    em_shapes: EmShapes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     external_view: Option<Value>,
     parts: BTreeMap<String, Part>,
@@ -539,6 +561,8 @@ pub struct Extras<'a> {
     pub embed: BTreeMap<String, &'a [u8]>,
     /// The steps' preferred run settings.
     pub run: Run,
+    /// The shapes the meshes of the electromagnetic regions' bodies were made in.
+    pub em_shapes: EmShapes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -651,6 +675,7 @@ fn write_with_text_cap(
     view.check()?;
     external::check_view(extras.external_view.as_ref(), extras.external.is_some())?;
     check_run(&extras.run)?;
+    check_em_shapes(&extras.em_shapes)?;
     let mut model_json = serde_json::to_vec_pretty(&model.without_mesh()).map_err(|e| json_error(MODEL, e))?;
     model_json.push(b'\n');
     check_text_part_limit(MODEL, model_json.len(), text_part_cap, "reduce large tabular amplitudes or definitions")?;
@@ -712,6 +737,7 @@ fn write_with_text_cap(
         geometry,
         view: view.clone(),
         run: extras.run.clone(),
+        em_shapes: extras.em_shapes.clone(),
         external_view: extras.external_view.clone(),
         parts: listed,
     };
@@ -904,6 +930,7 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
     manifest.view.check()?;
     external::check_view(manifest.external_view.as_ref(), external.is_some())?;
     check_run(&manifest.run)?;
+    check_em_shapes(&manifest.em_shapes)?;
     // Every embedded part is a copy of a geometry file the manifest names, and every copy named
     // is there.
     let sources: Vec<&SourceFile> = manifest.geometry.design.iter().chain(&manifest.geometry.meshes).collect();
@@ -953,6 +980,7 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
             external_view: manifest.external_view,
             embedded,
             run: manifest.run,
+            em_shapes: manifest.em_shapes,
         },
         format,
     ))

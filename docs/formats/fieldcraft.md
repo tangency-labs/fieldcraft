@@ -15,8 +15,8 @@ uncompressed (so any unzip tool reads them: `unzip -p bracket.fc model.json`):
 
 | Part | Content |
 |---|---|
-| `fieldcraft.json` | Manifest: `format` (`"fieldcraft/8"`, [Versions](#versions-and-migration)), `generator` (`"FieldCraft 0.7.0"`), `geometry`, `view` (left out when empty), `run` (left out when empty), and `parts`: the byte size and SHA-256 of each other part, and for `results/` the number of its entries (below). |
-| `model.json` | The model definition, every quantity in SI (docs/units.md): its display units (`display_units`, left out when the model has none of its own), sets, materials, sections, reference points, couplings, boundary conditions, loads, named time amplitudes (`amplitudes`, with the `load_amplitudes` and `boundary_condition_amplitudes` maps that attach them by name; all left out when empty, so a model without amplitudes is unchanged), steps, datum planes, axes and points, and the partitions that cut the geometry (in order; applied again when the design is opened). Pretty-printed JSON with a fixed key order (maps sorted by name), so a change shows as a line diff. Its form is the model's own JSON form, which commands take as parameters. |
+| `fieldcraft.json` | Manifest: `format` (`"fieldcraft/8"`, [Versions](#versions-and-migration)), `generator` (`"FieldCraft 0.7.0"`), `geometry`, `view` (left out when empty), `run` (left out when empty), `em_shapes` (left out when empty), and `parts`: the byte size and SHA-256 of each other part, and for `results/` the number of its entries (below). |
+| `model.json` | The model definition, every quantity in SI (docs/units.md): its display units (`display_units`, left out when the model has none of its own), sets, materials, sections, reference points, couplings, boundary conditions, loads, named time amplitudes (`amplitudes`, with the `load_amplitudes` and `boundary_condition_amplitudes` maps that attach them by name; all left out when empty, so a model without amplitudes is unchanged), steps, datum planes, axes and points, the partitions that cut the geometry (in order; applied again when the design is opened), and the electromagnetic regions (`em_regions`: name, metal bodies and ports by body, face and opening; made again when the design is opened). Pretty-printed JSON with a fixed key order (maps sorted by name), so a change shows as a line diff. Its form is the model's own JSON form, which commands take as parameters. |
 | `mesh.bin` | Nodes, elements and geometry tags, binary (below). |
 | `journal.json` | The commands that built the model, `{"units": system, "commands": [{"command": id, "params": {...}}, ...]}`, one command per line, as they were typed: `units` names the display system their bare numbers are in (a number typed in another system carries its unit, `{"value", "unit"}`); a migrated journal also names `model_units`, the system its model-level numbers were in. It is a script `fieldcraft-cli run` replays (a plain list of commands is a script in the session's units). |
 | `geometry/<file>` | Optional: a copy of a geometry file the model is built on, when the file was saved with its geometry embedded (below). |
@@ -126,6 +126,23 @@ own follow the preference, falling back with a `notice` in the reply (and the So
 note). A machine overrides every preference with `FIELDCRAFT_SOLVE_BACKEND=cpu|gpu`, a call with
 its own `backend`. Only fluid steps choose a backend today; settings of steps the model no longer
 has are not saved.
+
+`em_shapes` keeps, for each electromagnetic region whose body has a mesh, the shape that body had
+when the model was saved, in the design's millimetres; it is left out when there is none:
+
+```json
+"em_shapes": {"WG": {"bounds": [[-11.43, -5.08, 0], [11.43, 5.08, 30]], "volume": 6967.7, "area": 2402.3,
+  "centroid": [0, 0, 15], 
+  "faces": [{"centre": [-11.43, 0, 15], "area": 304.8, "mark": [-11.43, 0.2, 14.4]}, "…"], "ports": [[0, 0, 0], [0, 0, 30]]}}
+```
+
+The vacuum is made again from the design on opening. Where its shape is another one (to 1e-6 of its
+size), the mesh is of a vacuum that is no longer there: it is removed, with a warning. `null` says
+that the region made no body and the mesh of its name is that of a body of the design's own. A mesh
+without an entry is removed too, with a warning, since nothing can tell what it was made in. `faces`
+are the centroid and area of each face, which see what moves symmetrically, and its centroid with its
+triangles weighted unevenly (`mark`), which sees a face that turns about its centre. While the design cannot
+be opened, mesh and entry are kept.
 
 ## `mesh.bin`
 
@@ -301,7 +318,7 @@ format.
 | `fieldcraft/5` | FieldCraft with VTU result import | Optional imported frames in `external.bin` and display settings in `external_view`. Format 4 projects open with no imported frames. Step 4 → 5 changes only the tag. Before its first release it also gained three `Load` variants in `model.json` (#981): `hydrostatic_pressure`, `bearing_load` and `remote_load`, each absent in a file without it (so every format 5 file written before them reads as it did). |
 | `fieldcraft/6` | FieldCraft with assembly instances | Optional assembly `instances` metadata on `model.json` (`PartInstance` placements, parent hierarchy, mapped body names, visibility and suppression). Format 5 projects open with empty `instances`. Step 5 → 6 changes only the tag. All new saves use format 6. Older readers report the required format and ask the user to update. |
 | `fieldcraft/7` | FieldCraft with packed results | The results move from `results.bin` into the `results/` entries of a results store, with the aggregate in the manifest's `results/` part (`entries`, `bytes`, `sha256`). Step 6 → 7 changes only the tag. A format 6 file keeps its `results.bin` and reads as it did. A format 7 or later file listing `results.bin`, or a `results/` part in a file of an earlier format, is refused. |
-| `fieldcraft/8` | FieldCraft after 0.11.0 | Two optional fields in `model.json` for stress-life fatigue (#1033): `fatigue` in a material (its S-N data) and `fatigue` in the model (fatigue assessments by step name). A format 7 file has neither. Format 7 was released (0.11.0), so the fields come with a new format: FieldCraft 0.11 refuses a file that may carry them with its "update FieldCraft" message rather than an unknown-field error. Neither is a step input, so saved results stay current. A size control may also carry its own `growth` rate (#1595); one without it uses the mesh's. `mesh.bin` becomes `MCMESH03`, which adds the beams that have their own orientation (#1536): step 7 → 8 inserts a zero count of them into the `MCMESH02` part, and a format 8 file still holding an `MCMESH02` part reads as one without them. An orientation is a step input, as the mesh is. All new saves use format 8. |
+| `fieldcraft/8` | FieldCraft after 0.11.0 | Two optional fields in `model.json` for stress-life fatigue (#1033): `fatigue` in a material (its S-N data) and `fatigue` in the model (fatigue assessments by step name). A format 7 file has neither. Format 7 was released (0.11.0), so the fields come with a new format: FieldCraft 0.11 refuses a file that may carry them with its "update FieldCraft" message rather than an unknown-field error. Neither is a step input, so saved results stay current. A size control may also carry its own `growth` rate (#1595); one without it uses the mesh's. `mesh.bin` becomes `MCMESH03`, which adds the beams that have their own orientation (#1536): step 7 → 8 inserts a zero count of them into the `MCMESH02` part, and a format 8 file still holding an `MCMESH02` part reads as one without them. An orientation is a step input, as the mesh is. Before its first release it also gained the electromagnetic regions (`em_regions` in the model and `em_shapes` in the manifest, #1455), absent in a file without them. All new saves use format 8. |
 
 The optional parts of format 3 were added before its first release. Earlier format 3
 projects open with the same content they had when saved.

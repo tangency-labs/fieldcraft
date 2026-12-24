@@ -70,7 +70,7 @@ fn asked(s: &Session, p: &Value) -> Result<(String, Option<f64>)> {
     Ok((solid.ok_or_else(|| EngineError::Params(format!("the open design has no body `{}`", fieldcraft_model::short(&body))))?, max))
 }
 
-fn design(s: &Session) -> Result<&Design> {
+pub(super) fn design(s: &Session) -> Result<&Design> {
     s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))
 }
 
@@ -600,7 +600,11 @@ mod tests {
             ("spans about 2.0 times its thickness (25.400 mm), below 5.0", "spans about 2.0 times its thickness (1 in), below 5.0"),
             ("they share 645.16 mm² of it", "they share 1 in² of it"),
             ("25.4 to 50.8 mm thick, mean 38.1 mm", "1 in to 2 in thick, mean 1.5 in"),
-            ("3 to decide, mm, 4 mmx, 5 mm³ and `F1:+z`", "3 to decide, mm, 4 mmx, 5 mm³ and `F1:+z`"),
+            ("3 to decide, mm, 4 mmx, 5 mm⁴ and `F1:+z`", "3 to decide, mm, 4 mmx, 5 mm⁴ and `F1:+z`"),
+            ("16387.064 mm³ at (0, -25.4, 12.7) mm; and", "1 in³ at (0, -1, 0.5) in; and"),
+            ("22.86 × 10.16 mm (a rectangle) at (0, 0, 0) mm", "0.9 × 0.4 in (a rectangle) at (0, 0, 0) in"),
+            ("(1, 2, 3) and 4 × 5", "(1, 2, 3) and 4 × 5"),
+            ("`Plate 5 mm` is 25.4 mm from `Lid 5 mm`", "`Plate 5 mm` is 1 in from `Lid 5 mm`"),
         ] {
             assert_eq!(crate::units::kernel_text(&s, note), shown);
         }
