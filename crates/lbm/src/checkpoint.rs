@@ -159,6 +159,8 @@ pub(crate) struct RunState<'a> {
     pub zones: &'a mut Vec<crate::solve::ZoneHistory>,
     pub monitor: &'a mut Option<crate::steady::Monitor>,
     pub surface: &'a mut Option<crate::solve::SurfaceHistory>,
+    /// The health samples, when the run takes them (nothing is written without, so such a run writes what it always wrote).
+    pub watch: Option<&'a mut crate::health::Watch>,
 }
 
 impl RunState<'_> {
@@ -268,6 +270,9 @@ impl RunState<'_> {
                 return Err(Error::Invalid("checkpoint validity sample is invalid".into()));
             }
             previous = Some(s.step);
+        }
+        if let Some(w) = self.watch.as_mut() {
+            w.archive(a, *self.k)?;
         }
         Ok(())
     }
