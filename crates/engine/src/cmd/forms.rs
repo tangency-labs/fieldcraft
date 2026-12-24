@@ -4469,6 +4469,7 @@ pub const STREAMLINES: &[Field] = &[
         &[xyz("from", "From", D::Length).help("The seed line's first end."), xyz("to", "To", D::Length).help("The seed line's last end.")],
     )
     .help("Start `count` streamlines evenly along a line instead of the inlet face."),
+    flag("return_points", "List points").help("Reply with every line's points and the speed at them.").def("false"),
     FLUID_FRAME,
 ];
 pub const EXPORT_CSV: &[Field] = &[
@@ -4603,7 +4604,9 @@ pub const EXTERNAL_VIEW: &[Field] = &[
     flag("show", "Show external results").help("Display the selected result grid. Turn off to return to the model."),
 ];
 pub const EXPORT_VTU: &[Field] = &[
-    path("path", "File", true).help("A .vtu file for one state, or a .pvd collection for every frame or mode.").req(),
+    path("path", "File", true)
+        .help("A .vtu file for one state (.vti for a fluid step on a lattice), or a .pvd collection for every frame or mode.")
+        .req(),
     SOLVED,
     int("mode", "Mode", 1, 1_000_000).help("Frequency steps: the mode to write; every mode in a .pvd when empty.").hint("all (.pvd) or 1"),
     choice("frames", "Frames", &[("all", "Every frame"), ("last", "The last frame")])

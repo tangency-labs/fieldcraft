@@ -74,7 +74,7 @@ pub const REACTIONS: CommandSpec = CommandSpec {
 pub const EXPORT_VTU: CommandSpec = CommandSpec {
     id: "results.export.vtu",
     label: "Export VTU",
-    params: r#"{"step": "Load", "path": "out.vtu" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary"} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress and, with a plastic material, plastic_strain (the equivalent plastic strain averaged at the nodes over the plastic elements) and cell plastic_strain_max (the largest at each element's integration points) when it requests plastic_strain, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity and pressure per frame; `.pvd` frames). Replies {files, bytes, points, cells}"#,
+    params: r#"{"step": "Load", "path": "out.vtu" | "out.vti" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary"} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress and, with a plastic material, plastic_strain (the equivalent plastic strain averaged at the nodes over the plastic elements) and cell plastic_strain_max (the largest at each element's integration points) when it requests plastic_strain, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity and pressure per frame; `.pvd` frames). Fluid steps on a lattice write their grid as VTK image data, a `.vti` path (one frame, the last) or `out_0000.vti`, … beside a `.pvd`, with cell arrays velocity, pressure, solid (1 in cells that are not fluid, where velocity and pressure are 0) and, when the frames have them, temperature, fill and density. Replies {files, bytes, points, cells}"#,
     form: Some(super::forms::EXPORT_VTU),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -114,7 +114,7 @@ pub const SURFACE: CommandSpec = CommandSpec {
 pub const STREAMLINES: CommandSpec = CommandSpec {
     id: "results.streamlines",
     label: "Streamlines",
-    params: r#"{"step": "Flow", "show": true, "field"?: "velocity" | "pressure" | "temperature", "count": 64, "max_steps": 4000, "seeds": [[x, y, z], …], "line": {"from": [x, y, z], "to": [x, y, z]}, "frame": 10} — streamlines of a fluid step, traced downstream through its velocity field (trilinear between the cells, midpoint rule, half-cell steps) and coloured by speed or temperature when that field is selected (plain for pressure): from `seeds` (at most 2000 points), from `count` points evenly along `line`, or else from `count` seeds (1 to 2000, default 64) on the inlet face upstream of the obstacles; each at most `max_steps` steps (1 to 100000, default 4000), 2 000 000 points in all; `show: false` hides them; `frame` as for results.slice. Replies with the view and `traced`: the streamlines, their points, the seeds and how many started none (outside the fluid)"#,
+    params: r#"{"step": "Flow", "show": true, "field"?: "velocity" | "pressure" | "temperature", "count": 64, "max_steps": 4000, "seeds": [[x, y, z], …], "line": {"from": [x, y, z], "to": [x, y, z]}, "return_points": false, "frame": 10} — streamlines of a fluid step, traced downstream through its velocity field (trilinear between the cells, midpoint rule, half-cell steps) and coloured by speed or temperature when that field is selected (plain for pressure): from `seeds` (at most 2000 points), from `count` points evenly along `line`, or else from `count` seeds (1 to 2000, default 64) on the inlet face upstream of the obstacles; each at most `max_steps` steps (1 to 100000, default 4000), 2 000 000 points in all; `show: false` hides them; `frame` as for results.slice. Replies with the view and `traced`: the streamlines, their points, the seeds and how many started none (outside the fluid); with `return_points`, `traced.lines` lists each line's `points` ([x, y, z] from the seed downstream), the `speed` at each and why it stopped (`stop`), whole lines up to 100 000 points in all (`lines_omitted` counts the rest, with a warning)"#,
     form: Some(super::forms::STREAMLINES),
     kind: CommandKind::Session,
     requires: &[Requirement::Result, Requirement::FlowResult],
@@ -607,6 +607,7 @@ fn streamlines(s: &mut Session, p: &Value) -> Result<Value> {
     let Kind::Fluid(f) = r.kind() else { return Err(EngineError::Params(format!("step `{step}` is not a fluid step"))) };
     let field = fluid_field(p, &r)?;
     let args = streamline_args(p)?;
+    let list = opt::<bool>(p, "return_points")?.unwrap_or(false);
     let frame = fluid_frame(f, p)?;
     let v = view_of(s, &step)?;
     set_fluid_field(v, field);
@@ -623,7 +624,7 @@ fn streamlines(s: &mut Session, p: &Value) -> Result<Value> {
         // Traced once: the plot drawn after this reply takes the same lines from the session.
         let k = crate::flow::frame_index(f, pick)?;
         let (seeds, lines) = s.traced.trace(&r, k, &sl)?;
-        out["traced"] = traced_report(&lines, seeds, sl.max_steps);
+        out["traced"] = traced_report(&lines, seeds, sl.max_steps, list);
     }
     Ok(out)
 }
@@ -637,6 +638,7 @@ fn fv_streamlines(
     f: &fieldcraft_fv::result::FvResult,
 ) -> Result<Value> {
     let args = streamline_args(p)?;
+    let list = opt::<bool>(p, "return_points")?.unwrap_or(false);
     let last = f.frames.len().saturating_sub(1) as u64;
     let frame = whole(p, "frame", 0..=last)?.and_then(|k| usize::try_from(k).ok());
     let v = view_of(s, step)?;
@@ -652,7 +654,7 @@ fn fv_streamlines(
     if let Some(sl) = traced {
         let (k, _) = crate::fv::fields::pick_frame(f, pick)?;
         let (seeds, lines) = s.traced.trace_fv(&s.model, r, k, &sl)?;
-        out["traced"] = traced_report(&lines, seeds, sl.max_steps);
+        out["traced"] = traced_report(&lines, seeds, sl.max_steps, list);
     }
     Ok(out)
 }
@@ -718,7 +720,7 @@ fn streamline_settings(current: Option<StreamlineView>, a: StreamlineArgs) -> Op
 }
 
 /// The `traced` part of a streamlines reply: the lines, their points, the seeds and how many started none.
-fn traced_report(lines: &[fieldcraft_render::flow::Streamline], seeds: usize, max_steps: u32) -> Value {
+fn traced_report(lines: &[fieldcraft_render::flow::Streamline], seeds: usize, max_steps: u32, list: bool) -> Value {
     use fieldcraft_render::flow::{MAX_STREAMLINE_POINTS, StopReason};
     let points: usize = lines.iter().map(|l| l.points.len()).sum();
     let count = |why: StopReason| lines.iter().filter(|l| l.stop == why).count();
@@ -730,10 +732,51 @@ fn traced_report(lines: &[fieldcraft_render::flow::Streamline], seeds: usize, ma
     if budget > 0 {
         warnings.push(format!("{budget} of {} lines were cut short by the point budget of {MAX_STREAMLINE_POINTS} points", lines.len()));
     }
-    json!({"streamlines": lines.len(), "points": points, "seeds": seeds, "no_start": seeds.saturating_sub(lines.len()),
+    let listed = if list { listed_lines(lines) } else { Vec::new() };
+    let omitted = if list { lines.len() - listed.len() } else { 0 };
+    if omitted > 0 {
+        warnings.push(format!(
+            "{omitted} of {} lines are not listed: a reply lists at most {MAX_LISTED_POINTS} points (lower `count` or `max_steps`)",
+            lines.len()
+        ));
+    }
+    let mut out = json!({"streamlines": lines.len(), "points": points, "seeds": seeds, "no_start": seeds.saturating_sub(lines.len()),
         "stopped": {"boundary": count(StopReason::Boundary), "solid": count(StopReason::Solid), "stagnant": count(StopReason::Stagnant),
             "step_cap": step_cap, "budget": budget, "lost": count(StopReason::Lost)},
-        "warnings": warnings})
+        "warnings": warnings});
+    if list {
+        out["lines"] = Value::Array(listed);
+        out["lines_omitted"] = json!(omitted);
+    }
+    out
+}
+
+/// Most points a `results.streamlines` reply lists.
+const MAX_LISTED_POINTS: usize = 100_000;
+
+/// The first lines whole, up to [`MAX_LISTED_POINTS`] points: their points, speeds and why each stopped.
+fn listed_lines(lines: &[fieldcraft_render::flow::Streamline]) -> Vec<Value> {
+    use fieldcraft_render::flow::StopReason;
+    let mut points = 0usize;
+    lines
+        .iter()
+        .take_while(|l| {
+            points = points.saturating_add(l.points.len());
+            points <= MAX_LISTED_POINTS
+        })
+        .map(|l| {
+            let stop = match l.stop {
+                StopReason::Boundary => "boundary",
+                StopReason::Solid => "solid",
+                StopReason::Stagnant => "stagnant",
+                StopReason::StepCap => "step_cap",
+                StopReason::Budget => "budget",
+                StopReason::Lost => "lost",
+            };
+            let xyz: Vec<[f64; 3]> = l.points.iter().map(|p| [p.x, p.y, p.z]).collect();
+            json!({"points": xyz, "speed": l.speed, "stop": stop})
+        })
+        .collect()
 }
 
 fn fluid_field(p: &Value, r: &crate::StepResult) -> Result<Option<Field>> {
@@ -976,6 +1019,65 @@ enum State {
     Frame(usize),
 }
 
+fn too_big(bytes: u64) -> EngineError {
+    EngineError::Params(format!(
+        "the export would write about {bytes} bytes; at most {MAX_VTU_BYTES} (8 GiB) are written: choose `frames: \"last\"` or a single file"
+    ))
+}
+
+/// The least bytes the arrays of a lattice frame of `cells` cells take in its file: velocity, pressure, what else
+/// the frame has, and the solid flag. A number takes at least `0.0` and a space in ASCII, a flag its digit; base64 writes three bytes
+/// as four characters.
+fn lattice_bytes(f: &fieldcraft_lbm::Frame, cells: usize, encoding: fieldcraft_io::vtk::Encoding) -> u64 {
+    let numbers = 4 + [&f.temperature, &f.fill, &f.density].iter().filter(|v| !v.is_empty()).count() as u64;
+    let cells = cells as u64;
+    match encoding {
+        fieldcraft_io::vtk::Encoding::Base64 => cells.saturating_mul(numbers * 4 + 1).saturating_mul(4) / 3,
+        fieldcraft_io::vtk::Encoding::Ascii => cells.saturating_mul(numbers * 4 + 2),
+    }
+}
+
+/// Frame `k` of a fluid step on a lattice as a `.vti` in `display`, with its time.
+fn lattice_frame(
+    r: &fieldcraft_lbm::FluidResult,
+    k: usize,
+    display: &fieldcraft_model::units::DisplaySystem,
+    encoding: fieldcraft_io::vtk::Encoding,
+) -> Result<(f64, String)> {
+    use fieldcraft_io::vtk::{self, CellGrid, CellValues};
+    use fieldcraft_model::units::Quantity as Q;
+    let f = r.frames.get(k).ok_or_else(|| EngineError::Params(format!("step `{}` has no frame {k}", r.step)))?;
+    let shown = |q: Q, v: f64| display.express(q, v).map_err(|e| EngineError::Params(format!("frame {k} of step `{}`: {e}", r.step)));
+    let single = |q: Q, values: &mut dyn Iterator<Item = f64>| values.map(|v| Ok(shown(q, v)? as f32)).collect::<Result<Vec<f32>>>();
+    let scalar = |q: Q, values: &[f32]| {
+        Ok::<_, EngineError>(CellValues::Numbers { components: 1, values: single(q, &mut values.iter().map(|v| f64::from(*v)))? })
+    };
+    let velocity = single(Q::Velocity, &mut f.velocity.iter().flatten().map(|v| f64::from(*v)))?;
+    let mut arrays = vec![
+        ("velocity", CellValues::Numbers { components: 3, values: velocity }),
+        ("pressure", scalar(Q::Pressure, &f.pressure)?),
+        ("solid", CellValues::Flags(r.solid.iter().map(|s| u8::from(*s)).collect())),
+    ];
+    let mut units = vec![("Points", Q::Length), ("velocity", Q::Velocity), ("pressure", Q::Pressure), ("time", Q::Time)];
+    if !f.temperature.is_empty() {
+        arrays.push(("temperature", CellValues::Numbers { components: 1, values: single(Q::Temperature, &mut r.temperatures(f).into_iter())? }));
+        units.push(("temperature", Q::Temperature));
+    }
+    if !f.fill.is_empty() {
+        arrays.push(("fill", CellValues::Numbers { components: 1, values: f.fill.clone() }));
+    }
+    if !f.density.is_empty() {
+        arrays.push(("density", scalar(Q::Density, &f.density)?));
+        units.push(("density", Q::Density));
+    }
+    let units: Vec<(String, String)> = units.into_iter().map(|(name, q)| (name.to_string(), display.symbol(q).to_string())).collect();
+    let [x, y, z] = r.grid.origin;
+    let origin = [shown(Q::Length, x)?, shown(Q::Length, y)?, shown(Q::Length, z)?];
+    let grid = CellGrid { origin, spacing: shown(Q::Length, r.grid.spacing)?, cells: r.grid.cells };
+    let time = shown(Q::Time, f.time)?;
+    Ok((time, vtk::write_vti(&grid, &arrays, &[("time", time)], encoding, &units, MAX_VTU_BYTES)?))
+}
+
 fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
     use fieldcraft_io::vtk::{self, Encoding};
     let step = step_for(s, p, Want::Mesh("results.export.vtu"))?;
@@ -992,16 +1094,30 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let path = super::file_param(s, p, "path", fieldcraft_io::roots::Access::Write)?;
     let target = std::path::Path::new(&path);
-    let series = match target.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
-        Some("vtu") => false,
+    let extension = target.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+    let series = match extension.as_deref() {
+        Some("vtu" | "vti") => false,
         Some("pvd") => true,
-        _ => return Err(EngineError::Params("`path` must end in .vtu (one file) or .pvd (a series of .vtu files)".into())),
+        _ => {
+            return Err(EngineError::Params(
+                "`path` must end in .vtu (one file; .vti for a fluid step on a lattice) or .pvd (a series of them)".into(),
+            ));
+        }
     };
     let r = match s.latest_result(&step) {
         Some((_, false)) => return Err(EngineError::Params(format!("the model changed since step `{step}` was solved; solve it again"))),
         Some((r, true)) => std::sync::Arc::clone(r),
         None => return Err(EngineError::Params(format!("step `{step}` has no result; solve it first"))),
     };
+    // A lattice's cells are a uniform grid, written as image data; every other result is a mesh.
+    let lattice = match r.kind() {
+        Kind::Fluid(f) => Some(f),
+        _ => None,
+    };
+    let kind = if lattice.is_some() { "vti" } else { "vtu" };
+    if !series && extension.as_deref() != Some(kind) {
+        return Err(EngineError::invalid("path", format!("must end in .{kind} (one file) or .pvd (a series) for step `{step}`")));
+    }
     let frames = |n: usize, what: &str| -> Result<Vec<State>> {
         let last = n.checked_sub(1).ok_or_else(|| EngineError::Params(format!("step `{step}` has no {what}")))?;
         Ok(if series && !last_only { (0..n).map(State::Frame).collect() } else { vec![State::Frame(last)] })
@@ -1010,7 +1126,7 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::invalid("mode", "is for frequency and buckling steps"));
     }
     let states: Vec<State> = match r.kind() {
-        Kind::Fluid(_) => return Err(EngineError::Params("fluid results are per cell; not supported yet".into())),
+        Kind::Fluid(f) => frames(f.frames.len(), "frames")?,
         Kind::Cavity(_) => return Err(EngineError::Params("cavity results are not written to VTU files yet".into())),
         Kind::Harmonic(_) => return Err(EngineError::Params("harmonic results are not written to VTU files yet".into())),
         Kind::Magnetostatic(_) => return Err(EngineError::Params("magnetostatic results are not written to VTU files yet".into())),
@@ -1052,7 +1168,27 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let model = &converted;
     let (nodes, elements) = vtk::points_and_cells(model);
+    let (points, cells) = match lattice {
+        Some(f) => {
+            let points = f.grid.cells.iter().try_fold(1usize, |a, n| a.checked_mul(n.checked_add(1)?));
+            (points.ok_or_else(|| EngineError::Params(format!("step `{step}`'s grid has too many points to write")))?, f.grid.len())
+        }
+        None => (nodes.len(), elements.len()),
+    };
+    if let Some(f) = lattice {
+        // The frames of a big lattice are refused before one is built; each has its own fields.
+        let least = states
+            .iter()
+            .filter_map(|state| if let State::Frame(k) = state { f.frames.get(*k) } else { None })
+            .fold(0u64, |sum, frame| sum.saturating_add(lattice_bytes(frame, cells, encoding)));
+        if least > MAX_VTU_BYTES {
+            return Err(too_big(least));
+        }
+    }
     let build = |state: State| -> Result<(f64, String)> {
+        if let (Some(f), State::Frame(k)) = (lattice, state) {
+            return lattice_frame(f, k, &display, encoding);
+        }
         let (time, fields, data, units) = match (fv, state) {
             (Some(f), State::Frame(k)) => fluid_forces::frame_fields(f, k, &display)?,
             _ => vtu_fields(&r, state, &nodes, &elements, &display),
@@ -1060,60 +1196,68 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
         let data: Vec<(&str, f64)> = data.iter().map(|(n, v)| (*n, *v)).collect();
         Ok((time, vtk::write_vtu_in(model, &fields, &data, encoding, &units)?))
     };
-    // The last state has the most fields: its size times the count bounds the output before
-    // anything is written.
+    // The last state has the most fields: its size times the count estimates the output before
+    // anything is written (a lattice's frames were summed above); the files are counted as they are
+    // written too, since another frame's numbers can be longer in ASCII.
     let Some(&last) = states.last() else { return Err(EngineError::Params(format!("step `{step}` has nothing to write"))) };
     let sample = build(last)?;
-    let estimate = (sample.1.len() as u64).saturating_mul(states.len() as u64);
+    let estimate = (sample.1.len() as u64).saturating_mul(if lattice.is_some() { 1 } else { states.len() as u64 });
     if estimate > MAX_VTU_BYTES {
-        return Err(EngineError::Params(format!(
-            "the export would write about {estimate} bytes; at most {MAX_VTU_BYTES} (8 GiB) are written: choose `frames: \"last\"` or a single .vtu"
-        )));
+        return Err(too_big(estimate));
     }
 
-    let mut written: Vec<std::path::PathBuf> = Vec::new();
-    let mut bytes = 0usize;
-    let result = (|| -> Result<Vec<String>> {
-        if !series {
-            fieldcraft_io::fs::write_output(target, sample.1.as_bytes())?;
-            written.push(target.to_path_buf());
-            bytes += sample.1.len();
-            return Ok(vec![path.clone()]);
-        }
+    let mut bytes = 0u64;
+    let mut files = Vec::with_capacity(states.len() + 1);
+    if series {
         let stem = target.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let dir = target.parent().unwrap_or(std::path::Path::new(""));
         let mut entries: Vec<(f64, String)> = Vec::with_capacity(states.len());
-        let mut files = Vec::with_capacity(states.len() + 1);
+        // All beside their places first: a series that turns out too big, or fails, leaves an earlier one as it was.
+        let mut staged = Vec::with_capacity(states.len() + 1);
+        // They are all kept until then, so they must fit together (in a browser page).
+        let mut replaced = 0u64;
+        let mut fits = |file: &std::path::Path, bytes: u64| -> Result<()> {
+            let (free, old) = fieldcraft_io::fs::free(file);
+            replaced = replaced.saturating_add(old);
+            if bytes > free.saturating_add(replaced) {
+                return Err(EngineError::Params(format!(
+                    "the export takes more than the {free} bytes free in this browser page: choose `frames: \"last\"` or a single file"
+                )));
+            }
+            Ok(())
+        };
         for (k, &state) in states.iter().enumerate() {
-            let name = format!("{stem}_{k:04}.vtu");
+            let name = format!("{stem}_{k:04}.{kind}");
             let file = dir.join(&name);
             let built = if state == last { None } else { Some(build(state)?) };
             let (time, text) = built.as_ref().map_or((sample.0, sample.1.as_str()), |(t, x)| (*t, x.as_str()));
-            fieldcraft_io::fs::write_output(&file, text.as_bytes())?;
-            written.push(file.clone());
-            bytes += text.len();
+            bytes = bytes.saturating_add(text.len() as u64);
+            if bytes > MAX_VTU_BYTES {
+                return Err(too_big(bytes));
+            }
+            fits(&file, bytes)?;
+            staged.push(fieldcraft_io::fs::stage_output(&file, text.as_bytes())?);
             entries.push((time, name));
             files.push(file.to_string_lossy().into_owned());
         }
         let list: Vec<(f64, &str)> = entries.iter().map(|(t, n)| (*t, n.as_str())).collect();
         let collection = vtk::pvd(&list);
-        fieldcraft_io::fs::write_output(target, collection.as_bytes())?;
-        bytes += collection.len();
-        files.push(path.clone());
-        Ok(files)
-    })();
-    match result {
-        Ok(files) => Ok(
-            json!({"files": files, "bytes": bytes, "points": nodes.len(), "cells": elements.len(), "units": display.label(), "display_units": display.label()}),
-        ),
-        Err(e) => {
-            // Leave nothing half written behind.
-            for f in &written {
-                let _ = std::fs::remove_file(f);
-            }
-            Err(e)
+        bytes = bytes.saturating_add(collection.len() as u64);
+        if bytes > MAX_VTU_BYTES {
+            return Err(too_big(bytes));
         }
+        fits(target, bytes)?;
+        staged.push(fieldcraft_io::fs::stage_output(target, collection.as_bytes())?);
+        // The collection last, once every file it names is there.
+        for file in staged {
+            file.commit()?;
+        }
+    } else {
+        fieldcraft_io::fs::write_output(target, sample.1.as_bytes())?;
+        bytes = sample.1.len() as u64;
     }
+    files.push(path.clone());
+    Ok(json!({"files": files, "bytes": bytes, "points": points, "cells": cells, "units": display.label(), "display_units": display.label()}))
 }
 
 /// A stress (xx, yy, zz, xy, xz, yz) in VTK's symmetric tensor order (XX, YY, ZZ, XY, YZ, XZ).
@@ -2240,6 +2384,84 @@ mod tests {
             assert!(t.execute(id, &json!({})).is_err(), "{id}");
             assert!(t.execute(id, &json!({"step": "Bend"})).is_err(), "{id}");
         }
+    }
+
+    /// #1025: the traced points come back with the reply, in the display system.
+    #[test]
+    fn streamlines_return_their_points_on_request() {
+        let mut s = fluid();
+        let ask = json!({"seeds": [[0.5, 0.5, 0.5], [50, 0, 0]], "return_points": true});
+        let r = s.execute("results.streamlines", &ask).unwrap();
+        let lines = r["traced"]["lines"].as_array().unwrap();
+        assert_eq!((lines.len(), r["traced"]["lines_omitted"].as_u64()), (1, Some(0)), "{r}");
+        let (points, speed) = (lines[0]["points"].as_array().unwrap(), lines[0]["speed"].as_array().unwrap());
+        assert_eq!((points.len() as u64, speed.len()), (r["traced"]["points"].as_u64().unwrap(), points.len()), "{r}");
+        // The flow runs along x at 1 + the cell's index, from the seed to the far face.
+        assert_eq!((points[0].clone(), speed[0].as_f64()), (json!([0.5, 0.5, 0.5]), Some(1.0)), "{r}");
+        assert!(points.iter().all(|p| p[1] == 0.5 && p[2] == 0.5), "{r}");
+        assert!(points.windows(2).all(|w| w[0][0].as_f64() < w[1][0].as_f64()), "{r}");
+        assert_eq!(lines[0]["stop"], "boundary");
+        // Without the option the reply stays short.
+        assert!(s.execute("results.streamlines", &json!({"count": 4})).unwrap()["traced"].get("lines").is_none());
+        assert!(s.execute("results.streamlines", &json!({"return_points": 3})).is_err());
+        // In millimetres.
+        let mut mm = Session::default();
+        mm.store_result(crate::StepResult::Fluid(Box::new(crate::flow::tests::channel())));
+        let r = mm.execute("results.streamlines", &json!({"seeds": [[500, 500, 500]], "return_points": true})).unwrap();
+        let line = &r["traced"]["lines"][0];
+        assert!((line["points"][0][0].as_f64().unwrap() - 500.0).abs() < 1e-9, "{r}");
+        assert!((line["speed"][0].as_f64().unwrap() - 1000.0).abs() < 1e-9, "{r}");
+        // Lines past the cap are left out whole.
+        let long = fieldcraft_render::flow::Streamline { points: vec![Default::default(); 60_000], speed: vec![0.0; 60_000], ..Default::default() };
+        let r = traced_report(&[long.clone(), long], 2, 4000, true);
+        assert_eq!((r["lines"].as_array().unwrap().len(), r["lines_omitted"].as_u64()), (1, Some(1)));
+        assert!(r["warnings"].to_string().contains("not listed"), "{}", r["warnings"]);
+    }
+
+    /// #1025: a lattice step is written as image data, one frame or a series.
+    #[test]
+    fn export_vtu_writes_a_fluid_step_as_image_data() {
+        let dir = scratch("lattice");
+        let mut r = crate::flow::tests::channel();
+        r.frames[1].temperature = (0..r.grid.len()).map(|c| c as f32).collect();
+        r.temperature_reference = 300.0;
+        use fieldcraft_io::vtk::Encoding::{Ascii, Base64};
+        let least = [(1, Ascii), (0, Base64), (1, Base64)].map(|(k, encoding)| lattice_bytes(&r.frames[k], r.grid.len(), encoding));
+        assert!(least[1] < least[2], "only the second frame has temperatures: {least:?}");
+        let mut s = Session { default_units: crate::units::si().clone(), ..Session::default() };
+        s.store_result(crate::StepResult::Fluid(Box::new(r)));
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let reply = s.execute("results.export.vtu", &json!({"path": at("flow.vti")})).unwrap();
+        assert_eq!((reply["cells"].as_u64(), reply["points"].as_u64()), (Some(160), Some(11 * 5 * 5)), "{reply}");
+        let text = std::fs::read_to_string(at("flow.vti")).unwrap();
+        assert!(text.contains("WholeExtent=\"0 10 0 4 0 4\" Origin=\"0.0 0.0 0.0\" Spacing=\"1.0 1.0 1.0\""), "{text}");
+        let values = |name: &str| -> Vec<f64> {
+            let from = text.find(&format!("Name=\"{name}\"")).unwrap();
+            let body = &text[from + text[from..].find('>').unwrap() + 1..];
+            body[..body.find('<').unwrap()].split_whitespace().map(|v| v.parse().unwrap()).collect()
+        };
+        assert_eq!(values("velocity").len(), 480);
+        assert_eq!(values("velocity")[..6], [1.0, 0.0, 0.0, 2.0, 0.0, 0.0], "x runs fastest");
+        assert_eq!(values("pressure")[..2], [10.0, 9.0]);
+        assert_eq!(values("solid").iter().sum::<f64>(), 8.0);
+        assert_eq!(values("temperature")[..2], [300.0, 301.0]);
+        // A series holds every frame, each with its time.
+        let reply = s.execute("results.export.vtu", &json!({"path": at("flow.pvd"), "encoding": "binary"})).unwrap();
+        assert_eq!(reply["files"].as_array().unwrap().len(), 3, "{reply}");
+        let collection = std::fs::read_to_string(at("flow.pvd")).unwrap();
+        assert!(collection.contains("timestep=\"0.0\" part=\"0\" file=\"flow_0000.vti\""), "{collection}");
+        assert!(collection.contains("timestep=\"1.0\" part=\"0\" file=\"flow_0001.vti\""), "{collection}");
+        // What a big series is refused by before it is built is never more than its files take.
+        for (name, least) in ["flow.vti", "flow_0000.vti", "flow_0001.vti"].iter().zip(least) {
+            let size = std::fs::metadata(at(name)).unwrap().len();
+            assert!(least > 0 && least <= size, "{name}: {size} bytes, estimated {least}");
+        }
+        // A grid is not an unstructured file, nor a mesh image data.
+        let e = s.execute("results.export.vtu", &json!({"path": at("flow.vtu")})).unwrap_err().to_string();
+        assert!(e.contains(".vti"), "{e}");
+        let e = solved().execute("results.export.vtu", &json!({"step": "Bend", "path": at("bend.vti")})).unwrap_err().to_string();
+        assert!(e.contains(".vtu"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

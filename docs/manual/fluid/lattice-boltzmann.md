@@ -401,7 +401,6 @@ operators](collision.md)).
   where it is.
 - A uniform pressure outlet distorts the last cell layer where an unrecovered wake reaches it;
   the reported extremes leave the open layers out ([Boundary conditions](boundary-conditions.md)).
-- `results.export.vtu` does not export fluid steps yet ([Fluid results](fluid-results.md)).
 
 ## Implementation
 

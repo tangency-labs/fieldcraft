@@ -1,5 +1,5 @@
-//! VTK XML unstructured grids (`.vtu`) and their time collections (`.pvd`), for ParaView, VisIt
-//! and other tools that read the VTK formats.
+//! VTK XML unstructured grids (`.vtu`), uniform grids of cells (`.vti`, [`write_vti`]) and their
+//! time collections (`.pvd`), for ParaView, VisIt and other tools that read the VTK formats.
 //!
 //! The layout follows Kitware's public "VTK File Formats" document (the XML formats and the cell
 //! types): `VTKFile type="UnstructuredGrid"` holding one `Piece` with `PointData`, `CellData`,
@@ -119,27 +119,10 @@ pub fn write_vtu_in(model: &Model, fields: &[Field], field_data: &[(&str, f64)],
 
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\"?>\n");
-    if !units.is_empty() {
-        // A comment holds no `--`; unit symbols never do, names are kept to letters and `_`.
-        let list: Vec<String> = units
-            .iter()
-            .map(|(name, unit)| {
-                let clean = |t: &str| t.chars().filter(|c| c.is_alphanumeric() || "_·²³⁴⁻¹/()°%".contains(*c)).collect::<String>();
-                format!("{} {}", clean(name), clean(unit))
-            })
-            .collect();
-        let _ = writeln!(out, "<!-- units: {} -->", list.join("; "));
-    }
+    units_comment(&mut out, units);
     out.push_str("<VTKFile type=\"UnstructuredGrid\" version=\"1.0\" byte_order=\"LittleEndian\" header_type=\"UInt64\">\n");
     out.push_str("  <UnstructuredGrid>\n");
-    if !field_data.is_empty() {
-        out.push_str("    <FieldData>\n");
-        for (name, v) in field_data {
-            let array = Array { name, kind: Kind::Float64, components: 1, tuples: Some(1), values: Values::F64(std::slice::from_ref(v)) };
-            array.write(&mut out, encoding, 6);
-        }
-        out.push_str("    </FieldData>\n");
-    }
+    write_field_data(&mut out, field_data, encoding);
     let _ = writeln!(out, "    <Piece NumberOfPoints=\"{}\" NumberOfCells=\"{}\">", nodes.len(), elements.len());
     let node_labels: Vec<f64> = nodes.iter().map(|&l| f64::from(l)).collect();
     let element_labels: Vec<f64> = elements.iter().map(|&l| f64::from(l)).collect();
@@ -169,6 +152,114 @@ pub fn write_vtu_in(model: &Model, fields: &[Field], field_data: &[(&str, f64)],
     Ok(out)
 }
 
+/// The units of a file's arrays, as a comment.
+fn units_comment(out: &mut String, units: &[(String, String)]) {
+    if units.is_empty() {
+        return;
+    }
+    // A comment holds no `--`; unit symbols never do, names are kept to letters and `_`.
+    let list: Vec<String> = units
+        .iter()
+        .map(|(name, unit)| {
+            let clean = |t: &str| t.chars().filter(|c| c.is_alphanumeric() || "_·²³⁴⁻¹/()°%".contains(*c)).collect::<String>();
+            format!("{} {}", clean(name), clean(unit))
+        })
+        .collect();
+    let _ = writeln!(out, "<!-- units: {} -->", list.join("; "));
+}
+
+/// The `FieldData` of a dataset: its whole-dataset values.
+fn write_field_data(out: &mut String, field_data: &[(&str, f64)], encoding: Encoding) {
+    if field_data.is_empty() {
+        return;
+    }
+    out.push_str("    <FieldData>\n");
+    for (name, v) in field_data {
+        let array = Array { name, kind: Kind::Float64, components: 1, tuples: Some(1), values: Values::F64(std::slice::from_ref(v)) };
+        array.write(out, encoding, 6);
+    }
+    out.push_str("    </FieldData>\n");
+}
+
+/// A uniform grid of cubic cells: its low corner, the cells' side and their count along x, y, z.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CellGrid {
+    pub origin: [f64; 3],
+    pub spacing: f64,
+    pub cells: [usize; 3],
+}
+
+/// The values of a [`CellGrid`]'s cells, x fastest, then y, then z.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CellValues {
+    /// `components` numbers a cell (`Float32`); non-finite ones are written as 0.
+    Numbers { components: usize, values: Vec<f32> },
+    /// 0 or 1 a cell (`UInt8`).
+    Flags(Vec<u8>),
+}
+
+impl CellValues {
+    fn array<'a>(&'a self, name: &'a str) -> Array<'a> {
+        match self {
+            CellValues::Numbers { components, values } => {
+                Array { name, kind: Kind::Float32, components: *components, tuples: None, values: Values::F32(values) }
+            }
+            CellValues::Flags(values) => Array { name, kind: Kind::UInt8, components: 1, tuples: None, values: Values::U8(values) },
+        }
+    }
+}
+
+/// `grid` and the arrays of its cells as a `.vti` document (`VTKFile type="ImageData"`): the grid
+/// is its extent, origin and spacing, so nothing is written per point. `field_data` and `units`
+/// as for [`write_vtu_in`]. Arrays that would take more than `most` bytes are refused before the
+/// document is built.
+pub fn write_vti(
+    grid: &CellGrid,
+    arrays: &[(&str, CellValues)],
+    field_data: &[(&str, f64)],
+    encoding: Encoding,
+    units: &[(String, String)],
+    most: u64,
+) -> Result<String> {
+    let [nx, ny, nz] = grid.cells;
+    let count = nx.checked_mul(ny).and_then(|n| n.checked_mul(nz)).filter(|n| *n > 0);
+    let Some(count) = count else { return Err(Error::Invalid(format!("a grid of {nx} × {ny} × {nz} cells"))) };
+    if !(grid.spacing > 0.0 && grid.spacing.is_finite() && grid.origin.iter().all(|x| x.is_finite())) {
+        return Err(Error::Invalid("a grid needs a finite origin and a positive spacing".into()));
+    }
+    // Arrays that each stay under an equal share of `most` stay under it together.
+    let share = most / (arrays.len().max(1) as u64);
+    let bytes = arrays.iter().fold(0u64, |sum, (name, values)| sum.saturating_add(values.array(name).text_len(encoding, share)));
+    if bytes > most {
+        return Err(Error::Limit(format!("the grid's file would take more than {most} bytes")));
+    }
+    let mut out = String::new();
+    out.push_str("<?xml version=\"1.0\"?>\n");
+    units_comment(&mut out, units);
+    out.push_str("<VTKFile type=\"ImageData\" version=\"1.0\" byte_order=\"LittleEndian\" header_type=\"UInt64\">\n");
+    let [x, y, z] = grid.origin.map(number);
+    let h = number(grid.spacing);
+    let _ = writeln!(out, "  <ImageData WholeExtent=\"0 {nx} 0 {ny} 0 {nz}\" Origin=\"{x} {y} {z}\" Spacing=\"{h} {h} {h}\">");
+    write_field_data(&mut out, field_data, encoding);
+    let _ = writeln!(out, "    <Piece Extent=\"0 {nx} 0 {ny} 0 {nz}\">");
+    out.push_str("      <CellData>\n");
+    for (name, values) in arrays {
+        let (components, len) = match values {
+            CellValues::Numbers { components, values } => (*components, values.len()),
+            CellValues::Flags(values) => (1, values.len()),
+        };
+        if components == 0 || components > MAX_COMPONENTS || Some(len) != count.checked_mul(components) {
+            return Err(Error::Invalid(format!("array `{name}` has {len} values for {count} cells of {components}")));
+        }
+        values.array(name).write(&mut out, encoding, 8);
+    }
+    out.push_str("      </CellData>\n");
+    out.push_str("    </Piece>\n");
+    out.push_str("  </ImageData>\n");
+    out.push_str("</VTKFile>\n");
+    Ok(out)
+}
+
 /// A `.pvd` collection of `(time, file name)` entries, the names relative to the collection.
 pub fn pvd(entries: &[(f64, &str)]) -> String {
     let mut out = String::new();
@@ -186,6 +277,7 @@ pub fn pvd(entries: &[(f64, &str)]) -> String {
 #[derive(Clone, Copy)]
 enum Kind {
     Float64,
+    Float32,
     Int32,
     Int64,
     UInt8,
@@ -195,6 +287,7 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Kind::Float64 => "Float64",
+            Kind::Float32 => "Float32",
             Kind::Int32 => "Int32",
             Kind::Int64 => "Int64",
             Kind::UInt8 => "UInt8",
@@ -205,6 +298,7 @@ impl Kind {
 #[derive(Clone, Copy)]
 enum Values<'a> {
     F64(&'a [f64]),
+    F32(&'a [f32]),
     I64(&'a [i64]),
     U8(&'a [u8]),
 }
@@ -218,7 +312,41 @@ struct Array<'a> {
     values: Values<'a>,
 }
 
+/// Counts the text written to it.
+struct Counted(u64);
+
+impl std::fmt::Write for Counted {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0 = self.0.saturating_add(s.len() as u64);
+        Ok(())
+    }
+}
+
+/// No number is longer as text, with its space (`-2.2250738585072014e-308 `).
+const MAX_NUMBER: u64 = 25;
+
 impl Array<'_> {
+    /// The bytes its values take in a file. ASCII is counted number by number only where it could pass `share`;
+    /// under that, the bound is given.
+    fn text_len(&self, encoding: Encoding, share: u64) -> u64 {
+        let (len, size) = match self.values {
+            Values::F64(v) => (v.len(), 8),
+            Values::F32(v) => (v.len(), 4),
+            Values::I64(v) => (v.len(), 8),
+            Values::U8(v) => (v.len(), 1),
+        };
+        let len = len as u64;
+        match encoding {
+            Encoding::Base64 => len.saturating_mul(size).saturating_add(8).div_ceil(3).saturating_mul(4),
+            Encoding::Ascii if len.saturating_mul(MAX_NUMBER) <= share => len.saturating_mul(MAX_NUMBER),
+            Encoding::Ascii => {
+                let mut counted = Counted(0);
+                self.ascii(&mut counted);
+                counted.0
+            }
+        }
+    }
+
     fn write(&self, out: &mut String, encoding: Encoding, indent: usize) {
         let pad = " ".repeat(indent);
         let format = match encoding {
@@ -245,22 +373,26 @@ impl Array<'_> {
 
     /// The values as text: a line per tuple would be long for big models, so one line, space
     /// separated.
-    fn ascii(&self, out: &mut String) {
+    fn ascii<W: std::fmt::Write>(&self, out: &mut W) {
         let mut first = true;
-        let mut sep = |out: &mut String| {
+        let mut sep = |out: &mut W| {
             if !first {
-                out.push(' ');
+                let _ = out.write_char(' ');
             }
             first = false;
         };
         match (self.values, self.kind) {
             (Values::F64(v), Kind::Float64) => v.iter().for_each(|x| {
                 sep(out);
-                out.push_str(&number(*x));
+                let _ = out.write_str(&number(*x));
             }),
             (Values::F64(v), _) => v.iter().for_each(|x| {
                 sep(out);
                 let _ = write!(out, "{}", int32(*x));
+            }),
+            (Values::F32(v), _) => v.iter().for_each(|x| {
+                sep(out);
+                let _ = write!(out, "{:?}", if x.is_finite() { *x } else { 0.0 });
             }),
             (Values::I64(v), _) => v.iter().for_each(|x| {
                 sep(out);
@@ -279,6 +411,7 @@ impl Array<'_> {
         match (self.values, self.kind) {
             (Values::F64(v), Kind::Float64) => v.iter().for_each(|x| data.extend_from_slice(&finite(*x).to_le_bytes())),
             (Values::F64(v), _) => v.iter().for_each(|x| data.extend_from_slice(&int32(*x).to_le_bytes())),
+            (Values::F32(v), _) => v.iter().for_each(|x| data.extend_from_slice(&(if x.is_finite() { *x } else { 0.0 }).to_le_bytes())),
             (Values::I64(v), _) => v.iter().for_each(|x| data.extend_from_slice(&x.to_le_bytes())),
             (Values::U8(v), _) => data.extend_from_slice(v),
         }
@@ -343,6 +476,42 @@ fn base64(bytes: &[u8], out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_uniform_grid_writes_its_cells_as_image_data() {
+        let grid = CellGrid { origin: [-1.0, 0.0, 0.5], spacing: 0.25, cells: [2, 1, 1] };
+        let numbers = |components, values: &[f32]| CellValues::Numbers { components, values: values.to_vec() };
+        let arrays = [("velocity", numbers(3, &[1.0, 0.0, f32::NAN, 0.1, -2.0, 1e-7])), ("solid", CellValues::Flags(vec![0, 1]))];
+        let units = [("velocity".to_string(), "mm/s".to_string())];
+        let text = write_vti(&grid, &arrays, &[("time", 1.5)], Encoding::Ascii, &units, u64::MAX).unwrap();
+        let doc = roxmltree::Document::parse(&text).unwrap();
+        let find = |tag: &str| doc.descendants().find(|n| n.has_tag_name(tag)).unwrap();
+        assert_eq!(doc.root_element().attribute("type"), Some("ImageData"));
+        let image = find("ImageData");
+        assert_eq!(image.attribute("WholeExtent"), Some("0 2 0 1 0 1"));
+        assert_eq!(image.attribute("Origin"), Some("-1.0 0.0 0.5"));
+        assert_eq!(image.attribute("Spacing"), Some("0.25 0.25 0.25"));
+        assert_eq!(find("Piece").attribute("Extent"), Some("0 2 0 1 0 1"));
+        let array = |name: &str| doc.descendants().find(|n| n.attribute("Name") == Some(name)).unwrap();
+        assert_eq!((array("velocity").attribute("type"), array("velocity").attribute("NumberOfComponents")), (Some("Float32"), Some("3")));
+        assert_eq!(array("velocity").text().unwrap().trim(), "1.0 0.0 0.0 0.1 -2.0 1e-7");
+        assert_eq!((array("solid").attribute("type"), array("solid").text().unwrap().trim()), (Some("UInt8"), "0 1"));
+        assert_eq!(array("time").text().unwrap().trim(), "1.5");
+        assert!(text.contains("<!-- units: velocity mm/s -->"), "{text}");
+        // The same bytes in base64: 8 of length, then two flags.
+        let binary = write_vti(&grid, &arrays[1..], &[], Encoding::Base64, &[], u64::MAX).unwrap();
+        assert!(binary.contains("AgAAAAAAAAAAAQ=="), "{binary}");
+        // Exactly the arrays' text fits; a byte less is refused.
+        let long: usize = text.lines().filter(|l| l.starts_with("          ")).map(|l| l.trim().len()).sum();
+        let within = |most: usize| write_vti(&grid, &arrays, &[], Encoding::Ascii, &[], most as u64);
+        assert!(within(long).is_ok() && matches!(within(long - 1), Err(Error::Limit(_))), "{long}");
+        assert!(matches!(write_vti(&grid, &arrays, &[], Encoding::Base64, &[], 50), Err(Error::Limit(_))));
+        // Wrong counts, no cells and a bad spacing are refused.
+        assert!(write_vti(&grid, &[("p", numbers(1, &[1.0]))], &[], Encoding::Ascii, &[], u64::MAX).is_err());
+        assert!(write_vti(&CellGrid { cells: [0, 1, 1], ..grid }, &[], &[], Encoding::Ascii, &[], u64::MAX).is_err());
+        assert!(write_vti(&CellGrid { cells: [usize::MAX, 2, 1], ..grid }, &[], &[], Encoding::Ascii, &[], u64::MAX).is_err());
+        assert!(write_vti(&CellGrid { spacing: f64::NAN, ..grid }, &[], &[], Encoding::Ascii, &[], u64::MAX).is_err());
+    }
 
     /// A model of one element of `kind` with nodes at its reference positions (labels from 1).
     fn one(kind: ElementKind) -> Model {
