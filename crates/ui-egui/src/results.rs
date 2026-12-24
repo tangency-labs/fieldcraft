@@ -19,6 +19,7 @@ use fieldcraft_render::contour::{Bands, banded, bands_color, layer_range};
 use fieldcraft_render::{DisplayMesh, Scene, Vec3};
 
 use crate::Style;
+use crate::scene::ShowExt as _;
 use crate::theme::{Tokens, rgb};
 
 /// Animation frames per cycle, and the cycle's length in seconds.
