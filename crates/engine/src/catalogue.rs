@@ -832,7 +832,7 @@ pub static CATALOGUE: &[Capability] = &[
     // An entry of its own (its icon's id) running the create command, its form opening on the
     // tabular kind; beside the loads and boundary conditions it scales (#1587).
     Capability {
-        more: &["model.amplitude.edit", "model.amplitude.delete"],
+        more: &["model.amplitude.edit", "model.amplitude.delete", "model.amplitude.import_csv"],
         ..variant(
             "model.amplitude",
             "Amplitude",

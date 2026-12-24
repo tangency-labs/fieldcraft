@@ -1202,6 +1202,30 @@ pub const AMPLITUDE: &[Field] = &[
     .def("\"tabular\""),
 ];
 
+const CSV_CHANNEL_NAMED: &[Field] = &[
+    text("column", "Column").req().help("The channel column header in the CSV file."),
+    text("name", "Amplitude").req().help("The amplitude name to create in the model."),
+];
+const CSV_CHANNEL_ITEM: Field =
+    name_or("channel", "Channel", &text("column", "Column").help("The channel column header in the CSV file."), "Named", CSV_CHANNEL_NAMED)
+        .help("A CSV column header, or {\"column\", \"name\"} to give the amplitude a different name.");
+
+pub const AMPLITUDE_IMPORT_CSV: &[Field] = &[
+    path("path", "CSV file", false).req().help("The CSV file holding a time column and one or more named channels."),
+    text("time", "Time column").hint("first column").help("Header name of the time column; uses the first column when empty."),
+    list("channels", "Channels", &CSV_CHANNEL_ITEM, fieldcraft_io::csv::MAX_COLUMNS)
+        .help("Channel columns to import; imports every column except time when empty."),
+    text("prefix", "Name prefix").help("Optional prefix added to each column-derived amplitude name."),
+    text("time_unit", "Time unit").hint("s").help("Time unit of the CSV's time column (such as s, ms, us, min). Defaults to seconds."),
+    choice("separator", "Separator", &[("auto", "Auto-detect"), (",", "Comma (,)"), (";", "Semicolon (;)"), ("tab", "Tab")])
+        .help("Column separator in the CSV file.")
+        .def("\"auto\""),
+    choice("decimal", "Decimal mark", &[("auto", "Auto-detect"), (".", "Dot (.)"), (",", "Comma (,)")])
+        .help("Decimal mark used for numbers in the CSV file.")
+        .def("\"auto\""),
+    flag("replace", "Replace existing").help("Replace existing amplitudes of the same name instead of failing.").def("false"),
+];
+
 const EMISSIVITY: Field = above("emissivity", "Emissivity", D::None, 0.0, 1.0)
     .help("Surface emissivity, above 0 and at most 1. Polished aluminium ≈ 0.05, anodised or painted ≈ 0.8–0.95.")
     .req();

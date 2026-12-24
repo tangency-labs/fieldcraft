@@ -1460,12 +1460,14 @@ mod tests {
             json!({"geometry": {"body": "Bar"}, "elements": [1, 99], "faces": [{"element": 1, "face": 200}]}),
             json!({"geometry": {"body": "Bar", "vertex": "v"}, "nodes": [1], "edges": [{"element": 1, "edge": 0}]}),
             // Amplitudes and what follows them.
-            json!({"name": "A", "type": "tabular", "points": vec![json!({"time": 0, "value": 0}); fieldcraft_model::MAX_AMPLITUDE_POINTS + 1]}),
+            json!({"name": "A", "type": "tabular", "points": [{"time": 0, "value": 0}, {"time": 0, "value": 1}]}),
             json!({"name": "A", "type": "tabular", "points": [{"time": 1e308, "value": -1e308}, {"time": -1e308, "value": 1}]}),
             json!({"name": "A", "type": "tabular", "points": [{"time": "0 s", "value": "x"}]}),
             json!({"name": "A", "type": "smooth_step", "start_time": -1e308, "start_value": -1e308, "end_time": 1e308, "end_value": 1e308}),
             json!({"name": "A", "type": "periodic", "frequency": 1e308, "a0": 1e308, "terms": vec![json!({"a": 1e308, "b": -1e308}); 100]}),
             json!({"name": "A", "type": "periodic", "frequency": -1, "a0": 0, "terms": []}),
+            json!({"path": "/no/such/amplitudes.csv", "channels": []}),
+            json!({"path": "/no/such/amplitudes.csv", "time_unit": "kg", "separator": "|", "decimal": ":"}),
             json!({"name": "push", "type": "force", "target": {"set": "end"}, "vector": [1, 0, 0], "amplitude": 7}),
             json!({"name": "push", "type": "force", "target": {"set": "end"}, "vector": [1, 0, 0], "amplitude": "x".repeat(100_000)}),
             json!({"name": "clamp", "type": "fixed", "target": {"set": "root"}, "amplitude": "A"}),
@@ -1558,6 +1560,21 @@ mod tests {
                 let _ = s.execute(spec.id, p);
             }
         }
+    }
+
+    #[test]
+    #[ignore = "heavy: builds a 1,000,001-point JSON array (~7.7 s); cargo xtask test --heavy (CI heavy job)"]
+    fn amplitude_create_refuses_points_over_cap() {
+        let payload = json!({
+            "name": "A",
+            "type": "tabular",
+            "points": vec![json!({"time": 0, "value": 0}); fieldcraft_model::MAX_AMPLITUDE_POINTS + 1],
+        });
+        let mut s = Session::default();
+        let err = s.execute("model.amplitude.create", &payload).unwrap_err().to_string();
+        let want = format!("1 to {} points, got {}", fieldcraft_model::MAX_AMPLITUDE_POINTS, fieldcraft_model::MAX_AMPLITUDE_POINTS + 1);
+        assert!(err.contains(&want), "{err}");
+        assert!(s.model.amplitudes().is_empty());
     }
 
     /// A design file in a fresh temporary directory (removed when the guard drops).
