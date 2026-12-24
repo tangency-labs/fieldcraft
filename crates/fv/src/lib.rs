@@ -16,6 +16,7 @@
 //! - [`flux`]: the face operators: mass balance, kinetic-energy-conserving convection, viscous
 //!   stress, face pressures and the filtered pressure-difference flux.
 //! - [`boundary`]: walls, inflow, outflow and receiver ports, and the port's two cell layers.
+//! - [`absorb`]: absorbing layers next to open boundaries.
 //! - [`step`]: the fractional-step solver: predictor, Helmholtz equation of the pressure
 //!   increment by line-preconditioned Chebyshev iteration, correction of cells and face fluxes.
 //! - [`force`]: the force and moment of the fluid on wall patches, pressure and friction apart.
@@ -32,6 +33,7 @@
 // Small dense kernels read as the textbook formulas with index loops.
 #![allow(clippy::needless_range_loop)]
 
+pub mod absorb;
 pub mod backend;
 pub mod boundary;
 pub mod flux;
