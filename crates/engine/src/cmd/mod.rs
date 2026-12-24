@@ -268,6 +268,7 @@ pub static ALL: &[CommandSpec] = &[
     define::AMPLITUDE_CREATE,
     define::AMPLITUDE_EDIT,
     define::AMPLITUDE_DELETE,
+    define::AMPLITUDE_IMPORT_CSV,
     initial::MAP,
     initial::DELETE,
     define::FLUID_DOMAIN_CREATE,
