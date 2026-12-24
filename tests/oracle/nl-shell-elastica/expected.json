@@ -1,0 +1,47 @@
+{
+ "title": "Large-deflection cantilever under a dead tip load against the elastica (finite-rotation shells)",
+ "kind": "theory",
+ "source": "The elastica of a cantilever under a transverse end load at P L²/(E I) = 4: K. E. Bisshopp, D. C. Drucker, Large deflection of cantilever beams, Quarterly of Applied Mathematics 3(3):272–275, 1945; K. Mattiasson, Numerical results from large deflection beam and frame problems analysed by means of elliptic integrals, IJNME 17(1):145–153, 1981; values computed by integrating θ″ = −(P/EI) cos θ by shooting (our own RK4, 4000 steps). The strip's sizes are those of K. Y. Sze, X. H. Liu, S. H. Lo, Finite Elements in Analysis and Design 40(11):1551–1569, 2004, cantilever subjected to an end shear force",
+ "quantities": [
+  {
+   "id": "w_tip",
+   "quantity": "tip deflection w/L",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "nodes": [
+      65
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2",
+    "scale": 0.1
+   },
+   "value": 0.669964,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "the shell stretches and shears, the elastica does not: of order (h/L)² = 10⁻⁴ here; the chords of 64 flat elements add an error of second order"
+  },
+  {
+   "id": "u_tip",
+   "quantity": "tip shortening u/L",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "nodes": [
+      65
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0",
+    "scale": 0.1
+   },
+   "value": -0.328941,
+   "tolerance": {
+    "relative": 0.004
+   },
+   "reason": "as w; the shortening is of second order in the slope, so its relative error is about twice the deflection's"
+  }
+ ]
+}
