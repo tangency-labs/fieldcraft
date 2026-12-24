@@ -323,7 +323,8 @@ hyperelastic laws are the ones verified here), and quad4 incompatible modes are 
 it acts where the section now is, so for pure tension hold the section at the point (symmetry planes
 through it, or a pin there) or hold Rx and Ry. A pressure on the section follows the deformed edge and the
 fibres' length t λz there; it does not load the reference point, so put the force of a pressure on
-closed ends there yourself. With nonlinear geometry, contact on the section is refused (#1282).
+closed ends there yourself. A contact with finite sliding presses on the current length of the fibres too
+([Contact](contact.md)).
 
 **Axisymmetric with twist** (`crate::twist`): with `"twist": true` each node carries a third
 unknown, the hoop displacement u_θ on the model's Z (degree of freedom 3). The element strains are
@@ -642,7 +643,7 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 | plane strain tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | tri3 (full integration) and quad4 (one-point reduced integration with hourglass control); hybrid refused |
 | axisymmetric tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | tri3 (full integration) and quad4 (one-point reduced integration with hourglass control); hybrid refused |
 | axisymmetric with twist tri3, tri6, quad4, quad8 | yes | refused | refused | refused | refused |
-| generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes (contact refused with nonlinear geometry) | refused |
+| generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes | refused |
 | shell tri3, quad4 | yes | refused | refused | refused | tri3 (MITC3, full integration) and quad4 (Belytschko–Lin–Tsay one-point reduced integration with hourglass control); isotropic linear elastic |
 | axisymmetric shell beam2 | yes | refused | refused | refused | refused |
 | beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | refused | beam2 (Timoshenko and Euler–Bernoulli, the latter in 3D models only: a 2D model's beam is Timoshenko; isotropic elastic, linear or corotational `SO(3)`); beam3, reduced integration and inelastic beam laws refused |
@@ -940,7 +941,7 @@ explicit, engine and io test suites hashed identically before and after.
 - Axisymmetric twist: linear static and frequency steps only; hoop body forces are refused.
   Nastran decks take no axisymmetric section; LS-DYNA decks take those without twist (tri3, fully integrated quad4); the Abaqus deck writes CGAX
   elements and refuses a non-zero prescribed hoop displacement and incompatible modes.
-- Generalized plane strain: linear static, frequency and nonlinear static steps; no hybrid or buckling form; with nonlinear geometry, contact on the section is refused by name (the contact area follows the out-of-plane stretch, #1282); the reference point has no mass, so its motion has no inertia in frequency steps; Abaqus decks only, and the Abaqus reader does
+- Generalized plane strain: linear static, frequency and nonlinear static steps; no hybrid or buckling form; a contact with small sliding keeps the section's thickness; the reference point has no mass, so its motion has no inertia in frequency steps; Abaqus decks only, and the Abaqus reader does
   not read CPEG elements.
 - Axisymmetric shells: two-node, isotropic, homogeneous, mid-surface at the nodes (no offset);
   linear static and frequency steps only; no twist, thermal strain, centrifugal load or heat

@@ -79,8 +79,8 @@
 //! and tet10, incompatible-mode hex8) and 2D plane strain, generalized plane strain and axisymmetric
 //! elements (quad4 with incompatible modes too), total Lagrangian ([`fieldcraft_fem::finite`]),
 //! a generalized plane strain section's reference point (w, θx, θy) being unknowns of the Newton
-//! system (a pressure on the section acts on its stretched fibres and depends on them too); contact on such
-//! a section is refused with nonlinear geometry; without nonlinear
+//! system (a pressure on the section acts on its stretched fibres and depends on them too, as does a
+//! contact with finite sliding); without nonlinear
 //! geometry an element of a plastic material takes the same loops with small strain, and an
 //! elastic one its linear stiffness (K u). Incompatible-mode elements keep their enhanced modes
 //! after the material history and solve them element by element at every evaluation, so the
@@ -138,8 +138,8 @@ use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, ElementType, PointStress, face, von_mises};
 use fieldcraft_model::fluid_zones::curve_value;
 use fieldcraft_model::{
-    ArcConstraint, ArcLength, BoundaryCondition, ContactSurfaces, Extent, Imperfection, Load, Model, NonlinearStatic, OutputVariable, Plastic,
-    Procedure, Resolved, SectionKind, Step,
+    ArcConstraint, ArcLength, BoundaryCondition, Extent, Imperfection, Load, Model, NonlinearStatic, OutputVariable, Plastic, Procedure, SectionKind,
+    Step,
 };
 use fieldcraft_parallel as parallel;
 use serde::Serialize;
@@ -908,7 +908,12 @@ impl Problem<'_> {
             // Contact blocks are over X, Y and Z per node; a 2D model keeps the in-plane rows.
             let kinds = self.mesh.translation_kinds();
             for (nodes, data) in &blocks {
-                add_block(k, layout, nodes, kinds, &translation_block(data, nodes.len(), kinds))?;
+                if nodes.iter().any(|n| *n >= self.mesh.labels.len()) {
+                    let (dofs, data) = contact::over_unknowns(self.mesh, nodes, data)?;
+                    add_dofs(k, &dofs, &data)?;
+                } else {
+                    add_block(k, layout, nodes, kinds, &translation_block(data, nodes.len(), kinds))?;
+                }
             }
         }
         let mut history: Vec<Vec<f64>> = if self.mesh_tangent.linear().is_some() {
@@ -1552,14 +1557,7 @@ fn split_reference<'u>(el: &Elem, ue: &'u [f64]) -> (&'u [f64], &'u [f64]) {
 }
 
 /// Refuse what nonlinear steps cannot take yet, and warn about what they simplify.
-fn check_supported(
-    model: &Model,
-    resolved: &Resolved,
-    mesh: &Mesh,
-    step: &Step,
-    settings: &NonlinearStatic,
-    warnings: &mut Vec<String>,
-) -> Result<()> {
+fn check_supported(model: &Model, mesh: &Mesh, step: &Step, settings: &NonlinearStatic, warnings: &mut Vec<String>) -> Result<()> {
     let at = |what: String| Error::NotSupported(format!("{what} in nonlinear steps (step `{}`)", step.name));
     if mesh.twist {
         return Err(at("axisymmetric elements with twist".into()));
@@ -1579,20 +1577,6 @@ fn check_supported(
         return Err(at(format!("centrifugal loads (load `{name}`), which depend on the deformed position")));
     }
     plasticity(model, step, warnings)?;
-    if settings.nonlinear_geometry && !mesh.generalized.is_empty() {
-        let is_gps = |element: u32| mesh.element(element).is_some_and(|e| e.reference.is_some());
-        if let Some((name, _)) = model.contacts().iter().find(|(_, c)| match &c.surfaces {
-            ContactSurfaces::Pair { main, secondary } => {
-                [main, secondary].into_iter().any(|s| resolved.sets.get(s).is_some_and(|set| set.edges.iter().any(|e| is_gps(e.element))))
-            }
-            ContactSurfaces::General { surface: Some(s) } => resolved.sets.get(s).is_some_and(|set| set.edges.iter().any(|e| is_gps(e.element))),
-            ContactSurfaces::General { surface: None } => model.exterior_edges().iter().any(|e| is_gps(e.element)),
-        }) {
-            return Err(at(format!(
-                "contact on generalized plane strain sections with nonlinear geometry, whose contact area follows the out-of-plane stretch (`{name}`)"
-            )));
-        }
-    }
     if let Some(name) = model.contacts().keys().next()
         && settings.arc_length.is_some()
     {
@@ -1941,7 +1925,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
     let mut warnings: Vec<String> =
         notes.into_iter().chain(resolved.warnings.iter().map(ToString::to_string)).chain(mesh.warnings.iter().cloned()).collect();
-    check_supported(model, &resolved, &mesh, step, settings, &mut warnings)?;
+    check_supported(model, &mesh, step, settings, &mut warnings)?;
     warnings.extend(fieldcraft_model::initial::left_out(model, step));
     let graph = pattern(&mesh);
     ignored_dashpots(&mesh, &mut warnings);

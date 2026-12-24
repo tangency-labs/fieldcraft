@@ -240,6 +240,16 @@ weights, so A_A, g̃_A and the forces are totals over the slab or the ring, as t
 tangent blocks keep their in-plane rows. The element's thickness under an edge is its area over
 the edge's length.
 
+**Generalized plane strain** sections are weighed with the current length of the fibres between their
+bounding planes, t λz = t + w + θx (y − y_r) − θy (x − x_r), when geometry is nonlinear: a contact
+force is the pressure on the area the edge has now. The planes' motion (w, θx, θy) is differentiated
+with the corners, so the forces stay the gradient of the contact potential and the tangent its
+symmetric Hessian. The forces this puts on the reference point are in proportion to the gap and go to
+zero with it: a contact pressure does no work on the planes. An adjusted initial overclosure keeps
+its gap, so there they stay, as small as the overclosure. With small sliding the weight is the thickness.
+The area A_A that ĝ_A, ε_A and Π are scaled by is that of the undeformed faces, at the section's own thickness;
+it does not follow the fibres.
+
 **General contact** uses one face list, a set's or every exterior face of the solids, as both
 sides: each face against every other one facing it that shares no node with its element and that
 it does not reach through more than half an element (the far side of a thin wall), paired both
@@ -509,7 +519,10 @@ pressed blocks (stick below the cone with the forces of glued blocks; slip carry
 with small sliding and 3 % with finite sliding, and μ_k N once slipping); initial overclosure
 adjusted and refused; bit-for-bit results on one and four threads; the refusals. In 2D, Hertz's line
 contact on quad4 edges matches the hex8 model to 10⁻⁵, and a hybrid Mooney–Rivlin C-ring closing on
-itself in plane strain moves as the one-layer solid ring with z held, node for node to 10⁻⁵. Under
+itself in plane strain moves as the one-layer solid ring with z held, node for node to 10⁻⁵. Two
+blocks of a generalized plane strain section squeezed with free ends press as one prism in uniaxial
+compression, on the swollen area, to 10⁻⁴ (`crates/solver/tests/plane.rs`), and their tangent matches
+central differences over the corners and the reference point. Under
 general (self) contact, a rubber ring's two ends meet and press on each other without passing
 through, keeping the model's mirror symmetry; a quarter rubber bellows squeezed axially by 0.8
 folds onto itself (heavy suite).
