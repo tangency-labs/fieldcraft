@@ -1,0 +1,102 @@
+{
+ "title": "Axially held and free steel beam under uniform heating (beam2)",
+ "kind": "theory",
+ "source": "J. S. Przemieniecki, Theory of Matrix Structural Analysis, McGraw-Hill 1968, §5.6 (and R. D. Cook, D. S. Malkus, M. E. Plesha, R. J. Witt, Concepts and Applications of Finite Element Analysis, 4th ed., Wiley 2002): a uniform bar or beam of area A heated by ΔT carries the compressive axial force N = −E A α ΔT with end reactions ±E A α ΔT when restrained at both ends, and elongates stress-free by u_x = α ΔT L when one end is free",
+ "quantities": [
+  {
+   "id": "axial_force_held",
+   "quantity": "internal axial force N in interior element 2, −E A α ΔT",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Held",
+     "elements": [
+      2
+     ]
+    },
+    "pointer": "/elements/0/ends/0/0"
+   },
+   "value": -201600.0,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "the two-node beam element's consistent axial thermal load E A α ΔT is exact for uniform heating; only round-off remains"
+  },
+  {
+   "id": "reaction_left",
+   "quantity": "axial support reaction R_x at the fixed left end (node 1), +E A α ΔT",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Held",
+     "nodes": [
+      1
+     ]
+    },
+    "pointer": "/nodes/0/reaction/0"
+   },
+   "value": 201600.0,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "as for axial_force_held"
+  },
+  {
+   "id": "reaction_right",
+   "quantity": "axial support reaction R_x at the fixed right end (node 5), −E A α ΔT",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Held",
+     "nodes": [
+      5
+     ]
+    },
+    "pointer": "/nodes/0/reaction/0"
+   },
+   "value": -201600.0,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "as for axial_force_held"
+  },
+  {
+   "id": "elongation_free",
+   "quantity": "free-end axial elongation u_x at node 5, α ΔT L",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Free",
+     "nodes": [
+      5
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 1.2,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "linear axial interpolation reproduces the uniform thermal strain ε = α ΔT exactly; round-off only"
+  },
+  {
+   "id": "axial_force_free",
+   "quantity": "internal axial force N in interior element 2 when free (zero)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Free",
+     "elements": [
+      2
+     ]
+    },
+    "pointer": "/elements/0/ends/0/0"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 0.0001
+   },
+   "reason": "a freely expanding uniform beam carries zero section force; 1e-4 N is 5 × 10⁻¹⁰ of the 201 600 N restrained force"
+  }
+ ]
+}

@@ -14,7 +14,7 @@ of threads.
 | **Step procedure** | `{"type": "static"}`; `{"type": "coupled_temperature_displacement"}` is solved by the same command ([Heat transfer](heat-transfer.md)) |
 | **Solver** | `crates/solver` (CPU, f64) |
 | **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000); thermal initial-strain loads for beams (Przemieniecki 1968, §5.6; Cook et al. 2002) and shells with through-thickness temperature gradients (Timoshenko & Woinowsky-Krieger 1959); master–slave elimination of constraints (Cook et al. 2002, §9.2); nested dissection (George 1973); supernodal Cholesky (Ng & Peyton 1993) |
-| **Verified by** | patch tests, `cantilever-*`, `lame-cylinder*`, `kirsch-plate*`, `rotating-*`, NAFEMS LE1, LE2, LE3, LE5, LE6, LE7, LE10, `scordelis-lo-roof-*`, `pinched-cylinder`, `tie-patch`, `tube-torsion-coupling`, `pure-bending-coupling`, `cyclic-*`; `crates/solver/tests/{verification,plane,structural,one_d,couplings,inclined_symmetry,cyclic}.rs` |
+| **Verified by** | patch tests, `cantilever-*`, `lame-cylinder*`, `kirsch-plate*`, `rotating-*`, NAFEMS LE1, LE2, LE3, LE5, LE6, LE7, LE10, `scordelis-lo-roof-*`, `pinched-cylinder`, `tie-patch`, `tube-torsion-coupling`, `pure-bending-coupling`, `cyclic-*`, `shell-thermal-gradient`, `beam-thermal-expansion`; `crates/solver/tests/{verification,plane,structural,one_d,couplings,inclined_symmetry,cyclic,thermal}.rs` |
 
 ## Synopsis
 
@@ -328,6 +328,8 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 | A buckling preload equals the static solution, 1 and 3 threads | determinism | bit for bit | exact | `buckling_preloads_match_static_with_loads_motion_and_temperature` |
 | Field transfer of uniform and linear fields, tet4, tet10, wedge6, pyramid5, hex8, hex20 | theory | < 10⁻¹² | exact | `crates/fem/src/transfer.rs` tests |
 | Initial stress held by the supports; linear residual stress and linear initial temperature released in a free beam (w″ = 2 s / (E H), w″ = α g) | theory (Timoshenko & Goodier §150) | < 10⁻⁸ | 10⁻⁸ | `crates/solver/tests/initial.rs`, `initial-temperature-beam`, `initial-stress-beam` |
+| Square plate under a through-thickness temperature difference: clamped moment M = −E t² α ΔT / (12 (1 − ν)) and surface stresses ∓E α ΔT / (2 (1 − ν)), free spherical curling w = −κ (x² + y²)/2 (quad4 shells) | theory (Timoshenko & Woinowsky-Krieger 1959) | round-off | 10⁻⁸ rel. | `shell-thermal-gradient`, `crates/solver/tests/thermal.rs` |
+| Axially held and free beam under uniform heating: N = −E A α ΔT, reactions ±E A α ΔT, free elongation α ΔT L (beam2) | theory (Przemieniecki 1968, §5.6; Cook et al. 2002) | round-off | 10⁻⁸ rel. | `beam-thermal-expansion`, `crates/solver/tests/thermal.rs` |
 | Linear temperature and uniform stress mapped from hex20 onto tet10 of other divisions, then held | theory | 10⁻⁹ K, 10⁻⁷ rel.; solved stress 10⁻⁶ rel. | as stated | `cmd::initial::tests` |
 | Errors and caps | singular model names a node; `max_dofs`, `max_factor_entries` refuse with the byte estimate | — | — | `errors_name_the_problem` |
 
