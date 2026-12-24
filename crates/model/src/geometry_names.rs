@@ -4,8 +4,9 @@
 //! When the design is opened again, a name the design no longer has leaves the definition
 //! naming nothing; [`Model::name_uses`] lists every such use so the opener can say which, and
 //! [`Model::rename_entity`] moves every use of a name, and the mesh's tags, to the entity's new
-//! name. The uses: sets, edge and face seeds, size controls, mesh plans, face merges and splits, fluid
-//! domains' obstacle faces and fluid steps' monitors; boundary conditions, loads, contacts and
+//! name. The uses: sets, edge and face seeds, size controls, mesh plans, face merges and splits,
+//! the port faces of electromagnetic regions (whose metal stays in the design), fluid domains'
+//! obstacle faces and fluid steps' monitors; boundary conditions, loads, contacts and
 //! ties reach geometry through their sets. Defeatures name features by id, which do not change.
 //! Midsurfaces name the faces of a solid they take out of the design, so the opener cannot look
 //! them up there: a wall that is gone is an error of its midsurface, listed with the design's.
@@ -91,6 +92,12 @@ impl Model {
         }
         for s in &self.face_splits {
             face_use(&format!("face split `{}`", s.name), &s.body, &s.face, &mut out);
+        }
+        for r in &self.em_regions {
+            let owner = format!("em region `{}`", r.name);
+            for p in &r.ports {
+                face_use(&owner, &p.body, &p.face, &mut out);
+            }
         }
         out
     }
@@ -211,6 +218,9 @@ impl Model {
             }
             for s in &mut self.face_splits {
                 rename(&s.body, &mut s.face);
+            }
+            for p in self.em_regions.iter_mut().flat_map(|r| &mut r.ports) {
+                rename(&p.body, &mut p.face);
             }
         }
         moved
