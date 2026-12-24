@@ -1000,7 +1000,7 @@ mod tests {
     fn write_refuses_text_parts_over_limit_before_writing() {
         let mut model = Model::default();
         let pts: Vec<AmplitudePoint> = (0..40).map(|i| AmplitudePoint { time: f64::from(i), value: f64::from(i) }).collect();
-        model.add_amplitude("Long", Amplitude::Tabular { points: pts }).unwrap();
+        model.add_amplitude("Long", Amplitude::Tabular { points: pts.into() }).unwrap();
         let header = JournalHeader::default();
         let err_model =
             write_with_text_cap(&model, &Geometry::default(), &[], &header, &View::default(), &Extras::default(), 256).unwrap_err().to_string();

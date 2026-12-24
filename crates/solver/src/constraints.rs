@@ -2407,8 +2407,8 @@ mod tests {
     fn set_values_checks_the_ties_new_dropped() {
         use fieldcraft_model::{Amplitude, AmplitudePoint};
         let point = |time, value| AmplitudePoint { time, value };
-        let a = Amplitude::Tabular { points: vec![point(0.0, 0.0), point(2.0, 1.0)] };
-        let b = Amplitude::Tabular { points: vec![point(0.0, 0.0), point(1.0, 1.0), point(2.0, 1.0)] };
+        let a = Amplitude::Tabular { points: vec![point(0.0, 0.0), point(2.0, 1.0)].into() };
+        let b = Amplitude::Tabular { points: vec![point(0.0, 0.0), point(1.0, 1.0), point(2.0, 1.0)].into() };
         let layout = DofLayout::uniform(0..2, DofSet::TRANSLATIONS);
         let graph = NodeGraph::new(layout.nodes(), std::iter::empty::<&[usize]>());
         let xyz = vec![[0.0; 3]; layout.nodes()];
@@ -2465,7 +2465,7 @@ mod tests {
     #[test]
     fn set_values_checks_a_dropped_row_with_its_value() {
         use fieldcraft_model::{Amplitude, AmplitudePoint};
-        let a = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1.0, value: 1.0 }] };
+        let a = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1.0, value: 1.0 }].into() };
         let rows = [support(vec![(0, 1.0), (1, 2.0)], 0, 3.0)];
         let mut r = reduce(&rows, &[0, 1], 1.5).unwrap();
         assert_eq!(r.neq(), 4, "u₀ and u₁ held, the row dropped");
