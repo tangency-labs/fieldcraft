@@ -1331,8 +1331,8 @@ const WALL_MODELS: &[(&str, &str)] = &[
     ("spalding_bounce", "Spalding bounce, on-node"),
     ("spalding_bounce_matched", "Spalding bounce, matched at 4 cells"),
 ];
-const SA_WALL_MODELS: &[(&str, &str)] =
-    &[WALL_MODELS[0], WALL_MODELS[1], WALL_MODELS[2], ("spalart_allmaras_bounce", "Spalart–Allmaras bounce, on-node")];
+/// The only law that agrees with the ν̃ the model keeps at the wall.
+const SA_WALL_MODELS: &[(&str, &str)] = &[("spalart_allmaras_bounce", "Spalart–Allmaras bounce, on-node")];
 const fn wall_model(models: &'static [(&'static str, &'static str)]) -> Field {
     choice("wall_model", "Wall model", models)
         .help("Gives the cells next to no-slip walls the stress of a law of the wall, for a first cell above the viscous sublayer.")
@@ -1375,7 +1375,7 @@ const TURBULENCE: Field = variants(
             "spalart_allmaras",
             "Spalart–Allmaras",
             &[
-                positive("inflow_ratio", "Inflow ν̃/ν", D::None).help("The model's working viscosity over the fluid's, at the inflows and at the start.").hint("3"),
+                range("inflow_ratio", "Inflow ν̃/ν", D::None, 0.0, 100.0).help("The model's working viscosity over the fluid's, at the inflows and at the start.").hint("3"),
                 TURBULENT_PRANDTL,
                 wall_model(SA_WALL_MODELS),
             ],
@@ -3670,10 +3670,10 @@ pub const VIEW_SAVE: &[Field] = &[
     flag("results", "Results display").help("Keep what the results display shows with the camera.").def("true"),
 ];
 pub const SOLVE_SETTINGS: &[Field] = &[
-    STEP,
-    choice("backend", "Backend", &[("gpu", "GPU"), ("cpu", "CPU"), ("none", "No preference")])
-        .help("The backend the step prefers to be solved on, saved with the model; this machine may override it.")
-        .req(),
+    reference("step", "Step", C::Step).help("The fluid step the preference is for; other steps choose no backend.").hint("list every step's"),
+    choice("backend", "Backend", &[("cpu", "CPU"), ("gpu", "GPU"), ("none", "No preference")])
+        .help("The backend the step prefers to be solved on, saved with the model; this machine may override it. A step needs one; with both empty every step's settings are listed.")
+        .hint("choose one for a step"),
     choice("fallback", "Fallback", &[("cpu", "CPU"), ("none", "None (refuse)")])
         .help("Where a GPU preference falls back on a machine with no suitable GPU.")
         .hint("CPU"),

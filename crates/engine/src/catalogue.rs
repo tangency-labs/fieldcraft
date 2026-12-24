@@ -646,7 +646,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Material",
         Materials,
         "Materials",
-        "Elastic (isotropic, orthotropic) material with density; neo-Hookean hyperelasticity for nonlinear steps; Tait PVT behaviour; latent heat for a fluid that melts and freezes",
+        "Elastic (isotropic, orthotropic) material with density; hyperelasticity for nonlinear steps; temperature tables; Tait PVT behaviour; a fluid's viscosity, and latent heat where it melts and freezes",
         &[
             "model.material.edit",
             "model.material.delete",
@@ -871,7 +871,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Step",
         Steps,
         "Steps",
-        "A linear or nonlinear static, frequency, heat or explicit step with its output",
+        "A static, buckling, frequency, dynamic, heat, magnetostatic or fluid step with its output",
         &["model.step.edit", "model.step.delete"],
     ),
     ready("model.step.activate", "Activate", Steps, "Steps", "Choose which loads and boundary conditions act in a step"),
