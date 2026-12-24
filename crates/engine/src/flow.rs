@@ -15,6 +15,7 @@ use fieldcraft_lbm::{FluidResult, Frame};
 use fieldcraft_model::{BoxFace, FaceCondition, Model};
 use fieldcraft_render::contour::{Bands, banded, bands_color};
 use fieldcraft_render::flow::{self, CellGrid, Slice, Streamline};
+use fieldcraft_render::section::Plane;
 use fieldcraft_render::{Aabb3, Rgb, Scene, SceneLine, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,7 +33,7 @@ pub const DEFAULT_STREAMLINE_STEPS: u32 = 4_000;
 pub const MAX_STREAMLINES: u32 = flow::MAX_STREAMLINES as u32;
 pub const MAX_STREAMLINE_STEPS: u32 = flow::MAX_STREAMLINE_STEPS as u32;
 /// A streamline's width, in points.
-const STREAMLINE_WIDTH: f64 = 1.5;
+pub const STREAMLINE_WIDTH: f64 = 1.5;
 
 /// A coordinate axis: the normal of a slice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -63,6 +64,15 @@ impl Axis {
         }
     }
 
+    /// The extent of a box along the axis.
+    pub fn span(self, b: &Aabb3) -> (f64, f64) {
+        match self {
+            Axis::X => (b.min.x, b.max.x),
+            Axis::Y => (b.min.y, b.max.y),
+            Axis::Z => (b.min.z, b.max.z),
+        }
+    }
+
     pub fn parse(id: &str) -> Option<Axis> {
         Axis::ALL.into_iter().find(|a| a.id().eq_ignore_ascii_case(id.trim()))
     }
@@ -75,6 +85,51 @@ pub struct SliceView {
     pub axis: Axis,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<f64>,
+    /// A finite-volume step's plane of any direction, in place of the one normal to `axis`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oblique: Option<Oblique>,
+}
+
+/// A plane of any direction: a point on it and its unit normal.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Oblique {
+    pub origin: [f64; 3],
+    pub normal: [f64; 3],
+}
+
+impl SliceView {
+    /// The slice normal to `axis` at `position`.
+    pub fn normal_to(axis: Axis, position: Option<f64>) -> SliceView {
+        SliceView { axis, position, oblique: None }
+    }
+
+    /// The plane a finite-volume step's cells, which fill `bounds`, are cut on; `None` for a box with no cells.
+    pub fn plane(&self, bounds: &Aabb3) -> Option<Plane> {
+        if bounds.is_empty() {
+            return None;
+        }
+        if let Some(o) = self.oblique {
+            return Plane::new(Vec3::from(o.origin), Vec3::from(o.normal));
+        }
+        let (lo, hi) = self.axis.span(bounds);
+        let along = |x: f64| Vec3::from([0, 1, 2].map(|i| if i == self.axis.index() { x } else { 0.0 }));
+        Plane::new(along(self.held(lo, hi)), along(1.0))
+    }
+
+    /// The position held between `lo` and `hi`; their middle without one.
+    pub fn held(&self, lo: f64, hi: f64) -> f64 {
+        self.position.filter(|p| p.is_finite()).unwrap_or(0.5 * (lo + hi)).clamp(lo.min(hi), hi.max(lo))
+    }
+
+    /// Where a finite-volume step's slice lies, in `display`, as `results.slice` takes it.
+    pub fn report(&self, bounds: &Aabb3, display: &fieldcraft_model::DisplaySystem) -> Value {
+        use crate::results::{Quantity, shown, shown_all};
+        if let Some(o) = self.oblique {
+            return json!({"origin": shown_all(Quantity::Length, o.origin, display), "normal": o.normal});
+        }
+        let (lo, hi) = self.axis.span(bounds);
+        json!({"axis": self.axis, "position": shown(Quantity::Length, self.held(lo, hi), display)})
+    }
 }
 
 /// Streamlines: from `seeds`, or (`None`) `count` seeds on the inlet face upstream of the
@@ -112,7 +167,7 @@ impl FlowView {
         // The slice holds the flow and the vertical (Z is up); for a flow along y, it is normal to x.
         let axis = if along == Axis::Y { Axis::X } else { Axis::Y };
         let position = symmetry_position(r, axis, symmetry);
-        FlowView { slice: Some(SliceView { axis, position }), surface: true, streamlines: Some(StreamlineView::default()) }
+        FlowView { slice: Some(SliceView::normal_to(axis, position)), surface: true, streamlines: Some(StreamlineView::default()) }
     }
 
     /// What `view` shows of fluid result `r`: its own settings, or the result's first look. A view
@@ -248,7 +303,7 @@ pub fn slice_position(r: &FluidResult, s: &SliceView) -> f64 {
     let g = grid(r);
     let a = s.axis.index();
     let (lo, hi) = (g.start(a), g.end(a));
-    s.position.filter(|p| p.is_finite()).unwrap_or(0.5 * (lo + hi)).clamp(lo.min(hi), hi.max(lo))
+    s.held(lo, hi)
 }
 
 /// The seeds streamlines start from: the given ones, or `count` on the inlet face (where the
@@ -341,9 +396,12 @@ fn sample_at(plot: &FlowPlot, values: &[f64], p: Vec3) -> f64 {
     plot.grid.as_ref().map_or(f64::NAN, |g| flow::sample(g, values, p))
 }
 
-/// The display of the finite-volume step `result` the view asks for: its streamlines from `traced` (on the cells of
-/// `model`), coloured by speed when the view shows velocity.
-pub fn plot_fv(model: &Model, view: &ResultsView, result: &Arc<StepResult>, traced: &TraceCache) -> Result<FlowPlot> {
+/// The display of the finite-volume step `result` the view asks for: its slice (drawn by [`draw_cut`], as its field is
+/// nodal) and its streamlines from `traced`, both on the cells of the session's
+/// model (the slice on those the view shows), the lines coloured by speed when the view
+/// shows velocity.
+pub fn plot_fv(session: &crate::Session, view: &ResultsView, result: &Arc<StepResult>, traced: &TraceCache) -> Result<FlowPlot> {
+    let model = &session.model;
     let Kind::FluidFv(r) = result.kind() else { return Err(EngineError::Params("the finite-volume display shows finite-volume steps".into())) };
     let (k, frame) = crate::fv::fields::pick_frame(r, view.pick())?;
     let fv = view.flow.clone().unwrap_or(FlowView { slice: None, surface: false, streamlines: None });
@@ -357,11 +415,16 @@ pub fn plot_fv(model: &Model, view: &ResultsView, result: &Arc<StepResult>, trac
     } else {
         None
     };
+    let extent = crate::fv::flow::bounds(model, r);
+    // Without a field there is nothing to colour it by, as for a lattice step's.
+    let plane = fv.slice.as_ref().filter(|_| view.contour.is_some()).and_then(|s| s.plane(&extent));
+    let cut = plane.map(|p| crate::fv::flow::cut(model, r, p, &session.hidden_elements()));
     Ok(FlowPlot {
         grid: None,
-        extent: crate::fv::flow::bounds(model, r),
+        extent,
         contour: None,
         slice: None,
+        cut,
         surface: false,
         streamlines,
         seeds,
@@ -387,7 +450,7 @@ pub struct CellContour {
 pub struct FlowPlot {
     /// What it shows: the view's settings, or the result's first look.
     pub view: FlowView,
-    /// The lattice's grid of cells; None for a finite-volume step, whose streamlines are its only drawing.
+    /// The lattice's grid of cells; None for a finite-volume step, drawn on the model's own cells.
     pub grid: Option<CellGrid>,
     /// The box the drawn flow lives in.
     pub extent: Aabb3,
@@ -395,6 +458,8 @@ pub struct FlowPlot {
     pub contour: Option<CellContour>,
     /// The slice (with its normal axis and position), when there is one and a field to colour it.
     pub slice: Option<(Axis, f64, Slice)>,
+    /// A finite-volume step's slice: its cells cut on a plane.
+    pub cut: Option<crate::fv::flow::Cut>,
     pub surface: bool,
     /// Shared with the [`TraceCache`] they came from.
     pub streamlines: Arc<Vec<Streamline>>,
@@ -412,7 +477,7 @@ pub struct FlowPlot {
 impl FlowPlot {
     /// The box around what is drawn of the flow: the domain, with a slice or streamlines.
     pub fn bounds(&self) -> Aabb3 {
-        if self.slice.is_some() || !self.streamlines.is_empty() { self.extent } else { Aabb3::EMPTY }
+        if self.slice.is_some() || self.cut.is_some() || !self.streamlines.is_empty() { self.extent } else { Aabb3::EMPTY }
     }
 }
 
@@ -448,6 +513,7 @@ pub fn plot(view: &ResultsView, result: &Arc<StepResult>, traced: &TraceCache) -
         extent,
         contour,
         slice,
+        cut: None,
         surface: fv.surface,
         streamlines,
         seeds,
@@ -468,7 +534,7 @@ pub fn plot_with_surfaces(
     bodies: &[&str],
 ) -> Result<FlowPlot> {
     if matches!(result.kind(), Kind::FluidFv(_)) {
-        return plot_fv(&session.model, view, result, traced);
+        return plot_fv(session, view, result, traced);
     }
     let mut out = plot(view, result, traced)?;
     if view.contour == Some(Field::Temperature)
@@ -570,6 +636,14 @@ pub struct FlowColors<'a> {
     pub over: Rgb,
     /// Streamlines when the legend shows neither velocity nor temperature.
     pub plain: Rgb,
+}
+
+/// Draw a finite-volume step's slice into `scene`: the nodal field `at` (by node label) interpolated onto the cut and
+/// split into `bands`.
+pub fn draw_cut(cut: &crate::fv::flow::Cut, at: &impl Fn(u32) -> f64, bands: &Bands, color: &impl Fn(Option<u32>) -> Rgb, scene: &mut Scene) {
+    for c in &cut.caps {
+        banded(c.positions(), c.values(at), cut.plane.normal, bands, color, &mut scene.tris);
+    }
 }
 
 /// Draw `plot` into `scene`, which holds the model as drawn: its faces beside the fluid
@@ -1277,11 +1351,11 @@ pub(crate) mod tests {
         let r = channel();
         assert_eq!(direction(&r, &r.frames[1]), (Axis::X, true));
         let v = FlowView::for_result(&r, [false; 6]);
-        assert_eq!(v.slice, Some(SliceView { axis: Axis::Y, position: None }));
+        assert_eq!(v.slice, Some(SliceView::normal_to(Axis::Y, None)));
         assert!(v.surface && v.streamlines.is_some());
         assert_eq!(slice_position(&r, v.slice.as_ref().unwrap()), 2.0);
-        assert_eq!(slice_position(&r, &SliceView { axis: Axis::Z, position: Some(99.0) }), 4.0);
-        assert_eq!(slice_position(&r, &SliceView { axis: Axis::Z, position: Some(f64::NAN) }), 2.0);
+        assert_eq!(slice_position(&r, &SliceView::normal_to(Axis::Z, Some(99.0))), 4.0);
+        assert_eq!(slice_position(&r, &SliceView::normal_to(Axis::Z, Some(f64::NAN))), 2.0);
         // A flow along -y is sliced normal to x and seeded on the y_max face.
         let mut r = channel();
         for v in &mut r.frames[1].velocity {

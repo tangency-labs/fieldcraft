@@ -25,7 +25,7 @@
 
 use std::collections::BTreeMap;
 
-use fieldcraft_model::{ElementKind, Model};
+use fieldcraft_model::{Element, ElementKind, Model};
 
 use crate::{Rgb, Scene, SceneLine, SceneTri, Vec3};
 
@@ -201,8 +201,14 @@ fn sub_tets(kind: ElementKind) -> &'static [[usize; 4]] {
 /// The caps of the solid elements `plane` cuts: every element but the `hidden` ones, its nodes at
 /// `pos` (a deformed shape's, or `None` for a node not drawn). Elements come in label order.
 pub fn mesh_caps(model: &Model, pos: &impl Fn(u32) -> Option<Vec3>, hidden: &std::collections::BTreeSet<u32>, plane: &Plane) -> Vec<CapTri> {
+    element_caps(model.elements().iter().filter(|(l, _)| !hidden.contains(l)).map(|(&l, e)| (l, e)), pos, plane)
+}
+
+/// [`mesh_caps`] of the `elements` given with their labels, in their order. An element whose faces only touch
+/// the plane gives a cap when it lies on the side taken away.
+pub fn element_caps<'a>(elements: impl Iterator<Item = (u32, &'a Element)>, pos: &impl Fn(u32) -> Option<Vec3>, plane: &Plane) -> Vec<CapTri> {
     let mut out = Vec::new();
-    for (&label, e) in model.elements().iter().filter(|(l, _)| !hidden.contains(l)) {
+    for (label, e) in elements {
         let tets = sub_tets(e.kind);
         if tets.is_empty() {
             continue;

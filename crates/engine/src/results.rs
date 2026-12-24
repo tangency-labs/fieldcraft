@@ -1620,6 +1620,8 @@ impl Session {
                 if let Ok((_, frame)) = crate::fv::fields::pick_frame(f, v.pick()) {
                     out["time"] = json!(time(frame.time));
                 }
+                let slice = v.flow.as_ref().and_then(|flow| flow.slice.as_ref());
+                out["slice"] = slice.map_or(Value::Null, |s| s.report(&crate::fv::flow::bounds(&self.model, f), display));
             }
             Kind::Fluid(f) => {
                 out["frames"] = f.frames.iter().map(|f| time(f.time)).collect();
@@ -1795,6 +1797,9 @@ pub fn view_json(v: &ResultsView, r: Option<&StepResult>, display: &DisplaySyste
     }
     if let Some(position) = v.flow.as_ref().and_then(|f| f.slice.as_ref()).and_then(|s| s.position) {
         out["flow"]["slice"]["position"] = json!(shown(Quantity::Length, position, display));
+    }
+    if let Some(oblique) = v.flow.as_ref().and_then(|f| f.slice.as_ref()).and_then(|s| s.oblique) {
+        out["flow"]["slice"]["oblique"]["origin"] = json!(shown_all(Quantity::Length, oblique.origin, display));
     }
     if let Some(seeds) = v.flow.as_ref().and_then(|f| f.streamlines.as_ref()).and_then(|s| s.seeds.as_ref()) {
         out["flow"]["streamlines"]["seeds"] = json!(seeds.iter().map(|p| shown_all(Quantity::Length, *p, display)).collect::<Vec<_>>());

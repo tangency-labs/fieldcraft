@@ -223,6 +223,10 @@ fn displayed(command: &str, params: &Value, v: &Value, units: &DisplaySystem) ->
                 let field = v.pointer("/contour/label").and_then(Value::as_str).unwrap_or("The flow");
                 format!("{field} on a slice at {axis} = {}", crate::describe::quantity(at))
             }
+            _ if v["slice"]["normal"].is_array() => {
+                let field = v.pointer("/contour/label").and_then(Value::as_str).unwrap_or("The flow");
+                format!("{field} on a tilted slice")
+            }
             _ => format!("Slice off on {step}"),
         }),
         "results.surface" => Some(if v["surface"] == true { "Obstacles coloured by the flow" } else { "Obstacles in their own colours" }.to_string()),

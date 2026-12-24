@@ -115,6 +115,7 @@ stop reason. The record has a format version (`Live::from_wire`), so a host can 
 | Histories | `results.xy {"y": {"history": "c_d" \| "c_l" \| "force_x" …, "wall": …}}`, `{"y": {"probe": k, "field": …}}` | Against time |
 | Probe | `solve.probe {"step", "points" \| "nodes", "frame"}` | The cell nearest each point or node (a click probes the node) |
 | Streamlines | `results.streamlines {"seeds"?, "count"?}` | Traced through the cells of the frame shown, from the inflow by default; each line says why it stopped. A view setting: not saved in the file, drawn again from the result |
+| Slice | `results.slice {"axis", "position"}` or `{"normal", "origin"?}` | The cells cut on a plane, coloured by the contour's field averaged at the nodes; the faces of the cells are not drawn while it shows. First normal to the horizontal axis across the flow, through the middle. `results.export.vtu {"slice": true}` writes it as triangles with the fields as point data |
 | Export | `results.export.vtu`, `results.export.csv {"what": "forces" \| "probe"}` | Cells with velocity, pressure and vorticity per frame (ParaView); the histories as CSV |
 
 The Strouhal number is the frequency of the lift's strongest line, the sinusoid that fits the most of its
@@ -144,7 +145,6 @@ sample's lateral boundaries are 20 D away, past the 8 D beyond which they move S
 
 - Isothermal Newtonian fluid, laminar and wall-resolved: no heat, no turbulence model.
 - No slip (symmetry) wall yet (#1378); a far field is an inflow.
-- No slices through 3D results yet (#1379); a 2D case shows its fields on the mesh.
 - Meshing a 2D case needs the block partition and seeds; a one-command 2D flow mesh is #1377.
 - Receiver ports (the coupling with the lattice) are not on the GPU and not in the app.
 - The GPU backend is single precision; the CPU is the f64 reference, deterministic bit for bit.

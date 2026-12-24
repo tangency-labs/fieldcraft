@@ -41,6 +41,7 @@ streamlines traced through the velocity field.
 | | `axis` | `x`, `y`, `z`, `none` | as shown | The slice's normal; `none` hides the slice. |
 | | `position` | coordinate or `"auto"` | the symmetry plane, else the middle | Where along `axis`; `"auto"` is the symmetry plane along `axis` when the domain has one there, else the middle; must lie inside the domain. |
 | | `frame` | 0 … last | the one shown (at first the last) | The frame. |
+| | `normal`, `origin` | `[x, y, z]` | | Finite-volume steps only: a slice of any direction, in place of `axis` and `position` ([Finite-volume analysis](finite-volume-analysis.md)). |
 | `results.surface` | `show` | bool | | Colour the obstacles by the field (`false`: the part in its own colours). |
 | | `field` | `velocity`, `pressure`, `temperature`, `wall_heat_flux` | as shown | Read in the fluid cells beside each obstacle face; `wall_heat_flux` per face (below). |
 | | `frame` | 0 … last | as shown | |

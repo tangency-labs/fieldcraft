@@ -52,7 +52,7 @@ pub struct ResultsSetup {
     /// `results.contour`'s parameters (`field`, `bands`, `range`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contour: Option<Params>,
-    /// `results.slice`'s parameters (fluid steps: `field`, `axis`, `position`).
+    /// `results.slice`'s parameters (fluid steps: `field`, `axis`, `position`; a tilted slice: `origin`, `normal`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slice: Option<Params>,
     /// `results.surface`'s parameters (fluid steps: `show`, `field`).

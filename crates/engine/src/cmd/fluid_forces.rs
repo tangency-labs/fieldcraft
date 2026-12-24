@@ -295,29 +295,65 @@ pub(crate) fn cell_model(model: &Model, fv: &FvResult) -> Result<Model> {
     Ok(out)
 }
 
-/// Frame `frame` of a finite-volume result as VTU cell data (velocity, pressure, vorticity) in `display`, with its time, the
-/// VTU writer's field-data time and the units of the arrays.
-pub(crate) fn frame_fields(
+/// A frame as the VTU writer takes it: its time, the arrays, the field data and the units of the arrays.
+type FrameFields = (f64, Vec<Field>, Vec<(&'static str, f64)>, Vec<(String, String)>);
+
+/// Frame `frame` of a finite-volume result, or why there is none.
+fn frame_of(fv: &FvResult, frame: usize) -> Result<&fieldcraft_fv::result::FvFrame> {
+    fv.frames.get(frame).ok_or_else(|| EngineError::Params(format!("the result has no frame {frame}")))
+}
+
+/// Per cell of a frame: the velocity's components, the pressure and the vorticity, in SI.
+fn cell_rows(f: &fieldcraft_fv::result::FvFrame) -> impl Iterator<Item = [f64; 5]> + '_ {
+    f.velocity.iter().zip(&f.pressure).zip(&f.vorticity).map(|((v, p), w)| [v[0], v[1], v[2], *p, *w].map(f64::from))
+}
+
+/// Frame `frame` of a finite-volume result as VTU cell data (velocity, pressure, vorticity) in `display`.
+pub(crate) fn frame_fields(fv: &FvResult, frame: usize, display: &DisplaySystem) -> Result<FrameFields> {
+    let f = frame_of(fv, frame)?;
+    Ok(flow_fields(f.time, Location::Cell, cell_rows(f), display))
+}
+
+/// [`frame_fields`] on a slice, as point data at `points`: the cells' values averaged at the nodes, and linear along the
+/// edge between two nodes a point lies on, as the slice is drawn.
+pub(crate) fn slice_fields(
+    model: &Model,
     fv: &FvResult,
+    points: &[fieldcraft_render::section::CapPoint],
     frame: usize,
     display: &DisplaySystem,
-) -> Result<(f64, Vec<Field>, Vec<(&'static str, f64)>, Vec<(String, String)>)> {
-    let f = fv.frames.get(frame).ok_or_else(|| EngineError::Params(format!("the result has no frame {frame}")))?;
-    let velocity: Vec<f64> = f.velocity.iter().flatten().map(|v| shown(Q::Velocity, f64::from(*v), display)).collect();
-    let pressure: Vec<f64> = f.pressure.iter().map(|p| shown(Q::Pressure, f64::from(*p), display)).collect();
-    let vorticity: Vec<f64> = f.vorticity.iter().map(|w| shown(Q::StrainRate, f64::from(*w), display)).collect();
-    let time = shown(Q::Time, f.time, display);
+) -> Result<FrameFields> {
+    let f = frame_of(fv, frame)?;
+    let nodes = crate::fv::fields::average_at_nodes(model, &fv.cells, &fv.nodes, cell_rows(f));
+    let at = |label: u32| fv.nodes.binary_search(&label).ok().and_then(|i| nodes.get(i)).copied().unwrap_or([f64::NAN; 5]);
+    let rows = points.iter().map(|p| {
+        let (mut a, b) = (at(p.a), at(p.b));
+        a.iter_mut().zip(b).for_each(|(a, b)| *a += (b - *a) * p.t);
+        a
+    });
+    Ok(flow_fields(f.time, Location::Point, rows, display))
+}
+
+/// The arrays of `rows` ([`cell_rows`], in SI) at `location`, in `display`.
+fn flow_fields(time: f64, location: Location, rows: impl Iterator<Item = [f64; 5]>, display: &DisplaySystem) -> FrameFields {
+    let (mut velocity, mut pressure, mut vorticity) = (Vec::new(), Vec::new(), Vec::new());
+    for [x, y, z, p, w] in rows {
+        velocity.extend([x, y, z].map(|v| shown(Q::Velocity, v, display)));
+        pressure.push(shown(Q::Pressure, p, display));
+        vorticity.push(shown(Q::StrainRate, w, display));
+    }
+    let time = shown(Q::Time, time, display);
     let fields = vec![
-        Field { name: "velocity".into(), location: Location::Cell, components: 3, values: velocity, integer: false },
-        Field { name: "pressure".into(), location: Location::Cell, components: 1, values: pressure, integer: false },
-        Field { name: "vorticity".into(), location: Location::Cell, components: 1, values: vorticity, integer: false },
+        Field { name: "velocity".into(), location, components: 3, values: velocity, integer: false },
+        Field { name: "pressure".into(), location, components: 1, values: pressure, integer: false },
+        Field { name: "vorticity".into(), location, components: 1, values: vorticity, integer: false },
     ];
     let units = vec![
         ("velocity".to_string(), display.symbol(Q::Velocity).to_string()),
         ("pressure".to_string(), display.symbol(Q::Pressure).to_string()),
         ("vorticity".to_string(), display.symbol(Q::StrainRate).to_string()),
     ];
-    Ok((time, fields, vec![("time", time)], units))
+    (time, fields, vec![("time", time)], units)
 }
 
 #[cfg(test)]
@@ -456,5 +492,174 @@ mod tests {
         assert!(xml.contains(&format!("NumberOfPoints=\"{}\" NumberOfCells=\"{}\"", nodes.len(), fv.cells.len())), "{xml}");
         assert!(xml.contains("Name=\"velocity\" NumberOfComponents=\"3\""));
         assert!(xml.contains("Name=\"pressure\"") && xml.contains("Name=\"vorticity\""));
+    }
+
+    /// The 4 x 2 x 0.1 m channel two cells deep, its last frame a uniform stream.
+    fn uniform() -> Session {
+        let mut s = crate::fv::case::tests::channel([8, 4, 2]);
+        s.execute("solve.fluid", &json!({})).unwrap();
+        let StepResult::FluidFv(mut r) = s.latest_result("Flow").unwrap().0.as_ref().clone() else { panic!("a finite-volume result") };
+        let f = r.frames.last_mut().unwrap();
+        f.velocity.fill([2.0, 0.0, 0.0]);
+        f.pressure.fill(5.0);
+        s.store_result(StepResult::FluidFv(r));
+        s
+    }
+
+    /// The area of the triangles drawn, all of them on the plane through `origin` normal to `normal`.
+    fn cut_area(s: &Session, origin: [f64; 3], normal: [f64; 3]) -> f64 {
+        let (scene, _, shown) = crate::view::scene(s, &crate::view::Palette::LIGHT);
+        assert!(shown.contour.is_some());
+        let plane = fieldcraft_render::section::Plane::new(origin.into(), normal.into()).unwrap();
+        assert!(scene.tris.iter().flat_map(|t| t.p).all(|p| plane.distance(p).abs() < 1e-12));
+        scene.tris.iter().map(|t| (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).len() / 2.0).sum()
+    }
+
+    /// A slice of a finite-volume step covers the channel's cross-section exactly, inside, on a mesh plane and on both
+    /// ends, normal to an axis or tilted, and the headless picture draws it in place of the cells' faces.
+    #[test]
+    fn a_finite_volume_slice_covers_the_cross_section() {
+        let mut s = uniform();
+        let (journal, revision) = (s.journal.len(), s.revision());
+        // Across the flow (+x) and through the middle at first.
+        let r = s.execute("results.slice", &json!({"field": "velocity"})).unwrap();
+        assert_eq!(r["slice"], json!({"axis": "y", "position": 1.0}), "{r}");
+        assert!((cut_area(&s, [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]) - 0.4).abs() < 1e-12);
+        for x in [0.0, 1.3, 1.5, 4.0] {
+            let r = s.execute("results.slice", &json!({"axis": "x", "position": x})).unwrap();
+            assert_eq!(r["slice"], json!({"axis": "x", "position": x}), "{r}");
+            let area = cut_area(&s, [x, 0.0, 0.0], [1.0, 0.0, 0.0]);
+            assert!((area - 0.2).abs() < 1e-12, "x = {x}: {area}");
+        }
+        // Tilted at 45 degrees through the middle: 2 sqrt(2) long, 0.1 deep.
+        let r = s.execute("results.slice", &json!({"normal": [3, 3, 0]})).unwrap();
+        assert!(r["slice"]["axis"].is_null() && r["slice"]["origin"][0] == 2.0, "{r}");
+        let area = cut_area(&s, [2.0, 1.0, 0.05], [1.0, 1.0, 0.0]);
+        assert!((area - 0.2 * 2.0f64.sqrt()).abs() < 1e-12, "{area}");
+        // Moved, it keeps its normal; another field keeps the slice.
+        let r = s.execute("results.slice", &json!({"origin": [1, 1, 0]})).unwrap();
+        assert_eq!(r["slice"]["origin"], json!([1.0, 1.0, 0.0]), "{r}");
+        let r = s.execute("results.slice", &json!({"field": "pressure"})).unwrap();
+        assert_eq!((r["slice"]["origin"][0].as_f64(), r["contour"]["field"].as_str()), (Some(1.0), Some("pressure")), "{r}");
+        assert!(s.execute("results.slice", &json!({"axis": "none"})).unwrap()["slice"].is_null());
+        assert_eq!((s.journal.len(), s.revision()), (journal, revision), "display commands are not edits");
+    }
+
+    /// The slice leaves out the cells the view hides.
+    #[test]
+    fn a_finite_volume_slice_leaves_out_hidden_cells() {
+        let s = uniform();
+        let StepResult::FluidFv(r) = s.latest_result("Flow").unwrap().0.as_ref().clone() else { panic!("a finite-volume result") };
+        let plane = fieldcraft_render::section::Plane::new([1.3, 0.0, 0.0].into(), [1.0, 0.0, 0.0].into()).unwrap();
+        let cut = |hidden: &[u32]| crate::fv::flow::cut(&s.model, &r, plane, &hidden.iter().copied().collect()).caps;
+        let whole = cut(&[]);
+        let one = whole[0].element;
+        let rest = cut(&[one]);
+        assert!(!rest.is_empty() && rest.len() < whole.len() && rest.iter().all(|t| t.element != one));
+        assert!(cut(&r.cells).is_empty());
+        // On a mesh plane each face shows once, from the cell in front or, where that one is hidden, the one behind.
+        let plane = fieldcraft_render::section::Plane::new([1.5, 0.0, 0.0].into(), [1.0, 0.0, 0.0].into()).unwrap();
+        let cut = |hidden: &[u32]| crate::fv::flow::cut(&s.model, &r, plane, &hidden.iter().copied().collect()).caps;
+        let area = |caps: &[fieldcraft_render::section::CapTri]| -> f64 {
+            let one = |t: &fieldcraft_render::section::CapTri| {
+                let [a, b, c] = t.positions();
+                (b - a).cross(c - a).len() / 2.0
+            };
+            caps.iter().map(one).sum()
+        };
+        let whole = cut(&[]);
+        assert!((area(&whole) - 0.2).abs() < 1e-12, "{}", area(&whole));
+        let front = whole[0].element;
+        let stepped = cut(&[front]);
+        assert!((area(&stepped) - 0.2).abs() < 1e-12, "{}", area(&stepped));
+        assert!(stepped.iter().any(|t| whole.iter().all(|w| w.element != t.element)));
+    }
+
+    #[test]
+    fn finite_volume_slices_refuse_what_they_cannot_place() {
+        let mut s = uniform();
+        s.execute("results.slice", &json!({"axis": "x"})).unwrap();
+        let before = s.results_view.clone();
+        for p in [
+            json!({"position": 4.1}),
+            json!({"axis": "z", "position": -1}),
+            json!({"axis": "w"}),
+            json!({"origin": [1, 1, 0]}),
+            json!({"normal": [0, 0, 0]}),
+            json!({"normal": [1, 0]}),
+            json!({"normal": [1, "x", 0]}),
+            json!({"normal": [1, 0, 0], "axis": "x"}),
+            json!({"normal": [1, 0, 0], "origin": [9, 0, 0]}),
+            json!({"normal": [1, 0, 0], "origin": [1e300, 0, 0]}),
+            json!({"field": "temperature"}),
+            json!({"frame": 1_000_000}),
+        ] {
+            assert!(s.execute("results.slice", &p).is_err(), "{p}");
+            assert_eq!(s.results_view, before, "{p}");
+        }
+        // Inside the box of the cells but through none of them: here the box is the channel, the cells its first one.
+        let StepResult::FluidFv(mut r) = s.latest_result("Flow").unwrap().0.as_ref().clone() else { panic!("a finite-volume result") };
+        r.cells.truncate(1);
+        s.store_result(StepResult::FluidFv(r));
+        s.results_view = before.clone();
+        for p in [json!({"axis": "x", "position": 3}), json!({"normal": [1, 1, 0], "origin": [3, 1, 0]})] {
+            let e = s.execute("results.slice", &p).unwrap_err().to_string();
+            assert!(e.contains("cuts none"), "{p}: {e}");
+            assert_eq!(s.results_view, before, "{p}");
+        }
+    }
+
+    /// The slice exports as triangles with the fields as point data; without a slice shown there is nothing to write.
+    #[test]
+    fn a_finite_volume_slice_exports_as_vtu() {
+        let mut s = uniform();
+        let StepResult::FluidFv(mut r) = s.latest_result("Flow").unwrap().0.as_ref().clone() else { panic!("a finite-volume result") };
+        let middle = |label: &u32| {
+            let nodes = &s.model.element(*label).unwrap().nodes;
+            (nodes.iter().map(|n| s.model.node(*n).unwrap().xyz[0]).sum::<f64>() / nodes.len() as f64) as f32
+        };
+        let x: Vec<f32> = r.cells.iter().map(middle).collect();
+        let f = r.frames.last_mut().unwrap();
+        f.velocity = x.iter().map(|x| [*x, 0.0, 0.0]).collect();
+        f.pressure = x.iter().map(|x| 10.0 * x).collect();
+        f.vorticity = x.iter().map(|x| 100.0 * x).collect();
+        s.store_result(StepResult::FluidFv(r));
+        let dir = scratch("vtu_slice");
+        let path = dir.join("slice.vtu").to_string_lossy().into_owned();
+        let export = json!({"step": "Flow", "path": path, "slice": true});
+        s.execute("results.contour", &json!({"field": "velocity"})).unwrap();
+        let e = s.execute("results.export.vtu", &export).unwrap_err().to_string();
+        assert!(e.contains("results.slice"), "{e}");
+        s.execute("results.slice", &json!({"axis": "x", "position": 1.3})).unwrap();
+        let reply = s.execute("results.export.vtu", &export).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let points = reply["points"].as_u64().unwrap();
+        assert!(points > 0 && reply["cells"].as_u64().unwrap() > 0, "{reply}");
+        // Fields linear in x are the plane's own at every point: each array has its values, and in its units.
+        for (name, expected) in [("velocity", vec![1.3, 0.0, 0.0]), ("pressure", vec![13.0]), ("vorticity", vec![130.0])] {
+            let from = text.find(&format!("Name=\"{name}\"")).unwrap();
+            let body = text[from..].split_once('>').unwrap().1.split_once('<').unwrap().0;
+            let values: Vec<f64> = body.split_whitespace().map(|v| v.parse().unwrap()).collect();
+            assert_eq!(values.len() as u64, points * expected.len() as u64, "{name}");
+            assert!(
+                values.chunks(expected.len()).flat_map(|v| v.iter().zip(&expected)).all(|(v, e)| (v - e).abs() < 1e-4 * (1.0 + e)),
+                "{name}: {values:?}"
+            );
+        }
+        assert!(text.contains(&format!("NumberOfPoints=\"{points}\"")), "{}", text.get(..400).unwrap_or(&text));
+        let data = text.split("<PointData").nth(1).and_then(|t| t.split("</PointData>").next()).unwrap();
+        for name in ["velocity", "pressure", "vorticity"] {
+            assert!(data.contains(&format!("Name=\"{name}\"")), "{name} is point data");
+        }
+        // With contours off no slice is shown, and a saved view of that comes back with them off.
+        s.execute("results.contour", &json!({"field": "none"})).unwrap();
+        let shown = s.results_view.clone();
+        assert!(shown.as_ref().is_some_and(|v| v.contour.is_none() && v.flow.as_ref().is_some_and(|f| f.slice.is_some())));
+        assert!(s.execute("results.export.vtu", &export).unwrap_err().to_string().contains("results.slice"));
+        s.execute("view.save", &json!({"name": "Plain"})).unwrap();
+        s.execute("results.contour", &json!({"field": "pressure"})).unwrap();
+        s.execute("view.restore", &json!({"name": "Plain"})).unwrap();
+        assert_eq!(s.results_view, shown);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
