@@ -73,6 +73,7 @@ mod spacemouse;
 pub mod spacemouse_driver;
 mod static_grid;
 pub(crate) mod stitch;
+mod submodel;
 mod supports;
 mod symmetry;
 mod tags;
@@ -260,6 +261,7 @@ pub static ALL: &[CommandSpec] = &[
     define::BOUNDARY_CONDITION_DELETE,
     symmetry::SYMMETRY,
     supports::REMOTE,
+    submodel::SUBMODEL,
     cyclic::CYCLIC_SYMMETRY_CREATE,
     cyclic::CYCLIC_SYMMETRY_DELETE,
     define::LOAD_CREATE,
