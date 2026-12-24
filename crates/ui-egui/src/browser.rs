@@ -696,6 +696,21 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
         if let Some(a) = amplitude {
             o.insert("amplitude".into(), json!(a));
         }
+        // The side a load's own region loads is kept on the region; its edit form shows it, so an
+        // edit keeps it (#1357). Only pressures and tractions take one: a load edited into another
+        // kind keeps it on its region, unshown.
+        if kind == Def::Load
+            && let Some(side) = m
+                .load(name)
+                .filter(|l| matches!(l, fieldcraft_model::Load::Pressure { .. } | fieldcraft_model::Load::Traction { .. }))
+                .and_then(|l| l.set())
+                .and_then(|set| m.set(set))
+                .filter(|set| set.owner == Some(fieldcraft_model::Owner::Load(name.to_string())))
+                .and_then(|set| set.side)
+            && let Ok(side) = serde_json::to_value(side)
+        {
+            o.insert("side".into(), side);
+        }
     }
     Some(v)
 }
