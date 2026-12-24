@@ -23,7 +23,7 @@ const MIN_GRAPH_RELATIVE_RANGE: f64 = 1e-3; // unit-factors: a minimum plotted r
 pub struct Editor {
     pub step: String,
     pub field: Field,
-    /// The build direction typed for a stress across layers; `None` uses the field's.
+    /// The build direction typed for a stress across layers; `None` uses the one shown.
     pub direction: Option<[f64; 3]>,
     pub points: Vec<[f64; 3]>,
     pub samples: usize,
@@ -88,8 +88,9 @@ impl Editor {
             })
             .collect::<Result<Vec<_>, String>>()?;
         let mut params = json!({"step":self.step,"field":self.field.id(),"points":points,"samples":self.samples,"frame":self.frame,"mode":self.mode});
-        if let Some(n) = self.field.build_direction() {
-            params["direction"] = json!(self.direction.unwrap_or(n.vector()));
+        // Left out, it is the one shown, which may have followed the design since the draft was opened.
+        if let (Some(_), Some(typed)) = (self.field.build_direction(), self.direction) {
+            params["direction"] = json!(typed);
         }
         // File pickers/jobs may outlive the display setting under which numbers were typed.
         Ok(session.params_with_units("results.path", &params))
@@ -130,7 +131,8 @@ impl ModelApp {
         if let Some(plot) = stored {
             editor.step = plot.step.clone();
             editor.field = plot.field;
-            editor.direction = None;
+            // A typed direction stays typed, also one equal to the design's own.
+            editor.direction = plot.field.build_direction().filter(|_| plot.direction_given).map(|n| n.vector());
             editor.points = plot.points.clone();
             editor.samples = plot.xyz.len();
             editor.frame = plot.pick.frame;
@@ -252,12 +254,17 @@ pub fn controls(app: &mut ModelApp, view: &crate::results::Plot, ui: &mut egui::
             editor.direction = None;
             editor.field = if f.build_direction().is_some() { Field::AcrossLayers(app.session.build_direction(&editor.step)) } else { *f };
         }
-        if let Some(n) = editor.field.build_direction() {
+        if editor.field.build_direction().is_some() {
             // As typed: made a unit vector only when the path is sampled, so that typing one component leaves the others.
-            let mut v = editor.direction.unwrap_or(n.vector());
+            // Bodies printed in different directions have none to show: the command asks for one, and so does the row.
+            let own = app.session.given_build_direction(&editor.step);
+            let mut v = editor.direction.unwrap_or_else(|| own.as_ref().map_or([0.0; 3], |n| n.vector()));
             let changed = kit::row(ui, "Build direction", |ui| kit::number_fields(ui, &mut v, f64::MIN..=f64::MAX, 0.1, ""));
             if changed.iter().any(egui::Response::changed) {
                 editor.direction = Some(v);
+            }
+            if let (None, Err(e)) = (editor.direction, &own) {
+                kit::status_line(ui, &e.to_string(), kit::StatusTone::Warning);
             }
         }
         let length = app.session.units().symbol(Quantity::Length).to_string();
@@ -611,11 +618,20 @@ mod tests {
         app.open_path_plot();
         let editor = app.path_editor.as_mut().unwrap();
         assert_eq!(editor.field.build_direction().map(|n| n.vector()), Some([1.0, 0.0, 0.0]));
-        assert_eq!(editor.params(&app.session).unwrap()["direction"], json!([1.0, 0.0, 0.0]));
+        // Not typed, it is left to the command: the one shown when the path is sampled.
+        assert!(editor.params(&app.session).unwrap().get("direction").is_none());
         editor.direction = Some([0.0, 2.0, 0.0]);
         assert_eq!(editor.params(&app.session).unwrap()["direction"], json!([0.0, 2.0, 0.0]));
         draw(&mut app, &egui::Context::default());
         assert_eq!(app.path_editor.as_ref().unwrap().direction, Some([0.0, 2.0, 0.0]));
+        // Sampled and opened again: typed, it stays typed though it is the one shown; left out, it still follows.
+        for typed in [Some([1.0, 0.0, 0.0]), None] {
+            let p = json!({"step": app.session.results_view.as_ref().unwrap().step, "field": "stress_across_layers", "direction": typed, "points": [[20, 5, 20], [80, 5, 20]]});
+            app.run("results.path", p).unwrap();
+            app.path_editor = None;
+            app.open_path_plot();
+            assert_eq!(app.path_editor.as_ref().unwrap().direction, typed);
+        }
     }
 
     #[test]

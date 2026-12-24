@@ -106,11 +106,77 @@ fn model_axis(model: &Model) -> Option<(BuildDirection, &'static str)> {
 }
 
 impl Session {
-    /// The build direction step `step` is shown with, else the first one: global Z, or the axis of an axisymmetric model or a
-    /// cyclic sector.
+    /// The build direction given for step `step`'s contour, else the model's own ([`Session::own_build_direction`]), else global Z.
     pub fn build_direction(&self, step: &str) -> BuildDirection {
-        let shown = self.results_view.as_ref().filter(|v| v.step == step).and_then(|v| v.contour).and_then(super::Field::build_direction);
-        shown.unwrap_or(model_axis(&self.model).map_or(BuildDirection::UP, |(axis, _)| axis))
+        self.given_build_direction(step).unwrap_or(BuildDirection::UP)
+    }
+
+    /// [`Session::build_direction`], refusing to choose between bodies printed in different directions.
+    pub fn given_build_direction(&self, step: &str) -> Result<BuildDirection> {
+        // One nobody gave is found again: bodies meshed since it was shown may be printed in another direction.
+        let shown = self.results_view.as_ref().filter(|v| self.direction_given && v.step == step);
+        let shown = shown.and_then(|v| v.contour).and_then(super::Field::build_direction);
+        shown.map_or_else(|| self.own_build_direction(step), Ok)
+    }
+
+    /// The build direction the model has of itself: the axis of an axisymmetric model or a cyclic sector, that of the print face the design's
+    /// bodies of step `step`'s result have (those a grid solve was given, else the meshed ones), or global Z. Which way up it is does not change the stress, so opposite ones agree.
+    pub(crate) fn own_build_direction(&self, step: &str) -> Result<BuildDirection> {
+        if let Some((axis, _)) = model_axis(&self.model) {
+            return Ok(axis);
+        }
+        match self.latest_result(step).and_then(|(r, _)| r.grid()) {
+            Some(grid) => self.printed_direction(|body| grid.bodies.iter().any(|b| b == body)),
+            None => self.printed_direction(|body| !self.model.body_elements(body).is_empty()),
+        }
+    }
+
+    /// The build direction the print faces of the design's bodies that are `solved` agree on, global Z without one.
+    fn printed_direction(&self, solved: impl Fn(&str) -> bool) -> Result<BuildDirection> {
+        let mut found: Option<(&str, BuildDirection)> = None;
+        for body in self.design.iter().flat_map(|d| &d.bodies) {
+            let Some(own) = self.design.as_ref().and_then(|d| d.build_direction(&body.name)) else { continue };
+            if !solved(&body.name) {
+                continue;
+            }
+            let n =
+                own.map_err(|e| EngineError::invalid("direction", format!("is needed: the print face of body `{}` cannot be used: {e}", body.name)))?;
+            let n = BuildDirection::new(n)?;
+            match found {
+                None => found = Some((&body.name, n)),
+                // Print faces meant to be parallel differ by rounding alone ([`PARALLEL`]).
+                Some((first, m)) if !m.along(n) => {
+                    return Err(EngineError::invalid(
+                        "direction",
+                        format!("is needed: bodies `{first}` and `{}` are printed in different directions, and the field has one", body.name),
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(found.map_or(BuildDirection::UP, |(_, n)| n))
+    }
+
+    /// Put the design just opened, the build direction shown following its print face.
+    pub(crate) fn replace_design(&mut self, design: fieldcraft_geometry::Design) {
+        self.design = Some(std::sync::Arc::new(design));
+        self.follow_print_face();
+    }
+
+    /// The design changed (opened, undone or redone), or a step was solved with what is meshed by now: a build direction shown that nobody gave becomes the new design's
+    /// own. When it has none to choose, the contour goes, so that the next request asks for a direction.
+    pub(crate) fn follow_print_face(&mut self) {
+        if self.direction_given || self.results_view.as_ref().and_then(|v| v.contour).and_then(super::Field::build_direction).is_none() {
+            return;
+        }
+        let Some(step) = self.results_view.as_ref().map(|v| v.step.clone()) else { return };
+        let own = self.own_build_direction(&step).ok().map(super::Field::AcrossLayers);
+        if let Some(view) = &mut self.results_view {
+            view.contour = own;
+            if own.is_none() {
+                (view.range_min, view.range_max) = (None, None);
+            }
+        }
     }
 }
 
@@ -127,6 +193,99 @@ mod tests {
         for bad in [[0.0; 3], [f64::NAN, 0.0, 1.0], [f64::INFINITY, 0.0, 0.0]] {
             assert!(BuildDirection::new(bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// Shows the stress across the layers along `n`.
+    fn show(s: &mut Session, n: BuildDirection) {
+        s.results_view = Some(crate::results::ResultsView {
+            step: "Load".into(),
+            deformed: false,
+            scale: None,
+            contour: Some(crate::results::Field::AcrossLayers(n)),
+            bands: crate::results::DEFAULT_BANDS,
+            range_min: None,
+            range_max: None,
+            mode: 1,
+            frame: None,
+            animate: false,
+            flow: None,
+        });
+    }
+
+    /// Editing the step that meshed the part replays from before there was a mesh, when the direction is global Z: the
+    /// one shown comes back with the mesh.
+    #[test]
+    fn an_edited_mesh_step_keeps_the_print_face_direction() {
+        use fieldcraft_geometry::sample::{Plate, plate_design, with_print_face};
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("fieldcraft-print-face-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plate.solidcraft");
+        std::fs::write(&path, with_print_face(&plate_design(&Plate::default()).unwrap(), [1.0, 0.0, 0.0]).unwrap()).unwrap();
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path.to_str().unwrap()})).unwrap();
+        let body = s.design.as_ref().unwrap().bodies[0].name.clone();
+        s.execute("mesh.tet.generate", &json!({"body": body, "size": 10})).unwrap();
+        let own = s.own_build_direction("Load").unwrap();
+        assert_ne!(own, BuildDirection::UP);
+        show(&mut s, own);
+        let mesh = s.journal.len() - 1;
+        s.execute("edit.journal.step", &json!({"index": mesh, "params": {"body": body, "size": 12}})).unwrap();
+        assert_eq!(s.build_direction("Load"), own);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #802: the field takes the print face of the opened design, and follows it when the design is printed on another.
+    #[test]
+    fn the_print_face_is_the_default_direction() {
+        use fieldcraft_geometry::sample::{Plate, plate_design, with_lost_print_face, with_print_face};
+        use serde_json::json;
+        let plate = plate_design(&Plate::default()).unwrap();
+        let opened = |normal| fieldcraft_geometry::open_design(&with_print_face(&plate, normal).unwrap()).unwrap();
+        let mut s = Session::default();
+        s.replace_design(opened([1.0, 0.0, 0.0]));
+        // Nothing of the body is meshed yet.
+        assert_eq!(s.own_build_direction("Load").unwrap(), BuildDirection::UP);
+        let body = s.design.as_ref().unwrap().bodies[0].name.clone();
+        // A grid solve needs no mesh: its result names its bodies.
+        assert!((s.printed_direction(|b| b == body).unwrap().vector()[0] + 1.0).abs() < 1e-12);
+        s.execute("mesh.tet.generate", &json!({"body": body, "size": 10})).unwrap();
+        let near = |s: &Session, v: [f64; 3]| {
+            let n = s.build_direction("Load").vector();
+            assert!(n.iter().zip(v).all(|(a, b)| (a - b).abs() < 1e-12), "{n:?}");
+        };
+        near(&s, [-1.0, 0.0, 0.0]);
+        // One shown that nobody gave is not held on to.
+        show(&mut s, BuildDirection::AXIS);
+        near(&s, [-1.0, 0.0, 0.0]);
+        let own = s.own_build_direction("Load").unwrap();
+        show(&mut s, own);
+        let before = s.snapshot();
+        s.replace_design(opened([0.0, 0.0, -1.0]));
+        near(&s, [0.0, 0.0, 1.0]);
+        // Undo and redo bring back each design's own.
+        let after = s.restore(before);
+        near(&s, [-1.0, 0.0, 0.0]);
+        s.restore(after);
+        near(&s, [0.0, 0.0, 1.0]);
+        // One given by hand stays, the design's own direction too.
+        for given in [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+            show(&mut s, BuildDirection::new(given).unwrap());
+            s.direction_given = true;
+            s.replace_design(opened([1.0, 0.0, 0.0]));
+            near(&s, given);
+            s.replace_design(opened([0.0, 0.0, -1.0]));
+        }
+        // A print face that cannot be used leaves nothing to show the field along.
+        s.direction_given = false;
+        let lost = with_lost_print_face(&plate, [0.0, 0.0, -1.0]).unwrap();
+        s.replace_design(fieldcraft_geometry::open_design(&lost).unwrap());
+        assert_eq!(s.results_view.as_ref().unwrap().contour, None);
+        let e = s.given_build_direction("Load").unwrap_err().to_string();
+        assert!(e.contains("print face") && e.contains(&body), "{e}");
+        s.replace_design(opened([1.0, 0.0, 0.0]));
+        let bodies = s.execute("geometry.bodies", &json!({})).unwrap();
+        assert!((bodies[0]["build_direction"][0].as_f64().unwrap() + 1.0).abs() < 1e-12, "{bodies}");
     }
 
     #[test]

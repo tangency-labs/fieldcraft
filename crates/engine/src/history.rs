@@ -389,14 +389,19 @@ impl Session {
 
     /// Make `state` current; returns the state it replaces.
     pub(crate) fn restore(&mut self, state: State) -> State {
-        State {
+        let design = self.design.as_ref().map(Arc::as_ptr);
+        let replaced = State {
             model: std::mem::replace(&mut self.model, state.model),
             design: std::mem::replace(&mut self.design, state.design),
             surfaces: std::mem::replace(&mut self.surfaces, state.surfaces),
             sources: std::mem::replace(&mut self.sources, state.sources),
             revision: std::mem::replace(&mut self.revision, state.revision),
             document: state.document.map(|d| self.set_document(d)),
+        };
+        if design != self.design.as_ref().map(Arc::as_ptr) {
+            self.follow_print_face();
         }
+        replaced
     }
 
     /// Whether the session's state differs from `state`.

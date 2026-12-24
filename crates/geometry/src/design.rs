@@ -33,6 +33,9 @@ pub struct Design {
     pub instances: Vec<crate::PartInstance>,
     /// Occurrences left out of [`Design::instances`] (a non-rigid placement), one message each.
     pub instance_warnings: Vec<String>,
+    /// The direction the layers of each printed body stack in, by the body's name in [`Design::source`]: a unit vector
+    /// away from the bed its print face lies on, or why the marked face can't be used. Bodies without one are absent.
+    pub(crate) print_directions: std::collections::BTreeMap<String, std::result::Result<[f64; 3], String>>,
     /// The instances as opened, before any partition: what [`Design::partitioned`] remaps from.
     pub(crate) source_instances: std::sync::Arc<Vec<crate::PartInstance>>,
     /// The bodies as opened, before any partition: what [`Design::partitioned`] starts from.
@@ -115,6 +118,20 @@ impl Design {
             .max_by_key(|s| s.len())
     }
 
+    /// The direction the layers of body `name` stack in, from the print face marked on it in SolidCraft (the flat face
+    /// that lies on the printer's bed): a unit vector out of the bed. `None` when it has none; an error says why the
+    /// marked face can't be used. A piece a partition cut, and a midsurface, have their source body's.
+    pub fn build_direction(&self, name: &str) -> Option<std::result::Result<[f64; 3], &str>> {
+        self.print_directions.get(self.source_of(name)?).map(|d| d.as_ref().copied().map_err(String::as_str))
+    }
+
+    /// The bodies whose marked print face can't be used, one message each.
+    fn print_face_warnings(&self) -> impl Iterator<Item = String> + '_ {
+        self.print_directions.iter().filter_map(|(body, d)| {
+            d.as_ref().err().map(|e| format!("the print face of body `{body}` can't be used, so it has no build direction: {e}"))
+        })
+    }
+
     /// The body of the design as opened that `name` is, or that partitions cut it from; `None`
     /// for a surface body a midsurface made (which [`Design::source_of`] tells the solid of) and
     /// for a body the design does not have.
@@ -149,7 +166,7 @@ pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, ImportNotes)> 
     }
     if !is_exchange_file(path) {
         return open_design(bytes).map(|d| {
-            let warnings = d.instance_warnings.clone();
+            let warnings = d.instance_warnings.iter().cloned().chain(d.print_face_warnings()).collect();
             (d, ImportNotes { warnings, ..ImportNotes::default() })
         });
     }
@@ -274,7 +291,15 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         renamed: Vec::new(),
     };
     let mut bodies = Vec::with_capacity(state.bodies.len());
+    let mut printed = Vec::new();
     for b in &state.bodies {
+        // Found on the placed body, so an occurrence that is turned has its own direction. The face's normal points out
+        // of the body, into the bed; the layers stack the other way.
+        if let Some(direction) = guard("find the print face", || Ok(doc.print_face(&state, b).map(|f| f.map_err(|e| e.to_string()))))
+            .unwrap_or_else(|e| Some(Err(e.to_string())))
+        {
+            printed.push((b.name.clone(), direction.map(|f| [f.normal.x, f.normal.y, f.normal.z].map(|c| 0.0 - c))));
+        }
         let faces = guard("name faces", || {
             let names = naming::face_names(b);
             Ok(names
@@ -316,6 +341,8 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
             e
         })
         .collect();
+    let print_directions =
+        printed.into_iter().map(|(name, d)| (renamed.iter().find(|(old, _)| *old == name).map_or(name, |(_, new)| new.clone()), d)).collect();
     history.renamed.clone_from(&renamed);
     let extracted = match naming {
         BodyNames::Design => crate::instances::from_solidcraft(doc, &model.state(), &renamed)?,
@@ -328,6 +355,7 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         bodies,
         errors,
         cuts: Vec::new(),
+        print_directions,
         source_instances: std::sync::Arc::new(extracted.instances.clone()),
         instances: extracted.instances,
         instance_warnings: extracted.warnings,
@@ -422,6 +450,30 @@ mod tests {
         }
         centres.sort_by(f64::total_cmp);
         assert!((centres[0] - 1.0).abs() < 1e-8 && (centres[1] - 11.0).abs() < 1e-8, "{centres:?}");
+    }
+
+    /// #802: the print face SolidCraft saves gives the body's build direction, away from the bed, also after a
+    /// partition; a face that is gone gives a warning, not a direction.
+    #[test]
+    fn the_print_face_gives_the_build_direction() {
+        let bytes = crate::sample::plate_design(&crate::sample::Plate::default()).unwrap();
+        let plain = open_design(&bytes).unwrap();
+        let name = plain.bodies[0].name.clone();
+        assert!(plain.build_direction(&name).is_none());
+
+        for (printed, up) in [([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]), ([0.0, 0.0, -1.0], [0.0, 0.0, 1.0])] {
+            let marked = crate::sample::with_print_face(&bytes, printed).unwrap();
+            let (design, warnings) = open_geometry("plate.solidcraft", &marked).unwrap();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            let found = design.build_direction(&name).unwrap().unwrap();
+            assert!(found.iter().zip(up).all(|(a, b)| (a - b).abs() < 1e-12), "{found:?}");
+            assert_eq!(design.build_direction(&format!("{name}/a")), Some(Ok(found)));
+            assert!(design.build_direction("Other").is_none());
+        }
+
+        let design = open_design(&crate::sample::with_lost_print_face(&bytes, [1.0, 0.0, 0.0]).unwrap()).unwrap();
+        assert!(design.build_direction(&name).unwrap().is_err());
+        assert!(design.print_face_warnings().next().unwrap().contains(&name));
     }
 
     #[test]

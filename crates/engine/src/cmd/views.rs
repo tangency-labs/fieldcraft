@@ -123,7 +123,8 @@ fn capture_results(s: &Session, v: &ResultsView) -> Option<ResultsSetup> {
         let end = |x: Option<f64>| x.map_or(json!("auto"), |x| json!(f.shown(r, x, display)));
         contour["range"] = json!({"min": end(v.range_min), "max": end(v.range_max)});
     }
-    if let Some(n) = v.contour.and_then(Field::build_direction) {
+    // The design's own is left out: the view follows the design it is shown with.
+    if let Some(n) = v.contour.and_then(Field::build_direction).filter(|_| s.direction_given) {
         contour["direction"] = json!(n.vector());
     }
     out.contour = object(contour);
@@ -241,6 +242,8 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     let mut pending = false;
     if let Some(r) = &view.results {
         if s.latest_result(&r.step).is_some() {
+            // A direction given for what is on show is not the view's.
+            s.direction_given = false;
             for (id, params) in setup_commands(r) {
                 if let Err(e) = run_in(s, id, &params, &view.units) {
                     warnings.push(format!("view `{name}`: {id}: {e}"));

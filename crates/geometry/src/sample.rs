@@ -144,6 +144,39 @@ pub fn plate_design(p: &Plate) -> Result<Vec<u8>> {
     solidcraft_io::write_design_container(&doc).map_err(failed)
 }
 
+/// [`with_print_face`], the face then lost: its mark names a body the design does not have.
+pub fn with_lost_print_face(bytes: &[u8], normal: [f64; 3]) -> Result<Vec<u8>> {
+    let mut doc = solidcraft_io::read_design(&with_print_face(bytes, normal)?).map_err(failed)?;
+    for target in doc.print_faces.values_mut() {
+        target.body = "Gone".into();
+        target.name = "Gone".into();
+        target.certificate = None;
+    }
+    solidcraft_io::write_design_container(&doc).map_err(failed)
+}
+
+/// The design `bytes` with a print face marked on its first body, as SolidCraft's Print Face does: the flat face whose
+/// outward normal is `normal`, a unit vector.
+pub fn with_print_face(bytes: &[u8], normal: [f64; 3]) -> Result<Vec<u8>> {
+    let mut doc = solidcraft_io::read_design(bytes).map_err(failed)?;
+    let mut model = solidcraft_doc::Model::new();
+    model.evaluate(&doc);
+    let state = model.state();
+    let body = state.bodies.first().ok_or_else(|| Error::Invalid("the design has no body".into()))?;
+    let faces = solidcraft_doc::naming::face_names(body).len();
+    for index in 0..faces {
+        // A face that is not flat has no target.
+        let Ok(target) = doc.print_face_target(body, index) else { continue };
+        doc.print_faces.insert(body.name.clone(), target);
+        let Some(Ok(face)) = doc.print_face(&state, body) else { continue };
+        let along = face.normal.x * normal[0] + face.normal.y * normal[1] + face.normal.z * normal[2];
+        if along > 1.0 - crate::design::GRID {
+            return solidcraft_io::write_design_container(&doc).map_err(failed);
+        }
+    }
+    Err(Error::Invalid(format!("no flat face points along {normal:?}")))
+}
+
 /// A 2 × 3 × 4 mm IGES solid named Pad.
 pub fn iges_block() -> Result<Vec<u8>> {
     let shape = crate::block([0.0; 3], [2.0, 3.0, 4.0])?;

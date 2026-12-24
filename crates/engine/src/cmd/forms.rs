@@ -4416,7 +4416,7 @@ pub const CONTOUR: &[Field] = &[
 /// The direction of a stress across layers.
 const BUILD_DIRECTION: Field = xyz("direction", "Build direction", D::None)
     .help("Stress across layers: the direction the layers of a printed part stack in, of any length.")
-    .hint("the one shown, else Z");
+    .hint("the one shown, else the print face's, else Z");
 pub const MODES: &[Field] = &[SOLVED, int("mode", "Mode", 1, 1_000_000).help("The mode shape shown.").def("1")];
 pub const ANIMATE: &[Field] = &[flag("on", "Animate").help("Play the deformation or the frames.").def("true")];
 pub const FRAME: &[Field] = &[

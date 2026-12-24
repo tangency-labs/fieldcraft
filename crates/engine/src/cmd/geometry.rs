@@ -35,7 +35,7 @@ pub const OPEN: CommandSpec = CommandSpec {
 pub const BODIES: CommandSpec = CommandSpec {
     id: "geometry.bodies",
     label: "Bodies",
-    params: "{} — the open design's bodies: measures, persistent face names (by face index) and edges (persistent name `<face>|<face>`, `~k` when several separate the same faces, `length` along the exact curve, and `length_exact`: false where the kernel gives no curve to measure on, so the polyline's shorter length is given) and vertices (persistent name `<face>|<face>|<face>` after the faces that meet there, `~k` when several touch the same faces, and point). A body SolidCraft cannot tessellate is listed with its measures and faces, no edges or vertices, and `error` saying why; one with a face that is not valid (its edges cross) without its measures, which would be wrong",
+    params: "{} — the open design's bodies: measures, persistent face names (by face index) and edges (persistent name `<face>|<face>`, `~k` when several separate the same faces, `length` along the exact curve, and `length_exact`: false where the kernel gives no curve to measure on, so the polyline's shorter length is given) and vertices (persistent name `<face>|<face>|<face>` after the faces that meet there, `~k` when several touch the same faces, and point). A body SolidCraft cannot tessellate is listed with its measures and faces, no edges or vertices, and `error` saying why; one with a face that is not valid (its edges cross) without its measures, which would be wrong. A body with a print face marked in SolidCraft has `build_direction`, the unit vector its layers stack in (out of the bed), or `build_direction_error` when the face can't be found any more",
     form: Some(&[]),
     kind: CommandKind::Model,
     requires: &[], // No design is an answer too: no bodies.
@@ -181,7 +181,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     if new_model || s.sources.design.as_ref().is_none_or(|d| d.path() != source.path()) {
         s.mark_opened();
     }
-    s.design = Some(Arc::new(design));
+    s.replace_design(design);
     s.sources.design = Some(source);
     Ok(out)
 }
@@ -274,6 +274,11 @@ fn bodies(s: &mut Session, _: &Value) -> Result<Value> {
             "faces": b.faces().iter().map(|f| json!({"name": f.name, "exact": f.exact})).collect::<Vec<_>>(),
         });
         let inst = by_body.get(b.name.as_str()).copied().or_else(|| design.source_of(&b.name).and_then(|src| by_body.get(src).copied()));
+        match design.build_direction(&b.name) {
+            Some(Ok(n)) => body["build_direction"] = json!(n),
+            Some(Err(e)) => body["build_direction_error"] = json!(e),
+            None => {}
+        }
         if let Some(inst) = inst {
             body["instance"] = json!({"id": inst.id, "name": inst.name, "path": inst.path, "component": inst.component});
         }

@@ -24,7 +24,7 @@ pub const DEFORMED: CommandSpec = CommandSpec {
 pub const CONTOUR: CommandSpec = CommandSpec {
     id: "results.contour",
     label: "Contours",
-    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto", "direction"?: [0, 0, 1], "allowable"?: 18} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), stress_across_layers (the normal stress n·σ·n along the build direction n of a 3D-printed part, `direction`: [x, y, z] of any length, left out the one shown, at first global Z, or the axis of an axisymmetric model (Y) or of a cyclic sector, which take no other; linear static steps; tension is positive; the reply's `contour.tension` has the largest tension and its node (with `surface`, `middle` or `bottom`, when it is not on a shell's top; null with a `note` when it cannot be told), and with `allowable`, the largest tension the layers may carry (left out, the one shown with the same direction; null for none), `pass` and `margin`, the allowable less the tension), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
+    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto", "direction"?: [0, 0, 1], "allowable"?: 18} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), stress_across_layers (the normal stress n·σ·n along the build direction n of a 3D-printed part, `direction`: [x, y, z] of any length, left out the one shown, at first the print face's in the open design, else global Z, or the axis of an axisymmetric model (Y) or of a cyclic sector, which take no other; linear static steps; tension is positive; the reply's `contour.tension` has the largest tension and its node (with `surface`, `middle` or `bottom`, when it is not on a shell's top; null with a `note` when it cannot be told), and with `allowable`, the largest tension the layers may carry (left out, the one shown with the same direction; null for none), `pass` and `margin`, the allowable less the tension), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
     form: Some(super::forms::CONTOUR),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -353,6 +353,9 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => None,
     };
+    // A direction given stays given while the step shows it; one of the design's own follows the design.
+    let shown = s.results_view.as_ref().filter(|v| v.step == step).and_then(|v| v.contour).and_then(Field::build_direction);
+    s.direction_given = p.get("direction").is_some_and(|v| !v.is_null()) || (shown.is_some() && s.direction_given);
     let v = view_of(s, &step)?;
     if v.contour != field {
         (v.range_min, v.range_max) = (None, None);
@@ -373,7 +376,7 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `field` with the build direction `results.contour` and `results.path` were given, left out the
-/// one step `step` is shown with, else the first one ([`Session::build_direction`]); `direction` and `allowable` are for this field alone.
+/// one step `step` is shown with, else the model's own ([`Session::given_build_direction`]); `direction` and `allowable` are for this field alone.
 pub(super) fn across_layers(s: &Session, step: &str, field: Option<Field>, p: &Value) -> Result<Option<Field>> {
     let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
     if !matches!(field, Some(Field::AcrossLayers(_))) {
@@ -385,7 +388,7 @@ pub(super) fn across_layers(s: &Session, step: &str, field: Option<Field>, p: &V
     if given("direction") {
         return Ok(Some(Field::AcrossLayers(crate::results::BuildDirection::new(super::xyz(p, "direction")?)?)));
     }
-    Ok(Some(Field::AcrossLayers(s.build_direction(step))))
+    Ok(Some(Field::AcrossLayers(s.given_build_direction(step)?)))
 }
 
 /// The largest tension along `n` inside and at the bottom of the static result's shells, its node and surface, averaged
@@ -2284,6 +2287,21 @@ mod tests {
         across(json!({"allowable": 4})).unwrap();
         let r = across(json!({"direction": [1, 0, 0]})).unwrap();
         assert!(r["contour"]["tension"].get("pass").is_none(), "{r}");
+        // A saved view keeps a direction that was given, and leaves the model's own to the model.
+        let field = json!({"step": "Tension", "field": "stress_across_layers", "direction": [0, 1, 0]});
+        let save = |s: &mut Session, name: &str| {
+            s.execute("view.save", &json!({"name": name, "camera": {"yaw": -70, "pitch": 18}})).unwrap();
+            s.view.saved(name).unwrap().results.as_ref().unwrap().contour.as_ref().unwrap().get("direction").cloned()
+        };
+        s.execute("results.contour", &json!({"step": "Tension", "field": "von_mises"})).unwrap();
+        s.execute("results.contour", &json!({"step": "Tension", "field": "stress_across_layers"})).unwrap();
+        assert_eq!(save(&mut s, "Own"), None);
+        s.execute("results.contour", &field).unwrap();
+        assert_eq!(save(&mut s, "Given"), Some(json!([0.0, 1.0, 0.0])));
+        for (name, direction) in [("Own", [0.0, 0.0, 1.0]), ("Given", [0.0, 1.0, 0.0])] {
+            let r = s.execute("view.restore", &json!({"name": name})).unwrap();
+            assert_eq!(r["results"]["contour"]["direction"], json!(direction), "{r}");
+        }
         // A path reads the same field; a stale result is not checked.
         let path =
             json!({"step": "Tension", "field": "stress_across_layers", "direction": [1, 0, 0], "points": [[10, 5, 5], [90, 5, 5]], "samples": 3});

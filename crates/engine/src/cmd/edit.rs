@@ -210,6 +210,14 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
     if work.revision == s.revision {
         work.revision = crate::next_revision();
     }
+    // The replay opened and meshed the design a step at a time, and the direction shown followed it: it starts again from
+    // the one shown before, now that the whole model is there.
+    if let (Some(view), Some(shown)) = (&mut work.results_view, &s.results_view)
+        && view.step == shown.step
+    {
+        (view.contour, view.range_min, view.range_max) = (shown.contour, shown.range_min, shown.range_max);
+        work.follow_print_face();
+    }
     work.refresh_results();
     fieldcraft_model::progress::check()?;
     let replayed = work.journal.len().saturating_sub(replay_start);
@@ -267,6 +275,7 @@ fn prepare_replay_session(s: &Session, undo_budget: Option<usize>) -> Session {
         external_view: s.external_view.clone(),
         saved_external_view: s.saved_external_view.clone(),
         results_view: s.results_view.clone(),
+        direction_given: s.direction_given,
         section: s.section,
         style: s.style,
         limits: s.limits,

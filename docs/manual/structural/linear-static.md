@@ -165,7 +165,12 @@ constraints. A node on the axis belongs to both cuts and moves along the axis on
 A 3D-printed (FDM) part is weakest across its layers. `stress_across_layers` is the normal stress
 along the build direction, the direction the layers stack in: σ_n = n · σ · n of the averaged
 nodal stress, tension positive, with n the unit vector along `direction`. `direction` is a finite
-vector of any length but zero; left out, the direction shown stays, at first global Z. In an
+vector of any length but zero; left out, the direction shown stays. At first that is the build
+direction of the design's print face, the flat face marked in SolidCraft to lie on the printer's bed
+(`geometry.bodies` lists it as `build_direction`), and global Z without one. Open the design again
+with another print face, or undo that, and the direction follows, unless you gave one. Meshed bodies
+printed in different directions, or with a print face that can't be found any more, need `direction`,
+because the field has one for the whole model: a contour whose direction is lost so is turned off. In an
 axisymmetric model it is the axis, global Y, and any other is refused: across it the stress changes
 around the body, and the solved plane has only one of its values. A cyclic sector takes only its own
 axis, for the same reason.
@@ -183,8 +188,7 @@ only one with the transverse shear, and its bottom too, and `surface` says which
 there. A model with beams is not checked, because their stress is not part of the nodal stress: a
 `note` says so, and `value` is null when beams are all it has. `results.path` plots the same field along a line.
 
-The direction is one for the whole model, and it is not yet read from the design's print face. The
-field is for linear static steps: with large rotations the layers turn with the material. The
+The field is for linear static steps: with large rotations the layers turn with the material. The
 stress is that of the material as modelled; an isotropic one does not know its layers.
 
 ## Factor of safety
