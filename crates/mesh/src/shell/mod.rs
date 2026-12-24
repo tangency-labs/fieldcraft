@@ -86,6 +86,7 @@ pub mod blocks;
 mod corners;
 mod exact;
 pub mod field;
+pub mod hole_blocks;
 mod imprint;
 mod lattice;
 mod mapped;

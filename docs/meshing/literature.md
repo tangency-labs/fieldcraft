@@ -1249,6 +1249,12 @@ ON (the blocks of 2.5D bodies, `shell::blocks`).**
   chain of opposite sides with one count (B8.5, Tam and Armstrong 1993; Mitchell 1997, as
   `shell::mapped` assigns them), evenly spaced on every cut, so the grid lines are straight across the face
   and meet the frame's nodes. A swept section still cuts only the region with the hole.
+- **Several holes, and tubes.** `shell::hole_blocks` lays such lines past every hole of a planar face, and on
+  the wall of a tube as rings and lines along its axis (the unrolled wall's two directions): each hole is in
+  a box of its own, holes in line share their lines, and two too close for a frame each share the line
+  half-way between them. Holes that no straight line parts are left to the free method. A four-sided face
+  whose opposite sides other faces' cuts divide at the same places has its count assigned stretch by
+  stretch where the assignment allows, so its lines run from cut to cut.
 - **Graded section sizes.** P.-O. Persson. *Mesh size functions for implicit geometries and PDE-based
   gradient limiting.* Engineering with Computers 22:95–109, 2006: `h(x) = min_y (h0(y) + g |x − y|)`.
   H. Borouchaki, F. Hecht, P. J. Frey. *Mesh gradation control.* IJNME 43:1143–1165, 1998. Where a curve's
