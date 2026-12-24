@@ -163,7 +163,7 @@ pub fn frame_cuts(f: &FaceLoops, n: P, size: f64) -> Option<Frame> {
 /// `across`): each of them once, at no less than [`super::POOR_ANGLE`], neither of the others, and
 /// every corner further than `size` from the plane. The face on either side of it is then
 /// four-sided, with an element's room along each side.
-fn runs_through(f: &FaceLoops, point: P, d: P, across: bool, size: f64) -> bool {
+pub(super) fn runs_through(f: &FaceLoops, point: P, d: P, across: bool, size: f64) -> bool {
     let (Some(outline), Some(corners)) = (f.loops.first(), f.corner_at.first()) else { return false };
     let n = outline.len();
     let from_plane = |i: usize| outline.get(i % n.max(1)).map_or(0.0, |&p| dot(sub(p, point), d));
