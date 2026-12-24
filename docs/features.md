@@ -51,6 +51,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Volume | Mesh Block — A mapped block of hex, wedge or quad elements between corner points; projection blocking (a block topology projected onto the part) | ready | `mesh.block`, `mesh.hex.project` |
 | Volume | Loft Hex — Structured hex mesh of a body lofted between unlike cross-sections | coming soon (M5) |  |
 | Volume | Decompose — Find sweepable and mappable regions of 3D parts (extruded cross-sections are already cut into blocks by Hex Mesh) | coming soon (M5) |  |
+| Volume | Flow Section Mesh — Mesh for two-dimensional flow, one hexahedron deep: a wall layer on the faces you pick (first cell height, growth, count) and free quadrilaterals elsewhere | ready | `mesh.flow` |
 | Volume | Hex-Dominant — Hex-dominant mesh by recombining tets | coming soon (M6) |  |
 | Volume | Polycube — Polycube hex mesh of blocky parts | coming soon (M6) |  |
 | Volume | Quad Faces — All-quad meshes of faces on shared edge nodes, for the structured hex meshers | coming soon (M5) |  |

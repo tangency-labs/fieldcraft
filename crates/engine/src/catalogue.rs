@@ -528,6 +528,14 @@ pub static CATALOGUE: &[Capability] = &[
         "Find sweepable and mappable regions of 3D parts (extruded cross-sections are already cut into blocks by Hex Mesh)",
     )
     .row_only(),
+    ready(
+        "mesh.flow",
+        "Flow Section Mesh",
+        Mesh,
+        "Volume",
+        "Mesh for two-dimensional flow, one hexahedron deep: a wall layer on the faces you pick (first cell height, growth, count) and free quadrilaterals elsewhere",
+    )
+    .row_only(),
     soon("mesh.hex.dominant", "Hex-Dominant", Mesh, "Volume", "M6", "Hex-dominant mesh by recombining tets").row_only(),
     soon("mesh.hex.polycube", "Polycube", Mesh, "Volume", "M6", "Polycube hex mesh of blocky parts").row_only(),
     soon("mesh.quad.faces", "Quad Faces", Mesh, "Volume", "M5", "All-quad meshes of faces on shared edge nodes, for the structured hex meshers").row_only(),

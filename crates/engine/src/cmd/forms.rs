@@ -2826,6 +2826,32 @@ pub const HEX_EXTRUDE: &[Field] = &[
     TOLERANCE,
 ];
 
+pub const FLOW: &[Field] = &[
+    face_rows("faces", "Wall faces")
+        .help("The side faces that carry the wall layer: click them in the view. A layer ends on the face beside it (an inlet or an outlet).")
+        .req()
+        .hint("pick the walls"),
+    positive("first", "First cell height", D::Length).help("The height of the cells on the walls.").req(),
+    range("growth", "Layer growth", D::None, 1.0, fieldcraft_mesh::flow::MAX_GROWTH)
+        .help("The height of each cell of the layer over that of the cell under it.")
+        .def("1.2"),
+    int("layers", "Layers", 1, fieldcraft_mesh::flow::MAX_LAYERS as i64)
+        .help("The number of cells through the wall layer.")
+        .hint("until the cells are square"),
+    positive("wall_size", "Wall cell length", D::Length)
+        .help("The length of the cells along the walls.")
+        .hint("the element size there, at most 15° of a curve"),
+    positive("size", "Element size", D::Length)
+        .help("Target element edge length away from the walls; local sizes refine it.")
+        .hint("the global size, else 1/25 of the body's diagonal"),
+    reference("body", "Body", C::Body).help("The flow region's body; its mesh is replaced.").hint("the wall faces' body"),
+    topology("face", "Section face", Side3::Face, "body")
+        .help("The planar face to mesh: Pick takes the one face selected in the view. Pick it before the walls, which the faces selected afterwards become.")
+        .hint("the face the body is thinnest behind"),
+    TOLERANCE.hint("a tenth of the first cell"),
+    int("max_elements", "Max elements", 1, 4_000_000).help("Cap on the elements created."),
+];
+
 /// A block's edge directions, from corner 1.
 const BLOCK_DIRECTIONS: &[&str] = &["1-2", "1-4", "1-5"];
 

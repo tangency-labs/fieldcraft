@@ -1269,7 +1269,7 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
         "mesh.cells" => Some(Target::Bodies),
         "geometry.midsurface" => Some(Target::Body),
         "mesh.surface.check" if params.get("surface").is_none_or(Value::is_null) => Some(Target::Body),
-        "geometry.faces.merge" => Some(Target::Faces),
+        "geometry.faces.merge" | "mesh.flow" => Some(Target::Faces),
         "geometry.face.split" => Some(Target::Face),
         "geometry.face.absorb" if params.get("from_check") != Some(&Value::Bool(true)) => Some(Target::Face),
         "mesh.hex.extrude" => Some(Target::ExtrudeFaces),
@@ -1346,7 +1346,8 @@ impl SizeRegion {
 pub fn form_filter(id: &str, params: &Value, slot: Option<Slot>) -> Option<Filter> {
     match (target(id, params), id) {
         (Some(Target::Edges), _) => return Some(Filter::Edges),
-        (Some(Target::ExtrudeFaces | Target::Face), _) | (Some(Target::Faces), "mesh.seed.face" | "mesh.size.set" | "geometry.faces.merge") => {
+        (Some(Target::ExtrudeFaces | Target::Face), _)
+        | (Some(Target::Faces), "mesh.seed.face" | "mesh.size.set" | "geometry.faces.merge" | "mesh.flow") => {
             return Some(Filter::Faces);
         }
         (Some(Target::Bodies | Target::Body), _) => return Some(Filter::Bodies),
@@ -2237,6 +2238,7 @@ pub(crate) mod tests {
     fn geometry_forms_take_their_picks() {
         let face = |b: &str, f: &str| Item::Geometry(GeometryRef::face(b, f).unwrap());
         assert_eq!(target("geometry.faces.merge", &json!({})), Some(Target::Faces));
+        assert_eq!((target("mesh.flow", &json!({})), form_filter("mesh.flow", &json!({}), None)), (Some(Target::Faces), Some(Filter::Faces)));
         assert_eq!(form_filter("geometry.faces.merge", &json!({}), None), Some(Filter::Faces));
         assert_eq!(target("geometry.face.split", &json!({})), Some(Target::Face));
         assert_eq!(target("geometry.face.absorb", &json!({"from_check": true})), None);

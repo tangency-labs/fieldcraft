@@ -985,6 +985,7 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
     ("mesh.hex.project", MESHED),
     ("mesh.cells", MESHED),
     ("mesh.hex.extrude", &[("/volume", Dim::Of(Quantity::Volume)), ("/max_target_gap", Dim::Length)]),
+    ("mesh.flow", &[("/depth", Dim::Length), ("/wall_layers/*/thickness", Dim::Length)]),
     ("mesh.node.merge", &[("/tolerance", Dim::Length)]),
     ("mesh.member.array", &[("/delta", Dim::Length)]),
     ("mesh.check.duplicates", &[("/tolerance", Dim::Length), ("/coincident/*/2", Dim::Length)]),
