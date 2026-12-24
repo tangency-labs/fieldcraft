@@ -178,6 +178,11 @@ pub(crate) fn thermal_items(model: &Model) -> BTreeSet<String> {
         let kind = if matches!(bc, BoundaryCondition::Frictionless { .. }) { "frictionless" } else { "cylindrical" };
         out.insert(format!("boundary condition `{name}`: {kind} supports (not written to decks yet; FieldCraft's own solvers take them)"));
     }
+    for name in model.boundary_conditions().iter().filter(|(_, b)| matches!(b, BoundaryCondition::Submodel { .. })).map(|(n, _)| n) {
+        out.insert(format!(
+            "boundary condition `{name}`: submodel boundary conditions (not written to decks yet; FieldCraft's own solvers take them)"
+        ));
+    }
     for name in model.boundary_conditions().iter().filter(|(_, b)| b.is_magnetostatic()).map(|(n, _)| n) {
         out.insert(format!("boundary condition `{name}`: prescribed magnetic potentials (no deck format describes them)"));
     }

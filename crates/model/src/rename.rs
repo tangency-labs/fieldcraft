@@ -180,7 +180,8 @@ impl Model {
                     | B::Frictionless { target }
                     | B::Cylindrical { target, .. }
                     | B::Absorbing { target }
-                    | B::MatchedLayer { target, .. }) = b;
+                    | B::MatchedLayer { target, .. }
+                    | B::Submodel { target, .. }) = b;
                     swap_target(target, kind, from, to);
                 }
                 for l in self.loads.values_mut() {
