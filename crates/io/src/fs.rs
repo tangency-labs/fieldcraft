@@ -86,6 +86,27 @@ pub fn write_output(path: &Path, bytes: &[u8]) -> crate::Result<()> {
     write_atomic(path, bytes, false)
 }
 
+/// [`write_output`] in two steps, for files that belong together: each written beside its target first, none replacing
+/// anything until [`StagedOutput::commit`]. One dropped before that leaves nothing behind.
+pub fn stage_output(path: &Path, bytes: &[u8]) -> crate::Result<StagedOutput> {
+    if let Some(kind) = protected_kind(path) {
+        return Err(crate::Error::Refused(format!("{} is a {kind}; an export never replaces one (choose another file name)", path.display())));
+    }
+    StagedOutput::write(path, bytes)
+}
+
+/// The bytes free for outputs, and those a write to `path` would give back. Only a browser page's files have a bound
+/// known beforehand; on a disk a write that finds no room says so.
+pub fn free(path: &Path) -> (u64, u64) {
+    #[cfg(target_arch = "wasm32")]
+    return browser::free_of(path);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = path;
+        (u64::MAX, 0)
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use std::cell::RefCell;
@@ -108,10 +129,32 @@ mod browser {
         static FILES: RefCell<MemoryFs> = RefCell::new(MemoryFs::default());
     }
 
+    pub(super) fn free_of(path: &Path) -> (u64, u64) {
+        FILES.with(|f| f.borrow().free(path))
+    }
+
     /// Write `bytes` to `path` (a backup is not kept: the host hands each save out as a
     /// download).
     pub fn write_atomic(path: &Path, bytes: &[u8], _backup: bool) -> Result<()> {
         FILES.with(|f| f.borrow_mut().write(path, bytes))
+    }
+
+    /// An output kept aside until it is committed.
+    #[derive(Debug)]
+    pub struct StagedOutput {
+        path: PathBuf,
+        bytes: Vec<u8>,
+    }
+
+    impl StagedOutput {
+        pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<StagedOutput> {
+            Ok(StagedOutput { path: path.to_path_buf(), bytes: bytes.to_vec() })
+        }
+
+        /// Put the file in its place.
+        pub fn commit(self) -> Result<()> {
+            write_atomic(&self.path, &self.bytes, false)
+        }
     }
 
     /// Save a model file. The host hands each save out as a download, which replaces nothing,
@@ -320,6 +363,41 @@ mod disk {
         write_steps(path, bytes, backup, Step::Replaced).map_err(|e| io_error(path, e))
     }
 
+    /// An output written beside its target, which it replaces when committed.
+    #[derive(Debug)]
+    pub struct StagedOutput {
+        path: PathBuf,
+        /// `None` once it took its place.
+        temp: Option<PathBuf>,
+    }
+
+    impl StagedOutput {
+        pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<StagedOutput> {
+            let temp = temp_beside(path, "new");
+            let staged = StagedOutput { path: path.to_path_buf(), temp: Some(temp.clone()) };
+            write_synced(&temp, bytes).map_err(|e| io_error(path, e))?;
+            Ok(staged)
+        }
+
+        /// Put the file in its place, replacing the one there.
+        pub fn commit(mut self) -> Result<()> {
+            if let Some(temp) = &self.temp {
+                fs::rename(temp, &self.path).map_err(|e| io_error(&self.path, e))?;
+                self.temp = None;
+                sync_dir(&self.path);
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for StagedOutput {
+        fn drop(&mut self) {
+            if let Some(temp) = &self.temp {
+                let _ = fs::remove_file(temp);
+            }
+        }
+    }
+
     /// The format of the model file at `path`, from its manifest alone (see
     /// [`crate::format_of`]); `None` when there is no such file or it is not a FieldCraft model.
     pub fn format_of_file(path: &Path) -> Option<u32> {
@@ -519,6 +597,20 @@ mod disk {
                 }
                 write_atomic(&p, b"old", false).unwrap();
             }
+            let _ = fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn a_staged_output_replaces_only_when_committed() {
+            let d = dir("staged");
+            let p = d.join("a_0000.vtu");
+            fs::write(&p, b"old").unwrap();
+            let staged = crate::fs::stage_output(&p, b"new").unwrap();
+            assert_eq!(fs::read(&p).unwrap(), b"old");
+            drop(staged);
+            assert_eq!((fs::read(&p).unwrap(), fs::read_dir(&d).unwrap().count()), (b"old".to_vec(), 1), "dropped, it leaves nothing");
+            crate::fs::stage_output(&p, b"new").unwrap().commit().unwrap();
+            assert_eq!((fs::read(&p).unwrap(), fs::read_dir(&d).unwrap().count()), (b"new".to_vec(), 1));
             let _ = fs::remove_dir_all(&d);
         }
 

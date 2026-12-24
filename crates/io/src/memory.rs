@@ -44,6 +44,11 @@ impl MemoryFs {
         Ok(())
     }
 
+    /// The bytes still free, and those of the file a write to `path` would replace.
+    pub fn free(&self, path: &Path) -> (u64, u64) {
+        (MAX_TOTAL_BYTES.saturating_sub(self.total), self.files.get(path).map_or(0, |b| b.len() as u64))
+    }
+
     fn put(&mut self, path: &Path, bytes: Arc<[u8]>) -> Result<()> {
         self.room_for(path, bytes.len())?;
         self.total = self.total.saturating_add(bytes.len() as u64);
@@ -141,6 +146,7 @@ mod tests {
         assert!(m.take_writes().is_empty(), "a file put in by the host is not a write");
         m.write(b, b"one").unwrap();
         m.write(a, b"saved").unwrap();
+        assert_eq!((m.free(a), m.free(Path::new("/c"))), ((MAX_TOTAL_BYTES - 8, 5), (MAX_TOTAL_BYTES - 8, 0)));
         m.write(b, b"two").unwrap();
         let taken: Vec<(PathBuf, Vec<u8>)> = m.take_writes().into_iter().map(|(p, b)| (p, b.to_vec())).collect();
         assert_eq!(taken, vec![(a.to_path_buf(), b"saved".to_vec()), (b.to_path_buf(), b"two".to_vec())]);
