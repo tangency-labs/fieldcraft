@@ -552,13 +552,14 @@ pub static CATALOGUE: &[Capability] = &[
         r#"{"kind": "quad4"}"#,
     )
     .short("Quad"),
-    soon(
+    variant(
         "mesh.shell.quad_dominant",
         "Quad-Dominant Surface Mesh",
         Mesh,
         "Surface",
-        "M8",
-        "Mostly quadrilaterals with a few triangles where the surface needs them, aligned to its curves",
+        "Mostly quadrilaterals with a few triangles where the surface needs them: the triangle mesh recombined in pairs at the size, four-sided faces mapped on their side nodes, conforming where bodies share an edge",
+        "mesh.shell",
+        r#"{"kind": "quad4", "method": "fast", "allow_triangles": true}"#,
     )
     .short("Quad Dominant"),
     ready_more(
@@ -1403,6 +1404,11 @@ mod tests {
             let mut s = crate::Session::default();
             s.execute(command, &params).unwrap_or_else(|e| panic!("{id}: {params} runs: {e}"));
         }
+        // Quad-dominant is the surface mesher's fast method with triangles allowed (field-aligned
+        // stays a choice in its form).
+        let quad_dominant = find("mesh.shell.quad_dominant").unwrap();
+        assert_eq!((quad_dominant.command(), quad_dominant.milestone()), (Some("mesh.shell"), None));
+        assert_eq!(quad_dominant.preset(), serde_json::json!({"kind": "quad4", "method": "fast", "allow_triangles": true}));
         let tag = |id: &str| find(id).map(|c| c.preset()["procedure"]["type"].clone());
         assert_eq!(tag("model.step.nonlinear"), Some(serde_json::json!("nonlinear_static")));
         assert_eq!(tag("model.step.explicit"), Some(serde_json::json!("explicit_dynamic")));
