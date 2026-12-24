@@ -993,7 +993,7 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     ready_more("results.contour", "Contours", View, "Fringes", "Contours of displacement and stress, with a legend", &["results.view.save"]),
     soon("results.cut", "Cut", View, "Fringes", "M9", "Section cuts through the model"),
-    ready("results.slice", "Flow Slice", View, "Fringes", "A fluid step's velocity, pressure or temperature on a slice"),
+    ready("results.slice", "Flow Slice", View, "Fringes", "A fluid step's velocity, pressure, temperature or vorticity on a slice"),
     ready("results.surface", "Flow on Surfaces", View, "Fringes", "Colour a fluid step's obstacles by a field"),
     soon("results.vectors", "Vectors", View, "Fringes", "M9", "Vector fields as arrows"),
     soon("results.isosurface", "Iso-surface", View, "Fringes", "M9", "Surfaces of constant value"),

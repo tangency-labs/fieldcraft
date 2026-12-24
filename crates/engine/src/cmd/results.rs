@@ -6,7 +6,7 @@ use crate::schema::ProblemKind;
 use serde_json::{Value, json};
 
 use super::{fluid_forces, opt, xyz};
-use crate::flow::{Axis, FlowView, MAX_STREAMLINE_STEPS, MAX_STREAMLINES, SliceView, StreamlineView, symmetry_position};
+use crate::flow::{Axis, FlowView, MAX_STREAMLINE_STEPS, MAX_STREAMLINES, Oblique, SliceView, StreamlineView, symmetry_position};
 use crate::requirement::Requirement;
 use crate::results::{Field, Kind, MAX_BANDS, MIN_BANDS, ResultsView};
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
@@ -74,7 +74,7 @@ pub const REACTIONS: CommandSpec = CommandSpec {
 pub const EXPORT_VTU: CommandSpec = CommandSpec {
     id: "results.export.vtu",
     label: "Export VTU",
-    params: r#"{"step": "Load", "path": "out.vtu" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary"} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress and, with a plastic material, plastic_strain (the equivalent plastic strain averaged at the nodes over the plastic elements) and cell plastic_strain_max (the largest at each element's integration points) when it requests plastic_strain, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity and pressure per frame; `.pvd` frames). Replies {files, bytes, points, cells}"#,
+    params: r#"{"step": "Load", "path": "out.vtu" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary", "slice": false} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress and, with a plastic material, plastic_strain (the equivalent plastic strain averaged at the nodes over the plastic elements) and cell plastic_strain_max (the largest at each element's integration points) when it requests plastic_strain, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity, pressure and vorticity per frame; `.pvd` frames); with `slice: true` the slice `results.slice` shows instead, as triangles with those fields averaged at the nodes and interpolated onto the plane as point data (without the hidden cells; whole when a section view cuts the picture). Replies {files, bytes, points, cells}"#,
     form: Some(super::forms::EXPORT_VTU),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -94,10 +94,10 @@ pub const EXPORT_CSV: CommandSpec = CommandSpec {
 pub const SLICE: CommandSpec = CommandSpec {
     id: "results.slice",
     label: "Flow Slice",
-    params: r#"{"step": "Flow", "field": "velocity" | "pressure" | "temperature", "axis": "x" | "y" | "z" | "none", "position": 20 | "auto", "frame": 10} — shows a fluid step's field (velocity magnitude, gauge pressure or temperature when its frames carry heat, banded with the legend as results.contour sets it) on a slice through the domain normal to `axis`, at `position` along it (inside the domain; "auto" or left out with a new axis: the symmetry plane along `axis` (its first cell layer, the low one when both faces are symmetry), else the domain's middle); "none" hides the slice; `frame` from 0 (left out: the one shown, at first the last); what is left out stays as shown. A fluid step is first shown with velocity on a slice normal to the horizontal axis across the flow, on its symmetry plane when the domain has one along that axis, else through the middle. The reply's `contour.range` (and the legend's Max/Min) is the max over interior fluid cells; the open-boundary layers are excluded, convective outlets too, because a wake reaching a uniform pressure outlet distorts the last layer"#,
+    params: r#"{"step": "Flow", "field": "velocity" | "pressure" | "temperature" | "vorticity", "axis": "x" | "y" | "z" | "none", "position": 20 | "auto", "origin": [x, y, z], "normal": [nx, ny, nz], "frame": 10} — shows a fluid step's field (velocity magnitude, gauge pressure or temperature when its frames carry heat, banded with the legend as results.contour sets it) on a slice through the domain normal to `axis`, at `position` along it (inside the domain; "auto" or left out with a new axis: the symmetry plane along `axis` (its first cell layer, the low one when both faces are symmetry), else the domain's middle); "none" hides the slice; `frame` from 0 (left out: the one shown, at first the last); what is left out stays as shown. A fluid step is first shown with velocity on a slice normal to the horizontal axis across the flow, on its symmetry plane when the domain has one along that axis, else through the middle. The reply's `contour.range` (and the legend's Max/Min) is the max over interior fluid cells; the open-boundary layers are excluded, convective outlets too, because a wake reaching a uniform pressure outlet distorts the last layer. A finite-volume step's slice cuts its hexahedra and wedges on the plane, coloured by the field averaged at the nodes (velocity, pressure or vorticity; the legend is the one its mesh faces have, over every node), and takes the faces of the cells away while it shows; first shown when asked for, normal to the horizontal axis across the flow through the middle of the cells. It may lie on a plane of any direction: `normal`, through `origin` (left out: the origin shown, at first the middle of the cells), in place of `axis` and `position`; the reply's `slice` is then {origin, normal} with the unit normal. `results.export.vtu` with `slice` writes it"#,
     form: Some(super::forms::SLICE),
     kind: CommandKind::Session,
-    requires: &[Requirement::Result, Requirement::FluidResult],
+    requires: &[Requirement::Result, Requirement::FlowResult],
     run: slice,
 };
 
@@ -161,6 +161,8 @@ pub(crate) enum Want {
     /// increment) and harmonic (one per frequency).
     Frames,
     Fluid,
+    /// Fluid steps of either solver: lattice or finite-volume.
+    Flow,
     /// Driven electromagnetic steps: their S-matrix and far field.
     Driven,
     /// Steps solved on the model's mesh, for the command named, which reads a result through
@@ -172,12 +174,12 @@ impl Want {
     fn fits(self, s: &Session, step: &str) -> bool {
         s.latest_result(step).is_some_and(|(r, _)| match (self, r.kind()) {
             (Want::Mesh(_), _) => r.on_mesh("").is_ok(),
-            (Want::Any, _) | (Want::Frames | Want::Fluid, Kind::Fluid(_)) => true,
+            (Want::Any, _) | (Want::Frames | Want::Fluid | Want::Flow, Kind::Fluid(_)) | (Want::Flow, Kind::FluidFv(_)) => true,
             (Want::Modes, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)) => true,
             (Want::Frames, Kind::Explicit(_) | Kind::Harmonic(_) | Kind::FluidFv(_)) => true,
             (Want::Frames, Kind::Static(r)) => r.nonlinear.is_some(),
             (Want::Driven, Kind::Driven(_)) => true,
-            (Want::Modes | Want::Frames | Want::Fluid | Want::Driven, _) => false,
+            (Want::Modes | Want::Frames | Want::Fluid | Want::Flow | Want::Driven, _) => false,
         })
     }
     fn name(self) -> &'static str {
@@ -185,7 +187,7 @@ impl Want {
             Want::Any => "solved",
             Want::Modes => "frequency, buckling or cavity",
             Want::Frames => "explicit, fluid, nonlinear static or harmonic",
-            Want::Fluid => "fluid",
+            Want::Fluid | Want::Flow => "fluid",
             Want::Driven => "driven",
             Want::Mesh(_) => "mesh-solved",
         }
@@ -506,22 +508,118 @@ fn seed_point(v: &Value) -> Option<[f64; 3]> {
     }
 }
 
-fn slice(s: &mut Session, p: &Value) -> Result<Value> {
-    let (step, r) = fluid_step(s, p)?;
-    let Kind::Fluid(f) = r.kind() else { return Err(EngineError::Params(format!("step `{step}` is not a fluid step"))) };
-    let field = fluid_field(p, &r)?;
-    // Some(None): hide the slice.
-    let axis = match opt::<String>(p, "axis")?.as_deref() {
+/// A slice command's `axis`: `Some(None)` hides the slice.
+fn slice_axis(p: &Value) -> Result<Option<Option<Axis>>> {
+    Ok(match opt::<String>(p, "axis")?.as_deref() {
         None => None,
         Some("none") => Some(None),
         Some(a) => Some(Some(Axis::parse(a).ok_or_else(|| EngineError::invalid("axis", "must be x, y, z or none"))?)),
-    };
-    // Some(None): the symmetry plane along the axis, else the domain's middle.
-    let position = match p.get("position").filter(|v| !v.is_null()) {
+    })
+}
+
+/// A slice command's `position`: `Some(None)` is "auto".
+fn slice_at(p: &Value) -> Result<Option<Option<f64>>> {
+    Ok(match p.get("position").filter(|v| !v.is_null()) {
         None => None,
         Some(Value::String(a)) if a == "auto" => Some(None),
         Some(v) => Some(Some(v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| EngineError::param("position", ProblemKind::NotANumber))?)),
+    })
+}
+
+/// [`slice`] for a finite-volume step: a plane through its cells, normal to an axis or of any direction.
+fn fv_slice(s: &mut Session, p: &Value, step: &str, r: &crate::StepResult, f: &fieldcraft_fv::result::FvResult) -> Result<Value> {
+    let field = fluid_field(p, r)?;
+    let (axis, position) = (slice_axis(p)?, slice_at(p)?);
+    let triple = |key: &str| match p.get(key).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => seed_point(v).map(Some).ok_or_else(|| EngineError::invalid(key, "must be [x, y, z], finite numbers")),
     };
+    let (origin, normal) = (triple("origin")?, triple("normal")?);
+    if (origin.is_some() || normal.is_some()) && (axis.is_some() || position.is_some()) {
+        return Err(EngineError::Params("a slice is normal to `axis` at `position`, or to `normal` through `origin`: give one or the other".into()));
+    }
+    let last = f.frames.len().saturating_sub(1) as u64;
+    let frame = whole(p, "frame", 0..=last)?.and_then(|k| usize::try_from(k).ok());
+    let bounds = crate::fv::flow::bounds(&s.model, f);
+    if bounds.is_empty() {
+        return Err(EngineError::Params(format!("the cells of step `{step}` are no longer in the model; solve it again")));
+    }
+    let flow = s.results_view.as_ref().filter(|v| v.step == step).and_then(|v| v.flow.clone());
+    let flow = flow.unwrap_or(FlowView { slice: None, surface: false, streamlines: None });
+    let shown = flow.slice.clone();
+    let slice = if origin.is_some() || normal.is_some() {
+        let kept = shown.as_ref().and_then(|s| s.oblique);
+        let normal = normal
+            .or(kept.map(|o| o.normal))
+            .ok_or_else(|| EngineError::invalid("normal", "is required: the slice shown is normal to an axis, moved by `position`"))?;
+        let middle = bounds.center();
+        let origin = origin.or(kept.map(|o| o.origin)).unwrap_or([middle.x, middle.y, middle.z]);
+        let plane = fieldcraft_render::section::Plane::new(origin.into(), normal.into())
+            .ok_or_else(|| EngineError::invalid("normal", "must have a direction: not all zero"))?;
+        let (lo, hi) = bounds.corners().iter().map(|c| plane.distance(*c)).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), d| (a.min(d), b.max(d)));
+        if !(lo <= 0.0 && hi >= 0.0) {
+            return Err(EngineError::invalid("origin", "the plane passes beside the cells: give a point nearer them"));
+        }
+        let n = plane.normal;
+        let axis = shown.map_or(Axis::Y, |s| s.axis);
+        Some(SliceView { axis, position: None, oblique: Some(Oblique { origin, normal: [n.x, n.y, n.z] }) })
+    } else if axis == Some(None) {
+        None
+    } else {
+        let first = || f.frames.last().map_or(Axis::Y, crate::fv::flow::across);
+        // A slice of any direction has no position along an axis to keep.
+        let straight = shown.as_ref().filter(|s| s.oblique.is_none());
+        match (axis.flatten(), &shown) {
+            // Only another field or frame: the slice stays as shown.
+            (None, Some(s)) if position.is_none() => Some(s.clone()),
+            (axis, _) => {
+                let axis = axis.or(straight.map(|s| s.axis)).unwrap_or_else(first);
+                let kept = straight.filter(|s| s.axis == axis).and_then(|s| s.position);
+                Some(SliceView::normal_to(axis, position.unwrap_or(kept)))
+            }
+        }
+    };
+    if let Some(sv) = slice.as_ref().filter(|s| s.oblique.is_none())
+        && let Some(at) = sv.position
+    {
+        let (lo, hi) = sv.axis.span(&bounds);
+        if !(at >= lo && at <= hi) {
+            return Err(EngineError::invalid("position", format!("must be inside the cells' box: {lo} to {hi} along {}", sv.axis.id())));
+        }
+    }
+    // The box can hold more than the cells do: a slice of none of them would take their faces away and show nothing.
+    if let Some(sv) = &slice
+        && let Some(plane) = sv.plane(&bounds)
+        && !crate::fv::flow::cut(&s.model, f, plane, &std::collections::BTreeSet::new()).shows()
+    {
+        let key = if sv.oblique.is_some() { "origin" } else { "position" };
+        return Err(EngineError::invalid(key, "the plane passes beside the cells: it cuts none of them"));
+    }
+    let v = view_of(s, step)?;
+    // A slice is drawn by a field: with contours off, the speed.
+    let uncoloured = slice.is_some() && v.contour.is_none();
+    set_fluid_field(v, field.or(uncoloured.then_some(Field::Velocity)));
+    if frame.is_some() {
+        v.frame = frame;
+    }
+    v.flow = Some(FlowView { slice, ..flow });
+    Ok(s.results_report())
+}
+
+fn slice(s: &mut Session, p: &Value) -> Result<Value> {
+    let step = step_for(s, p, Want::Flow)?;
+    let r = s.latest_result(&step).map(|(r, _)| r.clone()).ok_or_else(|| EngineError::Params(solved_list(s)))?;
+    if let Kind::FluidFv(f) = r.kind() {
+        return fv_slice(s, p, &step, &r, f);
+    }
+    let Kind::Fluid(f) = r.kind() else { return Err(EngineError::Params(format!("step `{step}` is not a fluid step"))) };
+    if let Some(key) = ["origin", "normal"].into_iter().find(|k| p.get(k).is_some_and(|v| !v.is_null())) {
+        return Err(EngineError::invalid(key, "is for finite-volume steps: a lattice step's slice is normal to `axis`"));
+    }
+    let field = fluid_field(p, &r)?;
+    let axis = slice_axis(p)?;
+    // `Some(None)`: the symmetry plane along the axis, else the domain's middle.
+    let position = slice_at(p)?;
     let frame = fluid_frame(f, p)?;
     let symmetry = crate::flow::symmetry_faces(&s.model, f);
     let first = FlowView::for_result(f, symmetry);
@@ -537,7 +635,7 @@ fn slice(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Some(a)) => {
             // A new axis starts on its symmetry plane; the same one keeps its position.
             let kept = shown.slice.as_ref().filter(|s| s.axis == a).map(|s| s.position);
-            Some(SliceView { axis: a, position: at(a, kept.unwrap_or_else(|| symmetry_position(f, a, symmetry))) })
+            Some(SliceView::normal_to(a, at(a, kept.unwrap_or_else(|| symmetry_position(f, a, symmetry)))))
         }
         None => {
             let current = shown.slice.clone().or(first.slice);
@@ -742,13 +840,16 @@ fn fluid_field(p: &Value, r: &crate::StepResult) -> Result<Option<Field>> {
         Some("velocity") => Field::Velocity,
         Some("pressure") => Field::Pressure,
         Some("temperature") => Field::Temperature,
-        Some(_) => return Err(EngineError::invalid("field", "must be velocity, pressure or temperature")),
+        Some("vorticity") => Field::Vorticity,
+        Some(_) => return Err(EngineError::invalid("field", "must be velocity, pressure, temperature or vorticity")),
     };
     if !Field::available(r).any(|f| f == field) {
-        return Err(EngineError::invalid(
-            "field",
-            "temperature is unavailable: this isothermal step has no complete temperature field in its frames",
-        ));
+        let why = if field == Field::Vorticity {
+            "vorticity is unavailable: only a finite-volume step keeps it"
+        } else {
+            "temperature is unavailable: this isothermal step has no complete temperature field in its frames"
+        };
+        return Err(EngineError::invalid("field", why));
     }
     Ok(Some(field))
 }
@@ -990,6 +1091,7 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
         Some("binary") => Encoding::Base64,
         Some(_) => return Err(EngineError::invalid("encoding", "must be \"ascii\" or \"binary\"")),
     };
+    let sliced = opt::<bool>(p, "slice")?.unwrap_or(false);
     let path = super::file_param(s, p, "path", fieldcraft_io::roots::Access::Write)?;
     let target = std::path::Path::new(&path);
     let series = match target.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
@@ -1046,15 +1148,31 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
         crate::StepResult::FluidFv(f) => Some(f.as_ref()),
         _ => None,
     };
-    let converted = match fv {
-        Some(f) => fluid_forces::cell_model(&s.model, f)?.converted(&|q, v| display.express(q, v).ok())?,
-        None => s.model.converted(&|q, v| display.express(q, v).ok())?,
+    // Or the slice shown through them, as a mesh of its own.
+    let cut = match (sliced, fv) {
+        (false, _) => None,
+        (true, None) => return Err(EngineError::invalid("slice", "is for finite-volume fluid steps")),
+        (true, Some(f)) => {
+            // With contours off the slice is kept, not drawn.
+            let view = s.results_view.as_ref().filter(|v| v.step == step && v.contour.is_some());
+            let plane = view.and_then(|v| v.flow.as_ref()?.slice.as_ref()?.plane(&crate::fv::flow::bounds(&s.model, f)));
+            let plane = plane.ok_or_else(|| EngineError::invalid("slice", format!("step `{step}` shows no slice: place one with results.slice")))?;
+            Some(crate::fv::flow::cut_mesh(&crate::fv::flow::cut(&s.model, f, plane, &s.hidden_elements()))?)
+        }
+    };
+    let converted = match (&cut, fv) {
+        (Some(c), _) => c.model.converted(&|q, v| display.express(q, v).ok())?,
+        (None, Some(f)) => fluid_forces::cell_model(&s.model, f)?.converted(&|q, v| display.express(q, v).ok())?,
+        (None, None) => s.model.converted(&|q, v| display.express(q, v).ok())?,
     };
     let model = &converted;
     let (nodes, elements) = vtk::points_and_cells(model);
     let build = |state: State| -> Result<(f64, String)> {
         let (time, fields, data, units) = match (fv, state) {
-            (Some(f), State::Frame(k)) => fluid_forces::frame_fields(f, k, &display)?,
+            (Some(f), State::Frame(k)) => match &cut {
+                Some(c) => fluid_forces::slice_fields(&s.model, f, &c.points, k, &display)?,
+                None => fluid_forces::frame_fields(f, k, &display)?,
+            },
             _ => vtu_fields(&r, state, &nodes, &elements, &display),
         };
         let data: Vec<(&str, f64)> = data.iter().map(|(n, v)| (*n, *v)).collect();
@@ -2169,7 +2287,7 @@ mod tests {
             assert!(bounds.max.x - last.x >= 0.0 && bounds.max.x - last.x < 0.1 * length, "{last:?}");
         }
         let view = s.results_view.clone().unwrap();
-        let plot = crate::flow::plot_fv(&s.model, &view, &r, &s.traced).unwrap();
+        let plot = crate::flow::plot_fv(&s, &view, &r, &s.traced).unwrap();
         assert!(!plot.streamlines.is_empty());
         assert_eq!(plot.bounds(), bounds);
         // A cap of two steps cuts every line short: the reply counts them and warns.

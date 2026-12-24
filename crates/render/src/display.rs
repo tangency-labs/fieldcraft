@@ -136,6 +136,8 @@ pub struct DisplayMesh {
     /// By surface: the body's own colour (its design's appearance), used when it is drawn beside
     /// the mesh.
     pub colors: Vec<Option<[u8; 3]>>,
+    /// Element faces were taken away ([`DisplayMesh::without_elements`]): the geometry they covered stays undrawn.
+    pub opened: bool,
     pub bounds: Aabb3,
     /// Bounds of each kind of drawable geometry, cached as the display is built.
     pub mesh_bounds: Aabb3,
@@ -616,10 +618,42 @@ impl DisplayMesh {
         }
     }
 
+    /// Whether the element faces stand for the geometry of the meshed bodies: there are some, or there were before
+    /// [`DisplayMesh::without_elements`] took them away to show what is inside.
+    pub fn covers_geometry(&self) -> bool {
+        self.opened || !self.tris.is_empty()
+    }
+
+    /// This display without the faces of the elements `gone` (sorted labels), so what lies inside them shows. An edge
+    /// stays while a face left has it, or when it is a feature line: the outline of what was taken away. The nodes stay.
+    pub fn without_elements(&self, gone: &[u32]) -> DisplayMesh {
+        let mut out = self.clone();
+        out.opened = true;
+        out.tris.retain(|t| gone.binary_search(&t.element).is_err());
+        let side = |a: u32, b: u32| (a.min(b), a.max(b));
+        let left: std::collections::BTreeSet<(u32, u32)> = out
+            .tris
+            .iter()
+            .flat_map(|t| {
+                let [a, b, c] = t.nodes;
+                [side(a, b), side(b, c), side(c, a)]
+            })
+            .collect();
+        out.edges.retain(|e| {
+            let [a, b] = e.nodes;
+            e.feature || left.contains(&side(a, b))
+        });
+        // Drawn beam sections go with their elements, and their edges with them.
+        out.beam_tris.retain(|t| gone.binary_search(&t.element).is_err());
+        let drawn: std::collections::BTreeSet<u32> = out.beam_tris.iter().flat_map(|t| t.nodes).collect();
+        out.beam_edges.retain(|e| e.nodes.iter().all(|n| drawn.contains(n)));
+        out
+    }
+
     /// Whether surface `body` is drawn beside the mesh: it has no elements and the model has
     /// element faces.
     pub fn is_context(&self, body: u32) -> bool {
-        !self.tris.is_empty() && self.meshed.get(body as usize).is_some_and(|m| !m)
+        self.covers_geometry() && self.meshed.get(body as usize).is_some_and(|m| !m)
     }
 
     /// The colour of a body drawn beside the mesh: its own, else `fallback`.
@@ -1143,6 +1177,21 @@ mod tests {
         assert_eq!(DisplayMesh::from_model(&Model::default()), DisplayMesh::default());
         let m = block(2, 2, 1);
         assert_eq!(DisplayMesh::from_model(&m), DisplayMesh::from_model(&m.clone()));
+    }
+
+    /// Without one of two cells, its faces go with the edges no face left has; the interior face the cells share was
+    /// never drawn. The geometry the faces covered stays covered, also when no face is left.
+    #[test]
+    fn a_display_without_elements_keeps_the_edges_of_the_faces_left() {
+        let d = DisplayMesh::from_model(&block(2, 1, 1));
+        assert_eq!((d.tris.len(), d.edges.len()), (20, 20));
+        let one = d.without_elements(&[2]);
+        // The five outer faces of cell 1, and their twelve edges.
+        assert_eq!((one.tris.len(), one.edges.len()), (10, 12));
+        assert!(one.tris.iter().all(|t| t.element == 1) && one.nodes == d.nodes);
+        let none = d.without_elements(&[1, 2]);
+        assert!(none.tris.is_empty() && none.edges.is_empty() && none.covers_geometry());
+        assert!(!DisplayMesh::default().covers_geometry());
     }
 
     #[test]
