@@ -108,6 +108,23 @@ pub fn boundary_face_stress(mesh: &Mesh, mu: f64, mu_bulk: f64, f: usize, u_owne
     stress(mu, mu_bulk, &correct_gradient(*grad_owner, g.delta[f], sub(ub, u_owner), g.dd[f]))
 }
 
+/// The viscous stress of boundary face `f` on a slip wall, from its owner's velocity and gradient. A cell beside a plane of
+/// symmetry has its mirror image across the face: in the mean of the two gradients the shears between the normal n and
+/// the plane cancel, and the difference across the face gives ∂u_n/∂n = −u_n/h at the centre's distance h from the plane.
+/// So the traction τ S has no part along the wall.
+pub fn slip_face_stress(mesh: &Mesh, mu: f64, mu_bulk: f64, f: usize, u_owner: V3, grad_owner: &T3) -> T3 {
+    let g = mesh.geometry();
+    let s = g.area[f];
+    let n = scale(s, 1.0 / dot(s, s).sqrt());
+    let along = |v: V3| sub(v, scale(n, dot(v, n)));
+    // P ∇u P with P = I − n nᵀ: first over the derivatives (each row), then over the components (each column).
+    let rows = grad_owner.map(along);
+    let normal_row = [0, 1, 2].map(|j| n[0] * rows[0][j] + n[1] * rows[1][j] + n[2] * rows[2][j]);
+    let stretch = -dot(u_owner, n) / dot(g.delta[f], n);
+    let grad = [0, 1, 2].map(|i| [0, 1, 2].map(|j| rows[i][j] - n[i] * normal_row[j] + stretch * n[i] * n[j]));
+    stress(mu, mu_bulk, &grad)
+}
+
 /// Viscous force on each cell: Σ ±τ_f S_f (τ_f·S_f with (τ·S)_i = Σ_j τ_ij S_j).
 pub fn viscous(mesh: &Mesh, stresses: &[T3]) -> Result<Vec<V3>> {
     let mut out = vec![[0.0; 3]; mesh.cells()];
@@ -189,7 +206,8 @@ impl TransposeScratch {
 /// The mass flux whose divergence is the negative transpose of the Green–Gauss integral of [`face_pressure`]'s
 /// pressures with `lsq`'s gradient: ½(v_P + v_N)·S plus the transposed fit of the moments
 /// W_c = θ/2 Σ (x_f − x_c′) S_f·(v_P − v_N) + Σ_b d_b excess(b), θ = [`EXTRAPOLATION_SHARE`]. `excess(b)` is S_b·v_P minus
-/// the prescribed flux on a boundary face whose pressure is extrapolated and whose flux is prescribed, 0 on any other.
+/// the prescribed flux on a boundary face whose pressure is extrapolated and whose flux is prescribed, times the share of
+/// the extrapolation its pressure takes (1, or θ on a slip wall), and 0 on any other face.
 /// A uniform v gives v·S. Written into `out`, one entry per face.
 pub fn transposed_mass_flux_into(
     mesh: &Mesh,
@@ -388,6 +406,32 @@ mod tests {
 
     const MU: f64 = 1.7e-3;
     const MU_BULK: f64 = 0.9e-3;
+
+    /// A slip wall's traction is normal to it for any velocity and gradient, and its normal part is
+    /// 2μ ∂u_n/∂n + (μ_b − 2μ/3) ∇·u with ∂u_n/∂n = −u_n/h.
+    #[test]
+    fn a_slip_face_has_no_tangential_traction() {
+        let mesh = mesh_of(&block_of(ElementKind::Hex8, SIZE, DIVISIONS, |x| mat_vec(&AFFINE, x)), &[]);
+        let grad = [[0.3, -1.1, 0.7], [2.0, 0.4, -0.6], [-0.9, 1.3, 0.8]];
+        let u = [0.7, -0.4, 1.2];
+        let g = mesh.geometry();
+        let mut checked = 0;
+        for f in (0..mesh.faces().len()).filter(|&f| g.neighbour[f] == NO_CELL) {
+            let s = g.area[f];
+            let n = scale(s, 1.0 / dot(s, s).sqrt());
+            let traction = mat_vec(&slip_face_stress(&mesh, MU, MU_BULK, f, u, &grad), n);
+            let normal = dot(traction, n);
+            let along = sub(traction, scale(n, normal));
+            assert!(dot(along, along).sqrt() < 1e-15, "face {f}: tangential traction {along:?}");
+            let stretch = -dot(u, n) / dot(g.delta[f], n);
+            let in_plane = grad[0][0] + grad[1][1] + grad[2][2] - dot(n, mat_vec(&grad, n));
+            let want = 2.0 * MU * stretch + (MU_BULK - 2.0 * MU / 3.0) * (in_plane + stretch);
+            assert!((normal - want).abs() < 1e-14, "face {f}: normal traction {normal:e}, want {want:e}");
+            checked += 1;
+        }
+        assert_eq!(checked, 2 * (6 * 5 + 5 * 4 + 4 * 6));
+    }
+
     /// The oblique map of the affine test meshes: every face planar, every cell skewed.
     const AFFINE: T3 = [[1.0, 0.3, 0.1], [0.2, 1.0, -0.25], [0.0, 0.15, 1.0]];
     /// Size of the random and affine test blocks, in unit cells.

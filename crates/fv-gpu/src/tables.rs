@@ -248,14 +248,17 @@ fn set<T>(values: &mut [T], index: usize, value: T) -> Result<()> {
     Ok(())
 }
 
-/// Receiver ports are not on the device yet: refused, not approximated.
+/// Receiver ports and slip walls are not on the device yet: refused, not approximated.
 fn refuse_unsupported(mesh: &Mesh, boundaries: &Boundaries) -> Result<()> {
-    let not_supported =
-        |what: String| Error::Fv(FvError::NotSupported(format!("{what}: the GPU zone takes periodic pairs, walls, inflows and pressure outflows")));
+    let not_supported = |what: String| {
+        Error::Fv(FvError::NotSupported(format!("{what}: the GPU zone takes periodic pairs, no-slip walls, inflows and pressure outflows")))
+    };
     for p in 0..mesh.patches() {
         let patch = u16::try_from(p).map_err(|_| Error::Limit(format!("{p} patches do not fit a patch index")))?;
-        if let Some(Condition::Port) = boundaries.condition(patch) {
-            return Err(not_supported(format!("a receiver port on patch {patch}")));
+        match boundaries.condition(patch) {
+            Some(Condition::Port) => return Err(not_supported(format!("a receiver port on patch {patch}"))),
+            Some(Condition::Slip) => return Err(not_supported(format!("a slip wall on patch {patch}"))),
+            _ => {}
         }
     }
     Ok(())
@@ -345,7 +348,7 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
                     [u[0], u[1], u[2], 0.0]
                 }
                 Condition::Outflow { pressure } => [0.0, 0.0, 0.0, *pressure],
-                _ => return Err(internal(format!("boundary face {f} is a receiver port, refused before the build"))),
+                _ => return Err(internal(format!("boundary face {f} is a receiver port or a slip wall, refused before the build"))),
             };
             set(&mut face_geo, bface_at + beta as usize, record)?;
         }

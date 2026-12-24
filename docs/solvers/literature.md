@@ -2265,7 +2265,9 @@ values only; two layers on each side is Suss et al.'s overset arrangement (AIAA 
 explicit interpolation with a donor never itself a receiver is G. Chesshire, W. D. Henshaw,
 *Composite overlapping meshes for the solution of partial differential equations*, J. Comput.
 Phys. 90(1):1–64, 1990, DOI [10.1016/0021-9991(90)90196-8](https://doi.org/10.1016/0021-9991(90)90196-8).
-In S1 the port is fed closed-form fields.
+In S1 the port is fed closed-form fields. A slip wall is a plane of symmetry: zero normal velocity and
+zero shear stress (Ferziger, Perić & Street 2020, on the boundary conditions of the momentum equation),
+discretised with the mirror image of the wall cell.
 
 **U7. Wall force.** The force on the body is the sum over its wall faces of the traction
 −p n + τ n, each face's pressure and viscous stress from the same face formulas the momentum

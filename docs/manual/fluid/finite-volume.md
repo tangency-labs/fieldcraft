@@ -42,6 +42,7 @@ Patch conditions (`boundary::Condition`):
 | Condition | Imposes |
 |---|---|
 | `Wall { velocity, spin, about }` | No slip on a wall in rigid motion: velocity + spin × (x − about). `Condition::wall` and `rotating_wall` build the two cases |
+| `Slip` | A frictionless wall at rest or a plane of symmetry: no mass flux and no tangential traction; the face carries its cell's velocity without the part normal to it |
 | `Inflow { velocity, start }` | The velocity profile at a face centre, a function of x, through its start-up when given (`Start { ramp, gust }`: the profile times ½(1 − cos πt/ramp) plus gust·sin(πt/ramp) until `ramp`); the density is extrapolated from the cell |
 | `Outflow { pressure }` | The pressure; the velocity has no normal gradient and the face carries no viscous traction |
 | `Port` | The outer faces of a receiver port. Its two cell layers are imposed from outside each step |
@@ -75,6 +76,18 @@ gives a cell short of three directions a zero normal difference on each of its w
 derivative vanishes on both walls (`tests/walled_wedge.rs`). Viscous face gradients take the interpolated cell gradients with their
 component along the line of centres replaced by the two-point difference (Ferziger, Perić & Street
 2020, §9.8).
+
+### Slip walls
+
+A slip face is a plane of symmetry: across it lies the cell's mirror image, with the same tangential velocity and
+the opposite normal one. The mean of the two gradients has no shear between the normal and the plane, and the
+difference across the face gives ∂u_n/∂n = −u_n/h at the distance h of the cell centre, so the traction is normal to
+the face (`flux::slip_face_stress`). In the velocity fit the face's point is the foot of the perpendicular from the
+cell centre, which gives the cell the gradient it would have with its mirror image as a neighbour: a shear flow on
+half a mesh is the whole mesh's. The pressure is even about the plane, so its fit has the cell's own value at the same
+foot, the pressure at the face takes the share θ = ½ of the cell's extrapolation that a face between two cells does, and the
+filter of the pressure differences counts the image as a neighbour with no difference. Half a mesh then gives the whole mesh's
+result to rounding, also where the pressure varies across the plane (`tests/slip.rs`).
 
 ### Convection
 
@@ -220,7 +233,7 @@ In short:
 - The coupling with the lattice (receiver ports) is not reached from a command yet.
 - No turbulence model, no subgrid model and no wall function. The crate is laminar and wall-resolved.
 - The viscous term is explicit: Δt is bounded by the viscous number limit above.
-- The GPU zone takes periodic pairs, walls, inflows and pressure outflows. A receiver port is refused
+- The GPU zone takes periodic pairs, no-slip walls, inflows and pressure outflows. A receiver port or a slip wall is refused
   with "not supported yet", and so are started inflows of different start-up times (one ramp per zone).
 - The GPU step is single precision and deterministic per device, not across devices.
 - The CPU step does not speed up with threads yet (see the measured cost above).

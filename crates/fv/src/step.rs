@@ -46,8 +46,8 @@ use crate::boundary::{Boundaries, Condition, receivers};
 use crate::flux::{self, FilterScratch, TransposeScratch};
 use crate::force::{WallForce, wall_force_by};
 use crate::geometry::{CELLS_PER_TASK, FACES_PER_TASK, NO_CELL, fill, map_in_place};
-use crate::gradient::{DifferenceFit, LeastSquares};
-use crate::mesh::Mesh;
+use crate::gradient::{DifferenceFit, LeastSquares, normal_part};
+use crate::mesh::{Mesh, Side};
 use crate::pressure::{LineSolve, SolveWork, for_zone};
 use crate::vec3::{V3, add, dot, scale, sub};
 use crate::{Error, Limits, Result};
@@ -196,6 +196,8 @@ pub struct Evaluator<'a> {
     fluid: Fluid,
     density_lsq: LeastSquares,
     velocity_lsq: LeastSquares,
+    /// Per patch: whether it is a slip wall.
+    slips: Vec<bool>,
 }
 
 /// The immutable parts of a solver: the evaluator, the time step, the zone and the operators built once.
@@ -346,11 +348,6 @@ fn carry(mesh: &Mesh, f: usize, q: f64, g: V3) -> f64 {
     q + dot(g, mesh.faces().get(f).map_or([f64::NAN; 3], |x| x.delta))
 }
 
-/// The owner's value carried to boundary face f by its gradient.
-fn extrapolate(mesh: &Mesh, q: &[f64], g: &[V3], f: usize) -> f64 {
-    carry(mesh, f, owner_value(mesh, q, f, f64::NAN), owner_value(mesh, g, f, [f64::NAN; 3]))
-}
-
 /// What the state at one time gives on cells and faces.
 struct Fields {
     u: Vec<V3>,
@@ -431,7 +428,7 @@ pub fn initial_state(mesh: &Mesh, boundaries: &Boundaries, initial: &dyn Fn([f64
     let flux = flux::face_normal(mesh, &momentum, &|f| {
         let r = owner_value(mesh, &density, f, f64::NAN);
         match (boundaries.at_face(mesh, f), mesh.faces().get(f)) {
-            (Some(c), Some(face)) if c.prescribes_flux() => c.velocity(face.centre, 0.0).map_or([f64::NAN; 3], |u| scale(u, r)),
+            (Some(c), Some(face)) if c.prescribes_flux() => c.flux_velocity(face.centre, 0.0).map_or([f64::NAN; 3], |u| scale(u, r)),
             _ => owner_value(mesh, &momentum, f, [f64::NAN; 3]),
         }
     })?;
@@ -441,9 +438,12 @@ pub fn initial_state(mesh: &Mesh, boundaries: &Boundaries, initial: &dyn Fn([f64
 impl<'a> Evaluator<'a> {
     /// The evaluator of `mesh` with its conditions and fluid; builds the least-squares operators once.
     pub fn new(mesh: &'a Mesh, boundaries: &'a Boundaries, fluid: Fluid) -> Result<Evaluator<'a>> {
-        let density_lsq = LeastSquares::new(mesh, &boundaries.density_given())?;
-        let velocity_lsq = LeastSquares::new(mesh, &boundaries.velocity_given())?;
-        Ok(Evaluator { mesh, boundaries, fluid, density_lsq, velocity_lsq })
+        // The pressure is even about a slip wall: it has the cell's own value at the foot of the perpendicular.
+        let slips = boundaries.slips();
+        let density: Vec<bool> = boundaries.density_given().iter().zip(&slips).map(|(given, slip)| *given || *slip).collect();
+        let density_lsq = LeastSquares::mirrored(mesh, &density, &slips)?;
+        let velocity_lsq = LeastSquares::mirrored(mesh, &boundaries.velocity_given(), &slips)?;
+        Ok(Evaluator { mesh, boundaries, fluid, density_lsq, velocity_lsq, slips })
     }
 
     pub fn mesh(&self) -> &Mesh {
@@ -466,9 +466,36 @@ impl<'a> Evaluator<'a> {
         [self.outflow(f).unwrap_or_else(|| owner_value(self.mesh, cells, f, [f64::NAN])[0])]
     }
 
-    /// The velocity gradient's boundary value at face f at time t: the prescribed velocity, else the owner's.
+    /// The velocity gradient's boundary value at face f at time t: the prescribed velocity, else the owner's (on a slip
+    /// wall without its part normal to the face).
     fn velocity_boundary(&self, u: &[V3], t: f64, f: usize) -> V3 {
-        self.given_velocity(f, t).unwrap_or_else(|| owner_value(self.mesh, u, f, [f64::NAN; 3]))
+        self.given_velocity(f, t).unwrap_or_else(|| {
+            let owner = owner_value(self.mesh, u, f, [f64::NAN; 3]);
+            match self.mesh.faces().get(f) {
+                Some(face) if self.is_slip(f) => sub(owner, normal_part(owner, face.area)),
+                _ => owner,
+            }
+        })
+    }
+
+    /// The pressure of boundary face f: its outflow pressure, else its cell's, q with the gradient g, carried to it
+    /// with the face's share of the extrapolation ([`Evaluator::carried_share`]).
+    fn face_pressure(&self, f: usize, q: f64, g: V3) -> f64 {
+        self.outflow(f).unwrap_or_else(|| carry(self.mesh, f, q, scale(g, self.carried_share(f))))
+    }
+
+    /// The share of its cell's linear extrapolation that boundary face f's pressure takes: all of it, but on a slip wall
+    /// the θ of a face between cells. That is the face between the cell and its mirror image, whose extrapolation is the same.
+    fn carried_share(&self, f: usize) -> f64 {
+        if self.is_slip(f) { flux::EXTRAPOLATION_SHARE } else { 1.0 }
+    }
+
+    /// Whether face f is on a slip wall.
+    fn is_slip(&self, f: usize) -> bool {
+        match self.mesh.faces().get(f).map(|x| x.side) {
+            Some(Side::Patch(p)) => self.slips.get(usize::from(p)).copied().unwrap_or(false),
+            _ => false,
+        }
     }
 
     pub fn fluid(&self) -> Fluid {
@@ -499,16 +526,19 @@ impl<'a> Evaluator<'a> {
                 Entry::Occupied(e) => *e.get(),
                 Entry::Vacant(e) => *e.insert(self.density_lsq.gradient_at(mesh, &p, &|g| self.pressure_boundary(&p, g), o)?[0]),
             };
-            let pressure = self.outflow(f).unwrap_or_else(|| carry(mesh, f, p.get(o).map_or(f64::NAN, |v| v[0]), gp));
-            let tau = match self.given_velocity(f, t) {
-                Some(ub) => {
-                    let gu = match grad_u.entry(o) {
-                        Entry::Occupied(e) => *e.get(),
-                        Entry::Vacant(e) => *e.insert(self.velocity_lsq.gradient_at(mesh, &u, &|g| self.velocity_boundary(&u, t, g), o)?),
-                    };
-                    flux::boundary_face_stress(mesh, mu, mu_bulk, f, u[o], &gu, ub)
+            let pressure = self.face_pressure(f, p.get(o).map_or(f64::NAN, |v| v[0]), gp);
+            let (given, slip) = (self.given_velocity(f, t), self.is_slip(f));
+            let tau = if given.is_some() || slip {
+                let gu = match grad_u.entry(o) {
+                    Entry::Occupied(e) => *e.get(),
+                    Entry::Vacant(e) => *e.insert(self.velocity_lsq.gradient_at(mesh, &u, &|g| self.velocity_boundary(&u, t, g), o)?),
+                };
+                match given {
+                    Some(ub) => flux::boundary_face_stress(mesh, mu, mu_bulk, f, u[o], &gu, ub),
+                    None => flux::slip_face_stress(mesh, mu, mu_bulk, f, u[o], &gu),
                 }
-                None => [[0.0; 3]; 3],
+            } else {
+                [[0.0; 3]; 3]
             };
             Ok((pressure, tau))
         })
@@ -547,7 +577,7 @@ impl<'a> Evaluator<'a> {
 impl<'a> Solver<'a> {
     /// The largest time step the solver accepts for the explicit viscous term on `mesh`:
     /// [`VISCOUS_NUMBER_LIMIT`]/max_c λ_c with λ_c = 2 (4ν/3 + ν_b) Σ_f a_f / V_c over the cell's
-    /// stress-carrying faces (not self-periodic, and between cells or carrying a velocity); infinite
+    /// stress-carrying faces (not self-periodic, and between cells, on a wall or on an inflow); infinite
     /// without viscosity. λ_c bounds the viscous operator's largest eigenvalue (κ² ≤ Σ_j 4/h_j² =
     /// 2 Σ_f a_f / V on a uniform grid).
     pub fn viscous_time_step(mesh: &Mesh, boundaries: &Boundaries, fluid: &Fluid) -> Result<f64> {
@@ -565,8 +595,7 @@ impl<'a> Solver<'a> {
                 if face.is_self_periodic() {
                     continue;
                 }
-                let carries_stress =
-                    face.neighbour().is_some() || boundaries.at_face(mesh, f as usize).and_then(|k| k.velocity(face.centre, 0.0)).is_some();
+                let carries_stress = face.neighbour().is_some() || boundaries.at_face(mesh, f as usize).is_some_and(Condition::carries_stress);
                 if carries_stress {
                     sum += face.coeff;
                 }
@@ -589,7 +618,7 @@ impl<'a> Solver<'a> {
         check_inputs(mesh, boundaries, &fluid, dt, limits)?;
         let zone = Zone::new(mesh, boundaries, fluid.sound_speed, dt, limits)?;
         let eval = Evaluator::new(mesh, boundaries, fluid)?;
-        let difference_fit = DifferenceFit::new(mesh, &boundaries.pressure_given(), &boundaries.walls())?;
+        let difference_fit = DifferenceFit::mirrored(mesh, &boundaries.pressure_given(), &boundaries.walls(), &boundaries.slips())?;
 
         let state = initial_state(mesh, boundaries, initial)?;
         let work = Work::new(mesh, &zone.solve);
@@ -667,6 +696,7 @@ impl<'a> Solver<'a> {
         let condition = |f: usize| bounds.at_face(mesh, f);
         let centre = |f: usize| mesh.faces().get(f).map_or([f64::NAN; 3], |x| x.centre);
         let given_velocity = |f: usize, at: f64| condition(f).and_then(|c| c.velocity(centre(f), at));
+        let flux_velocity = |f: usize, at: f64| condition(f).and_then(|c| c.flux_velocity(centre(f), at));
 
         // The receivers' imposed state at tⁿ⁺¹; the other cells keep their tⁿ state.
         fill(&mut work.ctx.rho1, CELLS_PER_TASK, |c| rho[c]);
@@ -706,7 +736,7 @@ impl<'a> Solver<'a> {
         let rho_ahead = |c: usize| history.map_or(rho[c], |h| 2.0 * rho[c] - h.density[c]);
         let faces = mesh.faces();
         fill(&mut work.ctx.prescribed_flux, FACES_PER_TASK, |f| match zone.face_role[f] {
-            FaceRole::Prescribed => rho_ahead(faces[f].owner as usize) * dot(given_velocity(f, t1).unwrap_or([f64::NAN; 3]), faces[f].area),
+            FaceRole::Prescribed => rho_ahead(faces[f].owner as usize) * dot(flux_velocity(f, t1).unwrap_or([f64::NAN; 3]), faces[f].area),
             _ => 0.0,
         });
 
@@ -767,6 +797,17 @@ fn fields_into(model: &Evaluator, state: &State, fields: &mut Fields, pressure: 
     model.velocity_lsq.gradient_into(mesh, u, &|f| model.velocity_boundary(u, t, f), grad_u)?;
     let (mu, mu_bulk) = (fluid.density * fluid.viscosity, fluid.density * fluid.bulk_viscosity);
     flux::face_stresses_into(mesh, mu, mu_bulk, u, grad_u, &|f| model.given_velocity(f, t), stresses)?;
+    if model.slips.contains(&true) {
+        let owner = mesh.geometry().owner();
+        let grad_u: &[[V3; 3]] = grad_u;
+        map_in_place(stresses, FACES_PER_TASK, |f, tau| {
+            if !model.is_slip(f) {
+                return tau;
+            }
+            let o = owner[f] as usize;
+            flux::slip_face_stress(mesh, mu, mu_bulk, f, u[o], &grad_u[o])
+        });
+    }
     Ok(())
 }
 
@@ -777,7 +818,13 @@ fn pressure_faces_into(model: &Evaluator, p: &[f64], s: &mut PressureScratch, ou
     fill(cells, CELLS_PER_TASK, |c| [p[c]]);
     model.density_lsq.gradient_into(mesh, cells, &|f| model.pressure_boundary(cells, f), lsq)?;
     fill(grad, CELLS_PER_TASK, |c| lsq[c][0]);
-    flux::face_pressure_into(mesh, p, grad, &|f| model.outflow(f).unwrap_or_else(|| extrapolate(mesh, p, grad, f)), out)
+    flux::face_pressure_into(
+        mesh,
+        p,
+        grad,
+        &|f| model.face_pressure(f, owner_value(mesh, p, f, f64::NAN), owner_value(mesh, grad, f, [f64::NAN; 3])),
+        out,
+    )
 }
 
 /// The Green–Gauss gradient per cell of a cell pressure p: the face pressures' integral, divided by the cell volume.
@@ -821,7 +868,8 @@ fn project(model: &Model, state: &State, ctx: &StepContext, force: &[V3], guess:
     // cells, whose weight rides the faces of their path (`LeastSquares::transpose_into`).
     let excess = |f: usize| match zone.face_role.get(f) {
         Some(FaceRole::Prescribed) => mesh.faces().get(f).map_or(f64::NAN, |face| {
-            dot(face.area, owner_value(mesh, m_hat, f, [f64::NAN; 3])) - ctx.prescribed_flux.get(f).copied().unwrap_or(f64::NAN)
+            let excess = dot(face.area, owner_value(mesh, m_hat, f, [f64::NAN; 3])) - ctx.prescribed_flux.get(f).copied().unwrap_or(f64::NAN);
+            model.eval.carried_share(f) * excess
         }),
         _ => 0.0,
     };
