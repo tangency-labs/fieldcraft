@@ -295,11 +295,11 @@ fn unsupported_shell_steps_are_refused_by_name() {
         other => panic!("{other:?}"),
     };
     let small = refusal(&strip(NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() }));
-    assert!(small.contains("shells without nonlinear geometry"), "{small}");
+    assert!(small.contains("shells and beams without nonlinear geometry"), "{small}");
     let mut partial = strip(NonlinearStatic::default());
     partial.hold("drill", partial.pair(1), [FREE, FREE, FREE, FREE, FREE, HELD]);
     let partial = refusal(&partial);
-    assert!(partial.contains("partial rotational constraint on shell node 2"), "{partial}");
+    assert!(partial.contains("partial rotational constraint on node 2 of a shell or beam"), "{partial}");
     // A connector would tie the rotations of its two nodes component by component.
     let mut hinged = Strip::new(2, ElementKind::Quad4, 0.1, 1.2e6, NonlinearStatic::default(), |x, y| [x, y, 0.0]);
     hinged.hold("root", hinged.pair(0), [HELD, HELD, HELD, HELD, Some(0.1), HELD]);
