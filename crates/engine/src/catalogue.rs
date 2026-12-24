@@ -72,69 +72,58 @@ impl Tab {
             Tab::Interactions => "Interactions",
             Tab::Loads => "Loads & BCs",
             Tab::Steps => "Steps",
-            Tab::View => "View",
+            Tab::View => "Results",
             Tab::Graphs => "Graphs",
             Tab::Evaluate => "Evaluate",
             Tab::Export => "Export",
             Tab::Tools => "Tools",
         }
     }
+
+    /// Whether the tab works on results (shows, graphs, evaluates or exports them) rather than on
+    /// the model's setup. Tools does neither.
+    pub fn is_results(self) -> bool {
+        matches!(self, Tab::View | Tab::Graphs | Tab::Evaluate | Tab::Export)
+    }
 }
 
-/// The workspaces: one per stage of an analysis, each a set of toolbar tabs. Tools is on every
-/// workspace.
+/// The workspaces: one per kind of work, each a set of toolbar tabs. A finite element analysis is
+/// one job on one model, so all of it is on FEM (#1661); another kind of work gets its own here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Workspace {
-    /// Geometry and meshing.
+    /// Geometry, meshing, the model's definitions, solving and results.
     #[default]
-    Mesh,
-    /// Materials, interactions, loads, boundary conditions and steps.
-    Model,
-    /// Looking at, measuring and exporting results.
-    Results,
+    Fem,
 }
 
 impl Workspace {
-    pub const ALL: [Workspace; 3] = [Workspace::Mesh, Workspace::Model, Workspace::Results];
+    pub const ALL: [Workspace; 1] = [Workspace::Fem];
 
     pub fn label(self) -> &'static str {
         match self {
-            Workspace::Mesh => "Mesh",
-            Workspace::Model => "Model",
-            Workspace::Results => "Results",
+            Workspace::Fem => "FEM",
         }
     }
 
     /// One line: what it is for.
     pub fn about(self) -> &'static str {
         match self {
-            Workspace::Mesh => "Open geometry and mesh it",
-            Workspace::Model => "Materials, interactions, loads, boundary conditions and steps",
-            Workspace::Results => "Shapes, contours, graphs, measurements and exports",
+            Workspace::Fem => "Finite element analysis, from geometry to results",
         }
     }
 
     /// Its tabs, in order.
     pub fn tabs(self) -> &'static [Tab] {
         match self {
-            Workspace::Mesh => &[Tab::Geometry, Tab::Mesh, Tab::Tools],
-            Workspace::Model => &[Tab::Materials, Tab::Interactions, Tab::Loads, Tab::Steps, Tab::Tools],
-            Workspace::Results => &[Tab::View, Tab::Graphs, Tab::Evaluate, Tab::Export, Tab::Tools],
+            Workspace::Fem => &Tab::ALL,
         }
-    }
-
-    /// The workspace that shows `tab`: `current` when it does, else the first that does.
-    pub fn showing(tab: Tab, current: Workspace) -> Workspace {
-        if current.tabs().contains(&tab) { current } else { Workspace::ALL.into_iter().find(|w| w.tabs().contains(&tab)).unwrap_or(current) }
     }
 
     /// The catalogue entry whose icon stands for the workspace.
     pub fn icon(self) -> &'static str {
         match self {
-            Workspace::Mesh => "mesh.hex.generate",
-            Workspace::Model => "model.material.plasticity",
-            Workspace::Results => "results.contour",
+            Workspace::Fem => "mesh.hex.generate",
         }
     }
 }
@@ -1168,7 +1157,7 @@ pub fn entry_of(command: &str) -> Option<&'static Capability> {
 /// The tab the ribbon follows to when `command` has run from anywhere but the ribbon (a script,
 /// the control channel, MCP, the command search, the browser), as a person's click on that tab
 /// would: its entry's tab. `None` for commands on the Tools tab (files, history, the model
-/// summary: on every workspace and no stage of an analysis) and for unknown commands. A ribbon
+/// summary: no stage of an analysis) and for unknown commands. A ribbon
 /// click runs a command of the tab shown, so it never moves the ribbon (a test checks it).
 pub fn stage_tab(command: &str) -> Option<Tab> {
     entry_of(command).map(|c| c.tab).filter(|t| *t != Tab::Tools)
@@ -1224,12 +1213,9 @@ mod tests {
     #[test]
     fn every_tab_is_on_a_workspace_and_every_command_has_an_entry() {
         for tab in Tab::ALL {
-            assert!(Workspace::ALL.iter().any(|w| w.tabs().contains(&tab)), "{tab:?} is on no workspace");
+            assert_eq!(Workspace::ALL.iter().flat_map(|w| w.tabs()).filter(|t| **t == tab).count(), 1, "{tab:?} is on one workspace, once");
         }
-        assert!(Workspace::ALL.iter().all(|w| w.tabs().contains(&Tab::Tools)));
         assert!(Workspace::ALL.iter().all(|w| find(w.icon()).is_some()));
-        assert_eq!(Workspace::showing(Tab::View, Workspace::Mesh), Workspace::Results);
-        assert_eq!(Workspace::showing(Tab::Tools, Workspace::Model), Workspace::Model);
         for c in commands() {
             assert!(entry_of(c.id).is_some() || UNLISTED.contains(&c.id), "{} has no catalogue entry", c.id);
         }
@@ -1455,7 +1441,8 @@ mod tests {
         }
         assert!(find("solve.run").is_some_and(|c| c.more.contains(&"solve.static")));
         assert!(entry_of("solve.static").is_some_and(|c| c.id == "solve.run"));
-        assert_eq!(Workspace::Results.tabs(), &[Tab::View, Tab::Graphs, Tab::Evaluate, Tab::Export, Tab::Tools]);
+        assert_eq!(Workspace::Fem.tabs(), &Tab::ALL);
+        assert_eq!(Tab::ALL.into_iter().filter(|t| t.is_results()).collect::<Vec<_>>(), [Tab::View, Tab::Graphs, Tab::Evaluate, Tab::Export]);
         let hex = find("mesh.hex.generate").unwrap();
         assert_eq!(hex.button_label(), "Hex");
         assert!(hex.tooltip().starts_with("Hex Mesh"));

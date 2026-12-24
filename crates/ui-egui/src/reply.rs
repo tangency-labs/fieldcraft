@@ -1711,7 +1711,7 @@ mod tests {
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| app.ui(ui));
             out.textures_delta.clear();
         }
-        assert_eq!(app.ui.workspace, fieldcraft_engine::catalogue::Workspace::Results);
+        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::View);
         let card = app.layout.get("context:reply").copied().expect("the summary's card is open");
         let row = solidcraft_ui_registry::rect_of("dialog:control:Material").expect("the summary is drawn in the window");
         assert!(card.contains_rect(row), "{row:?} in {card:?}");

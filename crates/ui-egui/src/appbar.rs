@@ -151,7 +151,7 @@ fn bar(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, content: Rect) {
         version: Some(app_bar::Version { text: &version, url: &url }),
         handles: HANDLES,
     };
-    // Solve lives in the Solve workspace's ribbon, not on the bar; the bar's offered slot holds the
+    // Solve lives on the ribbon's Steps tab, not on the bar; the bar's offered slot holds the
     // Update pill when there is one.
     let offered = update_pill_label(app).map(|(full, _)| update_pill_width(ui, &full).ceil());
     let mut out = app_bar::show_with_offers(ui, &data, r, content, app_bar::Offers { update: offered, managed: None });

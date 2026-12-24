@@ -211,8 +211,9 @@ pub fn shown(session: &Session) -> Option<(&ResultsView, &Arc<StepResult>, bool)
     Some((view, result, current))
 }
 
-/// Whether the Results panel has content: in the Results workspace ([`crate::ModelApp::results_drawn`]), a native plot,
-/// a visible imported result or a running fluid solve's monitor.
+/// Whether the Results panel has content: while results are drawn ([`crate::ModelApp::results_drawn`]:
+/// on the results tabs, and on Tools chosen from one), a native plot, a visible imported result or
+/// a running fluid solve's monitor.
 pub fn panel_active(app: &crate::ModelApp) -> bool {
     app.results_drawn() && (shown(&app.session).is_some() || app.external_drawn().is_some() || crate::monitor::active(app))
 }

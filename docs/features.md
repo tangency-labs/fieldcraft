@@ -155,7 +155,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Run | Blast & Impact — EOS-driven fluids with fluid–structure contact (ALE or SPH) | coming soon (M14) |  |
 | Run | Fluid–Structure — Coupled fluid and structure solve | coming soon (M13) |  |
 
-## View
+## Results
 
 | Panel | Capability | Status | Command |
 |---|---|---|---|

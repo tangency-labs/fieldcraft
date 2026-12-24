@@ -6,7 +6,7 @@
 //!
 //! - the title bar ([`appbar`]): the app, quick actions (File menu, save, undo, redo, Solve,
 //!   search, theme, help) and the model's document tab;
-//! - the ribbon ([`toolbar`]): the workspace switcher, its tabs, and panels of icon buttons whose
+//! - the ribbon ([`toolbar`]): the workspace switcher, the tabs, and panels of icon buttons whose
 //!   labelled drop-downs list the whole catalogue (coming-soon entries greyed with their
 //!   milestone);
 //! - the browser on the left ([`browser`]): the model's geometry, mesh and definitions;
@@ -184,6 +184,10 @@ pub struct UiState {
     /// The workspace shown, and its toolbar tab.
     pub workspace: Workspace,
     pub tab: Tab,
+    /// The view draws results: the last tab shown other than Tools is a results one
+    /// ([`UiState::select_tab`] keeps it; not a setting).
+    #[serde(skip)]
+    pub(crate) on_results: bool,
     /// The command search (S, Cmd/Ctrl+K).
     pub palette: bool,
     /// The Study panel's chosen tab ([`study::shown_tab`] is the one shown).
@@ -223,6 +227,7 @@ impl Default for UiState {
             navigation: navigation::NavSettings::default(),
             workspace: Workspace::default(),
             tab: Tab::default(),
+            on_results: false,
             palette: false,
             study_tab: study::Tab::default(),
             menu: None,
@@ -231,25 +236,18 @@ impl Default for UiState {
 }
 
 impl UiState {
-    /// Show `tab`, on the current workspace when it has it, else on the first that does.
+    /// Show `tab`. A results tab draws the results and a setup tab the model alone; Tools keeps
+    /// what is drawn. Coming to the results from the setup turns Study to its Results tab; moving
+    /// between results tabs keeps the one chosen.
     pub fn select_tab(&mut self, tab: Tab) {
         self.tab = tab;
-        self.enter(Workspace::showing(tab, self.workspace));
-    }
-
-    /// Show workspace `w` on its first tab.
-    pub fn select_workspace(&mut self, w: Workspace) {
-        self.enter(w);
-        self.tab = w.tabs().first().copied().unwrap_or(Tab::Tools);
-    }
-
-    /// Show workspace `w`; entering Results turns Study to its Results tab, staying there keeps
-    /// the tab chosen.
-    fn enter(&mut self, w: Workspace) {
-        if w == Workspace::Results && self.workspace != w {
+        if tab == Tab::Tools {
+            return;
+        }
+        if tab.is_results() && !self.on_results {
             self.study_tab = study::Tab::Results;
         }
-        self.workspace = w;
+        self.on_results = tab.is_results();
     }
 
     /// What the viewport shows.
@@ -1879,12 +1877,13 @@ impl ModelApp {
     }
 
     /// Whether the view draws results (a plot, an imported result, a running solve's preview,
-    /// their legend and extremes) and Study has its Results tab: in the Results workspace only.
+    /// their legend and extremes) and Study has its Results tab: on the results tabs, and on Tools
+    /// chosen from one ([`UiState::select_tab`]).
     pub(crate) fn results_drawn(&self) -> bool {
-        self.ui.workspace == Workspace::Results
+        self.ui.on_results
     }
 
-    /// The imported result the view draws: a visible one, in the Results workspace.
+    /// The imported result the view draws: a visible one, on the results tabs.
     pub(crate) fn external_drawn(&self) -> Option<(&fieldcraft_engine::external_view::Frame, &fieldcraft_engine::external_view::ExternalView)> {
         fieldcraft_engine::external_view::visible(&self.session).filter(|_| self.results_drawn())
     }
@@ -1895,11 +1894,11 @@ impl ModelApp {
         results::shown(&self.session).map(|(_, result, _)| Arc::as_ptr(result) as usize)
     }
 
-    /// A solve that put a new result on show opens the Results workspace, Study on its Results tab.
+    /// A solve that put a new result on show opens the Results tab, Study on its own Results tab.
     pub(crate) fn open_solved(&mut self, command: &str, before: Option<usize>) {
         let after = self.result_on_show();
         if command.starts_with("solve.") && after.is_some() && after != before {
-            self.ui.select_workspace(Workspace::Results);
+            self.ui.select_tab(Tab::View);
         }
     }
 
@@ -4395,10 +4394,12 @@ const SECTION_SIDE: f64 = 1e-6; // unit-factors: relative to the model's diagona
 const MIN_SECTION_DIAGONAL: f64 = 1e-9; // unit-factors: a floor in metres (SI)
 
 impl ModelApp {
-    /// Whether the ribbon lists `id`: in the Results workspace a command that does not fit the
-    /// shown step's kind is left out (scripts still get its refusal).
+    /// Whether the ribbon lists `id`: on a results tab a command that does not fit the shown
+    /// step's kind is left out (scripts still get its refusal). Whichever tab is shown, so the
+    /// tab row stays the same while moving along it.
     pub fn listed(&self, id: &str) -> bool {
-        if self.ui.workspace != Workspace::Results {
+        let entry = catalogue::find(id).or_else(|| catalogue::entry_of(id));
+        if entry.is_none_or(|c| !c.tab.is_results()) {
             return true;
         }
         let command = catalogue::find(id).map_or(Some(id), |c| c.command());
@@ -4741,9 +4742,9 @@ mod tests {
         let mut app = ModelApp::new(Session::default());
         app.ui.select_tab(Tab::View);
         app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Mesh, Tab::Mesh));
+        assert_eq!(app.ui.tab, Tab::Mesh);
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Materials));
+        assert_eq!(app.ui.tab, Tab::Materials);
         // A query and a failed command leave it; so does undo (Tools).
         app.run("mesh.quality", json!({})).ok();
         let _ = app.run("model.load.create", json!({"name": "bad"}));
@@ -6374,38 +6375,40 @@ mod tests {
         assert_ne!(initial.contour.as_ref().unwrap().values, final_frame.contour.as_ref().unwrap().values);
     }
 
-    /// A solve run from the Model workspace opens Results with Study on its Results tab, the
+    /// A solve run from the Steps tab opens Results with Study on its Results tab, the
     /// first solve and a solve again over results already shown.
     #[test]
     fn a_finished_solve_opens_results() {
         let mut app = ModelApp::new(Session::default());
         app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         for _ in 0..2 {
-            app.ui.select_workspace(Workspace::Model);
+            app.ui.select_tab(Tab::Steps);
             app.ui.study_tab = study::Tab::Activity;
             app.run("solve.run", json!({})).unwrap();
-            assert_eq!((app.ui.workspace, study::shown_tab(&app)), (Workspace::Results, study::Tab::Results));
+            assert_eq!((app.ui.tab, study::shown_tab(&app)), (Tab::View, study::Tab::Results));
             assert!(app.plot().is_some());
         }
     }
 
-    /// With results on show, the Model workspace draws the model alone: no contour, legend or
-    /// Max/Min labels, and Study has no Results tab; Results draws them again.
+    /// With results on show, a setup tab draws the model alone: no contour, legend or Max/Min
+    /// labels, and Study has no Results tab; a results tab draws them again. Tools keeps what is
+    /// drawn, from either side.
     #[test]
-    fn results_are_drawn_in_the_results_workspace_only() {
+    fn results_are_drawn_on_the_results_tabs_only() {
         let mut app = solved_app();
         app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
         let ctx = egui::Context::default();
         // The window's first frames have seen the results come up (they bring Results once).
         draw(&mut app, &ctx, 1400.0, 900.0);
-        for (workspace, drawn) in [(Workspace::Model, false), (Workspace::Results, true)] {
-            app.ui.select_workspace(workspace);
+        for (tab, drawn) in [(Tab::Loads, false), (Tab::Tools, false), (Tab::View, true), (Tab::Tools, true), (Tab::Export, true), (Tab::Mesh, false)]
+        {
+            app.ui.select_tab(tab);
             for _ in 0..3 {
                 draw(&mut app, &ctx, 1400.0, 900.0);
             }
-            assert_eq!(app.plot().is_some(), drawn, "{workspace:?}: the contour plot");
-            assert_eq!(app.layout.contains_key("legend"), drawn, "{workspace:?}: the legend");
-            assert_eq!(study::tabs(&app).contains(&study::Tab::Results), drawn, "{workspace:?}: Study's Results tab");
+            assert_eq!(app.plot().is_some(), drawn, "{tab:?}: the contour plot");
+            assert_eq!(app.layout.contains_key("legend"), drawn, "{tab:?}: the legend");
+            assert_eq!(study::tabs(&app).contains(&study::Tab::Results), drawn, "{tab:?}: Study's Results tab");
         }
     }
 
@@ -6441,8 +6444,8 @@ mod tests {
             json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 70000, "poisson": 0.33}, "density": 2.7e-9}),
         )
         .unwrap();
-        // The edit turned to Model; back in Results the plot shows, stale.
-        app.ui.select_workspace(Workspace::Results);
+        // The edit turned to Materials; back on Results the plot shows, stale.
+        app.ui.select_tab(Tab::View);
         assert!(app.plot().is_some_and(|p| p.stale));
         let e = app.probe_node(tip).unwrap_err();
         assert!(e.contains("stale") && app.probe.is_none(), "{e}");
@@ -6691,7 +6694,6 @@ mod tests {
         app.ui.select_tab(Tab::Mesh);
         frame(&mut app);
         assert!(app.layout.contains_key("palette") && app.layout.contains_key("toolbar_dropdown"), "{:?}", app.layout.keys());
-        assert_eq!(app.ui.workspace, Workspace::Mesh);
     }
 
     /// A click on the ribbon's closed search field opens the search from the next frame, so the

@@ -291,6 +291,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 // The definitions whose symbols are drawn at a sample of their places.
                 "symbols_sampled": app.glyph_notes(),
                 "results": inspect_results(app),
+                "results_drawn": app.results_drawn(),
                 "probe": app.probe,
                 "busy": app.busy(),
                 "job": app.loading.as_ref().map(|l| l.to_json()),
@@ -379,15 +380,11 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     if let Err(e) = u.navigation.validate() {
                         return err(e);
                     }
-                    // The workspace and its tab stay together: a tab brings its workspace, a
-                    // workspace alone its first tab. Both move from the shown workspace, so
-                    // entering one reacts as a click there does.
-                    let asked = u.workspace;
-                    u.workspace = app.ui.workspace;
+                    // Whether results are drawn is no setting: it moves with the tab, from the
+                    // shown state, so a tab set here reacts as a click on it does.
+                    u.on_results = app.ui.on_results;
                     if p.get("tab").is_some() {
                         u.select_tab(u.tab);
-                    } else if p.get("workspace").is_some() {
-                        u.select_workspace(asked);
                     }
                     let prev_ui = app.ui.clone();
                     let sync_show_tree = p.get("show_tree").is_some();
@@ -1252,11 +1249,11 @@ mod tests {
     /// tab its entry lives on, as a click there would (A4-5).
     #[test]
     fn a_form_started_elsewhere_shows_its_tab() {
-        use fieldcraft_engine::catalogue::{Tab, Workspace};
+        use fieldcraft_engine::catalogue::Tab;
         let mut app = ModelApp::new(Session::default());
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Mesh, Tab::Geometry));
+        assert_eq!(app.ui.tab, Tab::Geometry);
         assert_eq!(call(&mut app, "ui.start", json!({"command": "model.material.create"}))["result"]["dialog"], "model.material.create");
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Materials));
+        assert_eq!(app.ui.tab, Tab::Materials);
     }
 
     /// Deleting a definition in use is refused: `ui.prompt` "delete" answers why, deletes nothing
@@ -1467,11 +1464,21 @@ mod tests {
         let soon = entries.iter().find(|e| e["id"] == "mesh.order.quadratic").unwrap();
         assert_eq!((soon["coming_soon"].as_str(), soon["command"].is_null()), (Some("M2"), true));
         assert_eq!(call(&mut app, "ui.set", json!({"tab": "nope"}))["ok"], false);
-        // A workspace brings its first tab; a tab brings its workspace.
-        let r = call(&mut app, "ui.set", json!({"workspace": "model"}));
-        assert_eq!((r["result"]["workspace"].as_str(), r["result"]["tab"].as_str()), (Some("model"), Some("materials")));
-        let r = call(&mut app, "ui.set", json!({"tab": "view"}));
-        assert_eq!(r["result"]["workspace"], "results");
+        // One workspace holds every tab; the old ones are refused and change nothing.
+        let r = call(&mut app, "ui.toolbar", json!({}));
+        assert_eq!((&r["result"]["workspaces"], r["result"]["tabs"].as_array().map(Vec::len)), (&json!(["fem"]), Some(11)));
+        assert_eq!(call(&mut app, "ui.set", json!({"workspace": "results"}))["ok"], false);
+        let r = call(&mut app, "ui.set", json!({"workspace": "fem"}));
+        assert_eq!((r["ok"].as_bool(), r["result"]["tab"].as_str()), (Some(true), Some("mesh")));
+        // A results tab draws the results, another setting leaves them, a setup tab ends them.
+        for (set, drawn) in
+            [(json!({"tab": "view"}), true), (json!({"show_nodes": true}), true), (json!({"tab": "tools"}), true), (json!({"tab": "loads"}), false)]
+        {
+            assert_eq!(call(&mut app, "ui.set", set.clone())["ok"], true);
+            assert_eq!(app.results_drawn(), drawn, "{set}");
+            // Reported, as the tab alone does not tell it on Tools.
+            assert_eq!(call(&mut app, "ui.inspect", json!({}))["result"]["results_drawn"], drawn, "{set}");
+        }
         let r = call(&mut app, "ui.start", json!({"command": "mesh.order.quadratic"}));
         assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some("Quadratic is coming soon (M2)")));
     }

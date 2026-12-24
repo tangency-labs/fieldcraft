@@ -1,6 +1,6 @@
 # Meshing test parts
 
-SolidCraft designs for trying each meshing tool by hand (Mesh workspace) and in scripts. Each was
+SolidCraft designs for trying each meshing tool by hand (Geometry and Mesh tabs) and in scripts. Each was
 built in SolidCraft from primitives and sketches, checked against its computed volume, and saved
 here as the design itself (its timeline is the recipe: open it in SolidCraft to see or edit every
 step). Open one in FieldCraft with Geometry › Open, or `geometry.open {"path": ..., "model": "new"}`.

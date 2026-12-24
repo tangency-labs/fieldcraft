@@ -2398,7 +2398,7 @@ pub(crate) mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use fieldcraft_engine::catalogue::Workspace;
+    use fieldcraft_engine::catalogue::Tab;
 
     use super::*;
 
@@ -3505,34 +3505,34 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A model opened without results leaves the Results workspace, where every tool would be
+    /// A model opened without results leaves the Results tab, where every tool would be
     /// greyed: a design opened as a new model comes up in Prepare (A4-15).
     #[test]
-    fn a_model_without_results_does_not_open_in_the_results_workspace() {
+    fn a_model_without_results_does_not_open_on_the_results_tab() {
         let dir = temp("workspace");
         let path = dir.join("plate.solidcraft").to_string_lossy().to_string();
         std::fs::write(&path, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
         let mut app = ModelApp::new(Session::default());
         app.open_sample("cantilever");
         app.wait_loaded();
-        app.ui.select_workspace(Workspace::Results);
+        app.ui.select_tab(Tab::View);
         app.start_job("geometry.open", serde_json::json!({"path": path, "model": "new"})).unwrap();
         app.wait_loaded();
         assert!(app.session.design.is_some() && app.session.model.elements().is_empty());
-        assert_eq!(app.ui.workspace, Workspace::Mesh);
+        assert!(!app.ui.tab.is_results() && !app.results_drawn(), "{:?}", app.ui.tab);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A solve run as a background job from the Model workspace opens Results, Study on its Results tab.
+    /// A solve run as a background job from the Steps tab opens Results, Study on its Results tab.
     #[test]
     fn a_background_solve_opens_results() {
         let mut app = ModelApp::new(Session::default());
         app.open_sample("cantilever");
         app.wait_loaded();
-        app.ui.select_workspace(Workspace::Model);
+        app.ui.select_tab(Tab::Steps);
         app.start_job("solve.run", serde_json::json!({})).unwrap();
         app.wait_loaded();
-        assert_eq!((app.ui.workspace, crate::study::shown_tab(&app)), (Workspace::Results, crate::study::Tab::Results));
+        assert_eq!((app.ui.tab, crate::study::shown_tab(&app)), (Tab::View, crate::study::Tab::Results));
     }
 
     #[test]
@@ -3734,15 +3734,14 @@ pub(crate) mod tests {
         assert!(empty.busy().is_none() && empty.status.as_ref().is_some_and(|s| s.error));
     }
 
-    /// A cancelled or refused solve leaves the window in the workspace it was in, and a job
+    /// A cancelled or refused solve leaves the window on the tab it was on, and a job
     /// waiting over the control channel hears that it was cancelled (#324, #367).
     #[test]
-    fn a_cancelled_or_refused_solve_stays_in_its_workspace() {
-        use fieldcraft_engine::catalogue::Workspace;
+    fn a_cancelled_or_refused_solve_stays_on_its_tab() {
         let mut app = ModelApp::new(Session::default());
         app.open_sample("cantilever");
         app.wait_loaded();
-        app.ui.select_workspace(Workspace::Model);
+        app.ui.select_tab(Tab::Steps);
         let job = app.start_job("solve.run", serde_json::json!({})).unwrap();
         assert_eq!(job, 1);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -3750,14 +3749,14 @@ pub(crate) mod tests {
         assert_eq!(app.loading.as_ref().unwrap().to_json()["command"], "solve.run");
         app.cancel_loading();
         app.logic(&egui::Context::default());
-        assert_eq!(app.ui.workspace, Workspace::Model);
+        assert_eq!(app.ui.tab, Tab::Steps);
         assert_eq!(rx.recv().unwrap()["cancelled"], true);
         let mut empty = ModelApp::new(Session::default());
-        empty.ui.select_workspace(Workspace::Model);
+        empty.ui.select_tab(Tab::Steps);
         assert!(empty.start_job("solve.run", serde_json::json!({})).is_err());
         empty.solve_all();
         empty.logic(&egui::Context::default());
-        assert_eq!(empty.ui.workspace, Workspace::Model);
+        assert_eq!(empty.ui.tab, Tab::Steps);
     }
 
     /// A job's time comes from a clock, not the window's frame time, which stands still while no

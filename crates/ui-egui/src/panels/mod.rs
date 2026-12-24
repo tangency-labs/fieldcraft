@@ -1719,8 +1719,8 @@ mod tests {
         assert!(folded.bottom() <= event.top(), "folded to its header: {folded:?} {event:?}");
     }
 
-    /// The solved cantilever shows Study with Results first and active on entering the Results
-    /// workspace through `ui.set`, again after leaving to Model, with its contour controls where
+    /// The solved cantilever shows Study with Results first and active on coming to the
+    /// Results tab through `ui.set`, again after leaving to Loads, with its contour controls where
     /// the Results card's were.
     #[test]
     fn results_open_in_study() {
@@ -1728,24 +1728,24 @@ mod tests {
         let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
         app.run("results.deformed", json!({"step": "Load"})).unwrap();
         let ctx = egui::Context::default();
-        let set = |app: &mut ModelApp, workspace: &str| {
+        let set = |app: &mut ModelApp, tab: &str| {
             let (tx, _rx) = std::sync::mpsc::channel();
-            let req = crate::ControlRequest::new("ui.set", json!({"workspace": workspace}), tx);
+            let req = crate::ControlRequest::new("ui.set", json!({"tab": tab}), tx);
             let _ = crate::control::handle(app, &ctx, &req);
             for _ in 0..3 {
                 window_frame(&ctx, app);
             }
         };
-        set(&mut app, "model");
+        set(&mut app, "loads");
         app.ui.study_tab = Tab::Activity;
-        set(&mut app, "results");
+        set(&mut app, "view");
         assert_eq!(tabs(&app).first(), Some(&Tab::Results));
         assert_eq!(shown_tab(&app), Tab::Results);
         let (study, results) = (app.layout["study"], app.layout["context:results"]);
         assert_eq!(results, study, "the results controls are Study's");
-        set(&mut app, "model");
+        set(&mut app, "loads");
         app.ui.study_tab = Tab::Checks;
-        set(&mut app, "results");
+        set(&mut app, "view");
         assert_eq!(shown_tab(&app), Tab::Results, "coming back to Results selects it again");
     }
 }

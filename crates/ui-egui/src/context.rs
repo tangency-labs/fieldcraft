@@ -1627,7 +1627,7 @@ mod tests {
         drawn(app).iter().map(|c| c.0).collect()
     }
 
-    /// A form of the Results workspace (Save Render, with a Name field): opened over results,
+    /// A form of the results tabs (Save Render, with a Name field): opened over results,
     /// they stay drawn beside it.
     const RESULTS_FORM: &str = "results.render.save";
 
@@ -1956,7 +1956,7 @@ mod tests {
         let mut app = with_results();
         app.start("model.set.create").unwrap();
         // The set form brings its Geometry tab; back on Results it keeps picking over the plot.
-        app.ui.select_workspace(fieldcraft_engine::catalogue::Workspace::Results);
+        app.ui.select_tab(fieldcraft_engine::catalogue::Tab::View);
         frames_at(&mut app, &ctx, vec2(1240.0, 800.0), 4);
         assert!(crate::viewport::picking_line(&app).is_some(), "the bar is the slim one");
         let names = ["context:form", "selection_bar", "axis_view", "study", "legend"];

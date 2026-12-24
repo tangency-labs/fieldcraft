@@ -27,7 +27,7 @@ pub(crate) fn stage_tab(progress: &[StageState]) -> Option<Tab> {
 
 impl ModelApp {
     /// The open document was replaced ([`fieldcraft_engine::Session::opened`] changed): reset everything of the
-    /// old one's interface and show the workspace the new one's stage needs.
+    /// old one's interface and show the tab the new one's stage needs.
     pub(crate) fn document_replaced(&mut self) {
         let tab = stage_tab(&self.session.progress());
         let results_shown = self.session.results_view.is_some();
@@ -205,7 +205,7 @@ impl ModelApp {
         *path_editor = None;
         *reply = None;
         features_open.clear();
-        // The new document's stage chose the workspace: results it opens with bring no tab.
+        // The new document's stage chose the tab: results it opens with bring no tab.
         *shown = results_shown;
         *monitor_shown = monitoring;
         *external_fit = None;
@@ -236,7 +236,7 @@ impl ModelApp {
 }
 
 impl UiState {
-    /// What of the window shows the old document: the workspace goes to the new one's stage
+    /// What of the window shows the old document: the ribbon goes to the new one's stage
     /// (`tab`) and an open menu closes. The display choices and the panels are the user's.
     fn document_replaced(&mut self, tab: Option<Tab>) {
         let UiState {
@@ -267,6 +267,7 @@ impl UiState {
             navigation: _,
             workspace: _,
             tab: _,
+            on_results: _,
             // The command search is the window's.
             palette: _,
             // Study's tab is the window's.
@@ -359,7 +360,7 @@ impl PickState {
 #[cfg(test)]
 mod tests {
     use fieldcraft_engine::Session;
-    use fieldcraft_engine::catalogue::{Tab, Workspace};
+    use fieldcraft_engine::catalogue::Tab;
     use serde_json::json;
 
     use crate::ModelApp;
@@ -367,14 +368,14 @@ mod tests {
 
     /// The cantilever solved, its load selected and hovered, a form open, von Mises shown with
     /// a fixed legend, a probe, a History run open, a browser section folded, the Results
-    /// workspace up and a refusal listed.
+    /// tab up and a refusal listed.
     fn worked_on() -> ModelApp {
         let mut app = ModelApp::new(Session::default());
         app.run("file.sample", json!({"name": "cantilever"})).unwrap();
         app.run("solve.run", json!({})).unwrap();
         app.select_definition(Some((Def::Load, "Push".into())));
         app.run("results.contour", json!({"step": "Load", "field": "von_mises", "range": {"min": 0, "max": 80}})).unwrap();
-        app.ui.select_workspace(Workspace::Results);
+        app.ui.select_tab(Tab::View);
         app.open_form("model.material.create", json!({}));
         app.pick.hover = Some(crate::selection::Item::Node(1));
         app.timeline_open.insert(0);
@@ -406,7 +407,7 @@ mod tests {
         app.run("file.new", json!({})).unwrap();
         assert!(app.session.results_view.is_none());
         assert_fresh(&app, "file.new");
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Mesh, Tab::Geometry), "an empty model starts at its geometry");
+        assert_eq!(app.ui.tab, Tab::Geometry, "an empty model starts at its geometry");
     }
 
     /// File › New on unsaved work asks first and resets nothing until it is answered; once the
@@ -429,13 +430,13 @@ mod tests {
         assert_fresh(&app, "New after Don't Save");
     }
 
-    /// Another sample opened over the worked-on cantilever: the same reset, and the workspace of
+    /// Another sample opened over the worked-on cantilever: the same reset, and the tab of
     /// the stage it is at (the impact sample is ready to solve).
     #[test]
     fn another_sample_leaves_nothing_of_the_old_one() {
         let mut app = worked_on();
         app.run("file.sample", json!({"name": "impact"})).unwrap();
         assert_fresh(&app, "file.sample");
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Steps), "a sample ready to solve opens at its steps");
+        assert_eq!(app.ui.tab, Tab::Steps, "a sample ready to solve opens at its steps");
     }
 }

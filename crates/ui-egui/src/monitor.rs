@@ -428,8 +428,9 @@ impl Derived {
     }
 }
 
-/// The derived data of the running solve's latest preview; `None` with no preview or outside the Results workspace. Computed once per preview (the node
-/// list once per label set), whatever the frame rate.
+/// The derived data of the running solve's latest preview; `None` with no preview or while results
+/// are not drawn ([`crate::ModelApp::results_drawn`]: the Tools tab keeps what was drawn when it was
+/// chosen). Computed once per preview (the node list once per label set), whatever the frame rate.
 fn derived(app: &ModelApp) -> Option<Arc<Derived>> {
     if !app.results_drawn() {
         return None;
@@ -762,7 +763,7 @@ mod tests {
     #[test]
     fn the_results_panel_is_active_during_a_fluid_solve() {
         let (mut app, ctx) = running_fluid_solve();
-        // The solve brings the Results workspace up, where its monitor is drawn.
+        // The solve brings the Results tab up, where its monitor is drawn.
         app.logic(&ctx);
         assert!(crate::results::panel_active(&app));
         app.cancel_loading();

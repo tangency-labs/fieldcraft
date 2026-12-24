@@ -208,13 +208,13 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
         // Tabs: the kit's tab row, in the main accent, with the command search at its end.
         let search_key = crate::appbar::shortcut("K");
         // A tab none of whose entries applies to the shown step is left out; the active tab moves
-        // to the first one left.
+        // to the first one left on its side (results or setup).
         let tabs: Vec<Tab> =
             app.ui.workspace.tabs().iter().copied().filter(|t| catalogue::tab_entries(*t).iter().any(|c| app.listed(c.id))).collect();
         if !tabs.contains(&app.ui.tab)
-            && let Some(&first) = tabs.first()
+            && let Some(&near) = tabs.iter().find(|t| t.is_results() == app.ui.tab.is_results()).or(tabs.first())
         {
-            app.ui.tab = first;
+            app.ui.select_tab(near);
         }
         let accent = TabAccent::current(ui.ctx());
         let row = ribbon::Tabs {
@@ -237,7 +237,7 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
             if let ribbon::TabAction::Select { index, .. } = action
                 && let Some(&tab) = tabs.get(index)
             {
-                app.ui.tab = tab;
+                app.ui.select_tab(tab);
                 app.ui.menu = None;
             }
         }
@@ -431,9 +431,7 @@ fn search_field(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, key: &str) {
 /// FieldCraft's ([`Workspace::about`] and its tabs, `crate::theme`'s catalogue).
 pub fn workspace_ids(w: Workspace) -> (&'static str, &'static str) {
     match w {
-        Workspace::Mesh => ("workspace.mesh.about", "workspace.mesh.tabs"),
-        Workspace::Model => ("workspace.model.about", "workspace.model.tabs"),
-        Workspace::Results => ("workspace.results.about", "workspace.results.tabs"),
+        Workspace::Fem => ("workspace.fem.about", "workspace.fem.tabs"),
     }
 }
 
@@ -464,7 +462,7 @@ fn workspace_switcher(app: &mut ModelApp, ui: &mut egui::Ui, ws: Rect) {
     let current = app.ui.workspace;
     let out = open_menu(app, ui, "workspace", egui::Id::unique("fc_workspace_menu"), ws, clicked, || workspace_rows(current));
     if let Some(w) = out.and_then(|o| o.picked).and_then(|item| Workspace::ALL.into_iter().find(|w| w.label() == item.id)) {
-        app.ui.select_workspace(w);
+        app.ui.workspace = w;
     }
 }
 
@@ -639,7 +637,7 @@ mod tests {
     #[test]
     fn the_results_ribbon_lists_the_shown_steps_commands() {
         let mut app = ModelApp::new(crate::results::tests::solved_fv_channel([8, 4, 1]));
-        app.ui.select_workspace(Workspace::Results);
+        app.ui.select_tab(Tab::View);
         for id in ["results.deformed", "results.modes", "results.reactions", "results.linearize", "results.openfoam"] {
             assert!(!app.listed(id), "{id}");
         }
@@ -648,7 +646,7 @@ mod tests {
         }
         let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
         app.run("results.deformed", serde_json::json!({"step": "Load"})).unwrap();
-        app.ui.select_workspace(Workspace::Results);
+        app.ui.select_tab(Tab::View);
         assert!(app.listed("results.deformed") && app.listed("results.reactions") && !app.listed("results.streamlines"));
     }
 
