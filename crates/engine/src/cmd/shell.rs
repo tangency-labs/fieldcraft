@@ -129,6 +129,7 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
             Some(v) => v.as_bool().ok_or_else(|| EngineError::invalid("project_corners", "true or false"))?,
         },
         cleanup,
+        midside: fieldcraft_mesh::size::MidsideRules::default(),
     };
     let straighten = match p.get("straighten") {
         None => true,

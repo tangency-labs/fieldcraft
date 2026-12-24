@@ -1,6 +1,8 @@
 //! Quadratic tetrahedra (tet10): a node on every edge, at the midpoint inside the domain and on
 //! the geometry on the boundary — projected onto the edge's feature curve, or onto the B-rep face
 //! of a boundary edge inside one face — so curved boundaries are represented to second order.
+//! Near a refined region that asks for straight edges ([`MidsideRules`]) the node stays at the
+//! midpoint.
 //!
 //! A curved edge can make an element invalid (a thin element against a strongly curved face).
 //! Every element is checked with the certified Jacobian test that the validity gate uses
@@ -14,6 +16,7 @@
 use fieldcraft_model::ElementKind;
 
 use crate::quality::{Validity, element_validity};
+use crate::size::MidsideRules;
 use crate::{Error, Result};
 
 use super::TaggedFace;
@@ -57,6 +60,7 @@ pub fn tet10(
     curves: &IdMap<(u32, u32), u32>,
     curve_faces: &[[u32; 2]],
     geometry: &Tessellation,
+    midside: &MidsideRules,
 ) -> Result<Quadratic> {
     // Boundary edges and the B-rep face they lie on.
     let mut edge_face: IdMap<(u32, u32), u32> = IdMap::default();
@@ -80,6 +84,7 @@ pub fn tet10(
                 None => {
                     let m = measure::mid(p(t[i])?, p(t[j])?);
                     let curved = match curves.get(&key) {
+                        _ if midside.at(m) == Some(false) => None,
                         Some(&c) => curve_faces.get(c as usize).and_then(|f| geometry.project_curve(*f, m)),
                         None => edge_face.get(&key).and_then(|&f| geometry.project_face(f, m)),
                     };
