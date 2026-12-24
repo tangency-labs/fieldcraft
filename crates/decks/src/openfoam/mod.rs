@@ -287,7 +287,7 @@ fn levels(domain: &FluidDomain, mesh: &MeshOptions) -> Result<Vec<u32>> {
 /// The fluid step `step` (the model's only fluid step when `None`) as an OpenFOAM case.
 pub fn write_case(model: &Model, step: Option<&str>, obstacles: &[ObstacleSurface<'_>], options: &CaseOptions) -> Result<Case> {
     let step = fluid_step(model, step)?;
-    let Procedure::Fluid { domain: domain_name, end_time, steps, time_step, frames, turbulence, steady, .. } = &step.procedure else {
+    let Procedure::Fluid { domain: domain_name, end_time, steps, time_step, frames, turbulence, steady, inlet_ramp, .. } = &step.procedure else {
         return Err(unsupported(format!("step `{}` is not a fluid step", step.name)));
     };
     let domain =
@@ -323,6 +323,9 @@ pub fn write_case(model: &Model, step: Option<&str>, obstacles: &[ObstacleSurfac
     }
     if time_step.is_some() {
         notes.push("the lattice time step is not used: OpenFOAM's adapts to the Courant limit".into());
+    }
+    if inlet_ramp.is_some() {
+        notes.push("the inlet ramp is not mapped: every face with a given velocity has all of it from the start".into());
     }
     let average_from = steady.as_ref().and_then(|s| s.averaging).map(|a| a.start);
     if steady.is_some() {

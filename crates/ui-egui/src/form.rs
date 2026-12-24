@@ -1245,7 +1245,11 @@ impl Form<'_> {
             && (i == 1) != on_value
         {
             ui.data_mut(|d| d.insert_temp(id.with("value"), i == 1));
-            obj.remove(f.key);
+            match name.kind {
+                // The one word there is needs no second choice; left out, the command would take its default instead.
+                Kind::Choice([(only, _)]) if i == 0 => obj.insert(f.key.into(), json!(only)),
+                _ => obj.remove(f.key),
+            };
             self.touch(path);
             return;
         }
