@@ -854,7 +854,7 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                 "Waveguide port",
                 &[
                     target("target", "Faces")
-                        .help("A set of element faces across a waveguide, in one coordinate plane and filling a rectangle: its TE₁₀ mode enters and leaves there (driven steps).")
+                        .help("A set of element faces across a waveguide, in one coordinate plane and filling a rectangle, whose TE₁₀ mode enters and leaves there, or across a coaxial line, a ring between two conductors, whose TEM mode does (driven steps).")
                         .req(),
                     int("port", "Port", 1, 64).help("The port's number in the S-matrix.").req().def("1"),
                 ],
