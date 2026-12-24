@@ -1,0 +1,137 @@
+{
+ "commands": [
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     -12.7,
+     -6.35,
+     0
+    ],
+    "length": 25.4,
+    "width": 12.7,
+    "height": 30,
+    "body_name": "Guide"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     -21,
+     -21,
+     0
+    ],
+    "length": 42,
+    "width": 42,
+    "height": 5,
+    "operation": "join",
+    "targets": [
+     "Guide"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     -21,
+     -21,
+     25
+    ],
+    "length": 42,
+    "width": 42,
+    "height": 5,
+    "operation": "join",
+    "targets": [
+     "Guide"
+    ]
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "corner": [
+     -11.43,
+     -5.08,
+     -1
+    ],
+    "length": 22.86,
+    "width": 10.16,
+    "height": 32,
+    "operation": "cut",
+    "targets": [
+     "Guide"
+    ]
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "base": [
+     -15,
+     -16,
+     -1
+    ],
+    "axis": "Z",
+    "radius": 2.15,
+    "height": 32,
+    "operation": "cut",
+    "targets": [
+     "Guide"
+    ]
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "base": [
+     -15,
+     16,
+     -1
+    ],
+    "axis": "Z",
+    "radius": 2.15,
+    "height": 32,
+    "operation": "cut",
+    "targets": [
+     "Guide"
+    ]
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "base": [
+     15,
+     -16,
+     -1
+    ],
+    "axis": "Z",
+    "radius": 2.15,
+    "height": 32,
+    "operation": "cut",
+    "targets": [
+     "Guide"
+    ]
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "base": [
+     15,
+     16,
+     -1
+    ],
+    "axis": "Z",
+    "radius": 2.15,
+    "height": 32,
+    "operation": "cut",
+    "targets": [
+     "Guide"
+    ]
+   }
+  }
+ ]
+}
