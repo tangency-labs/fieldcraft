@@ -60,6 +60,9 @@ pub struct Field {
     /// For a reference: it names one that exists already (the step a new step goes before), so a
     /// form offers no button to create one from it. Form-only.
     pub existing: bool,
+    /// For a [`Kind::NameOrValue`]: left out, the command takes a value, so an empty field offers
+    /// that side first instead of the name. Form-only.
+    pub value_first: bool,
     /// A text field that names a unit of this quantity (an expression's `length_unit`): left out
     /// or empty, it is the unit the command's numbers are typed in, written in by the unit
     /// conversion ([`crate::units`]) so a journal replays it as typed.
@@ -666,6 +669,7 @@ const fn field(key: &'static str, label: &'static str, kind: Kind) -> Field {
         one_of: "",
         picture: "",
         existing: false,
+        value_first: false,
         unit_of: None,
     }
 }
@@ -711,6 +715,10 @@ impl Field {
     /// A reference to one that exists already: no button to create one ([`Field::existing`]).
     pub const fn existing(self) -> Field {
         Field { existing: true, ..self }
+    }
+    /// A name or a value whose default is a value ([`Field::value_first`]).
+    pub const fn value_first(self) -> Field {
+        Field { value_first: true, ..self }
     }
     /// One of the alternatives under row `row` ([`Field::one_of`]).
     pub const fn one_of(self, row: &'static str) -> Field {

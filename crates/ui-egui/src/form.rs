@@ -1234,7 +1234,8 @@ impl Form<'_> {
         let on_value = match &current {
             Some(Value::String(_)) => false,
             Some(_) => true,
-            None => ui.data(|d| d.get_temp::<bool>(id.with("value"))).unwrap_or(false),
+            // Not chosen yet: the side its default is on.
+            None => ui.data(|d| d.get_temp::<bool>(id.with("value"))).unwrap_or(f.value_first),
         };
         let style = self.style;
         let help = f.help_text(self.cx.units);
