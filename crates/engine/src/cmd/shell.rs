@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_geometry::SurfaceMesh;
+use fieldcraft_geometry::face_split::PlaneSplit;
 use fieldcraft_mesh::shell::blocks;
 use fieldcraft_mesh::shell::field::FieldBackend;
 use fieldcraft_mesh::shell::hole_blocks::{HoleBlocks, crossings, hole_blocks};
@@ -524,11 +525,10 @@ fn split_for_blocks(
         if !held.clone().all(|p| blocks.ends.iter().all(|e| apart(*p, *e))) {
             continue;
         }
-        // On copies, so a cut the kernel refuses leaves the face whole.
-        let mut split = BlockSplit { shape: out.clone(), names: names.clone(), splits };
+        let mut split = BlockSplit::of(&out, &names);
         let mut round = BTreeSet::from([f]);
         let mut met = blocks.ends.clone();
-        let cut = split.cut_blocks(f, &blocks).and_then(|()| {
+        let mut cut = split.cut_blocks(f, &blocks).and_then(|()| {
             // The lines along a tube run on over the faces of revolution that share its rims: its
             // end faces, and through them its bore, unless that has blocks of its own.
             let mut rims = blocks.rims_between(loops, tol);
@@ -547,17 +547,21 @@ fn split_for_blocks(
             }
             Ok(())
         });
-        if cut.is_err() {
-            continue;
-        }
-        (out, names, splits) = (split.shape, split.names, split.splits);
+        let mut quartered = walls.clone();
+        quartered.extend(&round);
         for hole in &blocks.holes {
-            if let Some(diagonals) = hole.diagonals {
-                splits +=
-                    quarter_wall(&mut out, &mut names, (&surfaces, &faces), &mut walls, (hole.centre, hole.radius, hole.normal), diagonals, tol)?;
+            if let Some(diagonals) = hole.diagonals
+                && let Some(g) = hole_wall((&surfaces, &faces), &quartered, (hole.centre, hole.radius, hole.normal), tol)
+            {
+                quartered.insert(g);
+                cut = cut.and_then(|()| split.quarter(g, (hole.centre, hole.normal), diagonals));
             }
         }
-        walls.extend(&round);
+        // A cut the geometry refuses leaves the face, and those cut with it, whole.
+        let Ok((shape, faces_names, made)) = cut.and_then(|()| split.made(&out)) else { continue };
+        (out, names) = (shape, faces_names);
+        splits += made;
+        walls = quartered;
         done.extend(round);
         ends.extend(met);
         laid.push(blocks);
@@ -612,9 +616,15 @@ fn split_for_blocks(
         // The hole's wall, a cylinder round it, split along the frame's diagonals: four mapped
         // quarters between the rims, so the O-grids at its two ends, which meet it there, divide
         // its rims alike and its quadrilaterals run straight between them.
-        if let Some(diagonals) = frame.diagonals {
-            splits +=
-                quarter_wall(&mut out, &mut names, (&surfaces, &faces), &mut walls, (frame.centre, frame.radius, frame.normal), diagonals, tol)?;
+        if let Some(diagonals) = frame.diagonals
+            && let Some(g) = hole_wall((&surfaces, &faces), &walls, (frame.centre, frame.radius, frame.normal), tol)
+        {
+            walls.insert(g);
+            let mut split = BlockSplit::of(&out, &names);
+            split.quarter(g, (frame.centre, frame.normal), diagonals)?;
+            let made;
+            (out, names, made) = split.made(&out)?;
+            splits += made;
         }
     }
     Ok((out, names, splits))
@@ -622,72 +632,70 @@ fn split_for_blocks(
 
 type P3 = [f64; 3];
 
-/// Split the wall of a round hole (its centre, radius and axis), the cylinder of `surfaces` round
-/// it not in `walls` yet, by the planes through its axis along `diagonals`: four quarters, each
-/// keeping the wall's name in `names`. The splits made; none where the hole has no such wall, or
-/// one with holes of its own (its loops in `faces`).
-fn quarter_wall(
-    out: &mut fieldcraft_geometry::Shape,
-    names: &mut Vec<String>,
+/// The wall of a round hole (its centre, radius and axis): the cylinder of `surfaces` round it not
+/// in `walls` yet, without holes of its own (its loops in `faces`).
+fn hole_wall(
     (surfaces, faces): (&[Option<AnalyticSurface>], &[Option<blocks::FaceLoops>]),
-    walls: &mut BTreeSet<usize>,
+    walls: &BTreeSet<usize>,
     (centre, radius, normal): (P3, f64, P3),
-    [d1, d2]: [P3; 2],
     tol: f64,
-) -> Result<usize> {
-    let cross = |a: P3, b: P3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-    let wall = (0..surfaces.len()).find(|&g| {
+) -> Option<usize> {
+    (0..surfaces.len()).find(|&g| {
         !walls.contains(&g)
             && faces.get(g).and_then(Option::as_ref).is_some_and(|l| l.loops.len() == 2)
             && matches!(surfaces.get(g), Some(Some(AnalyticSurface::Cylinder { origin, axis, radius: r }))
             if unit3(*axis).is_some_and(|a| {
-                let across = cross(a, normal);
+                let across = cross3(a, normal);
                 let off = sub3(centre, *origin);
                 let along = dot3(off, a);
                 let gap = sub3(off, a.map(|c| c * along));
                 dot3(across, across).sqrt() <= f64::EPSILON.sqrt() && dot3(gap, gap).sqrt() <= 2.0 * tol && (r - radius).abs() <= 2.0 * tol
             }))
-    });
-    let Some(g) = wall else { return Ok(0) };
-    walls.insert(g);
-    let (Some(m1), Some(m2)) = (unit3(cross(normal, d1)), unit3(cross(normal, d2))) else { return Ok(0) };
-    let original = names.get(g).cloned().unwrap_or_default();
-    let mut splits = 0;
-    let mut halves = vec![g];
-    for (k, plane) in [m1, m2].into_iter().enumerate() {
-        for (j, piece) in halves.clone().into_iter().enumerate() {
-            let Some(name) = out.faces().get(piece).map(|face| face.name.clone()) else { continue };
-            let b = out.faces().len();
-            *out = out.split_face(&format!("wall{g}-{k}-{j}"), &name, centre, plane)?;
-            if out.faces().len() > b {
-                names.push(original.clone());
-                splits += 1;
-                halves.push(b);
-            }
-        }
-    }
-    Ok(splits)
+    })
 }
 
-/// The faces of a shape split into the blocks of [`fieldcraft_mesh::shell::hole_blocks`].
+/// Splits of a shape's faces into blocks ([`fieldcraft_mesh::shell::hole_blocks`]), made together
+/// ([`BlockSplit::made`]) as each tessellates the body.
 struct BlockSplit {
-    shape: fieldcraft_geometry::Shape,
-    /// The faces' original names, by index.
+    /// The faces' names in the shape and their original ones, by index, as the splits leave them.
+    faces: Vec<String>,
     names: Vec<String>,
-    splits: usize,
+    splits: Vec<PlaneSplit>,
 }
 
 impl BlockSplit {
+    /// No splits yet of `shape`, whose faces' original names are `names`.
+    fn of(shape: &fieldcraft_geometry::Shape, names: &[String]) -> BlockSplit {
+        BlockSplit { faces: shape.faces().iter().map(|f| f.name.clone()).collect(), names: names.to_vec(), splits: Vec::new() }
+    }
+
+    /// `shape` with the splits made, its faces' original names and how many splits there are.
+    fn made(self, shape: &fieldcraft_geometry::Shape) -> Result<(fieldcraft_geometry::Shape, Vec<String>, usize)> {
+        Ok((shape.split_faces(&self.splits)?, self.names, self.splits.len()))
+    }
+
     /// Split face `piece` by `plane` (a point and a normal): the index of the new face, on the
     /// side the normal points to.
     fn cut(&mut self, piece: usize, (point, normal): (P3, P3)) -> Result<usize> {
         let missing = || EngineError::Mesh(fieldcraft_mesh::Error::Failed("a face to split into blocks is not there".into()));
-        let name = self.shape.faces().get(piece).map(|face| face.name.clone()).ok_or_else(missing)?;
-        let b = self.shape.faces().len();
-        self.shape = self.shape.split_face(&format!("holes{b}"), &name, point, normal)?;
+        let b = self.faces.len();
+        let name = format!("holes{b}");
+        let face = self.faces.get_mut(piece).ok_or_else(missing)?;
+        let face = std::mem::replace(face, format!("split:{name}:a"));
+        self.faces.push(format!("split:{name}:b"));
         self.names.push(self.names.get(piece).cloned().unwrap_or_default());
-        self.splits += 1;
+        self.splits.push(PlaneSplit { name, face, point, normal });
         Ok(b)
+    }
+
+    /// Split the wall `g` of a round hole by the planes through its axis (a point and the axis)
+    /// along `diagonals`: four quarters.
+    fn quarter(&mut self, g: usize, (centre, axis): (P3, P3), diagonals: [P3; 2]) -> Result<()> {
+        let [m1, m2] = diagonals.map(|d| cross3(axis, d));
+        let b = self.cut(g, (centre, m1))?;
+        self.cut(g, (centre, m2))?;
+        self.cut(b, (centre, m2))?;
+        Ok(())
     }
 
     /// Split each of `pieces`, all round an axis, by `planes` through it in the order of their
@@ -725,6 +733,10 @@ impl BlockSplit {
         }
         Ok(())
     }
+}
+
+fn cross3(a: P3, b: P3) -> P3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 fn sub3(a: P3, b: P3) -> P3 {
