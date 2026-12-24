@@ -7,6 +7,7 @@
 //! (Zienkiewicz, Taylor & Zhu 2013, §6.6), integrated with the model's face rules (exact for a
 //! uniform pressure on a flat face).
 
+use crate::plane::GENERALIZED_DOFS;
 use crate::{Error, Result};
 
 /// ∫ Nᵢ n dA for every node of a face (node coordinates in the face's node order): the model's
@@ -84,6 +85,59 @@ pub fn follower_edge_pressure(
     extent: fieldcraft_model::Extent,
     magnitude: f64,
 ) -> Result<(Vec<[f64; 2]>, Vec<f64>)> {
+    let revolved = matches!(extent, fieldcraft_model::Extent::Revolved);
+    // ∂e/∂r = 2π when revolved.
+    let slope = [if revolved { 2.0 * std::f64::consts::PI } else { 0.0 }, 0.0];
+    edge_pressure(xyz, u, magnitude, 0, |x| Depth { e: extent.at([x[0], x[1], 0.0]), slope, row: [0.0; GENERALIZED_DOFS] })
+}
+
+/// [`follower_edge_pressure`] on a generalized plane strain element, whose bounding planes, `thickness` apart, have the
+/// relative motion `q` = (w, θx, θy) about `reference`: the out-of-plane extent is the length of the fibre between the
+/// planes, e = t λz = t + w + θx (y − y_r) − θy (x − x_r) at the current position (as [`crate::finite`] has it).
+///
+/// The load stiffness K = −∂f/∂(u, q) is (2n + 3) × (2n + 3), the nodes first. Its columns over q are
+/// p ∫ Nₐ e,q (t_y, −t_x) ds; its rows over q are zero: the generators of the loaded surface stay normal to the section,
+/// so the pressure has no part along the fibres and does no work on the planes' motion. (With the pressure on the closed
+/// ends too, p V would be its potential and those rows the columns' transpose; the ends' force is a load on the reference
+/// point here.)
+///
+/// [`Error::Degenerate`] where a fibre through the edge has no length left: the planes have met there.
+pub fn follower_edge_pressure_between_planes(
+    xyz: &[[f64; 3]],
+    u: &[[f64; 2]],
+    thickness: f64,
+    reference: [f64; 2],
+    q: [f64; GENERALIZED_DOFS],
+    magnitude: f64,
+) -> Result<(Vec<[f64; 2]>, Vec<f64>)> {
+    if q.iter().chain(&reference).chain([&thickness]).any(|v| !v.is_finite()) {
+        return Err(Error::Invalid("the bounding planes' motion must be finite".into()));
+    }
+    let [w, tx, ty] = q;
+    edge_pressure(xyz, u, magnitude, GENERALIZED_DOFS, |x| {
+        let row = [1.0, x[1] - reference[1], -(x[0] - reference[0])];
+        Depth { e: thickness + w + tx * row[1] + ty * row[2], slope: [-ty, tx], row }
+    })
+}
+
+/// How far the section extends out of its plane at a point of a loaded edge.
+struct Depth {
+    e: f64,
+    /// ∂e/∂x and ∂e/∂y.
+    slope: [f64; 2],
+    /// ∂e/∂(w, θx, θy) in generalized plane strain.
+    row: [f64; GENERALIZED_DOFS],
+}
+
+/// The forces of a pressure on a deformed edge and K = −∂f/∂(u, q) over the nodes' (x, y) and `extra` unknowns of the
+/// bounding planes, whose rows stay zero.
+fn edge_pressure(
+    xyz: &[[f64; 3]],
+    u: &[[f64; 2]],
+    magnitude: f64,
+    extra: usize,
+    depth: impl Fn([f64; 2]) -> Depth,
+) -> Result<(Vec<[f64; 2]>, Vec<f64>)> {
     let n = xyz.len();
     if u.len() != n {
         return Err(Error::Invalid(format!("{} displacements for a {n}-node edge", u.len())));
@@ -92,11 +146,27 @@ pub fn follower_edge_pressure(
     if x.iter().flatten().any(|c| !c.is_finite()) || !magnitude.is_finite() {
         return Err(Error::Invalid("edge positions and pressure must be finite".into()));
     }
-    let revolved = matches!(extent, fieldcraft_model::Extent::Revolved);
     let points = fieldcraft_model::nodal::edge_points(n).map_err(|e| Error::Invalid(e.to_string()))?;
     let mut f = vec![[0.0; 2]; n];
-    let mut k = vec![0.0; 4 * n * n];
-    let two_pi = 2.0 * std::f64::consts::PI;
+    let width = 2 * n + extra;
+    let mut k = vec![0.0; width * width];
+    let met = |e: f64| Error::Degenerate(format!("the bounding planes meet at a loaded edge: its fibre's length is {e:.3e}"));
+    if extra > 0 {
+        // The edge reaches past its Gauss points, so its nodes are checked too.
+        if let Some(e) = x.iter().map(|p| depth(*p).e).find(|e| !(*e > 0.0)) {
+            return Err(met(e));
+        }
+        // On a three-node edge (its ends, then its middle) the fibre is a parabola along the edge, which may dip between them.
+        if let [e0, e1, e2] = x.iter().map(|p| depth(*p).e).collect::<Vec<_>>().as_slice() {
+            let (slope, bend) = (0.5 * (e1 - e0), 0.5 * (e0 + e1) - e2);
+            if slope.abs() < 2.0 * bend {
+                let least = e2 - slope * slope / (4.0 * bend);
+                if !(least > 0.0) {
+                    return Err(met(least));
+                }
+            }
+        }
+    }
     for q in &points {
         let (mut t, mut pos) = ([0.0; 2], [0.0; 2]);
         for ((p, dn), ni) in x.iter().zip(&q.dxi).zip(&q.n) {
@@ -105,7 +175,10 @@ pub fn follower_edge_pressure(
                 pos[c] += ni * p[c];
             }
         }
-        let e = extent.at([pos[0], pos[1], 0.0]);
+        let Depth { e, slope, row } = depth(pos);
+        if extra > 0 && !(e > 0.0) {
+            return Err(met(e));
+        }
         let w = magnitude * q.weight;
         for (a, na) in q.n.iter().enumerate() {
             if let Some(fa) = f.get_mut(a) {
@@ -113,12 +186,24 @@ pub fn follower_edge_pressure(
                 fa[1] += w * na * e * t[0];
             }
             for (b, (nb, db)) in q.n.iter().zip(&q.dxi).enumerate() {
-                // ∂e/∂u_b (radial) = 2π N_b when revolved.
-                let de = if revolved { two_pi * nb } else { 0.0 };
+                // ∂e/∂u_b.
+                let de = slope.map(|s| s * nb);
                 // K = −∂f/∂u.
-                let entries = [(0, 0, w * na * de * t[1]), (0, 1, w * na * e * db), (1, 0, -w * na * (e * db + de * t[0])), (1, 1, 0.0)];
+                let entries = [
+                    (0, 0, w * na * de[0] * t[1]),
+                    (0, 1, w * na * e * db + w * na * de[1] * t[1]),
+                    (1, 0, -w * na * (e * db + de[0] * t[0])),
+                    (1, 1, -w * na * de[1] * t[0]),
+                ];
                 for (r, c, v) in entries {
-                    if let Some(x) = k.get_mut((2 * a + r) * 2 * n + 2 * b + c) {
+                    if let Some(x) = k.get_mut((2 * a + r) * width + 2 * b + c) {
+                        *x += v;
+                    }
+                }
+            }
+            for (c, dq) in row.iter().take(extra).enumerate() {
+                for (r, v) in [w * na * dq * t[1], -w * na * dq * t[0]].into_iter().enumerate() {
+                    if let Some(x) = k.get_mut((2 * a + r) * width + 2 * n + c) {
                         *x += v;
                     }
                 }
@@ -207,6 +292,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Between bounding planes: at rest the edge pressure of a uniform thickness, the resultant p t ∫ λz ds of a straight
+    /// edge, and a load stiffness that is the forces' derivative, the planes' motion included.
+    #[test]
+    fn follower_pressure_between_planes_acts_on_the_stretched_fibres() {
+        let (t, reference) = (0.7, [0.4, 1.9]);
+        let edge = [[1.0, 0.0, 0.0], [1.5, 2.0, 0.0], [1.3, 1.0, 0.0]];
+        let ue = [[0.1, 0.05], [-0.2, 0.1], [0.05, -0.03]];
+        let (f0, k0) = follower_edge_pressure_between_planes(&edge, &ue, t, reference, [0.0; 3], 2.0).unwrap();
+        let (f1, k1) = follower_edge_pressure(&edge, &ue, fieldcraft_model::Extent::Thickness(t), 2.0).unwrap();
+        assert_eq!(f0, f1);
+        for i in 0..6 {
+            for j in 0..6 {
+                assert!((k0[i * 9 + j] - k1[i * 6 + j]).abs() < 1e-14, "{i} {j}");
+            }
+        }
+        // x = 2 from y = 0 to 3, pushed towards −x: ∫ e ds = 3 (t + w + θx (1.5 − y_r) − θy (2 − x_r)).
+        let q = [0.3, 0.2, -0.1];
+        let straight = [[2.0, 0.0, 0.0], [2.0, 3.0, 0.0]];
+        let (f, _) = follower_edge_pressure_between_planes(&straight, &[[0.0; 2]; 2], t, reference, q, 2.0).unwrap();
+        let want = -2.0 * 3.0 * (t + 0.3 + 0.2 * (1.5 - 1.9) + 0.1 * (2.0 - 0.4));
+        assert!((f[0][0] + f[1][0] - want).abs() < 1e-13 && f[0][1] == 0.0 && f[1][1] == 0.0, "{f:?} vs {want}");
+
+        let (_, k) = follower_edge_pressure_between_planes(&edge, &ue, t, reference, q, 2.0).unwrap();
+        let h = 1e-6;
+        for j in 0..9 {
+            let shifted = |s: f64| {
+                let (mut v, mut q) = (ue, q);
+                if j < 6 {
+                    v[j / 2][j % 2] += s;
+                } else {
+                    q[j - 6] += s;
+                }
+                follower_edge_pressure_between_planes(&edge, &v, t, reference, q, 2.0).unwrap().0
+            };
+            let (p, m) = (shifted(h), shifted(-h));
+            for i in 0..9 {
+                let numeric = if i < 6 { -(p[i / 2][i % 2] - m[i / 2][i % 2]) / (2.0 * h) } else { 0.0 };
+                assert!((numeric - k[i * 9 + j]).abs() < 1e-7, "{i} {j}: {numeric} vs {}", k[i * 9 + j]);
+            }
+        }
+        assert!(follower_edge_pressure_between_planes(&edge, &ue, t, reference, [f64::NAN, 0.0, 0.0], 2.0).is_err());
+        // The planes turned until they cross below y = 0.25: the fibres at the foot of the edge x = 0, y = 0 to 2 are gone.
+        let foot = [[0.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+        let crossed = follower_edge_pressure_between_planes(&foot, &[[0.0; 2]; 2], 1.0, [0.0, 1.0], [0.0, 4.0 / 3.0, 0.0], 2.0);
+        assert!(matches!(crossed, Err(Error::Degenerate(_))), "{crossed:?}");
+        // Crossed at the edge's end only, below y = 1/11: every Gauss point still has a fibre (0.148 at the first).
+        let end = follower_edge_pressure_between_planes(&foot, &[[0.0; 2]; 2], 1.0, [0.0, 1.0], [0.0, 1.1, 0.0], 2.0);
+        assert!(matches!(end, Err(Error::Degenerate(_))), "{end:?}");
+        // A curved edge that dips across between its nodes (0.7, 4.7 and 0.2) and Gauss points: 1 + y is −0.2 at ξ = −0.4.
+        let dip = [[0.0, -0.3, 0.0], [1.0, 3.7, 0.0], [0.5, -0.8, 0.0]];
+        let between = follower_edge_pressure_between_planes(&dip, &[[0.0; 2]; 3], 1.0, [0.0; 2], [0.0, 1.0, 0.0], 2.0);
+        assert!(matches!(between, Err(Error::Degenerate(_))), "{between:?}");
     }
 
     #[test]
