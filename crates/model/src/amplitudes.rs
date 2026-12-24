@@ -345,6 +345,13 @@ impl Model {
         &self.boundary_condition_amplitudes
     }
 
+    /// Whether an amplitude can scale a load or boundary condition: one of the steps it is active in (`active`), or of all
+    /// the steps when it is active in none, takes them ([`crate::Procedure::takes_amplitudes`]), or there is no step yet.
+    pub fn steps_take_amplitudes(&self, active: impl Fn(&crate::Step) -> bool) -> bool {
+        let anywhere = self.steps().iter().any(&active);
+        self.steps().is_empty() || self.steps().iter().any(|s| (!anywhere || active(s)) && s.procedure.takes_amplitudes())
+    }
+
     /// The name of the amplitude load `name` follows.
     pub fn load_amplitude(&self, name: &str) -> Option<&str> {
         self.load_amplitudes.get(name).map(String::as_str)

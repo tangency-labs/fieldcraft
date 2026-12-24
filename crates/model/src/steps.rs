@@ -1648,6 +1648,46 @@ impl BulkViscosity {
 }
 
 impl Procedure {
+    /// Whether an amplitude scales the step's loads and prescribed values: it applies them over a time. The other steps
+    /// refuse one ([`crate::Model::check`]) or apply neither.
+    pub fn takes_amplitudes(&self) -> bool {
+        match self {
+            Procedure::ExplicitDynamic(_) | Procedure::HeatTransfer { transient: Some(_) } => true,
+            Procedure::Static {}
+            | Procedure::NonlinearStatic(_)
+            | Procedure::Harmonic(_)
+            | Procedure::ImplicitDynamic(_)
+            | Procedure::Buckle { .. }
+            | Procedure::HeatTransfer { transient: None }
+            | Procedure::CoupledTemperatureDisplacement {}
+            | Procedure::Magnetostatic {}
+            | Procedure::Frequency { .. }
+            | Procedure::Cavity { .. }
+            | Procedure::Driven { .. }
+            | Procedure::Fluid { .. }
+            | Procedure::FluidFv(_) => false,
+        }
+    }
+
+    /// Whether the step's loads and prescribed values act in it at all: free vibration, the
+    /// electromagnetic field problems and the fluid steps have none of the model's.
+    pub fn applies_loads(&self) -> bool {
+        match self {
+            Procedure::Static {}
+            | Procedure::NonlinearStatic(_)
+            | Procedure::Harmonic(_)
+            | Procedure::ImplicitDynamic(_)
+            | Procedure::ExplicitDynamic(_)
+            | Procedure::Buckle { .. }
+            | Procedure::HeatTransfer { .. }
+            | Procedure::CoupledTemperatureDisplacement {}
+            | Procedure::Magnetostatic {} => true,
+            Procedure::Frequency { .. } | Procedure::Cavity { .. } | Procedure::Driven { .. } | Procedure::Fluid { .. } | Procedure::FluidFv(_) => {
+                false
+            }
+        }
+    }
+
     /// The procedure's type, as the model file names it.
     pub fn name(&self) -> &'static str {
         match self {
