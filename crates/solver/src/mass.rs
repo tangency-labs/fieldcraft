@@ -311,21 +311,16 @@ fn element(kind: ElementKind, xyz: &[Vec3], body: &Body, mass: MassKind) -> fiel
             let matrix = kernel.mass(1.0, mass)?;
             match &kernel {
                 StructuralKernel::AxiShell(shell) => {
-                    // The axial translation's block, and the rotary inertia of the thickness, which
-                    // spreads the mass along the normal.
-                    let block = |kind: usize| {
-                        let mut m = Matrix::zeros(xyz.len());
-                        for i in 0..xyz.len() {
-                            for j in 0..xyz.len() {
-                                m.add(i, j, matrix.get(6 * i + kind, 6 * j + kind));
-                            }
+                    // The axial translation's block, and the thickness, which spreads the mass along the normal.
+                    let mut axial = Matrix::zeros(xyz.len());
+                    for i in 0..xyz.len() {
+                        for j in 0..xyz.len() {
+                            axial.add(i, j, matrix.get(6 * i + 1, 6 * j + 1));
                         }
-                        m
-                    };
-                    let (m, first, second) = moments(&block(1), &from(on_axis));
-                    let (rotary, ..) = moments(&block(5), &from(on_axis));
-                    let normal = shell.axes()[2];
-                    revolved(on_axis, m, first[1], second[0][0] + rotary * normal[0] * normal[0], second[1][1] + rotary * normal[1] * normal[1])
+                    }
+                    let (m, first, second) = moments(&axial, &from(on_axis));
+                    let [radial, axial] = shell.thickness_moments(1.0)?;
+                    revolved(on_axis, m, first[1], second[0][0] + radial, second[1][1] + axial)
                 }
                 StructuralKernel::Shell(shell) => six_dof(&matrix, at, &from(at), Some(shell.axes()[2])),
                 StructuralKernel::Beam(_) | StructuralKernel::Beam3(_) => six_dof(&matrix, at, &from(at), None),

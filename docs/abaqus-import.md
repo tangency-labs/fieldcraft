@@ -90,7 +90,7 @@ the current document; save existing work before running it in a session you are 
   the point.
   The data line gives the length between the bounding planes (default one unit) with zero initial
   angles.
-- Axisymmetric shells: `SAX1` with `*SHELL SECTION`, thickness and optional point count. The point
+- Axisymmetric shells: `SAX1` and `SAX2` with `*SHELL SECTION`, thickness and optional point count. The point
   count must be odd and at least three (Simpson's rule) and then has no effect: the model
   integrates a homogeneous section in closed form, which such a rule gives exactly. A smaller or
   even count is refused.
@@ -116,7 +116,7 @@ the current document; save existing work before running it in a session you are 
 
 The reader inverts the writer's supported solid, shell, planar, beam and truss element types:
 tet4/tet10/wedge6/pyramid5/hex8/hex20; tri3/quad4/quad8 shells; plane stress, plane strain,
-generalized plane strain and axisymmetric triangles/quadrilaterals; SAX1 axisymmetric shells; B31 and B33 beams, the planar B21 (Timoshenko) and two-/three-node trusses. Encoded reduced,
+generalized plane strain and axisymmetric triangles/quadrilaterals; SAX1 and SAX2 axisymmetric shells; B31 and B33 beams, the planar B21 (Timoshenko) and two-/three-node trusses. Encoded reduced,
 incompatible-mode and hybrid formulations are assigned to sections. A section mixing full and
 reduced hex elements is refused by name instead of being guessed or split.
 
@@ -170,8 +170,8 @@ solver other than Lanczos stays unread.
 Refused, with their line: a generalized plane strain section without `REF NODE=`, a reference
 node that is missing or used by an element, a `REF NODE=` node set of more than one node, a node set
 holding a reference node that also names an element set or a surface, and a nonzero initial
-angle (the model starts the bounding planes parallel). `OFFSET` on `SAX1` is refused: the shell's nodes are its mid-surface. `SAX2` is refused
-until the writer writes it. `REF NODE` on a plane strain element is ignored, as the format states.
+angle (the model starts the bounding planes parallel). `OFFSET` on `SAX1` and `SAX2` is refused: the shell's nodes are
+its mid-surface. `REF NODE` on a plane strain element is ignored, as the format states.
 
 ## Unread data and refusals
 

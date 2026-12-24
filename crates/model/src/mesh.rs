@@ -57,7 +57,8 @@ pub enum ElementKind {
     Hex8,
     /// Twenty-node hexahedron.
     Hex20,
-    /// Three-node (quadratic) beam, straight or curved.
+    /// Three-node (quadratic) line element whose nodes rotate, straight or curved: a beam, or the
+    /// meridian of an axisymmetric shell.
     Beam3,
     /// Thirteen-node quadratic pyramid. Last, so the variants before it keep their indices in
     /// encodings that store them (`results.bin`).

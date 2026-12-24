@@ -147,8 +147,8 @@
 //! the `*SOLID SECTION` data line. Surfaces of 2D elements are their edges, `S1`… in the edge
 //! order of the model; body forces of axisymmetric elements are `BR`, `BZ`.
 //!
-//! An axisymmetric shell (a beam2 meridian) is `SAX1`, with `*SHELL SECTION` data of the thickness
-//! alone. Abaqus Analysis User's Guide 2016, §29.6.9 (axisymmetric shell element library): SAX1's
+//! An axisymmetric shell is `SAX1` (a beam2 meridian) or `SAX2` (beam3, its nodes end, middle, end), with `*SHELL SECTION` data of the thickness
+//! alone. Abaqus Analysis User's Guide 2016, §29.6.9 (axisymmetric shell element library): their
 //! active degrees of freedom are 1, 2, 6, "degree of freedom 6 is rotation in the r–z plane", the
 //! model's Rz. Its pressure is element-based: "*DLOAD P … The pressure is positive in the direction
 //! of the positive element normal" (§29.6.9), and "For axisymmetric shell elements the positive
@@ -319,6 +319,7 @@ pub fn element_type(kind: ElementKind, section: &Section) -> std::result::Result
             BeamTheory::EulerBernoulli => "B33",
         },
         (S::AxisymmetricShell { .. }, K::Beam2, ..) => "SAX1",
+        (S::AxisymmetricShell { .. }, K::Beam3, ..) => "SAX2",
         (S::Beam { .. }, K::Beam3, ..) => match f.beam_theory {
             BeamTheory::Timoshenko => "B32",
             BeamTheory::EulerBernoulli => return Err("Euler-Bernoulli beam3 elements (the three-node beam is a Timoshenko beam)".into()),
@@ -331,7 +332,8 @@ pub fn element_type(kind: ElementKind, section: &Section) -> std::result::Result
 }
 
 /// Positions in the model's node list in Abaqus's order: a three-node line is end, middle, end
-/// in Abaqus (Abaqus Analysis User's Guide, "Truss elements" and "Beam elements", node ordering)
+/// in Abaqus (Abaqus Analysis User's Guide, "Truss elements", "Beam elements" and "Axisymmetric shell
+/// element library", node ordering)
 /// and end, end, middle in the model. The permutation is its own inverse, so the reader uses it
 /// too.
 pub(crate) fn node_order(kind: ElementKind) -> &'static [usize] {
@@ -345,7 +347,7 @@ pub(crate) fn planar_line_type(t: String) -> String {
     t.replacen("T3D", "T2D", 1).replacen("B31", "B21", 1).replacen("B32", "B22", 1)
 }
 
-/// Whether a 2D model's element edge is an axisymmetric shell's meridian (SAX1): a line element,
+/// Whether a 2D model's element edge is an axisymmetric shell's meridian (SAX1, SAX2): a line element,
 /// the edge being the element itself, which has no surface id.
 fn is_meridian(model: &Model, g: &ElementEdge) -> bool {
     model.element(g.element).is_some_and(|e| e.kind.dimension() == 1)
