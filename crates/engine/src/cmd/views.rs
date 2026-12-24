@@ -81,6 +81,10 @@ fn setup_commands(r: &ResultsSetup) -> Vec<(&'static str, Value)> {
             out.push((id, with_step(p)));
         }
     }
+    // A slice placed with contours off turns them on, so off is said after it.
+    if r.contour.as_ref().is_some_and(|p| p.get("field").and_then(Value::as_str) == Some("none")) {
+        out.sort_by_key(|(id, _)| *id == "results.contour");
+    }
     out
 }
 
@@ -124,13 +128,18 @@ fn capture_results(s: &Session, v: &ResultsView) -> Option<ResultsSetup> {
         contour["range"] = json!({"min": end(v.range_min), "max": end(v.range_max)});
     }
     out.contour = object(contour);
+    let length = |m: f64| crate::results::shown(Quantity::Length, m, display);
+    let slice = |s: Option<&crate::flow::SliceView>| match s {
+        Some(crate::flow::SliceView { oblique: Some(o), .. }) => json!({"origin": o.origin.map(length), "normal": o.normal}),
+        Some(sv) => json!({"axis": sv.axis.id(), "position": sv.position.map_or(json!("auto"), |p| json!(length(p)))}),
+        None => json!({"axis": "none"}),
+    };
+    if matches!(r.kind(), Kind::FluidFv(_)) {
+        out.slice = object(slice(v.flow.as_ref().and_then(|f| f.slice.as_ref())));
+    }
     if let Kind::Fluid(f) = r.kind() {
         let flow = crate::flow::FlowView::of(v, f);
-        let length = |m: f64| crate::results::shown(Quantity::Length, m, display);
-        out.slice = object(match &flow.slice {
-            Some(sv) => json!({"axis": sv.axis.id(), "position": sv.position.map_or(json!("auto"), |p| json!(length(p)))}),
-            None => json!({"axis": "none"}),
-        });
+        out.slice = object(slice(flow.slice.as_ref()));
         let surface = v.contour.filter(|f| *f == Field::WallHeatFlux).map(|_| json!({"show": flow.surface, "field": "wall_heat_flux"}));
         out.surface = object(surface.unwrap_or_else(|| json!({"show": flow.surface})));
         out.streamlines = object(match &flow.streamlines {

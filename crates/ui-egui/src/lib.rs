@@ -2975,7 +2975,7 @@ impl ModelApp {
         let plot = self.plot();
         let (show_mesh, show_geometry) = (self.ui.show_mesh, self.ui.show_geometry);
         let display = plot.as_ref().map_or(&self.display.1, |p| &p.display);
-        let mesh_faces = show_mesh && display.draws_mesh();
+        let mesh_faces = show_mesh && display.covers_geometry();
         // A section view's caps, where the drawn mesh is cut (#1591); a wireframe body's are not
         // drawn outside a results plot, as its faces.
         let caps = match (&self.session.section, show_mesh) {

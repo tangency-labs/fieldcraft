@@ -6,6 +6,7 @@
 //! units ([`Plot::units`]): the result is stored in SI and converted here as it is shown.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
+use fieldcraft_engine::flow::SliceView;
 use fieldcraft_engine::results::{ComponentCheck, Field, FluidResult, Kind, Quantity, shown as shown_in, true_scale, unit_of, with_unit as titled};
 use fieldcraft_explicit::{Energies, ExplicitResult};
 use serde_json::{Value, json};
@@ -684,6 +685,8 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
     }
     if plot.is_fluid() {
         flow_rows(plot, ui, &mut run);
+    } else if matches!(plot.result.kind(), Kind::FluidFv(_)) {
+        fv_slice_rows(plot, ui, &mut run);
     } else if shows_deformation(plot) {
         deformation_rows(plot, ui, &mut run);
     }
@@ -957,10 +960,63 @@ fn deformation_rows(plot: &Plot, ui: &mut egui::Ui, run: &mut Vec<(&'static str,
     });
 }
 
+/// The slice's rows of the results grid: its normal and its position along it, between the ends `span` gives with it.
+fn slice_rows(
+    plot: &Plot,
+    slice: Option<&SliceView>,
+    span: impl Fn(&SliceView) -> Option<(f64, f64, f64)>,
+    ui: &mut egui::Ui,
+    run: &mut Vec<(&'static str, Value)>,
+) {
+    use fieldcraft_engine::flow::Axis;
+    let straight = slice.filter(|s| s.oblique.is_none());
+    kit::row(ui, "Slice", |ui| {
+        let shown = match (slice, straight) {
+            (None, _) => "None".to_string(),
+            (_, Some(s)) => format!("Normal {}", s.axis.id().to_uppercase()),
+            (Some(_), None) => "Tilted".to_string(),
+        };
+        kit::bounded_dropdown_menu(ui, "fc_results_slice", &shown, ui.available_width(), |ui| {
+            if ui.selectable_label(slice.is_none(), "None").clicked() {
+                run.push(("results.slice", json!({"axis": "none"})));
+            }
+            for a in Axis::ALL {
+                if ui.selectable_label(straight.is_some_and(|s| s.axis == a), format!("Normal {}", a.id().to_uppercase())).clicked() {
+                    run.push(("results.slice", json!({"axis": a.id()})));
+                }
+            }
+        });
+    });
+    if let Some((lo, hi, at)) = straight.and_then(span) {
+        kit::row(ui, "Position", |ui| {
+            let length = |m: f64| shown_in(Quantity::Length, m, &plot.units);
+            let (lo, hi, mut at) = (length(lo), length(hi), length(at));
+            let speed = (hi - lo).abs().max(MIN_DRAG_SPAN) * 0.002;
+            if column_number_field(ui, &mut at, lo..=hi, speed, "").backing_on_hover_text("Where the slice crosses its axis").changed() {
+                run.push(("results.slice", json!({"position": at})));
+            }
+        });
+    }
+}
+
+/// A 3D finite-volume step's slice through its cells. A 2D one, one cell deep, shows its field on the mesh.
+fn fv_slice_rows(plot: &Plot, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Value)>) {
+    let (Kind::FluidFv(f), Some(flow)) = (plot.result.kind(), plot.flow.as_ref()) else { return };
+    let slice = flow.view.slice.as_ref();
+    if f.normal.is_some() && slice.is_none() {
+        return;
+    }
+    let span = |s: &SliceView| {
+        let (lo, hi) = s.axis.span(&flow.extent);
+        (lo <= hi).then(|| (lo, hi, s.held(lo, hi)))
+    };
+    slice_rows(plot, slice, span, ui, run);
+}
+
 /// A fluid step's rows of the results grid: the slice (its normal, position), the obstacles'
 /// colours and the streamlines (their count from the inlet).
 fn flow_rows(plot: &Plot, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Value)>) {
-    use fieldcraft_engine::flow::{Axis, slice_position};
+    use fieldcraft_engine::flow::slice_position;
     let (Kind::Fluid(f), Some(flow)) = (plot.result.kind(), plot.flow.as_ref()) else { return };
     if plot.view.contour == Some(Field::WallHeatFlux) {
         kit::row(ui, "Wall heat", |ui| kit::text(ui, "Positive into wall; face average", kit::Text::Cell));
@@ -969,34 +1025,15 @@ fn flow_rows(plot: &Plot, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Value)
         }
     }
     let view = &flow.view;
-    kit::row(ui, "Slice", |ui| {
-        if plot.view.contour == Some(Field::WallHeatFlux) {
-            kit::text(ui, "Hidden for wall heat", kit::Text::Cell);
-            return;
-        }
-        let shown = view.slice.as_ref().map_or("None", |s| s.axis.id());
-        kit::bounded_dropdown_menu(ui, "fc_results_slice", &format!("Normal {}", shown.to_uppercase()), ui.available_width(), |ui| {
-            if ui.selectable_label(view.slice.is_none(), "None").clicked() {
-                run.push(("results.slice", json!({"axis": "none"})));
-            }
-            for a in Axis::ALL {
-                if ui.selectable_label(view.slice.as_ref().is_some_and(|s| s.axis == a), format!("Normal {}", a.id().to_uppercase())).clicked() {
-                    run.push(("results.slice", json!({"axis": a.id()})));
-                }
-            }
-        });
-    });
-    // Only a lattice step has a slice, and with it the grid that bounds it.
-    if let (Some(s), Some(g)) = (view.slice.as_ref().filter(|_| plot.view.contour != Some(Field::WallHeatFlux)), flow.grid.as_ref()) {
-        kit::row(ui, "Position", |ui| {
-            let length = |m: f64| shown_in(Quantity::Length, m, &plot.units);
-            let (lo, hi) = (length(g.start(s.axis.index())), length(g.end(s.axis.index())));
-            let mut at = length(slice_position(f, s));
-            let speed = (hi - lo).abs().max(MIN_DRAG_SPAN) * 0.002;
-            if column_number_field(ui, &mut at, lo..=hi, speed, "").backing_on_hover_text("Where the slice crosses its axis").changed() {
-                run.push(("results.slice", json!({"position": at})));
-            }
-        });
+    if plot.view.contour == Some(Field::WallHeatFlux) {
+        kit::row(ui, "Slice", |ui| kit::text(ui, "Hidden for wall heat", kit::Text::Cell));
+    } else {
+        // The grid's own ends and position: a lattice step's slice is held between them.
+        let span = |s: &SliceView| {
+            let g = flow.grid.as_ref()?;
+            Some((g.start(s.axis.index()), g.end(s.axis.index()), slice_position(f, s)))
+        };
+        slice_rows(plot, view.slice.as_ref(), span, ui, run);
     }
     kit::row(ui, "Obstacles", |ui| {
         let mut surface = view.surface;
