@@ -972,6 +972,12 @@ const DISTRIBUTION: Field = choice("distribution", "Distribution", &[("total", "
     .help("Total: the value is split over the target's nodes. Per node: every node gets the full value.")
     .def("\"total\"");
 const LOAD_SET: Field = reference("set", "Region", C::Set).help("The faces or elements the load acts on.").req();
+/// The side of the load's own region's shells that a pressure or traction acts on (#1357).
+const LOAD_SIDE: Field = variants("side", "Shell side", SHELL_SIDE)
+    .help(
+        "On shells: the side the load acts on, for a region picked here (a named set takes its side in its own form). Inside: the side facing the volume the shells enclose (openings allowed). Left out, a new region's shells give no faces to press on, and a region edited here keeps the side it has.",
+    )
+    .hint("left out: no side, or the one the region has");
 
 pub const LOAD: &[Field] = &[
     NAME,
@@ -994,6 +1000,7 @@ pub const LOAD: &[Field] = &[
                 "Pressure",
                 &[
                     LOAD_SET,
+                    LOAD_SIDE,
                     num("magnitude", "Pressure", D::Stress)
                         .help("Pressure normal to the faces; positive pushes into the surface. 1 MPa = 1 N/mm².")
                         .req()
@@ -1003,7 +1010,7 @@ pub const LOAD: &[Field] = &[
             variant(
                 "traction",
                 "Traction",
-                &[LOAD_SET, xyz("vector", "Traction", D::Stress).help("Force per area on the faces, X, Y and Z components.").req()],
+                &[LOAD_SET, LOAD_SIDE, xyz("vector", "Traction", D::Stress).help("Force per area on the faces, X, Y and Z components.").req()],
             ),
             variant(
                 "gravity",

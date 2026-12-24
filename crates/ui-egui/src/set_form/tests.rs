@@ -479,6 +479,41 @@ fn a_picked_pressure_marks_its_side_before_ok_and_hidden_shells_draw_none() {
     assert_eq!(side_lines(&mut app), 5, "element 1 is hidden");
 }
 
+/// The Edit Load form previews the side it gives, on the shells picked in it now; one it clears
+/// marks nothing, and one it leaves out keeps the region's. A pressure edited into a force does not
+/// show the side its region keeps, which a force refuses.
+#[test]
+fn a_load_form_previews_the_side_it_gives_clears_or_keeps() {
+    let mut app = app_with_plate();
+    let load = json!({"name": "P", "type": "pressure", "region": {"elements": [1, 2]}, "side": {"type": "positive"}, "magnitude": 1});
+    app.run("model.load.create", load).unwrap();
+    let set = app.session.model.load("P").and_then(|l| l.set()).unwrap().to_string();
+    let form = |side: Option<serde_json::Value>| {
+        let mut p = json!({"name": "P", "type": "pressure", "set": set, "magnitude": 1});
+        if let Some(side) = side {
+            p["side"] = side;
+        }
+        p
+    };
+    app.open_form("model.load.edit", form(Some(json!({"type": "negative"}))));
+    assert_eq!(side_lines(&mut app), 10);
+    // Another pick under the same name.
+    app.dialog.as_mut().unwrap().pending_set = Some(json!({"name": set, "elements": [1]}));
+    assert_eq!(side_lines(&mut app), 5);
+    app.open_form("model.load.edit", form(Some(serde_json::Value::Null)));
+    assert_eq!(side_lines(&mut app), 0, "cleared");
+    app.open_form("model.load.edit", form(None));
+    assert_eq!(side_lines(&mut app), 10, "kept");
+    app.close_dialog();
+
+    let (_, edit) = app.def_edit(crate::browser::Def::Load, "P").unwrap();
+    assert_eq!(edit["side"]["type"], "positive");
+    app.run("model.load.edit", json!({"name": "P", "type": "force", "target": {"set": set}, "vector": [0, 0, 1]})).unwrap();
+    let (command, edit) = app.def_edit(crate::browser::Def::Load, "P").unwrap();
+    assert!(edit.get("side").is_none(), "{edit}");
+    app.run(&command, edit).unwrap();
+}
+
 /// The preview reads the form's point in the input units, also when they change with the form
 /// open: 500 is below a plate at 1 m in millimetres and above it in metres.
 #[test]

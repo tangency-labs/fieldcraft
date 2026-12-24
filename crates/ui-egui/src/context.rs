@@ -968,10 +968,18 @@ fn property_rows(app: &mut ModelApp, kind: Def, name: &str) -> Option<std::sync:
 fn properties(app: &mut ModelApp, ui: &mut egui::Ui, kind: Def, name: &str, rows: &[(String, String)]) {
     property_grid(ui, "fc_properties", rows);
     // What the model check says about a load, before a solve: a pressure on the inside of shells
-    // names each opening of its surface and the net force it leaves (#1358).
+    // names each opening of its surface and the net force it leaves (#1358). What is wrong with
+    // the region picked for the load alone, such as a side its shells cannot take, is said here
+    // too: no list of sets shows that one.
     if kind == Def::Load {
-        for (tone, message) in check_findings(app, &format!("load `{name}`")) {
-            kit::status_line(ui, &message, tone);
+        let model = &app.session.model;
+        let owner = fieldcraft_model::Owner::Load(name.to_string());
+        let region = model.load(name).and_then(|l| l.set()).filter(|set| model.set(set).is_some_and(|s| s.owner.as_ref() == Some(&owner)));
+        let subjects: Vec<String> = region.map(|set| model.set_subject(set)).into_iter().chain([format!("load `{name}`")]).collect();
+        for subject in subjects {
+            for (tone, message) in check_findings(app, &subject) {
+                kit::status_line(ui, &message, tone);
+            }
         }
     }
     ui.add_space(solidcraft_theme::Tokens::get().space_6);
