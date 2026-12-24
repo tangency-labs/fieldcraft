@@ -991,7 +991,10 @@ impl Tessellation {
         // From `p`, then from the polyline's point when that answer strays; a search that does
         // not converge is not repeated (each step is a kernel search).
         let near_enough = |q: P| measure::dist(q, near) <= tol;
-        let attempt = |from: P| if one_surface { pa(from) } else { meet(&*pa, &*pb, from, true) };
+        // Two faces tangent here fix no line between them: only the cut's own point is corrected, as projecting
+        // the displaced one would take it off the cut along the surface.
+        let tangential = one_surface && faces[0] != faces[1];
+        let attempt = |from: P| if one_surface { pa(if tangential { near } else { from }) } else { meet(&*pa, &*pb, from, true) };
         let found = match attempt(p) {
             Some(q) if near_enough(q) => Some(q),
             Some(_) => attempt(near).filter(|q| near_enough(*q)),
@@ -1569,6 +1572,33 @@ mod tests {
         assert!((q[2] - 1.9).abs() < 1e-12 && near.exact_fallbacks() == 1, "{q:?}");
         let inside = near.project_trimmed(0, [0.0, 0.0, 1.95]).unwrap();
         assert!(measure::dist(inside, [0.0, 0.0, 2.0]) < 1e-12 && near.exact_fallbacks() == 1, "{inside:?}");
+    }
+
+    /// The plane z = 0 as the exact surface of both faces.
+    struct Flat;
+
+    impl ExactFaceSurfaces for Flat {
+        fn has(&self, _face: u32) -> bool {
+            true
+        }
+
+        fn closest(&self, _face: u32, p: P) -> Option<P> {
+            Some([p[0], p[1], 0.0])
+        }
+    }
+
+    /// Two free-form faces that are tangent where they meet (one face split along a cut) fix no line between them: a
+    /// point moved off the cut along their surface comes back to the cut, not to the surface beneath it.
+    #[test]
+    fn a_point_on_the_cut_of_a_free_form_face_stays_on_it() {
+        // Two squares either side of the cut x = 0, a little above their exact plane.
+        let z = 1e-3;
+        let points = vec![[-1.0, 0.0, z], [0.0, 0.0, z], [1.0, 0.0, z], [1.0, 1.0, z], [0.0, 1.0, z], [-1.0, 1.0, z]];
+        let t = Tessellation::of_faces(points, vec![[0, 1, 4], [0, 4, 5], [1, 2, 3], [1, 3, 4]], vec![0, 0, 1, 1], Vec::new())
+            .with_exact_faces(Some(std::sync::Arc::new(Flat)));
+        let q = t.onto_curve([0, 1], [0.1, 0.4, z], [0.0, 0.4, z], 1.0).unwrap();
+        assert!(measure::dist(q, [0.0, 0.4, 0.0]) < 1e-12, "{q:?}");
+        assert_eq!(t.exact_fallbacks(), 0);
     }
 
     #[test]
