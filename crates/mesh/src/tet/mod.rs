@@ -127,6 +127,9 @@ pub struct QualityOptions {
     /// Local sizes (size controls): the size field is at most each one's size in its region and
     /// grows from it at the grading rate.
     pub locals: Vec<crate::size::LocalSize>,
+    /// [`Order::Quadratic`]: where the mid-edge nodes near a refined region lie. Elsewhere those on
+    /// the boundary are on the geometry.
+    pub midside: crate::size::MidsideRules,
     /// B-rep face tags whose boundary triangles are kept exactly: their vertices stay where they
     /// are and no triangle of theirs is split, flipped or removed. The faces a pyramid
     /// transition shares with the tetrahedra ([`crate::transition`]) are frozen, so the two
@@ -153,6 +156,7 @@ impl Default for QualityOptions {
             max_points: 1_000_000,
             seeds: Vec::new(),
             locals: Vec::new(),
+            midside: crate::size::MidsideRules::default(),
             frozen_faces: Vec::new(),
         }
     }
@@ -795,7 +799,7 @@ fn quality_mesh_with_sources(
         }
         Order::Quadratic => {
             let curve_of: IdMap<(u32, u32), u32> = c.curves.iter().map(|&(e, k)| (sorted2(e.0, e.1), k)).collect();
-            let q = quadratic::tet10(&c.points, &c.tets, &boundary, &curve_of, &curve_faces, &geometry)?;
+            let q = quadratic::tet10(&c.points, &c.tets, &boundary, &curve_of, &curve_faces, &geometry, &o.midside)?;
             report.straightened = q.straightened;
             // The mid-edge nodes' misses too.
             report.exact_fallbacks = geometry.exact_fallbacks();

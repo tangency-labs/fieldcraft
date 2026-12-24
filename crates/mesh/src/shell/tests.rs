@@ -2035,6 +2035,21 @@ fn second_order_mid_side_nodes_lie_on_the_cylinder() {
         for (&(a, b), &id) in &edges {
             assert_eq!(straight.points[id as usize], mid(straight.points[a as usize], straight.points[b as usize]), "{kind:?}");
         }
+        // A refined region's rule decides near it, in place of the option: the lower half
+        // projected and the upper on its chords, whichever the option says elsewhere.
+        for project in [true, false] {
+            let reach = 1e-3;
+            let lower = crate::size::Region::Box { lo: [-2.0, -2.0, -1.0], hi: [2.0, 2.0, 1.0] };
+            let midside = crate::size::MidsideRules::new(vec![crate::size::MidsideRule { region: lower, size: reach, project }]);
+            let options = ShellOptions { size: 0.3, kind, order: 2, project_midside: !project, midside, ..ShellOptions::default() };
+            let half = shell_mesh_on(&input, &options, Some(&kernel)).unwrap();
+            assert_eq!((&half.tri_mids, &half.quad_mids), (&m.tri_mids, &m.quad_mids), "{kind:?}");
+            for &id in edges.values() {
+                let near = straight.points[id as usize][2] - 1.0 <= reach;
+                let want = if near == project { m.points[id as usize] } else { straight.points[id as usize] };
+                assert_eq!(half.points[id as usize], want, "{kind:?}, project {project}");
+            }
+        }
     }
 }
 
