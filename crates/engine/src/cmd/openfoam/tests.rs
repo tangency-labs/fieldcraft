@@ -311,3 +311,23 @@ fn results_processor_directories_must_be_consecutive() {
     let e = refusal(&mut s, &case, json!({}));
     assert!(e.contains("numbered 0 to N"), "{e}");
 }
+
+/// A case that cannot be written whole, or whose job is cancelled, leaves nothing behind.
+#[test]
+fn a_case_is_written_whole_or_not_at_all() {
+    let root = std::env::temp_dir().join(format!("fieldcraft-openfoam-whole-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let empty = |root: &std::path::Path| std::fs::read_dir(root).map_or(0, Iterator::count) == 0;
+    // The last file's folder is a file already written.
+    let bad = [("system/controlDict", "a"), ("0/U", "b"), ("0/U/x", "c")];
+    assert!(super::write_whole(&root, &bad).is_err());
+    assert!(empty(&root));
+    let progress = fieldcraft_model::progress::Progress::new();
+    progress.cancel();
+    let good = &bad[..2];
+    assert!(fieldcraft_model::progress::scoped(Some(progress), || super::write_whole(&root, good)).is_err());
+    assert!(empty(&root));
+    assert_eq!(super::write_whole(&root, good).unwrap(), 2);
+    assert!(root.join("0/U").is_file());
+    std::fs::remove_dir_all(&root).unwrap();
+}

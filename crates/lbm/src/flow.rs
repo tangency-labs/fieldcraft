@@ -4407,7 +4407,7 @@ impl crate::backend::Backend for Flow {
     }
 
     fn name(&self) -> String {
-        "cpu".into()
+        crate::solve::CPU.into()
     }
 
     fn mean_velocity(&mut self, axis: usize) -> Result<f64> {
