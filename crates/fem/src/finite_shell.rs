@@ -113,10 +113,10 @@ fn value(gy: &Vectors, y: &Vectors) -> f64 {
     0.5 * gy.iter().zip(y).map(|(a, b)| dot(*a, *b)).sum::<f64>()
 }
 
-/// The internal forces and moments of an element (six per node: a force, a spatial moment) and
+/// The internal forces and moments of a finite-rotation shell or beam element (six per node: a force, a spatial moment) and
 /// its symmetric tangent.
 #[derive(Debug, Clone)]
-pub struct ShellResponse {
+pub struct FiniteResponse {
     pub force: Vec<f64>,
     pub tangent: Option<Matrix>,
 }
@@ -351,7 +351,7 @@ impl FiniteShell {
 
     /// The internal forces and spatial moments at nodal displacements `u` and rotations `q`, and
     /// the symmetric tangent (6 per node, node by node, in global axes) when `tangent`.
-    pub fn response(&self, u: &[Vec3], q: &[Mat3], tangent: bool) -> Result<ShellResponse> {
+    pub fn response(&self, u: &[Vec3], q: &[Mat3], tangent: bool) -> Result<FiniteResponse> {
         self.check(u, q)?;
         let y = self.vectors(u, q);
         self.upright(&y)?;
@@ -412,7 +412,7 @@ impl FiniteShell {
         if tangent.as_ref().is_some_and(|k| k.data.iter().any(|v| !v.is_finite())) {
             return Err(Error::Degenerate("a shell element's stiffness is not finite".into()));
         }
-        Ok(ShellResponse { force: force[..size].to_vec(), tangent })
+        Ok(FiniteResponse { force: force[..size].to_vec(), tangent })
     }
 
     /// Σ_a f_a · δy_a as a row over the nodal motions, with δx = δu and δ(Q E_k) = δθ × Q E_k.
