@@ -35,6 +35,9 @@ pub use electromagnetic::{ElectricField, MagneticField};
 pub mod harmonic;
 pub use harmonic::HarmonicField;
 
+pub mod layers;
+pub use layers::BuildDirection;
+
 #[cfg(test)]
 mod grid_tests;
 
@@ -418,6 +421,9 @@ pub enum Field {
     StressXy,
     StressXz,
     StressYz,
+    /// The normal stress along a build direction, across a printed part's layers ([`layers`]). Its
+    /// id leaves the direction out: commands take it as `direction`.
+    AcrossLayers(BuildDirection),
     /// Temperature (heat transfer and coupled steps).
     Temperature,
     /// Heat flux magnitude (heat transfer steps, at the end of the step).
@@ -456,7 +462,7 @@ pub enum Field {
 }
 
 impl Field {
-    pub const ALL: [Field; 52] = [
+    pub const ALL: [Field; 53] = [
         Field::Displacement,
         Field::DisplacementX,
         Field::DisplacementY,
@@ -479,6 +485,7 @@ impl Field {
         Field::StressXz,
         Field::StressYz,
         Field::PlasticStrain,
+        Field::AcrossLayers(BuildDirection::UP),
         Field::Temperature,
         Field::HeatFlux,
         Field::WallHeatFlux,
@@ -536,6 +543,7 @@ impl Field {
             Field::StressXz => "stress_xz",
             Field::StressYz => "stress_yz",
             Field::PlasticStrain => "equivalent_plastic_strain",
+            Field::AcrossLayers(_) => layers::ID,
             Field::Temperature => "temperature",
             Field::HeatFlux => "heat_flux",
             Field::WallHeatFlux => "wall_heat_flux",
@@ -577,6 +585,7 @@ impl Field {
             Field::StressXz => "Stress XZ",
             Field::StressYz => "Stress YZ",
             Field::PlasticStrain => "Equivalent plastic strain",
+            Field::AcrossLayers(_) => "Stress across layers",
             Field::Temperature => "Temperature",
             Field::HeatFlux => "Heat flux magnitude",
             Field::WallHeatFlux => "Wall heat flux (into wall)",
@@ -628,7 +637,8 @@ impl Field {
             | Field::StressZz
             | Field::StressXy
             | Field::StressXz
-            | Field::StressYz => Quantity::Pressure,
+            | Field::StressYz
+            | Field::AcrossLayers(_) => Quantity::Pressure,
         })
     }
 
@@ -656,7 +666,25 @@ impl Field {
         if self == Field::SafetyFactor && matches!(r.kind(), Kind::Static(s) if s.nonlinear.is_some()) {
             return "Factor of safety (von Mises, initial yield)".into();
         }
-        with_unit(self.label(), self.unit(r, display).as_deref())
+        with_unit(&self.name(), self.unit(r, display).as_deref())
+    }
+
+    /// Its label, with the direction a stress across layers is taken along.
+    pub fn name(self) -> String {
+        match self {
+            Field::AcrossLayers(n) => format!("{} along {}", self.label(), n.name()),
+            _ => self.label().to_string(),
+        }
+    }
+
+    /// The build direction of a stress across layers.
+    pub fn build_direction(self) -> Option<BuildDirection> {
+        if let Field::AcrossLayers(n) = self { Some(n) } else { None }
+    }
+
+    /// The same quantity: equal but for a stress across layers' direction.
+    pub fn same_quantity(self, other: Field) -> bool {
+        self.id() == other.id()
     }
 
     /// A value of this field over `r`, stored in SI, as `display` shows it (a mode shape
@@ -738,15 +766,18 @@ impl Field {
 
     /// Whether it combines the stored stresses with the model's current definitions (the factor of
     /// safety with the yield strength, a fatigue field with the sections' materials, their
-    /// fatigue data and the assessment), so that a stale solve cannot be drawn.
+    /// fatigue data and the assessment, the stress across layers with the axis its direction may have), so that a stale
+    /// solve cannot be drawn.
     pub fn needs_current_solve(self) -> bool {
-        self == Field::SafetyFactor || self.is_fatigue()
+        self == Field::SafetyFactor || self.is_fatigue() || self.build_direction().is_some()
     }
 
     /// Why a [`Field::needs_current_solve`] field is withheld while the solve is stale.
     pub fn stale_message(self) -> &'static str {
         if self.is_fatigue() {
             "fatigue fields require a current static result; solve again"
+        } else if self.build_direction().is_some() {
+            "the stress across layers requires a current static result; solve again"
         } else {
             "factor of safety requires a current static result; solve again"
         }
@@ -825,6 +856,9 @@ impl Field {
                 f if f.is_fatigue() => false,
                 Field::Velocity => velocity,
                 Field::SafetyFactor => matches!(r.kind(), Kind::Static(s) if !s.stress.is_empty()) && r.grid().is_none(),
+                // The layers turn with the material in a step with large rotations: a fixed direction
+                // is theirs only in a linear one.
+                Field::AcrossLayers(_) => matches!(r.kind(), Kind::Static(s) if s.nonlinear.is_none()),
                 Field::Pressure => false,
                 f if f.is_finite_volume() => false,
                 Field::WallHeatFlux => false,
@@ -965,6 +999,10 @@ pub struct ResultsView {
     pub range_min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range_max: Option<f64>,
+    /// The largest tension (Pa) that a printed part's layers may carry, which a contour of the stress across them is
+    /// checked against; kept with the field and its direction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowable: Option<f64>,
     /// The mode shown, from 1 (frequency steps).
     pub mode: usize,
     /// The field frame shown (explicit steps); `None` is the last.
@@ -1049,6 +1087,7 @@ impl ResultsView {
             bands: DEFAULT_BANDS,
             range_min: largest.map(|m| -m),
             range_max: largest,
+            allowable: None,
             mode: 1,
             frame: None,
             animate: false,
@@ -1314,6 +1353,13 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
         Field::FatigueLogLife => crate::fatigue::field(model, r, crate::fatigue::Quantity::LogLife),
         Field::FatigueDamage => crate::fatigue::field(model, r, crate::fatigue::Quantity::Damage),
         Field::FatigueSafetyFactor => crate::fatigue::field(model, r, crate::fatigue::Quantity::SafetyFactor),
+        Field::AcrossLayers(n) => match r.kind() {
+            Kind::Static(s) if s.nonlinear.is_none() => {
+                let n = n.checked(model)?;
+                each(&|t| n.stress(t))
+            }
+            _ => Err(unavailable()),
+        },
     }
 }
 
@@ -1571,7 +1617,10 @@ impl Session {
                         json!({"node": node, "value": value})
                     };
                     let ends = extrema.map(|(lo, hi)| json!({"min": endpoint(lo), "max": endpoint(hi)}));
-                    out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label().into() }, "unit": f.unit(r, display), "range": ends});
+                    out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.name() }, "unit": f.unit(r, display), "range": ends});
+                    if let Some(n) = f.build_direction() {
+                        out["contour"]["direction"] = json!(n.vector());
+                    }
                     if let Kind::FluidFv(fv) = r.kind()
                         && let Some((multiple, bound)) = saved_vorticity(&self.model, fv)
                         && f == Field::Vorticity
@@ -1787,11 +1836,14 @@ pub fn heat_flows(h: &HeatResult, display: &DisplaySystem) -> Value {
 pub fn view_json(v: &ResultsView, r: Option<&StepResult>, display: &DisplaySystem) -> Value {
     let mut out = json!(v);
     if let (Some(field), Some(r)) = (v.contour, r) {
-        for (key, x) in [("range_min", v.range_min), ("range_max", v.range_max)] {
+        for (key, x) in [("range_min", v.range_min), ("range_max", v.range_max), ("allowable", v.allowable)] {
             if let Some(x) = x {
                 out[key] = json!(field.shown(r, x, display));
             }
         }
+    }
+    if let Some(n) = v.contour.and_then(Field::build_direction) {
+        out["direction"] = json!(n.vector());
     }
     if let Some(position) = v.flow.as_ref().and_then(|f| f.slice.as_ref()).and_then(|s| s.position) {
         out["flow"]["slice"]["position"] = json!(shown(Quantity::Length, position, display));
@@ -1899,6 +1951,7 @@ mod tests {
             bands: 12,
             range_min: Some(-2.0),
             range_max: Some(2.0),
+            allowable: None,
             mode: 1,
             frame: None,
             animate: false,

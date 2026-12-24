@@ -23,6 +23,8 @@ const MIN_GRAPH_RELATIVE_RANGE: f64 = 1e-3; // unit-factors: a minimum plotted r
 pub struct Editor {
     pub step: String,
     pub field: Field,
+    /// The build direction typed for a stress across layers; `None` uses the field's.
+    pub direction: Option<[f64; 3]>,
     pub points: Vec<[f64; 3]>,
     pub samples: usize,
     pub frame: Option<usize>,
@@ -58,10 +60,12 @@ fn stored_frames(result: &StepResult, field: Field) -> usize {
 impl Editor {
     fn new(step: String, model: &fieldcraft_model::Model, result: &StepResult, contour: Option<Field>, pick: Pick) -> Self {
         let available = fields(model, result);
-        let field = contour.filter(|f| available.contains(f)).or_else(|| available.first().copied()).unwrap_or(Field::Displacement);
+        let field =
+            contour.filter(|f| available.iter().any(|a| a.same_quantity(*f))).or_else(|| available.first().copied()).unwrap_or(Field::Displacement);
         Self {
             step,
             field,
+            direction: None,
             points: Vec::new(),
             samples: 101,
             frame: pick.frame.filter(|k| *k < stored_frames(result, field)),
@@ -83,7 +87,10 @@ impl Editor {
                 ])
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let params = json!({"step":self.step,"field":self.field.id(),"points":points,"samples":self.samples,"frame":self.frame,"mode":self.mode});
+        let mut params = json!({"step":self.step,"field":self.field.id(),"points":points,"samples":self.samples,"frame":self.frame,"mode":self.mode});
+        if let Some(n) = self.field.build_direction() {
+            params["direction"] = json!(self.direction.unwrap_or(n.vector()));
+        }
         // File pickers/jobs may outlive the display setting under which numbers were typed.
         Ok(session.params_with_units("results.path", &params))
     }
@@ -123,6 +130,7 @@ impl ModelApp {
         if let Some(plot) = stored {
             editor.step = plot.step.clone();
             editor.field = plot.field;
+            editor.direction = None;
             editor.points = plot.points.clone();
             editor.samples = plot.xyz.len();
             editor.frame = plot.pick.frame;
@@ -233,14 +241,24 @@ pub fn controls(app: &mut ModelApp, view: &crate::results::Plot, ui: &mut egui::
             return;
         };
         let available = fields(&app.session.model, result);
-        if !available.contains(&editor.field) {
+        if !available.iter().any(|f| f.same_quantity(editor.field)) {
             editor.field = available.first().copied().unwrap_or(Field::Displacement);
         }
-        let mut field = available.iter().position(|f| *f == editor.field).unwrap_or(0);
+        let mut field = available.iter().position(|f| f.same_quantity(editor.field)).unwrap_or(0);
         let labels: Vec<&str> = available.iter().map(|f| f.label()).collect();
         kit::choice_row(ui, "Field", "fc_path_field", &mut field, &labels);
-        if let Some(f) = available.get(field) {
-            editor.field = *f;
+        // The same choice keeps its direction (a stress across layers), a new one takes the one shown.
+        if let Some(f) = available.get(field).filter(|f| !f.same_quantity(editor.field)) {
+            editor.direction = None;
+            editor.field = if f.build_direction().is_some() { Field::AcrossLayers(app.session.build_direction(&editor.step)) } else { *f };
+        }
+        if let Some(n) = editor.field.build_direction() {
+            // As typed: made a unit vector only when the path is sampled, so that typing one component leaves the others.
+            let mut v = editor.direction.unwrap_or(n.vector());
+            let changed = kit::row(ui, "Build direction", |ui| kit::number_fields(ui, &mut v, f64::MIN..=f64::MAX, 0.1, ""));
+            if changed.iter().any(egui::Response::changed) {
+                editor.direction = Some(v);
+            }
         }
         let length = app.session.units().symbol(Quantity::Length).to_string();
         kit::status_line(ui, &format!("Reference coordinates [{length}]: x, y, z"), kit::StatusTone::Dim);
@@ -569,6 +587,7 @@ mod tests {
             let editor = Editor {
                 step: "Load".into(),
                 field: Field::StressXx,
+                direction: None,
                 points: vec![[0.02, 0.005, 0.02], [0.08, 0.005, 0.02]],
                 samples: 17,
                 frame: None,
@@ -582,6 +601,21 @@ mod tests {
             let points: Vec<[f64; 3]> = serde_json::from_value(converted["points"].clone()).unwrap();
             assert!(points.iter().zip(&editor.points).all(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-15)));
         }
+    }
+
+    /// #802: the draft opens on the field shown with its direction, and a typed direction is what the path is sampled along.
+    #[test]
+    fn the_draft_keeps_the_build_direction_shown_until_another_is_typed() {
+        let mut app = app();
+        app.run("results.contour", json!({"field": "stress_across_layers", "direction": [1, 0, 0]})).unwrap();
+        app.open_path_plot();
+        let editor = app.path_editor.as_mut().unwrap();
+        assert_eq!(editor.field.build_direction().map(|n| n.vector()), Some([1.0, 0.0, 0.0]));
+        assert_eq!(editor.params(&app.session).unwrap()["direction"], json!([1.0, 0.0, 0.0]));
+        editor.direction = Some([0.0, 2.0, 0.0]);
+        assert_eq!(editor.params(&app.session).unwrap()["direction"], json!([0.0, 2.0, 0.0]));
+        draw(&mut app, &egui::Context::default());
+        assert_eq!(app.path_editor.as_ref().unwrap().direction, Some([0.0, 2.0, 0.0]));
     }
 
     #[test]

@@ -4359,6 +4359,7 @@ const CONTOUR_FIELDS: &[(&str, &str)] = &[
     ("stress_xz", "Stress XZ"),
     ("stress_yz", "Stress YZ"),
     ("equivalent_plastic_strain", "Equivalent plastic strain"),
+    ("stress_across_layers", "Stress across layers"),
     ("contact_pressure", "Contact pressure"),
     ("contact_gap", "Contact gap"),
     ("contact_status", "Contact status"),
@@ -4407,7 +4408,15 @@ pub const CONTOUR: &[Field] = &[
         ],
     )
     .help("Clamp the legend, e.g. below a singular peak; empty follows the field."),
+    BUILD_DIRECTION,
+    above_zero("allowable", "Allowable across layers", D::Stress)
+        .help("Stress across layers: the largest tension the layers may carry, checked against the largest found.")
+        .hint("the one shown, else no check"),
 ];
+/// The direction of a stress across layers.
+const BUILD_DIRECTION: Field = xyz("direction", "Build direction", D::None)
+    .help("Stress across layers: the direction the layers of a printed part stack in, of any length.")
+    .hint("the one shown, else Z");
 pub const MODES: &[Field] = &[SOLVED, int("mode", "Mode", 1, 1_000_000).help("The mode shape shown.").def("1")];
 pub const ANIMATE: &[Field] = &[flag("on", "Animate").help("Play the deformation or the frames.").def("true")];
 pub const FRAME: &[Field] = &[
@@ -4562,6 +4571,7 @@ pub const RESULTS_PATH: &[Field] = &[
     SOLVED,
     choice("field", "Nodal field", NODAL_FIELDS).req().help("The nodal field to interpolate along the path.").def("\"displacement\""),
     points("points", "Polyline points", D::Length, 1000).req().help("Two or more points in undeformed reference coordinates."),
+    BUILD_DIRECTION,
     int("samples", "Samples", 2, 10_000).help("Equally spaced arc-length stations along the complete polyline, including both ends.").def("101"),
     int("frame", "Frame", 0, 1_000_000_000).help("A stored field frame; empty means final state."),
     int("mode", "Mode", 1, 1_000_000).help("Frequency results only; empty means mode 1."),

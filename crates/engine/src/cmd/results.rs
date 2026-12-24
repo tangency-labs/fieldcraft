@@ -24,7 +24,7 @@ pub const DEFORMED: CommandSpec = CommandSpec {
 pub const CONTOUR: CommandSpec = CommandSpec {
     id: "results.contour",
     label: "Contours",
-    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
+    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto", "direction"?: [0, 0, 1], "allowable"?: 18} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), stress_across_layers (the normal stress n·σ·n along the build direction n of a 3D-printed part, `direction`: [x, y, z] of any length, left out the one shown, at first global Z, or the axis of an axisymmetric model (Y) or of a cyclic sector, which take no other; linear static steps; tension is positive; the reply's `contour.tension` has the largest tension and its node (with `surface`, `middle` or `bottom`, when it is not on a shell's top; null with a `note` when it cannot be told), and with `allowable`, the largest tension the layers may carry (left out, the one shown with the same direction; null for none), `pass` and `margin`, the allowable less the tension), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
     form: Some(super::forms::CONTOUR),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -262,6 +262,7 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
             EngineError::Params(format!("unknown field `{id}` (one of {}, or none)", ids.join(", ")))
         })?),
     };
+    let field = across_layers(s, &step, field, p)?;
     let bands = match p.get("bands") {
         None => None,
         Some(b) => Some(
@@ -272,7 +273,7 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         ),
     };
     if let (Some(f), Some((r, _))) = (field, s.latest_result(&step))
-        && !crate::results::available_in(&s.model, r).contains(&f)
+        && !crate::results::available_in(&s.model, r).iter().any(|a| a.same_quantity(f))
     {
         if f.is_fatigue() {
             // Say why: no assessment, a step that is not linear static, no fatigue data.
@@ -337,18 +338,155 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         let pick = s.results_view.as_ref().filter(|v| v.step == step).map(|v| v.pick()).unwrap_or_default();
         crate::flow::wall::faces(s, f, pick)?;
     }
+    // Checked before the view changes: a refused allowable leaves the display as it was.
+    let mut allowable = None;
+    let tension = match field {
+        Some(f @ Field::AcrossLayers(n)) => {
+            n.checked(&s.model)?;
+            // Left out it is the one shown, as the direction and the legend are; a model with beams has none to show.
+            allowable = match p.get("allowable") {
+                None => s.results_view.as_ref().filter(|v| v.step == step && v.contour == field && !has_beams(s, &step)).and_then(|v| v.allowable),
+                Some(Value::Null) => None,
+                Some(_) => opt::<f64>(p, "allowable")?,
+            };
+            Some(tension(s, &step, f, allowable)?)
+        }
+        _ => None,
+    };
     let v = view_of(s, &step)?;
     if v.contour != field {
         (v.range_min, v.range_max) = (None, None);
     }
     v.contour = field;
+    v.allowable = allowable;
     if let Some(b) = bands {
         v.bands = b;
     }
     if let Some((lo, hi)) = range {
         (v.range_min, v.range_max) = (lo, hi);
     }
-    Ok(s.results_report())
+    let mut reply = s.results_report();
+    if let Some(t) = tension {
+        reply["contour"]["tension"] = t;
+    }
+    Ok(reply)
+}
+
+/// `field` with the build direction `results.contour` and `results.path` were given, left out the
+/// one step `step` is shown with, else the first one ([`Session::build_direction`]); `direction` and `allowable` are for this field alone.
+pub(super) fn across_layers(s: &Session, step: &str, field: Option<Field>, p: &Value) -> Result<Option<Field>> {
+    let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+    if !matches!(field, Some(Field::AcrossLayers(_))) {
+        return match ["direction", "allowable"].into_iter().find(|k| given(k)) {
+            Some(key) => Err(EngineError::invalid(key, format!("is for the field `{}`", crate::results::layers::ID))),
+            None => Ok(field),
+        };
+    }
+    if given("direction") {
+        return Ok(Some(Field::AcrossLayers(crate::results::BuildDirection::new(super::xyz(p, "direction")?)?)));
+    }
+    Ok(Some(Field::AcrossLayers(s.build_direction(step))))
+}
+
+/// The largest tension along `n` inside and at the bottom of the static result's shells, its node and surface, averaged
+/// at the nodes as the contour's stress is; the contour shows their top. The transverse shear is in the middle only.
+fn shell_tension(s: &Session, r: &fieldcraft_solver::StaticResult, n: crate::results::BuildDirection) -> Result<Option<(&'static str, u32, f64)>> {
+    if r.shells.is_empty() {
+        return Ok(None);
+    }
+    let mut cuts = Vec::new();
+    for c in s.model.cyclic_symmetries().values() {
+        cuts.extend(s.model.sector_pairs(c)?.pairs.into_iter().filter(|(low, high)| low != high));
+    }
+    let mut largest: Option<(&'static str, u32, f64)> = None;
+    for surface in ["middle", "bottom"] {
+        let mut nodes = std::collections::BTreeMap::<u32, (f64, f64)>::new();
+        for shell in &r.shells {
+            let Some(e) = s.model.element(shell.label) else { continue };
+            let stress = if surface == "middle" { &shell.stress.middle } else { &shell.stress.bottom };
+            for (node, t) in e.nodes.iter().zip(stress) {
+                let sum = nodes.entry(*node).or_default();
+                *sum = (sum.0 + n.stress(t), sum.1 + 1.0);
+            }
+        }
+        // The elements on the other side of a cut of a cyclic sector are those at its other cut, turned about the axis:
+        // along the axis, the only direction a sector takes, their stress is the same.
+        for (low, high) in &cuts {
+            let [(a, m), (b, n)] = [low, high].map(|node| nodes.get(node).copied().unwrap_or_default());
+            if m + n > 0.0 {
+                nodes.extend([low, high].map(|node| (*node, (a + b, m + n))));
+            }
+        }
+        for (node, (sum, count)) in nodes {
+            let v = sum / count;
+            if v.is_finite() && largest.is_none_or(|l| v > l.2) {
+                largest = Some((surface, node, v));
+            }
+        }
+    }
+    Ok(largest)
+}
+
+/// What the tension across the layers of a model with beams says.
+const BEAMS_LEFT_OUT: &str = "the beams are left out: their stress is not part of the nodal stress";
+
+/// Whether step `step`'s static result has beams, whose stress is not part of the nodal stress.
+fn has_beams(s: &Session, step: &str) -> bool {
+    s.latest_result(step).is_some_and(|(r, _)| matches!(r.kind(), Kind::Static(r) if !r.beams.is_empty()))
+}
+
+impl Session {
+    /// `results.contour`'s `tension` for the stress across the layers shown: the largest, where it is and, with an
+    /// allowable, `pass` and `margin`, in the display units. None for another field or a result the model moved on from.
+    pub fn layer_tension(&self) -> Option<Value> {
+        let view = self.results_view.as_ref()?;
+        let field = view.contour.filter(|f| f.build_direction().is_some())?;
+        self.latest_result(&view.step).filter(|(_, current)| *current)?;
+        tension(self, &view.step, field, view.allowable).ok()
+    }
+}
+
+/// The largest tension across the layers and, against `allowable` (SI), whether they carry it.
+fn tension(s: &Session, step: &str, field: Field, allowable: Option<f64>) -> Result<Value> {
+    // It is current ([`Field::needs_current_solve`]): a shell's stress is stored by its element, whose nodes the model has.
+    let Some((r, _)) = s.latest_result(step) else { return Err(EngineError::Params(solved_list(s))) };
+    if allowable.is_some_and(|a| !(a.is_finite() && a > 0.0)) {
+        return Err(EngineError::invalid("allowable", "must be a stress above 0"));
+    }
+    let solved = if let Kind::Static(r) = r.kind() { Some(r) } else { None };
+    let beams = has_beams(s, step);
+    if allowable.is_some() && beams {
+        return Err(EngineError::invalid("allowable", "cannot be checked in a model with beams: their stress is not part of the nodal stress"));
+    }
+    // A linear static step has the one state.
+    let values = crate::results::field_values(&s.model, r, field, crate::results::Pick::default())?;
+    let Some((_, (node, largest))) = crate::results::range(r.nodes(), &values) else {
+        return Err(EngineError::Params(format!("step `{step}` has no finite stress across the layers")));
+    };
+    // Beams alone leave no nodal stress. Shells and solids do have one, which may be none along the direction.
+    if beams && solved.is_some_and(|r| r.shells.is_empty() && r.elements.is_empty()) {
+        return Ok(json!({"value": null, "node": null, "note": BEAMS_LEFT_OUT}));
+    }
+    let hidden = match solved.zip(field.build_direction()) {
+        Some((r, n)) => shell_tension(s, r, n)?.filter(|(_, _, v)| *v > largest),
+        None => None,
+    };
+    let (node, largest) = hidden.map_or((node, largest), |(_, node, v)| (node, v));
+    let shown = |v: f64| field.shown(r, v, s.units());
+    let tension = largest.max(0.0);
+    let mut out = json!({"value": shown(tension), "node": (largest > 0.0).then_some(node)});
+    if let Some((surface, ..)) = hidden.filter(|_| largest > 0.0) {
+        out["surface"] = json!(surface);
+    }
+    if beams {
+        out["note"] = json!(BEAMS_LEFT_OUT);
+    }
+    if let Some(a) = allowable {
+        out["allowable"] = json!(shown(a));
+        out["margin"] = json!(shown(a - tension));
+        out["pass"] = json!(tension <= a);
+    }
+    Ok(out)
 }
 
 /// `results.contour`'s `range`: `"auto"` or null (follow the field), or `{min?, max?}`, each a
@@ -1908,8 +2046,8 @@ mod tests {
         assert_eq!(csv.lines().skip(1).filter(|row| row.ends_with(",infinity")).count(), 9, "{csv}");
     }
 
-    #[test]
-    fn factor_of_safety_uniaxial_tension() {
+    /// A steel bar 100 × 10 × 10 mm pulled along x with 1 kN, solved: a uniform 10 MPa.
+    fn tension_bar() -> Session {
         let mut s = Session::default();
         let commands = json!([
             {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
@@ -1934,6 +2072,168 @@ mod tests {
         for command in commands.as_array().unwrap() {
             s.execute(command["command"].as_str().unwrap(), &command["params"]).unwrap();
         }
+        s
+    }
+
+    /// A strip of one element, `kind`, clamped at x = 0 and pushed by `force` at the other end, solved.
+    fn strip(kind: &str, section: Value, force: [f64; 3]) -> Session {
+        let shell = kind == "quad4";
+        let xyz: &[[f64; 3]] =
+            if shell { &[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 10.0, 0.0], [0.0, 10.0, 0.0]] } else { &[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]] };
+        let labels: Vec<usize> = (1..=xyz.len()).collect();
+        let (root, tip) = if shell { (vec![1, 4], vec![2, 3]) } else { (vec![1], vec![2]) };
+        let mut s = Session::default();
+        for (label, x) in labels.iter().zip(xyz) {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": x})).unwrap();
+        }
+        s.run_script(&json!([
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": kind, "nodes": labels}},
+            {"command": "model.set.create", "params": {"name": "all", "elements": [1]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": root}},
+            {"command": "model.set.create", "params": {"name": "tip", "nodes": tip}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "section", "set": "all", "material": "Steel", "kind": section}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "tip"}, "vector": force}},
+            {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["push"]}},
+            {"command": "solve.static", "params": {"step": "Load"}},
+        ]))
+        .unwrap();
+        s
+    }
+
+    /// A bent shell has the same tension on one side or the other: pushed up, it is on the bottom, which the
+    /// contour does not show and the check must not miss.
+    #[test]
+    fn the_check_across_layers_sees_both_sides_of_a_shell() {
+        let p = json!({"step": "Load", "field": "stress_across_layers", "direction": [1, 0, 0], "allowable": 0.001});
+        let [down, up] = [-1.0, 1.0].map(|f| {
+            let mut s = strip("quad4", json!({"type": "shell", "thickness": 1}), [0.0, 0.0, f]);
+            s.execute("results.contour", &p).unwrap()["contour"]["tension"].clone()
+        });
+        let (a, b) = (down["value"].as_f64().unwrap(), up["value"].as_f64().unwrap());
+        assert!(a > 1.0 && (a - b).abs() < 1e-9 * a, "{down} {up}");
+        assert_eq!((&down["surface"], &up["surface"]), (&Value::Null, &json!("bottom")));
+        assert_eq!((&down["pass"], &up["pass"]), (&json!(false), &json!(false)));
+    }
+
+    /// The transverse shear is in the middle of a shell alone: leaning into it, the check looks there too. A result the
+    /// model has moved on from has no nodes for its shells.
+    #[test]
+    fn the_check_across_layers_sees_the_middle_of_a_shell() {
+        let mut s = strip("quad4", json!({"type": "shell", "thickness": 1}), [0.0, 0.0, 1.0]);
+        let crate::StepResult::Implicit(fieldcraft_solver::StepResult::Static(mut r)) = s.latest_result("Load").unwrap().0.as_ref().clone() else {
+            panic!("a static result")
+        };
+        r.stress.fill([0.0; 6]);
+        for shell in &mut r.shells {
+            shell.stress.top.fill([0.0; 6]);
+            shell.stress.bottom.fill([0.0; 6]);
+            shell.stress.middle.fill([0.0, 0.0, 0.0, 0.0, 5e6, 0.0]);
+        }
+        s.store_result(crate::StepResult::Implicit(fieldcraft_solver::StepResult::Static(r)));
+        let p = json!({"step": "Load", "field": "stress_across_layers", "direction": [1, 0, 1], "allowable": 4});
+        let t = s.execute("results.contour", &p).unwrap()["contour"]["tension"].clone();
+        assert!((t["value"].as_f64().unwrap() - 5.0).abs() < 1e-9 && t["surface"] == "middle" && t["pass"] == false, "{t}");
+        s.execute("model.material.strength", &json!({"name": "Steel", "yield": 250})).unwrap();
+        let e = s.execute("results.contour", &json!({"step": "Load", "field": "stress_across_layers"})).unwrap_err().to_string();
+        assert!(e.contains("solve again"), "{e}");
+        assert!(s.results_report()["contour_unavailable"].is_string(), "the one shown is withheld");
+    }
+
+    /// The shells at the two cuts of a cyclic sector are neighbours in the whole part: a cut's nodes average both.
+    #[test]
+    fn the_check_across_layers_averages_shells_over_the_cuts_of_a_sector() {
+        let mut s = Session::default();
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        // A quarter ring of two shells: its nodes at 0°, 45° and 90°, inside (1 to 3) and outside (4 to 6).
+        for (k, (r, [x, y])) in [20.0, 100.0].iter().flat_map(|r| [[1.0, 0.0], [c, c], [0.0, 1.0]].map(|d| (r, d))).enumerate() {
+            s.execute("mesh.node.add", &json!({"label": k + 1, "xyz": [r * x, r * y, 0.0]})).unwrap();
+        }
+        s.run_script(&json!([
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "quad4", "nodes": [1, 4, 5, 2]}},
+            {"command": "mesh.element.add", "params": {"label": 2, "kind": "quad4", "nodes": [2, 5, 6, 3]}},
+            {"command": "model.set.create", "params": {"name": "all", "elements": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "bore", "nodes": [1, 2, 3]}},
+            {"command": "model.set.create", "params": {"name": "rim", "nodes": [4, 5, 6]}},
+            {"command": "model.set.create", "params": {"name": "low", "nodes": [1, 4]}},
+            {"command": "model.set.create", "params": {"name": "high", "nodes": [3, 6]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "section", "set": "all", "material": "Steel", "kind": {"type": "shell", "thickness": 1}}},
+            {"command": "model.cyclic_symmetry.create", "params": {"name": "Cyc", "origin": [0, 0, 0], "direction": [0, 0, 1], "sectors": 4, "low": "low", "high": "high"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "bore"}}},
+            {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "rim"}, "vector": [0, 0, 1]}},
+            {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["push"]}},
+            {"command": "solve.static", "params": {"step": "Load"}},
+        ]))
+        .unwrap();
+        let crate::StepResult::Implicit(fieldcraft_solver::StepResult::Static(mut r)) = s.latest_result("Load").unwrap().0.as_ref().clone() else {
+            panic!("a static result")
+        };
+        // 2 MPa through one shell and 4 through the other: 3 at every node, those between them and those on the cuts.
+        r.stress.fill([0.0; 6]);
+        for (shell, zz) in r.shells.iter_mut().zip([2e6, 4e6]) {
+            shell.stress.top.fill([0.0; 6]);
+            shell.stress.bottom.fill([0.0; 6]);
+            shell.stress.middle.fill([0.0, 0.0, zz, 0.0, 0.0, 0.0]);
+        }
+        s.store_result(crate::StepResult::Implicit(fieldcraft_solver::StepResult::Static(r)));
+        let t = s.execute("results.contour", &json!({"step": "Load", "field": "stress_across_layers"})).unwrap()["contour"]["tension"].clone();
+        assert!((t["value"].as_f64().unwrap() - 3.0).abs() < 1e-9 && t["surface"] == "middle", "{t}");
+        // Without its symmetry the solved sector has no axis to hold a direction to.
+        s.execute("model.cyclic_symmetry.delete", &json!({"name": "Cyc"})).unwrap();
+        let x = json!({"step": "Load", "field": "stress_across_layers", "direction": [1, 0, 0]});
+        assert!(s.execute("results.contour", &x).unwrap_err().to_string().contains("solve again"));
+    }
+
+    /// No pass is given where the nodal stress lacks the stress to check: beams, and an axisymmetric body across
+    /// any direction but its axis.
+    #[test]
+    fn the_check_across_layers_refuses_what_it_cannot_see() {
+        let profile = json!({"type": "beam", "profile": {"type": "pipe", "radius": 20, "thickness": 10}, "orientation": [0, 0, 1]});
+        let mut s = strip("beam2", profile, [1000.0, 0.0, 0.0]);
+        let p = json!({"step": "Load", "field": "stress_across_layers", "direction": [1, 0, 0], "allowable": 1});
+        let e = s.execute("results.contour", &p).unwrap_err().to_string();
+        assert!(e.contains("beams"), "{e}");
+        let r = s.execute("results.contour", &json!({"step": "Load", "field": "stress_across_layers", "direction": [1, 0, 0]})).unwrap();
+        let t = &r["contour"]["tension"];
+        assert!(t["value"].is_null() && t["note"].as_str().unwrap().contains("beams"), "{t}");
+        // Beside a solid the beams are left out, and a solid without stress has a tension: none.
+        let crate::StepResult::Implicit(fieldcraft_solver::StepResult::Static(mut r)) = s.latest_result("Load").unwrap().0.as_ref().clone() else {
+            panic!("a static result")
+        };
+        let kind = r.beams[0].kind;
+        r.elements.push(fieldcraft_solver::ElementStress { label: 2, kind, points: vec![], nodal: vec![], plastic_strain: vec![] });
+        s.store_result(crate::StepResult::Implicit(fieldcraft_solver::StepResult::Static(r)));
+        let r = s.execute("results.contour", &json!({"step": "Load", "field": "stress_across_layers", "direction": [1, 0, 0]})).unwrap();
+        let t = &r["contour"]["tension"];
+        assert!(t["value"] == 0.0 && t["note"].as_str().unwrap().contains("beams"), "{t}");
+
+        let mut s = Session::default();
+        s.run_script(&serde_json::from_str(include_str!("../../../../tests/oracle/lame-cylinder-axisymmetric/recipe.json")).unwrap()).unwrap();
+        let step = s.result_steps().next().unwrap().0.to_string();
+        let r = s.execute("results.contour", &json!({"step": step, "field": "stress_across_layers"})).unwrap();
+        assert_eq!(r["contour"]["direction"], json!([0.0, 1.0, 0.0]), "the axis at first");
+        for direction in [json!([1, 0, 0]), json!([0, 0, 1]), json!([0, 1, 0.1])] {
+            let e = s.execute("results.contour", &json!({"step": step, "field": "stress_across_layers", "direction": direction})).unwrap_err();
+            assert!(e.to_string().contains("axisymmetric"), "{e}");
+        }
+        s.execute("results.contour", &json!({"step": step, "field": "stress_across_layers", "direction": [0, -2, 0], "allowable": 1e6})).unwrap();
+
+        // A cyclic sector holds a twelfth of the body: only along its axis is the stress the same in the rest.
+        let mut s = Session::default();
+        s.run_script(&serde_json::from_str(include_str!("../../../../tests/oracle/cyclic-annulus-twist/recipe.json")).unwrap()).unwrap();
+        let step = s.result_steps().next().unwrap().0.to_string();
+        let across = |direction| json!({"step": step, "field": "stress_across_layers", "direction": direction, "allowable": null});
+        let e = s.execute("results.contour", &across(json!([1, 0, 0]))).unwrap_err().to_string();
+        assert!(e.contains("cyclic sector") && e.contains("its axis, Z"), "{e}");
+        let r = s.execute("results.contour", &across(json!([0, 0, -3]))).unwrap();
+        assert!(r["contour"]["tension"]["allowable"].is_null(), "null is no allowable: {r}");
+    }
+
+    #[test]
+    fn factor_of_safety_uniaxial_tension() {
+        let mut s = tension_bar();
         // Uniform uniaxial stress F/A = 10 MPa, von Mises = 10 MPa, n = 235/10.
         let reply = s.execute("results.contour", &json!({"step": "Tension", "field": "safety_factor"})).unwrap();
         for end in ["min", "max"] {
@@ -1943,6 +2243,58 @@ mod tests {
         assert!(reply["contour"]["unit"].is_null());
         s.execute("model.material.strength", &json!({"name":"Steel", "yield": 250})).unwrap();
         assert!(s.execute("results.contour", &json!({"step": "Tension", "field": "safety_factor"})).is_err());
+    }
+
+    /// A bar pulled along x at 10 MPa, printed along n: n·σ·n = 10 cos²θ, θ the angle between them.
+    #[test]
+    fn the_stress_across_layers_of_a_bar_in_tension() {
+        let mut s = tension_bar();
+        let mut across = |p: Value| {
+            let mut full = json!({"step": "Tension", "field": "stress_across_layers"});
+            full.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+            s.execute("results.contour", &full)
+        };
+        let near = |v: &Value, want: f64| assert!((v.as_f64().unwrap() - want).abs() < 1e-6, "{v}, not {want}");
+        // Printed upright (global Z, the default), the layers lie along the load.
+        let r = across(json!({})).unwrap();
+        assert_eq!((&r["contour"]["direction"], &r["contour"]["label"]), (&json!([0.0, 0.0, 1.0]), &json!("Stress across layers along Z")));
+        near(&r["contour"]["tension"]["value"], 0.0);
+        // Printed on its end, the whole load crosses them.
+        let r = across(json!({"direction": [2, 0, 0], "allowable": 8})).unwrap();
+        let t = &r["contour"]["tension"];
+        near(&t["value"], 10.0);
+        near(&t["margin"], -2.0);
+        near(&t["allowable"], 8.0);
+        assert_eq!(t["pass"], false);
+        // Leaning over at 60° to the load, a quarter of it does.
+        let r = across(json!({"direction": [0.5, 0, 0.75f64.sqrt()], "allowable": "0.004 GPa"})).unwrap();
+        let t = &r["contour"]["tension"];
+        near(&t["value"], 2.5);
+        near(&t["margin"], 1.5);
+        assert_eq!(t["pass"], true);
+        // The direction shown stays when only the legend changes.
+        let r = across(json!({"range": {"max": 2}})).unwrap();
+        near(&r["contour"]["direction"][0], 0.5);
+        near(&r["contour"]["range"]["max"]["value"], 2.5);
+        // So does the allowable, until it is taken away or another direction is shown.
+        near(&r["contour"]["tension"]["margin"], 1.5);
+        near(&r["view"]["allowable"], 4.0);
+        let r = across(json!({"allowable": null})).unwrap();
+        assert!(r["contour"]["tension"].get("pass").is_none() && r["view"].get("allowable").is_none(), "{r}");
+        across(json!({"allowable": 4})).unwrap();
+        let r = across(json!({"direction": [1, 0, 0]})).unwrap();
+        assert!(r["contour"]["tension"].get("pass").is_none(), "{r}");
+        // A path reads the same field; a stale result is not checked.
+        let path =
+            json!({"step": "Tension", "field": "stress_across_layers", "direction": [1, 0, 0], "points": [[10, 5, 5], [90, 5, 5]], "samples": 3});
+        let r = s.execute("results.path", &path).unwrap();
+        assert_eq!(r["direction"], json!([1.0, 0.0, 0.0]));
+        for v in r["values"].as_array().unwrap() {
+            near(v, 10.0);
+        }
+        s.execute("model.material.strength", &json!({"name": "Steel", "yield": 250})).unwrap();
+        let stale = json!({"step": "Tension", "field": "stress_across_layers", "allowable": 8});
+        assert!(s.execute("results.contour", &stale).unwrap_err().to_string().contains("solve again"));
     }
 
     #[test]
@@ -2349,6 +2701,13 @@ mod tests {
             json!({"step": "Bend", "field": "nope"}),
             json!({"field": 3, "bands": 1e300}),
             json!({"field": "von_mises", "bands": 0}),
+            json!({"field": "von_mises", "direction": [0, 0, 1]}),
+            json!({"field": "von_mises", "allowable": 5}),
+            json!({"field": "stress_across_layers", "direction": [0, 0, 0]}),
+            json!({"field": "stress_across_layers", "direction": [0, 1]}),
+            json!({"field": "stress_across_layers", "direction": "up"}),
+            json!({"field": "stress_across_layers", "allowable": 0}),
+            json!({"field": "stress_across_layers", "allowable": -3}),
             json!({"field": "von_mises", "bands": 25}),
             json!({"field": "von_mises", "range": {"max": "high"}}),
             json!({"field": "von_mises", "range": {"min": 5, "max": 5}}),

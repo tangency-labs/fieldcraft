@@ -12,7 +12,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
 pub const PATH: CommandSpec = CommandSpec {
     id: "results.path",
     label: "Path Plot",
-    params: r#"{"step":"Load","field":"stress_xx","points":[[20,5,20],[80,5,20]],"samples":101,"frame":null,"mode":null,"path":"top-fibre.csv"} — interpolate the existing nodal scalar field with the containing solid element's shape functions along 2 to 1000 reference-coordinate polyline points, at equally spaced arc-length stations (2 to 10000 samples, default 101). Supports tet4/tet10/wedge6/pyramid5/pyramid13/hex8/hex20, including curved quadratic geometry; shell, beam, rod and 2D elements in the model are left out. Outside elements gives null, never nearest-node values; unresolved inverse searches are errors. Shared faces use the lowest element label. Stale results, unavailable intermediate fields and categorical contact_status are refused. The fatigue fields of a linear static step with a fatigue assessment (fatigue_log_life, fatigue_damage, fatigue_safety_factor) plot too. Nonlinear stored frames give displacements, and stress and contact fields where the step saved them; temperature requires omitted/null frame. `frame` is from 0 and `mode` from 1; omitted/null frame selects the final state, and omitted/null mode selects mode 1. Optional CSV is distance,x,y,z,value in the same display units as the reply, with empty values at gaps; an infinite factor of safety (an unstressed point) is \"infinity\" in the reply and the CSV. Replies {step,field,distance,xyz,values,elements,units}. The index is cached per exact result/definition; caps are 500000 mesh elements, 2000000 result nodes, 96 MiB index allocations, 4096 candidates per station, 2000000 total BVH visits, 14000000 separately capped construction basis/enclosure work units and 4000000 query basis/enclosure work units. Construction and sampling report progress and support cancellation."#,
+    params: r#"{"step":"Load","field":"stress_xx","points":[[20,5,20],[80,5,20]],"samples":101,"direction":null,"frame":null,"mode":null,"path":"top-fibre.csv"} — interpolate the existing nodal scalar field with the containing solid element's shape functions along 2 to 1000 reference-coordinate polyline points, at equally spaced arc-length stations (2 to 10000 samples, default 101). Supports tet4/tet10/wedge6/pyramid5/pyramid13/hex8/hex20, including curved quadratic geometry; shell, beam, rod and 2D elements in the model are left out. Outside elements gives null, never nearest-node values; unresolved inverse searches are errors. Shared faces use the lowest element label. Stale results, unavailable intermediate fields and categorical contact_status are refused. `direction` [x, y, z] is the build direction of `stress_across_layers` (see results.contour). The fatigue fields of a linear static step with a fatigue assessment (fatigue_log_life, fatigue_damage, fatigue_safety_factor) plot too. Nonlinear stored frames give displacements, and stress and contact fields where the step saved them; temperature requires omitted/null frame. `frame` is from 0 and `mode` from 1; omitted/null frame selects the final state, and omitted/null mode selects mode 1. Optional CSV is distance,x,y,z,value in the same display units as the reply, with empty values at gaps; an infinite factor of safety (an unstressed point) is \"infinity\" in the reply and the CSV. Replies {step,field,distance,xyz,values,elements,units}. The index is cached per exact result/definition; caps are 500000 mesh elements, 2000000 result nodes, 96 MiB index allocations, 4096 candidates per station, 2000000 total BVH visits, 14000000 separately capped construction basis/enclosure work units and 4000000 query basis/enclosure work units. Construction and sampling report progress and support cancellation."#,
     form: Some(super::forms::RESULTS_PATH),
     kind: CommandKind::Session,
     requires: &[crate::requirement::Requirement::Result],
@@ -126,7 +126,9 @@ fn pick(model: &fieldcraft_model::Model, result: &StepResult, field: Field, p: &
             }
         }
     }
-    if !Field::available(result).any(|f| f == field) && !(field.is_fatigue() && crate::results::available_in(model, result).contains(&field)) {
+    if !Field::available(result).any(|f| f.same_quantity(field))
+        && !(field.is_fatigue() && crate::results::available_in(model, result).contains(&field))
+    {
         return Err(EngineError::invalid("field", "field is not available for this solved step"));
     }
     Ok(pick)
@@ -152,6 +154,7 @@ fn path(s: &mut Session, p: &Value) -> Result<Value> {
     let result = current_result(s, &step)?;
     let field_id = p.get("field").filter(|v| !v.is_null()).ok_or_else(|| EngineError::param("field", crate::schema::ProblemKind::Required))?;
     let field = field_id.as_str().and_then(Field::parse).ok_or_else(|| EngineError::invalid("field", "use a supported nodal contour field id"))?;
+    let field = super::results::across_layers(s, &step, Some(field), p)?.unwrap_or(field);
     let pick = pick(&s.model, &result, field, p)?;
     let points = super::points(p, "points", MAX_POINTS)?;
     let samples = super::opt::<usize>(p, "samples")?.unwrap_or(101);
@@ -206,6 +209,9 @@ fn path(s: &mut Session, p: &Value) -> Result<Value> {
         "field_title":field.title(&result,s.units()),"configuration":"reference","samples":samples});
     if let Some(infinite) = &infinite {
         reply["infinite_life"] = json!(infinite);
+    }
+    if let Some(n) = field.build_direction() {
+        reply["direction"] = json!(n.vector());
     }
     if let Some(path) = path {
         fieldcraft_model::progress::check()?;

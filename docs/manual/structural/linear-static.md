@@ -160,6 +160,32 @@ constraints. A node on the axis belongs to both cuts and moves along the axis on
   contact, orthotropic materials, axisymmetric and generalized plane strain sections, coupled
   temperature–displacement steps. Every other analysis, the grid solver and the decks refuse a
   model that holds a cyclic symmetry.
+## Stress across the layers of a printed part
+
+A 3D-printed (FDM) part is weakest across its layers. `stress_across_layers` is the normal stress
+along the build direction, the direction the layers stack in: σ_n = n · σ · n of the averaged
+nodal stress, tension positive, with n the unit vector along `direction`. `direction` is a finite
+vector of any length but zero; left out, the direction shown stays, at first global Z. In an
+axisymmetric model it is the axis, global Y, and any other is refused: across it the stress changes
+around the body, and the solved plane has only one of its values. A cyclic sector takes only its own
+axis, for the same reason.
+
+```json
+{"command": "results.contour", "params": {"step": "Load", "field": "stress_across_layers", "direction": [1, 0, 0], "allowable": 18}}
+```
+
+The reply's `contour.tension` has the largest tension and its node. With `allowable`, the tension
+the layers may carry, it also has `pass` and `margin` (the allowable less the tension). The allowable
+stays while the same step and direction are shown (null takes it away), and the Results panel shows the check under
+the legend. The field
+needs a current result: after a change to the model, solve again. The contour shows a shell's top surface; the tension covers its middle, the
+only one with the transverse shear, and its bottom too, and `surface` says which when the largest is
+there. A model with beams is not checked, because their stress is not part of the nodal stress: a
+`note` says so, and `value` is null when beams are all it has. `results.path` plots the same field along a line.
+
+The direction is one for the whole model, and it is not yet read from the design's print face. The
+field is for linear static steps: with large rotations the layers turn with the material. The
+stress is that of the material as modelled; an isotropic one does not know its layers.
 
 ## Factor of safety
 
@@ -239,7 +265,7 @@ per element the integration-point and nodal stresses; per shell section forces a
 stresses; per beam end forces. `solve.probe` reads them at nodes (`nodes`, `set` or the nearest
 nodes to points `at`) with the principal stresses, and with `elements` per element.
 `results.contour` draws `displacement`, `displacement_x/y/z`, `von_mises`,
-`max/mid/min_principal` and `stress_xx` … `stress_yz`; `results.reactions` sums reaction forces
+`max/mid/min_principal`, `stress_xx` … `stress_yz` and `stress_across_layers` (below); `results.reactions` sums reaction forces
 and moments over sets about a point; `results.export.vtu` writes displacement, rotation, reaction,
 stress and von Mises for ParaView.
 
