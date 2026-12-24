@@ -80,6 +80,7 @@ pub mod outlet;
 pub mod ports;
 pub mod refine;
 pub mod reflection;
+pub mod regime;
 pub mod regularized;
 pub mod rheology;
 pub mod sa;
@@ -96,10 +97,11 @@ pub mod voxel;
 pub mod vreman;
 pub mod wall;
 
-pub use backend::{Backend, Choice, Fields, device_available, register_backend};
+pub use backend::{Backend, Choice, Fields, check_backend, device_available, register_backend};
 pub use flow::{Flow, Group, Interpolation, Link, OpenCell, Rule, SaFirstLinkReport, Target, ThermalState, WallLinks, ZoneSample};
 pub use memory::{DeviceBuffer, Memory};
 pub use ports::{FaceMean, Port, PortProperties, Stream};
+pub use regime::{FRAGILE_COMBINATIONS, FragileCombination, MachRegime, Regime, TauRegime, WallRegime};
 pub use setup::{ContactSetup, PhaseSetup, SolidSetup, SurfaceSetup, ThermalSetup};
 pub use setup::{GHOST_LAYERS, LevelSetup, Obstacle, SaSetup, Setup, ZoneKind, ZoneSetup, fluid_step};
 pub use solve::{

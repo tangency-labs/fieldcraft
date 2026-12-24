@@ -199,18 +199,31 @@ impl Choice {
     }
 }
 
-/// The backend `choice` names for `flow`.
-pub fn backend(choice: Choice, flow: Flow, setup: &Setup) -> Result<Box<dyn Backend>> {
+/// Allocation-independent capability checks for running `setup` on `choice`, shared by both
+/// `solve.fluid` estimates and actual backend creation.
+pub fn check_backend(choice: Choice, setup: &Setup) -> Result<()> {
     match choice {
-        Choice::Cpu => Ok(Box::new(flow)),
+        Choice::Cpu => Ok(()),
         // No device backend has the sheets' exchange or actuator disks yet: refused before one is asked for.
-        Choice::Device if flow.has_baffles() => Err(Error::Invalid("baffles are not supported on the GPU yet: solve on the CPU".into())),
-        Choice::Device if flow.has_actuator_disks() => {
+        Choice::Device if setup.domain.has_baffles() => Err(Error::Invalid("baffles are not supported on the GPU yet: solve on the CPU".into())),
+        Choice::Device if !setup.domain.actuator_disks.is_empty() => {
             Err(Error::Invalid("actuator disks are not supported on the GPU yet: solve on the CPU (`backend: \"cpu\"`)".into()))
         }
         Choice::Device if setup.domain.characteristic_outlet().is_some() => {
             Err(Error::Invalid("the characteristic outflow is not supported on the GPU yet: solve on the CPU".into()))
         }
+        Choice::Device if backend_factory().is_none() => {
+            Err(Error::Backend("no GPU backend is available in this build: solve on the CPU (`backend: \"cpu\"`)".into()))
+        }
+        Choice::Device => Ok(()),
+    }
+}
+
+/// The backend `choice` names for `flow`.
+pub fn backend(choice: Choice, flow: Flow, setup: &Setup) -> Result<Box<dyn Backend>> {
+    check_backend(choice, setup)?;
+    match choice {
+        Choice::Cpu => Ok(Box::new(flow)),
         Choice::Device => match backend_factory() {
             Some(make) => make(&flow, setup),
             None => Err(Error::Backend("no GPU backend is available in this build: solve on the CPU (`backend: \"cpu\"`)".into())),

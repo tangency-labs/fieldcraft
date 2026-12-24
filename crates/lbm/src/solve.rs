@@ -394,10 +394,27 @@ pub fn solve_fluid_until(
     halt: Option<&mut Halt>,
 ) -> Result<FluidResult> {
     let setup = Setup::new(model, step, obstacles, limits)?;
-    crate::memory::Memory::of(&setup, choice)?.check(limits)?;
-    let flow = Flow::new(&setup, obstacles)?;
-    let mut backend = crate::backend::backend(choice, flow, &setup)?;
-    run_checkpointed(&setup, backend.as_mut(), limits, None, halt)
+    solve_fluid_setup_until(&setup, obstacles, limits, choice, halt)
+}
+
+/// [`solve_fluid_on`] from an already-validated [`Setup`].
+pub fn solve_fluid_setup(setup: &Setup, obstacles: &[Obstacle], limits: &Limits, choice: Choice) -> Result<FluidResult> {
+    solve_fluid_setup_until(setup, obstacles, limits, choice, None)
+}
+
+/// [`solve_fluid_until`] from an already-validated [`Setup`].
+pub fn solve_fluid_setup_until(
+    setup: &Setup,
+    obstacles: &[Obstacle],
+    limits: &Limits,
+    choice: Choice,
+    halt: Option<&mut Halt>,
+) -> Result<FluidResult> {
+    setup.check_limits(limits)?;
+    crate::memory::Memory::of(setup, choice)?.check(limits)?;
+    let flow = Flow::new(setup, obstacles)?;
+    let mut backend = crate::backend::backend(choice, flow, setup)?;
+    run_checkpointed(setup, backend.as_mut(), limits, None, halt)
 }
 
 /// An explicit CPU checkpoint/resume run. The store checks model/settings identity and owns
@@ -422,12 +439,34 @@ pub fn solve_fluid_checkpointed_until(
     halt: Option<&mut Halt>,
 ) -> Result<FluidResult> {
     let setup = Setup::new(model, step, obstacles, limits)?;
-    let memory = crate::memory::Memory::of(&setup, Choice::Cpu)?;
+    solve_fluid_checkpointed_setup_until(&setup, obstacles, limits, store, halt)
+}
+
+/// [`solve_fluid_checkpointed`] from an already-validated [`Setup`].
+pub fn solve_fluid_checkpointed_setup(
+    setup: &Setup,
+    obstacles: &[Obstacle],
+    limits: &Limits,
+    store: &mut dyn crate::checkpoint::Store,
+) -> Result<FluidResult> {
+    solve_fluid_checkpointed_setup_until(setup, obstacles, limits, store, None)
+}
+
+/// [`solve_fluid_checkpointed_until`] from an already-validated [`Setup`].
+pub fn solve_fluid_checkpointed_setup_until(
+    setup: &Setup,
+    obstacles: &[Obstacle],
+    limits: &Limits,
+    store: &mut dyn crate::checkpoint::Store,
+    halt: Option<&mut Halt>,
+) -> Result<FluidResult> {
+    setup.check_limits(limits)?;
+    let memory = crate::memory::Memory::of(setup, Choice::Cpu)?;
     memory.check(limits)?;
     if memory.total().saturating_add(64 * 1024) > limits.max_memory {
         return Err(Error::Limit("CPU checkpoint run plus streaming buffer exceeds the memory bound".into()));
     }
-    let mut flow = Flow::new(&setup, obstacles)?;
+    let mut flow = Flow::new(setup, obstacles)?;
     // A restart fills one rebuilt flow in place, never keeps a second snapshot or file buffer.
     // Include retained histories and monitor windows, which the ordinary frame estimate omits.
     let groups = flow.groups().len() as u64;
@@ -460,7 +499,7 @@ pub fn solve_fluid_checkpointed_until(
         )));
     }
     store.checked_memory(needed);
-    run_checkpointed(&setup, &mut flow, limits, Some(store), halt)
+    run_checkpointed(setup, &mut flow, limits, Some(store), halt)
 }
 
 /// Advance `steps` (at least 1) to a step whose wall forces are sampled, and return the forces of the step before
