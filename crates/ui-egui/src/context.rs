@@ -559,6 +559,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         target,
         Some(
             selection::Target::Edges
+                | selection::Target::Vertices
                 | selection::Target::Faces
                 | selection::Target::Bodies
                 | selection::Target::ExtrudeFaces
@@ -567,6 +568,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         )
     );
     let divides = crate::pick_form::divides(spec.id);
+    let refines = spec.id == "mesh.size.set";
     let (mut invalid, mut create, mut hover_body, mut switch_step) = (0, None, None, None);
     let ctx = ui.ctx().clone();
     let side = kit::frame::Side::Left;
@@ -612,7 +614,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     if spec_id == crate::material_form::LIBRARY {
                         rows_changed |= crate::material_form::browser(ui, form_id, &units, &mut obj);
                     }
-                    if spec_id == "mesh.size.set" {
+                    if refines {
                         rows_changed |= crate::pick_form::region_row(ui, &mut obj);
                     }
                     if spec_id == "geometry.face.absorb" {
@@ -717,8 +719,10 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                         hidden: &hidden,
                         chosen: &chosen,
                     };
-                    // An edge seed's Constraint row sits between its division and its bias.
-                    let (first, rest) = match fields.iter().position(|f| f.key == "bias").filter(|_| divides) {
+                    // An edge seed's Constraint row sits between its division and its bias, a
+                    // refinement's growth checkbox above its rate.
+                    let below = if divides { "bias" } else { "growth" };
+                    let (first, rest) = match fields.iter().position(|f| f.key == below).filter(|_| divides || refines) {
                         Some(i) => fields.split_at(i),
                         None => (fields, &[][..]),
                     };
@@ -726,8 +730,14 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     if divides {
                         rows_changed |= crate::pick_form::constraint_row(ui, fields, &mut obj);
                     }
+                    if refines {
+                        rows_changed |= crate::pick_form::growth_row(ui, &mut obj, session.model.size_growth());
+                    }
                     if !rest.is_empty() {
                         merge(&mut out, crate::form::show(ui, t, &cx, rest, &mut obj));
+                    }
+                    if refines {
+                        rows_changed |= crate::pick_form::midside_row(ui, &mut obj);
                     }
                     if hex {
                         rows_changed |= crate::mesher_form::method_changed(&mut obj, crate::mesher_form::chosen(given));
