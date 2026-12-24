@@ -643,7 +643,7 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 | axisymmetric with twist tri3, tri6, quad4, quad8 | yes | refused | refused | refused | refused |
 | generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes (pressure and contact refused with nonlinear geometry) | refused |
 | shell tri3, quad4 | yes | refused | refused | yes (isotropic linear elastic, large rotations; see [Nonlinear static](nonlinear-static.md#shells)) | tri3 (MITC3, full integration) and quad4 (Belytschko–Lin–Tsay one-point reduced integration with hourglass control); isotropic linear elastic |
-| axisymmetric shell beam2 | yes | refused | refused | yes (isotropic linear elastic, large rotations; see [Nonlinear static](nonlinear-static.md#axisymmetric-shells)) | refused |
+| axisymmetric shell beam2 | yes | yes (axisymmetric modes) | refused | yes (isotropic linear elastic, large rotations; see [Nonlinear static](nonlinear-static.md#axisymmetric-shells)) | refused |
 | beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | yes (3D models only; isotropic elastic, large rotations; see [Nonlinear static](nonlinear-static.md)) | beam2 (Timoshenko and Euler–Bernoulli, the latter in 3D models only: a 2D model's beam is Timoshenko; isotropic elastic, linear or corotational `SO(3)`); beam3, reduced integration and inelastic beam laws refused |
 | rod2, rod3 | yes | refused | refused | refused | rod2; rod3 with `nonlinear_geometry: false` only; elastic only |
 | point mass, spring, dashpot | yes (dashpots ignored) | yes (dashpots ignored) | — | springs, along their fixed directions | translational ones, plus diagonal rotary inertia (`I11`, `I22`, `I33`; off-diagonal refused) and rotational springs/dashpots on beam and shell nodes |
@@ -941,7 +941,7 @@ explicit, engine and io test suites hashed identically before and after.
 - Generalized plane strain: linear static, frequency and nonlinear static steps; no hybrid or buckling form; with nonlinear geometry, pressure and contact on the section are refused by name (the loaded area follows the out-of-plane stretch, #1282); the reference point has no mass, so its motion has no inertia in frequency steps; Abaqus decks only, and the Abaqus reader does
   not read CPEG elements.
 - Axisymmetric shells: two-node, isotropic, homogeneous, mid-surface at the nodes (no offset);
-  linear static, frequency and nonlinear static steps only; no twist, thermal strain, centrifugal load or heat
+  linear static, frequency, buckling and nonlinear static steps only; no twist, thermal strain, centrifugal load or heat
   conduction; Abaqus decks only (SAX1).
 - Not implemented: elbow elements (ovalisation of pipe bends, von Kármán's flexibility); open-section beams with warping; rebar and stringers;
   three-node axisymmetric shells; quad8 and tri6 shells, continuum

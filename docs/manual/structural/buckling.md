@@ -3,7 +3,7 @@
 `solve.buckle` computes the load factors λ at which the loads of a step, applied as a linear
 preload, make the structure lose stiffness, (K + λ K_σ) φ = 0, and the buckling mode shapes φ.
 The step is solved as a linear static step first; the preload's stresses form the
-initial-stress stiffness K_σ of every solid, 2D, truss and shell element; the lowest positive load factors, or
+initial-stress stiffness K_σ of every solid, 2D, truss, shell and axisymmetric shell element; the lowest positive load factors, or
 those above a given shift, come from the block Lanczos method in the buckling spectral
 transformations.
 
@@ -68,6 +68,9 @@ Pressures are dead loads: the load stiffness of a follower pressure is not part 
   string matrix (N/L) [[I, −I], [−I, I]] (Bathe 2014, ch. 6; Cook, Malkus, Plesha & Witt 2002,
   ch. 18). A member gets no bending stiffness from it: a truss buckles only as part of an
   assembly whose stiffness the preload removes.
+- **Axisymmetric shells** (`AxiShell::geometric_stiffness`): the preload's N_s, Q and M_θ on the second-order part of
+  the [finite-rotation element's](nonlinear-static.md#axisymmetric-shells) strains. For a cylinder bent without
+  stretching it is ∫ N_s w′² dA.
 - **Shells** (`Shell::geometric_stiffness`, MITC4 and MITC3): the membrane forces of the preload
   acting on the slopes of the reference surface's three translations,
   K_σ = ∫ Σ_c (∇u_c)ᵀ [[N_x, N_xy], [N_xy, N_y]] ∇u_c dA in each element's axes, the translations
@@ -100,7 +103,7 @@ the scale; a mode with no translation at all is scaled by its largest rotation.
 ## Algorithm
 
 1. **Select and check.** The step named, or the only buckling step; `modes` 1 to 100 000 and a
-   finite shift are checked; a model with contact is refused. Beams, axisymmetric shells,
+   finite shift are checked; a model with contact is refused. Beams,
    generalized plane strain sections and axisymmetric elements with twist are refused by name
    ("their initial-stress stiffness is not implemented").
 2. **Preload.** The step solved as a [linear static](linear-static.md) step on the same mesh: its
@@ -221,6 +224,7 @@ the column slightly. The verification case `buckle-euler-cantilever` uses ν = 0
 | Simply supported square plate in uniaxial compression, quarter of 10 × 10 × 2 hex20, b/t = 100 | theory: Bryan, σ_cr = 4π²E/(12(1 − ν²)) (t/b)² = 0.361524 (Timoshenko & Gere 1961, §9.2) | −0.386 % | 1 % | `buckle-plate-square` |
 | Simply supported square plate in uniaxial compression, quarter of 16 × 16 quad4 shells, pushed in by a prescribed edge motion | theory: Bryan, as above, σ_cr = 0.361524 | see [oracle.md](../../oracle.md) | 1 % | `buckle-plate-square-shell` |
 | Bryan's plate with quad4 and tri3 shells at 4, 8 and 16 cells per quarter, under a consistent edge force | theory: Bryan, N_cr = 4π²D/a² | quad4 +2.1 %, +0.48 %, +0.078 %; tri3 +43 %, +3.7 %, +0.39 %; the mode one half-wave each way and flat in plane | 1 % at 16 cells, converging | `a_shell_plate_buckles_at_bryans_load` |
+| Cylinder under axial compression, R/t = 500, 24, 48 and 96 axisymmetric shells over three half-waves | theory: N_cr = E t²/(R √(3(1 − ν²))), the classical axisymmetric load (Timoshenko & Gere 1961, §11.1) | second order; three half-waves | 0.5 % at 96 | `an_axially_compressed_cylinder_buckles_at_the_classical_load` |
 | Pin-ended rod2 strut braced by a spring at its top | theory: P_cr = k L, the rigid-bar model (Bažant & Cedolin 1991, §1.1) | < 10⁻¹⁰; pulled, the negative load factor −k L / P | 10⁻⁹ | `buckle-strut-spring`, `a_spring_supported_strut_buckles_at_k_l` |
 | Truss and shell K_σ on single elements | theory: the string stiffness N/L; the work A (N_x a² + 2 N_xy a b + N_y b²) of a uniform slope | 10⁻¹²; symmetric, no work in rigid translations | exact | `truss::tests::a_rod_in_tension_has_the_string_stiffness`, `shell::tests::geometric_stiffness_is_the_membrane_force_on_the_slopes` |
 | Euler columns; the square section's two planes; mode scaling | theory | < 0.5 %; second load factor equal to the first to 10⁻⁶; largest translation 1 to 10⁻¹² | as stated | `euler_columns` |
@@ -231,7 +235,9 @@ the column slightly. The verification case `buckle-euler-cantilever` uses ν = 0
 
 ## Limitations
 
-- Beams and axisymmetric shells are refused: they have no initial-stress stiffness yet (#694).
+- Beams are refused: they have no initial-stress stiffness yet (#694).
+- An axisymmetric model has axisymmetric modes only. A shell of revolution can buckle into waves round its
+  circumference at a lower load: a warning says so, and a 3D shell model finds them.
 - Shells: the membrane forces only (no share of the bending moments, a term of order t² against
   the membrane's), flat facets, and no thermal strain in the preload.
 - Linearised buckling about the undeformed state: the preload is linear, pressures are dead loads
@@ -250,7 +256,7 @@ the column slightly. The verification case `buckle-euler-cantilever` uses ν = 0
 | `crates/solver/src/eigen.rs` | `lanczos` with the operator's `operand` and `eigenvalue` |
 | `crates/solver/src/ldlt.rs` | `Symmetric`, `Kind`, inertia, `solve_refined` |
 | `crates/fem/src/finite.rs`, `plane.rs` | `geometric_stiffness` of solids and 2D elements |
-| `crates/fem/src/truss.rs`, `shell.rs` | `geometric_stiffness` of trusses and shells |
+| `crates/fem/src/truss.rs`, `shell.rs`, `axishell.rs`, `finite_axishell.rs` | `geometric_stiffness` of trusses, shells and axisymmetric shells |
 
 ## References
 
