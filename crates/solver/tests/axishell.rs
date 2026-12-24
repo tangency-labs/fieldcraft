@@ -222,7 +222,7 @@ fn axisymmetric_shells_are_refused_where_they_have_no_formulation() {
     let points = [[1.0, 0.0], [1.0, 0.5], [1.0, 1.0]];
     for (procedure, refused, what) in [
         (Procedure::Buckle { modes: 1, shift: None }, "axisymmetric shells", "buckling"),
-        (Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic::default()), "shells and beams", "large rotations"),
+        (Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic::default()), "axisymmetric shells", "large rotations"),
     ] {
         let mut m = meridian(&points, 0.01, procedure.clone());
         hold(&mut m, "bottom", "first", &[1, 2, 6]);
