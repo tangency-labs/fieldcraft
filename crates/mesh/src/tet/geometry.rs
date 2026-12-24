@@ -964,7 +964,10 @@ impl Tessellation {
         // From `p`, then from the polyline's point when that answer strays; a search that does
         // not converge is not repeated (each step is a kernel search).
         let near_enough = |q: P| measure::dist(q, near) <= tol;
-        let attempt = |from: P| if one_surface { pa(from) } else { meet(&*pa, &*pb, from, true) };
+        // Two faces tangent here fix no line between them: only the cut's own point is corrected, as projecting
+        // the displaced one would take it off the cut along the surface.
+        let tangential = one_surface && faces[0] != faces[1];
+        let attempt = |from: P| if one_surface { pa(if tangential { near } else { from }) } else { meet(&*pa, &*pb, from, true) };
         let found = match attempt(p) {
             Some(q) if near_enough(q) => Some(q),
             Some(_) => attempt(near).filter(|q| near_enough(*q)),
