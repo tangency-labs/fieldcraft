@@ -168,6 +168,13 @@ impl AxiShell {
         Ok(spread(&k))
     }
 
+    /// The 12 × 12 initial-stress (geometric) stiffness under a preload's section forces per node, as
+    /// [`AxiShell::stresses`] reports them: the preload's work on the second-order part of the finite-rotation
+    /// element's strains ([`crate::finite_axishell`]). For an inextensible cylinder it is ∫ N_s w′² dA.
+    pub fn geometric_stiffness(&self, forces: &[[f64; 8]]) -> Result<Matrix> {
+        crate::finite_axishell::FiniteAxiShell::initial_stress(*self, forces)
+    }
+
     /// The 12 × 12 consistent mass: ρ t ∫ Nᵢ Nⱼ dA on u_r and u_z, ρ t³/12 ∫ Nᵢ Nⱼ dA on θ.
     pub fn mass(&self, density: f64) -> Result<Matrix> {
         let t = self.section.thickness;
@@ -285,7 +292,7 @@ pub(crate) fn symmetric(k: &mut [[f64; 6]; 6]) {
 }
 
 /// A 6 × 6 matrix over (u_r, u_z, θ) of both nodes placed in the 12 × 12 one.
-fn spread(k: &[[f64; 6]; 6]) -> Matrix {
+pub(crate) fn spread(k: &[[f64; 6]; 6]) -> Matrix {
     let mut out = Matrix::zeros(2 * NODE_DOFS);
     for (i, row) in k.iter().enumerate() {
         for (j, v) in row.iter().enumerate() {

@@ -26,7 +26,7 @@
 
 use std::f64::consts::PI;
 
-use crate::axishell::{AxiShell, GAUSS, law, recover, symmetric};
+use crate::axishell::{AxiShell, GAUSS, law, recover, spread, symmetric};
 use crate::dense::Matrix;
 use crate::finite_shell::FiniteResponse;
 use crate::frame::Axes;
@@ -225,6 +225,43 @@ impl FiniteAxiShell {
         Ok(FiniteResponse { force: force.to_vec(), tangent: Some(out) })
     }
 
+    /// The initial-stress stiffness at rest, 12 × 12 as [`AxiShell::stiffness`], under a preload's section forces per
+    /// node as [`ShellStress::forces`] reports them: the second derivatives of ε_s, γ and κ_θ along the nodes' motion,
+    /// times N_s, Q and M_θ. The other strains are linear in it.
+    pub(crate) fn initial_stress(reference: AxiShell, forces: &[[f64; 8]]) -> Result<Matrix> {
+        let [a, b] = forces else {
+            return Err(Error::Invalid(format!("{} section forces for an axisymmetric shell element's 2 nodes", forces.len())));
+        };
+        if a.iter().chain(b).any(|v| !v.is_finite()) {
+            return Err(Error::Invalid("section forces must be finite".into()));
+        }
+        let e = FiniteAxiShell { reference };
+        let rest = [[0.0; 3]; 2];
+        let m = e.middle(&rest)?;
+        let mut k = [[0.0; DOFS]; DOFS];
+        for xi in [-GAUSS, GAUSS] {
+            let p = e.point(&rest, xi)?;
+            // The nodal values lie on the line through the Gauss points' own.
+            let at = |c: usize| p.da * (p.n[0] * a[c] + p.n[1] * b[c]);
+            let (along, across, hoop) = (at(0), at(6), at(4));
+            for (i, row) in k.iter_mut().enumerate() {
+                for (j, v) in row.iter_mut().enumerate() {
+                    *v += along * m.second[0][i][j] + across * m.second[1][i][j];
+                }
+            }
+            for i in 0..2 {
+                for j in 0..2 {
+                    k[3 * i + 2][3 * j + 2] += hoop * p.bend_second * p.n[i] * p.n[j];
+                }
+            }
+        }
+        symmetric(&mut k);
+        if k.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(Error::Degenerate("an axisymmetric shell element's initial-stress stiffness is not finite".into()));
+        }
+        Ok(spread(&k))
+    }
+
     /// Section forces and stresses at the nodes, as [`AxiShell::stresses`] gives them, along the axes
     /// the middle of the element has turned to.
     pub fn stresses(&self, u: &[[f64; 3]]) -> Result<ShellStress> {
@@ -324,6 +361,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The initial-stress stiffness works on a motion as the preload does on what the strains are of second order in it.
+    #[test]
+    fn the_initial_stress_stiffness_is_the_preload_on_the_second_order_strains() {
+        let forces = [[3.0, 5.0, 0.0, 0.2, -0.7, 0.0, 1.5, 0.0], [-1.0, 2.0, 0.0, 0.4, 0.9, 0.0, 1.5, 0.0]];
+        let motion = [[0.3, -0.2, 0.5], [-0.1, 0.4, -0.3]];
+        let h = 1e-3;
+        for xyz in cases() {
+            let e = FiniteAxiShell::new(&xyz, section(0.05)).unwrap();
+            let k = e.reference.geometric_stiffness(&forces).unwrap();
+            let v: Vec<f64> = motion.iter().flatten().copied().collect();
+            let mut own = 0.0;
+            for (i, gi) in LINEAR.into_iter().enumerate() {
+                for (j, gj) in LINEAR.into_iter().enumerate() {
+                    own += v[i] * k.get(gi, gj) * v[j];
+                    assert_eq!(k.get(gi, gj), k.get(gj, gi));
+                }
+            }
+            let moved = |s: f64| motion.map(|n| n.map(|v| s * v));
+            let mut want = 0.0;
+            for xi in [-GAUSS, GAUSS] {
+                let p = e.point(&moved(0.0), xi).unwrap();
+                let at = |c: usize| p.da * (p.n[0] * forces[0][c] + p.n[1] * forces[1][c]);
+                let second = |f: &dyn Fn(f64) -> f64| (f(h) + f(-h) - 2.0 * f(0.0)) / (h * h);
+                want += at(0) * second(&|s| e.middle(&moved(s)).unwrap().strain[0])
+                    + at(6) * second(&|s| e.middle(&moved(s)).unwrap().strain[1])
+                    + at(4) * second(&|s| e.point(&moved(s), xi).unwrap().bending[1]);
+            }
+            assert!((own - want).abs() < 1e-5 * want.abs().max(1.0), "{xyz:?}: {own} vs {want}");
+            assert!(e.reference.geometric_stiffness(&forces[1..]).is_err());
+            assert!(e.reference.geometric_stiffness(&[[f64::NAN; 8]; 2]).is_err());
+        }
+        // Finite forces over a wide element's circumference overflow.
+        let wide = AxiShell::new(&[[1e3, 0.0, 0.0], [1e3, 0.3, 0.0]], section(0.05)).unwrap();
+        assert!(wide.geometric_stiffness(&[[f64::MAX; 8]; 2]).is_err());
     }
 
     /// An element that keeps its length, its nodes turned equally from it to either side: the meridian is bent and not
