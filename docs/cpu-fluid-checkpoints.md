@@ -47,7 +47,8 @@ histories, the last ordinary reporting event, the eddy-viscosity state (Smagorin
 the wall cells' friction velocities, the hybrid collision's dynamic σ statistics, the
 shear-dependent viscosity's clamp counts over the run, the liquid fractions of a melting or
 freezing fluid, and the steady monitor's partial windows, previous samples and complete
-running statistics. Wall-model, wall-function and finite-difference samples are rebuilt from
+running statistics, and the health samples so far when the run takes them (it then resumes only with
+the same `health`). Wall-model, wall-function and finite-difference samples are rebuilt from
 the populations at the start of every step, so they are not stored. Static
 topology is rebuilt and checked. A resumed steady calculation keeps its original stopping rule and any
 configured thermal-capacity scaling; its iterations are not relabelled as a physical

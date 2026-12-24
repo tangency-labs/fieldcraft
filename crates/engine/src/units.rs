@@ -766,6 +766,8 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/stop/averages/*/from", Dim::Time),
             ("/mass/first", Dim::Of(Quantity::Mass)),
             ("/mass/last", Dim::Of(Quantity::Mass)),
+            ("/health/*/largest/position", Dim::Length),
+            ("/health/stop/position", Dim::Length),
         ],
     ),
     (
