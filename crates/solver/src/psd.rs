@@ -947,6 +947,7 @@ fn superpose_stresses(
 
 /// Solve a base-excited random vibration (PSD) analysis from a solved [`FrequencyResult`].
 pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits: &Limits) -> Result<PsdResult> {
+    crate::init_parallel_progress();
     fieldcraft_model::progress::check()?;
     if freq.modes.is_empty() {
         return Err(Error::Invalid("frequency result contains no modes to superpose".into()));

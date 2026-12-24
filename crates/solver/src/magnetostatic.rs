@@ -150,6 +150,7 @@ pub struct MagnetostaticResult {
 
 /// Solve a magnetostatic step: the step named `step`, or the model's only one.
 pub fn solve_magnetostatic(model: &Model, step: Option<&str>, limits: &Limits) -> Result<MagnetostaticResult> {
+    crate::init_parallel_progress();
     fieldcraft_model::progress::check()?;
     let resolved = model.resolve()?;
     let step = model.select_step(step, |p| matches!(p, Procedure::Magnetostatic {}), "magnetostatic")?;

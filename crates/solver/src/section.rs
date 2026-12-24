@@ -218,6 +218,7 @@ fn for_each_edge(loops: &[Vec<[f64; 2]>], origin: [f64; 2], shift: [f64; 2], mut
 /// The properties of the section bounded by `loops` (the outer loop first, then the holes, each
 /// listing its points once in either orientation).
 pub fn compute(loops: &[Vec<[f64; 2]>], opts: &Options) -> Result<SectionProperties> {
+    crate::init_parallel_progress();
     let points: usize = loops.iter().map(Vec::len).sum();
     if points > MAX_POINTS {
         return Err(crate::Error::Limit(format!("the outline has {points} points; the limit is {MAX_POINTS}")).into());

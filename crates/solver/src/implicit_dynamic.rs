@@ -197,6 +197,7 @@ enum Stressed {
 
 /// Solve an implicit dynamic step (the step named `step`, or the model's only one).
 pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &ImplicitDynamicOptions, limits: &Limits) -> Result<DynamicResult> {
+    crate::init_parallel_progress();
     // A job cancelled before it starts stops here, before any setup work.
     fieldcraft_model::progress::check()?;
     let resolved: Resolved = model.resolve()?;
