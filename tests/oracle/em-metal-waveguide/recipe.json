@@ -1,0 +1,8 @@
+[
+ {"command": "geometry.em_region.create", "params": {"name": "WG", "metal": ["Guide"], "ports": [{"body": "Guide", "face": "F1:-z", "opening": [0, 0, 0]}, {"body": "Guide", "face": "F1:+z", "opening": [0, 0, 30]}]}, "id": "region"},
+ {"command": "mesh.tet.generate", "params": {"body": "WG", "size": 3}, "id": "mesh"},
+ {"command": "model.step.create", "params": {"name": "Sweep", "procedure": {"type": "driven", "start_hz": 1e10, "stop_hz": 1e10, "points": 1, "order": 2}, "boundary_conditions": ["WG_port1", "WG_port2", "WG_walls"]}},
+ {"command": "solve.driven", "params": {"step": "Sweep"}, "id": "sweep"},
+ {"command": "geometry.em_region.create", "params": {"name": "WG", "metal": ["Guide"], "ports": [{"body": "Guide", "face": "F1:-z", "opening": [0, 0, 0]}, {"body": "Guide", "face": "F1:+z", "opening": [0, 0, 30]}], "conductivity": 5.813e7}},
+ {"command": "solve.driven", "params": {"step": "Sweep"}, "id": "copper"}
+]
