@@ -144,7 +144,7 @@ impl ShellSection {
     }
 
     /// The membrane–bending stiffness [[A, B], [B, D]], 6 × 6.
-    fn abd(&self) -> [[f64; 6]; 6] {
+    pub(crate) fn abd(&self) -> [[f64; 6]; 6] {
         let q = self.plane_stress();
         let (t, e) = (self.thickness, self.eccentricity);
         let (a, b, d) = (t, t * e, t * t * t / 12.0 + t * e * e);
@@ -187,7 +187,7 @@ pub struct ShellStress {
 }
 
 /// The shape functions of the element's corners at (r, s) and their derivatives along r and s.
-fn shape(kind: ElementKind, r: f64, s: f64) -> ([f64; 4], [[f64; 2]; 4]) {
+pub(crate) fn shape(kind: ElementKind, r: f64, s: f64) -> ([f64; 4], [[f64; 2]; 4]) {
     if kind == ElementKind::Tri3 {
         ([1.0 - r - s, r, s, 0.0], [[-1.0, -1.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0]])
     } else {
