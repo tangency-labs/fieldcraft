@@ -10,6 +10,7 @@
 
 use std::ops::Range;
 
+use crate::absorb::Damping;
 use crate::boundary::{Boundaries, Condition, receivers};
 use crate::lines::{Lines, chebyshev_iterations, coupling, face_at};
 use crate::mesh::{Mesh, Side};
@@ -328,6 +329,24 @@ pub fn for_zone(mesh: &Mesh, boundaries: &Boundaries, sound_speed: f64, dt: f64,
     let (lines, mass) = zone_lines(mesh, boundaries, sound_speed, dt, limits)?;
     let solve = LineSolve::new(mesh, &lines, &mass, &boundaries.pressure_given(), tau, limits.max_solve_iterations)?;
     Ok((lines, solve))
+}
+
+/// [`for_zone`] with the relaxation of the zone's absorbing layers: a_f times the face's g, and M_c times 1 + s.
+pub(crate) fn for_damped_zone(
+    mesh: &Mesh,
+    boundaries: &Boundaries,
+    sound_speed: f64,
+    dt: f64,
+    tau: f64,
+    limits: &Limits,
+    damping: &Damping,
+) -> Result<LineSolve> {
+    let damped = mesh.with_scaled_coefficients(&damping.face_gain);
+    let (lines, mut mass) = zone_lines(&damped, boundaries, sound_speed, dt, limits)?;
+    for (m, s) in mass.iter_mut().zip(&damping.s) {
+        *m *= 1.0 + s;
+    }
+    LineSolve::new(&damped, &lines, &mass, &boundaries.pressure_given(), tau, limits.max_solve_iterations)
 }
 
 /// The zone's walks and mass: lines from the wall patches with the receivers of the port patches left out, mass

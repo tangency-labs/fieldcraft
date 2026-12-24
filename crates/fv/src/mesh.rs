@@ -284,6 +284,16 @@ fn match_periodic_nodes(points: &[V3], raw: &[RawFace], fa: &[usize], fb: &[usiz
 }
 
 impl Mesh {
+    /// The same mesh with the two-point coefficient of face f times `factor[f]`: the matrix of a zone with absorbing layers.
+    pub(crate) fn with_scaled_coefficients(&self, factor: &[f64]) -> Mesh {
+        let mut mesh = self.clone();
+        for ((face, coeff), k) in mesh.faces.iter_mut().zip(&mut mesh.geometry.coeff).zip(factor) {
+            face.coeff *= k;
+            *coeff *= k;
+        }
+        mesh
+    }
+
     /// The mesh of hex8 and wedge6 cells. `connectivity` holds every cell's nodes back to back in
     /// model order; `boundary` tags each boundary face `(cell, face index into kind.faces(), patch)`.
     pub fn new(
@@ -690,6 +700,12 @@ impl Mesh {
         self.geometry.faces_of(cell).0
     }
 
+    /// The face index of face `local` of `cell`, in the element kind's own face order.
+    pub fn local_face(&self, cell: usize, local: usize) -> Option<usize> {
+        let (&start, &end) = (self.local_ptr.get(cell)?, self.local_ptr.get(cell.checked_add(1)?)?);
+        self.local_faces.get(start..end)?.get(local).map(|&f| f as usize)
+    }
+
     /// The face across `cell` from `face`: the cell face that shares no node with it (hex8: each face;
     /// wedge6: the two triangles). None for a wedge's quad, or when `face` is not one of the cell's.
     pub fn opposite(&self, cell: usize, face: usize) -> Option<usize> {
@@ -918,6 +934,10 @@ mod tests {
     #[test]
     fn opposite_faces_of_hex_and_wedge() {
         let hex = box_mesh(ElementKind::Hex8, [1.0, 1.0, 1.0], [2, 2, 2], &[]);
+        let mut local: Vec<u32> = (0..6).map(|k| hex.local_face(0, k).expect("six faces") as u32).collect();
+        local.sort_unstable();
+        assert_eq!(local, hex.faces_of(0));
+        assert_eq!((hex.local_face(0, 6), hex.local_face(hex.cells(), 0)), (None, None));
         for &f in hex.faces_of(0) {
             let f = f as usize;
             let g = hex.opposite(0, f).expect("a hex face has an opposite");
