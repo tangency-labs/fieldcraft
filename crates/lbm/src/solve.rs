@@ -360,10 +360,15 @@ pub fn solve_fluid(model: &Model, step: Option<&str>, obstacles: &[Obstacle], li
 /// [`solve_fluid`] on the backend `choice` names (the registered device backend, or the CPU).
 pub fn solve_fluid_on(model: &Model, step: Option<&str>, obstacles: &[Obstacle], limits: &Limits, choice: Choice) -> Result<FluidResult> {
     let setup = Setup::new(model, step, obstacles, limits)?;
-    crate::memory::Memory::of(&setup, choice)?.check(limits)?;
-    let flow = Flow::new(&setup, obstacles)?;
-    let mut backend = crate::backend::backend(choice, flow, &setup)?;
-    run(&setup, backend.as_mut(), limits)
+    solve_fluid_setup(&setup, obstacles, limits, choice)
+}
+
+/// [`solve_fluid_on`] from an already-validated [`Setup`].
+pub fn solve_fluid_setup(setup: &Setup, obstacles: &[Obstacle], limits: &Limits, choice: Choice) -> Result<FluidResult> {
+    crate::memory::Memory::of(setup, choice)?.check(limits)?;
+    let flow = Flow::new(setup, obstacles)?;
+    let mut backend = crate::backend::backend(choice, flow, setup)?;
+    run(setup, backend.as_mut(), limits)
 }
 
 /// An explicit CPU checkpoint/resume run. The store checks model/settings identity and owns
@@ -376,12 +381,22 @@ pub fn solve_fluid_checkpointed(
     store: &mut dyn crate::checkpoint::Store,
 ) -> Result<FluidResult> {
     let setup = Setup::new(model, step, obstacles, limits)?;
-    let memory = crate::memory::Memory::of(&setup, Choice::Cpu)?;
+    solve_fluid_checkpointed_setup(&setup, obstacles, limits, store)
+}
+
+/// [`solve_fluid_checkpointed`] from an already-validated [`Setup`].
+pub fn solve_fluid_checkpointed_setup(
+    setup: &Setup,
+    obstacles: &[Obstacle],
+    limits: &Limits,
+    store: &mut dyn crate::checkpoint::Store,
+) -> Result<FluidResult> {
+    let memory = crate::memory::Memory::of(setup, Choice::Cpu)?;
     memory.check(limits)?;
     if memory.total().saturating_add(64 * 1024) > limits.max_memory {
         return Err(Error::Limit("CPU checkpoint run plus streaming buffer exceeds the memory bound".into()));
     }
-    let mut flow = Flow::new(&setup, obstacles)?;
+    let mut flow = Flow::new(setup, obstacles)?;
     // A restart fills one rebuilt flow in place, never keeps a second snapshot or file buffer.
     // Include retained histories and monitor windows, which the ordinary frame estimate omits.
     let groups = flow.groups().len() as u64;
@@ -414,7 +429,7 @@ pub fn solve_fluid_checkpointed(
         )));
     }
     store.checked_memory(needed);
-    run_checkpointed(&setup, &mut flow, limits, Some(store))
+    run_checkpointed(setup, &mut flow, limits, Some(store))
 }
 
 /// Advance `steps` (at least 1) to a step whose wall forces are sampled, and return the forces of the step before
