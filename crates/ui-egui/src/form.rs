@@ -732,7 +732,8 @@ impl Form<'_> {
         };
         let mut next = current.clone();
         let mut changed = false;
-        let unit = f.unit_label(self.cx.units);
+        // Each component's own unit: a fan curve's flow and pressure, a motion's angles. A table's are in its headings.
+        let units: Vec<Option<String>> = (0..labels.len()).map(|i| f.dim().and_then(|d| d.unit_at(self.cx.units, None, i))).collect();
         // Up to three components share a line when each still shows a value such as -12000
         // whole; otherwise each takes a line of its own.
         let gap = 3.0;
@@ -759,7 +760,8 @@ impl Form<'_> {
                         }
                         let slot = current.get(i).cloned().unwrap_or(Value::Null);
                         let shown = (!slot.is_null()).then_some(&slot);
-                        if let Some(v) = self.number(ui, id.with(i), shown, "", false, width, unit.as_deref()) {
+                        let unit = units.get(i).filter(|_| cells.is_none()).and_then(|u| u.as_deref());
+                        if let Some(v) = self.number(ui, id.with(i), shown, "", false, width, unit) {
                             if let Some(n) = next.get_mut(i) {
                                 *n = v;
                             }
@@ -1468,8 +1470,9 @@ impl Form<'_> {
         };
         let mut next = current.clone();
         let (mut changed, mut remove) = (false, None);
-        // One line per row: the columns' names head the table once, the cells share the width
-        // left by the remove button and the unit.
+        // One line per row: the columns' names and units head the table once, the cells share the
+        // width left by the remove button.
+        let units: Vec<Option<String>> = (0..columns.len()).map(|i| f.dim().and_then(|d| d.unit_at(self.cx.units, None, i))).collect();
         let gap = 3.0;
         let remove_w = ui.spacing().interact_size.y + gap;
         let room = fill(ui) - remove_w;
@@ -1480,10 +1483,13 @@ impl Form<'_> {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     ui.add_space(remove_w - gap);
-                    for c in columns {
-                        ui.allocate_ui_with_layout(egui::vec2(cell, 0.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    for (i, c) in columns.iter().enumerate() {
+                        ui.allocate_ui_with_layout(egui::vec2(cell, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.set_width(cell);
-                            ui.add(egui::Label::new(RichText::new(caption(c)).small().color(self.style.dim)).truncate());
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for line in [Some(caption(c)), units.get(i).cloned().flatten()].into_iter().flatten() {
+                                ui.add(egui::Label::new(RichText::new(line).small().color(self.style.dim)).truncate());
+                            }
                         });
                     }
                 });
@@ -1975,7 +1981,7 @@ fn options_fit(ui: &mut Ui, label: &str, labels: &[&str], index: usize, path: &s
 
 /// Whether field `f` takes the form's whole width under its label, its value column (the width
 /// left of `label_width`) too narrow for it: a drop-down per item (an item's name and its choice),
-/// or a drop-down whose longest choice would be cut there.
+/// a drop-down whose longest choice would be cut there, or a table whose cells would cut their numbers.
 fn stacked(ui: &Ui, f: &Field, label_width: f32) -> bool {
     match f.kind {
         Kind::RefChoices(..) => true,
@@ -1985,6 +1991,10 @@ fn stacked(ui: &Ui, f: &Field, label_width: f32) -> bool {
             let chrome = 2.0 * ui.spacing().button_padding.x + ui.spacing().interact_size.y;
             let widest = options.iter().map(|(_, l)| crate::elide::width(ui, l, &font)).fold(0.0, f32::max);
             widest + chrome > ui.available_width() - label_width
+        }
+        Kind::Points { columns, .. } => {
+            let room = ui.available_width() - label_width - ui.spacing().interact_size.y;
+            room / (columns.len().max(1) as f32) < VECTOR_MIN
         }
         _ => false,
     }
@@ -3104,6 +3114,16 @@ pub(crate) mod tests {
         assert!(!steel.contains("outside the plausible"), "{steel}");
         let si = DisplaySystem::new(fieldcraft_model::units::Preset::MKgS);
         assert!(!drawn("model.material.create", &si, json!({"name": "Steel", "density": 7850.0})).contains("outside the plausible"));
+    }
+
+    /// A table names each column's unit once, in its heading, so its cells show their numbers whole.
+    #[test]
+    fn a_tables_units_are_in_its_headings() {
+        let table = json!({"conductivity": [[20.0, 53.25], [400.0, 41.75]]});
+        let text = drawn("model.material.create", &mm(), json!({"name": "Steel", "temperature_dependent": table}));
+        let unit = mm().symbol(Quantity::ThermalConductivity).to_string();
+        assert_eq!(text.lines().filter(|l| *l == unit).count(), 1, "{text}");
+        assert!(["20", "53.25", "400", "41.75"].iter().all(|n| text.lines().any(|l| l == *n)), "{text}");
     }
 
     /// Label lists, point lists, multi-choices and number-or-auto are typed fields (#169): a
