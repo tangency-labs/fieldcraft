@@ -1358,11 +1358,30 @@ impl Work<'_> {
                 self.hold(a);
             } else if dist(p, pb) <= near {
                 self.hold(b);
-            } else if self.split_at(a, b, p)?.is_none() {
-                return Ok(false);
+            } else {
+                // On the hole's curve: on its edge's chord it would dent the hole.
+                let Some(on) = self.edge_curve(a, b).and_then(|e| self.curve_hit(e, centre, c, n, p)) else { return Ok(false) };
+                if self.split_at(a, b, on)?.is_none() {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
+    }
+
+    /// Where the ray from `centre` towards `towards` (in the plane of normal `n`) crosses curve
+    /// `c`, the crossing nearest `near`.
+    fn curve_hit(&self, c: u32, centre: P, towards: P, n: P, near: P) -> Option<P> {
+        let curve = self.curves.get(c as usize)?;
+        let last = if curve.closed { curve.points.last().zip(curve.points.first()).map(|(&a, &b)| [a, b]) } else { None };
+        let segments = curve.points.windows(2).filter_map(|w| <[P; 2]>::try_from(w).ok()).chain(last);
+        segments
+            .filter_map(|s| {
+                let (i, t) = super::blocks::ray_hit(&s, centre, towards, n)?;
+                let (a, b) = (*s.get(i)?, *s.get((i + 1) % 2)?);
+                Some(add(a, scale(sub(b, a), t)))
+            })
+            .min_by(|x, y| dist(*x, near).total_cmp(&dist(*y, near)))
     }
 
     /// The O-grid faces of `faces`: their outline sides and the hole arcs facing them.
