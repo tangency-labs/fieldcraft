@@ -64,7 +64,7 @@ mod psd;
 pub(crate) mod relax;
 mod render;
 pub mod replace;
-mod results;
+pub(crate) mod results;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;

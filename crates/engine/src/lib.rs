@@ -424,6 +424,8 @@ pub struct Session {
     saved_external_generation: u64,
     /// Series-wide contour range shared by desktop and headless renderers.
     external_range: Arc<std::sync::Mutex<Option<view::ExternalRange>>>,
+    /// The fatigue fields last evaluated ([`Session::field_values`]).
+    fatigue_fields: fatigue::Shared,
     /// Field, frame, and displacement shown on the imported grid.
     pub external_view: Option<external_view::ExternalView>,
     saved_external_view: Option<external_view::ExternalView>,

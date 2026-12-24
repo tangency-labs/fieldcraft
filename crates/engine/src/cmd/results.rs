@@ -153,7 +153,7 @@ fn solved_list(s: &Session) -> String {
 
 /// The steps a command works on.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Want {
+pub(crate) enum Want {
     Any,
     /// Steps with modes: frequency, buckling and cavity.
     Modes,
@@ -194,7 +194,7 @@ impl Want {
 
 /// The step a command works on: `step`, else the step shown, else the first solved one
 /// (current results first) of the kind it wants.
-pub(super) fn step_for(s: &Session, p: &Value, want: Want) -> Result<String> {
+pub(crate) fn step_for(s: &Session, p: &Value, want: Want) -> Result<String> {
     if let Some(name) = opt::<String>(p, "step")? {
         if s.latest_result(&name).is_none() {
             return Err(EngineError::Params(format!("step `{name}` has no result; {}", solved_list(s))));
@@ -323,6 +323,13 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         }
         (Some(r), ..) => Some(legend_range(r, &|_, v| v.as_f64().filter(|x| x.is_finite()).map(Ok))?),
     };
+    // Evaluated once every parameter holds and before the view changes: a cancel, or a history past the work limit,
+    // leaves the contour shown.
+    if let Some(f) = field.filter(|f| f.is_fatigue())
+        && let Some((r, _)) = s.latest_result(&step)
+    {
+        s.field_values(r, f, Default::default())?;
+    }
     if field == Some(Field::WallHeatFlux)
         && let Some((r, _)) = s.latest_result(&step)
         && let Kind::Fluid(f) = r.kind()

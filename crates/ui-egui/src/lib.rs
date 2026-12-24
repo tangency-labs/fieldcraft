@@ -564,6 +564,8 @@ struct PlotKey {
     frame: Option<u64>,
     /// The display units its numbers (legend, scale) are in.
     units: String,
+    /// Its fatigue field is still to be calculated, in the background.
+    waiting: bool,
 }
 
 /// A datum form's datum and what it was worked out for (revision, command, form text).
@@ -2015,7 +2017,14 @@ impl ModelApp {
             pick,
             frame,
             units: self.session.units().label(),
+            waiting: view.contour.is_some_and(fieldcraft_engine::results::Field::is_fatigue) && self.session.fatigue_takes_long(&view.step),
         })
+    }
+
+    /// The step and field of the contour shown while its fatigue field is still to be calculated in the background.
+    pub(crate) fn waiting_contour(&self) -> Option<(String, &'static str)> {
+        let key = self.plot_key().filter(|k| k.waiting)?;
+        Some((key.view.step, key.view.contour?.id()))
     }
 
     /// The results plot the viewport draws, rebuilt when its key changes; `None` shows the

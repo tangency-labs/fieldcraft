@@ -140,6 +140,7 @@ files named on the command line go through native file pickers and open in the b
 `engine.execute` of a solve (`solve.run`, `solve.static`, `solve.nonlinear`, `solve.heat`,
 `solve.frequency`, `solve.buckle`, `solve.explicit`, `solve.implicit_dynamic`, `solve.fluid`) or a mesher (`mesh.tet.generate`,
 `mesh.hex.*`, `mesh.node.relax`, `mesh.plan.apply`, `mesh.cells`) or a partition (`geometry.partition`)
+or a contour of a fatigue field that takes long (`results.contour`)
 or an open (`file.open`, `file.recover`, `file.sample`, `geometry.open`, `geometry.import.mesh`)
 runs it off the window thread, as the Solve button, a mesher form's OK and the Samples window do: the
 window keeps drawing its progress (step, stage and count, elapsed time) with Cancel. The reply is

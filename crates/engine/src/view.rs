@@ -19,7 +19,7 @@ use fieldcraft_render::section::{Plane, clip_scene, mesh_caps, surface_caps};
 use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Orientation, Rgb, Scene, SceneLine, ScenePoint, SceneTri, SurfaceTri, Vec3};
 use serde_json::Value;
 
-use crate::results::{Kind, deformation_unit, displacements, field_values, shown_scale};
+use crate::results::{Kind, deformation_unit, displacements, shown_scale};
 use crate::{EngineError, Result, Session};
 
 /// The colours of a picture.
@@ -732,7 +732,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         if field.needs_current_solve() && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
             return None;
         }
-        let mut values = field_values(&s.model, result, field, pick).ok()?;
+        let mut values = s.field_values(result, field, pick).ok()?;
         // The range (and the bands) follow what is drawn: the points of a grid result's hidden
         // body have no value.
         for (v, label) in values.iter_mut().zip(nodes) {
