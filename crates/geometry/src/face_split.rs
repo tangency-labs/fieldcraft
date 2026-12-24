@@ -37,22 +37,32 @@ pub struct FaceSplit {
 }
 
 /// A split of one face of a [`Shape`] by a plane: see [`Shape::split_face`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlaneSplit {
     pub name: String,
     pub face: String,
     pub point: [f64; 3],
     pub normal: [f64; 3],
+    /// More planes (a point and a normal each): the `b` side is then what lies on the positive
+    /// side of every plane, a convex region of the face (a sector between two planes through an
+    /// axis, the inside of a many-sided ring), and the `a` side the rest.
+    pub within: Vec<([f64; 3], [f64; 3])>,
 }
 
+/// Most planes one [`PlaneSplit`] takes.
+const MAX_PLANES: usize = 1024;
+/// The face number the part of a region a further plane leaves out has while it is cut.
+const LEFT_OUT: u32 = u32::MAX;
+
 /// One split as a body applies it: the face it cuts (kept as the `a` side), the `b` face's
-/// index, and the plane (unit normal).
+/// index, the plane (unit normal) and any more planes the `b` side is within.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Cut {
     a: u32,
     b: u32,
     point: [f64; 3],
     normal: [f64; 3],
+    within: Vec<([f64; 3], [f64; 3])>,
 }
 
 impl Cut {
@@ -101,7 +111,7 @@ impl Shape {
     /// This shape with face `face` split along the plane through `point` normal to `normal`:
     /// `split:<name>:a` on its negative side, `split:<name>:b` on the other.
     pub fn split_face(&self, name: &str, face: &str, point: [f64; 3], normal: [f64; 3]) -> Result<Shape> {
-        self.split_faces(&[PlaneSplit { name: name.into(), face: face.into(), point, normal }])
+        self.split_faces(&[PlaneSplit { name: name.into(), face: face.into(), point, normal, within: Vec::new() }])
     }
 
     /// This shape with each of `splits` made in turn, as [`Shape::split_face`] makes one (a split
@@ -110,10 +120,18 @@ impl Shape {
     pub fn split_faces(&self, splits: &[PlaneSplit]) -> Result<Shape> {
         let mut shape = self.clone();
         let mut mesh: Option<SurfaceMesh> = None;
-        for PlaneSplit { name, face, point, normal } in splits {
-            let len = normal.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if !(point.iter().chain(normal).all(|v| v.is_finite() && v.abs() <= MAX_COORD) && len > MIN_NORMAL) {
+        for PlaneSplit { name, face, point, normal, within } in splits {
+            let plane = |(point, normal): ([f64; 3], [f64; 3])| {
+                let len = normal.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let sound = point.iter().chain(&normal).all(|v| v.is_finite() && v.abs() <= MAX_COORD) && len > MIN_NORMAL;
+                sound.then(|| (point, normal.map(|v| v / len)))
+            };
+            let planes = std::iter::once((*point, *normal)).chain(within.iter().copied()).map(plane).collect::<Option<Vec<_>>>();
+            let Some(((point, normal), within)) = planes.as_deref().and_then(<[_]>::split_first).map(|(f, w)| (*f, w.to_vec())) else {
                 return Err(Error::Invalid("a split needs a plane with a finite point and a non-zero normal".into()));
+            };
+            if within.len() >= MAX_PLANES {
+                return Err(Error::Invalid(format!("a split takes at most {MAX_PLANES} planes")));
             }
             let named = shape.faces_named(face);
             let [a] = named.as_slice() else {
@@ -131,12 +149,12 @@ impl Shape {
                 *f = Face { name: an, exact: original.exact, members: members.clone(), kept_surface: original.kept_surface };
             }
             shape.faces.push(Face { name: bn, exact: original.exact, members, kept_surface: original.kept_surface });
-            let c = Cut { a, b, point: *point, normal: normal.map(|v| v / len) };
+            let c = Cut { a, b, point, normal, within };
             let mut cut_mesh = match mesh.take() {
                 Some(m) => m,
                 None => self.tessellate((self.size()? * EDGE_TOLERANCE).max(1e-4))?,
             };
-            cut(&mut cut_mesh, &c);
+            apply(&mut cut_mesh, std::slice::from_ref(&c));
             shape.cuts.push(c);
             // The plane must cross the face: both pieces have triangles.
             for side in [a, b] {
@@ -154,6 +172,33 @@ impl Shape {
 pub(crate) fn apply(mesh: &mut SurfaceMesh, cuts: &[Cut]) {
     for c in cuts {
         cut(mesh, c);
+        for &(point, normal) in &c.within {
+            // The region cut again: its part on the plane's negative side goes back to the rest.
+            cut(mesh, &Cut { a: c.b, b: LEFT_OUT, point, normal, within: Vec::new() });
+            for f in &mut mesh.tri_face {
+                *f = match *f {
+                    f if f == c.b => c.a,
+                    LEFT_OUT => c.b,
+                    f => f,
+                };
+            }
+            // So do its edges; the earlier planes' cuts along it bound nothing now.
+            let (edges, faces) = (std::mem::take(&mut mesh.edges), std::mem::take(&mut mesh.edge_faces));
+            for (points, mut faces) in edges.into_iter().zip(faces) {
+                let inner = faces.contains(&c.a) && faces.contains(&c.b);
+                for f in &mut faces {
+                    *f = match *f {
+                        f if f == c.b => c.a,
+                        LEFT_OUT => c.b,
+                        f => f,
+                    };
+                }
+                if !(inner && faces.iter().all(|f| *f == c.a)) {
+                    mesh.edges.push(points);
+                    mesh.edge_faces.push(faces);
+                }
+            }
+        }
     }
 }
 
@@ -382,7 +427,13 @@ mod tests {
         let surfaces = b.face_surfaces().unwrap();
         let top = surfaces.iter().position(|s| matches!(s, Some(crate::FaceSurface::Plane { normal, point }) if normal[2] > 0.5 && point[2] > 9.0));
         let top = b.faces()[top.unwrap()].name.clone();
-        let split = |name: &str, face: &str, point: [f64; 3], normal: [f64; 3]| PlaneSplit { name: name.into(), face: face.into(), point, normal };
+        let split = |name: &str, face: &str, point: [f64; 3], normal: [f64; 3]| PlaneSplit {
+            name: name.into(),
+            face: face.into(),
+            point,
+            normal,
+            within: Vec::new(),
+        };
         let mut splits = vec![
             split("X", &top, [30.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
             split("Y", "split:X:a", [0.0, 25.0, 0.0], [0.0, 1.0, 0.0]),
@@ -467,12 +518,43 @@ mod tests {
             edge_faces: vec![vec![0, 1]],
             ..SurfaceMesh::default()
         };
-        let c = Cut { a: 0, b: 2, point: [30.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0] };
+        let c = Cut { a: 0, b: 2, point: [30.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], within: Vec::new() };
         cut(&mut mesh, &c);
         assert_eq!(mesh.edges.len(), 2, "{:?}", mesh.edges);
         assert_eq!(mesh.edges[0], vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [30.0, 0.0, 0.0]]);
         assert_eq!(mesh.edges[1], vec![[30.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
         assert_eq!(mesh.edge_faces, vec![vec![0, 1], vec![2, 1]]);
+    }
+
+    /// A corner of the plate's top cut out by two planes: a rectangle of its own, the rest one
+    /// face, and the only edges between them the rectangle's two sides inside the top.
+    #[test]
+    fn a_split_within_several_planes_takes_out_their_corner() {
+        let d = open_design(&sample::plate_design(&Plate::default()).unwrap()).unwrap();
+        let b = &d.bodies[0];
+        let surfaces = b.face_surfaces().unwrap();
+        let top = surfaces.iter().position(|s| matches!(s, Some(crate::FaceSurface::Plane { normal, point }) if normal[2] > 0.5 && point[2] > 9.0));
+        let split = PlaneSplit {
+            name: "C".into(),
+            face: b.faces()[top.unwrap()].name.clone(),
+            point: [30.0, 0.0, 0.0],
+            normal: [1.0, 0.0, 0.0],
+            within: vec![([0.0, 25.0, 0.0], [0.0, 2.0, 0.0])],
+        };
+        let s = b.split_faces(std::slice::from_ref(&split)).unwrap();
+        let (fa, fb) = (s.face_index("split:C:a").unwrap(), s.face_index("split:C:b").unwrap());
+        let mesh = s.tessellate(0.01).unwrap();
+        for (t, &f) in mesh.triangles.iter().zip(&mesh.tri_face) {
+            let [x, y] = [0, 1].map(|k| t.iter().map(|&i| mesh.positions[i as usize][k]).sum::<f64>() / 3.0);
+            if f == fa || f == fb {
+                assert_eq!(f == fb, x > 30.0 && y > 25.0, "{x} {y}");
+            }
+            assert!(f != LEFT_OUT);
+        }
+        let between: f64 = s.edges().unwrap().iter().filter(|e| e.faces.contains(&fa) && e.faces.contains(&fb)).map(|e| e.length).sum();
+        assert!((between - 15.0).abs() < 1e-9, "{between}");
+        let far = PlaneSplit { within: vec![([100.0, 0.0, 0.0], [1.0, 0.0, 0.0])], ..split };
+        assert!(b.split_faces(&[far]).is_err());
     }
 
     #[test]
