@@ -3,6 +3,10 @@
 Compiled 2026-10-13. Scope: watertight triangulated B-rep tessellation in, then (1) tetrahedral mesh by
 Delaunay methods with Voronoi/ODT improvement, then (2) all-hex and hex-dominant meshes.
 
+For structured and quad-dominant **shell** meshing (block layouts and interval assignment, field and
+layout methods, sweeping uniaxial parts, transitions and quality gates), see
+[structured-quads.md](structured-quads.md).
+
 ## How this was verified
 
 - **DOIs.** Every DOI below resolved through the DOI handle API (`doi.org/api/handles/<doi>` → responseCode 1).
