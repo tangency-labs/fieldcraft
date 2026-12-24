@@ -80,36 +80,73 @@ pub fn shown_area(s: &crate::Session, mm2: f64) -> String {
     shown(s.units(), geometry(), Quantity::Area, mm2)
 }
 
-/// `text`, a message of SolidCraft's that writes its lengths and areas in the geometry's units,
-/// with them in the display's: a number (or the first of a range, `2.000 to 3.000`) before the
-/// unit. A length it gives without one stays as it is.
+/// `text`, a message of the geometry's that writes its lengths, areas and volumes in the
+/// geometry's units, with them in the display's: a number (or the first of a range, `2.000 to
+/// 3.000`) before the unit, a size (`22.86 × 10.16 mm`) or a point (`(0, 0, 30) mm`). A length it
+/// gives without a unit stays as it is, and so does a name between backticks (`Plate 5 mm`).
 pub fn kernel_text(s: &crate::Session, text: &str) -> String {
+    kernel_text_in(s.units(), text)
+}
+
+/// [`kernel_text`] in the units of `display`.
+pub fn kernel_text_in(display: &DisplaySystem, text: &str) -> String {
+    let parts = text.split('`').zip([true, false].into_iter().cycle());
+    parts.map(|(part, said)| if said { measured_text(display, part) } else { part.to_string() }).collect::<Vec<_>>().join("`")
+}
+
+/// [`kernel_text_in`] of a text without names.
+fn measured_text(display: &DisplaySystem, text: &str) -> String {
     let unit = geometry().symbol(Quantity::Length);
-    // What follows the unit, and whether it is an area, when `word` is one.
-    let measured = |word: Option<&&str>| -> Option<(bool, String)> {
+    // What follows the unit, and what is measured in it, when `word` is one.
+    let measured = |word: Option<&&str>| -> Option<(Quantity, String)> {
         let rest = word?.strip_prefix(unit)?;
-        let (area, rest) = rest.strip_prefix('²').map_or((false, rest), |r| (true, r));
-        (!rest.starts_with(|c: char| c.is_alphanumeric() || c == '³')).then(|| (area, rest.to_string()))
+        let (quantity, rest) = match (rest.strip_prefix('²'), rest.strip_prefix('³')) {
+            (Some(rest), _) => (Quantity::Area, rest),
+            (_, Some(rest)) => (Quantity::Volume, rest),
+            _ => (Quantity::Length, rest),
+        };
+        (!rest.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '²' | '³'))).then(|| (quantity, rest.to_string()))
     };
-    let shown = |area: bool, v: f64| if area { shown_area(s, v) } else { shown_length(s, v) };
+    let shown = |q: Quantity, v: f64| shown(display, geometry(), q, v);
+    // A length without its unit, which follows the last of several.
+    let bare = |v: f64| {
+        let text = shown(Quantity::Length, v);
+        text.split_once(' ').map_or(text.clone(), |(n, _)| n.to_string())
+    };
     let words: Vec<&str> = text.split(' ').collect();
     let mut out: Vec<String> = Vec::with_capacity(words.len());
     let mut i = 0;
     while let Some(word) = words.get(i) {
         i += 1;
+        // A point.
+        if let (Some(x), Some(y), Some(z), Some((Quantity::Length, rest))) = (
+            word.strip_prefix('(').and_then(|w| w.strip_suffix(',')?.parse::<f64>().ok()),
+            words.get(i).and_then(|w| w.strip_suffix(',')?.parse::<f64>().ok()),
+            words.get(i + 1).and_then(|w| w.strip_suffix(')')?.parse::<f64>().ok()),
+            measured(words.get(i + 2)),
+        ) {
+            out.push(format!("({}, {}, {}) {}{rest}", bare(x), bare(y), bare(z), display.symbol(Quantity::Length)));
+            i += 3;
+            continue;
+        }
         let digits = word.trim_start_matches('(');
         let lead = word.get(..word.len() - digits.len()).unwrap_or_default();
         let Ok(v) = digits.parse::<f64>() else {
             out.push((*word).to_string());
             continue;
         };
-        if let Some((area, rest)) = measured(words.get(i)) {
-            out.push(format!("{lead}{}{rest}", shown(area, v)));
+        if let Some((q, rest)) = measured(words.get(i)) {
+            out.push(format!("{lead}{}{rest}", shown(q, v)));
             i += 1;
-        } else if let (Some(&"to"), Some(Ok(_)), Some((area, _))) =
+        } else if let (Some(&"to"), Some(Ok(_)), Some((q, _))) =
             (words.get(i), words.get(i + 1).map(|w| w.parse::<f64>()), measured(words.get(i + 2)))
         {
-            out.push(format!("{lead}{}", shown(area, v)));
+            out.push(format!("{lead}{}", shown(q, v)));
+        } else if let (Some(&"×"), Some(Ok(w)), Some((Quantity::Length, rest))) =
+            (words.get(i), words.get(i + 1).map(|w| w.parse::<f64>()), measured(words.get(i + 2)))
+        {
+            out.push(format!("{lead}{} × {}{rest}", bare(v), shown(Quantity::Length, w)));
+            i += 3;
         } else {
             out.push((*word).to_string());
         }
@@ -934,6 +971,18 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
             ("/walls/*/thickest", Dim::Length),
             ("/walls/*/area", Dim::Area),
             ("/uncovered/*/gap", Dim::Length),
+        ],
+    ),
+    (
+        "geometry.em_region.create",
+        &[
+            ("/volume", Dim::Of(Quantity::Volume)),
+            ("/ports/*/centre", Dim::Length),
+            ("/ports/*/size", Dim::Length),
+            ("/ports/*/area", Dim::Area),
+            ("/ports/*/openings/*/centre", Dim::Length),
+            ("/ports/*/openings/*/size", Dim::Length),
+            ("/ports/*/openings/*/area", Dim::Area),
         ],
     ),
     ("mesh.quality", &[("/volume", Dim::Of(Quantity::Volume)), ("/area", Dim::Area)]),

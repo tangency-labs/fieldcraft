@@ -115,6 +115,7 @@ fn every_legacy_fixture_saves_as_format_7_with_its_results() {
                 external_view: file.external_view.clone(),
                 embed: file.embedded.iter().map(|(k, v)| (k.clone(), v.as_slice())).collect(),
                 run: file.run.clone(),
+                em_shapes: Default::default(),
             };
             let saved = write_with(&file.model, &file.geometry, &file.journal, &file.journal_header, &file.view, &extras)
                 .unwrap_or_else(|e| panic!("{encoding}/{name}: saved as format 7: {e}"));

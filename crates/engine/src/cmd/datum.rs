@@ -482,9 +482,9 @@ fn cuts(model: &Model) -> Vec<Cut> {
 }
 
 /// `design` without the features `model` defeatures, cut by its partitions, its midsurfaces in the
-/// place of their solids, then with its face merges (after those of the features defeatured
-/// virtually) and its face splits (those along a suppressed datum left out; the design as opened
-/// when the model has none).
+/// place of their solids and the bodies of its electromagnetic regions beside their metal, then
+/// with its face merges (after those of the features defeatured virtually) and its face splits
+/// (those along a suppressed datum left out; the design as opened when the model has none).
 pub(crate) fn partitioned(design: &Design, model: &Model) -> Result<Design> {
     let defeatures: Vec<fieldcraft_geometry::defeature::Defeature> =
         model.defeatures().iter().map(|d| fieldcraft_geometry::defeature::Defeature { name: d.name.clone(), features: d.features.clone() }).collect();
@@ -504,19 +504,35 @@ pub(crate) fn partitioned(design: &Design, model: &Model) -> Result<Design> {
             Some(fieldcraft_geometry::face_split::FaceSplit { name: s.name.clone(), body: s.body.clone(), face: s.face.clone(), point, normal })
         })
         .collect();
-    Ok(design.partitioned(&cuts(model))?.midsurfaced(model.midsurfaces())?.merged(&merges)?.split(&splits)?)
+    Ok(design.partitioned(&cuts(model))?.midsurfaced(model.midsurfaces())?.with_em_regions(model.em_regions())?.merged(&merges)?.split(&splits)?)
 }
 
 /// Cut the session's design by its model's partitions again (and merge its faces again). The bodies that are gone (cells
-/// whose partition went, a body a new partition cut) take their meshes with them (#385): what
-/// went is in the returned [`super::replace::Cleared`], which the command reports.
+/// whose partition went, a body a new partition cut) take their meshes with them (#385), and so
+/// does the body of an electromagnetic region whose metal the cut changed: what went is in the
+/// returned [`super::replace::Cleared`], which the command reports.
 pub(super) fn recut(s: &mut Session) -> Result<super::replace::Cleared> {
+    recut_making(s, None)
+}
+
+/// [`recut`], for the command making electromagnetic region `making`, which sets it up and reports
+/// it itself.
+pub(super) fn recut_making(s: &mut Session, making: Option<&str>) -> Result<super::replace::Cleared> {
     let Some(d) = &s.design else { return Ok(super::replace::Cleared::default()) };
     let cut = partitioned(d, &s.model)?;
-    let gone: Vec<String> = d.bodies.iter().filter(|b| cut.body(&b.name).is_none()).map(|b| b.name.clone()).collect();
+    let mut gone: Vec<String> = d.bodies.iter().filter(|b| cut.body(&b.name).is_none()).map(|b| b.name.clone()).collect();
+    gone.extend(super::em_region::changed(&s.model, d, &cut)?);
+    // A region this cut broke, where it built before.
+    let had = |e: &fieldcraft_geometry::FeatureError| e.feature.strip_prefix("em region ").is_some_and(|r| Some(r) != making && d.body(r).is_some());
+    let mut warnings: Vec<String> = cut.errors.iter().filter(|e| had(e)).map(|e| super::em_region::shown_error(s.units(), e).warning()).collect();
     super::instances::sync_model_instances(&mut s.model, &cut, true)?;
+    let made = making.map(super::em_region::subject);
+    let bare = super::em_region::bare(&s.model, &cut);
+    warnings.extend(bare.into_iter().filter(|(of, _)| made.as_ref() != Some(of)).map(|(of, why)| format!("{of}: {why}")));
     s.design = Some(Arc::new(cut));
-    Ok(super::replace::clear(&mut s.model, gone.iter().map(String::as_str)))
+    let mut cleared = super::replace::clear(&mut s.model, gone.iter().map(String::as_str));
+    cleared.warnings = warnings;
+    Ok(cleared)
 }
 
 /// What a cut leaves that no mesh fills well, each named with the face and where to move the

@@ -14,6 +14,7 @@ use fieldcraft_geometry::tagged_mesh;
 use fieldcraft_geometry::triangles::read_surfaces;
 use fieldcraft_geometry::{Design, design_file_limit, open_geometry};
 use fieldcraft_io::{Geometry, ModelFile, SourceFile};
+use fieldcraft_model::DisplaySystem;
 use fieldcraft_model::units::Unit;
 use serde_json::{Value, json};
 
@@ -316,6 +317,7 @@ impl Session {
             embed: copies.iter().map(|(sha, b)| (sha.clone(), b.as_slice())).collect(),
             // The settings of steps the model still has.
             run: self.run.iter().filter(|(step, _)| self.model.step(step).is_some()).map(|(k, v)| (k.clone(), *v)).collect(),
+            em_shapes: super::em_region::shapes(self),
         };
         Ok(fieldcraft_io::write_with(&self.model, &geometry, &self.journal, &self.journal_header, &self.view, &extras)?)
     }
@@ -356,14 +358,17 @@ impl Session {
     /// The model's names are brought to the design's ([`super::names::reconcile`]): what was
     /// renamed and what is still stale come back in the report, and as warnings. What the CAD
     /// reader noted on opening the design again comes back as it said it, to explain in the
-    /// display units of the session it opens in.
+    /// display units of the session it opens in; `default_units` are that session's, for a model
+    /// without units of its own.
     pub(crate) fn from_file(
         file: ModelFile,
         base: Option<&Path>,
         roots: &Roots,
+        default_units: &DisplaySystem,
     ) -> (Session, Vec<String>, super::names::Report, fieldcraft_geometry::ImportNotes) {
         // What migrating an older file changed in what it means comes first.
         let mut warnings = file.notes.clone();
+        let display = file.model.display_units().unwrap_or(default_units).clone();
         // The geometry is in millimetres: it is cut and stitched by the model expressed in them.
         let mut framed = match frame_geometry(&file.model) {
             Ok(m) => m,
@@ -416,8 +421,22 @@ impl Session {
                     d.errors
                         .iter()
                         .filter(|e| fieldcraft_geometry::virtual_faces::derived(&e.feature))
+                        .map(|e| super::em_region::shown_error(&display, e))
                         .map(|e| format!("{}: {}", e.feature, e.message)),
                 );
+                warnings.extend(super::em_region::bare_warnings(&model, d));
+                // A mesh of a vacuum that is no longer there would be solved as if it were.
+                let gone = super::em_region::outdated(&model, d, &file.em_shapes);
+                let cleared = super::replace::clear(&mut model, gone.iter().map(String::as_str));
+                names.mesh_cleared = cleared.bodies().next().is_some();
+                warnings.extend(cleared.bodies().map(|(body, elements)| {
+                    let why = if file.em_shapes.contains_key(body) {
+                        "was made in another shape than the design now gives it"
+                    } else {
+                        "may be of another shape than the design gives it (the file does not say)"
+                    };
+                    format!("{}: its mesh ({elements} elements) {why}, and was removed: mesh it again", super::em_region::subject(body))
+                }));
             }
             warnings.extend(names.warnings());
             sources.design = Some(source.without_embedded());
@@ -472,6 +491,7 @@ impl Session {
             pack_geometry: packed,
             saved_run: file.run.clone(),
             run: file.run,
+            em_shapes: file.em_shapes,
             ..Session::default()
         };
         session.populate_embedded_paths(&sources, &file.journal);
@@ -530,7 +550,8 @@ fn summary(s: &Session, warnings: &[String]) -> Value {
 /// content is an autosave of it). Nothing is written.
 fn load(s: &mut Session, bytes: &[u8], path: Option<String>, saved: bool) -> Result<Value> {
     let (file, format) = fieldcraft_io::read_versioned(bytes)?;
-    let (mut opened, warnings, names, import_notes) = Session::from_file(file, path.as_deref().and_then(|p| Path::new(p).parent()), &s.file_access);
+    let (mut opened, warnings, names, import_notes) =
+        Session::from_file(file, path.as_deref().and_then(|p| Path::new(p).parent()), &s.file_access, &s.default_units);
     // The format of the file at `path`: the one just read, or (an autosave) the one on disk,
     // read only where the session may read. Only an older one is "migrated from"; a save over a
     // later one keeps a copy all the same (fs::save_model decides from the file itself).
@@ -545,7 +566,7 @@ fn load(s: &mut Session, bytes: &[u8], path: Option<String>, saved: bool) -> Res
         opened.saved_revision = Some(opened.revision);
         opened.kept_results = Some(opened.results_stored);
     }
-    // Names rewritten to the design's are a change: the person saves it, opening writes nothing.
+    // Names rewritten to the design's and a mesh it no longer fits are a change: the person saves it, opening writes nothing.
     if names.changed_model() {
         opened.revision = next_revision();
     }

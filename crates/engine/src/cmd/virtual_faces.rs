@@ -116,8 +116,14 @@ pub(super) fn reapply(s: &mut Session, features: &[String], bodies: &[String], r
         return Err(EngineError::Params(errors.join("; ")));
     }
     cleared.extend(super::replace::clear(&mut s.model, bodies.iter().map(String::as_str)));
-    let stale: Vec<String> = bodies.iter().flat_map(|b| stale_sets(s, b)).collect();
     let mut reply = cleared.report_if_any(s, reply);
+    report_stale(s, bodies, &mut reply);
+    Ok(reply)
+}
+
+/// Add the sets that name what `bodies` no longer have to a reply's `stale_sets`.
+pub(super) fn report_stale(s: &Session, bodies: &[String], reply: &mut Value) {
+    let stale: Vec<String> = bodies.iter().flat_map(|b| stale_sets(s, b)).collect();
     if !stale.is_empty()
         && let Some(o) = reply.as_object_mut()
     {
@@ -127,7 +133,6 @@ pub(super) fn reapply(s: &mut Session, features: &[String], bodies: &[String], r
         all.dedup();
         o.insert("stale_sets".into(), json!(all));
     }
-    Ok(reply)
 }
 
 fn merge(s: &mut Session, p: &Value) -> Result<Value> {

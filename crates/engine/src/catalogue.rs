@@ -403,6 +403,14 @@ pub static CATALOGUE: &[Capability] = &[
             &["geometry.midsurface.delete"],
         )
     },
+    covering(
+        "geometry.em_region.create",
+        "EM Region",
+        Geometry,
+        "Electromagnetic",
+        "Make the vacuum metal parts enclose a body, closed at its waveguide ports, with its sets, conditions and material",
+        &["geometry.em_region.delete"],
+    ),
     covering("assembly.instance", "Instances", Geometry, "Parts", "Part instances placed from SolidCraft occurrences", &["assembly.instance.rename"])
         .short("Instance"),
     ready(
