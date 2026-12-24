@@ -53,7 +53,7 @@ pub const NONLINEAR: CommandSpec = CommandSpec {
 pub const HEAT: CommandSpec = CommandSpec {
     id: "solve.heat",
     label: "Solve Heat Transfer Step",
-    params: r#"{"step": "Heat", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — steady or transient heat conduction of a heat transfer step (the only one when `step` is left out): temperatures, heat flux and the heat flow at prescribed temperatures, kept in the session; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Heat", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — steady or transient heat conduction of a heat transfer step (the only one when `step` is left out): temperatures, heat flux and the heat flow at prescribed temperatures, kept in the session; a transient step also replies the `lowest_temperature` and `highest_temperature` over every increment ({node, value, time, increment, frame}; `frame` is null when that increment was not saved) and the `temperature_bounds` its initial, prescribed, sink and ambient temperatures set (`lower` null when a source or flux takes heat out, `upper` null when one puts heat in), with a warning when the temperatures passed them; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_STATIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -483,6 +483,13 @@ fn run_heat(s: &mut Session, p: &Value) -> Result<Value> {
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_heat(model, step.as_deref(), &limits))?;
     let t = r.temperature();
+    let mut warnings = warnings_with(&r.warnings, &r.table_ranges, s.units(), "");
+    warnings.extend(r.history.as_ref().and_then(|h| {
+        use fieldcraft_model::units::{Quantity, format_number};
+        let show = |q: Quantity, v: f64, si: &str| q.format(v, s.units()).unwrap_or_else(|_| format!("{} {si}", format_number(v)));
+        h.message(|v| show(Quantity::Temperature, v, "K"), |v| show(Quantity::Time, v, "s"))
+    }));
+    let reached = |e: &fieldcraft_solver::heat::HeatExtreme| json!({"node": e.node, "value": e.value, "time": e.time, "increment": e.increment, "frame": e.frame});
     let summary = json!({
         "step": r.step,
         "dofs": r.stats.dofs,
@@ -492,10 +499,13 @@ fn run_heat(s: &mut Session, p: &Value) -> Result<Value> {
         "end_time": r.times.last(),
         "min_temperature": smallest(r.nodes.iter().copied().zip(t.iter().copied())),
         "max_temperature": largest(r.nodes.iter().copied().zip(t.iter().copied())),
+        "lowest_temperature": r.history.as_ref().map(|h| reached(&h.min)),
+        "highest_temperature": r.history.as_ref().map(|h| reached(&h.max)),
+        "temperature_bounds": r.history.as_ref().map(|h| json!({"lower": h.lower, "upper": h.upper})),
         "heat_supplied": r.applied_total,
         "heat_removed": r.reaction_total,
         "heat_flows": crate::results::heat_flows(&r, crate::units::si()),
-        "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), ""),
+        "warnings": warnings,
     });
     s.store_result(StepResult::Implicit(ImplicitResult::Heat(r)));
     Ok(summary)
@@ -4999,6 +5009,9 @@ pub(crate) mod tests {
         assert!((probe["nodes"][0]["heat_flux"][0].as_f64().unwrap() + 20.0).abs() < 1e-9, "{probe}");
         let w = s.execute("solve.heat", &json!({"step": "Warm"})).unwrap();
         assert_eq!(w["frames"], 11, "{w}");
+        let bounds = ["lower", "upper"].map(|k| w["temperature_bounds"][k].as_f64().unwrap());
+        assert!(bounds[0].abs() < 1e-9 && (bounds[1] - 100.0).abs() < 1e-9, "{w}");
+        assert!(r["lowest_temperature"].is_null() && r["temperature_bounds"].is_null(), "a steady step has no history: {r}");
         let early = s.execute("solve.probe", &json!({"step": "Warm", "nodes": [6], "frame": 1})).unwrap();
         assert_eq!(early["time"], 1.0);
         assert!(s.execute("solve.probe", &json!({"step": "Warm", "nodes": [6], "frame": 99})).is_err());

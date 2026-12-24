@@ -288,6 +288,17 @@ pub(crate) fn plain(text: &str, word: &dyn Fn(&str) -> Option<String>) -> String
     text.split('`').enumerate().map(|(i, part)| if i % 2 == 1 { word(part).unwrap_or_else(|| part.to_string()) } else { part.to_string() }).collect()
 }
 
+/// A reply's warnings but for a CAD file's import notes; `solve.run`'s are its steps', each with the step's name.
+pub(crate) fn warning_list(v: &Value) -> Vec<String> {
+    let texts = |v: &Value| -> Vec<String> { other_warnings(v).into_iter().map(String::from).collect() };
+    let mut out = texts(v);
+    for step in v.get("steps").and_then(Value::as_array).into_iter().flatten() {
+        let name = step.get("step").and_then(Value::as_str).unwrap_or_default();
+        out.extend(step.get("summary").map(texts).unwrap_or_default().into_iter().map(|w| format!("{name}: {w}")));
+    }
+    out
+}
+
 /// A reply's tone: a warning when it says its result is invalid, not closed, stopped early,
 /// refused or skipped part of it, carries warnings or an import note to check, or is a check
 /// that found something.
@@ -331,7 +342,7 @@ fn stopped(v: &Value, depth: usize) -> bool {
 /// The reply's warnings, joined: "cell `B/a` has a boundary no mesher takes (…); …". A CAD
 /// file's import notes are left out: the panel tells them, the line only counts them (#1480).
 pub(crate) fn warnings(v: &Value) -> Option<String> {
-    let w = other_warnings(v);
+    let w = warning_list(v);
     (!w.is_empty()).then(|| w.join("; "))
 }
 
@@ -550,6 +561,11 @@ mod tests {
         assert_eq!(tone("mesh.check.duplicates", &json!({"counts": {"coincident": 7, "cracks": 0}})), Tone::Warning);
         assert_eq!(tone("mesh.check.duplicates", &json!({"counts": {"coincident": 0, "cracks": 0}})), Tone::Ok);
         assert_eq!(tone("model.check", &json!({"errors": 2, "warnings": 0})), Tone::Warning);
+        // Solve runs every step: a step's warnings are its reply's.
+        let solved = json!({"steps": [{"step": "Heat", "summary": {"warnings": ["too cold"]}}, {"step": "Load", "summary": {}}]});
+        assert_eq!((tone("solve.run", &solved), warning_list(&solved)), (Tone::Warning, vec!["Heat: too cold".to_string()]));
+        assert_eq!(warnings(&solved).as_deref(), Some("Heat: too cold"));
+        assert_eq!(tone("solve.run", &json!({"steps": [{"step": "Load", "summary": {"warnings": []}}]})), Tone::Ok);
         assert_eq!(tone("geometry.partition", &json!({"cells": [], "warnings": ["cell `B/a` has a boundary no mesher takes"]})), Tone::Warning);
     }
 
