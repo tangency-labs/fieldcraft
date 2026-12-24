@@ -190,3 +190,116 @@ fn supports_weight_the_normal_and_missing_or_cancelling_supports_have_no_directi
     assert!(result.shear.iter().flatten().all(|v| v.is_finite()));
     assert!(result.force.iter().any(|f| *f != 0.0));
 }
+
+/// Two quad4 blocks of a generalized plane strain section, 0.7 thick about (0.4, 0.3): the upper one, narrower than the
+/// lower one, faces it with its bottom edge.
+fn sections() -> (Mesh, Interface) {
+    let mut model = Model::default();
+    for (block, x) in [[[0., 0.], [1., 0.], [1., 1.], [0., 1.]], [[0.2, 1.], [0.8, 1.], [0.8, 2.], [0.2, 2.]]].iter().enumerate() {
+        let first = 4 * block as u32 + 1;
+        for (i, p) in x.iter().enumerate() {
+            model.set_node(first + i as u32, [p[0], p[1], 0.0]).unwrap();
+        }
+        model.set_element(block as u32 + 1, ElementKind::Quad4, (first..first + 4).collect()).unwrap();
+    }
+    model.add_set("all", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+    model.add_material("Mat", Material { elastic: Some(Elastic::Isotropic { young: 1000., poisson: 0.3 }), ..Material::default() }).unwrap();
+    model.add_reference_point("RP", fieldcraft_model::ReferencePoint { xyz: [0.4, 0.3, 0.0], label: 0 }).unwrap();
+    let section = Section {
+        set: "all".into(),
+        material: "Mat".into(),
+        kind: SectionKind::GeneralizedPlaneStrain { thickness: 0.7 },
+        formulation: Formulation::default(),
+        reference_point: Some("RP".into()),
+    };
+    model.add_section("slab", section).unwrap();
+    model.add_set("main", Set { edges: vec![ElementEdge { element: 1, edge: 3 }], ..Set::default() }).unwrap();
+    model.add_set("secondary", Set { edges: vec![ElementEdge { element: 2, edge: 1 }], ..Set::default() }).unwrap();
+    model.add_contact("Interface", Contact::new(ContactSurfaces::Pair { main: "main".into(), secondary: "secondary".into() })).unwrap();
+    model.add_step(Step::new("Step", Procedure::NonlinearStatic(NonlinearStatic::default())), None).unwrap();
+    let resolved = model.resolve().unwrap();
+    let mesh = Mesh::new(&model, &resolved, crate::Limits::default().max_dofs).unwrap();
+    let interface = Interface::all(&model, &resolved, &mesh, true, &mut Vec::new()).unwrap().remove(0);
+    (mesh, interface)
+}
+
+/// The upper block pressed in askew by about 0.02, the planes moved by `q`.
+fn pressed(mesh: &Mesh, q: [f64; 3]) -> Vec<f64> {
+    let mut u = vec![0.0; mesh.dofs()];
+    for (i, x) in mesh.xyz.iter().enumerate().filter(|(i, _)| mesh.labels[*i] >= 5) {
+        let dofs = translations(mesh, i).unwrap();
+        u[dofs[0]] = 0.01 + 0.02 * (x[1] - 1.0);
+        u[dofs[1]] = -0.02 + 0.01 * (x[0] - 0.2);
+    }
+    let planes = mesh.elements[0].reference_dofs(&mesh.layout).unwrap().unwrap();
+    for (d, v) in planes.iter().zip(q) {
+        u[*d] = v;
+    }
+    u
+}
+
+/// The contact of generalized plane strain sections: the pressure acts on the current length of the fibres, and the tangent
+/// is the derivative of the forces over the corners and the planes' motion together.
+#[test]
+fn contact_between_planes_weighs_the_current_fibres() {
+    let (mesh, interface) = sections();
+    let q = [0.2, 0.15, -0.1];
+    let u = pressed(&mesh, q);
+    let forces = |u: &[f64]| {
+        let mut internal = vec![0.0; u.len()];
+        let state = interface.evaluate(&mesh, u, u, &interface.committed(), 0.0, false, &mut internal, &mut Vec::new()).unwrap();
+        (internal, state)
+    };
+    let (mut internal, mut blocks) = (vec![0.0; u.len()], Vec::new());
+    let state = interface.evaluate(&mesh, &u, &u, &interface.committed(), 0.0, true, &mut internal, &mut blocks).unwrap();
+    assert!(state.pressure.iter().all(|p| *p > 0.0), "both corners press: {:?}", state.pressure);
+    let plain = forces(&u).0;
+    let largest = plain.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    assert!(
+        internal.iter().zip(&plain).all(|(a, b)| (a - b).abs() < 1e-13 * largest),
+        "the forces with and without the tangent: {internal:?} {plain:?}"
+    );
+
+    // The support is the overlap's length times the mean fibre: the fibre is linear along the straight edge.
+    let xs = Interface::corners(&mesh, &u, &interface.secondary[0]);
+    let mid = [0.5 * (xs[0][0] + xs[1][0]), 0.5 * (xs[0][1] + xs[1][1])];
+    let length = norm(sub(xs[1], xs[0]));
+    let want = length * (0.7 + q[0] + q[1] * (mid[1] - 0.3) - q[2] * (mid[0] - 0.4));
+    let support: f64 = state.support.iter().sum();
+    assert!((support - want).abs() < 1e-13, "{support} vs {want}");
+
+    let mut stiffness = vec![vec![0.0; u.len()]; u.len()];
+    for (slots, data) in &blocks {
+        let (dofs, data) = over_unknowns(&mesh, slots, data).unwrap();
+        for (r, i) in dofs.iter().enumerate() {
+            for (c, j) in dofs.iter().enumerate() {
+                stiffness[*i][*j] += data[r * dofs.len() + c];
+            }
+        }
+    }
+    let scale = stiffness.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+    let planes = mesh.elements[0].reference_dofs(&mesh.layout).unwrap().unwrap();
+    assert!(planes.iter().all(|d| stiffness[*d].iter().any(|v| v.abs() > 1e-6 * scale)), "the planes are coupled to the corners");
+    let h = 1e-6;
+    for j in 0..u.len() {
+        let shifted = |s: f64| {
+            let mut v = u.clone();
+            v[j] += s;
+            forces(&v).0
+        };
+        let (plus, minus) = (shifted(h), shifted(-h));
+        for (i, row) in stiffness.iter().enumerate() {
+            let numeric = (plus[i] - minus[i]) / (2.0 * h);
+            assert!((numeric - row[j]).abs() < 1e-7 * scale, "{i} {j}: {numeric} vs {}", row[j]);
+        }
+    }
+}
+
+/// Planes that meet over a contact edge are an element error, which cuts the increment back.
+#[test]
+fn planes_that_meet_at_a_contact_are_degenerate() {
+    let (mesh, interface) = sections();
+    let u = pressed(&mesh, [-0.8, 0.0, 0.0]);
+    let e = interface.evaluate(&mesh, &u, &u, &interface.committed(), 0.0, false, &mut vec![0.0; u.len()], &mut Vec::new()).unwrap_err();
+    assert!(matches!(e, Error::Element { label: 2, source: fieldcraft_fem::Error::Degenerate(_) }), "{e}");
+}

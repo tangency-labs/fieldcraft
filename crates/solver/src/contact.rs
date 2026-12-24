@@ -101,6 +101,15 @@
 //! thickness under it is its area over the edge's length. Points keep z = 0 and the 2D nodes have
 //! no Z translation, so the tangent blocks keep their in-plane rows.
 //!
+//! **Generalized plane strain** with finite sliding: the fibres between a section's bounding planes have the current length
+//! t λz = t + w + θx (y − y_r) − θy (x − x_r) ([`OutOfPlane::BetweenPlanes`]), which weighs the integrals, so a contact's
+//! force is its pressure on the area it has now. The planes' motion (w, θx, θy) is differentiated with the corners: the
+//! forces stay the gradient of the potential Π above and the tangent its Hessian, with the reference point's unknowns as
+//! one more node of the pair. Their rows are −p_A ∂g̃_A/∂q = −p_A ∫ Φ_A g ∂(t λz)/∂q ds, which go to zero with the gap: a
+//! contact pressure does no work on the planes. (Under an adjusted initial overclosure g̃_A ends at the offset instead, and
+//! they are as small as the overclosure.) A 2D pair has two corners a side, so the motion takes the free variables of a
+//! third main corner. Friction's slip operator takes the same weights and has no part on the planes.
+//!
 //! **Quadratic faces** (tri6 and quad8: tet10 and hex20 elements), on either side and against
 //! linear ones (M. A. Puso, T. A. Laursen, J. Solberg, *A segment-to-segment mortar contact
 //! method for quadratic elements and large deformations*, CMAME 197:555–566, 2008). Each face is
@@ -130,9 +139,10 @@ use fieldcraft_fem::contact::{Aabb, Grid, bounds};
 use fieldcraft_fem::dual::{Dual, Hyper, PACKED, Real, VARS, packed};
 use fieldcraft_fem::frame::{Vec3, dot, norm, unit};
 use fieldcraft_fem::mortar::{
-    FACE_NODES, FaceSample, Sample, alpha, dot as dot_t, edge_area_vector, face_area_vector, facet_points, facet_vertices, facets, integrate,
-    integrate_edges, integrate_faces, integrate_facet, interpolate_fixed, reversed, sub, vertex_weights,
+    FACE_NODES, FaceSample, OutOfPlane, Sample, alpha, dot as dot_t, edge_area_vector, face_area_vector, facet_points, facet_vertices, facets,
+    integrate, integrate_edges, integrate_faces, integrate_facet, interpolate_fixed, reversed, sub, vertex_weights,
 };
+use fieldcraft_fem::plane::{GENERALIZED_KINDS, Theory};
 use fieldcraft_model::{Contact, ContactSurfaces, ElementEdge, ElementFace, ElementKind, Extent, Friction, InitialPenetration, Model, Resolved};
 use fieldcraft_parallel as parallel;
 use serde::Serialize;
@@ -193,6 +203,36 @@ pub(crate) struct Face {
     stiffness: f64,
     /// A 2D element's out-of-plane measure (`None` for a solid face).
     extent: Option<Extent>,
+    /// The bounding planes of a generalized plane strain element.
+    planes: Option<Planes>,
+    /// Its element's label.
+    element: u32,
+}
+
+/// The bounding planes of a generalized plane strain element.
+#[derive(Debug, Clone, Copy)]
+struct Planes {
+    thickness: f64,
+    reference: [f64; 2],
+    /// The layout slot of the reference point, and its unknowns (w, θx, θy).
+    slot: usize,
+    dofs: [usize; 3],
+}
+
+/// The first AD variable of the planes' motion: the third main corner's ([`var`]), which an edge pair does not have.
+const PLANE_VARS: usize = var(2, 4, 0);
+
+impl Face {
+    /// The out-of-plane extent at displacements `u`, the planes' motion made a scalar by `var` (value, AD variable).
+    fn extent_at<T: Real>(&self, u: &[f64], var: impl Fn(f64, usize) -> T) -> Option<OutOfPlane<T>> {
+        match self.planes {
+            Some(p) => {
+                let motion = [0, 1, 2].map(|k| var(p.dofs.get(k).and_then(|d| u.get(*d)).copied().unwrap_or(0.0), PLANE_VARS + k));
+                Some(OutOfPlane::BetweenPlanes { thickness: p.thickness, reference: p.reference, motion })
+            }
+            None => self.extent.map(OutOfPlane::Section),
+        }
+    }
 }
 
 /// A contact pair as the solver runs it.
@@ -377,7 +417,7 @@ struct PairTerms {
 
 /// The variable of a linear pair's AD ([`variables`]) for coordinate `k` of its node `c` (`s`
 /// secondary corners, then the main ones).
-fn var(s: usize, c: usize, k: usize) -> usize {
+const fn var(s: usize, c: usize, k: usize) -> usize {
     if c < s { 3 * c + k } else { 12 + 3 * (c - s) + k }
 }
 
@@ -387,9 +427,27 @@ fn by_node(g: &[f64; VARS], s: usize, count: usize) -> Vec<f64> {
     (0..3 * count).map(|i| g.get(var(s, i / 3, i % 3)).copied().unwrap_or(0.0)).collect()
 }
 
-/// The tangent blocks of a contact: per block its mesh slots and the dense matrix over their
-/// translations (row-major, node by node).
+/// The tangent blocks of a contact: per block its layout slots and the dense matrix over three unknowns of each
+/// (row-major, slot by slot): a mesh node's translations, or a generalized plane strain reference point's (w, θx, θy).
 pub type Blocks = Vec<(Vec<usize>, Vec<f64>)>;
+
+/// The block of `data` over the global unknowns its slots have (a 2D model's nodes have no Z), with those unknowns: for a
+/// block that reaches a reference point, whose unknowns are of other kinds than the nodes'.
+pub(crate) fn over_unknowns(mesh: &Mesh, slots: &[usize], data: &[f64]) -> Result<(Vec<usize>, Vec<f64>)> {
+    let (mut rows, mut dofs) = (Vec::with_capacity(3 * slots.len()), Vec::with_capacity(3 * slots.len()));
+    for (i, &slot) in slots.iter().enumerate() {
+        let own: Vec<usize> = if slot < mesh.labels.len() {
+            translations(mesh, slot)?
+        } else {
+            GENERALIZED_KINDS.iter().map(|k| mesh.dof(slot, *k)).collect::<Result<_>>()?
+        };
+        rows.extend((0..own.len()).map(|k| 3 * i + k));
+        dofs.extend(own);
+    }
+    let width = 3 * slots.len();
+    let kept = rows.iter().flat_map(|r| rows.iter().map(move |c| data.get(r * width + c).copied().unwrap_or(0.0))).collect();
+    Ok((dofs, kept))
+}
 
 fn position(mesh: &Mesh, u: &[f64], node: usize, dofs: &[Option<usize>; 3]) -> Vec3 {
     let x = mesh.xyz.get(node).copied().unwrap_or_default();
@@ -421,7 +479,7 @@ pub(crate) fn thickness(kind: ElementKind, element: &[Vec3], x: &[Vec3], area: f
 }
 
 /// The overlap integration of a linear face pair (`extent`: `None`) or an edge pair of a 2D model.
-fn overlap<T: Real>(extent: Option<Extent>, xs: &[[T; 3]], xm: &[[T; 3]], f: impl FnMut(&Sample<T>)) -> Option<()> {
+fn overlap<T: Real>(extent: Option<OutOfPlane<T>>, xs: &[[T; 3]], xm: &[[T; 3]], f: impl FnMut(&Sample<T>)) -> Option<()> {
     match extent {
         None => integrate(xs, xm, f),
         Some(e) => integrate_edges(xs, xm, e, f),
@@ -430,7 +488,7 @@ fn overlap<T: Real>(extent: Option<Extent>, xs: &[[T; 3]], xm: &[[T; 3]], f: imp
 
 /// The overlap integration of a face pair of any order ([`integrate_faces`]: a linear pair's
 /// points are [`overlap`]'s) or of an edge pair of a 2D model.
-fn integrate_pair<T: Real>(extent: Option<Extent>, xs: &[[T; 3]], xm: &[[T; 3]], mut f: impl FnMut(&FaceSample<T>)) -> Option<()> {
+fn integrate_pair<T: Real>(extent: Option<OutOfPlane<T>>, xs: &[[T; 3]], xm: &[[T; 3]], mut f: impl FnMut(&FaceSample<T>)) -> Option<()> {
     match extent {
         None => integrate_faces(xs, xm, f),
         Some(e) => integrate_edges(xs, xm, e, |p| f(&FaceSample::linear(p))),
@@ -555,7 +613,21 @@ fn surface_face(mesh: &Mesh, owner: &str, element: u32, labels: Vec<u32>, surfac
     let shear = (el.d[3][3] + el.d[4][4] + el.d[5][5]) / 3.0;
     let mut owner = el.nodes.clone();
     owner.sort_unstable();
-    Ok(Face { nodes, dofs, owner, depth: DEPTH_FRACTION * thickness, thickness, stiffness: PENALTY_FACTOR * 3.0 * shear / thickness, extent })
+    let planes = match (el.theory, el.reference, el.reference_dofs(&mesh.layout)?) {
+        (Some(Theory::GeneralizedPlaneStrain { thickness, reference }), Some(slot), Some(dofs)) => Some(Planes { thickness, reference, slot, dofs }),
+        _ => None,
+    };
+    Ok(Face {
+        nodes,
+        dofs,
+        owner,
+        depth: DEPTH_FRACTION * thickness,
+        thickness,
+        stiffness: PENALTY_FACTOR * 3.0 * shear / thickness,
+        extent,
+        planes,
+        element,
+    })
 }
 
 /// A face pair of small-sliding contact: its mortar integrals in the reference configuration,
@@ -644,7 +716,7 @@ fn normals(pairs: &[Vec<Found>], corner_index: &[Vec<usize>], support: &[f64]) -
 
 /// The weighted gaps g̃_a of one linear face pair (corners `xs`, `xm`) over any scalar (quadratic
 /// pairs: [`quadratic_terms`]).
-fn weighted_gaps<T: Real>(extent: Option<Extent>, xs: &[[T; 3]], xm: &[[T; 3]]) -> Option<[T; 4]> {
+fn weighted_gaps<T: Real>(extent: Option<OutOfPlane<T>>, xs: &[[T; 3]], xm: &[[T; 3]]) -> Option<[T; 4]> {
     let mut g = [T::cst(0.0); 4];
     overlap(extent, xs, xm, |p| {
         let w = p.weight * p.gap();
@@ -661,7 +733,7 @@ fn weighted_gaps<T: Real>(extent: Option<Extent>, xs: &[[T; 3]], xm: &[[T; 3]]) 
 /// secondary nodes first), with the integrals on the current configuration: the rate form of
 /// the mortar slip, B_a = [∫ Φ_a N_i P, −∫ Φ_a N_j P] (McDevitt & Laursen 2000; Puso & Laursen
 /// 2004), P = I − n n.
-fn slip_operator(extent: Option<Extent>, xs: &[Vec3], xm: &[Vec3]) -> Option<Vec<[Vec<f64>; 3]>> {
+fn slip_operator(extent: Option<OutOfPlane<f64>>, xs: &[Vec3], xm: &[Vec3]) -> Option<Vec<[Vec<f64>; 3]>> {
     let (s, t) = (xs.len(), xm.len());
     let mut b: Vec<[Vec<f64>; 3]> = (0..s).map(|_| [0, 1, 2].map(|_| vec![0.0; 3 * (s + t)])).collect();
     integrate_pair(extent, xs, xm, |p| {
@@ -912,7 +984,7 @@ impl Interface {
             let x: Vec<Vec3> = f.nodes.iter().map(|n| mesh.xyz.get(*n).copied().unwrap_or_default()).collect();
             // ∫ Φ_a over the face itself (the face against its own mirror image).
             let mut own = [0.0; FACE_NODES];
-            integrate_pair(f.extent, &x, &reversed(&x), |p| {
+            integrate_pair(f.extent.map(OutOfPlane::Section), &x, &reversed(&x), |p| {
                 for (o, phi) in own.iter_mut().zip(p.multiplier) {
                     *o += p.weight * phi;
                 }
@@ -1072,7 +1144,7 @@ impl Interface {
         mesh: &Mesh,
         u: &[f64],
         reach: f64,
-        keep: impl Fn(Option<Extent>, &[Vec3], &[Vec<Vec3>], Vec<Found>) -> T + Sync,
+        keep: impl Fn(Option<OutOfPlane<f64>>, &[Vec3], &[Vec<Vec3>], Vec<Found>) -> T + Sync,
     ) -> Result<Vec<T>> {
         let main_x: Vec<Vec<Vec3>> = self.main.iter().map(|f| Interface::corners(mesh, u, f)).collect();
         let boxes: Vec<Aabb> = self.main.iter().zip(&main_x).map(|(f, x)| bounds(x, reach * f.depth)).collect();
@@ -1082,7 +1154,8 @@ impl Interface {
             let mut found = Vec::new();
             let Some(f) = self.secondary.get(i) else { return keep(None, &[], &main_x, found) };
             let xs = Interface::corners(mesh, u, f);
-            let Some(ns) = area_of(f.extent, &xs).filter(|a| norm(*a) > 0.0) else { return keep(f.extent, &xs, &main_x, found) };
+            let extent = f.extent_at(u, |v, _| v);
+            let Some(ns) = area_of(f.extent, &xs).filter(|a| norm(*a) > 0.0) else { return keep(extent, &xs, &main_x, found) };
             let mut candidates = Vec::new();
             grid.candidates_in(&bounds(&xs, 0.0), &mut candidates);
             for &c in &candidates {
@@ -1096,7 +1169,7 @@ impl Interface {
                 }
                 let (mut gap, mut support, mut normal) = ([0.0; FACE_NODES], [0.0; FACE_NODES], [[0.0; 3]; FACE_NODES]);
                 let (mut deepest, mut any) = (f64::INFINITY, false);
-                integrate_pair(f.extent, &xs, xm, |p| {
+                integrate_pair(extent, &xs, xm, |p| {
                     any = true;
                     let g = p.gap();
                     deepest = deepest.min(g);
@@ -1111,7 +1184,7 @@ impl Interface {
                     found.push(Found { main: c, gap, support, normal });
                 }
             }
-            keep(f.extent, &xs, &main_x, found)
+            keep(extent, &xs, &main_x, found)
         }))
     }
 
@@ -1177,6 +1250,14 @@ impl Interface {
     ) -> Result<State> {
         let multipliers = committed.multipliers.as_slice();
         let pairs = self.pairs(mesh, u)?;
+        for (f, _) in self.secondary.iter().zip(&pairs).filter(|(f, found)| self.fixed.is_none() && f.planes.is_some() && !found.is_empty()) {
+            // The fibres' length is linear along the edge: positive at both corners, positive between them.
+            let Some(extent) = f.extent_at(u, |v, _| v) else { continue };
+            if let Some(e) = Interface::corners(mesh, u, f).iter().map(|x| extent.at(x[0], x[1])).find(|e| !(*e > 0.0)) {
+                let what = format!("the bounding planes meet at a contact edge: its fibre's length is {e:.3e}");
+                return Err(Error::element(f.element, fieldcraft_fem::Error::Degenerate(what)));
+            }
+        }
         let (weighted, support, corner_index) = self.sums(&pairs);
         let normal = normals(&pairs, &corner_index, &support);
         let n = self.nodes.len();
@@ -1221,7 +1302,9 @@ impl Interface {
             let (xs, xm) = (Interface::corners(mesh, u, f), Interface::corners(mesh, u, m));
             let pressure: Vec<f64> = corners.iter().map(|i| state.pressure.get(*i).copied().unwrap_or(0.0)).collect();
             let fixed = self.fixed.as_ref().and_then(|f| f.get(s)).and_then(|l| l.get(k));
-            let (ns, count) = (corners.len(), xs.len() + xm.len());
+            // The planes' motion is one more node, after the corners.
+            let planes = f.planes.filter(|_| fixed.is_none());
+            let (ns, count) = (corners.len(), xs.len() + xm.len() + usize::from(planes.is_some()));
             let (gradient, hessian) = if let Some(fixed) = fixed {
                 // Small sliding: linear in the positions.
                 ((0..ns).map(|a| fixed.gradient(a, ns, xm.len())).collect(), None)
@@ -1230,7 +1313,7 @@ impl Interface {
                 terms
             } else if tangent {
                 let (vs, vm) = variables(&xs, &xm, Hyper::var);
-                let Some(g) = weighted_gaps(f.extent, &vs, &vm) else { return Ok(None) };
+                let Some(g) = weighted_gaps(f.extent_at(u, Hyper::var), &vs, &vm) else { return Ok(None) };
                 let mut h = vec![0.0; PACKED];
                 for (ga, p) in g.iter().zip(&pressure) {
                     h.iter_mut().zip(&ga.h).for_each(|(x, y)| *x += p * y);
@@ -1253,11 +1336,11 @@ impl Interface {
                 (g.iter().take(ns).map(|ga| by_node(&ga.g, ns, count)).collect::<Vec<_>>(), Some(data))
             } else {
                 let (vs, vm) = variables(&xs, &xm, Dual::var);
-                let Some(g) = weighted_gaps(f.extent, &vs, &vm) else { return Ok(None) };
+                let Some(g) = weighted_gaps(f.extent_at(u, Dual::var), &vs, &vm) else { return Ok(None) };
                 (g.iter().take(ns).map(|ga| by_node(&ga.g, ns, count)).collect(), None)
             };
-            let nodes = f.nodes.iter().chain(&m.nodes).copied().collect();
-            let dofs = f.dofs.iter().chain(&m.dofs).copied().collect();
+            let nodes = f.nodes.iter().chain(&m.nodes).copied().chain(planes.map(|p| p.slot)).collect();
+            let dofs = f.dofs.iter().chain(&m.dofs).copied().chain(planes.map(|p| p.dofs.map(Some))).collect();
             Ok(Some(PairTerms { nodes, dofs, corners: corners.clone(), gradient, hessian }))
         });
         // Forces −p_A ∂g̃_A/∂x, and per closed node its gradient over the nodes it reaches.
@@ -1357,7 +1440,7 @@ impl Interface {
             let (rs, rm) = (Interface::corners(mesh, reference, f), Interface::corners(mesh, reference, m));
             let operator: Vec<[Vec<f64>; 3]> = match self.fixed.as_ref().and_then(|f| f.get(s)).and_then(|l| l.get(k)) {
                 Some(fixed) => (0..corners.len()).map(|a| fixed.slip_jacobian(a, xs.len(), xm.len())).collect(),
-                None => slip_operator(f.extent, &xs, &xm)?.into_iter().take(corners.len()).collect(),
+                None => slip_operator(f.extent_at(u, |v, _| v), &xs, &xm)?.into_iter().take(corners.len()).collect(),
             };
             let delta: Vec<f64> = xs.iter().zip(&rs).chain(xm.iter().zip(&rm)).flat_map(|(x, r)| [0, 1, 2].map(|c| x[c] - r[c])).collect();
             let slips: Vec<(Vec3, [Vec<f64>; 3])> =
