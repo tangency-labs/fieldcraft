@@ -1052,34 +1052,44 @@ impl Tessellation {
     /// Move a point of B-rep edge `edge` ([`Tessellation::with_edges`]) by `d` and keep it on the
     /// edge: the edge's closest point to `p + d`, on the exact curve where two faces' exact
     /// surfaces cross, else on the polyline (and the face's exact surface when known). `None` past
-    /// an end of an open edge: the point would leave the edge or fall on its vertex.
+    /// an end of an open edge: the point would leave the edge or fall on its vertex. A zero `d` keeps `p` as it is.
     pub fn slide_edge(&self, edge: u32, p: P, d: P) -> Option<P> {
         let e = self.edges.get(edge as usize)?;
+        if d == [0.0; 3] {
+            return Some(p);
+        }
         let target = add(p, d);
-        let mut best: Option<(f64, P, f64)> = None;
+        let mut best: Option<(f64, P, [P; 2])> = None;
         for w in e.points.windows(2) {
             let &[a, b] = w else { continue };
             let q = closest_on_segment(target, a, b);
             let off = measure::dist(q, target);
             if best.is_none_or(|(least, _, _)| off < least) {
-                best = Some((off, q, measure::dist(a, b)));
+                best = Some((off, q, [a, b]));
             }
         }
-        let (_, near, len) = best?;
+        let (_, near, [a, b]) = best?;
+        let len = measure::dist(a, b);
         let (first, last) = (*e.points.first()?, *e.points.last()?);
         let same = |x: P, y: P| measure::dist(x, y) <= PLANE_SLACK * len;
-        if !same(first, last) && (same(near, first) || same(near, last)) {
+        let open = !same(first, last);
+        if open && (same(near, first) || same(near, last)) {
             return None;
         }
+        // The exact curve's point can lie past an end its chord's point is short of.
+        let past = |q: P| {
+            let along = |end: P, inside: P| dot(sub(q, end), sub(inside, end)) <= PLANE_SLACK * len * len;
+            open && ((a == first && along(a, b)) || (b == last && along(b, a)))
+        };
         if e.faces[0] == e.faces[1] {
             // Off the edge the surface goes on: only the polyline's own point may be corrected.
             let on = match self.analytic(e.faces[0]) {
                 Some(s) => s.project(near).filter(|q| measure::dist(*q, near) <= 0.5 * len),
                 None => self.freeform_point(e.faces[0], near, near, 0.5 * len),
             };
-            return Some(on.unwrap_or(near));
+            return Some(on.unwrap_or(near)).filter(|q| !past(*q));
         }
-        self.onto_curve(e.faces, target, near, len)
+        self.onto_curve(e.faces, target, near, len).filter(|q| !past(*q))
     }
 }
 
@@ -1644,10 +1654,19 @@ mod tests {
             })
             .collect();
         rim.push(rim[0]);
+        // The same circle, open: its first chord ends at 0.02 rad.
+        let arc: Vec<P> = [0.0, 0.02, 0.2]
+            .map(|a| {
+                let (s, c) = sin_cos(a);
+                [c, s, 0.0]
+            })
+            .to_vec();
         let edges = vec![
             EdgeCurve { points: vec![[0.0; 3], [2.0, 0.0, 0.0]], faces: [0, 0] },
             EdgeCurve { points: vec![[2.0, 0.0, 0.0], [2.0, 2.0, 0.0]], faces: [0, 0] },
             EdgeCurve { points: rim, faces: [0, 1] },
+            EdgeCurve { points: arc, faces: [0, 1] },
+            EdgeCurve { points: vec![[0.8, 0.6, 0.0], [0.6, 0.8, 0.0]], faces: [1, 1] },
         ];
         let square = vec![[0.0; 3], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
         let t = Tessellation::of_faces(square, vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![Some(plane), Some(tube)]).with_edges(edges);
@@ -1662,7 +1681,14 @@ mod tests {
             let q = t.slide_edge(2, [1.0, 0.0, 0.0], d).unwrap();
             assert!(((q[0] * q[0] + q[1] * q[1]).sqrt() - 1.0).abs() < 1e-9 && q[2].abs() < 1e-9 && (q[1] - d[1]).abs() < 0.01, "{q:?}");
         }
-        assert_eq!(t.slide_edge(3, [0.0; 3], [0.1, 0.0, 0.0]), None);
+        // The chord's nearest point is short of the arc's end, the circle's past it.
+        let start = [1.0, 0.0, 0.0];
+        assert_eq!(t.slide_edge(3, start, [-0.1, -0.0005, 0.0]), None);
+        assert!(t.slide_edge(3, start, [0.0, 0.01, 0.0]).is_some());
+        // No displacement leaves a point on an edge known by its chords alone where it is.
+        let half = [0.5f64.sqrt(), 0.5f64.sqrt(), 0.0];
+        assert_eq!(t.slide_edge(4, half, [0.0; 3]), Some(half));
+        assert_eq!(t.slide_edge(5, [0.0; 3], [0.1, 0.0, 0.0]), None);
     }
 
     /// A slide in UV keeps the point exactly on every kind of surface, moves it by the tangential

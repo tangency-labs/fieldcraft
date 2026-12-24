@@ -388,9 +388,7 @@ pub(super) fn mesh_body(
         let mut mesh = if quality {
             let frozen_faces = options.frozen_faces.iter().filter_map(|&f| soup.canonical_tag(f)).collect();
             let options = QualityOptions { seeds: input.seeds.clone(), frozen_faces, ..options.clone() };
-            let freeform = shape
-                .and_then(|s| s.exact_faces().ok())
-                .map(|exact| std::sync::Arc::new(SoupFaces { exact, original: soup.faces.clone() }) as std::sync::Arc<dyn ExactFaceSurfaces>);
+            let freeform = shape.and_then(|s| freeform_surfaces(s, soup.faces.clone()));
             quality_mesh_exact(&surface, &tets, analytic, freeform, &options)?
         } else {
             raw_mesh(&surface, &tets)?
@@ -416,6 +414,12 @@ impl ExactFaceSurfaces for SoupFaces {
     fn closest(&self, face: u32, p: [f64; 3]) -> Option<[f64; 3]> {
         self.exact.closest(*self.original.get(face as usize)?, p)
     }
+}
+
+/// The exact surfaces of `shape`'s free-form faces for a mesh whose face tag `c` is the body's face `original[c]`.
+pub(super) fn freeform_surfaces(shape: &fieldcraft_geometry::Shape, original: Vec<u32>) -> Option<std::sync::Arc<dyn ExactFaceSurfaces>> {
+    let exact = shape.exact_faces().ok()?;
+    Some(std::sync::Arc::new(SoupFaces { exact, original }))
 }
 
 /// An open boundary may be a tessellation seam, but its size and intent cannot be inferred from
@@ -1649,6 +1653,31 @@ END-ISO-10303-21;
         assert!(side.len() > 100, "{} side skin nodes", side.len());
         let worst = side.iter().fold(0.0f64, |m, off| m.max(off.abs()));
         assert!(worst < 1e-9, "a side skin node lies {:.4} % off the ellipse", 100.0 * worst);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A shell mesh relaxes onto the exact surface of a face without a closed form: every node moved on an elliptic
+    /// side lies on the ellipse, not on the side's triangles.
+    #[test]
+    fn a_shell_on_an_elliptic_side_relaxes_on_its_surface() {
+        let (a, b, h) = (30.0, 15.0, 20.0);
+        let (mut s, dir) = open_step("ellipse-shell", &elliptic_cylinder_step(a, b, h));
+        s.execute("mesh.shell", &json!({"size": 5.0})).unwrap();
+        let before = s.model.nodes().clone();
+        let region = json!({"center": [a, 0, 0.5 * h], "radius": 40, "falloff": "none", "iterations": 3});
+        let r = s.execute("mesh.node.relax", &region).unwrap();
+        assert_eq!(r["exact_fallbacks"], 0, "{r}");
+        let (am, bm, hm) = (a * 1e-3, b * 1e-3, h * 1e-3);
+        let moved: Vec<f64> = s
+            .model
+            .nodes()
+            .iter()
+            .filter(|(n, node)| node.xyz != before[*n].xyz && node.xyz[2] > 1e-9 && node.xyz[2] < hm - 1e-9)
+            .map(|(_, n)| ((n.xyz[0] / am).powi(2) + (n.xyz[1] / bm).powi(2)).sqrt() - 1.0)
+            .collect();
+        assert!(!moved.is_empty(), "{r}");
+        let worst = moved.iter().fold(0.0f64, |m, off| m.max(off.abs()));
+        assert!(worst < 1e-9, "a node moved on the side lies {:.4} % off the ellipse", 100.0 * worst);
         std::fs::remove_dir_all(dir).ok();
     }
 

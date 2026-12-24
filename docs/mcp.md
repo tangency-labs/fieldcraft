@@ -273,7 +273,8 @@ When `mesh.quality` shows a handful of spikes in an otherwise good mesh:
    Nodes there relax (smart Laplacian, then optimization of the worst element), each move kept
    only when the worst element around the node does not get worse and nothing inverts. Nodes on a
    B-rep face slide in its UV parameters and stay on it, nodes on a B-rep edge slide along it,
-   vertex nodes stay; nodes on a partition cut face move freely (both cells share them). The
+   vertex nodes stay; nodes on a partition cut face move freely (both cells share them). A shell
+   mesh relaxes the same way: nodes on its free edges and junctions slide along those edges. The
    reply gives the nodes moved, the largest displacement, and the region's smallest scaled
    Jacobian, largest edge ratio and worst elements before and after. One undo step.
    For a whole region at once, `mesh.node.relax {"mode": "strong", "bodies": ["Base"], "below": 0.7}`
