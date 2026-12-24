@@ -67,8 +67,8 @@
 //! external spatial moment is carried) is applied exactly via Sherman–Morrison–Woodbury without
 //! sacrificing the symmetric sparse factorization.
 //!
-//! **Shell nodes.** The rotation of every node of a finite-rotation shell
-//! ([`fieldcraft_fem::finite_shell`]) is held the same way, as an item without coupled nodes: the
+//! **Shell and beam nodes.** The rotation of every node of a finite-rotation shell or beam
+//! ([`fieldcraft_fem::finite_shell`], [`fieldcraft_fem::finite_beam`]) is held the same way, as an item without coupled nodes: the
 //! same spatial spins, multiplicative updates, commits and cutbacks. The elements return the
 //! symmetric part of their tangent. The skew part of a node's rotational block is −½ [m]×, with m
 //! the node's internal moment: it vanishes at equilibrium on a node without an external moment, and
@@ -114,18 +114,18 @@ pub(crate) struct CoupledNode {
     pub(crate) lever: [f64; 3],
 }
 
-/// One reference point with finite-rotation kinematic coupling(s) attached to it, or one shell node
+/// One reference point with finite-rotation kinematic coupling(s) attached to it, or one shell or beam node
 /// (without coupled nodes).
 #[derive(Debug, Clone)]
 pub(crate) struct FiniteCoupling {
-    /// Global DOF indices `[ux, uy, uz, rx, ry, rz]` of the reference point or shell node.
+    /// Global DOF indices `[ux, uy, uz, rx, ry, rz]` of the reference point or node.
     pub(crate) rp_dofs: [usize; 6],
     pub(crate) mode: RotationMode,
     pub(crate) nodes: Vec<CoupledNode>,
 }
 
 /// All finite rotations of a nonlinear step: its kinematic couplings' reference points, then its
-/// shell nodes (empty when `nonlinear_geometry` is false or the model has neither).
+/// shell and beam nodes (empty when `nonlinear_geometry` is false or the model has neither).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FiniteCouplings {
     pub(crate) items: Vec<FiniteCoupling>,
@@ -295,9 +295,9 @@ impl FiniteCouplings {
         Ok(FiniteCouplings { items })
     }
 
-    /// Hold the rotation of every node in `slots` (layout slots of shell nodes, ascending) in
+    /// Hold the rotation of every node in `slots` (layout slots of shell and beam nodes, ascending) in
     /// `SO(3)`.
-    pub(crate) fn add_shell_nodes(&mut self, slots: &[usize], mesh: &Mesh, step: &Step, red: &Reduction) -> Result<()> {
+    pub(crate) fn add_structural_nodes(&mut self, slots: &[usize], mesh: &Mesh, step: &Step, red: &Reduction) -> Result<()> {
         self.items.reserve(slots.len());
         let mut sprung = BTreeMap::new();
         for s in mesh.discrete.springs.iter().filter(|s| !s.dashpot) {
@@ -314,11 +314,11 @@ impl FiniteCouplings {
             let label = mesh.labels.get(slot).copied().unwrap_or_default();
             if let Some(name) = dofs[3..6].iter().find_map(|d| sprung.get(d)) {
                 return Err(Error::NotSupported(format!(
-                    "rotational spring `{name}` on shell node {label} with nonlinear geometry in step `{}`",
+                    "rotational spring `{name}` on node {label} of a shell or beam with nonlinear geometry in step `{}`",
                     step.name
                 )));
             }
-            let mode = classify_rotation_mode(&format!("shell node {label}"), &step.name, &dofs, red)?;
+            let mode = classify_rotation_mode(&format!("node {label} of a shell or beam"), &step.name, &dofs, red)?;
             self.items.push(FiniteCoupling { rp_dofs: dofs, mode, nodes: Vec::new() });
         }
         Ok(())
@@ -609,7 +609,7 @@ impl FiniteCouplings {
     }
 }
 
-/// Determine how the rotational DOFs of a coupled reference point or a shell node (`owner`) are constrained, rejecting ambiguous
+/// Determine how the rotational DOFs of a coupled reference point or a shell's or beam's node (`owner`) are constrained, rejecting ambiguous
 /// partial rotational boundary conditions in finite-rotation mode.
 fn classify_rotation_mode(owner: &str, step_name: &str, rp_dofs: &[usize; 6], red: &Reduction) -> Result<RotationMode> {
     let free_eqs: [Vec<(usize, f64)>; 3] = std::array::from_fn(|a| red.free_row(rp_dofs[3 + a]).collect());
