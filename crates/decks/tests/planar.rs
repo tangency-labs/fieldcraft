@@ -659,7 +659,7 @@ fn axisymmetric_elements_with_twist_in_every_format() {
     }
 }
 
-/// Abaqus writes an axisymmetric shell as SAX1 with element pressures; Nastran and LS-DYNA refuse it, each naming why.
+/// Abaqus writes an axisymmetric shell as SAX1 or SAX2 with element pressures; Nastran and LS-DYNA refuse it, each naming why.
 #[test]
 fn axisymmetric_shells_are_sax1_with_element_pressures() {
     let mut m = Model::default();
@@ -696,6 +696,15 @@ fn axisymmetric_shells_are_sax1_with_element_pressures() {
     assert!(deck.contains("*DLOAD, OP=NEW\n1, P, 5.0\n2, P, 5.0\n"), "{deck}");
     assert!(!deck.contains("NAME=press"), "{deck}");
     assert!(!deck.contains("*DSLOAD"), "{deck}");
+    // One three-node element, its nodes end, middle, end.
+    let mut quadratic = m.clone();
+    quadratic.remove_element(2).unwrap();
+    quadratic.replace_set("shell", Set { elements: vec![1], ..Set::default() }).unwrap();
+    quadratic.replace_set("press", Set { edges: vec![ElementEdge { element: 1, edge: 1 }], ..Set::default() }).unwrap();
+    quadratic.set_element(1, ElementKind::Beam3, vec![1, 3, 2]).unwrap();
+    let deck = abaqus::write(&quadratic).unwrap();
+    assert!(deck.contains("*ELEMENT, TYPE=SAX2\n1, 1, 2, 3\n"), "{deck}");
+    assert!(deck.contains("*DLOAD, OP=NEW\n1, P, 5.0\n"), "{deck}");
     let why = unsupported(nastran::write(&m));
     assert!(
         why.contains(

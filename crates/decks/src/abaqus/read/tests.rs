@@ -509,8 +509,11 @@ fn axisymmetric_shell_elements_read() {
     ] {
         assert!(read(&bad).is_err(), "{bad}");
     }
-    let message = read(&shell_deck("SAX2", "SHELL SECTION", "")).unwrap_err().to_string();
-    assert!(message.contains("unsupported element type"), "{message}");
+    // One three-node meridian: end, middle, end in the deck.
+    let quadratic = shell_deck("SAX2", "SHELL SECTION", "").replace("\n1,1,2\n2,2,3\n", "\n1,1,2,3\n");
+    let got = read(&quadratic).unwrap();
+    assert_eq!(got.model.element(1).map(|e| (e.kind, e.nodes.clone())), Some((K::Beam3, vec![1, 3, 2])));
+    assert_eq!(got.model.sections().values().next().unwrap().kind, SectionKind::AxisymmetricShell { thickness: 0.01 });
 }
 
 #[test]
@@ -576,6 +579,13 @@ fn the_writers_generalized_plane_strain_and_shell_decks_read_back() {
     assert_eq!(back.element(2).map(|e| e.kind), Some(K::Beam2));
     let (a, b) = (shells.sections().values().next().unwrap(), back.sections().values().next().unwrap());
     assert_eq!((a.kind, a.formulation), (b.kind, b.formulation));
+
+    // The same meridian as one three-node element.
+    shells.remove_element(2).unwrap();
+    shells.replace_set("shell", Set { elements: vec![1], ..Set::default() }).unwrap();
+    shells.set_element(1, K::Beam3, vec![1, 3, 2]).unwrap();
+    let back = read(&super::super::write(&shells, Preset::MKgS).unwrap()).unwrap().model;
+    assert_eq!(back.element(1).map(|e| (e.kind, e.nodes.clone())), Some((K::Beam3, vec![1, 3, 2])));
 }
 
 /// A section over CPEG and CPE elements is refused: one section has one element family.

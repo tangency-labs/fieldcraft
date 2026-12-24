@@ -15,7 +15,7 @@ pub(super) enum Family {
     PlanarRod,
     /// Generalized plane strain (CPEG): the plane strain family with a reference node.
     GeneralizedStrain,
-    /// Axisymmetric shell meridian (SAX1), whose section is the thickness alone.
+    /// Axisymmetric shell meridian (SAX1, SAX2), whose section is the thickness alone.
     AxisymmetricShell,
 }
 

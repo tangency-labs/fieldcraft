@@ -42,6 +42,16 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
+/// Whether the meridian of an axisymmetric shell (x the radius) reaches or crosses x = 0 between
+/// its ends, though its nodes lie at x ≥ 0: the parabola r(ξ) = r₃ + a ξ + b ξ²/2 through three
+/// radii has its least at ξ = −a/b when b > 0. A straight meridian never does.
+pub fn meridian_reaches_axis(xyz: &[[f64; 3]]) -> bool {
+    let [x1, x2, x3] = xyz else { return false };
+    let (r1, r2, r3) = (x1[0], x2[0], x3[0]);
+    let (a, b) = (0.5 * (r2 - r1), r1 + r2 - 2.0 * r3);
+    b > 0.0 && a.abs() < b && r3 - 0.5 * a * a / b <= 0.0
+}
+
 /// Checks a line element's axis and a section orientation along it.
 ///
 /// - **Folded.** |x′| is least at ξ = −a·b/|b|², clamped to [−1, 1]; the axis is refused when that
