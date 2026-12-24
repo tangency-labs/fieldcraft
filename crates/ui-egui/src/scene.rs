@@ -389,8 +389,12 @@ pub fn seeds(s: &mut Scene, model: &fieldcraft_model::Model, names: &[crate::sel
     }
 }
 
+/// Width of an edge a size control refines, and size of a point (points).
+const REFINED_EDGE: f64 = 4.0;
+const REFINED_POINT: f64 = 9.0;
+
 /// Draw the model's size controls (mesh.size.set) where they apply: the faces and bodies they
-/// refine tinted on the drawn geometry, a box as its twelve edges, a sphere as
+/// refine tinted on the drawn geometry, the edges as thick lines and the points as dots, a box as its twelve edges, a sphere as
 /// [`sphere`] draws one, each labelled with its name and size in `units` (stored in metres).
 pub fn sizes(
     s: &mut Scene,
@@ -431,6 +435,7 @@ pub fn sizes(
                     let Some(body) = names.get(tri.body as usize) else { continue };
                     let face = body.faces.get(tri.face as usize).and_then(|f| GeometryRef::face(body.name.clone(), f.clone()).ok());
                     let hit = refs.iter().any(|r| match &r.entity {
+                        Entity::Edge(_) | Entity::Vertex(_) => false,
                         Entity::Body => r.body == body.name,
                         _ => face.as_ref().is_some_and(|f| r.selects(f)),
                     });
@@ -438,6 +443,29 @@ pub fn sizes(
                         s.fills.push(SceneFill { tri: SceneTri { p: tri.p, normal: tri.normal, color, normals: tri.normals }, alpha: 0.3 });
                         sum = sum + (tri.p[0] + tri.p[1] + tri.p[2]) * (1.0 / 3.0);
                         n += 1;
+                    }
+                }
+                if refs.iter().any(|r| matches!(r.entity, Entity::Edge(_))) {
+                    for run in display.curves.chunk_by(|a, b| a.body == b.body && a.edge == b.edge) {
+                        let edge = run.first().and_then(|c| names.get(c.body as usize)?.edge(c.edge));
+                        if edge.is_some_and(|e| refs.iter().any(|r| r.selects(&e))) {
+                            for c in run {
+                                s.lines.push(SceneLine { a: c.a, b: c.b, color, width: REFINED_EDGE });
+                                sum = sum + (c.a + c.b) * 0.5;
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+                if refs.iter().any(|r| matches!(r.entity, Entity::Vertex(_))) {
+                    for body in names {
+                        for (vertex, p) in &body.vertices {
+                            if body.vertex(vertex).is_some_and(|v| refs.iter().any(|r| r.selects(&v))) {
+                                s.points.push(ScenePoint { p: *p, color, size: REFINED_POINT });
+                                sum = sum + *p;
+                                n += 1;
+                            }
+                        }
                     }
                 }
                 if n > 0 {
@@ -759,6 +787,38 @@ mod tests {
         let bounds = sketch_curves(&mut s, design, Some("Profile"), None, color, halo);
         assert!((bounds.diagonal() - 0.02f64.hypot(0.01)).abs() < 1e-12, "{bounds:?}");
         assert!(sketch_curves(&mut Scene::default(), design, Some("Nope"), None, color, halo).is_empty());
+    }
+
+    /// An edge a control refines is drawn as a line and a point as a dot, each labelled; the other
+    /// edges and vertices of the body are not.
+    #[test]
+    fn size_controls_draw_on_edges_and_at_points() {
+        use fieldcraft_model::{Entity, GeometryRef, SizeControl, SizeRegion};
+        let at = |x: f64| Vec3 { x, y: 0.0, z: 0.0 };
+        let names = [crate::selection::BodyNames {
+            name: "B".into(),
+            faces: Vec::new(),
+            edges: vec!["F1|F2".into(), "F1|F3".into()],
+            edge_faces: Vec::new(),
+            vertices: vec![("F1|F2|F3".into(), at(0.0)), ("F1|F2|F4".into(), at(1.0))],
+            edge_lengths: Vec::new(),
+        }];
+        let curve = |a: f64, b: f64, edge: u32| fieldcraft_render::SurfaceCurve { a: at(a), b: at(b), body: 0, edge };
+        let display = DisplayMesh { curves: vec![curve(0.0, 0.5, 0), curve(0.5, 1.0, 0), curve(5.0, 6.0, 1)], ..DisplayMesh::default() };
+        let draw = |entity: Entity| {
+            let mut m = Model::default();
+            let region = SizeRegion::Geometry(vec![GeometryRef::new("B", entity).unwrap()]);
+            m.set_size_control("Fine", SizeControl { region, size: 0.002, growth: None, project_midside: None }).unwrap();
+            let mut s = Scene::default();
+            sizes(&mut s, &m, &names, &display, &fieldcraft_model::DisplaySystem::default(), &Tokens::dark());
+            s
+        };
+        let edge = draw(Entity::Edge("F1|F2".into()));
+        assert_eq!((edge.lines.len(), edge.points.len(), edge.labels.len()), (2, 0, 1));
+        assert_eq!((edge.labels[0].text.as_str(), edge.labels[0].p), ("Fine 2 mm", at(0.5)));
+        let point = draw(Entity::Vertex("F1|F2|F4".into()));
+        assert_eq!((point.lines.len(), point.points.len(), point.labels.len()), (0, 1, 1));
+        assert_eq!(point.points[0].p, at(1.0));
     }
 
     /// A section carried round a quarter bend ends square to the path: in the plane across the

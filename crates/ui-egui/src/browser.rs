@@ -701,13 +701,13 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
 
 /// `mesh.size.set`'s parameters for a size control (without its name).
 fn size_params(c: &fieldcraft_model::SizeControl) -> Value {
-    use fieldcraft_model::{Entity, SizeRegion};
+    use fieldcraft_model::SizeRegion;
     let region = match &c.region {
-        // A control is on faces or on bodies (`mesh.size.set` takes one or the other).
-        SizeRegion::Geometry(refs) if refs.iter().all(|r| matches!(r.entity, Entity::Body)) => {
-            json!({"bodies": refs.iter().map(|r| r.body.clone()).collect::<Vec<_>>()})
-        }
-        SizeRegion::Geometry(refs) => json!({"faces": refs}),
+        // A control is on one kind of geometry (`mesh.size.set` takes one list).
+        SizeRegion::Geometry(refs) => match geometry_key(refs) {
+            "bodies" => json!({"bodies": refs.iter().map(|r| r.body.clone()).collect::<Vec<_>>()}),
+            key => json!({key: refs}),
+        },
         SizeRegion::Box { min, max } => json!({"box": {"min": min, "max": max}}),
         SizeRegion::Sphere { center, radius } => json!({"sphere": {"center": center, "radius": radius}}),
     };
@@ -717,7 +717,22 @@ fn size_params(c: &fieldcraft_model::SizeControl) -> Value {
     if let Some(g) = c.growth {
         v["growth"] = json!(g);
     }
+    if let Some(project) = c.project_midside {
+        v["project_midside"] = json!(project);
+    }
     v
+}
+
+/// The `mesh.size.set` list that names `refs`: by their kind. Refs of several kinds (a file may
+/// hold them) go in a list that keeps every name, which the command then refuses.
+fn geometry_key(refs: &[fieldcraft_model::GeometryRef]) -> &'static str {
+    use fieldcraft_model::Entity;
+    match refs.iter().map(|r| &r.entity).find(|e| **e != Entity::Body) {
+        None => "bodies",
+        Some(Entity::Edge(_)) => "edges",
+        Some(Entity::Vertex(_)) => "vertices",
+        _ => "faces",
+    }
 }
 
 /// A face merge's parameters: `geometry.faces.merge`'s, or `geometry.face.absorb`'s for an absorb
@@ -1240,14 +1255,16 @@ fn geometry_items(m: &Model) -> Vec<Item> {
 /// What Mesh lists after the seeds: the local size controls, by where they apply, the saved
 /// mesh plans, by body, and the relaxation fields.
 fn mesh_items(m: &Model) -> Vec<Item> {
-    use fieldcraft_model::{Entity, SizeRegion};
+    use fieldcraft_model::SizeRegion;
     let mut out: Vec<Item> = m
         .size_controls()
         .iter()
         .map(|(n, c)| {
             let on = match &c.region {
-                SizeRegion::Geometry(refs) if refs.iter().all(|r| matches!(r.entity, Entity::Body)) => "bodies",
-                SizeRegion::Geometry(_) => "faces",
+                SizeRegion::Geometry(refs) => match geometry_key(refs) {
+                    "vertices" => "points",
+                    key => key,
+                },
                 SizeRegion::Box { .. } => "box",
                 SizeRegion::Sphere { .. } => "sphere",
             };
@@ -1952,6 +1969,33 @@ pub(crate) mod tests {
         assert_eq!(definition(m, Def::Defeature, "Small").unwrap(), json!({"name": "Small", "features": [3, 7]}));
         let thin = definition(m, Def::Midsurface, "Thin").unwrap();
         assert_eq!(thin, json!({"name": "Thin", "body": "Base", "max_thickness": 0.004, "walls": [{"a": "F1:+z", "b": "F1:-z"}]}));
+    }
+
+    /// A refinement reads back on the kind of geometry it is on, with its options, so editing it
+    /// keeps them.
+    #[test]
+    fn a_refinement_reads_back_with_its_region_and_options() {
+        use fieldcraft_model::{Entity, GeometryRef, SizeControl, SizeRegion};
+        for (entity, key, note) in [
+            (Entity::Vertex("F1|F2|F3".into()), "vertices", "points"),
+            (Entity::Edge("F1|F2".into()), "edges", "edges"),
+            (Entity::Face("F1".into()), "faces", "faces"),
+            (Entity::Body, "bodies", "bodies"),
+        ] {
+            let on = GeometryRef::new("Base", entity).unwrap();
+            let mut m = Model::default();
+            let region = SizeRegion::Geometry(vec![on.clone()]);
+            m.set_size_control("Fine", SizeControl { region, size: 0.001, growth: Some(0.1), project_midside: Some(false) }).unwrap();
+            let named = if key == "bodies" { json!(["Base"]) } else { json!([on]) };
+            assert_eq!(
+                definition(&m, Def::SizeControl, "Fine").unwrap(),
+                json!({"name": "Fine", key: named, "size": 0.001, "growth": 0.1, "project_midside": false})
+            );
+            assert_eq!(mesh_items(&m).first().and_then(|i| i.note.clone()).as_deref(), Some(note));
+        }
+        // A body and another's face are never read as two whole bodies.
+        let mixed = vec![GeometryRef::body("Base").unwrap(), GeometryRef::face("Lid", "F1").unwrap()];
+        assert_eq!(geometry_key(&mixed), "faces");
     }
 
     /// The shapes a frame of the whole window at `size` paints, nested ones flattened.

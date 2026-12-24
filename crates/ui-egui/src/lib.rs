@@ -1344,6 +1344,14 @@ impl ModelApp {
             // The form starts with the entry's preset; the rest (a path…) is filled in there. Its
             // tab comes up with it, as the command's run would bring it (a ribbon click is on it).
             self.follow_stage(spec.id);
+            let mut preset = preset;
+            // A refinement opened on picked points or edges is by those.
+            if spec.id == "mesh.size.set"
+                && let (Some(region), Some(o)) = (selection::SizeRegion::selected(&self.pick.selection), preset.as_object_mut())
+                && o.is_empty()
+            {
+                o.insert(region.key().into(), json!([]));
+            }
             self.open_form(spec.id, preset);
             if let Some(d) = self.dialog.as_mut() {
                 d.entry = catalogue::find(id).map(|c| c.id);
@@ -3561,6 +3569,9 @@ impl ModelApp {
             selection::Target::Edges => {
                 selection::with_edges(&params, &self.pick.selection).ok_or("no edge is selected: pick edges with Select: Edges")?
             }
+            selection::Target::Vertices => {
+                selection::with_vertices(&params, &self.pick.selection).ok_or("no vertex is selected: pick points with Select: Vertices")?
+            }
             selection::Target::Position | selection::Target::DatumPoint => {
                 // A query that fills the form: it changes nothing and has no reply panel of its own.
                 #[allow(clippy::disallowed_methods, reason = "the selection's centre: a sum over the picked items")]
@@ -4020,6 +4031,13 @@ impl ModelApp {
         }
         let mut out = params.as_object().cloned().unwrap_or_default();
         match target {
+            // An empty list keeps a refinement on edges or points.
+            selection::Target::Edges if self.dialog.as_ref().is_some_and(|d| d.command == "mesh.size.set") => {
+                out.insert("edges".into(), json!([]));
+            }
+            selection::Target::Vertices => {
+                out.insert("vertices".into(), json!([]));
+            }
             selection::Target::Edges => {
                 out.remove("edges");
             }
@@ -5797,7 +5815,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Local Size takes the faces picked while it is open, with no button, and lets them go when the
+    /// Refine Mesh takes the faces picked while it is open, with no button, and lets them go when the
     /// picks are cleared; Run waits with a plain hint meanwhile, and Bodies takes picked bodies.
     #[test]
     fn local_size_takes_the_picks_as_they_are_made() {
@@ -5838,6 +5856,35 @@ mod tests {
         app.select([selection::Item::Geometry(whole)], selection::Mode::Replace);
         app.logic(&ctx);
         assert_eq!(params(&app)["bodies"], json!([body.name]));
+        // Edges and points: the same, and clearing the picks keeps the refinement on them.
+        let (edges, vertices) = body.edges_and_vertices().unwrap();
+        let on = |entity| fieldcraft_model::GeometryRef::new(body.name.clone(), entity).unwrap();
+        let edge = on(fieldcraft_model::Entity::Edge(edges[0].name.clone()));
+        let vertex = on(fieldcraft_model::Entity::Vertex(vertices[0].name.clone()));
+        for (key, filter, hint, picked) in [
+            ("edges", selection::Filter::Edges, "Click the edges to refine in the view.", edge),
+            ("vertices", selection::Filter::Vertices, "Click the points to refine at in the view.", vertex),
+        ] {
+            app.clear_selection();
+            if let Some(d) = app.dialog.as_mut() {
+                d.text = json!({"name": "Size1", "size": 2.0, key: []}).to_string();
+            }
+            app.logic(&ctx);
+            assert_eq!((app.pick.filter, waits(&app)), (filter, Some(hint)));
+            let item = selection::Item::Geometry(picked.clone());
+            app.select([item.clone()], selection::Mode::Replace);
+            app.logic(&ctx);
+            assert_eq!((params(&app)[key].clone(), waits(&app)), (json!([picked]), None));
+            app.clear_selection();
+            app.logic(&ctx);
+            assert_eq!(params(&app)[key], json!([]));
+            // Opened with one picked, the refinement starts on it.
+            app.close_dialog();
+            app.select([item], selection::Mode::Replace);
+            app.start("mesh.size.set").unwrap();
+            app.logic(&ctx);
+            assert_eq!(params(&app)[key], json!([picked]), "{}", params(&app));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

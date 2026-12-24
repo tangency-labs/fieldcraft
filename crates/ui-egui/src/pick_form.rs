@@ -23,10 +23,12 @@ pub(crate) fn by_size(ui: &egui::Ui, form: Id, fields: &'static [Field], params:
 }
 
 /// The top-level fields of command `id`'s form the card draws itself: the picks (shown in the
-/// picked box), a local size's other regions and an edge seed's constraint.
+/// picked box), a refinement's other regions, its growth rate while it has none of its own and
+/// its midside nodes, and an edge seed's constraint.
 pub(crate) fn hidden(id: &str, target: Option<Target>, params: &Map<String, Value>) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = match target {
         Some(Target::Edges) => vec!["edges"],
+        Some(Target::Vertices) => vec!["vertices"],
         Some(Target::Faces) => vec!["faces"],
         Some(Target::Bodies) => vec!["bodies"],
         Some(Target::Body) => vec!["body"],
@@ -46,7 +48,11 @@ pub(crate) fn hidden(id: &str, target: Option<Target>, params: &Map<String, Valu
     }
     if id == "mesh.size.set" {
         let region = SizeRegion::of(&Value::Object(params.clone()));
-        out.extend(SizeRegion::ALL.into_iter().filter(|r| *r != region || matches!(r, SizeRegion::Faces | SizeRegion::Bodies)).map(SizeRegion::key));
+        out.extend(SizeRegion::ALL.into_iter().filter(|r| *r != region || r.picked()).map(SizeRegion::key));
+        out.push("project_midside");
+        if params.get("growth").is_none_or(Value::is_null) {
+            out.push("growth");
+        }
         out.sort_unstable();
         out.dedup();
     }
@@ -83,28 +89,68 @@ pub(crate) fn options_row(ui: &mut egui::Ui, label: &str, labels: &[&str], targe
     (clicked && chosen != index).then_some(chosen)
 }
 
-/// A local size's Region row: Faces, Bodies, Box or Sphere. Choosing one clears the others'
-/// parameters; Box and Sphere start empty for their fields. Returns whether `params` changed.
+/// A refinement's Refine by row: Point, Edge, Face, Body, Box or Sphere ([`choose_region`]). Returns
+/// whether `params` changed.
 pub(crate) fn region_row(ui: &mut egui::Ui, params: &mut Map<String, Value>) -> bool {
     let now = SizeRegion::of(&Value::Object(params.clone()));
     let labels = SizeRegion::ALL.map(SizeRegion::label);
-    let targets = ["form:region:faces", "form:region:bodies", "form:region:box", "form:region:sphere"];
+    let targets = ["form:region:vertices", "form:region:edges", "form:region:faces", "form:region:bodies", "form:region:box", "form:region:sphere"];
     let index = SizeRegion::ALL.iter().position(|r| *r == now).unwrap_or(0);
-    let Some(region) = options_row(ui, "Region", &labels, &targets, index).and_then(|i| SizeRegion::ALL.get(i).copied()) else { return false };
+    let Some(region) = options_row(ui, "Refine by", &labels, &targets, index).and_then(|i| SizeRegion::ALL.get(i).copied()) else { return false };
+    choose_region(params, region);
+    true
+}
+
+/// Put `params` on `region`, clearing the others' parameters: an empty list holds the choice until
+/// something is picked, and Box and Sphere start empty for their fields.
+fn choose_region(params: &mut Map<String, Value>, region: SizeRegion) {
     for r in SizeRegion::ALL {
         params.remove(r.key());
     }
-    match region {
-        SizeRegion::Faces => {}
-        // An empty list holds the choice until a body is picked.
-        SizeRegion::Bodies => {
-            params.insert("bodies".into(), json!([]));
-        }
-        SizeRegion::Box | SizeRegion::Sphere => {
-            params.insert(region.key().into(), json!({}));
-        }
+    // Faces are what a refinement without a region is on.
+    if region != SizeRegion::Faces {
+        params.insert(region.key().into(), if region.picked() { json!([]) } else { json!({}) });
     }
+}
+
+/// A refinement's Control growth rate checkbox: on, it has a `growth` of its own, starting at the
+/// model's `rate`, and its field shows; off, the model's. Returns whether `params` changed.
+pub(crate) fn growth_row(ui: &mut egui::Ui, params: &mut Map<String, Value>, rate: f64) -> bool {
+    let mut on = params.get("growth").is_some_and(|v| !v.is_null());
+    if !kit::checkbox(ui, "Control growth rate", &mut on).changed() {
+        return false;
+    }
+    control_growth(params, on.then_some(rate));
     true
+}
+
+fn control_growth(params: &mut Map<String, Value>, rate: Option<f64>) {
+    match rate {
+        Some(rate) => params.insert("growth".into(), json!(rate)),
+        None => params.remove("growth"),
+    };
+}
+
+/// What a refinement's Project midside nodes row offers, with its `project_midside`.
+const MIDSIDE: [(&str, &str, Option<bool>); 3] =
+    [("By mesher", "form:midside:mesher", None), ("Yes", "form:midside:yes", Some(true)), ("No", "form:midside:no", Some(false))];
+
+/// A refinement's Project midside nodes row: as the mesher does, on the geometry or on the straight
+/// line between the corners. Returns whether `params` changed.
+pub(crate) fn midside_row(ui: &mut egui::Ui, params: &mut Map<String, Value>) -> bool {
+    let now = params.get("project_midside").and_then(Value::as_bool);
+    let index = MIDSIDE.iter().position(|m| m.2 == now).unwrap_or(0);
+    let picked = options_row(ui, "Project midside nodes", &MIDSIDE.map(|m| m.0), &MIDSIDE.map(|m| m.1), index);
+    let Some((.., project)) = picked.and_then(|i| MIDSIDE.get(i).copied()) else { return false };
+    choose_midside(params, project);
+    true
+}
+
+fn choose_midside(params: &mut Map<String, Value>, project: Option<bool>) {
+    match project {
+        Some(project) => params.insert("project_midside".into(), json!(project)),
+        None => params.remove("project_midside"),
+    };
 }
 
 /// An edge seed's Constraint row: the schema's choices for `constraint` in `fields`. Returns
@@ -195,6 +241,8 @@ pub(crate) fn waits(id: &str, target: Option<Target>, params: &Map<String, Value
     let picks = match (id, target) {
         ("mesh.seed.edge", _) if empty("edges") => Some("Click the edges to seed in the view."),
         ("mesh.seed.face", _) if empty("faces") => Some("Click the faces to seed in the view."),
+        ("mesh.size.set", Some(Target::Vertices)) if empty("vertices") => Some("Click the points to refine at in the view."),
+        ("mesh.size.set", Some(Target::Edges)) if empty("edges") => Some("Click the edges to refine in the view."),
         ("mesh.size.set", Some(Target::Faces)) if empty("faces") => Some("Click the faces to refine in the view."),
         ("mesh.size.set", Some(Target::Bodies)) if empty("bodies") => Some("Click the bodies to refine in the view."),
         ("geometry.midsurface", Some(Target::Body)) if empty("body") => Some("Click the solid in the view."),
@@ -258,15 +306,51 @@ mod tests {
             h.sort_unstable();
             h
         };
-        assert_eq!(size(json!({"size": 2})), ["bodies", "box", "faces", "sphere"]);
-        assert_eq!(size(json!({"size": 2, "box": {}})), ["bodies", "faces", "sphere"]);
-        assert_eq!(size(json!({"size": 2, "sphere": {}})), ["bodies", "box", "faces"]);
+        let all = ["bodies", "box", "edges", "faces", "growth", "project_midside", "sphere", "vertices"];
+        let but = |shown: &str| all.into_iter().filter(|k| *k != shown).collect::<Vec<_>>();
+        assert_eq!(size(json!({"size": 2})), all);
+        assert_eq!(size(json!({"size": 2, "edges": []})), all);
+        assert_eq!(size(json!({"size": 2, "vertices": []})), all);
+        assert_eq!(size(json!({"size": 2, "box": {}})), but("box"));
+        assert_eq!(size(json!({"size": 2, "sphere": {}})), but("sphere"));
+        assert_eq!(size(json!({"size": 2, "growth": 0.1})), but("growth"), "a rate of its own shows");
         let seed = json!({"edges": [], "count": 4}).as_object().cloned().unwrap_or_default();
         assert_eq!(hidden("mesh.seed.edge", Some(Target::Edges), &seed), ["edges", "constraint"]);
         assert_eq!(waits("mesh.seed.edge", Some(Target::Edges), &seed, false), Some("Click the edges to seed in the view."));
         let given = json!({"edges": [{"body": "B", "edge": "E1"}]}).as_object().cloned().unwrap_or_default();
         assert_eq!(waits("mesh.seed.edge", Some(Target::Edges), &given, true), Some("Give the element size along each edge."));
         assert!(said_by_card("edges/0/edge", &["edges"]) && !said_by_card("size", &["edges"]));
+    }
+
+    /// A refinement's rows: one region at a time, each held empty until it is picked; a growth rate
+    /// of its own, or the model's; and its midside nodes, or the mesher's choice.
+    #[test]
+    fn a_refinement_is_by_one_region_with_its_options() {
+        let mut p = json!({"name": "Size-1", "size": 2, "faces": [{"body": "B", "face": "F1"}]}).as_object().cloned().unwrap_or_default();
+        for region in SizeRegion::ALL {
+            choose_region(&mut p, region);
+            let v = Value::Object(p.clone());
+            assert_eq!(SizeRegion::of(&v), region);
+            let held = SizeRegion::ALL.into_iter().filter(|r| p.contains_key(r.key())).count();
+            assert_eq!(held, usize::from(region != SizeRegion::Faces), "{v}");
+            let target = crate::selection::target("mesh.size.set", &v);
+            assert_eq!((target.is_some(), waits("mesh.size.set", target, &p, false).is_some()), (region.picked(), region.picked()), "{v}");
+        }
+        control_growth(&mut p, Some(0.3));
+        assert_eq!(p.get("growth"), Some(&json!(0.3)));
+        control_growth(&mut p, None);
+        for (_, _, project) in MIDSIDE {
+            choose_midside(&mut p, project);
+            assert_eq!(p.get("project_midside").and_then(Value::as_bool), project);
+        }
+        choose_midside(&mut p, None);
+        assert!(!p.contains_key("growth") && !p.contains_key("project_midside"));
+        // The fields are the command's: its form has every key the rows write.
+        let form = fieldcraft_engine::find_command("mesh.size.set").and_then(|c| c.form).unwrap_or_default();
+        let keys = SizeRegion::ALL.map(SizeRegion::key).into_iter().chain(["growth", "project_midside"]);
+        for key in keys {
+            assert!(form.iter().any(|f| f.key == key), "{key}");
+        }
     }
 
     /// The geometry forms hide what their picks and rows hold, and Run waits for the picks.
