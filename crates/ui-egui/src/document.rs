@@ -137,6 +137,7 @@ impl ModelApp {
             prompt,
             report: _,
             last_error: _,
+            graphics_lost: _,
             held,
             // Keyed by the document identity it marks.
             imported_document: _,
@@ -300,6 +301,7 @@ impl Viewport {
             cpu: _,
             cpu_failed: _,
             gpu_errors: _,
+            gpu_lost: _,
             overlays: _,
             recheck: _,
             content: _,

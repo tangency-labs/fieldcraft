@@ -12,6 +12,8 @@
 //!   or a copy taken when the model was opened) and the commands run since, ending with the one
 //!   in flight, plus the app's last control request and the dead run's lines of the log file
 //!   ([`crate::logfile`]).
+//! - **A lost graphics device** ([`graphics_lost`]): the app goes on without its picture and says so
+//!   here, with the journal's model and commands.
 //! - **Solver errors**: a session whose host names a folder ([`Session::solver_diagnostics`])
 //!   writes a small local record of a failed or stopped solve ([`solver_error`]), without
 //!   copying the model or presenting a startup crash prompt.
@@ -103,7 +105,7 @@ impl Build {
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Summary {
     pub id: String,
-    /// `command_panic`, `panic`, `recovered_panic`, `unclean_exit` or `solver_error`.
+    /// `command_panic`, `panic`, `recovered_panic`, `unclean_exit`, `graphics_lost` or `solver_error`.
     pub kind: String,
     /// When it first happened (UTC).
     pub time: String,
@@ -706,6 +708,19 @@ fn hook(info: &std::panic::PanicHookInfo<'_>) -> bool {
     }
     IN_HOOK.store(false, Ordering::SeqCst);
     in_command
+}
+
+/// The window's graphics device is gone (the driver reset or the GPU was removed) and the app can
+/// draw no more: a report with what the journal knows, its folder's name returned. `None` when the
+/// same loss is already reported (it is counted) or reporting is off.
+pub fn graphics_lost(message: &str) -> Option<String> {
+    let state = STATE.get()?;
+    let location = "graphics device";
+    let message = limited(message, MAX_MESSAGE);
+    let thread = std::thread::current().name().unwrap_or("(unnamed)").to_string();
+    let signature = signature(location, &message);
+    let lost = Panic { message, location: location.into(), thread, backtrace: Vec::new(), signature };
+    write_report(state, "graphics_lost", Some(&lost), from_journal(read_live_journal(state), None))
 }
 
 /// Marks a command running on this thread; panics inside it wait for [`command_done`].

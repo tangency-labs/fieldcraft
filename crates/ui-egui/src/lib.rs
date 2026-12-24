@@ -495,6 +495,8 @@ pub struct Viewport {
     cpu_failed: Option<u64>,
     /// GPU errors reported by the device (see [`gpu::GpuErrors`]), shown in the status bar.
     pub gpu_errors: gpu::GpuErrors,
+    /// The loss of the window's device, until the host takes it ([`ModelApp::take_graphics_loss`]).
+    pub gpu_lost: gpu::GpuErrors,
     /// The overlays drawn over the viewport last frame (legend, selection bar, gizmo, navigation
     /// bar, the shell's cards): a fit leaves them free ([`framing::free_part`]).
     pub overlays: Vec<egui::Rect>,
@@ -815,6 +817,8 @@ pub struct ModelApp {
     pub report: Option<report::ReportForm>,
     /// The last error the status bar showed (what Report a Bug starts from).
     pub last_error: Option<String>,
+    /// Why the window draws no more, once its graphics device is lost (`ui.inspect`).
+    pub graphics_lost: Option<String>,
     /// A design opened over a model of another part, waiting for [`files::Prompt::Design`]'s answer.
     pub held: Option<files::Opened>,
     /// An imported deck's document identity: unsaved model data has no command history.
@@ -1004,6 +1008,7 @@ impl ModelApp {
             prompt: None,
             report: None,
             last_error: None,
+            graphics_lost: None,
             held: None,
             imported_document: None,
             custom_titlebar: false,
@@ -1081,7 +1086,8 @@ impl ModelApp {
     /// bits and MSAA sample count). Without it the viewport renders on the CPU. Device errors
     /// show in the status bar.
     pub fn set_wgpu(&mut self, rs: &egui_wgpu::RenderState, depth_bits: u8, samples: u32, ctx: &egui::Context) {
-        self.viewport.gpu = Some(gpu::install(rs, depth_bits, samples, self.viewport.gpu_errors.clone(), ctx.clone()));
+        self.viewport.gpu =
+            Some(gpu::install(rs, depth_bits, samples, self.viewport.gpu_errors.clone(), self.viewport.gpu_lost.clone(), ctx.clone()));
         let info = rs.adapter.get_info();
         self.gpu_info = Some(format!("{} ({:?})", info.name.trim(), info.backend));
         #[cfg(not(target_arch = "wasm32"))]
@@ -1822,6 +1828,16 @@ impl ModelApp {
     /// Set the status to a result that needs a look ([`Status::warning`]).
     pub fn set_warning(&mut self, text: impl Into<String>) {
         self.status = Some(Status { text: text.into(), error: false, warning: true, feed: None, at: self.now });
+    }
+
+    /// The loss of the window's graphics device, once: nothing drawn after it is seen, so the host
+    /// saves the work and says so outside the window's picture. The control channel reads it in
+    /// [`ModelApp::graphics_lost`].
+    pub fn take_graphics_loss(&mut self) -> Option<String> {
+        let lost = self.viewport.gpu_lost.lock().ok().and_then(|mut l| l.take())?;
+        self.status = Some(Status { text: format!("Graphics: {lost}"), error: true, warning: false, feed: None, at: self.now });
+        self.graphics_lost = Some(lost.clone());
+        Some(lost)
     }
 
     /// Move an error the graphics device reported into the status bar.
@@ -7661,6 +7677,18 @@ mod tests {
         app.show_gpu_errors();
         assert_eq!(app.status, Some(Status { text: "Graphics: Out of Memory".into(), error: true, warning: false, feed: None, at: app.now }));
         assert!(app.viewport.gpu_errors.lock().unwrap().is_none(), "each error is shown once");
+    }
+
+    #[test]
+    fn a_lost_graphics_device_is_told_to_the_host_once() {
+        let mut app = ModelApp::new(Session::default());
+        assert_eq!(app.take_graphics_loss(), None);
+        *app.viewport.gpu_lost.lock().unwrap() = Some("the graphics device was lost".into());
+        assert_eq!(app.take_graphics_loss().as_deref(), Some("the graphics device was lost"));
+        assert_eq!(app.status.as_ref().map(|s| (s.text.as_str(), s.error)), Some(("Graphics: the graphics device was lost", true)));
+        app.set_status("Saved", false);
+        assert_eq!(app.graphics_lost.as_deref(), Some("the graphics device was lost"), "a later status does not hide it");
+        assert_eq!(app.take_graphics_loss(), None);
     }
 
     /// An orbit pivots on the model point under the press (the pick ray's first hit, on the
