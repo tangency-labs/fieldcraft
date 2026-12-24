@@ -9,6 +9,8 @@ use crate::steady::{Monitor, SteadyReport, StopReason};
 use crate::voxel::Grid;
 use crate::{Error, Limits, Result};
 
+/// The most steps the time loop takes at once: it checks for a cancel and reports its progress between them.
+pub(crate) const CHUNK: u64 = 64;
 /// Most samples a force history keeps; longer runs record every k-th step.
 pub const MAX_HISTORY: u64 = 10_000;
 
@@ -421,7 +423,7 @@ pub fn solve_fluid_checkpointed(
 /// it (`None` when no step came before: the very first step of a run). A wall's force near τ⁺ = ½ alternates step
 /// by step (the non-equilibrium stress at a bounce-back wall relaxes by 1 − ω → −1), so a sample is the mean of two
 /// consecutive steps (A. J. C. Ladd, J. Fluid Mech. 271:285–309, 1994).
-fn advance_to_force_sample(flow: &mut dyn Backend, steps: u64) -> Result<Option<Vec<[f64; 3]>>> {
+pub(crate) fn advance_to_force_sample(flow: &mut dyn Backend, steps: u64) -> Result<Option<Vec<[f64; 3]>>> {
     if steps > 1 {
         flow.advance(steps - 1)?;
     }
@@ -432,7 +434,7 @@ fn advance_to_force_sample(flow: &mut dyn Backend, steps: u64) -> Result<Option<
 
 /// The mean of the forces of two consecutive steps; the last step's alone when there is no step before it.
 /// The two readings come from one backend, so they have one entry per wall: a mismatch is an error.
-fn two_step_forces(before: Option<Vec<[f64; 3]>>, last: Vec<[f64; 3]>) -> Result<Vec<[f64; 3]>> {
+pub(crate) fn two_step_forces(before: Option<Vec<[f64; 3]>>, last: Vec<[f64; 3]>) -> Result<Vec<[f64; 3]>> {
     let Some(before) = before else { return Ok(last) };
     if before.len() != last.len() {
         return Err(Error::Invalid(format!("wall forces of two steps differ in count ({} and {})", before.len(), last.len())));
@@ -440,7 +442,7 @@ fn two_step_forces(before: Option<Vec<[f64; 3]>>, last: Vec<[f64; 3]>) -> Result
     Ok(last.iter().zip(&before).map(|(l, p)| [0, 1, 2].map(|a| 0.5 * (l[a] + p[a]))).collect())
 }
 
-fn frame(setup: &Setup, flow: &mut dyn Backend, step: u64, validity: &mut crate::validity::Sampler) -> Result<Frame> {
+pub(crate) fn frame(setup: &Setup, flow: &mut dyn Backend, step: u64, validity: &mut crate::validity::Sampler) -> Result<Frame> {
     let n = setup.grid.len();
     let mut velocity = Vec::new();
     let mut pressure = Vec::new();
@@ -493,17 +495,25 @@ pub fn run(setup: &Setup, flow: &mut dyn Backend, limits: &Limits) -> Result<Flu
     run_checkpointed(setup, flow, limits, None)
 }
 
+/// Refuses what a checkpoint cannot hold yet.
+pub(crate) fn checkpointable(setup: &Setup) -> Result<()> {
+    if setup.domain.has_baffles() {
+        return Err(Error::Invalid("baffles do not support checkpoint/resume yet".into()));
+    }
+    if let Some((face, _)) = setup.domain.characteristic_outlet() {
+        return Err(Error::Invalid(format!("not supported yet: a checkpoint of a characteristic outflow (box face {})", face.name())));
+    }
+    Ok(())
+}
+
 fn run_checkpointed(
     setup: &Setup,
     flow: &mut dyn Backend,
     limits: &Limits,
     mut store: Option<&mut dyn crate::checkpoint::Store>,
 ) -> Result<FluidResult> {
-    if store.is_some() && setup.domain.has_baffles() {
-        return Err(Error::Invalid("baffles do not support checkpoint/resume yet".into()));
-    }
-    if let Some((face, _)) = setup.domain.characteristic_outlet().filter(|_| store.is_some()) {
-        return Err(Error::Invalid(format!("not supported yet: a checkpoint of a characteristic outflow (box face {})", face.name())));
+    if store.is_some() {
+        checkpointable(setup)?;
     }
     let checkpoint_every = store.as_ref().map_or(0, |s| s.every());
     if store.is_some() && (checkpoint_every == 0 || flow.name() != "cpu") {
@@ -603,7 +613,7 @@ fn run_checkpointed(
     while k < total && !finished {
         fieldcraft_model::progress::check()?;
         // Up to the next event: a history sample, a frame, a progress count.
-        let mut next = total.min(k + 64 - k % 64);
+        let mut next = total.min(k + CHUNK - k % CHUNK);
         next = next.min((k / every + 1) * every);
         if next_frame <= frames {
             next = next.min(frame_step(next_frame).max(k + 1));
@@ -643,7 +653,7 @@ fn run_checkpointed(
         if k == reporting_event {
             last_event = k;
         }
-        if k.is_multiple_of(64) || k == total {
+        if k.is_multiple_of(CHUNK) || k == total {
             fieldcraft_model::progress::count(k as f64);
             fieldcraft_model::progress::live_set(|l| (l.steps, l.time) = (k, live_time(k)));
         }

@@ -44,6 +44,56 @@ impl Archive for Writer<'_> {
     }
 }
 
+/// Counts what would be written.
+#[derive(Default)]
+pub(crate) struct Counter {
+    pub bytes: u64,
+}
+impl Archive for Counter {
+    fn loading(&self) -> bool {
+        false
+    }
+    fn bytes(&mut self, value: &mut [u8]) -> Result<()> {
+        self.bytes = self.bytes.saturating_add(value.len() as u64);
+        Ok(())
+    }
+}
+
+/// The bytes [`RunState::archive`] writes at the setup's last step, for a run no steady rule stopped: known before the
+/// run, so the disk can be checked first. A change to the layout there changes this too (`tests/checkpoint.rs` compares
+/// the two). `measured`: whether the flow has liquid whose validity is recorded.
+pub(crate) fn final_state_bytes(setup: &crate::Setup, flow: &dyn crate::Backend, monitor: Option<&crate::steady::Monitor>, measured: bool) -> u64 {
+    const WORD: u64 = 8;
+    let array = |len: u64, bytes: u64| WORD.saturating_add(len.saturating_mul(bytes));
+    let (total, cells) = (setup.steps, setup.grid.len() as u64);
+    let frames = u64::from(setup.frames).min(total).max(1);
+    let every = total.div_ceil(crate::solve::MAX_HISTORY).max(1);
+    let samples = total.div_ceil(every);
+    let groups = flow.groups().len() as u64;
+    let solids = setup.thermal.as_ref().map_or(&[][..], |t| t.solids.as_slice());
+    let radiated = if solids.iter().any(|s| s.radiation.is_some()) { solids.len() as u64 } else { 0 };
+    let heats = if setup.thermal.is_some() { groups } else { 0 };
+    // The step, the time, the four fields and the mass.
+    let frame = 3 * WORD
+        + array(cells, 12)
+        + array(cells, 4)
+        + array(if setup.thermal.is_some() { cells } else { 0 }, 4)
+        + array(if setup.surface.is_some() { cells } else { 0 }, 4);
+    let zones: u64 = setup.zones.iter().map(|z| 2 * array(samples, 8) + array(if z.is_fan() || z.is_actuator_disk() { samples } else { 0 }, 8)).sum();
+    let surface = if setup.surface.is_some() { 2 * array(samples, 24) + array(samples, 8) } else { 0 };
+    let sample = monitor.map(|m| m.setup.sample);
+    // The layout tag, the step, the last event, the frame cursor and whether the run finished.
+    (4 * WORD + 1)
+        .saturating_add(array(frames + 1, frame))
+        .saturating_add(array(samples, 8))
+        .saturating_add(array(groups, array(samples, 24)))
+        .saturating_add(array(heats + radiated, array(samples, 8)))
+        .saturating_add(WORD + zones)
+        .saturating_add(WORD + surface)
+        .saturating_add(WORD + monitor.map_or(0, |m| m.final_bytes(setup)))
+        .saturating_add(array(if measured { crate::validity::Sampler::planned(total, frames, sample, false) } else { 0 }, 6 * WORD + 1))
+}
+
 pub(crate) fn u64(a: &mut dyn Archive, value: &mut u64) -> Result<()> {
     let mut bytes = value.to_le_bytes();
     a.bytes(&mut bytes)?;

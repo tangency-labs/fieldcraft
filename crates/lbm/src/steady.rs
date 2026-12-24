@@ -282,6 +282,27 @@ impl Monitor {
         Ok(())
     }
 
+    /// The bytes [`Monitor::checkpoint`] writes at the setup's last step, for a run the rule did not stop. The monitor has
+    /// taken a sample, which gives its fields their size.
+    pub(crate) fn final_bytes(&self, setup: &Setup) -> u64 {
+        let SteadySetup { window, sample, average_from, .. } = self.setup;
+        let array = |len: u64| 8 + 8 * len;
+        let components = |q: &Quantity| if matches!(q.kind, Kind::Force(_)) { 3 } else { 1 };
+        let averaged = average_from.is_some_and(|from| setup.steps / sample + 1 > from.div_ceil(sample));
+        let from_word = if average_from.is_some() { 8 } else { 0 };
+        let mut bytes = 4 * 8 + from_word + 2 * 8;
+        for q in &self.quantities {
+            let (extremes, sums) = if averaged { (components(q), components(q)) } else { (q.low.len() as u64, 0) };
+            bytes += 2 * array(extremes) + 2 * 8 + 4 * array(sums);
+        }
+        let values: u64 = self.quantities.iter().map(|q| array(components(q)) + 1).sum();
+        let samples = setup.steps / window + 1;
+        // A sample has its changes once a whole window counts.
+        let first = average_from.map_or(1, |from| from.div_ceil(window) + 1);
+        let changes = samples.saturating_sub(first).saturating_mul(8 * self.quantities.len() as u64);
+        bytes.saturating_add(8 + samples.saturating_mul(3 * 8 + values)).saturating_add(changes)
+    }
+
     /// The monitor of `setup`'s rule on `flow`, its faces resolved; `None` without a rule.
     pub fn new(setup: &Setup, flow: &dyn Backend) -> Result<Option<Monitor>> {
         let Some(steady) = &setup.steady else { return Ok(None) };

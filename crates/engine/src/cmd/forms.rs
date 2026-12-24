@@ -4257,6 +4257,9 @@ pub const SOLVE_FLUID: &[Field] = &[
     flag("resume", "Resume CPU restart")
         .help("Restore the explicit restart file using the same model, geometry and CPU settings. Thread count and checkpoint cadence may change. GPU and browser restart are not supported yet."),
     flag("estimate", "Estimate only").help("Return the run's memory estimate without solving."),
+    int("calibrate", "Calibration steps", 1, fieldcraft_lbm::calibrate::MAX_STEPS as i64)
+        .help("With Estimate only: run this many steps, discard them, and project the whole run's wall time and checkpoint size.")
+        .hint("no calibration"),
 ];
 /// A fluid wall a probe reads: a box face, an obstacle face's name, or body/face.
 const PROBE_WALL: Field = text("", "Wall").help("A box face (x_min … z_max), an obstacle face by name (F2:top), or body/face.").req();
