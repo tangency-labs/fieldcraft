@@ -501,6 +501,19 @@ fn gas_model(specific_heat: f64) -> Model {
     .unwrap()
 }
 
+/// The case starts at the inlet's full speed: a step that ramps it up says so, one that does not says nothing.
+#[test]
+fn an_inlet_ramp_is_noted_as_not_mapped() {
+    let noted = |ramp: serde_json::Value| {
+        let mut model = serde_json::to_value(channel(serde_json::json!({}))).unwrap();
+        model["steps"][0]["procedure"]["inlet_ramp"] = ramp;
+        let model: Model = serde_json::from_value(model).unwrap();
+        let case = write(&model, &options()).unwrap();
+        case.notes.iter().any(|n| n.contains("inlet ramp is not mapped"))
+    };
+    assert!(noted(serde_json::json!(0.001)) && !noted(serde_json::Value::Null));
+}
+
 /// A gas whose γ is above 5/3 is written from its data and the case says so; it is not refused,
 /// since rounded data for a monatomic gas sits just above it.
 #[test]
