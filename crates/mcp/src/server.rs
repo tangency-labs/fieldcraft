@@ -1,6 +1,17 @@
 //! JSON-RPC 2.0 framing and the MCP lifecycle, tools, resources and prompts methods.
+//!
+//! [`Server::serve`] reads on a thread of its own and answers in order on the caller's, so
+//! `notifications/cancelled` is seen while a tool call runs. The reader keeps a
+//! [`Progress`] for every tool call it has read and that is not answered yet ([`Calls`]); the
+//! cancel sets it, the running command stops at its next check and leaves the model as it was, and
+//! a call still waiting never starts. As the protocol asks, a cancelled call gets no response.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use fieldcraft_model::progress::{self, Progress};
 
 use serde_json::{Value, json};
 
@@ -15,6 +26,9 @@ pub const SUPPORTED_VERSIONS: &[&str] = &[PROTOCOL_VERSION, "2025-03-26", "2024-
 pub const MAX_LINE: usize = 16 << 20;
 /// Most messages in one JSON-RPC batch (protocol revisions before 2025-06-18).
 pub const MAX_BATCH_MESSAGES: usize = 100;
+/// Most lines read ahead of the one being answered; past them the client waits, and a cancel
+/// behind them is read when the queue moves.
+const READ_AHEAD: usize = 16;
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -45,6 +59,106 @@ around a face (an edge's own seed wins). Failures leave the model unchanged and 
 pub struct Server {
     backend: Box<dyn Backend>,
     initialized: bool,
+    calls: Calls,
+}
+
+/// The tool calls read and not answered yet, by request id, each with what stops it.
+#[derive(Clone, Default)]
+struct Calls(Arc<Mutex<BTreeMap<String, Arc<Progress>>>>);
+
+impl Calls {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Arc<Progress>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note a message as it is read: a tool call can be cancelled from now on, and a cancel
+    /// reaches the call it names (an unknown or answered one is ignored).
+    fn read(&self, msg: &Value) {
+        let messages = match msg {
+            Value::Array(batch) if batch.len() <= MAX_BATCH_MESSAGES => batch.as_slice(),
+            Value::Array(_) => &[],
+            one => std::slice::from_ref(one),
+        };
+        for m in messages {
+            match m.get("method").and_then(Value::as_str) {
+                Some("tools/call") => {
+                    if let Some(id) = m.get("id").filter(|id| is_id(id)) {
+                        self.lock().entry(id.to_string()).or_default();
+                    }
+                }
+                // With an id it is a request, which the server refuses: it cancels nothing.
+                Some("notifications/cancelled") if m.get("id").is_none() => {
+                    if let Some(id) = m.get("params").and_then(|p| p.get("requestId"))
+                        && let Some(call) = self.lock().get(&id.to_string())
+                    {
+                        call.cancel();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// What stops the call `id` (a new one for a call that was not read through [`Calls::read`]).
+    fn progress(&self, id: &Value) -> Arc<Progress> {
+        self.lock().get(&id.to_string()).cloned().unwrap_or_default()
+    }
+
+    fn answered(&self, id: &Value) {
+        self.lock().remove(&id.to_string());
+    }
+}
+
+fn is_id(id: &Value) -> bool {
+    id.is_string() || id.is_i64() || id.is_u64()
+}
+
+/// A line as the reader thread hands it over.
+enum Incoming {
+    Message(Value),
+    /// The error reply to a line that is no message.
+    Refused(Value),
+    Failed(std::io::Error),
+}
+
+/// Read `input` to its end, or until the server is gone.
+fn read_messages(mut input: impl BufRead, calls: &Calls, to: &SyncSender<Incoming>) {
+    loop {
+        let incoming = match read_line(&mut input, MAX_LINE) {
+            Ok(None) => return,
+            Ok(Some(bytes)) => match String::from_utf8(bytes) {
+                Ok(line) => match parse(&line) {
+                    None => continue,
+                    Some(Ok(msg)) => {
+                        calls.read(&msg);
+                        Incoming::Message(msg)
+                    }
+                    Some(Err(reply)) => Incoming::Refused(reply),
+                },
+                Err(_) => Incoming::Refused(error(Value::Null, PARSE_ERROR, "parse error: input is not UTF-8")),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                Incoming::Refused(error(Value::Null, INVALID_REQUEST, format!("request too large (at most {MAX_LINE} bytes a line)")))
+            }
+            Err(e) => Incoming::Failed(e),
+        };
+        let last = matches!(incoming, Incoming::Failed(_));
+        if to.send(incoming).is_err() || last {
+            return;
+        }
+    }
+}
+
+/// A line's message, the error reply to a line that is none, or nothing for a blank line.
+fn parse(line: &str) -> Option<Result<Value, Value>> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    if line.len() > MAX_LINE {
+        return Some(Err(error(Value::Null, INVALID_REQUEST, "request too large")));
+    }
+    Some(serde_json::from_str::<Value>(line).map_err(|e| error(Value::Null, PARSE_ERROR, format!("parse error: {e}"))))
 }
 
 fn response(id: Value, result: Value) -> Value {
@@ -94,7 +208,7 @@ fn read_line(r: &mut impl BufRead, max: usize) -> std::io::Result<Option<Vec<u8>
 
 impl Server {
     pub fn new(backend: Box<dyn Backend>) -> Self {
-        Self { backend, initialized: false }
+        Self { backend, initialized: false, calls: Calls::default() }
     }
 
     pub fn backend(&mut self) -> &mut dyn Backend {
@@ -107,58 +221,65 @@ impl Server {
     }
 
     /// Serve newline-delimited JSON-RPC until `input` closes. Only protocol messages go to
-    /// `output`; diagnostics belong on stderr.
-    pub fn serve(&mut self, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-        loop {
-            let reply = match read_line(&mut input, MAX_LINE) {
-                Ok(None) => return Ok(()),
-                Ok(Some(bytes)) => match String::from_utf8(bytes) {
-                    Ok(line) => self.handle_line(&line),
-                    Err(_) => Some(error(Value::Null, PARSE_ERROR, "parse error: input is not UTF-8").to_string()),
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                    Some(error(Value::Null, INVALID_REQUEST, format!("request too large (at most {MAX_LINE} bytes a line)")).to_string())
-                }
-                Err(e) => return Err(e),
+    /// `output`; diagnostics belong on stderr. `input` is read on its own thread, which outlives
+    /// a failed write until `input` yields or closes.
+    pub fn serve(&mut self, input: impl BufRead + Send + 'static, output: impl Write) -> std::io::Result<()> {
+        // Its own calls: one left unanswered by a failed read or write is not a later call's.
+        self.calls = Calls::default();
+        let served = self.serve_messages(input, output);
+        self.calls = Calls::default();
+        served
+    }
+
+    fn serve_messages(&mut self, input: impl BufRead + Send + 'static, mut output: impl Write) -> std::io::Result<()> {
+        let (to, incoming) = sync_channel(READ_AHEAD);
+        let calls = self.calls.clone();
+        std::thread::Builder::new().name("mcp-reader".into()).spawn(move || read_messages(input, &calls, &to))?;
+        for message in incoming {
+            let reply = match message {
+                Incoming::Message(msg) => self.answer(msg),
+                Incoming::Refused(reply) => Some(reply),
+                Incoming::Failed(e) => return Err(e),
             };
             if let Some(reply) = reply {
-                output.write_all(reply.as_bytes())?;
+                output.write_all(reply.to_string().as_bytes())?;
                 output.write_all(b"\n")?;
                 output.flush()?;
             }
         }
+        Ok(())
     }
 
     /// One line in, at most one line out (notifications get no reply).
     pub fn handle_line(&mut self, line: &str) -> Option<String> {
-        let line = line.trim();
-        if line.is_empty() {
-            return None;
-        }
-        if line.len() > MAX_LINE {
-            return Some(error(Value::Null, INVALID_REQUEST, "request too large").to_string());
-        }
-        let reply = match serde_json::from_str::<Value>(line) {
-            Ok(Value::Array(batch)) if batch.is_empty() => Some(error(Value::Null, INVALID_REQUEST, "empty batch")),
-            Ok(Value::Array(batch)) if batch.len() > MAX_BATCH_MESSAGES => {
-                Some(error(Value::Null, INVALID_REQUEST, format!("batch too large (at most {MAX_BATCH_MESSAGES} messages)")))
-            }
-            Ok(Value::Array(batch)) => {
-                let replies: Vec<Value> = batch.into_iter().filter_map(|m| self.handle(m)).collect();
-                (!replies.is_empty()).then_some(Value::Array(replies))
-            }
-            Ok(msg) => self.handle(msg),
-            Err(e) => Some(error(Value::Null, PARSE_ERROR, format!("parse error: {e}"))),
+        let reply = match parse(line)? {
+            Ok(msg) => self.answer(msg),
+            Err(reply) => Some(reply),
         };
         reply.map(|r| r.to_string())
     }
 
-    /// One message in, its reply out (none for notifications and responses).
+    /// A line's message or batch of messages in, the reply out.
+    fn answer(&mut self, msg: Value) -> Option<Value> {
+        match msg {
+            Value::Array(batch) if batch.is_empty() => Some(error(Value::Null, INVALID_REQUEST, "empty batch")),
+            Value::Array(batch) if batch.len() > MAX_BATCH_MESSAGES => {
+                Some(error(Value::Null, INVALID_REQUEST, format!("batch too large (at most {MAX_BATCH_MESSAGES} messages)")))
+            }
+            Value::Array(batch) => {
+                let replies: Vec<Value> = batch.into_iter().filter_map(|m| self.handle(m)).collect();
+                (!replies.is_empty()).then_some(Value::Array(replies))
+            }
+            msg => self.handle(msg),
+        }
+    }
+
+    /// One message in, its reply out (none for notifications, responses and cancelled calls).
     pub fn handle(&mut self, msg: Value) -> Option<Value> {
         let Value::Object(o) = &msg else { return Some(error(Value::Null, INVALID_REQUEST, "a message must be an object")) };
         let id = o.get("id").cloned();
         if let Some(id) = &id
-            && !(id.is_string() || id.is_i64() || id.is_u64())
+            && !is_id(id)
         {
             return Some(error(Value::Null, INVALID_REQUEST, "`id` must be a string or an integer"));
         }
@@ -176,7 +297,16 @@ impl Server {
             }
             return None;
         };
-        Some(match self.request(method, &params) {
+        let result = if method == "tools/call" {
+            let call = self.calls.progress(&id);
+            // One cancelled while it waited never starts.
+            let result = (!call.is_cancelled()).then(|| progress::scoped(Some(call.clone()), || self.request(method, &params)));
+            self.calls.answered(&id);
+            result.filter(|_| !call.is_cancelled())?
+        } else {
+            self.request(method, &params)
+        };
+        Some(match result {
             Ok(r) => response(id, r),
             Err((code, m)) => error(id, code, m),
         })
