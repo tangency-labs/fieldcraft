@@ -706,8 +706,16 @@ mod tests {
     fn size_controls_draw_where_they_apply() {
         use fieldcraft_model::{SizeControl, SizeRegion};
         let mut m = Model::default();
-        m.set_size_control("Zone", SizeControl { region: SizeRegion::Box { min: [0.0; 3], max: [1.0; 3] }, size: 0.5, growth: None }).unwrap();
-        m.set_size_control("Ball", SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius: 2.0 }, size: 0.002, growth: None }).unwrap();
+        m.set_size_control(
+            "Zone",
+            SizeControl { region: SizeRegion::Box { min: [0.0; 3], max: [1.0; 3] }, size: 0.5, growth: None, project_midside: None },
+        )
+        .unwrap();
+        m.set_size_control(
+            "Ball",
+            SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius: 2.0 }, size: 0.002, growth: None, project_midside: None },
+        )
+        .unwrap();
         let mut s = Scene::default();
         let units = fieldcraft_model::DisplaySystem::default();
         sizes(&mut s, &m, &[], &DisplayMesh::default(), &units, &Tokens::dark());

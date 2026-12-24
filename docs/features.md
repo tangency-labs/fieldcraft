@@ -61,7 +61,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Surface | Quad-Dominant Surface Mesh — Mostly quadrilaterals with a few triangles where the surface needs them: the triangle mesh recombined in pairs at the size, four-sided faces mapped on their side nodes, conforming where bodies share an edge | ready | `mesh.shell {"allow_triangles":true,"kind":"quad4","method":"fast"}` |
 | Line | Line Mesh — Beam or truss elements along the curves of a 2D or 3D sketch, the edges of a body (sharing its mesh's nodes) or SolidCraft frame members (with their sections and orientations): nodes on the curves, joined where curves meet, crossings reported, tagged so sets on the curves follow a re-mesh | ready | `mesh.line.generate` |
 | Seed | Seed Edges — Element counts or sizes per design edge, or on every edge of a face, with bias and an exact, minimum or free constraint; the meshers honour them | ready | `mesh.seed.edge`, `mesh.seed.clear`, `mesh.seed.list` |
-| Seed | Local Size — Element size on faces or bodies, in a box or in a sphere, growing away at a set rate; every mesher honours it | ready | `mesh.size.set`, `mesh.size.clear`, `mesh.size.list` |
+| Seed | Refine Mesh — Local element size at vertices, edges, faces or bodies, in a box or in a sphere, with its own growth rate and mid-side node placement | ready | `mesh.size.set`, `mesh.size.clear`, `mesh.size.list` |
 | Seed | Global Size — One element size for the whole model; every mesher starts from it | ready | `mesh.size.global`, `mesh.size.global.clear` |
 | Seed | Curvature — Refine by curvature and proximity | coming soon (M2) |  |
 | Seed | Seed Faces — Seed every edge of design faces to a count or size, with bias | ready | `mesh.seed.face` |

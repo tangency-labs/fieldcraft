@@ -882,6 +882,22 @@ END-ISO-10303-21;
         // Its measures (area 20, a centroid outside its box) are not the face's: left out.
         assert!(["volume", "area", "centroid", "bbox"].iter().all(|k| sheet.get(k).is_none()), "{sheet}");
         assert!(rod["area"].as_f64().is_some_and(|a| a > 0.0), "{rod}");
+        // Its edges cannot be found, so a refinement on one is refused, not saved unchecked.
+        let on = json!({"name": "Rim", "size": 1, "edges": [{"body": "BowTie", "edge": "F1"}]});
+        let refused = s.execute("mesh.size.set", &on).unwrap_err().to_string();
+        assert!(refused.contains("tessellat"), "{refused}");
+        assert!(s.model.size_controls().is_empty());
+        // A size on the whole body needs none of them. It does not stop the mid-side rules of the
+        // others, which are all that mesh.shell asks for; the size field does need its surface.
+        s.execute("mesh.size.set", &json!({"name": "Sheet", "size": 1, "bodies": ["BowTie"]})).unwrap();
+        s.execute("mesh.size.set", &json!({"name": "Rod", "size": 1, "bodies": ["Rod"], "project_midside": true})).unwrap();
+        assert!(super::super::sizes::midside_rules(&s).is_ok());
+        assert!(super::super::sizes::sizing(&s).is_err());
+        // With a rule on the refused body too, only a second-order mesh of the rod asks for its surface.
+        s.execute("mesh.size.set", &json!({"name": "Rule", "size": 1, "bodies": ["BowTie"], "project_midside": true})).unwrap();
+        s.execute("mesh.shell", &json!({"body": "Rod", "size": 2})).unwrap();
+        let refused = s.execute("mesh.shell", &json!({"body": "Rod", "size": 2, "order": 2})).unwrap_err().to_string();
+        assert!(refused.contains("tessellat"), "{refused}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

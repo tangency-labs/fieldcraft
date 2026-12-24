@@ -1,12 +1,13 @@
 //! Size controls: local element sizes that every mesher honours.
 //!
-//! A control asks for elements of about `size` in a region: on B-rep faces or whole bodies
-//! (`geometry`, by persistent name), inside an axis-aligned box or inside a sphere. Together with
+//! A control asks for elements of about `size` in a region: at B-rep vertices, along edges, on
+//! faces or on whole bodies (`geometry`, by persistent name), inside an axis-aligned box or inside a sphere. Together with
 //! the mesher's global size they make one size field: the size at a point is the smallest of the
 //! global size and, over the controls, the control's size plus the growth rate times the
 //! distance to its region, so the elements grow away from a refined region at most by the
 //! growth rate per unit length (the control's own rate where it has one, else the model's). A control coarser than the global size leaves it alone, except a
-//! control on a whole body, which sets that body's global size. Controls are definitions of the
+//! control on a whole body, which sets that body's global size. A control may also say where the
+//! mid-side nodes of second-order elements near its region lie. Controls are definitions of the
 //! model: journalled with the command that made them and saved in the `.fieldcraft` file.
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::geometry::{Entity, GeometryRef};
 use crate::{Error, Model, Result, check_coordinates, context, insert_new, positive, remove_existing, replace_existing};
 
-/// Most faces or bodies one control names.
+/// Most vertices, edges, faces or bodies one control names.
 pub const MAX_SIZE_TARGETS: usize = 10_000;
 /// The default growth rate: the largest change of element size per unit length.
 pub const DEFAULT_GROWTH: f64 = 0.3;
@@ -25,7 +26,7 @@ pub const GROWTH_RANGE: std::ops::RangeInclusive<f64> = 0.05..=2.0;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SizeRegion {
-    /// B-rep faces, or whole bodies (`{"body": "Body1"}`), by persistent name.
+    /// B-rep vertices, edges or faces, or whole bodies (`{"body": "Body1"}`), by persistent name.
     Geometry(Vec<GeometryRef>),
     /// An axis-aligned box.
     Box { min: [f64; 3], max: [f64; 3] },
@@ -44,6 +45,10 @@ pub struct SizeControl {
     /// model's ([`Model::size_growth`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub growth: Option<f64>,
+    /// Second-order elements within one element of the region: their mid-side nodes on the
+    /// geometry (`true`) or on their chords (`false`); `None`: as the mesher puts them elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_midside: Option<bool>,
 }
 
 impl SizeControl {
@@ -58,10 +63,7 @@ impl SizeControl {
         match &self.region {
             SizeRegion::Geometry(refs) => {
                 if refs.is_empty() || refs.len() > MAX_SIZE_TARGETS {
-                    return Err(Error::Invalid(format!("a size control names 1 to {MAX_SIZE_TARGETS} faces or bodies")));
-                }
-                if let Some(r) = refs.iter().find(|r| !matches!(r.entity, Entity::Face(_) | Entity::Body)) {
-                    return Err(Error::Invalid(format!("a size control is on faces or bodies, not the {r}")));
+                    return Err(Error::Invalid(format!("a size control names 1 to {MAX_SIZE_TARGETS} vertices, edges, faces or bodies")));
                 }
             }
             SizeRegion::Box { min, max } => {
@@ -165,16 +167,38 @@ mod tests {
     #[test]
     fn controls_are_checked_replaced_and_round_trip() {
         let mut m = Model::default();
-        m.set_size_control("Hole", SizeControl { region: SizeRegion::Geometry(vec![face("F3")]), size: 0.5, growth: None }).unwrap();
-        m.set_size_control("Zone", SizeControl { region: SizeRegion::Box { min: [0.0; 3], max: [1.0, 2.0, 3.0] }, size: 1.0, growth: None }).unwrap();
-        m.set_size_control("Zone", SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius: 2.0 }, size: 0.8, growth: None }).unwrap();
+        m.set_size_control("Hole", SizeControl { region: SizeRegion::Geometry(vec![face("F3")]), size: 0.5, growth: None, project_midside: None })
+            .unwrap();
         m.set_size_control(
-            "Whole",
-            SizeControl { region: SizeRegion::Geometry(vec![GeometryRef::new("Body1", Entity::Body).unwrap()]), size: 3.0, growth: None },
+            "Zone",
+            SizeControl { region: SizeRegion::Box { min: [0.0; 3], max: [1.0, 2.0, 3.0] }, size: 1.0, growth: None, project_midside: None },
         )
         .unwrap();
+        m.set_size_control(
+            "Zone",
+            SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius: 2.0 }, size: 0.8, growth: None, project_midside: None },
+        )
+        .unwrap();
+        m.set_size_control(
+            "Whole",
+            SizeControl {
+                region: SizeRegion::Geometry(vec![GeometryRef::new("Body1", Entity::Body).unwrap()]),
+                size: 3.0,
+                growth: None,
+                project_midside: None,
+            },
+        )
+        .unwrap();
+        let on = |entity| SizeRegion::Geometry(vec![GeometryRef::new("Body1", entity).unwrap()]);
+        for (name, entity, project_midside) in
+            [("Rim", Entity::Edge("F1|F3".into()), Some(false)), ("Corner", Entity::Vertex("F1|F2|F3".into()), Some(true))]
+        {
+            m.set_size_control(name, SizeControl { region: on(entity), size: 0.2, growth: Some(0.1), project_midside }).unwrap();
+        }
+        // A control that says nothing of mid-side nodes is saved as before.
+        assert!(!serde_json::to_string(&m.size_controls()["Hole"]).unwrap().contains("midside"));
         m.set_size_growth(Some(0.5)).unwrap();
-        assert_eq!(m.size_controls().len(), 3);
+        assert_eq!(m.size_controls().len(), 5);
         assert_eq!(m.body_size("Body1"), Some(3.0));
         assert_eq!(m.body_size("Body2"), None);
         let back: Model = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
@@ -188,7 +212,12 @@ mod tests {
     #[test]
     fn hostile_controls_are_refused() {
         let mut m = Model::default();
-        let ball = |radius: f64, size: f64| SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius }, size, growth: None };
+        let ball = |radius: f64, size: f64| SizeControl {
+            region: SizeRegion::Sphere { center: [0.0; 3], radius },
+            size,
+            growth: None,
+            project_midside: None,
+        };
         for c in [
             ball(1.0, 0.0),
             ball(1.0, -1.0),
@@ -196,13 +225,12 @@ mod tests {
             ball(1.0, 1e300),
             ball(0.0, 1.0),
             ball(f64::INFINITY, 1.0),
-            SizeControl { region: SizeRegion::Box { min: [1.0, 0.0, 0.0], max: [0.0, 1.0, 1.0] }, size: 1.0, growth: None },
-            SizeControl { region: SizeRegion::Box { min: [f64::NAN, 0.0, 0.0], max: [1.0; 3] }, size: 1.0, growth: None },
-            SizeControl { region: SizeRegion::Geometry(vec![]), size: 1.0, growth: None },
+            SizeControl { region: SizeRegion::Box { min: [1.0, 0.0, 0.0], max: [0.0, 1.0, 1.0] }, size: 1.0, growth: None, project_midside: None },
+            SizeControl { region: SizeRegion::Box { min: [f64::NAN, 0.0, 0.0], max: [1.0; 3] }, size: 1.0, growth: None, project_midside: None },
+            SizeControl { region: SizeRegion::Geometry(vec![]), size: 1.0, growth: None, project_midside: None },
             SizeControl { growth: Some(0.0), ..ball(1.0, 1.0) },
             SizeControl { growth: Some(5.0), ..ball(1.0, 1.0) },
             SizeControl { growth: Some(f64::NAN), ..ball(1.0, 1.0) },
-            SizeControl { region: SizeRegion::Geometry(vec![GeometryRef::new("Body1", Entity::Edge("E".into())).unwrap()]), size: 1.0, growth: None },
         ] {
             assert!(m.set_size_control("Bad", c.clone()).is_err(), "{c:?}");
         }
