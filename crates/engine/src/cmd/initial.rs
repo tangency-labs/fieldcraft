@@ -429,4 +429,46 @@ mod tests {
         assert!(s.execute("model.initial_field.delete", &json!({"name": "F"})).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn remesh_drops_stale_initial_fields_and_renumber_keeps_values() {
+        let dir = scratch("remesh");
+        let src_file = dir.join("source.fieldcraft").to_string_lossy().into_owned();
+        source(&src_file);
+
+        let sc_bytes = fieldcraft_geometry::script_design(&format!(
+            r#"{{"commands": [{{"command": "solid.box", "params": {{"length": {}, "width": {}, "height": {}, "corner": [0, 0, 0], "body_name": "Box"}}}}]}}"#,
+            L * 1000.0,
+            W * 1000.0,
+            W * 1000.0,
+        ))
+        .unwrap();
+        let sc_path = dir.join("box.solidcraft");
+        std::fs::write(&sc_path, &sc_bytes).unwrap();
+
+        let mut t = Session::default();
+        t.run_script(&json!([
+            {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+            {"command": "geometry.open", "params": {"path": sc_path.to_string_lossy()}},
+            {"command": "mesh.tet.generate", "params": {"size": 0.05}},
+        ]))
+        .unwrap();
+        let initial_node_count = t.model.nodes().len();
+        t.execute("model.initial_field.map", &json!({"name": "T0", "quantity": "temperature", "file": src_file, "step": "Heat"})).unwrap();
+        assert_eq!(t.model.initial_field("T0").map(|f| f.len()), Some(initial_node_count));
+
+        // Renumbering moves mapped initial field keys to the new node labels.
+        t.execute("mesh.renumber", &json!({"what": "nodes", "offset": 1000})).unwrap();
+        let renumbered_nodes = t.model.initial_field("T0").unwrap().nodes();
+        assert_eq!(renumbered_nodes.len(), initial_node_count);
+        assert!(renumbered_nodes.iter().all(|n| *n > 1000), "{renumbered_nodes:?}");
+
+        // Remeshing the body prunes old node entries (dropping T0) and reports it rather than
+        // colliding with freshly allocated node labels `1..=M`.
+        let remesh = t.execute("mesh.tet.generate", &json!({"size": 0.04})).unwrap();
+        assert!(t.model.initial_field("T0").is_none(), "remesh must not keep old node numbers on new mesh");
+        assert_eq!(remesh["stale_initial_fields"], json!(["T0"]), "{remesh}");
+        assert!(remesh["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("T0")), "{remesh}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

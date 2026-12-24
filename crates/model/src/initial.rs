@@ -10,8 +10,8 @@
 //!   released into deformation (warpage after ejection) and the stress that remains.
 //!
 //! The fields act in every linear static and coupled temperature–displacement step ([`acts_in`]). They
-//! are tied to node labels: a remeshed part keeps them only where the labels survive, so a field
-//! is mapped again after remeshing.
+//! follow node renumbering and node merging, and removed or remeshed nodes are pruned from them
+//! (dropping any field that loses every node) so stale old numbers never collide with a new mesh.
 
 use std::collections::BTreeMap;
 
@@ -162,6 +162,61 @@ impl Model {
 
     pub fn remove_initial_field(&mut self, name: &str) -> Result<InitialField> {
         remove_existing(&mut self.initial_fields, "initial field", name)
+    }
+
+    /// Drop removed node labels from every initial field (and remove fields left with none).
+    pub(crate) fn prune_initial_field_nodes(&mut self, nodes: impl IntoIterator<Item = u32>) {
+        let removed: std::collections::BTreeSet<u32> = nodes.into_iter().collect();
+        if removed.is_empty() || self.initial_fields.is_empty() {
+            return;
+        }
+        self.initial_fields.retain(|_, field| {
+            match field {
+                InitialField::Temperature { values, .. } => values.retain(|n, _| !removed.contains(n)),
+                InitialField::Stress { values, .. } => values.retain(|n, _| !removed.contains(n)),
+            }
+            !field.is_empty()
+        });
+    }
+
+    /// Transfer values from merged nodes onto their survivors when a survivor had none, and drop
+    /// every merged node label.
+    pub(crate) fn merge_initial_field_nodes(&mut self, map: &BTreeMap<u32, u32>) {
+        if map.is_empty() || self.initial_fields.is_empty() {
+            return;
+        }
+        for field in self.initial_fields.values_mut() {
+            match field {
+                InitialField::Temperature { values, .. } => {
+                    for (&from, &to) in map {
+                        if let Some(v) = values.remove(&from) {
+                            values.entry(to).or_insert(v);
+                        }
+                    }
+                }
+                InitialField::Stress { values, .. } => {
+                    for (&from, &to) in map {
+                        if let Some(v) = values.remove(&from) {
+                            values.entry(to).or_insert(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Update every initial field's node labels using `node(old)` (`Model::renumber`).
+    pub(crate) fn relabel_initial_fields(&mut self, node: &dyn Fn(u32) -> u32) {
+        for field in self.initial_fields.values_mut() {
+            match field {
+                InitialField::Temperature { values, .. } => {
+                    *values = std::mem::take(values).into_iter().map(|(l, v)| (node(l), v)).collect();
+                }
+                InitialField::Stress { values, .. } => {
+                    *values = std::mem::take(values).into_iter().map(|(l, v)| (node(l), v)).collect();
+                }
+            }
+        }
     }
 
     /// The initial temperature of every node one is given, and the initial stress likewise;
