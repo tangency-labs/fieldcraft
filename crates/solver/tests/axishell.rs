@@ -216,12 +216,33 @@ fn a_cylinder_breathes_at_the_ring_frequency() {
     assert!(error.abs() < 1e-9, "{error:e}");
 }
 
-/// Buckling steps refuse axisymmetric shells by name.
+/// A cylinder under axial compression, three half-waves of its mode long between two planes of symmetry: the classical
+/// axisymmetric buckling load per unit of circumference, N = E t²/(R √(3 (1 − ν²))), with the half-wave
+/// π √(R t)/(12 (1 − ν²))^¼ (S. P. Timoshenko, J. M. Gere, *Theory of Elastic Stability*, 2nd ed., 1961, §11.1). It
+/// leaves out the transverse shear, which lowers it by less than N/(k G t), 0.4 % here.
 #[test]
-fn axisymmetric_shells_are_refused_where_they_have_no_formulation() {
-    let mut m = meridian(&[[1.0, 0.0], [1.0, 0.5], [1.0, 1.0]], 0.01, Procedure::Buckle { modes: 1, shift: None });
-    hold(&mut m, "bottom", "first", &[1, 2, 6]);
-    load(&mut m, "pull", Load::Force { target: Target::Set("last".into()), vector: [0.0, -1.0, 0.0], distribution: Distribution::Total });
-    let message = fieldcraft_solver::solve_buckle(&m, Some("Step"), &Limits::default()).map(|_| ()).unwrap_err().to_string();
-    assert!(message.contains("axisymmetric shells") && message.contains("buckling"), "{message}");
+fn an_axially_compressed_cylinder_buckles_at_the_classical_load() {
+    let (radius, t) = (1.0f64, 0.002f64);
+    let classical = YOUNG * t * t / (radius * (3.0 * (1.0 - POISSON * POISSON)).sqrt());
+    let half_wave = PI * (radius * t).sqrt() / (12.0 * (1.0 - POISSON * POISSON)).powf(0.25);
+    let mut errors = Vec::new();
+    for n in [24usize, 48, 96] {
+        let points: Vec<[f64; 2]> = (0..=n).map(|i| [radius, 3.0 * half_wave * i as f64 / n as f64]).collect();
+        let mut m = meridian(&points, t, Procedure::Buckle { modes: 1, shift: None });
+        hold(&mut m, "bottom", "first", &[2, 6]);
+        hold(&mut m, "top", "last", &[6]);
+        let vector = [0.0, -2.0 * PI * radius, 0.0];
+        load(&mut m, "push", Load::Force { target: Target::Set("last".into()), vector, distribution: Distribution::Total });
+        let r = fieldcraft_solver::solve_buckle(&m, Some("Step"), &Limits::default()).unwrap();
+        assert!(r.warnings.iter().any(|w| w.contains("round the circumference")), "{:?}", r.warnings);
+        let mode = &r.modes[0];
+        errors.push(mode.eigenvalue / classical - 1.0);
+        // Three half-waves: a crest at each end and at the thirds, in turn out and in.
+        let crest = |k: usize| mode.shape[r.nodes.binary_search(&(k as u32 + 1)).unwrap()][0];
+        let crests = [crest(0), crest(n / 3), crest(2 * n / 3), crest(n)];
+        assert!(crests.windows(2).all(|c| c[0] * c[1] < 0.0) && crests.iter().all(|c| c.abs() > 0.95), "{n}: {crests:?}");
+    }
+    eprintln!("cylinder buckling against the classical load: {errors:?}");
+    assert!((errors[1] - errors[2]).abs() < 0.35 * (errors[0] - errors[1]).abs(), "second order: {errors:?}");
+    assert!(errors[2].abs() < 5e-3, "{errors:?}");
 }
