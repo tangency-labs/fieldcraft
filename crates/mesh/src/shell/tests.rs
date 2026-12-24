@@ -940,6 +940,11 @@ fn a_plate_with_a_round_hole_is_an_o_grid() {
         })
         .fold((f64::INFINITY, None), |(least, worst), (angle, it)| if angle < least { (angle, Some(it)) } else { (least, worst) });
     assert!(least > 45.0 - 1e-6, "{least}° at corner (quad, nodes, position) {worst:?}; {:?}", m.report);
+    // The hole's nodes are on its polygon (32 sides about the circle of radius 2), those the
+    // blocks' cuts hold on it too: none on the chord of a longer edge.
+    let sagitta = 2.0 * (1.0 - (std::f64::consts::PI / 32.0).cos());
+    let hole: Vec<f64> = m.points.iter().map(|p| (p[0] - 5.0).hypot(p[1] - 5.0)).filter(|r| *r < 2.1).collect();
+    assert!(hole.len() >= 8 && hole.iter().all(|&r| r > 2.0 - sagitta - 1e-9), "{hole:?}");
 }
 
 /// Coarse, the hole's polygon turns by more than the corner angle at every node, and the cuts'
