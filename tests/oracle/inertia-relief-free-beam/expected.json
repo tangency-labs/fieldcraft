@@ -1,0 +1,111 @@
+{
+ "title": "Free–free Euler–Bernoulli beam under a transverse end force (inertia relief)",
+ "kind": "theory",
+ "source": "D'Alembert rigid-body equilibrium and Euler–Bernoulli beam theory (S. P. Timoshenko and J. M. Gere, Mechanics of Materials, Van Nostrand 1972); inertia-relief projection for free structures, M. Géradin and D. J. Rixen, Mechanical Vibrations: Theory and Application to Structural Dynamics, 3rd ed., Wiley 2015",
+ "quantities": [
+  {
+   "id": "linear_acceleration_z",
+   "quantity": "centre-of-mass acceleration a_z = P / (ρ A L)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/inertia_relief/linear/2"
+   },
+   "value": 10191.082802547771,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "the consistent mass matrix integrates rigid translation exactly; round-off only"
+  },
+  {
+   "id": "angular_acceleration_y",
+   "quantity": "angular acceleration α_y = 6 P / (ρ A L²)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/inertia_relief/angular/1"
+   },
+   "value": 20.38216560509554,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "the cubic Hermite consistent mass matrix reproduces the linear rigid rotation exactly; round-off only"
+  },
+  {
+   "id": "moment_peak",
+   "quantity": "peak bending moment M_y at x = L/3, −4 P L / 27",
+   "measure": {
+    "from": "probe",
+    "pointer": "/elements/0/ends/1/4"
+   },
+   "value": -533333.3333333334,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "with consistent element inertial forces +M_e a_e in beam end-force recovery, nodal moments of the linearly varying inertial load are exact to round-off"
+  },
+  {
+   "id": "shear_peak",
+   "quantity": "transverse shear V_z at x = L/3 (zero at the moment peak)",
+   "measure": {
+    "from": "probe",
+    "pointer": "/elements/0/ends/1/2"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-05
+   },
+   "reason": "below 10⁻⁸ of the applied force P = 1200 N; rounding only"
+  },
+  {
+   "id": "moment_midspan",
+   "quantity": "bending moment M_y at midspan x = L/2, −P L / 8",
+   "measure": {
+    "from": "probe",
+    "pointer": "/elements/1/ends/1/4"
+   },
+   "value": -450000.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "as moment_peak"
+  },
+  {
+   "id": "shear_midspan",
+   "quantity": "transverse shear V_z at midspan x = L/2, P / 4",
+   "measure": {
+    "from": "probe",
+    "pointer": "/elements/1/ends/1/2"
+   },
+   "value": 300.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "as moment_peak"
+  },
+  {
+   "id": "moment_free_end",
+   "quantity": "bending moment M_y at the unloaded end x = L (zero)",
+   "measure": {
+    "from": "probe",
+    "pointer": "/elements/2/ends/1/4"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 0.001
+   },
+   "reason": "below 2 × 10⁻⁹ of the peak bending moment (533 333 N·mm); rounding only"
+  },
+  {
+   "id": "tip_deflection",
+   "quantity": "mass-orthogonal elastic deflection u_z at x = 0, (1/105) P L³ / (E I_y)",
+   "measure": {
+    "from": "probe",
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": 0.3526530612244898,
+   "tolerance": {
+    "relative": 0.0001
+   },
+   "reason": "the exact deflection is a quintic polynomial while two-node Euler–Bernoulli elements are cubic; at 12 elements the O(h⁴) discretisation error is 2.8 × 10⁻⁵"
+  }
+ ]
+}
