@@ -31,6 +31,8 @@ pub enum RegionCondition {
     MovingWall { velocity: [f64; 3] },
     /// No slip, turning at `spin` (rad/s, along the axis) about the point `about` (m).
     RotatingWall { spin: [f64; 3], about: [f64; 3] },
+    /// A frictionless wall at rest, or a plane of symmetry: no flow through it and no shear on it.
+    Slip {},
     /// A uniform inflow velocity (m/s), raised over the step's start-up ramp; `gust`, a fraction of the speed
     /// (0 < gust ≤ 0.5), adds a transverse half sine over the ramp that breaks the flow's mirror symmetry.
     Inflow {
@@ -148,7 +150,7 @@ impl FluidRegion {
 
         for r in &self.boundaries {
             match r.condition {
-                RegionCondition::Wall {} => {}
+                RegionCondition::Wall {} | RegionCondition::Slip {} => {}
                 RegionCondition::MovingWall { velocity } => finite_vector("the wall velocity", &velocity)?,
                 RegionCondition::RotatingWall { spin, about } => {
                     finite_vector("the wall spin", &spin)?;
@@ -341,6 +343,7 @@ mod tests {
             row("x_min", RegionCondition::Inflow { velocity: [1.0, 0.0, 0.0], gust: Some(0.05) }),
             row("x_max", RegionCondition::Outflow { pressure: 0.0 }),
             row("y_max", RegionCondition::MovingWall { velocity: [0.5, 0.0, 0.0] }),
+            row("y_min", RegionCondition::Slip {}),
         ]);
         r.periodic = vec![PeriodicPair { a: vec![face("z_min")], b: vec![face("z_max")] }];
         r.mach = Some(0.01);

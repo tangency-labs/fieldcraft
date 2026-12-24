@@ -38,6 +38,8 @@ pub struct FvCase {
     pub ramp: Derived,
     /// None for a 3D region without a step reference (no coefficients are reported then).
     pub reference: Option<Reference>,
+    /// The stream a run is monitored against, with or without a force reference; None without an inflow.
+    pub stream: Option<Stream>,
     pub end_time: f64,
     pub initial_velocity: [f64; 3],
     /// Frames kept, evenly from `frames_from` (s) to the end.
@@ -45,6 +47,13 @@ pub struct FvCase {
     pub frames_from: f64,
     /// Points the history samples the fields at.
     pub probes: Vec<[f64; 3]>,
+}
+
+/// The flow through the domain: its direction (the inflow's) and its speed (the reference's when one is given).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stream {
+    pub direction: [f64; 3],
+    pub speed: f64,
 }
 
 /// One boundary patch of the case.
@@ -61,6 +70,8 @@ pub enum PatchKind {
     Wall,
     MovingWall,
     RotatingWall,
+    /// A slip wall or a plane of symmetry: not a body, so no force is reported on it.
+    Slip,
     Inflow,
     Outflow,
     Periodic,
@@ -179,7 +190,7 @@ pub fn case(model: &Model, step: &str, limits: &Limits) -> Result<FvCase> {
                 };
                 norm(spin) * r_max
             }
-            RegionCondition::Wall {} | RegionCondition::Outflow { .. } => 0.0,
+            RegionCondition::Wall {} | RegionCondition::Slip {} | RegionCondition::Outflow { .. } => 0.0,
         };
         speed = speed.max(moving);
     }
@@ -231,6 +242,7 @@ pub fn case(model: &Model, step: &str, limits: &Limits) -> Result<FvCase> {
             RegionCondition::Wall {} => Condition::wall([0.0; 3]),
             RegionCondition::MovingWall { velocity } => Condition::wall(velocity),
             RegionCondition::RotatingWall { spin, about } => Condition::rotating_wall(spin, about),
+            RegionCondition::Slip {} => Condition::Slip,
             RegionCondition::Inflow { velocity, gust } => {
                 let normal = pairing.as_ref().map(|pg| pg.normal);
                 let gust = gust_velocity(velocity, gust, normal);
@@ -272,15 +284,22 @@ pub fn case(model: &Model, step: &str, limits: &Limits) -> Result<FvCase> {
                 (None, Some(pg)) => {
                     let walls_only = boundary.iter().filter(|f| patches.get(f.patch).is_some_and(|p| is_wall(p.kind)));
                     let (lo, hi) = extent(walls_only.map(|f| dot(f.centre, lift)));
-                    if lo > hi {
-                        return Err(params(format!("fluid region `{name}` has no wall to set the reference length across the flow")));
-                    }
-                    Some(Reference { density, speed, length: hi - lo, depth: pg.depth, drag: dir, lift })
+                    // No wall, or one flat along the flow (a plate opposite a slip wall): no extent to take coefficients on.
+                    (hi - lo > coordinate_rounding(&cells.points)).then_some(Reference {
+                        density,
+                        speed,
+                        length: hi - lo,
+                        depth: pg.depth,
+                        drag: dir,
+                        lift,
+                    })
                 }
                 (None, None) => None,
             }
         }
     };
+
+    let stream = flow_direction.map(|direction| Stream { direction, speed: flow.reference.as_ref().map_or(speed, |r| r.speed) });
 
     Ok(FvCase {
         mesh,
@@ -294,6 +313,7 @@ pub fn case(model: &Model, step: &str, limits: &Limits) -> Result<FvCase> {
         sound_speed,
         ramp,
         reference,
+        stream,
         end_time: flow.end_time,
         initial_velocity: region.initial_velocity,
         frames: flow.frames,
@@ -353,6 +373,17 @@ fn unit(a: V3) -> Option<V3> {
 /// The mean of points (a face's or a cell's corners: never empty).
 fn mean(points: &[V3]) -> V3 {
     scale(points.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / points.len() as f64)
+}
+
+/// The most that rounding parts the centres of two faces of one plane along its normal, in units of the coordinates'
+/// round-off ε·x, x the largest coordinate. A corner is placed by a blend of up to 12 terms (24 roundings), a centre is the
+/// mean of up to 4 corners (6) and its place along the normal a dot product (5): 35 roundings of ½ε on lengths up to √3 x,
+/// twice for two faces, make 61, here the next power of two.
+const COORDINATE_ROUNDINGS: f64 = 64.0;
+
+/// How far apart rounding puts the face centres of a flat wall ([`COORDINATE_ROUNDINGS`]).
+fn coordinate_rounding(points: &[V3]) -> f64 {
+    COORDINATE_ROUNDINGS * f64::EPSILON * points.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()))
 }
 
 /// The (min, max) of values; (+∞, −∞) for none.
@@ -669,6 +700,7 @@ fn patch_kind(condition: &RegionCondition) -> PatchKind {
         RegionCondition::Wall {} => PatchKind::Wall,
         RegionCondition::MovingWall { .. } => PatchKind::MovingWall,
         RegionCondition::RotatingWall { .. } => PatchKind::RotatingWall,
+        RegionCondition::Slip {} => PatchKind::Slip,
         RegionCondition::Inflow { .. } => PatchKind::Inflow,
         RegionCondition::Outflow { .. } => PatchKind::Outflow,
     }
@@ -845,6 +877,27 @@ pub(crate) mod tests {
         ));
         assert_eq!((given.dt.value, given.dt.rule), (0.01, "given"));
         assert_eq!((given.ramp.value, given.ramp.rule), (0.3, "given"));
+    }
+
+    /// A slip wall is not one of the walls whose extent across the flow is the reference length.
+    #[test]
+    fn a_slip_wall_is_no_part_of_the_body() {
+        let flow_past = |bottom| {
+            region(vec![
+                row("left", RegionCondition::Inflow { velocity: [1.0, 0.0, 0.0], gust: None }),
+                row("right", RegionCondition::Outflow { pressure: 0.0 }),
+                row("bottom", bottom),
+            ])
+        };
+        let c = built(&with_flow(wake([8, 4, 1]), flow_past(RegionCondition::Slip {}), flow(None, None)));
+        let p = patch(&c, "bottom");
+        assert_eq!((c.patches[p].kind, c.patches[p].faces), (PatchKind::Slip, 8));
+        assert!(matches!(c.boundaries.condition(p as u16), Some(Condition::Slip)));
+        assert_eq!(c.patches[patch(&c, "walls")].faces, 8, "the top is still a wall at rest");
+        let walled = built(&with_flow(wake([8, 4, 1]), flow_past(RegionCondition::Wall {}), flow(None, None)));
+        assert!(walled.reference.is_some(), "two walls apart have an extent across the flow");
+        assert!(c.reference.is_none(), "one flat wall has no extent across the flow");
+        assert_eq!(c.stream, Some(Stream { direction: [1.0, 0.0, 0.0], speed: 1.0 }), "the run is still monitored against the stream");
     }
 
     #[test]

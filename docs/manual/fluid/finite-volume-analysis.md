@@ -68,6 +68,7 @@ Numbers are in the display units (`model.units`); the model stores SI.
 | `wall` | | No slip at rest |
 | `moving_wall` | `velocity` | No slip, sliding |
 | `rotating_wall` | `spin` (rad/s along the axis), `about` (a point) | No slip, turning |
+| `slip` | | A frictionless wall at rest, or a plane of symmetry: no flow through it and no shear on it. It is no part of the body: no force is reported on it, and the 2D reference length leaves it out |
 | `inflow` | `velocity`, `gust` (0 < g ≤ 0.5, optional) | A uniform velocity, raised over the start-up ramp; `gust` adds a sideways half sine of that fraction of the speed over the ramp, so a symmetric flow starts shedding |
 | `outflow` | `pressure` | The gauge pressure; the flow leaves with no normal velocity gradient |
 
@@ -81,7 +82,7 @@ Numbers are in the display units (`model.units`); the model stores SI.
 | `frames` | 1–1000 | 10 | Fields kept, evenly from `frames_from` to the end, the initial field included when it is 0 |
 | `frames_from` | time | 0 | Where the kept frames start |
 | `ramp` | time | nine acoustic periods | The inflows rise as ½(1 − cos πt/T); nine quarter-wave periods 4L/c_s of the region leave that mode 0.3 % of U |
-| `reference` | `{speed, length, depth}` | 2D: the inflow speed, the walls' extent across the flow, the depth | Force coefficients C = F / (½ρU²LD); 3D without it: forces only |
+| `reference` | `{speed, length, depth}` | 2D: the inflow speed, the walls' extent across the flow, the depth | Force coefficients C = F / (½ρU²LD); 3D without it, or 2D walls with no extent across the flow (one flat plate): forces only |
 | `probes` | points | none | The fields at the cell nearest each point, at every history sample |
 | `vorticity_range` | multiple of U/D | none | The vorticity contour's saved range, ±this × U/D; a display setting that leaves the result current |
 
@@ -143,7 +144,8 @@ sample's lateral boundaries are 20 D away, past the 8 D beyond which they move S
 ## Limitations
 
 - Isothermal Newtonian fluid, laminar and wall-resolved: no heat, no turbulence model.
-- No slip (symmetry) wall yet (#1378); a far field is an inflow.
+- A far field is an inflow or a `slip` wall; there is no open side boundary.
+- A step with a `slip` wall runs on the CPU: the GPU zone does not take one yet (#1378).
 - No slices through 3D results yet (#1379); a 2D case shows its fields on the mesh.
 - Meshing a 2D case needs the block partition and seeds; a one-command 2D flow mesh is #1377.
 - Receiver ports (the coupling with the lattice) are not on the GPU and not in the app.
