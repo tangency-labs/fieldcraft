@@ -24,11 +24,14 @@ pub(super) struct Cleared {
     removed: BodyMesh,
     /// Sets that listed a removed node or element by label.
     stale_sets: Vec<String>,
+    /// Initial fields whose mapped nodes overlapped the removed mesh (pruned or dropped).
+    stale_initial_fields: Vec<String>,
 }
 
 /// Remove the meshes of `bodies` from `model` (each body once).
 pub(super) fn clear<'a>(model: &mut Model, bodies: impl IntoIterator<Item = &'a str>) -> Cleared {
     let mut out = Cleared::default();
+    let before_fields: BTreeMap<String, usize> = model.initial_fields().iter().map(|(k, f)| (k.clone(), f.len())).collect();
     let mut seen = BTreeSet::new();
     for body in bodies {
         if !seen.insert(body) {
@@ -42,6 +45,11 @@ pub(super) fn clear<'a>(model: &mut Model, bodies: impl IntoIterator<Item = &'a 
         }
     }
     out.stale_sets = model.sets_using(&out.removed);
+    out.stale_initial_fields = before_fields
+        .into_iter()
+        .filter(|(name, prev_len)| model.initial_field(name).is_none_or(|f| f.len() < *prev_len))
+        .map(|(name, _)| name)
+        .collect();
     out
 }
 
@@ -55,6 +63,9 @@ impl Cleared {
         self.stale_sets.extend(other.stale_sets);
         self.stale_sets.sort();
         self.stale_sets.dedup();
+        self.stale_initial_fields.extend(other.stale_initial_fields);
+        self.stale_initial_fields.sort();
+        self.stale_initial_fields.dedup();
     }
 
     /// [`Cleared::report`] when anything was removed; `reply` as it is otherwise.
@@ -70,12 +81,15 @@ impl Cleared {
             if !self.stale_sets.is_empty() {
                 o.insert("stale_sets".into(), json!(self.stale_sets));
             }
+            if !self.stale_initial_fields.is_empty() {
+                o.insert("stale_initial_fields".into(), json!(self.stale_initial_fields));
+            }
             let results: Vec<&str> = s.solved_steps().collect();
             if !results.is_empty() {
                 o.insert("results_cleared".into(), json!(results));
             }
             // A seed or size control on what the design lacks shaped nothing: never in silence.
-            let skipped: Vec<Value> = s
+            let mut warnings_out: Vec<Value> = s
                 .design
                 .as_deref()
                 .map(|d| super::names::stale_uses(&s.model, d))
@@ -84,10 +98,14 @@ impl Cleared {
                 .filter(|u| u.owner.ends_with(" seed") || u.owner.starts_with("size control"))
                 .map(|u| json!(format!("{} was not applied: the design has no {}; pick it again", u.owner, u.reference)))
                 .collect();
-            if !skipped.is_empty() {
+            for field in &self.stale_initial_fields {
+                warnings_out
+                    .push(json!(format!("initial field `{field}` lost removed mesh nodes and must be mapped again (`model.initial_field.map`)")));
+            }
+            if !warnings_out.is_empty() {
                 let warnings = o.entry("warnings").or_insert_with(|| json!([]));
                 if let Some(w) = warnings.as_array_mut() {
-                    w.extend(skipped);
+                    w.extend(warnings_out);
                 }
             }
         }
