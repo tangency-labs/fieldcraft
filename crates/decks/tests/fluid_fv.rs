@@ -26,6 +26,7 @@ fn model() -> Model {
         bodies: Vec::new(),
         boundaries: vec![inflow],
         periodic: Vec::new(),
+        layers: Vec::new(),
         depth: Default::default(),
         initial_velocity: [0.0; 3],
         acceleration: [0.0; 3],
