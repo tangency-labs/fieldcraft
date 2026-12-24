@@ -381,12 +381,15 @@ pub struct Stopped {
     /// Quad-dominant meshes: the flips and moves that lift triangle corners under
     /// [`POOR_ANGLE`]; a few may be left.
     pub slivers: bool,
+    /// Quadrilateral meshes: the rounds that space the nodes of the grids' sides evenly
+    /// ([`mapped`]); a few may be off their places, and the rows that end there bent.
+    pub spacing: bool,
 }
 
 impl Stopped {
     /// Whether any cap was reached.
     pub fn any(&self) -> bool {
-        self.split || self.collapse || self.flip || self.delaunay || self.quality || self.slivers
+        self.split || self.collapse || self.flip || self.delaunay || self.quality || self.slivers || self.spacing
     }
 }
 
@@ -877,15 +880,21 @@ impl Work<'_> {
         self.lengths.size(mid(self.pt(a), self.pt(b))).min(self.size)
     }
 
-    /// The most edges chain `nodes` may be split into beside a freely meshed face: as many as
-    /// keep every edge at least [`COLLAPSE_BELOW`] of its target length, or one more than its
+    /// The most edges chain `nodes` may be split into beside a freely meshed face: n target lengths
+    /// take ⌈n / [`COLLAPSE_BELOW`]⌉, at most one edge more than leaves each as long as the remesher
+    /// keeps it. That bound is no limit of validity: the counts are set after the last collapse, so
+    /// none of these edges is collapsed again. Rounding it down made the last edge a hard stop: the
+    /// side across, a little longer, may keep that count under the same rule, and the grid between
+    /// them was refused for a fraction of an edge, which put its neighbours beside a free face too.
+    /// An edge is then n / ⌈n / 0.8⌉ of its target, over n / (n / 0.8 + 1): 0.74 or more from ten
+    /// lengths on. Or one more than its
     /// length field's own count (at least one), the change a free mesh makes itself to a curve's
     /// count to even its loop ([`crate::size::loop_divisions`]), when that is more. The second
     /// holds on a chain shorter than an element, which keeps one edge below the collapse length
     /// between its fixed ends and may still take the one node a grid beside it needs.
     fn most_edges(&self, nodes: &[u32]) -> usize {
         let field: f64 = nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1])) / self.edge_length(w[0], w[1])).sum();
-        let room = (field / COLLAPSE_BELOW).floor() as usize;
+        let room = (field / COLLAPSE_BELOW).ceil() as usize;
         room.max((field.round() as usize).max(1) + 1)
     }
 

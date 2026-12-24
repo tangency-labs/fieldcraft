@@ -1252,7 +1252,13 @@ ON (the blocks of 2.5D bodies, `shell::blocks`).**
 - **Several holes, and tubes.** `shell::hole_blocks` lays such lines past every hole of a planar face, and on
   the wall of a tube as rings and lines along its axis (the unrolled wall's two directions): each hole is in
   a box of its own, holes in line share their lines, and two too close for a frame each share the line
-  half-way between them. Holes that no straight line parts are left to the free method. A four-sided face
+  half-way between them. Holes that no straight line parts share a box, each with a ring of its own where
+  there is room, and only the rest of that box is meshed freely: skewed blocks between them would put the
+  skew where the stress is highest, and a four-node membrane bears it worst (MacNeal and Harder 1985). A
+  round flange is cut by circles and radii in the same way. A bore's box is two radii from its middle
+  (Kirsch 1898: the stress beside a hole in tension is 3 times that far off at its edge and 1.22 times
+  there); where another bore opens on its wall both boxes are 1.5 of the larger one's radii, one width for
+  both, or the interval assignment would need a side as many edges as a part of it. A four-sided face
   whose opposite sides other faces' cuts divide at the same places has its count assigned stretch by
   stretch where the assignment allows, so its lines run from cut to cut.
 - **Graded section sizes.** P.-O. Persson. *Mesh size functions for implicit geometries and PDE-based
