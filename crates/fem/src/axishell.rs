@@ -51,17 +51,19 @@ const ACTIVE: [usize; 6] = [0, 1, 5, 6, 7, 11];
 /// Gauss points of membrane and bending: two (at ±1/√3), exact for the mass and for every term
 /// but those in 1/r.
 const POINTS: usize = 2;
+/// Where they are: 1/√3 (`gauss_points_are_the_rule_s`).
+pub(crate) const GAUSS: f64 = 0.577_350_269_189_625_8;
 
 /// A two-node axisymmetric shell element.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AxiShell {
     /// Radii and axial positions of the two nodes.
-    r: [f64; 2],
-    length: f64,
+    pub(crate) r: [f64; 2],
+    pub(crate) length: f64,
     /// dr/ds, dz/ds.
-    c: f64,
-    s: f64,
-    section: ShellSection,
+    pub(crate) c: f64,
+    pub(crate) s: f64,
+    pub(crate) section: ShellSection,
 }
 
 /// Strain operators at one point over (u_r, u_z, θ) of both nodes.
@@ -133,7 +135,7 @@ impl AxiShell {
     }
 
     /// The plane stress modulus E/(1 − ν²), Poisson's ratio and the shear rigidity k G t.
-    fn rigidities(&self) -> (f64, f64, f64) {
+    pub(crate) fn rigidities(&self) -> (f64, f64, f64) {
         let q = self.section.plane_stress();
         (q[0][0], self.section.poisson, self.section.shear())
     }
@@ -231,36 +233,40 @@ impl AxiShell {
         let (e, nu, q) = self.rigidities();
         let t = self.section.thickness;
         let shear = q * dot(&self.point(0.0)?.shear);
-        // N and M at the two Gauss points ±1/√3, extrapolated linearly to the nodes ξ = ∓1.
-        let g = 1.0 / 3f64.sqrt();
-        let (lower, upper) = (self.point(-g)?, self.point(g)?);
+        let (lower, upper) = (self.point(-GAUSS)?, self.point(GAUSS)?);
         let resultants = |p: &Point| {
             let [n, m] = [(&p.membrane, e * t), (&p.bending, e * t * t * t / 12.0)]
                 .map(|(rows, rigidity)| law(dot(&rows[0]), dot(&rows[1]), nu).map(|v| rigidity * v));
             (n, m)
         };
         let ((n1, m1), (n2, m2)) = (resultants(&lower), resultants(&upper));
-        let line = |v1: f64, v2: f64, xi: f64| v1 + (v2 - v1) * (xi + g) / (2.0 * g);
-        let axes = self.axes();
-        let mut out = ShellStress { axes, forces: Vec::new(), bottom: Vec::new(), middle: Vec::new(), top: Vec::new() };
-        for xi in [-1.0, 1.0] {
-            let n = [line(n1[0], n2[0], xi), line(n1[1], n2[1], xi)];
-            let m = [line(m1[0], m2[0], xi), line(m1[1], m2[1], xi)];
-            out.forces.push([n[0], n[1], 0.0, m[0], m[1], 0.0, shear, 0.0]);
-            let surface = |z: f64, tau: f64| {
-                let bend = 12.0 * z / (t * t * t);
-                tensor_to_global(&axes, [[n[0] / t + bend * m[0], 0.0, tau], [0.0, n[1] / t + bend * m[1], 0.0], [tau, 0.0, 0.0]])
-            };
-            out.bottom.push(surface(-t / 2.0, 0.0));
-            out.middle.push(surface(0.0, 1.5 * shear / t));
-            out.top.push(surface(t / 2.0, 0.0));
-        }
-        Ok(out)
+        Ok(recover(t, self.axes(), shear, [n1, n2], [m1, m2]))
     }
 }
 
+/// Section forces and surface stresses at the nodes ξ = ∓1 of an element of thickness `t` with `axes`: the shear
+/// force, and N and M (meridian, hoop) at the two Gauss points, extrapolated linearly.
+pub(crate) fn recover(t: f64, axes: Axes, shear: f64, [n1, n2]: [[f64; 2]; 2], [m1, m2]: [[f64; 2]; 2]) -> ShellStress {
+    let g = GAUSS;
+    let line = |v1: f64, v2: f64, xi: f64| v1 + (v2 - v1) * (xi + g) / (2.0 * g);
+    let mut out = ShellStress { axes, forces: Vec::new(), bottom: Vec::new(), middle: Vec::new(), top: Vec::new() };
+    for xi in [-1.0, 1.0] {
+        let n = [line(n1[0], n2[0], xi), line(n1[1], n2[1], xi)];
+        let m = [line(m1[0], m2[0], xi), line(m1[1], m2[1], xi)];
+        out.forces.push([n[0], n[1], 0.0, m[0], m[1], 0.0, shear, 0.0]);
+        let surface = |z: f64, tau: f64| {
+            let bend = 12.0 * z / (t * t * t);
+            tensor_to_global(&axes, [[n[0] / t + bend * m[0], 0.0, tau], [0.0, n[1] / t + bend * m[1], 0.0], [tau, 0.0, 0.0]])
+        };
+        out.bottom.push(surface(-t / 2.0, 0.0));
+        out.middle.push(surface(0.0, 1.5 * shear / t));
+        out.top.push(surface(t / 2.0, 0.0));
+    }
+    out
+}
+
 /// The plane stress law of the meridional and hoop components, per unit modulus: (x + ν y, ν x + y).
-fn law(x: f64, y: f64, nu: f64) -> [f64; 2] {
+pub(crate) fn law(x: f64, y: f64, nu: f64) -> [f64; 2] {
     [x + nu * y, nu * x + y]
 }
 
@@ -270,7 +276,7 @@ fn transpose(rows: &[[f64; 6]; 2]) -> [[f64; 2]; 6] {
 }
 
 /// Make a matrix exactly symmetric from its upper triangle.
-fn symmetric(k: &mut [[f64; 6]; 6]) {
+pub(crate) fn symmetric(k: &mut [[f64; 6]; 6]) {
     for i in 0..6 {
         for j in 0..i {
             k[i][j] = k[j][i];
@@ -300,6 +306,13 @@ mod tests {
 
     fn element(a: [f64; 2], b: [f64; 2], t: f64) -> AxiShell {
         AxiShell::new(&[[a[0], a[1], 0.0], [b[0], b[1], 0.0]], ShellSection::new(t, 0.0, &STEEL).unwrap()).unwrap()
+    }
+
+    /// The constant is what the stresses were always taken at, bit for bit.
+    #[test]
+    fn gauss_points_are_the_rule_s() {
+        assert_eq!(GAUSS, 1.0 / 3f64.sqrt());
+        assert!(gauss_legendre(POINTS).iter().all(|(xi, _)| (xi.abs() - GAUSS).abs() < 1e-15));
     }
 
     /// Symmetric, free under an axial translation only, and every other motion strains it: the
