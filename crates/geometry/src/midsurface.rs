@@ -408,12 +408,13 @@ fn build(source: &Shape, m: &Midsurface, name: &str) -> Result<Built> {
     let mut shape = Shape { name: name.to_string(), body, faces: Vec::new(), face_map: Vec::new(), cuts: Vec::new(), color: source.color };
     let exact = |f: usize| source.faces.get(f).is_some_and(|f| f.exact);
     // Each face after its sheet's wall; the pieces of one sheet numbered by centroid.
-    let mut names: Vec<(String, bool)> = sheet_of
+    let mut faces: Vec<Face> = sheet_of
         .iter()
         .map(|&i| match made.get(i) {
             Some(s) => (mid_face_name(&label(source, s.faces[0]), &label(source, s.faces[1])), s.faces.iter().all(|&f| exact(f))),
             None => (String::new(), false),
         })
+        .map(|(name, exact)| Face { name, exact, members: Vec::new(), kept_surface: None })
         .collect();
     let mut sheets = Vec::with_capacity(made.len());
     let mut centres: Option<Vec<Option<[f64; 3]>>> = None;
@@ -424,19 +425,11 @@ fn build(source: &Shape, m: &Midsurface, name: &str) -> Result<Built> {
             if centres.is_none() {
                 centres = Some(shape.face_centres(sheet_of.len())?);
             }
-            let at = centres.as_deref().unwrap_or_default();
-            let size = shape.size()?;
-            let centre = |f: usize| at.get(f).copied().flatten().unwrap_or_default();
-            own.sort_by(|&x, &y| crate::partition::lexical(&centre(x), &centre(y), size).then(x.cmp(&y)));
-            for (k, &f) in own.iter().enumerate() {
-                if let Some((n, _)) = names.get_mut(f) {
-                    *n = format!("{n}#{k}");
-                }
-            }
+            crate::partition::number_pieces(&mut faces, &mut own, centres.as_deref().unwrap_or_default(), shape.size()?);
         }
         sheets.push(Sheet {
             wall: s.faces.map(|f| label(source, f)),
-            faces: own.iter().filter_map(|&f| names.get(f)).map(|(n, _)| n.clone()).collect(),
+            faces: own.iter().filter_map(|&f| faces.get(f)).map(|f| f.name.clone()).collect(),
             thickness: pair.thickness,
             thinnest: pair.thinnest,
             thickest: pair.thickest,
@@ -445,7 +438,7 @@ fn build(source: &Shape, m: &Midsurface, name: &str) -> Result<Built> {
             notes: notes(pair.notes.iter().chain(&s.notes).filter(|n| !n.starts_with(FILLED_OVER)), source),
         });
     }
-    shape.faces = names.into_iter().map(|(name, exact)| Face { name, exact, members: Vec::new(), kept_surface: None }).collect();
+    shape.faces = faces;
     let built: Vec<mid::Pair> = pairs.into_iter().filter(|p| made.iter().any(|s| s.faces == p.faces)).collect();
     let missed = guard("midsurface", || Ok(mid::completeness(&analysis, &built).reported))?;
     let report = MidsurfaceReport {

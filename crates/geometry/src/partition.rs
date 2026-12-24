@@ -43,7 +43,7 @@ pub const MAX_CELLS: usize = 4096;
 /// A cut face lies on the plane within this fraction of its body's size.
 const ON_PLANE: f64 = 1e-6; // unit-factors: relative to the body's size
 /// Tessellation tolerance (fraction of a body's size) for matching and ordering faces.
-const MATCH_TOLERANCE: f64 = 2e-3;
+pub(crate) const MATCH_TOLERANCE: f64 = 2e-3;
 
 /// One partition: the bodies it cuts by a plane.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,15 +69,15 @@ pub struct CutReport {
     pub faces: usize,
 }
 
-fn vec3(p: [f64; 3]) -> Vec3 {
+pub(crate) fn vec3(p: [f64; 3]) -> Vec3 {
     Vec3 { x: p[0], y: p[1], z: p[2] }
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
@@ -91,6 +91,21 @@ pub(crate) fn lexical(a: &[f64; 3], b: &[f64; 3], size: f64) -> std::cmp::Orderi
     let grid = size * crate::design::GRID;
     let key = |c: &[f64; 3]| c.map(|v| (v / grid).round());
     key(a).iter().zip(&key(b)).map(|(x, y)| x.total_cmp(y)).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
+}
+
+/// Number the faces `of` a body that share one name (`…#0`, `…#1`, …) by their centroids, in
+/// [`lexical`] order, and put `of` in that order; one alone keeps its name.
+pub(crate) fn number_pieces(faces: &mut [Face], of: &mut [usize], centres: &[Option<[f64; 3]>], size: f64) {
+    if of.len() < 2 {
+        return;
+    }
+    let centre = |f: usize| centres.get(f).copied().flatten().unwrap_or_default();
+    of.sort_by(|&x, &y| lexical(&centre(x), &centre(y), size).then(x.cmp(&y)));
+    for (k, &f) in of.iter().enumerate() {
+        if let Some(face) = faces.get_mut(f) {
+            face.name = format!("{}#{k}", face.name);
+        }
+    }
 }
 
 /// The plane of a cut, with its unit normal.
@@ -205,7 +220,9 @@ impl Design {
             history: self.history.clone(),
             defeat: self.defeat.clone(),
             mids: Vec::new(),
+            regions: Vec::new(),
             built: std::sync::Arc::clone(&self.built),
+            built_regions: std::sync::Arc::clone(&self.built_regions),
         })
     }
 }
@@ -346,19 +363,24 @@ fn split(body: &Shape, plane: &Plane, n: [f64; 3], cut: &Cut) -> Result<Split> {
 }
 
 /// A body's faces as matching needs them: each face's analytic surface, name and triangles.
-struct Faces {
-    surfaces: Vec<Option<FaceSurface>>,
+pub(crate) struct Faces {
+    pub(crate) surfaces: Vec<Option<FaceSurface>>,
     names: Vec<Face>,
     mesh: SurfaceMesh,
 }
 
 impl Faces {
-    fn of(body: &Shape, tol: f64) -> Result<Faces> {
+    pub(crate) fn of(body: &Shape, tol: f64) -> Result<Faces> {
         Ok(Faces { surfaces: body.face_surfaces()?, names: body.faces.clone(), mesh: body.tessellate(tol)? })
     }
 
     /// The face nearest to `p` (by distance to its triangles), among those `keep` allows.
     fn nearest(&self, p: [f64; 3], keep: impl Fn(usize) -> bool) -> Option<usize> {
+        self.nearest_with_distance(p, keep).map(|(_, f)| f)
+    }
+
+    /// [`Faces::nearest`], and how far it is.
+    pub(crate) fn nearest_with_distance(&self, p: [f64; 3], keep: impl Fn(usize) -> bool) -> Option<(f64, usize)> {
         let mut best: Option<(f64, usize)> = None;
         for (t, &f) in self.mesh.triangles.iter().zip(&self.mesh.tri_face) {
             let f = f as usize;
@@ -371,7 +393,32 @@ impl Faces {
                 best = Some((d, f));
             }
         }
-        best.map(|(_, f)| f)
+        best
+    }
+
+    /// Of each of `count` faces, its largest triangle's area and centroid (a point on the face; area
+    /// 0: it has none), and its area-weighted centroid.
+    pub(crate) fn probes(&self, count: usize) -> (Vec<(f64, [f64; 3])>, Vec<[f64; 3]>) {
+        let mut probe = vec![(0.0f64, [0.0; 3]); count];
+        let mut centroid = vec![([0.0; 3], 0.0f64); count];
+        for (t, &f) in self.mesh.triangles.iter().zip(&self.mesh.tri_face) {
+            let q = |k: usize| t.get(k).and_then(|&i| self.mesh.positions.get(i as usize)).copied().unwrap_or([0.0; 3]);
+            let (a, b, c) = (q(0), q(1), q(2));
+            let cr = cross(sub(b, a), sub(c, a));
+            let area = 0.5 * dot(cr, cr).sqrt();
+            let mid = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0];
+            if let Some(slot) = probe.get_mut(f as usize).filter(|s| area > s.0) {
+                *slot = (area, mid);
+            }
+            if let Some((s, w)) = centroid.get_mut(f as usize) {
+                for k in 0..3 {
+                    s[k] += area * mid[k];
+                }
+                *w += area;
+            }
+        }
+        let centroid = centroid.into_iter().map(|(s, w)| if w > 0.0 { s.map(|x| x / w) } else { s }).collect();
+        (probe, centroid)
     }
 }
 
@@ -466,27 +513,8 @@ pub fn base_name(name: &str) -> &str {
 /// piece of. Returns how many cut faces it has.
 fn name_faces(cell: &mut Shape, parent: &Faces, cut: &Cut, n: [f64; 3], size: f64, tol: f64) -> Result<usize> {
     let own = Faces::of(cell, tol)?;
-    // A point on each face (the centroid of its largest triangle) and its area-weighted centroid.
     let count = cell.faces.len();
-    let mut probe = vec![(0.0f64, [0.0; 3]); count];
-    let mut centroid = vec![([0.0; 3], 0.0f64); count];
-    for (t, &f) in own.mesh.triangles.iter().zip(&own.mesh.tri_face) {
-        let q = |k: usize| t.get(k).and_then(|&i| own.mesh.positions.get(i as usize)).copied().unwrap_or([0.0; 3]);
-        let (a, b, c) = (q(0), q(1), q(2));
-        let cr = cross(sub(b, a), sub(c, a));
-        let area = 0.5 * dot(cr, cr).sqrt();
-        let mid = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0];
-        if let Some(slot) = probe.get_mut(f as usize).filter(|s| area > s.0) {
-            *slot = (area, mid);
-        }
-        if let Some((s, w)) = centroid.get_mut(f as usize) {
-            for k in 0..3 {
-                s[k] += area * mid[k];
-            }
-            *w += area;
-        }
-    }
-    let centroid: Vec<[f64; 3]> = centroid.into_iter().map(|(s, w)| if w > 0.0 { s.map(|x| x / w) } else { s }).collect();
+    let (probe, centroid) = own.probes(count);
     let on_plane = ON_PLANE * size.max(1.0);
     let mut names: Vec<(String, bool)> = Vec::with_capacity(count); // (name, exact)
     let mut cut_faces = 0;
@@ -556,6 +584,20 @@ mod tests {
         assert_eq!(lexical(&above, &below, size), std::cmp::Ordering::Greater);
         assert_eq!(lexical(&[49.0, 90.0, 90.0], &[50.0, 0.0, 0.0], size), std::cmp::Ordering::Less);
     }
+
+    /// Pieces of one name are numbered by centroid, equal ones by index; one alone is not.
+    #[test]
+    fn pieces_of_one_name_are_numbered_by_centroid() {
+        let mut faces: Vec<Face> =
+            ["a", "b", "a", "a"].iter().map(|n| Face { name: n.to_string(), exact: true, members: Vec::new(), kept_surface: None }).collect();
+        let centres = [Some([5.0, 0.0, 0.0]), None, Some([5.0, 0.0, 0.0]), Some([1.0, 9.0, 0.0])];
+        let mut of = [2, 0, 3];
+        number_pieces(&mut faces, &mut of, &centres, 10.0);
+        number_pieces(&mut faces, &mut [1], &centres, 10.0);
+        assert_eq!(of, [3, 0, 2]);
+        assert_eq!(faces.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["a#1", "b", "a#2", "a#0"]);
+    }
+
     use crate::open_design;
     use crate::sample::{self, Plate};
 
@@ -580,7 +622,9 @@ mod tests {
             history: None,
             defeat: None,
             mids: Vec::new(),
+            regions: Vec::new(),
             built: Default::default(),
+            built_regions: Default::default(),
         }
     }
 
