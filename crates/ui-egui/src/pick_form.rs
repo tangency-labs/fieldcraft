@@ -201,6 +201,8 @@ pub(crate) fn waits(id: &str, target: Option<Target>, params: &Map<String, Value
         {
             Some("Too many faces selected.")
         }
+
+        ("mesh.flow", _) if empty("faces") => Some("Click the walls of the flow section in the view."),
         ("mesh.size.set", Some(Target::Faces)) if empty("faces") => Some("Click the faces to refine in the view."),
         ("mesh.size.set", Some(Target::Bodies)) if empty("bodies") => Some("Click the bodies to refine in the view."),
         ("geometry.midsurface", Some(Target::Body)) if empty("body") => Some("Click the solid in the view."),

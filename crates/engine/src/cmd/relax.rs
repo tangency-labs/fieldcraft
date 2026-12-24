@@ -81,6 +81,7 @@ const REMESH: &[&str] = &[
     "mesh.hex.octree",
     "mesh.cells",
     "mesh.block",
+    "mesh.flow",
 ];
 
 const DEFAULT_ITERATIONS: usize = 5;
@@ -789,11 +790,19 @@ pub(crate) fn after_remesh(s: &mut Session, id: &str, mut reply: Value) -> Resul
     let fields: Vec<String> = s.model.relaxations().iter().filter(|(_, f)| f.reapply).map(|(n, _)| n.clone()).collect();
     let tet_bodies = (id == "mesh.tet.generate" && reply["meshing"] == "together")
         .then(|| reply["bodies"].as_array().into_iter().flatten().filter_map(|b| b["body"].as_str().map(str::to_owned)).collect::<Vec<_>>());
+    // The bodies whose meshes the command replaced, when its reply names them all: a field of another
+    // body must not move that body's old mesh a second time.
+    let one_body = reply["body"].as_str().map(str::to_owned);
+    let mut remeshed = one_body.clone().map(|b| vec![b]).or_else(|| tet_bodies.clone());
+    // A plan also remeshes its copies, named beside its body.
+    if let Some(bodies) = remeshed.as_mut().filter(|_| id == "mesh.plan.apply") {
+        bodies.extend(reply["copies"].as_array().into_iter().flatten().filter_map(|c| c["body"].as_str().map(str::to_owned)));
+    }
     let locked = if tet_bodies.is_some() && !fields.is_empty() { tet_remesh_locks(s, &reply) } else { BTreeSet::new() };
     let mut applied = Vec::new();
     for name in fields {
         let mut scope = Vec::new();
-        if let Some(bodies) = &tet_bodies {
+        if let Some(bodies) = &remeshed {
             let original = &s.model.relaxation(&name).ok_or_else(|| EngineError::Params(format!("no relaxation field `{name}`")))?.bodies;
             scope.extend(bodies.iter().filter(|b| original.is_empty() || original.contains(b)).cloned());
             if scope.is_empty() {
@@ -807,6 +816,18 @@ pub(crate) fn after_remesh(s: &mut Session, id: &str, mut reply: Value) -> Resul
         && let Some(o) = reply.as_object_mut()
     {
         o.insert("relaxations_applied".into(), Value::Array(applied));
+        // The quality a one-body mesher replies is that of the mesh as made; the fields have moved it since.
+        if let (Some(body), Some(quality)) = (one_body, o.get_mut("quality").and_then(Value::as_object_mut)) {
+            let labels = s.model.body_elements(&body);
+            let report = fieldcraft_mesh::quality::quality_report(&s.model, Some(&labels), 1)?;
+            if let Some(m) = report.metrics.iter().find(|m| m.metric == fieldcraft_mesh::quality::Metric::ScaledJacobian) {
+                for (key, value) in [("min_scaled_jacobian", json!(m.min)), ("mean_scaled_jacobian", json!(m.mean))] {
+                    if let Some(old) = quality.get_mut(key) {
+                        *old = value;
+                    }
+                }
+            }
+        }
     }
     Ok(reply)
 }

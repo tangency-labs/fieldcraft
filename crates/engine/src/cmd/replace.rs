@@ -160,6 +160,7 @@ pub static MESHERS: &[(&str, Targets)] = &[
     ("mesh.planar", super::mesh::planar_body),
     ("mesh.shell", body_or_all),
     ("mesh.hex.extrude", super::extrude::extrude_body),
+    ("mesh.flow", super::flow::flow_body),
     ("mesh.mirror", super::mirror::image_names),
 ];
 
@@ -214,7 +215,7 @@ fn made_kind(command: &str, params: &Value) -> Option<ElementKind> {
         "mesh.tet.generate" => {
             Some(if params.get("order").and_then(Value::as_str) == Some("quadratic") { ElementKind::Tet10 } else { ElementKind::Tet4 })
         }
-        "mesh.hex.project" => Some(ElementKind::Hex8),
+        "mesh.hex.project" | "mesh.flow" => Some(ElementKind::Hex8),
         "mesh.hex.generate" | "mesh.hex.sweep" | "mesh.hex.mapped" | "mesh.hex.blocks" | "mesh.plan.apply" | "mesh.hex.extrude" => {
             Some(if params.get("order").and_then(Value::as_i64) == Some(2) { ElementKind::Hex20 } else { ElementKind::Hex8 })
         }
@@ -409,6 +410,7 @@ mod tests {
             json!({"body": "Box.1", "face": b.faces()[i].name})
         };
         let extrude = json!({"source": [face(-1.0)], "to_surface": [face(1.0)], "direction": [0, 0, 1], "layers": 4, "size": 2.5});
+        let flow = json!({"faces": [face(1.0)], "first": 0.5, "layers": 3, "size": 2.5});
         let cases: Vec<(&str, Vec<Value>, Value, &str, &str)> = vec![
             ("mesh.tet.generate", vec![tet_other.clone()], json!({"body": "Box.1", "size": 4}), "Box.1", "Box.2"),
             ("mesh.hex.generate", vec![tet_other.clone()], json!({"body": "Box.1", "size": 2.5}), "Box.1", "Box.2"),
@@ -426,6 +428,7 @@ mod tests {
                 "Box.2",
             ),
             ("mesh.hex.extrude", vec![tet_other.clone()], extrude, "Box.1", "Box.2"),
+            ("mesh.flow", vec![tet_other.clone()], flow, "Box.1", "Box.2"),
             ("mesh.planar", vec![tet_other.clone()], json!({"polygon": square, "size": 2.5, "name": "Box.1"}), "Box.1", "Box.2"),
             ("mesh.shell", vec![tet_other.clone()], json!({"body": "Box.1", "size": 2.5}), "Box.1", "Box.2"),
             // The image's tets (meshed before) are replaced by the mirrored hexahedra.

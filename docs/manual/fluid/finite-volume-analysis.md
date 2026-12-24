@@ -35,8 +35,11 @@ Numbers are in the display units (`model.units`); the model stores SI.
 
 ## The workflow
 
-1. **Mesh the flow region** with hexahedra (or wedges): the body that is the fluid, partitioned into
-   blocks round each obstacle (an O-grid round a cylinder) and meshed with `mesh.hex.blocks`, edge seeds
+1. **Mesh the flow region** with hexahedra (or wedges). For a two-dimensional case, `mesh.flow` (Mesh ›
+   Volume › Flow Section Mesh) meshes a body that is a straight extrusion from its wall faces alone: a layer
+   of cells off the walls from a first cell height, with a growth of 1.2 until the cells are square, free
+   quadrilaterals elsewhere, one hexahedron deep. For full control, or in three dimensions, the body is
+   partitioned into blocks round each obstacle (an O-grid round a cylinder) and meshed with `mesh.hex.blocks`, edge seeds
    setting the wall spacing (`mesh.seed.edge` with a bias toward the wall). A mesh one cell deep between
    two parallel planes is a two-dimensional case.
 2. **Fluid region** (Loads & BCs › Flow): the fluid material (a density and a Newtonian viscosity) and the
