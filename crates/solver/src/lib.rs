@@ -150,6 +150,15 @@ impl Default for Limits {
     }
 }
 
+/// Register `fieldcraft_model::progress` context isolation across shared `fieldcraft_parallel`
+/// worker pools once per process so cancelled commands cannot leak onto peer work via work stealing.
+pub fn init_parallel_progress() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        fieldcraft_parallel::register_context(fieldcraft_model::progress::capture_context, fieldcraft_model::progress::enter_context);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

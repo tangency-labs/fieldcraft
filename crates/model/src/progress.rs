@@ -382,6 +382,31 @@ pub fn current() -> Option<Arc<Progress>> {
     CURRENT.with(|c| c.borrow().clone())
 }
 
+/// Snapshot hook for `fieldcraft_parallel::register_context`.
+pub fn capture_context() -> Option<Box<dyn std::any::Any + Send + Sync>> {
+    current().map(|p| Box::new(p) as Box<dyn std::any::Any + Send + Sync>)
+}
+
+/// Enter hook for `fieldcraft_parallel::register_context`: sets `CURRENT` to `state` (or `None`
+/// to isolate the worker thread from any caller-less peer work it steals) and returns a RAII
+/// guard that restores the prior thread-local value when dropped.
+pub fn enter_context(state: Option<&(dyn std::any::Any + Send + Sync)>) -> Option<Box<dyn std::any::Any>> {
+    struct Restore(Option<Arc<Progress>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            CURRENT.with(|c| *c.borrow_mut() = previous);
+        }
+    }
+    let next = state.and_then(|s| s.downcast_ref::<Arc<Progress>>()).cloned();
+    let is_none = next.is_none();
+    let previous = CURRENT.with(|c| c.replace(next));
+    if previous.is_none() && is_none {
+        return None;
+    }
+    Some(Box::new(Restore(previous)))
+}
+
 fn with(f: impl FnOnce(&Progress)) {
     if let Some(p) = current() {
         f(&p);

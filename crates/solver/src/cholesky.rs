@@ -1516,6 +1516,7 @@ impl Symbolic {
 
     /// Zeroed memory for every supernode's trapezoid, taken without aborting.
     pub(crate) fn allocate<T: Scalar>(&self) -> std::result::Result<Vec<Vec<T>>, FactorError> {
+        crate::init_parallel_progress();
         let ns = self.supernodes();
         let mut values: Vec<Vec<T>> = Vec::new();
         values.try_reserve_exact(ns).map_err(|_| FactorError::OutOfMemory { entries: self.entries })?;
@@ -1545,6 +1546,7 @@ impl Symbolic {
         values: &mut [S],
         supernode: impl Fn(&Context<T>, usize, &[S], usize, &mut S) -> std::result::Result<(), FactorError> + Sync,
     ) -> std::result::Result<(), FactorError> {
+        crate::init_parallel_progress();
         // A supernode above the tasks has the threads to itself and computes the products of
         // its updates in batches of [`BATCH_BYTES`]. Inside a task the other threads have
         // subtrees of their own, and the products are computed and subtracted one at a time: no
@@ -2619,5 +2621,66 @@ mod tests {
             let speedup = serial_ms / parallel_ms.max(1e-9);
             println!("| {name} | {} | {nnz_l} | {threads} | {serial_ms:.2} | {parallel_ms:.2} | {speedup:.2}x |", upper.n);
         }
+    }
+
+    #[test]
+    fn cancelled_progress_never_leaks_to_concurrent_factor() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::{Duration, Instant};
+
+        let upper = UpperColumns::from_symmetric(&dense_to_csr(&[vec![4.0, 1.0], vec![1.0, 3.0]]));
+        let p = fieldcraft_model::progress::Progress::new();
+        p.cancel();
+        let k1_started = Arc::new(AtomicBool::new(false));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+
+        std::thread::scope(|scope| {
+            let holder = {
+                let k1_started = k1_started.clone();
+                let done = done.clone();
+                let p = p.clone();
+                scope.spawn(move || {
+                    fieldcraft_model::progress::scoped(Some(p), || {
+                        parallel::with_threads(2, || {
+                            parallel::map(2, |k| {
+                                if k == 1 {
+                                    k1_started.store(true, Ordering::Release);
+                                    let (lock, cvar) = &*done;
+                                    let mut guard = lock.lock().unwrap();
+                                    let deadline = Instant::now() + Duration::from_secs(5);
+                                    while !*guard {
+                                        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                                            break;
+                                        };
+                                        let (next, _) = cvar.wait_timeout(guard, left).unwrap();
+                                        guard = next;
+                                    }
+                                } else {
+                                    let t0 = Instant::now();
+                                    while !k1_started.load(Ordering::Acquire) && t0.elapsed() < Duration::from_millis(100) {
+                                        std::thread::yield_now();
+                                    }
+                                }
+                            });
+                        });
+                    });
+                })
+            };
+
+            let wait_start = Instant::now();
+            while !k1_started.load(Ordering::Acquire) && wait_start.elapsed() < Duration::from_secs(5) {
+                std::thread::yield_now();
+            }
+
+            for _ in 0..8 {
+                parallel::with_threads(2, || Factor::new(&upper, usize::MAX).unwrap());
+            }
+
+            let (lock, cvar) = &*done;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+            holder.join().unwrap();
+        });
     }
 }

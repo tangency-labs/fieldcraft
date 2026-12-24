@@ -62,6 +62,16 @@ pub fn default_threads() -> usize {
     }
 }
 
+pub(crate) type CaptureContext = fn() -> Option<Box<dyn std::any::Any + Send + Sync>>;
+pub(crate) type EnterContext = fn(Option<&(dyn std::any::Any + Send + Sync)>) -> Option<Box<dyn std::any::Any>>;
+
+/// Register a process-wide thread-local context hook (first caller wins) to propagate and
+/// isolate scoped caller context across shared Rayon worker threads (`with_threads`, `map`,
+/// and `for_each_mut`).
+pub fn register_context(capture: CaptureContext, enter: EnterContext) {
+    pool::register_context(capture, enter);
+}
+
 /// Run `f` with `threads` worker threads (clamped to 1..=[`MAX_THREADS`]) serving the helpers of
 /// this crate. The result does not depend on `threads`; only the time does.
 pub fn with_threads<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
@@ -107,10 +117,26 @@ pub fn blocks(len: usize, block: usize) -> impl Iterator<Item = std::ops::Range<
 
 #[cfg(not(target_arch = "wasm32"))]
 mod pool {
+    use std::any::Any;
     use std::sync::{Arc, Mutex, OnceLock};
 
+    use super::{CaptureContext, EnterContext};
     use rayon::prelude::*;
     use rayon::{ThreadPool, ThreadPoolBuilder};
+
+    static HOOK: OnceLock<(CaptureContext, EnterContext)> = OnceLock::new();
+
+    pub fn register_context(capture: CaptureContext, enter: EnterContext) {
+        let _ = HOOK.set((capture, enter));
+    }
+
+    fn capture() -> Option<(Option<Box<dyn Any + Send + Sync>>, EnterContext)> {
+        HOOK.get().map(|&(cap, enter)| (cap(), enter))
+    }
+
+    fn enter(snapshot: Option<&(Option<Box<dyn Any + Send + Sync>>, EnterContext)>) -> Option<Box<dyn Any>> {
+        snapshot.and_then(|(ctx, enter)| enter(ctx.as_deref()))
+    }
 
     /// Pools kept for reuse, most recently used last; older ones are dropped (their threads
     /// end) so a caller cycling through thread counts cannot pile up threads.
@@ -148,7 +174,13 @@ mod pool {
 
     pub fn with_threads<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
         match cached(threads) {
-            Some(pool) => pool.install(f),
+            Some(pool) => {
+                let ctx = capture();
+                pool.install(move || {
+                    let _guard = enter(ctx.as_ref());
+                    f()
+                })
+            }
             // No threads to be had: the helpers fall back to the default pool or to the calling
             // thread, with the same result.
             None => f(),
@@ -177,7 +209,8 @@ mod pool {
         if count <= 1 {
             return (0..count).map(f).collect();
         }
-        inside(|| (0..count).into_par_iter().with_max_len(1).map(&f).collect())
+        let ctx = capture();
+        inside(|| (0..count).into_par_iter().with_max_len(1).map_init(|| enter(ctx.as_ref()), |_, i| f(i)).collect())
     }
 
     pub fn for_each_mut<T: Send>(items: &mut [T], f: impl Fn(usize, &mut T) + Sync + Send) {
@@ -185,12 +218,16 @@ mod pool {
             items.iter_mut().enumerate().for_each(|(i, x)| f(i, x));
             return;
         }
-        inside(|| items.par_iter_mut().with_max_len(1).enumerate().for_each(|(i, x)| f(i, x)));
+        let ctx = capture();
+        inside(|| items.par_iter_mut().with_max_len(1).enumerate().for_each_init(|| enter(ctx.as_ref()), |_, (i, x)| f(i, x)));
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 mod pool {
+    use super::{CaptureContext, EnterContext};
+
+    pub fn register_context(_capture: CaptureContext, _enter: EnterContext) {}
     pub fn with_threads<R: Send>(_threads: usize, f: impl FnOnce() -> R + Send) -> R {
         f()
     }
