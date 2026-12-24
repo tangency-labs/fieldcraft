@@ -31,6 +31,7 @@ fieldcraft-render = { path = "crates/render" }
 fieldcraft-ui-egui = { path = "crates/ui-egui" }
 fieldcraft-mcp = { path = "crates/mcp" }
 fieldcraft-update = { path = "crates/update" }
+fieldcraft-build-info = { path = "crates/build-info" }
 fieldcraft-gpu = { path = "crates/gpu" }
 fieldcraft-lbm-gpu = { path = "crates/lbm-gpu" }
 fieldcraft-fv-gpu = { path = "crates/fv-gpu" }

@@ -39,6 +39,7 @@ pub mod history;
 pub mod linearise;
 pub mod path;
 pub mod progress;
+pub mod provenance;
 pub mod requirement;
 pub mod results;
 pub mod sample;

@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+fieldcraft-build-info = { workspace = true }
 fieldcraft-engine = { workspace = true }
 fieldcraft-lbm-gpu = { workspace = true }
 fieldcraft-fv-gpu = { workspace = true }
