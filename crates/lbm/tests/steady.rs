@@ -260,7 +260,7 @@ fn shedding(end_time: f64, tolerance: f64, start: Option<f64>) -> FluidResult {
     let mut r = rule(tolerance);
     r.monitors = vec![FlowMonitor::Force { faces: vec![side] }];
     r.window = Some(1.0);
-    r.averaging = start.map(|start| fieldcraft_model::Averaging { start });
+    r.averaging = start.map(|start| fieldcraft_model::Averaging { start, target_error: None });
     let mut p = fluid(end_time, 0.05 * dx / um, Some(r));
     if let Procedure::Fluid { frames, .. } = &mut p {
         *frames = 1;

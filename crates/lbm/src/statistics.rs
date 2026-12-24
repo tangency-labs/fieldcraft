@@ -1,10 +1,10 @@
-//! Bounded block-mean acceptance for LES studies (#796), not a physical-validation certificate.
+//! Bounded block-mean acceptance for LES studies, not a physical-validation certificate.
 //!
 //! Student-t mean intervals: NIST/SEMATECH e-Handbook §1.3.5.2 (Snedecor & Cochran,
 //! *Statistical Methods*, 1989), https://www.itl.nist.gov/div898/handbook/eda/section3/eda352.htm.
 //! Critical values: §1.3.6.7.2, 0.975 column. Values are rounded upward; degrees of freedom
 //! above 30 use 30 conservatively. Correlations use the fixed-mean sample autocorrelation
-//! (NIST §1.3.5.12). The acceptance thresholds are the #785 study policy.
+//! (NIST §1.3.5.12). The acceptance thresholds are the study policy.
 //!
 //! Enough blocks for the lags tested: under independence a lag-k autocorrelation from N values
 //! has a standard error near 1/√N (NIST §1.3.5.12's ±z/√N band, after Bartlett, J. R. Stat.
@@ -14,10 +14,16 @@
 //! at least [`MIN_BLOCKS`] = 8 · [`MAX_LAG`] base blocks. At 20 doubled values the |r| < 0.5 gate
 //! sits 2.2 standard errors out; with fewer, independent data are rejected often.
 
+//!
+//! [`Batches`] and [`Precision`] put the same block means behind a running average's error: how far the mean of
+//! correlated samples may be from the flow's, and whether it still drifts.
+
 use crate::{Error, Result};
 
 /// Largest correlation lag checked, on both block lengths.
 pub const MAX_LAG: usize = 5;
+/// The 0.995 point of the standard normal distribution: 99 % of it lies within ± this (NIST §1.3.6.7.1).
+const NORMAL_995: f64 = 2.576;
 /// Fewest base blocks acceptance needs: the doubled series then has 4 · [`MAX_LAG`] values.
 pub const MIN_BLOCKS: usize = 8 * MAX_LAG;
 
@@ -186,6 +192,177 @@ impl Blocks {
     }
 }
 
+/// Block means of a stream of any length in bounded memory: when [`MIN_BLOCKS`] × 2 blocks are full, neighbours join
+/// and the blocks to come are twice as long. So there are always the fewest, longest blocks that still number at least
+/// [`MIN_BLOCKS`] (once enough samples came), and the longest blocks are the least correlated.
+#[derive(Debug, Clone, Default)]
+pub struct Batches {
+    /// Samples per block, a power of two; 0 before the first sample.
+    len: u64,
+    filled: u64,
+    /// The first sample. The sums count from it, so a stream that never changes has equal block means to the last bit.
+    anchor: f64,
+    sum: f64,
+    means: Vec<f64>,
+}
+
+impl Batches {
+    pub fn push(&mut self, value: f64) {
+        if self.len == 0 {
+            (self.len, self.anchor) = (1, value);
+        }
+        self.sum += value - self.anchor;
+        self.filled += 1;
+        if self.filled < self.len {
+            return;
+        }
+        self.means.push(self.sum / self.len as f64);
+        (self.sum, self.filled) = (0.0, 0);
+        if self.means.len() >= 2 * MIN_BLOCKS {
+            self.means = self.means.as_chunks::<2>().0.iter().map(|[a, b]| (a + b) / 2.0).collect();
+            self.len = self.len.saturating_mul(2);
+        }
+    }
+
+    /// The mean of the complete blocks; not a number before the first.
+    pub fn mean(&self) -> f64 {
+        self.anchor + mean(&self.means)
+    }
+
+    /// Save or restore the blocks of `samples` samples, which fix their length and number.
+    pub(crate) fn checkpoint(&mut self, a: &mut dyn crate::checkpoint::Archive, samples: u64) -> Result<()> {
+        let mut len = u64::from(samples > 0);
+        while len > 0 && samples / len >= 2 * MIN_BLOCKS as u64 {
+            len = len.saturating_mul(2);
+        }
+        let blocks = samples.checked_div(len).unwrap_or(0);
+        crate::checkpoint::fixed(a, len)?;
+        (self.len, self.filled) = (len, samples.checked_rem(len).unwrap_or(0));
+        crate::checkpoint::f64(a, &mut self.anchor)?;
+        crate::checkpoint::f64(a, &mut self.sum)?;
+        crate::checkpoint::doubles(a, &mut self.means, blocks as usize)
+    }
+}
+
+/// How well an average is known, componentwise, from its block means: batch means and the Student-t interval (the
+/// module docs), and Geweke's idea of comparing an early part of the series with a late one (J. Geweke, "Evaluating the
+/// accuracy of sampling-based approaches to the calculation of posterior moments", *Bayesian Statistics 4*, 1992), here
+/// its two halves by the two-sample t-test for unequal variances (NIST §1.3.5.3).
+///
+/// The vectors are empty with fewer than [`MIN_BLOCKS`] blocks, or when a sample was not a finite number.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Precision {
+    /// Averaged samples per block.
+    pub block_samples: u64,
+    /// Complete blocks.
+    pub blocks: u64,
+    /// The standard error of the mean. Too small when the blocks are correlated ([`Precision::problem`]).
+    pub standard_error: Vec<f64>,
+    /// Half the width of the mean's 95 % interval.
+    pub half_width: Vec<f64>,
+    /// The largest correlation of the block means over lags 1 to [`MAX_LAG`]. A negative one makes the error too large,
+    /// never too small, so only a positive one counts.
+    pub correlation: Vec<f64>,
+    /// The difference of the two halves' means over its standard error.
+    pub drift: Vec<f64>,
+}
+
+impl Precision {
+    /// The precision of the averages whose blocks are `batches`; `scale` is the size of the whole quantity (a vector's
+    /// length) and `added` the most numbers one of its samples is summed from, by which a component that is only
+    /// round-off is told.
+    pub fn of(batches: &[Batches], scale: f64, added: u64) -> Precision {
+        let first = batches.first();
+        let mut out =
+            Precision { block_samples: first.map_or(0, |b| b.len), blocks: first.map_or(0, |b| b.means.len() as u64), ..Precision::default() };
+        // What a sample's own sum and its block's may leave in a value that is constant.
+        let round_off = round_off(scale, added.saturating_add(out.block_samples));
+        for b in batches {
+            let n = b.means.len();
+            if n < MIN_BLOCKS {
+                break;
+            }
+            let error = half_width(&b.means) / critical(n - 1);
+            let least = b.means.iter().copied().fold(f64::INFINITY, f64::min);
+            let most = b.means.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let (mut worst, mut drift) = (0.0, 0.0);
+            if most - least > round_off {
+                worst = (1..=MAX_LAG).map(|lag| correlation(&b.means, lag)).fold(f64::NEG_INFINITY, f64::max);
+                let half = n / 2;
+                let (early, late) = (b.means.get(..half).unwrap_or_default(), b.means.get(n - half..).unwrap_or_default());
+                let of_half = |v: &[f64]| half_width(v) / critical(half - 1);
+                let apart = (mean(late) - mean(early)).abs();
+                // Finite even for two constant halves, so that it can be stored as a number.
+                drift = if apart == 0.0 { 0.0 } else { (apart / (of_half(early).powi(2) + of_half(late).powi(2)).sqrt()).min(f64::MAX) };
+            }
+            out.standard_error.push(error);
+            out.half_width.push(critical(n - 1) * error);
+            out.correlation.push(worst);
+            out.drift.push(drift);
+        }
+        // The samples of a block not yet full are in the average too.
+        let finite = batches.iter().all(|b| b.anchor.is_finite() && b.sum.is_finite())
+            && [&out.standard_error, &out.half_width, &out.correlation, &out.drift].iter().all(|v| v.iter().all(|x| x.is_finite()));
+        if !finite || out.drift.len() != batches.len() {
+            out = Precision { block_samples: out.block_samples, blocks: out.blocks, ..Precision::default() };
+        }
+        out
+    }
+
+    /// The largest correlation independent blocks may show: the 0.995 point of the normal distribution over √N (the
+    /// module docs give the standard error 1/√N).
+    pub fn correlation_limit(&self) -> f64 {
+        NORMAL_995 / (self.blocks.max(1) as f64).sqrt()
+    }
+
+    /// The largest [`Precision::drift`] of a mean that does not drift, at 95 %: the Student-t value for the blocks of
+    /// one half, the fewest degrees of freedom the test may have.
+    pub fn drift_limit(&self) -> f64 {
+        critical(((self.blocks / 2) as usize).saturating_sub(1))
+    }
+
+    /// Why the standard error is not to be used, if it is not.
+    pub fn problem(&self) -> Option<String> {
+        if self.standard_error.is_empty() {
+            return Some(if self.blocks < MIN_BLOCKS as u64 {
+                format!(
+                    "{} samples averaged, and the error of their mean needs {MIN_BLOCKS}: average longer, or sample more often with a shorter window",
+                    self.blocks
+                )
+            } else {
+                "a sample was not a finite number".into()
+            });
+        }
+        let worst = self.correlation.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (worst > self.correlation_limit()).then(|| {
+            format!(
+                "blocks of {} samples are still correlated ({worst:.2}, against {:.2} by chance): average longer",
+                self.block_samples,
+                self.correlation_limit()
+            )
+        })
+    }
+
+    /// Whether the two halves of the samples have the same mean within their errors; `None` with too few samples.
+    pub fn stationary(&self) -> Option<bool> {
+        (!self.drift.is_empty()).then(|| self.drift.iter().all(|d| *d <= self.drift_limit()))
+    }
+
+    /// Whether the mean, `scale` in size, is known to within the fraction `target` of it, and does not drift. `apart` is
+    /// how far the samples of the unfinished block took it from the mean of the blocks, the middle of the interval.
+    pub fn within(&self, target: f64, scale: f64, apart: f64) -> bool {
+        let width = self.half_width.iter().map(|w| w * w).sum::<f64>().sqrt();
+        self.problem().is_none() && self.stationary() == Some(true) && width + apart <= target * scale
+    }
+}
+
+/// What rounding may leave in a constant value of size `scale` summed from `added` numbers: at most the unit round-off
+/// for each number added (N. J. Higham, "The accuracy of floating point summation", 1993), here twice that, as
+/// [`f64::EPSILON`] is.
+pub(crate) fn round_off(scale: f64, added: u64) -> f64 {
+    added as f64 * f64::EPSILON * scale.abs()
+}
+
 fn mean(values: &[f64]) -> f64 {
     if values.is_empty() {
         return f64::NAN;
@@ -284,7 +461,7 @@ mod tests {
         assert!(r.correlations.iter().all(|v| v.abs() < 0.5), "{r:?}");
         assert!(r.doubled_half_width_change.unwrap() > 0.2 && !r.accepted, "{r:?}");
     }
-    /// The #828 review: at 20 base blocks the lag tests on 10 doubled values rejected
+    /// At 20 base blocks the lag tests on 10 doubled values rejected
     /// independent data often. At the minimum, most independent windows must pass.
     #[test]
     fn independent_windows_at_the_minimum_usually_pass() {
@@ -303,6 +480,96 @@ mod tests {
         let (rate, old_rate) = (passed as f64 / windows as f64, old_minimum as f64 / windows as f64);
         println!("independent windows accepted: {rate} at {MIN_BLOCKS} blocks, {old_rate} at 20");
         assert!(rate > 0.8 && old_rate < 0.65, "accepted {rate} at {MIN_BLOCKS} blocks, {old_rate} at 20");
+    }
+    fn batches(values: impl IntoIterator<Item = f64>) -> Batches {
+        let mut b = Batches::default();
+        for v in values {
+            b.push(v);
+        }
+        b
+    }
+    #[test]
+    fn batches_double_their_length_and_keep_every_full_block() {
+        for n in [1_u32, 39, 79, 80, 81, 159, 160, 1000, 12_345] {
+            let b = batches((0..n).map(f64::from));
+            assert!(b.len.is_power_of_two() && b.means.len() < 2 * MIN_BLOCKS, "{n}: {b:?}");
+            assert!(b.means.len() >= MIN_BLOCKS.min(n as usize), "{n}: {b:?}");
+            assert_eq!(b.means.len() as u64 * b.len + b.filled, u64::from(n));
+            // A block of a ramp from 0 has the mean of its ends.
+            for (i, m) in b.means.iter().enumerate() {
+                assert_eq!(*m, i as f64 * b.len as f64 + (b.len as f64 - 1.0) / 2.0, "{n}: block {i}");
+            }
+        }
+        // A constant that no binary fraction holds is constant to the last bit in blocks of any length.
+        let p = Precision::of(&[batches([0.1; 1000])], 0.1, 1);
+        assert_eq!((p.standard_error[0], p.problem(), p.stationary()), (0.0, None, Some(true)));
+        assert!(p.within(1e-9, 0.1, 0.0));
+        assert!(!p.within(1e-9, 0.1, 1e-6), "later samples moved the mean by more than the target");
+    }
+    /// A first-order autoregressive series x' = φ x + e has a mean of variance
+    /// σ²/n · ((1 + φ)/(1 − φ) − 2 φ (1 − φⁿ)/(n (1 − φ)²)), with σ² = var(e)/(1 − φ²) (the sum of its autocorrelations
+    /// φᵏ; Box & Jenkins 1976).
+    #[test]
+    fn the_error_of_a_correlated_series_mean_is_the_analytic_one() {
+        let mut seed = 91_u64;
+        let mut uniform = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1_u64 << 53) as f64 - 0.5
+        };
+        let (phi, n, series) = (0.9_f64, 16_000_usize, 200);
+        let variance = 1.0 / 12.0 / (1.0 - phi * phi);
+        let len = n as f64;
+        let exact = (variance / len * ((1.0 + phi) / (1.0 - phi) - 2.0 * phi * (1.0 - phi.powi(n as i32)) / (len * (1.0 - phi).powi(2)))).sqrt();
+        let (mut squares, mut covered, mut usable, mut stationary, mut drifting) = (0.0, 0, 0, 0, 0);
+        for _ in 0..series {
+            let mut x = 0.0;
+            let values: Vec<f64> = (0..n)
+                .map(|_| {
+                    x = phi * x + uniform();
+                    x
+                })
+                .collect();
+            let p = Precision::of(&[batches(values.iter().copied())], 1.0, 1);
+            assert_eq!((p.block_samples, p.blocks), (256, 62));
+            squares += p.standard_error[0].powi(2);
+            covered += usize::from(mean(&values).abs() <= p.half_width[0]);
+            usable += usize::from(p.problem().is_none());
+            stationary += usize::from(p.stationary() == Some(true));
+            // The same with a drift of three standard deviations from end to end.
+            let ramp = 3.0 * variance.sqrt() / len;
+            let p = Precision::of(&[batches(values.iter().enumerate().map(|(i, v)| v + i as f64 * ramp))], 1.0, 1);
+            drifting += usize::from(p.stationary() == Some(false));
+            assert!(!p.within(0.99, 1e9, 0.0) || p.stationary() == Some(true));
+        }
+        let ratio = (squares / series as f64).sqrt() / exact;
+        println!("standard error over the exact one {ratio:.4}; covered {covered}, usable {usable}, stationary {stationary} of {series}");
+        assert!((ratio - 1.0).abs() < 0.05, "{ratio}");
+        // Samples taken as independent miss most of it.
+        assert!((variance / len).sqrt() < 0.3 * exact);
+        // At 95 %, the count of 200 has a standard deviation of 3.
+        assert!(covered >= 180 && stationary >= 180 && usable >= 180, "{covered} {stationary} {usable}");
+        assert_eq!(drifting, series);
+    }
+    #[test]
+    fn a_mean_that_cannot_be_judged_gives_no_error() {
+        let few = Precision::of(&[batches((0..39).map(f64::from))], 1.0, 1);
+        assert!(few.standard_error.is_empty() && few.stationary().is_none() && !few.within(0.5, 1.0, 0.0), "{few:?}");
+        assert!(few.problem().unwrap().contains("39 samples"), "{few:?}");
+        // A slow wave: neighbouring blocks are alike however long the blocks are.
+        let slow = Precision::of(&[batches((0..4000).map(|i| (f64::from(i) * std::f64::consts::TAU / 4000.0).sin()))], 1.0, 1);
+        assert!(slow.problem().unwrap().contains("correlated") && !slow.within(0.99, 1e9, 0.0), "{slow:?}");
+        // Two constant halves drift by a finite number.
+        let step = Precision::of(&[batches((0..64).map(|i| f64::from(i / 32)))], 1.0, 1);
+        assert_eq!((step.drift[0], step.stationary()), (f64::MAX, Some(false)));
+        for bad in [f64::NAN, f64::INFINITY] {
+            let p = Precision::of(&[batches((0..100).map(|i| if i == 50 { bad } else { 1.0 }))], 1.0, 1);
+            assert!(p.standard_error.is_empty() && !p.within(0.5, 1.0, 0.0), "{p:?}");
+            assert!(p.problem().is_some());
+            // In a block not yet full: 40 blocks of 2, and one more sample.
+            let p = Precision::of(&[batches((0..81).map(|i| if i == 80 { bad } else { 1.0 }))], 1.0, 1);
+            assert!(p.standard_error.is_empty() && p.stationary().is_none() && p.problem().is_some(), "{p:?}");
+        }
+        assert!(Precision::of(&[], 1.0, 1).problem().is_some());
     }
     #[test]
     fn hostile_and_capped_streams_refuse_without_losing_blocks() {

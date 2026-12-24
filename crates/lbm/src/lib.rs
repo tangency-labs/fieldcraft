@@ -106,6 +106,7 @@ pub use solve::{
     ComponentCheck, FluidResult, FluidStats, ForceHistory, Frame, FreeSurfaceStats, HeatHistory, Peak, ShearDependentTau, SolidResult,
     SurfaceHistory, ZoneHistory, run, solve_fluid, solve_fluid_on,
 };
+pub use statistics::Precision;
 pub use steady::{Average, MonitorSample, SteadyReport, SteadySetup, StopReason};
 pub use surface::{Kind, Surface, SurfaceReport};
 pub use voxel::Grid;

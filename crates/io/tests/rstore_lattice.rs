@@ -11,7 +11,9 @@ use fieldcraft_io::store::{Key, MemoryStore};
 use fieldcraft_io::zarr::array::{Array, write_array};
 use fieldcraft_lbm::steady::{Average, MonitorSample, SteadyReport, StopReason};
 use fieldcraft_lbm::voxel::Grid;
-use fieldcraft_lbm::{FluidResult, FluidStats, ForceHistory, Frame, HeatHistory, PortProperties, SolidResult, SurfaceHistory, ZoneHistory};
+use fieldcraft_lbm::{
+    FluidResult, FluidStats, ForceHistory, Frame, HeatHistory, PortProperties, Precision, SolidResult, SurfaceHistory, ZoneHistory,
+};
 use fieldcraft_model::Collision;
 use serde_json::{Value, json};
 
@@ -119,7 +121,22 @@ fn full() -> FluidResult {
             quantities: vec!["lift".into(), "drag".into()],
             samples: vec![MonitorSample { step: 10, time: 0.1, values: vec![vec![1.0, 2.0, 3.0], vec![0.5]], changes: vec![None, Some(0.01)] }],
             message: Some("settled".into()),
-            averages: vec![Average { from: 0.1, samples: 4, mean: vec![1.0], rms: vec![0.1], min: vec![0.9], max: vec![1.1] }],
+            averages: vec![Average {
+                from: 0.1,
+                samples: 4,
+                mean: vec![1.0],
+                rms: vec![0.1],
+                min: vec![0.9],
+                max: vec![1.1],
+                precision: Precision {
+                    block_samples: 2,
+                    blocks: 40,
+                    standard_error: vec![0.01],
+                    half_width: vec![0.02],
+                    correlation: vec![-0.1],
+                    drift: vec![f64::MAX],
+                },
+            }],
         }),
         temperature_reference: 293.15,
         solids: vec![
@@ -328,6 +345,7 @@ fn non_finite_stats_and_steady_report_read_back_bit_for_bit() {
         }
         for average in &mut report.averages {
             (average.from, average.mean, average.rms) = (signalling, vec![up], vec![payload]);
+            average.precision.drift = vec![down];
         }
     }
     common::assert_bit_exact(fieldcraft_io::results::SolvedRef::Fluid(&r));

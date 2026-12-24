@@ -2470,7 +2470,7 @@ fn wall_modelled_channel(lm: &LeeMoser, n: usize) -> Option<ChannelResult> {
             window: Some(window),
             min_time: None,
             divergence: None,
-            averaging: Some(fieldcraft_model::Averaging { start }),
+            averaging: Some(fieldcraft_model::Averaging { start, target_error: None }),
         });
     }
     let (setup, mut flow) = prepare(&model(1.0, 1.0 / lm.re_tau, d, p), &[]);

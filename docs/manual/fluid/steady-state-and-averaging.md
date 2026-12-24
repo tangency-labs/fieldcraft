@@ -45,7 +45,7 @@ A statistically steady run of a shedding or turbulent flow:
 | `min_time` | flow time, not negative | 0 | No decision, steady or diverged by the limit, before this time. |
 | `divergence` | above `tolerance` | none | A relative change above this after `min_time` stops the run as diverged. |
 | `monitors` | up to 100 | none | Quantities monitored besides the residuals (below). |
-| `averaging` | `{"start": t}` | none | Decide on running means from flow time `start` on (`start` not negative). |
+| `averaging` | `{"start": t, "target_error": e}` | none | Decide on running means from flow time `start` on (`start` not negative). With `target_error` (above 0, below 1; optional) the run stops when every mean is known to within that fraction, in place of `tolerance`. |
 
 Monitors:
 
@@ -119,6 +119,40 @@ the root mean square about the mean (the fluctuation), and the extremes:
 mean = Σ x / n,   rms = √(max(Σ x²/n − mean², 0))
 ```
 
+### How well a mean is known
+
+A running mean over many samples changes little per window whether or not it is right, so passing
+the tolerance says nothing about its error. Neither does the RMS, which is the spread of the signal.
+The report therefore gives the **standard error of the mean** by batch means. The averaged samples
+are cut into N blocks of b consecutive samples, whose means m_i have the mean m:
+
+```text
+s = √( Σ (m_i − m)² / (N (N − 1)) ),   half-width of the 95 % interval = t(0.975, N − 1) s
+```
+
+Samples close in time are alike, and longer blocks are less so. The blocks are therefore as long as
+40 of them allow: b doubles whenever 80 are full, which leaves 40 to 79. Samples after the last full
+block count in the mean but not in its error. The error is withheld, with the reason, when
+
+- fewer than 40 samples were averaged, or
+- the block means are still correlated: over lags 1 to 5, one correlation is above 2.576/√N, which
+  independent blocks exceed about once in 200 per lag. A negative correlation only makes the error too large, and passes.
+
+**Stationarity.** The mean of the first half of the blocks is compared with that of the second (a
+two-sample t-test, after Geweke's comparison of an early with a late part of a series). A difference
+above t(0.975) times its standard error means the average drifts: averaging began before the start-up
+was over, or the flow has a slower change than the run is long. A stationary mean fails this about one
+time in twenty.
+
+**Target error.** With `averaging.target_error`, a window counts as steady when, for every quantity,
+the half-width, plus what the samples after the last complete block moved the mean, is at most that
+fraction of the mean, the blocks are independent and the mean is stationary. As with the tolerance,
+two windows in a row stop the run (`reason` `steady`). For the mean temperature the fraction is of
+its difference from the initial temperature; for a vector both are lengths. A quantity that
+fluctuates about zero never meets a relative target, so do not monitor one (one that is zero
+throughout has no error and does). A step too short to average 40 samples before its last window is
+refused.
+
 ### Window and sampling in time steps
 
 The window is round(`window`/Δt) steps, clamped to 1 … the step's length, and never shorter than
@@ -166,10 +200,10 @@ the run stopped:
 | `history` | Every sample: `step`, `time`, `values` (per quantity, in the display units) and `changes` (per quantity, the relative change of the window ending there, null otherwise). |
 | `units` | The display unit of each quantity's values. Residuals are root mean squares; a temperature residual is a temperature difference. |
 | `message` | Why the run diverged. |
-| `averages` | With averaging, per quantity: `quantity`, `from` (the averaging start), `samples`, `mean`, `rms` (in `rms_unit`: for a temperature a difference, without the scale's offset), `min`, `max`, `unit`. |
+| `averages` | With averaging, per quantity: `quantity`, `from` (the averaging start), `samples`, `mean`, `rms` (in `rms_unit`: for a temperature a difference, without the scale's offset), `min`, `max`, `unit`; `standard_error` and `half_width_95` of the mean (in `rms_unit`; null with the reason in `error_problem` when they cannot be given), `stationary` (null with too few samples), `blocks` and `block_samples`. |
 
 Warnings: `the flow did not reach steady state (relative changes below …) within the step's length;
-run longer or loosen the tolerance`, and the diverged warning above.
+run longer or loosen the tolerance`, its counterpart for a target error, and the diverged warning above.
 
 ## Worked example
 
@@ -277,6 +311,9 @@ size of the oscillation a single last sample hides.
 | Monitors naming no wall, heat without heat | Refused | | | `monitors_the_flow_cannot_measure_are_refused` |
 | Mass flow through two periodic faces | ρ ū H Δx; the two opposite | | 10⁻²; sum 10⁻¹² | same |
 | Vortex shedding, Schäfer–Turek 2D-2 channel at Re 100, 10 cells across the cylinder, convective outlet, 16 s | The long run's mean drag and lift RMS | Instantaneous rule: `max_time`. Running mean from 4 s: steady at 9 s, mean drag 0.24 % from the long run's, lift RMS 0.8 % from it; lift extremes either side of 0 | drag 1 %, lift RMS 10 % | `vortex_shedding_stops_on_its_running_mean_with_the_long_run_s_mean_drag` (heavy) |
+| Standard error of the mean of 200 autoregressive series, x′ = 0.9 x + noise, 16 000 samples each | The analytic one, σ²/n Σ φ^\|k\| (samples taken as independent give 0.23 of it) | 0.99 of it in a separate prototype of the same rule | 5 % | `the_error_of_a_correlated_series_mean_is_the_analytic_one` |
+| The same series: 95 % interval, stationarity, and with a drift of 3 standard deviations | 95 % covered, 95 % stationary, all drifting | 97 %, 94 % and 100 % in the prototype | at least 90 %, 90 % and 100 % | same |
+| Noise on a steady and on a drifting flow, target error 5 % | Stops once the half-width is within 5 %; never stops | | exact | `a_target_error_stops_the_run_when_the_mean_is_known_that_well` |
 | CPU and GPU | Stop at the same step | | | `runs_to_steady_state_stop_where_the_cpu_does` |
 
 A turbulent case stopping on its running mean (the channel, or a graphics-card cooling case) is not
@@ -290,7 +327,10 @@ run ([Verification and validation](../../verification.md), "What #664's acceptan
 - With heat and conducting solids, the temperatures before the steady state are not a physical
   transient (their capacity is scaled).
 - Averaging needs a `start` after the start-up: the start-up is excluded from the decision but a
-  start set too early lets it into the means.
+  start set too early lets it into the means (`stationary` then tends to be false).
+- The error of a mean is a statement about the samples taken. A change slower than the whole averaging
+  period leaves no trace in them. Checking at every window also gives chance more tries than one
+  95 % interval allows for; two windows in a row are asked for to reduce that.
 
 ## Implementation
 
@@ -298,11 +338,14 @@ run ([Verification and validation](../../verification.md), "What #664's acceptan
 |---|---|
 | `crates/model/src/steps.rs` | `Steady`, `Averaging`, `FlowMonitor`, `Steady::validate`. |
 | `crates/lbm/src/steady.rs` | `SteadySetup::new`, `Monitor::new`, `Monitor::sample`, `Monitor::report`, `StopReason`, `SUB_SAMPLES`, `STEADY_WINDOWS`. |
+| `crates/lbm/src/statistics.rs` | `Batches`, `Precision`: block means, the standard error and the drift. |
 | `crates/lbm/src/solve.rs` | `run`: chunks to sample points, the stop, the frame at the stop, the warnings. |
 | `crates/lbm/src/setup.rs` | The heat capacity scaling of conducting solids for a steady run. |
 | `crates/engine/src/cmd/solve.rs` | `steady_summary`: the reply's `stop` in the display units. |
 
 ## References
 
+- J. Geweke. *Evaluating the accuracy of sampling-based approaches to the calculation of posterior moments.* Bayesian Statistics 4, 1992 (comparing an early with a late part of a series).
+- NIST/SEMATECH. *e-Handbook of Statistical Methods*, §1.3.5.2, §1.3.5.3 and §1.3.5.12 (the interval of a mean, the two-sample t-test and autocorrelation). [itl.nist.gov/div898/handbook](https://www.itl.nist.gov/div898/handbook/)
 - M. Schäfer, S. Turek. *Benchmark computations of laminar flow around a cylinder.* NNFM 52:547–566, 1996. doi:[10.1007/978-3-322-89849-4_39](https://doi.org/10.1007/978-3-322-89849-4_39)
 - G. de Vahl Davis. *Natural convection of air in a square cavity: a bench mark numerical solution.* Int. J. Numer. Methods Fluids 3:249–264, 1983. doi:[10.1002/fld.1650030305](https://doi.org/10.1002/fld.1650030305)

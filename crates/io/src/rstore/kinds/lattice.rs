@@ -6,7 +6,9 @@
 use fieldcraft_lbm::baffle::BaffleResult;
 use fieldcraft_lbm::steady::{Average, MonitorSample, SteadyReport, StopReason};
 use fieldcraft_lbm::voxel::Grid;
-use fieldcraft_lbm::{FluidResult, FluidStats, ForceHistory, Frame, HeatHistory, PortProperties, SolidResult, SurfaceHistory, ZoneHistory};
+use fieldcraft_lbm::{
+    FluidResult, FluidStats, ForceHistory, Frame, HeatHistory, PortProperties, Precision, SolidResult, SurfaceHistory, ZoneHistory,
+};
 use fieldcraft_model::Collision;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,6 +34,10 @@ const SAMPLES: &str = "steady_samples";
 const AVERAGES: &str = "steady_averages";
 /// The ragged members of a steady average, in the order `read_steady` takes them.
 const AVERAGE_STATS: [(&str, fn(&Average) -> &Vec<f64>); 4] = [("mean", |a| &a.mean), ("rms", |a| &a.rms), ("min", |a| &a.min), ("max", |a| &a.max)];
+
+/// The ragged members of its precision, in the order `read_steady` takes them (absent in older files).
+const PRECISION_STATS: [(&str, fn(&Precision) -> &Vec<f64>); 4] =
+    [("standard_error", |p| &p.standard_error), ("half_width", |p| &p.half_width), ("correlation", |p| &p.correlation), ("drift", |p| &p.drift)];
 
 /// The head: the step's name, the grid, the boundary faces, the port properties (finite, checked), the stats' counts
 /// and names, and the steady report's names. The floats that may not be finite are in the summary.
@@ -389,6 +395,8 @@ pub fn check(f: &FluidResult) -> Result<()> {
         }
         for average in &report.averages {
             exact_step(average.samples)?;
+            exact_step(average.precision.block_samples)?;
+            exact_step(average.precision.blocks)?;
         }
     }
     Ok(())
@@ -699,6 +707,13 @@ fn write_steady<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, repor
             let values: Vec<f64> = averages.iter().flat_map(|a| of(a).iter().copied()).collect();
             w.ragged_f64(store, &format!("tables/steady_averages/{name}"), 1, &at, &values)?;
         }
+        w.column_f64(store, AVERAGES, "block_samples", 1, &averages.iter().map(|a| a.precision.block_samples as f64).collect::<Vec<f64>>())?;
+        w.column_f64(store, AVERAGES, "blocks", 1, &averages.iter().map(|a| a.precision.blocks as f64).collect::<Vec<f64>>())?;
+        for (name, of) in PRECISION_STATS {
+            let at = ragged_offsets(averages.iter().map(|a| of(&a.precision).len()))?;
+            let values: Vec<f64> = averages.iter().flat_map(|a| of(&a.precision).iter().copied()).collect();
+            w.ragged_f64(store, &format!("tables/steady_averages/{name}"), 1, &at, &values)?;
+        }
     }
     Ok(SteadyHead { reason: report.reason, quantities: report.quantities.clone(), message: report.message.clone() })
 }
@@ -729,14 +744,46 @@ fn read_steady<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, head: SteadyHead) -
         .iter()
         .map(|(name, _)| Ok(scalars(ragged::<_, 1>(r, &format!("tables/steady_averages/{name}"), count)?).into_iter()))
         .collect::<Result<Vec<_>>>()?;
+    let mut precisions = read_precisions(r, count)?.into_iter();
     let mut averages = Vec::with_capacity(count);
     for (from, samples) in froms.into_iter().zip(sample_counts) {
         let mut next = |i: usize| -> Result<Vec<f64>> {
             next_of(stats.get_mut(i).ok_or_else(|| Error::Invalid("the steady averages".into()))?, "steady_averages")
         };
-        averages.push(Average { from, samples: exact_step_value(samples)?, mean: next(0)?, rms: next(1)?, min: next(2)?, max: next(3)? });
+        let precision = precisions.next().unwrap_or_default();
+        averages.push(Average { from, samples: exact_step_value(samples)?, mean: next(0)?, rms: next(1)?, min: next(2)?, max: next(3)?, precision });
     }
     Ok(SteadyReport { reason: head.reason, tolerance, window, quantities: head.quantities, samples, message: head.message, averages })
+}
+
+/// The precision of each of the `count` averages; none in a result stored before it was.
+fn read_precisions<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, count: usize) -> Result<Vec<Precision>> {
+    let lengths = r.column_f64(AVERAGES, "block_samples", 1)?;
+    if lengths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let blocks = r.column_f64(AVERAGES, "blocks", 1)?;
+    check_count("the steady averages' block lengths", lengths.len(), count, false)?;
+    check_count("the steady averages' blocks", blocks.len(), count, false)?;
+    let mut stats = PRECISION_STATS
+        .iter()
+        .map(|(name, _)| Ok(scalars(ragged::<_, 1>(r, &format!("tables/steady_averages/{name}"), count)?).into_iter()))
+        .collect::<Result<Vec<_>>>()?;
+    let mut out = Vec::with_capacity(count);
+    for (length, blocks) in lengths.into_iter().zip(blocks) {
+        let mut next = |i: usize| -> Result<Vec<f64>> {
+            next_of(stats.get_mut(i).ok_or_else(|| Error::Invalid("the steady averages' precision".into()))?, "steady_averages")
+        };
+        out.push(Precision {
+            block_samples: exact_step_value(length)?,
+            blocks: exact_step_value(blocks)?,
+            standard_error: next(0)?,
+            half_width: next(1)?,
+            correlation: next(2)?,
+            drift: next(3)?,
+        });
+    }
+    Ok(out)
 }
 
 /// `values` cut into consecutive pieces of `counts`; the counts must use every value.
