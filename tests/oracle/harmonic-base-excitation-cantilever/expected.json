@@ -1,0 +1,167 @@
+{
+ "title": "Cantilever base-excited harmonic transmissibility and per-mode damping (Euler–Bernoulli)",
+ "kind": "theory",
+ "source": "Uniform Euler–Bernoulli cantilever under harmonic base motion: exact tip total displacement transmissibility T(ω) = U_total(L)/u_b = (cos(kL) + cosh(kL)) / (1 + cos(kL) cosh(kL)) with k⁴ = ρ A ω² / (E(1 + iη) I) (J. C. Snowdon, Vibration and Shock in Damped Mechanical Systems, Wiley 1968), and modal superposition under harmonic base acceleration with per-mode critical damping ζ_r (A. K. Chopra, Dynamics of Structures, 5th ed., Pearson 2017; R. R. Craig & A. J. Kurdila, Fundamentals of Structural Dynamics, 2nd ed., Wiley 2006)",
+ "quantities": [
+  {
+   "id": "t_half_f1",
+   "quantity": "tip total displacement transmissibility |T(0.5 f₁)| at 0.5 f₁ (η = 0.04, frame 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Transmissibility",
+     "nodes": [
+      33
+     ],
+     "frame": 0
+    },
+    "pointer": "/nodes/0/amplitude/2"
+   },
+   "value": 1.5155657169142234,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "32 cubic Hermite Euler–Bernoulli beam2 elements with 12 modes (96.62% Z effective mass): omitted r ≥ 13 modal tail contributes 5.3e-8 relative error, well inside 1e-5"
+  },
+  {
+   "id": "t_f1",
+   "quantity": "tip total displacement transmissibility |T(f₁)| at first resonance f₁ (η = 0.04, frame 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Transmissibility",
+     "nodes": [
+      33
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/amplitude/2"
+   },
+   "value": 39.16094887639542,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "32 beam2 elements resolve f₁ to 7.5e-9 (4th-order Hermite dispersion); combined with the r ≥ 13 modal tail, resonant peak amplitude error is 1.0e-8"
+  },
+  {
+   "id": "phase_t_f1",
+   "quantity": "tip total displacement phase arg(T(f₁)) at first resonance f₁ (rad, frame 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Transmissibility",
+     "nodes": [
+      33
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/phase/2"
+   },
+   "value": -1.5458000609779283,
+   "tolerance": {
+    "absolute": 0.0001
+   },
+   "reason": "at resonance, phase sensitivity dφ/d(ω/ω₁) = −2/η = −50 amplifies the 7.5e-9 Hermite frequency dispersion to 3.7e-7 rad, well inside 1e-4 rad"
+  },
+  {
+   "id": "t_1p5_f1",
+   "quantity": "tip total displacement transmissibility |T(1.5 f₁)| above first resonance (η = 0.04, frame 2)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Transmissibility",
+     "nodes": [
+      33
+     ],
+     "frame": 2
+    },
+    "pointer": "/nodes/0/amplitude/2"
+   },
+   "value": 1.8674156341242814,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "above resonance, the omitted r ≥ 13 modal tail scales as (ω/ω_r)² and contributes 4.2e-7 relative error with 12 modes, well inside 1e-5"
+  },
+  {
+   "id": "base_total_z",
+   "quantity": "clamped base total displacement amplitude |U_total(0)| in total output (frame 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Transmissibility",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/amplitude/2"
+   },
+   "value": 1.0,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "all elastic modes vanish at the clamped root, so BaseOutput::Total recovers the exact prescribed rigid base displacement u_b = 1.0 to floating-point round-off"
+  },
+  {
+   "id": "u_rel_acc_f1",
+   "quantity": "tip relative displacement |U_rel(L)| at f₁ under unit Z base acceleration (ζ₁ = 0.02, frame 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "PerModeDamping",
+     "nodes": [
+      33
+     ],
+     "frame": 0
+    },
+    "pointer": "/nodes/0/amplitude/2"
+   },
+   "value": 0.0037289164090554424,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "32 Euler–Bernoulli beam2 elements with 12 modes match the continuum modal series at f₁ (ζ₁ = 0.02) to 8.6e-9 relative error"
+  },
+  {
+   "id": "u_rel_acc_f2",
+   "quantity": "tip relative displacement |U_rel(L)| at second resonance f₂ under unit Z base acceleration (ζ₂ = 0.05, frame 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "PerModeDamping",
+     "nodes": [
+      33
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/amplitude/2"
+   },
+   "value": 2.1345926960618523e-05,
+   "tolerance": {
+    "relative": 5e-05
+   },
+   "reason": "32 beam2 elements resolve f₂ to 3.2e-7 and 12 modes match the continuum modal series at f₂ (with distinct per-mode ζ₂ = 0.05) to 1.7e-6 relative error"
+  },
+  {
+   "id": "phase_u_rel_acc_f2",
+   "quantity": "tip relative displacement phase arg(U_rel(L)) at f₂ (rad, frame 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "PerModeDamping",
+     "nodes": [
+      33
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/phase/2"
+   },
+   "value": -1.3946370846085412,
+   "tolerance": {
+    "absolute": 0.0005
+   },
+   "reason": "at f₂, phase sensitivity 1/ζ₂ = 20 amplifies the 3.2e-7 Hermite frequency dispersion to 7.6e-6 rad, well inside 5e-4 rad"
+  }
+ ]
+}
