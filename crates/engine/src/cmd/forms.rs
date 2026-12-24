@@ -647,7 +647,7 @@ pub const SECTION: &[Field] = &[
                 "axisymmetric",
                 "Axisymmetric",
                 &[flag("twist", "Twist")
-                    .help("A third unknown per node, the hoop displacement, so the body can be twisted about its axis (torque loads).")
+                    .help("A third unknown per node, the hoop displacement, so the body can be twisted about its axis. A torque is a moment load's Y component, a ring force a force's Z component.")
                     .def("false")],
             ),
             variant(
@@ -673,15 +673,15 @@ pub const SECTION: &[Field] = &[
                 .help("Full: every integration point. Reduced: fewer points, cheaper and less stiff, but may need hourglass control.")
                 .def("\"full\""),
             flag("incompatible_modes", "Incompatible modes")
-                .help("Extra bending modes for linear hexahedra, so a coarse hex8 mesh bends without locking.")
+                .help("Solid and 2D sections. Extra bending modes for linear hexahedra and quadrilaterals, so a coarse mesh bends without locking.")
                 .def("false"),
-            flag("hybrid", "Hybrid").help("Pressure as an extra unknown, for nearly incompressible materials such as rubber.").def("false"),
+            flag("hybrid", "Hybrid").help("Solid, plane strain and axisymmetric sections. Pressure as an extra unknown, for nearly incompressible materials such as rubber.").def("false"),
             choice("beam_theory", "Beam theory", &[("timoshenko", "Timoshenko"), ("euler_bernoulli", "Euler–Bernoulli")])
-                .help("Beam sections only. Timoshenko: with shear deformation and rotary inertia. Euler–Bernoulli: shear-rigid, for slender members.")
+                .help("Beam sections only. Timoshenko: with shear deformation and rotary inertia. Euler–Bernoulli: shear-rigid, for slender members; two-node beams of a 3D model only (three-node and 2D beams are Timoshenko).")
                 .def("\"timoshenko\""),
         ],
     )
-    .help("How the elements are formulated; the defaults suit most models."),
+    .help("How the elements are formulated; the defaults suit most models. Beam theory is for beam sections; incompatible modes and hybrid are for solid and 2D ones."),
 ];
 
 pub const REFERENCE_POINT: &[Field] = &[
@@ -956,7 +956,7 @@ pub const LOAD: &[Field] = &[
             variant(
                 "moment",
                 "Moment",
-                &[TARGET, xyz("vector", "Moment", D::Moment).help("The moment, about the X, Y and Z axes.").req(), DISTRIBUTION],
+                &[TARGET, xyz("vector", "Moment", D::Moment).help("The moment, about the X, Y and Z axes. On an axisymmetric section with twist, the torque about the axis is Y.").req(), DISTRIBUTION],
             ),
             variant(
                 "pressure",
@@ -1601,7 +1601,7 @@ pub const FLUID_DOMAIN: &[Field] = &[
     .help("Zero-thickness no-slip sheets across the whole box; with heat they conduct through their thickness and each side's temperature and heat flux are reported. For now: closed boxes, clear of obstacles, laminar, no phase change or free surface, CPU only."),
     rows(
         "layers",
-        "Absorbing layers",
+        "Absorbing layers (preview)",
         &[
             choice("face", "Face", BOX_FACES).help("The box face the layer sits next to: a velocity or pressure face.").req(),
             above_zero("width", "Width", D::Length).help("How far the layer reaches into the box from the face: a whole number of cell sizes.").req(),

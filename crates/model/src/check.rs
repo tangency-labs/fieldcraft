@@ -1053,6 +1053,14 @@ impl Model {
                     for w in self.fluid_domains.get(domain).map(FluidDomain::symmetry_warnings).unwrap_or_default() {
                         d.warning(&subject, w);
                     }
+                    if self.fluid_domains.get(domain).is_some_and(|f| !f.layers.is_empty()) {
+                        d.warning(
+                            &subject,
+                            format!(
+                                "fluid domain `{domain}` has absorbing layers (preview), which the fluid solve refuses for now: remove them to solve"
+                            ),
+                        );
+                    }
                     continue;
                 }
                 Procedure::HeatTransfer { .. } | Procedure::CoupledTemperatureDisplacement {} => {
