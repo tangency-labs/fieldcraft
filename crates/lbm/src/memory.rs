@@ -157,6 +157,8 @@ struct Shape {
     inlets: bool,
     /// The cells of a characteristic outlet's face (each keeps its boundary state).
     characteristic_cells: u64,
+    /// The cells of the absorbing layers.
+    absorbing_cells: u64,
     surface: bool,
     baffle_bytes: u64,
     /// The momentum links at the thin walls, both sides.
@@ -217,6 +219,17 @@ impl Shape {
                 domain
                     .characteristic_outlets()
                     .map(|(f, _)| [ny * nz, nx * nz, nx * ny].get(f.axis()).copied().unwrap_or(0))
+                    .fold(0, u64::saturating_add)
+            },
+            absorbing_cells: {
+                let [nx, ny, nz] = domain.cells()?;
+                domain
+                    .layers
+                    .iter()
+                    .map(|l| {
+                        let face = [ny * nz, nx * nz, nx * ny].get(l.face.axis()).copied().unwrap_or(0);
+                        face.saturating_mul((l.width / domain.spacing).round() as u64)
+                    })
                     .fold(0, u64::saturating_add)
             },
             surface: domain.free_surface.is_some(),
@@ -338,7 +351,9 @@ impl Memory {
             flow += SURFACE;
         }
         let characteristic = s.characteristic_cells.saturating_mul(size_of::<crate::outlet::Characteristic>() as u64);
-        let prepared = per_cell(flow).saturating_add(boundary).saturating_add(characteristic).saturating_add(s.baffle_bytes);
+        let absorbing = s.absorbing_cells.saturating_mul(size_of::<crate::absorb::LayerCell>() as u64);
+        let prepared =
+            per_cell(flow).saturating_add(boundary).saturating_add(characteristic).saturating_add(absorbing).saturating_add(s.baffle_bytes);
         // The wall distance is the last thing the flow builds: its transform's passes sit on top
         // of the prepared flow, and are gone before the steps.
         let transform = if s.spalart_allmaras { crate::distance::transform_bytes(s.cells) } else { 0 };

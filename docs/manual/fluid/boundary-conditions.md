@@ -467,6 +467,32 @@ counts the steps its balance went non-finite or non-positive and kept its last s
 steps it had no fluid cell inside it (an obstacle in the outlet's inner layer), when it takes the
 local closure at `p` and reflects; the solve warns when any did.
 
+### Absorbing layers
+
+An absorbing layer (`model.fluid_domain.absorbing_layer`, `absorb.rs`) lets sound leave through an inlet or an outlet. In
+the cells within its width of the face, the collision also moves the populations toward the far field's equilibrium
+(Xu & Sagaut 2013):
+
+f_q ← f_q − β [f_q^eq(ρ, u) − f_q^eq(ρ_far, u_far)], β = 1 − e^(−σ).
+
+- **Far field.** At a velocity face: the velocity its open cell holds and the outflow's pressure. At a pressure face: its
+  pressure and the layer's `reference_velocity`. Under `inlet_ramp` the velocities rise
+  from the initial one; the pressure is held from the start.
+- **Rate.** The density and the momentum relax at one rate, so sound square to the face decays without being reflected
+  by the layer. σ ∝ (1 − d/W)², averaged over each cell exactly. Sound crosses every cell twice, except the open cell,
+  whose state is held at its centre, where sound turns. With w_k the cells' weights from the face inwards, the target
+  reflection R gives σ_k = w_k c_s ln(1/R) / (2 Σw − w_0). Nothing is fitted.
+- **What comes back.** The tests hold it within 25 % of R (0.1 and 0.01) at 20 cells and 10 % at 40 on a uniform
+  pressure outlet, whose closure copies the layer's second cell. Oblique sound crosses
+  the layer on a slanted path, about R^(1/cos θ): at 30°, a layer two wavelengths wide returns 0.071 for R = 0.1 and
+  0.0054 for R = 0.01 in linear theory, held within 10 % at 24 cells per wavelength. A thinner layer, a steeper angle
+  (Mani 2012) or a coarser wave can return more than a small R: at 12 cells per wavelength about 0.014 for R = 0.01.
+- **Not physical flow.** The cells of a layer do not solve the flow: keep obstacles, probes and the wake you measure out
+  of them. A temperature is carried through a layer but not relaxed.
+
+A layer steps on the CPU only. It does not go with a free surface, a refined domain or a characteristic outflow on the
+same face. Each is refused by name.
+
 ### Wall forces: momentum exchange
 
 Each wall link transfers momentum to the wall: the population f* leaving the fluid cell towards
@@ -632,6 +658,9 @@ the closed form.
 | A uniform stream through a characteristic outlet | The uniform outlet's run | | density and velocity 10⁻¹³ | `the_characteristic_outlet_keeps_a_uniform_stream` |
 | A box's acoustic mode, 64 × 4 × 4 cells, characteristic outlet (σ 0.25) | The uniform outlet reflects it | Density RMS after 2000 steps 2.17e-8 against 4.20e-4 | below a hundredth | `the_characteristic_outlet_lets_the_box_s_acoustic_mode_out` |
 | A plane pulse in a 2048-cell duct (σ 1.0 and 0.25), the reflection in time | The one-pole response of rate K/2 to the uniform outlet's reflection (Selle, Nicoud & Poinsot 2004) | Largest departure 2.28e-3 of the incident peak at both; tail rate over K/2 1.0005 (σ 1.0), 1.0054 (σ 0.25); uniform outlet 0.9928 | departure 4e-3; rate 0.5 % (σ 1.0), 2 % (σ 0.25); control 1 % | oracle case [`characteristic-outlet-reflection`](../../../tests/oracle/characteristic-outlet-reflection/) |
+| A packet of sound square to a face with an absorbing layer, R 0.1 and 0.01 | The design reflection R | | within 25 % at 20 cells, 10 % at 40 (pressure face), 30 % at 40 (velocity face) | `a_layer_sends_back_its_reflection` |
+| The same at 30°, layer two wavelengths wide, 24 cells per wavelength | The linear wave equations with the layer's rate: 0.0714 and 0.00545 | | 10 % | `an_oblique_wave_comes_back_as_linear_theory_has_it` |
+| A uniform stream through two absorbing layers, and one started from rest under the ramp | The far field | | 10⁻¹² and 1 % | `a_stream_at_the_far_field_stays_uniform` |
 | A stream through a porous zone ending at the characteristic outlet's inner cell | The steady balance u_b = u₁ + c_s (ρ₁ − ρ₀) / ρ₀ with u₁ the closure's inner velocity | 6e-16 | 10⁻⁹ | `the_characteristic_outlet_reads_the_inner_velocity_of_a_porous_zone` |
 | The same box started from rest through `solve.fluid`, `outflow: "characteristic"` | The uniform outlet reflects the start-up wave | Largest pressure RMS over the last quarter (steps 1500–2000) 4.11e-4 Pa against 2.50e-2 Pa | below a twentieth | `a_characteristic_outlet_is_set_by_command_and_lets_the_start_up_wave_out` (`crates/engine`) |
 | Heated channel, a powered conducting block across the middle: the lower half with a symmetry plane through the block, given the block's whole power, against the whole | The whole channel | velocity 3.6e-15 of the peak, temperature 1.0e-15 of the rise, 2 × half drag and the floor heat equal to 7 digits | 1e-12 | `a_half_channel_with_a_symmetry_plane_is_half_the_whole` |
@@ -660,7 +689,7 @@ this resolution: c_D 3.4 % above).
 - A uniform pressure outlet distorts the last cell layer where an unrecovered wake reaches it. The
   reported speed extremes (`max_speed`, slice ranges) leave every inlet and outlet layer out for
   this reason, convective outlets included.
-- Inlets and outlets reflect pressure waves; there are no absorbing layers. A start from rest should raise its inlets (`inlet_ramp`). The characteristic
+- Inlets and outlets reflect pressure waves unless an absorbing layer is next to them. A start from rest should raise its inlets (`inlet_ramp`). The characteristic
   outlet is partially non-reflecting, not non-reflecting: its balance is one-dimensional along the
   face's normal (oblique waves and vortices crossing it were not measured); through its pressure
   relaxation it reflects waves slower than about K / 2, |R| = K / √(K² + 4ω²); and its closure
@@ -682,6 +711,7 @@ this resolution: c_D 3.4 % above).
 | `crates/lbm/src/flow.rs` | `Rule`, `Link`, `Interpolation`, `bouzidi`, `WallLinks`, `OpenCell`, `Target`; `Flow::new` (links and open cells), `stream` (rules, momentum exchange), `open_boundaries`, `zou_he`, `hold_equilibrium`, `thermal_rule`. |
 | `crates/lbm/src/outlet.rs` | `Outlets::convect`, `record`, `unknowns`, `backflow`; `pressure_closure` (both pressure closures); `Characteristic::advance` (the LODI balance per outlet cell). |
 | `crates/lbm/src/flow.rs` (characteristic) | `Flow::characteristic_outlet`, `advance_characteristic`, `inner_cell` (the inner cell's state both closures read). |
+| `crates/lbm/src/absorb.rs` | The absorbing layers: `shares` (the rates), `Absorber::far` (the far field), `LayerCell::absorb`. |
 | `crates/lbm/src/reflection.rs` | `outlet_reflection`: the plane-pulse duct (`solve.outlet_reflection`). |
 | `crates/model/src/steps.rs` | `WallTreatment` (`walls` on the fluid step). |
 | `crates/lbm/src/voxel.rs` | `TriangleTree::nearest`: the face of each wall link; `link_fraction`, `TriangleTree::crossing`: where the surface crosses a link. |
@@ -701,6 +731,9 @@ this resolution: c_D 3.4 % above).
 - I. Orlanski. *A simple boundary condition for unbounded hyperbolic flows.* J. Comput. Phys. 21(3):251–269, 1976.
 - Q. Lou, Z. Guo, B. Shi. *Evaluation of outflow boundary conditions for two-phase lattice Boltzmann equation.* Phys. Rev. E 87:063301, 2013.
 - Z. Yang. *Lattice Boltzmann outflow treatments: convective conditions and others.* Comput. Math. Appl. 65(2):160–171, 2013.
+- H. Xu, P. Sagaut. *Analysis of the absorbing layers for the weakly-compressible lattice Boltzmann methods.* J. Comput. Phys. 245:14–42, 2013. doi:[10.1016/j.jcp.2013.02.051](https://doi.org/10.1016/j.jcp.2013.02.051)
+- M. Israeli, S. A. Orszag. *Approximation of radiation boundary conditions.* J. Comput. Phys. 41:115–135, 1981.
+- A. Mani. *Analysis and optimization of numerical sponge layers as a nonreflective boundary treatment.* J. Comput. Phys. 231:704–716, 2012.
 - T. J. Poinsot, S. K. Lele. *Boundary conditions for direct simulations of compressible viscous flows.* J. Comput. Phys. 101:104–129, 1992. doi:[10.1016/0021-9991(92)90046-2](https://doi.org/10.1016/0021-9991(92)90046-2)
 - L. Selle, F. Nicoud, T. Poinsot. *Actual impedance of nonreflecting boundary conditions: implications for computation of resonators.* AIAA J. 42(5):958–964, 2004.
 - D. H. Rudy, J. C. Strikwerda. *A nonreflecting outflow boundary condition for subsonic Navier–Stokes calculations.* J. Comput. Phys. 36:55–70, 1980.

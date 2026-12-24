@@ -820,15 +820,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_fluid_solve_with_an_absorbing_layer_is_refused_not_supported_yet() {
+    fn a_fluid_solve_with_an_absorbing_layer_runs_on_the_cpu_only() {
         let mut s = tank_session();
         s.execute(
             "model.fluid_domain.absorbing_layer",
             &json!({"domain": "Tank", "face": "x_max", "width": 2, "reflection": 0.01, "reference_velocity": [0.01, 0, 0]}),
         )
         .unwrap();
-        let e = s.execute("solve.fluid", &json!({})).unwrap_err().to_string();
-        assert!(e.contains("not supported yet") && e.contains("absorbing layers"), "{e}");
+        let e = s.execute("solve.fluid", &json!({"backend": "gpu"})).unwrap_err().to_string();
+        assert!(e.contains("absorbing layers (box face x_max) are not supported on the GPU"), "{e}");
+        let r = s.execute("solve.fluid", &json!({"backend": "cpu"})).unwrap();
+        assert_eq!(r["execution"], "completed", "{r}");
     }
 
     #[test]

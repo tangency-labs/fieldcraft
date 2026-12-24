@@ -653,7 +653,8 @@ exact 1.547615e-2 (−4.2e-7; tolerance 1e-3: `a_shear_wave_decays_at_the_exact_
 - The regularised collision's walls are less accurate than the two-relaxation-time scheme's.
   Its local fallback at blocked pressure faces and convective backflow still discards stress.
 - Below τ⁺ ≈ 0.508 even the regularised collision went unstable on a coarse bluff-body grid: the
-  inlet and outlet reflect pressure waves. There are no absorbing layers.
+  inlet and outlet reflect pressure waves. That run had no
+  [absorbing layers](boundary-conditions.md#absorbing-layers).
 - MRT's rates are fixed (no Λ): its wall is second-order accurate with a τ-dependent constant.
 - MRT is linearly unstable at rest below τ⁺ = 0.50354 and is refused there
   ([the stability bound](#the-stability-bound)); a subgrid model does not change that.
