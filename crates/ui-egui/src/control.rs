@@ -244,7 +244,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
             // A solve or a mesher runs as a job: the window keeps drawing its progress, and the
             // reply comes when it is done however long that takes (or at once with `"wait":
             // false`, then `job.status` / `job.wait` / `job.cancel`).
-            if crate::files::is_long(id) {
+            if app.takes_job(id, &params) {
                 return match app.start_job(id, params) {
                     Err(e) => err(e),
                     Ok(job) if p.get("wait").and_then(Value::as_bool) == Some(false) => ok(json!({"job": job})),
@@ -878,7 +878,7 @@ pub fn save_screenshot(image: &egui::ColorImage, path: Option<&str>) -> Value {
 /// The results report as drawn: while Animate plays, the view's frame is the animation's (the frame the picture shows),
 /// not the one last picked by `results.frame`, which the animation leaves as it is.
 fn inspect_results(app: &mut ModelApp) -> Value {
-    let mut report = app.session.results_report();
+    let mut report = app.session.results_report_now();
     if let Some(plot) = app.plot().filter(|p| p.view.animate)
         && let Some(k) = plot.pick.frame
     {
