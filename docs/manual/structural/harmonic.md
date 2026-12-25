@@ -8,7 +8,7 @@ and structural damping η) and from the model's dashpots.
 
 | | |
 |---|---|
-| **Commands** | `solve.harmonic` (and `solve.run`); `results.xy` (x `frequency`), `results.frame`, `results.contour`, `solve.probe` (`frame`) |
+| **Commands** | `solve.harmonic` (and `solve.run`); `results.frequency_response`, `results.xy` (x `frequency`), `results.frame`, `results.contour`, `solve.probe` (`frame`) |
 | **Step procedure** | `{"type": "harmonic", "start_hz", "stop_hz", "points", "spacing", "damping", "phases"}` |
 | **Solver** | `crates/solver` (CPU, complex f64) |
 | **Method** | direct frequency response (Bathe 2014, §9.3.3), Rayleigh and structural damping (Craig & Kurdila 2006, §3.4 and §11.2), complex-symmetric LDLᵀ |
@@ -128,6 +128,30 @@ deformed shape at phase 0); the contour fields `amplitude`, `amplitude_x`/`y`/`z
 The result is saved with the model (results encoding MCRSLT10 and later). `results.export.vtu` refuses
 harmonic results for now.
 
+### Frequency response
+
+`results.frequency_response` gives a node's amplitude and phase over the sweep, as displacement, velocity
+or acceleration, and what each peak says of its mode:
+
+```json
+{"command": "results.frequency_response", "params": {"step": "Shake", "node": 11, "component": "z"}}
+```
+
+Near a resonance the displacement of a viscously damped mode is C/(fₙ² − f² + 2iζfₙf), so with λ = f²
+
+```text
+1/|U|² = (λ² − 2λfₙ²(1 − 2ζ²) + fₙ⁴)/C²
+```
+
+is a parabola in λ. The one through a peak's three samples gives, from its vertex λₚ, its value there d and
+its leading coefficient a: tan 2θ = √(d/a)/λₚ, ζ = sin θ and fₙ² = λₚ/cos 2θ. For a single mode that is exact
+at any spacing. Other modes add to it: a finer sweep lessens the part of distant ones, but a close mode biases
+both numbers however fine the sweep. A warning names a peak whose neighbouring samples lie outside its
+half-power band; no warning does not mean that the peak is one mode's alone, so compare the frequencies of a
+frequency step where modes may be close. Structural damping η shows as ζ = η/2, to first order.
+`natural_frequency` and `damping_ratio` are null where the three samples fit no such parabola, as at an
+undamped peak.
+
 ## Verification
 
 | Case | Reference | Error | Tolerance | Test |
@@ -142,6 +166,8 @@ harmonic results for now.
 | The bar with Rayleigh damping ζ₁ = 0.02 | theory: Q = 1/(2ζ₁) = 25 | about 2·10⁻⁴ | 10⁻³ | `rayleigh_damping_gives_the_first_modes_quality_factor` |
 | Hex8 cantilever with every damping, a phased load and a dashpot | determinism | identical on 1 and 4 threads | exact | `threads_change_nothing` |
 | Resonance of an undamped model, limits, refusals, cancellation | — | the error names the problem | — | `errors_name_the_problem` |
+| Spring–mass with ζ = 0.03: the response, and fₙ, ζ and the height from its peak | theory (Craig & Kurdila §3.4) | round-off | 10⁻⁹, 10⁻⁶ | `an_oscillator_gives_back_its_frequency_and_damping` |
+| Spring–mass with η = 0.06: ζ from its peak | theory: η/2 to first order | about 10⁻³ | 2·10⁻³ | `structural_damping_is_twice_the_ratio` |
 | Hex8 cantilever, η = 0.02, sweep over f₁ ± 20 % | the frequency step's f₁ | the peak at f₁, phase π/2 within 0.05 rad; saved and reopened bit for bit | as stated | `harmonic_results_plot_against_frequency_and_reopen` |
 
 ## Limitations
@@ -169,6 +195,7 @@ harmonic results for now.
 | `crates/solver/src/ldlt.rs` | the complex-symmetric LDLᵀ |
 | `crates/solver/src/discrete.rs` | `add_damping` (dashpots) |
 | `crates/engine/src/cmd/solve.rs` | `HARMONIC` spec, `run_harmonic` |
+| `crates/engine/src/cmd/frequency_response.rs` | a node's response and its peaks |
 | `crates/engine/src/results/harmonic.rs` | `HarmonicField`, the contour fields |
 | `crates/io/src/results.rs` | the harmonic result in MCRSLT10 |
 
