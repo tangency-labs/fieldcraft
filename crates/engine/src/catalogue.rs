@@ -829,8 +829,8 @@ pub static CATALOGUE: &[Capability] = &[
         "Weld",
         Interactions,
         "Connectors",
-        "Spot welds between two sheets whose meshes need not match: a beam of the nugget's diameter at each point",
-        &["interaction.weld.delete"],
+        "Welds between two sheets whose meshes need not match: spots, a beam of the nugget's diameter at each point, or a seam along an edge, a strip of shells as thick as its throat",
+        &["interaction.weld.seam", "interaction.weld.delete"],
     ),
     soon("interaction.fsi", "FSI Interface", Interactions, "Coupled", "M13", "The fluid–structure interface").short("Fluid–Structure"),
     ready_more(

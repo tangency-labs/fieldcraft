@@ -38,7 +38,7 @@ const MAX_PATCHES: usize = 4096;
 
 /// A gap below this fraction of the largest coordinate it is found from is round-off: a closest
 /// point takes some tens of operations, each of them good to half an epsilon.
-const ROUND_OFF: f64 = 256.0 * f64::EPSILON;
+pub(super) const ROUND_OFF: f64 = 256.0 * f64::EPSILON;
 
 /// Along the global axis that orients every spot of a weld, a beam's direction has at most this
 /// component. Any axis not parallel to the beam orients a round section; this one's part across the
@@ -58,7 +58,7 @@ pub const CREATE: CommandSpec = CommandSpec {
 pub const DELETE: CommandSpec = CommandSpec {
     id: "interaction.weld.delete",
     label: "Delete Weld",
-    params: r#"{"name": "W"} — removes a weld made by interaction.weld with all its spots: their beams, nodes, couplings, reference points and sets, and the section"#,
+    params: r#"{"name": "W"} — removes a weld made by interaction.weld or interaction.weld.seam with all it made: its beams or strip, nodes, couplings, reference points and sets, and the section"#,
     form: Some(super::forms::WELD_DELETE),
     kind: CommandKind::Model,
     requires: &[Requirement::Section],
@@ -67,7 +67,7 @@ pub const DELETE: CommandSpec = CommandSpec {
 
 /// An element face of a sheet: its corners, area and centroid, and the radius about the centroid
 /// that holds its corners.
-struct SheetFace {
+pub(super) struct SheetFace {
     face: ElementFace,
     corners: Vec<[f64; 3]>,
     facet: Facet,
@@ -175,7 +175,7 @@ fn concave(corners: &[[f64; 3]], normal: [f64; 3]) -> bool {
 
 /// The element faces of the set `set`: those it holds, and face 1 of its shells it holds no face
 /// of.
-fn sheet(model: &Model, key: &str, set: &str) -> Result<Vec<SheetFace>> {
+pub(super) fn sheet(model: &Model, key: &str, set: &str) -> Result<Vec<SheetFace>> {
     if model.set(set).is_none() {
         return Err(EngineError::invalid(key, format!("names no set (`{set}`)")));
     }
@@ -226,7 +226,7 @@ fn sheet(model: &Model, key: &str, set: &str) -> Result<Vec<SheetFace>> {
 /// The point of the sheet closest to `p`, its distance from `p`, and the faces a nugget of
 /// `radius` there acts on: the face the point is on, and those with their centroid within the
 /// radius. Refused where a curved face could be the closest: only flat ones are measured.
-fn land(sheet: &[SheetFace], p: [f64; 3], radius: f64) -> std::result::Result<([f64; 3], f64, Vec<ElementFace>), String> {
+pub(super) fn land(sheet: &[SheetFace], p: [f64; 3], radius: f64) -> std::result::Result<([f64; 3], f64, Vec<ElementFace>), String> {
     let mut best: Option<([f64; 3], f64, ElementFace)> = None;
     // The least distance a curved face can be at, and its element.
     let mut curved: Option<(f64, u32)> = None;
@@ -376,7 +376,10 @@ fn is_cut_short(model: &Model, weld: &str, elements: &[u32]) -> bool {
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = super::name(p)?.to_string();
-    let missing = || EngineError::Params(format!("`{name}` names no weld made by interaction.weld"));
+    let missing = || EngineError::Params(format!("`{name}` names no weld made by interaction.weld or interaction.weld.seam"));
+    if super::seam::is_strip(&s.model, &name) {
+        return if super::seam::delete(&mut s.model, &name)? { Ok(json!({"removed": name})) } else { Err(missing()) };
+    }
     let elements = s.model.set(&name).ok_or_else(missing)?.elements.clone();
     if !is_round_section_of(&s.model, &name) || elements.is_empty() || elements.len() > MAX_SPOTS {
         return Err(missing());
