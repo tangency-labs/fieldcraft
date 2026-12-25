@@ -24,6 +24,7 @@
 - [Structural]()
   - [Linear static](manual/structural/linear-static.md)
   - [Static on a grid](manual/structural/grid-static.md)
+  - [Load combinations](manual/structural/load-combinations.md)
   - [Natural frequencies](manual/structural/frequency.md)
   - [Harmonic response](manual/structural/harmonic.md)
   - [Linear buckling](manual/structural/buckling.md)
