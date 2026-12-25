@@ -1531,8 +1531,9 @@ mod tests {
     }
 
     /// The angles between neighbouring nodes round the circle of `radius` about `centre`.
+    /// Its nodes are on the tessellation's chords, up to its tolerance (here 0.14 mm) inside the circle.
     fn gaps(nodes: &[[f64; 2]], centre: [f64; 2], radius: f64) -> Vec<f64> {
-        let round = nodes.iter().map(|p| [p[0] - centre[0], p[1] - centre[1]]).filter(|p| (p[0].hypot(p[1]) - radius).abs() < 0.05);
+        let round = nodes.iter().map(|p| [p[0] - centre[0], p[1] - centre[1]]).filter(|p| (p[0].hypot(p[1]) - radius).abs() < 0.15);
         let mut at: Vec<f64> = round.map(|p| p[1].atan2(p[0])).collect();
         at.sort_by(f64::total_cmp);
         let turned = at.first().map(|a| a + std::f64::consts::TAU);
@@ -1608,7 +1609,7 @@ mod tests {
         for z in [0.0, 60.0] {
             let gaps = gaps(&on_plane(&s, 2, z), [40.0, 40.0], 15.0);
             let (lo, hi) = gaps.iter().fold((f64::MAX, 0.0f64), |(lo, hi), &d| (lo.min(d), hi.max(d)));
-            assert!(gaps.len() >= 24 && hi < 2.0 * lo, "{z}: {gaps:?}");
+            assert!(gaps.len() >= 48 && hi < 2.0 * lo, "{z}: {gaps:?}");
         }
     }
 
