@@ -330,10 +330,16 @@ fn amplitude_bytes(state: &Model, current: &Model) -> usize {
         .amplitudes()
         .iter()
         .filter_map(|(name, amp)| match amp {
-            fieldcraft_model::Amplitude::Tabular { points } => {
+            fieldcraft_model::Amplitude::Tabular { points }
+            | fieldcraft_model::Amplitude::Velocity { points }
+            | fieldcraft_model::Amplitude::Acceleration { points } => {
                 let shared = matches!(
                     current.amplitude(name),
-                    Some(fieldcraft_model::Amplitude::Tabular { points: cur }) if points.ptr_eq(cur)
+                    Some(
+                        fieldcraft_model::Amplitude::Tabular { points: cur }
+                        | fieldcraft_model::Amplitude::Velocity { points: cur }
+                        | fieldcraft_model::Amplitude::Acceleration { points: cur }
+                    ) if points.ptr_eq(cur)
                 );
                 (!shared).then(|| points.storage_bytes())
             }

@@ -166,7 +166,11 @@ jumps, and the central difference there is the mean of the two sides: the kineti
 of that one sample are off by an amount that a smaller increment does not reduce, and the balance
 recovers past the corner. A nonzero displacement that follows no amplitude, and a periodic amplitude
 that jumps after t = 0, are refused: either is an infinite velocity. To apply a measured
-acceleration, integrate it twice to a displacement history first.
+velocity or acceleration, prescribe a displacement of 1 (one display length unit) that follows a
+`velocity` or `acceleration` amplitude: its points are the rate, linear between them and zero
+outside, and the motion is their exact integral from rest at 0. The factors multiply that displacement, so a rate
+goes in display length units per time: 9.81 m/s² with millimetres shown and a displacement of 1 mm is 9810. An acceleration record that does
+not end at zero velocity goes on drifting after its last point.
 
 ### Rayleigh damping
 
@@ -318,8 +322,7 @@ the same way. The acceleration is not stored.
 - Linear: small displacements and elastic materials; no contact, no temperature loads.
 - The frames keep no stress or strain for shells and beams (a warning says so); a static step
   reports the shells' stresses and the beams' section forces.
-- Prescribed motions are displacements: velocity and acceleration histories are not taken, nor is a
-  frictionless or cylindrical support at a nonzero value.
+- A frictionless or cylindrical support at a nonzero value is not taken as a prescribed motion.
 - Constant increments.
 - Modal superposition is not implemented.
 - A step continues only from another implicit dynamic step (not from a static, nonlinear or

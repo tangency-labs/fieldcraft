@@ -297,6 +297,14 @@ fn starts(amplitude: &Amplitude) -> f64 {
             let still = points.iter().take_while(|p| p.value == first);
             if still.clone().count() == points.len() { f64::INFINITY } else { still.last().map_or(0.0, |p| p.time) }
         }
+        // A rate still zero there: the motion starts after its last point of the leading zeros.
+        Amplitude::Velocity { points } | Amplitude::Acceleration { points } => {
+            if points.iter().all(|p| p.value == 0.0) {
+                f64::INFINITY
+            } else {
+                points.iter().take_while(|p| p.value == 0.0).last().or(points.first()).map_or(0.0, |p| p.time)
+            }
+        }
         Amplitude::SmoothStep { start_time, .. } | Amplitude::Periodic { start_time, .. } => *start_time,
     }
 }

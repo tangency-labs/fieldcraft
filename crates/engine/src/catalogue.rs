@@ -846,7 +846,7 @@ pub static CATALOGUE: &[Capability] = &[
             "Amplitude",
             Loads,
             "Time histories",
-            "A named time history (tabular, smooth step or periodic) that scales loads in explicit, implicit dynamic and transient heat steps, and prescribed displacements in explicit, implicit dynamic and transient heat steps, and temperatures in explicit dynamic and transient heat steps",
+            "A named time history (tabular, a velocity or acceleration table, smooth step or periodic) that scales loads in explicit, implicit dynamic and transient heat steps, and prescribed displacements in explicit, implicit dynamic and transient heat steps, and temperatures in explicit dynamic and transient heat steps",
             "model.amplitude.create",
             r#"{"type": "tabular"}"#,
         )
