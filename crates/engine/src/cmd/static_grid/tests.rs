@@ -218,6 +218,18 @@ fn a_grid_result_follows_its_body() {
     assert!(!s.latest_result("Pull").unwrap().1);
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(s.latest_result("Pull").unwrap().1);
+    // With a mesh of the block that the display group leaves out, the camera still finds the block's result.
+    for (body, x) in [("Block", 0.0), ("Other", 100.0)] {
+        let corners = [[0, 0, 0], [20, 0, 0], [20, 10, 0], [0, 10, 0], [0, 0, 10], [20, 0, 10], [20, 10, 10], [0, 10, 10]];
+        let corners = corners.map(|c: [i32; 3]| [x + f64::from(c[0]), f64::from(c[1]), f64::from(c[2])]);
+        s.execute("mesh.block", &json!({"body": body, "kind": "hex8", "corners": corners, "divisions": [1, 1, 1]})).unwrap();
+    }
+    let other = s.model.body_elements("Other");
+    s.execute("results.display_group", &json!({"elements": other})).unwrap();
+    assert!(!s.draws_body("Block", &s.hidden_elements(), false));
+    let aim = json!({"yaw": 0, "pitch": 0, "target": {"center_of": "mass", "bodies": ["Block"]}, "fit": true});
+    let named = crate::view::aim(&s, &crate::view::camera(&aim).unwrap(), fieldcraft_render::Camera::default(), 1.5).unwrap();
+    assert!(named.target.dist(centre) < 1e-12, "{:?}", named.target);
 }
 
 /// Beside another body of the design and an imported surface, the result is drawn on its own

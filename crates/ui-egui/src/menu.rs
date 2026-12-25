@@ -462,7 +462,7 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
         push_entry(&mut items, target, true, "isolate", "Isolate Bodies", Action::Isolate);
     }
     push_entry(&mut items, target, true, "fit_view", "Fit View", Action::FitView);
-    if !app.session.view.is_empty() {
+    if !app.session.view.is_empty() || app.session.display_group.is_some() {
         push_entry(&mut items, target, true, "show_all", "Show All", Action::ShowAll);
     }
     if first_view > 0 {
@@ -1517,6 +1517,50 @@ mod tests {
         let centre = drawn.bounds.center();
         let at = viewport::to_screen(&app, centre).unwrap();
         assert!(app.viewport.rect.is_some_and(|r| r.contains(at)), "framed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A body whose mesh a display group leaves out keeps its surfaces for a flow, where the flow is drawn.
+    #[test]
+    fn a_flow_keeps_the_surfaces_a_display_group_leaves_out() {
+        use fieldcraft_engine::catalogue::Workspace;
+        let mut s = crate::results::tests::plate_in_a_tank(false);
+        let part = s.design.as_ref().unwrap().bodies[0].name.clone();
+        for (body, x) in [(part.as_str(), 0.0), ("Other", 100.0)] {
+            let corners = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+            let corners = corners.map(|c: [i32; 3]| [x + f64::from(c[0]), f64::from(c[1]), f64::from(c[2])]);
+            s.execute("mesh.block", &json!({"body": body, "kind": "hex8", "corners": corners, "divisions": [1, 1, 1]})).unwrap();
+        }
+        let other = s.model.body_elements("Other");
+        s.execute("results.display_group", &json!({"elements": other})).unwrap();
+        assert!(s.shows_flow());
+        let mut app = ModelApp::new(s);
+        for (workspace, drawn) in [(Workspace::Results, true), (Workspace::Model, false), (Workspace::Results, true)] {
+            app.ui.select_workspace(workspace);
+            assert_eq!(!app.display().surface_tris.is_empty(), drawn, "{workspace:?}");
+        }
+    }
+
+    /// A display group that leaves out a body's whole mesh leaves out its geometry too, a body without a mesh
+    /// stays beside it, and the menu offers Show All.
+    #[test]
+    fn a_display_group_leaves_out_a_meshed_body() {
+        let (mut app, dir) = plate();
+        let bodies: Vec<String> = app.session.design.as_ref().unwrap().bodies.iter().map(|b| b.name.clone()).collect();
+        let (cell, other) = (bodies[0].clone(), bodies[1].clone());
+        app.run("mesh.shell", json!({"kind": "quad4", "body": cell})).unwrap();
+        let (a, b) = (app.session.model.nodes().keys().next().copied(), app.session.model.nodes().keys().next_back().copied());
+        app.run("mesh.element.add", json!({"label": 900_000, "kind": "rod2", "nodes": [a, b]})).unwrap();
+        let drawn = |app: &mut ModelApp, name: &str| {
+            app.display();
+            app.pick.names.iter().any(|n| n.name == name)
+        };
+        let offers = |app: &ModelApp| items(app, &Target::ViewportBackground).iter().any(|i| i.id == "show_all");
+        assert!(drawn(&mut app, &cell) && !offers(&app));
+        app.run("results.display_group", json!({"elements": [900_000]})).unwrap();
+        assert!(!drawn(&mut app, &cell) && drawn(&mut app, &other) && offers(&app));
+        apply(&mut app, Target::ViewportBackground, Action::ShowAll);
+        assert!(drawn(&mut app, &cell) && !offers(&app));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

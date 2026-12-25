@@ -3559,6 +3559,20 @@ pub const VIEW_SECTION: &[Field] = &[
     vector("normal", "Normal", D::None, &["X", "Y", "Z"]).help("The direction of the side taken away."),
     flag("off", "Off").help("Draw the model whole again."),
 ];
+pub const DISPLAY_GROUP: &[Field] = &[
+    choice(
+        "operation",
+        "Operation",
+        &[("replace", "Show only these"), ("add", "Show these too"), ("remove", "Hide these"), ("intersect", "Keep what is in both")],
+    )
+    .help("What becomes of the elements shown now, at first the whole mesh.")
+    .def("\"replace\""),
+    references("sets", "Sets", C::Set).help("The sets' elements, or those their faces, edges or nodes are on.").hint("none"),
+    references("sections", "Sections", C::Section).help("The elements these sections are assigned to.").hint("none"),
+    references("materials", "Materials", C::Material).help("The elements of these materials.").hint("none"),
+    labels("elements", "Elements", LabelOf::Element).help("Mesh element labels, typed (1, 2, 10-20) or picked in the view.").hint("none"),
+    flag("all", "Whole mesh").help("Show the whole mesh again."),
+];
 pub const VIEW_STYLE: &[Field] =
     &[choice("style", "Style", &[("shaded_edges", "Shaded with edges"), ("shaded", "Shaded"), ("wireframe", "Wireframe")])
         .help("How pictures draw the model.")

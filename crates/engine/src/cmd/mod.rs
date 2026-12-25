@@ -10,6 +10,7 @@ pub(crate) mod deck;
 mod defeature;
 pub(crate) mod define;
 pub mod diagnostics;
+pub(crate) mod display_group;
 pub(crate) mod edit;
 mod em_results;
 mod extrude;
@@ -117,6 +118,7 @@ pub static ALL: &[CommandSpec] = &[
     view::SHOW,
     view::ISOLATE,
     view::SHOW_ALL,
+    display_group::DISPLAY_GROUP,
     view::SECTION,
     view::STYLE,
     views::SAVE,

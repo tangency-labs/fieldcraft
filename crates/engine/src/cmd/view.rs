@@ -61,6 +61,7 @@ pub const SHOW_ALL: CommandSpec = CommandSpec {
     requires: &[],
     run: |s, _| {
         s.view.hidden.clear();
+        s.display_group = None;
         Ok(Value::Null)
     },
 };
@@ -214,9 +215,28 @@ impl Session {
         })
     }
 
-    /// The elements of the bodies the view hides: hiding a body hides its mesh and its results.
-    pub fn hidden_elements(&self) -> std::collections::BTreeSet<u32> {
-        self.view.hidden.iter().filter(|i| i.kind == ItemKind::Body).flat_map(|i| self.model.body_elements(&i.name)).collect()
+    /// The elements of the bodies the view hides (hiding a body hides its mesh and its results), and those
+    /// outside the display group.
+    pub fn hidden_elements(&self) -> BTreeSet<u32> {
+        let mut hidden = self.display_group.as_ref().map(|g| g.hides(&self.model)).unwrap_or_default();
+        hidden.extend(self.view.hidden.iter().filter(|i| i.kind == ItemKind::Body).flat_map(|i| self.model.body_elements(&i.name)));
+        hidden
+    }
+
+    /// Whether the result shown is a flow, which is drawn round the bodies rather than on a mesh.
+    pub fn shows_flow(&self) -> bool {
+        self.results_view.as_ref().and_then(|v| self.latest_result(&v.step)).is_some_and(|(r, _)| r.kind().is_flow())
+    }
+
+    /// Whether body `name` of the design is drawn: the view shows it, and the display group does not leave
+    /// out the whole of its mesh. With a `flow` drawn the view alone tells, as the
+    /// bodies' own surfaces carry it. `hidden` is [`Session::hidden_elements`].
+    pub fn draws_body(&self, name: &str, hidden: &BTreeSet<u32>, flow: bool) -> bool {
+        let grouped_out = || {
+            let mesh = self.model.body_elements(name);
+            !mesh.is_empty() && mesh.iter().all(|l| hidden.contains(l))
+        };
+        self.shows(ItemKind::Body, name) && !(self.display_group.is_some() && !flow && grouped_out())
     }
 
     /// Whether the view shows item `name` of `kind`.

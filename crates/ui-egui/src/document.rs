@@ -66,6 +66,7 @@ impl ModelApp {
             revision: _,
             // Caches keyed by the model revision or design they were built for.
             display: _,
+            display_flow: _,
             glyphs: _,
             plot: _,
             probe,

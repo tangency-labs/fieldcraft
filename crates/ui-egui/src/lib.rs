@@ -682,6 +682,8 @@ pub struct ModelApp {
     /// Bumped whenever the model may have changed.
     revision: u64,
     display: (Option<u64>, DisplayMesh),
+    /// Whether `display` is of a display group with a flow drawn ([`fieldcraft_engine::Session::draws_body`]).
+    display_flow: bool,
     /// The analysis setup's symbols, built with the display data.
     glyphs: Glyphs,
     /// The results plot and what it was built for.
@@ -942,6 +944,7 @@ impl ModelApp {
             capturer: Ok(None),
             revision: 0,
             display: (None, DisplayMesh::default()),
+            display_flow: false,
             glyphs: Glyphs::default(),
             plot: (None, None),
             probe: None,
@@ -1117,6 +1120,7 @@ impl ModelApp {
     fn run_command(&mut self, id: &str, params: Value, invocation: Invocation) -> Result<Value, Failure> {
         self.ensure_idle().map_err(|message| Failure { message, refused: None })?;
         let (revision, view, result) = (self.session.revision(), self.session.view.clone(), self.result_on_show());
+        let group = self.session.display_group.clone();
         let spec = fieldcraft_engine::find_command(id);
         let label = spec.map_or(id, |c| c.label);
         let r = self.session.execute(id, &params).map_err(|e| match e {
@@ -1141,8 +1145,8 @@ impl ModelApp {
         {
             *name = to.to_string();
         }
-        // A view change (hide, show) draws the model again, as an edit does.
-        if changed || self.session.view != view {
+        // A view change (hide, show, a display group) draws the model again, as an edit does.
+        if changed || self.session.view != view || self.session.display_group != group {
             self.model_changed();
         }
         if changed && id != "edit.journal.step" && self.dialog.as_ref().is_some_and(|d| d.edit_index.is_some()) {
@@ -1915,6 +1919,12 @@ impl ModelApp {
     /// job built off the window thread ([`Prebuilt`]) is taken as it is. The first content to
     /// appear is framed.
     pub fn display(&mut self) -> &DisplayMesh {
+        // Which bodies a display group leaves out depends on whether a flow is drawn, which the workspace tells too.
+        let flow = self.session.display_group.is_some() && self.results_drawn() && self.session.shows_flow();
+        if self.display_flow != flow {
+            self.display_flow = flow;
+            self.revision = self.revision.wrapping_add(1);
+        }
         if self.display.0 != Some(self.revision) {
             let prebuilt = self.prebuilt.take().filter(|p| p.revision == self.session.revision());
             let (mut d, prebodies) = match prebuilt {
@@ -1931,7 +1941,8 @@ impl ModelApp {
             }
             self.pick.names.clear();
             // Hidden bodies and surfaces are neither drawn nor picked.
-            for (names, mesh, normals) in self.bodies.1.iter().filter(|(n, ..)| self.session.shows(fieldcraft_engine::ItemKind::Body, &n.name)) {
+            let hidden = self.session.hidden_elements();
+            for (names, mesh, normals) in self.bodies.1.iter().filter(|(n, ..)| self.session.draws_body(&n.name, &hidden, flow)) {
                 d.add_curves(&mesh.edges);
                 d.add_shaded_surface(&mesh.positions, normals, &mesh.triangles, &mesh.tri_face);
                 self.pick.names.push(names.clone());
