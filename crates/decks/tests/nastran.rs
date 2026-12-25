@@ -974,3 +974,27 @@ fn nonlinear_static_steps_are_refused_by_name() {
     m.replace_step(s).unwrap();
     assert!(unsupported(&m).contains(&format!("step `{name}`: nonlinear static steps (Nastran's SOL 400")), "{}", unsupported(&m));
 }
+
+/// `RFORCE` turns at A R, R's length included; the model's axis is a direction of any length, so
+/// the entry carries it at length 1 and A is the speed.
+#[test]
+fn a_rotation_s_speed_does_not_depend_on_the_axis_length() {
+    let speed = 2.0 * std::f64::consts::PI * 50.0;
+    for axis in [[0.0, 0.0, 1.0], [0.0, 0.0, 4.0], [3e100, 0.0, 4e100], [0.0, -1e-3, 0.0]] {
+        let mut m = cantilever();
+        m.add_load("Spin", Load::Centrifugal { angular_velocity: speed, point: [0.0; 3], axis, set: None }).unwrap();
+        let step = m.steps()[0].name.clone();
+        m.set_load_active(&step, "Spin", true).unwrap();
+        let read = read(&nastran::write(&m).unwrap());
+        let cards: Vec<_> = read.cards("RFORCE").collect();
+        assert_eq!(cards.len(), 1);
+        let field = |i: usize| cards[0].get(i).map_or(0.0, |s| if s.is_empty() { 0.0 } else { real(s) });
+        // The stream after SID, G and CID.
+        let (a, r) = (field(3), [field(4), field(5), field(6)]);
+        assert!((a / 50.0 - 1.0).abs() < 1e-9, "{axis:?}: {a}");
+        assert!((r.iter().map(|x| x * x).sum::<f64>() - 1.0).abs() < 1e-9, "{axis:?}: {r:?}");
+        let length = axis.iter().fold(0.0f64, |l, x| l.hypot(*x));
+        let along = r.iter().zip(axis).all(|(x, y)| (x - y / length).abs() < 1e-9);
+        assert!(along, "{axis:?}: {r:?}");
+    }
+}

@@ -1241,10 +1241,11 @@ impl<'m> Deck<'m> {
                 }
                 Load::Gravity { acceleration, .. } => entry(Card::new("GRAV").int(*sid).blank().real(1.0).reals(*acceleration), out, &mut first)?,
                 Load::Centrifugal { angular_velocity, axis, .. } => {
-                    // RFORCE SID G CID A R1 R2 R3: about the basic origin (G blank), A in
-                    // revolutions per time unit along the direction R.
+                    // RFORCE SID G CID A R1 R2 R3: about the basic origin (G blank), the
+                    // angular velocity A R in revolutions per time unit. R's length counts, and
+                    // the model's axis is a direction of any length, so R is of length 1.
                     let a = angular_velocity / (2.0 * std::f64::consts::PI);
-                    entry(Card::new("RFORCE").int(*sid).blank().blank().real(a).reals(*axis), out, &mut first)?
+                    entry(Card::new("RFORCE").int(*sid).blank().blank().real(a).reals(unit(*axis)), out, &mut first)?
                 }
                 Load::BodyForce { .. }
                 | Load::PipePressure { .. }
@@ -1366,6 +1367,17 @@ fn plasticity(out: &mut String, name: &str, mid: u32, young: f64, plastic: &Plas
 fn write_named(out: &mut String, what: &str, id: u32, card: Card) -> Result<()> {
     comment(out, &format!("{what}: {} {id}", card.name()));
     card.write(out)
+}
+
+/// `v` at length 1 (`v` itself when it has none), scaled first so that no square overflows.
+fn unit(v: [f64; 3]) -> [f64; 3] {
+    let largest = v.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+    if !(largest > 0.0 && largest.is_finite()) {
+        return v;
+    }
+    let s = v.map(|x| x / largest);
+    let length = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+    s.map(|x| x / length)
 }
 
 /// The first few labels of a list, and how many more there are.
