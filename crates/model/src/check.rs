@@ -341,6 +341,29 @@ impl Model {
         }
         // Sets.
         for (name, set) in &self.sets {
+            // Labels of a mesh a remesh replaced name other elements now, or none (#1599).
+            if let Some(why) = &set.stale {
+                let mut listed = Vec::new();
+                for (n, what) in [
+                    (set.nodes.len(), "nodes"),
+                    (set.elements.len(), "elements"),
+                    (set.faces.len(), "element faces"),
+                    (set.edges.len(), "element edges"),
+                ] {
+                    if n > 0 {
+                        listed.push(format!("{n} {what}"));
+                    }
+                }
+                let message = format!(
+                    "lists {} by label, but {why}: the labels now name other elements, or none; define it again (by geometry, which follows a remesh)",
+                    listed.join(", ")
+                );
+                if self.set_users(name).is_empty() {
+                    d.warning(format!("set `{name}`"), message);
+                } else {
+                    d.error(format!("set `{name}`"), message);
+                }
+            }
             let (r, missing) = self.resolve_definition(set);
             for m in missing {
                 d.error(format!("set `{name}`"), m);

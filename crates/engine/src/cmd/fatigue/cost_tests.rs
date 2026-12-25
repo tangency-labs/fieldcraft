@@ -103,6 +103,30 @@ fn offering_the_fatigue_fields_walks_no_element() {
     assert_eq!(walks(), before + 1, "an evaluation walks the elements once");
 }
 
+/// The fields are evaluated once for a contour, its redraws and the other fatigue fields, and again after an edit of the
+/// assessment.
+#[test]
+fn a_contour_evaluates_the_fatigue_fields_once() {
+    let mut s = assessed(json!({"type": "stress_ratio", "ratio": -1}), "none", true);
+    let before = walks();
+    for field in ["fatigue_log_life", "fatigue_damage", "fatigue_safety_factor", "fatigue_log_life"] {
+        let r = s.execute("results.contour", &json!({"step": "Pull", "field": field})).unwrap();
+        assert!(r["contour"]["range"].is_object(), "{r}");
+        let result = s.result("Pull").unwrap();
+        let field = Field::parse(field).unwrap();
+        let bits = |v: Vec<f64>| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let kept = bits(s.field_values(result, field, Default::default()).unwrap());
+        assert_eq!(walks(), before + 1);
+        let own = bits(crate::results::field_values(&s.model, result, field, Default::default()).unwrap());
+        assert_eq!(kept, own);
+        ELEMENT_WALKS.with(|w| w.set(before + 1));
+    }
+    assess(&mut s, json!({"type": "stress_ratio", "ratio": 0}), "none");
+    let before = walks();
+    s.execute("results.deformed", &json!({})).unwrap();
+    assert_eq!(walks(), before + 1, "the assessment changed");
+}
+
 /// The bar in two materials with node 6 in both (the load is `loading`): its index among the
 /// result's nodes.
 fn shared_node(loading: Value) -> (Session, usize) {

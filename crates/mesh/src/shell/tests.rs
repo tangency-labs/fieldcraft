@@ -2087,7 +2087,7 @@ impl ExactGeometry for KernelCylinder {
         points.iter().map(|&p| self.answer(p, p[2])).collect()
     }
     fn curve_point(&self, _curve: &Curve, p: P) -> Option<P> {
-        self.answer(p, if p[2] < 1.0 { 0.0 } else { 2.0 })
+        self.answer(p, p[2].round())
     }
     fn reach(&self) -> f64 {
         self.reach
@@ -2146,4 +2146,166 @@ fn second_order_nodes_go_onto_the_exact_geometry() {
         assert!(on(a) && on(b), "element {e} edge {k} is not on curve {c}");
     }
     assert!(!rims(&mixed).is_empty() && rims(&mixed).iter().all(|r| (r - 1.0).abs() < 1e-12), "{:?}", rims(&mixed));
+}
+
+/// Corner nodes on the exact edges (#1526): with `project_corners`, every node of the open
+/// cylinder's rims (closed curves with no corner, so every node is inside one) goes onto the
+/// circle the kernel gives ([`KernelCylinder`]), with either kind and at either order, and the
+/// mesh is otherwise the one without it; second order, the mid-side nodes follow. Without exact
+/// geometry nothing moves.
+#[test]
+fn corner_nodes_go_onto_the_exact_edges() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 2.0, 24, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    let sagitta = 1.0 - (std::f64::consts::PI / 24.0).cos();
+    let kernel = KernelCylinder { far: false, reach: 2.0 * sagitta };
+    let on_rim = |p: &P| p[2].abs() < 1e-12 || (p[2] - 2.0).abs() < 1e-12;
+    for kind in [ShellKind::Tri3, ShellKind::Quad4] {
+        let options = ShellOptions { size: 0.3, kind, project_corners: true, ..ShellOptions::default() };
+        let plain = shell_mesh(&input, &ShellOptions { project_corners: false, ..options.clone() }).unwrap();
+        // No exact geometry: nothing to put the nodes on.
+        let alone = shell_mesh(&input, &options).unwrap();
+        assert_eq!((&alone.points, alone.report.corners_projected), (&plain.points, 0), "{kind:?}");
+        let m = shell_mesh_on(&input, &options, Some(&kernel)).unwrap();
+        let rim: Vec<usize> = (0..plain.points.len()).filter(|&v| on_rim(&plain.points[v])).collect();
+        assert!(rim.len() >= 30, "{kind:?}: {} rim nodes", rim.len());
+        // A node the kernel answers with its own point is not counted as moved.
+        let moved = rim.iter().filter(|&&v| m.points[v] != plain.points[v]).count();
+        assert!(moved >= 24, "{kind:?}: {moved} of {} rim nodes moved", rim.len());
+        assert_eq!((m.report.corners_projected, m.report.corner_fallbacks, m.report.corners_kept), (moved, 0, 0), "{kind:?}");
+        assert_eq!((&m.triangles, &m.quads), (&plain.triangles, &plain.quads), "{kind:?}");
+        // The report's angles are the moved mesh's.
+        let angles = corner_angles(&m.points, m.quads.iter().map(|q| &q[..]).chain(m.triangles.iter().map(|t| &t[..])));
+        assert_eq!((m.report.min_angle, m.report.max_angle, m.report.poor), angles, "{kind:?}");
+        for (v, (p, q)) in m.points.iter().zip(&plain.points).enumerate() {
+            if rim.contains(&v) {
+                assert!((p[0].hypot(p[1]) - 1.0).abs() < 1e-12 && dist(*p, *q) <= 2.0 * sagitta, "{kind:?}: node {v} at {p:?}");
+            } else {
+                assert_eq!(p, q, "{kind:?}: node {v} off the rims moved");
+            }
+        }
+        // Second order: the corners as at first order, every rim mid-side node on the circle too.
+        let second = ShellOptions { order: 2, project_midside: true, ..options.clone() };
+        let m2 = shell_mesh_on(&input, &second, Some(&kernel)).unwrap();
+        assert_eq!(m2.points[..m.points.len()], m.points[..], "{kind:?}");
+        assert_eq!((m2.report.exact_fallbacks, m2.report.straightened), (0, 0), "{kind:?}");
+        assert!(m2.points.iter().filter(|p| on_rim(p)).all(|p| (p[0].hypot(p[1]) - 1.0).abs() < 1e-12), "{kind:?}");
+    }
+}
+
+/// A kernel answer past the reach is not kept, and one that would fold an element is not made
+/// (#1526): the kernel answering the far side of the cylinder, the nodes stay where they were,
+/// each counted as a fallback, or with a reach that takes the far side, as kept off the edge.
+/// Held curves are refused.
+#[test]
+fn corner_nodes_stay_where_the_exact_edge_is_far_or_folds() {
+    let mut s = Soup::default();
+    // Tall, so that a reach across it takes in no other rim.
+    s.cylinder(1.0, 5.0, 24, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    let sagitta = 1.0 - (std::f64::consts::PI / 24.0).cos();
+    let options = ShellOptions { size: 0.3, project_corners: true, ..ShellOptions::default() };
+    let plain = shell_mesh(&input, &ShellOptions { project_corners: false, ..options.clone() }).unwrap();
+    let near = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: false, reach: 2.0 * sagitta })).unwrap();
+    let rim = plain.points.iter().filter(|p| p[2].abs() < 1e-12 || (p[2] - 5.0).abs() < 1e-12).count();
+    assert!(near.report.corners_projected > 0 && near.report.corners_projected <= rim);
+    let far = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: true, reach: 2.0 * sagitta })).unwrap();
+    assert_eq!(far.points, plain.points);
+    assert_eq!((far.report.corners_projected, far.report.corner_fallbacks, far.report.corners_kept), (0, rim, 0));
+    let folding = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: true, reach: 3.0 })).unwrap();
+    assert_eq!(folding.points, plain.points);
+    assert_eq!((folding.report.corners_projected, folding.report.corner_fallbacks, folding.report.corners_kept), (0, 0, rim));
+    let held = vec![HeldCurve { nodes: vec![[1.0, 0.0, 0.0], [1.0, 0.0, 2.0]], mids: Vec::new(), geometry: vec![[1.0, 0.0, 0.0], [1.0, 0.0, 2.0]] }];
+    assert!(matches!(shell_mesh(&input, &ShellOptions { held, ..options }), Err(Error::Unsupported(_))));
+}
+
+/// Two rims within the reach of each other: which one owns the kernel's answer is not known, so
+/// the nodes stay on the tessellation, each counted, though every answer is nearest its own rim.
+#[test]
+fn corner_nodes_stay_where_a_neighbouring_edge_may_own_the_answer() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 1.0, 24, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    let options = ShellOptions { size: 0.3, project_corners: true, ..ShellOptions::default() };
+    let plain = shell_mesh(&input, &ShellOptions { project_corners: false, ..options.clone() }).unwrap();
+    let rim = plain.points.iter().filter(|p| p[2].abs() < 1e-12 || (p[2] - 1.0).abs() < 1e-12).count();
+    let near = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: false, reach: 0.9 })).unwrap();
+    assert!(near.report.corners_projected > 0 && near.report.corner_fallbacks == 0);
+    let both = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: false, reach: 1.1 })).unwrap();
+    assert_eq!(both.points, plain.points);
+    assert_eq!((both.report.corners_projected, both.report.corner_fallbacks, both.report.corners_kept), (0, rim, 0));
+}
+
+/// A kernel lifting every point it is asked for by 1 mm, or answering with the point itself.
+struct Lift {
+    by: f64,
+}
+
+impl ExactGeometry for Lift {
+    fn face_points(&self, _face: u32, points: &[P]) -> Vec<Option<P>> {
+        points.iter().map(|&p| Some(add(p, [0.0, 0.0, self.by]))).collect()
+    }
+    fn curve_point(&self, _curve: &Curve, p: P) -> Option<P> {
+        Some(add(p, [0.0, 0.0, self.by]))
+    }
+    fn reach(&self) -> f64 {
+        0.01
+    }
+}
+
+/// A triangle of three elements round a middle node, its outline one open curve from corner `a`
+/// round and back to `a` (a loop's tip, two of its element edges at one node).
+fn loop_with_a_tip() -> ShellMesh {
+    let (a, b, c, d) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.3, 0.3, 0.0]);
+    ShellMesh {
+        points: vec![a, b, c, d],
+        triangles: vec![[0, 1, 3], [1, 2, 3], [2, 0, 3]],
+        tri_face: vec![0, 0, 0],
+        quads: Vec::new(),
+        quad_face: Vec::new(),
+        curves: vec![Curve { faces: vec![0], points: vec![a, b, c, a], closed: false }],
+        curve_edges: vec![(0, 1, 0), (1, 1, 0), (2, 1, 0)],
+        tri_mids: Vec::new(),
+        quad_mids: Vec::new(),
+        report: ShellReport::default(),
+    }
+}
+
+/// An open curve's end stays where it is, also where the curve comes back to it (#1526): of the
+/// loop's three corners, the two inside it move and its tip does not. A kernel answering each
+/// node with its own point moves none, and counts none as moved.
+#[test]
+fn a_loop_s_tip_stays_and_an_unmoved_node_is_not_counted() {
+    let mut m = loop_with_a_tip();
+    corners::project_corners(&mut m, &Lift { by: 1e-3 }, 1.0, false).unwrap();
+    assert_eq!(m.points[0], [0.0, 0.0, 0.0]);
+    assert_eq!((m.points[1][2], m.points[2][2], m.points[3][2]), (1e-3, 1e-3, 0.0));
+    assert_eq!((m.report.corners_projected, m.report.corner_fallbacks, m.report.corners_kept), (2, 0, 0));
+    assert_eq!((m.report.min_angle, m.report.max_angle, m.report.poor), corner_angles(&m.points, m.triangles.iter().map(|t| &t[..])));
+    let mut still = loop_with_a_tip();
+    corners::project_corners(&mut still, &Lift { by: 0.0 }, 1.0, false).unwrap();
+    assert_eq!(still.points, loop_with_a_tip().points);
+    assert_eq!((still.report.corners_projected, still.report.corner_fallbacks, still.report.corners_kept), (0, 0, 0));
 }

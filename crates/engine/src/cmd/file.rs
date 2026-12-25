@@ -177,6 +177,7 @@ fn open_sample(s: &mut Session, p: &Value) -> Result<Value> {
     opened.saved_revision = Some(opened.revision);
     opened.saved_view = opened.view.clone();
     opened.saved_results = opened.results_stored;
+    opened.kept_results = Some(opened.results_stored);
     opened.sample = Some(sample.label);
     s.replace_with(opened);
     let mut reply = summary(s, &[]);
@@ -542,6 +543,7 @@ fn load(s: &mut Session, bytes: &[u8], path: Option<String>, saved: bool) -> Res
     opened.path = path;
     if saved {
         opened.saved_revision = Some(opened.revision);
+        opened.kept_results = Some(opened.results_stored);
     }
     // Names rewritten to the design's are a change: the person saves it, opening writes nothing.
     if names.changed_model() {
@@ -635,6 +637,7 @@ fn save_to(s: &mut Session, path: &str, keep: Keep) -> Result<Value> {
     let kept = fieldcraft_io::fs::save_model(Path::new(&target), &bytes)?;
     let holds = contents(s, keep);
     s.mark_saved(target.clone());
+    s.kept_results = keep.results.then_some(s.results_stored);
     s.pack_geometry = keep.geometry;
     let mut reply = json!({"path": target, "bytes": bytes.len(), "contents": holds});
     if let Some(kept) = kept {
@@ -1701,18 +1704,23 @@ mod tests {
         s.execute("file.save_as", &json!({"path": path, "results": false})).unwrap();
         let lean = std::fs::read(&path).unwrap();
         assert!(fieldcraft_io::read(&lean).unwrap().results.is_empty(), "`results: false` keeps none");
+        assert!(!s.is_dirty() && s.would_lose_results(), "saved, but the file does not have the results");
         s.execute("solve.static", &json!({})).unwrap();
         assert!(s.is_dirty(), "a solve is unsaved: files keep results");
         let r = s.execute("file.save", &json!({})).unwrap();
         assert!(r["contents"].to_string().contains("the results of 2 steps (Bend, Modes)"), "{r}");
-        assert!(!s.is_dirty());
+        assert!(!s.is_dirty() && !s.would_lose_results());
+        // Saved again without them, the file no longer has the results it had.
+        let mut without = s.clone();
+        without.execute("file.save", &json!({"path": d.join("lean.fieldcraft"), "results": false})).unwrap();
+        assert!(!without.is_dirty() && without.would_lose_results());
         assert!(std::fs::read(&path).unwrap().len() > lean.len());
 
         let mut t = Session::default();
         let r = t.execute("file.open", &json!({"path": path})).unwrap();
         assert_eq!(r["results"], json!([{"step": "Bend", "stale": false}, {"step": "Modes", "stale": false}]), "{r}");
         assert_eq!(r["warnings"], json!([]));
-        assert!(!t.is_dirty(), "opening is not solving");
+        assert!(!t.is_dirty() && !t.would_lose_results(), "opening is not solving");
         for step in ["Bend", "Modes"] {
             assert_eq!(bits(&t, step), bits(&s, step), "{step}");
         }

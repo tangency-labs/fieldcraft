@@ -479,7 +479,7 @@ fn heat_source_follows_a_ramp_amplitude() {
     g.define(iso(2e5, 0.3), Some(rho), full(), Procedure::HeatTransfer { transient: Some(tr) });
     thermal(&mut g, iso(2e5, 0.3), Some(rho), Thermal { specific_heat: Some(c), ..conductor(K) });
     g.load("q", Load::HeatSource { set: "all".into(), power: q });
-    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: end, value: 1.0 }] };
+    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: end, value: 1.0 }].into() };
     g.model.add_amplitude("ramp", ramp).unwrap();
     g.model.set_load_amplitude("q", Some("ramp")).unwrap();
     let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
@@ -532,7 +532,7 @@ fn steady_heat_refuses_amplitudes() {
     g.define(iso(2e5, 0.3), Some(7.8), full(), Procedure::HeatTransfer { transient: None });
     thermal(&mut g, iso(2e5, 0.3), Some(7.8), conductor(K));
     hold(&mut g, "end", 300.0, |p| near(p[0], 0.0));
-    g.model.add_amplitude("a", Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 1.0 }] }).unwrap();
+    g.model.add_amplitude("a", Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 1.0 }].into() }).unwrap();
     g.model.set_boundary_condition_amplitude("end", Some("a")).unwrap();
     let e = solve_heat(&g.model, None, &Limits::default()).unwrap_err().to_string();
     assert!(e.contains("boundary condition `end` follows amplitude `a`") && e.contains("no time"), "{e}");
@@ -1011,4 +1011,82 @@ fn through_thickness_temperature_difference_refuses_non_shells() {
     m.add_step(step, None).unwrap();
     let err = solve_static(&m, None, &Limits::default()).unwrap_err().to_string();
     assert!(err.contains("through-thickness temperature difference acts on shells only"), "{err}");
+}
+
+/// A 100 × 10 × 10 mm slab of k = 10, ρ = 1000, c = 1000 (SI) at 20 °C whose end x = 0 steps to
+/// 120 °C, the other held at 20 °C, by backward Euler (#1647).
+fn stepped_slab(cells: usize, increment: f64) -> Grid {
+    let mut g = grid([cells, 1, 1], ElementKind::Hex8, |p| [0.1 * p[0], 0.01 * p[1], 0.01 * p[2]]);
+    let tr = Transient { end_time: 100.0, increment, theta: 1.0, initial_temperature: 293.15 };
+    g.define(iso(2e5, 0.3), Some(1000.0), full(), Procedure::HeatTransfer { transient: Some(tr) });
+    thermal(&mut g, iso(2e5, 0.3), Some(1000.0), Thermal { specific_heat: Some(1000.0), ..conductor(10.0) });
+    hold(&mut g, "hot", 393.15, |p| near(p[0], 0.0));
+    hold(&mut g, "cold", 293.15, |p| near(p[0], 1.0));
+    g
+}
+
+#[test]
+fn a_coarse_transient_reports_the_temperatures_outside_its_bounds() {
+    // Two cells: with a = ρ c h/6 and b = Δt k/h, the middle node's first increment is
+    // (4a + 2b) T = 6 a T₀ − (a − b)(T_hot + T₀).
+    for increment in [10.0, 5.0] {
+        let g = stepped_slab(2, increment);
+        let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
+        let (a, b) = (1e6 * 0.05 / 6.0, increment * 10.0 / 0.05);
+        let want = (6.0 * a * 293.15 - (a - b) * (393.15 + 293.15)) / (4.0 * a + 2.0 * b);
+        let h = r.history.unwrap();
+        assert!((h.min.value - want).abs() < 1e-9 * want, "{h:?} against {want}");
+        assert_eq!((h.min.time, h.min.increment, h.min.frame), (increment, 1, Some(1)));
+        assert!(near(g.param[&h.min.node][0], 0.5), "{h:?}");
+        assert_eq!((h.lower, h.upper), (Some(293.15), Some(393.15)));
+        assert!(h.below().is_some() && h.above().is_none(), "{h:?}");
+        let message = h.message(|t| format!("{t:.3} K"), |t| format!("{t} s")).unwrap();
+        assert!(message.contains(&format!("{want:.3} K at node {} at time {increment} s (increment 1, frame 1)", h.min.node)), "{message}");
+        // The end of the step looks right.
+        assert!(r.temperature().iter().all(|t| *t > 293.15 - 1e-9), "{:?}", r.temperature());
+    }
+    // A finer mesh with an increment to match keeps the bounds.
+    let fine = solve_heat(&stepped_slab(8, 100.0).model, None, &Limits::default()).unwrap().history.unwrap();
+    assert!(fine.below().is_none() && fine.above().is_none() && fine.message(|t| t.to_string(), |t| t.to_string()).is_none(), "{fine:?}");
+}
+
+#[test]
+fn heat_bounds_stand_only_where_the_conditions_set_them() {
+    // Uniform: nothing moves, and round-off is no excursion.
+    let mut uniform = stepped_slab(2, 10.0);
+    uniform.model.replace_boundary_condition("hot", BoundaryCondition::Temperature { target: Target::Set("hot".into()), value: 293.15 }).unwrap();
+    let h = solve_heat(&uniform.model, None, &Limits::default()).unwrap().history.unwrap();
+    assert!(h.message(|t| t.to_string(), |t| t.to_string()).is_none(), "{h:?}");
+    // A source lifts the upper bound, a heat sink the lower one; the other one stands.
+    for (power, lower, upper) in [(1e6, Some(293.15), None), (-1e6, None, Some(393.15))] {
+        let mut g = stepped_slab(2, 10.0);
+        g.load("source", Load::HeatSource { set: "all".into(), power });
+        let h = solve_heat(&g.model, None, &Limits::default()).unwrap().history.unwrap();
+        assert_eq!((h.lower, h.upper), (lower, upper));
+    }
+    // A convection's sink widens the range.
+    let mut g = stepped_slab(2, 10.0);
+    g.face_set("side", |p| near(p[1], 1.0));
+    g.load("film", Load::Convection { set: "side".into(), film: 5.0, sink: 250.0 });
+    let h = solve_heat(&g.model, None, &Limits::default()).unwrap().history.unwrap();
+    assert_eq!((h.lower, h.upper), (Some(250.0), Some(393.15)));
+    // A convection on a set without faces cools nothing, and widens nothing.
+    let mut g = stepped_slab(2, 10.0);
+    g.load("film", Load::Convection { set: "hot".into(), film: 5.0, sink: 250.0 });
+    let h = solve_heat(&g.model, None, &Limits::default()).unwrap().history.unwrap();
+    assert_eq!((h.lower, h.upper), (Some(293.15), Some(393.15)));
+    // A temperature on a node no element has is never held, and widens nothing.
+    let mut g = stepped_slab(2, 10.0);
+    g.model.set_node(9999, [5.0, 0.0, 0.0]).unwrap();
+    g.model.add_set("loose", Set { nodes: vec![9999], ..Set::default() }).unwrap();
+    g.bc("loose", BoundaryCondition::Temperature { target: Target::Set("loose".into()), value: 1000.0 });
+    let h = solve_heat(&g.model, None, &Limits::default()).unwrap().history.unwrap();
+    assert_eq!((h.lower, h.upper), (Some(293.15), Some(393.15)));
+    // A temperature ramped from 0 K is held from the first increment's end on, so 0 K is never imposed.
+    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 10.0, value: 1.0 }].into() };
+    let mut g = stepped_slab(2, 10.0);
+    g.model.add_amplitude("ramp", ramp).unwrap();
+    g.model.set_boundary_condition_amplitude("hot", Some("ramp")).unwrap();
+    let h = solve_heat(&g.model, None, &Limits::default()).unwrap().history.unwrap();
+    assert_eq!((h.lower, h.upper), (Some(293.15), Some(393.15)));
 }

@@ -287,7 +287,8 @@ fn cantilever_fundamental_frequency_analytical() {
                 AmplitudePoint { time: 0.5 * pulse_dur, value: 1.0 },
                 AmplitudePoint { time: pulse_dur, value: 0.0 },
                 AmplitudePoint { time: end, value: 0.0 },
-            ],
+            ]
+            .into(),
         },
     )
     .unwrap();
@@ -720,7 +721,8 @@ fn cantilever_torsion_natural_frequency_analytical() {
                     AmplitudePoint { time: 0.5 * pulse_dur, value: 1.0 },
                     AmplitudePoint { time: pulse_dur, value: 0.0 },
                     AmplitudePoint { time: end, value: 0.0 },
-                ],
+                ]
+                .into(),
             },
         )
         .unwrap();

@@ -242,10 +242,23 @@ A coupled step runs steps 2–6 (steady) inside `solve.static` and then the
 | `step`, `dofs`, `equations`, `factor_entries` | |
 | `frames`, `end_time` | the stored frames and the last time (0 for a steady step) |
 | `min_temperature`, `max_temperature` | `{node, value}` at the end of the step |
+| `lowest_temperature`, `highest_temperature` | transient steps: `{node, value, time, increment, frame}` over every increment, saved or not (`frame` null when it was not saved; increment 0 is the initial temperature) |
+| `temperature_bounds` | transient steps: `{lower, upper}`, the range the step's conditions allow (see below); null on a side a source or flux can pass |
 | `heat_supplied` | fluxes, sources, convection and radiation at the end temperatures (Σ f − K T − r) |
 | `heat_removed` | the total reaction heat flow; in a steady state it cancels `heat_supplied` |
 | `heat_flows` | `loads` (per heat load: `name`, `type`, `heat` into the body, negative out), `reactions`, `imbalance` |
 | `warnings` | |
+
+**Temperatures outside their bounds.** Without a heat source or flux, a body's temperature stays
+between the smallest and the largest of its initial, prescribed, sink and ambient temperatures (the
+maximum principle of the heat equation; Protter & Weinberger 1967). Heat that only enters leaves
+the lower bound standing, heat that only leaves the upper one. The finite element solution can
+pass them: after a sudden change of a held temperature on a coarse mesh, the nodes behind the first
+ones undershoot, often in the first increments only, so that the end of the step looks right (Rank,
+Katz & Werner 1983). `solve.heat` then warns with the node, time and frame. The temperatures are not
+clipped. Refine the mesh near the change and choose the increment with it: a smaller increment on
+the same mesh can make the undershoot larger, and with `theta` below 1 a large one oscillates. The extremes and the warning belong to the solve's reply
+and are not saved with the results.
 
 The stored result has per frame the nodal temperatures and times, and at the end the nodal and
 integration-point heat flux and the nodal reactions. `solve.probe` gives `temperature`,
@@ -341,6 +354,7 @@ clamps the legend at 100 MPa (deformation scale 173).
 | Radiation's Newton iterations | a cap per solve | `max_newton_iterations` 1 stops with "did not converge"; an increment of 10⁸ s from 1 K under 10⁴ K surroundings stops after 50 iterations, naming increment 1 | — | `radiation_newton_iterations_are_bounded`, `a_radiation_solve_stops_after_its_most_newton_iterations` |
 | A cap of 5 iterations with 200 increments; an hour at Δt 0.05 s (72 000 increments, heavy) | per-increment count; the lumped closed form | 200 increments finish within 10⁻⁴ of T₀; the hour finishes on the closed form | 10⁻⁶ of T₀ | `every_increment_has_its_own_newton_iterations`, `a_long_radiating_transient_finishes` |
 | Steady, surroundings at 0 K, no heat and no held temperature | refusal | "… raise the ambient", not a singular matrix | — | `a_steady_solve_with_nothing_above_0_k_is_refused` |
+| Slab stepped at one end, hex8, θ = 1, two cells and eight | hand calculation of the first increment; the maximum principle | middle node 3.0357 °C after 10 s, below the 20 °C bound; −0.7547 °C with half the increment; no excursion with eight cells and 100 s | 10⁻⁹ rel. | `a_coarse_transient_reports_the_temperatures_outside_its_bounds` |
 | Refusals and caps | undetermined temperature, missing conductivity, missing specific heat, caps with the byte estimate | located errors | — | `heat_steps_refuse_what_they_cannot_solve`, `heat_factor_cap_reports_value_bytes_before_allocation` |
 | NAFEMS LE11, cylinder/taper/sphere under a temperature field | benchmark (target σ_zz = −105 MPa at A) | pending: no recipe yet | — | `nafems-le11` |
 
@@ -380,6 +394,8 @@ clamps the legend at 100 MPa (deformation scale 173).
 
 - O. C. Zienkiewicz, R. L. Taylor, J. Z. Zhu. *The Finite Element Method: Its Basis and Fundamentals*, 7th ed. Butterworth-Heinemann, 2013.
 - T. J. R. Hughes. *The Finite Element Method.* Dover, 2000.
+- M. H. Protter, H. F. Weinberger. *Maximum Principles in Differential Equations.* Prentice-Hall, 1967.
+- E. Rank, C. Katz, H. Werner. *On the importance of the discrete maximum principle in transient analysis using finite element methods.* IJNME 19(12):1771–1782, 1983.
 - V. A. Lubarda. *Constitutive theories based on the multiplicative decomposition of deformation gradient: thermoelasticity, elastoplasticity, and biomechanics.* Appl. Mech. Rev. 57(2):95–108, 2004.
 - S. Timoshenko. *Analysis of bi-metal thermostats.* J. Opt. Soc. Am. 11(3):233–255, 1925.
 - F. P. Incropera, D. P. DeWitt, T. L. Bergman, A. S. Lavine. *Fundamentals of Heat and Mass Transfer*, 7th ed. Wiley, 2011.

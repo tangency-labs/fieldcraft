@@ -22,6 +22,7 @@ mod image;
 mod implicit_dynamic;
 mod initial;
 mod instances;
+mod line_mesh;
 mod linearize;
 pub(crate) mod mesh;
 mod step;
@@ -63,7 +64,7 @@ mod psd;
 pub(crate) mod relax;
 mod render;
 pub mod replace;
-mod results;
+pub(crate) mod results;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
@@ -75,6 +76,7 @@ pub(crate) mod stitch;
 mod supports;
 mod symmetry;
 mod tags;
+pub use tags::mesh_on_geometry;
 mod tet_join;
 pub(crate) mod typed_path;
 pub mod update;
@@ -162,6 +164,7 @@ pub static ALL: &[CommandSpec] = &[
     mesh::SURFACE_CHECK,
     mesh::PLANAR,
     shell::SHELL,
+    line_mesh::LINE_GENERATE,
     mesh::TET_GENERATE,
     octree::HEX_OCTREE,
     block::BLOCK,
@@ -196,6 +199,7 @@ pub static ALL: &[CommandSpec] = &[
     node_move::MOVE,
     tags::TAG,
     tags::TAG_CLEAR,
+    tags::MESH_ON,
     model::UNITS,
     model::CHECK,
     model::SET_RESOLVE,
@@ -264,6 +268,7 @@ pub static ALL: &[CommandSpec] = &[
     define::AMPLITUDE_CREATE,
     define::AMPLITUDE_EDIT,
     define::AMPLITUDE_DELETE,
+    define::AMPLITUDE_IMPORT_CSV,
     initial::MAP,
     initial::DELETE,
     define::FLUID_DOMAIN_CREATE,
@@ -356,6 +361,7 @@ pub static ALL: &[CommandSpec] = &[
     diagnostics::BUG_REPORT,
     diagnostics::CRASH_TEST,
     update::CHECK,
+    crate::provenance::VERSION,
 ];
 
 /// The problem with required parameter `key`: [`ProblemKind::Required`] when it is left out,

@@ -266,11 +266,12 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
     let state = guard("place components", || {
         solidcraft_doc::world_state(doc, &model.state()).map_err(|e| KernelError::Failed(format!("place components: {e}")))
     })?;
-    let history = crate::features::History {
+    let mut history = crate::features::History {
         doc: doc.clone(),
         state: model.state(),
         placed_sketches: state.sketches.iter().map(|ss| (ss.feature, ss.clone())).collect(),
         errors: model.results.iter().filter(|r| !r.skipped).filter_map(|r| Some((r.id, r.error.clone()?))).collect(),
+        renamed: Vec::new(),
     };
     let mut bodies = Vec::with_capacity(state.bodies.len());
     for b in &state.bodies {
@@ -315,6 +316,7 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
             e
         })
         .collect();
+    history.renamed.clone_from(&renamed);
     let extracted = match naming {
         BodyNames::Design => crate::instances::from_solidcraft(doc, &model.state(), &renamed)?,
         BodyNames::Exchange => crate::instances::Extracted { instances: Vec::new(), warnings: Vec::new() },

@@ -83,6 +83,8 @@ pub struct Plot {
     pub amplitude: Option<f64>,
     /// The selected nodal field was not recorded for this frame.
     pub unavailable: bool,
+    /// The selected fatigue field is being calculated in the background.
+    pub waiting: bool,
     /// Why the flow's slice or streamlines could not be drawn ([`Prepared::flow_error`]).
     pub flow_error: Option<Arc<str>>,
     /// The display units, which the numbers shown with the plot (the contour's too) are in.
@@ -99,6 +101,8 @@ pub struct Prepared {
     pub contour: Option<Arc<Contour>>,
     pub flow: Option<Arc<FlowPlot>>,
     pub unavailable: bool,
+    /// The field takes a background job, which draws it when it is done ([`crate::ModelApp::poll_loading`]).
+    pub waiting: bool,
     /// Why the flow's slice or streamlines could not be drawn.
     pub flow_error: Option<Arc<str>>,
 }
@@ -366,16 +370,17 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
             let bands = Bands { min: c.field.shown(result, c.bands.min, units), max: c.field.shown(result, c.bands.max, units), ..c.bands };
             Arc::new(Contour { field: c.field, bands, min: cell(c.field, c.min), max: cell(c.field, c.max), values: Vec::new(), wall: None })
         });
-        return Some(Prepared { scale: 0.0, contour, flow: flow.map(Arc::new), unavailable: false, flow_error });
+        return Some(Prepared { scale: 0.0, contour, flow: flow.map(Arc::new), unavailable: false, waiting: false, flow_error });
     }
     let units = session.units();
     let mut unavailable = false;
-    let contour = view.contour.and_then(|field| {
+    let waiting = view.contour.is_some_and(Field::is_fatigue) && session.fatigue_takes_long(&view.step);
+    let contour = view.contour.filter(|_| !waiting).and_then(|field| {
         if field.needs_current_solve() && !current {
             unavailable = true;
             return None;
         }
-        let mut values = match field_values(&session.model, result, field, pick) {
+        let mut values = match session.field_values(result, field, pick) {
             Ok(values) => values,
             Err(_) => {
                 unavailable = true;
@@ -441,7 +446,7 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         Some(Err(error)) => (None, Some(error)),
         None => (None, None),
     };
-    Some(Prepared { scale: scale(view, result, pick, base, units), contour, flow, unavailable, flow_error })
+    Some(Prepared { scale: scale(view, result, pick, base, units), contour, flow, unavailable, waiting, flow_error })
 }
 
 /// Whether an animation's swing multiplies `field`'s values, as it does the load: not a
@@ -515,6 +520,7 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
         pick,
         amplitude,
         unavailable: prepared.unavailable,
+        waiting: prepared.waiting,
         flow_error: prepared.flow_error.clone(),
         units: session.units().clone(),
         cycle,

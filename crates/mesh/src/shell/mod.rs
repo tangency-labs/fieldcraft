@@ -65,6 +65,11 @@
 //! fold an element (its Jacobian not proven positive) goes back on its chord, and the report
 //! counts it.
 //!
+//! **Corners on the edges** ([`ShellOptions::project_corners`], [`corners`]): the finished mesh's
+//! nodes inside a curve moved from the tessellation's polyline onto the B-rep edge itself, by the
+//! exact geometry [`shell_mesh_on`] is given, where no element folds; at either order, before the
+//! mid-side nodes are placed.
+//!
 //! **Measures.** [`shell_quality`] gives the element counts, the spreads of corner angle, scaled
 //! Jacobian, warp and η, the share of regular interior vertices (d4) and the size efficiency τ of
 //! a finished mesh ([`measure`]).
@@ -78,6 +83,7 @@
 //! and the element count ([`ShellOptions::max_elements`]); the report says which stopped early.
 
 pub mod blocks;
+mod corners;
 mod exact;
 pub mod field;
 mod imprint;
@@ -188,6 +194,11 @@ pub struct ShellOptions {
     /// straightened where a node would fold it ([`order`]); else they stay on their chords
     /// (straight-sided elements, no extra work). Off by default.
     pub project_midside: bool,
+    /// Put the nodes inside each curve (a B-rep edge) on the edge itself, not on its
+    /// tessellation's polyline: the exact geometry [`shell_mesh_on`] is given, where no element
+    /// would fold ([`corners`]); nothing without one. Either order. Not with held curves. Off by
+    /// default: it moves the nodes of every first-order mesh with curved edges.
+    pub project_corners: bool,
 }
 
 /// A curve [`shell_mesh`] keeps as given ([`ShellOptions::held`]).
@@ -255,6 +266,7 @@ impl Default for ShellOptions {
             backend: field::FieldBackend::Cpu,
             order: 1,
             project_midside: false,
+            project_corners: false,
         }
     }
 }
@@ -360,6 +372,12 @@ pub struct ShellReport {
     /// it gave no point near the tessellation for, which stay on the tessellation's geometry
     /// ([`order`]).
     pub exact_fallbacks: usize,
+    /// With [`ShellOptions::project_corners`]: the nodes moved onto their B-rep edges
+    /// ([`corners`]), those the exact geometry gave no point to keep for, and those kept on the
+    /// polyline because on the edge they would fold an element.
+    pub corners_projected: usize,
+    pub corner_fallbacks: usize,
+    pub corners_kept: usize,
 }
 
 /// Which sub-pass caps [`shell_mesh`] reached, each in the
@@ -661,6 +679,9 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
     if options.order == 2 && !options.held.is_empty() {
         return Err(Error::Unsupported("second-order shell meshes with held curves".into()));
     }
+    if options.project_corners && !options.held.is_empty() {
+        return Err(Error::Unsupported("nodes projected onto the exact edges with held curves".into()));
+    }
     if input.triangles.is_empty() {
         return Err(Error::Invalid("the surface has no triangles".into()));
     }
@@ -792,14 +813,48 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
     w.flip(true);
     w.smooth();
     w.flip(true);
-    let mesh = match (options.kind, options.method) {
+    let mut mesh = match (options.kind, options.method) {
         (ShellKind::Tri3, _) => w.finish(),
         (ShellKind::QuadDominant, QuadMethod::Field) => w.lattice_quads(device),
         (ShellKind::Quad4 | ShellKind::QuadDominant, _) => {
             w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps, options.corner_angle)
         }
     }?;
+    if options.project_corners
+        && let Some(exact) = exact
+    {
+        // The fast method's quadrilateral meshes report their quadrilaterals' angles alone.
+        let quads_only = options.kind != ShellKind::Tri3 && options.method == QuadMethod::Fast;
+        corners::project_corners(&mut mesh, exact, size, quads_only)?;
+    }
     if options.order == 2 { order::second_order(mesh, &target, exact, options.project_midside) } else { Ok(mesh) }
+}
+
+/// The report's corner angles of `elements` (corners each, triangles or quadrilaterals) on `points`:
+/// the smallest and largest, and how many elements have one under [`POOR_ANGLE`]. A quadrilateral's
+/// are quality's (a reflex corner reads over 180°), so the report agrees with mesh.quality.
+fn corner_angles<'a>(points: &[P], elements: impl Iterator<Item = &'a [u32]>) -> (f64, f64, usize) {
+    let pt = |v: u32| points.get(v as usize).copied().unwrap_or([0.0; 3]);
+    let (mut lo, mut hi, mut poor) = (360.0f64, 0.0f64, 0usize);
+    let mut take = |angles: &[f64]| {
+        let least = angles.iter().copied().fold(360.0f64, f64::min);
+        lo = lo.min(least);
+        hi = angles.iter().copied().fold(hi, f64::max);
+        if least < POOR_ANGLE {
+            poor += 1;
+        }
+    };
+    for e in elements {
+        match *e {
+            [a, b, c] => {
+                let x = [a, b, c].map(pt);
+                take(&[0, 1, 2].map(|k| crate::vec3::angle_deg(sub(x[(k + 1) % 3], x[k]), sub(x[(k + 2) % 3], x[k]))));
+            }
+            [a, b, c, d] => take(&crate::quality::shape::quad_corner_angles([a, b, c, d].map(pt))),
+            _ => {}
+        }
+    }
+    (lo, hi, poor)
 }
 
 /// Whether no curve but `c` has its polyline within `reach` of `q` (`segments` indexes each of
@@ -1994,21 +2049,7 @@ impl Work<'_> {
             }
         }
         curve_edges.sort_unstable();
-        let (mut lo, mut hi, mut poor) = (180.0f64, 0.0f64, 0usize);
-        for tri in &self.tris {
-            let x = tri.map(|v| self.pt(v));
-            let mut least = 180.0f64;
-            for k in 0..3 {
-                let (u, v) = (sub(x[(k + 1) % 3], x[k]), sub(x[(k + 2) % 3], x[k]));
-                let a = crate::vec3::angle_deg(u, v);
-                least = least.min(a);
-                lo = lo.min(a);
-                hi = hi.max(a);
-            }
-            if least < POOR_ANGLE {
-                poor += 1;
-            }
-        }
+        let (lo, hi, poor) = corner_angles(&self.points, self.tris.iter().map(|t| &t[..]));
         self.check_facing()?;
         self.report.min_angle = lo;
         self.report.max_angle = hi;

@@ -3,10 +3,11 @@
 //! fatigue data (`model.material.fatigue`) and the strengths (`model.material.strength`) of the
 //! materials around it (`fieldcraft_fem::fatigue` holds the method and its sources).
 //!
-//! Nothing is stored: the fields are computed from the step's saved result and the saved
-//! definitions whenever they are asked for (contours, probes, path plots, `results.fatigue`), so
+//! Nothing is saved: the fields are computed from the step's saved result and the saved
+//! definitions when they are asked for (contours, probes, path plots, `results.fatigue`), so
 //! they survive save and open with no change to the results encoding, and follow an edit of the
-//! assessment or the materials' fatigue data at once, without solving again.
+//! assessment or the materials' fatigue data at once, without solving again. The session keeps the
+//! fields it evaluated last, until the model changes ([`Session::field_values`]).
 //!
 //! At each node the reference stress is the step's nodal stress (averaged over the elements
 //! around the node, as the step stores it). A node on the boundary of two materials with fatigue
@@ -15,14 +16,15 @@
 //! whose material has fatigue data has no value.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use fieldcraft_fem::fatigue::{self as method, Cycle, Properties};
 use fieldcraft_model::fatigue::Counting;
 use fieldcraft_model::{Fatigue, FatigueAssessment, Loading, Model, SectionKind, Strength};
 use fieldcraft_solver::StaticResult;
 
-use crate::results::Kind;
-use crate::{EngineError, Result, StepResult};
+use crate::results::{Field, Kind, Pick};
+use crate::{EngineError, Result, Session, StepResult};
 
 /// The most node-cycle evaluations one assessment makes (nodes times materials times distinct cycles): a cap on
 /// the work a hostile history can ask for.
@@ -340,23 +342,121 @@ pub enum Quantity {
     SafetyFactor,
 }
 
+/// The fatigue fields of a result at its nodes ([`StepResult::nodes`] order), from one evaluation: not a number where a
+/// node has no fatigue data (or, for the safety factor, no endurance limit).
+#[derive(Debug)]
+pub(crate) struct Fields {
+    log_life: Vec<f64>,
+    damage: Vec<f64>,
+    safety_factor: Vec<f64>,
+    once: bool,
+    endurance: bool,
+}
+
+impl Fields {
+    fn of(model: &Model, r: &StepResult) -> Result<Fields> {
+        let e = evaluate(model, r, None)?;
+        let values = |f: &dyn Fn(&NodeFatigue) -> f64| e.nodes.iter().map(|(_, v)| v.as_ref().map_or(f64::NAN, f)).collect();
+        Ok(Fields {
+            log_life: values(&|n| n.point.log10_life()),
+            damage: values(&|n| n.point.damage),
+            safety_factor: values(&|n| n.point.safety_factor.unwrap_or(f64::NAN)),
+            once: e.once,
+            endurance: e.endurance,
+        })
+    }
+
+    fn get(&self, quantity: Quantity) -> Result<&Vec<f64>> {
+        match quantity {
+            Quantity::LogLife if self.once => Err(EngineError::Params(ONCE_HAS_NO_LIFE.into())),
+            Quantity::SafetyFactor if !self.endurance => {
+                Err(EngineError::Params("the safety factor needs an endurance limit: no material in use gives one (model.material.fatigue)".into()))
+            }
+            Quantity::LogLife => Ok(&self.log_life),
+            Quantity::Damage => Ok(&self.damage),
+            Quantity::SafetyFactor => Ok(&self.safety_factor),
+        }
+    }
+}
+
 /// A fatigue field at every node of `r` ([`StepResult::nodes`] order): not a number where a node
 /// has no fatigue data (or, for the safety factor, no endurance limit).
 pub fn field(model: &Model, r: &StepResult, quantity: Quantity) -> Result<Vec<f64>> {
-    let e = evaluate(model, r, None)?;
-    if quantity == Quantity::LogLife && e.once {
-        return Err(EngineError::Params(ONCE_HAS_NO_LIFE.into()));
+    Fields::of(model, r)?.get(quantity).cloned()
+}
+
+/// The fatigue fields last evaluated, of which result and in which state of the model.
+#[derive(Debug)]
+pub(crate) struct Kept {
+    revision: u64,
+    result: Weak<StepResult>,
+    fields: Arc<Fields>,
+}
+
+/// [`Kept`], shared by a session and its copies: a job on a copy leaves the fields to the session it came from.
+pub(crate) type Shared = Arc<Mutex<Option<Kept>>>;
+
+/// A field of more node-cycle evaluations than this is calculated in the background by the desktop app.
+const LONG_WORK: usize = 200_000;
+
+impl Session {
+    /// The fields of `r` if they are the ones kept.
+    fn kept_fatigue(&self, r: &Arc<StepResult>) -> Option<Arc<Fields>> {
+        let kept = self.fatigue_fields.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = kept.as_ref().filter(|k| k.revision == self.revision() && k.result.ptr_eq(&Arc::downgrade(r)))?;
+        Some(kept.fields.clone())
     }
-    if quantity == Quantity::SafetyFactor && !e.endurance {
-        return Err(EngineError::Params("the safety factor needs an endurance limit: no material in use gives one (model.material.fatigue)".into()));
+
+    /// A field's value at every node of the result ([`crate::results::field_values`]). The fatigue fields are kept, all
+    /// three together, until another result's are evaluated: a redraw does not evaluate them again.
+    pub fn field_values(&self, r: &Arc<StepResult>, field: Field, pick: Pick) -> Result<Vec<f64>> {
+        let quantity = match field {
+            Field::FatigueLogLife => Quantity::LogLife,
+            Field::FatigueDamage => Quantity::Damage,
+            Field::FatigueSafetyFactor => Quantity::SafetyFactor,
+            _ => return crate::results::field_values(&self.model, r, field, pick),
+        };
+        let fields = match self.kept_fatigue(r) {
+            Some(fields) => fields,
+            None => {
+                let fields = Arc::new(Fields::of(&self.model, r)?);
+                let mut kept = self.fatigue_fields.lock().unwrap_or_else(PoisonError::into_inner);
+                // Asked with the fields locked: a cancelled job leaves those of the job that replaced it.
+                fieldcraft_model::progress::check()?;
+                *kept = Some(Kept { revision: self.revision(), result: Arc::downgrade(r), fields: fields.clone() });
+                drop(kept);
+                fields
+            }
+        };
+        fields.get(quantity).cloned()
     }
-    Ok(e.nodes
-        .iter()
-        .map(|(_, v)| match (v, quantity) {
-            (None, _) => f64::NAN,
-            (Some(n), Quantity::LogLife) => n.point.log10_life(),
-            (Some(n), Quantity::Damage) => n.point.damage,
-            (Some(n), Quantity::SafetyFactor) => n.point.safety_factor.unwrap_or(f64::NAN),
-        })
-        .collect())
+
+    /// Whether the fatigue fields of `step`'s current result are still to be evaluated and take long enough for a
+    /// background job. Quick to ask: it bounds the distinct cycles by the history's length.
+    pub fn fatigue_takes_long(&self, step: &str) -> bool {
+        let Some((r, true)) = self.latest_result(step) else { return false };
+        let (Ok(a), Ok(s)) = (assessment(&self.model, step), linear_static(r)) else { return false };
+        let points = match &a.loading {
+            Loading::History { factors, .. } => factors.len().max(1),
+            _ => 1,
+        };
+        s.nodes.len().saturating_mul(points) > LONG_WORK && self.kept_fatigue(r).is_none()
+    }
+
+    /// Whether `results.contour` with `params` would evaluate fatigue fields for long ([`Session::fatigue_takes_long`]).
+    pub fn contour_takes_long(&self, params: &serde_json::Value) -> bool {
+        params.get("field").and_then(serde_json::Value::as_str).and_then(Field::parse).is_some_and(Field::is_fatigue)
+            && crate::cmd::results::step_for(self, params, crate::cmd::results::Want::Any).is_ok_and(|step| self.fatigue_takes_long(&step))
+    }
+
+    /// Evaluate the fatigue field the results view shows, if it shows one, so that drawing it does not have to.
+    pub fn prepare_contour(&self) -> Result<()> {
+        let Some((view, field)) = self.results_view.as_ref().and_then(|v| Some((v, v.contour.filter(|f| f.is_fatigue())?))) else {
+            return Ok(());
+        };
+        match self.latest_result(&view.step) {
+            Some((r, true)) => self.field_values(r, field, view.pick()).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
 }

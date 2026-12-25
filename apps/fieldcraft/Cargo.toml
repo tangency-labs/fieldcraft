@@ -20,6 +20,7 @@ type_complexity = "allow"
 neg_cmp_op_on_partial_ord = "allow"
 
 [dependencies]
+fieldcraft-build-info = { workspace = true }
 fieldcraft-engine = { workspace = true }
 fieldcraft-lbm-gpu = { workspace = true }
 fieldcraft-fv-gpu = { workspace = true }

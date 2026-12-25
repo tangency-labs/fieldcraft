@@ -18,8 +18,16 @@ pub use fieldcraft_io::recovery::default_dir;
 #[derive(Debug)]
 pub struct Autosaver {
     slot: Slot,
-    /// Imported frames and their display can change without a model edit.
-    saved: Option<(u64, u64, Option<ExternalView>)>,
+    saved: Option<Written>,
+}
+
+/// What an entry was written from: the view, the run settings and the imported frames can change without a model edit.
+#[derive(Debug, PartialEq)]
+struct Written {
+    revision: u64,
+    external: (u64, Option<ExternalView>),
+    view: fieldcraft_io::View,
+    run: fieldcraft_io::Run,
 }
 
 impl Autosaver {
@@ -41,7 +49,12 @@ impl Autosaver {
             self.saved = None;
             return Ok(false);
         }
-        let current = (s.revision(), s.external_generation(), s.external_view.clone());
+        let current = Written {
+            revision: s.revision(),
+            external: (s.external_generation(), s.external_view.clone()),
+            view: s.view.clone(),
+            run: s.run.clone(),
+        };
         if self.saved.as_ref() == Some(&current) {
             return Ok(false);
         }
@@ -78,6 +91,8 @@ mod tests {
         s.execute("mesh.node.add", &json!({"label": 1, "xyz": [1, 2, 3]})).unwrap();
         assert!(a.save(&s).unwrap());
         assert!(!a.save(&s).unwrap(), "unchanged since the last autosave");
+        s.execute("view.save", &json!({"name": "Side", "camera": {"yaw": -70, "pitch": 18, "distance": 300}})).unwrap();
+        assert!(a.save(&s).unwrap(), "the view is kept too");
         let id = a.id().to_string();
         let listed = s.execute("file.recovery.list", &json!({"dir": dir})).unwrap();
         assert_eq!(listed, json!([]), "a running app's autosave is not offered");

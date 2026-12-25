@@ -51,6 +51,7 @@ pub mod icons;
 pub mod inbox;
 pub mod links;
 pub mod menu;
+mod mesh_on;
 mod mesher_form;
 mod message;
 mod midsurface_form;
@@ -325,6 +326,14 @@ pub struct ParamsDialog {
     /// The parameter the picks last filled and what they put in it (an extrusion's faces, a set
     /// target): clearing the picks takes it out while the form still holds it.
     pub picked_into: Option<(&'static str, Value)>,
+    /// The set Use selection put in the form (made or found), the selection generation it was
+    /// taken from and the picks' set definition: OK clears the picks only while the form still
+    /// names it, they have not changed since, and the set still holds them (#1590).
+    pub picked_set: Option<(String, u64, Value)>,
+    /// [`Self::picked_set`] as OK submitted the form, when its command takes those picks as its
+    /// region ([`ModelApp::note_spent_picks`]): what a command run as a background job spends,
+    /// whatever the open form picks while it runs (#1590).
+    pub spent_picks: Option<(String, u64, Value)>,
     /// The selection generation the form's picks were last taken from ([`ModelApp::follow_form_picks`]);
     /// `None` until the form has looked at the selection.
     pub picks_seen: Option<u64>,
@@ -486,6 +495,8 @@ pub struct Viewport {
     cpu_failed: Option<u64>,
     /// GPU errors reported by the device (see [`gpu::GpuErrors`]), shown in the status bar.
     pub gpu_errors: gpu::GpuErrors,
+    /// The loss of the window's device, until the host takes it ([`ModelApp::take_graphics_loss`]).
+    pub gpu_lost: gpu::GpuErrors,
     /// The overlays drawn over the viewport last frame (legend, selection bar, gizmo, navigation
     /// bar, the shell's cards): a fit leaves them free ([`framing::free_part`]).
     pub overlays: Vec<egui::Rect>,
@@ -555,6 +566,8 @@ struct PlotKey {
     frame: Option<u64>,
     /// The display units its numbers (legend, scale) are in.
     units: String,
+    /// Its fatigue field is still to be calculated, in the background.
+    waiting: bool,
 }
 
 /// A datum form's datum and what it was worked out for (revision, command, form text).
@@ -702,6 +715,10 @@ pub struct ModelApp {
     shape_shown: Option<(String, usize)>,
     /// The framing the viewport does when it next draws ([`framing::Reframe`]).
     reframe: Option<framing::Reframe>,
+    /// Where the open Line Mesh form's sketch curves are drawn, and the selection they were drawn
+    /// for ([`line_selection`], hashed): framed with the model while the form is open, so a design
+    /// of sketches alone can be fitted before it is meshed.
+    line_preview: (u64, Aabb3),
     /// The session's camera requests seen ([`Session::camera_requests`]: a saved view shown).
     camera_seen: u64,
     /// The open document ([`Session::opened`]) the view was framed for.
@@ -800,6 +817,8 @@ pub struct ModelApp {
     pub report: Option<report::ReportForm>,
     /// The last error the status bar showed (what Report a Bug starts from).
     pub last_error: Option<String>,
+    /// Why the window draws no more, once its graphics device is lost (`ui.inspect`).
+    pub graphics_lost: Option<String>,
     /// A design opened over a model of another part, waiting for [`files::Prompt::Design`]'s answer.
     pub held: Option<files::Opened>,
     /// An imported deck's document identity: unsaved model data has no command history.
@@ -941,6 +960,7 @@ impl ModelApp {
             external_display_error: None,
             shape_shown: None,
             reframe: None,
+            line_preview: (0, Aabb3::EMPTY),
             camera_seen: 0,
             framed_document: None,
             bodies: (None, Vec::new()),
@@ -988,6 +1008,7 @@ impl ModelApp {
             prompt: None,
             report: None,
             last_error: None,
+            graphics_lost: None,
             held: None,
             imported_document: None,
             custom_titlebar: false,
@@ -1065,7 +1086,8 @@ impl ModelApp {
     /// bits and MSAA sample count). Without it the viewport renders on the CPU. Device errors
     /// show in the status bar.
     pub fn set_wgpu(&mut self, rs: &egui_wgpu::RenderState, depth_bits: u8, samples: u32, ctx: &egui::Context) {
-        self.viewport.gpu = Some(gpu::install(rs, depth_bits, samples, self.viewport.gpu_errors.clone(), ctx.clone()));
+        self.viewport.gpu =
+            Some(gpu::install(rs, depth_bits, samples, self.viewport.gpu_errors.clone(), self.viewport.gpu_lost.clone(), ctx.clone()));
         let info = rs.adapter.get_info();
         self.gpu_info = Some(format!("{} ({:?})", info.name.trim(), info.backend));
         #[cfg(not(target_arch = "wasm32"))]
@@ -1165,6 +1187,12 @@ impl ModelApp {
         {
             self.select_duplicates(v);
         }
+        // What the mesh on geometry found is selected (#1584).
+        if id == "mesh.on_geometry"
+            && let Ok(v) = &r
+        {
+            self.select_reply(v);
+        }
         if r.is_ok() && id == "deck.read" {
             self.imported_document = Some(self.session.opened());
         }
@@ -1176,7 +1204,7 @@ impl ModelApp {
             Ok(v) => {
                 // A rich reply of a query shows whole in the context panel (the reaction sums have
                 // their own place in the results panel); its line leads with the result.
-                let quiet = v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report())) || display;
+                let quiet = v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report()) && !message::keeps_report(id, v)) || display;
                 let panel = !quiet && reply::sentence(id, v).is_none() && reply::is_rich(v) && !(in_panel && self.plot().is_some());
                 let line = self.in_words(&reply::line(id, label, &params, v, self.session.units(), panel));
                 if panel {
@@ -1431,6 +1459,8 @@ impl ModelApp {
                 back,
                 pending_set: None,
                 picked_into: None,
+                picked_set: None,
+                spent_picks: None,
                 picks_seen: None,
                 edit_index: None,
                 edit_revision: None,
@@ -1477,6 +1507,8 @@ impl ModelApp {
             back: None,
             pending_set: None,
             picked_into: None,
+            picked_set: None,
+            spent_picks: None,
             picks_seen: None,
             edit_index: Some(index),
             edit_revision: Some(self.session.revision()),
@@ -1635,12 +1667,42 @@ impl ModelApp {
         {
             self.selected = Some((kind, name.to_string()));
         }
+        // The set may have changed since (a script edited it): the picks are spent only if they
+        // have not changed since OK and the set the form named still holds exactly them.
+        let generation = self.pick.generation;
+        let used_picks = self
+            .dialog
+            .as_ref()
+            .and_then(|d| d.spent_picks.as_ref())
+            .is_some_and(|(set, seen, members)| *seen == generation && selection::set_holds(&self.session.model, set, members));
         self.dialog_done();
+        // The picks a load, boundary condition, section or coupling took are spent: the next
+        // command starts with nothing picked (#1590). Only when its set came from these picks,
+        // and quietly: the status is the command's.
+        if used_picks && !self.pick.selection.is_empty() {
+            self.pick.selection.clear();
+            self.pick.generation = self.pick.generation.wrapping_add(1);
+        }
+    }
+
+    /// As OK submits the open form: note the picks its command takes as its region
+    /// ([`ParamsDialog::spent_picks`]), for [`Self::form_done`] to clear once it succeeds, even
+    /// when it runs as a background job while the form picks on.
+    pub(crate) fn note_spent_picks(&mut self) {
+        // A job runs: this submission is refused, and the job keeps the picks it was given.
+        if self.busy().is_some() {
+            return;
+        }
+        if let Some(d) = self.dialog.as_mut() {
+            let spent = d.picked_set.clone().filter(|(set, ..)| d.back.is_none() && takes_picks_as_region(d.command, &d.text, set));
+            d.spent_picks = spent;
+        }
     }
 
     /// Run the open parameter form; it closes when the command succeeds.
     #[allow(clippy::disallowed_methods, reason = "creates the form's new set, and takes it back when the form's command fails")]
     pub fn run_dialog(&mut self) -> Result<Value, String> {
+        self.note_spent_picks();
         if let Some(index) = self.dialog.as_ref().and_then(|d| d.edit_index) {
             self.check_journal_edit_fresh(index)?;
             let (_, params) = self.dialog_params()?;
@@ -1768,6 +1830,16 @@ impl ModelApp {
         self.status = Some(Status { text: text.into(), error: false, warning: true, feed: None, at: self.now });
     }
 
+    /// The loss of the window's graphics device, once: nothing drawn after it is seen, so the host
+    /// saves the work and says so outside the window's picture. The control channel reads it in
+    /// [`ModelApp::graphics_lost`].
+    pub fn take_graphics_loss(&mut self) -> Option<String> {
+        let lost = self.viewport.gpu_lost.lock().ok().and_then(|mut l| l.take())?;
+        self.status = Some(Status { text: format!("Graphics: {lost}"), error: true, warning: false, feed: None, at: self.now });
+        self.graphics_lost = Some(lost.clone());
+        Some(lost)
+    }
+
     /// Move an error the graphics device reported into the status bar.
     fn show_gpu_errors(&mut self) {
         let error = self.viewport.gpu_errors.lock().ok().and_then(|mut e| e.take());
@@ -1786,6 +1858,11 @@ impl ModelApp {
         self.frame_new_document();
         self.follow_units();
         self.reread_reply();
+        // The Line Mesh preview's bounds were measured on the design before (a design opened
+        // again at the same path keeps the form's selection, not its curves): measured again, but
+        // the drawing is not new, so the view is not fitted to it again (a new document resets
+        // both).
+        self.line_preview.0 = 0;
     }
 
     /// The kept reply after a change of the model or of the display units: one about the model
@@ -1956,7 +2033,14 @@ impl ModelApp {
             pick,
             frame,
             units: self.session.units().label(),
+            waiting: view.contour.is_some_and(fieldcraft_engine::results::Field::is_fatigue) && self.session.fatigue_takes_long(&view.step),
         })
+    }
+
+    /// The step and field of the contour shown while its fatigue field is still to be calculated in the background.
+    pub(crate) fn waiting_contour(&self) -> Option<(String, &'static str)> {
+        let key = self.plot_key().filter(|k| k.waiting)?;
+        Some((key.view.step, key.view.contour?.id()))
     }
 
     /// The results plot the viewport draws, rebuilt when its key changes; `None` shows the
@@ -2217,6 +2301,33 @@ impl ModelApp {
         }
         let uncovered: Vec<selection::Item> = card.uncovered.iter().filter_map(|u| face(&u.face)).collect();
         self.lit(s, &uncovered, t.warm);
+    }
+
+    /// The sketch curves the open Line Mesh form selects ([`line_selection`]), in the accent
+    /// over everything: the chosen sketch's (only the curves it lists, when it lists some), or
+    /// every sketch's until one is chosen. Returns where it drew them.
+    fn line_overlay(&self, s: &mut Scene, selection: &LineSelection, t: &theme::Tokens) -> Aabb3 {
+        let (Some(design), Some((sketch, curves))) = (self.session.design.as_deref(), selection) else { return Aabb3::EMPTY };
+        scene::sketch_curves(s, design, sketch.as_deref(), curves.as_deref(), theme::rgb(t.accent), theme::rgb(t.on_accent))
+    }
+
+    /// Where the open Line Mesh form's curves are drawn: the bounds of the last drawing when it
+    /// was for the form's selection now, else measured again, so Fit and Home frame what the
+    /// form selects even before the overlay is drawn again.
+    fn line_bounds(&self, text: &str) -> Aabb3 {
+        let selection = line_selection(text);
+        if self.line_preview.0 == line_key_of(&selection) {
+            return self.line_preview.1;
+        }
+        let (Some(design), Some((sketch, curves))) = (self.session.design.as_deref(), &selection) else { return Aabb3::EMPTY };
+        let black = fieldcraft_render::Rgb(0, 0, 0);
+        scene::sketch_curves(&mut Scene::default(), design, sketch.as_deref(), curves.as_deref(), black, black)
+    }
+
+    /// The bounds of the sketch curves the open Line Mesh form draws; empty without that form.
+    fn line_form_bounds(&self) -> Aabb3 {
+        let form = self.dialog.as_ref().filter(|d| d.command == "mesh.line.generate");
+        form.map_or(Aabb3::EMPTY, |d| self.line_bounds(&d.text))
     }
 
     /// The open Hex form's method drawn over the scene, on each body: the source faces in the
@@ -2715,6 +2826,7 @@ impl ModelApp {
                 bounds.union(f.bounds());
             }
         }
+        bounds.union(self.line_form_bounds());
         bounds
     }
 
@@ -2729,6 +2841,7 @@ impl ModelApp {
         if let Some(glyphs) = self.visible_glyphs() {
             bounds.union(glyphs.anchor_bounds(drawn, show.glyphs(), bounds));
         }
+        bounds.union(self.line_form_bounds());
         if let Some(f) = self.plot.1.as_ref().and_then(|p| p.flow.as_ref()) {
             bounds.union(f.bounds());
         }
@@ -2802,6 +2915,8 @@ impl ModelApp {
                 elements: false,
                 geometry: false,
                 curves: false,
+                section: None,
+                caps: &[],
             });
         }
         let index = self.pick_index();
@@ -2809,6 +2924,13 @@ impl ModelApp {
         let (show_mesh, show_geometry) = (self.ui.show_mesh, self.ui.show_geometry);
         let display = plot.as_ref().map_or(&self.display.1, |p| &p.display);
         let mesh_faces = show_mesh && !display.tris.is_empty();
+        // A section view's caps, where the drawn mesh is cut (#1591).
+        let caps = match (&self.session.section, show_mesh) {
+            (Some(plane), true) => {
+                fieldcraft_render::section::mesh_caps(&self.session.model, &|l| display.node_position(l), &self.session.hidden_elements(), plane)
+            }
+            _ => Vec::new(),
+        };
         let picker = selection::Picker {
             display,
             names: &self.pick.names,
@@ -2817,6 +2939,8 @@ impl ModelApp {
             elements: show_mesh,
             geometry: show_geometry && !mesh_faces,
             curves: show_geometry,
+            section: self.session.section,
+            caps: &caps,
         };
         f(&picker)
     }
@@ -2836,9 +2960,13 @@ impl ModelApp {
         }
         let rect = self.viewport.rect.filter(|r| r.contains(at))?;
         let (o, d) = self.cam.ray(f64::from(at.x - rect.left()), f64::from(at.y - rect.top()), f64::from(rect.width()), f64::from(rect.height()));
-        let t = if let Some(plot) = self.plot() {
+        let t = if let Some(plane) = self.session.section {
+            self.section_hit(&plane, o, d)
+        } else if let Some(plot) = self.plot() {
+            // A result plot's faces are drawn with the Mesh toggle off too (only their edges go).
             plot.display.hit_element_face(o, d).map(|h| h.t)
         } else {
+            // Whatever is drawn, a body shown beside a mesh included.
             let (mesh, geometry) = (self.ui.show_mesh, self.ui.show_geometry);
             let display = self.display();
             let faces = mesh.then(|| display.hit_element_face(o, d)).flatten().map(|h| h.t);
@@ -2847,6 +2975,61 @@ impl ModelApp {
         }?;
         let p = o + d * t;
         p.is_finite().then_some(p)
+    }
+
+    /// On a section view, the distance along ray `o + t d` to the first point drawn on the kept
+    /// side (#1591), its caps included, as a click there would land: a result plot's faces and
+    /// caps (drawn with the Mesh toggle off too: only their edges go) or the shown elements'
+    /// faces and caps, and the shown geometry with its caps as it is drawn: every body while no
+    /// element faces are, else the bodies beside the mesh (not the design under the meshed ones).
+    /// The surface a grid solve is sampled on has no elements: its cap closes it as drawn, with
+    /// the Mesh toggle on ([`fieldcraft_engine::view::cut_scene`]).
+    fn section_hit(&mut self, plane: &fieldcraft_render::section::Plane, o: Vec3, d: Vec3) -> Option<f64> {
+        let index = self.pick_index();
+        let plot = self.plot();
+        let display = plot.as_ref().map_or(&self.display.1, |p| &p.display);
+        let faces = (plot.is_some() || self.ui.show_mesh) && !display.tris.is_empty();
+        let caps = if faces {
+            fieldcraft_render::section::mesh_caps(&self.session.model, &|l| display.node_position(l), &self.session.hidden_elements(), plane)
+        } else {
+            Vec::new()
+        };
+        let picker = selection::Picker {
+            display,
+            names: &self.pick.names,
+            model: &self.session.model,
+            index: &index,
+            elements: faces,
+            geometry: false,
+            curves: false,
+            section: Some(*plane),
+            caps: &caps,
+        };
+        let mesh = picker.first_hit(o, d);
+        // The caps that close surfaces rather than elements lie on the plane, where the ray meets
+        // it: at an end of the kept span.
+        let mut closing: Vec<[Vec3; 3]> = Vec::new();
+        if self.ui.show_mesh {
+            let sampled = display.tris.iter().filter(|t| t.element >= fieldcraft_engine::results::GRID_LABELS).map(|t| t.p);
+            closing.extend(fieldcraft_render::section::surface_caps(sampled, plane));
+        }
+        if self.ui.show_geometry {
+            for body in (0..display.bodies).filter(|b| !faces || display.is_context(*b)) {
+                let tris = display.surface_tris.iter().filter(|t| t.body == body).map(|t| t.p);
+                closing.extend(fieldcraft_render::section::surface_caps(tris, plane));
+            }
+        }
+        let cap = fieldcraft_render::pick::first_hit(o, d, closing).map(|h| h.t);
+        let geometry = if self.ui.show_geometry {
+            selection::kept_span(plane, o, d).and_then(|(t0, t1)| {
+                let drawn = display.surface_tris.iter().filter(|s| !faces || display.is_context(s.body)).map(|s| s.p);
+                let h = fieldcraft_render::pick::first_hit(o + d * t0, d, drawn)?;
+                (h.t + t0 <= t1).then_some(h.t + t0)
+            })
+        } else {
+            None
+        };
+        mesh.into_iter().chain(cap).chain(geometry).min_by(f64::total_cmp)
     }
 
     /// What an orbit that starts on empty space turns about: the centre of what is drawn (the
@@ -2861,7 +3044,7 @@ impl ModelApp {
     pub fn pick_at(&mut self, at: egui::Pos2) -> Option<selection::Item> {
         let rect = self.viewport.rect.filter(|r| r.contains(at))?;
         let proj = self.projector()?;
-        let filter = self.pick.filter;
+        let filter = self.pick_filter();
         let local = [f64::from(at.x - rect.left()), f64::from(at.y - rect.top())];
         self.with_picker(|p| p.pick(&proj, local, filter))
     }
@@ -2869,8 +3052,18 @@ impl ModelApp {
     /// Change the selection by `items` (see [`selection::Mode`]); the status bar says what is
     /// selected.
     pub fn select(&mut self, items: impl IntoIterator<Item = selection::Item>, mode: selection::Mode) {
+        self.select_found(items, mode, false);
+    }
+
+    /// [`Self::select`] of `items` a search found; `capped` when it listed only some of what it
+    /// found (`mesh.on_geometry`'s `capped`), which marks the selection capped as one cut at
+    /// [`selection::MAX_SELECTION`] is.
+    pub(crate) fn select_found(&mut self, items: impl IntoIterator<Item = selection::Item>, mode: selection::Mode, capped: bool) {
         if self.pick.selection.apply(items, mode) {
             self.pick.generation = self.pick.generation.wrapping_add(1);
+        }
+        if capped {
+            self.pick.selection.mark_capped();
         }
         // The filter label follows what the selection holds (a seed picked in the browser selects
         // its edge whatever the filter was, #341).
@@ -2889,8 +3082,11 @@ impl ModelApp {
     }
 
     pub fn clear_selection(&mut self) {
-        if !self.pick.selection.is_empty() {
-            self.pick.selection.clear();
+        // A capped selection toggled off is empty but keeps its mark, and the status its "at most",
+        // until it is cleared.
+        let had = !self.pick.selection.is_empty() || self.pick.selection.capped();
+        self.pick.selection.clear();
+        if had {
             self.pick.generation = self.pick.generation.wrapping_add(1);
             if !self.form_takes_picks() {
                 self.set_status("Selection cleared", false);
@@ -2979,14 +3175,14 @@ impl ModelApp {
     /// the selection. Returns what was picked.
     pub fn select_at(&mut self, at: egui::Pos2, mode: selection::Mode) -> Option<selection::Item> {
         // A click where the hover was just worked out picks what is highlighted.
-        let current =
-            self.pick.hover_key.as_ref().is_some_and(|k| k.0 == Some(at) && k.1 == self.cam && k.2 == self.scene_key() && k.3 == self.pick.filter);
+        let key = (Some(at), self.cam, self.scene_key(), self.pick_filter(), self.viewport.rect);
+        let current = self.pick.hover_key == Some(key);
         let item = if current { self.pick.hover.clone() } else { self.pick_at(at) };
         match &item {
             Some(i) => {
-                let (tool, filter) = (self.pick.tool.clone(), self.pick.filter);
+                let (tool, filter) = (self.pick.tool.clone(), self.pick_filter());
                 let items = self.with_picker(|p| tool.refine(p, filter, vec![i.clone()]));
-                self.select(items, mode);
+                self.select_picked(items, mode);
             }
             None if mode == selection::Mode::Replace => self.clear_selection(),
             None => {}
@@ -2998,12 +3194,12 @@ impl ModelApp {
     /// faces or elements, with the filter); returns how many items it held.
     pub fn select_box(&mut self, a: egui::Pos2, b: egui::Pos2, mode: selection::Mode) -> usize {
         let (Some(rect), Some(proj)) = (self.viewport.rect, self.projector()) else { return 0 };
-        let filter = self.pick.filter;
+        let filter = self.pick_filter();
         let r = [a.x - rect.left(), a.y - rect.top(), b.x - rect.left(), b.y - rect.top()].map(f64::from);
         let tool = self.pick.tool.clone();
         let items = self.with_picker(|p| tool.refine(p, filter, p.pick_box(&proj, r, filter, tool.through)));
         let n = items.len();
-        self.select(items, mode);
+        self.select_picked(items, mode);
         n
     }
 
@@ -3046,9 +3242,12 @@ impl ModelApp {
         let move_key = self.dialog.as_ref().filter(|d| d.command == node_move::COMMAND).map(|d| (d.text.clone(), self.node_move_pending()));
         let hex_key = self.dialog.as_ref().filter(|d| d.command == "mesh.hex.generate").map(|d| d.text.clone());
         let mid_key = self.dialog.as_ref().filter(|d| d.command == midsurface_form::COMMAND).map(|d| d.text.clone());
+        // Only what the Line Mesh form selects redraws its curves, not its size or element kind.
+        let line_key = self.dialog.as_ref().filter(|d| d.command == "mesh.line.generate").map(|d| line_selection(&d.text));
         // Over result contours the selection is an outline, as the hover is (#207).
         let fill = self.plot.1.is_none();
-        let selected = hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, &mid_key, fill).hash(h));
+        let selected =
+            hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, &mid_key, &line_key, fill).hash(h));
         let key = hash(&|h| (selected, self.pick.hover_generation).hash(h));
         if self.pick.overlay.0 == Some(key) {
             return (key, self.pick.overlay.1.clone());
@@ -3104,6 +3303,17 @@ impl ModelApp {
             if fill && mid_key.is_some() {
                 self.midsurface_overlay(&mut s, &t);
             }
+            // The sketch curves the open Line Mesh form meshes, framed when nothing else is drawn
+            // yet (a design of sketches alone).
+            let preview = match &line_key {
+                Some(selection) => (line_key_of(selection), self.line_overlay(&mut s, selection, &t)),
+                None => (0, Aabb3::EMPTY),
+            };
+            if self.line_preview.1.is_empty() && !preview.1.is_empty() && self.display().bounds.is_empty() {
+                // A pending Home (a new document's) stays Home.
+                self.reframe = framing::Reframe::merge(self.reframe, framing::Reframe::Fit);
+            }
+            self.line_preview = preview;
             self.pick.selected_overlay = (Some(selected), Arc::new(s));
         }
         let mut s = (*self.pick.selected_overlay.1).clone();
@@ -3426,6 +3636,7 @@ impl ModelApp {
                 // A set with exactly these members is used as it is; otherwise the new one is made
                 // on OK ([`ParamsDialog::pending_set`]) — except when editing in place, where
                 // creating a new set is not supported.
+                let members = set.clone();
                 let (name, pending) = match selection::same_set(&self.session.model, &set) {
                     Some(existing) => (existing, None),
                     None if editing => {
@@ -3433,8 +3644,10 @@ impl ModelApp {
                     }
                     None => (set.get("name").and_then(Value::as_str).unwrap_or_default().to_string(), Some(set)),
                 };
+                let generation = self.pick.generation;
                 if let Some(open) = self.dialog.as_mut() {
                     open.pending_set = pending;
+                    open.picked_set = Some((name.clone(), generation, members));
                 }
                 selection::with_set(&params, target, &name)
             }
@@ -3584,6 +3797,10 @@ impl ModelApp {
         if self.display.1.bounds.is_empty() {
             self.display();
         }
+        // So can the open Line Mesh form's first drawing, which this keeps from being the first.
+        if self.line_preview.1.is_empty() {
+            self.line_preview = (0, self.line_form_bounds());
+        }
         self.reframe = None;
         self.viewport.recheck = 0;
         Ok(())
@@ -3607,7 +3824,7 @@ impl ModelApp {
     /// viewport calls it when it knows its size and its overlays, before drawing.
     pub(crate) fn apply_reframe(&mut self) {
         let Some(r) = self.reframe else { return };
-        if self.external_drawn().is_none() && self.display().bounds.is_empty() {
+        if self.external_drawn().is_none() && self.drawn_bounds().is_empty() {
             return;
         }
         self.reframe = None;
@@ -4699,11 +4916,64 @@ pub(crate) fn gpu_turn() -> std::sync::MutexGuard<'static, ()> {
     TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// What the open Line Mesh form draws: the sketch it names (none: every sketch) and the curves it
+/// lists (none: all of them), or `None` when it meshes a body's edges or a frame's members.
+type LineSelection = Option<(Option<String>, Option<Vec<String>>)>;
+
+/// The Line Mesh form's selection from its `text`.
+fn line_selection(text: &str) -> LineSelection {
+    let params = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+    let given = |k: &str| params.get(k).is_some_and(|v| !v.is_null() && v != &json!("") && v != &json!([]));
+    // A body's edges and a frame's members are on bodies drawn already.
+    if given("body") || given("edges") || given("frame") {
+        return None;
+    }
+    let sketch = params.get("sketch").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
+    let curves = params
+        .get("curves")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>())
+        .filter(|c| !c.is_empty());
+    Some((sketch, curves))
+}
+
+/// A selection's key for [`ModelApp::line_preview`] (never 0, the key of nothing drawn).
+fn line_key_of(selection: &LineSelection) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    selection.hash(&mut h);
+    h.finish().max(1)
+}
+
+/// Whether command `command`, with the form text `text`, acts on the view's picks: a load,
+/// boundary condition, section or coupling whose set is still `set`, the one Use selection made
+/// or found for them. A New Set keeps them, to be used again.
+fn takes_picks_as_region(command: &str, text: &str, set: &str) -> bool {
+    let params = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+    // Only the field the command takes its set from: a pressure's stale `target` is not its region.
+    selection::region(command, &params) == Some(set)
+}
+
 #[cfg(test)]
 mod tests {
     use fieldcraft_render::Vec3;
 
     use super::*;
+
+    /// OK spends the picks only when the field the command takes its set from names their set: a
+    /// pressure's `set`, a force's `target`, whatever the other field still holds (#1590).
+    #[test]
+    fn picks_are_spent_only_through_the_field_the_command_reads() {
+        let load = "model.load.create";
+        let pressure = |set: &str, target: &str| json!({"name": "p", "type": "pressure", "set": set, "target": {"set": target}}).to_string();
+        assert!(!takes_picks_as_region(load, &pressure("end", "picked"), "picked"));
+        assert!(takes_picks_as_region(load, &pressure("picked", "end"), "picked"));
+        let force = json!({"name": "f", "type": "force", "target": {"set": "picked"}, "set": "end"}).to_string();
+        assert!(takes_picks_as_region(load, &force, "picked"));
+        assert!(!takes_picks_as_region(load, &force, "end"));
+        let section = json!({"name": "s", "set": "picked", "target": {"set": "end"}}).to_string();
+        assert!(takes_picks_as_region("model.section.create", &section, "picked"));
+        assert!(!takes_picks_as_region("model.set.create", &json!({"name": "picked"}).to_string(), "picked"));
+    }
 
     /// probe_rows reads a finite-volume reply (`points[0]`): its pressure row and the vorticity row.
     #[test]
@@ -6389,6 +6659,38 @@ mod tests {
         assert!(app.cam.distance < distance);
     }
 
+    /// On a design of sketches alone the Line Mesh form's first drawing frames its curves, but not over a camera
+    /// asked for before it.
+    #[test]
+    fn a_camera_set_before_the_line_mesh_preview_is_kept() {
+        let recipe = json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Frame"}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [3000, 0]]}},
+            {"command": "sketch.finish", "params": {}},
+        ]);
+        let dir = std::env::temp_dir().join(format!("fieldcraft-line-camera-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("frame.solidcraft");
+        std::fs::write(&path, fieldcraft_geometry::script_design(&recipe.to_string()).unwrap()).unwrap();
+        let app = || {
+            let mut s = Session::default();
+            s.execute("geometry.open", &json!({"path": path})).unwrap();
+            let mut app = ModelApp::new(s);
+            app.open_form("mesh.line.generate", json!({"sketch": "Frame"}));
+            app.reframe = None;
+            app
+        };
+        let mut framed = app();
+        framed.overlay();
+        assert!(framed.reframe.is_some());
+        let mut aimed = app();
+        let aim = fieldcraft_engine::view::camera(&json!({"yaw": 10, "pitch": 20, "target": [1, 2, 3], "distance": 5})).unwrap();
+        aimed.aim_camera(&aim).unwrap();
+        aimed.overlay();
+        assert_eq!(aimed.reframe, None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_named_camera_uses_the_visible_viewport_extent() {
         use fieldcraft_geometry::tagged_mesh::TaggedSurface;
@@ -6694,6 +6996,57 @@ mod tests {
                 assert!(app.framed(), "{} view, perspective {perspective}: {:?}", v.label(), app.cam);
             }
         }
+    }
+
+    /// On a section view over a result plot, the point under the cursor (where zoom and orbit
+    /// anchor) is on the plot's faces or caps with the Mesh toggle off too: it hides only their
+    /// edges (review of #1620).
+    #[test]
+    fn a_sectioned_plot_anchors_on_its_faces_with_the_mesh_toggle_off() {
+        let mut app = solved_app();
+        app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
+        assert!(app.plot().is_some());
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        app.viewport.rect = Some(rect);
+        app.set_view(StandardView::Iso);
+        app.fit_view();
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        assert!(app.session.section.is_some());
+        let on = app.surface_point(rect.center()).expect("the cut plot is under the centre");
+        app.ui.show_mesh = false;
+        let off = app.surface_point(rect.center());
+        assert!(off.is_some_and(|p| p.dist(on) < 1e-9), "{on:?} -> {off:?}");
+    }
+
+    /// Looking into a cut, the point under the cursor is on the cap that closes it, not on the
+    /// skin behind: an unmeshed body's, and a grid result's sampled surface's, whose cap is drawn
+    /// with the Mesh toggle on only (review of #1620).
+    #[test]
+    fn a_cut_surface_anchors_on_its_cap() {
+        let mut app = ModelApp::new(results::tests::hanging_block());
+        let centre = |app: &mut ModelApp| {
+            let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+            app.viewport.rect = Some(rect);
+            let plane = app.session.section.unwrap();
+            let p = app.surface_point(rect.center()).expect("the cut body is under the centre");
+            plane.distance(p).abs()
+        };
+        app.set_view(StandardView::Right);
+        app.fit_view();
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        let on_cap = centre(&mut app);
+        assert!(on_cap < 1e-9, "{on_cap} from the cut");
+        app.run("view.section", json!({"off": true})).unwrap();
+        app.run("solve.static.grid", json!({"cell_size": 5, "degree": 2, "max_dofs": 4000})).unwrap();
+        app.run("results.contour", json!({"step": "Hang", "field": "von_mises"})).unwrap();
+        app.run("results.deformed", json!({"show": false})).unwrap();
+        assert!(app.plot().is_some());
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        let on_cap = centre(&mut app);
+        assert!(on_cap < 1e-9, "{on_cap} from the cut");
+        app.ui.show_mesh = false;
+        let behind = centre(&mut app);
+        assert!(behind > 1e-4, "no cap is drawn: the skin behind shows, {behind} from the cut");
     }
 
     /// A selection over result contours is drawn as an outline, as the hover is (#207): its
@@ -7324,6 +7677,18 @@ mod tests {
         app.show_gpu_errors();
         assert_eq!(app.status, Some(Status { text: "Graphics: Out of Memory".into(), error: true, warning: false, feed: None, at: app.now }));
         assert!(app.viewport.gpu_errors.lock().unwrap().is_none(), "each error is shown once");
+    }
+
+    #[test]
+    fn a_lost_graphics_device_is_told_to_the_host_once() {
+        let mut app = ModelApp::new(Session::default());
+        assert_eq!(app.take_graphics_loss(), None);
+        *app.viewport.gpu_lost.lock().unwrap() = Some("the graphics device was lost".into());
+        assert_eq!(app.take_graphics_loss().as_deref(), Some("the graphics device was lost"));
+        assert_eq!(app.status.as_ref().map(|s| (s.text.as_str(), s.error)), Some(("Graphics: the graphics device was lost", true)));
+        app.set_status("Saved", false);
+        assert_eq!(app.graphics_lost.as_deref(), Some("the graphics device was lost"), "a later status does not hide it");
+        assert_eq!(app.take_graphics_loss(), None);
     }
 
     /// An orbit pivots on the model point under the press (the pick ray's first hit, on the

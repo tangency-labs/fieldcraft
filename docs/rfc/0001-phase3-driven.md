@@ -61,7 +61,7 @@ power ratio; the step warns for every frequency where a port mode is evanescent.
 | Piece | Proposal | In this slice |
 |---|---|---|
 | Port | `model.port.create` (waveguide or lumped, RFC §3.6), its own entity in the browser | a boundary condition `waveguide_port { target, port }`, so it reuses the sets, the checks, the renames and the forms. Moving it to its own entity later is a rename in the model |
-| Port modes | `results.port_modes`: cutoff, β, Z per mode | TE₁₀ only, from the face's rectangle (§3) |
+| Port modes | `results.port_modes`: cutoff, β, Z per mode | TE₁₀ of a rectangle (§3) or TEM of a ring between two conductors (§3.1), taken from the face |
 | Step | `model.step.create` with `{"type": "driven", "start_hz", "stop_hz", "points", "order"}` | as proposed |
 | Solve | `solve.driven` | as proposed; the S-matrix in the reply |
 | Results | `results.sparameters`, Touchstone export, a stored result | not in this slice: a stored result changes the results encoding (`MCRSLT06`), the owner's decision |
@@ -91,6 +91,26 @@ ports) is the way past that cap if ports grow large.
 The general cross-section, higher and degenerate modes and inhomogeneous ports come with the
 2D solver: the matrix terms of §1 do not change, only how e and β are found.
 
+### 3.1 TEM ports
+
+A port whose faces are a ring with both rims on conductors, such as a coaxial line's, in one
+medium carries the line's TEM mode (Pozar §3.1). It needs no edge-element eigenproblem:
+
+- **Mode:** e = −∇φ, ∇²φ = 0 on the ring, φ = 1 on the inner conductor and 0 on the outer one,
+  normalised to ∫ e · e dS = 1; β = k₀ √(εᵣ μᵣ). φ is found on Lagrange triangles of the edge
+  elements' order, whose gradients the edge elements hold. E has no part along the line, so the
+  condition of §1.1 and the normalisation of §1.3 hold as they stand, Z being η₀ √(μᵣ/εᵣ).
+- **Characteristic impedance:** Z₀ = η / ∫ |∇φ|² dS. It is found and tested, not yet in a result:
+  a stored one changes the results encoding (§5.2).
+- **Next cutoff:** the lowest non-zero eigenvalue of −∇² on the ring with ∂/∂n = 0 on its rims,
+  which lies below every TM cutoff whatever the section's shape (N. Filonov, St. Petersburg
+  Math. J. 16(2):413–416, 2005). The step warns above it. It is found on the port's mesh, from
+  above, so a frequency a little below it with no warning is not shown to be in the one-mode range;
+  a finer mesh on the port brings it down to the section's own.
+- **Which mode:** taken from the faces, with no new parameter: a ring between conductors is TEM,
+  a rectangle TE₁₀, anything else is refused, as are a ring with a rim off the conductors and one
+  with a conductor between its rims.
+
 ## 4. Verification
 
 | Case | Reference | Check |
@@ -99,6 +119,10 @@ The general cross-section, higher and degenerate modes and inhomogeneous ports c
 | Straight guide, copper walls | Pozar eq. 3.96 (α_c of TE₁₀) | \|S₂₁\| = e^{−α_c L} |
 | Dielectric slab across the guide | Pozar ch. 2–3: the slab as a line section of Z_TE in the slab | S₁₁, S₂₁ in closed form |
 | Below cutoff | Pozar eq. 3.84 | the evanescent warning |
+| Coaxial line, PEC | Pozar §3.5 | Z₀ and TE₁₁'s cutoff; \|S₂₁\| = 1, S₁₁ ≈ 0, ∠S₂₁ = −k₀L |
+| Off-centre coaxial line, PEC | Lienhard & Lienhard, *A Heat Transfer Textbook*, 6th ed. 2024, Table 5.4 item 11 (its shape factor is η / Z₀) | Z₀ in each coordinate plane; S₁₁ ≈ 0, ∠S₂₁ = −k₀L |
+| Coaxial line, lossy conductors | Pozar §2.2 | 1 − e^{−2αL} absorbed |
+| Dielectric bead in a coaxial line | Pozar ch. 2: the bead as a line section | S₁₁, S₂₁ in closed form |
 | Reciprocity, passivity | — | S = Sᵀ, Σ_q \|S_qp\|² ≤ 1 |
 
 ## 5. What this leaves to the owner
