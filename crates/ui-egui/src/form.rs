@@ -1874,8 +1874,9 @@ pub(crate) fn one_of_shown(ui: &Ui, salt: Id, fields: &'static [Field], key: &st
 
 /// The plain line Run waits with while an option chosen in an exactly-one-of group of `fields`
 /// (in the form keyed by `salt`) has no value yet: "Give the direction." A flag's option is its
-/// value; a group nothing was chosen in waits for nothing (its first option's empty field says
-/// what it means).
+/// value, and an automatic one's empty field ([`Field::automatic`]) a value the command works out;
+/// a group nothing was chosen in waits for nothing (its first option's empty field says what it
+/// means).
 pub(crate) fn one_of_waits(ui: &Ui, salt: Id, fields: &'static [Field], params: &Map<String, Value>) -> Option<String> {
     one_of_groups(fields).into_iter().find_map(|members| {
         let first = members.first()?;
@@ -1883,7 +1884,7 @@ pub(crate) fn one_of_waits(ui: &Ui, salt: Id, fields: &'static [Field], params: 
             return None;
         }
         let chosen = members.get(kept_member(ui, widget_id(salt, first.key), &members)?)?;
-        (!matches!(chosen.kind, Kind::Bool)).then(|| format!("Give the {}.", chosen.label.to_lowercase()))
+        (!chosen.automatic && !matches!(chosen.kind, Kind::Bool)).then(|| format!("Give the {}.", chosen.label.to_lowercase()))
     })
 }
 
@@ -3326,7 +3327,8 @@ pub(crate) mod tests {
     }
 
     /// An option chosen in a one-of group with its field still empty makes Run wait for it; a
-    /// group nothing was chosen in, or a flag's option, waits for nothing.
+    /// group nothing was chosen in, a flag's option, or one whose empty field is automatic (the
+    /// default size), waits for nothing.
     #[test]
     fn a_chosen_option_waits_for_its_value() {
         let extrude = fieldcraft_engine::find_command("mesh.hex.extrude").and_then(|c| c.form).unwrap();
@@ -3344,7 +3346,9 @@ pub(crate) mod tests {
         let (after, _) = drive_in(&ctx, extrude, json!({"direction": [0, 0, 1]}), &["Normal"]);
         assert_eq!(waits(&after), None, "a flag's option is its value");
         let (after, _) = drive_in(&ctx, extrude, after, &["Size"]);
-        assert_eq!(waits(&after), Some("Give the size.".to_string()));
+        assert_eq!(waits(&after), None, "the automatic size");
+        let (after, _) = drive_in(&ctx, extrude, after, &["Layers"]);
+        assert_eq!(waits(&after), Some("Give the layers.".to_string()));
     }
 
     /// Open Design's Model is a row: Keep and New both show.
