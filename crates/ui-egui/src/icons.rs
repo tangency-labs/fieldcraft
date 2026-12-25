@@ -147,6 +147,8 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("results.fluid.forces", "airfoil", ACCENT),
     ("solve.probe", "inspect", ACCENT),
     ("model.section.compute", "compute", ACCENT),
+    // A curve through points, until a calibration icon of FieldCraft's own is drawn in the icon library.
+    ("model.material.calibrate", "conic", ACCENT),
     // Time stepping, until an implicit dynamic icon of FieldCraft's own is drawn in the icon library.
     ("model.step.implicit_dynamic", "timeline_play", ACCENT),
     ("solve.implicit_dynamic", "timeline_play", ACCENT),

@@ -709,7 +709,13 @@ pub static CATALOGUE: &[Capability] = &[
         "Add a material from the built-in library of standard steels and alloys",
         &["model.material.library.list"],
     ),
-    soon("model.material.calibrate", "Calibrate", Materials, "Materials", "M17", "Fit material constants to test data"),
+    ready(
+        "model.material.calibrate",
+        "Calibrate",
+        Materials,
+        "Materials",
+        "Fit neo-Hookean, Mooney–Rivlin or Yeoh constants to uniaxial, equibiaxial and planar test data",
+    ),
     ready_more(
         "model.section.create",
         "Section",

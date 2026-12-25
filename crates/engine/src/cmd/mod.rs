@@ -2,6 +2,7 @@
 
 mod block;
 pub(crate) mod bond_find;
+pub(crate) mod calibrate;
 mod cells;
 mod contact;
 mod cyclic;
@@ -219,6 +220,7 @@ pub static ALL: &[CommandSpec] = &[
     define::MATERIAL_SPECIFIC_VOLUME,
     define::MATERIAL_PHASE_CHANGE,
     define::MATERIAL_FATIGUE,
+    calibrate::CALIBRATE,
     define::SECTION_CREATE,
     define::SECTION_EDIT,
     define::SECTION_DELETE,

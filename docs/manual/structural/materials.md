@@ -117,7 +117,32 @@ Damage and erosion need plasticity.
 | `type` | `yeoh` | — | `c20`, `c30` finite; C₁₀ = μ/2 |
 
 μ = E/(2(1 + ν)) and κ = E/(3(1 − 2ν)) come from the isotropic elastic constants, which a
-hyperelastic material needs.
+hyperelastic material needs. [Fitting to test data](#fitting-to-test-data-modelmaterialcalibrate)
+finds all of them from measured curves.
+
+### Fitting to test data (`model.material.calibrate`)
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `name` | text | none | the material to create or update; left out, the command only reports |
+| `model` | `neo_hookean`, `mooney_rivlin`, `yeoh` | — | the model to fit: 1, 2 or 3 constants |
+| `poisson` | −1 < ν < 0.5 | — | gives the bulk modulus κ = 2μ(1 + ν)/(3(1 − 2ν)), which the tests do not measure |
+| `deformation` | `strain`, `stretch` | `strain` | what the first column is: nominal strain, or stretch λ = 1 + strain |
+| `uniaxial`, `equibiaxial`, `planar` | rows of [deformation, stress] | none | nominal stress (force over undeformed area, display units or with a unit); at least one table, each up to 1000 rows, λ from 0.01 to 100 |
+
+```json
+{"command": "model.material.calibrate", "params": {"name": "Rubber", "model": "mooney_rivlin", "poisson": 0.4995,
+  "uniaxial": [[0.25, 0.2245], [0.5, 0.38], [1.0, 0.6125]], "planar": [[0.25, 0.2804], [0.5, 0.4574], [1.0, 0.7125]]}}
+```
+
+An existing material keeps everything but its elastic and hyperelastic behaviour. The reply gives
+the constants, μ = 2(C₁₀ + C₀₁), E and κ; for each test and overall the root mean square and
+largest residual, the root mean square relative to that of the measured stress, and R²; and
+where the fitted material is unstable, checked over the whole range of the data and not at sample
+stretches. Fewer different points (a stretch in one kind of test, other than 1) than constants are
+refused, and so are data that leave constants undetermined: planar data alone give only the sum C₁₀ + C₀₁ of
+Mooney–Rivlin. A fit with μ ≤ 0 or a negative Mooney–Rivlin constant can be reported but is not made
+a material.
 
 ### PVT behaviour (`pvt`, set by `model.material.pvt`; `null` removes it)
 
@@ -232,6 +257,22 @@ its Lie derivative from the deformation gradient. With the isochoric–volumetri
 - **Mooney–Rivlin and Yeoh**: W̄ = C₁₀ (Ī₁ − 3) + C₀₁ (Ī₂ − 3) + C₂₀ (Ī₁ − 3)² + C₃₀ (Ī₁ − 3)³ with
   the same volume (Mooney 1940; Rivlin 1948; Yeoh 1993); stress and tangent from the fictitious
   τ̄ and c̄ (Holzapfel 2000, eqs. 6.168, 6.193). 2(C₁₀ + C₀₁) is the elastic μ.
+
+**Fitting.** The tests are read as those of an incompressible sheet with no stress across it
+(Treloar 1975, ch. 5 and 10; Holzapfel 2000, §6.5). With W₁ = C₁₀ + 2C₂₀(I₁ − 3) + 3C₃₀(I₁ − 3)² and
+W₂ = C₀₁ the nominal stress is
+
+- uniaxial: P = 2(λ − λ⁻²)(W₁ + W₂/λ), I₁ = λ² + 2/λ;
+- equibiaxial: P = 2(λ − λ⁻⁵)(W₁ + λ²W₂), I₁ = 2λ² + λ⁻⁴;
+- planar: P = 2(λ − λ⁻³)(W₁ + W₂), I₁ = λ² + λ⁻² + 1,
+
+linear in the constants, so one linear least-squares problem gives them (Ogden, Saccomandi & Sgura
+2004), every row weighing the same. It is solved by modified Gram–Schmidt with scaled columns (Björck
+1967), without iterating; columns dependent to within √ε = 2⁻²⁶ are refused. The fitted
+material is then checked at 401 stretches over the data's range (from the undeformed state) in all
+three modes, measured or not: Drucker's condition dτ : dε > 0 (Drucker 1959; Kirchhoff stress and
+logarithmic strain), and a nominal stress that rises with the stretch. Failures are warnings with the
+stretch nearest 1 where they occur.
 
 Every hyperelastic law's small-strain limit is the linear isotropic material, which the linear
 procedures use. Without a hyperelastic option an elastic material in a nonlinear step is
@@ -402,6 +443,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Mooney–Rivlin uniaxial, equibiaxial, pure shear | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-mooney-rivlin-modes` |
 | Mooney–Rivlin tube inflated and stretched to λ_z = 1.5 (Rivlin's incompressible solution, ν = 0.4995) | theory | 0.62 % (3D), 0.66 % (axisymmetric) | 1 % | `nl-mooney-rivlin-tube`, `nl-mooney-rivlin-tube-axisymmetric` |
 | Yeoh uniaxial stretch λ = 2 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-yeoh-uniaxial` |
+| Calibration: constants from closed-form curves, each model, each mode and all together | theory | round-off | 10⁻¹⁰ rel. | `crates/model/src/calibrate.rs` tests |
+| Calibration: three points for two constants | normal equations by hand | round-off | 10⁻¹³ | `an_overdetermined_fit_solves_the_normal_equations` |
 | Hybrid nearly incompressible stretch, ν = 0.4999 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-hybrid-incompressible` |
 | Explicit quasi-static neo-Hookean pull against the implicit solver | theory (cross-check) | −0.092 %, 0.026 % | 0.5 % | `explicit-neo-hookean-implicit` |
 | Free thermal expansion with orthotropic α, every solid | theory | displacement < 10⁻¹², stress < 10⁻⁶ | exact | `free_thermal_expansion_is_stress_free` |
@@ -420,6 +463,10 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - The Johnson–Cook rate term is refused in nonlinear
   static steps; damage, erosion and adiabatic heating act in explicit dynamics only.
 - No hyperelastic plasticity; no hyperelastic thermal strain in explicit dynamics.
+- Calibration fits neo-Hookean, Mooney–Rivlin and Yeoh only: no Ogden model, no Prony series from
+  relaxation or DMA tests, no plasticity from tensile curves yet. It takes the rubber for
+  incompressible, so with a ν well below 0.5 the material departs from the fitted curves; it does not
+  fit volumetric data, and it does not remove Mullins softening or set from the curves given.
 - Thermal properties are constant in temperature.
 - Shells and beams take isotropic, linear elastic, homogeneous sections only.
 - Orthotropic thermal expansion is refused in explicit dynamics.
@@ -435,6 +482,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | File | Contents |
 |---|---|
 | `crates/model/src/materials.rs` | `Material`, `Elastic`, `Plastic`, `Hardening`, `Damage`, `Erosion`, `Hyperelastic`, `Thermal`, their validation |
+| `crates/model/src/calibrate.rs` | `fit` (the constants from test data), `Fit::material`, `Fit::stability` |
+| `crates/engine/src/cmd/calibrate.rs` | `model.material.calibrate` |
 | `crates/model/src/pvt.rs` | `Pvt` (the two-domain Tait equation), `TaitDomain`, `Pvt::evaluate` |
 | `crates/engine/src/cmd/define.rs` | `model.material.create/edit/delete`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.specific_volume` |
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
@@ -458,5 +507,9 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - M. Mooney. J. Appl. Phys. 11:582–592, 1940.
 - R. S. Rivlin. Phil. Trans. R. Soc. A 241:379–397, 1948.
 - O. H. Yeoh. Rubber Chem. Technol. 66(5):754–771, 1993.
+- L. R. G. Treloar. *The Physics of Rubber Elasticity*, 3rd ed. Oxford, 1975.
+- R. W. Ogden, G. Saccomandi, I. Sgura. *Fitting hyperelastic models to experimental data.* Comput. Mech. 34:484–502, 2004.
+- Å. Björck. *Solving linear least squares problems by Gram–Schmidt orthogonalization.* BIT 7:1–21, 1967.
+- D. C. Drucker. *A definition of stable inelastic material.* J. Appl. Mech. 26:101–106, 1959.
 - R. Y. Chang, C. H. Chen, K. S. Su. *Modifying the Tait equation with cooling-rate effects to predict the pressure–volume–temperature behaviors of amorphous polymers: modeling and experiments.* Polym. Eng. Sci. 36(13):1789–1795, 1996. doi:[10.1002/pen.10574](https://doi.org/10.1002/pen.10574)
 - T. Willerer, T. Brinkmann, K. Drechsler. *Development and Application of a Cooling Rate Dependent PVT Model for Injection Molding Simulation of Semi Crystalline Thermoplastics.* Polymers 16(22):3194, 2024. doi:[10.3390/polym16223194](https://doi.org/10.3390/polym16223194) (open access)

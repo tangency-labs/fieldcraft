@@ -33,6 +33,20 @@
 //!
 //! - D₁₁ = 4 (λ₁² + λ₃²)(W₁ + λ₂² W₂) + 4 W₁₁ (λ₁² − λ₃²)², D₂₂ the same with 1 and 2 exchanged;
 //! - D₁₂ = 4 λ₃² W₁ + 4 λ₁² λ₂² W₂ + 4 W₁₁ (λ₁² − λ₃²)(λ₂² − λ₃²).
+//!
+//! With a, b, c the squares of the three stretches (abc = 1), I₁ = a + b + c and I₂ = ab + bc + ca,
+//! the determinant multiplies out to a form symmetric in them, without the terms that cancel:
+//!
+//! (D₁₁ D₂₂ − D₁₂²)/16 = I₂ W₁² + (I₁ I₂ − 3) W₁ W₂ + I₁ W₂²
+//!   + W₁₁ [W₁ (a (b − c)² + b (c − a)² + c (a − b)²) + W₂ (ab (a − b)² + bc (b − c)² + ca (c − a)²)].
+//!
+//! At the undeformed state D is positive definite when μ > 0, and along a path of stretches from
+//! there it stays so until its determinant reaches zero. In each mode the determinant and dP/dλ are
+//! polynomials in t over a power of 1 + t, with λ = 1 + t in tension and λ = 1/(1 + t) in
+//! compression, so the check covers every stretch of the data's range and not a sample of them: an
+//! interval of t is stable when the polynomial's Taylor expansion about its middle, every term but the
+//! first taken at its worst, is positive by more than round-off; else it is halved
+//! (R. E. Moore, R. B. Kearfott, M. J. Cloud, *Introduction to Interval Analysis*, SIAM 2009, ch. 6).
 
 use std::collections::BTreeSet;
 
@@ -50,8 +64,15 @@ pub const MAX_STRETCH: f64 = 100.0;
 /// less than half the digits of the constants, and the columns are taken for dependent.
 const DEPENDENT: f64 = 1.4901161193847656e-8;
 
-/// How many stretches the stability check looks at in each mode.
-const STABILITY_SAMPLES: usize = 401;
+/// The narrowest interval the stability check looks at, over the range on its side of the undeformed state: a
+/// millionth (2⁻²⁰), finer than a reply shows. An interval this narrow not shown to be stable counts as unstable.
+const RESOLUTION: f64 = 1.0 / 1_048_576.0;
+
+/// The most intervals the check looks at for one condition on one side. Near a stretch where a condition fails, or
+/// all but fails, halving leaves a few intervals of every width, and elsewhere an interval about (1 + t)/n long is
+/// shown stable for a polynomial of degree n (under 100) in t, some hundreds in all; past the cap the rest counts
+/// as unstable.
+const MAX_INTERVALS: usize = 10_000;
 
 /// The kind of test: how the sheet is stretched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -105,13 +126,21 @@ impl TestMode {
         }
     }
 
-    /// The squares of the two in-plane stretches.
-    fn squares(self, stretch: f64) -> (f64, f64) {
-        let l2 = stretch * stretch;
+    /// The powers of λ that the squares of the three stretches are.
+    fn squares(self) -> [i32; 3] {
         match self {
-            TestMode::Uniaxial => (l2, 1.0 / stretch),
-            TestMode::Equibiaxial => (l2, l2),
-            TestMode::Planar => (l2, 1.0),
+            TestMode::Uniaxial => [2, -1, -1],
+            TestMode::Equibiaxial => [2, 2, -4],
+            TestMode::Planar => [2, 0, -2],
+        }
+    }
+
+    /// The factors of W₁ and W₂ in the nominal stress ([`TestMode::response`]) as sums of c λᵖ, (c, p) each.
+    fn factors(self) -> [[(f64, i32); 2]; 2] {
+        match self {
+            TestMode::Uniaxial => [[(2.0, 1), (-2.0, -2)], [(2.0, 0), (-2.0, -3)]],
+            TestMode::Equibiaxial => [[(2.0, 1), (-2.0, -5)], [(2.0, 3), (-2.0, -3)]],
+            TestMode::Planar => [[(2.0, 1), (-2.0, -3)]; 2],
         }
     }
 }
@@ -202,13 +231,124 @@ impl Residuals {
     }
 }
 
+/// The coefficients of the product of two polynomials.
+fn product(a: &[f64], b: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; (a.len() + b.len()).saturating_sub(1)];
+    for (i, x) in a.iter().enumerate() {
+        for (o, y) in out.iter_mut().skip(i).zip(b) {
+            *o += x * y;
+        }
+    }
+    out
+}
+
+/// (1 + t)ⁿ.
+fn power(n: i32) -> Vec<f64> {
+    (0..n).fold(vec![1.0], |p, _| product(&p, &[1.0, 1.0]))
+}
+
+/// The polynomial with the coefficients `cs`, the constant first, at `x`.
+fn horner(cs: impl DoubleEndedIterator<Item = f64>, x: f64) -> f64 {
+    cs.rev().fold(0.0, |sum, c| sum * x + c)
+}
+
+/// A function of the stretch on one side of the undeformed state, a polynomial in t ≥ 0 over
+/// (1 + t)^`den` (λ = 1 + t in tension, 1/(1 + t) in compression).
+#[derive(Clone)]
+struct Along {
+    /// The coefficients, the constant first.
+    num: Vec<f64>,
+    /// The sums of the magnitudes each coefficient was added up from: what its round-off is relative to.
+    size: Vec<f64>,
+    den: i32,
+}
+
+impl Along {
+    /// The sum of c λᵖ over `terms`, `side` 1 in tension and −1 in compression. Its coefficients are small whole
+    /// numbers, without round-off.
+    fn of(terms: &[(f64, i32)], side: i32) -> Along {
+        let den = terms.iter().map(|(_, p)| -p * side).fold(0, i32::max);
+        let mut num = Vec::new();
+        for (c, p) in terms {
+            add_to(&mut num, &product(&power(p * side + den), &[*c]));
+        }
+        Along { size: num.iter().map(|c: &f64| c.abs()).collect(), num, den }
+    }
+
+    fn constant(c: f64) -> Along {
+        Along { num: vec![c], size: vec![c.abs()], den: 0 }
+    }
+
+    fn times(&self, other: &Along) -> Along {
+        Along { num: product(&self.num, &other.num), size: product(&self.size, &other.size), den: self.den + other.den }
+    }
+
+    fn plus(&self, other: &Along) -> Along {
+        let den = self.den.max(other.den);
+        let (ours, theirs) = (power(den - self.den), power(den - other.den));
+        let (mut num, mut size) = (product(&self.num, &ours), product(&self.size, &ours));
+        add_to(&mut num, &product(&other.num, &theirs));
+        add_to(&mut size, &product(&other.size, &theirs));
+        Along { num, size, den }
+    }
+
+    /// Whether it is positive for every t from `lo` to `hi`, shown by its Taylor expansion about the middle.
+    fn positive(&self, lo: f64, hi: f64) -> bool {
+        let (middle, half) = (0.5 * (lo + hi), 0.5 * (hi - lo));
+        // The expansion's coefficients, by repeated synthetic division.
+        let mut taylor = self.num.clone();
+        for k in 0..taylor.len() {
+            let mut carry = 0.0;
+            for c in taylor.iter_mut().skip(k).rev() {
+                *c += middle * carry;
+                carry = *c;
+            }
+        }
+        let first = taylor.first().copied().unwrap_or(0.0);
+        let rest = half * horner(taylor.iter().skip(1).map(|c| c.abs()), half);
+        // A coefficient is made by at most six nested products of sums of n terms and shifted by two more roundings a
+        // term, each rounding a unit round-off of the magnitudes added.
+        let round_off = 8.0 * (self.num.len() + 1) as f64 * f64::EPSILON * horner(self.size.iter().copied(), hi);
+        first - rest > round_off
+    }
+
+    /// The first t from 0 to `end` where it is not shown to be positive.
+    fn first_failure(&self, end: f64) -> Option<f64> {
+        let mut intervals = vec![(0.0, end)];
+        let mut looked = 0;
+        while let Some((lo, hi)) = intervals.pop() {
+            looked += 1;
+            if self.positive(lo, hi) {
+                continue;
+            }
+            if hi - lo <= RESOLUTION * end || looked >= MAX_INTERVALS {
+                return Some(lo);
+            }
+            let middle = 0.5 * (lo + hi);
+            intervals.push((middle, hi));
+            intervals.push((lo, middle));
+        }
+        None
+    }
+}
+
+/// Add the polynomial `b` to `a`.
+fn add_to(a: &mut Vec<f64>, b: &[f64]) {
+    if a.len() < b.len() {
+        a.resize(b.len(), 0.0);
+    }
+    for (x, y) in a.iter_mut().zip(b) {
+        *x += y;
+    }
+}
+
 /// The stability of the fitted material in one mode over the data's range of stretch.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stability {
     pub mode: TestMode,
-    /// The stretch nearest 1 looked at where Drucker's condition fails.
+    /// The stretch nearest 1 where Drucker's condition fails.
     pub unstable_at: Option<f64>,
-    /// The stretch nearest 1 looked at where the nominal stress no longer rises with the stretch.
+    /// The stretch nearest 1 where the nominal stress no longer rises with the stretch.
     pub falling_at: Option<f64>,
 }
 
@@ -252,44 +392,63 @@ impl Fit {
         (c10 + 2.0 * c20 * i + 3.0 * c30 * i * i, c01, 2.0 * c20 + 6.0 * c30 * i)
     }
 
-    /// Whether Drucker's condition holds at a stretch in a mode.
-    fn drucker(&self, mode: TestMode, stretch: f64) -> bool {
-        let (a, b) = mode.squares(stretch);
-        let [d11, d22, d12] = self.tangent(a, b);
-        d11 > 0.0 && d11 * d22 - d12 * d12 > 0.0
+    /// (D₁₁ D₂₂ − D₁₂²)/16 and dP/dλ of the module's documentation, on one side of the undeformed state, for the
+    /// constants over the largest of them (their signs are the same, and no power overflows).
+    fn conditions(&self, mode: TestMode, side: i32) -> (Along, Along) {
+        let largest = self.constants.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
+        let scale = if largest > 0.0 { largest } else { 1.0 };
+        let [c10, c01, c20, c30] = self.constants.map(|c| c / scale);
+        let of = |terms: &[(f64, i32)]| Along::of(terms, side);
+        let constant = Along::constant;
+        let [a, b, c] = mode.squares();
+        // I₁ − 3, W₁, W₂ and W₁₁.
+        let i = of(&[(1.0, a), (1.0, b), (1.0, c), (-3.0, 0)]);
+        let w1 = constant(c10).plus(&constant(2.0 * c20).times(&i)).plus(&constant(3.0 * c30).times(&i.times(&i)));
+        let w2 = constant(c01);
+        let w11 = constant(2.0 * c20).plus(&constant(6.0 * c30).times(&i));
+
+        let i1 = of(&[(1.0, a), (1.0, b), (1.0, c)]);
+        let i2 = of(&[(1.0, a + b), (1.0, b + c), (1.0, c + a)]);
+        let pairs = [(a, b, c), (b, c, a), (c, a, b)];
+        // `p` (x − y)² summed over the pairs x, y of the squares.
+        let sum = |p: &dyn Fn(i32, i32, i32) -> i32| {
+            pairs.iter().fold(constant(0.0), |sum, &(x, y, z)| {
+                let d = of(&[(1.0, x), (-1.0, y)]);
+                sum.plus(&of(&[(1.0, p(x, y, z))]).times(&d.times(&d)))
+            })
+        };
+        let determinant = i2
+            .times(&w1.times(&w1))
+            .plus(&i1.times(&i2).plus(&constant(-3.0)).times(&w1.times(&w2)))
+            .plus(&i1.times(&w2.times(&w2)))
+            .plus(&w11.times(&w1.times(&sum(&|_, _, z| z)).plus(&w2.times(&sum(&|x, y, _| x + y)))));
+
+        let slope = |terms: &[(f64, i32)]| of(&terms.iter().map(|&(c, p)| (c * f64::from(p), p - 1)).collect::<Vec<_>>());
+        let [first, second] = mode.factors();
+        let rise =
+            slope(&first).times(&w1).plus(&slope(&second).times(&w2)).plus(&w11.times(&of(&first).times(&slope(&[(1.0, a), (1.0, b), (1.0, c)]))));
+        (determinant, rise)
     }
 
-    /// D₁₁, D₂₂ and D₁₂ of the module's documentation at the squared in-plane stretches `a`, `b`.
-    fn tangent(&self, a: f64, b: f64) -> [f64; 3] {
-        let c = 1.0 / (a * b);
-        let (w1, w2, w11) = self.derivatives(a + b + c - 3.0);
-        let d11 = 4.0 * (a + c) * (w1 + b * w2) + 4.0 * w11 * (a - c) * (a - c);
-        let d22 = 4.0 * (b + c) * (w1 + a * w2) + 4.0 * w11 * (b - c) * (b - c);
-        let d12 = 4.0 * c * w1 + 4.0 * a * b * w2 + 4.0 * w11 * (a - c) * (b - c);
-        [d11, d22, d12]
-    }
-
-    /// The stability of each mode, measured or not, at evenly spaced stretches over the data's
-    /// range.
+    /// The stability of each mode, measured or not, over the data's whole range of stretch (see the
+    /// module's documentation).
     pub fn stability(&self) -> Vec<Stability> {
         let (lo, hi) = self.range;
-        let step = (hi - lo) / (STABILITY_SAMPLES - 1) as f64;
-        let stretches: Vec<f64> = (0..STABILITY_SAMPLES).map(|i| lo + step * i as f64).collect();
         let nearest = |failing: Vec<f64>| failing.into_iter().min_by(|a, b| (a - 1.0).abs().total_cmp(&(b - 1.0).abs()));
         TestMode::ALL
             .into_iter()
-            .map(|mode| Stability {
-                mode,
-                unstable_at: nearest(stretches.iter().copied().filter(|&l| !self.drucker(mode, l)).collect()),
-                falling_at: nearest(
-                    stretches
-                        .iter()
-                        .zip(stretches.iter().skip(1))
-                        .filter(|&(&a, &b)| !(self.stress(mode, b) > self.stress(mode, a)))
-                        // The end of the interval nearer the undeformed state.
-                        .map(|(&a, &b)| if a >= 1.0 { a } else { b })
-                        .collect(),
-                ),
+            .map(|mode| {
+                let (mut unstable, mut falling) = (Vec::new(), Vec::new());
+                if self.shear_modulus() <= 0.0 {
+                    unstable.push(1.0);
+                }
+                for (side, end) in [(1, hi - 1.0), (-1, 1.0 / lo - 1.0)] {
+                    let stretch = |t: f64| if side == 1 { 1.0 + t } else { 1.0 / (1.0 + t) };
+                    let (determinant, rise) = self.conditions(mode, side);
+                    unstable.extend(determinant.first_failure(end).map(stretch));
+                    falling.extend(rise.first_failure(end).map(stretch));
+                }
+                Stability { mode, unstable_at: nearest(unstable), falling_at: nearest(falling) }
             })
             .collect()
     }
@@ -328,7 +487,7 @@ impl Fit {
 
 /// Fit the constants of `law` to the tests by linear least squares in the nominal stress.
 ///
-/// Refused: a stretch or stress out of range, fewer different stretches than constants, and data
+/// Refused: a stretch or stress out of range, fewer different points (a stretch in one kind of test) than constants, and data
 /// that leave a combination of the constants undetermined.
 pub fn fit(law: Law, tests: &[TestData]) -> Result<Fit> {
     let mut columns: Vec<Vec<f64>> = vec![Vec::new(); law.count()];
@@ -366,7 +525,7 @@ pub fn fit(law: Law, tests: &[TestData]) -> Result<Fit> {
     let (name, count) = (law.name(), law.count());
     if different.len() < count {
         return Err(Error::Invalid(format!(
-            "too few data: the {name} model has {count} constant(s) and needs at least as many points at different stretches other than 1, got {}",
+            "too few data: the {name} model has {count} constant(s) and needs at least as many different points (a stretch other than 1 in one kind of test), got {}",
             different.len()
         )));
     }
@@ -380,7 +539,12 @@ pub fn fit(law: Law, tests: &[TestData]) -> Result<Fit> {
     };
     let constants = match (law, solution.as_slice()) {
         (Law::NeoHookean, &[c10]) => [c10, 0.0, 0.0, 0.0],
-        (Law::MooneyRivlin, &[c10, c01]) => [c10, c01, 0.0, 0.0],
+        (Law::MooneyRivlin, &[c10, c01]) => {
+            // The columns are at least `DEPENDENT` apart, so round-off leaves a constant that is zero up to
+            // ε/`DEPENDENT` = `DEPENDENT` of the other: neither sign means anything there.
+            let settled = |c: f64, other: f64| if c.abs() <= DEPENDENT * other.abs() { 0.0 } else { c };
+            [settled(c10, c01), settled(c01, c10), 0.0, 0.0]
+        }
         (Law::Yeoh, &[c10, c20, c30]) => [c10, 0.0, c20, c30],
         _ => return Err(Error::Invalid(format!("the {name} fit gave {} constants", solution.len()))),
     };
@@ -579,7 +743,70 @@ mod tests {
         assert!(unstable > 1.0 && unstable < 1.4, "{unstable}");
     }
 
-    /// The tangent of the stability check against central differences of the Kirchhoff stress in
+    /// D₁₁, D₂₂ and D₁₂ of the module's documentation at the squared in-plane stretches `a`, `b`.
+    fn tangent(f: &Fit, a: f64, b: f64) -> [f64; 3] {
+        let c = 1.0 / (a * b);
+        let (w1, w2, w11) = f.derivatives(a + b + c - 3.0);
+        let d11 = 4.0 * (a + c) * (w1 + b * w2) + 4.0 * w11 * (a - c) * (a - c);
+        let d22 = 4.0 * (b + c) * (w1 + a * w2) + 4.0 * w11 * (b - c) * (b - c);
+        let d12 = 4.0 * c * w1 + 4.0 * a * b * w2 + 4.0 * w11 * (a - c) * (b - c);
+        [d11, d22, d12]
+    }
+
+    /// The least of dP/dλ of a Yeoh material touches zero at one stretch for one C₂₀: just past it the stress falls
+    /// over about a thousandth of the stretch, which is found in a range of 0.01 to 100, and just short of it nowhere.
+    #[test]
+    fn a_narrow_fall_is_found_in_a_wide_range() {
+        let (c10, c30) = (1.0, 0.01);
+        // By hand, uniaxial: P = f W₁ with f = 2 (λ − λ⁻²), which is also dI₁/dλ.
+        let critical = |l: f64| {
+            let (f, df, i) = (2.0 * (l - l.powi(-2)), 2.0 * (1.0 + 2.0 * l.powi(-3)), l * l + 2.0 / l - 3.0);
+            -(c10 * df + 3.0 * c30 * (df * i * i + 2.0 * f * i * f)) / (2.0 * (df * i + f * f))
+        };
+        let (at, c20) = (1..900_000).map(|k| 1.0 + 1e-5 * f64::from(k)).map(|l| (l, critical(l))).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        assert!(c20 < 0.0 && at > 1.1 && at < 9.0, "{c20} at {at}");
+        let none = Residuals { points: 0, rms: 0.0, largest: 0.0, relative: None, r_squared: None };
+        let falling = |c20: f64| {
+            let f = Fit { law: Law::Yeoh, constants: [c10, 0.0, c20, c30], overall: none, tests: Vec::new(), range: (0.01, 100.0) };
+            f.stability()[0].falling_at
+        };
+        assert_eq!(falling(c20 * (1.0 - 1e-3)), None);
+        let found = falling(c20 * (1.0 + 1e-6)).unwrap();
+        assert!((found - at).abs() < 0.02, "{found} against {at}");
+    }
+
+    /// The polynomials of the stability check are the tangent's determinant and the slope of the stress.
+    #[test]
+    fn the_conditions_are_the_determinant_and_the_slope() {
+        let none = Residuals { points: 0, rms: 0.0, largest: 0.0, relative: None, r_squared: None };
+        // The largest constant is 1, so the conditions are not scaled.
+        let f = Fit { law: Law::Yeoh, constants: [1.0, 0.3, -0.05, 0.01], overall: none, tests: Vec::new(), range: (0.5, 2.0) };
+        for mode in TestMode::ALL {
+            for (side, t) in [(1, 0.0), (1, 0.3), (1, 1.0), (-1, 0.2), (-1, 0.8)] {
+                let l: f64 = if side == 1 { 1.0 + t } else { 1.0 / (1.0 + t) };
+                let value = |a: &Along| horner(a.num.iter().copied(), t) / (1.0 + t).powi(a.den);
+                let (determinant, rise) = f.conditions(mode, side);
+                let [d11, d22, d12] = tangent(&f, l.powi(mode.squares()[0]), l.powi(mode.squares()[1]));
+                let exact = (d11 * d22 - d12 * d12) / 16.0;
+                assert!((value(&determinant) - exact).abs() < 1e-9 * (d11 * d22).abs(), "{mode:?} {l}: {} against {exact}", value(&determinant));
+                let h = 1e-6;
+                let slope = (f.stress(mode, l + h) - f.stress(mode, l - h)) / (2.0 * h);
+                assert!((value(&rise) - slope).abs() < 1e-7 * (1.0 + slope.abs()), "{mode:?} {l}: {} against {slope}", value(&rise));
+            }
+        }
+    }
+
+    /// A Mooney–Rivlin fit of neo-Hookean data gives C₀₁ = 0, not what round-off leaves with either sign.
+    #[test]
+    fn a_constant_that_is_round_off_is_zero() {
+        for scale in [1.0, 0.7, 1.3, 1.9] {
+            let f = fit(Law::MooneyRivlin, &[data(TestMode::Uniaxial, &STRETCHES, NEO.map(|c| scale * c))]).unwrap();
+            assert_eq!(f.constants[1], 0.0, "{:?}", f.constants);
+            f.material(0.499).unwrap();
+        }
+    }
+
+    /// The tangent of the module's documentation against central differences of the Kirchhoff stress in
     /// the logarithmic strains.
     #[test]
     fn the_tangent_is_the_derivative_of_the_stress() {
@@ -593,7 +820,7 @@ mod tests {
         };
         let h = 1e-5;
         for (e1, e2) in [(0.0, 0.0), (0.5, -0.25), (0.4, 0.4), (0.6, 0.0), (-0.3, 0.2)] {
-            let [d11, d22, d12] = f.tangent((2.0_f64 * e1).exp(), (2.0_f64 * e2).exp());
+            let [d11, d22, d12] = tangent(&f, (2.0_f64 * e1).exp(), (2.0_f64 * e2).exp());
             let (up, down) = (stress(e1 + h, e2), stress(e1 - h, e2));
             let (right, left) = (stress(e1, e2 + h), stress(e1, e2 - h));
             let differences =
