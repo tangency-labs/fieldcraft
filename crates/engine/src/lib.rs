@@ -16,6 +16,7 @@ pub mod autosave;
 pub mod bug_report;
 pub mod catalogue;
 pub mod cmd;
+mod combination;
 pub mod crash;
 pub mod external_view;
 pub mod fatigue;
@@ -413,6 +414,9 @@ pub struct Session {
     /// The definition each solved step was solved from ([`fieldcraft_io::results::definition_hash`]): an edit
     /// that leaves it the same keeps the step's result current. Files keep it with the result.
     result_inputs: BTreeMap<String, [u8; 32]>,
+    /// The sums of the load combinations the display and the path plot show, and of those the
+    /// running command names ([`combination`]). Formed from `results`; files do not keep them.
+    combined: BTreeMap<String, combination::Combined>,
     /// Counts the results stored (a solve, or a file opened): a result solved since the last save
     /// is unsaved too, since files keep results.
     results_stored: u64,
@@ -577,6 +581,7 @@ impl Session {
                 Some(form) => units::convert_params(form, params, &input, &target)?,
                 None => params.clone(),
             };
+            self.combine_named(spec.form.unwrap_or_default(), &converted)?;
             let shown = self.units().clone();
             let mut reply = self
                 .in_frame(&target, |s| (spec.run)(s, &converted).and_then(|v| cmd::relax::after_remesh(s, id, v)))
@@ -623,6 +628,7 @@ impl Session {
         if self.revision != revision {
             self.refresh_results();
         }
+        self.settle_combinations();
         drop(scope);
         let changed = self.revision != revision
             || self.opened != opened
@@ -904,7 +910,7 @@ impl Session {
     /// The stored result of a step, if it was solved in the current state (an edit makes it stale;
     /// undoing back to the solved state makes it current again).
     pub fn result(&self, step: &str) -> Option<&Arc<StepResult>> {
-        self.results.get(step).filter(|(revision, _)| *revision == self.revision).map(|(_, r)| r)
+        self.latest_result(step).filter(|(_, current)| *current).map(|(r, _)| r)
     }
 
     /// The imported result frames, including their own sampling geometry.

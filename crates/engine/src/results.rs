@@ -1528,8 +1528,12 @@ pub fn magnitude(v: [f64; 3]) -> f64 {
 
 impl Session {
     /// The latest result of a step and whether it describes the current state (`false`: the
-    /// model changed since it was solved; it is stale).
+    /// model changed since it was solved; it is stale). A combination shown, or named by the
+    /// running command, is found by its name like a step ([`crate::combination`]).
     pub fn latest_result(&self, step: &str) -> Option<(&std::sync::Arc<StepResult>, bool)> {
+        if self.model.combination(step).is_some() {
+            return self.combined(step);
+        }
         self.results.get(step).map(|(revision, r)| (r, *revision == self.revision))
     }
 

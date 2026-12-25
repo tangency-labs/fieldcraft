@@ -547,7 +547,7 @@ fn xy(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let y = p.get("y").filter(|v| !v.is_null()).ok_or_else(|| EngineError::param("y", ProblemKind::Required))?;
     if !current {
-        return Err(EngineError::Params(format!("the result of step `{step}` is stale (the model changed since it was solved); solve it again")));
+        return Err(EngineError::Params(s.stale_message(&step)));
     }
     let own = natural(&step, r)?;
     if let Some(a) = axis.filter(|a| *a != own) {

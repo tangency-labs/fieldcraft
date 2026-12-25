@@ -1858,7 +1858,7 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
     let step = opt::<String>(p, "step")?.ok_or_else(|| EngineError::param("step", ProblemKind::Required))?;
     let result = s.result(&step).ok_or_else(|| {
         EngineError::Params(if s.latest_result(&step).is_some() {
-            format!("the result of step `{step}` is stale (the model changed since it was solved); solve it again")
+            s.stale_message(&step)
         } else {
             format!("step `{step}` has no result; solve it first")
         })

@@ -237,6 +237,8 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     let mut warnings = Vec::new();
     let mut pending = false;
     if let Some(r) = &view.results {
+        // A combination that cannot be formed yet waits for its steps like an unsolved step.
+        let _ = s.combine(&r.step);
         if s.latest_result(&r.step).is_some() {
             for (id, params) in setup_commands(r) {
                 if let Err(e) = run_in(s, id, &params, &view.units) {
@@ -264,10 +266,12 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     Ok(json!({"view": name, "camera": camera, "pending": pending, "warnings": warnings, "results": s.results_report()}))
 }
 
-/// After a step's result is stored: the view waiting for that step is shown.
+/// After a step's result is stored: the view waiting for that step, or for a combination it
+/// completes, is shown.
 pub(crate) fn show_pending(s: &mut Session, step: &str) {
     let Some(name) = s.pending_view.clone() else { return };
-    if s.view.saved(&name).and_then(|v| v.results.as_ref()).is_some_and(|r| r.step == step) {
+    let Some(wanted) = s.view.saved(&name).and_then(|v| v.results.as_ref()).map(|r| r.step.clone()) else { return };
+    if wanted == step || (s.steps_of(&wanted).contains(&step) && s.combine(&wanted).is_ok()) {
         let _ = show(s, &name);
     }
 }

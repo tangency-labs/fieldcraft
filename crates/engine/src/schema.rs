@@ -292,8 +292,10 @@ pub enum Collection {
     /// A finite-volume fluid region (`model.fluid_region.*`).
     FluidRegion,
     Step,
-    /// A solved step.
+    /// A solved step, or a load combination of solved steps.
     SolvedStep,
+    /// A load combination (`model.combination.*`).
+    Combination,
     /// A body of the open design.
     Body,
     /// A part instance placed from an assembly occurrence.
@@ -354,6 +356,7 @@ impl Collection {
             Collection::FluidRegion => "fluid region",
             Collection::Step => "step",
             Collection::SolvedStep => "solved step",
+            Collection::Combination => "load combination",
             Collection::Body => "body",
             Collection::Instance => "instance",
             Collection::Datum => "datum",
@@ -399,7 +402,8 @@ impl Session {
             Collection::FluidDomain => Box::new(m.fluid_domains().keys().map(String::as_str)),
             Collection::FluidRegion => Box::new(m.fluid_regions().keys().map(String::as_str)),
             Collection::Step => Box::new(m.steps().iter().map(|s| s.name.as_str())),
-            Collection::SolvedStep => Box::new(self.solved_steps()),
+            Collection::SolvedStep => Box::new(self.result_names().filter(|(_, current)| *current).map(|(name, _)| name)),
+            Collection::Combination => Box::new(m.combinations().keys().map(String::as_str)),
             Collection::Body => Box::new(self.design.iter().flat_map(|d| d.bodies.iter().map(|b| b.name.as_str()))),
             Collection::Instance => {
                 let mut ids = std::collections::HashSet::<&str>::new();

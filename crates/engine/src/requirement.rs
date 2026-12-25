@@ -88,6 +88,8 @@ pub enum Requirement {
     /// An initial field.
     InitialField,
     Step,
+    /// A load combination.
+    Combination,
     /// No static step that activates none of the model's boundary conditions and loads
     /// ([`fieldcraft_model::Model::idle_steps`]).
     ActiveStep,
@@ -200,6 +202,7 @@ impl Requirement {
             Requirement::FluidRegion => !m.fluid_regions().is_empty(),
             Requirement::InitialField => !m.initial_fields().is_empty(),
             Requirement::Step => !m.steps().is_empty(),
+            Requirement::Combination => !m.combinations().is_empty(),
             Requirement::ActiveStep => m.idle_steps().next().is_none(),
             Requirement::Result => s.result_steps().next().is_some(),
             Requirement::FluidResult
@@ -265,6 +268,7 @@ impl Requirement {
             Requirement::FluidRegion => "a fluid region",
             Requirement::InitialField => "an initial field",
             Requirement::Step => "a step",
+            Requirement::Combination => "a load combination",
             Requirement::ActiveStep => "every static step with its boundary conditions and loads active",
             Requirement::Result => "a solved step",
             Requirement::ExternalResults => "imported VTU results",
@@ -335,6 +339,7 @@ impl Requirement {
             Requirement::FluidRegion => "model.fluid_region.create",
             Requirement::InitialField => "model.initial_field.map",
             Requirement::Step => "model.step.create",
+            Requirement::Combination => "model.combination.create",
             Requirement::ActiveStep => "model.step.activate",
             Requirement::Result => "solve.run",
             Requirement::ExternalResults => "results.import.vtu",
@@ -384,6 +389,7 @@ impl crate::schema::Collection {
             C::FluidDomain => Requirement::FluidDomain,
             C::FluidRegion => Requirement::FluidRegion,
             C::Step => Requirement::Step,
+            C::Combination => Requirement::Combination,
             C::SolvedStep => Requirement::Result,
             C::Body | C::Instance | C::Sketch => Requirement::Design,
             C::Datum => Requirement::Datum,
@@ -628,6 +634,7 @@ mod tests {
             C::FluidDomain,
             C::FluidRegion,
             C::Step,
+            C::Combination,
             C::SolvedStep,
             C::Body,
             C::Datum,
