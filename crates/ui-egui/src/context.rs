@@ -294,6 +294,8 @@ pub(crate) fn action_label(command: &str, editing: bool) -> &'static str {
         "Apply"
     } else if command == "mesh.size.global" {
         "Set"
+    } else if command == crate::material_form::LIBRARY {
+        "Add"
     } else if command.ends_with(".create") {
         "Create"
     } else {
@@ -492,6 +494,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let refusal = app.hex_refusal();
     let mut chosen_slot = None;
     let mut start_tool: Option<&'static str> = None;
+    let mut material_side: Option<&'static str> = None;
     let session = &app.session;
     let selection = &app.pick.selection;
     // The set Use selection will make on OK is offered with the others.
@@ -528,6 +531,9 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     if mid {
         hidden.extend(crate::midsurface_form::hidden_main());
     }
+    if spec.id == crate::material_form::LIBRARY {
+        hidden.push("entry");
+    }
     let tuned = tuning(spec.id);
     hidden.extend(tuned);
     let chosen = crate::pick_form::chosen(spec.id, given);
@@ -537,6 +543,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let mid_card = mid.then(|| crate::midsurface_form::card(proposed.as_deref(), given, &units, &words));
     // Run waits for the picks with a plain hint; the fields the card draws itself say nothing.
     let waits = crate::pick_form::waits(spec.id, target, given, by_size)
+        .or_else(|| crate::material_form::waits(spec.id, given))
         .or_else(|| size_line.as_ref().and_then(|_| crate::mesher_form::waits(given)))
         .or_else(|| hex_card.as_ref().and_then(|c| c.waits))
         .or_else(|| mid_card.as_ref().filter(|_| proposed.is_some()).and_then(|c| c.waits))
@@ -596,6 +603,12 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                 (Some(fields), Some(mut obj)) => {
                     // A one-of choice is a row of options, then the picks, then the fields.
                     let mut rows_changed = false;
+                    if !editing {
+                        material_side = crate::material_form::source_row(ui, spec_id);
+                    }
+                    if spec_id == crate::material_form::LIBRARY {
+                        rows_changed |= crate::material_form::browser(ui, form_id, &units, &mut obj);
+                    }
                     if spec_id == "mesh.size.set" {
                         rows_changed |= crate::pick_form::region_row(ui, &mut obj);
                     }
@@ -906,6 +919,10 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     if open_global {
         let params = app.global_size_params();
         app.open_form_over("mesh.size.global", params);
+        return shown.map(|r| r.response.rect);
+    }
+    if let Some(command) = material_side {
+        app.swap_form(command);
         return shown.map(|r| r.response.rect);
     }
     // A link to another tool (a part no single hex method fits): it takes the form's place.
@@ -1292,6 +1309,57 @@ mod tests {
         let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
         out.textures_delta.clear();
         out.shapes
+    }
+
+    /// A material picked in the library's list fills the form and lets it run; Custom is one
+    /// click away (#983).
+    #[test]
+    fn a_library_material_is_picked_in_the_list_and_added() {
+        let ctx = egui::Context::default();
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.start_button("model.material.create").unwrap();
+        let click = |app: &mut ModelApp, target: &str| {
+            frame(app, &ctx, vec![]);
+            frame(app, &ctx, vec![]);
+            let at = solidcraft_ui_registry::rect_of(target).unwrap_or_else(|| panic!("{target} is drawn")).center();
+            let button =
+                |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(app, &ctx, vec![egui::Event::PointerMoved(at)]);
+            frame(app, &ctx, vec![button(true)]);
+            frame(app, &ctx, vec![button(false)]);
+            frame(app, &ctx, vec![]);
+        };
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![]);
+        let entry = |app: &ModelApp| app.dialog.as_ref().and_then(|d| d.entry);
+        assert_eq!(entry(&app), Some("model.material.create"), "the ribbon's Material button is the one shown running");
+        assert_eq!(solidcraft_ui_registry::count_of("dialog:ok:enabled"), Some(0.0), "no material chosen yet: Add waits");
+        click(&mut app, "form:library:EN10025-S275");
+        let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert_eq!(params["entry"], "EN10025-S275", "{params}");
+        // Searched away, it is no longer chosen: Add waits again.
+        click(&mut app, "form:library:search");
+        frame(&mut app, &ctx, vec![egui::Event::Text("titanium".into())]);
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.dialog.as_ref().is_some_and(|d| !d.text.contains("EN10025-S275")));
+        assert_eq!(solidcraft_ui_registry::count_of("dialog:ok:enabled"), Some(0.0), "the material is hidden: Add waits");
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }],
+        );
+        frame(&mut app, &ctx, vec![egui::Event::Text("s275".into())]);
+        click(&mut app, "form:library:EN10025-S275");
+        app.run_dialog().unwrap();
+        assert!(app.dialog.is_none() && app.session.model.material("EN10025-S275").is_some());
+        assert_eq!(app.selected, Some((crate::browser::Def::Material, "EN10025-S275".into())));
+
+        app.start(crate::material_form::LIBRARY).unwrap();
+        click(&mut app, "form:material:custom");
+        assert_eq!(app.dialog.as_ref().map(|d| d.command), Some(crate::material_form::CUSTOM));
+        click(&mut app, "form:material:library");
+        assert_eq!(app.dialog.as_ref().map(|d| d.command), Some(crate::material_form::LIBRARY));
     }
 
     /// The command form is the kit's feature card: its header, its OK and Cancel in the footer

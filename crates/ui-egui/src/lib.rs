@@ -50,6 +50,7 @@ pub mod i18n;
 pub mod icons;
 pub mod inbox;
 pub mod links;
+mod material_form;
 pub mod menu;
 mod mesh_on;
 mod mesher_form;
@@ -1298,6 +1299,19 @@ impl ModelApp {
         self.begin(id, true)
     }
 
+    /// A click on the button of `id`: [`ModelApp::start`], a new material from the library's side
+    /// of its form ([`material_form::opens`]), still shown as `id`'s.
+    pub(crate) fn start_button(&mut self, id: &str) -> Result<(), String> {
+        let opened = material_form::opens(id);
+        self.start(opened)?;
+        if opened != id
+            && let Some(d) = self.dialog.as_mut().filter(|d| d.command == opened)
+        {
+            d.entry = catalogue::find(id).map(|c| c.id);
+        }
+        Ok(())
+    }
+
     /// `ui.start` from the control channel: as a click, but never a native file picker (entries
     /// that need one open their command's form).
     pub fn start_programmatic(&mut self, id: &str) -> Result<(), String> {
@@ -1581,13 +1595,26 @@ impl ModelApp {
         }
         let Some(parent) = self.dialog.take() else { return };
         let before = self.session.names(collection);
-        let provider = collection.requirement().provider();
+        let provider = material_form::opens(collection.requirement().provider());
         let _ = self.start(provider);
         match self.dialog.as_mut() {
             Some(d) if d.command == provider && d.back.is_none() => {
                 d.back = Some(Box::new(Back { dialog: parent, fill: Some(Fill { collection, path, before }) }));
             }
             _ => self.dialog = Some(parent),
+        }
+    }
+
+    /// Open `command`'s form in place of the open one (a material form's other side): it goes back
+    /// to the form that one was opened from.
+    pub(crate) fn swap_form(&mut self, command: &str) {
+        let was = self.dialog.take();
+        let entry = was.as_ref().and_then(|d| d.entry.or_else(|| catalogue::find(d.command).map(|c| c.id)));
+        let back = was.and_then(|d| d.back);
+        self.open_form(command, json!({}));
+        match self.dialog.as_mut() {
+            Some(d) => (d.back, d.entry) = (back, entry),
+            None => self.dialog = back.map(|b| b.dialog),
         }
     }
 
@@ -1660,9 +1687,11 @@ impl ModelApp {
     /// opened from, if any).
     pub(crate) fn form_done(&mut self) {
         if let Some(d) = &self.dialog
-            && let Some(kind) = browser::Def::ALL.into_iter().find(|k| k.command("create") == d.command)
+            && let Some(kind) =
+                browser::Def::ALL.into_iter().find(|k| k.command("create") == d.command || material_form::opens(&k.command("create")) == d.command)
             && let Ok(params) = serde_json::from_str::<Value>(&d.text)
-            && let Some(name) = params.get("name").and_then(Value::as_str)
+            // A library material left unnamed takes its entry's id.
+            && let Some(name) = ["name", "entry"].into_iter().find_map(|key| params.get(key).and_then(Value::as_str).filter(|n| !n.is_empty()))
             && kind.exists(&self.session.model, name)
         {
             self.selected = Some((kind, name.to_string()));
@@ -6218,13 +6247,14 @@ mod tests {
 
         // Cancelled: back to the section form as it was.
         app.create_from_form(Collection::Material, "material".into());
-        assert_eq!(app.dialog.as_ref().map(|d| d.command), Some("model.material.create"));
+        assert_eq!(app.dialog.as_ref().map(|d| d.command), Some("model.material.library.add"));
         app.close_dialog();
         assert_eq!(app.dialog.as_ref().map(|d| d.command), Some("model.section.create"));
         assert_eq!(params(&app), opened);
 
         // Made: back with it picked.
         app.create_from_form(Collection::Material, "material".into());
+        app.swap_form("model.material.create");
         app.dialog.as_mut().unwrap().text = steel.to_string();
         app.run_dialog().unwrap();
         let d = app.dialog.as_ref().unwrap();
