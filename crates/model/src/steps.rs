@@ -1423,7 +1423,8 @@ fn no_hht(alpha: &f64) -> bool {
 ///
 /// The step's loads act in full from the start (a step load, constant from t = 0⁺), or as a(t)
 /// times their value when they follow an amplitude ([`crate::amplitudes`]); the boundary
-/// conditions hold their degrees of freedom at zero (a prescribed motion is not supported yet).
+/// conditions hold their degrees of freedom at zero, or move them by their displacement times a(t)
+/// (base excitation; a nonzero displacement must follow an amplitude).
 /// The increment taken is `end_time` / n with n = ⌈`end_time` / `increment`⌉, so the step ends
 /// exactly at `end_time`. Field frames are written every `output_interval` (a twentieth of the step
 /// by default) and history samples every `history_interval` (a thousandth by default), each

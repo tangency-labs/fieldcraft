@@ -31,6 +31,10 @@
 //!   the prototype's error fell only as h); the energy account closes with the trapezoidal work;
 //!   a time-varying load on a held reference point is in the constraint force at the scheme's
 //!   load time.
+//! - Prescribed motions: an oscillator whose support moves as G sin Ωt from rest follows the closed
+//!   form (Chopra §3.2, with the force kG sin Ωt) with second-order errors by both methods, and
+//!   the support's force is the spring's; a block carried along at a constant velocity stays
+//!   unstrained with the momentum and energy of its whole mass.
 //! - Shells and beams keep no stresses in the frames, with a warning.
 //! - The same bits on 1 and 4 threads; every refusal and limit.
 #![allow(clippy::needless_range_loop)]
@@ -1060,7 +1064,7 @@ fn refusals_and_limits() {
     let defaults = (ImplicitDynamicOptions::default(), Limits::default());
     assert!(solve_implicit_dynamic(&base(), None, &defaults.0, &defaults.1).is_ok());
 
-    // A prescribed motion: the model check refuses it.
+    // A prescribed motion that follows no amplitude: the model check refuses it by name.
     let mut m = base();
     m.add_boundary_condition(
         "push",
@@ -1069,8 +1073,8 @@ fn refusals_and_limits() {
     .unwrap();
     m.set_boundary_condition_active("Step", "push", true).unwrap();
     let e = err(&m, &defaults.0, &defaults.1);
-    assert!(e.contains("a prescribed motion is not supported yet"), "{e}");
-    // One that follows an amplitude (base excitation): the model check refuses it by name.
+    assert!(e.contains("boundary condition `push` prescribes a motion that follows no amplitude"), "{e}");
+    // One that follows an amplitude is taken; here it moves the only node there is.
     m.add_amplitude(
         "ramp",
         Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1.0, value: 1.0 }].into() },
@@ -1078,7 +1082,7 @@ fn refusals_and_limits() {
     .unwrap();
     m.set_boundary_condition_amplitude("push", Some("ramp")).unwrap();
     let e = err(&m, &defaults.0, &defaults.1);
-    assert!(e.contains("boundary condition `push` follows amplitude `ramp`") && e.contains("does not take a prescribed motion yet"), "{e}");
+    assert!(e.contains("every degree of freedom is held"), "{e}");
 
     // A temperature load.
     let mut m = base();
@@ -1496,5 +1500,145 @@ fn an_oscillator_released_from_an_initial_displacement_follows_the_closed_form()
         let worst = r.history.time.iter().zip(history_x(&r)).map(|(t, x)| (x - exact(*t)).abs()).fold(0.0, f64::max) / u0;
         eprintln!("released, damped, ρ∞ {rho:?}: largest error {worst:.3e} of u₀");
         assert!(worst < tolerance, "{rho:?}: {worst}");
+    }
+}
+
+/// An oscillator on a spring from node 2, its support, which moves along X by `motion` times
+/// `amplitude`; Y and Z are held at both. The history nodes are both, 1 first.
+fn on_a_moving_support(k: f64, m: f64, motion: f64, amplitude: Amplitude, step: ImplicitDynamic) -> Model {
+    let mut model = oscillator(k, m, step.clone());
+    model.remove_spring("k").unwrap();
+    model.set_node(2, [-1.0, 0.0, 0.0]).unwrap();
+    model.add_set("base", Set { nodes: vec![2], ..Set::default() }).unwrap();
+    model.add_set("both", Set { nodes: vec![1, 2], ..Set::default() }).unwrap();
+    let mut whole = model.steps()[0].clone();
+    whole.procedure = Procedure::ImplicitDynamic(ImplicitDynamic { history_nodes: Some("both".into()), ..step });
+    model.replace_step(whole).unwrap();
+    let (n, base) = (Target::Set("n".into()), Target::Set("base".into()));
+    model.add_spring("k", Spring::Spring { first: n, second: Some(base.clone()), direction: Direction::Dof(1), stiffness: k }).unwrap();
+    model
+        .add_boundary_condition(
+            "shake",
+            BoundaryCondition::Displacement { target: base, values: [Some(motion), Some(0.0), Some(0.0), None, None, None] },
+        )
+        .unwrap();
+    model.set_boundary_condition_active("Step", "shake", true).unwrap();
+    model.add_amplitude("motion", amplitude).unwrap();
+    model.set_boundary_condition_amplitude("shake", Some("motion")).unwrap();
+    model
+}
+
+/// m ü + k u = k G sin Ωt from rest: u = G/(1 − r²) (sin Ωt − r sin ωt), r = Ω/ω (Chopra §3.1).
+/// The largest error, and the largest energy balance over the largest energy, fall by about 4
+/// when h is halved. By Newmark's method the support's force is k (u_g − u) at every sample.
+#[test]
+fn a_moving_support_follows_the_closed_form_to_second_order() {
+    let (k, m, g, big) = (400.0_f64, 4.0_f64, 0.02_f64, 6.0_f64);
+    let omega = (k / m).sqrt();
+    let r = big / omega;
+    for rho in [None, Some(0.5)] {
+        let mut errors = Vec::new();
+        for n in [100u32, 200, 400] {
+            let h = 2.0 / f64::from(n);
+            let step = ImplicitDynamic { rho_infinity: rho, history_interval: Some(h), ..ImplicitDynamic::new(2.0, h) };
+            let shake = Amplitude::Periodic { frequency: big, start_time: 0.0, a0: 0.0, terms: vec![PeriodicTerm { a: 0.0, b: 1.0 }] };
+            let res = solve(&on_a_moving_support(k, m, g, shake, step));
+            let (mut worst, mut balance, mut most) = (0.0_f64, 0.0_f64, 0.0_f64);
+            for (i, t) in res.history.time.iter().enumerate() {
+                let (u, base) = (res.history.displacement[i][0][0], res.history.displacement[i][1][0]);
+                assert!((base - g * (big * t).sin()).abs() < 1e-12 * g, "{base} at {t}");
+                worst = worst.max((u - g / (1.0 - r * r) * ((big * t).sin() - r * (omega * t).sin())).abs());
+                let e = res.history.energies[i];
+                (balance, most) = (balance.max(e.balance.abs()), most.max(e.kinetic + e.internal));
+                if rho.is_none() {
+                    let force = res.history.constraint_force[i][0];
+                    assert!((force - k * (base - u)).abs() < 1e-9 * k * g, "{force} vs {} at {t}", k * (base - u));
+                }
+            }
+            eprintln!("moving support, rho {rho:?}, h {h}: error {worst:.3e} of {g}, balance {balance:.3e} of {most:.3e}");
+            errors.push(worst);
+            if rho.is_none() {
+                assert!(balance < 0.01 * most, "{balance} of {most}");
+            }
+        }
+        for pair in errors.windows(2) {
+            assert!((3.0..5.0).contains(&(pair[0] / pair[1])), "rho {rho:?}: {errors:?}");
+        }
+        assert!(errors[2] < 0.01 * g, "{errors:?}");
+    }
+}
+
+/// A dashpot from the moving support to the ground, where nothing else is damped, dissipates
+/// ∫ c u̇_g² dt = c G² Ω² (T/2 + sin 2ΩT / 4Ω) under G sin Ωt, and the energy account takes it in.
+#[test]
+fn a_dashpot_on_a_moving_support_dissipates() {
+    let (k, m, g, big, c, end) = (400.0_f64, 4.0_f64, 0.02_f64, 6.0_f64, 50.0_f64, 2.0_f64);
+    let shake = Amplitude::Periodic { frequency: big, start_time: 0.0, a0: 0.0, terms: vec![PeriodicTerm { a: 0.0, b: 1.0 }] };
+    let mut model = on_a_moving_support(k, m, g, shake, ImplicitDynamic::new(end, 0.005));
+    let base = Target::Set("base".into());
+    model.add_spring("c", Spring::Dashpot { first: base, second: None, direction: Direction::Dof(1), coefficient: c }).unwrap();
+    let e = solve(&model).energy;
+    let lost = c * (g * big).powi(2) * (end / 2.0 + (2.0 * big * end).sin() / (4.0 * big));
+    assert!((e.damping / lost - 1.0).abs() < 0.01, "{} vs {lost}", e.damping);
+    assert!(e.balance.abs() < 0.01 * (lost + e.kinetic + e.internal), "{e:?}");
+}
+
+/// A block whose root moves at the constant velocity the rest starts with is carried along: every
+/// node at v t, no strain, and the momentum and kinetic energy of the whole mass, the root's share
+/// of the consistent mass included.
+#[test]
+fn a_block_carried_along_by_its_root_stays_unstrained() {
+    let v = 3.0;
+    let mut g = grid([3, 1, 1], ElementKind::Hex8, |q| q);
+    let nodes: Vec<u32> = g.model.nodes().keys().copied().collect();
+    g.model.add_set("everything", Set { nodes, ..Set::default() }).unwrap();
+    let step = ImplicitDynamic {
+        rho_infinity: Some(0.5),
+        damping: Damping { alpha: 0.0, beta: 1e-3, ..Damping::default() },
+        initial_velocities: vec![InitialVelocity { set: "everything".into(), velocity: [v, 0.0, 0.0] }],
+        ..ImplicitDynamic::new(0.1, 0.01)
+    };
+    g.define(iso(1000.0, 0.3), Some(2.0), full(), Procedure::ImplicitDynamic(step));
+    g.node_set("root", |q| near(q[0], 0.0));
+    let values = [Some(v), Some(0.0), Some(0.0), None, None, None];
+    g.model.add_boundary_condition("carry", BoundaryCondition::Displacement { target: Target::Set("root".into()), values }).unwrap();
+    let step_name = g.model.steps()[0].name.clone();
+    g.model.set_boundary_condition_active(&step_name, "carry", true).unwrap();
+    let points = vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1.0, value: 1.0 }].into();
+    g.model.add_amplitude("steady", Amplitude::Tabular { points }).unwrap();
+    g.model.set_boundary_condition_amplitude("carry", Some("steady")).unwrap();
+    let r = solve(&g.model);
+    let last = r.frames.last().unwrap();
+    for (d, w) in last.displacement.iter().zip(&last.velocity) {
+        assert!((d[0] - v * r.time).abs() < 1e-9 && (w[0] - v).abs() < 1e-9, "{d:?} {w:?}");
+    }
+    let energy = 0.5 * r.total_mass * v * v;
+    for (e, p) in r.history.energies.iter().zip(&r.history.momentum) {
+        assert!((e.kinetic / energy - 1.0).abs() < 1e-9 && e.internal.abs() < 1e-9 * energy, "{e:?}");
+        assert!(e.balance.abs() < 1e-9 * energy && e.damping.abs() < 1e-9 * energy, "{e:?}");
+        assert!((p[0] / (r.total_mass * v) - 1.0).abs() < 1e-9, "{p:?}");
+    }
+}
+
+/// Two boundary conditions that move one node by different amplitudes, and an amplitude that
+/// jumps after the start, are refused by name.
+#[test]
+fn motions_no_support_can_follow_are_refused() {
+    let ramp = || Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1.0, value: 1.0 }].into() };
+    let refusal = |m: &Model| solve_implicit_dynamic(m, None, &ImplicitDynamicOptions::default(), &Limits::default()).unwrap_err().to_string();
+    let mut m = on_a_moving_support(400.0, 4.0, 0.1, ramp(), ImplicitDynamic::new(1.0, 0.1));
+    m.add_amplitude("other", ramp()).unwrap();
+    let again = BoundaryCondition::Displacement { target: Target::Set("base".into()), values: [Some(0.1), None, None, None, None, None] };
+    m.add_boundary_condition("again", again).unwrap();
+    m.set_boundary_condition_active("Step", "again", true).unwrap();
+    m.set_boundary_condition_amplitude("again", Some("other")).unwrap();
+    let e = refusal(&m);
+    assert!(e.contains("does not follow the same amplitude"), "{e}");
+
+    // Within the step, and at its last increment.
+    for start_time in [0.5, 1.0] {
+        let late = Amplitude::Periodic { frequency: 6.0, start_time, a0: 0.0, terms: vec![PeriodicTerm { a: 1.0, b: 0.0 }] };
+        let e = refusal(&on_a_moving_support(400.0, 4.0, 0.1, late, ImplicitDynamic::new(1.0, 0.1)));
+        assert!(e.contains("amplitude `motion` jumps"), "{start_time}: {e}");
     }
 }

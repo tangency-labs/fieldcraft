@@ -85,15 +85,18 @@
 //!
 //! The boundary conditions hold their degrees of freedom at zero and are eliminated with the
 //! couplings and ties as in the static and frequency solves ([`crate::constraints`]); a
-//! prescribed motion (one that follows an amplitude is refused by the model check), contact,
-//! temperature loads and plastic, damaged or hyperelastic materials are refused.
+//! nonzero displacement that follows an amplitude moves them instead ([`base`]: base excitation), and
+//! one that follows none is refused by the model check. Contact, temperature loads and plastic,
+//! damaged or hyperelastic materials are refused.
 //!
 //! The energy account of each history sample: kinetic ½ vᵀMv, internal ½ uᵀKu, the work of the
 //! loads, the damping's dissipation Σ h v̄ᵀC v̄ (v̄ the mean velocity of each increment), and
 //! the balance kinetic + internal + damping − external − the initial kinetic and internal energy.
 //! The work of the constant loads is F_cᵀ(u − u₀); that of the loads following an amplitude is summed over the
 //! increments by the trapezoidal rule, Σ ½(aₖ(tₙ) + aₖ(tₙ₊₁)) Fₖᵀ(uₙ₊₁ − uₙ), the work the
-//! average acceleration method's equations at tₙ and tₙ₊₁ balance. With α = 0 the scheme
+//! average acceleration method's equations at tₙ and tₙ₊₁ balance; prescribed motions add the work
+//! of the forces that move them ([`base`]), and the balance of a step that has them is the
+//! second-order error of their differences and not round-off. With α = 0 and no such motion the scheme
 //! satisfies this account exactly (the trapezoidal rule's energy identity), so the balance is
 //! round-off; with α < 0, or generalised-α with ρ∞ < 1, it is the error of the discrete
 //! physical-energy account, which takes in the method's own dissipation but has no guaranteed
@@ -132,6 +135,8 @@
 //! order and the element stresses are one element per task, so the result is the same bit for bit
 //! on any number of threads.
 
+mod base;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::{DofKind, PointStress};
@@ -139,6 +144,7 @@ use fieldcraft_model::steps::{Damping, Integrator};
 use fieldcraft_model::{Amplitude, Load, Model, OutputVariable, Procedure, Resolved, Step};
 use fieldcraft_parallel as parallel;
 
+use self::base::{Base, State};
 use crate::analysis::{Assembled, GRAIN, MassKind, Setup, Stats, assemble, budget, factor_error, factor_raw, pattern, reduction, split};
 use crate::cholesky::FactorError;
 use crate::constraints::{NEGLIGIBLE, Reduction};
@@ -376,11 +382,13 @@ fn solve_step(
 
     let graph = pattern(&mesh);
     let setup = Setup { model, resolved, mesh: &mesh, step, sector: None };
-    let red = reduction(&setup, true, &graph, budget(limits, &mesh, &graph, 3), &mut warnings)?;
+    let mut red = reduction(&setup, true, &graph, budget(limits, &mesh, &graph, 3), &mut warnings)?;
+    let mut base = Base::new(model, resolved, &mesh, step, [h, settings.end_time], &mut red, limits)?;
+    let red = red;
     let prescribed = red.largest_prescribed();
     if prescribed != 0.0 {
         return Err(Error::NotSupported(format!(
-            "a prescribed motion (up to {prescribed:e}) in an implicit dynamic step: base excitation is not supported yet; the boundary conditions of an implicit dynamic step hold at zero"
+            "a prescribed motion (up to {prescribed:e}) in an implicit dynamic step that follows no amplitude: it would move at once, at an infinite velocity"
         )));
     }
     let neq = red.neq();
@@ -435,10 +443,17 @@ fn solve_step(
     let cd = cd.val.iter().any(|v| *v != 0.0).then_some(cd);
     let total_mass = translational_mass(&m, &mesh);
 
+    let full = Full { k: &k, m: &m, cd: cd.as_ref(), f: &f, rayleigh };
+    base.assemble(&full, &red);
+    let dissipates = damped || base.damped();
+    let base = base;
+    let mut moved = base.at(0);
+    base.check(&moved, 0.0)?;
+
     // The initial state: the end of the step it continues from, or the step's initial
     // displacements and velocities (undeformed and at rest by default).
     let (mut u, mut v) = match start {
-        Some((from, end)) => carried(from, end, &red, &mut warnings)?,
+        Some((from, end)) => carried(from, end, &red, &base, &moved, &mut warnings)?,
         None => (
             initial_values(
                 settings.initial_displacements.iter().map(|d| (d.set.as_str(), d.displacement)),
@@ -476,6 +491,7 @@ fn solve_step(
             *x -= y;
         }
     }
+    base.drive(&moved, &mut a);
     // M is factored whatever the right-hand side, so a free equation without mass is refused even
     // when F − C v₀ − K u₀ = 0 (a start from rest, or from a velocity alone), where A, positive definite
     // through K, would hide it; only the substitution is skipped then (a₀ = 0).
@@ -512,12 +528,17 @@ fn solve_step(
         return Err(Error::Singular("the initial acceleration is not finite; the mass is ill-conditioned".into()));
     }
 
-    let kinetic0 = 0.5 * dot(&v, &product(&mq, &v));
-    let internal0 = if displaced { 0.5 * dot(&u, &product(&kq, &u)) } else { 0.0 };
+    let kinetic0 = 0.5 * (dot(&v, &product(&mq, &v)) + base.quadratic(2, 1, &v, &moved));
+    let internal0 = 0.5 * (if displaced { dot(&u, &product(&kq, &u)) } else { 0.0 } + base.quadratic(0, 0, &u, &moved));
     let mut rec = Recorder {
         mesh: &mesh,
         red: &red,
-        full: Full { k: &k, m: &m, cd: cd.as_ref(), f: &f, rayleigh },
+        full,
+        base: &base,
+        moved: moved.clone(),
+        moved_before: moved.clone(),
+        base_forces: base.forces([&u, &v, &a], &moved),
+        base_work: 0.0,
         reduced: Reduced { k: &kq, m: &mq, f: &fq },
         scaled: &scaled,
         u_last: if scaled.is_empty() { Vec::new() } else { u.clone() },
@@ -568,6 +589,8 @@ fn solve_step(
             *wi = c1 * t + alpha_f * x;
             *zi = c1 * s + alpha_f * y;
         }
+        let moved_before = std::mem::replace(&mut moved, base.at(i));
+        base.check(&moved, i as f64 * h)?;
         kq.mul(&w, &mut rhs);
         for (r, fv) in rhs.iter_mut().zip(f_now) {
             *r = fv - *r;
@@ -584,15 +607,16 @@ fn solve_step(
                 *r -= c;
             }
         }
+        base.drive(&base::mix(&moved, &moved_before, alpha_f, alpha_m), &mut rhs);
         factor.solve(&mut rhs)?;
         // rhs is aₙ₊₁ now.
-        if damped {
+        if dissipates {
             // v̄ = (vₙ + vₙ₊₁)/2 = vₙ + ½ h ((1 − γ) aₙ + γ aₙ₊₁), from the corrector.
             for (((m, y), b0), b1) in mean.iter_mut().zip(&v).zip(&a).zip(&rhs) {
                 *m = y + 0.5 * h * ((1.0 - gamma) * b0 + gamma * b1);
             }
             cq.mul(&mean, &mut cz);
-            dissipated += h * dot(&mean, &cz);
+            dissipated += h * (dot(&mean, &cz) + base.quadratic(1, 1, &mean, &base::mix(&moved, &moved_before, 0.5, 0.5)));
         }
         let sampled = i % history_every == 0 || i == n;
         if weighted && sampled {
@@ -608,6 +632,7 @@ fn solve_step(
         if u.iter().chain(&v).chain(&a).any(|x| !x.is_finite()) {
             return Err(Error::Singular(format!("the response is not finite at t = {}: the model is ill-conditioned", i as f64 * h)));
         }
+        rec.move_base(moved_before, &moved, [&u, &v, &a]);
         rec.add_scaled_work(t_before, time, &u)?;
         t_before = time;
         if i % out_every == 0 || i == n {
@@ -619,6 +644,7 @@ fn solve_step(
     }
     fieldcraft_model::progress::count(n as f64);
     let energy = rec.history.energies.last().copied().unwrap_or_default();
+    let end_state = DynamicEndState { displacement: rec.whole(&u, 0, &moved), velocity: rec.whole(&v, 1, &moved) };
     let Recorder { frames, history, .. } = rec;
     Ok(DynamicResult {
         step: step.name.clone(),
@@ -635,7 +661,7 @@ fn solve_step(
         energy,
         initial_kinetic: kinetic0,
         initial_internal: internal0,
-        end_state: DynamicEndState { displacement: red.expand(&u, false), velocity: red.expand(&v, false) },
+        end_state,
         stats: Stats { dofs: mesh.dofs(), equations: neq, factor_entries: factor.entries(), lanczos_vectors: 0 },
         warnings,
     })
@@ -703,13 +729,22 @@ fn initial_values<'s>(
 /// of free ones. A reduction takes a coefficient below [`NEGLIGIBLE`] of its row's largest for
 /// zero, so of a row of n terms each may be off by that much, and the degree of freedom by
 /// n · `NEGLIGIBLE` · the largest coefficient · the largest value: a smaller difference is no
-/// change of the motion.
-fn carried(from: &str, end: &DynamicEndState, red: &Reduction, warnings: &mut Vec<String>) -> Result<(Vec<f64>, Vec<f64>)> {
+/// change of the motion. A prescribed motion (`base`, at `moved`) goes on where its displacement
+/// does; its velocity here is a difference over other increments, so it is not compared.
+fn carried(
+    from: &str,
+    end: &DynamicEndState,
+    red: &Reduction,
+    base: &Base,
+    moved: &[State],
+    warnings: &mut Vec<String>,
+) -> Result<(Vec<f64>, Vec<f64>)> {
     let pick = |x: &[f64]| -> Vec<f64> { red.eq_dof.iter().map(|d| x.get(*d).copied().unwrap_or(0.0)).collect() };
     let (u, v) = (pick(&end.displacement), pick(&end.velocity));
     let mut differ = 0usize;
-    for (q, whole) in [(&u, &end.displacement), (&v, &end.velocity)] {
-        let back = red.expand(q, false);
+    for (which, (q, whole)) in [(&u, &end.displacement), (&v, &end.velocity)].into_iter().enumerate() {
+        let mut back = red.expand(q, false);
+        base.add_to(&mut back, moved, which);
         if back.len() != whole.len() {
             return Err(Error::Internal(format!(
                 "the end state of step `{from}` has {} degrees of freedom; this step has {}",
@@ -722,7 +757,7 @@ fn carried(from: &str, end: &DynamicEndState, red: &Reduction, warnings: &mut Ve
             let (terms, largest) = red.free_row(d).fold((0usize, 1.0_f64), |(n, m), (_, c)| (n + 1, m.max(c.abs())));
             terms.max(1) as f64 * NEGLIGIBLE * largest * scale
         };
-        differ += back.iter().zip(whole).enumerate().filter(|(d, (b, w))| (*b - *w).abs() > round_off(*d)).count();
+        differ += back.iter().zip(whole).enumerate().filter(|(d, (b, w))| (*b - *w).abs() > round_off(*d) && !(which == 1 && base.moves(*d))).count();
     }
     if differ > 0 {
         warnings.push(format!(
@@ -870,6 +905,13 @@ struct Recorder<'a> {
     red: &'a Reduction,
     full: Full<'a>,
     reduced: Reduced<'a>,
+    /// The prescribed motions, their states at the last increment and the one before, the forces
+    /// that move them at the last one and those forces' work so far.
+    base: &'a Base<'a>,
+    moved: Vec<State>,
+    moved_before: Vec<State>,
+    base_forces: Vec<f64>,
+    base_work: f64,
     /// The loads that follow an amplitude.
     scaled: &'a [Scaled<'a>],
     /// uₙ, the free displacements at the last increment, when some loads follow an amplitude.
@@ -894,6 +936,29 @@ struct Recorder<'a> {
 }
 
 impl Recorder<'_> {
+    /// Every degree of freedom's displacement (`which` 0), velocity (1) or acceleration (2) from
+    /// the free equations' `q` and the prescribed motions at `states`.
+    fn whole(&self, q: &[f64], which: usize, states: &[State]) -> Vec<f64> {
+        let mut full = self.red.expand(q, false);
+        self.base.add_to(&mut full, states, which);
+        full
+    }
+
+    /// Move the prescribed motions from `before` to `now`, where the free equations are at
+    /// `state` (u, v, a), and add the work of the forces that move them.
+    fn move_base(&mut self, before: Vec<State>, now: &[State], state: [&[f64]; 3]) {
+        if self.base.is_empty() {
+            return;
+        }
+        let forces = self.base.forces(state, now);
+        for ((r0, r1), ([g0, ..], [g1, ..])) in self.base_forces.iter().zip(&forces).zip(before.iter().zip(now)) {
+            self.base_work += 0.5 * (r0 + r1) * (g1 - g0);
+        }
+        self.base_forces = forces;
+        self.moved_before = before;
+        self.moved = now.to_vec();
+    }
+
     /// Add the work of the loads that follow an amplitude over the increment from `t0` to `t1`
     /// that ends at the displacements `u`: ½(a(t0) + a(t1)) Fₖᵀ(u − uₙ) for each amplitude.
     /// Refuses a work that is no longer finite, so no result carries an infinite
@@ -918,9 +983,9 @@ impl Recorder<'_> {
 
     /// A field frame at `time` of the free equations' displacements `u` and velocities `v`.
     fn frame(&mut self, time: f64, u: &[f64], v: &[f64]) -> Result<()> {
-        let u_full = self.red.expand(u, false);
+        let u_full = self.whole(u, 0, &self.moved);
         let (displacement, _, _) = split(&u_full, self.mesh);
-        let (velocity, _, _) = split(&self.red.expand(v, false), self.mesh);
+        let (velocity, _, _) = split(&self.whole(v, 1, &self.moved), self.mesh);
         let (stress, strain): (Vec<[f64; 6]>, Vec<[f64; 6]>) = if self.stressed.is_empty() {
             (Vec::new(), Vec::new())
         } else {
@@ -943,11 +1008,11 @@ impl Recorder<'_> {
     /// documentation); without it (Newmark, or the first sample) from M a + C v + K u = F.
     fn sample(&mut self, time: f64, u: &[f64], v: &[f64], a: &[f64], dissipated: f64, before: Option<(&[f64], &[f64], &[f64])>) -> Result<()> {
         let r = &self.reduced;
-        let kinetic = 0.5 * dot(v, &product(r.m, v));
-        let internal = 0.5 * dot(u, &product(r.k, u));
-        let external = dot(r.f, u) - self.constant_work0 + self.scaled_work;
+        let kinetic = 0.5 * (dot(v, &product(r.m, v)) + self.base.quadratic(2, 1, v, &self.moved));
+        let internal = 0.5 * (dot(u, &product(r.k, u)) + self.base.quadratic(0, 0, u, &self.moved));
+        let external = dot(r.f, u) - self.constant_work0 + self.scaled_work + self.base_work;
         let balance = kinetic + internal + dissipated - external - self.initial;
-        let (uf, vf, af) = (self.red.expand(u, false), self.red.expand(v, false), self.red.expand(a, false));
+        let (uf, vf, af) = (self.whole(u, 0, &self.moved), self.whole(v, 1, &self.moved), self.whole(a, 2, &self.moved));
         // The displacement and velocity the elastic and damping forces are taken at, and the
         // acceleration of the inertia: those of tₙ₊₁, or (1 − α_f)(·)ₙ₊₁ + α_f (·)ₙ and
         // (1 − α_m) aₙ₊₁ + α_m aₙ under HHT-α (α_f = −α, α_m = 0) and generalised-α.
@@ -955,9 +1020,9 @@ impl Recorder<'_> {
         let mixed = before.filter(|_| alpha_m != 0.0 || alpha_f != 0.0).map(|(un, vn, an)| {
             let mix = |w: f64, now: &[f64], then: Vec<f64>| -> Vec<f64> { now.iter().zip(&then).map(|(x, y)| (1.0 - w) * x + w * y).collect() };
             (
-                mix(alpha_f, &uf, self.red.expand(un, false)),
-                mix(alpha_f, &vf, self.red.expand(vn, false)),
-                mix(alpha_m, &af, self.red.expand(an, false)),
+                mix(alpha_f, &uf, self.whole(un, 0, &self.moved_before)),
+                mix(alpha_f, &vf, self.whole(vn, 1, &self.moved_before)),
+                mix(alpha_m, &af, self.whole(an, 2, &self.moved_before)),
             )
         });
         let (ue, ve, ae) =

@@ -55,7 +55,7 @@ Step-level fields belong beside `procedure` (not inside it):
 | Step field | Value | Default | Meaning |
 |---|---|---|---|
 | `output` | subset of `["displacement", "stress", "strain"]` | `["displacement", "stress"]` | frame fields saved; every frame keeps nodal displacements and velocities; `"strain"` adds element strains; shells and beams keep neither stress nor strain (warned) |
-| `boundary_conditions` | names | none | held at zero; a prescribed motion is refused |
+| `boundary_conditions` | names | none | held at zero, or moved by a displacement that follows an amplitude |
 | `loads` | names | none | applied in full from t = 0⁺ and held (a step load), or, for a load that follows an [amplitude](#loads-that-follow-an-amplitude), times its factor a(t); temperature loads are refused |
 
 ### `solve.implicit_dynamic`
@@ -134,8 +134,8 @@ h; at tₙ₊₁₋α_f it keeps its second order. a₀ starts from F(0).
 
 The work of the loads that follow an amplitude is summed over the increments by the trapezoidal
 rule, Σ ½(aₖ(tₙ) + aₖ(tₙ₊₁)) Fₖᵀ(uₙ₊₁ − uₙ), the work the average acceleration method balances,
-so at α = 0 the [energy account](#the-energy-account) still closes to round-off; the step loads'
-work stays F_cᵀu.
+so at α = 0, without prescribed motions, the [energy account](#the-energy-account) still closes to
+round-off; the step loads' work stays F_cᵀ(u − u₀).
 
 With α_f ≠ 0 the equation takes the load at tₙ₊₁ − α_f h while the work is the trapezoid at the
 increment's ends. They agree where each amplitude is linear over the increment and α_f = ½ (the
@@ -148,8 +148,21 @@ of 13/72 for a work of 1/6, a positive balance of 1/72. The balance of such a st
 discretisation error of the response and of the work's quadrature as well as the method's
 dissipation; it falls as the increment resolves the amplitudes, and its sign tells nothing.
 
-A prescribed motion (base excitation) is not taken yet: a boundary condition that follows an
-amplitude is refused by the model check in an implicit dynamic step.
+### Prescribed motions (base excitation)
+
+A boundary condition with a nonzero displacement P that follows an amplitude g moves its degrees of
+freedom by g(t) P. The free equations take −(g̈ M P + ġ C P + g K P) as a load (Chopra 2017, §9.7),
+weighted over the increment as the integrator weights the free terms. The velocity and acceleration
+are the central differences ġₙ = (gₙ₊₁ − gₙ₋₁)/2h and g̈ₙ = (gₙ₊₁ − 2gₙ + gₙ₋₁)/h², second-order
+accurate, so a corner of a tabular amplitude is an impulse of the right size spread over the
+increments beside it. The step starts at t = 0⁺ with the motion under way: a motion that has a
+velocity at once gives the free part none, unless `initial_velocities` do.
+
+The displacements, velocities and energies are absolute, not relative to the base. `external` takes
+in the work of the forces that move the supports, and the balance of such a step is a second-order
+error, not round-off. A nonzero displacement that follows no amplitude, and a periodic amplitude
+that jumps after t = 0, are refused: either is an infinite velocity. To apply a measured
+acceleration, integrate it twice to a displacement history first.
 
 ### Rayleigh damping
 
@@ -188,8 +201,8 @@ the loads since the step's start (Fᵀ(u − u₀) for step loads, the trapezoid
 that follow an amplitude), the energy the damping has dissipated Σ h v̄ᵀC v̄ (v̄ the mean velocity
 of each increment; `viscous` in the reply and in the histories) and the balance
 kinetic + internal + dissipated − work − initial kinetic − initial internal (½ u₀ᵀKu₀). At α = 0
-the scheme satisfies this account exactly (the energy identity of the trapezoidal rule), so the balance is round-off; below
-0, and under generalised-α with ρ∞ < 1, the balance is the error of this discrete physical-energy
+and without [prescribed motions](#prescribed-motions-base-excitation) the scheme satisfies this account exactly
+(the energy identity of the trapezoidal rule), so the balance is round-off; below 0, and under generalised-α with ρ∞ < 1, the balance is the error of this discrete physical-energy
 account. It takes in the energy the method itself removes, but it is not that energy and its sign
 is not guaranteed: an oscillator with m = k = c = F = 1 starting at rest gains about 9 × 10⁻⁶ in
 its first increment of h = 0.1 at ρ∞ = 0. With loads that follow an amplitude it also takes in
@@ -222,7 +235,8 @@ first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
    loads, and plastic, damaged or hyperelastic materials are refused; the result's size (frames
    and samples × values) is checked against `max_output_values` before anything is solved.
 2. **Mesh and reduction.** As for [linear static](linear-static.md#algorithm), budgeted for three
-   matrices; a nonzero prescribed value is refused (the boundary conditions hold at zero). Every
+   matrices; each amplitude's prescribed motion is kept apart, and
+   the reduction holds at zero. Every
    unknown held: "every degree of freedom is held; nothing moves".
 3. **Assemble** K, M and the dashpots' C_d on one pattern, reduce them, and form
    C = C_d + α_R M + β_R K on the free equations.
@@ -296,8 +310,8 @@ the same way. The acceleration is not stored.
 - Linear: small displacements and elastic materials; no contact, no temperature loads.
 - The frames keep no stress or strain for shells and beams (a warning says so); a static step
   reports the shells' stresses and the beams' section forces.
-- The boundary conditions hold at zero: no prescribed motion or base excitation yet (one that
-  follows an amplitude is refused).
+- Prescribed motions are displacements: velocity and acceleration histories are not taken, nor is a
+  frictionless or cylindrical support at a nonzero value.
 - Constant increments.
 - Modal superposition is not implemented.
 - A step continues only from another implicit dynamic step (not from a static, nonlinear or

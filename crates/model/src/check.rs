@@ -1043,11 +1043,16 @@ impl Model {
                     let moves = i.continues_from.is_some()
                         || i.initial_velocities.iter().any(|v| v.velocity.iter().any(|c| *c != 0.0))
                         || i.initial_displacements.iter().any(|d| d.displacement.iter().any(|c| *c != 0.0));
-                    if s.loads.is_empty() && !moves {
+                    if s.loads.is_empty() && !prescribes_motion && !moves {
                         d.warning(&subject, "nothing loads or moves the model in this step");
                     }
-                    if prescribes_motion {
-                        d.error(&subject, "an implicit dynamic step holds its boundary conditions at zero: a prescribed motion is not supported yet");
+                    // A displacement in full from t = 0 would be an infinite velocity.
+                    for (name, b) in s.boundary_conditions.iter().filter_map(|n| self.boundary_conditions.get(n).map(|b| (n, b))) {
+                        if b.holds_directions() && b.drives() {
+                            d.error(&subject, format!("boundary condition `{name}` moves its support, which an implicit dynamic step does not take yet: prescribe a displacement that follows an amplitude"));
+                        } else if (1..=6).any(|dof| b.value(dof).is_some_and(|v| v != 0.0)) && self.boundary_condition_amplitude(name).is_none() {
+                            d.error(&subject, format!("boundary condition `{name}` prescribes a motion that follows no amplitude, which would move at once: give it an amplitude over the step's time"));
+                        }
                     }
                 }
                 // The fluid domain holds its own conditions; nothing structural applies but the
@@ -1092,14 +1097,17 @@ impl Model {
         // Amplitudes are functions of the step time ([`crate::amplitudes`]): a step that applies
         // its loads and prescribed values without a time refuses them rather than guess one.
         for s in &self.steps {
-            // An implicit dynamic step scales its loads by their amplitudes; a prescribed motion
-            // that follows one (base excitation) it does not take yet.
+            // An implicit dynamic step scales its loads and prescribed displacements by their
+            // amplitudes; it has no temperatures to prescribe.
             if matches!(s.procedure, Procedure::ImplicitDynamic(_)) {
-                for (name, amplitude) in s.boundary_conditions.iter().filter_map(|b| self.boundary_condition_amplitude(b).map(|a| (b, a))) {
+                let thermal = |b: &&String| self.boundary_conditions.get(*b).is_some_and(BoundaryCondition::is_thermal);
+                for (name, amplitude) in
+                    s.boundary_conditions.iter().filter(thermal).filter_map(|b| self.boundary_condition_amplitude(b).map(|a| (b, a)))
+                {
                     d.error(
                         format!("step `{}`", s.name),
                         format!(
-                            "boundary condition `{name}` follows amplitude `{amplitude}`: an implicit dynamic step does not take a prescribed motion yet (its loads may follow amplitudes; its boundary conditions hold at zero)"
+                            "boundary condition `{name}` follows amplitude `{amplitude}`: an implicit dynamic step has no temperatures to prescribe"
                         ),
                     );
                 }
