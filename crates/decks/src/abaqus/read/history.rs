@@ -831,6 +831,9 @@ fn boundary_identity(boundary: &BoundaryCondition) -> String {
             format!("conductor:{}:{conductivity:?}:{permeability:?}", target_key(target))
         }
         BoundaryCondition::WaveguidePort { target, port } => format!("waveguide_port:{}:{port}", target_key(target)),
+        BoundaryCondition::LumpedPort { target, port, resistance, direction } => {
+            format!("lumped_port:{}:{port}:{resistance:?}:{direction:?}", target_key(target))
+        }
         BoundaryCondition::Frictionless { target } => format!("frictionless:{}", target_key(target)),
         BoundaryCondition::Cylindrical { target, origin, axis, radial, axial, tangential } => {
             let bits = origin.iter().chain(axis).map(|v| format!("{:016x}", v.to_bits()));
@@ -1791,6 +1794,9 @@ mod tests {
                     format!("conductor:{:?}:{conductivity:?}:{permeability:?}", roundtrip_target_nodes(model, target))
                 }
                 BoundaryCondition::WaveguidePort { target, port } => format!("waveguide_port:{:?}:{port}", roundtrip_target_nodes(model, target)),
+                BoundaryCondition::LumpedPort { target, port, resistance, direction } => {
+                    format!("lumped_port:{:?}:{port}:{resistance:?}:{direction:?}", roundtrip_target_nodes(model, target))
+                }
                 BoundaryCondition::Frictionless { target } => format!("frictionless:{:?}", roundtrip_target_nodes(model, target)),
                 BoundaryCondition::Cylindrical { target, origin, axis, radial, axial, tangential } => {
                     format!("cylindrical:{origin:?}:{axis:?}:{radial:?}:{axial:?}:{tangential:?}:{:?}", roundtrip_target_nodes(model, target))
@@ -2746,6 +2752,7 @@ mod tests {
                     | BoundaryCondition::PerfectConductor { .. }
                     | BoundaryCondition::Conductor { .. }
                     | BoundaryCondition::WaveguidePort { .. }
+                    | BoundaryCondition::LumpedPort { .. }
                     | BoundaryCondition::Frictionless { .. }
                     | BoundaryCondition::Cylindrical { .. }
                     | BoundaryCondition::Absorbing { .. }

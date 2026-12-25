@@ -2461,6 +2461,27 @@ mod tests {
     }
 
     #[test]
+    fn a_lumped_port_needs_a_resistance_and_a_direction() {
+        let port = |target: Target, port, resistance, direction| BoundaryCondition::LumpedPort { target, port, resistance, direction };
+        let set = || Target::Set("gap".into());
+        let good = port(set(), 1, 50.0, [0.0, 2.0, 0.0]);
+        assert!(good.validate().is_ok() && good.is_electromagnetic() && good.dofs().list().is_empty() && !good.drives());
+        for bad in [
+            port(set(), 0, 50.0, [0.0, 1.0, 0.0]),
+            port(set(), crate::MAX_PORTS + 1, 50.0, [0.0, 1.0, 0.0]),
+            port(set(), 1, 0.0, [0.0, 1.0, 0.0]),
+            port(set(), 1, -50.0, [0.0, 1.0, 0.0]),
+            port(set(), 1, f64::NAN, [0.0, 1.0, 0.0]),
+            port(set(), 1, f64::INFINITY, [0.0, 1.0, 0.0]),
+            port(set(), 1, 50.0, [0.0; 3]),
+            port(set(), 1, 50.0, [0.0, f64::NAN, 0.0]),
+            port(Target::ReferencePoint("RP".into()), 1, 50.0, [0.0, 1.0, 0.0]),
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn open_boundaries_and_sources_validate() {
         let set = || Target::Set("out".into());
         assert!(BoundaryCondition::Absorbing { target: set() }.validate().is_ok());
