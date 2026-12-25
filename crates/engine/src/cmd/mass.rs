@@ -51,7 +51,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let groupings: Vec<MassBy> = by.into_iter().chain(design.map(|_| MassBy::BodyVolume)).collect();
     let m = model_mass(&s.model, &groupings, kind)?;
 
-    let mut out = body(&m.total, about);
+    let mut out = body(&m.total, about)?;
     out.insert("volume".into(), json!(m.volume));
     out.insert("elements".into(), json!(m.elements));
     out.insert("complete".into(), json!(m.is_complete()));
@@ -60,23 +60,23 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(by) = by {
         out.insert("by".into(), json!(by));
-        let group = |g: &ElementGroup| {
-            let mut row = body(&g.mass, about);
+        let group = |g: &ElementGroup| -> Result<Value> {
+            let mut row = body(&g.mass, about)?;
             row.insert("name".into(), json!(g.name));
             row.insert("volume".into(), json!(g.volume));
             row.insert("elements".into(), json!(g.elements));
             row.insert("without_density".into(), json!(g.without_density));
-            Value::Object(row)
+            Ok(Value::Object(row))
         };
-        out.insert("groups".into(), m.groups.get(&by).into_iter().flatten().map(group).collect());
+        out.insert("groups".into(), m.groups.get(&by).into_iter().flatten().map(group).collect::<Result<_>>()?);
     }
-    let point = |p: &PointMasses| {
-        let mut row = body(&p.mass, about);
+    let point = |p: &PointMasses| -> Result<Value> {
+        let mut row = body(&p.mass, about)?;
         row.insert("name".into(), json!(p.name));
         row.insert("nodes".into(), json!(p.nodes));
-        Value::Object(row)
+        Ok(Value::Object(row))
     };
-    out.insert("point_masses".into(), m.points.iter().map(point).collect());
+    out.insert("point_masses".into(), m.points.iter().map(point).collect::<Result<_>>()?);
     let materials: Vec<Value> = m.without_density.iter().map(|(name, labels)| json!({"material": name, "elements": listed(labels)})).collect();
     out.insert("without_density".into(), json!(materials));
     out.insert("without_section".into(), listed(&m.without_section));
@@ -85,13 +85,17 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     out.insert("missing_members".into(), m.missing_members.iter().map(missing).collect());
     if let Some(e) = expected {
         let difference = m.total.mass() - e.mass;
+        let relative = difference / e.mass;
+        if !relative.is_finite() {
+            return Err(EngineError::invalid("expected.mass", "is too small to compare the model's mass with"));
+        }
         out.insert(
             "expected".into(),
             json!({
                 "mass": e.mass,
                 "tolerance": e.tolerance,
                 "difference": difference,
-                "relative_difference": difference / e.mass,
+                "relative_difference": relative,
                 "agrees": m.is_complete() && difference.abs() <= e.tolerance * e.mass,
             }),
         );
@@ -105,25 +109,31 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
-/// A body's mass, centre and inertia. Products that cancelling left are 0.
-fn body(m: &RigidMass, about: Option<[f64; 3]>) -> Map<String, Value> {
+/// A body's mass, centre and inertia. Products that cancelling left are 0. A tensor that is not
+/// finite is refused: its components would be `null` in the reply.
+fn body(m: &RigidMass, about: Option<[f64; 3]>) -> Result<Map<String, Value>> {
     let mut out = Map::new();
     let tensor = |j: [[f64; 3]; 3]| {
         let [xx, yy, zz, products @ ..] = voigt(&j);
-        let [xy, xz, yz] = without_round_off(products, xx + yy + zz);
-        json!([xx, yy, zz, xy, xz, yz])
+        let trace = xx + yy + zz;
+        let [xy, xz, yz] = without_round_off(products, trace);
+        let all = [xx, yy, zz, xy, xz, yz];
+        // The trace too: against an infinite one every product would pass as round-off.
+        (trace.is_finite() && all.iter().all(|c| c.is_finite())).then(|| json!(all))
     };
     out.insert("mass".into(), json!(m.mass()));
     out.insert("center_of_mass".into(), json!((m.mass() > 0.0).then(|| m.center())));
-    out.insert("inertia".into(), tensor(m.inertia_about(m.center())));
+    let inertia = tensor(m.inertia_about(m.center())).ok_or_else(|| EngineError::Params("the inertia of the model is not a finite number".into()))?;
+    out.insert("inertia".into(), inertia);
     if let Some(p) = m.principal() {
         out.insert("principal_inertia".into(), json!(p.moments));
         out.insert("principal_axes".into(), json!(p.axes.map(|axis| without_round_off(axis, 1.0))));
     }
     if let Some(about) = about {
-        out.insert("inertia_about".into(), tensor(m.inertia_about(about)));
+        let far = || EngineError::invalid("about", "is too far from the model: the inertia about it is not a finite number");
+        out.insert("inertia_about".into(), tensor(m.inertia_about(about)).ok_or_else(far)?);
     }
-    out
+    Ok(out)
 }
 
 /// A volume of the design beside that of its mesh, and their masses where every density is known: the

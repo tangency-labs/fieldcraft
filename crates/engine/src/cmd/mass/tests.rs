@@ -443,10 +443,25 @@ fn mass_hostile_params_never_panic() {
     }
     let error = s.execute("model.mass", &json!({"expected": {"mass": 0, "tolerance": 0.1}})).unwrap_err().to_string();
     assert!(error.contains("`expected.mass` must be a positive number"), "{error}");
-    // Numbers at the ends of the range give an answer or a refusal.
-    for extreme in [json!({"about": [1e300, -1e300, 1e300]}), json!({"expected": {"mass": 1e-300, "tolerance": 1e-300}})] {
-        let _ = s.execute("model.mass", &extreme);
+    // Numbers at the ends of the range give an answer without a `null` or a refusal with a reason.
+    s.execute("mesh.node.add", &json!({"label": 9000, "xyz": [300, 0, 0]})).unwrap();
+    s.execute("model.set.create", &json!({"name": "tip", "nodes": [9000]})).unwrap();
+    s.execute("model.mass.create", &json!({"name": "Motor", "target": {"set": "tip"}, "mass": 1e-4})).unwrap();
+    for far in [json!([1e300, -1e300, 1e300]), json!([1e200, 0, 0]), json!([0, 0, -1e160])] {
+        for by in [json!({}), json!({"by": "section"})] {
+            let mut params = by;
+            params["about"] = far.clone();
+            let error = s.execute("model.mass", &params).unwrap_err().to_string();
+            assert!(error.contains("`about` is too far from the model"), "{params}: {error}");
+        }
     }
+    let r = mass(&mut s, json!({"about": [1e120, 0, 0], "by": "section"}));
+    for row in [&r, &r["groups"][0], &r["point_masses"][0]] {
+        assert!(numbers(&row["inertia_about"])[1] > 1e236, "{row}");
+    }
+    let error = s.execute("model.mass", &json!({"expected": {"mass": 5e-324, "tolerance": 0.1}})).unwrap_err().to_string();
+    assert!(error.contains("`expected.mass`"), "{error}");
+    mass(&mut s, json!({"expected": {"mass": 1e-300, "tolerance": 1e-300}}));
     for size in [1e-120, 1e120] {
         let mut s = Session::default();
         s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();

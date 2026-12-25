@@ -111,6 +111,7 @@ A steel block of 200 × 20 × 20 mm:
 - Rods, beams and point masses in axisymmetric models are refused, as the solvers refuse them.
 - An element the solvers cannot integrate (turned inside out, without area) is an error that names it.
 - A point mass with no node left on the mesh is an error that names it.
+- A point `about` so far from the model that the inertia about it is not a finite number is refused.
 - The mass is that of the mesh. A hole or a fillet the mesh leaves out is not in it.
 
 ## References
