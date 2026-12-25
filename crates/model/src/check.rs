@@ -867,15 +867,20 @@ impl Model {
             // A uniform pressure on the inside or outside of shells that enclose a volume pushes a
             // net force through each opening (free edges of the loaded surface): name them.
             if let Load::Pressure { set, magnitude } = load
-                && self.sets.get(set).is_some_and(|s| matches!(s.side, Some(crate::ShellSide::Inside {} | crate::ShellSide::Outside {})))
+                && let Some((faces, side)) = self.enclosing_faces(set, &resolved.sets)
             {
-                let loops = self.open_loops(&set_of(set).faces).unwrap_or_else(|| {
+                let all = &set_of(set).faces;
+                // An opening that the rest of the loaded surface covers is none.
+                let mut loops = self.open_loops(&faces).unwrap_or_else(|| {
                     d.warning(
                         &subject,
                         format!("the openings of set `{set}`'s surface were not looked for: it has too many free edges along each other to compare"),
                     );
                     Vec::new()
                 });
+                if !loops.is_empty() && faces.len() < all.len() && self.open_loops(all).is_some_and(|l| l.is_empty()) {
+                    loops.clear();
+                }
                 if !loops.is_empty() {
                     let show = |q: crate::units::Quantity, v: f64| q.format(v, &shown).unwrap_or_else(|_| format!("{v:e} {}", q.si_symbol()));
                     let length = |v: f64| show(crate::units::Quantity::Length, v);
@@ -892,10 +897,9 @@ impl Model {
                     d.warning(
                         &subject,
                         format!(
-                            "set `{set}` is loaded on the {} of the volume its shells enclose, but the surface is open along {} loop{plural} of free edges, \
+                            "set `{set}` is loaded on the {side} of the volume its shells enclose, but the surface is open along {} loop{plural} of free edges, \
                              where the pressure has nothing to push against: a net force of {}. {}{more}. Cover the openings, \
                              or carry their thrust (the pressure times each opening's area) with a load",
-                            if matches!(self.sets.get(set).and_then(|s| s.side), Some(crate::ShellSide::Outside {})) { "outside" } else { "inside" },
                             loops.len(),
                             force(net),
                             each.join("; ")
@@ -1627,6 +1631,28 @@ impl Model {
                 ),
             );
         }
+    }
+
+    /// The faces of set `name` loaded on the inside or outside of the volume its shells enclose,
+    /// and that side's name: all of them when that is the set's own side; without a side of its
+    /// own, those of the sets it includes that have one. `None` when no shells are loaded so.
+    fn enclosing_faces(&self, name: &str, resolved: &BTreeMap<String, crate::ResolvedSet>) -> Option<(Vec<crate::ElementFace>, &'static str)> {
+        let enclosing = |n: &str| match self.sets.get(n)?.side? {
+            crate::ShellSide::Inside {} => Some("inside"),
+            crate::ShellSide::Outside {} => Some("outside"),
+            _ => None,
+        };
+        let set = self.sets.get(name)?;
+        let of: Vec<(&str, &'static str)> = match set.side {
+            Some(_) => vec![(name, enclosing(name)?)],
+            None => set.sets.iter().filter_map(|n| Some((n.as_str(), enclosing(n)?))).collect(),
+        };
+        let &(_, first) = of.first()?;
+        let side = if of.iter().all(|(_, s)| *s == first) { first } else { "inside or outside" };
+        let mut faces: Vec<crate::ElementFace> = of.iter().filter_map(|(n, _)| resolved.get(*n)).flat_map(|r| r.faces.iter().copied()).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        Some((faces, side))
     }
 
     /// A load in a 2D model: in the XY plane, and a rotation about the axis the model can carry.
