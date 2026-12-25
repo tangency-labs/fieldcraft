@@ -24,7 +24,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use super::COLLAPSE_BELOW;
 use super::blocks::{FRAME_RADII, FaceLoops};
-use super::hole_blocks::{Cut, Plane, Wall, sector_cuts, wrapped};
+use super::hole_blocks::{Cut, Plane, Wall, circle, circle_planes, sector_cuts, wrapped};
 use crate::tet::geometry::AnalyticSurface;
 use crate::vec3::{add, cross, dist, dot, norm, scale, sub};
 
@@ -40,6 +40,14 @@ const WIDEST: f64 = TAU / 3.6;
 const ROUNDING: f64 = 1e-9; // unit-factors: radians
 /// A face narrowing to less than this of its outer radius is stepped, not run through by lines.
 const NARROW: f64 = 0.5;
+/// Where the rings and radii of [`super::RoundFaces::Mixed`] stop, of the wide rim's radius. With one count from the rim,
+/// where the elements are the size wide, they are ρ times that at ρ of its radius, and with half the count 2ρ times: as
+/// far above the size as the one count is below it at ρ = 1/√2, and nearer to it further in, where the one count is no
+/// longer the right one.
+pub const RINGS_TO: f64 = FRAC_1_SQRT_2;
+/// The least rows of elements between a rim and the ring that parts the rows: with one, every element would touch both,
+/// and the count of either would be the other's. Inside the ring the field's rows need as many by each of its two rims.
+const RING_ROWS: f64 = 2.0;
 /// A hole's box, half its width, in hole radii: at most the frame round a hole in a plane ([`FRAME_RADII`]), and at least
 /// the square whose corners are that far from the centre, where the box is squeezed between the rims.
 const BOX: (f64, f64) = (FRAME_RADII, FRAME_RADII * FRAC_1_SQRT_2);
@@ -114,6 +122,8 @@ struct Turned {
     /// end the axis points to.
     stop: Option<(f64, bool)>,
     narrow: bool,
+    /// Whether one rim is more than [`super::STEEP_BAND`] times the other.
+    steep: bool,
 }
 
 /// A reflex corner of a rim: its angle, height and distance from the axis, and the way its side
@@ -128,6 +138,9 @@ struct Corner {
 pub struct RevolvedBlocks {
     pub face: usize,
     pub cuts: Vec<Cut>,
+    /// Whether the first cut's new piece is the inside of a face [`super::RoundFaces`] names, past the ring its
+    /// lines stop at.
+    pub inner: bool,
 }
 
 fn axis_of(surface: &AnalyticSurface) -> Option<Plane> {
@@ -211,6 +224,7 @@ impl Turned {
         let (lo, hi) = radii.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), &r| (lo.min(r), hi.max(r)));
         Some(Turned {
             narrow: sector.is_none() && lo < NARROW * hi,
+            steep: hi > super::STEEP_BAND * lo,
             rims,
             holes,
             sector,
@@ -226,9 +240,9 @@ impl Turned {
 
     /// The face's lines from its rims' reflex corners and round its holes; `false` where a hole has
     /// no room for a box.
-    fn lay_out(&mut self, size: f64, tol: f64, narrow: bool) -> bool {
-        // A face that narrows and gets no grid is left whole.
-        if self.narrow && !narrow {
+    fn lay_out(&mut self, size: f64, tol: f64, rings_to: Option<f64>) -> bool {
+        // A face that narrows and gets no blocks is left whole.
+        if self.narrow && rings_to.is_none() {
             return false;
         }
         let ([low, high], None) = (self.rims.as_slice(), self.sector) else { return true };
@@ -258,7 +272,10 @@ impl Turned {
             if long < 2.0 * NOTCH_ROWS * size {
                 return false;
             }
-            self.stop = Some((deepest.1 + (z - deepest.1) * NOTCH_ROWS * size / long, wide_low));
+            // Or as far in as the rings are asked to go.
+            let to = rings_to.unwrap_or(1.0) * wide.mean(|p| p.2);
+            let part = (NOTCH_ROWS * size / long).max(((deepest.2 - to) / (deepest.2 - r)).min(0.5));
+            self.stop = Some((deepest.1 + (z - deepest.1) * part, wide_low));
         }
         self.slope = slope;
         let radius = 0.5 * (low.mean(|p| p.2) + high.mean(|p| p.2));
@@ -434,15 +451,15 @@ impl Turned {
 }
 
 /// The blocks of the faces of revolution of a body (their loops and surfaces, by number) with a
-/// rim that is not a circle, and of those their lines run on over; with `narrow`, those that
-/// narrow towards the axis too ([`super::RoundFaces::Radial`]). Lengths within `tol` are one.
+/// rim that is not a circle, and of those their lines run on over; with `rings_to`, those that
+/// narrow towards the axis too ([`super::RoundFaces::rings_to`]). Lengths within `tol` are one.
 /// And whether a line could still have run on when the caps on their rounds and number were reached.
 pub fn revolved_blocks(
     faces: &[Option<FaceLoops>],
     surfaces: &[Option<AnalyticSurface>],
     size: f64,
     tol: f64,
-    narrow: bool,
+    rings_to: Option<f64>,
 ) -> (Vec<RevolvedBlocks>, bool) {
     let axes: BTreeMap<usize, Plane> = surfaces
         .iter()
@@ -479,7 +496,7 @@ pub fn revolved_blocks(
         if !stack.values().any(shaped) {
             continue;
         }
-        let refused: Vec<usize> = stack.iter_mut().filter_map(|(&g, t)| (!t.lay_out(size, tol, narrow)).then_some(g)).collect();
+        let refused: Vec<usize> = stack.iter_mut().filter_map(|(&g, t)| (!t.lay_out(size, tol, rings_to)).then_some(g)).collect();
         for g in refused {
             stack.remove(&g);
         }
@@ -508,9 +525,47 @@ pub fn revolved_blocks(
         for (g, t) in &mut stack {
             t.fill();
             if !t.lines.is_empty() {
-                out.push(RevolvedBlocks { face: *g, cuts: t.cuts(&frame, size) });
+                out.push(RevolvedBlocks { face: *g, cuts: t.cuts(&frame, size), inner: t.stop.is_some() && t.steep });
             }
         }
     }
     (out, stopped)
+}
+
+/// The ring that parts the rows by the wide rim of a plane or conical face from its middle, at
+/// `rings_to` of that rim's radius: the inside is the new piece. `None` unless the face lies between
+/// two circles about its axis, one more than `steep` times the other, with room for two rows
+/// outside the ring and four inside it ([`RING_ROWS`]).
+pub fn ring_cut(f: &FaceLoops, surface: &AnalyticSurface, size: f64, tol: f64, steep: f64, rings_to: f64) -> Option<Cut> {
+    let [a, b] = f.loops.as_slice() else { return None };
+    let fits = |wide: f64, narrow: f64, long: f64| {
+        let at = (1.0 - rings_to) * wide / (wide - narrow);
+        (wide > steep * narrow && at * long >= RING_ROWS * size && (1.0 - at) * long >= 2.0 * RING_ROWS * size).then_some(at)
+    };
+    match *surface {
+        AnalyticSurface::Plane { normal, .. } => {
+            let n = scale(normal, 1.0 / norm(normal).max(f64::MIN_POSITIVE));
+            let ((ca, ra), (cb, rb)) = (circle(a, n, tol)?, circle(b, n, tol)?);
+            let (centre, wide, narrow) = if ra > rb { (ca, ra, rb) } else { (cb, rb, ra) };
+            if dist(ca, cb) > tol {
+                return None;
+            }
+            fits(wide, narrow, wide - narrow)?;
+            let ring = rings_to * wide;
+            Some(Cut { piece: 0, planes: circle_planes(&Wall::new(centre, n, ring)?, ring, tol)? })
+        }
+        AnalyticSurface::Cone { apex, axis, .. } => {
+            let frame = Wall::new(apex, axis, 1.0)?;
+            let rims = [Loop::of(a, &frame)?, Loop::of(b, &frame)?];
+            if !rims.iter().all(|l| l.round() && l.at.iter().all(|p| (p.1 - l.mean(|q| q.1)).abs() <= tol)) {
+                return None;
+            }
+            let [(za, ra), (zb, rb)] = rims.map(|l| (l.mean(|p| p.1), l.mean(|p| p.2)));
+            let ((z0, wide), (z1, narrow)) = if ra > rb { ((za, ra), (zb, rb)) } else { ((zb, rb), (za, ra)) };
+            let at = fits(wide, narrow, libm::hypot(wide - narrow, z1 - z0))?;
+            let inward = scale(frame.direction(), if z1 > z0 { 1.0 } else { -1.0 });
+            Some(Cut { piece: 0, planes: vec![(frame.on_axis(z0 + at * (z1 - z0)), inward)] })
+        }
+        _ => None,
+    }
 }

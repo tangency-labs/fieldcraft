@@ -1227,7 +1227,7 @@ fn rim_ends(wall: &Wall, rims: &[Rim]) -> Vec<P> {
 
 /// The centre and radius of round `cycle` in the plane of unit normal `n`, when every point of it
 /// is on that circle within `tol`: through three of its points a third of it apart.
-fn circle(cycle: &[P], n: P, tol: f64) -> Option<(P, f64)> {
+pub(super) fn circle(cycle: &[P], n: P, tol: f64) -> Option<(P, f64)> {
     let k = cycle.len();
     let (&a, &b, &c) = (cycle.first()?, cycle.get(k / 3)?, cycle.get(2 * k / 3)?);
     let (u, w) = (sub(b, a), sub(c, a));
@@ -1244,7 +1244,7 @@ fn circle(cycle: &[P], n: P, tol: f64) -> Option<(P, f64)> {
 /// The planes whose common inside is the regular polygon inscribed in the circle of `radius` round
 /// the axis of `wall`, within `tol` of it, the four a quarter turn apart first; `None` where that
 /// takes more than [`MOST_SIDES`].
-fn circle_planes(wall: &Wall, radius: f64, tol: f64) -> Option<Vec<Plane>> {
+pub(super) fn circle_planes(wall: &Wall, radius: f64, tol: f64) -> Option<Vec<Plane>> {
     let sides = PI / libm::acos((1.0 - tol / radius).clamp(0.0, 1.0));
     if !(sides <= MOST_SIDES as f64) {
         return None;

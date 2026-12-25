@@ -254,7 +254,7 @@ fn thirds(ratio: f64) -> u32 {
 /// A band whose rims' lengths are more than this apart thins its count on the way. At its best one count, the geometric
 /// mean of the two rims' own, the elements are the square root of the ratio times as wide as the size at one rim and as narrow
 /// at the other: at 4, twice and half, where splitting an element in two, or joining two, gives the size itself.
-const STEEP_BAND: f64 = 4.0;
+pub const STEEP_BAND: f64 = 4.0;
 
 /// The cosine of the most a side of a four-sided block of a curved face may turn at a node: 60°.
 const SIDE_TURN: f64 = 0.5;
@@ -1503,6 +1503,9 @@ impl Work<'_> {
         self.tapering = self.tapering_faces(cos_corner);
         if !self.round_faces.keeps_grids() {
             self.round = self.tapering.clone();
+            if self.round_faces.lays_fields() {
+                self.round.extend(self.inner_faces);
+            }
         }
     }
 
