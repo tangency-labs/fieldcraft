@@ -1,0 +1,87 @@
+{
+ "title": "Oscillator under a force ramped up and held (implicit dynamics)",
+ "kind": "theory",
+ "source": "The response of an undamped single-degree-of-freedom oscillator from rest to a force that rises linearly to F₀ over t_r and then stays: for t ≥ t_r, u(t) = (F₀/k)[1 − (sin ω₀t − sin ω₀(t − t_r))/(ω₀ t_r)], and v(t) = −(F₀/(k t_r))(cos ω₀t − cos ω₀(t − t_r)); Chopra, Dynamics of Structures, §4.5. Generalised-α: Chung & Hulbert, J. Appl. Mech. 60(2), 371–375, 1993",
+ "quantities": [
+  {
+   "id": "u60_n",
+   "quantity": "displacement u_x at t = 0.6 s, after the ramp, by Newmark's average acceleration",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Newmark",
+     "nodes": [
+      1
+     ],
+     "frame": 3
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.00324294557814038,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the method is second-order accurate in h; with ω₀ h = 0.001 its recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 1.1e-07 relative here"
+  },
+  {
+   "id": "v60_n",
+   "quantity": "velocity v_x at t = 0.6 s, after the ramp, by Newmark's average acceleration",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Newmark",
+     "nodes": [
+      1
+     ],
+     "frame": 3
+    },
+    "pointer": "/nodes/0/velocity/0"
+   },
+   "value": -0.008601982019984425,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the method is second-order accurate in h; with ω₀ h = 0.001 its recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 2.1e-07 relative here"
+  },
+  {
+   "id": "u60_g",
+   "quantity": "displacement u_x at t = 0.6 s, after the ramp, by generalised-α with ρ∞ = 0.8",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Alpha",
+     "nodes": [
+      1
+     ],
+     "frame": 3
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.00324294557814038,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the method is second-order accurate in h; with ω₀ h = 0.001 its recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 1.1e-07 relative here"
+  },
+  {
+   "id": "v60_g",
+   "quantity": "velocity v_x at t = 0.6 s, after the ramp, by generalised-α with ρ∞ = 0.8",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Alpha",
+     "nodes": [
+      1
+     ],
+     "frame": 3
+    },
+    "pointer": "/nodes/0/velocity/0"
+   },
+   "value": -0.008601982019984425,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the method is second-order accurate in h; with ω₀ h = 0.001 its recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 2.3e-07 relative here"
+  }
+ ]
+}
