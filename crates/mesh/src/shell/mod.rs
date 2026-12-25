@@ -59,6 +59,10 @@
 //! triangles at the size carry Instant Meshes' orientation and position fields, whose lattice
 //! points each face is triangulated on and paired, so its rows run along the curves.
 //!
+//! With [`QuadMethod::Matched`] the fast method pairs the triangles at the size without a split:
+//! every curve gets an even number of segments, so each face can pair up completely, and an
+//! all-quadrilateral mesh falls back on the split only where triangles are still left.
+//!
 //! **Second order** ([`ShellOptions::order`] 2, [`order`]): the finished mesh gets a node on the
 //! middle of every element edge, shared by the elements along it: on its chord, or with
 //! [`ShellOptions::project_midside`] on the curve or face the edge lies on, where one that would
@@ -250,6 +254,29 @@ pub enum QuadMethod {
     /// Option D of #1353: lattice points of Instant Meshes' fields, triangulated per face and
     /// paired ([`lattice`]): quad-dominant only, rows along the curves and across blends.
     Field,
+    /// The fast method at the size without the split (#1399, #1403): every curve is given an even
+    /// number of segments first, so every face has an even number of triangles and may pair up
+    /// completely, and the triangles the matching leaves are paired by flips ([`repair`]). With
+    /// [`ShellKind::Quad4`] a mesh that still has triangles is made again by [`QuadMethod::Fast`],
+    /// whose split leaves none; the report names the faces ([`Matched`]).
+    Matched,
+}
+
+/// What [`QuadMethod::Matched`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Matched {
+    /// The pairs the repair added after the matching, and the flips that opened them.
+    pub repaired: usize,
+    pub flips: usize,
+    /// Curves with an odd number of element edges in the matched mesh (the triangles around in the
+    /// way, or a mapped face's), or after the parity pass when the attempt failed.
+    pub odd_curves: usize,
+    /// All-quadrilateral meshes: the whole surface was made again by the fast method's split.
+    pub fallback: bool,
+    /// The faces whose triangles forced that, ascending; none when an element turned over did.
+    pub fallback_faces: Vec<u32>,
+    /// Why the attempt failed, when an element turned over.
+    pub failure: Option<String>,
 }
 
 impl Default for ShellOptions {
@@ -279,7 +306,13 @@ impl ShellOptions {
             return Err(Error::Invalid("the GPU backend smooths the field method's fields: mesh with the field method, or on the CPU".into()));
         }
         match (self.method, self.kind) {
-            (QuadMethod::Fast, _) | (QuadMethod::Field, ShellKind::QuadDominant) => Ok(()),
+            (QuadMethod::Matched, _) if !self.held.is_empty() => {
+                Err(Error::Unsupported("not supported yet: the matched method with held curves".into()))
+            }
+            (QuadMethod::Matched, ShellKind::Tri3) => {
+                Err(Error::Invalid("the matched method makes quadrilaterals: mesh with a quadrilateral kind".into()))
+            }
+            (QuadMethod::Fast | QuadMethod::Matched, _) | (QuadMethod::Field, ShellKind::QuadDominant) => Ok(()),
             (QuadMethod::Field, ShellKind::Tri3) => Err(Error::Invalid("the field method makes quadrilaterals: mesh with a quadrilateral kind".into())),
             (QuadMethod::Field, ShellKind::Quad4) => Err(Error::Unsupported(
                 "not supported yet: an all-quadrilateral mesh by the field method (#1353); allow triangles for a quad-dominant mesh, or use the fast method for all quadrilaterals".into(),
@@ -360,6 +393,8 @@ pub struct ShellReport {
     /// Quadrilateral meshes: the faces planned as O-grids, bands or butterflies and left to the
     /// free method, each with why ([`mapped`]).
     pub left_out: Vec<(u32, String)>,
+    /// What the matched method did ([`QuadMethod::Matched`]).
+    pub matched: Option<Matched>,
     /// What the field method did ([`QuadMethod::Field`]).
     pub lattice: Option<LatticeReport>,
     /// Second-order meshes: the mid-side nodes put back on their chords because on the surface
@@ -656,10 +691,8 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
 pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&dyn ExactGeometry>) -> Result<ShellMesh> {
     let size = options.size;
     // Quadrilaterals split the triangles' edges in two: remesh at twice the size.
-    let remesh = match options.kind {
-        ShellKind::Tri3 | ShellKind::QuadDominant => size,
-        ShellKind::Quad4 => 2.0 * size,
-    };
+    let halve = options.kind == ShellKind::Quad4 && options.method != QuadMethod::Matched;
+    let remesh = if halve { 2.0 * size } else { size };
     options.check_method()?;
     if !(size > 0.0 && size.is_finite() && size <= fieldcraft_model::MAX_COORD) {
         return Err(Error::invalid(crate::message!["the element size must be a positive length, got ", crate::message::length(size)]));
@@ -791,7 +824,7 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         held_chains,
         held_chain,
         fixed,
-        halve: options.kind == ShellKind::Quad4,
+        halve,
         max_elements: options.max_elements,
         report: ShellReport { imprinted, ..ShellReport::default() },
     };
@@ -807,27 +840,73 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
     if options.method == QuadMethod::Field {
         w.divide_curves(crate::quad::QuadOptions::default().smoothing_sweeps)?;
     }
+    if options.method == QuadMethod::Matched {
+        w.report.matched = Some(Matched { odd_curves: w.even_curves()?, ..Matched::default() });
+    }
     // Needles left where curves and junctions crowd the mesh go by Delaunay flips. The last
     // smoothing moves the field method's curve nodes a little off their even spacing too;
     // keeping them there gave more triangles left (#1492's bracket: 28 instead of 22).
     w.flip(true);
     w.smooth();
     w.flip(true);
-    let mut mesh = match (options.kind, options.method) {
+    let attempt = w.report.matched.clone();
+    let mesh = match (options.kind, options.method) {
         (ShellKind::Tri3, _) => w.finish(),
         (ShellKind::QuadDominant, QuadMethod::Field) => w.lattice_quads(device),
         (ShellKind::Quad4 | ShellKind::QuadDominant, _) => {
             w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps, options.corner_angle)
         }
-    }?;
+    };
+    // All quadrilaterals by matching: with a triangle left, or an element turned over, the split.
+    // Only from the matched method, so the fast one never comes back here.
+    let all_matched = options.kind == ShellKind::Quad4 && options.method == QuadMethod::Matched;
+    let matched = match mesh {
+        Ok(mut m) => {
+            let odd = odd_curves(&m);
+            if let Some(r) = m.report.matched.as_mut() {
+                r.odd_curves = odd;
+            }
+            if !all_matched || m.triangles.is_empty() {
+                return finish(m, options, size, &target, exact);
+            }
+            let faces: std::collections::BTreeSet<u32> = m.tri_face.iter().copied().collect();
+            Matched { fallback: true, fallback_faces: faces.into_iter().collect(), ..m.report.matched.unwrap_or_default() }
+        }
+        Err(e) if all_matched && e.kind() == Some(crate::Kind::Failed) => {
+            Matched { fallback: true, failure: Some(e.to_string()), ..attempt.unwrap_or_default() }
+        }
+        Err(e) => return Err(e),
+    };
+    let mut again = shell_mesh_on(input, &ShellOptions { method: QuadMethod::Fast, ..options.clone() }, exact)?;
+    again.report.matched = Some(matched);
+    Ok(again)
+}
+
+/// `mesh` with its curves' nodes on the exact edges and at the order, as `options` ask.
+fn finish(mut mesh: ShellMesh, options: &ShellOptions, size: f64, target: &Tessellation, exact: Option<&dyn ExactGeometry>) -> Result<ShellMesh> {
     if options.project_corners
         && let Some(exact) = exact
     {
-        // The fast method's quadrilateral meshes report their quadrilaterals' angles alone.
-        let quads_only = options.kind != ShellKind::Tri3 && options.method == QuadMethod::Fast;
+        // The fast and matched methods' quadrilateral meshes report their quadrilaterals' angles alone.
+        let quads_only = options.kind != ShellKind::Tri3 && options.method != QuadMethod::Field;
         corners::project_corners(&mut mesh, exact, size, quads_only)?;
     }
-    if options.order == 2 { order::second_order(mesh, &target, exact, options.project_midside) } else { Ok(mesh) }
+    if options.order == 2 { order::second_order(mesh, target, exact, options.project_midside) } else { Ok(mesh) }
+}
+
+/// The curves of `mesh` with an odd number of element edges.
+fn odd_curves(mesh: &ShellMesh) -> usize {
+    let mut edges: std::collections::BTreeMap<u32, std::collections::BTreeSet<(u32, u32)>> = std::collections::BTreeMap::new();
+    for &(e, k, curve) in &mesh.curve_edges {
+        let (e, i) = (e as usize, usize::from(k).saturating_sub(1));
+        let ends = match (mesh.quads.get(e), e.checked_sub(mesh.quads.len()).and_then(|t| mesh.triangles.get(t))) {
+            (Some(q), _) => (q[i % 4], q[(i + 1) % 4]),
+            (None, Some(t)) => (t[i % 3], t[(i + 1) % 3]),
+            (None, None) => continue,
+        };
+        edges.entry(curve).or_default().insert((ends.0.min(ends.1), ends.0.max(ends.1)));
+    }
+    edges.values().filter(|e| !e.len().is_multiple_of(2)).count()
 }
 
 /// The report's corner angles of `elements` (corners each, triangles or quadrilaterals) on `points`:
@@ -1519,7 +1598,7 @@ impl Work<'_> {
     /// nodes evenly, flipping and smoothing the triangles after them. A curve the triangles
     /// around it keep from its number is counted in the report.
     fn divide_curves(&mut self, sweeps: usize) -> Result<()> {
-        let segments: Vec<usize> = self
+        let segments: Vec<Option<usize>> = self
             .curves
             .iter()
             .map(|c| {
@@ -1527,10 +1606,61 @@ impl Work<'_> {
                 let length: f64 = c.points.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>() + close.map_or(0.0, |(a, b)| dist(*a, *b));
                 // A loop keeps three segments, with a corner on it or not.
                 let least = if c.closed || c.points.first() == c.points.last() { 3 } else { 1 };
-                ((length / self.size).round() as usize).max(least)
+                Some(((length / self.size).round() as usize).max(least))
             })
             .collect();
-        let wanted = |c: u32, now: usize| segments.get(c as usize).copied().unwrap_or(now);
+        self.set_curve_counts(&segments)?;
+        for _ in 0..sweeps {
+            fieldcraft_model::progress::check()?;
+            self.space_curve_nodes();
+            self.flip(false);
+            self.smooth();
+        }
+        self.space_curve_nodes();
+        self.report.undivided_curves = self.curves_off(&segments);
+        Ok(())
+    }
+
+    /// Give every curve an even number of segments (#1399): a face's triangles are as many as its
+    /// boundary's edges, modulo two (Euler), so with every curve even each face has an even number
+    /// of triangles and may pair up completely (Remacle et al., *Blossom-Quad*, IJNME
+    /// 89(9):1102–1119, 2012, §4.2). An odd curve gains a segment (its longest split) or loses one
+    /// (its shortest collapsed), whichever is nearer the number its target lengths ask for. The
+    /// curves left odd are counted in the report.
+    fn even_curves(&mut self) -> Result<usize> {
+        let edges = edge_list(&self.tris);
+        let mut counts: Vec<Option<usize>> = vec![None; self.curves.len()];
+        for (c, list) in self.curve_segments(&edges) {
+            let n = list.len();
+            let closed = self.curves.get(c as usize).is_some_and(|c| c.closed || c.points.first() == c.points.last());
+            let least = if closed { 4 } else { 2 };
+            let asked: f64 = list.iter().map(|&(l, a, b, _)| l / self.edge_length(a, b)).sum();
+            let even = if n.is_multiple_of(2) {
+                n
+            } else if asked < n as f64 {
+                n - 1
+            } else {
+                n + 1
+            };
+            if let Some(x) = counts.get_mut(c as usize) {
+                *x = Some(even.max(least));
+            }
+        }
+        self.set_curve_counts(&counts)?;
+        let edges = edge_list(&self.tris);
+        Ok(self.curve_segments(&edges).values().filter(|l| !l.len().is_multiple_of(2)).count())
+    }
+
+    /// The curves whose number of segments is not the one `counts` asks for.
+    fn curves_off(&self, counts: &[Option<usize>]) -> usize {
+        let edges = edge_list(&self.tris);
+        self.curve_segments(&edges).iter().filter(|(c, list)| counts.get(**c as usize).copied().flatten().is_some_and(|n| n != list.len())).count()
+    }
+
+    /// Split the longest segments of each curve, or collapse its shortest, until it has the
+    /// number `counts` gives (none: as it is), as far as the triangles around allow.
+    fn set_curve_counts(&mut self, counts: &[Option<usize>]) -> Result<()> {
+        let wanted = |c: u32, now: usize| counts.get(c as usize).copied().flatten().unwrap_or(now);
         for _ in 0..MAX_SUBPASSES {
             fieldcraft_model::progress::check()?;
             let edges = edge_list(&self.tris);
@@ -1591,15 +1721,6 @@ impl Work<'_> {
                 break;
             }
         }
-        for _ in 0..sweeps {
-            fieldcraft_model::progress::check()?;
-            self.space_curve_nodes();
-            self.flip(false);
-            self.smooth();
-        }
-        self.space_curve_nodes();
-        let edges = edge_list(&self.tris);
-        self.report.undivided_curves = self.curve_segments(&edges).iter().filter(|(c, list)| wanted(**c, list.len()) != list.len()).count();
         Ok(())
     }
 
