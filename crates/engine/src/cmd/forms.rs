@@ -3833,6 +3833,33 @@ pub const ASSEMBLY_INSTANCE_RENAME: &[Field] = &[
     text("component", "Component").help("Rename this component on every instance placed from it instead of one instance.").one_of("Rename"),
     text("to", "New name").help("The new name; another instance (or component) must not already have it.").req(),
 ];
+const INSTANCE_PATTERN: &[Variant] = &[
+    variant(
+        "linear",
+        "Linear",
+        &[
+            xyz("direction", "Direction", D::None).help("The row's direction; any length.").def("[1, 0, 0]"),
+            num("spacing", "Spacing", D::Length).help("The distance between neighbours; a negative one goes the other way.").req(),
+        ],
+    ),
+    variant(
+        "circular",
+        "Circular",
+        &[
+            xyz("point", "Axis point", D::Length).help("A point on the axis the copies turn about.").def("[0, 0, 0]"),
+            xyz("axis", "Axis direction", D::None).help("The axis; any length. The copies turn right-handed about it.").def("[0, 0, 1]"),
+            range("angle", "Angle", D::Degree, -360.0, 360.0)
+                .help("The full circle is divided by the count; a smaller angle is the one from the original to the last copy.")
+                .def("360"),
+        ],
+    ),
+];
+pub const ASSEMBLY_INSTANCE_PATTERN: &[Field] = &[
+    NAME,
+    reference("instance", "Instance", C::Instance).help("The instance to repeat, by id, hierarchical path or unique display name.").req(),
+    int("count", "Count", 2, fieldcraft_model::patterns::MAX_PATTERN_COUNT as i64).help("How many there are in all, the original included.").req(),
+    variants("pattern", "Pattern", INSTANCE_PATTERN).help("A row along a direction, or a ring about an axis.").req().def(r#"{"type": "linear"}"#),
+];
 pub const ASSEMBLY_INSTANCE_SET: &[Field] = &[
     NAME,
     reference("instance", "Instance", C::Instance).help("An instance by id, hierarchical path or unique display name.").one_of("Set of"),

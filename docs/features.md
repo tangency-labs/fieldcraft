@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+136 ready, 46 coming soon.
 
 ## Geometry
 
@@ -31,7 +31,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Parts | Instances — Part instances placed from SolidCraft occurrences | ready | `assembly.instance`, (`assembly.instance.rename`) |
 | Parts | Set from Instance — A named geometry set holding the bodies of one part instance, or of every instance of a component | ready | `assembly.instance.set` |
 | Parts | Position — Move or rotate a part instance | coming soon (M7) |  |
-| Parts | Pattern — Linear or circular copies of a part instance | coming soon (M7) |  |
+| Parts | Pattern — Linear or circular copies of a part instance | ready | `assembly.instance.pattern` |
 | Regions | Set — A set of nodes, elements and faces, or of named geometry that survives remeshing | ready | `model.set.create`, `model.set.edit`, `model.set.delete`, `model.set.resolve`, `mesh.on_geometry` |
 | Regions | Reference Point — A reference point for couplings, loads and boundary conditions | ready | `model.reference_point.create`, `model.reference_point.edit`, `model.reference_point.delete` |
 | Regions | Fluid Domain — The box of fluid cells, its fluid, and the obstacle bodies voxelised from their face-tagged surfaces | ready | `model.fluid_domain.create`, `model.fluid_domain.edit`, `model.fluid_domain.delete`, `model.fluid_domain.refine`, `model.fluid_region.create`, `model.fluid_region.edit`, `model.fluid_region.delete` |
