@@ -102,11 +102,21 @@ const _: () = assert!(DESIGN_FORMAT >= 77);
 /// post's side is one face from SolidCraft 0.40, which no longer splits a cylinder in halves).
 #[test]
 fn reads_every_release_s_designs() {
-    for release in ["0.16.2", "0.17.0", "0.18.1", "0.18.2", "0.30.1", "0.40.0-rc.3", "0.40.0-rc.4", "0.41.0", "0.42.0", "0.50.0", "0.54.0"] {
+    for release in ["0.16.2", "0.17.0", "0.18.1", "0.18.2", "0.30.1", "0.40.0-rc.3", "0.40.0-rc.4", "0.41.0", "0.42.0", "0.50.0", "0.54.0", "0.68.0"]
+    {
         let path = designs().join(format!("solidcraft-{release}/hollow-box-post.solidcraft"));
         let design = open(&path);
         let [body] = design.bodies.as_slice() else { panic!("{release}: {:?}", summary(&design)) };
         assert_eq!(body.name, "Case", "{release}");
         assert_eq!(body.faces().len(), 14, "{release}");
     }
+}
+
+/// A release newer than the pinned SolidCraft (0.68.0 saves format 96): its design opens, and says so
+/// for as long as the pin reads less (#967).
+#[test]
+fn a_newer_release_s_design_opens_and_says_so() {
+    let design = open(&designs().join("solidcraft-0.68.0/hollow-box-post.solidcraft"));
+    assert_eq!(design.newer_warnings.len(), usize::from(DESIGN_FORMAT < 96), "{:?}", design.newer_warnings);
+    assert!(design.newer_warnings.iter().all(|w| w.contains("format 96")), "{:?}", design.newer_warnings);
 }

@@ -89,15 +89,23 @@ adapter that meets WebGPU's baseline, else 1x (`apps/fieldcraft/src/main.rs`, `m
 command scripts and loads no plugin.
 
 The pin decides which designs FieldCraft opens: SolidCraft's reader migrates every older design
-format and refuses a newer one, and SolidCraft releases often raise the format. A design newer
-than the pin reads (`fieldcraft_geometry::DESIGN_FORMAT`) fails with "this design was saved by a
-newer SolidCraft (format N); this FieldCraft reads up to M. Update FieldCraft to open it" (#605:
-FieldCraft 0.7.0 read up to format 21, SolidCraft 0.16.2 saves 27; #655: a FieldCraft on 0.16.2
-reads up to 27, SolidCraft 0.17 and 0.18 save 28; the pin after 0.40.1 reads up to 55, which
-SolidCraft 0.41.0 saves, and 0.42.0 saves 57; SolidCraft 0.50.0 saves 69, and the post-0.50.0 pin
-reads up to 70 and dropped `.solvecraft` from `solidcraft_io::DESIGN_EXTS`; the v0.54.0 pin read up
-to 77, which SolidCraft 0.54.0 saves, so it opened the designs of 0.51 and 0.52 that #1198 found
-refused; the v0.57.0 pin read up to 81, which SolidCraft 0.57.0 saves, the v0.65.0 pin read up to 92, which SolidCraft 0.65.0 saves, and the v0.67.1 pin reads up to 95, which SolidCraft 0.67.1 saves).
+format and salvages readable parts of a newer one (`doc.newer_file`). A design newer than the pin
+reads (`fieldcraft_geometry::DESIGN_FORMAT`) opens with warnings (naming the file format,
+`DESIGN_FORMAT`, and anything left out) when every feature is read and rebuilt without error and
+nothing left out can alter a solid body, component placement, or persistent face name. A newer
+format can also change what a saved value builds without a new field, which a released design does
+not say (format 96 made a new extrusion's `touching: one_body` build one body), so the warning
+asks to compare the bodies with SolidCraft's; a new pin settles it. Any unread
+feature, rebuild failure, or unknown change that may affect the solid fails with `"this design was
+saved by a newer SolidCraft (format N); this FieldCraft reads up to M ... . Update FieldCraft to
+open it"` (#605, #967: FieldCraft 0.7.0 read up to format 21, SolidCraft 0.16.2 saves 27; #655: a
+FieldCraft on 0.16.2 reads up to 27, SolidCraft 0.17 and 0.18 save 28; the pin after 0.40.1 reads up
+to 55, which SolidCraft 0.41.0 saves, and 0.42.0 saves 57; SolidCraft 0.50.0 saves 69, and the
+post-0.50.0 pin reads up to 70 and dropped `.solvecraft` from `solidcraft_io::DESIGN_EXTS`; the
+v0.54.0 pin read up to 77, which SolidCraft 0.54.0 saves, so it opened the designs of 0.51 and 0.52
+that #1198 found refused; the v0.57.0 pin read up to 81, which SolidCraft 0.57.0 saves, the
+v0.65.0 pin read up to 92, which SolidCraft 0.65.0 saves, and the v0.67.1 pin reads up to 95,
+which SolidCraft 0.67.1 saves).
 
 A newer pin can also name the same geometry otherwise: SolidCraft 0.16 names the pieces of a
 split face from their history (`F9:face:4` became `F9:section`), so a model saved before names

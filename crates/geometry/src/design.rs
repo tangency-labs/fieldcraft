@@ -33,6 +33,9 @@ pub struct Design {
     pub instances: Vec<crate::PartInstance>,
     /// Occurrences left out of [`Design::instances`] (a non-rigid placement), one message each.
     pub instance_warnings: Vec<String>,
+    /// The warning of a design saved by a newer SolidCraft that opened ([`open_design`]); empty
+    /// for any other.
+    pub newer_warnings: Vec<String>,
     /// The instances as opened, before any partition: what [`Design::partitioned`] remaps from.
     pub(crate) source_instances: std::sync::Arc<Vec<crate::PartInstance>>,
     /// The bodies as opened, before any partition: what [`Design::partitioned`] starts from.
@@ -149,7 +152,8 @@ pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, ImportNotes)> 
     }
     if !is_exchange_file(path) {
         return open_design(bytes).map(|d| {
-            let warnings = d.instance_warnings.clone();
+            let mut warnings = d.newer_warnings.clone();
+            warnings.extend(d.instance_warnings.iter().cloned());
             (d, ImportNotes { warnings, ..ImportNotes::default() })
         });
     }
@@ -204,45 +208,312 @@ fn reader_issue(i: &solidcraft_kernel::ImportIssue) -> ReaderIssue {
     ReaderIssue { kind, part, faces: i.faces, times: i.times, detail: i.detail.clone() }
 }
 
-/// Open a design from its file bytes (a `.solidcraft` container or a JSON design) and rebuild it.
-/// A design of a newer format than [`DESIGN_FORMAT`] is [`crate::Error::NewerDesign`].
-pub fn open_design(bytes: &[u8]) -> Result<Design> {
-    let doc = guard("read design", || solidcraft_io::read_design(bytes).map_err(|e| KernelError::Invalid(format!("not a readable design: {e}"))))
-        .map_err(|e| match saved_format(bytes) {
-            Some(format) if format > DESIGN_FORMAT => crate::Error::NewerDesign { format, reads: DESIGN_FORMAT },
-            _ => e.into(),
-        })?;
-    // From v0.40 SolidCraft opens a newer design with what it can read of it (`newer_file`
-    // names the rest). FieldCraft still refuses one: a feature this build can't read leaves a
-    // different solid, and a model's faces would be named on it.
-    if let Some(newer) = &doc.newer_file {
-        return Err(crate::Error::NewerDesign { format: newer.format, reads: DESIGN_FORMAT });
+/// Fields that are only valid as top-level container metadata in SolidCraft (`CONTAINER_ONLY`),
+/// never nested inside a feature or link.
+const CONTAINER_ONLY_KEYS: [&str; 6] = ["step_blob", "mesh_blob", "image_blob", "points_blob", "hdr_blob", "texture_blob"];
+
+fn find_nested_container_key(val: &serde_json::Value, path: &str, found: &mut Vec<String>) {
+    use serde_json::Value;
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if path.is_empty() && is_non_solid_key(k) {
+                    continue;
+                }
+                let inner = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                if !path.is_empty() && CONTAINER_ONLY_KEYS.contains(&k.as_str()) {
+                    found.push(format!("field `{inner}`"));
+                } else {
+                    find_nested_container_key(v, &inner, found);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                let label = item.get("name").and_then(Value::as_str).map_or_else(|| i.to_string(), str::to_owned);
+                find_nested_container_key(item, &format!("{path}[{label}]"), found);
+            }
+        }
+        _ => {}
     }
-    rebuild(&doc)
 }
 
-/// The format a design file says it has (`"format": "solidcraft/N"`), in a JSON design or in a
-/// container's `document.json`; `None` when the file doesn't say. Read only when SolidCraft
-/// refused the file, to tell a newer design from a broken one.
-fn saved_format(bytes: &[u8]) -> Option<u32> {
+/// Open a design from its file bytes (a `.solidcraft` container or a JSON design) and rebuild it.
+///
+/// A design saved by a newer SolidCraft than [`DESIGN_FORMAT`] (`doc.newer_file`) opens with a
+/// warning in [`Design::newer_warnings`] when every feature was read and built and nothing left
+/// out can change a solid, a placement or a face name; else it is [`crate::Error::NewerDesign`].
+///
+/// That does not prove the solids are SolidCraft's. A newer format can give a saved value another
+/// meaning without a new field (format 96 builds a new extrusion's `touching: one_body` as one
+/// body, which format 95 ignores), and a released design does not list such changes: only its
+/// number says that there may be some, so the warning asks to compare the bodies.
+pub fn open_design(bytes: &[u8]) -> Result<Design> {
+    let doc = guard("read design", || solidcraft_io::read_design(bytes).map_err(|e| KernelError::Invalid(format!("not a readable design: {e}"))))
+        .map_err(|e| match saved_header(bytes) {
+            Some((format, newer)) if format > DESIGN_FORMAT || newer => {
+                crate::Error::NewerDesign { format, reads: DESIGN_FORMAT, reason: Some(reader_reason(&e.to_string()).to_owned()) }
+            }
+            _ => e.into(),
+        })?;
+    let Some(newer) = &doc.newer_file else { return rebuild(&doc) };
+    if let Some(raw_json) = extract_document_json(bytes)
+        && let Ok(raw_val) = serde_json::from_slice::<serde_json::Value>(&raw_json)
+    {
+        let mut nested = Vec::new();
+        find_nested_container_key(&raw_val, "", &mut nested);
+        if !nested.is_empty() {
+            return Err(crate::Error::NewerDesign { format: newer.format, reads: DESIGN_FORMAT, reason: Some(listed(&nested)) });
+        }
+    }
+    let emptied = check_newer_before_rebuild(&doc, newer)?;
+    let mut design = rebuild(&doc)?;
+    if let Some(err) = design.errors.first() {
+        return Err(crate::Error::NewerDesign {
+            format: newer.format,
+            reads: DESIGN_FORMAT,
+            reason: Some(format!("feature `{}` failed to rebuild: {}", err.feature, err.message)),
+        });
+    }
+    design.newer_warnings = vec![newer_design_warning(newer, &emptied)];
+    Ok(design)
+}
+
+/// Why SolidCraft's reader could not read a newer design, without its own advice to update
+/// SolidCraft (the person has the newer one; it is FieldCraft that is older).
+fn reader_reason(error: &str) -> &str {
+    let why = error.split_once("can't read it: ").map_or(error, |(_, why)| why);
+    why.strip_suffix(". Update SolidCraft to open it").unwrap_or(why)
+}
+
+/// How many names a refusal or a warning lists before it counts the rest.
+const LISTED: usize = 5;
+
+fn listed(names: &[String]) -> String {
+    let shown = names.iter().take(LISTED).cloned().collect::<Vec<_>>().join("; ");
+    match names.len().saturating_sub(LISTED) {
+        0 => shown,
+        more => format!("{shown}; and {more} more"),
+    }
+}
+
+/// The container parts that hold no solid of their own: blobs, kept only when something left out
+/// (judged by itself) names them, drawings, review pictures and signatures.
+const NON_SOLID_PARTS: [&str; 4] = ["blobs/", "drawings/", "markups/", "provenance/"];
+
+/// Refuse a newer design before rebuilding when a feature is unread, or when something left out
+/// could change a solid, a placement or a face name. Returns the fields left out that hold only
+/// something empty, for the warning.
+fn check_newer_before_rebuild(doc: &Document, newer: &solidcraft_doc::newer_file::NewerFile) -> Result<Vec<String>> {
+    let refuse = |reason: String| Err(crate::Error::NewerDesign { format: newer.format, reads: DESIGN_FORMAT, reason: Some(reason) });
+    for feature in &doc.features {
+        if let solidcraft_doc::FeatureKind::NewerFileFeature { raw } = &feature.kind {
+            return refuse(format!("unread feature `{}` ({})", feature.name, raw.kind()));
+        }
+    }
+    if let Some(what) = newer.not_understood.iter().find(|what| !is_non_solid_omission(what)) {
+        return refuse(what.clone());
+    }
+    // The reader fills in a missing feature list without saying so.
+    if doc.features.is_empty() {
+        return refuse("no feature of it could be read".into());
+    }
+    if newer.container.is_some() {
+        return refuse("unknown container format".into());
+    }
+    if let Some((name, _)) = newer.parts.iter().find(|(name, _)| !NON_SOLID_PARTS.iter().any(|known| name.starts_with(known))) {
+        return refuse(format!("unknown container part `{name}`"));
+    }
+    // A development build's design names every unreleased change of its build, used or not.
+    let unknown: Vec<String> = newer.unknown_changes.iter().filter(|c| *c != NEWER_DRAWING).map(|c| format!("`{c}`")).collect();
+    if !unknown.is_empty() {
+        return refuse(format!("format changes this version doesn't know: {}", listed(&unknown)));
+    }
+    let Dropped { set, empty } = dropped_values(doc)?;
+    if !set.is_empty() {
+        return refuse(listed(&set));
+    }
+    Ok(empty)
+}
+
+/// The change SolidCraft's reader names for a design whose drawings alone are newer.
+const NEWER_DRAWING: &str = "a newer drawing format";
+
+/// Fields the reader dropped without naming them in `NewerFile::not_understood`, which leaves out
+/// those that hold `false`, `0` or something empty.
+#[derive(Default)]
+struct Dropped {
+    /// `false` and `0`: SolidCraft leaves a field out while it holds its default, so one saved like
+    /// this means something else than no field (as `heal: false` of a deleted face does).
+    set: Vec<String>,
+    /// An empty text, list or record: nothing recorded yet (a cut's `name_kept_by` until it splits
+    /// a body).
+    empty: Vec<String>,
+}
+
+fn dropped_values(doc: &Document) -> Result<Dropped> {
+    use solidcraft_doc::FeatureKind;
+    // Without the large payloads, which the comparison does not need.
+    let mut light = doc.clone();
+    light.drawings.clear();
+    light.point_clouds.clear();
+    for feature in &mut light.features {
+        match &mut feature.kind {
+            FeatureKind::Import { step, .. } => *step = "".into(),
+            FeatureKind::MeshImport { meshes, .. } => {
+                for mesh in meshes {
+                    mesh.positions = Vec::new().into();
+                    mesh.triangles = Vec::new().into();
+                    mesh.corner_normals = Vec::new().into();
+                }
+            }
+            _ => {}
+        }
+    }
+    let read = serde_json::to_value(&light).map_err(|e| crate::Error::Failed(format!("compare the design with its file: {e}")))?;
+    let mut saved = read.clone();
+    // What the next save would put back is what the reader dropped.
+    solidcraft_doc::newer_file::restore(&light, &mut saved);
+    let mut dropped = Dropped::default();
+    find_dropped(&read, &saved, "", &mut dropped);
+    Ok(dropped)
+}
+
+fn find_dropped(read: &serde_json::Value, saved: &serde_json::Value, path: &str, dropped: &mut Dropped) {
+    use serde_json::Value;
+    match (read, saved) {
+        (Value::Object(read), Value::Object(saved)) => {
+            for (key, value) in saved {
+                let known = read.get(key);
+                if known == Some(value) || (path.is_empty() && is_non_solid_key(key)) {
+                    continue;
+                }
+                let inner = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
+                match (known, value) {
+                    (Some(known), _) => find_dropped(known, value, &inner, dropped),
+                    (None, Value::Bool(false)) => dropped.set.push(format!("field `{inner}`")),
+                    (None, Value::Number(n)) if n.as_f64() == Some(0.0) => dropped.set.push(format!("field `{inner}`")),
+                    (None, Value::String(text)) if text.is_empty() => dropped.empty.push(format!("empty field `{inner}`")),
+                    (None, Value::Array(list)) if list.is_empty() => dropped.empty.push(format!("empty field `{inner}`")),
+                    (None, Value::Object(record)) if record.is_empty() => dropped.empty.push(format!("empty field `{inner}`")),
+                    // `null` is no field; the rest is in `not_understood`.
+                    _ => {}
+                }
+            }
+        }
+        (Value::Array(read), Value::Array(saved)) => {
+            for (i, (read, saved)) in read.iter().zip(saved).enumerate() {
+                if read != saved {
+                    let name = saved.get("name").and_then(Value::as_str).map_or_else(|| i.to_string(), str::to_owned);
+                    find_dropped(read, saved, &format!("{path}[{name}]"), dropped);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The warning of a newer design that opened: what its number means, and what was left out.
+fn newer_design_warning(newer: &solidcraft_doc::newer_file::NewerFile, emptied: &[String]) -> String {
+    let mut text = if newer.format > newer.reads_up_to {
+        format!(
+            "This design was saved by a newer SolidCraft (format {}); this FieldCraft reads up to {}. Every feature was read and built, but a \
+             newer format can also change what a saved feature builds: compare the bodies with SolidCraft's before relying on them.",
+            newer.format, newer.reads_up_to
+        )
+    } else {
+        "This design holds a drawing saved by a newer SolidCraft.".to_string()
+    };
+    let left_out: Vec<String> = newer.not_understood.iter().chain(emptied).cloned().collect();
+    if !left_out.is_empty() {
+        text.push_str(&format!(" Left out: {}.", listed(&left_out)));
+    }
+    text
+}
+
+/// Whether a `NewerFile::not_understood` entry names something that cannot change a rebuilt solid
+/// body, component placement, or persistent face name. When in doubt, returns `false`.
+fn is_non_solid_omission(what: &str) -> bool {
+    if what.starts_with("drawing `") && what.contains(" (saved by a newer SolidCraft, drawing format ") {
+        return true;
+    }
+    if let Some(rest) = what.strip_prefix("section `")
+        && let Some((key, tail)) = rest.split_once("` (")
+        && tail.ends_with(')')
+    {
+        return is_non_solid_key(key);
+    }
+    if let Some(path) = what.strip_prefix("field `").and_then(|s| s.strip_suffix('`')) {
+        let root = path.split(['.', '[', '#']).next().unwrap_or("");
+        return is_non_solid_key(root);
+    }
+    false
+}
+
+/// Top-level `Document` keys that hold drawings, views, annotations, looks or notes for people.
+/// SolidCraft builds and places nothing from them, and FieldCraft reads none of them but a body's
+/// look, for its colour (a design's materials are not a model's). The timeline's folders
+/// (`timeline_groups`) are not here: a configuration suppresses features by folder.
+fn is_non_solid_key(key: &str) -> bool {
+    matches!(
+        key,
+        "drawings"
+            | "canvases"
+            | "point_clouds"
+            | "render"
+            | "metadata"
+            | "favorites"
+            | "param_comments"
+            | "user_parameter_groups"
+            | "deleted_feature_names"
+            | "browser_groups"
+            | "browser_order"
+            | "named_views"
+            | "named_selections"
+            | "home_view"
+            | "saved_sections"
+            | "plane_extents"
+            | "view_frame"
+            | "notes"
+            | "annotations"
+            | "welds"
+            | "weld_execution_class"
+            | "bend_notes"
+            | "materials"
+            | "file_materials"
+            | "user_materials"
+            | "appearances"
+    )
+}
+
+fn extract_document_json(bytes: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
     use std::io::Read;
+    if bytes.len() > MAX_DESIGN_BYTES {
+        return None;
+    }
+    if solidcraft_io::is_design_container(bytes) {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+        let mut out = Vec::new();
+        zip.by_name("document.json").ok()?.take(MAX_DESIGN_BYTES as u64).read_to_end(&mut out).ok()?;
+        Some(std::borrow::Cow::Owned(out))
+    } else {
+        Some(std::borrow::Cow::Borrowed(bytes))
+    }
+}
+
+/// The format a design file says it has (`"format": "solidcraft/N"`) and whether its `format` or
+/// `format_pending` is newer than this build, in a JSON design or in a container's `document.json`.
+/// Read only when SolidCraft refused the file, to tell a newer design from a broken one.
+fn saved_header(bytes: &[u8]) -> Option<(u32, bool)> {
     #[derive(serde::Deserialize)]
     struct Head {
         format: String,
     }
-    if bytes.len() > MAX_DESIGN_BYTES {
-        return None;
-    }
-    let json = if solidcraft_io::is_design_container(bytes) {
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
-        let mut out = Vec::new();
-        zip.by_name("document.json").ok()?.take(MAX_DESIGN_BYTES as u64).read_to_end(&mut out).ok()?;
-        std::borrow::Cow::Owned(out)
-    } else {
-        std::borrow::Cow::Borrowed(bytes)
-    };
+    let json = extract_document_json(bytes)?;
     let head: Head = serde_json::from_slice(&json).ok()?;
-    solidcraft_doc::format::version_of(&head.format)
+    let format = solidcraft_doc::format::version_of(&head.format)?;
+    let newer = std::str::from_utf8(&json).ok().is_some_and(solidcraft_doc::format::says_newer);
+    Some((format, newer))
 }
 
 /// Rebuild an in-memory document (the design half of [`open_design`]).
@@ -331,6 +602,7 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         source_instances: std::sync::Arc::new(extracted.instances.clone()),
         instances: extracted.instances,
         instance_warnings: extracted.warnings,
+        newer_warnings: Vec::new(),
         history: Some(std::sync::Arc::new(history)),
         defeat: None,
         mids: Vec::new(),
@@ -626,40 +898,271 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_newer_design_asks_for_a_newer_fieldcraft() {
-        let newer = DESIGN_FORMAT + 1;
-        let container = sample::plate_design(&Plate::default()).unwrap();
-        let text = String::from_utf8(solidcraft_io::write_design(&solidcraft_io::read_design(&container).unwrap()).unwrap()).unwrap();
-        let json = text.replacen(&format!("\"solidcraft/{DESIGN_FORMAT}\""), &format!("\"solidcraft/{newer}\""), 1);
-        assert_ne!(json, text, "the sample design says its format");
-        let error = open_design(json.as_bytes()).unwrap_err();
-        assert_eq!(error, crate::Error::NewerDesign { format: newer, reads: DESIGN_FORMAT });
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "this design was saved by a newer SolidCraft (format {newer}); this FieldCraft reads up to {DESIGN_FORMAT}. Update FieldCraft to open it"
-            )
-        );
-        // The same inside a container, as the desktop app saves it.
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&container[..])).unwrap();
+    fn container_with_document_json(container: &[u8], mut rewrite: impl FnMut(String) -> String) -> Vec<u8> {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(container)).unwrap();
         let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for i in 0..zip.len() {
             let mut part = zip.by_index(i).unwrap();
             let name = part.name().unwrap().to_string();
-            let mut data = String::new();
-            std::io::Read::read_to_string(&mut part, &mut data).unwrap();
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut part, &mut data).unwrap();
             if name == "document.json" {
-                data = data.replacen(&format!("\"solidcraft/{DESIGN_FORMAT}\""), &format!("\"solidcraft/{newer}\""), 1);
+                let text = String::from_utf8(data).unwrap();
+                data = rewrite(text).into_bytes();
             }
             out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
-            std::io::Write::write_all(&mut out, data.as_bytes()).unwrap();
+            std::io::Write::write_all(&mut out, &data).unwrap();
         }
-        let container = out.finish().unwrap().into_inner();
-        assert_eq!(open_design(&container).unwrap_err(), crate::Error::NewerDesign { format: newer, reads: DESIGN_FORMAT });
+        out.finish().unwrap().into_inner()
+    }
+
+    fn bump_format_json(text: &str, format: u32) -> String {
+        let bumped = text.replacen(&format!("\"solidcraft/{DESIGN_FORMAT}\""), &format!("\"solidcraft/{format}\""), 1);
+        assert_ne!(bumped, text, "the sample design says its format");
+        bumped
+    }
+
+    #[test]
+    fn a_newer_design_opens_when_all_features_read_and_rebuild() {
+        let newer = DESIGN_FORMAT + 1;
+        let container = sample::plate_design(&Plate::default()).unwrap();
+        let base = open_design(&container).unwrap();
+        let text = String::from_utf8(solidcraft_io::write_design(&solidcraft_io::read_design(&container).unwrap()).unwrap()).unwrap();
+        let json = bump_format_json(&text, newer);
+
+        let opened_json = open_design(json.as_bytes()).unwrap();
+        assert_eq!(opened_json.bodies.len(), base.bodies.len());
+        assert_eq!(opened_json.bodies[0].faces(), base.bodies[0].faces());
+        assert_eq!(opened_json.newer_warnings.len(), 1);
+        assert!(opened_json.newer_warnings[0].contains(&format!("format {newer}")), "{:?}", opened_json.newer_warnings);
+        assert!(opened_json.newer_warnings[0].contains(&format!("up to {DESIGN_FORMAT}")), "{:?}", opened_json.newer_warnings);
+
+        let (_, geom_notes) = open_geometry("plate.solidcraft", json.as_bytes()).unwrap();
+        assert!(
+            geom_notes.warnings.iter().any(|w| w.contains(&format!("format {newer}")) && w.contains(&format!("up to {DESIGN_FORMAT}"))),
+            "{geom_notes:?}"
+        );
+
+        // The same inside a container, as the desktop app saves it.
+        let newer_container = container_with_document_json(&container, |doc| bump_format_json(&doc, newer));
+        let opened_container = open_design(&newer_container).unwrap();
+        assert_eq!(opened_container.bodies[0].faces(), base.bodies[0].faces());
+        assert_eq!(opened_container.newer_warnings.len(), 1);
+
         // A broken design of a format this build reads is still SolidCraft's own error.
         let broken = text.replacen("\"features\"", "\"features\": 1, \"x\"", 1);
         assert!(matches!(open_design(broken.as_bytes()), Err(crate::Error::Invalid(_))));
+    }
+
+    #[test]
+    fn a_newer_design_with_an_unknown_feature_is_refused() {
+        let newer = DESIGN_FORMAT + 1;
+        let container = sample::plate_design(&Plate::default()).unwrap();
+        let text = String::from_utf8(solidcraft_io::write_design(&solidcraft_io::read_design(&container).unwrap()).unwrap()).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&bump_format_json(&text, newer)).unwrap();
+        v["features"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": 999,
+            "name": "FutureLattice",
+            "type": "future_lattice",
+            "cell": 4.0
+        }));
+        let err = open_design(v.to_string().as_bytes()).unwrap_err();
+        assert!(matches!(err, crate::Error::NewerDesign { format, reads, .. } if format == newer && reads == DESIGN_FORMAT), "{err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains("FutureLattice") && msg.contains("future_lattice") && msg.contains("Update FieldCraft"), "{msg}");
+
+        // Nested container-only keys (e.g. `step_blob` inside a feature) are refused, and defeature preserves newer warnings.
+        let nested_blob = refusal(&newer_plate(newer, |v| v["features"][0]["step_blob"] = serde_json::json!(false)));
+        assert!(nested_blob.contains("step_blob"), "{nested_blob}");
+        let opened = open_design(&newer_plate(newer, |_| {})).unwrap();
+        let (def, _) = opened.defeatured(&[]).unwrap();
+        assert_eq!(def.newer_warnings, opened.newer_warnings);
+    }
+
+    #[test]
+    fn a_newer_design_with_a_non_solid_omission_opens_with_warning() {
+        let newer = DESIGN_FORMAT + 1;
+        let container = sample::plate_design(&Plate::default()).unwrap();
+        let base = open_design(&container).unwrap();
+        let text = String::from_utf8(solidcraft_io::write_design(&solidcraft_io::read_design(&container).unwrap()).unwrap()).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&bump_format_json(&text, newer)).unwrap();
+        v["named_views"] = serde_json::json!({"future_lighting": true});
+        let opened = open_design(v.to_string().as_bytes()).unwrap();
+        assert_eq!(opened.bodies[0].faces(), base.bodies[0].faces());
+        let vol_base = base.bodies[0].measure().unwrap().volume;
+        let vol_opened = opened.bodies[0].measure().unwrap().volume;
+        assert!((vol_opened - vol_base).abs() < 1e-9);
+        assert_eq!(opened.newer_warnings.len(), 1);
+        let warn = &opened.newer_warnings[0];
+        assert!(
+            warn.contains(&format!("format {newer}")) && warn.contains(&format!("up to {DESIGN_FORMAT}")) && warn.contains("named_views"),
+            "{warn}"
+        );
+    }
+
+    #[test]
+    fn a_newer_design_with_solid_affecting_unknowns_or_rebuild_errors_is_refused() {
+        let newer = DESIGN_FORMAT + 1;
+        let container = sample::plate_design(&Plate::default()).unwrap();
+        let text = String::from_utf8(solidcraft_io::write_design(&solidcraft_io::read_design(&container).unwrap()).unwrap()).unwrap();
+
+        // Unknown field on a solid-building feature -> refused.
+        let mut with_feat_field: serde_json::Value = serde_json::from_str(&bump_format_json(&text, newer)).unwrap();
+        with_feat_field["features"][0]["future_taper"] = serde_json::json!(0.1);
+        let err = open_design(with_feat_field.to_string().as_bytes()).unwrap_err();
+        assert!(matches!(err, crate::Error::NewerDesign { format, .. } if format == newer), "{err:?}");
+
+        // Unknown top-level section -> refused when in doubt.
+        let mut with_section: serde_json::Value = serde_json::from_str(&bump_format_json(&text, newer)).unwrap();
+        with_section["future_solid_rule"] = serde_json::json!({"strict": true});
+        let err = open_design(with_section.to_string().as_bytes()).unwrap_err();
+        assert!(matches!(err, crate::Error::NewerDesign { format, .. } if format == newer), "{err:?}");
+
+        // Unknown format_pending at current format -> refused.
+        let mut with_pending: serde_json::Value = serde_json::from_str(&text).unwrap();
+        with_pending["format_pending"] = serde_json::json!(["future-solid-flag"]);
+        let err = open_design(with_pending.to_string().as_bytes()).unwrap_err();
+        assert!(matches!(err, crate::Error::NewerDesign { reads, .. } if reads == DESIGN_FORMAT), "{err:?}");
+
+        // All features read, but one fails rebuild -> refused when newer (allowed with design.errors when current).
+        let broken_param = text.replacen("\"thickness + 1 mm\"", "\"missing_thickness\"", 1);
+        assert_ne!(broken_param, text);
+        assert!(!open_design(broken_param.as_bytes()).unwrap().errors.is_empty());
+        let newer_broken_param = bump_format_json(&broken_param, newer);
+        let err = open_design(newer_broken_param.as_bytes()).unwrap_err();
+        assert!(matches!(err, crate::Error::NewerDesign { format, .. } if format == newer), "{err:?}");
+        assert!(err.to_string().contains("failed to rebuild"), "{err}");
+    }
+
+    #[test]
+    fn a_newer_linked_design_opens_when_intact_and_refuses_on_missing_or_unknown_link_data() {
+        use solidcraft_kernel::{ExportBody, StepHeader, step_export_bodies};
+        let block = crate::block([0.0; 3], [10.0, 20.0, 30.0]).unwrap();
+        let step = guard("export linked step", || {
+            step_export_bodies(&[ExportBody { name: "LinkedPart".into(), body: &block.body, color: None }], &StepHeader::default())
+        })
+        .unwrap();
+
+        let mut doc = Document::new("Assembly");
+        let id = doc
+            .add_feature(
+                solidcraft_doc::FeatureKind::Import {
+                    file: "part.solidcraft".into(),
+                    step: step.into(),
+                    components: Vec::new(),
+                    skip: Vec::new(),
+                    records: None,
+                    body_index: None,
+                },
+                Some("LinkedPart"),
+            )
+            .unwrap();
+        doc.links.insert(1, solidcraft_doc::DesignLink { path: "part.solidcraft".into(), feature: id, ..solidcraft_doc::DesignLink::default() });
+
+        let newer = DESIGN_FORMAT + 1;
+        let json = String::from_utf8(solidcraft_io::write_design(&doc).unwrap()).unwrap();
+        let newer_json = bump_format_json(&json, newer);
+        let opened = open_design(newer_json.as_bytes()).unwrap();
+        assert_eq!(opened.bodies.len(), 1);
+        assert_eq!(opened.newer_warnings.len(), 1);
+
+        // Unknown field inside `links` -> refused.
+        let mut unknown_link: serde_json::Value = serde_json::from_str(&newer_json).unwrap();
+        unknown_link["links"]["1"]["future_link_mode"] = serde_json::json!(true);
+        assert!(matches!(open_design(unknown_link.to_string().as_bytes()), Err(crate::Error::NewerDesign { format, .. }) if format == newer));
+
+        // Linked bodies left out of the newer file -> Import fails rebuild -> refused.
+        if let solidcraft_doc::FeatureKind::Import { step, .. } = &mut doc.feature_mut(id).unwrap().kind {
+            *step = "".into();
+        }
+        doc.linked_bodies_left_out = true;
+        let stripped_newer = bump_format_json(&String::from_utf8(solidcraft_io::write_design(&doc).unwrap()).unwrap(), newer);
+        let err = open_design(stripped_newer.as_bytes()).unwrap_err();
+        assert!(matches!(err, crate::Error::NewerDesign { format, .. } if format == newer), "{err:?}");
+        assert!(err.to_string().contains("LinkedPart"), "{err}");
+    }
+
+    /// The plate's design in JSON, said to be of format `format`, changed by `change`.
+    fn newer_plate(format: u32, change: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+        let container = sample::plate_design(&Plate::default()).unwrap();
+        let text = String::from_utf8(solidcraft_io::write_design(&solidcraft_io::read_design(&container).unwrap()).unwrap()).unwrap();
+        let mut design: serde_json::Value = serde_json::from_str(&bump_format_json(&text, format)).unwrap();
+        change(&mut design);
+        design.to_string().into_bytes()
+    }
+
+    fn refusal(bytes: &[u8]) -> String {
+        match open_design(bytes) {
+            Err(e @ crate::Error::NewerDesign { .. }) => e.to_string(),
+            other => panic!("not refused as a newer design: {:?}", other.map(|d| d.newer_warnings)),
+        }
+    }
+
+    /// SolidCraft's reader names a field it drops only when it holds something. A `false` or a `0` that was
+    /// written is not the field's default, so on a feature it is refused; an empty list is named in the warning.
+    #[test]
+    fn a_newer_design_s_dropped_false_or_zero_is_refused_and_an_empty_list_is_named() {
+        let newer = DESIGN_FORMAT + 1;
+        for value in [serde_json::json!(false), serde_json::json!(0)] {
+            let message = refusal(&newer_plate(newer, |v| v["features"][0]["future_rule"] = value.clone()));
+            assert!(message.contains("future_rule"), "{value}: {message}");
+        }
+        let opened = open_design(&newer_plate(newer, |v| v["features"][0]["future_names"] = serde_json::json!([]))).unwrap();
+        assert!(opened.newer_warnings[0].contains("future_names"), "{:?}", opened.newer_warnings);
+        // One in a section that builds nothing is not looked at.
+        assert!(open_design(&newer_plate(newer, |v| v["metadata"] = serde_json::json!({"future_flag": false}))).is_ok());
+    }
+
+    /// A newer format can change what a saved value builds without a new field, and the file does not say so: the
+    /// warning does, for every design of a newer number.
+    #[test]
+    fn a_newer_design_s_warning_asks_to_compare_the_bodies() {
+        let opened = open_design(&newer_plate(DESIGN_FORMAT + 1, |_| {})).unwrap();
+        let [warning] = opened.newer_warnings.as_slice() else { panic!("{:?}", opened.newer_warnings) };
+        assert!(warning.contains("compare the bodies"), "{warning}");
+        assert!(!warning.contains("Left out"), "{warning}");
+    }
+
+    /// A development build lists the changes no release has yet, used or not. One that a feature uses is named by its
+    /// field; else the first few names are given and the rest counted.
+    #[test]
+    fn a_development_build_s_design_is_refused_with_the_changes_it_names() {
+        let newer = DESIGN_FORMAT + 4;
+        let changes: Vec<String> = (1..=19).map(|i| format!("future-change-{i:02}")).collect();
+        let message = refusal(&newer_plate(newer, |v| v["format_pending"] = serde_json::json!(changes)));
+        assert!(message.contains("`future-change-01`") && message.contains("and 14 more"), "{message}");
+        assert!(!message.contains("future-change-06"), "{message}");
+        let message = refusal(&newer_plate(newer, |v| {
+            v["format_pending"] = serde_json::json!(changes);
+            v["features"].as_array_mut().unwrap().push(serde_json::json!({
+                "id": 999, "name": "DeleteFace1", "type": "delete_face", "faces": [[1.0, 2.0, 3.0]], "grow": true, "future_grow_hole": true
+            }));
+        }));
+        assert!(message.contains("features[DeleteFace1].future_grow_hole"), "{message}");
+    }
+
+    /// A timeline folder can carry a suppression, and a container part this build doesn't know can hold anything.
+    #[test]
+    fn a_newer_design_s_unknown_folder_data_or_container_part_is_refused() {
+        let newer = DESIGN_FORMAT + 1;
+        let message = refusal(&newer_plate(newer, |v| v["timeline_groups"] = serde_json::json!({"future": true})));
+        assert!(message.contains("timeline_groups"), "{message}");
+
+        let container = container_with_document_json(&sample::plate_design(&Plate::default()).unwrap(), |doc| bump_format_json(&doc, newer));
+        assert!(open_design(&container).is_ok());
+        let mut zip = zip::ZipWriter::new_append(std::io::Cursor::new(container)).unwrap();
+        zip.start_file("solids/future.bin", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, b"future").unwrap();
+        let message = refusal(&zip.finish().unwrap().into_inner());
+        assert!(message.contains("solids/future.bin"), "{message}");
+    }
+
+    #[test]
+    fn a_newer_design_the_reader_refuses_does_not_ask_to_update_solidcraft() {
+        let error = "not a readable design: design: this design was saved by a newer SolidCraft (format 99, this version reads up to 95) and \
+                     this version can't read it: two features have id 3. Update SolidCraft to open it";
+        assert_eq!(reader_reason(error), "two features have id 3");
+        assert_eq!(reader_reason("not a readable design: x"), "not a readable design: x");
     }
 
     #[test]
