@@ -802,6 +802,11 @@ fn write_end_state<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, es
     let slipping_at = ragged_offsets(es.contact.iter().map(|c| c.slipping.len()))?;
     let slipping: Vec<u32> = es.contact.iter().flat_map(|c| c.slipping.iter().map(|s| u32::from(*s))).collect();
     w.ragged_u32(store, "tables/end_state_contacts/slipping", &slipping_at, &slipping)?;
+    // The share of an interference applied: a column only where a contact is an interference fit.
+    if es.contact.iter().any(|c| c.applied != 0.0) {
+        let applied: Vec<f64> = es.contact.iter().map(|c| c.applied).collect();
+        w.column_f64(store, "end_state_contacts", "interference_applied", 1, &applied)?;
+    }
 
     if let Some((weights, offsets)) = &es.temperatures {
         w.field_f64(store, "end_state_temperature_weights", "nodes", 1, None, weights, Encoding::LOSSLESS)?;
@@ -853,10 +858,14 @@ fn read_end_state<S: ReadStore + ?Sized>(
     let multipliers = scalars(ragged::<_, 1>(r, "tables/end_state_contacts/multipliers", shape.contacts)?);
     let traction = ragged::<_, 3>(r, "tables/end_state_contacts/traction", shape.contacts)?;
     let slipping = ragged_u32(r, "tables/end_state_contacts/slipping", shape.contacts)?;
+    let mut applied = r.column_f64("end_state_contacts", "interference_applied", 1)?;
+    check_count("the end state's shares of the interferences", applied.len(), shape.contacts, true)?;
+    applied.resize(shape.contacts, 0.0);
 
     let mut multipliers = multipliers.into_iter();
     let mut traction = traction.into_iter();
     let mut slipping = slipping.into_iter();
+    let mut applied = applied.into_iter();
     let mut contact = Vec::with_capacity(contact_list.len());
     for c in contact_list {
         let m = next_of(&mut multipliers, "end_state_contacts")?;
@@ -873,7 +882,12 @@ fn read_end_state<S: ReadStore + ?Sized>(
                 other => Err(Error::Invalid(format!("a slip flag {other} is not 0 or 1"))),
             })
             .collect::<Result<Vec<bool>>>()?;
-        contact.push(fieldcraft_solver::contact::Committed { multipliers: m, traction: t, slipping });
+        contact.push(fieldcraft_solver::contact::Committed {
+            multipliers: m,
+            traction: t,
+            slipping,
+            applied: next_of(&mut applied, "end_state_contacts")?,
+        });
     }
     let temperatures = if temperatures {
         let weights = r.field_f64("end_state_temperature_weights", "nodes", 1)?;

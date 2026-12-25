@@ -113,6 +113,8 @@ fn contacts() -> Vec<ContactResult> {
         status: vec![Status::Closed, Status::Stick],
         force: [0.0, 0.0, 10.0],
         normal_force: 10.0,
+        closed_area: Some(1.25),
+        interference: Some(3e-5),
         penetration: 1e-6,
         augmentations: 2,
     };
@@ -127,6 +129,8 @@ fn contacts() -> Vec<ContactResult> {
         status: vec![Status::Open, Status::Slip, Status::Closed],
         force: [0.0; 3],
         normal_force: 0.75,
+        closed_area: None,
+        interference: None,
         penetration: -0.0,
         augmentations: 0,
     };
@@ -136,8 +140,8 @@ fn contacts() -> Vec<ContactResult> {
 /// The end-state contact history of `contacts()`, in the same order.
 fn committed() -> Vec<Committed> {
     vec![
-        Committed { multipliers: vec![-10.0, 0.0], traction: vec![[0.0, 0.0, 10.0], [0.0; 3]], slipping: vec![false, true] },
-        Committed { multipliers: vec![0.5, 0.25, 0.0], traction: Vec::new(), slipping: Vec::new() },
+        Committed { multipliers: vec![-10.0, 0.0], traction: vec![[0.0, 0.0, 10.0], [0.0; 3]], slipping: vec![false, true], applied: 1.0 },
+        Committed { multipliers: vec![0.5, 0.25, 0.0], traction: Vec::new(), slipping: Vec::new(), applied: 0.0 },
     ]
 }
 

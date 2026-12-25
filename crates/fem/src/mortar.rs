@@ -197,8 +197,9 @@ fn clip<T: Real>(subject: &[Flat<T>], clip: &[Flat<T>]) -> Vec<Flat<T>> {
 }
 
 /// The shape functions of a face (of 3 or 4 projected corners `p`) at plane point `y`: the
-/// inverse of its linear or bilinear map. `None` when it has no inverse there.
-fn shape_at<T: Real>(p: &[Flat<T>], y: Flat<T>) -> Option<[T; 4]> {
+/// inverse of its linear or bilinear map. `None` when it has no inverse there. `apart`: as
+/// [`integrate_apart`].
+fn shape_at<T: Real>(p: &[Flat<T>], y: Flat<T>, apart: bool) -> Option<[T; 4]> {
     let zero = T::cst(0.0);
     match p {
         [p0, p1, p2] => {
@@ -223,7 +224,15 @@ fn shape_at<T: Real>(p: &[Flat<T>], y: Flat<T>) -> Option<[T; 4]> {
                 if !(k1.val().abs() > 0.0) {
                     return None;
                 }
-                -k0 / k1
+                let u = -k0 / k1;
+                if apart {
+                    // The quadratic term's value is round-off, its derivatives are not: the root
+                    // to second order in k2, u (1 − e + 2 e²) with e = k2 u / k1.
+                    let e = (k2 - T::cst(k2.val())) * u / k1;
+                    u - u * e * (T::cst(1.0) - e * 2.0)
+                } else {
+                    u
+                }
             } else {
                 // The roots of k2 u² + k1 u + k0, computed without cancellation; the one in [0, 1]
                 // (the nearer when round-off puts both outside).
@@ -288,7 +297,22 @@ pub fn interpolate_fixed<T: Real>(x: &[[f64; 3]], n: &[T]) -> Point<T> {
 /// corners each, in their faces' node order): `f` is called at every integration point. `None`
 /// when a face has another number of corners or the secondary face has no normal (collapsed);
 /// faces that do not overlap give no point.
-pub fn integrate<T: Real>(secondary: &[Point<T>], main: &[Point<T>], mut f: impl FnMut(&Sample<T>)) -> Option<()> {
+///
+/// On a face with two parallel sides the shape functions' derivatives with respect to the
+/// corners leave out a term, which counts in proportion to the gap; for faces that are held
+/// apart, use [`integrate_apart`].
+pub fn integrate<T: Real>(secondary: &[Point<T>], main: &[Point<T>], f: impl FnMut(&Sample<T>)) -> Option<()> {
+    integrate_with(secondary, main, false, f)
+}
+
+/// [`integrate`] for faces that are held apart: the values are the same, and the derivatives are
+/// exact on faces with two parallel sides too. There the quadratic term of the bilinear map's
+/// inverse vanishes, but not its derivative.
+pub fn integrate_apart<T: Real>(secondary: &[Point<T>], main: &[Point<T>], f: impl FnMut(&Sample<T>)) -> Option<()> {
+    integrate_with(secondary, main, true, f)
+}
+
+fn integrate_with<T: Real>(secondary: &[Point<T>], main: &[Point<T>], apart: bool, mut f: impl FnMut(&Sample<T>)) -> Option<()> {
     if !matches!(main.len(), 3 | 4) {
         return None;
     }
@@ -334,7 +358,7 @@ pub fn integrate<T: Real>(secondary: &[Point<T>], main: &[Point<T>], mut f: impl
                 }
                 for (bary, weight) in rule {
                     let y = [0, 1].map(|k| o[k] + (p[k] - o[k]) * bary[0] + (q[k] - o[k]) * bary[1]);
-                    let (Some(ns), Some(nm)) = (shape_at(&own, y), shape_at(&theirs, y)) else { continue };
+                    let (Some(ns), Some(nm)) = (shape_at(&own, y, apart), shape_at(&theirs, y, apart)) else { continue };
                     f(&Sample {
                         weight: doubled * (0.5 * weight),
                         secondary: ns,
@@ -551,16 +575,17 @@ fn parent_at<T: Real>(count: usize, facet: &[usize], n: &[T; 4]) -> [T; 2] {
 /// `xs`) with facet `fm` of a main face of `nm` nodes (`xm`), as [`integrate`] does for flat
 /// faces, the samples carrying the parent faces' shape functions at the point (the facets'
 /// parent coordinates are linear in theirs: exact on faces with straight edges, mid-side nodes
-/// at their middles).
+/// at their middles). `apart`: as [`integrate_apart`] does.
 pub fn integrate_facet<T: Real>(
     (ns, fs): (usize, usize),
     xs: &[Point<T>],
     (nm, fm): (usize, usize),
     xm: &[Point<T>],
+    apart: bool,
     mut f: impl FnMut(&FaceSample<T>),
 ) -> Option<()> {
     let (facet_s, facet_m) = (facets(ns)?.get(fs)?, facets(nm)?.get(fm)?);
-    integrate(xs, xm, |p| {
+    integrate_with(xs, xm, apart, |p| {
         let mut q = FaceSample::linear(p);
         if ns > 4 {
             q.secondary = shape(ns, parent_at(ns, facet_s, &p.secondary));
@@ -598,7 +623,7 @@ pub fn integrate_faces<T: Real>(secondary: &[Point<T>], main: &[Point<T>], mut f
     for (i, s) in facets(ns)?.iter().enumerate() {
         let xs = facet_vertices(&ps, s);
         for (j, xm) in mains.iter().enumerate() {
-            integrate_facet((ns, i), &xs, (nm, j), xm, |p| {
+            integrate_facet((ns, i), &xs, (nm, j), xm, false, |p| {
                 // The points of the quadratic faces themselves (on a facet's plane only where the
                 // face is flat).
                 let mut q = *p;
@@ -790,21 +815,46 @@ mod tests {
         }
     }
 
-    /// ∫ N_a g over a warped, tilted pair, as a function of all 24 coordinates.
+    /// ∫ N_a g over a pair, as a function of all 24 coordinates.
     fn weighted_gap<T: Real>(x: &[T; VARS], a: usize) -> T {
         let s: Vec<Point<T>> = (0..4).map(|i| [x[3 * i], x[3 * i + 1], x[3 * i + 2]]).collect();
         let m: Vec<Point<T>> = (0..4).map(|j| [x[12 + 3 * j], x[13 + 3 * j], x[14 + 3 * j]]).collect();
         let mut g = T::cst(0.0);
-        integrate(&s, &m, |p| g = g + p.weight * p.secondary[a] * p.gap()).unwrap();
+        integrate_apart(&s, &m, |p| g = g + p.weight * p.secondary[a] * p.gap()).unwrap();
         g
     }
 
+    /// On a warped, tilted pair.
     #[test]
     fn the_automatic_derivatives_are_those_of_the_integral() {
-        let base: [f64; VARS] = [
+        differentiates(&[
             0.0, 0.0, 0.0, 1.0, 0.05, 0.02, 1.1, 0.9, -0.03, -0.05, 1.0, 0.01, // secondary
             -0.2, -0.3, 0.12, -0.25, 1.15, 0.08, 1.2, 1.1, 0.1, 0.9, -0.2, 0.15, // main, facing down
+        ]);
+    }
+
+    /// Faces with two parallel sides, as a cylinder's that is wider at one end, across a gap: the
+    /// quadratic term of the inverse map is nothing there, its derivative is not. Without it the
+    /// forces of such faces jump as soon as the sides turn, and Newton's method stalls.
+    #[test]
+    fn faces_with_parallel_sides_differentiate_exactly_across_a_gap() {
+        let trapezoid = [
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.9, 1.0, 0.0, 0.1, 1.0, 0.0, // secondary
+            -0.2, -0.3, 0.2, -0.25, 1.15, 0.3, 1.2, 1.1, 0.25, 1.1, -0.2, 0.15, // main, facing down
         ];
+        differentiates(&trapezoid);
+        // The values are those of the plain integration, bit for bit.
+        let corner = |i: usize| [trapezoid[3 * i], trapezoid[3 * i + 1], trapezoid[3 * i + 2]];
+        let (s, m): (Vec<_>, Vec<_>) = ((0..4).map(corner).collect(), (4..8).map(corner).collect());
+        let (mut plain, mut apart) = (Vec::new(), Vec::new());
+        integrate(&s, &m, |p| plain.push(*p)).unwrap();
+        integrate_apart(&s, &m, |p| apart.push(*p)).unwrap();
+        assert!(!plain.is_empty() && plain.iter().zip(&apart).all(|(a, b)| (a.secondary, a.main, a.xs, a.xm) == (b.secondary, b.main, b.xs, b.xm)));
+    }
+
+    /// The gradient and Hessian of [`weighted_gap`] against differences.
+    fn differentiates(base: &[f64; VARS]) {
+        let base = *base;
         let a = 2;
         let duals: [Dual; VARS] = std::array::from_fn(|k| Dual::var(base[k], k));
         let hypers: [Hyper; VARS] = std::array::from_fn(|k| Hyper::var(base[k], k));

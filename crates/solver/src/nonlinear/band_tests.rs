@@ -61,7 +61,6 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
     let mut warnings = Vec::new();
     let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
     let red = reduction(&setup, true, &graph, budget(&limits, &mesh, &graph, 1), &mut warnings).unwrap();
-    assert_eq!(red.neq(), 4);
     let kinds: Vec<_> = mesh.elements.iter().map(|e| e.kernel().unwrap().dofs().node).collect();
     let neq = red.neq();
     let pres_max = red.largest_prescribed();
@@ -91,7 +90,7 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         prev_temps: None,
         field: None,
         graph,
-        contacts: Interface::all(model, &resolved, &mesh, false, &mut warnings).unwrap(),
+        contacts: Interface::all(model, &resolved, &mesh, settings, |_| (0.0, 1.0), &mut warnings).unwrap(),
     };
     let mut run = Run {
         problem,
@@ -169,6 +168,7 @@ fn tangent_error(run: &mut Run<'_>, q: &[f64], lambda: f64) -> f64 {
 fn a_committed_contact_increment_does_not_carry_its_chatter_band_into_the_next() {
     for seeded in [false, true] {
         with_run(&blocks(), |run| {
+            assert_eq!(run.rotation_eq.len(), 4);
             // Controlled entry to exactly the retry state left by active-set chatter; this avoids
             // relying on platform rounding to create a small naturally chattering contact patch.
             if seeded {
@@ -197,5 +197,64 @@ fn a_committed_contact_increment_does_not_carry_its_chatter_band_into_the_next()
             assert!(second.0.evaluation.contact.iter().all(|c| c.pressure.iter().all(|p| p.abs() < 1e-8)));
             assert!(second.0.state.q.iter().all(|x| (*x - 0.0005).abs() < 1e-8), "{:?}", second.0.state.q);
         });
+    }
+}
+
+fn frictional_fit() -> Model {
+    use fieldcraft_model::{Friction, InitialPenetration, Interference};
+    let mut model = blocks();
+    let mut pair = model.contact("Interface").unwrap().clone();
+    pair.initial_penetration = InitialPenetration::Interference(Interference::Length(0.01));
+    pair.friction = Friction::coulomb(0.2);
+    model.replace_contact("Interface", pair).unwrap();
+    model
+}
+
+#[test]
+fn sliding_grip_uses_the_steps_force_tolerance() {
+    let mut model = frictional_fit();
+    let mut step = model.step("Step").unwrap().clone();
+    let Procedure::NonlinearStatic(settings) = &mut step.procedure else { panic!("test step") };
+    settings.tolerances.force = 1e-4;
+    model.replace_step(step).unwrap();
+    with_run(&model, |run| {
+        let grip = run.problem.contacts[0].sliding_grip;
+        assert!((grip - 0.01).abs() <= f64::EPSILON, "expected the square root of the step tolerance, got {grip}");
+    });
+}
+
+/// Press the blocks together by interference alone and shear the upper one far enough to
+/// slide. The extra stiffness belongs to the Newton direction, never to the converged fit.
+#[test]
+fn sliding_grip_does_not_change_the_converged_fit() {
+    let mut model = frictional_fit();
+    for (name, values) in [("upper", [None, Some(0.), None, None, None, None]), ("top", [Some(0.008), None, Some(0.), None, None, None])] {
+        model.replace_boundary_condition(name, BoundaryCondition::Displacement { target: Target::Set(name.into()), values }).unwrap();
+    }
+    // Restrain one edge of the contact face and let the opposite edge slip.
+    model.add_set("edge", Set { nodes: vec![9, 12], ..Set::default() }).unwrap();
+    model
+        .add_boundary_condition(
+            "edge",
+            BoundaryCondition::Displacement { target: Target::Set("edge".into()), values: [Some(0.), None, None, None, None, None] },
+        )
+        .unwrap();
+    model.set_boundary_condition_active("Step", "edge", true).unwrap();
+    let solve = |factor| {
+        with_run(&model, |run| {
+            let interface = &mut run.problem.contacts[0];
+            assert!(interface.sliding_grip > 0.);
+            interface.sliding_grip *= factor;
+            let (c, _) = succeeded(solve_increment(run, &[0.; 6], 0., 1., None));
+            let state = &c.evaluation.contact[0];
+            assert!(state.pressure.iter().zip(&state.slipping).any(|(p, slip)| *p > 0. && *slip));
+            (state.pressure.clone(), c.state.q, run.settings.tolerances)
+        })
+    };
+    let (p, q, tol) = solve(1.);
+    let (other_p, other_q, _) = solve(0.1);
+    for (a, b, tolerance) in [(&p, &other_p, tol.force), (&q, &other_q, tol.displacement)] {
+        let scale = a.iter().fold(0.0_f64, |max, x| max.max(x.abs()));
+        assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tolerance * scale), "{a:?} against {b:?}");
     }
 }

@@ -30,11 +30,12 @@ fn cubes(finite: bool, friction: Friction) -> (Mesh, Interface) {
     let mut contact = Contact::new(ContactSurfaces::Pair { main: "main".into(), secondary: "secondary".into() });
     contact.friction = friction;
     model.add_contact("Interface", contact).unwrap();
-    model.add_step(Step::new("Step", Procedure::NonlinearStatic(NonlinearStatic::default())), None).unwrap();
+    let settings = NonlinearStatic { nonlinear_geometry: finite, ..NonlinearStatic::default() };
+    model.add_step(Step::new("Step", Procedure::NonlinearStatic(settings.clone())), None).unwrap();
     let resolved = model.resolve().unwrap();
     let mesh = Mesh::new(&model, &resolved, crate::Limits::default().max_dofs).unwrap();
     let mut warnings = Vec::new();
-    let interface = Interface::all(&model, &resolved, &mesh, finite, &mut warnings).unwrap().remove(0);
+    let interface = Interface::all(&model, &resolved, &mesh, &settings, |_| (0.0, 1.0), &mut warnings).unwrap().remove(0);
     assert!(warnings.is_empty(), "{warnings:?}");
     (mesh, interface)
 }
@@ -56,7 +57,7 @@ fn small_sliding_nodes_take_the_reference_pair_normal() {
     let reference = vec![0.0; mesh.dofs()];
     let mut internal = reference.clone();
     let mut blocks = Vec::new();
-    let state = interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, true, &mut internal, &mut blocks).unwrap();
+    let state = interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, 0.0, true, &mut internal, &mut blocks).unwrap();
     let result = interface.result(&mesh, &state, 0);
     assert!(result.normal_force > 0.0 && !blocks.is_empty());
     assert_eq!(result.normal_force, result.force[2]);
@@ -77,7 +78,7 @@ fn finite_sliding_nodes_take_the_current_overlap_normal() {
     let u = tilted(&mesh);
     let reference = vec![0.0; mesh.dofs()];
     let mut internal = reference.clone();
-    let state = interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, false, &mut internal, &mut Vec::new()).unwrap();
+    let state = interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, 0.0, false, &mut internal, &mut Vec::new()).unwrap();
     let direction = unit([0.005, 0.0, -1.0]).unwrap();
     for (i, support) in state.support.iter().enumerate().filter(|(_, a)| **a > 0.0) {
         assert!(support.is_finite());
@@ -92,7 +93,7 @@ fn normalization_counts_each_paired_face_once_and_excludes_unpaired_scales() {
         let (mesh, mut interface) = cubes(finite, Friction::NONE);
         let zero = vec![0.0; mesh.dofs()];
         let mut pairs = interface.pairs(&mesh, &zero).unwrap();
-        let (_, _, corners) = interface.sums(&pairs);
+        let (_, _, corners) = interface.sums(&pairs, &[]);
         for (face, found) in interface.secondary.iter_mut().zip(&pairs) {
             if found.is_empty() {
                 // An unrelated thin, stiff side must not set the contact's penalty or tolerance.
@@ -137,7 +138,7 @@ fn finite_sliding_normalization_follows_later_contact_and_separation() {
         let u = moved(side, height);
         let mut internal = reference.clone();
         let mut blocks = Vec::new();
-        let state = interface.evaluate(&mesh, &u, &reference, &committed, 0.0, true, &mut internal, &mut blocks).unwrap();
+        let state = interface.evaluate(&mesh, &u, &reference, &committed, 0.0, 0.0, true, &mut internal, &mut blocks).unwrap();
         assert!(internal.iter().all(|f| f.is_finite()));
         assert!(blocks.iter().flat_map(|(_, data)| data).all(|v| v.is_finite()));
         assert!(interface.augmentation_error(&committed.multipliers, &state).is_finite());
@@ -180,7 +181,7 @@ fn supports_weight_the_normal_and_missing_or_cancelling_supports_have_no_directi
     let u = tilted(&mesh);
     let reference = vec![0.0; mesh.dofs()];
     let mut internal = reference.clone();
-    let mut state = interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, true, &mut internal, &mut Vec::new()).unwrap();
+    let mut state = interface.evaluate(&mesh, &u, &reference, &interface.committed(), 0.0, 0.0, true, &mut internal, &mut Vec::new()).unwrap();
     // A cancelling support sum has no direction. Preserve the full physical force
     // as finite shear rather than manufacturing a normal or dividing by zero.
     state.normal.fill([0.0; 3]);
@@ -189,4 +190,27 @@ fn supports_weight_the_normal_and_missing_or_cancelling_supports_have_no_directi
     assert!(result.pressure.iter().all(|p| *p == 0.0));
     assert!(result.shear.iter().flatten().all(|v| v.is_finite()));
     assert!(result.force.iter().any(|f| *f != 0.0));
+}
+
+#[test]
+fn an_unpaired_thin_side_does_not_limit_the_fit_at_a_shared_corner() {
+    for finite in [false, true] {
+        let (mesh, mut interface) = cubes(finite, Friction::NONE);
+        let pairs = interface.pairs(&mesh, &vec![0.0; mesh.dofs()]).unwrap();
+        assert!(pairs.iter().any(Vec::is_empty));
+        for (face, found) in interface.secondary.iter_mut().zip(&pairs) {
+            if found.is_empty() {
+                face.thickness = 0.001;
+            }
+        }
+        let fit = fieldcraft_model::Interference::Length(0.01);
+        interface.reach_for(&mesh, fit, (0.0, 1.0)).unwrap();
+        // The same thickness on a paired face must still reject the fit.
+        for (face, found) in interface.secondary.iter_mut().zip(&pairs) {
+            if !found.is_empty() {
+                face.thickness = 0.001;
+            }
+        }
+        assert!(matches!(interface.reach_for(&mesh, fit, (0.0, 1.0)), Err(Error::Invalid(_))));
+    }
 }
