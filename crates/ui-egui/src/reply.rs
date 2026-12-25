@@ -5,6 +5,7 @@
 //! (the control channel's `engine.execute`, MCP, scripts) still get the reply's JSON.
 
 use egui::{RichText, vec2};
+use serde::Deserialize as _;
 use serde_json::{Map, Value};
 
 use crate::browser::{self, Def};
@@ -113,6 +114,14 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
                 plural(elements, "element"),
                 v["display_units"].as_str().unwrap_or("—")
             ))
+        }
+        "model.mass" => {
+            let expected = v["expected"]["relative_difference"].as_f64().map(|d| match v["expected"]["agrees"].as_bool() {
+                Some(true) => ", as expected".to_string(),
+                _ => format!(", {} from the expected mass", percent(d)),
+            });
+            let missing = if v["complete"] == false { ", not complete" } else { "" };
+            amount(&v["mass"], Quantity::Mass, units).map(|m| format!("mass {m}{missing}{}", expected.unwrap_or_default()))
         }
         "interaction.contact.find" => {
             Some(format!("{} among {}", plural(count("touching") as u64, "touching pair"), plural(v["parts"].as_u64().unwrap_or(0), "part")))
@@ -353,6 +362,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 solve_summary(ui, t, &reply.value, units, &face);
             }
             "model.activity" => activity(ui, t, &reply.value),
+            "model.mass" => mass_summary(ui, t, &reply.value, app.session.units()),
             "geometry.bodies" => bodies(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
@@ -1253,13 +1263,8 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         });
     }
     grid_tables(ui, t, m, units, &place, &mut shown);
-    if let Some(w) = m.get("warnings").and_then(Value::as_array) {
-        shown.push("warnings");
-        for (i, x) in w.iter().enumerate() {
-            let text = inline(x).unwrap_or_else(|| crate::context::value_text(x));
-            kit::check_status_line(ui, &format!("fc_reply_solve_warning:{i}"), &text, kit::CheckStatus::Warning);
-        }
-    }
+    shown.push("warnings");
+    warning_lines(ui, "fc_reply_solve_warning", m);
     // The rest: the solver's internals (equations, factor entries, Lanczos vectors…) and lists.
     let rest: serde_json::Map<String, Value> = m
         .iter()
@@ -1270,6 +1275,88 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         kit::section(ui, "fc_reply_solve_details", "Details", false, |ui| {
             let rest = Value::Object(rest.into_iter().map(|(k, x)| (k, x.as_u64().map_or(x.clone(), |n| Value::String(count(n))))).collect());
             value(ui, t, egui::Id::unique("fc_reply_solve_details"), &rest, 1);
+        });
+    }
+}
+
+/// A line for each of a reply's `warnings`.
+fn warning_lines(ui: &mut egui::Ui, id: &str, m: &Map<String, Value>) {
+    for (i, x) in m.get("warnings").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let text = inline(x).unwrap_or_else(|| crate::context::value_text(x));
+        kit::check_status_line(ui, &format!("{id}:{i}"), &text, kit::CheckStatus::Warning);
+    }
+}
+
+/// The number `v` as a quantity `q` in `units`.
+fn amount(v: &Value, q: Quantity, units: &DisplaySystem) -> Option<String> {
+    v.as_f64().map(|x| with_unit(number(x), unit(q, Some(units)).as_deref()))
+}
+
+/// A fraction as a signed percentage: `+1.29 %`.
+fn percent(fraction: f64) -> String {
+    format!("{}{} %", if fraction > 0.0 { "+" } else { "" }, number(100.0 * fraction))
+}
+
+/// The model's mass, centre and inertia, whether it is the expected mass, then the same of the
+/// design's bodies, the groups asked for and the point masses, a table each.
+fn mass_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem) {
+    let Some(m) = v.as_object() else { return };
+    let numbers = |x: &Value| Vec::<f64>::deserialize(x).ok();
+    let several = |c: &[f64], q| with_unit(components(c, 0.0), unit(q, Some(units)).as_deref());
+    let row = |ui: &mut egui::Ui, label: &str, text: Option<String>| {
+        if let Some(text) = text {
+            kit::value_row(ui, label, &text);
+        }
+    };
+    row(ui, "Mass", amount(&v["mass"], Quantity::Mass, units));
+    row(ui, "Volume", amount(&v["volume"], Quantity::Volume, units));
+    row(ui, "Centre of mass", numbers(&v["center_of_mass"]).map(|c| several(&c, Quantity::Length)));
+    let tensor = |ui: &mut egui::Ui, key: &str, moments: &str, products: &str| {
+        if let Some(j) = numbers(&v[key]).filter(|j| j.len() == 6) {
+            row(ui, moments, Some(several(&j[..3], Quantity::RotaryInertia)));
+            row(ui, products, Some(several(&j[3..], Quantity::RotaryInertia)));
+        }
+    };
+    tensor(ui, "inertia", "Ixx, Iyy, Izz", "Ixy, Ixz, Iyz");
+    row(ui, "Principal moments", numbers(&v["principal_inertia"]).map(|c| several(&c, Quantity::RotaryInertia)));
+    row(ui, "Point P", numbers(&v["about"]).map(|c| several(&c, Quantity::Length)));
+    tensor(ui, "inertia_about", "Ixx, Iyy, Izz at P", "Ixy, Ixz, Iyz at P");
+    let expected = &v["expected"];
+    if let (Some(mass), Some(d)) = (amount(&expected["mass"], Quantity::Mass, units), expected["relative_difference"].as_f64()) {
+        let agrees = expected["agrees"] == true;
+        let status = if agrees { kit::CheckStatus::Ok } else { kit::CheckStatus::Error };
+        let word = if agrees { "Agrees with" } else { "Differs from" };
+        kit::check_status_line(ui, "fc_reply_mass_expected", &format!("{word} the expected {mass}: {}", percent(d)), status);
+    }
+    warning_lines(ui, "fc_reply_mass_warning", m);
+    let cell = |x: Option<String>| x.unwrap_or_else(|| "—".into());
+    let name = |x: &Value| x["name"].as_str().unwrap_or("(none)").to_string();
+    let center = |x: &Value| cell(numbers(&x["center_of_mass"]).map(|c| components(&c, 0.0)));
+    let heading = |label: &str, q| titled(label, unit(q, Some(units)).as_deref());
+    let (mass, at) = (heading("Mass", Quantity::Mass), heading("Centre", Quantity::Length));
+    fn list(x: &Value) -> Option<&Vec<Value>> {
+        x.as_array().filter(|a| !a.is_empty())
+    }
+    if let Some(bodies) = list(&v["design"]["bodies"]) {
+        let headings = ["Body", "Design", "Mesh", "Difference"];
+        list_table(ui, t, "fc_reply_mass_design", &heading("Volume of the design", Quantity::Volume), &headings, bodies, |x| {
+            let volume = |key: &str| cell(x[key].as_f64().map(number));
+            vec![name(x), volume("volume"), volume("mesh_volume"), cell(x["volume_difference"].as_f64().map(percent))]
+        });
+    }
+    if let Some(groups) = list(&v["groups"]) {
+        let title = match v["by"].as_str() {
+            Some("body") => "Bodies",
+            Some("instance") => "Part instances",
+            _ => "Sections",
+        };
+        list_table(ui, t, "fc_reply_mass_groups", title, &["Name", &mass, &at], groups, |x| {
+            vec![name(x), cell(x["mass"].as_f64().map(number)), center(x)]
+        });
+    }
+    if let Some(points) = list(&v["point_masses"]) {
+        list_table(ui, t, "fc_reply_mass_points", "Point masses", &["Name", "Nodes", &mass, &at], points, |x| {
+            vec![name(x), cell(x["nodes"].as_u64().map(count)), cell(x["mass"].as_f64().map(number)), center(x)]
         });
     }
 }
@@ -1791,6 +1878,46 @@ mod tests {
             texts = crate::components::test_support::texts(&out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>());
         }
         texts
+    }
+
+    /// Mass Properties shows the numbers with their units, whether the expected mass is met, what is
+    /// not counted, and a table each for the sections and the point masses.
+    #[test]
+    fn mass_properties_show_units_the_expected_mass_and_tables() {
+        let mut s = fieldcraft_engine::Session::default();
+        for (command, params) in [
+            (
+                "mesh.block",
+                json!({"body": "Bar", "kind": "hex8", "divisions": [4, 1, 1],
+                    "corners": [[0,0,0],[200,0,0],[200,20,0],[0,20,0],[0,0,20],[200,0,20],[200,20,20],[0,20,20]]}),
+            ),
+            ("model.set.create", json!({"name": "bar", "geometry": [{"body": "Bar"}]})),
+            ("model.material.create", json!({"name": "Steel", "density": 7.85e-9})),
+            ("model.section.create", json!({"name": "Bar", "set": "bar", "material": "Steel", "kind": {"type": "solid"}})),
+            ("model.reference_point.create", json!({"name": "RP", "xyz": [100, 10, 10]})),
+            ("model.mass.create", json!({"name": "Motor", "target": {"reference_point": "RP"}, "mass": 1e-4})),
+        ] {
+            s.execute(command, &params).unwrap();
+        }
+        let mut app = ModelApp::new(s);
+        app.open_form("model.mass", json!({"by": "section", "about": [5, 0, 0], "expected": {"mass": 7e-4, "tolerance": 0.05}}));
+        app.submit_dialog();
+        let reply = app.reply.clone().expect("the reply is open");
+        let line = summary(&reply.command, &reply.value);
+        assert_eq!(line, "mass 7.280e-4 t, as expected");
+        let texts = shown_texts(&mut app);
+        for text in ["7.280e-4 t", "80,000 mm³", "5.000, 0, 0 mm", "Motor", "Bar", "Mass [t]"] {
+            assert!(texts.iter().any(|t| t == text), "{text} is not among {texts:?}");
+        }
+        assert!(texts.iter().any(|t| t.starts_with("Agrees with the expected 7.000e-4 t: +4.000 %")), "{texts:?}");
+        for row in ["Mass", "Volume", "Centre of mass", "Ixx, Iyy, Izz", "Ixy, Ixz, Iyz", "Principal moments", "Point P", "Ixx, Iyy, Izz at P"] {
+            assert!(solidcraft_ui_registry::rect_of(&format!("dialog:control:{row}")).is_some(), "{row}");
+        }
+
+        s = app.session;
+        s.execute("model.material.edit", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
+        let missing = s.execute("model.mass", &json!({"expected": {"mass": 7e-4, "tolerance": 0.05}})).unwrap();
+        assert_eq!(summary("model.mass", &missing), "mass 1.000e-4 t, not complete, -85.71 % from the expected mass");
     }
 
     /// A grid solve run from its form opens its summary beside the result, read from its reply.
