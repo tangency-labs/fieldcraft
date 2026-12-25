@@ -4571,6 +4571,11 @@ pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
 ];
+pub const RESULTS_COMPARE: &[Field] = &[
+    SOLVED,
+    reference("with", "With", C::SolvedStep).req().help("The solved step to compare with it: the changes are from the first step to this one."),
+    path("path", "CSV file", true).help("Optional CSV of the rows, in display units."),
+];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
@@ -4804,6 +4809,7 @@ mod tests {
         "FIELDCRAFT_CRASH_TEST",
         "no relaxation field",
         "no saved view",
+        "compared with itself",
         "no render",
     ];
 

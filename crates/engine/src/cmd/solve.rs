@@ -349,7 +349,7 @@ pub(super) const CANCELLED: f64 = 1e-9; // unit-factors: relative to the terms' 
 
 /// A sum of nodal values with its round-off set to 0: a component below a billionth of the sum
 /// of the terms' magnitudes is what cancelling left (a balanced load sums to ~1e-11, not 0).
-fn settled(total: [f64; 3], terms: &[[f64; 3]]) -> [f64; 3] {
+pub(super) fn settled(total: [f64; 3], terms: &[[f64; 3]]) -> [f64; 3] {
     let mut out = total;
     for (k, c) in out.iter_mut().enumerate() {
         let scale: f64 = terms.iter().filter_map(|t| t.get(k)).map(|x| x.abs()).filter(|x| x.is_finite()).sum();
@@ -547,13 +547,8 @@ fn run_frequency(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(summary)
 }
 
-fn run_harmonic(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(p)?;
-    let step = opt::<String>(p, "step")?;
-    let mass = opt::<MassKind>(p, "mass")?.unwrap_or_default();
-    let model = &s.model;
-    let r = with_threads(threads(s, p)?, || solve_harmonic(model, step.as_deref(), &HarmonicOptions { mass }, &limits))?;
-    // The largest displacement amplitude over the sweep, √(Σ |U_j|²), with its node and frequency.
+/// The largest displacement amplitude over the sweep, √(Σ |U_j|²): its node, frequency and size.
+pub(super) fn harmonic_peak(r: &fieldcraft_solver::HarmonicResult) -> Option<(u32, f64, f64)> {
     let mut peak: Option<(u32, f64, f64)> = None;
     for f in &r.frames {
         for ((label, re), im) in r.nodes.iter().zip(&f.displacement).zip(&f.displacement_imag) {
@@ -563,13 +558,22 @@ fn run_harmonic(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    peak
+}
+
+fn run_harmonic(s: &mut Session, p: &Value) -> Result<Value> {
+    let limits = limits(p)?;
+    let step = opt::<String>(p, "step")?;
+    let mass = opt::<MassKind>(p, "mass")?.unwrap_or_default();
+    let model = &s.model;
+    let r = with_threads(threads(s, p)?, || solve_harmonic(model, step.as_deref(), &HarmonicOptions { mass }, &limits))?;
     let summary = json!({
         "step": r.step,
         "dofs": r.stats.dofs,
         "equations": r.stats.equations,
         "factor_entries": r.stats.factor_entries,
         "frequencies": r.frequencies(),
-        "peak": peak.map(|(node, frequency, amplitude)| json!({"node": node, "frequency": frequency, "amplitude": amplitude})),
+        "peak": harmonic_peak(&r).map(|(node, frequency, amplitude)| json!({"node": node, "frequency": frequency, "amplitude": amplitude})),
         "warnings": r.warnings,
     });
     s.store_result(StepResult::Implicit(ImplicitResult::Harmonic(r)));

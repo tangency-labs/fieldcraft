@@ -202,7 +202,7 @@ fn peak(peak: Option<Peak>, parts: &[Part], solutions: &[Solution]) -> Value {
 /// the meshed solve's fraction, of the magnitudes of all the forces of the step, applied and
 /// carried (`all`), and not of its own terms alone: a support that only lets a face slide
 /// carries what rounding leaves of the forces across it.
-fn settled(sum: [f64; 3], all: f64) -> [f64; 3] {
+pub(super) fn settled(sum: [f64; 3], all: f64) -> [f64; 3] {
     sum.map(|c| if c.abs() <= CANCELLED * all { 0.0 } else { c })
 }
 
@@ -491,6 +491,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         point_face: solved.point_faces,
         faces,
         reactions: face_reactions,
+        forces: solved.forces,
     };
     s.store_result(StepResult::Grid(Box::new(grid)));
     Ok(reply)

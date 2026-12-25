@@ -243,6 +243,38 @@ nodes to points `at`) with the principal stresses, and with `elements` per eleme
 and moments over sets about a point; `results.export.vtu` writes displacement, rotation, reaction,
 stress and von Mises for ParaView.
 
+## Comparing two runs
+
+`results.compare` lists the main outcomes of two solved steps side by side: two load cases, or a
+step solved before a change of the model and another solved after it.
+
+```json
+{"command": "results.compare", "params": {"step": "Load", "with": "Load 2", "path": "compare.csv"}}
+```
+
+Each row has the value in both results with the node it is at, the `difference` (`with` less
+`step`) and the `relative_change` (the difference over the size of `step`'s value). For static
+steps the rows are the largest displacement, the largest nodal von Mises stress and the total
+reaction, with the load factor, plastic strain and temperatures of steps that have them. Other
+steps list their own: natural frequencies, buckling factors, temperatures, the energies of a
+dynamic step. The strain energy of a static step is not stored with its result, so it is not
+listed.
+
+- Only single numbers are compared, so the two meshes may differ; a node label is that of its own
+  mesh.
+- A quantity that only one result has is listed with `null` for the other.
+- The relative change is `null` where `step`'s value is 0, and for temperatures, whose zero depends
+  on the scale.
+- Modes are paired by their number, not by their shape: where a change of the design makes two modes
+  swap places, compare their shapes first.
+- A stale result is compared too, and `warnings` names it. Solving a step again replaces its result,
+  so keep the earlier one by solving the changed model in a second step, by itself: *Solve All Steps*
+  (`solve.run`) solves the first step again too, and so does a nonlinear solve of a step that
+  continues from it. Save a copy of the model first where the earlier result must not be lost.
+
+Both results are of the open model: comparing with another model file, and fluid and driven
+electromagnetic steps, are not supported yet.
+
 ## Worked example
 
 The `bracket-hex` sample: the filleted steel L-bracket meshed all-hex in 30 mapped blocks,
