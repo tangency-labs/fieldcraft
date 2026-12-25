@@ -14,7 +14,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const PSD: CommandSpec = CommandSpec {
     id: "solve.psd",
     label: "Random Vibration (PSD)",
-    params: r#"{"step": "Modes", "direction": [1, 0, 0], "damping": 0.02, "psd": [[1.0, 1.0], [100.0, 1.0]], "interpolation": "log_log", "max_modes": 10, "nodes": [2], "max_result_values": 50000000} — computes 1σ and 3σ RMS relative displacement and von Mises stress of a solved frequency step under a one-sided base-acceleration PSD by modal superposition with cross-modal correlation (Miles 1954; Crandall & Mark 1963; Segalman et al. 2000). `direction` is the base-excitation vector (normalized); `damping` is the uniform critical damping ratio ζ ∈ (0, 1) (or `modal_damping` array per mode); `psd` is ascending `[frequency, spectral_density]` pairs in the session's display units or with explicit units (e.g. `"0.04 G²/Hz"`); `interpolation` is `"log_log"` (default) or `"linear"`; optional `nodes` returns per-node 1σ/3σ displacements and stresses (a shell node reports the surface, top or bottom, with the larger RMS von Mises stress; a model with beam elements is refused); `max_result_values` caps the modal stresses held (modes × surfaces × nodes × 6). A query: not journalled"#,
+    params: r#"{"step": "Modes", "direction": [1, 0, 0], "damping": 0.02, "psd": [[1.0, 1.0], [100.0, 1.0]], "interpolation": "log_log", "max_modes": 10, "nodes": [2], "max_result_values": 50000000} — computes 1σ and 3σ RMS relative displacement and von Mises stress of a solved frequency step under a one-sided base-acceleration PSD by modal superposition with cross-modal correlation (Miles 1954; Crandall & Mark 1963; Segalman et al. 2000). `direction` is the base-excitation vector (normalized); `damping` is the uniform critical damping ratio ζ ∈ (0, 1) (or `modal_damping` array per mode); `psd` is ascending `[frequency, spectral_density]` pairs in the session's display units or with explicit units (e.g. `"0.04 G²/Hz"`); `interpolation` is `"log_log"` (default) or `"linear"`; optional `nodes` returns per-node 1σ/3σ displacements and stresses (a shell node reports the surface, top or bottom, with the larger RMS von Mises stress; with beam elements in the model, every stress of the reply is null, at the other elements' nodes too, and a warning says why); `max_result_values` caps the modal stresses held (modes × surfaces × nodes × 6). A query: not journalled"#,
     form: Some(super::forms::SOLVE_PSD),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -76,10 +76,10 @@ fn run_psd(s: &mut Session, p: &Value) -> Result<Value> {
             "displacement_3sigma": out.displacement_3sigma.get(idx).copied().unwrap_or([0.0; 3]),
             "displacement_mag_1sigma": out.displacement_mag_1sigma.get(idx).copied().unwrap_or(0.0),
             "displacement_mag_3sigma": out.displacement_mag_3sigma.get(idx).copied().unwrap_or(0.0),
-            "stress_1sigma": out.stress_1sigma.get(idx).copied().unwrap_or([0.0; 6]),
-            "stress_3sigma": out.stress_3sigma.get(idx).copied().unwrap_or([0.0; 6]),
-            "von_mises_1sigma": out.von_mises_1sigma.get(idx).copied().unwrap_or(0.0),
-            "von_mises_3sigma": out.von_mises_3sigma.get(idx).copied().unwrap_or(0.0),
+            "stress_1sigma": out.stress_1sigma.get(idx),
+            "stress_3sigma": out.stress_3sigma.get(idx),
+            "von_mises_1sigma": out.von_mises_1sigma.get(idx),
+            "von_mises_3sigma": out.von_mises_3sigma.get(idx),
         }));
     }
 
@@ -174,6 +174,134 @@ mod tests {
             .unwrap();
         let xg = rg["max_displacement_1sigma"]["value"].as_f64().unwrap();
         assert!((xg - x1).abs() < 1e-12 * x1, "G²/Hz {xg} vs SI {x1}");
+    }
+
+    /// A massless Euler–Bernoulli cantilever with a mass `m` at its tip is one degree of freedom
+    /// of stiffness `k = 3 E I / L³`, `I = π r⁴ / 4`: under white noise `S_0` its tip has Miles'
+    /// `x_rms = sqrt(π f_n S_0 / (4 ζ (2π f_n)⁴))`, and mid-span, on the static shape
+    /// `(3 (x/L)² − (x/L)³) / 2`, has 5/16 of it.
+    #[test]
+    fn solve_psd_gives_a_beam_model_its_displacements() {
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        for (label, x) in [(1, 0.0), (2, 0.5), (3, 1.0)] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": [x, 0.0, 0.0]})).unwrap();
+        }
+        for (label, nodes) in [(1, [1, 2]), (2, [2, 3])] {
+            s.execute("mesh.element.add", &json!({"label": label, "kind": "beam2", "nodes": nodes})).unwrap();
+        }
+        s.execute("model.set.create", &json!({"name": "all", "elements": [1, 2]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "root", "nodes": [1]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "tip", "nodes": [3]})).unwrap();
+        // The density a frequency step needs, small enough to leave the beam massless.
+        s.execute(
+            "model.material.create",
+            &json!({"name": "steel", "elastic": {"type": "isotropic", "young": 2e11, "poisson": 0.3}, "density": 1e-3}),
+        )
+        .unwrap();
+        s.execute(
+            "model.section.create",
+            &json!({"name": "rod", "set": "all", "material": "steel", "kind": {"type": "beam", "profile": {"type": "circle", "radius": 0.01}, "orientation": [0, 0, 1]}, "formulation": {"beam_theory": "euler_bernoulli"}}),
+        )
+        .unwrap();
+        s.execute("model.mass.create", &json!({"name": "m", "target": {"set": "tip"}, "mass": 2.5})).unwrap();
+        s.execute("model.boundary_condition.create", &json!({"name": "fix", "type": "fixed", "target": {"set": "root"}})).unwrap();
+        s.execute(
+            "model.boundary_condition.create",
+            &json!({"name": "plane", "type": "displacement", "target": {"set": "tip"}, "values": [null, null, 0.0, null, null, null]}),
+        )
+        .unwrap();
+        s.execute(
+            "model.step.create",
+            &json!({"name": "Modes", "procedure": {"type": "frequency", "modes": 1}, "boundary_conditions": ["fix", "plane"], "loads": []}),
+        )
+        .unwrap();
+        s.execute("solve.frequency", &json!({"step": "Modes"})).unwrap();
+
+        let (zeta, s0) = (0.02, 4.0);
+        let inertia = std::f64::consts::PI * 0.01_f64.powi(4) / 4.0;
+        let omega_n = (3.0 * 2e11 * inertia / 2.5).sqrt();
+        let fn_exact = omega_n / (2.0 * std::f64::consts::PI);
+        let miles = (std::f64::consts::PI * fn_exact * s0 / (4.0 * zeta * omega_n.powi(4))).sqrt();
+        let r = s
+            .execute(
+                "solve.psd",
+                &json!({"step": "Modes", "direction": [0, 1, 0], "damping": zeta, "psd": [[0.01, s0], [200.0, s0]], "nodes": [2, 3]}),
+            )
+            .unwrap();
+        let at = |k: usize| r["nodes"][k]["displacement_1sigma"][1].as_f64().unwrap();
+        let (mid, tip) = (at(0), at(1));
+        assert!((tip - miles).abs() / miles < 1e-3, "ours {tip} vs Miles {miles}");
+        assert!((mid / tip - 5.0 / 16.0).abs() < 1e-6, "mid-span over tip {}", mid / tip);
+        for k in [0, 1] {
+            for key in ["stress_1sigma", "stress_3sigma", "von_mises_1sigma", "von_mises_3sigma"] {
+                assert!(r["nodes"][k][key].is_null(), "nodes[{k}].{key}: {r}");
+            }
+        }
+        assert_eq!(r["max_displacement_1sigma"]["node"], 3);
+        assert!((r["max_displacement_1sigma"]["value"].as_f64().unwrap() - tip).abs() < 1e-9 * tip, "{r}");
+        assert!((r["max_displacement_3sigma"]["value"].as_f64().unwrap() - 3.0 * tip).abs() < 1e-9 * tip, "{r}");
+        assert!(r["max_von_mises_1sigma"].is_null() && r["max_von_mises_3sigma"].is_null(), "{r}");
+        let warnings = r["warnings"].to_string();
+        assert!(warnings.contains("no stresses, at any node") && warnings.contains("element 1"), "{r}");
+    }
+
+    /// A plate with a beam stiffener gets RMS displacements at every node (in display units) and
+    /// `null` stresses everywhere — at the shell-only node too — with a warning naming the beam.
+    #[test]
+    fn solve_psd_mixed_shell_and_beam_omits_every_stress() {
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1000.0, 0.0, 0.0]), (3, [1000.0, 1000.0, 0.0]), (4, [0.0, 1000.0, 0.0])] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        s.execute("mesh.element.add", &json!({"label": 1, "kind": "quad4", "nodes": [1, 2, 3, 4]})).unwrap();
+        s.execute("mesh.element.add", &json!({"label": 2, "kind": "beam2", "nodes": [1, 2]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "plate", "elements": [1]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "stiffener", "elements": [2]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "root", "nodes": [1, 4]})).unwrap();
+        s.execute(
+            "model.material.create",
+            &json!({"name": "Al", "elastic": {"type": "isotropic", "young": 70_000.0, "poisson": 0.33}, "density": 2.7e-9}),
+        )
+        .unwrap();
+        s.execute(
+            "model.section.create",
+            &json!({"name": "plate", "set": "plate", "material": "Al", "kind": {"type": "shell", "thickness": 20.0, "offset": 0.0, "points": 5}}),
+        )
+        .unwrap();
+        s.execute(
+            "model.section.create",
+            &json!({"name": "stiffener", "set": "stiffener", "material": "Al", "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 20.0, "height": 40.0}, "orientation": [0, 1, 0]}}),
+        )
+        .unwrap();
+        s.execute("model.boundary_condition.create", &json!({"name": "fix", "type": "fixed", "target": {"set": "root"}})).unwrap();
+        s.execute(
+            "model.step.create",
+            &json!({"name": "Modes", "procedure": {"type": "frequency", "modes": 4}, "boundary_conditions": ["fix"], "loads": []}),
+        )
+        .unwrap();
+        s.execute("solve.frequency", &json!({"step": "Modes"})).unwrap();
+
+        let r = s
+            .execute(
+                "solve.psd",
+                &json!({"step": "Modes", "direction": [0, 0, 1], "damping": 0.02, "psd": [[1.0, "0.04 G²/Hz"], [5000.0, "0.04 G²/Hz"]], "nodes": [2, 3]}),
+            )
+            .unwrap();
+        for k in [0, 1] {
+            let uz = r["nodes"][k]["displacement_1sigma"][2].as_f64().unwrap();
+            assert!(uz > 0.0 && uz.is_finite(), "nodes[{k}] uz={uz}: {r}");
+            for key in ["stress_1sigma", "stress_3sigma", "von_mises_1sigma", "von_mises_3sigma"] {
+                assert!(r["nodes"][k][key].is_null(), "nodes[{k}].{key}: {r}");
+            }
+        }
+        assert!(r["max_displacement_1sigma"]["value"].as_f64().unwrap() > 0.0, "{r}");
+        assert!(r["max_von_mises_1sigma"].is_null() && r["max_von_mises_3sigma"].is_null(), "{r}");
+        assert_eq!(r["units"]["length"], "mm", "{r}");
+        assert!(r["units"].get("stress").is_none(), "{r}");
+        let warnings = r["warnings"].to_string();
+        assert!(warnings.contains("no stresses, at any node") && warnings.contains("element 2"), "{r}");
     }
 
     #[test]
