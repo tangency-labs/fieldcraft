@@ -2981,6 +2981,9 @@ pub const SHELL: &[Field] = &[
     choice("backend", "Field backend", &[("cpu", "CPU"), ("gpu", "GPU")])
         .help("Field-aligned only: where the fields are smoothed. CPU: the same mesh on every machine. GPU: the one FIELDCRAFT_GPU picks (refused when there is none), in single precision, so the mesh can differ by device; small levels stay on the CPU, so a small mesh may use no GPU. The mesh is checked on the CPU either way.")
         .def("\"cpu\""),
+    flag("cleanup", "Clean up irregular nodes")
+        .help("Quadrilaterals only: rearrange small groups of them round nodes without exactly four, where the worst corner does not get worse.")
+        .def("false"),
     BODY,
     TOLERANCE.hint("size/20, at most 1e-3 of the diagonal; at most size/4"),
     range("corner_angle", "Corner angle", D::Degree, 1.0, 180.0)
