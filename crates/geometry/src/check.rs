@@ -8,10 +8,13 @@
 //! - **sliver faces**: a face that is not small but narrow, its mean width `2 × area / perimeter`
 //!   (the width of a long strip, the radius of a disc) below `sliver × size`;
 //! - **near faces**: two nearly parallel faces closer than `gap × size` without touching: a gap
-//!   between bodies or cells that almost meet, faces that overlap, or a wall thinner than the gap.
+//!   between bodies or cells that almost meet, faces that overlap, or a wall thinner than the gap;
+//! - **interference**: two solid bodies whose overlap volume exceeds `interference × size³`, with
+//!   the overlap volume, its share of the smaller body and its centroid.
 //!
 //! Every finding names the body, its persistent face and edge names, the measured value, the
-//! limit it fell below and a point to look at. The check reads the geometry and changes nothing.
+//! limit it fell below (or exceeded, for interference) and a point to look at. The check reads the
+//! geometry and changes nothing.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -25,6 +28,18 @@ pub const MAX_TRIANGLES: usize = 1_000_000;
 /// covers).
 const MAX_CELL_ENTRIES: usize = 20_000_000;
 
+/// Most overlapping-box body pairs tested for solid interference, keeping large assemblies bounded.
+pub const MAX_INTERFERENCE_PAIRS: usize = 1000;
+
+/// Most edges kept from one overlap solid for viewport marking.
+const MAX_INTERFERENCE_EDGES: usize = 200;
+
+/// Default overlap volume threshold as a fraction of `size³`.
+const DEFAULT_INTERFERENCE: f64 = 1e-3; // unit-factors: fraction of element size cubed
+
+/// Relative volume floor below which an intersection is numerical noise.
+const INTERFERENCE_NOISE: f64 = 1e-12; // unit-factors: relative to the smaller body's volume
+
 /// The thresholds of a check, as fractions of the target element size.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CheckOptions {
@@ -37,12 +52,22 @@ pub struct CheckOptions {
     /// Faces whose normals differ from parallel (or opposite) by more than this (radians) are
     /// never near faces.
     pub parallel_angle: f64,
+    /// Overlap volume threshold as a fraction of `size³`.
+    pub interference: f64,
 }
 
 impl CheckOptions {
     /// The default thresholds for `size`.
     pub fn new(size: f64) -> Self {
-        CheckOptions { size, short_edge: 0.3, small_face: 0.1, sliver: 0.3, gap: 0.3, parallel_angle: 10f64.to_radians() }
+        CheckOptions {
+            size,
+            short_edge: 0.3,
+            small_face: 0.1,
+            sliver: 0.3,
+            gap: 0.3,
+            parallel_angle: 10f64.to_radians(),
+            interference: DEFAULT_INTERFERENCE,
+        }
     }
 }
 
@@ -53,10 +78,11 @@ pub enum Kind {
     SmallFace,
     SliverFace,
     NearFaces,
+    Interference,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::ShortEdge, Kind::SmallFace, Kind::SliverFace, Kind::NearFaces];
+    pub const ALL: [Kind; 5] = [Kind::ShortEdge, Kind::SmallFace, Kind::SliverFace, Kind::NearFaces, Kind::Interference];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -64,38 +90,72 @@ impl Kind {
             Kind::SmallFace => "small_face",
             Kind::SliverFace => "sliver_face",
             Kind::NearFaces => "near_faces",
+            Kind::Interference => "interference",
         }
     }
 }
 
-/// One feature below its threshold.
+/// One feature below its threshold, or two solids overlapping above it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
     pub kind: Kind,
     pub body: String,
     /// The edge, for a short edge.
     pub edge: Option<String>,
-    /// The face (small and sliver faces), the faces of the edge (short edges), or the two faces
-    /// (near faces: the first on `body`, the second on `other_body`).
+    /// The face (small and sliver faces), the faces of the edge (short edges), the two faces
+    /// (near faces: the first on `body`, the second on `other_body`), or the overlap faces on `body`
+    /// (interference).
     pub faces: Vec<String>,
+    /// The overlap faces on `other_body` (interference; empty otherwise).
+    pub other_faces: Vec<String>,
     /// The faces of `faces` by face index (each on its own body), for drawing them.
     pub face_indices: Vec<u32>,
+    /// Faces on either body `(body_name, face_index)` to mark for interference (empty otherwise).
+    pub mark_faces: Vec<(String, u32)>,
     /// The edge's polyline, for a short edge (empty otherwise), for drawing it.
     pub path: Vec<[f64; 3]>,
-    /// The body of the second face, for near faces.
+    /// Edge polylines of an overlap solid (empty otherwise), for drawing it.
+    pub polylines: Vec<Vec<[f64; 3]>>,
+    /// The body of the second face or solid, for near faces and interference.
     pub other_body: Option<String>,
-    /// The measure: length (mm), area (mm²), width (mm) or distance (mm).
+    /// The measure: length (mm), area (mm²), width (mm), distance (mm) or overlap volume (mm³).
     pub value: f64,
-    /// The limit `value` fell below, in the same unit.
+    /// The threshold `value` was checked against, in the same unit.
     pub limit: f64,
-    /// A point on the feature to look at.
+    /// Overlap volume divided by the smaller body's volume, for interference.
+    pub share: Option<f64>,
+    /// A point on the feature or overlap to look at.
     pub at: [f64; 3],
+}
+
+/// A pair of bodies whose solid overlap could not be checked by the kernel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncheckedPair {
+    pub body: String,
+    pub other_body: String,
+    pub reason: String,
+}
+
+/// Full result of [`check_all`]: findings, pairs the kernel could not intersect, and whether the
+/// overlapping-box pair cap stopped the interference search early.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckReport {
+    pub findings: Vec<Finding>,
+    pub unchecked: Vec<UncheckedPair>,
+    /// `(checked, total_candidates)` when the overlapping-box pair count exceeded [`MAX_INTERFERENCE_PAIRS`].
+    pub interference_capped: Option<(usize, usize)>,
 }
 
 /// Checks `bodies` against `options`. Findings come grouped by kind, worst first within a kind.
 pub fn check(bodies: &[&Shape], options: &CheckOptions) -> Result<Vec<Finding>> {
+    Ok(check_all(bodies, options)?.findings)
+}
+
+/// Checks `bodies` against `options`, returning findings along with any unchecked interference pairs
+/// and cap status.
+pub fn check_all(bodies: &[&Shape], options: &CheckOptions) -> Result<CheckReport> {
     let o = options;
-    let fractions = [o.short_edge, o.small_face, o.sliver, o.gap];
+    let fractions = [o.short_edge, o.small_face, o.sliver, o.gap, o.interference];
     if !(o.size > 0.0 && o.size.is_finite()) || fractions.iter().any(|f| !(*f >= 0.0 && f.is_finite())) {
         return Err(Error::Invalid("the check needs a positive size and thresholds that are finite and not negative".into()));
     }
@@ -134,11 +194,15 @@ pub fn check(bodies: &[&Shape], options: &CheckOptions) -> Result<Vec<Finding>> 
                     body: shape.name.clone(),
                     edge: Some(e.name.clone()),
                     faces: distinct.iter().map(|&f| shape.face_label(f)).collect(),
+                    other_faces: Vec::new(),
                     face_indices: distinct.iter().copied().collect(),
+                    mark_faces: Vec::new(),
                     path: e.points.clone(),
+                    polylines: Vec::new(),
                     other_body: None,
                     value: length,
                     limit,
+                    share: None,
                     at: e.point_at(0.5).unwrap_or_default(),
                 });
             }
@@ -175,8 +239,16 @@ pub fn check(bodies: &[&Shape], options: &CheckOptions) -> Result<Vec<Finding>> 
         }
     }
     findings.extend(near_faces(bodies, &triangles, &adjacent, touch, o)?);
-    findings.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.value.total_cmp(&b.value)));
-    Ok(findings)
+    let (interferences, unchecked, interference_capped) = solid_interferences(bodies, &triangles, touch, o, MAX_INTERFERENCE_PAIRS)?;
+    findings.extend(interferences);
+    findings.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then_with(|| if a.kind == Kind::Interference { b.value.total_cmp(&a.value) } else { a.value.total_cmp(&b.value) })
+            .then_with(|| a.body.cmp(&b.body))
+            .then_with(|| a.other_body.cmp(&b.other_body))
+    });
+    Ok(CheckReport { findings, unchecked, interference_capped })
 }
 
 fn face_finding(kind: Kind, shape: &Shape, f: u32, value: f64, limit: f64, at: [f64; 3]) -> Finding {
@@ -185,11 +257,15 @@ fn face_finding(kind: Kind, shape: &Shape, f: u32, value: f64, limit: f64, at: [
         body: shape.name.clone(),
         edge: None,
         faces: vec![shape.face_label(f)],
+        other_faces: Vec::new(),
         face_indices: vec![f],
+        mark_faces: Vec::new(),
         path: Vec::new(),
+        polylines: Vec::new(),
         other_body: None,
         value,
         limit,
+        share: None,
         at,
     }
 }
@@ -296,15 +372,175 @@ fn near_faces(bodies: &[&Shape], tris: &[Tri], adjacent: &BTreeSet<(usize, u32, 
             body: sa.name.clone(),
             edge: None,
             faces: vec![sa.face_label(fa), sb.face_label(fb)],
+            other_faces: Vec::new(),
             face_indices: vec![fa, fb],
+            mark_faces: Vec::new(),
             path: Vec::new(),
+            polylines: Vec::new(),
             other_body: Some(sb.name.clone()),
             value: d,
             limit: gap,
+            share: None,
             at,
         });
     }
     Ok(out)
+}
+
+struct SolidBox {
+    idx: usize,
+    min: [f64; 3],
+    max: [f64; 3],
+}
+
+/// Solid body pairs whose intersection volume exceeds `interference × size³`, pre-filtered by
+/// bounding-box sweep-and-prune and bounded at `cap` kernel booleans.
+fn solid_interferences(
+    bodies: &[&Shape],
+    tris: &[Tri],
+    touch: f64,
+    o: &CheckOptions,
+    cap: usize,
+) -> Result<(Vec<Finding>, Vec<UncheckedPair>, Option<(usize, usize)>)> {
+    if bodies.len() < 2 {
+        return Ok((Vec::new(), Vec::new(), None));
+    }
+    let mut solids = Vec::with_capacity(bodies.len());
+    let mut volumes = vec![0.0f64; bodies.len()];
+    for (idx, shape) in bodies.iter().enumerate() {
+        let m = shape.measure()?;
+        if let Some(slot) = volumes.get_mut(idx) {
+            *slot = m.volume;
+        }
+        // Sheet/surface bodies enclose no solid volume, so skip them unless they are mesh bodies.
+        if (m.volume > 0.0 && m.volume.is_finite()) || shape.body.is_mesh() {
+            solids.push(SolidBox { idx, min: m.bbox_min, max: m.bbox_max });
+        }
+    }
+    if solids.len() < 2 {
+        return Ok((Vec::new(), Vec::new(), None));
+    }
+    solids.sort_by(|a, b| a.min[0].total_cmp(&b.min[0]).then(a.idx.cmp(&b.idx)));
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut total_pairs = 0usize;
+    for (pos, a) in solids.iter().enumerate() {
+        for b in solids.get(pos + 1..).unwrap_or_default() {
+            if b.min[0] > a.max[0] {
+                break;
+            }
+            if a.min[1] <= b.max[1] && b.min[1] <= a.max[1] && a.min[2] <= b.max[2] && b.min[2] <= a.max[2] {
+                total_pairs = total_pairs.saturating_add(1);
+                if pairs.len() < cap {
+                    let (lo, hi) = if a.idx < b.idx { (a.idx, b.idx) } else { (b.idx, a.idx) };
+                    pairs.push((lo, hi));
+                }
+            }
+        }
+    }
+    let capped = (total_pairs > cap).then_some((pairs.len(), total_pairs));
+    let limit = o.interference * o.size * o.size * o.size;
+    let mut findings = Vec::new();
+    let mut unchecked = Vec::new();
+    for (i, j) in pairs {
+        let (Some(&sa), Some(&sb)) = (bodies.get(i), bodies.get(j)) else { continue };
+        if sa.body.is_mesh() || sb.body.is_mesh() {
+            unchecked.push(UncheckedPair {
+                body: sa.name.clone(),
+                other_body: sb.name.clone(),
+                reason: "mesh bodies cannot be intersected as B-rep solids".into(),
+            });
+            continue;
+        }
+        let overlap = match solidcraft_kernel::guard("interference check", || {
+            solidcraft_kernel::boolean(&sa.body, &sb.body, solidcraft_kernel::BoolOp::Intersect)
+        }) {
+            Ok(Some(body)) => body,
+            Ok(None) => continue,
+            Err(e) => {
+                unchecked.push(UncheckedPair { body: sa.name.clone(), other_body: sb.name.clone(), reason: e.to_string() });
+                continue;
+            }
+        };
+        let om = match solidcraft_kernel::guard("measure interference", || solidcraft_kernel::measure(&overlap)) {
+            Ok(m) => m,
+            Err(e) => {
+                unchecked.push(UncheckedPair { body: sa.name.clone(), other_body: sb.name.clone(), reason: e.to_string() });
+                continue;
+            }
+        };
+        let va = volumes.get(i).copied().unwrap_or(0.0);
+        let vb = volumes.get(j).copied().unwrap_or(0.0);
+        let smaller = va.min(vb);
+        let noise = INTERFERENCE_NOISE * smaller;
+        if !(om.volume.is_finite() && om.volume > limit && om.volume > noise) {
+            continue;
+        }
+        let share = if smaller > 0.0 { (om.volume / smaller).min(1.0) } else { 1.0 };
+        let at = [om.centroid.x, om.centroid.y, om.centroid.z];
+        let (mut a_faces, mut b_faces) = (BTreeSet::new(), BTreeSet::new());
+        if let Some(h) = overlap.history() {
+            for fp in &h.faces {
+                for origin in &fp.origins {
+                    if let solidcraft_kernel::history::FaceOrigin::Face { operand, face } = *origin
+                        && let Ok(face_u32) = u32::try_from(face)
+                    {
+                        if operand == 0 {
+                            let mapped = sa.face_map.get(face).copied().unwrap_or(face_u32);
+                            a_faces.insert(mapped);
+                        } else if operand == 1 {
+                            let mapped = sb.face_map.get(face).copied().unwrap_or(face_u32);
+                            b_faces.insert(mapped);
+                        }
+                    }
+                }
+            }
+        }
+        if a_faces.is_empty() && b_faces.is_empty() {
+            let (lo, hi) = (
+                [om.bbox.min.x - touch, om.bbox.min.y - touch, om.bbox.min.z - touch],
+                [om.bbox.max.x + touch, om.bbox.max.y + touch, om.bbox.max.z + touch],
+            );
+            for t in tris.iter().filter(|t| t.body == i || t.body == j) {
+                let c = [0, 1, 2].map(|k| (t.corners[0][k] + t.corners[1][k] + t.corners[2][k]) / 3.0);
+                if (0..3).all(|k| c[k] >= lo[k] && c[k] <= hi[k]) {
+                    if t.body == i {
+                        a_faces.insert(t.face);
+                    } else {
+                        b_faces.insert(t.face);
+                    }
+                }
+            }
+        }
+        let faces: Vec<String> = a_faces.iter().map(|&f| sa.face_label(f)).collect();
+        let other_faces: Vec<String> = b_faces.iter().map(|&f| sb.face_label(f)).collect();
+        let mut mark_faces: Vec<(String, u32)> = Vec::with_capacity(a_faces.len() + b_faces.len());
+        mark_faces.extend(a_faces.into_iter().map(|f| (sa.name.clone(), f)));
+        mark_faces.extend(b_faces.into_iter().map(|f| (sb.name.clone(), f)));
+        let overlap_shape = Shape { name: String::new(), body: overlap, faces: Vec::new(), face_map: Vec::new(), cuts: Vec::new(), color: None };
+        let polylines = match overlap_shape.size().and_then(|diag| overlap_shape.tessellate((diag * EDGE_TOLERANCE).max(1e-4))) {
+            Ok(omesh) => {
+                overlap_shape.edges_of(&omesh).into_iter().map(|e| e.points).filter(|pts| pts.len() >= 2).take(MAX_INTERFERENCE_EDGES).collect()
+            }
+            Err(_) => Vec::new(),
+        };
+        findings.push(Finding {
+            kind: Kind::Interference,
+            body: sa.name.clone(),
+            edge: None,
+            faces,
+            other_faces,
+            face_indices: Vec::new(),
+            mark_faces,
+            path: Vec::new(),
+            polylines,
+            other_body: Some(sb.name.clone()),
+            value: om.volume,
+            limit,
+            share: Some(share),
+            at,
+        });
+    }
+    Ok((findings, unchecked, capped))
 }
 
 fn bbox(t: &Tri) -> ([f64; 3], [f64; 3]) {
@@ -419,5 +655,59 @@ mod tests {
         assert!((near[0].value - 0.1).abs() < 1e-9 && (near[0].at[2] - 10.0).abs() < 1e-9, "{:?}", near[0]);
         let c = crate::block([0.0, 0.0, 10.0], [10.0, 10.0, 20.0]).unwrap();
         assert!(check(&[&a, &c], &CheckOptions::new(2.0)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn interference_finds_overlap_and_contained_body_but_not_touching_faces() {
+        let mut a = crate::block([0.0; 3], [10.0; 3]).unwrap();
+        a.name = "A".into();
+        let mut b = crate::block([8.0, 0.0, 0.0], [18.0, 10.0, 10.0]).unwrap();
+        b.name = "B".into();
+        // Overlap volume = 2 * 10 * 10 = 200; each body = 1000 -> share = 0.2.
+        let r = check_all(&[&a, &b], &CheckOptions::new(2.0)).unwrap();
+        assert!(r.unchecked.is_empty(), "{r:?}");
+        let intf: Vec<&Finding> = r.findings.iter().filter(|f| f.kind == Kind::Interference).collect();
+        assert_eq!(intf.len(), 1, "{:?}", r.findings);
+        assert_eq!(intf[0].body, "A");
+        assert_eq!(intf[0].other_body.as_deref(), Some("B"));
+        assert!((intf[0].value - 200.0).abs() < 1e-6, "{:?}", intf[0]);
+        assert!((intf[0].share.unwrap() - 0.2).abs() < 1e-6, "{:?}", intf[0]);
+        assert!((intf[0].at[0] - 9.0).abs() < 1e-6, "{:?}", intf[0]);
+        assert!(!intf[0].polylines.is_empty());
+        assert!(!intf[0].mark_faces.is_empty());
+
+        // Raising the threshold above 200 / 2^3 = 25 hides this overlap.
+        let ignored = check(&[&a, &b], &CheckOptions { interference: 30.0, ..CheckOptions::new(2.0) }).unwrap();
+        assert!(ignored.iter().all(|f| f.kind != Kind::Interference), "{ignored:?}");
+
+        // Body completely inside another: overlap == smaller body, share == 1.0.
+        let mut inner = crate::block([2.0, 2.0, 2.0], [4.0, 4.0, 4.0]).unwrap();
+        inner.name = "Inner".into();
+        let nested = check(&[&a, &inner], &CheckOptions::new(1.0)).unwrap();
+        let nf: Vec<&Finding> = nested.iter().filter(|f| f.kind == Kind::Interference).collect();
+        assert_eq!(nf.len(), 1, "{nested:?}");
+        assert!((nf[0].value - 8.0).abs() < 1e-6, "{:?}", nf[0]);
+        assert!((nf[0].share.unwrap() - 1.0).abs() < 1e-6, "{:?}", nf[0]);
+
+        // Touching only along a face (x = 10): zero volume, no interference.
+        let mut touch = crate::block([10.0, 0.0, 0.0], [20.0, 10.0, 10.0]).unwrap();
+        touch.name = "Touch".into();
+        let clean = check(&[&a, &touch], &CheckOptions::new(2.0)).unwrap();
+        assert!(clean.iter().all(|f| f.kind != Kind::Interference), "{clean:?}");
+    }
+
+    #[test]
+    fn interference_cap_bounds_overlapping_pairs_and_reports_stop() {
+        let mut boxes = Vec::new();
+        for i in 0..4 {
+            let mut s = crate::block([f64::from(i), 0.0, 0.0], [f64::from(i) + 5.0, 5.0, 5.0]).unwrap();
+            s.name = format!("B{i}");
+            boxes.push(s);
+        }
+        let refs: Vec<&Shape> = boxes.iter().collect();
+        let (findings, unchecked, capped) = solid_interferences(&refs, &[], 1e-3, &CheckOptions::new(1.0), 2).unwrap();
+        assert!(unchecked.is_empty());
+        assert_eq!(findings.len(), 2);
+        assert_eq!(capped, Some((2, 6)));
     }
 }

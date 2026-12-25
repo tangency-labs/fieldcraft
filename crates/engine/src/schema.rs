@@ -499,7 +499,8 @@ pub enum Dim {
     /// the translations, √mass·length for the rotations (a half power of the mass unit, which no
     /// [`Quantity`] holds).
     Participation,
-    /// A geometry check finding's `value` or `limit`: an area for a `small_face`, else a length.
+    /// A geometry check finding's `value` or `limit`: an area for a `small_face`, a volume for
+    /// `interference`, else a length.
     Finding,
     /// Any other quantity.
     Of(Quantity),
@@ -587,7 +588,11 @@ impl Dim {
             }
             Dim::FanCurve => Some(if index == 0 { Q::VolumeFlow } else { Q::Pressure }),
             Dim::PsdCurve => Some(if index == 0 { Q::Frequency } else { Q::AccelerationPsd }),
-            Dim::Finding => Some(if parent.and_then(|p| p.get("kind")).and_then(Value::as_str) == Some("small_face") { Q::Area } else { Q::Length }),
+            Dim::Finding => Some(match parent.and_then(|p| p.get("kind")).and_then(Value::as_str) {
+                Some("small_face") => Q::Area,
+                Some("interference") => Q::Volume,
+                _ => Q::Length,
+            }),
             d => d.quantity(),
         }
     }

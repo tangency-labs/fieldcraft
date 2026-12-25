@@ -347,13 +347,15 @@ pub struct GeometryMarks {
     pub marks: Vec<GeometryMark>,
 }
 
-/// One finding to draw: its faces, its edge and the point to look at.
+/// One finding to draw: its faces, its edge, overlap lines and the point to look at.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeometryMark {
     /// The faces by body name and face index.
     pub faces: Vec<(String, u32)>,
     /// A short edge's polyline (empty for the other kinds).
     pub path: Vec<[f64; 3]>,
+    /// Overlap solid edge polylines (for interference; empty otherwise).
+    pub polylines: Vec<Vec<[f64; 3]>>,
     pub at: [f64; 3],
     /// A small or sliver face, by body and persistent name: what `geometry.face.absorb`
     /// `from_check` absorbs.
@@ -396,6 +398,13 @@ pub fn draw_geometry_marks(scene: &mut Scene, display: &DisplayMesh, bodies: &[&
         for w in m.path.windows(2) {
             if let [a, b] = w {
                 scene.on_top.push(SceneLine { a: point(*a), b: point(*b), color, width: MARK_WIDTH });
+            }
+        }
+        for line in &m.polylines {
+            for w in line.windows(2) {
+                if let [a, b] = w {
+                    scene.on_top.push(SceneLine { a: point(*a), b: point(*b), color, width: MARK_WIDTH });
+                }
             }
         }
         let at = point(m.at);

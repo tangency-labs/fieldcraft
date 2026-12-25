@@ -3761,6 +3761,9 @@ pub const GEOMETRY_CHECK: &[Field] = &[
     range("sliver", "Sliver width", D::None, 0.0, 10.0).help("Faces narrower than this fraction of the size are reported.").def("0.3"),
     range("gap", "Gap", D::None, 0.0, 10.0).help("Parallel faces closer than this fraction of the size, but not touching, are reported.").def("0.3"),
     range("parallel_angle", "Parallel within", D::Degree, 0.0, 60.0).help("Faces this close to parallel count for the gap.").def("10"),
+    range("interference", "Interference", D::None, 0.0, 10.0)
+        .help("Solid bodies overlapping by more than this fraction of size³ are reported.")
+        .def("0.001"),
     flag("mark", "Mark findings").help("Mark what is found in the viewport until the design changes.").def("true"),
 ];
 pub const TESSELLATE: &[Field] = &[reference("body", "Body", C::Body).help("The body to tessellate.").req(), TOLERANCE];
