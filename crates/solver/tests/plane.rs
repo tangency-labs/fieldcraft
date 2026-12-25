@@ -1779,3 +1779,50 @@ fn the_reference_point_is_in_every_frame() {
         assert!((w - frame.load_factor * (lambda - 1.0) * t).abs() < 1e-12, "{w} at {}", frame.load_factor);
     }
 }
+
+/// A column along Y that cannot widen, pressed at its top, with E falling linearly up the column
+/// through its temperature: σ_y is uniform and ε_y = σ_y / M(y), M = E (1 − ν) / ((1 + ν)(1 − 2ν)),
+/// so the shortening is σ L ln(E₀/E₁) / ((E₀ − E₁) M/E), the same in plane strain and in a disc
+/// held at its rim (axisymmetric), hybrid elements included.
+#[test]
+fn a_confined_column_follows_a_modulus_that_falls_with_the_temperature() {
+    use fieldcraft_model::{TemperatureDependent, TemperatureTable};
+    let (e0, e1, nu, sigma, l) = (210e9, 170e9, 0.3, -1e8, 0.2);
+    let factor = (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu));
+    let want = sigma * l * f64::ln(e0 / e1) / ((e0 - e1) * factor);
+    let hybrid = Formulation { hybrid: true, ..Formulation::default() };
+    let incompatible = Formulation { incompatible_modes: true, ..Formulation::default() };
+    for section in [SectionKind::PlaneStrain { thickness: 0.01 }, SectionKind::Axisymmetric { twist: false }] {
+        for (kind, f) in [
+            (ElementKind::Tri6, Formulation::default()),
+            (ElementKind::Quad4, Formulation::default()),
+            (ElementKind::Quad4, incompatible),
+            (ElementKind::Quad4, hybrid),
+            (ElementKind::Quad8, Formulation::default()),
+        ] {
+            let mut g = grid([1, 8], kind, |p| [0.02 * p[0], l * p[1]]);
+            g.define(section, e0, nu, None, f, Procedure::Static {});
+            let mut m = g.model.material("Mat").unwrap().clone();
+            let young = Some(TemperatureTable(vec![[300.0, e0], [700.0, e1]]));
+            m.temperature_dependent = Some(TemperatureDependent { young, ..TemperatureDependent::default() });
+            g.model.replace_material("Mat", m).unwrap();
+            let every = g.nodes_where(|_| true);
+            g.model.add_set("every", Set { nodes: every, ..Set::default() }).unwrap();
+            let expression = format!("300 + {} * y", 400.0 / l);
+            let target = Target::Set("every".into());
+            g.load("warm", Load::TemperatureField { target, expression, length_unit: "m".into(), temperature_unit: "K".into() });
+            let sides = Target::Set("every".into());
+            g.bc("sides", BoundaryCondition::Displacement { target: sides, values: [Some(0.0), None, None, None, None, None] });
+            g.symmetry("root", Symmetry::Y, |p| near(p[1], 0.0));
+            let edges = g.edges_where(|p| near(p[1], 1.0));
+            g.model.add_set("top", Set { edges, ..Set::default() }).unwrap();
+            g.load("press", Load::Pressure { set: "top".into(), magnitude: -sigma });
+            let r = solve_static(&g.model, None, &Limits::default()).unwrap();
+            for label in g.nodes_where(|p| near(p[1], 1.0)) {
+                let u = r.displacement[r.nodes.binary_search(&label).unwrap()][1];
+                println!("{} {kind:?} {f:?}: error {:.1e}", section.name(), (u - want).abs() / want.abs());
+                assert!((u - want).abs() < 2e-4 * want.abs(), "{kind:?} {f:?}: {u} vs {want}");
+            }
+        }
+    }
+}

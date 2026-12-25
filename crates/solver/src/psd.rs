@@ -386,7 +386,7 @@ fn mode_nodal_stresses(
             }
             None => &[],
         };
-        let points = kernel.stresses_from(&e.d, &ue, reference, None, None).map_err(|err| Error::element(e.label, err))?;
+        let points = kernel.stresses_from(&(&e.d).into(), &ue, reference, None, None).map_err(|err| Error::element(e.label, err))?;
         Ok((points, kernel.ty(), kernel.rule()))
     });
     for (e, computed) in mesh.elements.iter().zip(all_points) {

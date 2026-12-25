@@ -190,7 +190,7 @@ impl HeatMesh {
                     None => {
                         variables.push(Variable {
                             material: section.material.clone(),
-                            tables: TemperatureDependent { viscosity: None, ..d.clone() },
+                            tables: d.heat(),
                             k: conductivity,
                             c: thermal.specific_heat,
                             rho: material.density,

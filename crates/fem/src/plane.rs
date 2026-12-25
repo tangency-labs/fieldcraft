@@ -69,7 +69,7 @@ use crate::basis::Basis;
 use crate::dense::{Cholesky, Matrix};
 use crate::dof::{DofSet, ElementDofs, Internal};
 use crate::element::{ElementType, Family, Formulation, PointStress, ThermalStrain, extrapolation, lump, symmetrize};
-use crate::material::Elasticity;
+use crate::material::{AtPoints, Elasticity, interpolate};
 use crate::quadrature::{Point, Rule};
 use crate::shape::{MAX_NODES, Shape};
 use crate::{Error, Result};
@@ -374,6 +374,11 @@ impl<'a> Plane<'a> {
         }
     }
 
+    /// Nodal values at the stiffness integration points.
+    pub fn at_points(&self, nodal: &[f64]) -> Vec<f64> {
+        self.rule().points().iter().map(|p| interpolate((self.ty.shape)(p.xi).values(), nodal)).collect()
+    }
+
     pub(crate) fn degenerate(&self) -> Error {
         Error::Degenerate(format!("a 2D {} element is inverted, clockwise or degenerate (its Jacobian is not positive)", self.ty.kind.name()))
     }
@@ -477,7 +482,7 @@ impl<'a> Plane<'a> {
 
     /// The stiffness over the outer unknowns ([`Self::outer`]: nodes, then the reference node's)
     /// and, with incompatible modes, the internal modes after them.
-    fn full_stiffness(&self, d: &Elasticity2) -> Result<(Matrix, Vec<(Point, At)>, Option<Vec<[Column; 2]>>)> {
+    fn full_stiffness(&self, d: &AtPoints<'_, Elasticity2>) -> Result<(Matrix, Vec<(Point, At)>, Option<Vec<[Column; 2]>>)> {
         let n = self.ty.nodes;
         let points = self.points()?;
         let modes = if self.formulation == Formulation::IncompatibleModes { Some(self.incompatible_columns(&points)?) } else { None };
@@ -489,6 +494,7 @@ impl<'a> Plane<'a> {
         let mut block = [[0.0; GENERALIZED_DOFS]; GENERALIZED_DOFS];
         let mut columns: Vec<Column> = Vec::with_capacity(n + 2);
         for (i, (_, a)) in points.iter().enumerate() {
+            let d = d.at(i)?;
             columns.clear();
             columns.extend_from_slice(a.g.get(..n).unwrap_or_default());
             if let Some(m) = modes.as_ref().and_then(|m| m.get(i)) {
@@ -539,7 +545,8 @@ impl<'a> Plane<'a> {
 
     /// The stiffness matrix, 2n × 2n, degrees of freedom ordered node by node (u, v), then the
     /// reference node's (w, θx, θy) in generalized plane strain.
-    pub fn stiffness(&self, d: &Elasticity) -> Result<Matrix> {
+    pub fn stiffness<'d>(&self, d: impl Into<AtPoints<'d, Elasticity>>) -> Result<Matrix> {
+        let d = &d.into();
         if let Some(dev) = self.deviatoric(d)? {
             // K_dev + κ g gᵀ / V.
             let (mut k, points, _) = self.full_stiffness(&dev)?;
@@ -547,7 +554,7 @@ impl<'a> Plane<'a> {
             add_outer(&mut k, &mixed.g, mixed.bulk / mixed.volume);
             return Ok(k);
         }
-        let d2 = self.theory.elasticity(d)?;
+        let d2 = d.map(|d| self.theory.elasticity(d))?;
         let (full, _, modes) = self.full_stiffness(&d2)?;
         if modes.is_none() {
             return Ok(full);
@@ -571,20 +578,27 @@ impl<'a> Plane<'a> {
 
     /// A hybrid element's deviatoric elasticity in the theory's form; `None` for the other
     /// formulations.
-    fn deviatoric(&self, d: &Elasticity) -> Result<Option<Elasticity2>> {
+    fn deviatoric(&self, d: &AtPoints<'_, Elasticity>) -> Result<Option<AtPoints<'static, Elasticity2>>> {
         if !matches!(self.formulation, Formulation::Hybrid { .. }) {
             return Ok(None);
         }
-        Ok(Some(self.theory.elasticity(&crate::hybrid::split(d)?.0)?))
+        Ok(Some(d.map(|d| self.theory.elasticity(&crate::hybrid::split(d)?.0))?))
     }
 
     /// A hybrid element's parts over its stiffness `points`: the bulk modulus, g = ∫ Bᵀ m dV
-    /// (2n), the volume and, with a thermal strain, ∫ tr ε_th dV.
-    pub(crate) fn mixed(&self, d: &Elasticity, points: &[(Point, At)], thermal: Option<&ThermalStrain>) -> Result<Mixed2> {
-        let bulk = crate::hybrid::split(d)?.1;
+    /// (2n), the volume and, with a thermal strain, ∫ tr ε_th dV. Where the bulk modulus varies
+    /// over the element, `bulk` is the first point's κ̄ and the volume ∫ κ̄/κ dV, as the solids'.
+    pub(crate) fn mixed<'d>(
+        &self,
+        d: impl Into<AtPoints<'d, Elasticity>>,
+        points: &[(Point, At)],
+        thermal: Option<&ThermalStrain>,
+    ) -> Result<Mixed2> {
+        let kappa = d.into().map(|d| Ok(crate::hybrid::split(d)?.1))?;
+        let bulk = *kappa.at(0)?;
         let (mut g, mut volume, mut thermal_volume) = (vec![0.0; 2 * self.ty.nodes], 0.0, 0.0);
-        for (_, a) in points {
-            volume += a.dv;
+        for (i, (_, a)) in points.iter().enumerate() {
+            volume += a.dv * (bulk / kappa.at(i)?);
             divergence(&mut g, a.g.get(..self.ty.nodes).unwrap_or_default(), a.dv);
             if let Some(t) = thermal {
                 let e = Self::thermal_strain(t, a.shape.values());
@@ -639,23 +653,24 @@ impl<'a> Plane<'a> {
     /// The thermal strain α ΔT at a point with shape values `n` (xx, yy, zz, xy; zz is the hoop
     /// direction of an axisymmetric element).
     fn thermal_strain(thermal: &ThermalStrain, n: &[f64]) -> [f64; 4] {
-        let dt: f64 = n.iter().zip(&thermal.delta).map(|(a, b)| a * b).sum();
-        [thermal.alpha[0] * dt, thermal.alpha[1] * dt, thermal.alpha[2] * dt, 0.0]
+        let [x, y, z] = thermal.at(n);
+        [x, y, z, 0.0]
     }
 
     /// ∫ Bᵀ D ε_th dV on the outer unknowns (the nodes' (u, v), then the reference node's) and
     /// on the incompatible modes.
     fn thermal_forces(
         &self,
-        d2: &Elasticity2,
+        d2: &AtPoints<'_, Elasticity2>,
         thermal: &ThermalStrain,
         points: &[(Point, At)],
         modes: Option<&Vec<[Column; 2]>>,
-    ) -> (Vec<f64>, Vec<f64>) {
+    ) -> Result<(Vec<f64>, Vec<f64>)> {
         let nodes = self.ty.nodes;
         let mut fu = vec![0.0; self.outer()];
         let mut fa = vec![0.0; INCOMPATIBLE_DOFS];
         for (i, (_, a)) in points.iter().enumerate() {
+            let d2 = d2.at(i)?;
             let eps = Self::thermal_strain(thermal, a.shape.values());
             let s: [f64; 4] = std::array::from_fn(|r| (0..4).map(|c| d2[r][c] * eps[c]).sum());
             if let Some(r) = self.theory.generalized_row(a.x) {
@@ -681,7 +696,7 @@ impl<'a> Plane<'a> {
                 }
             }
         }
-        (fu, fa)
+        Ok((fu, fa))
     }
 
     /// The equivalent nodal forces (u, v) of a thermal strain, ∫ Bᵀ D ε_th dV with the
@@ -689,30 +704,31 @@ impl<'a> Plane<'a> {
     /// strains the hoop direction too), and those on the reference node's (w, θx, θy) in
     /// generalized plane strain (the thermal axial force and moments; empty otherwise);
     /// incompatible modes are condensed as in the stiffness.
-    pub fn thermal_load(&self, d: &Elasticity, thermal: &ThermalStrain) -> Result<(Vec<[f64; 2]>, Vec<f64>)> {
+    pub fn thermal_load<'d>(&self, d: impl Into<AtPoints<'d, Elasticity>>, thermal: &ThermalStrain) -> Result<(Vec<[f64; 2]>, Vec<f64>)> {
+        let d = &d.into();
         thermal.check(self.ty.nodes)?;
         let (n, outer) = (2 * self.ty.nodes, self.outer());
         let fu = if let Some(dev) = self.deviatoric(d)? {
             // ∫ Bᵀ D_dev ε_th dV + κ g (∫ tr ε_th dV) / V.
             let points = self.points()?;
             let mixed = self.mixed(d, &points, Some(thermal))?;
-            let (mut fu, _) = self.thermal_forces(&dev, thermal, &points, None);
+            let (mut fu, _) = self.thermal_forces(&dev, thermal, &points, None)?;
             for (f, g) in fu.iter_mut().zip(&mixed.g) {
                 *f += mixed.bulk * g * mixed.thermal_volume / mixed.volume;
             }
             fu
         } else {
-            let d2 = self.theory.elasticity(d)?;
+            let d2 = d.map(|d| self.theory.elasticity(d))?;
             if self.formulation == Formulation::IncompatibleModes {
                 let (full, points, modes) = self.full_stiffness(&d2)?;
-                let (mut fu, mut fa) = self.thermal_forces(&d2, thermal, &points, modes.as_ref());
+                let (mut fu, mut fa) = self.thermal_forces(&d2, thermal, &points, modes.as_ref())?;
                 Cholesky::new(&sub_block(&full, outer, outer, INCOMPATIBLE_DOFS))?.solve(&mut fa);
                 for (i, x) in fu.iter_mut().enumerate() {
                     *x -= (0..INCOMPATIBLE_DOFS).map(|a| full.get(i, outer + a) * fa.get(a).copied().unwrap_or(0.0)).sum::<f64>();
                 }
                 fu
             } else {
-                self.thermal_forces(&d2, thermal, &self.points()?, None).0
+                self.thermal_forces(&d2, thermal, &self.points()?, None)?.0
             }
         };
         let reference = fu.get(n..).unwrap_or_default().to_vec();
@@ -720,7 +736,7 @@ impl<'a> Plane<'a> {
     }
 
     /// Strain and stress at every integration point for the nodal displacements `u` (u, v).
-    pub fn stresses(&self, d: &Elasticity, u: &[[f64; 2]]) -> Result<Vec<PointStress>> {
+    pub fn stresses<'d>(&self, d: impl Into<AtPoints<'d, Elasticity>>, u: &[[f64; 2]]) -> Result<Vec<PointStress>> {
         self.stresses_with(d, u, None)
     }
 
@@ -728,19 +744,25 @@ impl<'a> Plane<'a> {
     /// if given, a thermal strain: the stress is D (ε − ε_th), the strain reported the total. A
     /// generalized plane strain element needs its reference node's motion too: use
     /// [`Self::stresses_with_reference`].
-    pub fn stresses_with(&self, d: &Elasticity, u: &[[f64; 2]], thermal: Option<&ThermalStrain>) -> Result<Vec<PointStress>> {
+    pub fn stresses_with<'d>(
+        &self,
+        d: impl Into<AtPoints<'d, Elasticity>>,
+        u: &[[f64; 2]],
+        thermal: Option<&ThermalStrain>,
+    ) -> Result<Vec<PointStress>> {
         self.stresses_with_reference(d, u, &[], thermal)
     }
 
     /// [`Self::stresses_with`] with the reference node's (w, θx, θy) of a generalized plane
     /// strain element in `reference` (empty for the other theories).
-    pub fn stresses_with_reference(
+    pub fn stresses_with_reference<'d>(
         &self,
-        d: &Elasticity,
+        d: impl Into<AtPoints<'d, Elasticity>>,
         u: &[[f64; 2]],
         reference: &[f64],
         thermal: Option<&ThermalStrain>,
     ) -> Result<Vec<PointStress>> {
+        let d = &d.into();
         if u.len() != self.ty.nodes {
             return Err(Error::Invalid(format!("{} displacements for a {}-node element", u.len(), self.ty.nodes)));
         }
@@ -755,14 +777,15 @@ impl<'a> Plane<'a> {
             t.check(self.ty.nodes)?;
         }
         let deviatoric = self.deviatoric(d)?;
+        let hybrid = deviatoric.is_some();
         let d2 = match deviatoric {
             Some(dev) => dev,
-            None => self.theory.elasticity(d)?,
+            None => d.map(|d| self.theory.elasticity(d))?,
         };
         let (full, points, modes) =
             if self.formulation == Formulation::IncompatibleModes { self.full_stiffness(&d2)? } else { (Matrix::zeros(0), self.points()?, None) };
         // Hybrid: the element's pressure κ (gᵀ u − ∫ tr ε_th dV) / V.
-        let pressure = if deviatoric.is_some() {
+        let pressure = if hybrid {
             let m = self.mixed(d, &points, thermal)?;
             let gu: f64 = m.g.iter().zip(u.iter().flatten()).map(|(g, x)| g * x).sum();
             m.bulk * (gu - m.thermal_volume) / m.volume
@@ -776,7 +799,7 @@ impl<'a> Plane<'a> {
             let mut rhs: Vec<f64> =
                 (0..INCOMPATIBLE_DOFS).map(|a| -flat.iter().enumerate().map(|(i, x)| full.get(n + a, i) * x).sum::<f64>()).collect();
             if let Some(t) = thermal {
-                let (_, fa) = self.thermal_forces(&d2, t, &points, modes.as_ref());
+                let (_, fa) = self.thermal_forces(&d2, t, &points, modes.as_ref())?;
                 for (r, f) in rhs.iter_mut().zip(fa) {
                     *r += f;
                 }
@@ -788,6 +811,7 @@ impl<'a> Plane<'a> {
         };
         let mut out = Vec::with_capacity(points.len());
         for (i, (_, a)) in points.iter().enumerate() {
+            let (d, d2) = (d.at(i)?, d2.at(i)?);
             let mut e = [0.0; 4];
             let mut add = |g: &Column, uv: [f64; 2]| {
                 e[0] += g[0] * uv[0];
@@ -1170,7 +1194,7 @@ mod tests {
         for (kind, f) in variants() {
             let xyz = element(kind);
             let e = Plane::new(kind, &xyz, f, GENERALIZED).unwrap();
-            let thermal = ThermalStrain { alpha: [alpha; 3], delta: vec![dt; xyz.len()] };
+            let thermal = ThermalStrain { alpha: [alpha; 3], delta: vec![dt; xyz.len()], mean: None };
             let u: Vec<[f64; 2]> = xyz.iter().map(|p| [alpha * dt * p[0], alpha * dt * p[1]]).collect();
             let q = [alpha * dt * thickness, 0.0, 0.0];
             for p in e.stresses_with_reference(&d, &u, &q, Some(&thermal)).unwrap() {

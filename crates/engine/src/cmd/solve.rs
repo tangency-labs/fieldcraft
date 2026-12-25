@@ -284,11 +284,19 @@ pub(super) fn with_threads<R: Send>(threads: usize, f: impl FnOnce() -> R + Send
 }
 
 /// A solver's `warnings` and, after them, the temperature tables it read beyond their ranges
-/// (`ranges`, in kelvin) worded in the display system; `context` leads each of those.
+/// (`ranges`, in kelvin) worded in the display system; `context` leads each of those the heat
+/// transfer solver read (they count no integration points).
 fn warnings_with(warnings: &[String], ranges: &[fieldcraft_model::TableRange], display: &DisplaySystem, context: &str) -> Vec<String> {
     use fieldcraft_model::units::{Quantity, format_number};
     let show = |kelvin: f64| Quantity::Temperature.format(kelvin, display).unwrap_or_else(|_| format!("{} K", format_number(kelvin)));
-    warnings.iter().cloned().chain(ranges.iter().map(|r| format!("{context}{}", r.message(show)))).collect()
+    warnings
+        .iter()
+        .cloned()
+        .chain(ranges.iter().map(|r| {
+            let context = if r.points.is_none() { context } else { "" };
+            format!("{context}{}", r.message(show))
+        }))
+        .collect()
 }
 
 fn run_all(s: &mut Session, _: &Value) -> Result<Value> {

@@ -1,0 +1,13 @@
+[
+ {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex20", "corners": [[0, 0, 0], [200, 0, 0], [200, 20, 0], [0, 20, 0], [0, 0, 20], [200, 0, 20], [200, 20, 20], [0, 20, 20]], "divisions": [10, 2, 2], "faces": {"6": "x0", "4": "x1"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
+ {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Bar", "face": "x0"}]}},
+ {"command": "model.set.create", "params": {"name": "x1", "geometry": [{"body": "Bar", "face": "x1"}]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.0}, "temperature_dependent": {"young": [[20, 210000.0], [400, 170000.0]]}}},
+ {"command": "model.section.create", "params": {"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "root", "type": "fixed", "target": {"set": "x0"}}},
+ {"command": "model.load.create", "params": {"name": "pull", "type": "traction", "set": "x1", "vector": [2.5, 0, 0]}},
+ {"command": "model.load.create", "params": {"name": "warm", "type": "temperature_field", "target": {"set": "all"}, "expression": "20 + 1.9 * x", "length_unit": "mm", "temperature_unit": "°C"}},
+ {"command": "model.step.create", "params": {"name": "Pull", "procedure": {"type": "static"}, "boundary_conditions": ["root"], "loads": ["pull", "warm"]}},
+ {"command": "solve.static", "params": {}, "id": "solve"}
+]

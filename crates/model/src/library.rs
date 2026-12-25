@@ -349,6 +349,7 @@ impl Entry {
             specific_heat: table(Property::SpecificHeat),
             density: table(Property::Density),
             viscosity: table(Property::Viscosity),
+            ..TemperatureDependent::default()
         };
         let material = Material {
             elastic,

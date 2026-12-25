@@ -1,0 +1,53 @@
+{
+ "title": "Bar pulled with a hot end, E falling with the temperature (hex20)",
+ "kind": "theory",
+ "source": "A bar of uniform stress σ whose modulus varies along it stretches by ∫ σ/E(x) dx (Timoshenko and Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, ch. 13, thermal stress with the elastic constants functions of position; elementary integration)",
+ "quantities": [
+  {
+   "id": "ux_end",
+   "quantity": "u_x at the hot end: F L / (A (E₀ − E₁)) ln(E₀ / E₁)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Pull",
+     "at": [
+      [
+       200,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.002641363671,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "the displacement is a logarithm, which quadratic elements approach at fourth order: 4.5e-8 with four along the bar (crates/solver/tests/elastic_tables.rs)"
+  },
+  {
+   "id": "ux_mid",
+   "quantity": "u_x at mid-length: F L / (A (E₀ − E₁)) ln(E₀ / E(L/2))",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Pull",
+     "at": [
+      [
+       100,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.001251043232,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "the displacement is a logarithm, which quadratic elements approach at fourth order: 4.5e-8 with four along the bar (crates/solver/tests/elastic_tables.rs)"
+  }
+ ]
+}

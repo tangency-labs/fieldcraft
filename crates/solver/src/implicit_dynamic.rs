@@ -509,7 +509,7 @@ fn element_fields(mesh: &Mesh, stressed: &[(u32, Stressed)], u_full: &[f64], dis
             Stressed::Solid(k) => {
                 let e = mesh.elements.get(k).ok_or_else(|| Error::Internal("element index".into()))?;
                 let reference = e.reference_motion(&mesh.layout, u_full)?;
-                e.kernel()?.stresses_from(&e.d, &at(&e.nodes), &reference, None, None).map_err(|err| Error::element(e.label, err))?
+                e.kernel()?.stresses_from(&(&e.d).into(), &at(&e.nodes), &reference, None, None).map_err(|err| Error::element(e.label, err))?
             }
             Stressed::Truss(k) => {
                 let t = mesh.trusses.get(k).ok_or_else(|| Error::Internal("truss index".into()))?;

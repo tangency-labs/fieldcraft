@@ -9,7 +9,7 @@
 use crate::dense::Matrix;
 use crate::dof::{DofSet, ElementDofs};
 use crate::element::{PointStress, ThermalStrain};
-use crate::material::Elasticity;
+use crate::material::{AtPoints, Elasticity};
 use crate::plane::{At, Plane, Theory};
 use crate::shape::MAX_NODES;
 use crate::{Error, Result};
@@ -63,11 +63,12 @@ impl<'a> Twisted<'a> {
     }
 
     /// The stiffness of the hoop displacement, n × n: ∫ Bᵀ C B dV.
-    pub fn twist_stiffness(&self, d: &Elasticity) -> Result<Matrix> {
-        let c = Self::shear(d)?;
+    pub fn twist_stiffness<'d>(&self, d: impl Into<AtPoints<'d, Elasticity>>) -> Result<Matrix> {
+        let c = d.into().map(Self::shear)?;
         let n = self.plane.ty.nodes;
         let mut k = Matrix::zeros(n);
-        for (_, a) in self.plane.points()? {
+        for (i, (_, a)) in self.plane.points()?.into_iter().enumerate() {
+            let c = c.at(i)?;
             let b = Self::columns(&a);
             for (j, bj) in b.iter().enumerate().take(n) {
                 let cb = [c[0][0] * bj[0] + c[0][1] * bj[1], c[1][0] * bj[0] + c[1][1] * bj[1]];
@@ -85,7 +86,8 @@ impl<'a> Twisted<'a> {
     }
 
     /// The stiffness matrix, 3n × 3n, degrees of freedom node by node (u_r, u_z, u_θ).
-    pub fn stiffness(&self, d: &Elasticity) -> Result<Matrix> {
+    pub fn stiffness<'d>(&self, d: impl Into<AtPoints<'d, Elasticity>>) -> Result<Matrix> {
+        let d = &d.into();
         let n = self.plane.ty.nodes;
         let twist = self.twist_stiffness(d)?;
         let meridian = self.plane.stiffness(d)?;
@@ -106,11 +108,18 @@ impl<'a> Twisted<'a> {
     /// Strain and stress at every integration point for the nodal displacements `u`
     /// (u_r, u_z, u_θ) and, if given, a thermal strain (which has no shear): the meridian
     /// element's, with γ_rθ, γ_zθ and their stresses in components xz and yz.
-    pub fn stresses_with(&self, d: &Elasticity, u: &[[f64; 3]], thermal: Option<&ThermalStrain>) -> Result<Vec<PointStress>> {
-        let c = Self::shear(d)?;
+    pub fn stresses_with<'d>(
+        &self,
+        d: impl Into<AtPoints<'d, Elasticity>>,
+        u: &[[f64; 3]],
+        thermal: Option<&ThermalStrain>,
+    ) -> Result<Vec<PointStress>> {
+        let d = &d.into();
+        let c = d.map(Self::shear)?;
         let meridian: Vec<[f64; 2]> = u.iter().map(|v| [v[0], v[1]]).collect();
         let mut out = self.plane.stresses_with(d, &meridian, thermal)?;
-        for (p, (_, a)) in out.iter_mut().zip(self.plane.points()?) {
+        for (i, (p, (_, a))) in out.iter_mut().zip(self.plane.points()?).enumerate() {
+            let c = c.at(i)?;
             let (mut rt, mut zt) = (0.0, 0.0);
             for (b, v) in Self::columns(&a).iter().zip(u) {
                 rt += b[0] * v[2];

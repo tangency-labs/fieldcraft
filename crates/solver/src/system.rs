@@ -18,13 +18,14 @@ use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Formulation, Solid, ThermalStrain};
 use fieldcraft_fem::finite::{Kinematics, Temperature};
+use fieldcraft_fem::material::isotropic;
 use fieldcraft_fem::pipe::PipePressure;
 use fieldcraft_fem::plane::{GENERALIZED_KINDS, Plane, Theory};
 use fieldcraft_fem::plasticity::J2;
 use fieldcraft_fem::shell::{Shell, ShellSection};
 use fieldcraft_fem::truss::{Truss, young_modulus};
 use fieldcraft_fem::twist::Twisted;
-use fieldcraft_fem::{DofKind, DofLayout, DofSet, Elasticity, ElementDofs, PointStress, elasticity, face, plane};
+use fieldcraft_fem::{AtPoints, DofKind, DofLayout, DofSet, Elasticity, ElementDofs, PointStress, elasticity, face, plane};
 use fieldcraft_model::nodal::edge_pressure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -34,6 +35,7 @@ use fieldcraft_model::{
 };
 
 use crate::analysis::MassKind;
+use crate::tables::{self, Tables, Temperatures};
 use crate::{Error, Result};
 
 /// An element ready for the kernels: a solid, or a 2D element (`theory`).
@@ -57,6 +59,8 @@ pub struct Elem {
     /// The expansion coefficients along X, Y, Z and the reference temperature, when the
     /// material expands.
     pub expansion: Option<([f64; 3], f64)>,
+    /// The elastic and expansion tables of the material (linear static steps).
+    pub tables: Option<Arc<Tables>>,
     /// The large-strain option of the element's material (nonlinear steps).
     pub hyperelastic: Option<Hyperelastic>,
     /// The element's material's plasticity (nonlinear steps), shared by the elements of a
@@ -82,7 +86,7 @@ impl Kernel<'_> {
         }
     }
 
-    pub fn stiffness(&self, d: &Elasticity) -> fieldcraft_fem::Result<fieldcraft_fem::dense::Matrix> {
+    pub fn stiffness(&self, d: &AtPoints<'_, Elasticity>) -> fieldcraft_fem::Result<fieldcraft_fem::dense::Matrix> {
         match self {
             Kernel::Solid(s) => s.stiffness(d),
             Kernel::Plane(p) => p.stiffness(d),
@@ -127,7 +131,12 @@ impl Kernel<'_> {
 
     /// Integration-point stresses for nodal displacements given as 3-vectors, with a thermal
     /// strain when given.
-    pub fn stresses_with(&self, d: &Elasticity, u: &[[f64; 3]], thermal: Option<&ThermalStrain>) -> fieldcraft_fem::Result<Vec<PointStress>> {
+    pub fn stresses_with(
+        &self,
+        d: &AtPoints<'_, Elasticity>,
+        u: &[[f64; 3]],
+        thermal: Option<&ThermalStrain>,
+    ) -> fieldcraft_fem::Result<Vec<PointStress>> {
         match self {
             Kernel::Solid(s) => s.stresses_with(d, u, thermal),
             Kernel::Plane(p) => p.stresses_with(d, &u.iter().map(|v| [v[0], v[1]]).collect::<Vec<_>>(), thermal),
@@ -140,7 +149,7 @@ impl Kernel<'_> {
     /// strain element's reference motion (w, θx, θy) in `reference` (empty for the others).
     pub fn stresses_from(
         &self,
-        d: &Elasticity,
+        d: &AtPoints<'_, Elasticity>,
         u: &[[f64; 3]],
         reference: &[f64],
         thermal: Option<&ThermalStrain>,
@@ -155,7 +164,7 @@ impl Kernel<'_> {
     }
 
     /// The equivalent nodal forces of an initial stress given at the nodes, as 3-vectors.
-    pub fn initial_stress_load(&self, d: &Elasticity, initial: &[[f64; 6]]) -> fieldcraft_fem::Result<Vec<[f64; 3]>> {
+    pub fn initial_stress_load(&self, d: &AtPoints<'_, Elasticity>, initial: &[[f64; 6]]) -> fieldcraft_fem::Result<Vec<[f64; 3]>> {
         match self {
             Kernel::Solid(s) => s.initial_stress_load(d, initial),
             Kernel::Plane(_) | Kernel::Twist(_) => Err(fieldcraft_fem::Error::NotSupported("an initial stress in 2D elements".into())),
@@ -165,7 +174,7 @@ impl Kernel<'_> {
     /// The equivalent nodal forces of a thermal strain, as 3-vectors (Z zero for 2D, and the
     /// hoop component is zero for twist: an expansion has no shear), and a generalized plane
     /// strain element's forces on its reference point's (w, θx, θy) (empty for the others).
-    pub fn thermal_load(&self, d: &Elasticity, thermal: &ThermalStrain) -> fieldcraft_fem::Result<(Vec<[f64; 3]>, Vec<f64>)> {
+    pub fn thermal_load(&self, d: &AtPoints<'_, Elasticity>, thermal: &ThermalStrain) -> fieldcraft_fem::Result<(Vec<[f64; 3]>, Vec<f64>)> {
         let in_plane = |(nodes, reference): (Vec<[f64; 2]>, Vec<f64>)| (nodes.into_iter().map(|v| [v[0], v[1], 0.0]).collect(), reference);
         match self {
             Kernel::Solid(s) => Ok((s.thermal_load(d, thermal)?, Vec::new())),
@@ -238,6 +247,15 @@ impl Kernel<'_> {
             Kernel::Solid(s) => s.geometric_stiffness(stress),
             Kernel::Plane(p) => p.geometric_stiffness(stress),
             Kernel::Twist(_) => Err(twist_unsupported()),
+        }
+    }
+
+    /// Nodal values at the stiffness integration points.
+    pub fn at_points(&self, nodal: &[f64]) -> Vec<f64> {
+        match self {
+            Kernel::Solid(s) => s.at_points(nodal),
+            Kernel::Plane(p) => p.at_points(nodal),
+            Kernel::Twist(t) => t.plane().at_points(nodal),
         }
     }
 
@@ -323,7 +341,13 @@ impl Elem {
     /// none); a node the field leaves out stays where it started. `None` when the material does
     /// not expand or nothing changes.
     pub fn thermal_strain(&self, field: &[Option<f64>], initial: &[Option<f64>]) -> Option<ThermalStrain> {
-        thermal_strain(self.expansion, &self.nodes, field, initial)
+        thermal_strain(self.expansion, self.tables.as_ref(), &self.nodes, field, initial)
+    }
+
+    /// The elasticity at the element's integration points in a step with these temperatures.
+    pub fn elasticity(&self, temperatures: Option<Temperatures>) -> Result<AtPoints<'static, Elasticity>> {
+        let points = |nodal: &[f64]| Ok(self.kernel()?.at_points(nodal));
+        tables::at_points(self.tables.as_ref(), self.label, &self.nodes, temperatures, self.d, points, isotropic)
     }
 
     /// The initial stress at the element's nodes (zero where a node has none); `None` when no
@@ -350,6 +374,8 @@ pub struct Bar {
     /// The expansion coefficients along X, Y, Z and the reference temperature, when the
     /// material expands.
     pub expansion: Option<([f64; 3], f64)>,
+    /// The elastic and expansion tables of the material (linear static steps).
+    pub tables: Option<Arc<Tables>>,
 }
 
 impl Bar {
@@ -359,7 +385,13 @@ impl Bar {
 
     /// The member's thermal strain in a temperature field, as for [`Elem::thermal_strain`].
     pub fn thermal_strain(&self, field: &[Option<f64>], initial: &[Option<f64>]) -> Option<ThermalStrain> {
-        thermal_strain(self.expansion, &self.nodes, field, initial)
+        thermal_strain(self.expansion, self.tables.as_ref(), &self.nodes, field, initial)
+    }
+
+    /// Young's modulus at the member's integration points, as for [`Elem::elasticity`].
+    pub fn young(&self, temperatures: Option<Temperatures>) -> Result<AtPoints<'static, f64>> {
+        let points = |nodal: &[f64]| Ok(self.truss()?.at_points(nodal));
+        tables::at_points(self.tables.as_ref(), self.label, &self.nodes, temperatures, self.young, points, |young, _| Ok(young))
     }
 }
 
@@ -367,11 +399,20 @@ impl Bar {
 /// nodes' initial temperatures (the reference temperature where `initial` has none; nodes the
 /// field leaves out stay where they started); `None` when the material does not expand or
 /// nothing changes.
-fn thermal_strain(expansion: Option<([f64; 3], f64)>, nodes: &[usize], field: &[Option<f64>], initial: &[Option<f64>]) -> Option<ThermalStrain> {
+fn thermal_strain(
+    expansion: Option<([f64; 3], f64)>,
+    tables: Option<&Arc<Tables>>,
+    nodes: &[usize],
+    field: &[Option<f64>],
+    initial: &[Option<f64>],
+) -> Option<ThermalStrain> {
     let (alpha, reference) = expansion?;
     let start = |n: usize| initial.get(n).copied().flatten().unwrap_or(reference);
     let delta: Vec<f64> = nodes.iter().map(|n| field.get(*n).copied().flatten().map_or(0.0, |t| t - start(*n))).collect();
-    delta.iter().any(|d| *d != 0.0).then_some(ThermalStrain { alpha, delta })
+    delta.iter().any(|d| *d != 0.0).then(|| {
+        let mean = tables.and_then(|t| t.mean_strain(|| nodes.iter().map(|n| start(*n)).collect()));
+        ThermalStrain { alpha, delta, mean }
+    })
 }
 
 /// A solid or 2D element of a section, by model labels, before the mesh numbers its nodes.
@@ -388,6 +429,7 @@ struct SolidEntry {
     reference: Option<String>,
     dofs: ElementDofs,
     expansion: Option<([f64; 3], f64)>,
+    tables: Option<Arc<Tables>>,
     hyperelastic: Option<Hyperelastic>,
     plastic: Option<Arc<J2>>,
 }
@@ -656,8 +698,24 @@ impl Mesh {
         }
     }
 
-    /// Build it from the model and its resolved view, refusing what the solver cannot represent.
+    /// Build it from the model and its resolved view, refusing what the solver cannot represent,
+    /// elastic constants and expansions that follow the temperature included.
     pub fn new(model: &Model, resolved: &Resolved, max_dofs: usize) -> Result<Mesh> {
+        for section in model.sections().values() {
+            if let Some(material) = model.material(&section.material) {
+                material
+                    .refuse_structural_tables(
+                        &section.material,
+                        "this kind of step (only linear static and coupled temperature–displacement steps do)",
+                    )
+                    .map_err(Error::NotSupported)?;
+            }
+        }
+        Self::with_tables(model, resolved, max_dofs)
+    }
+
+    /// As [`Self::new`], for the linear static solver, which follows the temperature tables.
+    pub(crate) fn with_tables(model: &Model, resolved: &Resolved, max_dofs: usize) -> Result<Mesh> {
         let mut elements = Vec::new();
         let mut trusses = Vec::new();
         let mut structural = Vec::new();
@@ -735,6 +793,9 @@ impl Mesh {
                 _ => None,
             };
             if let Some(body) = shared {
+                material
+                    .refuse_structural_tables(&section.material, &format!("section `{name}` ({})", section.kind.name()))
+                    .map_err(Error::NotSupported)?;
                 for &label in &set.elements {
                     let el = model.element(label).ok_or_else(|| Error::Invalid(format!("element {label} is missing")))?;
                     let body = match body {
@@ -753,13 +814,14 @@ impl Mesh {
                 }
                 continue;
             }
+            let tables = Tables::of(&section.material, material);
             if let Some(area) = rod {
                 let young =
                     young_modulus(elastic).map_err(|e| Error::Invalid(format!("material `{}` of section `{name}`: {e}", section.material)))?;
                 for &label in &set.elements {
                     let el = model.element(label).ok_or_else(|| Error::Invalid(format!("element {label} is missing")))?;
                     let expansion = material.thermal.and_then(|t| t.expansion.map(|a| (a.axes(), t.reference_temperature)));
-                    trusses.push((label, el.kind, el.nodes.clone(), young, area, material.density, expansion));
+                    trusses.push((label, el.kind, el.nodes.clone(), young, area, material.density, expansion, tables.clone()));
                 }
                 continue;
             }
@@ -792,6 +854,7 @@ impl Mesh {
                     reference: section.reference_point.clone(),
                     dofs,
                     expansion,
+                    tables: tables.clone(),
                     hyperelastic: material.hyperelastic,
                     plastic: plastic.clone(),
                 });
@@ -887,14 +950,15 @@ impl Mesh {
                 twist: e.twist,
                 reference,
                 expansion: e.expansion,
+                tables: e.tables,
                 hyperelastic: e.hyperelastic,
                 plastic: e.plastic,
             });
         }
-        for (label, kind, nodes, young, area, density, expansion) in trusses {
+        for (label, kind, nodes, young, area, density, expansion, tables) in trusses {
             let idx: Vec<usize> = nodes.iter().filter_map(|n| mesh.node(*n)).collect();
             let exyz: Vec<[f64; 3]> = idx.iter().filter_map(|i| mesh.xyz.get(*i).copied()).collect();
-            mesh.trusses.push(Bar { label, kind, nodes: idx, xyz: exyz, young, area, density, expansion });
+            mesh.trusses.push(Bar { label, kind, nodes: idx, xyz: exyz, young, area, density, expansion, tables });
         }
         for (label, kind, nodes, density, section) in structural {
             let idx: Vec<usize> = nodes.iter().filter_map(|n| mesh.node(*n)).collect();
@@ -1355,10 +1419,11 @@ pub(crate) fn hold(slot: Option<&mut Option<f64>>, value: f64, conflict: impl Fn
 /// Add the equivalent nodal forces of the thermal strains of a temperature field, measured from
 /// the initial temperatures.
 pub fn add_thermal_loads(f: &mut [f64], mesh: &Mesh, field: &[Option<f64>], initial: &[Option<f64>]) -> Result<()> {
+    let temperatures = Temperatures::new(Some(field), initial);
     add_element_thermal_loads(f, mesh, field, initial, |_| true)?;
     for t in &mesh.trusses {
         let Some(th) = t.thermal_strain(field, initial) else { continue };
-        let forces = t.truss()?.thermal_load(t.young, t.area, &th).map_err(|err| Error::element(t.label, err))?;
+        let forces = t.truss()?.thermal_load(t.young(temperatures)?, t.area, &th).map_err(|err| Error::element(t.label, err))?;
         for (node, v) in t.nodes.iter().zip(forces) {
             add(f, &translations(mesh, *node)?, v);
         }
@@ -1375,9 +1440,10 @@ pub fn add_element_thermal_loads(
     initial: &[Option<f64>],
     keep: impl Fn(usize) -> bool,
 ) -> Result<()> {
+    let temperatures = Temperatures::new(Some(field), initial);
     for (_, e) in mesh.elements.iter().enumerate().filter(|(i, _)| keep(*i)) {
         let Some(th) = e.thermal_strain(field, initial) else { continue };
-        let (forces, reference) = e.kernel()?.thermal_load(&e.d, &th).map_err(|err| Error::element(e.label, err))?;
+        let (forces, reference) = e.kernel()?.thermal_load(&e.elasticity(temperatures)?, &th).map_err(|err| Error::element(e.label, err))?;
         for (node, v) in e.nodes.iter().zip(forces) {
             add(f, &translations(mesh, *node)?, v);
         }
@@ -1448,14 +1514,14 @@ impl InitialState {
         Ok(state)
     }
 
-    /// Add the equivalent nodal forces of the initial stress.
-    pub fn add_stress_loads(&self, f: &mut [f64], mesh: &Mesh) -> Result<()> {
+    /// Add the equivalent nodal forces of the initial stress, in a step with these temperatures.
+    pub fn add_stress_loads(&self, f: &mut [f64], mesh: &Mesh, temperatures: Option<Temperatures>) -> Result<()> {
         if self.stress.is_empty() {
             return Ok(());
         }
         for e in &mesh.elements {
             let Some(sigma0) = e.initial_stress(&self.stress) else { continue };
-            let forces = e.kernel()?.initial_stress_load(&e.d, &sigma0).map_err(|err| Error::element(e.label, err))?;
+            let forces = e.kernel()?.initial_stress_load(&e.elasticity(temperatures)?, &sigma0).map_err(|err| Error::element(e.label, err))?;
             for (node, v) in e.nodes.iter().zip(forces) {
                 add(f, &translations(mesh, *node)?, v);
             }
