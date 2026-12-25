@@ -873,6 +873,10 @@ pub(crate) mod tests {
     fn hostile_cases_are_refused() {
         let no_inflow = with_flow(wake([8, 4, 1]), region(vec![]), flow(None, None));
         assert!(matches!(case(&no_inflow.model, "Flow", &limits()), Err(EngineError::Params(_))), "no inflow or moving wall");
+        // The model check says so before the solve.
+        let said = |s: &Session| format!("{:?}", s.model.check());
+        assert!(said(&no_inflow).contains("no inflow or moving wall"), "{}", said(&no_inflow));
+        assert!(!said(&channel([8, 4, 1])).contains("no inflow"), "{}", said(&channel([8, 4, 1])));
 
         let mut tet = Session::default();
         tet.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
@@ -882,6 +886,7 @@ pub(crate) mod tests {
         r.bodies = vec!["Tet".into()];
         let tet = with_flow(tet, r, flow(None, None));
         assert!(matches!(case(&tet.model, "Flow", &limits()), Err(EngineError::Params(_))), "a tet4 body is not a cell");
+        assert!(said(&tet).contains("no hex8 or wedge6 elements") && said(&tet).contains("can't leave"), "{}", said(&tet));
 
         let nothing = with_flow(
             wake([8, 4, 1]),
