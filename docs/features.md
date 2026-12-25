@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+137 ready, 45 coming soon.
 
 ## Geometry
 
@@ -68,8 +68,8 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Seed | Size Growth — The size field's growth rate away from a size control or an edge seed | ready | `mesh.size.growth` |
 | Improve | Relax Nodes — Relax the nodes inside a sphere to fix spikes and slivers; surface nodes slide on the geometry; kept as a field to apply again after a remesh | ready | `mesh.node.relax`, `mesh.node.relax.apply`, `mesh.node.relax.delete` |
 | Improve | Move Nodes — Drag nodes of the mesh, the nodes round them following by a falloff or harmonically, on the geometry; the original drawn as a ghost and the elements coloured by how their quality changes | ready | `mesh.node.move` |
-| Improve | Smooth — Smooth node positions, keeping every element valid | coming soon (M6) |  |
-| Improve | Untangle — Repair inverted elements | coming soon (M6) |  |
+| Improve | Smooth — Smooth the whole mesh or some bodies, keeping every element valid | ready | `mesh.smooth` |
+| Improve | Untangle — Repair inverted solid elements by moving the nodes round them | ready | `mesh.untangle` |
 | Improve | Layers — Boundary padding and layers through thin walls | coming soon (M6) |  |
 | Edit | Node — Add a node | ready | `mesh.node.add`, `mesh.node.remove` |
 | Edit | Straight Member — Mesh a straight member between two nodes | ready | `mesh.member.create`, `mesh.member.array`, `mesh.member.subdivide`, `mesh.member.extrude` |

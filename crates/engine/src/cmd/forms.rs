@@ -3144,6 +3144,20 @@ pub const NODE_RELAX: &[Field] = &[
     flag("reapply", "Reapply after remesh").help("Apply the field again by itself after each remesh.").def("false"),
 ];
 
+/// Most sweeps of a smoothing command.
+const RELAX_SWEEPS: i64 = fieldcraft_mesh::relax::MAX_ITERATIONS as i64;
+pub const MESH_SMOOTH: &[Field] = &[
+    references("bodies", "Bodies", C::Body).help("Only the mesh of these bodies.").hint("the whole mesh"),
+    int("iterations", "Iterations", 1, RELAX_SWEEPS).help("Sweeps over the nodes.").def("5"),
+    above("strength", "Strength", D::None, 0.0, 1.0).help("How far each node moves toward its smoothed position, 0 to 1.").def("1"),
+    text("field", "Keep as").help("The relaxation field to keep, to apply again after a remesh.").hint("Relax1, Relax2, …"),
+    flag("reapply", "Reapply after remesh").help("Apply the field again by itself after each remesh.").def("false"),
+];
+pub const MESH_UNTANGLE: &[Field] = &[
+    references("bodies", "Bodies", C::Body).help("Only the mesh of these bodies.").hint("the whole mesh"),
+    int("iterations", "Iterations", 1, RELAX_SWEEPS).help("Most sweeps of each try over the nodes near the inverted elements.").def("100"),
+];
+
 pub const NODE_MOVE: &[Field] = &[
     labels("nodes", "Nodes", LabelOf::Node).help("The nodes to grab: drag a node in the view, or box-select nodes and Use selection.").hint("drag a node"),
     face_rows("faces", "Faces").help("Instead of nodes: every node on these CAD faces.").hint("none"),
@@ -4803,6 +4817,7 @@ mod tests {
         "no crash report",
         "FIELDCRAFT_CRASH_TEST",
         "no relaxation field",
+        "no solid elements",
         "no saved view",
         "no render",
     ];

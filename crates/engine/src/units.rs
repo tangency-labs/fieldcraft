@@ -997,6 +997,8 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
         &[("/max_displacement", Dim::Length), ("/sphere/center", Dim::Length), ("/sphere/radius", Dim::Length), ("/rounds/*/reach", Dim::Length)],
     ),
     ("mesh.node.relax.apply", &[("/max_displacement", Dim::Length)]),
+    ("mesh.smooth", &[("/max_displacement", Dim::Length)]),
+    ("mesh.untangle", &[("/max_displacement", Dim::Length)]),
     ("mesh.seed.edge", &[("/seeds/*/size", Dim::Length), ("/seeds/*/on/*/length", Dim::Length)]),
     ("mesh.seed.face", &[("/seeds/*/size", Dim::Length), ("/seeds/*/on/*/length", Dim::Length)]),
     ("mesh.seed.list", &[("/*/size", Dim::Length), ("/*/on/*/length", Dim::Length)]),
