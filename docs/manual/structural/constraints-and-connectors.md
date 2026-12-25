@@ -13,10 +13,10 @@ remote displacements, built on the same constraints, have [a page of their own](
 | | |
 |---|---|
 | **Commands** | `model.reference_point.create\|edit\|delete`, `model.coupling.create\|edit\|delete`, `interaction.tie`, `interaction.tie.edit`, `interaction.tie.delete`, `model.boundary_condition.create` (`"type": "symmetry"`), `model.boundary_condition.symmetry`, `model.spring.create\|edit\|delete`, `model.mass.create\|edit\|delete` |
-| **Step procedure** | Couplings, ties: `"static"`, `"frequency"`, `"buckle"`, `"nonlinear_static"` (ties also `"heat_transfer"`, `"coupled_temperature_displacement"`). Symmetry, springs, point masses: the implicit structural steps and `"explicit_dynamic"` (translational only). Dashpots: `"explicit_dynamic"` |
-| **Solver** | `crates/solver` (`constraints`, `tie`, `discrete`), `crates/explicit` (`discrete`, `integrate`); CPU, f64 |
-| **Method** | Master–slave elimination by transformation (Cook, Malkus, Plesha & Witt 2002 §9.2; Abel & Shephard 1979); dual mortar ties (Wohlmuth 2000; Popp et al. 2012); interpolation constraints (Heirman & Desmet 2010) |
-| **Verified by** | `crates/solver/tests/{couplings,contact,quadratic_ties,inclined_symmetry,one_d}.rs`, `crates/explicit/tests/{one_d,inclined_symmetry}.rs`; oracle cases `tube-torsion-coupling`, `pure-bending-coupling`, `tie-patch`, `tie-patch-quadratic`, `tie-cantilever-tet10`, `tie-heat-series`, `tie-heat-series-quadratic` |
+| **Step procedure** | Kinematic couplings: `"static"`, `"frequency"`, `"buckle"`, `"nonlinear_static"`, `"explicit_dynamic"`. Distributing couplings, ties: `"static"`, `"frequency"`, `"buckle"`, `"nonlinear_static"` (ties also `"heat_transfer"`, `"coupled_temperature_displacement"`). Symmetry, springs, point masses: the implicit structural steps and `"explicit_dynamic"`. Dashpots: `"explicit_dynamic"` |
+| **Solver** | `crates/solver` (`constraints`, `tie`, `discrete`), `crates/explicit` (`rigid`, `discrete`, `integrate`); CPU, f64 |
+| **Method** | Master–slave elimination by transformation (Cook, Malkus, Plesha & Witt 2002 §9.2; Abel & Shephard 1979); explicit nodal rigid bodies (Benson & Hallquist 1986; Hallquist 2006); dual mortar ties (Wohlmuth 2000; Popp et al. 2012); interpolation constraints (Heirman & Desmet 2010) |
+| **Verified by** | `crates/solver/tests/{couplings,contact,quadratic_ties,inclined_symmetry,one_d}.rs`, `crates/explicit/tests/{one_d,inclined_symmetry,rigid_couplings}.rs`; oracle cases `tube-torsion-coupling`, `pure-bending-coupling`, `explicit-rigid-flywheel-torsion`, `tie-patch`, `tie-patch-quadratic`, `tie-cantilever-tet10`, `tie-heat-series`, `tie-heat-series-quadratic` |
 
 ## Synopsis
 
@@ -311,8 +311,12 @@ end has no rotations. Abaqus and Nastran decks carry connectors; an LS-DYNA expo
 
 ## Output
 
-Static and nonlinear replies list each coupled reference point (`reference_points`: name, label,
-six displacements, six reactions); `solve.probe` with a reference point's label gives the same.
+Static, nonlinear, and explicit replies list each coupled reference point (`reference_points`:
+name, label, six displacements, six reactions — plus `mass`, `center_of_mass`, `velocity`, and
+`angular_velocity` in explicit runs). `solve.probe` with a reference point's label returns `node`,
+`reference_point`, `displacement`, and `reaction` (plus `velocity` and `angular_velocity` in
+explicit steps; `mass` and `center_of_mass` appear only in the `solve.explicit` reply), and
+`solve.history` returns its per-sample time series in nonlinear and explicit steps.
 Frequency results give the reference point's mode shape (`point_shape`); point masses count in the
 total mass and the effective masses. Ties report uncovered secondary nodes as warnings. Explicit
 results count point masses in `total_mass` (with their mean over the three directions) and spring
@@ -470,7 +474,11 @@ Tests:
   (10⁻⁸); a bar with a tip mass (10⁻⁹); a torsional pendulum √(k_t/J) on a reference point
   (10⁻¹²); gravity on point masses, dashpots ignored with a warning, determinism.
 - `crates/explicit/tests/one_d.rs`: spring–mass period (10⁻⁴), damped decay rate (1 %), two
-  masses on a line spring, a whirling mass on a corotational rod; rotary inertia refused.
+  masses on a line spring, a whirling mass on a corotational rod; uncoupled RP rotary inertia refused.
+- `crates/explicit/tests/rigid_couplings.rs`: explicit kinematic couplings and nodal rigid bodies
+  (90° off-CoM pinned `hex8` compound pendulum, torque-free 3D Euler precession, deformable solid
+  bar with rigid end cap, 2D planar `quad4` nonlinear vs linear coupling, beam pin vs full coupling,
+  RP translational & rotational springs/dashpots, determinism, and explicit refusals).
 - `crates/explicit/tests/inclined_symmetry.rs`: turned planes move as the axis-aligned ones and
   the whole (10⁻¹²); a prescribed motion off the plane is refused.
 
@@ -480,8 +488,11 @@ Tests:
   steps (`nonlinear_geometry: true`) refuse distributing couplings, partial-translation kinematic
   couplings, and incompatible combinations explicitly, while ties keep a small-displacement linear
   constraint.
-- Explicit dynamics refuses couplings, ties, boundary conditions and loads on reference points,
-  discrete elements on reference points, rotary inertia and rotational springs.
+- Explicit dynamics supports kinematic couplings as nodal rigid bodies (including BCs, loads,
+  isotropic point masses, full symmetric 3 × 3 rotary inertia, and translational/rotational springs
+  and dashpots on coupled reference points; see [explicit dynamics](explicit-dynamics.md)), and
+  explicitly refuses distributing couplings, ties, connectors, axisymmetric couplings, contact or
+  rigid walls touching coupled slave nodes, and uncoupled reference-point definitions.
 - Ties take linear and quadratic solid faces (`tri3`, `quad4`, `tri6`, `quad8` of `tet4`, `tet10`,
   `wedge6`, `hex8`, `hex20`, including mixed linear/quadratic pairs) in 3D models, for heat as for
   displacement; a secondary surface may not share a mid-side node between a `tri6` face and a
@@ -504,8 +515,8 @@ Tests:
   elimination, reactions, memory budget).
 - `crates/solver/src/tie.rs`: pairing, dual shape functions, `rows_of`.
 - `crates/solver/src/discrete.rs`: point masses, springs and dashpots in the implicit system.
-- `crates/explicit/src/discrete.rs`, `crates/explicit/src/integrate.rs` (`constrain`): explicit
-  springs, dashpots, point masses, inclined planes.
+- `crates/explicit/src/rigid.rs`, `crates/explicit/src/discrete.rs`, `crates/explicit/src/integrate.rs` (`constrain`): explicit
+  nodal rigid bodies and kinematic couplings, springs, dashpots, point masses, inclined planes.
 - `crates/engine/src/cmd/define.rs`, `crates/engine/src/cmd/contact.rs`,
   `crates/engine/src/cmd/symmetry.rs`: the commands.
 
@@ -524,3 +535,5 @@ Tests:
 - J. C. Simo, L. Vu-Quoc. *A three-dimensional finite-strain rod model. Part II: Computational aspects.* CMAME 58(1):79–116, 1986.
 - M. A. Crisfield. *Non-linear Finite Element Analysis of Solids and Structures*, vol. 2, Wiley 1997 (ch. 16).
 - R. A. Spurrier. *Comment on "Singularity-free extraction of a quaternion from a direction-cosine matrix".* J. Spacecraft and Rockets 15(4):255, 1978.
+- D. J. Benson, J. O. Hallquist. *A simple rigid body algorithm for structural dynamics programs.* Int. J. Numer. Meth. Eng., 1986.
+- J. O. Hallquist. *LS-DYNA Theory Manual.* Livermore Software Technology Corporation, 2006.
