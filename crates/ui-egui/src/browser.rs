@@ -30,7 +30,7 @@ use crate::ModelApp;
 use crate::menu::{self, Action, Target};
 use crate::parts::{self, Kind, PartMesh, Parts};
 use crate::theme::Tokens;
-use solidcraft_ui_kit as kit;
+use solidcraft_ui_kit::{self as kit, BackingTooltipExt as _};
 
 /// The browser's top-level nodes below the model, in order (`ui.inspect`'s `browser`): the order a
 /// model is set up in, top to bottom, as the Stages dock and the ribbon read left to right
@@ -940,7 +940,12 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
         Target::View(name) => row.selected = app.session.view.current.as_ref() == Some(name),
         _ => {}
     }
-    let r = draw_row(app, ui, id, &row, tree);
+    let mut r = draw_row(app, ui, id, &row, tree);
+    if let Target::Def(Def::Set, name) = &target
+        && let Some(why) = app.session.model.set(name).and_then(|s| s.stale.as_ref())
+    {
+        r.response = r.response.map(|resp| resp.backing_on_hover_text(format!("Stale: {why}. Rebuild it from geometry, or edit it")));
+    }
     // A right click selects the row its menu acts on (another item's highlight would say the
     // menu is about that one).
     if r.response.as_ref().is_some_and(egui::Response::secondary_clicked) {
@@ -1290,6 +1295,7 @@ fn group_items(m: &Model, key: &str, kinds: &[Def]) -> Vec<Item> {
     for kind in kinds {
         for name in kind.names(m) {
             let note = match kind {
+                Def::Set => m.set(&name).and_then(|s| s.stale.as_ref()).map(|_| "stale".to_string()),
                 Def::Spring => m.spring(&name).map(|s| s.kind().to_string()),
                 Def::Connector => m.connector(&name).map(|c| c.kind.label().to_string()),
                 Def::InitialField => m.initial_field(&name).map(|f| format!("initial {}", f.kind())),
@@ -2226,6 +2232,23 @@ pub(crate) mod tests {
         assert_eq!(Def::Tie.names(&app.session.model), ["glue"]);
         assert_eq!(Def::Tie.edit(&app.session.model, "glue", app.session.units()).map(|(c, _)| c).as_deref(), Some("interaction.tie.edit"));
         assert!(crate::describe::rows(&app.session.model, Def::Tie, "glue", app.session.units()).is_some_and(|r| !r.is_empty()));
+    }
+
+    /// A set a remesh marked stale says so in its row until it is defined again (#1599).
+    #[test]
+    fn a_stale_set_is_noted_in_its_row() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        app.run("model.set.create", json!({"name": "Picked", "nodes": [1, 2]})).unwrap();
+        let note = |app: &ModelApp| {
+            let items = group_items(&app.session.model, "sets", &[Def::Set]);
+            items.into_iter().find(|i| i.label == "Picked").unwrap().note
+        };
+        assert_eq!(note(&app), None);
+        app.session.model.mark_sets_stale(&["Picked".to_string()], "a remesh replaced the mesh they were on");
+        assert_eq!(note(&app).as_deref(), Some("stale"));
+        app.run("model.set.edit", json!({"name": "Picked", "nodes": [1, 2]})).unwrap();
+        assert_eq!(note(&app), None);
     }
 
     /// A set a remesh marked stale opens for editing without the mark, which its command does not

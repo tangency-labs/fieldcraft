@@ -86,6 +86,8 @@ pub struct Tool {
     pub ids_error: Option<String>,
     /// The form opening whose members were read into the selection.
     pub loaded: Option<u64>,
+    /// The form opening that rebuilds a stale set from geometry: its OK waits for a face, an edge or a body.
+    pub rebuild: Option<u64>,
     /// Select on geometry: while the filter picks the mesh, picks are of this geometry kind and
     /// select the mesh on it (`mesh.on_geometry`).
     pub on_geometry: Option<Filter>,
@@ -104,6 +106,7 @@ impl Default for Tool {
             ids_missing: Vec::new(),
             ids_error: None,
             loaded: None,
+            rebuild: None,
             on_geometry: None,
         }
     }

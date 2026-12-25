@@ -77,7 +77,12 @@ pub(crate) fn waits(app: &ModelApp) -> Option<&'static str> {
     }
     let params: Value = serde_json::from_str(&d.text).unwrap_or(Value::Null);
     let named = params.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty());
+    let geometry = |i: &Item| matches!(i, Item::Geometry(_));
     match (named, app.pick.selection.is_empty()) {
+        // Labels alone would go stale at the next remesh again.
+        _ if app.pick.tool.rebuild == Some(d.opening) && !app.pick.selection.items().iter().any(geometry) => {
+            Some("Pick the faces, edges or bodies the set is on")
+        }
         (_, true) => Some("Pick what the set holds"),
         (false, false) => Some("Name the set"),
         (true, false) => None,
