@@ -2118,6 +2118,85 @@ mod tests {
         assert!((app.cam.yaw - before.yaw).abs() > 0.1, "it orbited");
     }
 
+    /// CATIA: a middle drag pans, turns the view while a side button is held too, and zooms once
+    /// that is let go, until the middle button comes up; the side buttons pick nothing and open no
+    /// menu. A middle click centres the point under it, which orbits turn about until a fit.
+    #[test]
+    fn catia_pans_turns_and_zooms_in_one_middle_drag() {
+        use egui::PointerButton::{Middle, Primary, Secondary};
+        let ctx = egui::Context::default();
+        let (mut app, view) = drawn_sample(&ctx);
+        set(&mut app, &ctx, json!({"nav_preset": "catia"}));
+        let c = view.center();
+        let press = |at, button, pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE };
+        for side in [Primary, Secondary] {
+            app.fit_view();
+            settle(&mut app, &ctx);
+            let mut at = c;
+            let mut moved = |app: &mut ModelApp, by: egui::Vec2| {
+                for _ in 0..5 {
+                    at += by / 5.0;
+                    frame_with(app, &ctx, vec![egui::Event::PointerMoved(at)]);
+                }
+                at
+            };
+            let start = app.cam;
+            frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(c), press(c, Middle, true)]);
+            let p = moved(&mut app, egui::vec2(40.0, 0.0));
+            let panned = app.cam;
+            assert_eq!((panned.yaw, panned.pitch, panned.distance), (start.yaw, start.pitch, start.distance), "{side:?}: a pan");
+            assert!((panned.target - start.target).len() > 0.0, "{side:?}: it panned");
+            frame_with(&mut app, &ctx, vec![press(p, side, true)]);
+            let p = moved(&mut app, egui::vec2(40.0, 0.0));
+            let turned = app.cam;
+            assert!((turned.yaw - panned.yaw).abs() > 0.1 && app.viewport.marker.is_some(), "{side:?}: both buttons turn it about a marked point");
+            assert!((turned.distance - panned.distance).abs() < 1e-9 * panned.distance, "{side:?}: and do not zoom");
+            frame_with(&mut app, &ctx, vec![press(p, side, false)]);
+            let p = moved(&mut app, egui::vec2(0.0, -40.0));
+            let zoomed = app.cam;
+            assert_eq!((zoomed.yaw, zoomed.pitch), (turned.yaw, turned.pitch), "{side:?}: no turn once it is let go");
+            assert!(zoomed.distance < 0.95 * turned.distance, "{side:?}: a drag up zooms in: {} to {}", turned.distance, zoomed.distance);
+            // A tap of the side button is no click, and the drag still zooms after it.
+            frame_with(&mut app, &ctx, vec![press(p, side, true), press(p, side, false)]);
+            let p = moved(&mut app, egui::vec2(0.0, 40.0));
+            assert!(app.cam.distance > zoomed.distance, "{side:?}: it zooms out again");
+            // Held again it turns again, and the middle button coming up first leaves no click.
+            frame_with(&mut app, &ctx, vec![press(p, side, true)]);
+            frame_with(&mut app, &ctx, vec![press(p, Middle, false)]);
+            frame_with(&mut app, &ctx, vec![press(p, side, false)]);
+            assert!(app.pick.selection.is_empty(), "{side:?}: nothing picked");
+            assert!(app.viewport.menu_target.is_none() && app.viewport.drag.is_none(), "{side:?}: no menu, no drag left");
+            settle(&mut app, &ctx);
+            assert!(!app.viewport.chorded, "{side:?}: over once every button is up");
+        }
+
+        // A tap before the pointer moves: the drag that follows zooms.
+        let (before, at) = (app.cam, c + egui::vec2(0.0, -40.0));
+        frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(c), press(c, Middle, true)]);
+        frame_with(&mut app, &ctx, vec![press(c, Primary, true)]);
+        frame_with(&mut app, &ctx, vec![press(c, Primary, false)]);
+        frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        assert!(app.cam.distance < 0.95 * before.distance && app.cam.yaw == before.yaw, "{:?} from {before:?}", app.cam);
+        frame_with(&mut app, &ctx, vec![press(at, Middle, false)]);
+        settle(&mut app, &ctx);
+        assert!(app.pick.selection.is_empty() && app.viewport.centred.is_none(), "neither a pick nor a centring click");
+
+        // The point under a middle click comes to the middle of the view.
+        app.fit_view();
+        settle(&mut app, &ctx);
+        let before = app.cam;
+        let spot = c + egui::vec2(view.width() * 0.05, 0.0);
+        let point = app.surface_point(spot).unwrap_or_else(|| app.drawn_centre());
+        frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(spot)]);
+        frame_with(&mut app, &ctx, vec![press(spot, Middle, true)]);
+        frame_with(&mut app, &ctx, vec![press(spot, Middle, false)]);
+        assert_eq!((app.cam.yaw, app.cam.pitch, app.cam.distance), (before.yaw, before.pitch, before.distance));
+        assert!((app.cam.target - point).len() < 1e-6 * before.distance, "{:?} is not {point:?}", app.cam.target);
+        assert_eq!(app.viewport.centred, Some(app.cam.target));
+        app.fit_view();
+        assert_eq!(app.viewport.centred, None, "a fit lets go of it");
+    }
+
     /// Two trackpad scrolls in one frame, the second with Shift (Fusion, Two-finger scroll pans):
     /// the first pans and only the second orbits, its point marked.
     #[test]

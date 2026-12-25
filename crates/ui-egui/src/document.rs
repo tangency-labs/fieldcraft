@@ -307,6 +307,9 @@ impl Viewport {
             content: _,
             // A drag in progress keeps its gesture; what it turns about goes.
             drag,
+            chorded: _,
+            middle_here: _,
+            centred,
             gesture_pivot,
             scroll_orbiting,
             marker,
@@ -314,7 +317,9 @@ impl Viewport {
         } = self;
         if let Some(d) = drag {
             d.pivot = None;
+            d.about = None;
         }
+        *centred = None;
         *gesture_pivot = None;
         *scroll_orbiting = false;
         *marker = None;
