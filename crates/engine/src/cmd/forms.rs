@@ -59,6 +59,26 @@ pub const BOND_DELETE: &[Field] = existing!("Bond", C::Bond);
 pub const STEP_DELETE: &[Field] = existing!("Step", C::Step);
 pub const SET_RESOLVE: &[Field] = existing!("Set", C::Set);
 
+pub const MODEL_MASS: &[Field] = &[
+    choice("by", "Values for each", &[("section", "Section"), ("body", "Body"), ("instance", "Part instance")])
+        .help("Also gives the mass, centre and inertia of each section, body or part instance."),
+    xyz("about", "Inertia about", D::Length)
+        .help("Also gives the inertia tensor about this point; it is always given about the centre of mass.")
+        .hint("the centre of mass"),
+    group(
+        "expected",
+        "Expected",
+        &[
+            above_zero("mass", "Mass", D::Mass).help("The mass the model should have, from a data sheet or a scale.").req(),
+            above("tolerance", "Tolerance", D::None, 0.0, 1.0).help("How far the mass may be from it, as a fraction of it: 0.01 is 1 %.").req(),
+        ],
+    )
+    .help("Compares the mass with this one."),
+    choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])
+        .help("Consistent: the inertia of the body. Lumped: that of its mass gathered at the nodes, as a solve with a lumped mass matrix has it.")
+        .def("\"consistent\""),
+];
+
 // ---- Model definitions ----
 
 pub const SET: &[Field] = &[
