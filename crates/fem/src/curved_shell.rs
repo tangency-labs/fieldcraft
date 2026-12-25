@@ -198,6 +198,11 @@ impl CurvedShell {
         Ok(shell)
     }
 
+    /// The surface's unit normal at each node.
+    pub fn directors(&self) -> &[Vec3] {
+        &self.directors
+    }
+
     pub fn section(&self) -> ShellSection {
         self.section
     }

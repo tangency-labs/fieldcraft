@@ -452,6 +452,7 @@ fn mode_nodal_stresses(
         let stress = match s.kernel()? {
             StructuralKernel::Shell(shell) => shell.stresses(&ue).map_err(at)?,
             StructuralKernel::AxiShell(shell) => shell.stresses(&ue).map_err(at)?,
+            StructuralKernel::CurvedShell(shell) => shell.stresses(&ue).map_err(at)?,
             StructuralKernel::Beam(_) | StructuralKernel::Beam3(_) => return Err(Error::Internal("beam in a stress pass".into())),
         };
         Ok((stress.top, stress.bottom))
