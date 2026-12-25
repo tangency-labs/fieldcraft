@@ -89,6 +89,7 @@ to deform. The beam's end follows the point in all six directions.
   equilibrium, and the distance between the two points grows by F L / (E A).
 - The same blocks with the load F across the bolt at the head's face: the shear force is F all
   along the shank, the bending moment is 0 at the head and F L at the nut.
+- Oracle case `bolted-blocks`: the two together, against Timoshenko beam theory.
 
 ## Limitations
 
