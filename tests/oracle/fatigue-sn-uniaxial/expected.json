@@ -1,0 +1,163 @@
+{
+ "title": "Stress–life (S–N) fatigue of a uniaxial bar across R = -1, 0, 0.5 and rainflow Miner damage",
+ "kind": "theory",
+ "source": "O. H. Basquin, Proc. ASTM 10:625–630, 1910; R. G. Budynas & J. K. Nisbett, Shigley's Mechanical Engineering Design, 11th ed., McGraw-Hill 2020, Ch. 6 (Modified Goodman, Gerber, Soderberg); K. N. Smith, P. Watson & T. H. Topper, J. Materials 5(4):767–778, 1970; N. E. Dowling, Mechanical Behavior of Materials, 4th ed., Pearson 2013, Ch. 9; ASTM E1049-85 & S. D. Downing & D. F. Socie, Int. J. Fatigue 4(1):31–40, 1982; M. A. Miner, J. Appl. Mech. 12(3):A159–A164, 1945",
+ "quantities": [
+  {
+   "id": "life_r_minus1",
+   "quantity": "Basquin fatigue life at R = -1 (σ_a = 200)",
+   "measure": {
+    "from": "rev",
+    "pointer": "/min_life/life"
+   },
+   "value": 4882812.5,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact closed-form Basquin life 0.5 × (200/1000)^(-10) = 4 882 812.5 cycles"
+  },
+  {
+   "id": "sf_r_minus1",
+   "quantity": "fatigue safety factor at R = -1",
+   "measure": {
+    "from": "rev",
+    "pointer": "/min_safety_factor/value"
+   },
+   "value": 0.75,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact S_e / σ_a = 150 / 200 = 0.75"
+  },
+  {
+   "id": "life_goodman_r0",
+   "quantity": "Modified Goodman life at R = 0 (σ_a = σ_m = 200)",
+   "measure": {
+    "from": "goodman_r0",
+    "pointer": "/min_life/life"
+   },
+   "value": 274968.333542347,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact Goodman equivalent amplitude 800/3 into Basquin curve"
+  },
+  {
+   "id": "sf_goodman_r0",
+   "quantity": "Modified Goodman safety factor at R = 0",
+   "measure": {
+    "from": "goodman_r0",
+    "pointer": "/min_safety_factor/value"
+   },
+   "value": 0.631578947368421,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact 1 / (200/150 + 200/800) = 12/19"
+  },
+  {
+   "id": "life_gerber_r0",
+   "quantity": "Gerber life at R = 0 (σ_a = σ_m = 200)",
+   "measure": {
+    "from": "gerber_r0",
+    "pointer": "/min_life/life"
+   },
+   "value": 2560842.1633238606,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact Gerber equivalent amplitude 640/3 into Basquin curve"
+  },
+  {
+   "id": "sf_gerber_r0",
+   "quantity": "Gerber safety factor at R = 0",
+   "measure": {
+    "from": "gerber_r0",
+    "pointer": "/min_safety_factor/value"
+   },
+   "value": 0.7253383270900411,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact root of (n σ_a / S_e) + (n σ_m / S_u)² = 1 (Shigley eq. 6-47)"
+  },
+  {
+   "id": "life_soderberg_r05",
+   "quantity": "Soderberg life at R = 0.5 (σ_a = 100, σ_m = 300)",
+   "measure": {
+    "from": "soderberg_r05",
+    "pointer": "/min_life/life"
+   },
+   "value": 4882812.5,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact Soderberg equivalent amplitude 100 / (1 - 300/600) = 200 into Basquin curve"
+  },
+  {
+   "id": "sf_soderberg_r05",
+   "quantity": "Soderberg safety factor at R = 0.5",
+   "measure": {
+    "from": "soderberg_r05",
+    "pointer": "/min_safety_factor/value"
+   },
+   "value": 0.8571428571428571,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact 1 / (100/150 + 300/600) = 6/7"
+  },
+  {
+   "id": "life_swt_r0",
+   "quantity": "Smith–Watson–Topper life at R = 0 (σ_a = σ_m = 200, σ_max = 400)",
+   "measure": {
+    "from": "swt_r0",
+    "pointer": "/min_life/life"
+   },
+   "value": 152587.890625,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact SWT equivalent amplitude √(400 × 200) = 200√2 into Basquin curve: 0.5 × (0.2√2)^(-10) = 152 587.890625 cycles"
+  },
+  {
+   "id": "sf_swt_r0",
+   "quantity": "Smith–Watson–Topper safety factor at R = 0",
+   "measure": {
+    "from": "swt_r0",
+    "pointer": "/min_safety_factor/value"
+   },
+   "value": 0.5303300858899106,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact S_e / √(σ_max σ_a) = 150 / (200√2) = 3 / (4√2)"
+  },
+  {
+   "id": "rainflow_miner_damage",
+   "quantity": "rainflow Palmgren–Miner damage per block for repeated [1.5, -1.5, 1.0, -1.0]",
+   "measure": {
+    "from": "rainflow_miner",
+    "pointer": "/min_life/damage"
+   },
+   "value": 1.20146e-05,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "ASTM E1049 / Downing–Socie counts one cycle each at σ_a = 200 and σ_a = 300: D = 2(0.2^10 + 0.3^10) = 1.20146e-5"
+  },
+  {
+   "id": "rainflow_miner_blocks",
+   "quantity": "rainflow block life 1 / D for repeated [1.5, -1.5, 1.0, -1.0]",
+   "measure": {
+    "from": "rainflow_miner",
+    "pointer": "/min_life/life"
+   },
+   "value": 83232.06765102458,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact 1 / (2(0.2^10 + 0.3^10)) = 83 232.06765102458 blocks"
+  }
+ ]
+}

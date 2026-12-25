@@ -47,6 +47,13 @@ Which system applies, in order:
 2. the user's setting (Settings › General, `prefs.json`; `ui.settings {set: {units}}`),
 3. `mm-t-s-N-MPa` with °C.
 
+Settings › General › Units by quantity (last on the page) and the model's units (`model.units`)
+both list each quantity with a picker over the units it is offered in (`units::choices`: its unit
+in each preset, then a few that datasheets use, such as g/cm³ for density), the system's own
+first; a unit typed in a script that the list lacks is kept. Changing the preset in Settings keeps the overrides. A per-degree
+quantity's first entry is the unit it inherits (°F under a °F temperature override); picking the
+preset's own unit for it (ΔT in K) is kept as an override, so it stays put whichever is set first.
+
 A model migrated from format 2 keeps the system its file declared (`unspecified` displays as
 mm-t-s-N-MPa), so it shows the numbers it showed before. The defaults are pending the owner's
 confirmation.
@@ -81,7 +88,10 @@ confirmation.
 - **Forms, panels, legends, probes, XY plots**: the UI reads the model and results in SI and
   shows them through the display system (`describe.rs`, `results.rs`, `results_panel.rs`); an
   edit form is filled with the definition converted to the display system, so OK without a
-  change gives back the same model.
+  change gives back the same model. A form's number field shows its unit and, like a command,
+  takes a value typed with another unit of its quantity (`7850 kg/m³` in a t/mm³ field), which
+  it converts into the field's. A density outside the plausible range (`units::check_magnitude`)
+  is flagged under its field as it is typed.
 - **Viewport**: the scene is drawn in metres; a click that places something (a relax sphere, a
   node drag) writes the display units into the form. `ui.camera`'s distance and target and
   `ui.worldToScreen`'s points are in the display units.

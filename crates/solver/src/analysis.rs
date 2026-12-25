@@ -15,6 +15,7 @@ use fieldcraft_parallel as parallel;
 
 use crate::cholesky::{Factor, FactorError, UpperColumns};
 use crate::constraints::{Budget, Reduction, connector_rows, coupling_rows, support_rows, symmetry_rows};
+use crate::cyclic::Sector;
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
 use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter};
@@ -126,6 +127,12 @@ pub struct StaticResult {
     pub nonlinear: Option<crate::nonlinear::History>,
     /// Each contact's state at the end of a nonlinear static step, by name.
     pub contacts: Vec<crate::contact::ContactResult>,
+    /// The equivalent plastic strain at the end of a nonlinear static step, extrapolated from the
+    /// integration points of each plastic element ([`ElementStress::plastic_strain`]) and
+    /// averaged at the nodes over the plastic elements, per node; empty when no element is
+    /// plastic.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plastic_strain: Vec<f64>,
 }
 
 /// One natural mode.
@@ -528,6 +535,8 @@ pub(crate) struct Setup<'a> {
     pub(crate) resolved: &'a Resolved,
     pub(crate) mesh: &'a Mesh,
     pub(crate) step: &'a Step,
+    /// The sector of a cyclic part the model is (linear static steps only).
+    pub(crate) sector: Option<&'a Sector<'a>>,
 }
 
 pub(crate) fn reduction(s: &Setup, values: bool, graph: &NodeGraph, budget: Budget, warnings: &mut Vec<String>) -> Result<Reduction> {
@@ -561,6 +570,11 @@ pub(crate) fn reduction_from(
     let mut symmetry = symmetry_rows(s.model, s.resolved, s.mesh, s.step, |d| d < node_dofs || used.contains(&d))?;
     symmetry.extend(support_rows(s.model, s.resolved, s.mesh, s.step, values, warnings)?);
     symmetry.extend(grounded_conn);
+    if let Some(sector) = s.sector {
+        // The ties first: they refuse pairs whose nodes do not move alike.
+        rows.extend(sector.rows(s.mesh)?);
+        symmetry = sector.supports(s.mesh, symmetry)?;
+    }
     symmetry.append(&mut rows);
     let mut rows = symmetry;
     // Every row, ties and couplings too, is measured from `u0`: the step ends on its constraints
@@ -604,10 +618,13 @@ pub(crate) fn budget(limits: &Limits, mesh: &Mesh, graph: &NodeGraph, matrices: 
 /// (temperature strains the solid; deformation does not heat it), which is the whole of linear
 /// quasi-static thermoelasticity without thermoelastic dissipation, so solving the two in turn
 /// is the monolithic solution exactly.
+///
+/// A model that is one sector of a cyclic part ([`fieldcraft_model::CyclicSymmetry`]) is solved as
+/// the whole part, in static steps only (`crate::cyclic`).
 pub fn solve_static(model: &Model, step: Option<&str>, limits: &Limits) -> Result<StaticResult> {
     // A job cancelled before it starts stops here, before any setup work.
     fieldcraft_model::progress::check()?;
-    let resolved = model.resolve()?;
+    let resolved = model.resolve_sector()?;
     let step = model.select_step(
         step,
         |p| matches!(p, Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {}),
@@ -615,13 +632,14 @@ pub fn solve_static(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     )?;
     crate::system::refuse_contact_in_step(model, step, "linear static")?;
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
-    static_on(&Setup { model, resolved: &resolved, mesh: &mesh, step }, limits)
+    let sector = Sector::new(model, &resolved, &mesh, step)?;
+    static_on(&Setup { model, resolved: &resolved, mesh: &mesh, step, sector: sector.as_ref() }, limits)
 }
 
 /// Static equilibrium on an already validated step and mesh, also used for a buckling preload.
 pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResult> {
     fieldcraft_model::progress::check()?;
-    let (model, resolved, mesh, step) = (setup.model, setup.resolved, setup.mesh, setup.step);
+    let (model, resolved, mesh, step, sector) = (setup.model, setup.resolved, setup.mesh, setup.step, setup.sector);
     let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).chain(mesh.warnings.iter().cloned()).collect();
     warnings.extend(inelastic_warnings(model));
     // The temperature field: the coupled step's own heat solution, or the step's temperature
@@ -636,6 +654,9 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         _ => (temperature_loads(model, resolved, mesh, step)?, None),
     };
     let initial = InitialState::new(model, mesh, step, &mut warnings)?;
+    if let Some(sector) = sector {
+        sector.check_fields(mesh, &[field.as_deref().unwrap_or_default(), &initial.temperature], &initial.stress)?;
+    }
     if field.is_some() && !mesh.structural.is_empty() {
         warnings.push("shells and beams take no thermal strain yet; the temperatures strain the solid, 2D and truss elements only".into());
     }
@@ -661,7 +682,10 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         return Err(Error::Singular("the solution is not finite; the model is ill-conditioned".into()));
     }
     let (displacement, rotation, point_motion) = split(&u, mesh);
-    let reactions = red.reactions(&k, &u, &f);
+    let reactions = match sector {
+        None => red.reactions(&k, &u, &f),
+        Some(sector) => sector.reactions(mesh, &red, &k, &u, &f),
+    };
     let (reaction, reaction_moment, point_reaction) = split(&reactions, mesh);
     let (mut applied_total, mut reaction_total) = ([0.0; 3], [0.0; 3]);
     for (dof, (fv, rv)) in f.iter().zip(&reactions).enumerate() {
@@ -771,6 +795,9 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         }
         shells.push(ShellResult { label: s.label, kind: s.kind, stress });
     }
+    if let Some(sector) = sector {
+        sector.gather_stress(&mut sum, &mut count);
+    }
     let stress: Vec<[f64; 6]> = sum.iter().zip(&count).map(|(s, c)| s.map(|v| if *c > 0 { v / f64::from(*c) } else { 0.0 })).collect();
     let von_mises = stress.iter().map(von_mises).collect();
     // With twist the hoop forces (Z) balance as torques about the axis, r F_θ, not as sums.
@@ -780,7 +807,9 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         crate::system::balance_scale(&in_balance(&applied_total), &in_balance(&reaction_total), &reaction.iter().map(in_balance).collect::<Vec<_>>());
     let ground = mesh.discrete.ground_force(&u, mesh);
     let imbalance = (0..directions).map(|c| (applied_total[c] + reaction_total[c] + ground[c]).abs()).fold(0.0, f64::max);
-    if scale > 0.0 && imbalance > crate::system::BALANCE_TOLERANCE * scale {
+    if let Some(sector) = sector {
+        warnings.extend(sector.imbalance(mesh, &f, &reactions));
+    } else if scale > 0.0 && imbalance > crate::system::BALANCE_TOLERANCE * scale {
         warnings.push(format!("loads and reactions differ by {imbalance:.3e} (relative {:.1e})", imbalance / scale));
     }
     if mesh.twist {
@@ -823,6 +852,7 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         temperature,
         nonlinear: None,
         contacts: Vec::new(),
+        plastic_strain: Vec::new(),
     })
 }
 
@@ -886,7 +916,7 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     warnings.extend(fieldcraft_model::initial::left_out(model, step));
     let graph = pattern(&mesh);
     ignored_dashpots(&mesh, &mut warnings);
-    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
+    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
     let red = reduction(&setup, false, &graph, budget(limits, &mesh, &graph, 2), &mut warnings)?;
     let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
     fieldcraft_model::progress::check()?;
@@ -1198,7 +1228,7 @@ mod tests {
         let resolved = model.resolve()?;
         let step = model.select_step(Some("Buckle"), |p| matches!(p, Procedure::Buckle { .. }), "buckling")?;
         let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
-        static_on(&Setup { model, resolved: &resolved, mesh: &mesh, step }, limits)
+        static_on(&Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None }, limits)
     }
 
     fn static_reference(model: &Model) -> StaticResult {
@@ -1331,7 +1361,7 @@ mod tests {
         let mesh = Mesh::new(&model, &resolved, limits.max_dofs).unwrap();
         let graph = pattern(&mesh);
         let mut warnings = Vec::new();
-        let setup = Setup { model: &model, resolved: &resolved, mesh: &mesh, step: step_ref };
+        let setup = Setup { model: &model, resolved: &resolved, mesh: &mesh, step: step_ref, sector: None };
         let red = reduction(&setup, true, &graph, budget(&limits, &mesh, &graph, 3), &mut warnings).unwrap();
         let Assembled { k, m } = assemble(&mesh, &graph, Some(MassKind::Lumped)).unwrap();
         let mut c = graph.zero_matrix(&mesh.layout);

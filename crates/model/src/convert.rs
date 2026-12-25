@@ -37,6 +37,7 @@ impl Quantities for Material {
             pvt,
             phase_change,
             temperature_dependent,
+            fatigue,
         } = self;
         match elastic {
             Some(Elastic::Isotropic { young, poisson: _ }) => f(Q::Pressure, young),
@@ -158,6 +159,20 @@ impl Quantities for Material {
             for [t, v] in &mut table.0 {
                 f(Q::Temperature, t);
                 f(q, v);
+            }
+        }
+        if let Some(Fatigue { curve, endurance_limit }) = fatigue {
+            // The exponent and the cycle counts are dimensionless.
+            match curve {
+                SnCurve::Basquin { coefficient, exponent: _ } => f(Q::Pressure, coefficient),
+                SnCurve::Table { points } => {
+                    for SnPoint { cycles: _, amplitude } in points {
+                        f(Q::Pressure, amplitude);
+                    }
+                }
+            }
+            if let Some(v) = endurance_limit {
+                f(Q::Pressure, v);
             }
         }
     }
@@ -321,6 +336,8 @@ impl Quantities for Load {
             Load::HeatSource { set: _, power } => f(Q::HeatGeneration, power),
             Load::CurrentDensity { set: _, density } => f(Q::ElectricCurrentDensity, density),
             Load::Temperature { target: _, value } => f(Q::Temperature, value),
+            // The expression names its own units, through which every evaluation converts.
+            Load::TemperatureField { target: _, expression: _, length_unit: _, temperature_unit: _ } => {}
             Load::PipePressure { set: _, internal, external } => {
                 f(Q::Pressure, internal);
                 f(Q::Pressure, external);
@@ -703,7 +720,8 @@ impl Quantities for Seed {
 
 impl Quantities for SizeControl {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
-        let SizeControl { region, size } = self;
+        // The growth rate is a ratio of lengths: no unit.
+        let SizeControl { region, size, .. } = self;
         f(Q::Length, size);
         match region {
             SizeRegion::Geometry(_) => {}
@@ -767,9 +785,11 @@ impl Quantities for Amplitude {
         // The values are factors: dimensionless.
         match self {
             Amplitude::Tabular { points } => {
-                for p in points {
-                    f(Q::Time, &mut p.time);
-                }
+                points.map_mut(|slice| {
+                    for p in slice {
+                        f(Q::Time, &mut p.time);
+                    }
+                });
             }
             Amplitude::SmoothStep { start_time, start_value: _, end_time, end_value: _ } => {
                 f(Q::Time, start_time);
@@ -828,6 +848,8 @@ impl Model {
             defeatures: _,
             midsurfaces,
             instances,
+            // Load factors and choices only: dimensionless.
+            fatigue: _,
         } = self;
         for n in nodes.values_mut() {
             each(&mut n.xyz, Q::Length, f);

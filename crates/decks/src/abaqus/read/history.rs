@@ -3392,6 +3392,30 @@ mod tests {
         assert!(conditions.contains(&&rx_only), "{conditions:?}");
     }
 
+    /// The writer's edge pressures on generalized plane strain elements (`*DSLOAD` P on element-edge surfaces, one pushing and one pulling, one dropped in the second step) read back on the same edges with the same signed magnitudes, beside a force on the reference point.
+    #[test]
+    fn generalized_plane_strain_pressures_round_trip() {
+        let mut model = reference_point_plate();
+        let edges = |elements: &[u32], edge: u8| elements.iter().map(|element| ElementEdge { element: *element, edge }).collect::<Vec<_>>();
+        model.add_set("right", Set { edges: edges(&[2], 2), ..Set::default() }).unwrap();
+        model.add_set("top", Set { edges: edges(&[1, 2], 3), ..Set::default() }).unwrap();
+        model.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("left".into()) }).unwrap();
+        model.add_load("push", Load::Pressure { set: "right".into(), magnitude: 5.0 }).unwrap();
+        model.add_load("suck", Load::Pressure { set: "top".into(), magnitude: -3.0 }).unwrap();
+        let point = Target::ReferencePoint("RP".into());
+        model.add_load("caps", Load::Force { target: point, vector: [0.0, 0.0, 7.0], distribution: Distribution::Total }).unwrap();
+        roundtrip_step(&mut model, "Both", &["hold"], &["push", "suck", "caps"]);
+        roundtrip_step(&mut model, "Push", &["hold"], &["push", "caps"]);
+        let read = assert_writer_history_roundtrip("generalized plane strain pressures", &model);
+        let pressures = |step: usize| -> BTreeSet<String> {
+            let signatures = roundtrip_load_signatures(&read.model, &read.model.steps()[step].loads);
+            signatures.into_iter().filter(|signature| signature.starts_with("pressure:")).collect()
+        };
+        let expected = |rows: &[&str]| rows.iter().map(|row| (*row).to_string()).collect::<BTreeSet<_>>();
+        assert_eq!(pressures(0), expected(&["pressure:2:2:5.0", "pressure:1:3:-3.0", "pressure:2:3:-3.0"]));
+        assert_eq!(pressures(1), expected(&["pressure:2:2:5.0"]));
+    }
+
     #[test]
     fn reference_point_by_node_set_reads_a_point_load() {
         let deck = "*NODE\n1,1.,0.,0.\n2,2.,0.,0.\n3,2.,1.,0.\n4,1.,1.,0.\n900,1.,0.5,0.\n*ELEMENT,TYPE=CPEG4,ELSET=all\n1,1,2,3,4\n*NSET,NSET=RPSET\n900\n*MATERIAL,NAME=Steel\n*ELASTIC\n210000.,0.3\n*DENSITY\n1\n*SOLID SECTION,ELSET=all,MATERIAL=Steel,REF NODE=RPSET\n2.\n*STEP,NAME=Load\n*STATIC\n*CLOAD\nRPSET,3,5.\n*END STEP\n";

@@ -205,7 +205,7 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     };
     settings.damping.validate_viscous()?;
     refuse_contact(model, "implicit dynamic")?;
-    if let Some(name) = step.loads.iter().find(|n| matches!(model.load(n), Some(Load::Temperature { .. }))) {
+    if let Some(name) = step.loads.iter().find(|n| model.load(n).is_some_and(Load::is_temperature)) {
         return Err(Error::NotSupported(format!(
             "temperature load `{name}` in an implicit dynamic step: thermal strain in transient dynamics is not supported yet"
         )));
@@ -251,7 +251,7 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     }
 
     let graph = pattern(&mesh);
-    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
+    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
     let red = reduction(&setup, true, &graph, budget(limits, &mesh, &graph, 3), &mut warnings)?;
     let prescribed = red.largest_prescribed();
     if prescribed != 0.0 {

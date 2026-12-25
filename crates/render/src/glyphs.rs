@@ -51,7 +51,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use fieldcraft_model::{BoundaryCondition, ContactSurfaces, ElementFace, Load, Model, Procedure, ResolvedSet, Target};
 
 use crate::display::{centre, polygon_normal};
-use crate::{Aabb3, Rgb, Scene, SceneFill, SceneLabel, SceneLine, ScenePoint, SceneTri, Vec3};
+use crate::{Aabb3, DisplayMesh, Rgb, Scene, SceneFill, SceneLabel, SceneLine, ScenePoint, SceneTri, Vec3};
 
 /// The symbol unit drawn when the caller gives none: a fraction of the model's bounding box
 /// diagonal.
@@ -176,6 +176,8 @@ pub struct GlyphView<'a> {
     /// when it is not a positive finite number, the model's own unit
     /// ([`Glyphs::model_unit`]).
     pub unit: f64,
+    /// Displayed geometry, used to place model-wide marks.
+    pub extent: Aabb3,
     /// The definition selected in the browser.
     pub highlight: Option<(Definition, &'a str)>,
 }
@@ -223,6 +225,16 @@ pub fn quantise_unit(unit: f64) -> Option<(i32, f64)> {
 enum Anchor {
     Node(u32),
     Point { label: u32, xyz: Vec3 },
+}
+
+impl Anchor {
+    fn position(self, pos: &impl Fn(u32) -> Option<Vec3>) -> Option<Vec3> {
+        match self {
+            Self::Node(n) => pos(n),
+            Self::Point { label, xyz } => Some(pos(label).unwrap_or(xyz)),
+        }
+        .filter(|p| p.is_finite())
+    }
 }
 
 /// The corners of a loaded face (or the ends of a loaded edge), with the outward direction it
@@ -302,7 +314,6 @@ struct Group {
 enum Mark {
     /// A fixed arrow over the model (gravity, body forces): the `slot`th beside `base`.
     Free {
-        base: Vec3,
         slot: usize,
         dir: Vec3,
     },
@@ -320,9 +331,8 @@ enum Mark {
     },
     /// A centrifugal load: its axis through `centre` and a curved arrow around it.
     Spin {
-        centre: Vec3,
+        point: Vec3,
         axis: Vec3,
-        half_length: f64,
     },
     ReferencePoint {
         at: Anchor,
@@ -355,8 +365,8 @@ pub struct Glyphs {
     owners: Vec<(Definition, String)>,
     groups: Vec<Group>,
     marks: Vec<(usize, Mark)>,
-    /// The model's own symbol unit ([`UNIT_FRACTION`] of its diagonal).
-    unit: f64,
+    /// Default geometry extent for model-wide marks and symbol sizing.
+    extent: Aabb3,
 }
 
 /// Every element of a long list, strided down to about [`MAX_SCAN`] of them.
@@ -412,7 +422,7 @@ struct Builder<'m> {
     sets: BTreeMap<String, ResolvedSet>,
     /// The nodes that can rotate, worked out when a constraint needs them.
     rotating: Option<BTreeSet<u32>>,
-    bounds: Aabb3,
+    display: &'m DisplayMesh,
     owners: Vec<(Definition, String)>,
     groups: Vec<Group>,
     marks: Vec<(usize, Mark)>,
@@ -540,21 +550,21 @@ impl Builder<'_> {
     }
 
     /// The bounding box of a set's nodes.
-    fn set_bounds(&mut self, set: &str) -> Aabb3 {
+    fn set_bounds(&mut self, set: &str) -> (Aabb3, bool) {
         let mut b = Aabb3::EMPTY;
-        for (_, p) in self.node_points(set).0 {
-            b.add(p);
+        let (points, _) = self.node_points(set);
+        for &(n, p) in &points {
+            if self.display.node_position(n).is_some() {
+                b.add(p);
+            }
         }
-        b
+        (b, !points.is_empty())
     }
 
     /// A fixed arrow over the model (gravity, body forces).
     fn free_arrow(&mut self, owner: usize, dir: Vec3) {
         let Some(dir) = dir.normalized() else { return };
-        let b = self.bounds;
-        // Over the model's middle, in front of it, each one beside the last.
-        let base = Vec3::new(b.center().x, b.min.y, b.max.z);
-        self.marks.push((owner, Mark::Free { base, slot: self.free, dir }));
+        self.marks.push((owner, Mark::Free { slot: self.free, dir }));
         self.free += 1;
     }
 
@@ -636,12 +646,9 @@ impl Builder<'_> {
                 if !point.is_finite() {
                     return;
                 }
-                // The axis through the model's middle, as long as the model.
-                let c = self.bounds.center();
-                let centre = point + axis * axis.dot(c - point);
-                self.marks.push((owner, Mark::Spin { centre, axis, half_length: 0.5 * self.bounds.diagonal() }));
+                self.marks.push((owner, Mark::Spin { point, axis }));
             }
-            Load::Temperature { target, .. } => self.thermal(owner, target, Shape::Temperature),
+            Load::Temperature { target, .. } | Load::TemperatureField { target, .. } => self.thermal(owner, target, Shape::Temperature),
             Load::Convection { set, .. } | Load::Radiation { set, .. } | Load::SurfaceFlux { set, .. } => {
                 let shape = match load {
                     Load::Convection { .. } => Shape::Convection,
@@ -743,7 +750,7 @@ impl Builder<'_> {
             let owner = self.owner(Definition::Step, &step.name);
             for v in &e.initial_velocities {
                 let Some(dir) = Vec3::from(v.velocity).normalized() else { continue };
-                let b = self.set_bounds(&v.set);
+                let (b, _) = self.set_bounds(&v.set);
                 if b.is_empty() {
                     continue;
                 }
@@ -758,7 +765,10 @@ impl Builder<'_> {
                     continue;
                 }
                 // Behind the set's nodes and wide enough to back them.
-                let b = self.set_bounds(&w.set);
+                let (b, has_nodes) = self.set_bounds(&w.set);
+                if b.is_empty() && has_nodes {
+                    continue;
+                }
                 let (point, reach) = if b.is_empty() {
                     (point, None)
                 } else {
@@ -771,21 +781,29 @@ impl Builder<'_> {
     }
 }
 
+fn model_unit(bounds: &Aabb3) -> f64 {
+    let d = bounds.diagonal();
+    if d.is_finite() && d > 0.0 { d * UNIT_FRACTION } else { 1.0 }
+}
+
+/// The part of a centrifugal axis drawn through the model.
+fn spin_span(extent: Aabb3, point: Vec3, axis: Vec3) -> (Vec3, f64) {
+    let centre = if extent.is_empty() { point } else { point + axis * axis.dot(extent.center() - point) };
+    (centre, 0.5 * extent.diagonal())
+}
+
 impl Glyphs {
     /// The symbols of `model`'s boundary conditions, loads, contact and tie surfaces, reference
     /// points, couplings and explicit steps' initial velocities and rigid walls.
     pub fn from_model(model: &Model) -> Glyphs {
-        let mut bounds = Aabb3::EMPTY;
-        for n in model.nodes().values() {
-            bounds.add(Vec3::from(n.xyz));
-        }
-        for p in model.reference_points().values() {
-            bounds.add(Vec3::from(p.xyz));
-        }
-        let d = bounds.diagonal();
-        let unit = if d.is_finite() && d > 0.0 { d * UNIT_FRACTION } else { 1.0 };
+        Self::build(model, &DisplayMesh::from_model(model))
+    }
+
+    fn build(model: &Model, display: &DisplayMesh) -> Glyphs {
+        let extent = display.visible_bounds(true, true, false);
+        let unit = model_unit(&extent);
         let mut b =
-            Builder { model, sets: BTreeMap::new(), rotating: None, bounds, owners: Vec::new(), groups: Vec::new(), marks: Vec::new(), free: 0 };
+            Builder { model, sets: BTreeMap::new(), rotating: None, display, owners: Vec::new(), groups: Vec::new(), marks: Vec::new(), free: 0 };
         for (name, bc) in model.boundary_conditions() {
             b.boundary_condition(name, bc);
         }
@@ -796,12 +814,17 @@ impl Glyphs {
         b.surfaces();
         b.interactions(unit);
         b.marks.truncate(MAX_SYMBOLS);
-        Glyphs { owners: b.owners, groups: b.groups, marks: b.marks, unit }
+        Glyphs { owners: b.owners, groups: b.groups, marks: b.marks, extent }
     }
 
     /// [`Glyphs::from_model`] without the definitions `hidden` names (the view's hidden items).
     pub fn from_model_hiding(model: &Model, hidden: &dyn Fn(Definition, &str) -> bool) -> Glyphs {
-        let mut g = Glyphs::from_model(model);
+        Self::from_display_hiding(model, &DisplayMesh::from_model(model), hidden)
+    }
+
+    /// Build symbols at the extent of the displayed geometry, omitting hidden definitions.
+    pub fn from_display_hiding(model: &Model, display: &DisplayMesh, hidden: &dyn Fn(Definition, &str) -> bool) -> Glyphs {
+        let mut g = Self::build(model, display);
         let gone: Vec<bool> = g.owners.iter().map(|(d, n)| hidden(*d, n)).collect();
         let kept = |owner: usize| !gone.get(owner).copied().unwrap_or(false);
         g.groups.retain(|x| kept(x.owner));
@@ -812,21 +835,84 @@ impl Glyphs {
     /// The model's own symbol unit (a fortieth of its bounding box diagonal): the size symbols
     /// are drawn at when no camera gives one.
     pub fn model_unit(&self) -> f64 {
-        self.unit
+        model_unit(&self.extent)
+    }
+
+    /// The world-space reach of visible symbols before camera-dependent sizing and thinning.
+    pub fn anchor_bounds(&self, display: &DisplayMesh, show: GlyphShow, extent: Aabb3) -> Aabb3 {
+        let pos = |label| display.node_position(label);
+        let mut bounds = Aabb3::EMPTY;
+        for group in &self.groups {
+            if !show.allows(group.shape == Shape::Surface) {
+                continue;
+            }
+            for spot in &group.nodes {
+                if let Some(p) = spot.at.position(&pos) {
+                    bounds.add(p);
+                }
+            }
+            for (face, _) in &group.faces {
+                let mut face_bounds = Aabb3::EMPTY;
+                for &label in face.corners.iter().take(face.count) {
+                    let Some(p) = pos(label) else {
+                        face_bounds = Aabb3::EMPTY;
+                        break;
+                    };
+                    face_bounds.add(p);
+                }
+                bounds.union(face_bounds);
+            }
+        }
+        for (_, mark) in &self.marks {
+            if !show.allows(mark.interaction()) {
+                continue;
+            }
+            match *mark {
+                Mark::ReferencePoint { at, .. } => {
+                    if let Some(p) = at.position(&pos) {
+                        bounds.add(p);
+                    }
+                }
+                Mark::CouplingLine { from, to } => {
+                    if let (Some(a), Some(b)) = (from.position(&pos), pos(to)) {
+                        bounds.add(a);
+                        bounds.add(b);
+                    }
+                }
+                Mark::Source { at, .. } => bounds.add(at),
+                Mark::Wall { point, normal, reach } => {
+                    let (u, v) = perpendiculars(normal);
+                    let half = reach.unwrap_or(0.0);
+                    for a in [-half, half] {
+                        for b in [-half, half] {
+                            bounds.add(point + u * a + v * b);
+                        }
+                    }
+                }
+                Mark::Velocity { centre, reach, dir } => bounds.add(centre - dir * reach),
+                Mark::Spin { point, axis } => {
+                    let extent = self.extent_for(extent);
+                    let (centre, half) = spin_span(extent, point, axis);
+                    bounds.add(centre - axis * half);
+                    bounds.add(centre + axis * half);
+                }
+                Mark::Free { .. } => {}
+            }
+        }
+        bounds
+    }
+
+    fn extent_for(&self, extent: Aabb3) -> Aabb3 {
+        if extent.is_empty() { self.extent } else { extent }
     }
 
     /// Draw the symbols into `scene` as `view` says, at the nodes' positions `pos(label)` (the
     /// undeformed model, or a results plot's deformed shape); a symbol at a node `pos` does not
     /// know is left out (a reference point falls back to its own coordinates).
     pub fn draw(&self, pos: impl Fn(u32) -> Option<Vec3>, view: &GlyphView, scene: &mut Scene) -> Drawn {
-        let at = |a: Anchor| -> Option<Vec3> {
-            match a {
-                Anchor::Node(n) => pos(n),
-                Anchor::Point { label, xyz } => Some(pos(label).unwrap_or(xyz)),
-            }
-            .filter(|p| p.is_finite())
-        };
-        let u = if view.unit.is_finite() && view.unit > 0.0 { view.unit } else { self.unit };
+        let at = |a: Anchor| a.position(&pos);
+        let extent = self.extent_for(view.extent);
+        let u = if view.unit.is_finite() && view.unit > 0.0 { view.unit } else { model_unit(&extent) };
         let colors = view.colors;
         let mut d = Draw { scene, bounds: Aabb3::EMPTY, color: colors.load, width: LINE_WIDTH, on_top: false };
         let mut notes = Vec::new();
@@ -882,8 +968,9 @@ impl Glyphs {
             let picked = selected(*owner);
             d.style(color, picked, colors.highlight);
             match m {
-                Mark::Free { base, slot, dir } => {
-                    let middle = *base + Vec3::new(2.5 * *slot as f64, -4.0, 2.0) * u;
+                Mark::Free { slot, dir } => {
+                    let base = if extent.is_empty() { Vec3::ZERO } else { Vec3::new(extent.center().x, extent.min.y, extent.max.z) };
+                    let middle = base + Vec3::new(2.5 * *slot as f64, -4.0, 2.0) * u;
                     // The arrow's middle sits at the spot, whichever way it points.
                     d.arrow(middle - *dir * (2.5 * u), *dir, 5.0 * u, 1.2 * u);
                 }
@@ -894,10 +981,11 @@ impl Glyphs {
                     d.on_top = false;
                 }
                 Mark::Velocity { centre, reach, dir } => d.arrow(*centre - *dir * (reach + 6.0 * u), *dir, 5.0 * u, 1.2 * u),
-                Mark::Spin { centre: c, axis, half_length } => {
-                    let half = half_length.max(4.0 * u);
-                    d.line(*c - *axis * half, *c + *axis * half);
-                    d.curl(*c + *axis * (half * 0.8), *axis, 2.0 * u, u);
+                Mark::Spin { point, axis } => {
+                    let (c, half) = spin_span(extent, *point, *axis);
+                    let half = half.max(4.0 * u);
+                    d.line(c - *axis * half, c + *axis * half);
+                    d.curl(c + *axis * (half * 0.8), *axis, 2.0 * u, u);
                 }
                 Mark::ReferencePoint { at: a, name } => {
                     let Some(p) = at(*a) else { continue };
@@ -1328,7 +1416,7 @@ mod tests {
     }
 
     fn view(show: GlyphShow, unit: f64) -> GlyphView<'static> {
-        GlyphView { show, colors: &COLORS, unit, highlight: None }
+        GlyphView { show, colors: &COLORS, unit, extent: Aabb3::EMPTY, highlight: None }
     }
 
     fn drawn_at(g: &Glyphs, m: &Model, v: &GlyphView) -> (Scene, Drawn) {
@@ -1705,6 +1793,42 @@ mod tests {
         // Selecting the step highlights both.
         let v = GlyphView { highlight: Some((Definition::Step, "Impact")), ..view(GlyphShow::ALL, g.model_unit()) };
         assert!(drawn_at(&g, &m, &v).0.lines.iter().all(|l| l.color == COLORS.highlight));
+    }
+
+    #[test]
+    fn anchors_include_coupling_destinations_and_explicit_marks_by_visibility() {
+        use fieldcraft_model::{ExplicitDynamic, Friction, InitialVelocity, RigidWall, Step};
+
+        let mut m = bar(1);
+        for (label, y) in [(100, 20.), (101, -30.), (102, 40.)] {
+            m.set_node(label, [0., y, 0.]).unwrap();
+        }
+        for (name, label) in [("Tied", 100), ("Moving", 101), ("Walled", 102)] {
+            m.add_set(name, Set { nodes: vec![label], ..Set::default() }).unwrap();
+        }
+        m.add_reference_point("RP", ReferencePoint { xyz: [0.; 3], label: 0 }).unwrap();
+        m.add_coupling("Tie", Coupling { reference_point: "RP".into(), set: "Tied".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() })
+            .unwrap();
+        let step = ExplicitDynamic {
+            initial_velocities: vec![InitialVelocity { set: "Moving".into(), velocity: [1., 0., 0.] }],
+            rigid_walls: vec![RigidWall { set: "Walled".into(), point: [-10., 0., 0.], normal: [1., 0., 0.], friction: Friction::NONE }],
+            ..ExplicitDynamic::new(1.0)
+        };
+        m.add_step(Step::new("Impact", Procedure::ExplicitDynamic(step)), None).unwrap();
+
+        let base = DisplayMesh::from_model(&m);
+        let moved = base.displaced(|n| (n == 100).then_some(Vec3::new(0., 50., 0.)));
+        let extent = moved.visible_bounds(true, true, false);
+        let g = Glyphs::from_display_hiding(&m, &base, &|_, _| false);
+        let loads = g.anchor_bounds(&moved, GlyphShow { loads: true, interactions: false }, extent);
+        assert_eq!(loads.min, Vec3::new(0., -30., 0.));
+        assert_eq!(loads.max, loads.min);
+        let interactions = GlyphShow { loads: false, interactions: true };
+        let bounds = g.anchor_bounds(&moved, interactions, extent);
+        assert_eq!(bounds.min.x, -10.);
+        assert_eq!(bounds.max.y, 70.);
+        let g = Glyphs::from_display_hiding(&m, &base, &|def, _| def == Definition::Coupling);
+        assert_eq!(g.anchor_bounds(&moved, interactions, extent).max.y, 40.);
     }
 
     /// A dipole's arrow is centred on its point, along its moment.

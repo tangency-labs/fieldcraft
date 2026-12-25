@@ -174,7 +174,7 @@ pub fn solve_harmonic(model: &Model, step: Option<&str>, options: &HarmonicOptio
         return Err(Error::Internal("harmonic step".into()));
     };
     crate::system::refuse_contact(model, "harmonic")?;
-    if let Some(name) = step.loads.iter().find(|n| matches!(model.load(n), Some(Load::Temperature { .. }))) {
+    if let Some(name) = step.loads.iter().find(|n| model.load(n).is_some_and(Load::is_temperature)) {
         return Err(Error::NotSupported(format!(
             "temperature load `{name}` in a harmonic step: a temperature that varies harmonically is not supported yet"
         )));
@@ -200,7 +200,7 @@ pub fn solve_harmonic(model: &Model, step: Option<&str>, options: &HarmonicOptio
     }
 
     let graph = pattern(&mesh);
-    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
+    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
     let red = reduction(&setup, true, &graph, budget(limits, &mesh, &graph, 3), &mut warnings)?;
     let prescribed = red.largest_prescribed();
     if prescribed != 0.0 {

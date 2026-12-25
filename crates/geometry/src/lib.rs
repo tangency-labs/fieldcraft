@@ -21,10 +21,14 @@ pub mod check;
 pub mod curves;
 pub mod defeature;
 mod design;
+mod edge_length;
 mod edges;
+pub mod exact;
 pub mod face_split;
 pub mod features;
 pub mod formats;
+pub mod frames;
+pub mod import_notes;
 pub mod instances;
 pub mod midsurface;
 pub mod partition;
@@ -42,6 +46,8 @@ pub use design::{DESIGN_FORMAT, Design, FeatureError, MAX_DESIGN_BYTES, design_f
 pub use edges::{EDGE_TOLERANCE, Edge, Vertex};
 pub use features::{BodyFeatures, Curve, FeatureNode, ProfileGeometry, SketchGeometry};
 pub use fieldcraft_model::{Midsurface, PartInstance};
+pub use frames::{FrameMember, FrameMembers, MemberSection};
+pub use import_notes::{ImportNotes, Level as ImportLevel, Note as ImportNote};
 pub use partition::{Cut, CutReport};
 pub use virtual_faces::Merge;
 pub mod tagged_mesh;
@@ -56,6 +62,10 @@ pub enum Error {
     Invalid(String),
     #[error("the geometry operation failed: {0}")]
     Failed(String),
+    /// A face that is not valid although SolidCraft tessellated it (its edges cross): its
+    /// tessellation, and the kernel's measures of its body, are not to be trusted (#1514).
+    #[error("{0}")]
+    InvalidFace(String),
     /// Valid, but beyond what FieldCraft or SolidCraft builds yet; the message says why.
     #[error("not supported yet: {0}")]
     Unsupported(String),
@@ -281,6 +291,26 @@ impl Shape {
         self.virtual_surfaces(brep)
     }
 
+    /// The exact surfaces of the faces with no closed-form one ([`Shape::projection_surfaces`]
+    /// gives `None`), by face index, for meshers to put nodes on ([`exact`]): the kernel's
+    /// closest point on each face that lies on one B-rep face's surface (a face split by a cut
+    /// lies on its parent's). A face merged from several, and the faces of a mesh body, have
+    /// none: they keep to their tessellation (the tet mesher counts them, `exact_faces_missing`).
+    pub fn exact_faces(&self) -> Result<exact::ExactFaces> {
+        let closed_form = self.projection_surfaces()?;
+        let count = self.faces.len().max(closed_form.len());
+        let free_form = |v: usize| closed_form.get(v).is_none_or(Option::is_none);
+        Ok(exact::ExactFaces::new(&self.body, &(0..count).map(|v| self.brep_face(v).filter(|_| free_form(v))).collect::<Vec<_>>()))
+    }
+
+    /// The exact surfaces of every face that lies on one B-rep face's surface (a face split by a
+    /// cut lies on its parent's), by face index, closed-form ones included ([`exact`]): for
+    /// meshers that put nodes on the geometry itself rather than on a classified surface. A face
+    /// merged from several, and the faces of a mesh body, have none.
+    pub fn exact_surfaces(&self) -> exact::ExactFaces {
+        exact::ExactFaces::new(&self.body, &(0..self.faces.len()).map(|v| self.brep_face(v)).collect::<Vec<_>>())
+    }
+
     /// [`Shape::face_surfaces`] by B-rep face index (the pieces of [`Shape::tessellate_pieces`]).
     pub fn brep_face_surfaces(&self) -> Result<Vec<Option<FaceSurface>>> {
         guard("face surfaces", || {
@@ -305,6 +335,63 @@ impl Shape {
                 .collect())
         })
         .map_err(Error::from)
+    }
+
+    /// The point nearest `p` (millimetres) of the body's B-rep edge nearest it, exactly on that
+    /// edge's own curve, lines, arcs, ellipses and splines alike (`solidcraft_kernel::picks`:
+    /// `comb_edge_near`, then `edge_closest_point`). `None` for a mesh body, a point not finite, or
+    /// when the kernel finds no edge it can measure (a periodic face's own seam and a pole are left
+    /// out). Also `None` where the nearest edge is inside a face merged from several: the shape has
+    /// no such edge ([`Shape::tessellate`] lists none), so a point of it is no answer.
+    pub fn closest_edge_point(&self, p: [f64; 3]) -> Result<Option<[f64; 3]>> {
+        if self.body.is_mesh() || !p.iter().all(|c| c.is_finite()) {
+            return Ok(None);
+        }
+        let at = solidcore_record::Vec3 { x: p[0], y: p[1], z: p[2] };
+        guard("closest edge point", || {
+            let Some((_, edge)) = solidcraft_kernel::picks::comb_edge_near(&self.body, at)? else { return Ok(None) };
+            if !self.face_map.is_empty() {
+                let faces = self.body.topology().edge_faces(edge);
+                let merged = |f: usize| self.face_map.get(f).copied();
+                if faces.windows(2).any(|w| w[0] != w[1]) && faces.windows(2).all(|w| merged(w[0]) == merged(w[1])) {
+                    return Ok(None);
+                }
+            }
+            solidcraft_kernel::picks::edge_closest_point(&self.body, edge, at)
+        })
+        .map(|q| q.map(xyz).filter(|q| q.iter().all(|c| c.is_finite())))
+        .map_err(Error::from)
+    }
+
+    /// The one B-rep face that face `face` ([`Shape::tessellate`]'s numbering) is, a face split
+    /// along a plane followed back to the face it was cut from; `None` for a mesh body, a face
+    /// merged from several B-rep faces, or a face the shape does not have. Two faces with the same
+    /// B-rep face are pieces of one face, split along a plane: the curve between them lies on that
+    /// face, not on a B-rep edge.
+    pub fn brep_face(&self, face: usize) -> Option<usize> {
+        if self.body.is_mesh() {
+            return None;
+        }
+        let mut v = u32::try_from(face).ok()?;
+        for cut in self.cuts.iter().rev() {
+            let (a, b) = cut.faces();
+            if v == b {
+                v = a;
+            }
+        }
+        if self.face_map.is_empty() {
+            return ((v as usize) < self.body.face_count()).then_some(v as usize);
+        }
+        let mut found = None;
+        for (b, &m) in self.face_map.iter().enumerate() {
+            if m == v {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(b);
+            }
+        }
+        found
     }
 
     /// A characteristic size: the diagonal of the bounding box of the body's B-rep vertices
@@ -407,6 +494,15 @@ impl Shape {
             )));
         }
         let positions: Vec<[f64; 3]> = m.positions.into_iter().map(xyz).collect();
+        if let Some(face) = crossed_face(&positions, &m.triangles, &m.tri_face, &m.edges) {
+            // (No point named: its value is in the geometry's millimetres, which the caller may not
+            // show.)
+            return Err(Error::InvalidFace(format!(
+                "SolidCraft tessellated face {} of body `{}`, but two of its edges cross: the face is not valid, and its area, centroid and mesh would be wrong",
+                name(face as usize),
+                self.name,
+            )));
+        }
         // A closed edge (its start vertex its end) repeats its first point at the end, as the
         // polylines of `SurfaceMesh::edges` do.
         let mut edges = Vec::with_capacity(m.edges.len());
@@ -493,6 +589,96 @@ fn uncapped_sag_limit(tol: f64) -> f64 {
     tol * BOUNDARY_SAG_RATIO + 2.0 * LINEAR_TOLERANCE
 }
 
+/// The length of `v`.
+fn norm3(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+/// Every vertex at which a face's triangles meet through more than two of their boundary edges,
+/// as (face, vertex), by face then vertex: the face's region pinches there, so its outline
+/// crosses or touches itself. Its boundary edges are the edges only one of its own triangles
+/// uses; a face whose outline is a set of simple loops has two at every boundary vertex (#1514).
+fn pinched_faces(triangles: &[[u32; 3]], tri_face: &[u32]) -> Vec<(u32, u32)> {
+    use std::collections::BTreeMap;
+    // (face, low, high) -> uses by the face's triangles.
+    let mut uses: BTreeMap<(u32, u32, u32), u32> = BTreeMap::new();
+    for (t, tri) in triangles.iter().enumerate() {
+        let f = tri_face.get(t).copied().unwrap_or(u32::MAX);
+        for k in 0..3 {
+            let (a, b) = (tri[k], tri[(k + 1) % 3]);
+            *uses.entry((f, a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let mut ends: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+    for ((f, a, b), _) in uses.into_iter().filter(|(_, n)| *n == 1) {
+        for v in [a, b] {
+            *ends.entry((f, v)).or_default() += 1;
+        }
+    }
+    ends.into_iter().filter(|(_, n)| *n > 2).map(|(k, _)| k).collect()
+}
+
+/// The first face whose outline crosses itself: its triangles pinch at a vertex
+/// ([`pinched_faces`], every pinched vertex judged) where its edges pass through twice, and two
+/// of those passes cross there, their four directions around the vertex alternating between them
+/// (seen along the normal of the face's triangles at the vertex). A pass is an occurrence of the
+/// vertex inside an edge's polyline (`edges`, by vertex index; a closed edge's first and last
+/// node are one), so two edges crossing and one edge crossing itself (a figure eight) are judged
+/// alike. Where the outline only touches itself (a hole tangent to a cut), each pass's two
+/// directions lie side by side and the face is kept; a pinch at a B-rep vertex, where edges end
+/// rather than pass, is not judged (#1514).
+fn crossed_face(positions: &[[f64; 3]], triangles: &[[u32; 3]], tri_face: &[u32], edges: &[Vec<u32>]) -> Option<u32> {
+    let p = |v: u32| positions.get(v as usize).copied().unwrap_or([0.0; 3]);
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    for (face, v) in pinched_faces(triangles, tri_face) {
+        // Every pass of an edge through v: the nodes before and after it.
+        let mut passes: Vec<[u32; 2]> = Vec::new();
+        for ids in edges {
+            let closed = ids.len() > 2 && ids.first() == ids.last();
+            for (k, _) in ids.iter().enumerate().filter(|(_, x)| **x == v) {
+                let pass = match k {
+                    0 if closed => ids.len().checked_sub(2).and_then(|l| ids.get(l)).zip(ids.get(1)),
+                    0 => None,
+                    k if k + 1 < ids.len() => ids.get(k - 1).zip(ids.get(k + 1)),
+                    // A closed edge's last node is its first, taken above.
+                    _ => None,
+                };
+                if let Some((&a, &b)) = pass {
+                    passes.push([a, b]);
+                }
+            }
+        }
+        if passes.len() < 2 {
+            continue;
+        }
+        // The normal at v: the sum of the face's triangle normals there.
+        let mut n = [0.0; 3];
+        for (t, _) in triangles.iter().zip(tri_face).filter(|(t, f)| **f == face && t.contains(&v)) {
+            let c = cross(sub(p(t[1]), p(t[0])), sub(p(t[2]), p(t[0])));
+            n = [n[0] + c[0], n[1] + c[1], n[2] + c[2]];
+        }
+        let Some(x) = passes.iter().flatten().map(|&w| sub(p(w), p(v))).find(|d| dot(*d, *d) > 0.0) else { continue };
+        let y = cross(n, x);
+        let angle = |w: u32| {
+            let d = sub(p(w), p(v));
+            dot(d, y).atan2(dot(d, x) * norm3(n))
+        };
+        // Two passes cross where their directions alternate around v.
+        for (i, a) in passes.iter().enumerate() {
+            for b in passes.get(i + 1..).unwrap_or_default() {
+                let mut around = [(angle(a[0]), 0), (angle(a[1]), 0), (angle(b[0]), 1), (angle(b[1]), 1)];
+                around.sort_by(|l, r| l.0.total_cmp(&r.0));
+                if around.windows(2).all(|w| w[0].1 != w[1].1) {
+                    return Some(face);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Whether `OverTolerance` failed the chordal tolerance check: any capped face with `!within`,
 /// or any uncapped face that is unmeasured, non-finite, or exceeds [`uncapped_sag_limit`].
 fn exceeds_tolerance(f: &solidcore_tess::OverTolerance) -> bool {
@@ -547,6 +733,25 @@ mod tests {
         let c = body.face_centre(&body.faces()[side].name).unwrap();
         assert!((c[0]).abs() < 1e-9 && (c[1] - 15.0).abs() < 1e-6 && (c[2] - 5.0).abs() < 1e-6, "{c:?}");
         assert!(body.face_centre("nope").is_err());
+    }
+
+    /// The kernel's closest points on the sample plate (40 × 30 × 10 with a 10 mm hole about
+    /// (15, 15)): a point beside the hole's rim goes onto the rim's circle (r 5 at z 0), and a
+    /// point inside the hole's wall onto the wall (r 5) at its height.
+    #[test]
+    fn the_plate_s_closest_points_are_on_its_hole() {
+        let d = open_design(&sample::plate_design(&sample::Plate::default()).unwrap()).unwrap();
+        let body = &d.bodies[0];
+        let r = |p: [f64; 3]| (p[0] - 15.0).hypot(p[1] - 15.0);
+        let q = body.closest_edge_point([20.1, 15.3, 0.05]).unwrap().unwrap();
+        assert!((r(q) - 5.0).abs() < 1e-9 && q[2].abs() < 1e-9, "{q:?}");
+        assert_eq!(body.closest_edge_point([f64::NAN, 0.0, 0.0]).unwrap(), None);
+        let surfaces = body.exact_surfaces();
+        let faces = body.faces().len() as u32;
+        let on_wall: Vec<[f64; 3]> =
+            (0..faces).filter_map(|f| surfaces.closest(f, [19.9, 15.0, 5.0])).filter(|q| (r(*q) - 5.0).abs() < 1e-9).collect();
+        assert!(on_wall.iter().any(|q| (q[2] - 5.0).abs() < 1e-9 && (q[0] - 20.0).abs() < 1e-9), "{on_wall:?}");
+        assert!((0..faces).all(|f| surfaces.has(f)) && !surfaces.has(faces));
     }
 
     #[test]
@@ -640,6 +845,51 @@ mod tests {
             }
         }
         assert!(checked > 0, "expected cylindrical wall triangles");
+    }
+
+    /// Two lobes of face 0 meet at vertex 2: on the left (0, 1, 2), on the right (2, 3, 4).
+    fn lobes() -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+        let p = vec![[-1.0, -1.0, 0.0], [-1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, -1.0, 0.0]];
+        (p, vec![[0, 2, 1], [2, 4, 3]])
+    }
+
+    /// Edges crossing at the pinch refuse the face (a bow tie of two edges, and a figure eight of
+    /// one closed edge passing through twice); edges that only touch there, or that end there,
+    /// keep it (#1514).
+    #[test]
+    fn a_face_is_refused_where_its_edges_cross() {
+        let (p, t) = lobes();
+        // Two edges, each straight through the pinch: 0 → 2 → 3 and 1 → 2 → 4.
+        assert_eq!(crossed_face(&p, &t, &[0, 0], &[vec![0, 2, 3], vec![1, 2, 4]]), Some(0));
+        // One closed edge through the pinch twice, as a figure eight: 0 → 2 → 3 → 4 → 2 → 1 → 0.
+        assert_eq!(crossed_face(&p, &t, &[0, 0], &[vec![0, 2, 3, 4, 2, 1, 0]]), Some(0));
+        // Touching: each edge turns back at the pinch (1 → 2 → 0 and 3 → 2 → 4).
+        assert_eq!(crossed_face(&p, &t, &[0, 0], &[vec![1, 2, 0], vec![3, 2, 4]]), None);
+        // Edges that end at the pinch (a B-rep vertex) are not judged.
+        assert_eq!(crossed_face(&p, &t, &[0, 0], &[vec![1, 0, 2], vec![2, 4, 3], vec![2, 1], vec![3, 2]]), None);
+        // A harmless pinch at a lower vertex does not hide a crossing at a higher one: lobes 5–6–7
+        // and the bow tie meet at vertex 0, where edges end.
+        let mut p2 = p.clone();
+        p2.extend([[-2.0, -2.0, 0.0], [-2.0, -1.5, 0.0], [-1.5, -2.0, 0.0]]);
+        let t2 = vec![[0, 2, 1], [2, 4, 3], [0, 6, 5], [0, 5, 7]];
+        let (t2, f2) = (t2, vec![0, 0, 0, 0]);
+        let pinches = pinched_faces(&t2, &f2);
+        assert_eq!(pinches, [(0, 0), (0, 2)], "both pinches are judged");
+        assert_eq!(crossed_face(&p2, &t2, &f2, &[vec![6, 0, 7], vec![0, 2, 3], vec![1, 2, 4], vec![5, 0]]), Some(0));
+    }
+
+    #[test]
+    fn a_face_pinched_at_a_vertex_is_found() {
+        // Two triangles of face 0 meeting only at vertex 2 (a bow tie), and a square of face 1
+        // (two triangles sharing an edge) beside it.
+        let bow_tie = [[0, 1, 2], [2, 3, 4]];
+        assert_eq!(pinched_faces(&bow_tie, &[0, 0]), [(0, 2)]);
+        let square = [[5, 6, 7], [5, 7, 8]];
+        assert!(pinched_faces(&square, &[1, 1]).is_empty());
+        // The same two triangles on two faces: each face's boundary is a plain loop.
+        assert!(pinched_faces(&bow_tie, &[0, 1]).is_empty());
+        let both: Vec<[u32; 3]> = square.iter().chain(&bow_tie).copied().collect();
+        assert_eq!(pinched_faces(&both, &[1, 1, 0, 0]), [(0, 2)]);
     }
 
     #[test]

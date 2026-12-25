@@ -7,7 +7,7 @@
 //! every line lies on the element faces. The analysis setup's symbols ([`symbols`]) are a layer of
 //! their own over the model, a constant size on screen, muted over a results plot.
 
-use fieldcraft_render::glyphs::{Definition, Drawn, GlyphShow, GlyphView, Glyphs};
+use fieldcraft_render::glyphs::{Definition, Drawn, GlyphView, Glyphs};
 use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Rgb, Scene, SceneFill, SceneLabel, SceneLine, ScenePoint, SceneTri, Vec3};
 
 use crate::theme::{Tokens, rgb};
@@ -21,17 +21,18 @@ pub use fieldcraft_engine::view::{Show, Style};
 pub fn symbols(
     s: &mut Scene,
     glyphs: &Glyphs,
-    pos: impl Fn(u32) -> Option<Vec3>,
+    display: &DisplayMesh,
     show: Show,
     results: bool,
     unit: f64,
+    extent: Aabb3,
     highlight: Option<(Definition, &str)>,
     t: &Tokens,
 ) -> Drawn {
     let colors = t.glyph_colors();
     let colors = if results { colors.over_results(rgb(t.viewport_bottom)) } else { colors };
-    let view = GlyphView { show: GlyphShow { loads: show.loads, interactions: show.interactions }, colors: &colors, unit, highlight };
-    glyphs.draw(pos, &view, s)
+    let view = GlyphView { show: show.glyphs(), colors: &colors, unit, extent, highlight };
+    glyphs.draw(|n| display.node_position(n), &view, s)
 }
 
 /// Draw the datums the session's view shows at the model (`bounds`) into `s`, and `selected` (the
@@ -99,6 +100,74 @@ fn haloed(s: &mut Scene, lines: &[(Vec3, Vec3)], color: Rgb, halo: Rgb) {
     let width = crate::selection::EDGE_WIDTH;
     s.on_top.extend(lines.iter().map(|&(a, b)| SceneLine { a, b, color: halo, width: width + 2.0 * HALO }));
     s.on_top.extend(lines.iter().map(|&(a, b)| SceneLine { a, b, color, width }));
+}
+
+/// Most curves [`sketch_curves`] draws, and the pieces a curve that is not straight is drawn in.
+const MAX_SKETCH_DRAWN: usize = 5_000;
+const SKETCH_SEGMENTS: usize = 32;
+
+/// The drawn curves of the design's sketches over everything in `color` with a `halo` outline:
+/// those of `sketch` (by name or `F<id>`) when given, only `curves` of it when given (curve ids
+/// with no sketch are ignored), else every sketch's. What the open Line Mesh form meshes (#1543).
+pub fn sketch_curves(
+    s: &mut Scene,
+    design: &fieldcraft_geometry::Design,
+    sketch: Option<&str>,
+    curves: Option<&[String]>,
+    color: Rgb,
+    halo: Rgb,
+) -> Aabb3 {
+    let mut bounds = Aabb3::EMPTY;
+    let Ok(all) = design.sketch_curves() else { return bounds };
+    let m = fieldcraft_engine::units::geometry_point;
+    let mut lines = Vec::new();
+    // A sketch by its feature id first, else by its name, as `mesh.line.generate` reads it.
+    let by_id = sketch.is_some_and(|n| all.iter().any(|sk| format!("F{}", sk.sketch) == n));
+    let chosen: Vec<&fieldcraft_geometry::SketchCurves> =
+        all.iter().filter(|sk| sketch.is_none_or(|n| if by_id { format!("F{}", sk.sketch) == n } else { sk.name == n })).collect();
+    // A selection Run would refuse draws nothing: a sketch whose name another shares (its members
+    // would share tags), or a curve the sketch does not have.
+    if sketch.is_some() && chosen.iter().any(|sk| all.iter().filter(|o| o.name == sk.name).count() > 1) {
+        return bounds;
+    }
+    // Curve ids name curves of one sketch (the command reads them so): with no sketch chosen yet,
+    // every sketch's curves show, whatever ids are typed.
+    let curves = curves.filter(|_| sketch.is_some());
+    let wanted: Option<std::collections::BTreeSet<&str>> = curves.map(|ids| ids.iter().map(String::as_str).collect());
+    if let Some(wanted) = &wanted {
+        let have: std::collections::BTreeSet<&str> = chosen.iter().flat_map(|sk| sk.curves.iter()).map(|c| c.id.as_str()).collect();
+        if !wanted.is_subset(&have) {
+            return bounds;
+        }
+    }
+    for c in
+        chosen.iter().flat_map(|sk| sk.curves.iter()).filter(|c| wanted.as_ref().is_none_or(|ids| ids.contains(c.id.as_str()))).take(MAX_SKETCH_DRAWN)
+    {
+        let straight = c.pieces.iter().all(|p| matches!(p, fieldcraft_geometry::Piece::Line { .. }));
+        if straight {
+            // Through the pieces' own ends: points equally spaced along the curve would cut the
+            // corners between pieces of unequal length.
+            lines.extend(c.pieces.iter().filter_map(|p| match p {
+                fieldcraft_geometry::Piece::Line { a, b } if a.iter().chain(b).all(|x| x.is_finite()) => Some((Vec3::from(m(*a)), Vec3::from(m(*b)))),
+                _ => None,
+            }));
+            continue;
+        }
+        let Ok(points) = c.points(SKETCH_SEGMENTS) else { continue };
+        lines.extend(points.windows(2).filter_map(|w| match w {
+            [a, b] => Some((Vec3::from(m(*a)), Vec3::from(m(*b)))),
+            _ => None,
+        }));
+    }
+    for (a, b) in &lines {
+        for p in [*a, *b] {
+            if p.is_finite() {
+                bounds.add(p);
+            }
+        }
+    }
+    haloed(s, &lines, color, halo);
+    bounds
 }
 
 /// The dashes of the line from `a` to `b`: every other one of [`DASHES`] equal pieces.
@@ -287,8 +356,14 @@ pub fn seeds(s: &mut Scene, model: &fieldcraft_model::Model, names: &[crate::sel
         if !(total > 0.0 && total.is_finite()) {
             continue;
         }
-        // The scene is in metres; seeds, as the geometry, in millimetres.
-        let length = fieldcraft_engine::units::to_geometry_length(total);
+        // The scene is in metres; seeds, as the geometry, in millimetres. The edge's length along
+        // its exact curve where known, which the engine seeds by: the drawn polyline is shorter.
+        let length = body
+            .edge_lengths
+            .get(first.edge as usize)
+            .copied()
+            .filter(|l| l.is_finite() && *l > 0.0)
+            .unwrap_or_else(|| fieldcraft_engine::units::to_geometry_length(total));
         let Some(seed) = model.edge_seed(&edge, &body.faces_of_edge(first.edge), length) else { continue };
         let count = seed.count(length);
         let divisions = meshed_divisions(display, run, total);
@@ -472,6 +547,7 @@ mod tests {
             edges: vec!["a|b".into(), "a|c".into()],
             edge_faces: Vec::new(),
             vertices: Vec::new(),
+            edge_lengths: Vec::new(),
         }];
         let mut m = Model::default();
         let edge = GeometryRef::new("B", Entity::Edge("a|b".into())).unwrap();
@@ -526,6 +602,7 @@ mod tests {
             edges: vec!["a|b".into()],
             edge_faces: Vec::new(),
             vertices: Vec::new(),
+            edge_lengths: Vec::new(),
         }];
         let mut m = Model::default();
         let edge = GeometryRef::new("B", Entity::Edge("a|b".into())).unwrap();
@@ -561,6 +638,7 @@ mod tests {
             edges: vec!["a|b".into(), "a|c".into(), "b|c".into()],
             edge_faces: vec![vec![0, 1], vec![0, 2], vec![1, 2]],
             vertices: Vec::new(),
+            edge_lengths: Vec::new(),
         }];
         let mut m = Model::default();
         m.set_seed(Seed::new(GeometryRef::face("B", "a").unwrap(), Divisions::Size(2.5), None, SeedConstraint::Exact).unwrap()).unwrap();
@@ -628,8 +706,8 @@ mod tests {
     fn size_controls_draw_where_they_apply() {
         use fieldcraft_model::{SizeControl, SizeRegion};
         let mut m = Model::default();
-        m.set_size_control("Zone", SizeControl { region: SizeRegion::Box { min: [0.0; 3], max: [1.0; 3] }, size: 0.5 }).unwrap();
-        m.set_size_control("Ball", SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius: 2.0 }, size: 0.002 }).unwrap();
+        m.set_size_control("Zone", SizeControl { region: SizeRegion::Box { min: [0.0; 3], max: [1.0; 3] }, size: 0.5, growth: None }).unwrap();
+        m.set_size_control("Ball", SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius: 2.0 }, size: 0.002, growth: None }).unwrap();
         let mut s = Scene::default();
         let units = fieldcraft_model::DisplaySystem::default();
         sizes(&mut s, &m, &[], &DisplayMesh::default(), &units, &Tokens::dark());
@@ -640,6 +718,39 @@ mod tests {
         let mut empty = Scene::default();
         sizes(&mut empty, &Model::default(), &[], &DisplayMesh::default(), &units, &Tokens::dark());
         assert!(empty.lines.is_empty() && empty.labels.is_empty());
+    }
+
+    /// The Line Mesh form's overlay: the chosen sketch's curves, or only those it lists, in metres,
+    /// and where they are drawn, for framing them.
+    #[test]
+    fn sketch_curves_draw_what_the_line_mesh_form_meshes() {
+        let session = crate::results::tests::hanging_block();
+        assert_eq!(session.names(fieldcraft_engine::schema::Collection::Sketch), ["Profile"]);
+        let design = session.design.as_deref().unwrap();
+        let (color, halo) = (Rgb(255, 0, 0), Rgb(255, 255, 255));
+        let drawn = |sketch: Option<&str>, curves: Option<&[String]>| {
+            let mut s = Scene::default();
+            sketch_curves(&mut s, design, sketch, curves, color, halo);
+            s.on_top
+        };
+        // The 20 × 10 mm profile's four lines, each once in its colour over its halo.
+        let all = drawn(Some("Profile"), None);
+        assert_eq!(all.iter().filter(|l| l.color == color).count(), 4);
+        assert_eq!(all.len(), 8);
+        assert!(all.iter().all(|l| l.a.z.abs() < 1e-12 && l.a.x <= 0.02 + 1e-12 && l.b.y <= 0.01 + 1e-12), "{all:?}");
+        assert_eq!(drawn(None, None).len(), 8);
+        // Curve ids before a sketch is chosen name no sketch's curves yet: every sketch shows.
+        let typed = design.sketch_curves().unwrap()[0].curves[0].id.clone();
+        assert_eq!(drawn(None, Some(&[typed])).len(), 8);
+        let first = design.sketch_curves().unwrap()[0].curves[0].id.clone();
+        assert_eq!(drawn(Some("Profile"), Some(&[first])).len(), 2);
+        assert!(drawn(Some("Nope"), None).is_empty());
+        // A list Run would refuse (a curve the sketch does not have) draws nothing.
+        assert!(drawn(Some("Profile"), Some(&[design.sketch_curves().unwrap()[0].curves[0].id.clone(), "typo".to_string()])).is_empty());
+        let mut s = Scene::default();
+        let bounds = sketch_curves(&mut s, design, Some("Profile"), None, color, halo);
+        assert!((bounds.diagonal() - 0.02f64.hypot(0.01)).abs() < 1e-12, "{bounds:?}");
+        assert!(sketch_curves(&mut Scene::default(), design, Some("Nope"), None, color, halo).is_empty());
     }
 
     /// A section carried round a quarter bend ends square to the path: in the plane across the

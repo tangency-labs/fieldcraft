@@ -61,7 +61,7 @@ fn euler_columns() {
     let got = r.modes[0].eigenvalue;
     eprintln!("clamped–free: λ = {got:.6} (Engesser {want:.6}, {:+.3} %)", 100.0 * (got / want - 1.0));
     assert!((got / want - 1.0).abs() < 5e-3);
-    // Scaled to a largest component of 1, which is lateral at the free top.
+    // Scaled to a largest translation of 1, which is lateral at the free top.
     let big = r.modes[0].shape.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
     assert!((big - 1.0).abs() < 1e-12);
 

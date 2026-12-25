@@ -117,6 +117,10 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
         "interaction.contact.find" => {
             Some(format!("{} among {}", plural(count("touching") as u64, "touching pair"), plural(v["parts"].as_u64().unwrap_or(0), "part")))
         }
+        "geometry.open" => crate::message::opened(v).map(|held| match import_headline(&import_notes(v)) {
+            Some(h) => format!("{held}; {}", h.trim_end_matches(" (details in the panel)")),
+            None => held,
+        }),
         "results.reactions" => serde_json::from_value::<Vec<f64>>(v["total"]["force"].clone())
             .ok()
             .map(|f| format!("total reaction force ({})", with_unit(components(&f, 0.0), unit(Quantity::Force, Some(units)).as_deref()))),
@@ -340,6 +344,8 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 value(ui, t, egui::Id::unique("fc_deck_read"), &reply.value, 0);
             }
             "model.check" => diagnostics(app, ui, &reply.value, &mut acts),
+            // A reopened model's design brings the same notes as opening the design.
+            "geometry.open" | "file.open" => import_panel(ui, t, &reply.value),
             c if SOLVES.contains(&c) => {
                 // Only a solve on a grid names faces.
                 let words = if c == GRID_SOLVE { app.face_words() } else { std::sync::Arc::default() };
@@ -370,6 +376,18 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             Act::Rerun if reply.command == "deck.read" => {
                 app.open_form("deck.read", reply.params.clone());
                 app.submit_dialog();
+            }
+            // Opening a model again asks about unsaved changes, as any open does; opening a CAD
+            // file again runs in the background, with the parameters it was opened with.
+            Act::Rerun if reply.command == "file.open" => {
+                if let Some(path) = reply.params["path"].as_str() {
+                    app.open_model(path);
+                }
+            }
+            Act::Rerun if reply.command == "geometry.open" => {
+                if let Err(e) = app.start_job("geometry.open", reply.params.clone()) {
+                    app.set_status(e, true);
+                }
             }
             Act::Rerun => {
                 let _ = app.run(&reply.command, reply.params.clone());
@@ -407,6 +425,84 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 let _ = app.make_step_nonlinear(&step);
             }
         }
+    }
+}
+
+/// One of a CAD file's import notes (`geometry.open`'s `import_notes`), as the app shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ImportNote {
+    pub text: String,
+    /// Something may be missing or wrong: look before meshing (else handled, nothing to do).
+    pub check: bool,
+    /// The reader's own lines behind it.
+    pub details: Vec<String>,
+}
+
+/// The import notes of a reply (none when it has none).
+pub(crate) fn import_notes(v: &Value) -> Vec<ImportNote> {
+    let strings = |x: &Value| x.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+    v.get("import_notes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            Some(ImportNote { text: n.get("text")?.as_str()?.to_string(), check: n["level"] == "check", details: strings(&n["details"]) })
+        })
+        .collect()
+}
+
+/// What the status line says of a CAD file's import notes: how many, and whether any needs a
+/// look. `None` without notes.
+pub(crate) fn import_headline(notes: &[ImportNote]) -> Option<String> {
+    if notes.is_empty() {
+        return None;
+    }
+    let all = plural(notes.len() as u64, "note");
+    let check = notes.iter().filter(|n| n.check).count();
+    Some(if check == 0 {
+        format!("{all} on the file, nothing to act on (details in the panel)")
+    } else {
+        format!("{all} on the file, {check} to check before meshing (details in the panel)")
+    })
+}
+
+/// A CAD file's import notes: each in plain words, marked to check or handled, then the reader's
+/// own lines, folded.
+fn import_panel(ui: &mut egui::Ui, t: &Tokens, v: &Value) {
+    let notes = import_notes(v);
+    for (i, n) in notes.iter().enumerate() {
+        let status = if n.check { kit::CheckStatus::Warning } else { kit::CheckStatus::Ok };
+        kit::check_status_line(ui, &format!("fc_import_note:{i}"), &n.text, status);
+        ui.add_space(4.0);
+    }
+    // Warnings of the open that are not import notes (a changed linked file, a stale name).
+    for (i, text) in crate::message::other_warnings(v).into_iter().enumerate() {
+        kit::check_status_line(ui, &format!("fc_import_warning:{i}"), text, kit::CheckStatus::Warning);
+        ui.add_space(4.0);
+    }
+    let lines: Vec<&str> = notes.iter().flat_map(|n| n.details.iter().map(String::as_str)).collect();
+    if !lines.is_empty() {
+        kit::section_count(ui, "fc_import_reader", "What the file reader said", false, Some(lines.len()), |ui| {
+            for (i, line) in lines.iter().enumerate() {
+                kit::text(ui, line, kit::Text::Note(&format!("fc_import_reader:{i}")));
+            }
+        });
+    }
+    // The rest of the reply (design errors, renamed and stale names) as any reply's.
+    let rest: serde_json::Map<String, Value> = v
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, x)| {
+            !matches!(k.as_str(), "import_notes" | "warnings" | "name" | "bodies" | "model" | "related")
+                && !x.is_null()
+                && x.as_array().is_none_or(|a| !a.is_empty())
+                && x.as_object().is_none_or(|o| o.values().any(|y| y.as_array().is_none_or(|a| !a.is_empty())))
+        })
+        .map(|(k, x)| (k.clone(), x.clone()))
+        .collect();
+    if !rest.is_empty() {
+        value(ui, t, egui::Id::unique("fc_import_rest"), &Value::Object(rest), 1);
     }
 }
 
@@ -1065,7 +1161,7 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         let word = face(body, name);
         if several { format!("{word} of {body}") } else { word }
     };
-    let rows: [(&str, &str, Row); 29] = [
+    let rows: [(&str, &str, Row); 31] = [
         ("step", "Step", Row::Text),
         ("body", "Body", Row::Text),
         ("material", "Material", Row::Text),
@@ -1073,6 +1169,8 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         ("max_von_mises", "Max Mises", Row::Peak(Quantity::Pressure)),
         ("max_temperature", "Max T", Row::Peak(Quantity::Temperature)),
         ("min_temperature", "Min T", Row::Peak(Quantity::Temperature)),
+        ("highest_temperature", "Highest T reached", Row::Peak(Quantity::Temperature)),
+        ("lowest_temperature", "Lowest T reached", Row::Peak(Quantity::Temperature)),
         ("max_plastic_strain", "Max plastic strain", Row::Peak(Quantity::Dimensionless)),
         ("applied_total", "Applied force", Row::Vector(Quantity::Force)),
         ("reaction_total", "Reaction force", Row::Vector(Quantity::Force)),
@@ -1782,6 +1880,20 @@ mod tests {
         app.set_default_units(other(&app));
         let read = app.reply.as_ref().map(|r| (r.command.as_str(), r.value.get("kept").is_some()));
         assert_eq!(read, Some(("model.check", false)), "the check was not read again");
+    }
+
+    /// A CAD file's import notes are counted on the status line, never quoted there (#1480).
+    #[test]
+    fn import_notes_are_counted_and_say_whether_to_act() {
+        let note = |level: &str| json!({"level": level, "text": format!("a {level} note"), "solids": [], "details": ["raw"]});
+        let handled = json!({"bodies": ["A", "B"], "import_notes": [note("info"), note("info")]});
+        assert_eq!(import_headline(&import_notes(&handled)).unwrap(), "2 notes on the file, nothing to act on (details in the panel)");
+        assert_eq!(summary("geometry.open", &handled), "2 bodies; 2 notes on the file, nothing to act on");
+        let check = json!({"bodies": ["A"], "import_notes": [note("check"), note("info")]});
+        assert_eq!(import_headline(&import_notes(&check)).unwrap(), "2 notes on the file, 1 to check before meshing (details in the panel)");
+        assert!(import_notes(&check)[0].check && !import_notes(&check)[1].check);
+        assert_eq!(import_headline(&import_notes(&json!({"bodies": ["A"]}))), None);
+        assert_eq!(summary("geometry.open", &json!({"bodies": ["A"], "import_notes": []})), "1 body");
     }
 
     #[test]

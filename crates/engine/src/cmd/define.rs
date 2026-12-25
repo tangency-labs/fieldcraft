@@ -24,6 +24,13 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 fn fields<T: DeserializeOwned>(p: &Value, what: &str) -> Result<T> {
     let mut obj = p.as_object().cloned().ok_or_else(|| EngineError::Params(format!("the parameters of a {what} are a JSON object")))?;
     obj.remove("name");
+    // The mark a remesh leaves on a set of labels ([`fieldcraft_model::Set::stale`]) is the
+    // model's own: a definition given here is new, and its labels mean the mesh of now.
+    if what == "set" && obj.contains_key("stale") {
+        return Err(EngineError::Params(
+            "set: `stale` is set by a remesh, not by a command: leave it out, and defining the set again clears it".into(),
+        ));
+    }
     serde_json::from_value(Value::Object(obj)).map_err(|e| EngineError::Params(format!("{what}: {e}")))
 }
 
@@ -177,7 +184,7 @@ definition_commands!(
     Material,
     "material",
     "Material",
-    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
+    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "fatigue": {…} (stress-life data, see model.material.fatigue)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
     super::forms::MATERIAL,
     super::forms::MATERIAL_DELETE,
     add_material,
@@ -207,13 +214,34 @@ fn change_material(s: &mut Session, p: &Value, change: impl FnOnce(&mut Material
 pub const MATERIAL_STRENGTH: CommandSpec = CommandSpec {
     id: "model.material.strength",
     label: "Material strength",
-    params: r#"{"name": "Steel", "yield": 235, "ultimate"?: 360} - explicit yield and optional ultimate tensile strengths in display stress units; does not change plasticity"#,
+    params: r#"{"name": "Steel", "yield": 235, "ultimate"?: 360} - explicit yield and optional ultimate tensile strengths in display stress units; does not change plasticity. Read by the safety_factor contour (yield) and by the fatigue assessment (model.fatigue.set: the ultimate strength for Goodman, Gerber and the static check, the yield strength for Soderberg and the yield check)"#,
     form: Some(super::forms::MATERIAL_STRENGTH),
     kind: CommandKind::Model,
     requires: &[Requirement::Material],
     run: |s: &mut Session, p: &Value| {
         change_material(s, p, |m, p| {
             m.strength = Some(fields::<Strength>(p, "material strength")?);
+            Ok(())
+        })
+    },
+};
+
+pub const MATERIAL_FATIGUE: CommandSpec = CommandSpec {
+    id: "model.material.fatigue",
+    label: "Fatigue Data",
+    params: r#"{"name": "Steel", "fatigue": {"curve": {"type": "basquin", "coefficient": σf′, "exponent": b} (σ_a = σf′ (2N)^b in reversals, -1 < b < 0; the cycle form S = A N^b has A = σf′ 2^b) | {"type": "table", "points": [{"cycles": 1e3, "amplitude": 500}, {"cycles": 1e6, "amplitude": 250}, …]} (2 to 64 points, cycles rising from 0.5 and amplitudes falling, straight lines on log-log axes, the end segments extended beyond them), "endurance_limit"?: Se (infinite life at and below it; the safety factor is against it)} | null} — the stress-life (S-N) data of a material for fully reversed cycles of smooth specimens (null removes it): read only by the fatigue post-processing (model.fatigue.set, results.fatigue), so results stay current. The strengths the assessment needs are the material's own, set with model.material.strength: the ultimate strength (Goodman, Gerber, and the static check of the peak stress) and the yield strength (Soderberg, and the check for yield). The data is the user's: FieldCraft ships none. Stresses in the display units"#,
+    form: Some(super::forms::MATERIAL_FATIGUE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Material],
+    run: |s: &mut Session, p: &Value| {
+        change_material(s, p, |m, p| {
+            // The strengths are the material's own (`strength`), so that it has one yield strength.
+            if let Some(key) = ["ultimate_strength", "yield_strength"].into_iter().find(|k| p.get("fatigue").is_some_and(|f| f.get(*k).is_some())) {
+                return Err(EngineError::Params(format!(
+                    "fatigue: `{key}` is not fatigue data: give the material's strengths with model.material.strength (\"yield\", \"ultimate\"), which the fatigue assessment reads"
+                )));
+            }
+            m.fatigue = req(p, "fatigue")?;
             Ok(())
         })
     },
@@ -325,6 +353,39 @@ definition_commands!(
     exists: Section
 );
 
+/// The section kind (its `type`) that fits the elements `set` resolves to, for a section form to
+/// start on (#1355): `solid` for solid elements, `beam` or `rod` for line elements, and `shell`
+/// for triangles and quadrilaterals, unless the model is already 2D: a model is 2D because of its
+/// sections, not where its nodes lie, so they then take the kind of its first plane stress, plane
+/// strain or axisymmetric section. `None` when the set holds no element or elements of more than
+/// one kind of section.
+pub fn fitting_section_kind(s: &Session, set: &Set) -> Option<&'static str> {
+    use fieldcraft_model::{ElementKind as K, SectionKind as S};
+    let m = &s.model;
+    let mut kinds = m.resolve_members(set).elements.into_iter().filter_map(|label| m.element(label)).map(|e| e.kind);
+    let kind = |k: K| match k {
+        K::Beam2 | K::Beam3 => "beam",
+        K::Rod2 | K::Rod3 => "rod",
+        _ if k.dimension() == 2 => "shell",
+        _ => "solid",
+    };
+    let fitting = kind(kinds.next()?);
+    if kinds.any(|k| kind(k) != fitting) {
+        return None;
+    }
+    if fitting != "shell" {
+        return Some(fitting);
+    }
+    let planar = m.sections().values().find_map(|sec| match sec.kind {
+        S::PlaneStress { .. } => Some("plane_stress"),
+        S::PlaneStrain { .. } => Some("plane_strain"),
+        S::GeneralizedPlaneStrain { .. } => Some("generalized_plane_strain"),
+        S::Axisymmetric { .. } => Some("axisymmetric"),
+        _ => None,
+    });
+    Some(planar.unwrap_or("shell"))
+}
+
 pub const SECTION_COMPUTE: CommandSpec = CommandSpec {
     id: "model.section.compute",
     label: "Section Properties",
@@ -334,6 +395,39 @@ pub const SECTION_COMPUTE: CommandSpec = CommandSpec {
     requires: &[],
     run: section_compute,
 };
+
+pub const BEAM_ORIENTATION: CommandSpec = CommandSpec {
+    id: "model.beam.orientation",
+    label: "Beam Orientation",
+    params: r#"{"element": 1, "orientation": [x, y, z]} — sets a per-element orientation vector for a beam2 or beam3 element, overriding its section's orientation in the solver, Nastran and LS-DYNA (Abaqus refuses one that differs from its section's); refused on any other element kind; one undo step"#,
+    form: Some(super::forms::BEAM_ORIENTATION),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Mesh],
+    run: beam_orientation,
+};
+
+pub const BEAM_ORIENTATION_CLEAR: CommandSpec = CommandSpec {
+    id: "model.beam.orientation.clear",
+    label: "Clear Beam Orientation",
+    params: r#"{"element": 1} — removes a per-element beam orientation override so the element uses its section's orientation; one undo step"#,
+    form: Some(super::forms::BEAM_ORIENTATION_CLEAR),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Mesh],
+    run: beam_orientation_clear,
+};
+
+fn beam_orientation(s: &mut Session, p: &Value) -> Result<Value> {
+    let elem = super::label(p, "element")?;
+    let orientation = super::xyz(p, "orientation")?;
+    s.model.set_beam_orientation(elem, orientation)?;
+    Ok(json!({"element": elem, "orientation": orientation}))
+}
+
+fn beam_orientation_clear(s: &mut Session, p: &Value) -> Result<Value> {
+    let elem = super::label(p, "element")?;
+    let cleared = s.model.clear_beam_orientation(elem);
+    Ok(json!({"element": elem, "cleared": cleared}))
+}
 
 /// A section outline's `[y, z]` points (a last point that repeats the first dropped); the
 /// solver refuses loops of fewer than three points by name.
@@ -511,7 +605,7 @@ attached_definition_commands!(
     BoundaryCondition,
     "boundary_condition",
     "Boundary Condition",
-    r#"{"name": "clamp", "type": "fixed", "target": {"set": "root"} | {"reference_point": "RP"}} | {"name", "type": "displacement", "target", "values": [u1, u2, u3, ur1, ur2, ur3] (null leaves a degree of freedom free)} | {"name", "type": "symmetry", "target", "plane": "x|y|z" | {"normal": [nx, ny, nz]} (the plane's normal; an inclined plane holds n · u = 0 and the rotations about its in-plane axes)} | {"name", "type": "perfect_conductor", "target": {"set": "…"} (element faces: E × n = 0)} | {"name", "type": "conductor", "target": {"set": "…"}, "conductivity": 5.8e7 (electrical conductivity: S/m in every preset, or with its unit, "58 MS/m"), "permeability": 1 (relative, default 1)} (element faces of an unmeshed metal wall: cavity steps hold it as a perfect conductor and give each mode's quality factor from the power it absorbs through its surface resistance; driven steps take it by its surface impedance) | {"name", "type": "waveguide_port", "target": {"set": "…"}, "port": 1} (the element faces of a waveguide's cross-section where a driven step's mode enters and leaves; ports numbered 1 to 64) | {"name", "type": "absorbing", "target": {"set": "…"}} (element faces of the model's outer boundary where a driven step's waves leave as into open space) | {"name", "type": "matched_layer", "target": {"set": "…"}, "reflection": 1e-6} (elements of a shell around the rest of the model's box where a driven step's waves decay; reflection between 0 and 1, at normal incidence there and back) | {"name", "type": "frictionless", "target": {"set": "…"}} (element faces, flat or curved, or a 2D model's element edges: the motion normal to them is held at zero, along them free) | {"name", "type": "cylindrical", "target": {"set": "…"}, "origin": [x, y, z] (a point on the axis), "axis": [ax, ay, az], "radial": 0, "axial": null, "tangential": 0} (each node held about the axis in any of its radial, axial and tangential displacements, at zero or a value; null or left out is free; a node on the axis holds only its axial one); "amplitude": "ramp" (optional, a displacement or a temperature: its value times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time) — active in the steps that list it (model.step.activate)"#,
+    r#"{"name": "clamp", "type": "fixed", "target": {"set": "root"} | {"reference_point": "RP"}} | {"name", "type": "displacement", "target", "values": [u1, u2, u3, ur1, ur2, ur3] (null leaves a degree of freedom free)} | {"name", "type": "symmetry", "target", "plane": "x|y|z" | {"normal": [nx, ny, nz]} (the plane's normal; an inclined plane holds n · u = 0 and the rotations about its in-plane axes)} | {"name", "type": "perfect_conductor", "target": {"set": "…"} (element faces: E × n = 0)} | {"name", "type": "conductor", "target": {"set": "…"}, "conductivity": 5.8e7 (electrical conductivity: S/m in every preset, or with its unit, "58 MS/m"), "permeability": 1 (relative, default 1)} (element faces of an unmeshed metal wall: cavity steps hold it as a perfect conductor and give each mode's quality factor from the power it absorbs through its surface resistance; driven steps take it by its surface impedance) | {"name", "type": "waveguide_port", "target": {"set": "…"}, "port": 1} (the element faces of a waveguide's or a coaxial line's cross-section where a driven step's mode enters and leaves: TE₁₀ of a rectangle, TEM of a ring whose two rims are on conductors; ports numbered 1 to 64) | {"name", "type": "absorbing", "target": {"set": "…"}} (element faces of the model's outer boundary where a driven step's waves leave as into open space) | {"name", "type": "matched_layer", "target": {"set": "…"}, "reflection": 1e-6} (elements of a shell around the rest of the model's box where a driven step's waves decay; reflection between 0 and 1, at normal incidence there and back) | {"name", "type": "frictionless", "target": {"set": "…"}} (element faces, flat or curved, or a 2D model's element edges: the motion normal to them is held at zero, along them free) | {"name", "type": "cylindrical", "target": {"set": "…"}, "origin": [x, y, z] (a point on the axis), "axis": [ax, ay, az], "radial": 0, "axial": null, "tangential": 0} (each node held about the axis in any of its radial, axial and tangential displacements, at zero or a value; null or left out is free; a node on the axis holds only its axial one); "amplitude": "ramp" (optional, a displacement or a temperature: its value times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time) — active in the steps that list it (model.step.activate)"#,
     super::forms::BOUNDARY_CONDITION,
     super::forms::BOUNDARY_CONDITION_DELETE,
     add_boundary_condition,
@@ -530,7 +624,7 @@ attached_definition_commands!(
     Load,
     "load",
     "Load",
-    r#"{"name": "push", "type": "force|moment", "target": {"set": "…"} | {"reference_point": "…"}, "vector": [x, y, z], "distribution": "total" (default: the vector is the total, split by area over the set's faces, or equally over its nodes) | "per_node" (at every node: depends on the mesh)} | {"name", "type": "traction", "set", "vector" (per area, on the set's faces)} | {"name", "type": "pressure", "set", "magnitude" (positive pushes in)} | {"name", "type": "gravity", "acceleration": [x, y, z], "set" (optional, default the whole model)} | {"name", "type": "body_force", "set", "vector" (per volume)} | {"name", "type": "pipe_pressure", "set" (beam elements whose profile is a pipe with a bore), "internal", "external" (the pressures inside and around the pipes, default 0, not both zero; they stress the wall and act on the pipes' closed ends)} | {"name", "type": "hydrostatic_pressure", "set" (element faces), "density" (the liquid's), "level" (the free surface's height along the up direction), "gravity" (optional, default the model's gravity load's magnitude), "up": [x, y, z] (optional, default opposite to the model's gravity load): pressure ρ g max(0, level − x·normalized(up)) pushing into the faces} | {"name", "type": "bearing_load", "set" (cylindrical element faces), "origin": [x, y, z] (on the axis), "axis": [x, y, z], "force": [x, y, z] (normal to the axis): radial compressive pressure cos φ (a + b sin φ) on the half of the faces the force points to (p₀ cos φ when symmetric), balancing the force with zero transverse resultant and refused if tension is needed} | {"name", "type": "remote_load", "set" (faces, edges or nodes), "point": [x, y, z], "force": [x, y, z], "moment": [x, y, z] (default 0, not both zero): nodal forces whose total force and moment about the point are these} | {"name", "type": "centrifugal", "angular_velocity" (rad per time unit), "point": [x, y, z] (on the axis), "axis": [x, y, z], "set" (optional)} | {"name", "type": "surface_flux", "set", "flux" (heat per area into the set's faces)} | {"name", "type": "convection", "set", "film" (film coefficient h), "sink" (surrounding temperature): heat flux h (sink − T) into the set's faces} | {"name", "type": "radiation", "set", "emissivity" (0 < ε ≤ 1), "ambient" (the surroundings' temperature): heat flux ε σ (T⁴ − ambient⁴) out of the set's faces, to the surroundings only (no view factors between faces)} | {"name", "type": "heat_source", "set", "power" (heat per volume in the set's elements)} | {"name", "type": "temperature", "target": {"set": "…"} | {"reference_point": "…"}, "value" (a temperature that strains the material in stress steps)} | {"name", "type": "dipole", "point": [x, y, z], "moment": [x, y, z] (current moment I·l in A·m)} | {"name", "type": "plane_wave", "direction": [x, y, z], "field": [x, y, z] (E₀ in V/m at the origin, normal to the direction; the step solves for the scattered field)} — electromagnetic sources drive driven steps; heat loads act in heat transfer and coupled steps; 2D models: in-plane vectors, surface loads on element edges; "amplitude": "ramp" (optional, forces, moments, tractions, pressures, gravity, body forces, surface fluxes and heat sources: the load times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time); active in the steps that list it (model.step.activate)"#,
+    r#"{"name": "push", "type": "force|moment", "target": {"set": "…"} | {"reference_point": "…"}, "vector": [x, y, z], "distribution": "total" (default: the vector is the total, split by area over the set's faces, or equally over its nodes) | "per_node" (at every node: depends on the mesh)} | {"name", "type": "traction", "set", "vector" (per area, on the set's faces)} | {"name", "type": "pressure", "set", "magnitude" (positive pushes in)} | {"name", "type": "gravity", "acceleration": [x, y, z], "set" (optional, default the whole model)} | {"name", "type": "body_force", "set", "vector" (per volume)} | {"name", "type": "pipe_pressure", "set" (beam elements whose profile is a pipe with a bore), "internal", "external" (the pressures inside and around the pipes, default 0, not both zero; they stress the wall and act on the pipes' closed ends)} | {"name", "type": "hydrostatic_pressure", "set" (element faces), "density" (the liquid's), "level" (the free surface's height along the up direction), "gravity" (optional, default the model's gravity load's magnitude), "up": [x, y, z] (optional, default opposite to the model's gravity load): pressure ρ g max(0, level − x·normalized(up)) pushing into the faces} | {"name", "type": "bearing_load", "set" (cylindrical element faces), "origin": [x, y, z] (on the axis), "axis": [x, y, z], "force": [x, y, z] (normal to the axis): radial compressive pressure cos φ (a + b sin φ) on the half of the faces the force points to (p₀ cos φ when symmetric), balancing the force with zero transverse resultant and refused if tension is needed} | {"name", "type": "remote_load", "set" (faces, edges or nodes), "point": [x, y, z], "force": [x, y, z], "moment": [x, y, z] (default 0, not both zero): nodal forces whose total force and moment about the point are these} | {"name", "type": "centrifugal", "angular_velocity" (rad per time unit), "point": [x, y, z] (on the axis), "axis": [x, y, z], "set" (optional)} | {"name", "type": "surface_flux", "set", "flux" (heat per area into the set's faces)} | {"name", "type": "convection", "set", "film" (film coefficient h), "sink" (surrounding temperature): heat flux h (sink − T) into the set's faces} | {"name", "type": "radiation", "set", "emissivity" (0 < ε ≤ 1), "ambient" (the surroundings' temperature): heat flux ε σ (T⁴ − ambient⁴) out of the set's faces, to the surroundings only (no view factors between faces)} | {"name", "type": "heat_source", "set", "power" (heat per volume in the set's elements)} | {"name", "type": "temperature", "target": {"set": "…"} | {"reference_point": "…"}, "value" (a temperature that strains the material in stress steps)} | {"name", "type": "temperature_field", "target": {"set": "…"}, "expression": "sqrt(x^2 + y^2) + z" (the temperature at each node from its coordinates: + - * / ^, parentheses, pi, sqrt, abs, exp, ln, log10, sin, cos, tan, asin, acos, atan, atan2, min, max, pow; radians), "length_unit": "mm", "temperature_unit": "°C" (the units the expression is written in; left out, the input units') (a temperature that varies over the part and strains it in stress steps)} | {"name", "type": "dipole", "point": [x, y, z], "moment": [x, y, z] (current moment I·l in A·m)} | {"name", "type": "plane_wave", "direction": [x, y, z], "field": [x, y, z] (E₀ in V/m at the origin, normal to the direction; the step solves for the scattered field)} — electromagnetic sources drive driven steps; heat loads act in heat transfer and coupled steps; 2D models: in-plane vectors, surface loads on element edges; "amplitude": "ramp" (optional, forces, moments, tractions, pressures, gravity, body forces, surface fluxes and heat sources: the load times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time); active in the steps that list it (model.step.activate)"#,
     super::forms::LOAD,
     super::forms::LOAD_DELETE,
     add_load,
@@ -549,7 +643,7 @@ definition_commands!(
     Amplitude,
     "amplitude",
     "Amplitude",
-    r#"{"name": "ramp", "type": "tabular", "points": [{"time": 0, "value": 0}, {"time": 1, "value": 1}] (1 to 10000 points, times rising strictly; linear between them, held at the first and last values outside them)} | {"name", "type": "smooth_step", "start_time": 0, "start_value": 0, "end_time": 1, "end_value": 1} (a0 + (a1 − a0)(10ξ³ − 15ξ⁴ + 6ξ⁵), ξ = (t − t0) / (t1 − t0) clamped to [0, 1]: no jump in rate or acceleration at either end) | {"name", "type": "periodic", "frequency": 6.283 (ω, radians per time unit), "start_time": 0 (t0, default 0), "a0": 0, "terms": [{"a": 0, "b": 1}] (1 to 64 terms: A0 + Σₙ Aₙ cos nω(t − t0) + Bₙ sin nω(t − t0); A0 before t0)} — a time history of a factor that scales the loads and boundary conditions naming it (their `amplitude`) in explicit dynamic and transient heat transfer steps; steps without a time (static, nonlinear static, buckling, steady heat) refuse it"#,
+    r#"{"name": "ramp", "type": "tabular", "points": [{"time": 0, "value": 0}, {"time": 1, "value": 1}] (1 to 1000000 points, times rising strictly; linear between them, held at the first and last values outside them)} | {"name", "type": "smooth_step", "start_time": 0, "start_value": 0, "end_time": 1, "end_value": 1} (a0 + (a1 − a0)(10ξ³ − 15ξ⁴ + 6ξ⁵), ξ = (t − t0) / (t1 − t0) clamped to [0, 1]: no jump in rate or acceleration at either end) | {"name", "type": "periodic", "frequency": 6.283 (ω, radians per time unit), "start_time": 0 (t0, default 0), "a0": 0, "terms": [{"a": 0, "b": 1}] (1 to 64 terms: A0 + Σₙ Aₙ cos nω(t − t0) + Bₙ sin nω(t − t0); A0 before t0)} — a time history of a factor that scales the loads and boundary conditions naming it (their `amplitude`) in explicit dynamic and transient heat transfer steps; steps without a time (static, nonlinear static, buckling, steady heat) refuse it"#,
     super::forms::AMPLITUDE,
     super::forms::AMPLITUDE_DELETE,
     add_amplitude,
@@ -561,6 +655,234 @@ definition_commands!(
     requires: &[],
     exists: Amplitude
 );
+
+pub const AMPLITUDE_IMPORT_CSV: CommandSpec = CommandSpec {
+    id: "model.amplitude.import_csv",
+    label: "Import Amplitudes from CSV",
+    params: r#"{"path": "loads.csv", "time"?: "time", "channels"?: ["Fx", {"column": "Fz", "name": "push_z"}], "prefix"?: "run1_", "time_unit"?: "s", "separator"?: "auto" | "," | ";" | "tab", "decimal"?: "auto" | "." | ",", "replace"?: false} — reads a CSV file with one time column (first column when `time` is left out) and named channel columns, creating one tabular amplitude per chosen channel (every non-time column when `channels` is left out; up to 1000000 points per curve). Supports `,`, `;`, and tab separators and `.` or `,` decimal marks; refuses non-increasing times, NaN/non-finite values, or missing columns with the line number; converts times from `time_unit` (default "s") to seconds. Replies {amplitudes: [{name, column, points, value_range}], points, time_column, time_range, time_unit, separator, decimal}"#,
+    form: Some(super::forms::AMPLITUDE_IMPORT_CSV),
+    kind: CommandKind::Model,
+    requires: &[],
+    run: amplitude_import_csv,
+};
+
+fn amplitude_import_csv(s: &mut Session, p: &Value) -> Result<Value> {
+    use fieldcraft_io::csv::{self, CsvOptions, DecimalMark, Separator};
+    use fieldcraft_io::roots::Access;
+    use fieldcraft_model::units::{Quantity, Unit};
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NamedChannel {
+        column: String,
+        name: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum ChannelSpec {
+        Column(String),
+        Named(NamedChannel),
+    }
+
+    let path = super::file_param(s, p, "path", Access::Read)?;
+    let time_col_raw: Option<String> = opt(p, "time")?;
+    let time_col = time_col_raw.as_deref().map(str::trim).filter(|t| !t.is_empty());
+
+    let channel_specs: Option<Vec<ChannelSpec>> = opt(p, "channels")?;
+    if let Some(specs) = &channel_specs {
+        if specs.is_empty() {
+            return Err(EngineError::invalid("channels", "select at least one channel (or leave `channels` out to import all channels)"));
+        }
+        if specs.len() > csv::MAX_COLUMNS {
+            return Err(EngineError::invalid("channels", format!("at most {} channels may be selected", csv::MAX_COLUMNS)));
+        }
+    }
+    let wanted_cols: Option<Vec<&str>> = channel_specs.as_ref().map(|specs| {
+        specs
+            .iter()
+            .map(|c| match c {
+                ChannelSpec::Column(col) => col.trim(),
+                ChannelSpec::Named(named) => named.column.trim(),
+            })
+            .collect()
+    });
+    let explicit_names: Option<Vec<Option<&str>>> = channel_specs.as_ref().map(|specs| {
+        specs
+            .iter()
+            .map(|c| match c {
+                ChannelSpec::Column(_) => None,
+                ChannelSpec::Named(named) => Some(named.name.as_str()),
+            })
+            .collect()
+    });
+
+    let prefix_raw: Option<String> = opt(p, "prefix")?;
+    let prefix = prefix_raw.as_deref().filter(|v| !v.is_empty());
+
+    let time_unit_raw: Option<String> = opt(p, "time_unit")?;
+    let time_unit = time_unit_raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(Unit::parse)
+        .transpose()
+        .map_err(|e| EngineError::invalid("time_unit", e.to_string()))?;
+    if let Some(unit) = &time_unit {
+        Quantity::Time.to_si(0.0, unit).map_err(|e| EngineError::invalid("time_unit", e.to_string()))?;
+    }
+
+    let separator = match opt::<String>(p, "separator")?.as_deref() {
+        None | Some("auto") => Separator::Auto,
+        Some("," | "comma") => Separator::Comma,
+        Some(";" | "semicolon") => Separator::Semicolon,
+        Some("\t" | "tab") => Separator::Tab,
+        Some(other) => return Err(EngineError::invalid("separator", format!("expected `auto`, `,`, `;`, or `tab`, got `{other}`"))),
+    };
+    let decimal = match opt::<String>(p, "decimal")?.as_deref() {
+        None | Some("auto") => DecimalMark::Auto,
+        Some("." | "dot") => DecimalMark::Dot,
+        Some("," | "comma") => DecimalMark::Comma,
+        Some(other) => return Err(EngineError::invalid("decimal", format!("expected `auto`, `.`, or `,`, got `{other}`"))),
+    };
+    let replace = opt::<bool>(p, "replace")?.unwrap_or(false);
+
+    let existing_points: usize = if replace {
+        0
+    } else {
+        s.model
+            .amplitudes()
+            .values()
+            .filter_map(|a| match a {
+                Amplitude::Tabular { points } => Some(points.len()),
+                _ => None,
+            })
+            .fold(0usize, usize::saturating_add)
+    };
+    let bytes = super::file::read_file(&path, csv::MAX_BYTES)?;
+    let opts = CsvOptions {
+        time_column: time_col,
+        channels: wanted_cols.as_deref(),
+        separator,
+        decimal,
+        max_points: fieldcraft_model::MAX_AMPLITUDE_POINTS,
+        max_total_points: csv::MAX_TOTAL_POINTS.saturating_sub(existing_points),
+    };
+    let mut parsed = csv::read_amplitude_csv_bytes(&bytes, &opts)?;
+
+    if let Some(unit) = time_unit.as_ref().filter(|u| !u.is_si()) {
+        for ch in &mut parsed.channels {
+            for (row_idx, pt) in ch.points.iter_mut().enumerate() {
+                let converted = Quantity::Time.to_si(pt.time, unit).map_err(|e| EngineError::Params(format!("line {}: {e}", row_idx + 2)))?;
+                if !converted.is_finite() {
+                    return Err(EngineError::Params(format!("line {}: time is out of range in seconds", row_idx + 2)));
+                }
+                pt.time = converted;
+            }
+        }
+    }
+
+    let mut prepared: Vec<(String, String, Amplitude, bool, [f64; 2], usize)> = Vec::with_capacity(parsed.channels.len());
+    let mut new_count = 0usize;
+    for (idx, ch) in parsed.channels.into_iter().enumerate() {
+        let explicit = explicit_names.as_ref().and_then(|list| list.get(idx).copied().flatten());
+        let amp_name = match explicit {
+            Some(custom) => custom.to_string(),
+            None => match prefix {
+                Some(pre) => format!("{pre}{}", ch.column),
+                None => ch.column.clone(),
+            },
+        };
+        fieldcraft_model::check_name("amplitude", &amp_name)?;
+        if prepared.iter().any(|(existing, ..)| existing == &amp_name) {
+            return Err(EngineError::Params(format!("amplitude `{amp_name}` would be created more than once")));
+        }
+        let exists = s.model.amplitude(&amp_name).is_some();
+        if exists && !replace {
+            return Err(EngineError::Model(fieldcraft_model::Error::Invalid(format!("amplitude `{amp_name}` already exists"))));
+        }
+        if !exists {
+            new_count += 1;
+        }
+        let (mut v_min, mut v_max) = (f64::INFINITY, f64::NEG_INFINITY);
+        for pt in &ch.points {
+            v_min = v_min.min(pt.value);
+            v_max = v_max.max(pt.value);
+        }
+        let count = ch.points.len();
+        let amp = Amplitude::Tabular { points: ch.points.into() };
+        amp.validate().map_err(|e| EngineError::Params(format!("amplitude `{amp_name}`: {e}")))?;
+        prepared.push((amp_name, ch.column, amp, exists, [v_min, v_max], count));
+    }
+    if s.model.amplitudes().len().saturating_add(new_count) > fieldcraft_model::MAX_DEFINITIONS {
+        return Err(EngineError::Model(fieldcraft_model::Error::Limit(format!(
+            "a model holds at most {} of each kind of definition",
+            fieldcraft_model::MAX_DEFINITIONS
+        ))));
+    }
+
+    let time_range = prepared
+        .first()
+        .and_then(|(_, _, amp, ..)| match amp {
+            Amplitude::Tabular { points } => points.first().zip(points.last()).map(|(a, b)| [a.time, b.time]),
+            _ => None,
+        })
+        .unwrap_or([0.0, 0.0]);
+    let point_count = prepared.first().map_or(0, |(_, _, _, _, _, n)| *n);
+
+    let mut next = s.model.clone();
+    let mut summary = Vec::with_capacity(prepared.len());
+    for (amp_name, col_name, amp, exists, value_range, count) in prepared {
+        if exists {
+            next.replace_amplitude(&amp_name, amp)?;
+        } else {
+            next.add_amplitude(&amp_name, amp)?;
+        }
+        summary.push(json!({"name": amp_name, "column": col_name, "points": count, "value_range": value_range}));
+    }
+    check_amplitude_text_budget(&next, fieldcraft_io::MAX_TEXT_PART_BYTES)?;
+    s.model = next;
+
+    Ok(json!({
+        "amplitudes": summary,
+        "points": point_count,
+        "time_column": parsed.time_column,
+        "time_range": time_range,
+        "time_unit": time_unit.as_ref().map_or("s", Unit::symbol),
+        "separator": parsed.separator.label(),
+        "decimal": parsed.decimal.symbol(),
+    }))
+}
+
+struct LimitedCounter {
+    written: u64,
+    limit: u64,
+}
+
+impl std::io::Write for LimitedCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.written = self.written.saturating_add(buf.len() as u64);
+        if self.written > self.limit {
+            return Err(std::io::Error::other("text part size limit exceeded"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn check_amplitude_text_budget(model: &fieldcraft_model::Model, text_part_cap: u64) -> Result<()> {
+    let mut counter = LimitedCounter { written: 0, limit: text_part_cap };
+    if serde_json::to_writer_pretty(&mut counter, &model.without_mesh()).is_err() {
+        let cap_mb = text_part_cap >> 20;
+        return Err(EngineError::Model(fieldcraft_model::Error::Limit(format!(
+            "the model's tabular amplitudes would push `model.json` over {cap_mb} MB ({text_part_cap} bytes) so a saved file could not be reopened; import fewer channels or downsample"
+        ))));
+    }
+    Ok(())
+}
 
 definition_commands!(
     "fluid domain",
@@ -906,7 +1228,10 @@ fn activity(m: &Model) -> Value {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use fieldcraft_model::Set;
     use serde_json::json;
+
+    use super::fitting_section_kind;
 
     use crate::Session;
 
@@ -926,6 +1251,25 @@ pub(crate) mod tests {
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar"}, "elements": [1, 2]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "left"}, "faces": [{"element": 1, "face": 6}]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "right"}, "faces": [{"element": 2, "face": 4}]})).unwrap();
+    }
+
+    /// Only a remesh marks a set stale: the set commands refuse the mark, whatever it says, and
+    /// an edit without it clears it (#1599).
+    #[test]
+    fn a_command_cannot_mark_a_set_stale_or_keep_the_mark() {
+        let mut s = Session::default();
+        tagged_bar(&mut s);
+        let e = s.execute("model.set.create", &json!({"name": "s", "nodes": [1], "stale": "anything"})).unwrap_err();
+        assert!(e.to_string().contains("`stale`"), "{e}");
+        assert!(s.model.set("s").is_none());
+        s.execute("model.set.create", &json!({"name": "s", "nodes": [1]})).unwrap();
+        s.model.mark_sets_stale(&["s".to_string()], "a remesh replaced the mesh they were on");
+        for stale in [json!("a remesh replaced the mesh they were on"), json!(null)] {
+            assert!(s.execute("model.set.edit", &json!({"name": "s", "nodes": [1, 2], "stale": stale})).is_err());
+        }
+        assert!(s.model.set("s").is_some_and(|set| set.stale.is_some() && set.nodes == [1]), "a refused edit changes nothing");
+        s.execute("model.set.edit", &json!({"name": "s", "nodes": [1, 2]})).unwrap();
+        assert!(s.model.set("s").is_some_and(|set| set.stale.is_none()));
     }
 
     #[test]
@@ -1564,5 +1908,382 @@ pub(crate) mod tests {
         assert!(s.model.connector("Pin").is_some());
         s.execute("model.connector.delete", &json!({"name": "Pin"})).unwrap();
         assert!(s.model.connectors().is_empty());
+    }
+
+    /// A section form starts on the kind that fits its set's elements (#1355): solid, beam, rod,
+    /// shell for triangles and quadrilaterals (flat ones in the XY plane too, as a plate's), the
+    /// model's own 2D kind once it has a 2D section, none for a mix.
+    #[test]
+    fn the_fitting_section_kind_follows_the_elements() {
+        let mut s = Session::default();
+        let cube = json!([[0, 0, 10], [1, 0, 10], [1, 1, 10], [0, 1, 10], [0, 0, 11], [1, 0, 11], [1, 1, 11], [0, 1, 11]]);
+        s.execute("mesh.block", &json!({"body": "Solid", "kind": "hex8", "corners": cube, "divisions": [1, 1, 1]})).unwrap();
+        let square = json!([[5, 0, 0], [6, 0, 0], [6, 1, 0], [5, 1, 0]]);
+        s.execute("mesh.block", &json!({"body": "Plate", "kind": "quad4", "corners": square, "divisions": [2, 2]})).unwrap();
+        for (label, xyz) in [(901, [20, 0, 0]), (902, [21, 0, 0]), (903, [22, 0, 0])] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        s.execute("mesh.element.add", &json!({"label": 901, "kind": "beam2", "nodes": [901, 902]})).unwrap();
+        s.execute("mesh.element.add", &json!({"label": 902, "kind": "rod2", "nodes": [902, 903]})).unwrap();
+        let body = |b: &str| Set::of_geometry(vec![fieldcraft_model::GeometryRef::body(b).unwrap()]);
+        let elements = |e: &[u32]| Set { elements: e.to_vec(), ..Set::default() };
+        assert_eq!(fitting_section_kind(&s, &body("Solid")), Some("solid"));
+        assert_eq!(fitting_section_kind(&s, &body("Plate")), Some("shell"), "a flat plate in the XY plane is a shell");
+        assert_eq!(fitting_section_kind(&s, &elements(&[901])), Some("beam"));
+        assert_eq!(fitting_section_kind(&s, &elements(&[902])), Some("rod"));
+        assert_eq!(fitting_section_kind(&s, &elements(&[901, 902])), None, "a beam and a rod take two sections");
+        let solid = s.model.resolve_members(&body("Solid")).elements;
+        let plate = s.model.resolve_members(&body("Plate")).elements;
+        assert_eq!(fitting_section_kind(&s, &elements(&[solid[0], plate[0]])), None);
+        assert_eq!(fitting_section_kind(&s, &body("Nowhere")), None, "no element");
+        assert_eq!(fitting_section_kind(&s, &Set::default()), None);
+        // A plane strain section makes the model 2D: its 2D elements start on that kind.
+        s.execute("model.material.create", &json!({"name": "M", "elastic": {"type": "isotropic", "young": 1000, "poisson": 0.3}})).unwrap();
+        s.execute("model.set.create", &json!({"name": "half", "elements": [plate[0]]})).unwrap();
+        s.execute("model.section.create", &json!({"name": "slice", "set": "half", "material": "M", "kind": {"type": "plane_strain"}})).unwrap();
+        assert_eq!(fitting_section_kind(&s, &body("Plate")), Some("plane_strain"));
+    }
+
+    /// A free bar under a temperature that rises linearly along it, T = 20 + 0.5 x (°C, x in
+    /// mm), as a `temperature_field`: a linear field in an unconstrained body is compatible, so
+    /// it is stress-free, and the displacement is the quadratic field
+    /// u = α b (x²/2 − (y² + z²)/2, x y, x z) (b = 0.5 K/mm; the cross-sections curve), which
+    /// hex20 elements represent exactly. Written in metres and kelvin it gives the same.
+    #[test]
+    fn a_temperature_field_strains_a_free_bar_without_stress() {
+        let run = |load: serde_json::Value| {
+            let mut s = Session::default();
+            let script = json!([
+                {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+                {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex20", "corners": [[0,0,0],[200,0,0],[200,20,0],[0,20,0],[0,0,20],[200,0,20],[200,20,20],[0,20,20]], "divisions": [10, 2, 2], "faces": {"3": "y0", "1": "z0"}, "vertices": {"1": "origin"}}},
+                {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
+                {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Bar", "face": "y0"}]}},
+                {"command": "model.set.create", "params": {"name": "z0", "geometry": [{"body": "Bar", "face": "z0"}]}},
+                {"command": "model.set.create", "params": {"name": "origin", "geometry": [{"body": "Bar", "vertex": "origin"}]}},
+                {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}, "thermal": {"expansion": 1.2e-5, "reference_temperature": 20}}},
+                {"command": "model.section.create", "params": {"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+                {"command": "model.boundary_condition.create", "params": {"name": "symy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
+                {"command": "model.boundary_condition.create", "params": {"name": "symz", "type": "symmetry", "target": {"set": "z0"}, "plane": "z"}},
+                {"command": "model.boundary_condition.create", "params": {"name": "x", "type": "displacement", "target": {"set": "origin"}, "values": [0, null, null, null, null, null]}},
+                {"command": "model.load.create", "params": load},
+                {"command": "model.step.create", "params": {"name": "Heat", "procedure": {"type": "static"}, "boundary_conditions": ["symy", "symz", "x"], "loads": ["warm"]}}
+            ]);
+            for step in script.as_array().unwrap() {
+                s.execute(step["command"].as_str().unwrap(), &step["params"]).unwrap();
+            }
+            let r = s.execute("solve.static", &json!({"step": "Heat"})).unwrap();
+            let p = s.execute("solve.probe", &json!({"step": "Heat", "at": [[200.0, 20.0, 20.0], [100.0, 10.0, 0.0]]})).unwrap();
+            let u = |i: usize| -> [f64; 3] { std::array::from_fn(|k| p["nodes"][i]["displacement"][k].as_f64().unwrap()) };
+            (r["max_von_mises"]["value"].as_f64().unwrap(), u(0), u(1), s)
+        };
+        let ab = 1.2e-5 * 0.5;
+        let exact = |[x, y, z]: [f64; 3]| [ab * (x * x / 2.0 - (y * y + z * z) / 2.0), ab * x * y, ab * x * z];
+        let typed = json!({"name": "warm", "type": "temperature_field", "target": {"set": "all"}, "expression": "20 + 0.5 * x"});
+        let si = json!({"name": "warm", "type": "temperature_field", "target": {"set": "all"}, "expression": "293.15 + 500 * x", "length_unit": "m", "temperature_unit": "K"});
+        for load in [typed, si] {
+            let (mises, tip, mid, s) = run(load.clone());
+            // The stresses of a compatible field are rounding: E α ΔT is 252 MPa here.
+            assert!(mises < 1e-6, "{load}: von Mises {mises} MPa");
+            for (got, at) in [(tip, [200.0, 20.0, 20.0]), (mid, [100.0, 10.0, 0.0])] {
+                for (g, e) in got.iter().zip(exact(at)) {
+                    assert!((g - e).abs() < 1e-9, "{load}: {got:?} against {:?} at {at:?}", exact(at));
+                }
+            }
+            // The load keeps the units it was typed in.
+            let Some(fieldcraft_model::Load::TemperatureField { length_unit, temperature_unit, .. }) = s.model.load("warm") else { panic!("{load}") };
+            assert_eq!((length_unit.as_str(), temperature_unit.as_str()), if load.get("length_unit").is_some() { ("m", "K") } else { ("mm", "°C") });
+        }
+    }
+
+    #[test]
+    fn temperature_fields_that_cannot_be_read_are_refused() {
+        let mut s = Session::default();
+        tagged_bar(&mut s);
+        s.execute("model.set.create", &json!({"name": "all", "geometry": [{"body": "Bar"}]})).unwrap();
+        for bad in [
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}, "expression": "20 + "}),
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}, "expression": "w"}),
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}, "expression": "x", "length_unit": "kg"}),
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}, "expression": "x", "temperature_unit": "parsec"}),
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}}),
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}, "expression": "1+".repeat(2000)}),
+            json!({"name": "t", "type": "temperature_field", "target": {"set": "all"}, "expression": format!("{}x", "(".repeat(5000))}),
+        ] {
+            assert!(s.execute("model.load.create", &bad).is_err(), "{bad}");
+        }
+        assert!(s.model.load("t").is_none());
+    }
+
+    /// Two cantilevers of one rectangular section, the second turned a quarter turn by its own
+    /// orientation, bend about the stiff and the soft axis: each tip deflects P L³ / (3 E I)
+    /// (Euler–Bernoulli, exact for an end load). The decks carry the override, and changing it
+    /// makes the solved result stale.
+    #[test]
+    fn per_element_beam_orientation_solves_and_writes_per_element_decks() {
+        let (force, length, young, width, height): (f64, f64, f64, f64, f64) = (100.0, 1.0, 2.1e11, 0.02, 0.1);
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        s.model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        s.model.set_node(2, [length, 0.0, 0.0]).unwrap();
+        s.model.set_node(3, [0.0, 1.0, 0.0]).unwrap();
+        s.model.set_node(4, [length, 1.0, 0.0]).unwrap();
+        s.model.set_element(1, fieldcraft_model::ElementKind::Beam2, vec![1, 2]).unwrap();
+        s.model.set_element(2, fieldcraft_model::ElementKind::Beam2, vec![3, 4]).unwrap();
+        s.execute("model.set.create", &json!({"name": "beams", "elements": [1, 2]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "fix", "nodes": [1, 3]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "tip1", "nodes": [2]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "tip2", "nodes": [4]})).unwrap();
+        s.execute(
+            "model.material.create",
+            &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": young, "poisson": 0.3}, "density": 7850.0}),
+        )
+        .unwrap();
+        s.execute(
+            "model.section.create",
+            &json!({
+                "name": "B",
+                "set": "beams",
+                "material": "Steel",
+                "kind": {"type": "beam", "profile": {"type": "rectangle", "width": width, "height": height}, "orientation": [0, 1, 0]},
+                "formulation": {"beam_theory": "euler_bernoulli"}
+            }),
+        )
+        .unwrap();
+        // Element 2's width (local 1) along Z: it bends in Z about its soft axis.
+        s.execute("model.beam.orientation", &json!({"element": 2, "orientation": [0, 0, 1]})).unwrap();
+        assert!(s.execute("model.beam.orientation", &json!({"element": 2, "orientation": [0, 0, 0]})).is_err());
+        s.execute("model.boundary_condition.create", &json!({"name": "Fix", "target": {"set": "fix"}, "type": "fixed"})).unwrap();
+        s.execute("model.load.create", &json!({"name": "F1", "target": {"set": "tip1"}, "type": "force", "vector": [0, 0, -force]})).unwrap();
+        s.execute("model.load.create", &json!({"name": "F2", "target": {"set": "tip2"}, "type": "force", "vector": [0, 0, -force]})).unwrap();
+        s.execute("model.step.create", &json!({"name": "S", "procedure": {"type": "static"}, "loads": ["F1", "F2"], "boundary_conditions": ["Fix"]}))
+            .unwrap();
+
+        s.execute("solve.static", &json!({"step": "S"})).unwrap();
+        let probe = s.execute("solve.probe", &json!({"step": "S", "nodes": [2, 4]})).unwrap();
+        let uz = |i: usize| probe.pointer(&format!("/nodes/{i}/displacement/2")).and_then(serde_json::Value::as_f64).unwrap();
+        let tip = |second_moment: f64| -force * length.powi(3) / (3.0 * young * second_moment);
+        // I = w h³/12 about the stiff axis, h w³/12 about the soft one: a ratio of (h/w)² = 25.
+        for (got, want) in [(uz(0), tip(width * height.powi(3) / 12.0)), (uz(1), tip(height * width.powi(3) / 12.0))] {
+            // One Hermite element is exact here; the tolerance is the solve's rounding.
+            assert!((got - want).abs() <= 1e-9 * want.abs(), "tip {got} against P L³/(3 E I) = {want}");
+        }
+
+        assert_eq!(s.latest_result("S").map(|(_, current)| current), Some(true));
+        s.execute("model.beam.orientation", &json!({"element": 2, "orientation": [0, 0, 2]})).unwrap();
+        assert_eq!(s.latest_result("S").map(|(_, current)| current), Some(false), "a changed orientation is a step input");
+
+        // The decks, on the default (Timoshenko) section LS-DYNA writes.
+        let timoshenko = json!({
+            "name": "B",
+            "set": "beams",
+            "material": "Steel",
+            "kind": {"type": "beam", "profile": {"type": "rectangle", "width": width, "height": height}, "orientation": [0, 1, 0]},
+            "formulation": {}
+        });
+        s.execute("model.section.edit", &timoshenko).unwrap();
+        let preset = fieldcraft_model::units::Preset::MKgS;
+        let nastran = fieldcraft_decks::nastran::write(&s.model, preset).unwrap();
+        assert!(nastran.contains("CBEAM"));
+        let lsdyna = fieldcraft_decks::lsdyna::write(&s.model, preset).unwrap();
+        assert!(lsdyna.text.contains("*ELEMENT_BEAM_ORIENTATION"));
+        assert!(fieldcraft_decks::abaqus::write(&s.model, preset).is_err());
+        s.execute("model.beam.orientation.clear", &json!({"element": 2})).unwrap();
+        assert!(s.model.beam_orientation(2).is_none());
+        assert!(fieldcraft_decks::abaqus::write(&s.model, preset).is_ok());
+    }
+
+    #[test]
+    fn amplitude_import_csv_handles_channels_units_locales_and_hostile_files() {
+        let dir = std::env::temp_dir().join(format!("fieldcraft-amp-csv-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Semicolon-separated, decimal-comma CSV with milliseconds time and custom channel names.
+        let eu_path = dir.join("eu.csv");
+        std::fs::write(&eu_path, "\u{FEFF}temps;Force X;Fy\r\n0,0;0,0;10,0\r\n500,0;2,5;20,0\r\n1000,0;5,0;30,0\r\n").unwrap();
+
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-kg-ms-kN-GPa"})).unwrap();
+        let reply = s
+            .execute(
+                "model.amplitude.import_csv",
+                &json!({
+                    "path": eu_path.to_string_lossy(),
+                    "time": "temps",
+                    "channels": [{"column": "Force X", "name": "Force_X"}, "Fy"],
+                    "prefix": "Test_",
+                    "time_unit": "ms",
+                }),
+            )
+            .unwrap();
+        assert_eq!(reply["points"], 3);
+        assert_eq!(reply["separator"], ";");
+        assert_eq!(reply["decimal"], ",");
+        assert_eq!(reply["time_unit"], "ms");
+        // Stored in SI seconds (0.0 .. 1.0 s), replied in display time units (0.0 .. 1000.0 ms).
+        assert_eq!(reply["time_range"], json!([0.0, 1000.0]));
+        assert_eq!(reply["units"]["time"], "ms");
+        let fx = s.model.amplitude("Force_X").unwrap();
+        let fy = s.model.amplitude("Test_Fy").unwrap();
+        assert!((fx.value(0.5) - 2.5).abs() < 1e-12);
+        assert!((fy.value(0.75) - 25.0).abs() < 1e-12);
+
+        // Collision fails unless replace: true; undo restores previous state cleanly.
+        assert!(
+            s.execute(
+                "model.amplitude.import_csv",
+                &json!({"path": eu_path.to_string_lossy(), "time": "temps", "channels": ["Fy"], "prefix": "Test_"}),
+            )
+            .is_err()
+        );
+        std::fs::write(&eu_path, "temps;Fy\n0;99\n1000;199\n").unwrap();
+        s.execute(
+            "model.amplitude.import_csv",
+            &json!({
+                "path": eu_path.to_string_lossy(),
+                "time": "temps",
+                "channels": ["Fy"],
+                "prefix": "Test_",
+                "time_unit": "ms",
+                "replace": true,
+            }),
+        )
+        .unwrap();
+        assert_eq!(s.model.amplitude("Test_Fy").unwrap().value(0.0), 99.0);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.model.amplitude("Test_Fy").unwrap().value(0.0), 10.0);
+
+        // Hostile CSVs fail atomically with line numbers and leave the model untouched.
+        let bad_path = dir.join("bad.csv");
+        for (content, expect) in [
+            ("", "line 1:"),
+            ("0,1\n1,2\n", "line 1:"),
+            ("t,A,B\n0,1,2\n0,3,4\n", "line 3:"),
+            ("t,A,B\n0,1,2\n1,NaN,4\n", "line 3:"),
+            ("t,A,B\n0,1,2\n1,3\n", "line 3:"),
+        ] {
+            std::fs::write(&bad_path, content).unwrap();
+            let before = s.model.clone();
+            let err =
+                s.execute("model.amplitude.import_csv", &json!({"path": bad_path.to_string_lossy(), "prefix": "Bad_"})).unwrap_err().to_string();
+            assert!(err.contains(expect), "{err}");
+            assert_eq!(s.model, before);
+        }
+        // Valid first channel + invalid second channel name must fail atomically without inserting the first.
+        let multi_bad_path = dir.join("multi_bad.csv");
+        std::fs::write(&multi_bad_path, "t,Good,1bad\n0,1,2\n1,3,4\n").unwrap();
+        let before = s.model.clone();
+        assert!(s.execute("model.amplitude.import_csv", &json!({"path": multi_bad_path.to_string_lossy()})).is_err());
+        assert_eq!(s.model, before);
+
+        // Missing column fails on line 1 without mutating the model.
+        std::fs::write(&bad_path, "t,Fx\n0,1\n1,2\n").unwrap();
+        let before = s.model.clone();
+        let missing_col =
+            s.execute("model.amplitude.import_csv", &json!({"path": bad_path.to_string_lossy(), "channels": ["Fz"]})).unwrap_err().to_string();
+        assert!(missing_col.contains("line 1:") && missing_col.contains("Fz"), "{missing_col}");
+        assert_eq!(s.model, before);
+
+        // Omitting `time_unit` defaults to seconds even when the session display unit is ms, and tab separator works.
+        let tab_path = dir.join("tab.tsv");
+        std::fs::write(&tab_path, "t\tTabAmp\n0.0\t10.0\n0.5\t20.0\n").unwrap();
+        let tab_reply = s.execute("model.amplitude.import_csv", &json!({"path": tab_path.to_string_lossy(), "separator": "tab"})).unwrap();
+        assert_eq!(tab_reply["separator"], "tab");
+        assert_eq!(tab_reply["time_unit"], "s");
+        assert_eq!(tab_reply["time_range"], json!([0.0, 500.0]));
+        assert_eq!(s.model.amplitude("TabAmp").unwrap().value(0.25), 15.0);
+
+        assert!(s.execute("model.amplitude.import_csv", &json!({"path": eu_path.to_string_lossy(), "channels": []})).is_err());
+        assert!(s.execute("model.amplitude.import_csv", &json!({"path": eu_path.to_string_lossy(), "time_unit": "MPa"})).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn amplitude_csv_300k_points_saves_reopens_and_measures_size() {
+        use std::fmt::Write as _;
+
+        let dir = std::env::temp_dir().join(format!("fieldcraft-amp-csv-300k-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let n = 300_000usize;
+        let mut csv = String::with_capacity(n * 24);
+        csv.push_str("time,Fx,Fz\n");
+        for i in 0..n {
+            let t = i as f64 * 0.001;
+            let fx = (i as f64) * 0.01;
+            let fz = -(i as f64) * 0.005;
+            let _ = writeln!(csv, "{t:.3},{fx:.2},{fz:.3}");
+        }
+        let csv_path = dir.join("machine_5min_1khz.csv");
+        std::fs::write(&csv_path, csv.as_bytes()).unwrap();
+
+        let mut s = Session::default();
+        let reply = s.execute("model.amplitude.import_csv", &json!({"path": csv_path.to_string_lossy()})).unwrap();
+        assert_eq!(reply["points"], n);
+        assert_eq!(reply["amplitudes"].as_array().map(Vec::len), Some(2));
+
+        let model_path = dir.join("recording.fieldcraft");
+        s.execute("file.save_as", &json!({"path": model_path.to_string_lossy()})).unwrap();
+        let saved_bytes = std::fs::metadata(&model_path).unwrap().len();
+        println!("amplitude_csv 300k x 2 channels .fieldcraft size: {saved_bytes} bytes ({:.2} MiB)", saved_bytes as f64 / (1024.0 * 1024.0));
+        assert!(saved_bytes > 0 && saved_bytes < fieldcraft_io::MAX_FILE_BYTES, "saved size: {saved_bytes} bytes");
+
+        let mut reopened = Session::default();
+        reopened.execute("file.open", &json!({"path": model_path.to_string_lossy()})).unwrap();
+        for ch in ["Fx", "Fz"] {
+            let before = s.model.amplitude(ch).unwrap();
+            let after = reopened.model.amplitude(ch).unwrap();
+            assert_eq!(after, before, "channel `{ch}` round-tripped identically (saved size {saved_bytes} bytes)");
+            assert_eq!(after.value(150.0005), before.value(150.0005));
+            assert_eq!(after.value(299.999), before.value(299.999));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn amplitude_text_budget_rejects_oversized_models_before_saving() {
+        use fieldcraft_model::{Amplitude, AmplitudePoint, Model};
+
+        let mut model = Model::default();
+        let pts: Vec<AmplitudePoint> = (0..30).map(|i| AmplitudePoint { time: f64::from(i), value: f64::from(i) }).collect();
+        model.add_amplitude("C1", Amplitude::Tabular { points: pts.into() }).unwrap();
+        let err = super::check_amplitude_text_budget(&model, 512).unwrap_err().to_string();
+        assert!(err.contains("model.json") && err.contains("reopened"), "{err}");
+    }
+
+    #[test]
+    fn amplitude_import_csv_counts_existing_model_points_in_parse_budget() {
+        use fieldcraft_model::{Amplitude, AmplitudePoint, AmplitudePoints, MAX_AMPLITUDE_POINTS};
+        use std::fmt::Write as _;
+
+        let mut s = Session::default();
+        let shared = AmplitudePoints::from_vec((0..MAX_AMPLITUDE_POINTS).map(|i| AmplitudePoint { time: i as f64, value: 1.0 }).collect());
+        for i in 0..4 {
+            s.model.add_amplitude(&format!("Existing{i}"), Amplitude::Tabular { points: shared.clone() }).unwrap();
+        }
+
+        let dir = std::env::temp_dir().join(format!("fieldcraft-amp-csv-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv_path = dir.join("wide.csv");
+        let channels = 200usize;
+        let mut csv = String::from("t");
+        for c in 0..channels {
+            let _ = write!(csv, ",c{c}");
+        }
+        csv.push('\n');
+        let tail = ",1".repeat(channels);
+        for r in 0..60 {
+            let _ = writeln!(csv, "{r}{tail}");
+        }
+        std::fs::write(&csv_path, csv.as_bytes()).unwrap();
+
+        let err = s.execute("model.amplitude.import_csv", &json!({"path": csv_path.to_string_lossy()})).unwrap_err().to_string();
+        assert!(err.contains("line ") && err.contains("budget"), "{err}");
+        assert_eq!(s.model.amplitudes().len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

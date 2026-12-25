@@ -13,6 +13,7 @@ pub mod diagnostics;
 pub(crate) mod edit;
 mod em_results;
 mod extrude;
+mod fatigue;
 pub(crate) mod file;
 pub(crate) mod forms;
 mod geometry;
@@ -21,6 +22,7 @@ mod image;
 mod implicit_dynamic;
 mod initial;
 mod instances;
+mod line_mesh;
 mod linearize;
 pub(crate) mod mesh;
 mod step;
@@ -62,7 +64,7 @@ mod psd;
 pub(crate) mod relax;
 mod render;
 pub mod replace;
-mod results;
+pub(crate) mod results;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
@@ -74,6 +76,7 @@ pub(crate) mod stitch;
 mod supports;
 mod symmetry;
 mod tags;
+pub use tags::mesh_on_geometry;
 mod tet_join;
 pub(crate) mod typed_path;
 pub mod update;
@@ -148,6 +151,8 @@ pub static ALL: &[CommandSpec] = &[
     mesh::ELEMENT_ADD,
     mesh::MEMBER_CREATE,
     mesh::MEMBER_ARRAY,
+    mesh::MEMBER_SUBDIVIDE,
+    mesh::MEMBER_EXTRUDE,
     mesh::ELEMENT_REMOVE,
     replace::CLEAR,
     mesh::QUALITY,
@@ -159,6 +164,7 @@ pub static ALL: &[CommandSpec] = &[
     mesh::SURFACE_CHECK,
     mesh::PLANAR,
     shell::SHELL,
+    line_mesh::LINE_GENERATE,
     mesh::TET_GENERATE,
     octree::HEX_OCTREE,
     block::BLOCK,
@@ -193,6 +199,7 @@ pub static ALL: &[CommandSpec] = &[
     node_move::MOVE,
     tags::TAG,
     tags::TAG_CLEAR,
+    tags::MESH_ON,
     model::UNITS,
     model::CHECK,
     model::SET_RESOLVE,
@@ -211,10 +218,13 @@ pub static ALL: &[CommandSpec] = &[
     define::MATERIAL_PVT,
     define::MATERIAL_SPECIFIC_VOLUME,
     define::MATERIAL_PHASE_CHANGE,
+    define::MATERIAL_FATIGUE,
     define::SECTION_CREATE,
     define::SECTION_EDIT,
     define::SECTION_DELETE,
     define::SECTION_COMPUTE,
+    define::BEAM_ORIENTATION,
+    define::BEAM_ORIENTATION_CLEAR,
     define::REFERENCE_POINT_CREATE,
     define::REFERENCE_POINT_EDIT,
     define::REFERENCE_POINT_DELETE,
@@ -258,6 +268,7 @@ pub static ALL: &[CommandSpec] = &[
     define::AMPLITUDE_CREATE,
     define::AMPLITUDE_EDIT,
     define::AMPLITUDE_DELETE,
+    define::AMPLITUDE_IMPORT_CSV,
     initial::MAP,
     initial::DELETE,
     define::FLUID_DOMAIN_CREATE,
@@ -278,6 +289,8 @@ pub static ALL: &[CommandSpec] = &[
     define::STEP_EDIT,
     define::STEP_DELETE,
     define::STEP_ACTIVATE,
+    fatigue::SET,
+    fatigue::DELETE,
     define::RENAME,
     define::ACTIVITY,
     file::NEW,
@@ -341,12 +354,14 @@ pub static ALL: &[CommandSpec] = &[
     xy::XY,
     path::PATH,
     linearize::LINEARIZE,
+    fatigue::REPORT,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,
     diagnostics::CRASH_REPORTS_DELETE,
     diagnostics::BUG_REPORT,
     diagnostics::CRASH_TEST,
     update::CHECK,
+    crate::provenance::VERSION,
 ];
 
 /// The problem with required parameter `key`: [`ProblemKind::Required`] when it is left out,

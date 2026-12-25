@@ -113,6 +113,58 @@ fn create_waits_until_named_and_picked() {
     assert_eq!(app.session.model.set("Root").map(|s| s.nodes.clone()), Some(vec![1, 2]));
 }
 
+/// Create takes the picks as they are when it runs, also ones changed after the form last drew
+/// (Ids typed in the frame whose Enter submits).
+#[test]
+fn create_takes_the_picks_as_they_are() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_bar();
+    app.start("model.set.create").unwrap();
+    app.select([Item::Node(1)], Mode::Replace);
+    set_name(&mut app, "Root");
+    run(&mut app, &ctx, vec![]);
+    assert_eq!(params(&app)["nodes"], json!([1]));
+    app.select([Item::Node(2)], Mode::Replace);
+    app.submit_dialog();
+    assert_eq!(app.session.model.set("Root").map(|s| s.nodes.clone()), Some(vec![2]));
+}
+
+/// Create waits while the Ids hold something that is not labels; Ids none of which is in the
+/// mesh say so beside the field.
+#[test]
+fn ids_that_do_not_read_keep_create_waiting() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_bar();
+    app.start("model.set.create").unwrap();
+    app.pick.filter = Filter::Nodes;
+    app.pick.tool.by = By::Ids;
+    set_ids(&mut app, "1");
+    run(&mut app, &ctx, vec![]);
+    assert_eq!(waits(&app), None);
+    set_ids(&mut app, "1-");
+    assert_eq!(waits(&app), Some("Type the Ids as labels and ranges"));
+    click_target(&mut app, &ctx, "dialog:ok");
+    assert!(app.session.model.sets().is_empty(), "no set of the Ids before the edit");
+    set_ids(&mut app, "9999");
+    let texts: Vec<String> = run(&mut app, &ctx, vec![]).into_iter().map(|t| t.0).collect();
+    assert!(app.pick.selection.is_empty());
+    assert!(texts.iter().any(|t| t == "1 id not in the mesh: 9999"), "{texts:?}");
+}
+
+/// A set filter whose set is deleted lets go, so picks are not all refused.
+#[test]
+fn a_deleted_sets_filter_lets_go() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_bar();
+    app.run("model.set.create", json!({"name": "S", "nodes": [1]})).unwrap();
+    app.pick.tool.in_set = Some("S".into());
+    app.logic(&ctx);
+    assert_eq!(app.pick.tool.in_set.as_deref(), Some("S"));
+    app.run("model.set.delete", json!({"name": "S"})).unwrap();
+    app.logic(&ctx);
+    assert_eq!(app.pick.tool.in_set, None);
+}
+
 /// An edited set's members become the selection once; after that the selection is the members.
 #[test]
 fn an_edited_set_loads_its_members_once() {

@@ -494,6 +494,10 @@ Delaunay methods with Voronoi/ODT improvement, then (2) all-hex and hex-dominant
 - **Limitations.** It does **not preserve sharp features**, so it is wrong for CAD.
 - **Code.** `crawforddoran/quartet` is ISC: READ OK. Do not read `alecjacobson/isostuffer` (LGPL-3).
 
+**A3.9 Free-form faces: exact projection by point inversion (implemented in `fieldcraft-geometry::exact`, `fieldcraft-mesh::tet::geometry`).** **Verdict: implemented (#1346).**
+- **Citation.** L. Piegl and W. Tiller, *The NURBS Book*, 2nd ed., Springer, 1997, §6.1 (point inversion and projection: Newton's iteration on the surface's parameters, started from the nearest of a coarse grid of surface points).
+- **Use.** A face with no closed-form surface (a spline: a STEP `SURFACE_OF_LINEAR_EXTRUSION` of an `ELLIPSE` arrives as one) kept its boundary nodes on the tessellation, a fixed chord inside the surface that refining did not remove. The tet mesher's final snap and tet10's mid-edge nodes now go onto the face's exact surface through SolidCraft's closest-point query (`solidcraft_kernel::query::FaceSurface::closest_point`), started from the nearest of a 12 × 12 grid of the face's surface points; a feature curve with such a face on one side goes where the two exact surfaces meet (alternating projections, as for closed-form faces). An answer is kept only when it lies near the face's tessellation (the query is not held to the face's trims and may not converge); the rest keep the tessellation's point and are counted (`exact_fallbacks` in the mesh report).
+
 ---
 
 ### A4. Voronoi-based: CVT, restricted Voronoi diagrams, Lp-CVT
@@ -1247,6 +1251,16 @@ ON (the blocks of 2.5D bodies, `shell::blocks`).**
   divides the curves round it by its spacing growing by the model's growth (`hex::layered::layout`), so no
   held edge is much shorter than its neighbours.
 
+**B8.6c Automatic 3D decomposition of crossing and boolean bodies.** **Verdict: BUILD ON (`hex::decompose_3d`, #1265).**
+- **Citations.**
+  - C. Ronchi, R. Iacono, P. S. Paolucci. *The "cubed sphere": a new method for the solution of partial differential equations in spherical geometry.* J. Comput. Phys. 124:93–114, 1996. DOI [10.1006/jcph.1996.0047](https://doi.org/10.1006/jcph.1996.0047).
+  - J. F. Thompson, B. K. Soni, N. P. Weatherill (eds.). *Handbook of Grid Generation.* CRC Press, 1999, ch. 13 (multiblock O-grid / butterfly topologies).
+  - W. J. Gordon, L. C. Thiel. *Transfinite mappings and their application to grid generation.* Applied Mathematics and Computation 10–11:171–233, 1982 (B8.7, trivariate transfinite interpolation inside `crate::project`).
+  - J. R. Shewchuk. *Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates.* Discrete & Computational Geometry 18(3):305–363, 1997 (adaptive `orient3d` block orientation verification in `hex::decompose_common`).
+- **Use.** Under `HexMethod::Decompose` (leaving `HexMethod::Auto` unchanged), `hex::decompose_3d` recognises specific analytic intersection configurations in the recovered B-rep and builds conforming multi-block topologies projected and elliptically smoothed through `crate::project` (B9), accepting only candidates whose certified minimum scaled Jacobian meets `DEFAULT_MIN_QUALITY` (0.2):
+  - *Crossing orthogonal equal-radius cylinders*: cut along the exact diagonal miter planes into 32 conforming blocks (four arms, each an 8-block butterfly O-grid split symmetrically across its transverse plane so half-disks meet node-for-node on every miter plane and the intersection singular points sit on block vertices).
+  - *Spherical boss on a planar face of a rectangular plate*: cut at the planar circular concave neck into 28 conforming blocks (a 9-block plate with a 5-block butterfly column under the circle joined node-for-node to a 19-block cubed-sphere topology whose inner core is trisected axially and scaled homothetically inside the neck frustum by `sphere_cube_ratio`).
+
 **B8.7 Gordon and Thiel 1982, trivariate transfinite interpolation.** **Verdict: BUILD ON (mapped blocks).**
 - **Citation.** W. J. Gordon, L. C. Thiel. *Transfinite mappings and their application to grid generation.*
   Applied Mathematics and Computation 10–11:171–233, 1982.
@@ -1444,6 +1458,79 @@ faces and bodies share an edge.
   [10.1145/1356682.1356683](https://doi.org/10.1145/1356682.1356683); F. Knöppel, K. Crane,
   U. Pinkall, P. Schröder, *Globally optimal direction fields*, ACM TOG 32(4), 2013, DOI
   [10.1145/2461912.2462005](https://doi.org/10.1145/2461912.2462005).
+- **Position field and field-aligned quad-dominant shells** (`shell::field::position`,
+  `shell::lattice`, `"method": "field"`, #1401, option D of #1353). Instant Meshes' extrinsic
+  position field: per vertex a lattice point in its tangent plane, neighbouring lattices
+  compared at the point nearest the edge's middle on both tangent planes, each moved by whole
+  steps to the cell around it and the nearest two of the cells' corners matched; Gauss–Seidel
+  on the orientation field's hierarchy, each point rounded to the lattice point nearest its
+  vertex: W. Jakob, M. Tarini, D. Panozzo, O. Sorkine-Hornung, *Instant field-aligned meshes*,
+  ACM TOG 34(6), 2015, §3.3, DOI [10.1145/2816795.2818078](https://doi.org/10.1145/2816795.2818078).
+  Read: full (the authors' PDF). Implemented from the paper only. Our changes: curves are hard
+  isolines and corners lattice points; the orientation on coarse levels is the mesh's field
+  carried up; the start, the order and the phases are deterministic as for the orientation
+  field; the paper's own extraction (§3.8: by its authors non-manifold at times, soft
+  boundaries, not deterministic) is replaced by the integer points of each triangle's lattice
+  coordinates, an exact constrained Delaunay triangulation per face in its conformal chart on
+  the face's curve nodes (B7.3, Lévy et al. 2002 for the chart), greedy pairing best first by
+  the smallest corner scaled Jacobian (Lee and Lo 1994, B7.2; the optimal matching of #1398 is
+  to replace it), and the exact corner check. Leftover triangles (#1486): lattice points the
+  field puts within half the size of each other are merged at their mean, as the paper's
+  extraction merges the points that land on one lattice point; a gap of the triangulation gets
+  its missing lattice point (the position field rounded there) before any circumcentre; and the
+  triangles greedy pairing strands are paired along augmenting paths of at most two
+  quadrilaterals (`shell::repair`; C. Berge, *Two theorems in graph theory*, PNAS 43(9):842–844,
+  1957, DOI [10.1073/pnas.43.9.842](https://doi.org/10.1073/pnas.43.9.842): a matching is
+  maximum exactly when no augmenting path is left), with a Lawson flip (1977, above) of the
+  diagonal between two left side by side where that opens one; no new quadrilateral is worse
+  than the pairing's worst. The later upgrade with fewer singularities,
+  J. Huang, Y. Zhou, M. Nießner, J. R. Shewchuk, L. J. Guibas, *QuadriFlow*, CGF 37(5):147–160,
+  2018, DOI [10.1111/cgf.13498](https://doi.org/10.1111/cgf.13498), is not in it.
+  **On a GPU** (#1463, `fieldcraft-mesh-gpu`, `mesh.shell` with `backend: "gpu"`): both fields'
+  colour phases as compute dispatches, from §3.4 of Jakob et al. (the phases of a colouring run
+  in parallel because no two of their vertices are neighbours) and QuadriFlow's account of
+  running the same field steps on a GPU (cited for the approach only; none of its code is
+  used). Our own: single precision with each lattice point and each link relative to its vertex,
+  so the precision follows the element and not the model; 1 − cos of a turn computed as
+  |r × q|²/(1 + cos), which single precision does not round away for small turns; the
+  hierarchy, the starts, the caps and the small levels kept on the CPU; the field checked
+  against the CPU's within stated tolerances, and the mesh built and certified on the CPU.
+- **Second-order shells** (`shell::order`, `"order": 2`, #1354): a node on the middle of every
+  edge of the finished tri3 or quad4 mesh (tri6, quad8), one per edge whatever the elements along
+  it, on its chord unless asked to project (`"project_midside": true`, opt-in for its cost).
+  Projected, the geometry is the kernel's (`shell::ExactGeometry`, answered from
+  `Shape::exact_surfaces` (the seeded closest-point search, from the nearest of a 12 × 12 grid) and `Shape::closest_edge_point`, SolidCraft's closest-point
+  queries): inside a face the chord's midpoint, put on the face's tessellation, goes onto the
+  face's exact surface; on a curve, put on its polyline, onto the B-rep edge's own curve; any
+  surface or curve, with no recogniser per kind. An answer is kept only within twice the
+  tessellation's tolerance of the tessellation's point, else the node stays there and the reply
+  counts it (`exact_fallbacks`): on the face's triangles or the curve's polyline, within the
+  chordal tolerance. Validity: the Jacobian
+  against the element's normal is a polynomial (degree 2 on a tri6, bicubic on a quad8), and all
+  its Bernstein coefficients positive proves it positive over the whole element (the
+  convex-hull property): A. Johnen, J.-F. Remacle, C. Geuzaine, *Geometrical validity of
+  curvilinear finite elements*, J. Comput. Phys. 233:359–372, 2013; P. L. George,
+  H. Borouchaki, *Construction of tetrahedral meshes of degree two*, Int. J. Numer. Methods Eng.
+  90(9):1156–1182, 2012, DOI [10.1002/nme.3364](https://doi.org/10.1002/nme.3364). Implemented
+  from the papers only. The coefficients are computed relative to the element's first corner and
+  count as positive only above a bound on their rounding error, from the forward error bound
+  γₙ = nu/(1 − nu) of a sum of products (N. J. Higham, *Accuracy and Stability of Numerical
+  Algorithms*, 2nd ed., SIAM, 2002, §3.1), so cancellation never proves a degenerate element
+  valid. A node whose element fails the test goes back on its chord, the one
+  furthest from it first, and the reply counts it (`straighten`: false refuses instead). On a
+  curve, the kernel's point (on the B-rep edge nearest the node) is kept only when no other
+  curve's polyline lies nearer it than the node's own.
+- **Shell nodes on the exact edges** (`shell::corners`, `"project_corners": true`, #1526): the
+  finished mesh's nodes inside a curve (not its ends, nor where curves meet) move from the
+  tessellation's polyline onto the B-rep edge's own curve, by the kernel's point inversion
+  (`Shape::closest_edge_point`; L. Piegl, W. Tiller, *The NURBS Book*, 2nd ed., Springer, 1997,
+  §6.1), at either order and before the mid-side nodes are placed, so a refinement study converges
+  to the edge rather than its tessellation. An answer is kept only within twice the
+  tessellation's tolerance of the node and of its own curve's polyline, and with no other curve's
+  polyline that near it (`corner_fallbacks` otherwise), and a move is made only where every element
+  around the node keeps area, turns by at most the remesher's fold angle and faces the same way,
+  decided exactly as the remesher's own moves are (`corners_kept` otherwise). Opt-in: it moves the
+  nodes of every mesh with curved edges.
 
 ## Part C: Datasets and benchmarks
 

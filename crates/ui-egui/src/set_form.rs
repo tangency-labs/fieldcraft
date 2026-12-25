@@ -30,28 +30,16 @@ const BODIES_SHOWN: usize = 3;
 /// Design faces the picked box names in words before it only counts them.
 const FACES_NAMED: usize = 4;
 
-/// The open set form's members follow the selection: once per opening, members it opened with
-/// (an edited set's, or the selection a "Create set" carried) become the selection; from then on
-/// the selection is written into its parameters.
+/// The open set form's members follow the selection: once per opening ([`load`]), members it
+/// opened with become the selection; from then on the selection is written into its parameters.
 pub(crate) fn sync(app: &mut ModelApp) {
     let Some(d) = app.dialog.as_ref().filter(|d| is_set_form(d.command)) else { return };
-    let opening = d.opening;
-    let given: Value = serde_json::from_str(&d.text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
-    let mut params = given.clone();
-    if app.pick.tool.loaded != Some(opening) {
-        app.pick.tool.loaded = Some(opening);
-        // A new set opens named, so Create waits only for the picks.
-        let unnamed = params.get("name").and_then(Value::as_str).is_none_or(|n| n.trim().is_empty());
-        if unnamed && let Some(map) = params.as_object_mut() {
-            map.insert("name".into(), json!(selection::fresh_set_name(&app.session.model, "Set-1")));
-        }
-        if let Ok(items) = selection::items_from_params(&params)
-            && !items.is_empty()
-        {
-            app.select(items, Mode::Replace);
-        }
+    if app.pick.tool.loaded != Some(d.opening) {
+        load(app);
     }
-    let filled = selection::with_members(&params, &app.pick.selection);
+    let Some(d) = app.dialog.as_ref() else { return };
+    let given: Value = serde_json::from_str(&d.text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let filled = selection::with_members(&given, &app.pick.selection);
     if filled != given
         && let Some(d) = app.dialog.as_mut()
     {
@@ -59,9 +47,34 @@ pub(crate) fn sync(app: &mut ModelApp) {
     }
 }
 
-/// Why Create waits: the set needs a name and something picked.
+/// The open set form's parameters as given (an edited set's, the selection a "Create set"
+/// carried, or `ui.dialog`'s): the members they hold become the selection, and a set without a
+/// name takes a fresh one, so Create waits only for the picks.
+pub(crate) fn load(app: &mut ModelApp) {
+    let Some(d) = app.dialog.as_ref().filter(|d| is_set_form(d.command)) else { return };
+    app.pick.tool.loaded = Some(d.opening);
+    let mut params: Value = serde_json::from_str(&d.text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let unnamed = params.get("name").and_then(Value::as_str).is_none_or(|n| n.trim().is_empty());
+    if unnamed
+        && let Some(map) = params.as_object_mut()
+        && let Some(d) = app.dialog.as_mut()
+    {
+        map.insert("name".into(), json!(selection::fresh_set_name(&app.session.model, "Set-1")));
+        d.text = serde_json::to_string_pretty(&params).unwrap_or_else(|_| params.to_string());
+    }
+    if let Ok(items) = selection::items_from_params(&params)
+        && !items.is_empty()
+    {
+        app.select(items, Mode::Replace);
+    }
+}
+
+/// Why Create waits: the set needs a name and something picked, and typed Ids that read as labels.
 pub(crate) fn waits(app: &ModelApp) -> Option<&'static str> {
     let d = app.dialog.as_ref()?;
+    if app.pick.tool.by == By::Ids && app.pick.tool.ids_error.is_some() {
+        return Some("Type the Ids as labels and ranges");
+    }
     let params: Value = serde_json::from_str(&d.text).unwrap_or(Value::Null);
     let named = params.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty());
     match (named, app.pick.selection.is_empty()) {
@@ -84,14 +97,15 @@ pub(crate) fn set_filter(app: &mut ModelApp, filter: Filter) {
     }
 }
 
-/// Pick the labels typed in `text` (the current kind): those in the mesh become the selection,
-/// the others are kept to list.
+/// Pick the labels typed in `text` (the current kind): those in the mesh, narrowed by the part
+/// and set filters as every pick is, become the selection; the others are kept to list.
 pub(crate) fn set_ids(app: &mut ModelApp, text: &str) {
     app.pick.tool.ids = text.to_string();
     match parse_ids(&app.session.model, app.pick.filter, text) {
         Ok((items, missing)) => {
             app.pick.tool.ids_missing = missing;
             app.pick.tool.ids_error = None;
+            let items = app.pick.tool.narrow(&app.session.model, items);
             app.select(items, Mode::Replace);
         }
         Err(e) => {
@@ -189,8 +203,8 @@ pub(crate) fn filter_chips(app: &mut ModelApp, ui: &mut egui::Ui) {
         if let Some(picked) = kit::Menu::button_items(&chip, &items) {
             app.pick.tool.part = parts.into_iter().find(|(key, _)| *key == picked.id).map(|(_, p)| p);
         }
-        // Grow.
-        let can_grow = grows(app.pick.filter);
+        // Grow, on the kind a pick is made of (faces, for nodes picked on faces).
+        let can_grow = grows(app.pick_filter());
         let grow_label = if app.pick.tool.grow {
             format!("Grow ≤ {}°", crate::fields::format_number(app.pick.tool.grow_angle.to_degrees()))
         } else {
@@ -219,12 +233,49 @@ pub(crate) fn filter_chips(app: &mut ModelApp, ui: &mut egui::Ui) {
         if let Some(picked) = kit::Menu::button_items(&chip, &items) {
             app.pick.tool.in_set = sets.into_iter().find(|s| *s == picked.id);
         }
+        // On geometry.
+        let can_on = !app.pick.filter.geometry();
+        let word = on_geometry_word(app);
+        let chip = ui
+            .add_enabled_ui(can_on, |ui| kit::choice_chip(ui, "set_form:on_geometry", &word, app.pick.tool.on_geometry.is_some() && can_on))
+            .inner
+            .backing_on_hover_text(ON_GEOMETRY_TIP)
+            .on_disabled_hover_text(ON_GEOMETRY_OFF);
+        if can_on {
+            on_geometry_menu(app, &chip);
+        }
         // Facing (planned).
         ui.add_enabled_ui(false, |ui| kit::choice_chip(ui, "set_form:facing", &format!("Facing… {PLANNED}"), false))
             .inner
             .on_disabled_hover_text(format!("Picking by facing direction is planned ({PLANNED})"));
     });
     grow_angle_row(app, ui);
+}
+
+/// The hover text of the On geometry filter, and while the filter is a geometry kind.
+const ON_GEOMETRY_TIP: &str =
+    "Pick a body, face or edge and select the mesh on it of the kind picked: its nodes, elements, element faces or element edges";
+const ON_GEOMETRY_OFF: &str = "Select on geometry picks the mesh on a body, face or edge: pick a mesh kind first";
+
+/// The On geometry filter's word: the geometry kind mesh picks are made on, or off.
+fn on_geometry_word(app: &ModelApp) -> String {
+    match app.pick.tool.on_geometry {
+        Some(f) => format!("On {}", f.label().to_lowercase()),
+        None => "On geometry…".to_string(),
+    }
+}
+
+/// The geometry kinds Select on geometry picks.
+const ON_GEOMETRY: [Filter; 3] = [Filter::Bodies, Filter::Faces, Filter::Edges];
+
+/// The On geometry filter's choices, opened from `response`: off, or the geometry kind to pick.
+fn on_geometry_menu(app: &mut ModelApp, response: &egui::Response) {
+    let on = app.pick.tool.on_geometry;
+    let mut items = vec![kit::Item::action("off", "Off: pick the mesh itself", "").checked(on.is_none())];
+    items.extend(ON_GEOMETRY.map(|f| kit::Item::action(f.label(), &format!("On {}", f.label().to_lowercase()), "").checked(on == Some(f))));
+    if let Some(picked) = kit::Menu::button_items(response, &items) {
+        app.pick.tool.on_geometry = ON_GEOMETRY.into_iter().find(|f| f.label() == picked.id);
+    }
 }
 
 /// The form's filter line, as the design draws it: "Visible only · All parts · Grow · In set…",
@@ -236,7 +287,8 @@ fn filter_line(app: &mut ModelApp, ui: &mut egui::Ui) {
     let t = Tokens::get(app.ui.dark);
     let font = egui::FontId::proportional(k.font_label);
     let through = app.pick.tool.through;
-    let can_grow = grows(app.pick.filter);
+    let can_grow = grows(app.pick_filter());
+    let can_on = !app.pick.filter.geometry();
     let sets: Vec<String> = app.session.model.sets().keys().cloned().collect();
     let words = [
         if through { "Through".to_string() } else { "Visible only".to_string() },
@@ -247,11 +299,19 @@ fn filter_line(app: &mut ModelApp, ui: &mut egui::Ui) {
             "Grow".to_string()
         },
         app.pick.tool.in_set.as_ref().map_or_else(|| "In set…".to_string(), |s| format!("In {s}")),
+        on_geometry_word(app),
         format!("Facing… {PLANNED}"),
     ];
-    let targets = ["set_form:visible", "set_form:part", "set_form:grow", "set_form:in_set", "set_form:facing"];
-    let on = [true, app.pick.tool.part.is_some(), app.pick.tool.grow && can_grow, app.pick.tool.in_set.is_some(), false];
-    let enabled = [true, true, can_grow, !sets.is_empty(), false];
+    let targets = ["set_form:visible", "set_form:part", "set_form:grow", "set_form:in_set", "set_form:on_geometry", "set_form:facing"];
+    let on = [
+        true,
+        app.pick.tool.part.is_some(),
+        app.pick.tool.grow && can_grow,
+        app.pick.tool.in_set.is_some(),
+        app.pick.tool.on_geometry.is_some() && can_on,
+        false,
+    ];
+    let enabled = [true, true, can_grow, !sets.is_empty(), can_on, false];
     let tips = [
         if through {
             "A box picks through the model, hidden items too (click: Visible only)".to_string()
@@ -266,6 +326,7 @@ fn filter_line(app: &mut ModelApp, ui: &mut egui::Ui) {
             "Grow widens picks of faces, element faces and edges".to_string()
         },
         if sets.is_empty() { "The model has no sets yet".to_string() } else { "Keep only picks that are members of an existing set".to_string() },
+        if can_on { ON_GEOMETRY_TIP.to_string() } else { ON_GEOMETRY_OFF.to_string() },
         format!("Picking by facing direction is planned ({PLANNED})"),
     ];
     let width = |ui: &egui::Ui, text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), t.text).size().x;
@@ -325,12 +386,15 @@ fn filter_line(app: &mut ModelApp, ui: &mut egui::Ui) {
             app.pick.tool.in_set = sets.into_iter().find(|s| *s == picked.id);
         }
     }
+    if let Some(on_geometry) = responses.get(4).filter(|_| can_on) {
+        on_geometry_menu(app, on_geometry);
+    }
     grow_angle_row(app, ui);
 }
 
 /// The grow angle, while Grow is on for a kind it widens.
 fn grow_angle_row(app: &mut ModelApp, ui: &mut egui::Ui) {
-    if app.pick.tool.grow && grows(app.pick.filter) {
+    if app.pick.tool.grow && grows(app.pick_filter()) {
         ui.horizontal(|ui| {
             kit::text(ui, "Grow up to", kit::Text::Inline);
             let degrees = app.pick.tool.grow_angle.to_degrees();
@@ -347,7 +411,11 @@ fn grow_angle_row(app: &mut ModelApp, ui: &mut egui::Ui) {
 /// The Select bar's Filter button: the active filters in a few words; it opens the chips.
 pub(crate) fn filter_button(app: &mut ModelApp, ui: &mut egui::Ui) -> egui::Response {
     let tool = &app.pick.tool;
-    let narrowed = tool.through || tool.part.is_some() || tool.in_set.is_some() || (tool.grow && grows(app.pick.filter));
+    let narrowed = tool.through
+        || tool.part.is_some()
+        || tool.in_set.is_some()
+        || (tool.grow && grows(tool.picks(app.pick.filter)))
+        || (tool.on_geometry.is_some() && !app.pick.filter.geometry());
     let summary = tool.summary(app.pick.filter);
     let chip = kit::choice_chip(ui, "selection_bar:filters", &summary, narrowed).backing_on_hover_text("Filters: what narrows or widens a pick");
     if chip.clicked() {
@@ -414,7 +482,12 @@ fn picked_note(app: &ModelApp) -> String {
 
 /// How picks are made, by method and kind: the slim Select bar's tooltip.
 pub(crate) fn pick_hint(app: &ModelApp) -> String {
-    let what = app.pick.filter.label().to_lowercase();
+    let picked = app.pick_filter();
+    let what = if picked == app.pick.filter {
+        app.pick.filter.label().to_lowercase()
+    } else {
+        format!("{} to select the {} on them", picked.label().to_lowercase(), app.pick.filter.label().to_lowercase())
+    };
     let how = match app.pick.tool.by {
         By::Box => format!("Drag a box around {what}."),
         _ => format!("Click {what}."),
@@ -432,9 +505,9 @@ pub(crate) fn picked_lines(app: &ModelApp) -> (String, String) {
     (count, picked_note(app))
 }
 
-/// The picked box with `lines` ([`picked_lines`]) and any `extra` line, published as `target`;
-/// returns whether its Clear was clicked.
-pub(crate) fn picked_frame(ui: &mut egui::Ui, lines: &(String, String), target: &str, extra: Option<&str>) -> bool {
+/// The picked box with `lines` ([`picked_lines`]), published as `target`; returns whether its
+/// Clear was clicked.
+pub(crate) fn picked_frame(ui: &mut egui::Ui, lines: &(String, String), target: &str) -> bool {
     let k = solidcraft_theme::Tokens::get();
     let frame = egui::Frame::new()
         .fill(k.selected_bg)
@@ -448,9 +521,6 @@ pub(crate) fn picked_frame(ui: &mut egui::Ui, lines: &(String, String), target: 
             ui.vertical(|ui| {
                 ui.label(RichText::new(&lines.0).strong().color(k.form_ink));
                 ui.add(egui::Label::new(RichText::new(&lines.1).size(k.font_small).color(k.text_dim)).wrap());
-                if let Some(extra) = extra {
-                    ui.add(egui::Label::new(RichText::new(extra).size(k.font_small).color(k.text_dim)).wrap());
-                }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 clear = kit::text_button(ui, "Clear", true).clicked();
@@ -469,8 +539,7 @@ fn picked_box(app: &mut ModelApp, ui: &mut egui::Ui) {
         return;
     }
     let lines = picked_lines(app);
-    let missing = (app.pick.tool.by == By::Ids && !app.pick.tool.ids_missing.is_empty()).then(|| missing_line(&app.pick.tool.ids_missing));
-    if picked_frame(ui, &lines, "set_form:picked", missing.as_deref()) {
+    if picked_frame(ui, &lines, "set_form:picked") {
         app.clear_selection();
     }
 }
@@ -571,6 +640,9 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
                 }
                 if let Some(e) = &app.pick.tool.ids_error {
                     crate::fields::note(ui, &style, e, style.error);
+                } else if !app.pick.tool.ids_missing.is_empty() {
+                    // Beside the field, so typed Ids none of which is in the mesh still say so.
+                    crate::fields::note(ui, &style, &missing_line(&app.pick.tool.ids_missing), style.dim);
                 }
             }
             small_label(ui, "Filter");
@@ -604,6 +676,8 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
         d.text = serde_json::to_string_pretty(&params).unwrap_or_else(|_| params.to_string());
         d.error = None;
     }
+    // Ids typed this frame changed the picks after the top's `sync`: OK waits on them as they are.
+    let waits = self::waits(app);
     let (closed, action) = out;
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if closed || (action == kit::Action::Cancel && !(escape && escape_elsewhere)) {

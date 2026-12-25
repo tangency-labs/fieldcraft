@@ -1172,3 +1172,31 @@ fn a_current_density_needs_elements_and_a_magnetic_potential_drives_the_field() 
     assert!(text.iter().any(|t| t.contains("has no elements to carry the current")), "{text:?}");
     assert!(text.iter().all(|t| !t.contains("field is zero")), "{text:?}");
 }
+
+/// A set of mesh labels whose mesh a remesh replaced is stale: the check refuses it while a
+/// definition uses it (its labels may name other elements now), warns otherwise, and defining it
+/// again clears it (#1599).
+#[test]
+fn a_set_of_labels_from_a_replaced_mesh_is_refused_while_used() {
+    let mut m = defined();
+    m.add_set("by-label", Set { faces: vec![ElementFace { element: 2, face: 4 }], ..Set::default() }).unwrap();
+    m.add_set("spare", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    m.add_load("labelled", Load::Pressure { set: "by-label".into(), magnitude: 1.0 }).unwrap();
+    assert!(m.check().iter().all(|d| d.severity != Severity::Error), "{:?}", m.check());
+    m.mark_sets_stale(&["by-label".to_string(), "spare".to_string(), "nope".to_string()], "a remesh replaced the mesh they were on");
+    let found = m.check();
+    let of = |name: &str| found.iter().find(|d| d.subject == format!("set `{name}`") && d.message.contains("remesh")).cloned();
+    let used = of("by-label").unwrap();
+    assert_eq!(used.severity, Severity::Error);
+    assert!(used.message.contains("1 element faces by label"), "{}", used.message);
+    assert_eq!(of("spare").map(|d| d.severity), Some(Severity::Warning));
+    // It stays stale through a save; defining it again clears it.
+    let back: Model = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+    assert!(back.set("by-label").is_some_and(|s| s.stale.is_some()));
+    m.replace_set("by-label", Set::of_geometry(vec![GeometryRef::face("Bar", "right").unwrap()])).unwrap();
+    assert!(of_set_is_clean(&m, "by-label"));
+}
+
+fn of_set_is_clean(m: &Model, name: &str) -> bool {
+    m.check().iter().all(|d| d.subject != format!("set `{name}`"))
+}

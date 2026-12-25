@@ -221,7 +221,7 @@ fn meshing_is_deterministic() {
 fn a_size_box_refines_the_grid_inside_it() {
     use crate::size::{LocalSize, Region, RegionSize};
     let s = box_surface([0.0; 3], [18.0, 18.0, 18.0]);
-    let local = LocalSize { region: Region::Box { lo: [0.0; 3], hi: [6.0; 3] }, size: 2.0 };
+    let local = LocalSize { region: Region::Box { lo: [0.0; 3], hi: [6.0; 3] }, size: 2.0, growth: None };
     let field = RegionSize::new(6.0, 0.3, vec![local.clone()]).unwrap();
     let m = octree_hex_mesh(&s, &field, &OctreeOptions::default()).unwrap();
     let edge = |h: &[u32; 8]| {

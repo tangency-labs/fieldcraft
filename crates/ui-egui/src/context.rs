@@ -573,7 +573,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         .width(FORM_WIDTH)
         .body_height(Some(bounds.height()))
         .actions(run_label.as_deref().unwrap_or(action_label(spec.id, editing)), "Cancel");
-    let heading = kit::FeatureOptions { icon: spec.id, title: &title, drag_key: "", moved: Vec2::ZERO, docked: anchor, apply_label: None };
+    let heading =
+        kit::FeatureOptions { icon: form_icon(spec.id, given), title: &title, drag_key: "", moved: Vec2::ZERO, docked: anchor, apply_label: None };
     let mut out = (false, kit::Action::None);
     let mut attempted = false;
     let shown = docked_card(&ctx, &card, egui::Id::unique(FORM), bounds, |ui| {
@@ -654,7 +655,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                         show_uncovered = clicks.show_uncovered;
                     }
                     if picks_shown && let Some(lines) = &picked_lines {
-                        clear_picks |= crate::set_form::picked_frame(ui, lines, "form:picked", None);
+                        clear_picks |= crate::set_form::picked_frame(ui, lines, "form:picked");
                     }
                     if size_line.is_some() {
                         rows_changed |= crate::mesher_form::order_row(ui, fields, &mut obj);
@@ -860,11 +861,11 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         }
     });
     let (closed, action) = out;
-    let waits = not_ready(running.as_deref(), invalid, &missing);
-    let ready = waits.is_none();
+    let ready = not_ready(running.as_deref(), invalid, &missing).is_none();
     if let Some(d) = app.dialog.as_mut() {
         d.attempted |= attempted;
-        d.drawn = Some((drawn_text, waits));
+        // The fields' readiness: a running job is read live ([`ModelApp::run_waits`]).
+        d.drawn = Some((drawn_text, not_ready(None, invalid, &missing)));
     }
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let cancel = closed || (action == kit::Action::Cancel && !(escape && escape_elsewhere));
@@ -932,7 +933,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
 
 /// Why a form's Run is greyed: a `running` job, `invalid` fields that hold no value, or what is
 /// `missing`; `None` when it can run.
-fn not_ready(running: Option<&str>, invalid: usize, missing: &str) -> Option<String> {
+pub(crate) fn not_ready(running: Option<&str>, invalid: usize, missing: &str) -> Option<String> {
     match running {
         Some(job) => Some(format!("{job} is running: wait for it or cancel it")),
         None if invalid > 0 => Some(format!("{missing}\nA field holds something that is not a value").trim().to_string()),
@@ -1124,6 +1125,17 @@ fn words(v: &Value, depth: usize) -> String {
             .map(|(k, x)| format!("{} {}", k.replace('_', " "), if x.is_object() { nested(x) } else { words(x, depth + 1) }))
             .collect::<Vec<_>>()
             .join("; "),
+    }
+}
+
+/// The icon of form `command`'s header with `given` typed: a step form's follows the procedure
+/// chosen (#1586), every other form's is its command's.
+fn form_icon(command: &'static str, given: &serde_json::Map<String, Value>) -> &'static str {
+    match command {
+        "model.step.create" | "model.step.edit" => {
+            given.get("procedure").and_then(|p| p.get("type")).and_then(Value::as_str).map_or(command, fieldcraft_engine::catalogue::procedure_icon)
+        }
+        _ => command,
     }
 }
 
@@ -2206,5 +2218,15 @@ mod tests {
             solidcraft_ui_registry::rect_of("dialog:button::Switch `Load` to nonlinear static").is_none(),
             "the 1-click button clears once the step is nonlinear static"
         );
+    }
+
+    /// A step form's header shows its procedure's icon as it changes (#1586).
+    #[test]
+    fn a_step_forms_icon_follows_its_procedure() {
+        let of = |v: serde_json::Value| form_icon("model.step.create", v.as_object().unwrap());
+        assert_eq!(of(serde_json::json!({"procedure": {"type": "implicit_dynamic"}})), "model.step.implicit_dynamic");
+        assert_eq!(of(serde_json::json!({"procedure": {"type": "static"}})), "model.step.create");
+        assert_eq!(of(serde_json::json!({})), "model.step.create");
+        assert_eq!(form_icon("model.load.create", &serde_json::Map::new()), "model.load.create");
     }
 }

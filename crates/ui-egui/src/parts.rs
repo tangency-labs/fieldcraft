@@ -262,8 +262,10 @@ impl Builder<'_, '_> {
 
     fn emit(&mut self, list: &[usize], depth: usize, parent: Option<(&str, &str)>, dim: bool) {
         let s = self.s;
-        // Leaves grouped by component, each group at its first leaf's place.
+        // Leaves grouped by component, each group at its first leaf's place (`slots`: a
+        // component's group).
         let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+        let mut slots: BTreeMap<&str, usize> = BTreeMap::new();
         let mut order: Vec<Result<usize, usize>> = Vec::new();
         for &i in list {
             let Some(inst) = s.instances.get(i) else { continue };
@@ -275,9 +277,10 @@ impl Builder<'_, '_> {
             }
             if self.has_children(i) {
                 order.push(Ok(i));
-            } else if let Some(g) = groups.iter_mut().find(|(c, _)| *c == inst.component) {
+            } else if let Some(g) = slots.get(inst.component.as_str()).and_then(|&g| groups.get_mut(g)) {
                 g.1.push(i);
             } else {
+                slots.insert(inst.component.as_str(), groups.len());
                 order.push(Err(groups.len()));
                 groups.push((inst.component.as_str(), vec![i]));
             }

@@ -160,6 +160,7 @@ pub fn draft(input: &Input, version: &str) -> Draft {
     if title.is_empty() {
         title = match crash.and_then(|c| c.get("kind")).and_then(Value::as_str) {
             Some("unclean_exit") => "FieldCraft closed unexpectedly".to_string(),
+            Some("graphics_lost") => "The graphics device was lost".to_string(),
             Some(_) => "Internal error".to_string(),
             None => match input.observed.trim().lines().next().filter(|l| !l.is_empty()) {
                 Some(line) => format!("Bug: {}", line.chars().take(100).collect::<String>()),

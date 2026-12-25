@@ -117,7 +117,7 @@ pub fn check(bodies: &[&Shape], options: &CheckOptions) -> Result<Vec<Finding>> 
         // Short edges, and each face's perimeter (a seam, both sides on one face, bounds nothing).
         let mut perimeter: BTreeMap<u32, f64> = BTreeMap::new();
         for e in &edges {
-            let length = e.length();
+            let length = e.length;
             let distinct: BTreeSet<u32> = e.faces.iter().copied().collect();
             if !(e.faces.len() == 2 && distinct.len() == 1) {
                 for &f in &distinct {

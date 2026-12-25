@@ -201,8 +201,17 @@ impl StepResult {
                 d.bounds.add(p);
             }
         }
+        d.update_mesh_bounds();
+        d.node_bounds = fieldcraft_render::Aabb3::EMPTY;
+        for n in &d.nodes {
+            d.node_bounds.add(n.p);
+        }
         (d.bodies, d.colors) = (base.bodies, base.colors.clone());
         d.meshed = (0..base.bodies as usize).map(|k| bodies.get(k).is_some_and(|b| g.bodies.iter().any(|own| own == b))).collect();
+        d.surface_bounds = (0..)
+            .zip(&base.surface_bounds)
+            .map(|(body, &bounds)| if d.is_context(body) { bounds } else { fieldcraft_render::Aabb3::EMPTY })
+            .collect();
         d.surface_tris = base.surface_tris.iter().filter(|t| d.is_context(t.body)).copied().collect();
         let edges = base.surface_edges.iter().zip(&base.surface_edge_bodies).filter(|(_, b)| d.is_context(**b));
         (d.surface_edges, d.surface_edge_bodies) = edges.map(|(e, b)| (*e, *b)).unzip();
@@ -433,10 +442,21 @@ pub enum Field {
     Magnetic(MagneticField),
     /// The magnitude of the frictional slip over the last increment (secondary surfaces' nodes).
     ContactSlip,
+    /// The equivalent plastic strain (nonlinear static steps with a plastic material, averaged at
+    /// the nodes over the plastic elements; explicit frames, averaged over the elements).
+    PlasticStrain,
+    /// log₁₀ of the fatigue life: cycles of a constant amplitude loading, blocks of a history
+    /// (linear static steps with a fatigue assessment, [`crate::fatigue`]); infinite below the
+    /// endurance limit.
+    FatigueLogLife,
+    /// Palmgren–Miner fatigue damage of one cycle, or one block of a history.
+    FatigueDamage,
+    /// The fatigue safety factor against the endurance limit.
+    FatigueSafetyFactor,
 }
 
 impl Field {
-    pub const ALL: [Field; 48] = [
+    pub const ALL: [Field; 52] = [
         Field::Displacement,
         Field::DisplacementX,
         Field::DisplacementY,
@@ -458,6 +478,7 @@ impl Field {
         Field::StressXy,
         Field::StressXz,
         Field::StressYz,
+        Field::PlasticStrain,
         Field::Temperature,
         Field::HeatFlux,
         Field::WallHeatFlux,
@@ -485,6 +506,9 @@ impl Field {
         Field::Magnetic(MagneticField::X),
         Field::Magnetic(MagneticField::Y),
         Field::Magnetic(MagneticField::Z),
+        Field::FatigueLogLife,
+        Field::FatigueDamage,
+        Field::FatigueSafetyFactor,
     ];
 
     /// The id commands take (`von_mises`…).
@@ -511,6 +535,7 @@ impl Field {
             Field::StressXy => "stress_xy",
             Field::StressXz => "stress_xz",
             Field::StressYz => "stress_yz",
+            Field::PlasticStrain => "equivalent_plastic_strain",
             Field::Temperature => "temperature",
             Field::HeatFlux => "heat_flux",
             Field::WallHeatFlux => "wall_heat_flux",
@@ -522,6 +547,9 @@ impl Field {
             Field::Electric(e) => e.id(),
             Field::Harmonic(h) => h.id(),
             Field::Magnetic(m) => m.id(),
+            Field::FatigueLogLife => "fatigue_log_life",
+            Field::FatigueDamage => "fatigue_damage",
+            Field::FatigueSafetyFactor => "fatigue_safety_factor",
         }
     }
 
@@ -548,6 +576,7 @@ impl Field {
             Field::StressXy => "Stress XY",
             Field::StressXz => "Stress XZ",
             Field::StressYz => "Stress YZ",
+            Field::PlasticStrain => "Equivalent plastic strain",
             Field::Temperature => "Temperature",
             Field::HeatFlux => "Heat flux magnitude",
             Field::WallHeatFlux => "Wall heat flux (into wall)",
@@ -559,10 +588,14 @@ impl Field {
             Field::Electric(e) => e.label(),
             Field::Harmonic(h) => h.label(),
             Field::Magnetic(m) => m.label(),
+            Field::FatigueLogLife => "Fatigue life, log10 of cycles (blocks of a repeating history)",
+            Field::FatigueDamage => "Fatigue damage per cycle (per block of a history)",
+            Field::FatigueSafetyFactor => "Fatigue safety factor against the endurance limit",
         }
     }
 
-    /// What it measures; `None` for a code (a contact status).
+    /// What it measures; `None` for a code (a contact status) or a pure number (the fatigue
+    /// fields: shown as they are, an infinite life or safety factor in the top band).
     pub fn quantity(self) -> Option<Quantity> {
         Some(match self {
             Field::Displacement | Field::DisplacementX | Field::DisplacementY | Field::DisplacementZ | Field::ContactSlip | Field::ContactGap => {
@@ -573,9 +606,16 @@ impl Field {
             Field::Pressure => Quantity::Pressure,
             Field::Temperature => Quantity::Temperature,
             Field::HeatFlux | Field::WallHeatFlux => Quantity::HeatFlux,
-            // A status code; a cavity mode's field, normalised; magnetostatic A_z and B in SI
-            // (the units system has no current dimension).
-            Field::ContactStatus | Field::SafetyFactor | Field::Electric(_) | Field::Magnetic(_) => return None,
+            // A status code; a ratio; a strain; the fatigue fields are pure numbers; a cavity mode's
+            // field, normalised; magnetostatic A_z and B in SI (the units system has no current dimension).
+            Field::ContactStatus
+            | Field::SafetyFactor
+            | Field::PlasticStrain
+            | Field::Electric(_)
+            | Field::Magnetic(_)
+            | Field::FatigueLogLife
+            | Field::FatigueDamage
+            | Field::FatigueSafetyFactor => return None,
             Field::Harmonic(h) => h.quantity(),
             Field::ContactPressure
             | Field::ContactShear
@@ -661,10 +701,12 @@ impl Field {
                 | Field::Temperature
                 | Field::HeatFlux
                 | Field::WallHeatFlux
+                | Field::PlasticStrain
         ) && !self.is_finite_volume()
             && !self.is_contact()
             && !self.is_electromagnetic()
             && !self.is_harmonic()
+            && !self.is_fatigue()
     }
 
     /// Whether it changes sign by nature, so its bands are symmetric about zero and drawn with the diverging map
@@ -688,6 +730,28 @@ impl Field {
         matches!(self, Field::Electric(_) | Field::Magnetic(_))
     }
 
+    /// Whether it is a fatigue quantity (computed from a linear static step's stress and its
+    /// fatigue assessment, [`crate::fatigue`]).
+    pub fn is_fatigue(self) -> bool {
+        matches!(self, Field::FatigueLogLife | Field::FatigueDamage | Field::FatigueSafetyFactor)
+    }
+
+    /// Whether it combines the stored stresses with the model's current definitions (the factor of
+    /// safety with the yield strength, a fatigue field with the sections' materials, their
+    /// fatigue data and the assessment), so that a stale solve cannot be drawn.
+    pub fn needs_current_solve(self) -> bool {
+        self == Field::SafetyFactor || self.is_fatigue()
+    }
+
+    /// Why a [`Field::needs_current_solve`] field is withheld while the solve is stale.
+    pub fn stale_message(self) -> &'static str {
+        if self.is_fatigue() {
+            "fatigue fields require a current static result; solve again"
+        } else {
+            "factor of safety requires a current static result; solve again"
+        }
+    }
+
     /// Whether it is a contact quantity.
     pub fn is_contact(self) -> bool {
         matches!(self, Field::ContactPressure | Field::ContactGap | Field::ContactStatus | Field::ContactShear | Field::ContactSlip)
@@ -705,7 +769,7 @@ impl Field {
         let view = s.results_view.as_ref();
         let step = step.or(view.map(|v| v.step.as_str()))?;
         let (result, _) = s.latest_result(step)?;
-        let mut ids: Vec<&'static str> = Field::available(result).map(Field::id).collect();
+        let mut ids: Vec<&'static str> = available_in(&s.model, result).into_iter().map(Field::id).collect();
         let shown = view.filter(|v| v.step == step).and_then(|v| v.contour).map(Field::id).filter(|id| ids.contains(id));
         let start = shown.or(ids.first().copied()).unwrap_or("none");
         ids.push("none");
@@ -716,6 +780,11 @@ impl Field {
     /// frames that kept them (mode shapes have no stress scale), velocity for explicit frames.
     pub fn available(r: &StepResult) -> impl Iterator<Item = Field> + '_ {
         let contact = matches!(r.kind(), Kind::Static(s) if !s.contacts.is_empty());
+        let plastic = match r.kind() {
+            Kind::Static(s) => !s.plastic_strain.is_empty(),
+            Kind::Explicit(e) => e.frames.last().is_some_and(|f| !f.plastic_strain.is_empty()),
+            _ => false,
+        };
         let (stress, velocity, temperature, flux) = match r.kind() {
             Kind::Static(s) => (true, false, s.temperature.is_some(), false),
             Kind::Frequency(_) | Kind::Buckling(_) => (false, false, false, false),
@@ -753,6 +822,7 @@ impl Field {
         Field::ALL
             .into_iter()
             .filter(move |f| match f {
+                f if f.is_fatigue() => false,
                 Field::Velocity => velocity,
                 Field::SafetyFactor => matches!(r.kind(), Kind::Static(s) if !s.stress.is_empty()) && r.grid().is_none(),
                 Field::Pressure => false,
@@ -760,6 +830,7 @@ impl Field {
                 Field::WallHeatFlux => false,
                 Field::Temperature => temperature,
                 Field::HeatFlux => flux,
+                Field::PlasticStrain => plastic,
                 f if f.is_contact() => contact,
                 f if f.is_electromagnetic() || f.is_harmonic() => false,
                 f => stress || !f.is_stress(),
@@ -779,6 +850,23 @@ pub fn plot_units(r: &StepResult, display: &DisplaySystem) -> DisplaySystem {
     };
     let largest = modes.chain(frames).filter(|f| f.is_finite()).fold(0.0, |m: f64, f| m.max(f.abs()));
     display.settled(Quantity::Frequency, largest)
+}
+
+/// The fields `r` has in `model`: [`Field::available`] and, for a linear static step with a
+/// fatigue assessment, the fatigue fields (the safety factor when a material in use has an
+/// endurance limit).
+pub fn available_in(model: &Model, r: &StepResult) -> Vec<Field> {
+    let mut fields: Vec<Field> = Field::available(r).collect();
+    if let Ok(e) = crate::fatigue::availability(model, r) {
+        if !e.once {
+            fields.push(Field::FatigueLogLife);
+        }
+        fields.push(Field::FatigueDamage);
+        if e.endurance {
+            fields.push(Field::FatigueSafetyFactor);
+        }
+    }
+    fields
 }
 
 /// The unit of `q` in `display`: `None` for a number without one.
@@ -801,7 +889,7 @@ pub fn shown_all<const N: usize>(q: Quantity, si: [f64; N], display: &DisplaySys
 /// mass-normalised in `display`: (translations, rotations). The normalisation fixes the scale by
 /// the mass unit: φ in a system of mass unit M and length unit L is √M (translations) and L √M
 /// (rotations, per length) times φ in SI, where M and L are the units' sizes in kg and m. A
-/// buckling mode is scaled to a largest component of 1 and needs neither.
+/// buckling mode is scaled to a largest translation of 1 and needs neither.
 pub fn mode_scale(r: &StepResult, display: &DisplaySystem) -> (f64, f64) {
     match r.kind() {
         Kind::Frequency(_) => {
@@ -815,7 +903,7 @@ pub fn mode_scale(r: &StepResult, display: &DisplaySystem) -> (f64, f64) {
 /// The displacement in SI that one unit of a result's shape, as `display` shows it, stands for:
 /// a deformation scale multiplies the shown shape. A static or explicit displacement is a length
 /// (1: the scale is a ratio); a mode shape is drawn as the display units normalise it (a
-/// frequency mode by the mass, [`mode_scale`]; a buckling mode to a largest component of one
+/// frequency mode by the mass, [`mode_scale`]; a buckling mode to a largest translation of one
 /// length unit), so a scale of 5 draws it as large in every system as before SI storage.
 pub fn deformation_unit(r: &StepResult, display: &DisplaySystem) -> f64 {
     match r.kind() {
@@ -1056,57 +1144,88 @@ pub fn displacements(r: &StepResult, pick: Pick) -> Result<&[[f64; 3]]> {
     }
 }
 
-/// A field's value at every node of the result, in [`StepResult::nodes`] order. `model` gives
-/// the element connectivity an explicit frame's element stresses are averaged over.
-pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> Result<Vec<f64>> {
-    let unavailable = || EngineError::Params(format!("{} is not available for step `{}`", field.label(), r.step()));
-    // A nonlinear static step's frame keeps its own stress (when the step's output requests
-    // stress) and contact state, as long as the step's frames had room for them
+/// The nonlinear static frame `field` is read from at `pick`: `None` for the final state.
+fn saved_frame(r: &StepResult, field: Field, pick: Pick) -> Result<Option<&fieldcraft_solver::nonlinear::Frame>> {
+    // A nonlinear static step's frame keeps its own stress and plastic strain (when the step's
+    // output requests them) and contact state, as long as the step's frames had room for them
     // (nonlinear::MAX_FIELD_VALUES); without the field asked for only the
     // complete final frame may use the final solved fields. A frame cap may truncate the
     // history, so its last saved frame alone is not proof of the final state.
-    let mut frame_fields: Option<&fieldcraft_solver::nonlinear::Frame> = None;
-    if (field.is_stress() || field.is_contact())
+    let mut frame_fields = None;
+    if (field.is_stress() || field.is_contact() || field == Field::PlasticStrain)
         && let Kind::Static(s) = r.kind()
         && let (Some(k), Some(h)) = (pick.frame, &s.nonlinear)
     {
-        frame_fields = h.frames.get(k).filter(|f| if field.is_stress() { f.has_stress() } else { f.has_contacts() });
-        let final_frame = || {
-            k.checked_add(1) == Some(h.frames.len())
-                && h.increments.iter().filter(|i| i.converged).count().checked_add(1) == Some(h.frames.len())
-                && h.frames.get(k).is_some_and(|f| f.displacement == s.displacement)
-        };
-        if frame_fields.is_none() && !final_frame() {
+        frame_fields = h.frames.get(k).filter(|f| {
+            if field.is_stress() {
+                f.has_stress()
+            } else if field == Field::PlasticStrain {
+                f.has_plastic_strain()
+            } else {
+                f.has_contacts()
+            }
+        });
+        if frame_fields.is_none() && !h.is_final_frame(k, &s.displacement) {
             return Err(EngineError::Params(format!(
-                "{} was not saved at nonlinear increment {k} of step `{}` (frames keep stress only when the step's output requests stress, and stress and contact fields only up to {} values); only final-state stress/contact fields are available",
+                "{} was not saved at nonlinear increment {k} of step `{}` (frames keep stress only when the step's output requests stress, plastic strain only when it requests plastic_strain, and stress, plastic strain and contact fields only up to {} values); only final-state stress, plastic strain and contact fields are available",
                 field.label(),
                 s.step,
                 fieldcraft_solver::nonlinear::MAX_FIELD_VALUES
             )));
         }
     }
-    let component = |f: fn(&[f64; 3]) -> f64| -> Result<Vec<f64>> { Ok(displacements(r, pick)?.iter().map(f).collect()) };
-    let stresses = || -> Result<std::borrow::Cow<'_, [[f64; 6]]>> {
-        match r.kind() {
-            Kind::Static(s) => Ok(std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()))),
-            Kind::Frequency(_)
-            | Kind::Buckling(_)
-            | Kind::Fluid(_)
-            | Kind::FluidFv(_)
-            | Kind::Heat(_)
-            | Kind::Cavity(_)
-            | Kind::Harmonic(_)
-            | Kind::Magnetostatic(_)
-            | Kind::Driven(_) => Err(unavailable()),
-            Kind::Explicit(e) => {
-                let f = frame(e, pick)?;
-                if f.stress.is_empty() {
-                    return Err(unavailable());
-                }
-                Ok(std::borrow::Cow::Owned(nodal_average(model, &e.nodes, &e.elements, &f.stress)))
+    Ok(frame_fields)
+}
+
+/// The stress at every node of a static or explicit result, from `frame_fields` when given.
+fn nodal_stresses<'a>(
+    model: &Model,
+    r: &'a StepResult,
+    field: Field,
+    pick: Pick,
+    frame_fields: Option<&'a fieldcraft_solver::nonlinear::Frame>,
+) -> Result<std::borrow::Cow<'a, [[f64; 6]]>> {
+    let unavailable = || EngineError::Params(format!("{} is not available for step `{}`", field.label(), r.step()));
+    match r.kind() {
+        Kind::Static(s) => Ok(std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()))),
+        Kind::Frequency(_)
+        | Kind::Buckling(_)
+        | Kind::Fluid(_)
+        | Kind::FluidFv(_)
+        | Kind::Heat(_)
+        | Kind::Cavity(_)
+        | Kind::Harmonic(_)
+        | Kind::Magnetostatic(_)
+        | Kind::Driven(_) => Err(unavailable()),
+        Kind::Explicit(e) => {
+            let f = frame(e, pick)?;
+            if f.stress.is_empty() {
+                return Err(unavailable());
             }
+            Ok(std::borrow::Cow::Owned(nodal_average(model, &e.nodes, &e.elements, &f.stress)))
         }
-    };
+    }
+}
+
+/// What a factor of safety between the nodes is made of: the nodal stresses and each element's
+/// yield strength. Errors as the factor of safety field does.
+pub(crate) fn stresses_and_yields<'a>(
+    model: &Model,
+    r: &'a StepResult,
+    pick: Pick,
+) -> Result<(std::borrow::Cow<'a, [[f64; 6]]>, std::collections::BTreeMap<u32, f64>)> {
+    let field = Field::SafetyFactor;
+    let stress = nodal_stresses(model, r, field, pick, saved_frame(r, field, pick)?)?;
+    Ok((stress, element_yields(model, r.nodes())?))
+}
+
+/// A field's value at every node of the result, in [`StepResult::nodes`] order. `model` gives
+/// the element connectivity an explicit frame's element stresses are averaged over.
+pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> Result<Vec<f64>> {
+    let unavailable = || EngineError::Params(format!("{} is not available for step `{}`", field.label(), r.step()));
+    let frame_fields = saved_frame(r, field, pick)?;
+    let component = |f: fn(&[f64; 3]) -> f64| -> Result<Vec<f64>> { Ok(displacements(r, pick)?.iter().map(f).collect()) };
+    let stresses = || nodal_stresses(model, r, field, pick, frame_fields);
     let each = |f: &dyn Fn(&[f64; 6]) -> f64| -> Result<Vec<f64>> { Ok(stresses()?.iter().map(f).collect()) };
     let principal = |k: usize| each(&|t| fieldcraft_fem::principal(t).get(k).copied().unwrap_or(f64::NAN));
     match field {
@@ -1149,6 +1268,21 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
             Kind::Static(s) if !s.contacts.is_empty() => Ok(contact_values(&s.nodes, frame_fields.map_or(&s.contacts, |f| &f.contacts), field)),
             _ => Err(unavailable()),
         },
+        Field::PlasticStrain => match r.kind() {
+            Kind::Static(s) => {
+                let values = frame_fields.map_or(&s.plastic_strain, |f| &f.plastic_strain);
+                if values.is_empty() { Err(unavailable()) } else { Ok(values.clone()) }
+            }
+            Kind::Explicit(e) => {
+                let f = frame(e, pick)?;
+                if f.plastic_strain.is_empty() {
+                    return Err(unavailable());
+                }
+                let records: Vec<[f64; 1]> = f.plastic_strain.iter().map(|v| [*v]).collect();
+                Ok(nodal_average(model, &e.nodes, &e.elements, &records).into_iter().map(|[v]| v).collect())
+            }
+            _ => Err(unavailable()),
+        },
         Field::Electric(e) => match r.kind() {
             Kind::Cavity(c) => e.values(c, pick),
             _ => Err(unavailable()),
@@ -1177,6 +1311,9 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
         Field::StressXy => each(&|t| t[3]),
         Field::StressXz => each(&|t| t[4]),
         Field::StressYz => each(&|t| t[5]),
+        Field::FatigueLogLife => crate::fatigue::field(model, r, crate::fatigue::Quantity::LogLife),
+        Field::FatigueDamage => crate::fatigue::field(model, r, crate::fatigue::Quantity::Damage),
+        Field::FatigueSafetyFactor => crate::fatigue::field(model, r, crate::fatigue::Quantity::SafetyFactor),
     }
 }
 
@@ -1184,23 +1321,25 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
 /// Design, failures resulting from static loading). At a shared node, use the least
 /// yield strength of its incident elements with the same averaged nodal stress.
 fn safety_factors(model: &Model, nodes: &[u32], stress: &[[f64; 6]]) -> Result<Vec<f64>> {
-    if nodes.len() != stress.len() || stress.is_empty() {
-        return Err(EngineError::Params("factor of safety requires saved nodal stresses".into()));
-    }
-    let mut yields = vec![f64::NAN; nodes.len()];
+    let yields = node_yields(model, nodes, stress)?;
+    Ok(yields.into_iter().zip(stress).map(|(y, t)| y / fieldcraft_fem::von_mises(t)).collect())
+}
+
+/// Each element's yield strength by its section (the least of several). Refuses a material
+/// without one on an element with a result node.
+fn element_yields(model: &Model, nodes: &[u32]) -> Result<std::collections::BTreeMap<u32, f64>> {
+    let mut yields = std::collections::BTreeMap::new();
     let mut missing = std::collections::BTreeSet::new();
     for section in model.sections().values() {
         let set = model.resolve_set(&section.set)?;
         let strength = model.material(&section.material).and_then(|m| m.strength);
         for label in set.elements {
             let Some(element) = model.element(label) else { continue };
-            for node in &element.nodes {
-                let Some(yield_at_node) = nodes.binary_search(node).ok().and_then(|i| yields.get_mut(i)) else { continue };
-                if let Some(strength) = strength {
-                    *yield_at_node = yield_at_node.min(strength.yield_strength);
-                } else {
-                    missing.insert(section.material.as_str());
-                }
+            if let Some(strength) = strength {
+                let least = yields.entry(label).or_insert(strength.yield_strength);
+                *least = least.min(strength.yield_strength);
+            } else if element.nodes.iter().any(|n| nodes.binary_search(n).is_ok()) {
+                missing.insert(section.material.as_str());
             }
         }
     }
@@ -1210,7 +1349,23 @@ fn safety_factors(model: &Model, nodes: &[u32], stress: &[[f64; 6]]) -> Result<V
             missing.into_iter().collect::<Vec<_>>().join(", ")
         )));
     }
-    Ok(yields.into_iter().zip(stress).map(|(y, t)| y / fieldcraft_fem::von_mises(t)).collect())
+    Ok(yields)
+}
+
+/// The least yield strength of the elements at each node; NaN at a node of no section.
+fn node_yields(model: &Model, nodes: &[u32], stress: &[[f64; 6]]) -> Result<Vec<f64>> {
+    if nodes.len() != stress.len() || stress.is_empty() {
+        return Err(EngineError::Params("factor of safety requires saved nodal stresses".into()));
+    }
+    let mut yields = vec![f64::NAN; nodes.len()];
+    for (label, strength) in element_yields(model, nodes)? {
+        for node in model.element(label).into_iter().flat_map(|e| &e.nodes) {
+            if let Some(least) = nodes.binary_search(node).ok().and_then(|i| yields.get_mut(i)) {
+                *least = least.min(strength);
+            }
+        }
+    }
+    Ok(yields)
 }
 
 /// A contact field at every node of a static result (`nodes`, from `contacts`, the final state's
@@ -1255,8 +1410,8 @@ fn contact_values(nodes: &[u32], contacts: &[fieldcraft_solver::contact::Contact
 
 /// Element values (in `elements` order) averaged at the nodes (in `nodes` order) of the
 /// elements around them; a node no element reaches gets NaN.
-fn nodal_average(model: &Model, nodes: &[u32], elements: &[u32], values: &[[f64; 6]]) -> Vec<[f64; 6]> {
-    let mut sum = vec![[0.0; 6]; nodes.len()];
+fn nodal_average<const N: usize>(model: &Model, nodes: &[u32], elements: &[u32], values: &[[f64; N]]) -> Vec<[f64; N]> {
+    let mut sum = vec![[0.0; N]; nodes.len()];
     let mut count = vec![0u32; nodes.len()];
     for (label, v) in elements.iter().zip(values) {
         let Some(e) = model.element(*label) else { continue };
@@ -1270,7 +1425,7 @@ fn nodal_average(model: &Model, nodes: &[u32], elements: &[u32], values: &[[f64;
             }
         }
     }
-    sum.into_iter().zip(count).map(|(s, c)| if c == 0 { [f64::NAN; 6] } else { s.map(|x| x / f64::from(c)) }).collect()
+    sum.into_iter().zip(count).map(|(s, c)| if c == 0 { [f64::NAN; N] } else { s.map(|x| x / f64::from(c)) }).collect()
 }
 
 /// The smallest and largest finite value, with the nodes they are at (`labels` in the same
@@ -1310,6 +1465,21 @@ pub fn safety_factor_plot_range(labels: &[u32], values: &[f64]) -> Option<((u32,
     }
 }
 
+/// The colour-scale bounds of a contour of `field`: [`range`], except for the fields that can be
+/// infinite at every node (the safety factor of an unloaded part, a fatigue life or safety factor
+/// below the endurance limit everywhere), which take [`safety_factor_plot_range`] so that they
+/// are still drawn.
+pub fn plot_range(field: Field, labels: &[u32], values: &[f64]) -> Option<((u32, f64), (u32, f64))> {
+    if field == Field::SafetyFactor || field.is_fatigue() { safety_factor_plot_range(labels, values) } else { range(labels, values) }
+}
+
+/// The extrema the legend of a fatigue field reports: its finite range, leaving out the infinite
+/// values (an infinite life or safety factor is drawn in the top band), and infinite only where
+/// every value is.
+pub fn fatigue_extrema(labels: &[u32], values: &[f64]) -> Option<((u32, f64), (u32, f64))> {
+    range(labels, values).or_else(|| safety_factor_extrema(labels, values))
+}
+
 /// Infinite factors occupy the over band. Replace infinity only in the geometry passed to
 /// the linear band interpolator, so its arithmetic stays finite.
 pub fn safety_factor_plot_values(values: &mut [f64], bands: &mut fieldcraft_render::contour::Bands) {
@@ -1321,6 +1491,29 @@ pub fn safety_factor_plot_values(values: &mut [f64], bands: &mut fieldcraft_rend
                 *value = over;
             }
         }
+    }
+}
+
+/// The value an infinite fatigue life or safety factor is drawn at: the top of the colour scale
+/// (`bands.max`, or just above it where the scale has an "over" band, which then is the top band),
+/// so the geometry the band interpolation cuts stays finite. An edge from a finite node to an
+/// infinite one is interpolated up to that value, so the top band starts where the value reaches
+/// the band's level. Everything else is drawn as it is.
+pub fn fatigue_plot_value(value: f64, bands: &fieldcraft_render::contour::Bands) -> f64 {
+    if value != f64::INFINITY {
+        value
+    } else if bands.over {
+        bands.max.next_up()
+    } else {
+        bands.max
+    }
+}
+
+/// [`fatigue_plot_value`] for every value (the geometry passed to the band interpolator; take the
+/// extrema first).
+pub fn fatigue_plot_values(values: &mut [f64], bands: &fieldcraft_render::contour::Bands) {
+    for value in values {
+        *value = fatigue_plot_value(*value, bands);
     }
 }
 
@@ -1344,6 +1537,16 @@ impl Session {
     /// field's range, a frequency step's modes and an explicit step's frame times (the
     /// `results.*` commands' reply), every number in the display system ([`Session::units`]).
     pub fn results_report(&self) -> Value {
+        self.report(true)
+    }
+
+    /// [`Session::results_report`] for the window: a fatigue field that takes long and is not evaluated yet is said to be
+    /// unavailable, not evaluated here.
+    pub fn results_report_now(&self) -> Value {
+        self.report(false)
+    }
+
+    fn report(&self, evaluate: bool) -> Value {
         let display = self.units();
         let Some(v) = &self.results_view else { return json!({"view": null}) };
         let Some((r, current)) = self.latest_result(&v.step) else { return json!({"view": view_json(v, None, display)}) };
@@ -1353,10 +1556,12 @@ impl Session {
         if let Some(f) = v.contour
             && !matches!(r.kind(), Kind::Fluid(_))
         {
-            let values = if f == Field::SafetyFactor && !current {
-                Err(EngineError::Params("factor of safety requires a current static result; solve again".into()))
+            let values = if f.needs_current_solve() && !current {
+                Err(EngineError::Params(f.stale_message().into()))
+            } else if !evaluate && f.is_fatigue() && self.fatigue_takes_long(&v.step) {
+                Err(EngineError::Params(format!("{} is still being calculated", f.label().to_lowercase())))
             } else {
-                field_values(&self.model, r, f, v.pick())
+                self.field_values(r, f, v.pick())
             };
             match values {
                 Ok(values) => {
@@ -1599,6 +1804,15 @@ pub fn view_json(v: &ResultsView, r: Option<&StepResult>, display: &DisplaySyste
 
 #[cfg(test)]
 mod tests {
+    /// The legend and caption of a headless picture are drawn with a bitmap font that has only
+    /// ASCII glyphs and draws anything else as `?`, so every field label is plain ASCII.
+    #[test]
+    fn every_field_label_is_ascii() {
+        for f in Field::ALL {
+            assert!(f.label().is_ascii(), "{}: the label {:?} has a non-ASCII character", f.id(), f.label());
+        }
+    }
+
     #[test]
     fn factor_of_safety_infinity_is_not_a_finite_marker() {
         let labels = [1, 2, 3];
@@ -1651,6 +1865,8 @@ mod tests {
         let stress = [[100e6, 0., 0., 0., 0., 0.], [100e6, 0., 0., 0., 0., 0.], [0.; 6]];
         let factors = safety_factors(&model, &[1, 2, 3], &stress).unwrap();
         assert_eq!(factors, vec![4.0, 2.0, f64::INFINITY]);
+        // Between the nodes an element yields at its own strength, the shared node's included.
+        assert_eq!(element_yields(&model, &[1, 2, 3]).unwrap().into_iter().collect::<Vec<_>>(), [(1, 400e6), (2, 200e6)]);
         let mut weak = model.material("Weak").unwrap().clone();
         weak.strength = None;
         model.replace_material("Weak", weak).unwrap();
@@ -1841,8 +2057,8 @@ mod tests {
         assert_eq!(Field::available(modes).count(), 4);
         assert_eq!(
             Field::available(bend).count(),
-            Field::ALL.len() - 33,
-            "all but velocity, pressure, the thermal, the contact, the electromagnetic, the harmonic and the finite-volume fields"
+            Field::ALL.len() - 37,
+            "all but velocity, pressure, the thermal, the contact, the electromagnetic, the harmonic, the finite-volume and the fatigue fields"
         );
         assert!(field_values(&s.model, modes, Field::VonMises, Pick { mode: 1, frame: None }).is_err());
         assert!(field_values(&s.model, modes, Field::Displacement, Pick { mode: 9, frame: None }).is_err());

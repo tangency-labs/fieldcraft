@@ -33,21 +33,23 @@ pub struct Edge {
     pub faces: Vec<u32>,
     /// A polyline along it, start to end.
     pub points: Vec<[f64; 3]>,
+    /// Its length (mm): along its exact curve where [`Edge::length_exact`], else along its
+    /// polyline, which is shorter than a curve by the chords' sag (#1524).
+    pub length: f64,
+    /// Whether [`Edge::length`] was measured on the kernel's curve all along the edge
+    /// ([`crate::edge_length`]); `false` for a mesh body's edges, and where the kernel gives no
+    /// derivative of the curve.
+    pub length_exact: bool,
 }
 
 impl Edge {
-    /// The length of its polyline.
-    pub fn length(&self) -> f64 {
-        self.points.windows(2).map(|w| distance(w[0], w[1])).sum()
-    }
-
     /// The point `fraction` of its length along it from its start (0: the start, 1: the end);
     /// `None` for a fraction outside 0..=1 or an edge without points.
     pub fn point_at(&self, fraction: f64) -> Option<[f64; 3]> {
         if !(0.0..=1.0).contains(&fraction) {
             return None;
         }
-        let mut left = fraction * self.length();
+        let mut left = fraction * polyline_length(&self.points);
         for w in self.points.windows(2) {
             let l = distance(w[0], w[1]);
             if left <= l && l > 0.0 {
@@ -60,8 +62,13 @@ impl Edge {
     }
 }
 
-fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// The length of a polyline.
+pub(crate) fn polyline_length(points: &[[f64; 3]]) -> f64 {
+    points.windows(2).map(|w| distance(w[0], w[1])).sum()
 }
 
 /// A B-rep vertex of a body: where edges end.
@@ -197,27 +204,51 @@ impl Shape {
         Ok(self.vertex_names(&mesh))
     }
 
-    /// The body's edges with their persistent names, from a tessellation fine enough to place them.
+    /// The body's edges with their persistent names, from a tessellation fine enough to place
+    /// them, and their lengths along their exact curves.
     pub fn edges(&self) -> Result<Vec<Edge>> {
-        let mesh = self.tessellate((self.size()? * EDGE_TOLERANCE).max(1e-4))?;
-        Ok(self.edges_of(&mesh))
+        Ok(self.measured_edges()?.1)
     }
 
     /// [`Shape::edges`] and [`Shape::vertices`] from one tessellation: a large part is
     /// tessellated once, not once for each.
     pub fn edges_and_vertices(&self) -> Result<(Vec<Edge>, Vec<Vertex>)> {
-        let mesh = self.tessellate((self.size()? * EDGE_TOLERANCE).max(1e-4))?;
-        Ok((self.edges_of(&mesh), self.vertex_names(&mesh)))
+        let (mesh, edges) = self.measured_edges()?;
+        Ok((edges, self.vertex_names(&mesh)))
     }
 
-    /// The edges of `mesh` (a tessellation of this shape) with their persistent names.
+    /// The tessellation [`Shape::edges`] places the edges on, and the edges measured along their
+    /// exact curves ([`crate::edge_length`]; along their polylines for a mesh body).
+    fn measured_edges(&self) -> Result<(SurfaceMesh, Vec<Edge>)> {
+        let brep = self.tessellate_brep((self.size()? * EDGE_TOLERANCE).max(1e-4))?;
+        let brep_edges = brep.edges.clone();
+        let mesh = self.virtual_mesh(brep);
+        let mut edges = self.edges_of(&mesh);
+        if !self.body.is_mesh() {
+            let lengths = crate::edge_length::lengths(self.body.record(), &brep_edges, &mesh.edges);
+            for (e, (length, exact)) in edges.iter_mut().zip(lengths) {
+                e.length = length;
+                e.length_exact = exact;
+            }
+        }
+        Ok((mesh, edges))
+    }
+
+    /// The edges of `mesh` (a tessellation of this shape) with their persistent names, measured
+    /// along their polylines.
     pub(crate) fn edges_of(&self, mesh: &SurfaceMesh) -> Vec<Edge> {
         let names = self.edge_names(mesh);
         names
             .into_iter()
             .zip(&mesh.edges)
             .enumerate()
-            .map(|(i, (name, points))| Edge { name, faces: mesh.edge_faces.get(i).cloned().unwrap_or_default(), points: points.clone() })
+            .map(|(i, (name, points))| Edge {
+                name,
+                faces: mesh.edge_faces.get(i).cloned().unwrap_or_default(),
+                points: points.clone(),
+                length: polyline_length(points),
+                length_exact: false,
+            })
             .collect()
     }
 }
@@ -248,7 +279,7 @@ mod tests {
         for e in &edges {
             let base = e.name.split('~').next().unwrap();
             assert!(base.split('|').all(|f| faces.contains(&f)), "{} is not named after the faces {faces:?}", e.name);
-            assert!(e.length() > 0.0, "{}", e.name);
+            assert!(e.length > 0.0, "{}", e.name);
         }
     }
 
@@ -261,8 +292,8 @@ mod tests {
         // The through-thickness edges are as long as the plate is thick, before and after.
         for e in &ea {
             let other = eb.iter().find(|x| x.name == e.name).unwrap();
-            if (e.length() - 10.0).abs() < 1e-6 {
-                assert!((other.length() - 15.0).abs() < 1e-6, "{}: {}", e.name, other.length());
+            if (e.length - 10.0).abs() < 1e-6 {
+                assert!((other.length - 15.0).abs() < 1e-6, "{}: {}", e.name, other.length);
             }
         }
         let fine = a.bodies[0].tessellate(1e-3).unwrap();
@@ -294,7 +325,13 @@ mod tests {
 
     #[test]
     fn points_along_an_edge() {
-        let e = super::Edge { name: "e".into(), faces: vec![], points: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0]] };
+        let e = super::Edge {
+            name: "e".into(),
+            faces: vec![],
+            points: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0]],
+            length: 4.0,
+            length_exact: false,
+        };
         assert_eq!(e.point_at(0.0), Some([0.0, 0.0, 0.0]));
         assert_eq!(e.point_at(0.5), Some([2.0, 0.0, 0.0]));
         assert_eq!(e.point_at(0.75), Some([2.0, 1.0, 0.0]));

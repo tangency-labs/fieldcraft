@@ -25,7 +25,7 @@ const SAME_AXIS: f64 = 1e-6; // unit-factors: relative to the body's size
 pub const OPEN: CommandSpec = CommandSpec {
     id: "geometry.open",
     label: "Open Design",
-    params: r#"{"path": "part.solidcraft", "model"?: "keep"} — opens a SolidCraft design (.sc, .solidcraft, .solvecraft) or imports a CAD file through SolidCraft as a base feature (STEP .step/.stp, IGES .iges/.igs, and FreeCAD .fcstd and Rhino .3dm in native builds: what SolidCraft's format table reads as B-rep) and makes its placed bodies the geometry; a triangle file is refused (geometry.import.mesh imports it as surfaces, never volume-meshed). When `path` is allowed by the session's folder roots, the file is not found on disk, and `path` matches a design copy embedded in the opened model, that embedded copy is opened instead with a warning in `warnings`. `model`: "keep" (default) keeps the mesh and every definition, so opening the same design again after an edit picks up the change and sets follow their persistent face names; "new" starts a new model with the design (no mesh, sets, materials, sections, BCs, loads or steps; the unit system stays; the model is untitled until saved, and undo restores the previous file). The reply's `related` is false when the model (before the open) refers to bodies (mesh tags, set geometry) and the design has none of them, or refers to none but has a mesh or definitions and its design (if any) shares no body with this one, and `stale` lists what no longer resolves: `mesh_bodies` (bodies the mesh is tagged with that the design lacks) `sets` (sets naming a body or face it lacks) and `seeds` (seeds on edges or faces it lacks), and `references` every definition naming a face, edge or vertex of a body the design has but not that entity ({owner, reference, why}). Such a name is first looked for again as file.open does (`renamed`, `mismatched`). `errors` lists the features that failed to rebuild with the `bodies` each may change, `surface_bodies` the bodies that are surfaces (open by design, enclosing no volume: a midsurface model for shell elements, mesh.shell, which tet and hex meshes cannot fill), and `warnings` says each in one line. One undo step"#,
+    params: r#"{"path": "part.solidcraft", "model"?: "keep"} — opens a SolidCraft design (.sc, .solidcraft, .solvecraft) or imports a CAD file through SolidCraft as a base feature (STEP .step/.stp, IGES .iges/.igs, and FreeCAD .fcstd and Rhino .3dm in native builds: what SolidCraft's format table reads as B-rep) and makes its placed bodies the geometry; a triangle file is refused (geometry.import.mesh imports it as surfaces, never volume-meshed). When `path` is allowed by the session's folder roots, the file is not found on disk, and `path` matches a design copy embedded in the opened model, that embedded copy is opened instead with a warning in `warnings`. `model`: "keep" (default) keeps the mesh and every definition, so opening the same design again after an edit picks up the change and sets follow their persistent face names; "new" starts a new model with the design (no mesh, sets, materials, sections, BCs, loads or steps; the unit system stays; the model is untitled until saved, and undo restores the previous file). The reply's `related` is false when the model (before the open) refers to bodies (mesh tags, set geometry) and the design has none of them, or refers to none but has a mesh or definitions and its design (if any) shares no body with this one, and `stale` lists what no longer resolves: `mesh_bodies` (bodies the mesh is tagged with that the design lacks) `sets` (sets naming a body or face it lacks) and `seeds` (seeds on edges or faces it lacks), and `references` every definition naming a face, edge or vertex of a body the design has but not that entity ({owner, reference, why}). Such a name is first looked for again as file.open does (`renamed`, `mismatched`). `errors` lists the features that failed to rebuild with the `bodies` each may change, `surface_bodies` the bodies that are surfaces (open by design, enclosing no volume: a midsurface model for shell elements, mesh.shell, which tet and hex meshes cannot fill), and `warnings` says each in one line. `import_notes` is what the CAD reader noted, grouped by kind across the solids, in plain words and the display units: [{level: "check" (something may be missing or wrong: look before meshing) | "info" (handled: nothing to do), text, solids, details (the reader's own lines)}], the ones to check first; each text is also a warning. One undo step"#,
     form: Some(super::forms::OPEN_DESIGN),
     kind: CommandKind::Model,
     requires: &[],
@@ -35,7 +35,7 @@ pub const OPEN: CommandSpec = CommandSpec {
 pub const BODIES: CommandSpec = CommandSpec {
     id: "geometry.bodies",
     label: "Bodies",
-    params: "{} — the open design's bodies: measures, persistent face names (by face index) and edges (persistent name `<face>|<face>`, `~k` when several separate the same faces, and length) and vertices (persistent name `<face>|<face>|<face>` after the faces that meet there, `~k` when several touch the same faces, and point). A body SolidCraft cannot tessellate is listed with its measures and faces, no edges or vertices, and `error` saying why",
+    params: "{} — the open design's bodies: measures, persistent face names (by face index) and edges (persistent name `<face>|<face>`, `~k` when several separate the same faces, `length` along the exact curve, and `length_exact`: false where the kernel gives no curve to measure on, so the polyline's shorter length is given) and vertices (persistent name `<face>|<face>|<face>` after the faces that meet there, `~k` when several touch the same faces, and point). A body SolidCraft cannot tessellate is listed with its measures and faces, no edges or vertices, and `error` saying why; one with a face that is not valid (its edges cross) without its measures, which would be wrong",
     form: Some(&[]),
     kind: CommandKind::Model,
     requires: &[], // No design is an answer too: no bodies.
@@ -120,7 +120,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         Err(e) => return Err(e),
     };
     let source = SourceFile::of(super::file::absolute(path), &bytes)?;
-    let (opened, import_warnings) = open_geometry(path, &bytes)?;
+    let (opened, import_notes) = open_geometry(path, &bytes)?;
     // The model's partitions cut the design again (a new model has none), and its names are
     // brought to the design's (#605).
     let (design, names) = if new_model {
@@ -145,8 +145,12 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         fit.sets.clear();
         fit.seeds.clear();
     }
-    let mut warnings: Vec<String> = import_warnings
-        .into_iter()
+    // What the reader noted, in plain words and the display units: each also a warning.
+    let notes = import_notes.explain(s.units());
+    let mut warnings: Vec<String> = notes
+        .iter()
+        .map(|n| n.text.clone())
+        .chain(import_notes.warnings)
         .chain(fallback_warning)
         .chain(design.errors.iter().map(|e| e.warning()))
         .chain(names.warnings())
@@ -165,6 +169,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         // So is a definition whose name the design no longer has, or one it now names otherwise.
         "warnings": warnings,
         "surface_bodies": surface_bodies,
+        "import_notes": notes,
         "model": if new_model { "new" } else { "kept" },
         "related": fit.related,
         "renamed": names.json()["renamed"],
@@ -216,10 +221,12 @@ pub(super) fn opened_stale(s: &Session, names: &super::names::Report) -> Value {
 }
 
 fn fit(s: &Session, design: &Design) -> Fit {
-    let has = |body: &str| design.body(body).is_some() || s.surfaces.iter().any(|t| t.name == body);
+    // A sketch's line members are tagged on a body named after it (mesh.line.generate).
+    let sketches = super::names::SketchNames::new(design);
+    let has = |body: &str| design.body(body).is_some() || s.surfaces.iter().any(|t| t.name == body) || sketches.has(body);
     let resolves = |r: &GeometryRef| match (&r.entity, design.body(&r.body)) {
         (Entity::Face(face), Some(b)) => b.faces().iter().any(|f| &f.name == face),
-        _ => has(&r.body),
+        _ => sketches.resolves(r).unwrap_or_else(|| has(&r.body)),
     };
     let tagged: BTreeSet<&str> = s.model.classification().entities().iter().map(|r| r.body.as_str()).collect();
     let mut referenced = tagged.clone();
@@ -274,12 +281,21 @@ fn bodies(s: &mut Session, _: &Value) -> Result<Value> {
         // is still listed, with why, so one such part does not hide the rest of an assembly.
         match b.edges_and_vertices() {
             Ok((edges, vertices)) => {
-                body["edges"] = edges.iter().map(|e| json!({"name": e.name, "length": e.length()})).collect();
+                body["edges"] = edges.iter().map(|e| json!({"name": e.name, "length": e.length, "length_exact": e.length_exact})).collect();
                 body["vertices"] = vertices.iter().map(|v| json!({"name": v.name, "point": v.point})).collect();
             }
             Err(e) => {
                 body["edges"] = json!([]);
                 body["vertices"] = json!([]);
+                // A face that is not valid (its edges cross): the kernel's measures of the body
+                // are not to be trusted either, so they are left out (#1514).
+                if matches!(e, fieldcraft_geometry::Error::InvalidFace(_))
+                    && let Some(o) = body.as_object_mut()
+                {
+                    for key in ["volume", "area", "centroid", "bbox"] {
+                        o.remove(key);
+                    }
+                }
                 body["error"] = json!(e.to_string());
             }
         }
@@ -846,8 +862,7 @@ END-ISO-10303-21;
     /// One body SolidCraft cannot tessellate does not hide the others: every body is listed, the
     /// refused one with its measures, no edges or vertices, and why.
     #[test]
-    #[ignore = "known failure: SolidCraft v0.65 tessellates the self-crossing BowTie sheet instead of refusing it, so the file holds no untessellatable body (#1514)"]
-    fn known_failure_bodies_lists_every_body_when_one_cannot_be_tessellated() {
+    fn bodies_lists_every_body_when_one_cannot_be_tessellated() {
         let dir = std::env::temp_dir().join(format!("fieldcraft-bodies-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("rod-and-sheet.step");
@@ -864,6 +879,9 @@ END-ISO-10303-21;
         assert!(sheet["error"].as_str().is_some_and(|e| e.contains("tessellat")), "{sheet}");
         assert!(sheet["edges"].as_array().unwrap().is_empty() && sheet["vertices"].as_array().unwrap().is_empty(), "{sheet}");
         assert_eq!(sheet["faces"].as_array().unwrap().len(), 1, "{sheet}");
+        // Its measures (area 20, a centroid outside its box) are not the face's: left out.
+        assert!(["volume", "area", "centroid", "bbox"].iter().all(|k| sheet.get(k).is_none()), "{sheet}");
+        assert!(rod["area"].as_f64().is_some_and(|a| a > 0.0), "{rod}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

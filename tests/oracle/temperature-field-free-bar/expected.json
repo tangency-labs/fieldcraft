@@ -1,0 +1,112 @@
+{
+ "title": "Free bar under a linear temperature field (hex20)",
+ "kind": "theory",
+ "source": "Thermoelasticity of a free body: a temperature linear in the coordinates gives a compatible thermal strain, hence no stress, and the displacement integrates the strain (Timoshenko and Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, §150)",
+ "quantities": [
+  {
+   "id": "mises_max",
+   "quantity": "largest von Mises stress (MPa): zero",
+   "measure": {
+    "from": "solve",
+    "pointer": "/max_von_mises/value"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-06
+   },
+   "reason": "a compatible thermal strain is stress-free; E α ΔT is 252 MPa here, so 1e-6 MPa is rounding"
+  },
+  {
+   "id": "ux_tip",
+   "quantity": "u_x at (200, 20, 20): α b (x²/2 − (y² + z²)/2)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Heat",
+     "at": [
+      [
+       200,
+       20,
+       20
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.1176,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "hex20 represents the quadratic displacement exactly; what remains is rounding"
+  },
+  {
+   "id": "uy_tip",
+   "quantity": "u_y at (200, 20, 20): α b x y",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Heat",
+     "at": [
+      [
+       200,
+       20,
+       20
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/1"
+   },
+   "value": 0.024,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "hex20 represents the quadratic displacement exactly; what remains is rounding"
+  },
+  {
+   "id": "uz_tip",
+   "quantity": "u_z at (200, 20, 20): α b x z",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Heat",
+     "at": [
+      [
+       200,
+       20,
+       20
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": 0.024,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "hex20 represents the quadratic displacement exactly; what remains is rounding"
+  },
+  {
+   "id": "ux_mid",
+   "quantity": "u_x at (100, 10, 0): α b (x²/2 − (y² + z²)/2)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Heat",
+     "at": [
+      [
+       100,
+       10,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.0297,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "hex20 represents the quadratic displacement exactly; what remains is rounding"
+  }
+ ]
+}

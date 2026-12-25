@@ -178,6 +178,8 @@ pub fn frame(id: &str) -> Frame {
         "mesh.element.add",
         "mesh.element.remove",
         "mesh.member.create",
+        "mesh.member.subdivide",
+        "mesh.member.extrude",
         "mesh.clear",
         "mesh.renumber",
         "mesh.tag",
@@ -217,6 +219,16 @@ pub fn read(v: &Value, q: Quantity, input: &DisplaySystem) -> Option<std::result
 trait Leaf {
     /// `v` at `path`, of quantity `q` (`None`: no unit), a bare number in `fixed` when set.
     fn number(&mut self, v: &mut Value, q: Option<Quantity>, fixed: Option<&'static str>, path: &str) -> Result<()>;
+    /// The input system, whose unit of a quantity a unit-name field left out or empty takes.
+    fn input(&self) -> &DisplaySystem;
+}
+
+/// A unit-name field ([`Field::unit_of`]) left out, null or empty: the input unit of `q`.
+fn unit_name(obj: &mut Map<String, Value>, key: &str, q: Quantity, input: &DisplaySystem) {
+    let v = obj.entry(key).or_insert(Value::Null);
+    if v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()) {
+        *v = json!(input.symbol(q));
+    }
 }
 
 /// Converts every number to `target`: bare ones are in `input` (or their fixed unit).
@@ -238,6 +250,10 @@ impl ToTarget<'_> {
 }
 
 impl Leaf for ToTarget<'_> {
+    fn input(&self) -> &DisplaySystem {
+        self.input
+    }
+
     fn number(&mut self, v: &mut Value, q: Option<Quantity>, fixed: Option<&'static str>, path: &str) -> Result<()> {
         // A field of a fixed unit is given to its command in that unit; the others in the target.
         let fixed_unit = fixed.map(Unit::parse).transpose().map_err(|e| unit_error(path, e))?;
@@ -281,6 +297,10 @@ struct Annotate<'a> {
 }
 
 impl Leaf for Annotate<'_> {
+    fn input(&self) -> &DisplaySystem {
+        self.input
+    }
+
     fn number(&mut self, v: &mut Value, q: Option<Quantity>, fixed: Option<&'static str>, _: &str) -> Result<()> {
         if let (Value::Number(n), Some(q), None) = (&*v, q, fixed)
             && let Some(x) = n.as_f64()
@@ -309,7 +329,9 @@ fn walk(fields: &[Field], obj: &mut Map<String, Value>, prefix: &str, leaf: &mut
             }
             continue;
         }
-        if let Some(v) = obj.get_mut(f.key) {
+        if let Some(q) = f.unit_of {
+            unit_name(obj, f.key, q, leaf.input());
+        } else if let Some(v) = obj.get_mut(f.key) {
             field(f, v, &parent, &join(prefix, f.key), leaf, depth)?;
         }
     }
@@ -531,6 +553,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
     ("view.section", &[("/origin", Dim::Length)]),
     ("results.openfoam", &[("/spacing", Dim::Length), ("/end_time", Dim::Time), ("/max_speed", Dim::Velocity)]),
     ("model.initial_field.map", &[("/max_distance", Dim::Length), ("/tolerance", Dim::Length)]),
+    ("model.amplitude.import_csv", &[("/time_range", Dim::Time)]),
     (
         "interaction.bond.find",
         &[("/tolerance", Dim::Length), ("/pairs/*/tolerance", Dim::Length), ("/pairs/*/area", Dim::Area), ("/pairs/*/faces/*/area", Dim::Area)],
@@ -586,6 +609,12 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/end_time", Dim::Time),
             ("/min_temperature/value", Dim::Temperature),
             ("/max_temperature/value", Dim::Temperature),
+            ("/lowest_temperature/value", Dim::Temperature),
+            ("/lowest_temperature/time", Dim::Time),
+            ("/highest_temperature/value", Dim::Temperature),
+            ("/highest_temperature/time", Dim::Time),
+            ("/temperature_bounds/lower", Dim::Temperature),
+            ("/temperature_bounds/upper", Dim::Temperature),
             ("/heat_supplied", Dim::Power),
             ("/heat_removed", Dim::Power),
             ("/heat_flows/loads/*/heat", Dim::Power),
@@ -747,9 +776,12 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/energies/*/*", Dim::Of(Quantity::Energy)),
             ("/momentum", Dim::Momentum),
             ("/constraint_force", Dim::Force),
+            ("/constraint_moment", Dim::Moment),
             ("/contact_force", Dim::Force),
             ("/nodes/*/displacement", Dim::Length),
             ("/nodes/*/velocity", Dim::Velocity),
+            ("/nodes/*/rotation", Dim::Of(Quantity::Angle)),
+            ("/nodes/*/angular_velocity", Dim::AngularVelocity),
             ("/sets/*/displacement", Dim::Length),
             ("/sets/*/reaction", Dim::Force),
             ("/reference_points/*/displacement", Dim::Motion),
@@ -913,6 +945,22 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
     ),
     ("mesh.tet.generate", MESHED),
     ("mesh.shell", &[("/size", Dim::Length)]),
+    (
+        "mesh.line.generate",
+        &[
+            ("/size", Dim::Length),
+            ("/shortest", Dim::Length),
+            ("/longest", Dim::Length),
+            ("/crossings/listed/*/at", Dim::Length),
+            ("/unjoined/listed/*/at", Dim::Length),
+            ("/members/*/section/width", Dim::Length),
+            ("/members/*/section/height", Dim::Length),
+            ("/members/*/section/radius", Dim::Length),
+            ("/members/*/section/thickness", Dim::Length),
+            ("/members/*/section/web", Dim::Length),
+            ("/members/*/section/flange", Dim::Length),
+        ],
+    ),
     ("mesh.hex.generate", MESHED),
     (
         "mesh.hex.detect",

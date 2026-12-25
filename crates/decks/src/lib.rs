@@ -188,7 +188,7 @@ pub(crate) fn thermal_items(model: &Model) -> BTreeSet<String> {
     for name in model.materials().iter().filter(|(_, m)| m.electromagnetic.is_some()).map(|(n, _)| n) {
         out.insert(format!("material `{name}`: electromagnetic properties (no deck format describes them)"));
     }
-    for (name, load) in model.loads().iter().filter(|(_, l)| l.is_thermal() || matches!(l, Load::Temperature { .. })) {
+    for (name, load) in model.loads().iter().filter(|(_, l)| l.is_thermal() || l.is_temperature()) {
         out.insert(format!("load `{name}`: {} loads (not written to decks yet)", load.kind()));
     }
     for (name, field) in model.initial_fields() {

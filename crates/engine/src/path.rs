@@ -89,18 +89,35 @@ pub struct Plot {
     /// At most 10000 triples; the exact accepted location, for deformation of the overlay.
     pub natural: Vec<Option<[f64; 3]>>,
     pub result: Weak<StepResult>,
+    /// A fatigue field's other inputs when it was sampled ([`crate::fatigue::inputs`]): an edit of
+    /// the assessment or of a material's fatigue data keeps the result current but changes the
+    /// field. `None` for every other field.
+    pub fatigue: Option<String>,
 }
 
 impl Plot {
+    /// Whether the plot still shows the session's state: the same result of its step and, for a
+    /// fatigue field, the same assessment and fatigue data.
     pub fn current(&self, session: &crate::Session) -> bool {
         session.result(&self.step).is_some_and(|r| self.result.upgrade().is_some_and(|a| Arc::ptr_eq(&a, r)))
+            && self.fatigue.as_ref().is_none_or(|was| *was == crate::fatigue::inputs(&session.model, &self.step))
     }
 
     /// The stored reference station plus the displayed frame/mode's interpolated displacement.
     /// `factor` is the existing viewport deformation scale * deformation_unit * animation swing.
     /// No guessed extrapolation is drawn across gaps; unrelated/stale views have no overlay.
     pub fn displayed_point(&self, session: &crate::Session, index: usize, display_step: &str, pick: Pick, factor: f64) -> Option<[f64; 3]> {
-        if display_step != self.step || !self.current(session) || !factor.is_finite() {
+        if !self.current(session) {
+            return None;
+        }
+        self.station(session, index, display_step, pick, factor)
+    }
+
+    /// [`Plot::displayed_point`] for a plot already known to be [`Plot::current`]: a caller that
+    /// draws many stations checks once, since the check of a fatigue plot serialises the whole
+    /// assessment and the materials' data.
+    pub fn station(&self, session: &crate::Session, index: usize, display_step: &str, pick: Pick, factor: f64) -> Option<[f64; 3]> {
+        if display_step != self.step || !factor.is_finite() {
             return None;
         }
         let point = *self.xyz.get(index)?;
@@ -346,6 +363,39 @@ impl Index {
         Ok(location.interpolate(nodal.get(..len).ok_or_else(|| error("invalid path field count"))?))
     }
 
+    /// The six stress components interpolated at `location` from an element's nodal tensors;
+    /// `None` where a contributing node has no value.
+    fn tensor(values: &[[f64; 6]], location: Location) -> Result<Option<[f64; 6]>> {
+        let mut component = [0.0; 27];
+        let mut tensor = [0.0; 6];
+        for (c, out) in tensor.iter_mut().enumerate() {
+            for (slot, t) in component.iter_mut().zip(values) {
+                *slot = t[c];
+            }
+            match location.interpolate(component.get(..values.len()).ok_or_else(|| error("invalid path field count"))?) {
+                Some(v) => *out = v,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(tensor))
+    }
+
+    /// The factor of safety at `location` of element `label`: its yield strength over the von
+    /// Mises value of the interpolated nodal stresses, ∞ where that is 0. Von Mises is nonlinear
+    /// in the stress and quadratic shape functions go negative, so neither it nor the factor is
+    /// interpolated; nor is the yield strength, which is the element's.
+    fn safety_factor(model: &Model, nodes: &[u32], stress: &[[f64; 6]], yield_strength: f64, label: u32, location: Location) -> Result<Option<f64>> {
+        let element = model.elements().get(&label).ok_or_else(|| error("path element missing"))?;
+        let mut nodal = [[f64::NAN; 6]; 27];
+        for (out, n) in nodal.iter_mut().zip(&element.nodes) {
+            if let Some(t) = nodes.binary_search(n).ok().and_then(|k| stress.get(k)) {
+                *out = *t;
+            }
+        }
+        let tensor = Self::tensor(nodal.get(..element.nodes.len()).ok_or_else(|| error("invalid path field count"))?, location)?;
+        Ok(tensor.map(|t| yield_strength / fieldcraft_fem::von_mises(&t)))
+    }
+
     #[cfg(test)]
     fn station(
         &self,
@@ -378,18 +428,7 @@ impl Index {
     ) -> Result<Vec<Option<(u32, [f64; 6])>>> {
         let located = self.locate_all(model, points, |label, len, location| {
             let Some(values) = nodal(label).filter(|values| values.len() == len) else { return Ok(None) };
-            let mut component = [0.0; 27];
-            let mut tensor = [0.0; 6];
-            for (c, out) in tensor.iter_mut().enumerate() {
-                for (slot, t) in component.iter_mut().zip(values) {
-                    *slot = t[c];
-                }
-                match location.interpolate(component.get(..len).ok_or_else(|| error("invalid path field count"))?) {
-                    Some(v) => *out = v,
-                    None => return Ok(None),
-                }
-            }
-            Ok(Some(tensor))
+            Self::tensor(values, location)
         })?;
         Ok(located.into_iter().map(|at| at.and_then(|(label, _, tensor)| tensor.map(|t| (label, t)))).collect())
     }
@@ -407,6 +446,7 @@ impl Index {
         if values.len() != result.nodes().len() {
             return Err(error("the selected field does not have one value per result node"));
         }
+        let safety = (field == Field::SafetyFactor).then(|| crate::results::stresses_and_yields(model, result, pick)).transpose()?;
         let (distance, xyz) = stations(&points, samples)?;
         let mut plot = Plot {
             step: result.step().into(),
@@ -420,9 +460,17 @@ impl Index {
             natural: Vec::with_capacity(samples),
             xyz,
             result: Arc::downgrade(result),
+            fatigue: field.is_fatigue().then(|| crate::fatigue::inputs(model, result.step())),
         };
         let nodes = result.nodes();
-        for at in self.locate_all(model, &plot.xyz, |label, len, location| Self::scalar(model, nodes, values, label, len, location))? {
+        let sampled = self.locate_all(model, &plot.xyz, |label, len, location| match &safety {
+            Some((stress, yields)) => match yields.get(&label) {
+                Some(&y) => Self::safety_factor(model, nodes, stress, y, label, location),
+                None => Ok(None),
+            },
+            None => Self::scalar(model, nodes, values, label, len, location),
+        })?;
+        for at in sampled {
             plot.elements.push(at.as_ref().map(|(label, _, _)| *label));
             plot.values.push(at.as_ref().and_then(|(_, _, value)| *value));
             plot.natural.push(at.map(|(_, location, _)| location.natural));
@@ -566,5 +614,31 @@ mod tests {
         assert!(reference_surface_point(&model, 1, [1, 9, 999], bary).is_none());
         assert!(reference_surface_point(&model, 1, [1, 9, 12], [f64::NAN; 3]).is_none());
         assert!(reference_surface_point(&model, 1, [1, 9, 12], [2.0, -1.0, 0.0]).is_none());
+    }
+
+    /// Hex20 centre, shape functions negative at the corners: the factor is Sy over the von Mises
+    /// stress of the interpolated tensor, not a nodal factor.
+    #[test]
+    fn hex20_factor_of_safety_is_from_the_interpolated_stress() {
+        let kind = ElementKind::Hex20;
+        let basis = fieldcraft_fem::Basis::of(kind);
+        let mut model = Model::default();
+        for (i, p) in basis.nodes().iter().enumerate() {
+            model.set_node(i as u32 + 1, *p).unwrap();
+        }
+        let nodes: Vec<_> = (1..=20).collect();
+        model.set_element(1, kind, nodes.clone()).unwrap();
+        let index = Index::build(&model, &nodes).unwrap();
+        let (_, _, location) = index.find(&model, [0.0; 3], &mut Work::new(100), &mut 0).unwrap().unwrap();
+        // Sy = 2; σ_xx is 2 at the 8 corners and 0.2 at the 12 mid-sides. At the centre N is -1/4
+        // at each corner and 1/4 at each mid-side: σ_xx = 8(-1/4)(2) + 12(1/4)(0.2) = -3.4,
+        // uniaxial, so σ_vm = 3.4 and the factor is 2/3.4.
+        let mut stress = [[0.2, 0.0, 0.0, 0.0, 0.0, 0.0]; 20];
+        stress[..8].fill([2.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let factor = Index::safety_factor(&model, &nodes, &stress, 2.0, 1, location).unwrap().unwrap();
+        assert!((factor - 2.0 / 3.4).abs() < 1e-12, "{factor}");
+
+        let infinite = Index::safety_factor(&model, &nodes, &[[0.0; 6]; 20], 2.0, 1, location).unwrap().unwrap();
+        assert_eq!(infinite, f64::INFINITY);
     }
 }

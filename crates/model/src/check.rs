@@ -274,8 +274,22 @@ impl Model {
         })
     }
 
-    /// Resolve the model for writing or solving. Fails with every error the check finds.
+    /// Resolve the model for writing or solving. Fails with every error the check finds, and on a
+    /// model that is one sector of a cyclic part ([`Model::resolve_sector`] takes that one).
     pub fn resolve(&self) -> Result<Resolved> {
+        let resolved = self.resolve_sector()?;
+        match self.cyclic_symmetries.keys().next() {
+            None => Ok(resolved),
+            Some(name) => Err(Error::Invalid(format!(
+                "cyclic symmetry `{name}`: {}; anything else would take it for the whole part (remove the cyclic symmetry, or model the whole part)",
+                crate::cyclic::SECTOR_STEPS
+            ))),
+        }
+    }
+
+    /// [`Model::resolve`] for a caller that ties a sector's cuts, or refuses the model's cyclic
+    /// symmetries itself.
+    pub fn resolve_sector(&self) -> Result<Resolved> {
         let (mut resolved, diagnostics) = self.analyze();
         let errors: Vec<String> = diagnostics.iter().filter(|d| d.severity == Severity::Error).map(ToString::to_string).collect();
         if !errors.is_empty() {
@@ -327,6 +341,29 @@ impl Model {
         }
         // Sets.
         for (name, set) in &self.sets {
+            // Labels of a mesh a remesh replaced name other elements now, or none (#1599).
+            if let Some(why) = &set.stale {
+                let mut listed = Vec::new();
+                for (n, what) in [
+                    (set.nodes.len(), "nodes"),
+                    (set.elements.len(), "elements"),
+                    (set.faces.len(), "element faces"),
+                    (set.edges.len(), "element edges"),
+                ] {
+                    if n > 0 {
+                        listed.push(format!("{n} {what}"));
+                    }
+                }
+                let message = format!(
+                    "lists {} by label, but {why}: the labels now name other elements, or none; define it again (by geometry, which follows a remesh)",
+                    listed.join(", ")
+                );
+                if self.set_users(name).is_empty() {
+                    d.warning(format!("set `{name}`"), message);
+                } else {
+                    d.error(format!("set `{name}`"), message);
+                }
+            }
             let (r, missing) = self.resolve_definition(set);
             for m in missing {
                 d.error(format!("set `{name}`"), m);
@@ -419,7 +456,8 @@ impl Model {
                     not_hex8.push(e);
                 }
                 if let SectionKind::Beam { orientation, .. } = sec.kind {
-                    match self.axis_problem(&el.nodes, orientation) {
+                    let orient = self.beam_orientation(e).unwrap_or(orientation);
+                    match self.axis_problem(&el.nodes, orient) {
                         Some(crate::AxisProblem::Parallel) => along.push(e),
                         Some(crate::AxisProblem::Folded) => folded.push(e),
                         _ => {}
@@ -597,7 +635,7 @@ impl Model {
         }
         let strains_thermally = self.steps.iter().any(|s| {
             matches!(s.procedure, Procedure::CoupledTemperatureDisplacement {})
-                || s.loads.iter().any(|l| matches!(self.loads.get(l), Some(Load::Temperature { .. })))
+                || s.loads.iter().any(|l| self.loads.get(l).is_some_and(Load::is_temperature))
         });
         if strains_thermally {
             for &m in &used {
@@ -653,13 +691,17 @@ impl Model {
             }
         }
 
-        // Cyclic symmetries: the solvers do not tie a sector's cut faces yet, so the sector must
-        // not be solved as if it were the whole part.
-        for name in self.cyclic_symmetries.keys() {
-            d.error(
-                format!("cyclic symmetry `{name}`"),
-                "the solvers do not tie a sector's cut faces yet (remove it, or model the whole part)".to_string(),
-            );
+        // Cyclic symmetries: only linear static steps tie a sector's cut faces so far.
+        let mut symmetries = self.cyclic_symmetries.keys().map(|name| format!("cyclic symmetry `{name}`"));
+        if let Some(subject) = symmetries.next() {
+            let (solved, other): (Vec<&crate::Step>, Vec<&crate::Step>) = self.steps.iter().partition(|s| Model::solves_a_sector(s));
+            if !other.is_empty() {
+                let message = format!("{}, not {}", crate::cyclic::SECTOR_STEPS, crate::listed(other.iter().map(|s| s.name.as_str())));
+                if solved.is_empty() { d.error(subject, message) } else { d.warning(subject, message) }
+            }
+        }
+        for another in symmetries {
+            d.error(another, "a model is one sector of one cyclic symmetry (remove the others)");
         }
 
         // Ties: their surfaces are element faces of solids too.
@@ -1586,7 +1628,8 @@ impl Model {
             | Load::Radiation { .. }
             | Load::HeatSource { .. }
             | Load::CurrentDensity { .. }
-            | Load::Temperature { .. } => true,
+            | Load::Temperature { .. }
+            | Load::TemperatureField { .. } => true,
             Load::Centrifugal { point, axis, .. } => {
                 let ok = if extent == Some(Extent::Revolved) {
                     axis[0] == 0.0 && axis[2] == 0.0 && point[0] == 0.0 && point[2] == 0.0

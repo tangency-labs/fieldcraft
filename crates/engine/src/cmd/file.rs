@@ -82,7 +82,7 @@ pub const NEW: CommandSpec = CommandSpec {
 pub const OPEN: CommandSpec = CommandSpec {
     id: "file.open",
     label: "Open Model",
-    params: r#"{"path": "bracket.fc"} — opens the model (a `.fieldcraft` file from an earlier version opens the same way), its mesh and its journal, and opens its design and imported meshes again from their files (one that is missing or changed is listed in `warnings`; the model still opens), shows the saved view it was saved showing (`view`: its name, the camera the hosts aim at, `pending` until its step is solved) and its saved results (`results` lists each step's, `stale` when it was solved from another definition than the model's: kept and shown as stale, with a warning each); unsaved changes of the current model are discarded and the undo history starts empty. A file of an older format is migrated as it is read (`migrated_from` in the reply; what migrating changed in what it means, such as a mesh of the design in a model of metres, leads `warnings`) and nothing is written; a later format is refused. Names the design no longer has (a SolidCraft that names a face otherwise): a face the mesh lies on is found again by where the mesh is, its edges and vertices through their faces, and every definition follows (`renamed`, and a warning each; the model is then changed, to save); what is not found again is listed in `warnings`, to pick again, and in `stale` (as geometry.open's: `mesh_bodies`, `sets`, `seeds` and `references` [{owner, reference, why}]); `mismatched` lists mesh faces that lie on another face of the design than their name's (a name SolidCraft now gives another face)"#,
+    params: r#"{"path": "bracket.fc"} — opens the model (a `.fieldcraft` file from an earlier version opens the same way), its mesh and its journal, and opens its design and imported meshes again from their files (one that is missing or changed is listed in `warnings`; the model still opens; what the CAD reader noted comes back in `import_notes` as geometry.open's, each also a warning), shows the saved view it was saved showing (`view`: its name, the camera the hosts aim at, `pending` until its step is solved) and its saved results (`results` lists each step's, `stale` when it was solved from another definition than the model's: kept and shown as stale, with a warning each); unsaved changes of the current model are discarded and the undo history starts empty. A file of an older format is migrated as it is read (`migrated_from` in the reply; what migrating changed in what it means, such as a mesh of the design in a model of metres, leads `warnings`) and nothing is written; a later format is refused. Names the design no longer has (a SolidCraft that names a face otherwise): a face the mesh lies on is found again by where the mesh is, its edges and vertices through their faces, and every definition follows (`renamed`, and a warning each; the model is then changed, to save); what is not found again is listed in `warnings`, to pick again, and in `stale` (as geometry.open's: `mesh_bodies`, `sets`, `seeds` and `references` [{owner, reference, why}]); `mismatched` lists mesh faces that lie on another face of the design than their name's (a name SolidCraft now gives another face)"#,
     form: Some(super::forms::FILE_OPEN),
     kind: CommandKind::Session,
     requires: &[],
@@ -177,6 +177,7 @@ fn open_sample(s: &mut Session, p: &Value) -> Result<Value> {
     opened.saved_revision = Some(opened.revision);
     opened.saved_view = opened.view.clone();
     opened.saved_results = opened.results_stored;
+    opened.kept_results = Some(opened.results_stored);
     opened.sample = Some(sample.label);
     s.replace_with(opened);
     let mut reply = summary(s, &[]);
@@ -353,8 +354,14 @@ impl Session {
     /// (relative ones against `base`) where `roots` lets it read them; problems with the
     /// geometry come back as warnings. The session's own file access is unconfined.
     /// The model's names are brought to the design's ([`super::names::reconcile`]): what was
-    /// renamed and what is still stale come back in the report, and as warnings.
-    pub(crate) fn from_file(file: ModelFile, base: Option<&Path>, roots: &Roots) -> (Session, Vec<String>, super::names::Report) {
+    /// renamed and what is still stale come back in the report, and as warnings. What the CAD
+    /// reader noted on opening the design again comes back as it said it, to explain in the
+    /// display units of the session it opens in.
+    pub(crate) fn from_file(
+        file: ModelFile,
+        base: Option<&Path>,
+        roots: &Roots,
+    ) -> (Session, Vec<String>, super::names::Report, fieldcraft_geometry::ImportNotes) {
         // What migrating an older file changed in what it means comes first.
         let mut warnings = file.notes.clone();
         // The geometry is in millimetres: it is cut and stitched by the model expressed in them.
@@ -373,6 +380,7 @@ impl Session {
         let packed = file.geometry.design.iter().chain(&file.geometry.meshes).any(|s| s.embedded().is_some());
         let mut model = file.model;
         let mut names = super::names::Report::default();
+        let mut import_notes = fieldcraft_geometry::ImportNotes::default();
         if let Some(stored) = &file.geometry.design {
             let (opened, source) = reopen(
                 "design",
@@ -384,8 +392,8 @@ impl Session {
                 copy(stored),
                 &mut warnings,
             );
-            design = opened.and_then(|(d, import_warnings)| {
-                warnings.extend(import_warnings);
+            design = opened.and_then(|(d, notes)| {
+                import_notes = notes;
                 match super::datum::partitioned(&d, &framed).and_then(|cut| super::names::reconcile(&mut model, Some(&mut framed), &d, cut)) {
                     Ok((cut, report)) => {
                         names = report;
@@ -479,7 +487,7 @@ impl Session {
                 ));
             }
         }
-        (session, warnings, names)
+        (session, warnings, names, import_notes)
     }
 
     /// Replace this session with `opened`, keeping its undo memory limit, its work caps and its
@@ -522,7 +530,7 @@ fn summary(s: &Session, warnings: &[String]) -> Value {
 /// content is an autosave of it). Nothing is written.
 fn load(s: &mut Session, bytes: &[u8], path: Option<String>, saved: bool) -> Result<Value> {
     let (file, format) = fieldcraft_io::read_versioned(bytes)?;
-    let (mut opened, warnings, names) = Session::from_file(file, path.as_deref().and_then(|p| Path::new(p).parent()), &s.file_access);
+    let (mut opened, warnings, names, import_notes) = Session::from_file(file, path.as_deref().and_then(|p| Path::new(p).parent()), &s.file_access);
     // The format of the file at `path`: the one just read, or (an autosave) the one on disk,
     // read only where the session may read. Only an older one is "migrated from"; a save over a
     // later one keeps a copy all the same (fs::save_model decides from the file itself).
@@ -535,14 +543,18 @@ fn load(s: &mut Session, bytes: &[u8], path: Option<String>, saved: bool) -> Res
     opened.path = path;
     if saved {
         opened.saved_revision = Some(opened.revision);
+        opened.kept_results = Some(opened.results_stored);
     }
     // Names rewritten to the design's are a change: the person saves it, opening writes nothing.
     if names.changed_model() {
         opened.revision = next_revision();
     }
     s.replace_with(opened);
-    // The view the file was saved showing comes back (once its step is solved, when it is not).
+    // The design's import notes in the units the model now shows (its own, else the session's).
+    let notes = import_notes.explain(s.units());
     let mut warnings = warnings;
+    warnings.extend(notes.iter().map(|n| n.text.clone()).chain(import_notes.warnings));
+    // The view the file was saved showing comes back (once its step is solved, when it is not).
     let shown = match s.view.current.clone() {
         Some(name) => match super::views::show_on_open(s, &name) {
             Ok(r) => {
@@ -558,6 +570,7 @@ fn load(s: &mut Session, bytes: &[u8], path: Option<String>, saved: bool) -> Res
     };
     let mut reply = summary(s, &warnings);
     reply["view"] = shown;
+    reply["import_notes"] = json!(notes);
     reply["stale"] = super::geometry::opened_stale(s, &names);
     let names = names.json();
     reply["renamed"] = names["renamed"].clone();
@@ -624,6 +637,7 @@ fn save_to(s: &mut Session, path: &str, keep: Keep) -> Result<Value> {
     let kept = fieldcraft_io::fs::save_model(Path::new(&target), &bytes)?;
     let holds = contents(s, keep);
     s.mark_saved(target.clone());
+    s.kept_results = keep.results.then_some(s.results_stored);
     s.pack_geometry = keep.geometry;
     let mut reply = json!({"path": target, "bytes": bytes.len(), "contents": holds});
     if let Some(kept) = kept {
@@ -925,11 +939,15 @@ mod tests {
         let mut s = Session::default();
         let r = s.execute("geometry.open", &json!({"path":path})).unwrap();
         let warnings: Vec<_> = r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
-        assert!(warnings.iter().any(|w| w.contains("defined twice")), "{r}");
+        assert!(warnings.iter().any(|w| w.contains("defines some of its records twice")), "{r}");
         assert_eq!(r["bodies"], json!(["Insert", "Insert (2)"]));
-        for name in ["Insert", "Insert (2)"] {
-            assert!(warnings.iter().any(|w| w.contains(&format!("`{name}` is marked invisible"))), "{r}");
-        }
+        assert!(warnings.iter().any(|w| w.starts_with("2 bodies hidden in the CAD model were included: Insert and Insert (2).")), "{r}");
+        assert_eq!(r["import_notes"].as_array().map(Vec::len), Some(2), "{r}");
+        // Opening the saved model reads the file again and says the same, details and all.
+        let model = d.join("pair.fieldcraft");
+        s.execute("file.save_as", &json!({"path": model})).unwrap();
+        let reopened = Session::default().execute("file.open", &json!({"path": model})).unwrap();
+        assert_eq!(reopened["import_notes"], r["import_notes"], "{reopened}");
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -1686,18 +1704,23 @@ mod tests {
         s.execute("file.save_as", &json!({"path": path, "results": false})).unwrap();
         let lean = std::fs::read(&path).unwrap();
         assert!(fieldcraft_io::read(&lean).unwrap().results.is_empty(), "`results: false` keeps none");
+        assert!(!s.is_dirty() && s.would_lose_results(), "saved, but the file does not have the results");
         s.execute("solve.static", &json!({})).unwrap();
         assert!(s.is_dirty(), "a solve is unsaved: files keep results");
         let r = s.execute("file.save", &json!({})).unwrap();
         assert!(r["contents"].to_string().contains("the results of 2 steps (Bend, Modes)"), "{r}");
-        assert!(!s.is_dirty());
+        assert!(!s.is_dirty() && !s.would_lose_results());
+        // Saved again without them, the file no longer has the results it had.
+        let mut without = s.clone();
+        without.execute("file.save", &json!({"path": d.join("lean.fieldcraft"), "results": false})).unwrap();
+        assert!(!without.is_dirty() && without.would_lose_results());
         assert!(std::fs::read(&path).unwrap().len() > lean.len());
 
         let mut t = Session::default();
         let r = t.execute("file.open", &json!({"path": path})).unwrap();
         assert_eq!(r["results"], json!([{"step": "Bend", "stale": false}, {"step": "Modes", "stale": false}]), "{r}");
         assert_eq!(r["warnings"], json!([]));
-        assert!(!t.is_dirty(), "opening is not solving");
+        assert!(!t.is_dirty() && !t.would_lose_results(), "opening is not solving");
         for step in ["Bend", "Modes"] {
             assert_eq!(bits(&t, step), bits(&s, step), "{step}");
         }
@@ -1959,7 +1982,8 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results").join(String::from_utf8_lossy(fieldcraft_io::results::legacy::MAGIC).as_ref())
     }
 
-    /// Files the previous encoding (MCRSLT15) wrote open with their results and no note: this encoding only adds a kind.
+    /// Files the previous encoding (MCRSLT15) wrote open with their results and no note: this encoding only adds a kind,
+    /// and explicit steps default their new rotational/beam fields to empty.
     #[test]
     fn results_of_the_previous_encoding_open() {
         let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT15");
@@ -1977,6 +2001,14 @@ mod tests {
             assert!(file.results_note.is_none(), "{name}: {:?}", file.results_note);
             let read: Vec<&str> = file.results.iter().map(|r| r.result.step()).collect();
             assert_eq!(read, steps, "{name}");
+            for stored in &file.results {
+                if let fieldcraft_io::results::Solved::Explicit(r) = &stored.result {
+                    assert!(
+                        r.frames.iter().all(|f| f.rotation.is_empty() && f.angular_velocity.is_empty() && f.beams.is_empty() && f.shells.is_empty())
+                    );
+                    assert!(r.history.constraint_moment.is_empty() && r.history.rotation.is_empty() && r.history.angular_velocity.is_empty());
+                }
+            }
         }
     }
 
@@ -2114,6 +2146,117 @@ mod tests {
         assert!(refused(&direction(|p| p.theta = f64::NAN)), "a far-field θ that is not a number");
         assert!(refused(&direction(|p| p.phi = f64::INFINITY)), "an infinite far-field φ");
         assert!(refused(&direction(|p| p.e_theta = [0.0, f64::NAN])), "a far-field E_θ that is not a number");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Backwards-compatible loading of `MCRSLT14` and `MCRSLT15` fixtures: every step keeps its
+    /// results and explicit steps default their new rotational/beam fields to empty.
+    #[test]
+    fn mcrslt14_fixtures_read_back_with_defaults() {
+        for (dir_name, fixtures) in [
+            (
+                "MCRSLT14",
+                &[
+                    ("cantilever", &["Bend", "Modes"][..]),
+                    ("couette", &["Shear"]),
+                    ("impact", &["Impact"]),
+                    ("blocks", &["Squeeze"]),
+                    ("harmonic", &["Modes", "Shake"]),
+                    ("magnetostatic", &["Motor"]),
+                ][..],
+            ),
+            (
+                "MCRSLT15",
+                &[
+                    ("cantilever", &["Bend", "Modes"][..]),
+                    ("couette", &["Shear"]),
+                    ("impact", &["Impact"]),
+                    ("blocks", &["Squeeze"]),
+                    ("harmonic", &["Modes", "Shake"]),
+                    ("magnetostatic", &["Motor"]),
+                    ("finite-volume", &["Flow"]),
+                ][..],
+            ),
+        ] {
+            let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results").join(dir_name);
+            for &(name, steps) in fixtures {
+                let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
+                let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{dir_name}/{name}: {e}"));
+                assert!(file.results_note.is_none(), "{dir_name}/{name}: {:?}", file.results_note);
+                let read: Vec<&str> = file.results.iter().map(|r| r.result.step()).collect();
+                assert_eq!(read, steps, "{dir_name}/{name}");
+                for stored in &file.results {
+                    if let fieldcraft_io::results::Solved::Explicit(r) = &stored.result {
+                        assert!(
+                            r.frames
+                                .iter()
+                                .all(|f| f.rotation.is_empty() && f.angular_velocity.is_empty() && f.beams.is_empty() && f.shells.is_empty())
+                        );
+                        assert!(r.history.constraint_moment.is_empty() && r.history.rotation.is_empty() && r.history.angular_velocity.is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    /// An explicit beam step's rotations, angular velocities, beam section end forces, and
+    /// reaction-moment / rotation histories survive `file.save_as` + `file.open` intact.
+    #[test]
+    fn explicit_beam_results_save_and_load_round_trip() {
+        let d = dir("explicit_beam_rt");
+        let path = d.join("beam.fc");
+        let mut s = Session::default();
+        let script = json!([
+            {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0.0, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [0.25, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [0.5, 0.0, 0.0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+            {"command": "mesh.element.add", "params": {"label": 2, "kind": "beam2", "nodes": [2, 3]}},
+            {"command": "model.material.create", "params": {
+                "name": "Steel", "elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}, "density": 7850.0
+            }},
+            {"command": "model.set.create", "params": {"name": "beam", "elements": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "tip", "nodes": [3]}},
+            {"command": "model.section.create", "params": {
+                "name": "Bar", "set": "beam", "material": "Steel",
+                "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 0.02, "height": 0.04}, "orientation": [0, 1, 0]}
+            }},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.load.create", "params": {"name": "mz", "type": "moment", "target": {"set": "tip"}, "vector": [0.0, 0.0, 15.0]}},
+            {"command": "model.step.create", "params": {
+                "name": "Flex",
+                "procedure": {
+                    "type": "explicit_dynamic",
+                    "end_time": 6.0e-4,
+                    "output_interval": 3.0e-4,
+                    "history_interval": 2.0e-4,
+                    "history_nodes": "tip"
+                },
+                "boundary_conditions": ["clamp"],
+                "loads": ["mz"]
+            }}
+        ]);
+        s.run_script(&script).unwrap();
+        s.execute("solve.explicit", &json!({"step": "Flex"})).unwrap();
+        let probe_before = s.execute("solve.probe", &json!({"step": "Flex", "nodes": [3], "elements": [1]})).unwrap();
+        let hist_before = s.execute("solve.history", &json!({"step": "Flex", "every": 1})).unwrap();
+        assert!(probe_before["nodes"][0]["rotation"][2].as_f64().unwrap().abs() > 0.0, "{probe_before}");
+        assert!(probe_before["nodes"][0]["angular_velocity"][2].as_f64().unwrap().abs() > 0.0, "{probe_before}");
+        assert!(probe_before["elements"][0]["beam"]["ends"].as_array().is_some(), "{probe_before}");
+        assert!(!hist_before["constraint_moment"].as_array().unwrap().is_empty(), "{hist_before}");
+        assert!(!hist_before["nodes"][0]["rotation"].as_array().unwrap().is_empty(), "{hist_before}");
+        assert!(!hist_before["nodes"][0]["angular_velocity"].as_array().unwrap().is_empty(), "{hist_before}");
+
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        let mut t = Session::default();
+        let open = t.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(open["warnings"], json!([]), "{open}");
+        let probe_after = t.execute("solve.probe", &json!({"step": "Flex", "nodes": [3], "elements": [1]})).unwrap();
+        let hist_after = t.execute("solve.history", &json!({"step": "Flex", "every": 1})).unwrap();
+        assert_eq!(probe_after, probe_before);
+        assert_eq!(hist_after, hist_before);
         let _ = std::fs::remove_dir_all(&d);
     }
 

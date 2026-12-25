@@ -14,7 +14,7 @@ of threads.
 | **Step procedure** | `{"type": "static"}`; `{"type": "coupled_temperature_displacement"}` is solved by the same command ([Heat transfer](heat-transfer.md)) |
 | **Solver** | `crates/solver` (CPU, f64) |
 | **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000); master–slave elimination of constraints (Cook et al. 2002, §9.2); nested dissection (George 1973); supernodal Cholesky (Ng & Peyton 1993) |
-| **Verified by** | patch tests, `cantilever-*`, `lame-cylinder*`, `kirsch-plate*`, `rotating-*`, NAFEMS LE1, LE2, LE3, LE5, LE6, LE7, LE10, `scordelis-lo-roof-*`, `pinched-cylinder`, `tie-patch`, `tube-torsion-coupling`, `pure-bending-coupling`; `crates/solver/tests/{verification,plane,structural,one_d,couplings,inclined_symmetry}.rs` |
+| **Verified by** | patch tests, `cantilever-*`, `lame-cylinder*`, `kirsch-plate*`, `rotating-*`, NAFEMS LE1, LE2, LE3, LE5, LE6, LE7, LE10, `scordelis-lo-roof-*`, `pinched-cylinder`, `tie-patch`, `tube-torsion-coupling`, `pure-bending-coupling`, `cyclic-*`; `crates/solver/tests/{verification,plane,structural,one_d,couplings,inclined_symmetry,cyclic}.rs` |
 
 ## Synopsis
 
@@ -67,6 +67,7 @@ of threads.
 | `bearing_load` | `set`, `origin`, `axis`, `force` | a pressure on the half of the set's cylindrical faces the force points to (φ the angle about the axis from its direction, \|φ\| ≤ 90°), zero on the other half: p₀ cos φ on a set that covers that half symmetrically (a half cylinder, a whole bore, an arc centred on the force), else cos φ (a + b sin φ) with a and b chosen so the discrete nodal forces sum to the force exactly, with no transverse part. When that would need a negative pressure (an arc cut so asymmetrically that the faces cannot carry the force by compression) the load is refused. The force must be normal to the axis, and the faces' nodes within 1 / cos(π/12) − 1 = 3.53 % of their mean radius about it (the faceting of a circle of at least 12 segments per turn; a coarser one is refused with this limit in the message); 3D models only |
 | `remote_load` | `set`, `point`, `force`, `moment` (each default 0) | a force and moment at a remote point carried to the set's faces (area weights) or nodes (equal weights) as a distributing coupling spreads them: nodal forces whose total force and total moment about the point are the given ones, exactly; a moment is taken by every set whose nodes span a plane or a volume, by a set on one line (the spread s₂ + s₃ across it at most 1e-8 of the along-line spread s₁, from the eigenvalues of Σ w r rᵀ) only about axes normal to the line, and by a single point not at all (the same test a distributing coupling takes for its rotations, which it accepts on a set that spans a plane or a volume and refuses on a line or a point, so the coupling and the load accept the same sets); 3D models only |
 | `temperature` | `target`, `value` | thermal strain α (T − T_ref) of the target's nodes ([Heat transfer](heat-transfer.md)) |
+| `temperature_field` | `target`, `expression`, `length_unit`, `temperature_unit` | the same with a temperature that varies over the part: an expression of each node's x, y, z, such as `sqrt(x^2 + y^2) + z` (`+ - * / ^`, parentheses, `pi`, `sqrt abs exp ln log10 sin cos tan asin acos atan atan2 min max pow`, radians), written in the units it names (left out, the input units'); a value below absolute zero or not finite at a node is refused (NAFEMS LE11) |
 
 In a 2D model loads lie in the XY plane: surface loads act on element edges, forces are totals
 over the thickness (or the circumference, axisymmetric), and a vector with a Z component is an
@@ -133,13 +134,47 @@ its normal points to). The von Mises stress is that of the averaged tensor.
 
 ![The linear static pipeline](../../media/manual/linear-static-1.svg)
 
+### Cyclic symmetry
+
+A model with a cyclic symmetry (`model.cyclic_symmetry.create`) is one sector of a part of N equal
+ones, solved as the whole part. A load that repeats in every sector moves every sector alike
+(Thomas 1979, harmonic index k = 0), so with R the rotation through 2π/N about the axis the paired
+nodes of the two cuts are tied by u_high = R u_low and θ_high = R θ_low, eliminated like the other
+constraints. A node on the axis belongs to both cuts and moves along the axis only.
+
+- **Loads** are those of one sector and repeat in the others. Pressure, a centrifugal load about the
+  same axis and vectors along the axis are taken everywhere; a remote load only counts as one when
+  its point is on the axis too. A force, traction, body force, moment, bearing or remote load that
+  leans off the axis (or a remote load whose point is off it) turns with its sector (the force on
+  each blade); on a set that reaches both cuts at one pair it is refused, and so are gravity and a
+  hydrostatic pressure that lean off the axis.
+- **Boundary conditions** at both nodes of a pair hold every direction, the one along the axis, or
+  use a cylindrical support about the axis; one global direction across it is refused. The
+  directions a cylindrical or frictionless support holds at the two nodes may differ by 2·10⁻⁴ rad
+  at most, even where the pairing tolerance is wider: a support on cuts further off is refused, so
+  align their nodes more closely. At a node on the axis, hold every direction or the one along the
+  axis; directions across the axis are held there anyway, and one that leans off it is refused.
+  The sector still needs holding along the axis and against turning about it.
+- **Results.** At the cuts the stresses are averaged over the elements of both, and the reaction of
+  a pair is given at the low node alone, so N times the sector's axial reaction is the part's.
+  A node on the axis belongs to all N sectors: its reaction is the sector's share, 1/N of the part's.
+  Across the axis a sector's loads and reactions do not balance: its neighbours push on the cuts.
+- **Not taken yet:** reference points, couplings, ties, bonds, point masses, springs, connectors,
+  contact, orthotropic materials, axisymmetric and generalized plane strain sections, coupled
+  temperature–displacement steps. Every other analysis, the grid solver and the decks refuse a
+  model that holds a cyclic symmetry.
+
 ## Factor of safety
 
 For a solved static mesh, the dimensionless yield safety factor is the explicitly supplied
 material yield strength divided by the recovered nodal von Mises stress. At a node shared by
 different materials, the smallest incident yield strength is used with that averaged stress.
 A zero stress gives an infinite factor. The report includes the minimum factor and node label;
-an infinite maximum is reported as "infinity" and drawn above the finite legend range.
+an infinite maximum is reported as "infinity" and drawn above the finite legend range. A path
+plot (`results.path`) interpolates the six nodal stress components at each station and divides
+the containing element's yield strength by the von Mises stress of that tensor, so it can differ
+from the yield strength over an interpolated von Mises plot, and from the contour at a node
+shared by different materials.
 
 ```json
 {"command": "results.contour", "params": {"step": "Load", "field": "safety_factor", "range": {"max": 10}}}
@@ -198,6 +233,8 @@ The reply (in the display units):
 | `reference_points` | per coupled reference point: `name`, `label`, `displacement` (3 translations, 3 rotations), `reaction` (forces, moments) |
 | `max_temperature` | coupled steps: `{node, value}` |
 | `warnings` | what was ignored or left out (dashpots, plasticity, shells under temperature, balance) |
+
+A linear static step's stress can be cycled for its fatigue life: [Fatigue (stress-life)](fatigue.md).
 
 The stored result has per node (label order) the displacement, rotation (zero at solid and truss
 nodes), reaction, reaction moment, averaged stress (xx, yy, zz, xy, xz, yz) and von Mises stress;
@@ -277,6 +314,8 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 | Lamé thick cylinder with closed ends, generalized plane strain (end caps' force on the reference point) | theory | u_r −0.00027 %, σ_z +0.25 %, w < 10⁻⁴ % | 0.1 %, 1 % | `lame-cylinder-generalized-plane-strain` |
 | Kirsch plate, K_t = 3 at the hole | theory | +0.40 % (3D), +0.096 % (plane stress) | 2 % | `kirsch-plate`, `kirsch-plate-plane-stress` |
 | Rotating disc (plane stress) and cylinder (axisymmetric) | theory | ≤ 0.2 % | 1 % | `rotating-disc-plane-stress`, `rotating-cylinder-axisymmetric` |
+| Cyclic symmetry: rotating disc and twisted annulus, one sector of twelve | theory | displacements ≤ 0.0002 %, σ_θ −0.11 % and +0.23 %, τ_rθ −0.39 % | 0.1 %, 1 % | `cyclic-rotating-disc`, `cyclic-annulus-twist` |
+| Cyclic symmetry: a skewed sector about a leaning axis against the whole part (hex8, hex20, tet4, wedge6, shells; 2 to 8 sectors) | theory (invariance) | displacements, stresses and reactions < 10⁻⁸ | 10⁻⁸ rel. | `crates/solver/tests/cyclic.rs` |
 | NAFEMS LE1 elliptic membrane | benchmark | +0.18 % (hex20 layer), −0.056 % (plane stress) | 1 % | `nafems-le1`, `nafems-le1-plane-stress` |
 | NAFEMS LE10 thick plate | benchmark | +0.86 % | 2 % | `nafems-le10` |
 | NAFEMS LE5 Z-section cantilever | benchmark | −1.35 % | 2 % | `nafems-le5` |
@@ -328,6 +367,7 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 | `crates/solver/src/analysis.rs` | `solve_static`, `static_on`, `assemble`, `pattern`, `reduction`, `factor_error`, `StaticResult` |
 | `crates/solver/src/system.rs` | `Mesh::new`, `loads`, `prescribed`, `temperature_loads`, `add_thermal_loads`, `inelastic_warnings`, `BALANCE_TOLERANCE` |
 | `crates/solver/src/constraints.rs` | `Reduction`, `coupling_rows`, `symmetry_rows` |
+| `crates/solver/src/cyclic.rs` | a sector's cut ties, axis nodes, refusals, stresses and reactions at the cuts |
 | `crates/solver/src/tie.rs`, `discrete.rs` | tie rows; point masses, springs |
 | `crates/solver/src/sparse.rs`, `ordering.rs`, `cholesky.rs` | assembly, ordering, factorization ([Linear solvers](linear-solvers.md)) |
 | `crates/fem/src/element.rs`, `face.rs` | element kernels, stress extrapolation, pressure loads |
@@ -344,3 +384,4 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 - NAFEMS. *The Standard NAFEMS Benchmarks*, TNSB Rev. 3, October 1990.
 - R. H. MacNeal, R. L. Harder. *A proposed standard set of problems to test finite element accuracy.* Finite Elements in Analysis and Design 1(1):3–20, 1985.
 - S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970.
+- D. L. Thomas. *Dynamics of rotationally periodic structures.* IJNME 14(1):81–102, 1979.

@@ -24,7 +24,7 @@ pub const DEFORMED: CommandSpec = CommandSpec {
 pub const CONTOUR: CommandSpec = CommandSpec {
     id: "results.contour",
     label: "Contours",
-    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
+    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
     form: Some(super::forms::CONTOUR),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -74,7 +74,7 @@ pub const REACTIONS: CommandSpec = CommandSpec {
 pub const EXPORT_VTU: CommandSpec = CommandSpec {
     id: "results.export.vtu",
     label: "Export VTU",
-    params: r#"{"step": "Load", "path": "out.vtu" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary"} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity and pressure per frame; `.pvd` frames). Replies {files, bytes, points, cells}"#,
+    params: r#"{"step": "Load", "path": "out.vtu" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary"} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress and, with a plastic material, plastic_strain (the equivalent plastic strain averaged at the nodes over the plastic elements) and cell plastic_strain_max (the largest at each element's integration points) when it requests plastic_strain, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity and pressure per frame; `.pvd` frames). Replies {files, bytes, points, cells}"#,
     form: Some(super::forms::EXPORT_VTU),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -153,7 +153,7 @@ fn solved_list(s: &Session) -> String {
 
 /// The steps a command works on.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Want {
+pub(crate) enum Want {
     Any,
     /// Steps with modes: frequency, buckling and cavity.
     Modes,
@@ -194,7 +194,7 @@ impl Want {
 
 /// The step a command works on: `step`, else the step shown, else the first solved one
 /// (current results first) of the kind it wants.
-pub(super) fn step_for(s: &Session, p: &Value, want: Want) -> Result<String> {
+pub(crate) fn step_for(s: &Session, p: &Value, want: Want) -> Result<String> {
     if let Some(name) = opt::<String>(p, "step")? {
         if s.latest_result(&name).is_none() {
             return Err(EngineError::Params(format!("step `{name}` has no result; {}", solved_list(s))));
@@ -272,8 +272,16 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         ),
     };
     if let (Some(f), Some((r, _))) = (field, s.latest_result(&step))
-        && !Field::available(r).any(|a| a == f)
+        && !crate::results::available_in(&s.model, r).contains(&f)
     {
+        if f.is_fatigue() {
+            // Say why: no assessment, a step that is not linear static, no fatigue data.
+            let e = crate::fatigue::availability(&s.model, r)?;
+            if f == Field::FatigueLogLife && e.once {
+                return Err(EngineError::Params(crate::fatigue::ONCE_HAS_NO_LIFE.into()));
+            }
+            return Err(EngineError::Params(format!("{} is not available for step `{step}`: no material in use has an endurance limit", f.label())));
+        }
         if f == Field::Temperature && matches!(r.kind(), Kind::Fluid(_)) {
             return Err(EngineError::Params(format!(
                 "temperature is not available for fluid step `{step}`: its frames have no complete temperature field (isothermal flow)"
@@ -289,14 +297,16 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         };
         return Err(EngineError::Params(lacks));
     }
-    if field == Some(Field::SafetyFactor)
+    if let Some(f) = field.filter(|f| f.needs_current_solve())
         && let Some((r, current)) = s.latest_result(&step)
     {
         if !current {
-            return Err(EngineError::Params("factor of safety requires a current static result; solve again".into()));
+            return Err(EngineError::Params(f.stale_message().into()));
         }
-        let pick = s.results_view.as_ref().filter(|v| v.step == step).map(|v| v.pick()).unwrap_or_default();
-        crate::results::field_values(&s.model, r, Field::SafetyFactor, pick)?;
+        if f == Field::SafetyFactor {
+            let pick = s.results_view.as_ref().filter(|v| v.step == step).map(|v| v.pick()).unwrap_or_default();
+            crate::results::field_values(&s.model, r, f, pick)?;
+        }
     }
     // The legend's range is in the field's display unit; it is kept in SI.
     let range = match (p.get("range"), field, s.latest_result(&step)) {
@@ -313,6 +323,13 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         }
         (Some(r), ..) => Some(legend_range(r, &|_, v| v.as_f64().filter(|x| x.is_finite()).map(Ok))?),
     };
+    // Evaluated once every parameter holds and before the view changes: a cancel, or a history past the work limit,
+    // leaves the contour shown.
+    if let Some(f) = field.filter(|f| f.is_fatigue())
+        && let Some((r, _)) = s.latest_result(&step)
+    {
+        s.field_values(r, f, Default::default())?;
+    }
     if field == Some(Field::WallHeatFlux)
         && let Some((r, _)) = s.latest_result(&step)
         && let Kind::Fluid(f) = r.kind()
@@ -1176,12 +1193,18 @@ fn vtu_fields(
     let time = match (r.kind(), state) {
         (Kind::Static(st), _) => {
             let frame = match (state, &st.nonlinear) {
+                // The final state's own fields only on the frame that is that state (a frame cap may
+                // have stopped the frames before it).
                 (State::Frame(k), Some(h)) => {
-                    h.frames.get(k).map(|f| (f.load_factor, f.displacement.as_slice(), k + 1 == h.frames.len(), f.stress.as_slice()))
+                    h.frames.get(k).map(|f| (f.load_factor, f.displacement.as_slice(), h.is_final_frame(k, &st.displacement), f))
                 }
                 _ => None,
             };
-            let (time, displacement, last, frame_stress) = frame.unwrap_or((0.0, st.displacement.as_slice(), true, &[]));
+            let (time, displacement, last, frame_fields) = match frame {
+                Some((time, displacement, last, f)) => (time, displacement, last, Some(f)),
+                None => (0.0, st.displacement.as_slice(), true, None),
+            };
+            let frame_stress = frame_fields.map_or(&[][..], |f| f.stress.as_slice());
             add("displacement", point, 3, spread(nodes, &st.nodes, displacement), false);
             if last {
                 if !st.shells.is_empty() || !st.beams.is_empty() {
@@ -1199,6 +1222,20 @@ fn vtu_fields(
                 let stress: Vec<[f64; 6]> = stress.iter().map(vtk_tensor).collect();
                 add("stress", point, 6, spread(nodes, &st.nodes, &stress), false);
                 add("von_mises", point, 1, spread(nodes, &st.nodes, &scalars(&von_mises)), false);
+            }
+            // The equivalent plastic strain, as the stress: averaged at the nodes, and per element
+            // the largest at its integration points.
+            let frame_plastic = frame_fields.filter(|_| !last);
+            let plastic = frame_plastic.map_or(&st.plastic_strain, |f| &f.plastic_strain);
+            if !plastic.is_empty() {
+                add("plastic_strain", point, 1, spread(nodes, &st.nodes, &scalars(plastic)), false);
+                let largest = |p: &[f64]| [p.iter().copied().fold(0.0, f64::max)];
+                let largest: Vec<[f64; 1]> = match frame_plastic {
+                    Some(f) => f.element_plastic_strain.iter().map(|p| largest(p)).collect(),
+                    None => st.elements.iter().map(|e| largest(&e.plastic_strain)).collect(),
+                };
+                let labels: Vec<u32> = st.elements.iter().map(|e| e.label).collect();
+                add("plastic_strain_max", cell, 1, spread(elements, &labels, &largest), false);
             }
             if let Some(t) = st.temperature.as_ref().filter(|_| last) {
                 add("temperature", point, 1, spread(nodes, &st.nodes, &scalars(t)), false);
@@ -1475,6 +1512,34 @@ mod tests {
     use super::*;
     use crate::cmd::solve::tests::cantilever;
 
+    /// #1305: a plastic bar's frames write the equivalent plastic strain at the nodes and, per
+    /// element, the largest at its integration points: none before it yields, the closed-form
+    /// 0.004 E/(E + H) at the peak of its load path.
+    #[test]
+    fn vtu_frames_carry_the_plastic_strain() {
+        let dir = scratch("plastic");
+        let mut s = Session::default();
+        crate::cmd::solve::tests::chained_bar(&mut s);
+        s.run_script(&json!([
+            {"command": "model.step.delete", "params": {"name": "Service"}},
+            {"command": "model.step.edit", "params": {"name": "Preload", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false, "initial_increment": 0.25, "max_increment": 0.25, "load_path": [[0, 0], [0.5, 1], [1, 0.4]]}, "output": ["displacement", "reaction_force", "stress", "plastic_strain"]}},
+        ]))
+        .unwrap();
+        s.execute("solve.nonlinear", &json!({"step": "Preload"})).unwrap();
+        let pvd = dir.join("bar.pvd").to_string_lossy().into_owned();
+        s.execute("results.export.vtu", &json!({"step": "Preload", "path": pvd})).unwrap();
+        let peak = 0.004 * 200_000.0 / 202_000.0;
+        let frame = |k: usize| std::fs::read_to_string(dir.join(format!("bar_{k:04}.vtu"))).unwrap();
+        let (start, top) = (frame(0), frame(2));
+        assert!(vtu_array(&start, "plastic_strain").iter().chain(&vtu_array(&start, "plastic_strain_max")).all(|v| *v == 0.0));
+        for v in vtu_array(&top, "plastic_strain").into_iter().chain(vtu_array(&top, "plastic_strain_max")) {
+            assert!((v - peak).abs() < 1e-9, "{v} against {peak}");
+        }
+        let cells = top.find("<CellData").map(|at| &top[at..]).unwrap_or_default();
+        assert!(cells.contains("Name=\"plastic_strain_max\""), "cell data per element");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The numbers of the first `DataArray` called `name` in a written `.vtu`.
     fn vtu_array(xml: &str, name: &str) -> Vec<f64> {
         let at = xml.find(&format!("Name=\"{name}\"")).unwrap_or_else(|| panic!("no array {name}"));
@@ -1670,6 +1735,7 @@ mod tests {
         assert!(largest(&second) > 0.0 && largest(&second) < largest(&last), "{} of {}", largest(&second), largest(&last));
         assert!(last.contains("Name=\"stress\"") && last.contains("Name=\"von_mises\""));
         assert_eq!(vtu_array(&last, "load_factor"), [h.frames.last().unwrap().load_factor]);
+        assert!(!last.contains("plastic_strain"), "an elastic model has no plastic strain");
 
         let heat = dir.join("heat.vtu").to_string_lossy().into_owned();
         s.execute("results.export.vtu", &json!({"step": "Therm", "path": heat})).unwrap();
@@ -1791,6 +1857,55 @@ mod tests {
         for p in ["reactions", "probe"] {
             let _ = std::fs::remove_file(temp_csv(p));
         }
+    }
+
+    #[test]
+    fn a_path_plot_keeps_infinite_factors_of_safety() {
+        let mut s = Session::default();
+        let commands = json!([
+            {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+            {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex8", "corners": [[0,0,0],[100,0,0],[100,10,0],[0,10,0],[0,0,10],[100,0,10],[100,10,10],[0,10,10]], "divisions": [2,1,1], "faces": {"6": "x0", "4": "x1", "3": "y0", "1": "z0"}}},
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
+            {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Bar", "face": "x0"}]}},
+            {"command": "model.set.create", "params": {"name": "x1", "geometry": [{"body": "Bar", "face": "x1"}]}},
+            {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Bar", "face": "y0"}]}},
+            {"command": "model.set.create", "params": {"name": "z0", "geometry": [{"body": "Bar", "face": "z0"}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.material.strength", "params": {"name": "Steel", "yield": 235}},
+            {"command": "model.section.create", "params": {"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "symx", "type": "symmetry", "target": {"set": "x0"}, "plane": "x"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "symy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "symz", "type": "symmetry", "target": {"set": "z0"}, "plane": "z"}},
+            {"command": "model.reference_point.create", "params": {"name": "RP", "xyz": [100,5,5]}},
+            {"command": "model.coupling.create", "params": {"name": "end", "reference_point": "RP", "set": "x1", "kind": "distributing", "dofs": [1,2,3]}},
+            {"command": "model.load.create", "params": {"name": "pull", "type": "force", "target": {"reference_point": "RP"}, "vector": [1000,0,0]}},
+            {"command": "model.step.create", "params": {"name": "Tension", "procedure": {"type": "static"}, "boundary_conditions": ["symx","symy","symz"], "loads": ["pull"]}},
+            {"command": "solve.static", "params": {"step": "Tension"}},
+            {"command": "model.step.create", "params": {"name": "Rest", "procedure": {"type": "static"}, "boundary_conditions": ["symx","symy","symz"], "loads": []}},
+            {"command": "solve.static", "params": {"step": "Rest"}}
+        ]);
+        for command in commands.as_array().unwrap() {
+            s.execute(command["command"].as_str().unwrap(), &command["params"]).unwrap();
+        }
+        let points = json!([[1, 5, 5], [99, 5, 5]]);
+        // Uniform stress F/A = 10 MPa: the factor 235 / 10 all along.
+        let loaded = s.execute("results.path", &json!({"step": "Tension", "field": "safety_factor", "points": points, "samples": 9})).unwrap();
+        for v in loaded["values"].as_array().unwrap() {
+            assert!((v.as_f64().unwrap() - 23.5).abs() < 1e-6, "{loaded}");
+        }
+        // Unloaded: no stress anywhere, an infinite factor at every station, not a gap.
+        let dir = crate::tests::TempDir::new();
+        let file = dir.path().join("path-safety.csv");
+        let rest = s
+            .execute(
+                "results.path",
+                &json!({"step": "Rest", "field": "safety_factor", "points": points, "samples": 9, "path": file.to_str().unwrap()}),
+            )
+            .unwrap();
+        assert_eq!(rest["values"], json!(vec!["infinity"; 9]), "{rest}");
+        assert!(rest["elements"].as_array().unwrap().iter().all(|e| e.is_u64()), "{rest}");
+        let csv = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(csv.lines().skip(1).filter(|row| row.ends_with(",infinity")).count(), 9, "{csv}");
     }
 
     #[test]

@@ -10,9 +10,9 @@ use fieldcraft_mesh::delaunay::Triangulation;
 use fieldcraft_mesh::quality::{self, QualityReport};
 use fieldcraft_mesh::surface::{BoundarySurface, Defect, FeatureKind, SurfaceOptions};
 use fieldcraft_mesh::tet::canonical::CanonicalSoup;
-use fieldcraft_mesh::tet::geometry::AnalyticSurface;
+use fieldcraft_mesh::tet::geometry::{AnalyticSurface, ExactFaceSurfaces};
 use fieldcraft_mesh::tet::improve::ImproveOptions;
-use fieldcraft_mesh::tet::{Order, QualityMesh, QualityOptions, TetQuality, quality_mesh, raw_mesh};
+use fieldcraft_mesh::tet::{Order, QualityMesh, QualityOptions, TetQuality, quality_mesh_exact, raw_mesh};
 use fieldcraft_model::{ElementKind, GeometryRef, MAX_ELEMENTS};
 use serde_json::{Value, json};
 
@@ -78,6 +78,26 @@ pub const MEMBER_ARRAY: CommandSpec = CommandSpec {
     kind: CommandKind::Model,
     requires: &[Requirement::Mesh],
     run: member_array,
+};
+
+pub const MEMBER_SUBDIVIDE: CommandSpec = CommandSpec {
+    id: "mesh.member.subdivide",
+    label: "Subdivide Member",
+    params: r#"{"element": 1, "divisions": 4} - replaces an existing beam2 or rod2 element with equal-length line elements of the same kind, keeping its end nodes, one undo step"#,
+    form: Some(super::forms::MEMBER_SUBDIVIDE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Mesh],
+    run: member_subdivide,
+};
+
+pub const MEMBER_EXTRUDE: CommandSpec = CommandSpec {
+    id: "mesh.member.extrude",
+    label: "Extrude Node to Member",
+    params: r#"{"node": 1, "delta": [1.0, 0.0, 0.0], "divisions": 4, "kind": "beam2" | "rod2"} - extrudes a node by delta into equal-length beam2 or rod2 elements, creating the end node and internal nodes, one undo step"#,
+    form: Some(super::forms::MEMBER_EXTRUDE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Nodes],
+    run: member_extrude,
 };
 
 pub const ELEMENT_REMOVE: CommandSpec = CommandSpec {
@@ -180,7 +200,7 @@ pub const SURFACE_CHECK: CommandSpec = CommandSpec {
 pub const TET_GENERATE: CommandSpec = CommandSpec {
     id: "mesh.tet.generate",
     label: "Generate Tet Mesh",
-    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (optional, mutually exclusive, each body once, only design bodies with a B-rep), "meshing"?: {"type": "automatic"} (default, optional named interfaces), {"type": "independent"} or {"type": "together", "interfaces": [{"name": "Joint", "a": {"body":"A","face":"F1"}, "b": {"body":"B","face":"F2"}}]}. Automatic and independent modes mesh every body unless a selection is given. Automatic mode uses one size and tolerance for several bodies from their joint bounding box. It tries to freeze one triangulation on touching faces and merge matching nodes. The reply lists shared and refused pairs under `shared`, joined, nonconforming or separated faces under `interfaces`, and warnings for unmatched meshes. Independent mode sizes each body separately and never joins nodes. Together mode regenerates only the paired bodies as distinct linear Tet4 regions. Leave the selection empty to infer it from the pairs, or list exactly the participating bodies. Each pair requires full matching planar faces on opposite material sides. The finer body target and local sizes control the shared surface. Together mode fails without changing the model if any required triangle or node cannot be shared. Its tetrahedron limit covers both temporary recovery cells and the combined output, subject to the session cap. Both joining modes accept the same named pairs and create a geometry set for both sides only when every pair under that name matches in full. Automatic mode reports unmatched pairs as warnings. All modes accept "tolerance": 0.05 (chordal tolerance of the tessellation, a length, default 1e-3 of the applicable bounding-box diagonal), "weld": 1e-9 (fraction of the bounding-box diagonal, 0 or 1e-15..=1e-3), "weld_distance": length (default the surface's own: twice the kernel linear tolerance for a design body; the larger of this and weld times the diagonal is used), "feature_angle": 45 (degrees), optional "size": length (target edge length; default the global size (mesh.size.global), else a twentieth of the bounding-box diagonal), "order": "linear" | "quadratic" (tet4 or tet10; quadratic mid-edge nodes lie on the B-rep faces), "quality": true (false: the raw constrained Delaunay tetrahedralization), "quality_target": 40 (degrees: tetrahedra whose smallest dihedral-angle sine is at least sin of this are left alone by improvement, 5..=60), "curvature_angle": 22.5 (degrees per element along curved boundary, 0 for none, at most 90), "grading": 0.3 (largest size change per unit length, 0.05..=2; default the model's growth rate, mesh.size.growth), "max_passes": 200 (improvement passes, 0..=200: a bound on the work; improvement ends by itself after three passes that raise neither the worst quality at all nor a thresholded mean by 1e-4), "max_points": 1000000 (1..=20000000), "max_steiner": 50000 (0..=10000000), "max_tets": 5000000 (1..=50000000) — the constrained Delaunay tetrahedralization of the welded boundary (every boundary triangle a union of tet faces), refined to the size field with its boundary vertices on the B-rep faces, smoothed and improved (Delaunay refinement, ODT smoothing, Klingner–Shewchuk improvement), with a quality report. Replaces the mesh of each body it meshes (its elements and the nodes only they use; other bodies' meshes stay; the reply's `replaced`, `stale_sets` and `results_cleared` say what went), adds the elements and their nodes (labels after the largest existing ones), tags the elements with the body and each boundary element face with its geometry face, and fails, changing nothing, if a surface is invalid or a mesh does not pass the validity gate. An open-edge failure suggests mesh.surface.check and an explicit weld_distance or weld only for a confirmed small seam: keep it below features to preserve; the default does not cover every boolean retry displacement, and welding does not repair inconsistent face orientation. Edge seeds (mesh.seed.edge) divide their edges at the seeded nodes, and the size field grades from them; size controls (mesh.size.set) refine it, graded at the model's growth rate (mesh.size.growth) unless `grading` is given. Reports the totals and, under `bodies`, each body's counts, size, quality report (its `unsnapped` counts the boundary nodes left off their exact face or curve, where moving one would spoil an element, and `snap_gap` is the furthest of them) and `seeds` (per seeded edge, the mesh edges along it)"#,
+    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (optional, mutually exclusive, each body once, only design bodies with a B-rep), "meshing"?: {"type": "automatic"} (default, optional named interfaces), {"type": "independent"} or {"type": "together", "interfaces": [{"name": "Joint", "a": {"body":"A","face":"F1"}, "b": {"body":"B","face":"F2"}}]}. Automatic and independent modes mesh every body unless a selection is given. Automatic mode uses one size and tolerance for several bodies from their joint bounding box. It tries to freeze one triangulation on touching faces and merge matching nodes. The reply lists shared and refused pairs under `shared`, joined, nonconforming or separated faces under `interfaces`, and warnings for unmatched meshes. Independent mode sizes each body separately and never joins nodes. Together mode regenerates only the paired bodies as distinct linear Tet4 regions. Leave the selection empty to infer it from the pairs, or list exactly the participating bodies. Each pair requires full matching planar faces on opposite material sides. The finer body target and local sizes control the shared surface. Together mode fails without changing the model if any required triangle or node cannot be shared. Its tetrahedron limit covers both temporary recovery cells and the combined output, subject to the session cap. Both joining modes accept the same named pairs and create a geometry set for both sides only when every pair under that name matches in full. Automatic mode reports unmatched pairs as warnings. All modes accept "tolerance": 0.05 (chordal tolerance of the tessellation, a length, default 1e-3 of the applicable bounding-box diagonal), "weld": 1e-9 (fraction of the bounding-box diagonal, 0 or 1e-15..=1e-3), "weld_distance": length (default the surface's own: twice the kernel linear tolerance for a design body; the larger of this and weld times the diagonal is used), "feature_angle": 45 (degrees), optional "size": length (target edge length; default the global size (mesh.size.global), else a twentieth of the bounding-box diagonal), "order": "linear" | "quadratic" (tet4 or tet10; quadratic mid-edge nodes lie on the B-rep faces), "quality": true (false: the raw constrained Delaunay tetrahedralization), "quality_target": 40 (degrees: tetrahedra whose smallest dihedral-angle sine is at least sin of this are left alone by improvement, 5..=60), "curvature_angle": 22.5 (degrees per element along curved boundary, 0 for none, at most 90), "grading": 0.3 (largest size change per unit length, 0.05..=2; default the model's growth rate, mesh.size.growth), "max_passes": 200 (improvement passes, 0..=200: a bound on the work; improvement ends by itself after three passes that raise neither the worst quality at all nor a thresholded mean by 1e-4), "max_points": 1000000 (1..=20000000), "max_steiner": 50000 (0..=10000000), "max_tets": 5000000 (1..=50000000) — the constrained Delaunay tetrahedralization of the welded boundary (every boundary triangle a union of tet faces), refined to the size field with its boundary vertices on the B-rep faces, smoothed and improved (Delaunay refinement, ODT smoothing, Klingner–Shewchuk improvement), with a quality report. Replaces the mesh of each body it meshes (its elements and the nodes only they use; other bodies' meshes stay; the reply's `replaced`, `stale_sets` and `results_cleared` say what went), adds the elements and their nodes (labels after the largest existing ones), tags the elements with the body and each boundary element face with its geometry face, and fails, changing nothing, if a surface is invalid or a mesh does not pass the validity gate. An open-edge failure suggests mesh.surface.check and an explicit weld_distance or weld only for a confirmed small seam: keep it below features to preserve; the default does not cover every boolean retry displacement, and welding does not repair inconsistent face orientation. Edge seeds (mesh.seed.edge) divide their edges at the seeded nodes, and the size field grades from them; size controls (mesh.size.set) refine it, graded at the model's growth rate (mesh.size.growth) unless `grading` is given. Reports the totals and, under `bodies`, each body's counts, size, quality report (its `unsnapped` counts the boundary nodes left off their exact face or curve, where moving one would spoil an element, `snap_gap` is the furthest of them, `exact_fallbacks` counts the projections onto a free-form face's exact surface (a spline's, from the geometry kernel) that found no point near the face and kept the tessellation's, and `exact_faces_missing` the free-form faces with no exact surface, left whole on their tessellation) and `seeds` (per seeded edge, the mesh edges along it)"#,
     form: Some(super::forms::TET),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -360,13 +380,18 @@ pub(super) fn mesh_body(
     several: bool,
 ) -> Result<BodyTets> {
     let mesh = || -> Result<BodyTets> {
-        let TetBoundary { soup, surface, analytic } = tet_boundary(&input, design.and_then(|d| d.body(&input.name)), p, several)?;
+        // The exact faces of the body's B-rep: closed forms, and the kernel's surfaces of the rest.
+        let shape = design.and_then(|d| d.body(&input.name));
+        let TetBoundary { soup, surface, analytic } = tet_boundary(&input, shape, p, several)?;
         fieldcraft_model::progress::stage(&format!("{}: Delaunay", input.name), None, "");
         let tets = tetrahedralize(&surface, cdt)?;
         let mut mesh = if quality {
             let frozen_faces = options.frozen_faces.iter().filter_map(|&f| soup.canonical_tag(f)).collect();
             let options = QualityOptions { seeds: input.seeds.clone(), frozen_faces, ..options.clone() };
-            quality_mesh(&surface, &tets, analytic, &options)?
+            let freeform = shape
+                .and_then(|s| s.exact_faces().ok())
+                .map(|exact| std::sync::Arc::new(SoupFaces { exact, original: soup.faces.clone() }) as std::sync::Arc<dyn ExactFaceSurfaces>);
+            quality_mesh_exact(&surface, &tets, analytic, freeform, &options)?
         } else {
             raw_mesh(&surface, &tets)?
         };
@@ -374,6 +399,23 @@ pub(super) fn mesh_body(
         Ok(BodyTets::new(input.name.clone(), input.face_names.clone(), mesh, tets.steiner.len(), tets.stats.cavities, surface.volume()))
     };
     mesh().map_err(|e| if several { EngineError::context(format!("body `{}`", input.name), e) } else { e })
+}
+
+/// A body's free-form exact surfaces ([`fieldcraft_geometry::Shape::exact_faces`]) by the
+/// canonical soup's face tags (`original[c]`: the body's face of canonical tag `c`).
+struct SoupFaces {
+    exact: fieldcraft_geometry::exact::ExactFaces,
+    original: Vec<u32>,
+}
+
+impl ExactFaceSurfaces for SoupFaces {
+    fn has(&self, face: u32) -> bool {
+        self.original.get(face as usize).is_some_and(|&f| self.exact.has(f))
+    }
+
+    fn closest(&self, face: u32, p: [f64; 3]) -> Option<[f64; 3]> {
+        self.exact.closest(*self.original.get(face as usize)?, p)
+    }
 }
 
 /// An open boundary may be a tessellation seam, but its size and intent cannot be inferred from
@@ -442,6 +484,8 @@ fn tet_generate(s: &mut Session, p: &Value) -> Result<Value> {
                 "straightened": r.straightened,
                 "unsnapped": r.unsnapped,
                 "snap_gap": r.snap_gap,
+                "exact_fallbacks": r.exact_fallbacks,
+                "exact_faces_missing": r.exact_faces_missing,
                 "stopped": r.stopped,
             },
             "seeds": r.seeds.iter().map(|(name, count, edges)| json!({"edge": name, "count": count, "mesh_edges": edges})).collect::<Vec<_>>(),
@@ -766,55 +810,95 @@ fn element_add(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"label": l}))
 }
 
+fn member_kind(p: &Value) -> Result<ElementKind> {
+    match p.get("kind").and_then(Value::as_str) {
+        Some("beam2") => Ok(ElementKind::Beam2),
+        Some("rod2") => Ok(ElementKind::Rod2),
+        _ => Err(EngineError::Params("member kind must be beam2 or rod2".into())),
+    }
+}
+
+/// The `divisions` parameter: at least `min`, adding at most `max_add` elements once the
+/// `removed` ones it replaces are gone (`removed` is at most `min`).
+fn member_divisions(p: &Value, min: usize, removed: usize, max_add: usize) -> Result<usize> {
+    p.get("divisions").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).filter(|&n| n >= min && n - removed <= max_add).ok_or_else(
+        || {
+            EngineError::Params(if min > 1 {
+                format!("member divisions must be at least {min} and within the mesh limit")
+            } else {
+                "member divisions exceed the mesh limit or are not positive".into()
+            })
+        },
+    )
+}
+
+/// Interpolate `count - 1` internal node coordinates between `a` and `b`, refusing
+/// divisions too fine for the stored coordinates before any model mutation.
+fn plan_internal_nodes(a: [f64; 3], b: [f64; 3], count: usize) -> Result<Vec<[f64; 3]>> {
+    if a == b {
+        return Err(EngineError::Params("member ends must be distinct".into()));
+    }
+    let mut internal = Vec::with_capacity(count.saturating_sub(1));
+    let mut prev = a;
+    for i in 1..count {
+        let t = i as f64 / count as f64;
+        // From the start along the member: an axis on which the ends agree keeps their value
+        // exactly, and each coordinate moves only towards the end, so a node that does not
+        // advance lands on the one before it or on the end.
+        let xyz = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+        if xyz == prev || xyz == b {
+            return Err(EngineError::Params("member divisions are too fine for its coordinates".into()));
+        }
+        internal.push(xyz);
+        prev = xyz;
+    }
+    Ok(internal)
+}
+
+/// Adds the `internal` nodes and returns the member's node chain from `start` to `end`.
+fn write_member_nodes(model: &mut fieldcraft_model::Model, start: u32, end: u32, internal: &[[f64; 3]]) -> Result<Vec<u32>> {
+    let mut next_node = model.nodes().keys().next_back().copied().unwrap_or(0);
+    let mut nodes = Vec::with_capacity(internal.len() + 2);
+    nodes.push(start);
+    for &xyz in internal {
+        next_node = next_node.checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
+        model.set_node(next_node, xyz)?;
+        nodes.push(next_node);
+    }
+    nodes.push(end);
+    Ok(nodes)
+}
+
+fn write_straight_member(
+    model: &mut fieldcraft_model::Model,
+    start: u32,
+    end: u32,
+    internal: &[[f64; 3]],
+    kind: ElementKind,
+) -> Result<(Vec<u32>, Vec<u32>)> {
+    let nodes = write_member_nodes(model, start, end, internal)?;
+    let mut next_element = model.elements().keys().next_back().copied().unwrap_or(0);
+    let mut elements = Vec::with_capacity(internal.len() + 1);
+    for ends in nodes.windows(2) {
+        next_element = next_element.checked_add(1).ok_or_else(|| EngineError::Params("element labels exhausted".into()))?;
+        model.set_element(next_element, kind, ends.to_vec())?;
+        elements.push(next_element);
+    }
+    Ok((nodes, elements))
+}
+
 fn member_create(s: &mut Session, p: &Value) -> Result<Value> {
     let start = label(p, "start")?;
     let end = label(p, "end")?;
     let a = s.model.node(start).ok_or_else(|| EngineError::Params(format!("unknown start node {start}")))?.xyz;
     let b = s.model.node(end).ok_or_else(|| EngineError::Params(format!("unknown end node {end}")))?.xyz;
-    if a == b {
-        return Err(EngineError::Params("member ends must be distinct".into()));
-    }
-    let count = p
-        .get("divisions")
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok())
-        .filter(|&n| n > 0 && n <= MAX_ELEMENTS.saturating_sub(s.model.elements().len()))
-        .ok_or_else(|| EngineError::Params("member divisions exceed the mesh limit or are not positive".into()))?;
+    let count = member_divisions(p, 1, 0, MAX_ELEMENTS.saturating_sub(s.model.elements().len()))?;
     if count.saturating_sub(1) > fieldcraft_model::MAX_NODES.saturating_sub(s.model.nodes().len()) {
         return Err(EngineError::Params("member exceeds the node limit".into()));
     }
-    let kind = match p.get("kind").and_then(Value::as_str) {
-        Some("beam2") => ElementKind::Beam2,
-        Some("rod2") => ElementKind::Rod2,
-        _ => return Err(EngineError::Params("member kind must be beam2 or rod2".into())),
-    };
-    let mut next_node = s.model.nodes().keys().next_back().copied().unwrap_or(0);
-    let mut next_element = s.model.elements().keys().next_back().copied().unwrap_or(0);
-    let mut last = start;
-    let mut nodes = vec![start];
-    let mut elements = Vec::new();
-    for i in 1..=count {
-        let next = if i == count {
-            end
-        } else {
-            next_node = next_node.checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
-            let t = i as f64 / count as f64;
-            // From the start along the member: an axis on which the ends agree keeps their value
-            // exactly, and each coordinate moves only towards the end, so a node that does not
-            // advance lands on the one before it or on the end.
-            let xyz = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
-            if s.model.node(last).is_some_and(|n| n.xyz == xyz) || xyz == b {
-                return Err(EngineError::Params("member divisions are too fine for its coordinates".into()));
-            }
-            s.model.set_node(next_node, xyz)?;
-            next_node
-        };
-        next_element = next_element.checked_add(1).ok_or_else(|| EngineError::Params("element labels exhausted".into()))?;
-        s.model.set_element(next_element, kind, vec![last, next])?;
-        elements.push(next_element);
-        nodes.push(next);
-        last = next;
-    }
+    let kind = member_kind(p)?;
+    let internal = plan_internal_nodes(a, b, count)?;
+    let (nodes, elements) = write_straight_member(&mut s.model, start, end, &internal, kind)?;
     Ok(json!({"nodes": nodes, "elements": elements}))
 }
 
@@ -891,6 +975,52 @@ fn member_array(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"nodes": created_nodes, "elements": created_elements}))
+}
+
+fn member_subdivide(s: &mut Session, p: &Value) -> Result<Value> {
+    let elem_label = label(p, "element")?;
+    let element = s.model.element(elem_label).ok_or_else(|| EngineError::Params(format!("unknown element {elem_label}")))?;
+    if !matches!(element.kind, ElementKind::Beam2 | ElementKind::Rod2) {
+        return Err(EngineError::Params("only beam2 or rod2 elements can be subdivided".into()));
+    }
+    let [start, end] = element.nodes.as_slice() else {
+        return Err(EngineError::Params("member element must have two end nodes".into()));
+    };
+    let (start, end) = (*start, *end);
+    let a = s.model.node(start).ok_or_else(|| EngineError::Params(format!("unknown start node {start}")))?.xyz;
+    let b = s.model.node(end).ok_or_else(|| EngineError::Params(format!("unknown end node {end}")))?.xyz;
+    let count = member_divisions(p, 2, 1, MAX_ELEMENTS.saturating_sub(s.model.elements().len()))?;
+    if count - 1 > fieldcraft_model::MAX_NODES.saturating_sub(s.model.nodes().len()) {
+        return Err(EngineError::Params("member exceeds the node limit".into()));
+    }
+    let internal = plan_internal_nodes(a, b, count)?;
+    let nodes = write_member_nodes(&mut s.model, start, end, &internal)?;
+    let elements = s.model.split_element(elem_label, &nodes)?;
+    Ok(json!({"removed": elem_label, "nodes": nodes, "elements": elements}))
+}
+
+fn member_extrude(s: &mut Session, p: &Value) -> Result<Value> {
+    let start = label(p, "node")?;
+    let a = s.model.node(start).ok_or_else(|| EngineError::Params(format!("unknown start node {start}")))?.xyz;
+    let delta = xyz(p, "delta")?;
+    let b = [a[0] + delta[0], a[1] + delta[1], a[2] + delta[2]];
+    if !b.iter().all(|v| v.is_finite()) {
+        return Err(EngineError::Params("extruded end coordinates must be finite".into()));
+    }
+    if a == b {
+        return Err(EngineError::Params("extrusion delta must be nonzero".into()));
+    }
+    let count = member_divisions(p, 1, 0, MAX_ELEMENTS.saturating_sub(s.model.elements().len()))?;
+    if count > fieldcraft_model::MAX_NODES.saturating_sub(s.model.nodes().len()) {
+        return Err(EngineError::Params("member exceeds the node limit".into()));
+    }
+    let kind = member_kind(p)?;
+    let internal = plan_internal_nodes(a, b, count)?;
+    let end =
+        s.model.nodes().keys().next_back().copied().unwrap_or(0).checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
+    s.model.set_node(end, b)?;
+    let (nodes, elements) = write_straight_member(&mut s.model, start, end, &internal, kind)?;
+    Ok(json!({"end": end, "nodes": nodes, "elements": elements}))
 }
 
 fn element_remove(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1350,6 +1480,256 @@ fn surface_check(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    /// A cylinder of height `h` (mm) written by hand as STEP: two planes and a linear extrusion
+    /// of a closed section curve. `curves` defines the section at the bottom as entity #14 and at
+    /// the top as #22 (with any points they need, numbered from #200), both starting at `start`
+    /// (x, y).
+    fn extruded_section_step(curves: &str, start: [f64; 2], h: f64) -> String {
+        let [x, y] = start;
+        format!(
+            r#"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('extruded section'),'2;1');
+FILE_NAME('cylinder.step','2026-12-17T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));
+ENDSEC;
+DATA;
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=DIRECTION('',(0.,0.,1.));
+#12=DIRECTION('',(1.,0.,0.));
+#13=AXIS2_PLACEMENT_3D('',#10,#11,#12);
+#20=CARTESIAN_POINT('',(0.,0.,{h:?}));
+#21=AXIS2_PLACEMENT_3D('',#20,#11,#12);
+{curves}
+#30=CARTESIAN_POINT('',({x:?},{y:?},0.));
+#31=VERTEX_POINT('',#30);
+#32=CARTESIAN_POINT('',({x:?},{y:?},{h:?}));
+#33=VERTEX_POINT('',#32);
+#34=VECTOR('',#11,1.);
+#35=LINE('',#30,#34);
+#40=EDGE_CURVE('',#31,#31,#14,.T.);
+#41=EDGE_CURVE('',#33,#33,#22,.T.);
+#42=EDGE_CURVE('',#31,#33,#35,.T.);
+#50=VECTOR('',#11,{h:?});
+#51=SURFACE_OF_LINEAR_EXTRUSION('',#14,#50);
+#61=ORIENTED_EDGE('',*,*,#40,.T.);
+#62=ORIENTED_EDGE('',*,*,#42,.T.);
+#63=ORIENTED_EDGE('',*,*,#41,.F.);
+#64=ORIENTED_EDGE('',*,*,#42,.F.);
+#60=EDGE_LOOP('',(#61,#62,#63,#64));
+#65=FACE_OUTER_BOUND('',#60,.T.);
+#66=ADVANCED_FACE('',(#65),#51,.T.);
+#70=PLANE('',#13);
+#71=ORIENTED_EDGE('',*,*,#40,.F.);
+#72=EDGE_LOOP('',(#71));
+#73=FACE_OUTER_BOUND('',#72,.T.);
+#74=ADVANCED_FACE('',(#73),#70,.F.);
+#80=PLANE('',#21);
+#81=ORIENTED_EDGE('',*,*,#41,.T.);
+#82=EDGE_LOOP('',(#81));
+#83=FACE_OUTER_BOUND('',#82,.T.);
+#84=ADVANCED_FACE('',(#83),#80,.T.);
+#90=CLOSED_SHELL('',(#66,#74,#84));
+#91=MANIFOLD_SOLID_BREP('cylinder',#90);
+#100=APPLICATION_CONTEXT('automotive design');
+#101=APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#100);
+#102=PRODUCT_CONTEXT('',#100,'mechanical');
+#103=PRODUCT('cylinder','cylinder','',(#102));
+#104=PRODUCT_DEFINITION_CONTEXT('part definition',#100,'design');
+#105=PRODUCT_DEFINITION_FORMATION('','',#103);
+#106=PRODUCT_DEFINITION('design','',#105,#104);
+#107=PRODUCT_DEFINITION_SHAPE('','',#106);
+#108=SHAPE_DEFINITION_REPRESENTATION(#107,#109);
+#109=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#91,#13),#110);
+#110=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#114)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#111,#112,#113)) REPRESENTATION_CONTEXT('',''));
+#111=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#112=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+#113=(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT());
+#114=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#111,'distance_accuracy_value','');
+ENDSEC;
+END-ISO-10303-21;
+"#
+        )
+    }
+
+    /// A cylinder of elliptic section, semi-axes `a` and `b`, height `h` (mm), as STEP.
+    fn elliptic_cylinder_step(a: f64, b: f64, h: f64) -> String {
+        extruded_section_step(&format!("#14=ELLIPSE('',#13,{a:?},{b:?});\n#22=ELLIPSE('',#21,{a:?},{b:?});"), [a, 0.0], h)
+    }
+
+    /// The STEP text `text` written as `name`.step in a new directory and opened in a session in
+    /// millimetre units; the directory, to remove after.
+    fn open_step(name: &str, text: &str) -> (Session, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("fieldcraft-{name}-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}.step"));
+        std::fs::write(&path, text).unwrap();
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        s.execute("geometry.open", &json!({"path": path.to_str().unwrap()})).unwrap();
+        (s, dir)
+    }
+
+    /// The control points of a closed uniform cubic B-spline section (mm), not an ellipse: a
+    /// rounded star of eight points alternately 30 and 20 mm from the axis.
+    const SPLINE_SECTION: [[f64; 2]; 8] = [
+        [30.0, 0.0],
+        [14.142135623730951, 14.142135623730951],
+        [0.0, 30.0],
+        [-14.142135623730951, 14.142135623730951],
+        [-30.0, 0.0],
+        [-14.142135623730951, -14.142135623730951],
+        [0.0, -30.0],
+        [14.142135623730951, -14.142135623730951],
+    ];
+
+    /// The point of the closed uniform cubic B-spline with control points [`SPLINE_SECTION`] at
+    /// span `i`, `u` in [0, 1]: the uniform cubic basis (de Boor, *A Practical Guide to
+    /// Splines*), written out.
+    fn spline_section(i: usize, u: f64) -> [f64; 2] {
+        let w = [(1.0 - u).powi(3), 3.0 * u.powi(3) - 6.0 * u * u + 4.0, -3.0 * u.powi(3) + 3.0 * u * u + 3.0 * u + 1.0, u.powi(3)];
+        let mut p = [0.0; 2];
+        for (k, wk) in w.iter().enumerate() {
+            let c = SPLINE_SECTION[(i + k) % SPLINE_SECTION.len()];
+            p = [p[0] + wk * c[0] / 6.0, p[1] + wk * c[1] / 6.0];
+        }
+        p
+    }
+
+    /// A cylinder of B-spline section ([`SPLINE_SECTION`]), height `h` (mm), as STEP: a closed
+    /// `B_SPLINE_CURVE_WITH_KNOTS` of degree 3, its first three points repeated after the last,
+    /// on uniform knots each used once.
+    fn spline_cylinder_step(h: f64) -> String {
+        let n = SPLINE_SECTION.len();
+        let curve = |id: usize, first: usize, z: f64| {
+            let points: Vec<String> = (0..n + 3)
+                .map(|k| {
+                    let c = SPLINE_SECTION[k % n];
+                    format!("#{}=CARTESIAN_POINT('',({:?},{:?},{z:?}));", first + k, c[0], c[1])
+                })
+                .collect();
+            let refs: Vec<String> = (0..n + 3).map(|k| format!("#{}", first + k)).collect();
+            // n + 3 points of degree 3 take n + 7 knots.
+            let knots: Vec<String> = (0..n + 7).map(|k| format!("{:?}", k as f64)).collect();
+            let mults = vec!["1"; n + 7].join(",");
+            format!(
+                "{}\n#{id}=B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.T.,.F.,({mults}),({}),.UNSPECIFIED.);",
+                points.join("\n"),
+                refs.join(","),
+                knots.join(",")
+            )
+        };
+        let curves = format!("{}\n{}", curve(14, 200, 0.0), curve(22, 300, h));
+        extruded_section_step(&curves, spline_section(0, 0.0), h)
+    }
+
+    /// #1346 review: with the elliptic side split by a datum plane (and a cap split as well),
+    /// both pieces of the side keep the exact surface, so its skin nodes still lie on the
+    /// ellipse, and the reply says no face was left on its tessellation.
+    #[test]
+    fn a_split_elliptic_side_is_meshed_on_its_surface() {
+        let (a, b, h) = (30.0, 15.0, 10.0);
+        let (mut s, dir) = open_step("ellipse-split", &elliptic_cylinder_step(a, b, h));
+        let body = s.design.as_ref().unwrap().bodies[0].name.clone();
+        s.execute("geometry.datum", &json!({"name": "Cut", "by": {"type": "offset", "plane": "yz", "offset": 5.0}})).unwrap();
+        for (name, face) in [("Side", "F1:face:0"), ("Cap", "F1:face:1")] {
+            s.execute("geometry.face.split", &json!({"name": name, "face": {"body": body, "face": face}, "datum": "Cut"})).unwrap();
+        }
+        let r = s.execute("mesh.tet.generate", &json!({"size": 5.0})).unwrap();
+        let q = &r["bodies"][0]["quality"];
+        assert_eq!((&q["exact_faces_missing"], &q["exact_fallbacks"]), (&json!(0), &json!(0)), "{q}");
+        let (am, bm, hm) = (a * 1e-3, b * 1e-3, h * 1e-3);
+        let skin = fieldcraft_io::stl::triangles(&s.model, &s.model.skin_faces()).unwrap();
+        let side: Vec<f64> = skin
+            .iter()
+            .flatten()
+            .filter(|p| p[2] > 1e-9 && p[2] < hm - 1e-9)
+            .map(|p| ((p[0] / am).powi(2) + (p[1] / bm).powi(2)).sqrt() - 1.0)
+            .collect();
+        assert!(side.len() > 100, "{} side skin nodes", side.len());
+        let worst = side.iter().fold(0.0f64, |m, off| m.max(off.abs()));
+        assert!(worst < 1e-9, "a side skin node lies {:.4} % off the ellipse", 100.0 * worst);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// #1346, for a spline that is not an ellipse: the side skin nodes of a tet mesh of a STEP
+    /// cylinder of B-spline section lie on the spline, as the kernel's closest point puts them,
+    /// measured against the section evaluated independently here (a dense polyline of it, whose
+    /// own chord error is far below the tolerance asserted).
+    #[test]
+    fn a_spline_cylinder_is_meshed_on_its_surface() {
+        let h = 10.0;
+        let (mut s, dir) = open_step("spline", &spline_cylinder_step(h));
+        let r = s.execute("mesh.tet.generate", &json!({"size": 4.0})).unwrap();
+        assert_eq!(r["bodies"][0]["quality"]["exact_fallbacks"], 0, "{r}");
+        // The section, densely: 4000 points per span (chords sag below 1e-7 mm on it).
+        let dense: Vec<[f64; 2]> = (0..SPLINE_SECTION.len()).flat_map(|i| (0..4000).map(move |k| spline_section(i, f64::from(k) / 4000.0))).collect();
+        let off = |x: f64, y: f64| {
+            let d = |a: [f64; 2], b: [f64; 2]| {
+                let (ab, ap) = ([b[0] - a[0], b[1] - a[1]], [x - a[0], y - a[1]]);
+                let t = ((ab[0] * ap[0] + ab[1] * ap[1]) / (ab[0] * ab[0] + ab[1] * ab[1])).clamp(0.0, 1.0);
+                ((ap[0] - t * ab[0]).powi(2) + (ap[1] - t * ab[1]).powi(2)).sqrt()
+            };
+            (0..dense.len()).map(|k| d(dense[k], dense[(k + 1) % dense.len()])).fold(f64::INFINITY, f64::min)
+        };
+        let skin = fieldcraft_io::stl::triangles(&s.model, &s.model.skin_faces()).unwrap();
+        // Model coordinates are metres; the section is in millimetres.
+        let mm = |m: f64| m * 1e3;
+        let mut side = std::collections::BTreeSet::new();
+        for p in skin.iter().flatten() {
+            if mm(p[2]) > 1e-6 && mm(p[2]) < h - 1e-6 {
+                side.insert([p[0].to_bits(), p[1].to_bits(), p[2].to_bits()]);
+            }
+        }
+        assert!(side.len() > 50, "{} side skin nodes", side.len());
+        let worst = side.iter().map(|b| off(mm(f64::from_bits(b[0])), mm(f64::from_bits(b[1])))).fold(0.0f64, f64::max);
+        assert!(worst < 1e-5, "a side skin node lies {worst:.2e} mm off the spline");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// #1346: the skin nodes of a tet mesh of an elliptic cylinder from STEP lie on the ellipse
+    /// (they lay on the tessellation, up to 0.3 % inside, at every mesh size), and the mesh
+    /// volume converges to π·a·b·h from below as the size falls, as a circular cylinder's does.
+    #[test]
+    fn an_elliptic_cylinder_is_meshed_on_its_surface() {
+        let (a, b, h) = (30.0, 15.0, 10.0);
+        let (mut s, dir) = open_step("ellipse", &elliptic_cylinder_step(a, b, h));
+        let exact = std::f64::consts::PI * a * b * h;
+        // Model coordinates are metres.
+        let (am, bm, hm) = (a * 1e-3, b * 1e-3, h * 1e-3);
+        let mut last = f64::INFINITY;
+        for size in [5.0, 2.5] {
+            let r = s.execute("mesh.tet.generate", &json!({"size": size})).unwrap();
+            let skin = fieldcraft_io::stl::triangles(&s.model, &s.model.skin_faces()).unwrap();
+            let mut lateral = 0;
+            for p in skin.iter().flatten() {
+                if p[2] > 1e-9 && p[2] < hm - 1e-9 {
+                    lateral += 1;
+                    let off = ((p[0] / am).powi(2) + (p[1] / bm).powi(2)).sqrt() - 1.0;
+                    assert!(off.abs() < 1e-9, "size {size}: {p:?} lies {:.4} % off the ellipse", 100.0 * off);
+                }
+            }
+            assert!(lateral > 100, "size {size}: {lateral} lateral skin nodes");
+            // The rims, where the side meets the caps, lie on the ellipse too (its curve is where
+            // the kernel's surface meets the plane).
+            let rims =
+                skin.iter().flatten().filter(|p| p[2] <= 1e-9 || p[2] >= hm - 1e-9).map(|p| ((p[0] / am).powi(2) + (p[1] / bm).powi(2)).sqrt() - 1.0);
+            let worst_rim = rims.filter(|off| off.abs() < 1e-3).fold(0.0f64, |m, off| m.max(off.abs()));
+            assert!(worst_rim < 1e-9, "size {size}: a rim node lies {:.2e} off the ellipse", worst_rim);
+            let q = &r["bodies"][0]["quality"];
+            assert_eq!(
+                (&q["exact_fallbacks"], &q["exact_faces_missing"]),
+                (&json!(0), &json!(0)),
+                "size {size}: every projection found the exact surface"
+            );
+            // Chords only: the mesh lies inside, by less at the finer size.
+            let error = (exact - r["volume"].as_f64().unwrap()) / exact;
+            assert!(error > 0.0 && error < last && error < 0.003, "size {size}: volume off by {:.4} %", 100.0 * error);
+            last = error;
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn straight_member_shares_end_nodes_and_subdivides() {
         let mut s = Session::default();
@@ -1464,6 +1844,103 @@ mod tests {
             json!({"set": "bay", "delta": [1000.0, 0.0, 0.0], "count": 0}),
         ] {
             assert!(s.execute("mesh.member.array", &bad).is_err(), "{bad}");
+            assert_eq!((s.model.nodes().len(), s.model.elements().len()), before);
+        }
+    }
+
+    #[test]
+    fn member_subdivide_replaces_beam_or_rod_and_refuses_invalid_inputs() {
+        let mut s = Session::default();
+        s.model.set_node(1, [0.0, 0.25, 0.5]).unwrap();
+        s.model.set_node(2, [3.0, 0.25, 0.5]).unwrap();
+        s.model.set_node(3, [0.0, 1.0, 0.5]).unwrap();
+        s.model.set_element(10, fieldcraft_model::ElementKind::Beam2, vec![1, 2]).unwrap();
+        s.model.set_element(11, fieldcraft_model::ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+
+        let r = s.execute("mesh.member.subdivide", &json!({"element": 10, "divisions": 3})).unwrap();
+        assert_eq!(r["removed"], 10);
+        assert!(s.model.element(10).is_none());
+        let nodes: Vec<u32> = serde_json::from_value(r["nodes"].clone()).unwrap();
+        let elements: Vec<u32> = serde_json::from_value(r["elements"].clone()).unwrap();
+        assert_eq!((nodes.first().copied(), nodes.last().copied()), (Some(1), Some(2)));
+        assert_eq!((nodes.len(), elements.len()), (4, 3));
+        for e in &elements {
+            assert_eq!(s.model.element(*e).unwrap().kind, fieldcraft_model::ElementKind::Beam2);
+        }
+        for n in &nodes {
+            let xyz = s.model.node(*n).unwrap().xyz;
+            assert_eq!((xyz[1], xyz[2]), (0.25, 0.5));
+        }
+
+        let before = (s.model.nodes().len(), s.model.elements().len());
+        for bad in [
+            json!({"element": 999, "divisions": 3}),
+            json!({"element": 11, "divisions": 3}),
+            json!({"element": elements[0], "divisions": 1}),
+            json!({"element": elements[0], "divisions": 0}),
+        ] {
+            assert!(s.execute("mesh.member.subdivide", &bad).is_err(), "{bad}");
+            assert_eq!((s.model.nodes().len(), s.model.elements().len()), before);
+        }
+    }
+
+    /// Subdividing the highest-labelled member keeps its sets, section and curve tag on every segment.
+    #[test]
+    fn member_subdivide_keeps_sets_and_geometry_tags() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [3, 0, 0]}},
+            {"command": "mesh.member.create", "params": {"start": 1, "end": 2, "divisions": 1, "kind": "beam2"}},
+            {"command": "mesh.tag", "params": {"geometry": {"body": "Frame", "edge": "span"}, "elements": [1]}},
+            {"command": "model.set.create", "params": {"name": "girder", "elements": [1]}},
+            {"command": "model.set.create", "params": {"name": "along", "edges": [{"element": 1, "edge": 1}]}},
+            {"command": "model.set.create", "params": {"name": "curve", "geometry": [{"body": "Frame", "edge": "span"}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "beam", "set": "girder", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 0.1, "height": 0.2}, "orientation": [0, 0, 1]}}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.step.create", "params": {"name": "Bend", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"]}}
+        ]))
+        .unwrap();
+
+        let r = s.execute("mesh.member.subdivide", &json!({"element": 1, "divisions": 3})).unwrap();
+        let elements: Vec<u32> = serde_json::from_value(r["elements"].clone()).unwrap();
+        assert_eq!(elements.len(), 3);
+        for set in ["girder", "curve", "along"] {
+            assert_eq!(s.model.resolve_set(set).unwrap().elements.len(), if set == "along" { 0 } else { 3 }, "{set}");
+        }
+        assert_eq!(s.model.set("along").unwrap().edges.len(), 3);
+        assert_eq!(s.model.body_elements("Frame"), elements);
+        let check = s.execute("model.check", &json!({})).unwrap();
+        assert_eq!(check["errors"], 0, "{check}");
+    }
+
+    #[test]
+    fn member_extrude_creates_end_node_and_respects_units_and_refusals() {
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        s.model.set_node(1, [0.0, 0.5, 0.0]).unwrap();
+
+        let r = s.execute("mesh.member.extrude", &json!({"node": 1, "delta": [2000.0, 0.0, 0.0], "divisions": 4, "kind": "rod2"})).unwrap();
+        let end: u32 = serde_json::from_value(r["end"].clone()).unwrap();
+        let nodes: Vec<u32> = serde_json::from_value(r["nodes"].clone()).unwrap();
+        let elements: Vec<u32> = serde_json::from_value(r["elements"].clone()).unwrap();
+        assert_eq!(s.model.node(end).unwrap().xyz, [2.0, 0.5, 0.0]);
+        assert_eq!((nodes.first().copied(), nodes.last().copied()), (Some(1), Some(end)));
+        assert_eq!((nodes.len(), elements.len()), (5, 4));
+        for e in &elements {
+            assert_eq!(s.model.element(*e).unwrap().kind, fieldcraft_model::ElementKind::Rod2);
+        }
+
+        let before = (s.model.nodes().len(), s.model.elements().len());
+        for bad in [
+            json!({"node": 999, "delta": [100.0, 0.0, 0.0], "divisions": 2, "kind": "beam2"}),
+            json!({"node": 1, "delta": [0.0, 0.0, 0.0], "divisions": 2, "kind": "beam2"}),
+            json!({"node": 1, "delta": [100.0, 0.0, 0.0], "divisions": 0, "kind": "beam2"}),
+            json!({"node": 1, "delta": [100.0, 0.0, 0.0], "divisions": 2, "kind": "tet4"}),
+        ] {
+            assert!(s.execute("mesh.member.extrude", &bad).is_err(), "{bad}");
             assert_eq!((s.model.nodes().len(), s.model.elements().len()), before);
         }
     }

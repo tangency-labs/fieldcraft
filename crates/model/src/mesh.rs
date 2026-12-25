@@ -109,6 +109,11 @@ impl ElementKind {
         }
     }
 
+    /// Whether the element is a beam (it carries bending and can have its own orientation).
+    pub fn is_beam(self) -> bool {
+        matches!(self, ElementKind::Beam2 | ElementKind::Beam3)
+    }
+
     /// Whether the element has mid-side nodes.
     pub fn is_quadratic(self) -> bool {
         self.node_count() > self.corner_count()
@@ -251,6 +256,10 @@ pub struct ElementEdge {
 pub struct Element {
     pub kind: ElementKind,
     pub nodes: Vec<u32>,
+    /// A beam's own orientation vector (global frame), in place of its section's; only beams
+    /// carry one ([`Model::set_beam_orientation`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beam_orientation: Option<[f64; 3]>,
 }
 
 /// Check that every coordinate is a finite number within ±[`MAX_COORD`] (the rule for nodes,
@@ -356,7 +365,9 @@ impl Model {
         }
         // A replaced element's face and edge numbers no longer mean what its tags recorded.
         self.classification.forget_element(label);
-        self.elements.insert(label, Element { kind, nodes });
+        // A beam replaced by a beam keeps its orientation; any other kind has none.
+        let beam_orientation = self.elements.get(&label).and_then(|e| e.beam_orientation).filter(|_| kind.is_beam());
+        self.elements.insert(label, Element { kind, nodes, beam_orientation });
         Ok(())
     }
 
@@ -371,10 +382,77 @@ impl Model {
         Ok(())
     }
 
+    /// Remove those of `labels` that no element uses, with their classification, checking the
+    /// elements once for all of them (where [`Model::remove_node`] checks them per node).
+    /// Labels that are used or are not nodes are left alone. Returns how many were removed.
+    pub fn remove_unused_nodes(&mut self, labels: &[u32]) -> usize {
+        let used: std::collections::BTreeSet<u32> = self.elements.values().flat_map(|e| e.nodes.iter().copied()).collect();
+        let mut removed = 0;
+        for &label in labels {
+            if !used.contains(&label) && self.nodes.remove(&label).is_some() {
+                self.classification.forget_node(label);
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     pub fn remove_element(&mut self, label: u32) -> Result<()> {
         self.elements.remove(&label).ok_or_else(|| Error::NotFound(format!("element {label}")))?;
         self.classification.forget_element(label);
         Ok(())
+    }
+
+    /// Replace the two-node line element `label` by elements of its kind joining consecutive
+    /// nodes of `chain`, which runs from its first node to its second. Each takes its set
+    /// memberships and geometry tags. Their labels follow the largest in the model, so `label`
+    /// is not reused. Returns them in chain order; refused, with nothing changed, otherwise.
+    pub fn split_element(&mut self, label: u32, chain: &[u32]) -> Result<Vec<u32>> {
+        let element = self.elements.get(&label).ok_or_else(|| Error::NotFound(format!("element {label}")))?;
+        let (kind, beam_orientation) = (element.kind, element.beam_orientation);
+        let (Some(&[a, b]), 2) = (element.nodes.first_chunk::<2>(), element.nodes.len()) else {
+            return Err(Error::Invalid(format!("element {label}: only a two-node element can be split")));
+        };
+        if chain.first() != Some(&a) || chain.last() != Some(&b) {
+            return Err(Error::Invalid(format!("element {label}: the chain must run from node {a} to node {b}")));
+        }
+        if let Some(n) = chain.iter().find(|&n| !self.nodes.contains_key(n)) {
+            return Err(Error::NotFound(format!("element {label}: node {n}")));
+        }
+        if chain.windows(2).any(|w| w.first() == w.last()) {
+            return Err(Error::Invalid(format!("element {label}: the chain repeats a node")));
+        }
+        let pieces = chain.len() - 1;
+        if pieces > MAX_ELEMENTS.saturating_sub(self.elements.len() - 1) {
+            return Err(Error::Limit(format!("a model holds at most {MAX_ELEMENTS} elements")));
+        }
+        let largest = self.elements.keys().next_back().copied().unwrap_or(label);
+        let last = u32::try_from(pieces).ok().and_then(|n| largest.checked_add(n)).ok_or_else(|| Error::Limit("element labels exhausted".into()))?;
+        check_label("element", last)?;
+        let labels: Vec<u32> = (largest + 1..=last).collect();
+        for (&piece, ends) in labels.iter().zip(chain.windows(2)) {
+            // The pieces run the same way: a beam's own orientation holds for each.
+            self.elements.insert(piece, Element { kind, nodes: ends.to_vec(), beam_orientation });
+        }
+        self.elements.remove(&label);
+        self.classification.split_element(label, &labels);
+        for set in self.sets.values_mut() {
+            if set.elements.contains(&label) {
+                set.elements.retain(|&e| e != label);
+                set.elements.extend_from_slice(&labels);
+                set.elements.sort_unstable();
+                set.elements.dedup();
+            }
+            // The pieces run the same way, so an edge number means the same on each.
+            let edges: Vec<u8> = set.edges.iter().filter(|e| e.element == label).map(|e| e.edge).collect();
+            if !edges.is_empty() {
+                set.edges.retain(|e| e.element != label);
+                set.edges.extend(labels.iter().flat_map(|&element| edges.iter().map(move |&edge| ElementEdge { element, edge })));
+                set.edges.sort_unstable();
+                set.edges.dedup();
+            }
+        }
+        Ok(labels)
     }
 
     /// Merge nodes: each node `from` in `map` is replaced by the node `map[from]` (its survivor)
@@ -568,6 +646,19 @@ mod tests {
         assert!(m.remove_node(1).is_err());
     }
 
+    /// The bulk removal keeps used nodes and skips labels that are not nodes.
+    #[test]
+    fn unused_nodes_are_removed_in_one_pass() {
+        let mut m = cube();
+        m.set_node(9, [2., 0., 0.]).unwrap();
+        m.set_node(10, [3., 0., 0.]).unwrap();
+        assert_eq!(m.remove_unused_nodes(&[1, 9, 10, 77]), 2);
+        assert_eq!(m.nodes().len(), 8);
+        m.remove_element(1).unwrap();
+        assert_eq!(m.remove_unused_nodes(&(1..=8).collect::<Vec<_>>()), 8);
+        assert!(m.nodes().is_empty());
+    }
+
     /// Reference coordinates with positive volume for each kind (mid-side nodes at edge midpoints).
     fn reference(kind: ElementKind) -> Vec<[f64; 3]> {
         let corners: Vec<[f64; 3]> = match kind {
@@ -755,5 +846,44 @@ mod tests {
         m.set_initial_field("Orphan", crate::InitialField::Temperature { values: [(22, 400.0)].into(), source: String::new() }).unwrap();
         m.remove_node(22).unwrap();
         assert!(m.initial_field("Orphan").is_none());
+    }
+
+    /// A beam's own orientation moves with it when labels are offset, stays when a beam replaces it
+    /// and goes with any other kind; only beams take one, finite and nonzero.
+    #[test]
+    fn a_beam_orientation_follows_its_element() {
+        let mut m = Model::default();
+        for (l, x) in [(1, 0.0), (2, 1.0), (3, 2.0)] {
+            m.set_node(l, [x, 0.0, 0.0]).unwrap();
+        }
+        m.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+        m.set_element(2, ElementKind::Beam2, vec![2, 3]).unwrap();
+        m.set_beam_orientation(2, [0.0, 0.0, 1.0]).unwrap();
+        m.renumber(&BTreeMap::new(), &[(1, 101), (2, 102)].into()).unwrap();
+        assert_eq!((m.beam_orientation(101), m.beam_orientation(102), m.beam_orientation(2)), (None, Some([0.0, 0.0, 1.0]), None));
+        m.set_element(102, ElementKind::Beam2, vec![3, 2]).unwrap();
+        assert_eq!(m.beam_orientation(102), Some([0.0, 0.0, 1.0]), "a beam replaced by a beam");
+        m.set_element(102, ElementKind::Rod2, vec![2, 3]).unwrap();
+        assert_eq!(m.beam_orientation(102), None, "a rod has none");
+        m.set_element(102, ElementKind::Beam2, vec![2, 3]).unwrap();
+        assert_eq!(m.beam_orientation(102), None, "the beam that replaces the rod starts on its section's");
+        m.set_beam_orientation(102, [0.0, 1.0, 1.0]).unwrap();
+        m.set_node(4, [1.5, 0.0, 0.0]).unwrap();
+        let pieces = m.split_element(102, &[2, 4, 3]).unwrap();
+        assert!(pieces.iter().all(|&p| m.beam_orientation(p) == Some([0.0, 1.0, 1.0])), "split pieces keep it");
+        m.set_element(201, ElementKind::Rod2, vec![1, 3]).unwrap();
+        assert!(m.set_beam_orientation(201, [0.0, 0.0, 1.0]).is_err(), "not a beam");
+        assert!(m.set_beam_orientation(202, [0.0, 0.0, 1.0]).is_err(), "no element");
+        for bad in [[0.0; 3], [f64::NAN, 0.0, 1.0], [f64::INFINITY, 0.0, 0.0]] {
+            assert!(m.set_beam_orientation(101, bad).is_err(), "{bad:?}");
+        }
+        assert!(!m.clear_beam_orientation(101));
+        // Loading checks the same: the orientation round-trips on a beam and is refused on a rod.
+        m.set_beam_orientation(101, [0.0, 1.0, 0.0]).unwrap();
+        let text = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<Model>(&text).unwrap(), m);
+        let mut v = serde_json::to_value(&m).unwrap();
+        v["elements"]["201"]["beam_orientation"] = serde_json::json!([0.0, 0.0, 1.0]);
+        assert!(serde_json::from_value::<Model>(v).is_err());
     }
 }

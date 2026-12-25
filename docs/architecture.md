@@ -20,16 +20,17 @@ crates in strictly lower layers.
 |---|---|---|---|
 | L0 | `fieldcraft-model` | Solver-neutral FE model: nodes and elements by label, their geometry tags, sets, materials, sections, couplings, BCs, loads and steps, the model check and the resolved view the writers read. Knows no file format and no geometry type. | started |
 | L0 | `fieldcraft-parallel` | Deterministic data parallelism for the solvers: fixed work partitions on a rayon pool, results in block order, the thread-count setting (`FIELDCRAFT_THREADS`, `threads`); sequential in the browser. No workspace dependencies. | started |
+| L0 | `fieldcraft-build-info` | What a binary was built from (commit, target, profile, compiler), recorded by its build script; the apps alone use it and hand it to the engine when they start | done |
 | L0 | `fieldcraft-spacemouse` | 3D mouse motion processing, pure and without I/O: the 1€ filter, the radial dead zone, the response curve, locks and dominant axis, the axis mappings, the settings and their tolerant loading. | started |
 | L1 | `fieldcraft-geometry` | The only door to SolidCraft: opens `.solidcraft` designs (rebuilt from their timeline, bodies with persistent face names), B-rep bodies, measures, tessellation into a face-tagged `SurfaceMesh`; what FieldCraft opens follows SolidCraft's format table (`formats`); triangle files (STL, OBJ, PLY, glTF through SolidCraft's mesh readers, `triangles`) and face-tagged 3MF files read into the same type, as surfaces that are never volume-meshed (docs/formats/tagged-mesh.md). No SolidCraft type in its API. | started |
 | L1 | `fieldcraft-mesh` | Surface preparation (weld, watertightness, feature edges), robust predicates, Delaunay tetrahedralization and refinement, Voronoi-based optimization, hex meshing, quality metrics. | started |
-| L1 | `fieldcraft-fem` | Element kernels shared by every structural solver: the element table (tet4, tet10, wedge6, hex8 full and incompatible modes, hex20 full and reduced), shape functions, quadrature, element stiffness, consistent and lumped mass, body and pressure loads, stresses and their extrapolation, isotropic and orthotropic elasticity, the uniform-strain (one-point) hex8 and tet4 kinematics, hourglass shape vectors and element frequency bounds of the explicit solver, objective stress rates and J2/Johnson–Cook return mapping. Pure functions, no solver loop. | started |
+| L1 | `fieldcraft-fem` | Element kernels shared by every structural solver: the element table (tet4, tet10, wedge6, hex8 full and incompatible modes, hex20 full and reduced), shape functions, quadrature, element stiffness, consistent and lumped mass, body and pressure loads, stresses and their extrapolation, isotropic and orthotropic elasticity, the uniform-strain (one-point) hex8, 2D quad4/tri3 and nodal-pressure tet4 kinematics, `ExplicitShell` (one-point Belytschko–Lin–Tsay quad4 and MITC3 tri3 explicit shells), hourglass shape vectors and element frequency bounds of the explicit solver, objective stress rates and J2/Johnson–Cook return mapping. Pure functions, no solver loop. | started |
 | L1 | `fieldcraft-decks` | Abaqus input, Nastran bulk data and LS-DYNA keyword readers and writers, to and from `model`. Text out, no file system; `deck.write` saves it. | started |
 | L1 | `fieldcraft-render` | Display data without a GPU dependency: the visible faces, element edges and nodes of a model, the orbit camera, a CPU rasterizer for headless snapshots, geometry surfaces with their face boundaries, deformed shapes and banded contour plots of nodal results, slices, surface values and streamlines of flow fields on grids of cells, picking. | started |
 | L2 | `fieldcraft-solver` | Implicit solver: assembly from the resolved model, boundary conditions, sparse direct solution, linear static and modal analysis, stresses and reactions. | started |
 | L2 | `fieldcraft-fcm` | Finite cell solver: a linear static step of one body on a Cartesian background grid, with no body-fitted mesh, or of several bodies, each on its own grid and bonded or sliding where faces of theirs touch. Integrated Legendre shape functions of degree 1 to 8 on the cells that hold material, cut cells integrated from the surface's triangles (exactly for the triangulated body, to rounding, where that decides the cell; by quadrature otherwise), supports imposed weakly by Nitsche's method, cut-or-not and inside-or-outside decided by exact predicates. Cells divided where the surface is curved and where the solution is least resolved, in one conforming basis over all levels; material a cell holds in separate pieces has unknowns of its own in each. Uses `mesh` for the boundary surface and the predicates and `solver` for the sparse matrix, the ordering and the Cholesky factorization; a system whose factor would not fit is solved by conjugate gradients with a two-level additive Schwarz preconditioner. `solve.static.grid` solves a static step of bodies of the open design with it, held to each other by the model's bonds. | started |
 | L2 | `fieldcraft-fv` | Finite-volume flow solver, the wall zone of the zonal hybrid with the lattice: isothermal weakly compressible Navier–Stokes with p = c_s²ρ, cell-centred and collocated on hex8 and wedge6 meshes through a face list, least-squares gradients (a vertex stencil at walled corners), kinetic-energy-conserving convection, a second-order fractional step (Adams–Bashforth 2 predictor, trapezoidal convective corrector, Crank–Nicolson pressure–density coupling) whose pressure Helmholtz equation is solved by line-preconditioned Chebyshev iteration with a count fixed at set-up; walls in rigid motion, pressure outflow, periodic pairs, inflow and a two-layer receiver port. `solver` gives the Cholesky pivot tolerance and, in tests, the reference factorization. `solve.fluid` reaches it through a fluid region and a `fluid_fv` step (engine `fv`); its results, histories and the Strouhal estimate are the engine's results display. | started |
-| L2 | `fieldcraft-explicit` | Explicit dynamics: central-difference time integration with lumped mass, one-point hex8 and 2D quad4 (`plane_stress`, `plane_strain`, `axisymmetric`) with hourglass control, 2D tri3, nodal-pressure tet4, bulk viscosity, rigid walls, large deformation with objective rates, plasticity, damage and erosion, energy account, histories and field frames. | started |
+| L2 | `fieldcraft-explicit` | Explicit dynamics: central-difference time integration with lumped mass, one-point hex8, 2D quad4 (`plane_stress`, `plane_strain`, `axisymmetric`), and 3D `quad4` Belytschko–Lin–Tsay shells with hourglass control, 2D `tri3` and 3D `tri3` MITC3 shells, nodal-pressure tet4, trusses, 2-node structural beams (Timoshenko & Euler–Bernoulli, 6 DOFs/node with finite-rotation `SO(3)` corotational triads), bulk viscosity, rigid walls, applied moments, rotational discrete elements, large deformation with objective rates, plasticity, damage and erosion, energy account, histories and field frames. | started |
 | L2 | `fieldcraft-lbm` | Lattice Boltzmann flow solver on the CPU: D3Q19 two-relaxation-time or recursive regularized scheme, bounce-back and slip walls, Zou–He inlets and outlets, convective outlets, obstacles voxelised from the face-tagged surface with exact predicates, momentum-exchange forces per face; a D3Q7 temperature lattice carried by the flow (held temperatures, heat fluxes, adiabatic faces, Boussinesq buoyancy, the heat into every face) and conjugate heat transfer: conduction through the obstacles that conduct, coupled to it at their faces. Uses `mesh` for the predicates and the boundary surface. | started |
 | L3 | `fieldcraft-fcm-step` | The grid step without a session: bodies given as their tagged surfaces, held to each other by the model's bonds, and the model's one static step, solved by `fieldcraft-fcm` and sampled on the surfaces. What `solve.static.grid` and SolidCraft's stress check both run. | started |
 | L3 | `fieldcraft-fsi` | Fluid–structure coupling between the L2 solvers (later). | planned |
@@ -38,7 +39,7 @@ crates in strictly lower layers.
 | L6 | `fieldcraft-engine` | Commands (`CommandSpec`), `Session::execute` with rollback and the panic guard, scripts; every file a command names checked against the session's roots (`Session::file_access`); headless pictures of the session (`view`: model, geometry, deformed shape and contours on the CPU rasterizer). | started |
 | L7 | `fieldcraft-gpu` | The viewport's GPU pipelines (lit faces, wide lines, MSAA, depth) without a window toolkit, the adapter policy (`FIELDCRAFT_GPU`: hardware GPU, software GPU, CPU rasterizer) and offscreen pictures (`fieldcraft-cli snapshot`). The window draws through the same pipelines. The compute-device registry (`compute`): one device per adapter and feature set, shared by every solver that asks, opened with the most storage buffers per compute stage any solver has asked for (at least WebGPU's default; a larger request reopens it), each device keeping its compiled kernels. `fieldcraft-lbm-gpu`, `fieldcraft-mesh-gpu` and `fieldcraft-fv-gpu` open their devices through it. | started |
 | L7 | `fieldcraft-lbm-gpu` | The lattice Boltzmann solver's GPU backend: the CPU scheme's step (TRT or regularized collision with Guo forcing, the per-link wall rules, Zou–He boundaries and convective outlets, momentum exchange, and the temperature lattice with its wall conditions, buoyancy and heat exchange, and the conducting solids with their implicit interface links) as wgpu compute shaders, driven through `lbm`'s `Backend` trait from the flow the CPU prepared; single precision, one population buffer streamed in place (the AA pattern, `docs/manual/fluid/gpu.md`), deterministic per device, checked against the CPU within its tests' tolerances; opt-in per solve (`solve.fluid` with `backend: "gpu"`). Opens its device with `gpu`'s adapter policy. | started |
-| L7 | `fieldcraft-mesh-gpu` | Projection smoothing's GPU device: the coloured Winslow sweeps' interior nodes (Winslow's update or the neighbour mean, the guarded step on the scaled Jacobian and edge ratio around the node) as a wgpu compute shader, driven colour by colour through `mesh`'s sweep device while the host moves the boundary nodes on the geometry; single precision about the mesh's centre, deterministic per device, the same verdicts as the CPU's coloured sweeps with a smallest scaled Jacobian within 0.02 of theirs; opt-in per projection (`mesh.hex.project` with `backend: "gpu"`). Opens its device with `gpu`'s adapter policy. | started |
+| L7 | `fieldcraft-mesh-gpu` | Projection smoothing's GPU device: the coloured Winslow sweeps' interior nodes (Winslow's update or the neighbour mean, the guarded step on the scaled Jacobian and edge ratio around the node) as a wgpu compute shader, driven colour by colour through `mesh`'s sweep device while the host moves the boundary nodes on the geometry; single precision about the mesh's centre, deterministic per device, the same verdicts as the CPU's coloured sweeps with a smallest scaled Jacobian within 0.02 of theirs; opt-in per projection (`mesh.hex.project` with `backend: "gpu"`). The shell fields' GPU device (#1463): the colour phases of the orientation and position fields of `mesh.shell`'s field method as wgpu compute shaders, one dispatch per phase and one readback of the summed moves per sweep, driven level by level through `mesh`'s field device (`shell::field::device`), which keeps the hierarchy, the starts, the carry between levels, the caps and the levels too small for a dispatch on the CPU; single precision with every lattice point and link relative to its vertex, deterministic per device, within its stated tolerance of the CPU field; opt-in (`mesh.shell` with `backend: "gpu"`), the mesh made and certified on the CPU. Both open their device with `gpu`'s adapter policy. | started |
 | L7 | `fieldcraft-fv-gpu` | The finite-volume zone's GPU backend: the fv step as wgpu compute shaders in single precision. Each cell stores its momentum and its density deviation ρ − ρ_ref; cells are stored by lines, in chunks of 64 lines interleaved by row, and the lines and single cells follow a 3-D Hilbert order. Nine stencil dispatches and 2k pressure sweeps per step; periodic pairs, walls, pressure outflows and inflows (a receiver port is refused, not supported yet). Host tables are f64, rounded to f32 on upload. Its lines are the walks trimmed to the links the bound needs (`Lines::trimmed`). Deterministic per device and checked against the CPU f64 reference. Opens its device through `gpu`'s compute registry. The apps register it as the finite-volume stepper, so `solve.fluid` runs on it when a GPU takes the case. | started |
 | L7 | `fieldcraft-spacemouse-hid` | The 3D mouse's device layer (desktop only): finds HID multi-axis controllers, opens them read-only on a background thread with hot-plug, and decodes their reports through the device's report descriptor (SolidCraft's shared crate, reached through the UI kit, which is why it sits at L7) or, where the operating system gives no descriptor, 3Dconnexion's fixed report format (ADR 0002). | started |
 | L7 | `fieldcraft-ui-egui`, `fieldcraft-mcp` | Desktop UI in the Craft family's layout, drawn with SolidCraft's UI kit (title bar with quick actions, workspace ribbon from the catalogue, browser, viewport with navigation bar and orientation gizmo, context panel, command search, status messages as view toasts and an optional status bar, the History card; native file pickers as host services, background opening and solving; results display with legend and probe; offscreen capture of the whole window) and control channel requests (docs/control-protocol.md); MCP server over stdio (docs/mcp.md): tools over engine commands, a headless session or the running app through its control channel, read and write roots. | ui, mcp started |
@@ -233,6 +234,11 @@ Three checks keep the pin current:
    faces and bodies, for the aligned quad meshers to come (#1353): extrinsic smoothing (Jakob et
    al. 2015) on a multiresolution hierarchy, curve tangents as hard constraints, colour phases
    through `fieldcraft-parallel`, bit for bit the same on every platform and thread count.
+   `shell::field::position` adds Instant Meshes' position field on the same hierarchy (curves
+   as hard isolines, corners as lattice points), and `shell::lattice` turns it into a
+   quad-dominant mesh (`"method": "field"`, option D of #1353): the lattice points of each face
+   triangulated exactly in its conformal chart on the face's curve nodes (each curve first divided into equal segments of about the size, its nodes lattice points; points the field puts within half the size merged at their mean, a gap given its missing lattice point), paired into
+   quadrilaterals (`shell::repair` pairs the triangles greedy pairing strands along short augmenting paths) and checked exactly; a face with no chart keeps its triangles, paired. The reply counts the triangles left by cause.
 7. **Quality.** Scaled Jacobian, aspect ratio, dihedral angles; every generated mesh is checked
    for valid Jacobians and conserved volume before it reaches the model. Validity is one
    criterion shared with both solvers (`fieldcraft_model::admissible_jacobian`: normalized
@@ -629,28 +635,40 @@ number their degrees of freedom with `fieldcraft_fem::DofLayout` (docs/manual/st
    uniform-strain hexahedra with Flanagan–Belytschko hourglass control, plane-stress, plane-strain,
    and axisymmetric (without twist) quad4 sections (reduced integration) become one-point 2D
    quadrilaterals with 2D hourglass control, plane-stress, plane-strain, and axisymmetric tri3
-   sections become constant-strain 2D triangles, tet4 sections Bonet–Burton average nodal pressure
-   tetrahedra (`fieldcraft_fem::uniform` holds their kinematics), rod2 and rod3 trusses
-   (`discrete`). Point masses add to the lumped mass; springs and
-   dashpots (on the previous half increment's velocity) add internal and viscous forces and their own
-   stable increment. Other element kinds and formulations, couplings, reference points, rotary
-   inertia, rotational springs and moments return "not supported yet". Masses are row-sum lumped. A
-   zero-valued boundary condition holds a degree of freedom; a displacement value is reached at
-   constant velocity over the step. Loads act in full from the start. The step lists initial
-   velocities and fixed rigid planes (with friction) by set.
+   sections become constant-strain 2D triangles, shell sections (`quad4` reduced integration and
+   `tri3` full integration) become 6-DOF structural shells (`ExplicitShell` with Gauss–Legendre
+   thickness integration of at least 2 points, corotational `SO(3)` nodal triads, Hughes–Brezzi
+   drilling, and Flanagan–Belytschko hourglass on `quad4`), tet4 sections Bonet–Burton average
+   nodal pressure tetrahedra (`fieldcraft_fem::uniform` holds their kinematics), rod2 and rod3
+   trusses, and 2-node Timoshenko and Euler–Bernoulli structural beams (`beam2`) with nodal
+   rotational degrees of freedom (`discrete`, `beam`, and `shell`). Point masses and diagonal 3D
+   rotary inertias add to the lumped mass; translational and rotational springs and dashpots (on
+   the previous half increment's velocity) add internal and viscous forces and their own stable
+   increment. Other element kinds and formulations, couplings, reference points, off-diagonal
+   rotary inertia, plastic/eroding/orthotropic shells and beams, and shell contact return "not
+   supported yet". Masses are row-sum lumped (with 3 × 3 rotary inertia tensors at rotational
+   nodes; shells contribute `ρ t max(t²/12 + e², A/12) a_i` isotropic rotary inertia). A
+   zero-valued boundary condition holds a degree of freedom; a displacement or rotation value is
+   reached at constant velocity over the step. Force and moment loads follow optional amplitudes or
+   act in full from the start. The step lists initial velocities and fixed rigid planes (with
+   friction) by set.
 2. **Time step.** Each element's highest frequency is bounded in closed form (exact for a cube);
    the increment is the step's scale (0.9 by default) times the smallest element increment with
-   Wilkins' bulk-viscosity correction, recomputed every increment. The ten controlling elements
-   are reported; a step that would need more increments than its cap is refused before it runs.
+   Wilkins' bulk-viscosity correction, recomputed every increment. A beam or a shell adds the
+   squared bound of the springs on its nodes to its own, as both act on the same degrees of
+   freedom. The ten controlling elements are reported; a step that would need more increments than
+   its cap is refused before it runs.
 3. **Integration.** Central differences in the half-step form, elements in label order, no
    parallel reductions (bit-for-bit repeatable). Rigid walls and prescribed degrees of freedom are
    kinematic velocity constraints whose impulses are the reactions.
 4. **Energy account.** Kinetic, internal (stress work), hourglass, bulk viscosity, external and
    constraint work, and their balance; a run warns when the balance is off by more than 1% of the
    largest energy or the hourglass energy exceeds 10% of the internal energy.
-5. **Results.** Histories (energies, momentum, constraint force, chosen nodes) at the history
-   interval and field frames (displacement, velocity, element stress and strain) at the output
-   interval, capped in size; kept in the session like the implicit results.
+5. **Results.** Histories (energies, momentum, constraint force/moment, chosen nodes' translation
+   and rotation) at the history interval and field frames (displacement, velocity, rotation,
+   angular velocity, element stress and strain, and shell section forces/surface stresses) at the
+   output interval, capped in size (the cap counts the rotations, the beams' end forces and the
+   shells' section forces and stresses); kept in the session like the implicit results.
 
 6. **Large deformation and materials (X2).** With `nonlinear_geometry` (the default) the
    elements are updated Lagrangian: strain and spin increments on the midpoint configuration,
@@ -677,13 +695,19 @@ only): stress waves in hex8 and tet4 bars (front at c·t, σ = ρ c v, work inpu
 rigid wall (contact time 2L/c, rebound speed, plateau force ρ c v₀ A), the energy balance,
 bit-for-bit repeatability; Dienes' simple shear for both rates, a stressed element turned rigidly
 by 90°, the J2 uniaxial curve and unloading at large strain, damage failure at the fracture
-strain, and the Taylor bar against Taylor's 1948 estimate; `crates/explicit/tests/one_d.rs`:
+strain, and the Taylor bar against Taylor's 1948 estimate; `crates/explicit/tests/shells.rs`: 3D shell
+(`quad4` and `tri3`) rigid translation and 135° SO(3) rotation objectivity (flat & warped),
+membrane and bending patch tests (with offset and thickness points), Navier simply-supported plate
+static deflection and fundamental frequency, Scordelis–Lo roof benchmark, moments/rotary
+inertia/rotational springs/mass scaling, mixed solid+shell determinism and refusals;
+`crates/explicit/tests/one_d.rs`:
 spring–mass period, damped decay rate and period, a dashpot alone, two masses on a line spring,
 waves in rod2 and rod3 bars; `crates/explicit/tests/contact.rs`: colliding bars, sliding
 blocks under constant and decaying friction on a rigid wall and on a plate, the contact patch
 test, Hertz's sphere impact, a free body untouched by general contact, initial penetrations and
 thread-count independence; in the engine (`solve.rs`), a
-cantilever's free-vibration period against `solve.frequency`.
+cantilever's free-vibration period against `solve.frequency` and end-to-end explicit shell
+commands (`explicit_shell_through_commands`).
 
 ## Lattice Boltzmann solver
 

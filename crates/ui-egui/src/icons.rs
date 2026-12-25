@@ -29,6 +29,8 @@ pub const ACCENT: &str = "form";
 /// FieldCraft's ids drawn with SolidCraft's artwork: (FieldCraft id, SolidCraft master, accent).
 pub const ALIASES: &[(&str, &str, &str)] = &[
     ("model.material.strength", "shield", ""),
+    ("model.material.fatigue", "equation_curve", ""),
+    ("results.fatigue", "break", ""),
     ("model.material.library.add", "library", ""),
     ("solve.history", "timeline_1d", ""),
     ("mesh.seed.face", "surface", ""),
@@ -50,6 +52,9 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("mesh.mirror", "mirror", ""),
     ("mesh.member.create", "frame_member", ""),
     ("mesh.member.array", "frame_member", ""),
+    ("mesh.member.subdivide", "frame_member", ""),
+    ("mesh.member.extrude", "frame_member", ""),
+    ("mesh.line.generate", "spline", ""),
     ("mesh.node.move", "move", ""),
     ("ui.search", "zoom", ""),
     ("view.show_all", "eye", ""),

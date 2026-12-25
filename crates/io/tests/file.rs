@@ -5,7 +5,7 @@ mod common;
 use std::io::{Cursor, Read, Write};
 
 use fieldcraft_io::{Error, Geometry, Item, ItemKind, ModelFile, SourceFile, View, mesh, read, write};
-use fieldcraft_model::{DisplaySystem, ElementKind, Entity, GeometryRef, Model};
+use fieldcraft_model::{DisplaySystem, ElementKind, Entity, GeometryRef, Model, Procedure, Step};
 use serde_json::{Value, json};
 
 /// A hex and a tet sharing a face, tagged on geometry, with a few definitions.
@@ -95,6 +95,32 @@ fn with_manifest(bytes: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     package(&ps)
 }
 
+/// Fatigue data (#1033) came with format 8: a file that holds it is never tagged with format 7, whose released
+/// reader refuses the fields, and a model without it writes neither.
+#[test]
+fn fatigue_data_is_written_as_format_eight() {
+    let mut f = sample();
+    f.model.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    let model_json = |bytes: &[u8]| -> Value { serde_json::from_slice(&parts(bytes)[1].1).unwrap() };
+    let without = model_json(&bytes_of(&f));
+    assert!(without.get("fatigue").is_none() && without["materials"]["Steel"].get("fatigue").is_none());
+
+    let data = json!({"curve": {"type": "basquin", "coefficient": 1.0e9, "exponent": -0.1}, "endurance_limit": 2.0e8});
+    let steel = json!({"elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}, "fatigue": data});
+    f.model.add_material("Fatigued", serde_json::from_value(steel).unwrap()).unwrap();
+    let loading = json!({"type": "stress_ratio", "ratio": -1.0});
+    let assessment = json!({"loading": loading, "measure": "signed_von_mises", "mean_stress": "none"});
+    f.model.set_fatigue("Load", serde_json::from_value(assessment).unwrap()).unwrap();
+    let bytes = bytes_of(&f);
+    let manifest: Value = serde_json::from_slice(&parts(&bytes)[0].1).unwrap();
+    assert_eq!(manifest["format"], fieldcraft_io::FORMAT);
+    assert!(fieldcraft_io::format_of(Cursor::new(&bytes)).unwrap() >= 8);
+    let written = model_json(&bytes);
+    assert_eq!(written["materials"]["Fatigued"]["fatigue"], data);
+    assert_eq!(written["fatigue"]["Load"]["loading"], loading);
+    assert_eq!(read(&bytes).unwrap(), f);
+}
+
 /// A format 4 archive retains its model and geometry units on migration. The reader checks
 /// external parts and display settings against the version declared on disk.
 #[test]
@@ -102,7 +128,7 @@ fn format_four_migrates_without_external_results() {
     let mut model = sample();
     model.geometry.meshes.push(SourceFile::of("plate.stl", b"mesh").unwrap().with_unit(Some("in".into())).unwrap());
     let current = bytes_of(&model);
-    let older = with_manifest(&current, |m| m["format"] = json!("fieldcraft/4"));
+    let older = package(&common::as_format(&parts(&current), 4));
     let (restored, original_format) = fieldcraft_io::read_versioned(&older).unwrap();
     assert_eq!(original_format, 4);
     assert_eq!(restored, model);
@@ -273,16 +299,16 @@ fn hostile_files_are_refused_cleanly() {
     let mut many = mesh_bin.clone();
     many[8..16].copy_from_slice(&40_000_000u64.to_le_bytes());
     assert!(read(&with_part(&good, "mesh.bin", many)).unwrap_err().to_string().contains("too short"));
-    let first_x = 48 + 4;
+    let first_x = mesh::HEADER + 4;
     for bad in [f64::NAN, f64::INFINITY, -1e300] {
         let mut b = mesh_bin.clone();
         b[first_x..first_x + 8].copy_from_slice(&bad.to_le_bytes());
         assert!(read(&with_part(&good, "mesh.bin", b)).is_err(), "{bad}");
     }
     let mut swapped = mesh_bin.clone();
-    swapped[48..52].copy_from_slice(&5u32.to_le_bytes());
+    swapped[mesh::HEADER..mesh::HEADER + 4].copy_from_slice(&5u32.to_le_bytes());
     assert!(read(&with_part(&good, "mesh.bin", swapped)).unwrap_err().to_string().contains("order"));
-    let first_kind = 48 + 10 * 28 + 4;
+    let first_kind = mesh::HEADER + 10 * 28 + 4;
     let mut kind = mesh_bin.clone();
     kind[first_kind] = 99;
     assert!(read(&with_part(&good, "mesh.bin", kind)).unwrap_err().to_string().contains("unknown kind"));
@@ -374,6 +400,45 @@ fn mesh_pyramid13_round_trips_without_changing_existing_kind_codes() {
     assert_eq!(decoded, model);
 }
 
+/// A beam's own orientation round-trips through `mesh.bin`; one on an element turned into a rod is refused.
+#[test]
+fn mesh_beam_orientation_round_trips_and_only_on_beams() {
+    let mut model = Model::default();
+    for i in 1..=3 {
+        model.set_node(i, [i as f64, 0.0, 0.0]).unwrap();
+    }
+    model.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+    model.set_element(2, ElementKind::Beam2, vec![2, 3]).unwrap();
+    model.set_beam_orientation(2, [0.0, -0.0, 1.5]).unwrap();
+    let bytes = mesh::encode(&model).unwrap();
+    let mut decoded = Model::default();
+    mesh::decode_into(&mut decoded, &bytes).unwrap();
+    assert_eq!(decoded, model);
+    assert_eq!(decoded.beam_orientation(2).map(|v| v.map(f64::to_bits)), Some([0.0, -0.0, 1.5].map(f64::to_bits)));
+    assert_eq!(decoded.beam_orientation(1), None);
+    // Element 2's kind byte (after element 1's record) as rod2.
+    let mut rod = bytes.clone();
+    let kind_at = mesh::HEADER + 3 * 28 + (4 + 1 + 2 * 4) + 4;
+    assert_eq!(rod[kind_at], 2, "beam2's code");
+    rod[kind_at] = 1;
+    assert!(mesh::decode_into(&mut Model::default(), &rod).is_err());
+}
+
+/// A format 8 file whose mesh part is still MCMESH02 (saved before oriented beams) opens as the same
+/// model with no oriented beams, and saves again as MCMESH03.
+#[test]
+fn a_format_eight_file_with_the_earlier_mesh_encoding_opens() {
+    let f = sample();
+    let current = bytes_of(&f);
+    let (_, mesh) = parts(&current).into_iter().find(|(name, _)| name == "mesh.bin").unwrap();
+    let earlier = with_part(&current, "mesh.bin", common::mesh_02(&mesh));
+    let (back, format) = fieldcraft_io::read_versioned(&earlier).unwrap();
+    assert_eq!(format, fieldcraft_io::FORMAT_VERSION);
+    assert!(back.model.elements().values().all(|e| e.beam_orientation.is_none()));
+    assert_eq!(back, f);
+    assert_eq!(bytes_of(&back), current);
+}
+
 /// A model is saved as `.fc`; `.fc` and the earlier `.fieldcraft` name a model in any case, nothing else does.
 #[test]
 fn model_paths_are_fc_and_the_legacy_fieldcraft() {
@@ -404,7 +469,7 @@ fn mesh_part_rejects_what_the_model_rejects() {
     assert!(mesh::decode_into(&mut m, &good).is_err());
     // An element naming a missing node.
     let mut b = good.clone();
-    let first_conn = 48 + 10 * 28 + 5;
+    let first_conn = mesh::HEADER + 10 * 28 + 5;
     b[first_conn..first_conn + 4].copy_from_slice(&1000u32.to_le_bytes());
     assert!(mesh::decode_into(&mut Model::default(), &b).is_err());
     // Every prefix fails without panicking.
@@ -453,6 +518,7 @@ fn heat_result() -> fieldcraft_solver::HeatResult {
         stats: Default::default(),
         warnings: vec!["a note".into()],
         table_ranges: Vec::new(),
+        history: None,
     }
 }
 
@@ -464,9 +530,8 @@ fn with_results(f: &ModelFile, results: &[(&str, fieldcraft_io::results::StoredR
 /// A format 6 file of `f` whose `results.bin` holds `results` in the results encoding current before format 7.
 fn with_legacy_results(f: &ModelFile, results: &[(&str, fieldcraft_io::results::StoredRef<'_>)]) -> Vec<u8> {
     let legacy = common::legacy::encode(results).unwrap();
-    let mut ps = parts(&with_results(f, &[]));
+    let mut ps = common::as_format(&parts(&with_results(f, &[])), 6);
     let mut manifest: Value = serde_json::from_slice(&ps[0].1).unwrap();
-    manifest["format"] = json!("fieldcraft/6");
     manifest["parts"]["results.bin"] = json!({"bytes": legacy.len(), "sha256": fieldcraft_io::sha256_hex(&legacy)});
     ps[0].1 = serde_json::to_vec(&manifest).unwrap();
     ps.push(("results.bin".to_string(), legacy));
@@ -626,6 +691,7 @@ fn results_round_trip_and_hostile_results_are_refused() {
         temperature: None,
         nonlinear: None,
         contacts: Vec::new(),
+        plastic_strain: Vec::new(),
     };
     let static_step = fieldcraft_solver::StepResult::Static(static_result.clone());
     assert_encode_refused("Static", SolvedRef::Implicit(&static_step), "the displacement has 0 values for 1");
@@ -683,6 +749,8 @@ fn results_round_trip_and_hostile_results_are_refused() {
         reference_points: Vec::new(),
         stress: Vec::new(),
         contacts: Vec::new(),
+        plastic_strain: Vec::new(),
+        element_plastic_strain: Vec::new(),
     });
     let bad_step = fieldcraft_solver::StepResult::Static(bad_frame_rp);
     assert_encode_refused("Static", SolvedRef::Implicit(&bad_step), "a frame's reference points has 0 values for 1");
@@ -1134,7 +1202,7 @@ fn harmonic_results_round_trip_and_other_encodings_open_without_results() {
 
     // A newer encoding opens without its results and says it is newer; an older one only that it
     // is another.
-    for (magic, newer) in [(b"MCRSLT17", true), (b"MCRSLT13", false)] {
+    for (magic, newer) in [(b"MCRSLT18", true), (b"MCRSLT13", false)] {
         let mut other = part.clone();
         other[..8].copy_from_slice(magic);
         assert_eq!(results::legacy::decode(&other).unwrap(), Decoded::OtherVersion(String::from_utf8_lossy(magic).into_owned()));
@@ -1232,4 +1300,188 @@ fn an_old_file_with_non_finite_results_resaves_bit_for_bit() {
     let back = read(&with_results(&old, &refs)).unwrap();
     assert!(back.results_note.is_none(), "{:?}", back.results_note);
     assert_eq!(bits_of(&back.results), bits_of(&old.results), "re-saved as format 7, the same results");
+}
+
+/// Explicit beam rotational fields, beam section forces, and reaction-moment / rotation histories
+/// survive format 7 save/read bit for bit, and legacy `MCRSLT14`/`MCRSLT15`/`MCRSLT16` explicit
+/// payloads still decode with the new fields defaulted to empty.
+#[test]
+fn explicit_beam_results_round_trip_and_v14_compat() {
+    use fieldcraft_explicit::{BeamForces, BeamFrame, Energies, ExplicitResult, Frame, History};
+    use fieldcraft_io::codec;
+    use fieldcraft_io::results::legacy::{self, Decoded};
+    use fieldcraft_io::results::{Solved, SolvedRef, StoredRef};
+
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let explicit = ExplicitResult {
+        step: "Flex".into(),
+        nodes: vec![1, 2],
+        elements: vec![1],
+        frames: vec![Frame {
+            time: 1.0e-3,
+            displacement: vec![[0.0; 3], [1.0e-4, 2.0e-3, 0.0]],
+            velocity: vec![[0.0; 3], [0.0, 0.5, 0.0]],
+            stress: vec![[1.2e7, 0.0, 0.0, 3.0e5, 0.0, 0.0]],
+            strain: vec![[5.0e-5, 0.0, 0.0, 2.0e-6, 0.0, 0.0]],
+            plastic_strain: Vec::new(),
+            damage: Vec::new(),
+            temperature: Vec::new(),
+            failed: vec![false],
+            rotation: vec![[0.0; 3], [0.01, -0.02, 0.15]],
+            angular_velocity: vec![[0.0; 3], [1.5, -2.5, 12.0]],
+            beams: vec![BeamFrame {
+                label: 1,
+                forces: BeamForces { axes: [axes; 2], ends: [[100.0, 10.0, 0.0, 5.0, 0.0, -40.0], [100.0, 10.0, 0.0, 5.0, 0.0, 0.0]] },
+            }],
+            shells: Vec::new(),
+        }],
+        history: History {
+            time: vec![0.0, 1.0e-3],
+            increment: vec![1.0e-6, 1.0e-6],
+            energies: vec![Energies::default(), Energies { kinetic: 0.25, internal: 0.75, external: 1.0, ..Energies::default() }],
+            momentum: vec![[0.0; 3], [0.0, 0.1, 0.0]],
+            constraint_force: vec![[0.0; 3], [0.0, -10.0, 0.0]],
+            contact_force: vec![Vec::new(), Vec::new()],
+            nodes: vec![2],
+            displacement: vec![vec![[0.0; 3]], vec![[1.0e-4, 2.0e-3, 0.0]]],
+            velocity: vec![vec![[0.0; 3]], vec![[0.0, 0.5, 0.0]]],
+            constraint_moment: vec![[0.0; 3], [-5.0, 0.0, -40.0]],
+            rotation: vec![vec![[0.0; 3]], vec![[0.01, -0.02, 0.15]]],
+            angular_velocity: vec![vec![[0.0; 3]], vec![[1.5, -2.5, 12.0]]],
+        },
+        controlling: Vec::new(),
+        initial_increment: 1.0e-6,
+        increments: 1000,
+        time: 1.0e-3,
+        completed: true,
+        total_mass: 2.5,
+        energy: Energies { kinetic: 0.25, internal: 0.75, external: 1.0, ..Energies::default() },
+        initial_kinetic: 0.0,
+        eroded: Vec::new(),
+        contacts: Vec::new(),
+        mass_scaling: None,
+        warnings: Vec::new(),
+    };
+    let f = sample();
+    let bytes = with_results(&f, &[("Flex", StoredRef { definition: [9u8; 32], result: SolvedRef::Explicit(&explicit) })]);
+    let back = read(&bytes).unwrap();
+    assert!(back.results_note.is_none(), "{:?}", back.results_note);
+    assert_eq!(back.results.len(), 1);
+    assert_eq!(back.results[0].result, Solved::Explicit(explicit.clone()));
+
+    // Length mismatches on the newly serialized rotational arrays are refused on write.
+    let mut bad_rot = explicit.clone();
+    bad_rot.frames[0].rotation.pop();
+    assert!(fieldcraft_io::rstore::kinds::check_solved(SolvedRef::Explicit(&bad_rot)).is_err());
+    let mut bad_hist = explicit.clone();
+    bad_hist.history.constraint_moment.pop();
+    assert!(fieldcraft_io::rstore::kinds::check_solved(SolvedRef::Explicit(&bad_hist)).is_err());
+
+    // Legacy MCRSLT14..MCRSLT16 explicit payloads (without the 6 newly serialized fields) decode
+    // with empty defaults.
+    #[derive(serde::Serialize)]
+    struct Frame14 {
+        time: f64,
+        displacement: Vec<[f64; 3]>,
+        velocity: Vec<[f64; 3]>,
+        stress: Vec<[f64; 6]>,
+        strain: Vec<[f64; 6]>,
+        plastic_strain: Vec<f64>,
+        damage: Vec<f64>,
+        temperature: Vec<f64>,
+        failed: Vec<bool>,
+    }
+    #[derive(serde::Serialize)]
+    struct History14 {
+        time: Vec<f64>,
+        increment: Vec<f64>,
+        energies: Vec<Energies>,
+        momentum: Vec<[f64; 3]>,
+        constraint_force: Vec<[f64; 3]>,
+        contact_force: Vec<Vec<f64>>,
+        nodes: Vec<u32>,
+        displacement: Vec<Vec<[f64; 3]>>,
+        velocity: Vec<Vec<[f64; 3]>>,
+    }
+    #[derive(serde::Serialize)]
+    struct Explicit14 {
+        step: String,
+        nodes: Vec<u32>,
+        elements: Vec<u32>,
+        frames: Vec<Frame14>,
+        history: History14,
+        controlling: Vec<fieldcraft_explicit::ControllingElement>,
+        initial_increment: f64,
+        increments: u64,
+        time: f64,
+        completed: bool,
+        total_mass: f64,
+        energy: Energies,
+        initial_kinetic: f64,
+        eroded: Vec<fieldcraft_explicit::ErodedElement>,
+        contacts: Vec<fieldcraft_explicit::ContactSummary>,
+        mass_scaling: Option<fieldcraft_explicit::MassScalingSummary>,
+        warnings: Vec<String>,
+    }
+    let v14 = Explicit14 {
+        step: "Legacy".into(),
+        nodes: vec![1, 2],
+        elements: vec![1],
+        frames: vec![Frame14 {
+            time: 0.5e-3,
+            displacement: vec![[0.0; 3], [1.0e-4, 0.0, 0.0]],
+            velocity: vec![[0.0; 3], [0.2, 0.0, 0.0]],
+            stress: vec![[1.0e6, 0.0, 0.0, 0.0, 0.0, 0.0]],
+            strain: vec![[1.0e-5, 0.0, 0.0, 0.0, 0.0, 0.0]],
+            plastic_strain: Vec::new(),
+            damage: Vec::new(),
+            temperature: Vec::new(),
+            failed: vec![false],
+        }],
+        history: History14 {
+            time: vec![0.0],
+            increment: vec![1.0e-6],
+            energies: vec![Energies::default()],
+            momentum: vec![[0.0; 3]],
+            constraint_force: vec![[0.0; 3]],
+            contact_force: vec![Vec::new()],
+            nodes: vec![2],
+            displacement: vec![vec![[0.0; 3]]],
+            velocity: vec![vec![[0.0; 3]]],
+        },
+        controlling: Vec::new(),
+        initial_increment: 1.0e-6,
+        increments: 500,
+        time: 0.5e-3,
+        completed: true,
+        total_mass: 1.0,
+        energy: Energies::default(),
+        initial_kinetic: 0.0,
+        eroded: Vec::new(),
+        contacts: Vec::new(),
+        mass_scaling: None,
+        warnings: Vec::new(),
+    };
+    let payload14 = codec::encode(&v14).unwrap();
+    for legacy_magic in [b"MCRSLT14", b"MCRSLT15", b"MCRSLT16"] {
+        let mut part_legacy = legacy_magic.to_vec();
+        part_legacy.extend_from_slice(&1u32.to_le_bytes());
+        part_legacy.extend_from_slice(&("Legacy".len() as u64).to_le_bytes());
+        part_legacy.extend_from_slice(b"Legacy");
+        part_legacy.extend_from_slice(&[3u8; 32]);
+        part_legacy.push(3u8);
+        part_legacy.extend_from_slice(&(payload14.len() as u64).to_le_bytes());
+        part_legacy.extend_from_slice(&payload14);
+        let Decoded::Results(legacy_items) = legacy::decode(&part_legacy).unwrap() else { panic!("legacy explicit must decode") };
+        let Solved::Explicit(decoded_legacy) = &legacy_items[0].result else { panic!("expected Explicit") };
+        assert_eq!(decoded_legacy.step, "Legacy");
+        assert_eq!(decoded_legacy.frames[0].displacement[1], [1.0e-4, 0.0, 0.0]);
+        assert!(decoded_legacy.frames[0].rotation.is_empty());
+        assert!(decoded_legacy.frames[0].angular_velocity.is_empty());
+        assert!(decoded_legacy.frames[0].beams.is_empty());
+        assert!(decoded_legacy.frames[0].shells.is_empty());
+        assert!(decoded_legacy.history.constraint_moment.is_empty());
+        assert!(decoded_legacy.history.rotation.is_empty());
+        assert!(decoded_legacy.history.angular_velocity.is_empty());
+    }
 }

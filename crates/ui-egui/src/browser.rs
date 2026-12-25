@@ -1,7 +1,8 @@
 //! The browser (left): the model as a tree, with no row of its own (the document tab names it).
 //! Geometry (the parts and assemblies of [`crate::parts`], their bodies, datums and partitions)
 //! and Mesh (one row per part when there are several) with eye toggles, then the model's
-//! definitions (sets, materials, sections, steps, loads and boundary conditions, interactions)
+//! definitions in setup order (materials, sets, sections, fluid domains, interactions, loads,
+//! boundary conditions and amplitudes, steps)
 //! with counts (Loads & BCs and Interactions with eye toggles for their viewport symbols), and
 //! the solved steps' results. Clicking a definition, datum or partition selects it (its
 //! properties show on the right), a double click opens its edit form, and clicking a result step
@@ -31,8 +32,10 @@ use crate::parts::{self, Kind, PartMesh, Parts};
 use crate::theme::Tokens;
 use solidcraft_ui_kit as kit;
 
-/// The browser's top-level nodes below the model, in order (`ui.inspect`'s `browser`).
-pub const NODES: [&str; 10] = ["geometry", "mesh", "sets", "materials", "sections", "steps", "loads", "interactions", "fluids", "results"];
+/// The browser's top-level nodes below the model, in order (`ui.inspect`'s `browser`): the order a
+/// model is set up in, top to bottom, as the Stages dock and the ribbon read left to right
+/// (#1589): a step comes after the loads it activates, and the interactions before them.
+pub const NODES: [&str; 10] = ["geometry", "mesh", "materials", "sets", "sections", "fluids", "interactions", "loads", "steps", "results"];
 
 /// Whether `node` holds anything the tree lists under it: the tree draws only such nodes.
 fn holds(app: &ModelApp, node: &str) -> bool {
@@ -105,10 +108,12 @@ pub enum Def {
     MeshPlan,
     /// A relaxation field kept by `mesh.node.relax`, applied by `mesh.node.relax.apply`.
     Relaxation,
+    /// A named time history that scales loads and boundary conditions (`model.amplitude.create`).
+    Amplitude,
 }
 
 impl Def {
-    pub const ALL: [Def; 27] = [
+    pub const ALL: [Def; 28] = [
         Def::Set,
         Def::Material,
         Def::Section,
@@ -136,6 +141,7 @@ impl Def {
         Def::InitialField,
         Def::MeshPlan,
         Def::Relaxation,
+        Def::Amplitude,
     ];
 
     /// The kind `model.rename` takes for it; `None` for a partition (its cut faces are named
@@ -159,6 +165,7 @@ impl Def {
             Def::Mass => "point_mass",
             Def::Spring => "spring",
             Def::Connector => "connector",
+            Def::Amplitude => "amplitude",
             Def::Partition
             | Def::SizeControl
             | Def::FaceMerge
@@ -202,7 +209,8 @@ impl Def {
             | Def::Midsurface
             | Def::InitialField
             | Def::MeshPlan
-            | Def::Relaxation => return None,
+            | Def::Relaxation
+            | Def::Amplitude => return None,
         })
     }
 
@@ -236,6 +244,7 @@ impl Def {
             Def::InitialField => Collection::InitialField,
             Def::MeshPlan => Collection::MeshPlan,
             Def::Relaxation => Collection::Relaxation,
+            Def::Amplitude => Collection::Amplitude,
         }
     }
 
@@ -270,6 +279,7 @@ impl Def {
             Def::InitialField => "initial_field",
             Def::MeshPlan => "mesh_plan",
             Def::Relaxation => "relaxation",
+            Def::Amplitude => "amplitude",
         }
     }
 
@@ -302,6 +312,7 @@ impl Def {
             Def::InitialField => "Initial Field",
             Def::MeshPlan => "Mesh Plan",
             Def::Relaxation => "Relaxation Field",
+            Def::Amplitude => "Amplitude",
         }
     }
 
@@ -337,6 +348,8 @@ impl Def {
             Def::InitialField => "model.load.create",
             Def::MeshPlan => "mesh.plan",
             Def::Relaxation => "mesh.node.relax",
+            // Its own entry, the create command's icon (Loads & BCs › Amplitude).
+            Def::Amplitude => "model.amplitude",
         }
     }
 
@@ -419,6 +432,13 @@ impl Def {
             })?,
             _ => (self.command("edit"), definition(m, self, name)?),
         };
+        let mut params = params;
+        if self == Def::Set
+            && let Some(o) = params.as_object_mut()
+        {
+            // The mark a remesh leaves, not a parameter: defining the set again clears it.
+            o.remove("stale");
+        }
         // The model is in SI, the form in the display units: an edit that changes nothing must
         // give back the same values.
         let shown = fieldcraft_engine::units::shown_params(&command, &params, units).ok()?;
@@ -450,6 +470,7 @@ impl Def {
             Def::FluidDomain => m.fluid_domain_users(name),
             Def::FluidRegion => Vec::new(),
             Def::Datum => m.datum_users(name),
+            Def::Amplitude => m.amplitude_users(name),
             Def::Section
             | Def::Step
             | Def::Coupling
@@ -502,6 +523,7 @@ impl Def {
             Def::InitialField => m.initial_fields().len(),
             Def::MeshPlan => m.mesh_plans().len(),
             Def::Relaxation => m.relaxations().len(),
+            Def::Amplitude => m.amplitudes().len(),
         }
     }
 
@@ -535,6 +557,7 @@ impl Def {
             Def::InitialField => m.initial_field(name).is_some(),
             Def::MeshPlan => m.mesh_plan(name).is_some(),
             Def::Relaxation => m.relaxation(name).is_some(),
+            Def::Amplitude => m.amplitude(name).is_some(),
         }
     }
 
@@ -568,6 +591,7 @@ impl Def {
             Def::InitialField => m.initial_fields().keys().cloned().collect(),
             Def::MeshPlan => m.mesh_plans().keys().cloned().collect(),
             Def::Relaxation => m.relaxations().keys().cloned().collect(),
+            Def::Amplitude => m.amplitudes().keys().cloned().collect(),
         }
     }
 }
@@ -584,6 +608,7 @@ pub fn definition_exists(m: &Model, kind: Def, name: &str) -> bool {
         Def::InitialField => m.initial_field(name).is_some(),
         Def::MeshPlan => m.mesh_plan(name).is_some(),
         Def::Relaxation => m.relaxation(name).is_some(),
+        Def::Amplitude => m.amplitude(name).is_some(),
         Def::Mass => m.mass(name).is_some(),
         Def::Spring => m.spring(name).is_some(),
         Def::Connector => m.connector(name).is_some(),
@@ -636,6 +661,7 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
             let r = m.relaxation(name)?;
             Ok(json!({"bodies": r.bodies, "reapply": r.reapply}))
         }
+        Def::Amplitude => serde_json::to_value(m.amplitude(name)?),
         Def::Mass => serde_json::to_value(m.mass(name)?),
         Def::Spring => serde_json::to_value(m.spring(name)?),
         Def::Connector => serde_json::to_value(m.connector(name)?),
@@ -687,6 +713,10 @@ fn size_params(c: &fieldcraft_model::SizeControl) -> Value {
     };
     let mut v = region;
     v["size"] = json!(c.size);
+    // A rate of its own goes with it, so editing the control keeps it.
+    if let Some(g) = c.growth {
+        v["growth"] = json!(g);
+    }
     v
 }
 
@@ -970,9 +1000,11 @@ fn item_icon(m: &Model, kind: Def, name: &str) -> (&'static str, bool) {
             None => (kind.icon(), false),
         },
         Def::Load => match m.loads().get(name) {
-            Some(l) if l.is_thermal() || matches!(l, fieldcraft_model::Load::Temperature { .. }) => (HEAT, false),
+            Some(l) if l.is_thermal() || l.is_temperature() => (HEAT, false),
             _ => (kind.icon(), false),
         },
+        // A step carries its procedure's icon, as its form's header does (#1586).
+        Def::Step => (m.step(name).map_or(kind.icon(), |s| fieldcraft_engine::catalogue::procedure_icon(s.procedure.name())), false),
         _ => (kind.icon(), false),
     }
 }
@@ -1232,17 +1264,18 @@ fn mesh_items(m: &Model) -> Vec<Item> {
 
 /// The definition groups below Mesh: key, label and the kinds each lists.
 const GROUPS: [(&str, &str, &[Def]); 7] = [
-    ("sets", "Sets", &[Def::Set]),
     ("materials", "Materials", &[Def::Material]),
+    ("sets", "Sets", &[Def::Set]),
     ("sections", "Sections", &[Def::Section]),
-    ("steps", "Steps", &[Def::Step]),
-    ("loads", "Loads & BCs", &[Def::BoundaryCondition, Def::Load, Def::InitialField]),
+    ("fluids", "Fluid Domains", &[Def::FluidDomain, Def::FluidRegion]),
     (
         "interactions",
         "Interactions",
         &[Def::ReferencePoint, Def::Coupling, Def::Contact, Def::Tie, Def::Bond, Def::Spring, Def::Connector, Def::Mass],
     ),
-    ("fluids", "Fluid Domains", &[Def::FluidDomain, Def::FluidRegion]),
+    // The amplitudes are listed with the loads and boundary conditions they scale (#1587).
+    ("loads", "Loads & BCs", &[Def::BoundaryCondition, Def::Load, Def::InitialField, Def::Amplitude]),
+    ("steps", "Steps", &[Def::Step]),
 ];
 
 /// How many items the browser lists under the group `key` (`loads`, `interactions`…).
@@ -1455,12 +1488,33 @@ fn part_mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, part: &parts::Node, mesh
         [body] => item_row(app, ui, id, row, Target::Mesh(body.clone()), tree),
         _ => {
             draw_row(app, ui, id, &row, tree);
+            // Each body's mesh below, with its own menu (Delete Mesh, quality, export).
+            for mesh in Arc::clone(&app.mesh_rows.1).iter().filter(|m| m.body.as_ref().is_some_and(|b| part.bodies.contains(b))) {
+                mesh_row(app, ui, mesh, 3, tree);
+            }
         }
     }
 }
 
-fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
+/// A mesh's row at `depth`: a body's mesh with its menu, or the elements of one kind on no body.
+fn mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, mesh: &MeshRow, depth: usize, tree: &mut Tree) {
     let t = Tokens::get(app.ui.dark);
+    let row = Row {
+        depth,
+        label: &mesh.label,
+        swatch: mesh.kind.map(|kind| t.element(kind)),
+        icon: mesh.kind.is_none().then_some("geometry.import.mesh"),
+        note: Some(mesh.count.to_string()),
+        ..Default::default()
+    };
+    if let Some(body) = &mesh.body {
+        item_row(app, ui, egui::Id::unique(("fc_row_body_mesh", body)), row, Target::Mesh(body.clone()), tree);
+    } else {
+        draw_row(app, ui, egui::Id::unique(("fc_row_kind", &mesh.label)), &row, tree);
+    }
+}
+
+fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     let open = |app: &ModelApp, key: &str| app.tree_open.contains(key);
     fresh_mesh_rows(app);
     let parts = parts_of(app);
@@ -1541,7 +1595,8 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
             if r.eye {
                 app.ui.show_nodes = !app.ui.show_nodes;
             }
-            // Several parts: one row per meshed part; the bodies they cover are not listed again.
+            // Several parts: one row per meshed part, its bodies' meshes below it (a part of one
+            // body is its mesh); the bodies they cover are not listed again.
             let mut covered = BTreeSet::new();
             if parts.parts > 1 {
                 for part in parts.part_rows() {
@@ -1552,19 +1607,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 }
             }
             for mesh in Arc::clone(&app.mesh_rows.1).iter().filter(|m| m.body.as_ref().is_none_or(|b| !covered.contains(b))) {
-                let row = Row {
-                    depth: 2,
-                    label: &mesh.label,
-                    swatch: mesh.kind.map(|kind| t.element(kind)),
-                    icon: mesh.kind.is_none().then_some("geometry.import.mesh"),
-                    note: Some(mesh.count.to_string()),
-                    ..Default::default()
-                };
-                if let Some(body) = &mesh.body {
-                    item_row(app, ui, egui::Id::unique(("fc_row_body_mesh", body)), row, Target::Mesh(body.clone()), tree);
-                } else {
-                    draw_row(app, ui, egui::Id::unique(("fc_row_kind", &mesh.label)), &row, tree);
-                }
+                mesh_row(app, ui, mesh, 2, tree);
             }
             // Seeds on edges and faces: a click selects the seed (its properties on the right) and its
             // edge or face in the viewport; a double click or the menu edits or deletes it.
@@ -1797,6 +1840,8 @@ pub(crate) mod tests {
         m.set_relaxation("Relax1", fieldcraft_model::Relaxation { bodies: vec!["Base".into()], cells: Vec::new(), reapply: false }).unwrap();
         let plan = json!({"body": "Base", "size": 2.0, "layers": 2, "mesher": "sweep"});
         m.set_mesh_plan("Plan-Base", serde_json::from_value(plan).unwrap()).unwrap();
+        let ramp = json!({"name": "Ramp", "type": "tabular", "points": [{"time": 0, "value": 0}, {"time": 1, "value": 1}]});
+        app.run("model.amplitude.create", ramp).unwrap();
         app.run("view.save", json!({"name": "Front", "camera": {"yaw": 0, "pitch": 0}, "results": false})).unwrap();
         app.run("results.render.save", json!({"name": "Clip", "view": "Front", "step": "Impact"})).unwrap();
         app
@@ -1846,9 +1891,13 @@ pub(crate) mod tests {
             Def::InitialField,
             Def::MeshPlan,
             Def::Relaxation,
+            Def::Amplitude,
         ] {
             assert!(!kind.names(&app.session.model).is_empty(), "the fixture has a {kind:?}");
         }
+        // Amplitudes are listed with the loads and boundary conditions they scale (#1587).
+        let loads = group_items(&app.session.model, "loads", &[Def::BoundaryCondition, Def::Load, Def::InitialField, Def::Amplitude]);
+        assert!(loads.iter().any(|i| i.target == Target::Def(Def::Amplitude, "Ramp".into())));
         assert!(listed.contains(&Target::RigidWall { step: "Impact".into(), index: 0 }), "{listed:?}");
         assert!(listed.contains(&Target::View("Front".into())) && listed.contains(&Target::Render("Clip".into())));
         // Each kind sits in one place.
@@ -2059,13 +2108,49 @@ pub(crate) mod tests {
         assert!(row_texts().iter().all(|t| !t.starts_with(['+', '＋'])), "{:?}", row_texts());
     }
 
+    /// The tree reads in the setup order the Stages dock and the ribbon show (#1589): its groups
+    /// in the dock's order of their stages, and in the ribbon's order of the tabs that make them;
+    /// the tree's definitions are drawn in the order it lists for `ui.inspect`.
+    #[test]
+    fn the_tree_the_dock_and_the_ribbon_agree_on_the_setup_order() {
+        use fieldcraft_engine::catalogue::{Tab, Workspace, find};
+        use fieldcraft_engine::progress::Stage;
+        let drawn: Vec<&str> = GROUPS.iter().map(|(key, ..)| *key).collect();
+        let listed: Vec<&str> = NODES.iter().copied().filter(|n| drawn.contains(n)).collect();
+        assert_eq!(drawn, listed);
+        let at = |node: &str| NODES.iter().position(|n| *n == node).unwrap();
+        let stages = [
+            ("geometry", Stage::Geometry),
+            ("mesh", Stage::Mesh),
+            ("materials", Stage::Material),
+            ("sets", Stage::Sets),
+            ("sections", Stage::Section),
+            ("loads", Stage::BoundaryConditions),
+            ("steps", Stage::Step),
+            ("results", Stage::Results),
+        ];
+        let stage_at = |s: Stage| Stage::ALL.iter().position(|x| *x == s).unwrap();
+        for pair in stages.windows(2) {
+            let [(a, sa), (b, sb)] = pair else { continue };
+            assert!(at(a) < at(b) && stage_at(*sa) < stage_at(*sb), "{a} before {b}");
+        }
+        // The Model workspace's tabs, in the order its ribbon draws them, by the group each makes.
+        let tab_of = |kind: Def| find(kind.icon()).map(|c| c.tab).unwrap();
+        let tabs = [("materials", Def::Material), ("interactions", Def::Coupling), ("loads", Def::Load), ("steps", Def::Step)];
+        let tab_at = |t: Tab| Workspace::Model.tabs().iter().position(|x| *x == t).unwrap();
+        for pair in tabs.windows(2) {
+            let [(a, ka), (b, kb)] = pair else { continue };
+            assert!(at(a) < at(b) && tab_at(tab_of(*ka)) < tab_at(tab_of(*kb)), "{a} before {b}");
+        }
+    }
+
     /// A fresh sample shows only the nodes it fills: the cantilever has no interactions, fluid
     /// domains or results, and no row offers to add anything.
     #[test]
     fn a_sample_shows_only_its_non_empty_nodes() {
         let mut app = ModelApp::new(Session::default());
         app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
-        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "sets", "materials", "sections", "steps", "loads"]);
+        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "materials", "sets", "sections", "loads", "steps"]);
         inspect_matches_frame(&mut app);
         let rows = row_texts();
         assert!(!rows.is_empty() && rows.iter().all(|t| !t.starts_with(['+', '＋'])), "{rows:?}");
@@ -2123,6 +2208,15 @@ pub(crate) mod tests {
     }
 
     /// Ties are listed under Interactions, read back and edited like the others (#366).
+    /// A step's row carries its procedure's icon: the impact sample's explicit step the Explicit
+    /// entry's (#1586).
+    #[test]
+    fn a_steps_icon_follows_its_procedure() {
+        let app = every_kind();
+        assert_eq!(item_icon(&app.session.model, Def::Step, "Impact"), ("model.step.explicit", false));
+        assert_eq!(item_icon(&app.session.model, Def::Step, "gone"), ("model.step.create", false));
+    }
+
     #[test]
     fn ties_are_interactions() {
         let mut app = ModelApp::new(Session::default());
@@ -2132,6 +2226,20 @@ pub(crate) mod tests {
         assert_eq!(Def::Tie.names(&app.session.model), ["glue"]);
         assert_eq!(Def::Tie.edit(&app.session.model, "glue", app.session.units()).map(|(c, _)| c).as_deref(), Some("interaction.tie.edit"));
         assert!(crate::describe::rows(&app.session.model, Def::Tie, "glue", app.session.units()).is_some_and(|r| !r.is_empty()));
+    }
+
+    /// A set a remesh marked stale opens for editing without the mark, which its command does not
+    /// take, and OK clears it (#1599).
+    #[test]
+    fn a_stale_set_is_edited_without_its_mark() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        app.run("model.set.create", json!({"name": "Picked", "nodes": [1, 2]})).unwrap();
+        app.session.model.mark_sets_stale(&["Picked".to_string()], "a remesh replaced the mesh they were on");
+        let (command, params) = Def::Set.edit(&app.session.model, "Picked", app.session.units()).unwrap();
+        assert_eq!((command.as_str(), &params), ("model.set.edit", &json!({"name": "Picked", "nodes": [1, 2]})));
+        app.run(&command, params).unwrap();
+        assert!(app.session.model.set("Picked").is_some_and(|s| s.stale.is_none()));
     }
 
     #[test]
@@ -2267,6 +2375,48 @@ pub(crate) mod tests {
         settle(&mut app, &ctx, size);
         let form = app.dialog.as_ref().map(|d| (d.command, serde_json::from_str::<Value>(&d.text).unwrap_or_default()));
         assert_eq!(form.as_ref().map(|(c, p)| (*c, p["instance"].clone())), Some(("assembly.instance.rename", json!("1/3"))), "{form:?}");
+    }
+
+    /// Two parts, one of two meshed bodies: under Mesh, the part's row has each body's mesh below
+    /// it, with the menu that deletes it.
+    #[test]
+    fn a_multi_body_parts_mesh_lists_its_bodies() {
+        let mut model = Model::default();
+        let place = |id: &str, component: &str, bodies: &[&str]| fieldcraft_model::PartInstance {
+            id: id.into(),
+            occurrence_path: Vec::new(),
+            name: format!("{component}:1"),
+            path: String::new(),
+            component: component.into(),
+            parent: None,
+            transform: fieldcraft_model::PartInstance::IDENTITY_TRANSFORM,
+            bodies: bodies.iter().map(|b| b.to_string()).collect(),
+            visible: true,
+            suppressed: false,
+        };
+        for (k, body) in ["J1", "J2", "K"].into_iter().enumerate() {
+            let x = 2.0 * k as f64;
+            let corners = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]];
+            let first = 8 * k as u32 + 1;
+            for (i, c) in corners.into_iter().enumerate() {
+                model.set_node(first + i as u32, [c[0] + x, c[1], c[2]]).unwrap();
+            }
+            let label = k as u32 + 1;
+            model.set_element(label, ElementKind::Hex8, (first..first + 8).collect()).unwrap();
+            let region = model.geometry_tag(&fieldcraft_model::GeometryRef::body(body).unwrap()).unwrap();
+            model.tag_element(label, region).unwrap();
+        }
+        model.set_instances(vec![place("1", "Jaw", &["J1", "J2"]), place("2", "Base", &["K"])]).unwrap();
+        let mut session = Session::default();
+        session.model = model;
+        let mut app = ModelApp::new(session);
+        app.tree_open.insert("mesh".into());
+        let ctx = egui::Context::default();
+        settle(&mut app, &ctx, vec2(1400.0, 900.0));
+        let texts = row_texts();
+        for body in ["hex8 · J1", "hex8 · J2"] {
+            assert!(texts.iter().any(|t| t == body), "{body}: {texts:?}");
+        }
     }
 
     /// The cantilever sample (a bar part, meshed) is one meshed part named after the sample.

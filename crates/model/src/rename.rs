@@ -126,6 +126,10 @@ impl Model {
                 }
                 let step = self.steps.iter_mut().find(|s| s.name == from).ok_or_else(|| Error::NotFound(format!("step `{from}`")))?;
                 step.name = to.to_string();
+                // The step's fatigue assessment is kept under its name.
+                if let Some(a) = self.fatigue.remove(from) {
+                    self.fatigue.insert(to.to_string(), a);
+                }
             }
         }
         self.rewrite_references(kind, from, to);
@@ -182,7 +186,9 @@ impl Model {
                 for l in self.loads.values_mut() {
                     use crate::Load as L;
                     match l {
-                        L::Force { target, .. } | L::Moment { target, .. } | L::Temperature { target, .. } => swap_target(target, kind, from, to),
+                        L::Force { target, .. } | L::Moment { target, .. } | L::Temperature { target, .. } | L::TemperatureField { target, .. } => {
+                            swap_target(target, kind, from, to)
+                        }
                         L::Traction { set: s, .. }
                         | L::Pressure { set: s, .. }
                         | L::BodyForce { set: s, .. }

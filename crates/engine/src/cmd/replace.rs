@@ -2,8 +2,9 @@
 //! [`clear`]: before it adds a body's new elements it removes that body's old elements and the
 //! nodes only they use, so other bodies keep their meshes and two meshes never stack on one
 //! body. The reply's `replaced` says what went; sets that listed the removed labels are named as
-//! `stale_sets` (sets by geometry re-resolve on the new mesh), and results solved on the old
-//! mesh as `results_cleared`. The command is one undo step, so undo brings the old mesh back.
+//! `stale_sets` and marked stale in the model, so model.check refuses them while a definition
+//! uses them (sets by geometry re-resolve on the new mesh), and results solved on the old mesh
+//! as `results_cleared`. The command is one undo step, so undo brings the old mesh back.
 //!
 //! [`MESHERS`] lists those commands with the bodies each one fills, which the UI reads
 //! ([`replacement`]) to ask before replacing a mesh. Programmatic calls never ask. `mesh.block`
@@ -50,6 +51,9 @@ pub(super) fn clear<'a>(model: &mut Model, bodies: impl IntoIterator<Item = &'a 
         .filter(|(name, prev_len)| model.initial_field(name).is_none_or(|f| f.len() < *prev_len))
         .map(|(name, _)| name)
         .collect();
+    // Their labels may be reused by the new mesh: the set is kept, and the check refuses it
+    // while something uses it (#1599).
+    model.mark_sets_stale(&out.stale_sets, "a remesh replaced the mesh they were on");
     out
 }
 
@@ -482,6 +486,9 @@ mod tests {
                 "{id}: {second}"
             );
             assert_eq!(second["stale_sets"], json!(["by_label"]), "{id}: {second}");
+            // Its labels may name new elements now: it is kept, marked stale, and the check says so (#1599).
+            assert!(s.model.set("by_label").is_some_and(|x| x.stale.is_some()), "{id}");
+            assert!(s.model.check().iter().any(|d| d.subject == "set `by_label`" && d.message.contains("remesh")), "{id}");
             // No node is left that no element uses.
             let used: BTreeSet<u32> = s.model.elements().values().flat_map(|e| e.nodes.iter().copied()).collect();
             assert!(s.model.nodes().keys().all(|n| used.contains(n)), "{id}: orphan nodes");

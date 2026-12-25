@@ -35,6 +35,7 @@ pub mod cavity;
 pub mod cholesky;
 pub mod constraints;
 pub mod contact;
+mod cyclic;
 pub mod discrete;
 pub mod driven;
 pub(crate) mod edges;
@@ -53,6 +54,7 @@ pub mod scalar;
 pub mod section;
 pub mod sparse;
 pub mod system;
+mod tem;
 pub mod tie;
 
 pub use analysis::{

@@ -344,6 +344,20 @@ fn the_caps_reached_are_reported() {
     assert!(!done.report.stopped.split, "{:?}", done.report.stopped);
 }
 
+/// An edge between two corners that the curve map does not know has no curve, even where a curve
+/// ends at both corners.
+#[test]
+fn an_unknown_edge_between_corners_has_no_curve() {
+    let target = Tessellation::of_faces(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![[0, 1, 2]], vec![0], vec![None]);
+    let mut w = work(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![[0, 1, 2]], &target, 1.0);
+    w.curves.push(Curve { faces: vec![0], points: vec![[0.0; 3], [1.0, 0.0, 0.0]], closed: false });
+    w.corner_curves.insert(0, vec![0]);
+    w.corner_curves.insert(1, vec![0]);
+    assert_eq!(w.edge_curve(0, 1), None);
+    w.curve_of.insert((0, 1), 0);
+    assert_eq!(w.edge_curve(0, 1), Some(0));
+}
+
 /// A working mesh of `tris` on `points`, every triangle on face 0, projected onto `target`.
 fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size: f64) -> Work<'a> {
     let n = points.len();
@@ -353,7 +367,9 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         face: vec![0; tris.len()],
         tris,
         curves: Vec::new(),
+        segments: Vec::new(),
         corner_curves: Default::default(),
+        curve_of: Default::default(),
         target,
         size,
         lengths: GradedSize::new(size, &[], &[], [0.0; 3], [1.0; 3], fieldcraft_model::sizes::DEFAULT_GROWTH),
@@ -398,7 +414,10 @@ fn a_split_whose_projected_midpoint_would_fold_keeps_it_on_the_chord() {
     let mut w = work(vec![a, b, x], vec![[0, 1, 2]], &target, 1.0);
     w.place[2] = Place::Face(0);
     w.curves = vec![Curve { faces: vec![0], points: vec![a, [1.0, 1.0, 0.0], b], closed: false }];
+    w.segments = w.curves.iter().map(Segments::new).collect();
     w.corner_curves = [(0, vec![0]), (1, vec![0])].into_iter().collect();
+    // a–b chained into curve 0, as `classify` records it.
+    w.curve_of.insert((0, 1), 0);
     w.split().unwrap();
     assert_eq!(w.report.splits, 1);
     assert_eq!(w.points[3], [1.0, 0.0, 0.0]);
@@ -1464,6 +1483,254 @@ impl Grid2 {
     }
 }
 
+/// Quad-dominant, field-aligned options (option D of #1353).
+fn field_method(size: f64) -> ShellOptions {
+    ShellOptions { size, kind: ShellKind::QuadDominant, method: QuadMethod::Field, ..ShellOptions::default() }
+}
+
+impl Soup {
+    fn mesh_with(&self, analytic: &[Option<AnalyticSurface>], options: &ShellOptions) -> Result<ShellMesh> {
+        let input = ShellInput {
+            positions: &self.positions,
+            triangles: &self.triangles,
+            tri_face: &self.tri_face,
+            weld_distance: 1e-9,
+            analytic,
+            imprint_distance: 1e-6,
+        };
+        shell_mesh(&input, options)
+    }
+}
+
+/// Edge → number of elements, either kind.
+fn element_edge_uses(m: &ShellMesh) -> std::collections::BTreeMap<(u32, u32), usize> {
+    let mut uses = std::collections::BTreeMap::new();
+    for e in m.quads.iter().map(|q| q.to_vec()).chain(m.triangles.iter().map(|t| t.to_vec())) {
+        for k in 0..e.len() {
+            let (a, b) = (e[k], e[(k + 1) % e.len()]);
+            *uses.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    uses
+}
+
+/// The corner angles (degrees) of the quadrilaterals.
+fn quad_angles(m: &ShellMesh) -> Vec<f64> {
+    let mut out = Vec::new();
+    for q in &m.quads {
+        let x = q.map(|v| m.points[v as usize]);
+        for k in 0..4 {
+            out.push(crate::vec3::angle_deg(sub(x[(k + 1) % 4], x[k]), sub(x[(k + 3) % 4], x[k])));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_field_method_meshes_a_square_plate_as_a_grid() {
+    // Sides of 8 sizes: the remesher halves them to the size, and the lattice through the
+    // corners lands on their nodes.
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1, 1, 0);
+    let m = s.mesh_with(&[None], &field_method(0.125)).unwrap();
+    let l = m.report.lattice.clone().unwrap();
+    assert_eq!((l.faces, l.fallback_faces, l.singular_triangles), (1, 0, 0), "{l:?}");
+    assert_eq!((m.quads.len(), m.triangles.len()), (64, 0), "{l:?}");
+    assert!(quad_angles(&m).iter().all(|a| (a - 90.0).abs() < 1e-6), "{:?}", m.report);
+    // The 32 boundary edges, each on its side's curve.
+    assert_eq!(m.curve_edges.len(), 32);
+    assert_eq!(m.quad_face, vec![0; 64]);
+}
+
+/// 80 × 120 at 2.5: 32 × 48 cells and nothing else. The remesher alone divides the long sides into
+/// 40 segments, which the lattice's 48 rows cannot meet.
+#[test]
+fn a_rectangle_the_size_divides_is_all_quadrilaterals() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [80.0, 0.0, 0.0], [0.0, 120.0, 0.0], 1, 1, 0);
+    let m = s.mesh_with(&[None], &field_method(2.5)).unwrap();
+    assert_eq!((m.quads.len(), m.triangles.len(), m.points.len()), (32 * 48, 0, 33 * 49), "{:?}", m.report);
+    assert_eq!(m.report.undivided_curves, 0);
+    assert!(quad_angles(&m).iter().all(|a| (a - 90.0).abs() < 1e-3), "{:?}", m.report);
+}
+
+#[test]
+fn the_field_method_keeps_the_curve_nodes_and_conforms_across_faces() {
+    // An L of two faces on a hinge at y = 0, z = 0.
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 3, 3, 0);
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 5, 2, 1);
+    let m = s.mesh_with(&[None, None], &field_method(0.1)).unwrap();
+    let l = m.report.lattice.clone().unwrap();
+    assert_eq!((l.faces, l.fallback_faces), (2, 0), "{l:?}");
+    assert!(m.quads.len() > 2 * m.triangles.len(), "{l:?}");
+    // Every curve is divided evenly into segments of the size.
+    for &(e, k, _) in &m.curve_edges {
+        let (e, k) = (e as usize, k as usize - 1);
+        let c = m.quads.get(e).map_or_else(|| m.triangles[e - m.quads.len()].to_vec(), |q| q.to_vec());
+        let l = dist(m.points[c[k] as usize], m.points[c[(k + 1) % c.len()] as usize]);
+        assert!((l - 0.1).abs() < 1e-3, "a curve segment of {l}");
+    }
+    // Along the hinge every edge has one element of each face; no edge has more than two.
+    let uses = element_edge_uses(&m);
+    let on_hinge = |a: u32, b: u32| [a, b].iter().all(|&v| m.points[v as usize][1].abs() < 1e-12 && m.points[v as usize][2].abs() < 1e-12);
+    let hinge: Vec<_> = uses.iter().filter(|((a, b), _)| on_hinge(*a, *b)).collect();
+    assert!(hinge.len() >= 7 && hinge.iter().all(|(_, u)| **u == 2), "{hinge:?}");
+    assert!(uses.values().all(|u| *u <= 2));
+    assert_eq!(uses.values().filter(|u| **u == 1).count(), m.report.free_edges);
+    // Every curve edge is tagged: the outline's once, the hinge's once per side.
+    assert_eq!(m.curve_edges.len(), m.report.free_edges + 2 * hinge.len());
+}
+
+#[test]
+fn the_field_method_follows_a_curved_face() {
+    // Half a cylinder of radius 1 and length 2 (one face, a disc to the chart): rows along the
+    // axis and round it.
+    let mut s = Soup::default();
+    let n = 24;
+    for k in 0..=n {
+        let a = std::f64::consts::PI * k as f64 / n as f64;
+        s.positions.push([a.cos(), a.sin(), 0.0]);
+        s.positions.push([a.cos(), a.sin(), 2.0]);
+    }
+    for k in 0..n as u32 {
+        let (a0, a1, b0, b1) = (2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 3);
+        s.triangles.push([a0, b0, b1]);
+        s.triangles.push([a0, b1, a1]);
+        s.tri_face.extend([0, 0]);
+    }
+    let cyl = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let m = s.mesh_with(&[Some(cyl)], &field_method(0.2)).unwrap();
+    let l = m.report.lattice.clone().unwrap();
+    assert_eq!((l.faces, l.fallback_faces), (1, 0), "{l:?}");
+    assert!(l.lattice_points > 0 && m.quads.len() > 2 * m.triangles.len(), "{l:?}");
+    for p in &m.points {
+        let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+        assert!(r <= 1.0 + 1e-9, "node at r {r}");
+    }
+    // Most corners are near square: the rows follow the axis and the circumference.
+    let angles = quad_angles(&m);
+    let square = angles.iter().filter(|a| (*a - 90.0).abs() < 10.0).count();
+    assert!(square * 10 >= angles.len() * 8, "{square} of {} corners within 10° of square", angles.len());
+}
+
+#[test]
+fn a_face_the_chart_cannot_flatten_keeps_its_triangles_paired() {
+    // A whole tube between two rims: no chart, so the size's triangles are paired instead.
+    let mut s = Soup::default();
+    s.cylinder(1.0, 2.0, 24, 0);
+    let cyl = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let m = s.mesh_with(&[Some(cyl)], &field_method(0.2)).unwrap();
+    let l = m.report.lattice.clone().unwrap();
+    assert_eq!((l.faces, l.fallback_faces, l.lattice_points), (0, 1, 0), "{l:?}");
+    assert!(!m.quads.is_empty());
+    let uses = element_edge_uses(&m);
+    assert!(uses.values().all(|u| *u <= 2));
+    assert_eq!(uses.values().filter(|u| **u == 1).count(), m.curve_edges.len());
+}
+
+#[test]
+fn the_field_method_keeps_a_node_faces_share_at_a_point() {
+    // A plate, and a fin standing on its middle node by one corner: no curve joins them.
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 2, 2, 0);
+    let middle = [0.5, 0.5, 0.0];
+    let base = s.positions.len() as u32;
+    s.positions.extend([middle, [0.8, 0.5, 0.3], [0.2, 0.5, 0.3]]);
+    s.triangles.push([base, base + 1, base + 2]);
+    s.tri_face.push(1);
+    let m = s.mesh_with(&[None, None], &field_method(0.125)).unwrap();
+    let at: Vec<u32> = (0..m.points.len() as u32).filter(|&v| crate::vec3::dist(m.points[v as usize], middle) < 1e-9).collect();
+    assert_eq!(at.len(), 1, "the plate and the fin came apart: {at:?}");
+    let quads = m.quads.iter().map(|q| q.as_slice()).zip(&m.quad_face);
+    let triangles = m.triangles.iter().map(|t| t.as_slice()).zip(&m.tri_face);
+    let faces: std::collections::BTreeSet<u32> = quads.chain(triangles).filter(|(e, _)| e.contains(&at[0])).map(|(_, f)| *f).collect();
+    assert_eq!(faces.into_iter().collect::<Vec<_>>(), [0, 1]);
+    // The plate kept its own triangles, paired.
+    let l = m.report.lattice.unwrap();
+    assert!(l.fallback_faces >= 1 && !m.quads.is_empty(), "{l:?}");
+}
+
+#[test]
+fn the_field_method_gives_the_same_mesh_on_any_run_and_thread_count() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 3, 3, 0);
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 5, 2, 1);
+    let run = || s.mesh_with(&[None, None], &field_method(0.02)).unwrap();
+    let one = fieldcraft_parallel::with_threads(1, run);
+    assert!(one.points.len() > 4 * GRAIN, "too small to spread over threads");
+    assert_eq!(one, fieldcraft_parallel::with_threads(1, run));
+    assert_eq!(one, fieldcraft_parallel::with_threads(4, run));
+}
+
+#[test]
+fn the_field_method_is_refused_where_it_does_not_apply() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1, 1, 0);
+    let tri3 = ShellOptions { kind: ShellKind::Tri3, ..field_method(0.1) };
+    assert!(matches!(s.mesh_with(&[None], &tri3), Err(Error::Invalid(_))));
+    let all_quad = ShellOptions { kind: ShellKind::Quad4, ..field_method(0.1) };
+    assert!(matches!(s.mesh_with(&[None], &all_quad), Err(Error::Unsupported(_))));
+    // The fast method's quad4 meshes are all quadrilaterals.
+    let fast = ShellOptions { size: 0.1, kind: ShellKind::Quad4, ..ShellOptions::default() };
+    let m = s.mesh_with(&[None], &fast).unwrap();
+    assert!(m.triangles.is_empty() && m.report.lattice.is_none());
+    // The GPU backend smooths the field method's fields only, and needs a registered device (the
+    // mesh crate's tests register none): both refused before the remesh.
+    let gpu = field::FieldBackend::Device;
+    assert!(matches!(s.mesh_with(&[None], &ShellOptions { backend: gpu, ..fast }), Err(Error::Invalid(_))));
+    let out = s.mesh_with(&[None], &ShellOptions { backend: gpu, ..field_method(0.1) });
+    assert!(matches!(&out, Err(Error::Unsupported(m)) if m.contains("no field device")), "{out:?}");
+    // On the CPU the report names no device.
+    let m = s.mesh_with(&[None], &field_method(0.1)).unwrap();
+    let l = m.report.lattice.unwrap();
+    assert_eq!((l.device, l.device_levels), (None, 0));
+}
+
+#[test]
+fn tri3_meshes_have_no_field_report() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 3, 3, 0);
+    let plain = s.mesh(&[None], 0.1).unwrap();
+    assert!(plain.triangles.len() > 1 && plain.quads.is_empty());
+    assert!(plain.report.lattice.is_none());
+}
+
+#[test]
+fn the_field_method_stays_within_the_element_limit() {
+    // One triangle smaller than the size, one element allowed: the mesh is that triangle (the
+    // fields' three vertices are no elements).
+    let one = Soup { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], triangles: vec![[0, 1, 2]], tri_face: vec![0] };
+    let m = one.mesh_with(&[None], &ShellOptions { max_elements: 1, ..field_method(10.0) }).unwrap();
+    assert_eq!((m.quads.len(), m.triangles.len()), (0, 1), "{:?}", m.report);
+    // A 40-sided disc of 38 triangles, every side a curve of its own, 38 elements allowed: a node
+    // added inside would pass the limit, so there is none, and the triangles outside the disc that
+    // its triangulation works with do not count.
+    let n = 40u32;
+    let mut disc = Soup::default();
+    for k in 0..n {
+        let a = std::f64::consts::TAU * f64::from(k) / f64::from(n);
+        disc.positions.push([a.cos(), a.sin(), 0.0]);
+    }
+    disc.triangles.extend((1..n - 1).map(|k| [0, k, k + 1]));
+    disc.tri_face = vec![0; disc.triangles.len()];
+    let options = ShellOptions { max_elements: 38, passes: 0, corner_angle: 1.0, ..field_method(2.0) };
+    let m = disc.mesh_with(&[None], &options).unwrap();
+    assert_eq!(2 * m.quads.len() + m.triangles.len(), 38, "{:?}", m.report);
+    assert_eq!(m.points.len(), 40);
+}
+
+#[test]
+fn a_point_far_beyond_the_grid_s_index_range_is_looked_up() {
+    // 2^27 / 2^-40 is past the largest index: the cubes saturate and the item is still found.
+    let mut g = lattice::Grid::new(2f64.powi(-40));
+    for x in [2f64.powi(27), -(2f64.powi(27))] {
+        let p = [x, 0.0, x];
+        assert!(g.insert_box(p, p, 7));
+        assert!(g.near(p).any(|k| k == 7));
+    }
+}
+
 #[test]
 fn a_poor_corner_is_brought_to_the_best_place() {
     // The middle node towards a corner: at (0.7, 0.7) its patch is valid with a corner of about
@@ -1480,4 +1747,565 @@ fn a_poor_corner_is_brought_to_the_best_place() {
     let g = Grid2::new([0.55, 0.5], 0.5);
     let (p, r) = g.improved(4, 0.5);
     assert_eq!((p, r.optimized), (g.points, 0));
+}
+
+#[test]
+fn a_boundary_edge_many_sizes_long_is_registered_along_its_whole_length() {
+    let mut g = lattice::Grid::new(1.0);
+    let (a, b) = ([0.0; 3], [100.0, 100.0, 0.0]);
+    let mut room = 200;
+    assert!(g.insert_segment(a, b, 7, &mut room).unwrap());
+    for i in 0..=100 {
+        let x = f64::from(i);
+        assert!(g.near([x, x, 0.0]).any(|k| k == 7), "{x}");
+    }
+    assert!(!g.near([50.0, 0.0, 0.0]).any(|k| k == 7));
+    // 142 pieces of the room are gone: the same again does not fit.
+    assert_eq!(room, 58);
+    assert!(!g.insert_segment(a, b, 8, &mut room).unwrap());
+}
+
+#[test]
+fn the_field_method_fills_a_face_whose_sides_are_many_sizes_long() {
+    // No remeshing passes: the face starts as two triangles with sides 80 sizes long, which the
+    // field method's curve division splits into segments of the size before the lattice
+    // (`a_boundary_edge_many_sizes_long_is_registered_along_its_whole_length` covers a long
+    // segment in the boundary index itself).
+    let positions = vec![[0.0, 0.0, 0.0], [80.0, 0.0, 0.0], [80.0, 4.0, 0.0], [0.0, 4.0, 0.0]];
+    let strip = Soup { positions, triangles: vec![[0, 1, 2], [0, 2, 3]], tri_face: vec![0, 0] };
+    let m = strip.mesh_with(&[None], &ShellOptions { passes: 0, ..field_method(1.0) }).unwrap();
+    let l = m.report.lattice.clone().unwrap();
+    assert_eq!((l.faces, l.fallback_faces), (1, 0), "{l:?}");
+    assert!(m.quads.len() + m.triangles.len() > 20, "{l:?}");
+}
+
+#[test]
+fn a_cancelled_command_stops_the_pairing_and_the_checks() {
+    let square = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    let target = Tessellation::of_faces(square.clone(), vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![None]);
+    let mut w = work(square, vec![[0, 1, 2], [0, 2, 3]], &target, 1.0);
+    let edges = edge_list(&w.tris);
+    let progress = fieldcraft_model::progress::Progress::new();
+    progress.cancel();
+    fieldcraft_model::progress::scoped(Some(progress), || {
+        let cancelled = |r: Result<()>| assert!(matches!(r, Err(Error::Model(fieldcraft_model::Error::Cancelled))), "{r:?}");
+        cancelled(w.pair_triangles(&edges, &edge_groups(&edges), |_| true).map(|_| ()));
+        cancelled(w.check_facing());
+        cancelled(w.measure([[0u32, 1, 2].as_slice()].into_iter()));
+    });
+}
+
+#[test]
+fn triangles_wound_alike_along_their_edge_are_not_paired() {
+    let points = vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 2.0, 0.0], [1.0, 0.875, 0.0]];
+    let plate = vec![[-1.0, -1.0, 0.0], [3.0, -1.0, 0.0], [3.0, 3.0, 0.0], [-1.0, 3.0, 0.0]];
+    let target = Tessellation::of_faces(plate, vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![None]);
+    let pairs = |second: [u32; 3]| {
+        let w = work(points.clone(), vec![[0, 1, 2], second], &target, 1.0);
+        let edges = edge_list(&w.tris);
+        w.pair_triangles(&edges, &edge_groups(&edges), |_| true).unwrap().0.into_iter().map(|(a, b, q, _)| (a, b, q)).collect::<Vec<_>>()
+    };
+    // The second runs 1 → 0 along the shared edge: a pair that keeps both windings.
+    assert_eq!(pairs([1, 0, 3]), vec![(0, 1, [0, 3, 1, 2])]);
+    // Both run 0 → 1: the same quadrilateral would turn the second over.
+    assert!(pairs([0, 1, 3]).is_empty());
+}
+
+/// A lens whose upper arc, coarsened to one edge between its corners, has its midpoint nearer the
+/// lower arc: every curve edge is tagged with the arc it came from.
+#[test]
+fn each_curve_edge_keeps_its_own_arc_between_two_corners() {
+    let (h_up, h_down, n) = (0.5, 0.1, 16);
+    let mut s = Soup::default();
+    s.positions.push([-1.0, 0.0, 0.0]);
+    for i in 1..n {
+        let x = -1.0 + 2.0 * i as f64 / n as f64;
+        s.positions.push([x, h_up * (1.0 - x * x), 0.0]);
+    }
+    s.positions.push([1.0, 0.0, 0.0]);
+    let below = s.positions.len() as u32;
+    s.positions.push([0.0, -h_down, 0.0]);
+    for i in 0..n as u32 {
+        s.triangles.push([below, i + 1, i]);
+        s.tri_face.push(0);
+    }
+    let m = s.mesh(&[None], 4.0).unwrap();
+    // Which arc each curve is: the upper one's points lie above the x axis.
+    let upper = |c: u32| m.curves[c as usize].points.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max) > 0.25;
+    let mut between_corners = 0;
+    for &(t, k, c) in &m.curve_edges {
+        let tri = m.triangles[t as usize];
+        let (a, b, x) = (tri[k as usize - 1], tri[k as usize % 3], tri[(k as usize + 1) % 3]);
+        let (pa, pb, px) = (m.points[a as usize], m.points[b as usize], m.points[x as usize]);
+        // The face lies below an edge of the upper arc and above one of the lower.
+        let side = (pb[0] - pa[0]) * (px[1] - pa[1]) - (pb[1] - pa[1]) * (px[0] - pa[0]);
+        let face_below = (side < 0.0) == (pb[0] > pa[0]);
+        assert_eq!(upper(c), face_below, "edge {pa:?}–{pb:?} tagged with the {} arc", if upper(c) { "upper" } else { "lower" });
+        if pa[0].abs() == 1.0 && pb[0].abs() == 1.0 {
+            between_corners += 1;
+        }
+    }
+    assert_eq!(between_corners, 1, "{:?}", m.curve_edges);
+}
+
+/// Closing 199 T-junctions that would pass the element cap is refused from inside the weld's
+/// repair, naming the cap.
+#[test]
+fn closing_t_junctions_stops_at_the_element_cap() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1, 1, 0);
+    s.patch([1.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, 1.0, 0.0], 1, 200, 1);
+    assert_eq!(s.triangles.len(), 402);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[],
+        imprint_distance: 0.0,
+    };
+    match shell_mesh(&input, &ShellOptions { size: 1.0, max_elements: 500, ..Default::default() }) {
+        Err(Error::Limit(m)) => assert!(m.contains("T-junctions") && m.contains("500"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    // With room for them the junctions close and the faces mesh.
+    assert!(shell_mesh(&input, &ShellOptions { size: 0.2, ..Default::default() }).is_ok());
+}
+
+impl Soup {
+    /// A square plate of half side `half` about the origin with a round hole of radius `r`: `n`
+    /// rays from the hole (a multiple of 8, so rays reach the corners) and `m` rings out to the
+    /// sides, on `face`.
+    fn plate_with_hole(&mut self, half: f64, r: f64, n: usize, m: usize, face: u32) {
+        let base = self.positions.len() as u32;
+        for k in 0..n {
+            let a = std::f64::consts::TAU * k as f64 / n as f64;
+            let (c, s) = (a.cos(), a.sin());
+            let side = half / c.abs().max(s.abs());
+            for j in 0..=m {
+                let rho = r + (side - r) * j as f64 / m as f64;
+                self.positions.push([rho * c, rho * s, 0.0]);
+            }
+        }
+        let id = |k: usize, j: usize| base + ((k % n) * (m + 1) + j) as u32;
+        for k in 0..n {
+            for j in 0..m {
+                self.triangles.push([id(k, j), id(k + 1, j + 1), id(k + 1, j)]);
+                self.triangles.push([id(k, j), id(k, j + 1), id(k + 1, j + 1)]);
+                self.tri_face.extend([face, face]);
+            }
+        }
+    }
+}
+
+/// The triangles of `m` that share an edge with another triangle of the same face.
+fn triangles_side_by_side(m: &ShellMesh) -> usize {
+    let edges = edge_list(&m.triangles);
+    let mut beside = std::collections::BTreeSet::new();
+    for (_, _, r) in edge_groups(&edges) {
+        if let Some(&[(_, _, t1), (_, _, t2)]) = edges.get(r)
+            && m.tri_face[t1 as usize] == m.tri_face[t2 as usize]
+        {
+            beside.extend([t1, t2]);
+        }
+    }
+    beside.len()
+}
+
+/// A hole whose circumference is 32 sizes (a multiple of 4: the rows round it can stay regular),
+/// 15 sizes from the sides: every triangle left has one of the causes a step of the method can
+/// leave (a singularity of the fields, a Steiner point or a merged lattice point), none is beside
+/// another inside its face and none has no cause. #1486 wants them only in the rings round the
+/// hole and none beside another at all; #1498 tracks both.
+#[test]
+fn a_plate_with_a_hole_has_triangles_only_where_a_step_of_the_method_leaves_them() {
+    let r = 16.0 / std::f64::consts::PI;
+    let mut s = Soup::default();
+    s.plate_with_hole(20.0, r, 64, 8, 0);
+    let m = s.mesh_with(&[None], &field_method(1.0)).unwrap();
+    let l = m.report.lattice.clone().unwrap();
+    assert_eq!((l.faces, l.fallback_faces), (1, 0), "{l:?}");
+    let left = l.leftover;
+    assert_eq!(left.singular + left.steiner + left.merged + left.adjacent + left.other, m.triangles.len(), "{l:?}");
+    assert_eq!((left.adjacent, left.other), (0, 0), "{l:?}");
+    // #1486 wants none side by side; 11 still are (#1498).
+    assert!(triangles_side_by_side(&m) <= 11, "{l:?}");
+    // #1486 wants none away from the hole's rings; some still are, each next to a singularity of
+    // the fields (#1498), so no place is asserted.
+    // Most of the plate is quadrilaterals, and the same on 1 and 4 threads.
+    assert!(m.quads.len() > 20 * m.triangles.len(), "{} quads, {} triangles: {l:?}", m.quads.len(), m.triangles.len());
+    let run = || s.mesh_with(&[None], &field_method(1.0)).unwrap();
+    assert_eq!(fieldcraft_parallel::with_threads(1, run), fieldcraft_parallel::with_threads(4, run));
+}
+
+/// Two halves of a unit square are the best pair, and a triangle on either side has only them as
+/// neighbours: greedy pairing takes the square and strands both. The path through it pairs them
+/// (#1486). A 34° rhombus elsewhere is the worst quadrilateral, below the two new ones (sin 39°).
+#[test]
+fn triangles_greedy_pairing_strands_are_paired_along_a_path() {
+    let (c, s) = (34f64.to_radians().cos(), 34f64.to_radians().sin());
+    let points = vec![
+        [-1.0, 0.2, 0.0],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [2.0, 0.8, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [11.0, 0.0, 0.0],
+        [11.0 + c, s, 0.0],
+        [10.0 + c, s, 0.0],
+    ];
+    let tris = vec![[0, 1, 4], [1, 5, 4], [1, 2, 5], [3, 5, 2], [6, 7, 8], [6, 8, 9]];
+    let target = Tessellation::of_faces(points.clone(), tris.clone(), vec![0; 6], vec![None]);
+    let mut w = work(points, tris, &target, 1.0);
+    let (pairing, done) = greedy_then_repaired(&mut w, [false, true, true, false, true, true]);
+    assert_eq!((done.pairs, done.flips, done.stopped), (1, 0, false));
+    let pairs: Vec<(u32, u32)> = pairing.pairs().iter().map(|&(a, b, _)| (a, b)).collect();
+    assert_eq!(pairs, [(0, 1), (2, 3), (4, 5)]);
+    assert_eq!(pairing.used(), [true; 6]);
+    // Without the rhombus the square is the worst quadrilateral, so the path would lower it: kept
+    // as it is.
+    let points = vec![[-1.0, 0.2, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.8, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]];
+    let tris = vec![[0, 1, 4], [1, 5, 4], [1, 2, 5], [3, 5, 2]];
+    let target = Tessellation::of_faces(points.clone(), tris.clone(), vec![0; 4], vec![None]);
+    let mut w = work(points, tris, &target, 1.0);
+    let (pairing, done) = greedy_then_repaired(&mut w, [false, true, true, false]);
+    assert_eq!(done.pairs, 0);
+    assert_eq!(pairing.used(), [false, true, true, false]);
+}
+
+/// `w`'s greedy pairing, which uses the triangles `greedy` says, then repaired.
+fn greedy_then_repaired<const N: usize>(w: &mut Work, greedy: [bool; N]) -> (repair::Pairing, repair::Repaired) {
+    let edges = edge_list(&w.tris);
+    let groups = edge_groups(&edges);
+    let (mut pairing, floor) = w.greedy_pairing(&edges, &groups, lattice::MIN_QUAD_QUALITY).unwrap();
+    assert_eq!(pairing.used(), greedy);
+    let (done, _) = w.repair_pairing(&mut pairing, &edges, &groups, floor).unwrap();
+    (pairing, done)
+}
+
+/// Second order (#1354): a cylinder's tri6 and quad8 meshes have the first-order mesh's corners
+/// and one mid-side node per edge, shared by the elements along it, every one on the cylinder as
+/// the geometry kernel gives it ([`KernelCylinder`]), the rims' included (the first-order rim
+/// nodes lie on the facets' polylines).
+#[test]
+fn second_order_mid_side_nodes_lie_on_the_cylinder() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 2.0, 24, 0);
+    let analytic = [Some(AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 })];
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &analytic,
+        imprint_distance: 1e-6,
+    };
+    let kernel = KernelCylinder { far: false, reach: 2.0 * (1.0 - (std::f64::consts::PI / 24.0).cos()) };
+    for kind in [ShellKind::Tri3, ShellKind::Quad4] {
+        let first = shell_mesh(&input, &ShellOptions { size: 0.3, kind, ..ShellOptions::default() }).unwrap();
+        let options = ShellOptions { size: 0.3, kind, order: 2, project_midside: true, ..ShellOptions::default() };
+        let m = shell_mesh_on(&input, &options, Some(&kernel)).unwrap();
+        assert_eq!(m.report.exact_fallbacks, 0, "{kind:?}");
+        assert_eq!((&m.triangles, &m.quads), (&first.triangles, &first.quads), "{kind:?}");
+        assert_eq!(m.points[..first.points.len()], first.points[..], "{kind:?}");
+        assert_eq!((m.tri_mids.len(), m.quad_mids.len()), (m.triangles.len(), m.quads.len()), "{kind:?}");
+        assert!(first.tri_mids.is_empty() && first.quad_mids.is_empty());
+        let mut edges: std::collections::BTreeMap<(u32, u32), u32> = std::collections::BTreeMap::new();
+        let tris = m.triangles.iter().zip(&m.tri_mids).map(|(c, x)| (c.to_vec(), x.to_vec()));
+        let quads = m.quads.iter().zip(&m.quad_mids).map(|(c, x)| (c.to_vec(), x.to_vec()));
+        for (c, mids) in tris.chain(quads) {
+            for k in 0..c.len() {
+                let (a, b) = (c[k], c[(k + 1) % c.len()]);
+                assert_eq!(*edges.entry((a.min(b), a.max(b))).or_insert(mids[k]), mids[k], "{kind:?}: edge {a}–{b}");
+            }
+        }
+        assert_eq!(m.points.len(), first.points.len() + edges.len(), "{kind:?}");
+        for &id in edges.values() {
+            let p = m.points[id as usize];
+            assert!((p[0].hypot(p[1]) - 1.0).abs() < 1e-9, "{kind:?}: a mid-side node at r {}", p[0].hypot(p[1]));
+            assert!(p[2] > -1e-12 && p[2] < 2.0 + 1e-12, "{kind:?}: {p:?}");
+        }
+        // Gently curved (a curvature angle per element): nothing to straighten.
+        assert_eq!(m.report.straightened, 0, "{kind:?}: {:?}", m.report.straightened_elements);
+        // Not asked to project: the same nodes, each mid-side node on its chord.
+        let straight = shell_mesh(&input, &ShellOptions { size: 0.3, kind, order: 2, ..ShellOptions::default() }).unwrap();
+        assert_eq!((&straight.tri_mids, &straight.quad_mids), (&m.tri_mids, &m.quad_mids), "{kind:?}");
+        for (&(a, b), &id) in &edges {
+            assert_eq!(straight.points[id as usize], mid(straight.points[a as usize], straight.points[b as usize]), "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn the_element_order_is_one_or_two_and_not_with_held_curves() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 2, 2, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    for order in [0, 3] {
+        assert!(matches!(shell_mesh(&input, &ShellOptions { size: 0.25, order, ..ShellOptions::default() }), Err(Error::Invalid(_))), "{order}");
+    }
+    let held = vec![HeldCurve { nodes: vec![[0.0; 3], [0.5, 0.0, 0.0]], mids: Vec::new(), geometry: vec![[0.0; 3], [0.5, 0.0, 0.0]] }];
+    assert!(matches!(shell_mesh(&input, &ShellOptions { size: 0.25, order: 2, held, ..ShellOptions::default() }), Err(Error::Unsupported(_))));
+    // A flat patch: every mid-side node on its chord, none counted as straightened.
+    let m = shell_mesh(&input, &ShellOptions { size: 0.25, order: 2, ..ShellOptions::default() }).unwrap();
+    assert!(m.points.iter().all(|p| p[2] == 0.0) && m.report.straightened == 0);
+    for (t, x) in m.triangles.iter().zip(&m.tri_mids) {
+        for k in 0..3 {
+            let (a, b) = (m.points[t[k] as usize], m.points[t[(k + 1) % 3] as usize]);
+            assert!(dist(m.points[x[k] as usize], mid(a, b)) < 1e-12);
+        }
+    }
+}
+
+/// The cylinder of radius 1 about Z from z = 0 to 2 as a geometry kernel answers for it
+/// ([`ExactGeometry`]): a face's point onto the cylinder, a curve's onto the rim circle at its
+/// height. With `far`, every answer is the point opposite (a search that reached the far side).
+struct KernelCylinder {
+    far: bool,
+    reach: f64,
+}
+
+impl KernelCylinder {
+    fn answer(&self, p: P, z: f64) -> Option<P> {
+        let r = p[0].hypot(p[1]);
+        let (x, y) = (p[0] / r, p[1] / r);
+        (r > 0.0).then_some(if self.far { [-x, -y, z] } else { [x, y, z] })
+    }
+}
+
+impl ExactGeometry for KernelCylinder {
+    fn face_points(&self, _face: u32, points: &[P]) -> Vec<Option<P>> {
+        points.iter().map(|&p| self.answer(p, p[2])).collect()
+    }
+    fn curve_point(&self, _curve: &Curve, p: P) -> Option<P> {
+        self.answer(p, p[2].round())
+    }
+    fn reach(&self) -> f64 {
+        self.reach
+    }
+}
+
+/// With exact geometry (#1354), every mid-side node goes onto it, the rims' onto their circles
+/// and the wall's onto the cylinder, where no face has a closed-form surface: without it they
+/// stay on the tessellation, whose chords lie inside the circle. An answer further from the
+/// tessellation than the reach is not kept, and each such node is counted.
+#[test]
+fn second_order_nodes_go_onto_the_exact_geometry() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 2.0, 24, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    let sagitta = 1.0 - (std::f64::consts::PI / 24.0).cos();
+    let options = ShellOptions { size: 0.3, order: 2, project_midside: true, ..ShellOptions::default() };
+    let mids = |m: &ShellMesh| -> Vec<P> { m.quad_mids.iter().flatten().chain(m.tri_mids.iter().flatten()).map(|&v| m.points[v as usize]).collect() };
+    let nodes = |m: &ShellMesh| m.quad_mids.iter().flatten().chain(m.tri_mids.iter().flatten()).collect::<std::collections::BTreeSet<_>>().len();
+    let rims = |m: &ShellMesh| -> Vec<f64> { mids(m).into_iter().filter(|p| p[2] == 0.0 || p[2] == 2.0).map(|p| p[0].hypot(p[1])).collect() };
+    let plain = shell_mesh(&input, &options).unwrap();
+    assert!(rims(&plain).len() >= 20 && rims(&plain).iter().any(|r| *r < 1.0 - 1e-6), "{:?}", rims(&plain));
+    assert_eq!(plain.report.exact_fallbacks, 0);
+    let kernel = KernelCylinder { far: false, reach: 2.0 * sagitta };
+    let exact = shell_mesh_on(&input, &options, Some(&kernel)).unwrap();
+    assert_eq!((exact.report.exact_fallbacks, exact.report.straightened), (0, 0));
+    assert_eq!(rims(&exact).len(), rims(&plain).len());
+    assert!(mids(&exact).iter().all(|p| (p[0].hypot(p[1]) - 1.0).abs() < 1e-12), "{:?}", rims(&exact));
+    // Answers past the reach are not kept: every node as without the kernel, each counted.
+    let far = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: true, ..kernel })).unwrap();
+    assert_eq!(far.points, plain.points);
+    assert_eq!(far.report.exact_fallbacks, nodes(&far));
+    // No reach to keep any answer: the same.
+    let none = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: false, reach: 0.0 })).unwrap();
+    assert_eq!((&none.points, none.report.exact_fallbacks), (&plain.points, nodes(&none)));
+    // Quad-dominant: the triangles' curve edges are kept with the quadrilaterals', numbered after
+    // them, so every rim node of either goes onto the circle.
+    let mixed = shell_mesh_on(&input, &ShellOptions { kind: ShellKind::QuadDominant, ..options.clone() }, Some(&kernel)).unwrap();
+    assert!(!mixed.quads.is_empty());
+    let elements: Vec<Vec<u32>> = mixed.quads.iter().map(|q| q.to_vec()).chain(mixed.triangles.iter().map(|t| t.to_vec())).collect();
+    for &(e, k, c) in &mixed.curve_edges {
+        let el = &elements[e as usize];
+        let (a, b) = (el[usize::from(k) - 1], el[usize::from(k) % el.len()]);
+        // On the curve's polyline: a remeshed node lies on its segments, between its points.
+        let on = |v: u32| {
+            let p = mixed.points[v as usize];
+            dist(Segments::new(&mixed.curves[c as usize]).nearest(&mixed.curves[c as usize], p), p) < 1e-9
+        };
+        assert!(on(a) && on(b), "element {e} edge {k} is not on curve {c}");
+    }
+    assert!(!rims(&mixed).is_empty() && rims(&mixed).iter().all(|r| (r - 1.0).abs() < 1e-12), "{:?}", rims(&mixed));
+}
+
+/// Corner nodes on the exact edges (#1526): with `project_corners`, every node of the open
+/// cylinder's rims (closed curves with no corner, so every node is inside one) goes onto the
+/// circle the kernel gives ([`KernelCylinder`]), with either kind and at either order, and the
+/// mesh is otherwise the one without it; second order, the mid-side nodes follow. Without exact
+/// geometry nothing moves.
+#[test]
+fn corner_nodes_go_onto_the_exact_edges() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 2.0, 24, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    let sagitta = 1.0 - (std::f64::consts::PI / 24.0).cos();
+    let kernel = KernelCylinder { far: false, reach: 2.0 * sagitta };
+    let on_rim = |p: &P| p[2].abs() < 1e-12 || (p[2] - 2.0).abs() < 1e-12;
+    for kind in [ShellKind::Tri3, ShellKind::Quad4] {
+        let options = ShellOptions { size: 0.3, kind, project_corners: true, ..ShellOptions::default() };
+        let plain = shell_mesh(&input, &ShellOptions { project_corners: false, ..options.clone() }).unwrap();
+        // No exact geometry: nothing to put the nodes on.
+        let alone = shell_mesh(&input, &options).unwrap();
+        assert_eq!((&alone.points, alone.report.corners_projected), (&plain.points, 0), "{kind:?}");
+        let m = shell_mesh_on(&input, &options, Some(&kernel)).unwrap();
+        let rim: Vec<usize> = (0..plain.points.len()).filter(|&v| on_rim(&plain.points[v])).collect();
+        assert!(rim.len() >= 30, "{kind:?}: {} rim nodes", rim.len());
+        // A node the kernel answers with its own point is not counted as moved.
+        let moved = rim.iter().filter(|&&v| m.points[v] != plain.points[v]).count();
+        assert!(moved >= 24, "{kind:?}: {moved} of {} rim nodes moved", rim.len());
+        assert_eq!((m.report.corners_projected, m.report.corner_fallbacks, m.report.corners_kept), (moved, 0, 0), "{kind:?}");
+        assert_eq!((&m.triangles, &m.quads), (&plain.triangles, &plain.quads), "{kind:?}");
+        // The report's angles are the moved mesh's.
+        let angles = corner_angles(&m.points, m.quads.iter().map(|q| &q[..]).chain(m.triangles.iter().map(|t| &t[..])));
+        assert_eq!((m.report.min_angle, m.report.max_angle, m.report.poor), angles, "{kind:?}");
+        for (v, (p, q)) in m.points.iter().zip(&plain.points).enumerate() {
+            if rim.contains(&v) {
+                assert!((p[0].hypot(p[1]) - 1.0).abs() < 1e-12 && dist(*p, *q) <= 2.0 * sagitta, "{kind:?}: node {v} at {p:?}");
+            } else {
+                assert_eq!(p, q, "{kind:?}: node {v} off the rims moved");
+            }
+        }
+        // Second order: the corners as at first order, every rim mid-side node on the circle too.
+        let second = ShellOptions { order: 2, project_midside: true, ..options.clone() };
+        let m2 = shell_mesh_on(&input, &second, Some(&kernel)).unwrap();
+        assert_eq!(m2.points[..m.points.len()], m.points[..], "{kind:?}");
+        assert_eq!((m2.report.exact_fallbacks, m2.report.straightened), (0, 0), "{kind:?}");
+        assert!(m2.points.iter().filter(|p| on_rim(p)).all(|p| (p[0].hypot(p[1]) - 1.0).abs() < 1e-12), "{kind:?}");
+    }
+}
+
+/// A kernel answer past the reach is not kept, and one that would fold an element is not made
+/// (#1526): the kernel answering the far side of the cylinder, the nodes stay where they were,
+/// each counted as a fallback, or with a reach that takes the far side, as kept off the edge.
+/// Held curves are refused.
+#[test]
+fn corner_nodes_stay_where_the_exact_edge_is_far_or_folds() {
+    let mut s = Soup::default();
+    // Tall, so that a reach across it takes in no other rim.
+    s.cylinder(1.0, 5.0, 24, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    let sagitta = 1.0 - (std::f64::consts::PI / 24.0).cos();
+    let options = ShellOptions { size: 0.3, project_corners: true, ..ShellOptions::default() };
+    let plain = shell_mesh(&input, &ShellOptions { project_corners: false, ..options.clone() }).unwrap();
+    let near = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: false, reach: 2.0 * sagitta })).unwrap();
+    let rim = plain.points.iter().filter(|p| p[2].abs() < 1e-12 || (p[2] - 5.0).abs() < 1e-12).count();
+    assert!(near.report.corners_projected > 0 && near.report.corners_projected <= rim);
+    let far = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: true, reach: 2.0 * sagitta })).unwrap();
+    assert_eq!(far.points, plain.points);
+    assert_eq!((far.report.corners_projected, far.report.corner_fallbacks, far.report.corners_kept), (0, rim, 0));
+    let folding = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: true, reach: 3.0 })).unwrap();
+    assert_eq!(folding.points, plain.points);
+    assert_eq!((folding.report.corners_projected, folding.report.corner_fallbacks, folding.report.corners_kept), (0, 0, rim));
+    let held = vec![HeldCurve { nodes: vec![[1.0, 0.0, 0.0], [1.0, 0.0, 2.0]], mids: Vec::new(), geometry: vec![[1.0, 0.0, 0.0], [1.0, 0.0, 2.0]] }];
+    assert!(matches!(shell_mesh(&input, &ShellOptions { held, ..options }), Err(Error::Unsupported(_))));
+}
+
+/// Two rims within the reach of each other: which one owns the kernel's answer is not known, so
+/// the nodes stay on the tessellation, each counted, though every answer is nearest its own rim.
+#[test]
+fn corner_nodes_stay_where_a_neighbouring_edge_may_own_the_answer() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 1.0, 24, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 1e-6,
+    };
+    let options = ShellOptions { size: 0.3, project_corners: true, ..ShellOptions::default() };
+    let plain = shell_mesh(&input, &ShellOptions { project_corners: false, ..options.clone() }).unwrap();
+    let rim = plain.points.iter().filter(|p| p[2].abs() < 1e-12 || (p[2] - 1.0).abs() < 1e-12).count();
+    let near = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: false, reach: 0.9 })).unwrap();
+    assert!(near.report.corners_projected > 0 && near.report.corner_fallbacks == 0);
+    let both = shell_mesh_on(&input, &options, Some(&KernelCylinder { far: false, reach: 1.1 })).unwrap();
+    assert_eq!(both.points, plain.points);
+    assert_eq!((both.report.corners_projected, both.report.corner_fallbacks, both.report.corners_kept), (0, rim, 0));
+}
+
+/// A kernel lifting every point it is asked for by 1 mm, or answering with the point itself.
+struct Lift {
+    by: f64,
+}
+
+impl ExactGeometry for Lift {
+    fn face_points(&self, _face: u32, points: &[P]) -> Vec<Option<P>> {
+        points.iter().map(|&p| Some(add(p, [0.0, 0.0, self.by]))).collect()
+    }
+    fn curve_point(&self, _curve: &Curve, p: P) -> Option<P> {
+        Some(add(p, [0.0, 0.0, self.by]))
+    }
+    fn reach(&self) -> f64 {
+        0.01
+    }
+}
+
+/// A triangle of three elements round a middle node, its outline one open curve from corner `a`
+/// round and back to `a` (a loop's tip, two of its element edges at one node).
+fn loop_with_a_tip() -> ShellMesh {
+    let (a, b, c, d) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.3, 0.3, 0.0]);
+    ShellMesh {
+        points: vec![a, b, c, d],
+        triangles: vec![[0, 1, 3], [1, 2, 3], [2, 0, 3]],
+        tri_face: vec![0, 0, 0],
+        quads: Vec::new(),
+        quad_face: Vec::new(),
+        curves: vec![Curve { faces: vec![0], points: vec![a, b, c, a], closed: false }],
+        curve_edges: vec![(0, 1, 0), (1, 1, 0), (2, 1, 0)],
+        tri_mids: Vec::new(),
+        quad_mids: Vec::new(),
+        report: ShellReport::default(),
+    }
+}
+
+/// An open curve's end stays where it is, also where the curve comes back to it (#1526): of the
+/// loop's three corners, the two inside it move and its tip does not. A kernel answering each
+/// node with its own point moves none, and counts none as moved.
+#[test]
+fn a_loop_s_tip_stays_and_an_unmoved_node_is_not_counted() {
+    let mut m = loop_with_a_tip();
+    corners::project_corners(&mut m, &Lift { by: 1e-3 }, 1.0, false).unwrap();
+    assert_eq!(m.points[0], [0.0, 0.0, 0.0]);
+    assert_eq!((m.points[1][2], m.points[2][2], m.points[3][2]), (1e-3, 1e-3, 0.0));
+    assert_eq!((m.report.corners_projected, m.report.corner_fallbacks, m.report.corners_kept), (2, 0, 0));
+    assert_eq!((m.report.min_angle, m.report.max_angle, m.report.poor), corner_angles(&m.points, m.triangles.iter().map(|t| &t[..])));
+    let mut still = loop_with_a_tip();
+    corners::project_corners(&mut still, &Lift { by: 0.0 }, 1.0, false).unwrap();
+    assert_eq!(still.points, loop_with_a_tip().points);
+    assert_eq!((still.report.corners_projected, still.report.corner_fallbacks, still.report.corners_kept), (0, 0, 0));
 }

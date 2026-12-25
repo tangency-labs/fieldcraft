@@ -8,7 +8,8 @@
 use solidcraft_doc::{Document, Model, naming};
 use solidcraft_kernel::{KernelError, guard};
 
-use crate::{Face, Result, Shape};
+use crate::import_notes::{ReaderIssue, ReaderKind};
+use crate::{Face, ImportNotes, Result, Shape};
 
 /// The grid centres are ordered on, relative to their spread (or a body's size).
 pub(crate) const GRID: f64 = 1e-6; // unit-factors: relative to the spread
@@ -140,7 +141,8 @@ pub fn design_file_limit(path: &str) -> usize {
 
 /// Open a geometry source, including a packed model's in-memory copy. SolidCraft's
 /// import feature carries the exact bodies of each occurrence already placed in world coordinates.
-pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, Vec<String>)> {
+/// What the reader noted comes back as [`ImportNotes`], to explain in the display units.
+pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, ImportNotes)> {
     if crate::formats::source_of(path) == Some(crate::formats::Source::Triangles) {
         let name = std::path::Path::new(path).file_name().map_or_else(|| path.into(), |n| n.to_string_lossy());
         return Err(crate::Error::Invalid(format!("{}; import it with geometry.import.mesh", crate::formats::no_brep(&name))));
@@ -148,7 +150,7 @@ pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, Vec<String>)> 
     if !is_exchange_file(path) {
         return open_design(bytes).map(|d| {
             let warnings = d.instance_warnings.clone();
-            (d, warnings)
+            (d, ImportNotes { warnings, ..ImportNotes::default() })
         });
     }
     let imported = guard("read CAD exchange", || solidcraft_io::step_import_feature(bytes, path).map_err(|e| KernelError::Invalid(e.to_string())))
@@ -171,14 +173,35 @@ pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, Vec<String>)> 
     let extracted = crate::instances::from_step(&imported.import, &skip, &design.bodies);
     design.source_instances = std::sync::Arc::new(extracted.instances.clone());
     design.instances = extracted.instances;
-    let mut warnings = imported.warnings;
-    warnings.extend(extracted.warnings);
-    for (body, hidden) in design.bodies.iter().zip(imported.invisible) {
-        if hidden {
-            warnings.push(format!("Body `{}` is marked invisible in the source and was included in the analysis geometry.", body.name));
-        }
-    }
-    Ok((design, warnings))
+    let hidden = design.bodies.iter().zip(imported.invisible).filter(|(_, hidden)| *hidden).map(|(b, _)| b.name.clone()).collect();
+    // The reader's findings by kind and part; its warnings carry the same lines after those of
+    // an IGES file's conversion, which no finding stands for.
+    let issues: Vec<ReaderIssue> = imported.import.report.issues.iter().map(reader_issue).collect();
+    let converted = imported.warnings.len().saturating_sub(imported.import.warnings.len());
+    let lines = imported.warnings.iter().take(converted).cloned().collect();
+    Ok((design, ImportNotes { issues, lines, hidden, warnings: extracted.warnings }))
+}
+
+/// SolidCraft's finding as [`ReaderIssue`]: the part by its name in the file, else by its item.
+fn reader_issue(i: &solidcraft_kernel::ImportIssue) -> ReaderIssue {
+    use solidcraft_kernel::IssueKind as K;
+    let kind = match i.kind {
+        K::NotImported => ReaderKind::NotImported,
+        K::Refused => ReaderKind::Refused,
+        K::ImportedAsSurfaces => ReaderKind::ImportedAsSurfaces,
+        K::FaceLeftOut => ReaderKind::FaceLeftOut,
+        K::OpenBody => ReaderKind::OpenBody,
+        K::FacesNotShown => ReaderKind::FacesNotShown,
+        K::NeedsRepair => ReaderKind::NeedsRepair,
+        K::Repaired => ReaderKind::Repaired,
+        K::File => ReaderKind::File,
+    };
+    let part = match (i.part.trim(), i.item) {
+        ("", Some(item)) if kind != ReaderKind::File => Some(format!("#{item}")),
+        ("", _) => None,
+        (name, _) => Some(name.to_string()),
+    };
+    ReaderIssue { kind, part, faces: i.faces, times: i.times, detail: i.detail.clone() }
 }
 
 /// Open a design from its file bytes (a `.solidcraft` container or a JSON design) and rebuild it.
@@ -243,11 +266,12 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
     let state = guard("place components", || {
         solidcraft_doc::world_state(doc, &model.state()).map_err(|e| KernelError::Failed(format!("place components: {e}")))
     })?;
-    let history = crate::features::History {
+    let mut history = crate::features::History {
         doc: doc.clone(),
         state: model.state(),
         placed_sketches: state.sketches.iter().map(|ss| (ss.feature, ss.clone())).collect(),
         errors: model.results.iter().filter(|r| !r.skipped).filter_map(|r| Some((r.id, r.error.clone()?))).collect(),
+        renamed: Vec::new(),
     };
     let mut bodies = Vec::with_capacity(state.bodies.len());
     for b in &state.bodies {
@@ -292,6 +316,7 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
             e
         })
         .collect();
+    history.renamed.clone_from(&renamed);
     let extracted = match naming {
         BodyNames::Design => crate::instances::from_solidcraft(doc, &model.state(), &renamed)?,
         BodyNames::Exchange => crate::instances::Extracted { instances: Vec::new(), warnings: Vec::new() },
@@ -414,10 +439,10 @@ mod tests {
             let id = solid.split_once('=').unwrap().0.trim();
             let mut hidden = text.clone();
             hidden.insert_str(text.rfind("ENDSEC;").unwrap(), &format!("#{next}=INVISIBILITY(({id}));\n"));
-            let (design, warnings) = open_geometry("pair.step", hidden.as_bytes()).unwrap();
+            let (design, notes) = open_geometry("pair.step", hidden.as_bytes()).unwrap();
             let names: Vec<_> = design.bodies.iter().map(|body| body.name.as_str()).collect();
             assert_eq!(names, ["Left", "Right"]);
-            assert_eq!(warnings, [format!("Body `{name}` is marked invisible in the source and was included in the analysis geometry.")]);
+            assert_eq!(notes.hidden, [name]);
         }
     }
 
@@ -446,6 +471,56 @@ mod tests {
         for file in ["broken.step", "broken.IGES"] {
             assert!(open_geometry(file, b"malformed geometry").unwrap_err().to_string().contains(file));
         }
+    }
+
+    /// The block `Pad` written as STEP, with its first plane's origin moved `by` mm along the
+    /// plane's normal: its edges then lie off that face's surface.
+    fn moved_face(by: f64) -> String {
+        use solidcraft_kernel::{ExportBody, StepHeader, step_export_bodies};
+        let pad = crate::block([0.0; 3], [10.0; 3]).unwrap();
+        let text =
+            guard("write a block", || step_export_bodies(&[ExportBody { name: "Pad".into(), body: &pad.body, color: None }], &StepHeader::default()))
+                .unwrap();
+        let line = |id: &str| text.lines().find(|l| l.starts_with(&format!("#{id}="))).unwrap();
+        let refs = |l: &str| -> Vec<String> { l.split('#').skip(2).map(|r| r.chars().take_while(char::is_ascii_digit).collect()).collect() };
+        let plane = text.lines().find(|l| l.contains("=PLANE(")).unwrap();
+        let axis = refs(plane);
+        let placement = refs(line(&axis[0]));
+        let (point, normal) = (line(&placement[0]), line(&placement[1]));
+        let numbers =
+            |l: &str| -> Vec<f64> { l.rsplit_once('(').unwrap().1.trim_end_matches("));").split(',').map(|x| x.trim().parse().unwrap()).collect() };
+        let moved: Vec<String> = numbers(point).iter().zip(numbers(normal)).map(|(p, n)| format!("{:.9}", p + n * by)).collect();
+        text.replace(point, &format!("#{}=CARTESIAN_POINT('',({}));", placement[0], moved.join(",")))
+    }
+
+    /// The real reader's findings on real files reach the notes by their kind, in plain words:
+    /// edges a little off a face (a repair), a face far off its edges (left out, and the solid
+    /// read as surfaces), records defined twice and a hidden body (the file as a whole).
+    #[test]
+    fn reader_findings_on_real_files_become_plain_notes() {
+        let mm = fieldcraft_model::DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS);
+        let texts = |bytes: &[u8]| -> Vec<(crate::ImportLevel, String)> {
+            let (_, notes) = open_geometry("pad.step", bytes).unwrap();
+            notes.explain(&mm).into_iter().map(|n| (n.level, n.text)).collect()
+        };
+        let near = texts(moved_face(0.02).as_bytes());
+        assert_eq!(near.len(), 1, "{near:#?}");
+        assert_eq!(near[0].0, crate::ImportLevel::Info);
+        assert!(near[0].1.starts_with("4 edges in solid Pad lie up to 0.060 mm away from the surfaces they bound"), "{near:#?}");
+        let far = texts(moved_face(3.0).as_bytes());
+        assert_eq!(far.len(), 2, "{far:#?}");
+        assert!(far.iter().all(|(level, _)| *level == crate::ImportLevel::Check), "{far:#?}");
+        assert!(far[0].1.starts_with("1 face of solid Pad was left out"), "{far:#?}");
+        assert!(far[1].1.starts_with("Solid Pad could not be read as a closed solid"), "{far:#?}");
+        let mut text = String::from_utf8(crate::sample::step_assembly(10.0).unwrap()).unwrap();
+        let solid = text.lines().find(|l| l.contains("MANIFOLD_SOLID_BREP(")).unwrap().to_string();
+        let id = solid.split_once('=').unwrap().0.trim().to_string();
+        let next = text.lines().filter_map(|l| l.split_once('=')?.0.trim().strip_prefix('#')?.parse::<u64>().ok()).max().unwrap() + 1;
+        text.insert_str(text.rfind("ENDSEC;").unwrap(), &format!("{solid}\n#{next}=INVISIBILITY(({id}));\n"));
+        let file = texts(text.as_bytes());
+        assert_eq!(file.len(), 2, "{file:#?}");
+        assert!(file[0].1.starts_with("2 bodies hidden in the CAD model were included"), "{file:#?}");
+        assert!(file[1].1.starts_with("The file defines some of its records twice"), "{file:#?}");
     }
 
     #[test]

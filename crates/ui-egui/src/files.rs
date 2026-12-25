@@ -277,6 +277,7 @@ pub const BACKGROUND: &[&str] = &[
     "mesh.node.relax",
     "mesh.plan.apply",
     "mesh.cells",
+    "mesh.line.generate",
     "geometry.export.step",
     "geometry.partition",
     "results.path",
@@ -699,6 +700,10 @@ pub struct Loading {
     shown: bool,
     /// The command it runs.
     pub command: &'static str,
+    /// The parameters it runs with: what Run again in the reply panel runs again.
+    params: Value,
+    /// It started by itself, for the contour on show ([`ModelApp::start_waiting_contour`]).
+    automatic: bool,
     /// Where the command is, reported from the worker ([`fieldcraft_model::progress`]).
     pub progress: Arc<Progress>,
     /// When it started, on a monotonic clock: the window's frame time stands still while the
@@ -782,6 +787,8 @@ pub fn elapsed(seconds: f64) -> String {
 pub struct Opened {
     /// The command the job ran.
     command: &'static str,
+    /// The parameters it ran with.
+    params: Value,
     session: Box<Session>,
     /// The session's display data, built with it.
     prebuilt: Box<Prebuilt>,
@@ -1019,16 +1026,16 @@ type Finished = Result<(Value, Product), String>;
 enum Product {
     /// The session the job ran on, which replaces the window's, with its display data.
     Session(Box<Session>, Box<Prebuilt>),
-    /// A read-only query ([`reads_only`]) leaves the model as it was: only the path plot and its
+    /// A read-only query leaves the model as it was: only the path plot and its
     /// search index come back, so the window keeps its session and its display.
     PathPlot(Option<Arc<fieldcraft_engine::path::Plot>>, fieldcraft_engine::path::Cache),
+    /// `results.contour` of a fatigue field: the window's session shares the fields the job evaluated
+    /// ([`Session::field_values`]) and runs the command itself.
+    Contour,
 }
 
-/// Whether a background `command` only reads the model: its job returns the view state it made
-/// ([`Product::PathPlot`]) instead of a whole session.
-fn reads_only(command: &str) -> bool {
-    command == "results.path"
-}
+/// The contour command, a job when its fatigue field takes long ([`ModelApp::takes_job`]).
+const CONTOUR: &str = "results.contour";
 
 /// Start `work` on a worker thread. The web has no threads: the work comes back, to run on the
 /// window thread once the window has shown that it runs ([`Loading::shown`]).
@@ -1063,14 +1070,18 @@ fn spawn(
         format!("fieldcraft {command}"),
         Box::new(move || {
             let mut s = session;
+            let watched = progress.clone();
             #[allow(clippy::disallowed_methods, reason = "the job's worker thread")]
             let r = fieldcraft_model::progress::scoped(Some(progress), || s.execute(command, &params)).map_err(|e| e.to_string());
-            let r = r.map(|v| {
-                if reads_only(command) {
-                    // The session copy is dropped here, on the worker, not in a frame.
-                    (v, Product::PathPlot(s.path_plot.take(), std::mem::take(&mut s.path_index)))
-                } else {
-                    // What the window draws of the new session is built here too, not in a frame.
+            // A command that only reads the model does not return a whole session: the copy is dropped here, on the worker,
+            // not in a frame.
+            let r = r.map(|v| match command {
+                "results.path" => (v, Product::PathPlot(s.path_plot.take(), std::mem::take(&mut s.path_index))),
+                CONTOUR => (v, Product::Contour),
+                _ => {
+                    // What the window draws of the new session is built here too, not in a frame. A fatigue field that
+                    // cannot be is said by the plot.
+                    let _ = fieldcraft_model::progress::scoped(Some(watched), || s.prepare_contour());
                     let prebuilt = Box::new(Prebuilt::of(&s, &drawn));
                     (v, Product::Session(Box::new(s), prebuilt))
                 }
@@ -1247,10 +1258,24 @@ impl ModelApp {
         self.freeze_deck_units(command, &mut params);
         let base = if fresh(command) { self.session.empty_like() } else { self.session.clone() };
         let progress = Progress::new();
-        let (rx, pending) = spawn(base, command, params, progress.clone(), self.bodies.0.clone());
+        let (rx, pending) = spawn(base, command, params.clone(), progress.clone(), self.bodies.0.clone());
         self.set_status(format!("{title}…"), false);
         let started = web_time::Instant::now();
-        self.loading = Some(Loading { title, done, recent, form: None, rx, pending, shown: false, command, progress, started, waiters: Vec::new() });
+        self.loading = Some(Loading {
+            title,
+            done,
+            recent,
+            form: None,
+            rx,
+            pending,
+            shown: false,
+            command,
+            params,
+            automatic: false,
+            progress,
+            started,
+            waiters: Vec::new(),
+        });
         true
     }
 
@@ -1283,11 +1308,18 @@ impl ModelApp {
         self.submit_now();
     }
 
-    /// Why the open form's Run is greyed (`None`: it can run): as the form was last drawn with
-    /// its parameters, else (they changed since, from the control channel) what the Hex form's
-    /// detection says of them.
+    /// Why the open form's Run is greyed (`None`: it can run): a job running now; for New Set, what
+    /// it waits for now ([`crate::set_form::waits`]); else what its fields waited for when it was
+    /// last drawn with its parameters, or (they changed since, from the control channel) what the
+    /// Hex form's detection says of them.
     pub fn run_waits(&mut self) -> Option<String> {
+        if let Some(job) = self.busy() {
+            return crate::context::not_ready(Some(job), 0, "");
+        }
         let d = self.dialog.as_ref()?;
+        if crate::set_form::is_set_form(d.command) {
+            return crate::set_form::waits(self).map(str::to_string);
+        }
         if let Some((text, why)) = &d.drawn
             && *text == d.text
         {
@@ -1336,6 +1368,7 @@ impl ModelApp {
             return;
         }
         let Ok((command, params)) = self.dialog_params() else { return };
+        self.note_spent_picks();
         let opening = self.dialog.as_ref().map(|d| d.opening);
         let (undo_len, _) = self.session.undo_depth();
         let oldest_undo = self.session.journal.len().saturating_sub(undo_len);
@@ -1387,10 +1420,18 @@ impl ModelApp {
     fn submit_now(&mut self) {
         let Some(command) = self.dialog.as_ref().map(|d| d.command) else { return };
         if !BACKGROUND.contains(&command) {
+            if command == CONTOUR
+                && let Ok((command, params)) = self.form_command()
+                && self.takes_job(command, &params)
+            {
+                self.submit_background(command, params);
+                return;
+            }
             let _ = self.run_dialog();
             return;
         }
         let Ok((command, params)) = self.form_command() else { return };
+        self.note_spent_picks();
         self.submit_background(command, params);
     }
 
@@ -1505,6 +1546,22 @@ impl ModelApp {
         self.load(kind, path.to_string());
     }
 
+    /// Open `path` as a model (`file.open`) whatever its name ends with, asking first when that
+    /// would discard unsaved changes: the reply panel's Run again of a model's open.
+    pub fn open_model(&mut self, path: &str) {
+        // The queue of files to open picks each one's command from its name again, so a model
+        // named otherwise would not open from it: say to wait instead.
+        if let Some(busy) = self.busy() {
+            self.set_status(format!("{busy}: Run again once it has finished"), true);
+            return;
+        }
+        if self.has_unsaved_work() {
+            self.prompt = Some(Prompt::Unsaved(Replace::File(path.to_string())));
+            return;
+        }
+        self.load(Kind::Model, path.to_string());
+    }
+
     /// Open `path` in the background; files dropped while another opens wait their turn.
     fn load(&mut self, kind: Kind, path: String) {
         if self.loading.is_some() {
@@ -1567,6 +1624,49 @@ impl ModelApp {
         self.begin_job("solve.run", json!({}), "Solving".into(), done, None);
     }
 
+    /// Whether `command` with `params` runs as a job: a long command, or a contour of a fatigue field that takes long.
+    pub(crate) fn takes_job(&self, command: &str, params: &Value) -> bool {
+        is_long(command) || (command == CONTOUR && self.session.contour_takes_long(params))
+    }
+
+    /// Run a command of the Results panel, as a job when it takes one. A contour chosen while another is being calculated
+    /// replaces it.
+    pub(crate) fn run_or_start(&mut self, command: &str, params: Value) {
+        if command == CONTOUR && self.loading.as_ref().is_some_and(|l| l.command == CONTOUR) {
+            self.cancel_loading();
+        }
+        if !self.takes_job(command, &params) {
+            let _ = self.run(command, params);
+        } else if let Err(e) = self.start_job(command, params) {
+            self.set_status(e, true);
+        }
+    }
+
+    /// Calculate the fatigue field on show in the background when it is still to be (after an edit of the assessment, an
+    /// undo, a saved view); whether that started.
+    fn start_waiting_contour(&mut self) -> bool {
+        let Some((step, field)) = self.waiting_contour() else { return false };
+        let label = crate::command_label(CONTOUR).to_string();
+        let started = self.begin_job(CONTOUR, json!({"step": step, "field": field}), label.clone(), format!("{label} done"), None);
+        if let Some(l) = self.loading.as_mut().filter(|_| started) {
+            l.automatic = true;
+        }
+        started
+    }
+
+    /// A contour's job was cancelled or failed. Show none when the one on show is what an `automatic` job was for (also
+    /// while the window shows something else), or is still to be calculated: its job would start again.
+    fn drop_contour(&mut self, automatic: bool, params: &Value) {
+        let Some((step, field)) = self.session.results_view.as_ref().and_then(|v| Some((v.step.clone(), v.contour?.id()))) else { return };
+        let its_own = automatic && params["step"].as_str() == Some(step.as_str()) && params["field"].as_str() == Some(field);
+        if its_own || self.waiting_contour().is_some() {
+            // Not by the command, which would bring the window to the results.
+            if let Some(v) = self.session.results_view.as_mut() {
+                (v.contour, v.range_min, v.range_max) = (None, None, None);
+            }
+        }
+    }
+
     /// Run `command` as a background job for the control channel: the job's number (its
     /// opening), or why it cannot start (another job runs, the command cannot run yet).
     pub fn start_job(&mut self, command: &str, params: Value) -> Result<u64, String> {
@@ -1611,6 +1711,9 @@ impl ModelApp {
             for w in &l.waiters {
                 let _ = w.send(json!({"ok": false, "error": format!("cancelled: {}", l.title), "cancelled": true}));
             }
+            if l.command == CONTOUR {
+                self.drop_contour(l.automatic, &l.params);
+            }
             let line = if l.title == "Solving" { "Solve cancelled".to_string() } else { format!("{} cancelled", l.title) };
             self.set_status(line, false);
         }
@@ -1618,7 +1721,7 @@ impl ModelApp {
 
     /// Take in a finished background job (called every frame); `true` while one is running.
     pub fn poll_loading(&mut self) -> bool {
-        let Some(l) = &mut self.loading else { return false };
+        let Some(l) = &mut self.loading else { return self.start_waiting_contour() };
         if l.pending.is_some() && !l.shown {
             return true;
         }
@@ -1636,6 +1739,15 @@ impl ModelApp {
             Some(Err(e)) => json!({"ok": false, "error": e}),
             None => json!({"ok": false, "error": format!("{}: stopped unexpectedly", l.title)}),
         };
+        // Another result's fields took the place of a chosen contour's before it could be drawn: they are calculated
+        // again, for the form and the requests that wait for them too.
+        let again = l.command == CONTOUR && !l.automatic && matches!(outcome, Some(Ok(_))) && self.takes_job(CONTOUR, &l.params);
+        if again && self.begin_job(CONTOUR, l.params.clone(), l.title.clone(), l.done.clone(), None) {
+            if let Some(next) = self.loading.as_mut() {
+                (next.form, next.waiters) = (l.form, l.waiters);
+            }
+            return true;
+        }
         for w in &l.waiters {
             let _ = w.send(reply.clone());
         }
@@ -1653,8 +1765,19 @@ impl ModelApp {
                 self.set_status(done.clone(), false);
                 self.record(l.command, crate::command_label(l.command), done, crate::components::Tone::Ok, crate::study::Follow::Nothing);
             }
+            Some(Ok((_, Product::Contour))) => {
+                // One that started by itself is on show already, and its fields are there now.
+                if l.automatic {
+                    self.set_status(l.done.clone(), false);
+                } else {
+                    let _ = self.run(CONTOUR, l.params);
+                }
+                if self.dialog.as_ref().is_some_and(|d| l.form == Some((d.command, d.opening))) {
+                    self.form_done();
+                }
+            }
             Some(Ok((reply, Product::Session(session, prebuilt)))) => {
-                let opened = Opened { command: l.command, session, prebuilt, reply, done: l.done, recent: l.recent, form: l.form };
+                let opened = Opened { command: l.command, params: l.params, session, prebuilt, reply, done: l.done, recent: l.recent, form: l.form };
                 // A design of another part over a meshed or defined model: ask what to do with
                 // the model before it changes (the job ran with the default, keep).
                 let unrelated = opened.reply.get("related").and_then(Value::as_bool) == Some(false)
@@ -1671,6 +1794,9 @@ impl ModelApp {
             }
             Some(Err(e)) => {
                 let e = self.in_words(&e);
+                if l.command == CONTOUR {
+                    self.drop_contour(l.automatic, &l.params);
+                }
                 let what = l.recent.as_deref().map_or_else(|| l.title.clone(), file_name);
                 self.set_status(format!("{what}: {e}"), true);
                 self.record(l.command, crate::command_label(l.command), e.clone(), crate::components::Tone::Error, crate::study::Follow::Nothing);
@@ -1679,6 +1805,9 @@ impl ModelApp {
                 }
             }
             None => {
+                if l.command == CONTOUR {
+                    self.drop_contour(l.automatic, &l.params);
+                }
                 let line = format!("{}: stopped unexpectedly", l.title);
                 self.set_status(line.clone(), true);
                 self.record(l.command, crate::command_label(l.command), line, crate::components::Tone::Error, crate::study::Follow::Nothing);
@@ -1719,7 +1848,9 @@ impl ModelApp {
         } else if o.command != "edit.journal.step" && self.dialog.as_ref().is_some_and(|d| d.edit_index.is_some()) {
             self.dialog = None;
         }
-        let warnings: Vec<&str> = o.reply.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        // A CAD file's import notes are told in the panel; the status line only counts them.
+        let notes = crate::reply::import_notes(&o.reply);
+        let warnings = crate::message::warning_list(&o.reply);
         let mut done = o.done;
         // An opened design says what it holds, then what of the model no longer resolves.
         if o.command == "geometry.open"
@@ -1727,6 +1858,19 @@ impl ModelApp {
         {
             let stale = o.reply.get("stale").map(stale_note).unwrap_or_default();
             done = format!("{done}: {held}{stale}");
+        }
+        // A CAD file's import notes: counted here, told in the panel.
+        if let Some(headline) = crate::reply::import_headline(&notes) {
+            done = format!("{done} — {headline}");
+            crate::context::opened(self, crate::context::Opened::Reply);
+            self.reply = Some(crate::reply::Reply {
+                command: o.command.into(),
+                label: crate::command_label(o.command).into(),
+                // Run again opens the file as it was opened (as a new model when it was one).
+                params: o.params.clone(),
+                value: o.reply.clone(),
+                can_rerun: true,
+            });
         }
         if o.command == "deck.read" {
             self.imported_document = Some(self.session.opened());
@@ -1738,6 +1882,18 @@ impl ModelApp {
                 params: json!({"format":o.reply["format"], "path":o.reply["path"], "units":o.reply["units"]}),
                 value: o.reply.clone(),
                 can_rerun: true,
+            });
+        }
+        // A reply that needs the user's attention (Line Mesh's crossings, unjoined ends, skipped
+        // curves) shows whole in the context panel, as when it runs on the window's thread.
+        if crate::message::keeps_report(o.command, &o.reply) {
+            crate::context::opened(self, crate::context::Opened::Reply);
+            self.reply = Some(crate::reply::Reply {
+                command: o.command.into(),
+                label: crate::command_label(o.command).into(),
+                params: json!({}),
+                value: o.reply.clone(),
+                can_rerun: false,
             });
         }
         if o.command == "file.sample" && !self.session.model.steps().is_empty() {
@@ -1933,11 +2089,8 @@ impl ModelApp {
 
     fn replace_after_save(&mut self, next: Replace) {
         match next {
-            Replace::File(path) => {
-                if let Some(kind) = Kind::of(&path) {
-                    self.load(kind, path);
-                }
-            }
+            // A model, whatever its name ends with (Run again of a `.bak` model opens it too).
+            Replace::File(path) => self.load(Kind::Model, path),
             Replace::Deck(params) => self.submit_background("deck.read", params),
             Replace::Sample(name) => self.load_sample(name),
             Replace::New => self.load_new(),
@@ -3535,6 +3688,48 @@ pub(crate) mod tests {
         assert_eq!((app.ui.workspace, crate::study::shown_tab(&app)), (Workspace::Results, crate::study::Tab::Results));
     }
 
+    /// A CAD file's import notes open the reply panel, and Run again opens the file the way it
+    /// was opened (#1480).
+    #[test]
+    fn import_notes_show_in_the_panel_and_run_again_keeps_the_open() {
+        let dir = temp("import-notes");
+        let path = dir.join("hidden.step").to_string_lossy().to_string();
+        let mut text = String::from_utf8(fieldcraft_geometry::sample::step_assembly(10.0).unwrap()).unwrap();
+        let solid = text.lines().find(|l| l.contains("MANIFOLD_SOLID_BREP(")).unwrap().to_string();
+        let id = solid.split_once('=').unwrap().0.trim().to_string();
+        let next = text.lines().filter_map(|l| l.split_once('=')?.0.trim().strip_prefix('#')?.parse::<u64>().ok()).max().unwrap() + 1;
+        let end = text.rfind("ENDSEC;").unwrap();
+        text.insert_str(end, &format!("#{next}=INVISIBILITY(({id}));\n"));
+        std::fs::write(&path, text).unwrap();
+        let mut app = ModelApp::new(Session::default());
+        let params = serde_json::json!({"path": path, "model": "new"});
+        app.start_job("geometry.open", params.clone()).unwrap();
+        // Run again of a model while a job runs says to wait: the queue of files would pick
+        // the command from the name again.
+        app.open_model("model.bak");
+        let status = app.status.clone().map(|s| (s.text, s.error)).unwrap_or_default();
+        assert!(status.1 && status.0.ends_with("Run again once it has finished"), "{status:?}");
+        app.wait_loaded();
+        let reply = app.reply.clone().expect("the notes open the panel");
+        assert_eq!((reply.command.as_str(), &reply.params), ("geometry.open", &params));
+        let status = app.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        assert!(status.ends_with("1 note on the file, 1 to check before meshing (details in the panel)"), "{status}");
+        // A saved model whose name is not a model's still opens as one, notes and all, and Run
+        // again opens it the same way.
+        let model = dir.join("hidden.fieldcraft").to_string_lossy().to_string();
+        app.run("file.save_as", serde_json::json!({"path": model})).unwrap();
+        let backup = format!("{model}.bak");
+        std::fs::copy(&model, &backup).unwrap();
+        let mut app = ModelApp::new(Session::default());
+        for _ in 0..2 {
+            app.open_model(&backup);
+            app.wait_loaded();
+            let reply = app.reply.clone().expect("the reopened design's notes open the panel");
+            assert_eq!((reply.command.as_str(), reply.params["path"].as_str()), ("file.open", Some(backup.as_str())));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn vol_picker_edits_the_current_form_without_exporting() {
         let dir = temp("vol-picker");
@@ -3758,6 +3953,91 @@ pub(crate) mod tests {
         empty.solve_all();
         empty.logic(&egui::Context::default());
         assert_eq!(empty.ui.workspace, Workspace::Model);
+    }
+
+    /// A fatigue field over a long history is calculated by a job, which leaves it to the window: chosen, it is shown
+    /// when the job is done; after an edit of the assessment a job starts by itself, and cancelled it leaves no contour.
+    #[test]
+    fn a_long_fatigue_contour_is_calculated_in_the_background() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.run("solve.static", json!({"step": "Load"})).unwrap();
+        let curve = json!({"curve": {"type": "basquin", "coefficient": 1000, "exponent": -0.1}, "endurance_limit": 50});
+        app.run("model.material.fatigue", json!({"name": "Steel", "fatigue": curve})).unwrap();
+        // Long by its points; its cycles are all alike, so the test is quick.
+        let assess = |app: &mut ModelApp, peak: f64| {
+            let factors: Vec<f64> = (0..50_000).map(|i| if i % 2 == 0 { peak } else { 0.0 }).collect();
+            let loading = json!({"type": "history", "factors": factors});
+            app.run("model.fatigue.set", json!({"step": "Load", "loading": loading, "measure": "signed_von_mises", "mean_stress": "none"})).unwrap();
+        };
+        assess(&mut app, 1.0);
+        app.ui.select_workspace(Workspace::Results);
+        app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
+        let shown = |app: &mut ModelApp| app.plot().and_then(|p| p.contour.as_ref().map(|c| c.field.id()));
+
+        let choose = |field: &str| json!({"step": "Load", "field": field});
+        app.run_or_start(CONTOUR, choose("fatigue_damage"));
+        assert!(app.busy().is_some());
+        assert_eq!(shown(&mut app), Some("von_mises"), "the last contour stays while the job runs");
+        app.cancel_loading();
+        assert_eq!(shown(&mut app), Some("von_mises"), "and when it is cancelled");
+        app.run_or_start(CONTOUR, choose("fatigue_damage"));
+        app.wait_loaded();
+        assert_eq!(shown(&mut app), Some("fatigue_damage"));
+        app.run_or_start(CONTOUR, choose("fatigue_log_life"));
+        assert!(app.busy().is_none(), "the three fields are evaluated together");
+        assert_eq!(shown(&mut app), Some("fatigue_log_life"));
+
+        // Another result's fields take the place of a job's before the window has them: calculated again, and only then
+        // does the request that waits for the contour hear of it.
+        assess(&mut app, 5.0);
+        app.wait_loaded();
+        assess(&mut app, 6.0);
+        let mut other = ModelApp::new(app.session.clone());
+        app.start_job(CONTOUR, choose("fatigue_damage")).unwrap();
+        let (tx, waiter) = crate::inbox::channel();
+        app.loading.as_mut().unwrap().waiters.push(tx);
+        let finished = (0..6000)
+            .find_map(|_| match app.loading.as_ref().unwrap().rx.try_recv() {
+                Ok(done) => Some(done),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => panic!("the job ended without an answer"),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    None
+                }
+            })
+            .expect("the job finishes within a minute");
+        let (tx, rx) = crate::inbox::channel();
+        let _ = tx.send(finished);
+        app.loading.as_mut().unwrap().rx = rx;
+        assess(&mut other, 7.0);
+        other.run(CONTOUR, choose("fatigue_damage")).unwrap();
+        assert!(app.poll_loading() && app.busy().is_some());
+        assert!(waiter.try_recv().is_err(), "it still waits");
+        app.wait_loaded();
+        assert_eq!(waiter.try_recv().unwrap()["ok"], true);
+        assert_eq!(shown(&mut app), Some("fatigue_damage"));
+
+        assess(&mut app, 2.0);
+        assert!(app.plot().is_some_and(|p| p.waiting && p.contour.is_none()));
+        app.wait_loaded();
+        assert_eq!(shown(&mut app), Some("fatigue_damage"));
+        assess(&mut app, 3.0);
+        assert!(app.poll_loading());
+        app.cancel_loading();
+        assert!(!app.poll_loading(), "it does not start again");
+        assert!(app.plot().is_some_and(|p| !p.waiting && p.contour.is_none() && p.view.contour.is_none()));
+        // Cancelled from another workspace too.
+        app.run_or_start(CONTOUR, choose("fatigue_damage"));
+        app.wait_loaded();
+        assess(&mut app, 4.0);
+        assert!(app.session.results_report_now()["contour_unavailable"].is_string(), "the window's report does not evaluate it");
+        assert!(app.poll_loading());
+        app.ui.select_workspace(Workspace::Model);
+        let tab = app.ui.workspace;
+        app.cancel_loading();
+        assert_eq!(app.session.results_view.as_ref().unwrap().contour, None);
+        assert_eq!(app.ui.workspace, tab, "the window stays where it is");
     }
 
     /// A job's time comes from a clock, not the window's frame time, which stands still while no
