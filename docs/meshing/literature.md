@@ -1261,6 +1261,17 @@ ON (the blocks of 2.5D bodies, `shell::blocks`).**
   - *Crossing orthogonal equal-radius cylinders*: cut along the exact diagonal miter planes into 32 conforming blocks (four arms, each an 8-block butterfly O-grid split symmetrically across its transverse plane so half-disks meet node-for-node on every miter plane and the intersection singular points sit on block vertices).
   - *Spherical boss on a planar face of a rectangular plate*: cut at the planar circular concave neck into 28 conforming blocks (a 9-block plate with a 5-block butterfly column under the circle joined node-for-node to a 19-block cubed-sphere topology whose inner core is trisected axially and scaled homothetically inside the neck frustum by `sphere_cube_ratio`).
 
+**B8.6d Automatic 3D decomposition for fillets and rounds.** **Verdict: BUILD ON (`hex::decompose_fillets`, #1265).**
+- **Citations.**
+  - C. Ronchi, R. Iacono, P. S. Paolucci. *The "cubed sphere": a new method for the solution of partial differential equations in spherical geometry.* J. Comput. Phys. 124:93–114, 1996. DOI [10.1006/jcph.1996.0047](https://doi.org/10.1006/jcph.1996.0047) (inscribed-cube corner projection factor `1 − 1/√3` and inner-cube ratio `sphere_cube_ratio`).
+  - J. F. Thompson, B. K. Soni, N. P. Weatherill (eds.). *Handbook of Grid Generation.* CRC Press, 1999, ch. 13 (O-grid / pillowed block topologies around circular holes and curved blends).
+  - W. J. Gordon, L. C. Thiel. *Transfinite mappings and their application to grid generation.* Applied Mathematics and Computation 10–11:171–233, 1982 (B8.7, trivariate transfinite interpolation inside `crate::project`).
+  - J. R. Shewchuk. *Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates.* Discrete & Computational Geometry 18(3):305–363, 1997 (adaptive `orient3d` for face convexity and block orientation).
+  - P. J. Frey, P.-L. George. *Mesh Generation: Application to Finite Elements.* 2nd ed., Wiley–ISTE, 2008 (B8.5, chordal-tolerance size map `2 acos(1 − δ / ρ)`).
+- **Use.** Under `HexMethod::Decompose` (leaving `HexMethod::Auto` unchanged), `hex::decompose_fillets` recognises two fillets-and-rounds families in arbitrary orthonormal frames and projects conforming multi-block topologies through `crate::project` (B9), accepting only meshes whose certified minimum scaled Jacobian meets `DEFAULT_MIN_QUALITY` (0.2):
+  - *Rounded boxes* (6 orthogonal planar faces, 12 convex cylindrical edge fillets, 8 convex spherical corner blends): an O-grid (pillowed) block topology sized by `sphere_cube_ratio` and split at the fillet tangent planes whenever the inner cube sits strictly between the projected corner `r(1 − 1/√3)` and the tangent plane `r`, so no hex corner flattens on a blend and curvature-driven refinement stays localized to the fillet and corner strips.
+  - *Filleted L-brackets with transverse through-holes* (8 orthogonal planar faces, 1 concave cylindrical inside fillet, and transverse cylindrical through-holes piercing either or both legs): partitioned into conforming width slabs, a diagonal two-block split across the concave fillet corner, and four-block O-grid rings of half-width `2r` around each transverse hole; each hole in a leg must occupy a distinct slab cell.
+
 **B8.7 Gordon and Thiel 1982, trivariate transfinite interpolation.** **Verdict: BUILD ON (mapped blocks).**
 - **Citation.** W. J. Gordon, L. C. Thiel. *Transfinite mappings and their application to grid generation.*
   Applied Mathematics and Computation 10–11:171–233, 1982.

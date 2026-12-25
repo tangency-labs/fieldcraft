@@ -50,6 +50,7 @@ mod brep;
 mod cells;
 mod decompose_3d;
 mod decompose_common;
+mod decompose_fillets;
 mod extrude_to;
 pub(crate) mod geom;
 mod interval;
@@ -142,7 +143,7 @@ pub enum HexMethod {
     Sweep,
     Revolve,
     Mapped,
-    /// Automatic 3D multi-block decomposition for recognised crossing and boolean bodies.
+    /// Automatic 3D multi-block decomposition for recognised crossing, boolean, and filleted bodies.
     Decompose,
 }
 
@@ -747,18 +748,30 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                     Err(e) => last = Some(e),
                 }
             }
-            HexMethod::Decompose => match decompose_3d::mesh(&ctx).and_then(|raw| finish(&Cells::one(&ctx), raw, method)) {
-                Ok(mesh) if mesh.report.min_scaled_jacobian >= crate::project::DEFAULT_MIN_QUALITY => return Ok(mesh),
-                Ok(mesh) => {
-                    last = Some(Error::Unsupported(format!(
-                        "final mesh minimum scaled Jacobian {:.3} is below {:.1}",
-                        mesh.report.min_scaled_jacobian,
-                        crate::project::DEFAULT_MIN_QUALITY
-                    )));
+            HexMethod::Decompose => {
+                let raw = match decompose_3d::mesh(&ctx) {
+                    Ok(raw) => Ok(raw),
+                    Err(e) if stops_dispatch(&e) => return Err(e),
+                    Err(e3d) => match decompose_fillets::mesh(&ctx) {
+                        Ok(Some(raw)) => Ok(raw),
+                        Ok(None) => Err(e3d),
+                        Err(e) if stops_dispatch(&e) => return Err(e),
+                        Err(e) => Err(e),
+                    },
+                };
+                match raw.and_then(|raw| finish(&Cells::one(&ctx), raw, method)) {
+                    Ok(mesh) if mesh.report.min_scaled_jacobian >= crate::project::DEFAULT_MIN_QUALITY => return Ok(mesh),
+                    Ok(mesh) => {
+                        last = Some(Error::Unsupported(format!(
+                            "final mesh minimum scaled Jacobian {:.3} is below {:.1}",
+                            mesh.report.min_scaled_jacobian,
+                            crate::project::DEFAULT_MIN_QUALITY
+                        )));
+                    }
+                    Err(e) if stops_dispatch(&e) => return Err(e),
+                    Err(e) => last = Some(e),
                 }
-                Err(e) if stops_dispatch(&e) => return Err(e),
-                Err(e) => last = Some(e),
-            },
+            }
             _ => match (if sphere::recognizes(&ctx) { sphere::mesh(&ctx) } else { mapped::mesh(&ctx) })
                 .and_then(|raw| finish(&Cells::one(&ctx), raw, method))
             {
@@ -771,6 +784,27 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
             reasons.push((method, plain(&e)));
         }
     }
+    let mut fillets_reason = None;
+    if opts.method == HexMethod::Auto && !faces_held {
+        fieldcraft_model::progress::check()?;
+        match decompose_fillets::mesh(&ctx) {
+            Ok(None) => {}
+            Ok(Some(raw)) => match finish(&Cells::one(&ctx), raw, HexMethod::Auto) {
+                Ok(mesh) if mesh.report.min_scaled_jacobian >= crate::project::DEFAULT_MIN_QUALITY => return Ok(mesh),
+                Ok(mesh) => {
+                    fillets_reason = Some(message![format!(
+                        "decompose: final mesh minimum scaled Jacobian {:.3} is below {:.1}",
+                        mesh.report.min_scaled_jacobian,
+                        crate::project::DEFAULT_MIN_QUALITY
+                    )]);
+                }
+                Err(e) if stops_dispatch(&e) => return Err(e),
+                Err(e) => fillets_reason = Some(message!["decompose: "].then(plain(&e))),
+            },
+            Err(e) if stops_dispatch(&e) => return Err(e),
+            Err(e) => fillets_reason = Some(message!["decompose: "].then(plain(&e))),
+        }
+    }
     // A method chosen alone says its own reason; several, each one's.
     let why = match reasons.as_slice() {
         [(method, why)] if methods.len() == 1 => {
@@ -779,7 +813,7 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
             message![format!("{title}: ")].then(why.clone())
         }
         _ => {
-            let each = reasons.into_iter().map(|(method, why)| message![format!("{}: ", method.name())].then(why));
+            let each = reasons.into_iter().map(|(method, why)| message![format!("{}: ", method.name())].then(why)).chain(fillets_reason);
             message!["no structured hex method fits this body ("].then(Message::join(each, "; ")).then(message![")"])
         }
     };

@@ -2504,7 +2504,7 @@ const HEX_METHOD_NOTES: &[(&str, &str)] = &[
     ("sweep", "Sweep: a source face carried to a target face through four-sided linking faces."),
     ("revolve", "Revolve: the body must be one cross-section turned around an axis."),
     ("mapped", "Mapped: either six sides with four edges each or a body bounded by one spherical face."),
-    ("decompose", "Decompose: automatic 3D multi-block decomposition for recognised crossing and boolean bodies."),
+    ("decompose", "Decompose: automatic 3D multi-block decomposition for recognised crossing, boolean, and filleted bodies."),
 ];
 
 pub const HEX_SWEEP: &[Field] = &[
