@@ -182,6 +182,7 @@ impl Model {
                     | B::PerfectConductor { target }
                     | B::Conductor { target, .. }
                     | B::WaveguidePort { target, .. }
+                    | B::LumpedPort { target, .. }
                     | B::Frictionless { target }
                     | B::Cylindrical { target, .. }
                     | B::Absorbing { target }

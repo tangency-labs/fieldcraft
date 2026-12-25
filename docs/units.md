@@ -41,6 +41,9 @@ commands, scripts and stored models keep their numbers. Typed with any unit of i
 an override (`"overrides": {"electrical_conductivity": "MS/m"}`, after which a bare 58 is 5.8e7 S/m).
 The unit table knows the ampere (`A`, `mA`, `kA`) and the siemens (`S`, `mS`, `kS`, `MS`).
 
+Electrical resistance (`electrical_resistance`, a lumped port's `resistance`) is in Ω in every preset too,
+typed with `Ω`, `ohm` or a multiple (`"0.05 kohm"`).
+
 Which system applies, in order:
 
 1. the model's own (`model.units {system, overrides}`, saved in the model as `display_units`),

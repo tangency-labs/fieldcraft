@@ -98,6 +98,7 @@ quantities! {
     HeatFlux = "heat_flux", d(0, 1, -3, 0), "W/m²";
     HeatGeneration = "heat_generation", d(-1, 1, -3, 0), "W/m³";
     ElectricalConductivity = "electrical_conductivity", di(-3, -1, 3, 0, 2), "S/m";
+    ElectricalResistance = "electrical_resistance", di(2, 1, -3, 0, -2), "Ω";
     ElectricCurrentDensity = "electric_current_density", di(-2, 0, 0, 0, 1), "A/m²";
     Magnetization = "magnetization", di(-1, 0, 0, 0, 1), "A/m";
     MagneticFluxDensity = "magnetic_flux_density", di(0, 1, -2, 0, -1), "T";
