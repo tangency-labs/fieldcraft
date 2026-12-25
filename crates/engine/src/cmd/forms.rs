@@ -1481,7 +1481,7 @@ pub const FLUID_REGION: &[Field] = &[
         "boundaries",
         "Boundaries",
         &[
-            face_rows("faces", "Faces").help("The faces this condition applies to.").req(),
+            face_rows("faces", "Faces").help("The faces this condition applies to.").req().non_empty(),
             variants("condition", "Condition", REGION_CONDITION).help("What the flow does at those faces.").req().def(r#"{"type": "wall"}"#),
         ],
     )
@@ -1491,8 +1491,8 @@ pub const FLUID_REGION: &[Field] = &[
         "periodic",
         "Periodic pairs",
         &[
-            face_rows("a", "Side A").help("The faces of one side of the pair.").req(),
-            face_rows("b", "Side B").help("The faces of the other side, matched to side A by a translation.").req(),
+            face_rows("a", "Side A").help("The faces of one side of the pair.").req().non_empty(),
+            face_rows("b", "Side B").help("The faces of the other side, matched to side A by a translation.").req().non_empty(),
         ],
     )
     .help("Two face groups whose cells are matched across a translation."),
@@ -1509,7 +1509,7 @@ pub const FLUID_REGION: &[Field] = &[
 /// A boundary row of a fluid region: its faces and their condition.
 pub const FLUID_REGION_BOUNDARY: &[Field] = &[
     reference("region", "Region", C::FluidRegion).help("The fluid region to change.").req(),
-    face_rows("faces", "Faces").help("Pick faces in the view, then Use selection.").req(),
+    face_rows("faces", "Faces").help("Click the faces for this boundary in the view.").req().non_empty(),
     variants("condition", "Condition", REGION_CONDITION).help("What the flow does at those faces.").req(),
 ];
 
@@ -3177,7 +3177,11 @@ const SEED_EDGES: &[Field] = &[
 const DIVIDE_BY: &str = "Divide by";
 
 pub const SEED_EDGE: &[Field] = &[
-    rows("edges", "Edges", SEED_EDGES).help("The design edges to seed: click them in the view.").req().hint("click the edges in the view"),
+    rows("edges", "Edges", SEED_EDGES)
+        .help("The design edges to seed: click them in the view.")
+        .req()
+        .non_empty()
+        .hint("click the edges in the view"),
     int("count", "Count", 1, 100_000).help("Number of elements along each edge.").one_of(DIVIDE_BY),
     positive("size", "Size", D::Length).help("Element length along the edge, instead of a count.").one_of(DIVIDE_BY),
     group(
@@ -3198,7 +3202,7 @@ pub const SEED_EDGE: &[Field] = &[
 ];
 
 pub const SEED_FACE: &[Field] = &[
-    face_rows("faces", "Faces").help("Faces whose edges to seed: click them in the view.").req().hint("click the faces in the view"),
+    face_rows("faces", "Faces").help("Faces whose edges to seed: click them in the view.").req().non_empty().hint("click the faces in the view"),
     int("count", "Count", 1, 100_000).help("Number of elements along each edge of the faces.").one_of(DIVIDE_BY),
     positive("size", "Size", D::Length).help("Element length along each edge, instead of a count.").one_of(DIVIDE_BY),
     group(
