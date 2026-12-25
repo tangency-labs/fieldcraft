@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+136 ready, 47 coming soon.
 
 ## Geometry
 
@@ -200,6 +200,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Assess | Linearize — Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A) | ready | `results.linearize` |
 | Assess | Safety Factor — Safety factor against an allowable | coming soon (M9) |  |
 | Assess | Fatigue — Stress-life fatigue of a linear static step: life, damage and safety factor under a cycled load or a rainflow-counted history | ready | `results.fatigue`, `model.fatigue.set`, `model.fatigue.delete` |
+| Assess | Weld Fatigue — Fatigue life along a weld toe from the structural (hot-spot) stress in front of it and a fatigue class you give | ready | `results.weld_fatigue` |
 | Assess | Failure Criteria — Failure indices of composite layups | coming soon (M18) |  |
 | Assess | Buckling Factors — Buckling load factors of a buckling step | coming soon (M9) |  |
 | Flow | Fluid Measurements — Saved-frame face averages, flow, heat rates and pressure drop, with CSV | ready | `results.fluid.measure` |

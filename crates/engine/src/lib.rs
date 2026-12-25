@@ -586,7 +586,11 @@ impl Session {
         }));
         let result = match outcome {
             Ok(Err(EngineError::Param(p))) => Err(EngineError::Param(match spec.form {
-                Some(form) => schema::refine(form, params, p),
+                // A value typed with its unit ("90 MPa") is a number to the form's checks.
+                Some(form) => {
+                    let typed = units::convert_params(form, params, &input, &input);
+                    schema::refine(form, typed.as_ref().unwrap_or(params), p)
+                }
                 None => p,
             })),
             Ok(r) => r,
