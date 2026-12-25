@@ -2,7 +2,7 @@
 //! `results.path` on the existing background-job runner; editor coordinates remain SI.
 
 use egui::{Align2, FontId, Pos2, Rect, Stroke, pos2, vec2};
-use fieldcraft_engine::results::{Field, Kind, Pick, Quantity};
+use fieldcraft_engine::results::{Field, Kind, Pick, Quantity, axes};
 use fieldcraft_engine::{Session, StepResult};
 use fieldcraft_render::Vec3;
 use serde_json::{Value, json};
@@ -23,6 +23,8 @@ const MIN_GRAPH_RELATIVE_RANGE: f64 = 1e-3; // unit-factors: a minimum plotted r
 pub struct Editor {
     pub step: String,
     pub field: Field,
+    /// The coordinate system the component is along; `None`: the global axes.
+    pub axes: Option<axes::ViewAxes>,
     pub points: Vec<[f64; 3]>,
     pub samples: usize,
     pub frame: Option<usize>,
@@ -62,6 +64,7 @@ impl Editor {
         Self {
             step,
             field,
+            axes: None,
             points: Vec::new(),
             samples: 101,
             frame: pick.frame.filter(|k| *k < stored_frames(result, field)),
@@ -83,7 +86,7 @@ impl Editor {
                 ])
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let params = json!({"step":self.step,"field":self.field.id(),"points":points,"samples":self.samples,"frame":self.frame,"mode":self.mode});
+        let params = json!({"step":self.step,"field":axes::id(self.field, self.axes.as_ref()),"axes":self.axes.as_ref().map(|a| &a.name),"points":points,"samples":self.samples,"frame":self.frame,"mode":self.mode});
         // File pickers/jobs may outlive the display setting under which numbers were typed.
         Ok(session.params_with_units("results.path", &params))
     }
@@ -120,9 +123,11 @@ impl ModelApp {
         let pick =
             visible.map(|v| crate::results::pick(v, &result, crate::results::frame(v, &result, self.now))).unwrap_or(Pick { mode: 1, frame: None });
         let mut editor = Editor::new(step.clone(), &self.session.model, &result, visible.and_then(|v| v.contour), pick);
+        editor.axes = visible.and_then(|v| v.axes.clone());
         if let Some(plot) = stored {
             editor.step = plot.step.clone();
             editor.field = plot.field;
+            editor.axes = plot.axes.clone();
             editor.points = plot.points.clone();
             editor.samples = plot.xyz.len();
             editor.frame = plot.pick.frame;
@@ -237,7 +242,8 @@ pub fn controls(app: &mut ModelApp, view: &crate::results::Plot, ui: &mut egui::
             editor.field = available.first().copied().unwrap_or(Field::Displacement);
         }
         let mut field = available.iter().position(|f| *f == editor.field).unwrap_or(0);
-        let labels: Vec<&str> = available.iter().map(|f| f.label()).collect();
+        let labels: Vec<String> = available.iter().map(|f| axes::label(*f, editor.axes.as_ref())).collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         kit::choice_row(ui, "Field", "fc_path_field", &mut field, &labels);
         if let Some(f) = available.get(field) {
             editor.field = *f;
@@ -317,7 +323,8 @@ pub fn controls(app: &mut ModelApp, view: &crate::results::Plot, ui: &mut egui::
         let frame = plot.pick.frame.map_or_else(|| "final state".to_string(), |k| format!("frame {k}"));
         let mode = plot.mode.map(|mode| format!("mode {mode}"));
         let result = plot.result.upgrade();
-        let title = result.as_ref().map_or_else(|| plot.field.label().to_owned(), |r| plot.field.title(r, app.session.units()));
+        let title =
+            result.as_ref().map_or_else(|| plot.field.label().to_owned(), |r| axes::title(plot.field, plot.axes.as_ref(), r, app.session.units()));
         kit::text(ui, &format!("{} · {}", plot.step, mode.as_deref().unwrap_or(&frame)), kit::Text::Heading("fc_path_plot_step"));
         kit::status_line(ui, &title, kit::StatusTone::Dim);
         if !plot.current(&app.session) {
@@ -569,6 +576,7 @@ mod tests {
             let editor = Editor {
                 step: "Load".into(),
                 field: Field::StressXx,
+                axes: None,
                 points: vec![[0.02, 0.005, 0.02], [0.08, 0.005, 0.02]],
                 samples: 17,
                 frame: None,

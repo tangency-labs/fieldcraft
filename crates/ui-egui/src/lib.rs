@@ -4917,11 +4917,15 @@ fn probe_rows(reply: &Value, plot: Option<&results::Plot>, units: &DisplaySystem
     if let Some(shape) = vector("shape") {
         rows.push((format!("Mode {mode} shape (normalised)"), results::components(&shape, largest)));
     }
-    let contour = plot.and_then(|p| p.contour.as_ref().map(|c| (c.field, c.at(p.result.nodes(), node), &p.result)));
-    if let Some((field, v, result)) =
-        contour.filter(|(f, ..)| !matches!(f, Field::VonMises | Field::Temperature) && !f.label().starts_with("Displacement"))
+    let contour = plot.and_then(|p| p.contour.as_ref().map(|c| (c.field, c.at(p.result.nodes(), node), &p.result, p.view.axes.as_ref())));
+    if let Some((field, v, result, axes)) = contour
+        .filter(|(f, _, _, axes)| !matches!(f, Field::VonMises | Field::Temperature) && (axes.is_some() || !f.label().starts_with("Displacement")))
     {
-        let label = if plot.is_some_and(|p| p.amplitude.is_some()) { format!("Displayed {}", field.label()) } else { field.label().to_string() };
+        let label = if plot.is_some_and(|p| p.amplitude.is_some()) {
+            format!("Displayed {}", fieldcraft_engine::results::axes::label(field, axes))
+        } else {
+            fieldcraft_engine::results::axes::label(field, axes)
+        };
         rows.push((label, results::with_unit(results::number(v), field.unit(result, units).as_deref())));
     }
     rows
