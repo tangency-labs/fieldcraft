@@ -259,12 +259,36 @@ fn a_view_waits_for_every_step() {
     let mut t = bar([4, 1, 1]);
     run(&mut t, "model.combination.create", combination("Sum", &[("S0", 1.0), ("S1", 1.0)]));
     t.view = s.view.clone();
-    assert_eq!(run(&mut t, "view.restore", json!({"name": "Both"}))["pending"], true);
+    let shown = run(&mut t, "view.restore", json!({"name": "Both"}));
+    assert_eq!((&shown["pending"], &shown["warnings"]), (&json!(true), &json!([])), "a missing solution is no warning: {shown}");
     run(&mut t, "solve.static", json!({"step": "S0"}));
     assert_eq!(t.results_view.as_ref().map(|v| v.step.as_str()), Some("S0"));
     run(&mut t, "solve.static", json!({"step": "S1"}));
     assert_eq!(t.results_view.as_ref().map(|v| v.step.as_str()), Some("Sum"));
     assert!(t.result("Sum").is_some());
+}
+
+/// A view of a combination whose solved steps can no longer be added comes back with the reason
+/// and waits for nothing.
+#[test]
+fn a_view_says_why_its_combination_cannot_be_formed() {
+    let mut s = solved();
+    run(&mut s, "results.contour", json!({"step": "Sum", "field": "von_mises"}));
+    run(&mut s, "view.save", json!({"name": "Both"}));
+    run(&mut s, "results.render.save", json!({"name": "Clip", "view": "Both"}));
+    let hold = json!({"name": "hold", "type": "displacement", "target": {"set": "tip"}, "values": [null, 0, null, null, null, null]});
+    run(&mut s, "model.boundary_condition.create", hold);
+    run(&mut s, "model.step.activate", json!({"step": "S1", "boundary_conditions": ["hold"]}));
+    run(&mut s, "solve.run", json!({}));
+    let shown = run(&mut s, "view.restore", json!({"name": "Both"}));
+    assert_eq!(shown["pending"], false, "{shown}");
+    let why = shown["warnings"].as_array().filter(|w| w.len() == 1).and_then(|w| w[0].as_str()).unwrap_or_else(|| panic!("{shown}"));
+    assert!(why.starts_with("view `Both`: combination `Sum`: ") && why.contains("is held along Y in `S1`, not in `S0`"), "{why}");
+    assert!(s.pending_view.is_none() && s.latest_result("Sum").is_none());
+    // A clip of the view gives the reason too.
+    let dir = TempDir::new();
+    let e = refused(&mut s, "results.export.animation", json!({"render": "Clip", "path": dir.path().join("clip.png").to_string_lossy()}));
+    assert!(e.contains("combination `Sum`") && e.contains("hold different degrees of freedom"), "{e}");
 }
 
 /// Undo, redo and delete; the display of a combination that is gone shows the model.
