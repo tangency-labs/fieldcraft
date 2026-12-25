@@ -5819,5 +5819,185 @@
         "applicability": "Liquid water at 0.1 MPa, evaluated every 2.5 K from 273.15 K to 373.15 K; metastable liquid above its boiling point there (about 372.76 K). The release gives 0.0001 % uncertainty in the stable liquid."
       }
     }
+  },
+  {
+    "id": "SiO2-HPFS-7980",
+    "name": "Fused silica",
+    "family": "glass",
+    "designation": {
+      "standard": "Corning HPFS 7980 product information sheet",
+      "grade": "Fused silica (HPFS 7980)",
+      "condition": "High-purity synthetic amorphous silica; values at 25 C unless stated. Brittle: no strength is given."
+    },
+    "properties": {
+      "young": {
+        "value": 73000000000.0,
+        "unit": "Pa",
+        "basis": "typical",
+        "source": {
+          "document": "Corning HPFS 7979, 7980, 8655 Fused Silica, Product Information Sheet",
+          "edition": "July 2015",
+          "location": "Mechanical Properties, Elastic (Young's) Modulus (73 GPa)",
+          "page": "3",
+          "url": "https://www.corning.com/media/worldwide/csm/documents/HPFS_Product_Brochure_All_Grades_2015_07_21.pdf"
+        },
+        "applicability": "At 25 C. Manufacturer's guide figure, not guaranteed."
+      },
+      "poisson": {
+        "value": 0.16,
+        "unit": "1",
+        "basis": "typical",
+        "source": {
+          "document": "Corning HPFS 7979, 7980, 8655 Fused Silica, Product Information Sheet",
+          "edition": "July 2015",
+          "location": "Mechanical Properties, Poisson's Ratio",
+          "page": "3",
+          "url": "https://www.corning.com/media/worldwide/csm/documents/HPFS_Product_Brochure_All_Grades_2015_07_21.pdf"
+        },
+        "applicability": "At 25 C. Manufacturer's guide figure, not guaranteed."
+      },
+      "density": {
+        "value": 2200.0,
+        "unit": "kg/m\u00b3",
+        "basis": "typical",
+        "source": {
+          "document": "Corning HPFS 7979, 7980, 8655 Fused Silica, Product Information Sheet",
+          "edition": "July 2015",
+          "location": "Mechanical Properties, Density (2.20 g/cm3)",
+          "page": "3",
+          "url": "https://www.corning.com/media/worldwide/csm/documents/HPFS_Product_Brochure_All_Grades_2015_07_21.pdf"
+        },
+        "applicability": "At 25 C, converted from 2.20 g/cm3. Manufacturer's guide figure, not guaranteed."
+      },
+      "conductivity": {
+        "value": 1.38,
+        "unit": "W/(m\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "Corning HPFS 7979, 7980, 8655 Fused Silica, Product Information Sheet",
+          "edition": "July 2015",
+          "location": "Thermal Properties, Thermal Conductivity (1.38 W/(m K))",
+          "page": "3",
+          "url": "https://www.corning.com/media/worldwide/csm/documents/HPFS_Product_Brochure_All_Grades_2015_07_21.pdf"
+        },
+        "applicability": "At 25 C; heat carried by radiation through the clear glass at high temperature is not in it. Manufacturer's guide figure, not guaranteed."
+      },
+      "specific_heat": {
+        "value": 770.0,
+        "unit": "J/(kg\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "Corning HPFS 7979, 7980, 8655 Fused Silica, Product Information Sheet",
+          "edition": "July 2015",
+          "location": "Thermal Properties, Specific Heat (0.770 J/(g K))",
+          "page": "3",
+          "url": "https://www.corning.com/media/worldwide/csm/documents/HPFS_Product_Brochure_All_Grades_2015_07_21.pdf"
+        },
+        "applicability": "At 25 C; it rises with temperature. Manufacturer's guide figure, not guaranteed."
+      },
+      "expansion": {
+        "value": 5.7e-07,
+        "unit": "K\u207b\u00b9",
+        "basis": "typical",
+        "source": {
+          "document": "Corning HPFS 7979, 7980, 8655 Fused Silica, Product Information Sheet",
+          "edition": "July 2015",
+          "location": "Thermal Properties, Thermal Expansion, 0 C to 200 C (0.57 ppm/C, ASTM E228)",
+          "page": "3",
+          "url": "https://www.corning.com/media/worldwide/csm/documents/HPFS_Product_Brochure_All_Grades_2015_07_21.pdf"
+        },
+        "applicability": "Mean over 0 C to 200 C. The sheet gives 0.52 ppm/C over 5 C to 35 C. Manufacturer's guide figure, not guaranteed."
+      }
+    }
+  },
+  {
+    "id": "Borosilicate-33",
+    "name": "Borosilicate glass 3.3",
+    "family": "glass",
+    "designation": {
+      "standard": "SCHOTT BOROFLOAT 33 brochure",
+      "grade": "Borosilicate glass 3.3 (BOROFLOAT 33)",
+      "condition": "Floated borosilicate flat glass; guide figures of the manufacturer. Brittle: no strength is given."
+    },
+    "properties": {
+      "young": {
+        "value": 64000000000.0,
+        "unit": "Pa",
+        "basis": "typical",
+        "source": {
+          "document": "SCHOTT BOROFLOAT 33 brochure (03024)",
+          "edition": "Undated; PDF file of November 2005",
+          "location": "Mechanical Properties, Young's Modulus (64 kN/mm2, DIN 13316)",
+          "page": "12",
+          "url": "https://valleydesign.com/wp-content/uploads/2023/11/schott-borofloat-33.pdf"
+        },
+        "applicability": "Room temperature. Manufacturer's guide figure, not guaranteed."
+      },
+      "poisson": {
+        "value": 0.2,
+        "unit": "1",
+        "basis": "typical",
+        "source": {
+          "document": "SCHOTT BOROFLOAT 33 brochure (03024)",
+          "edition": "Undated; PDF file of November 2005",
+          "location": "Mechanical Properties, Poisson's Ratio (DIN 13316)",
+          "page": "12",
+          "url": "https://valleydesign.com/wp-content/uploads/2023/11/schott-borofloat-33.pdf"
+        },
+        "applicability": "Room temperature. Manufacturer's guide figure, not guaranteed."
+      },
+      "density": {
+        "value": 2200.0,
+        "unit": "kg/m\u00b3",
+        "basis": "typical",
+        "source": {
+          "document": "SCHOTT BOROFLOAT 33 brochure (03024)",
+          "edition": "Undated; PDF file of November 2005",
+          "location": "Mechanical Properties, Density at 25 C (2.2 g/cm3)",
+          "page": "12",
+          "url": "https://valleydesign.com/wp-content/uploads/2023/11/schott-borofloat-33.pdf"
+        },
+        "applicability": "At 25 C, converted from 2.2 g/cm3 as printed (two figures). Manufacturer's guide figure, not guaranteed."
+      },
+      "conductivity": {
+        "value": 1.2,
+        "unit": "W/(m\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "SCHOTT BOROFLOAT 33 brochure (03024)",
+          "edition": "Undated; PDF file of November 2005",
+          "location": "Thermal Properties, Thermal Conductivity at 90 C (1.2 W/(m K))",
+          "page": "12",
+          "url": "https://valleydesign.com/wp-content/uploads/2023/11/schott-borofloat-33.pdf"
+        },
+        "applicability": "At 90 C. Manufacturer's guide figure, not guaranteed."
+      },
+      "specific_heat": {
+        "value": 830.0,
+        "unit": "J/(kg\u00b7K)",
+        "basis": "typical",
+        "source": {
+          "document": "SCHOTT BOROFLOAT 33 brochure (03024)",
+          "edition": "Undated; PDF file of November 2005",
+          "location": "Thermal Properties, Specific Heat Capacity 20-100 C (0.83 kJ/(kg K))",
+          "page": "12",
+          "url": "https://valleydesign.com/wp-content/uploads/2023/11/schott-borofloat-33.pdf"
+        },
+        "applicability": "Mean over 20 C to 100 C. Manufacturer's guide figure, not guaranteed."
+      },
+      "expansion": {
+        "value": 3.25e-06,
+        "unit": "K\u207b\u00b9",
+        "basis": "typical",
+        "source": {
+          "document": "SCHOTT BOROFLOAT 33 brochure (03024)",
+          "edition": "Undated; PDF file of November 2005",
+          "location": "Thermal Properties, Coefficient of Linear Thermal Expansion 20-300 C (3.25e-6 1/K, ISO 7991)",
+          "page": "12",
+          "url": "https://valleydesign.com/wp-content/uploads/2023/11/schott-borofloat-33.pdf"
+        },
+        "applicability": "Mean over 20 C to 300 C. Manufacturer's guide figure, not guaranteed."
+      }
+    }
   }
 ]

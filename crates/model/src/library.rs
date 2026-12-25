@@ -60,6 +60,8 @@ pub const CHOICES: &[(&str, &str)] = &[
     ("Ti6Al4V-annealed", "Ti-6Al-4V annealed"),
     ("air", "Air, dry"),
     ("water", "Water, liquid"),
+    ("SiO2-HPFS-7980", "Fused silica"),
+    ("Borosilicate-33", "Borosilicate glass 3.3"),
 ];
 
 pub const FAMILIES: &[(&str, &str)] = &[
@@ -69,6 +71,7 @@ pub const FAMILIES: &[(&str, &str)] = &[
     ("aluminium", "Aluminium"),
     ("copper", "Copper alloy"),
     ("titanium", "Titanium"),
+    ("glass", "Glass"),
     ("fluid", "Fluid"),
 ];
 
@@ -438,10 +441,30 @@ mod tests {
         (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1e-20)
     }
 
+    /// The figures of the two manufacturers' sheets, in SI: Young's modulus, Poisson's ratio,
+    /// density, conductivity, specific heat and expansion.
+    #[test]
+    fn glasses_hold_their_sheets_figures() {
+        for (id, sheet) in
+            [("SiO2-HPFS-7980", [73e9, 0.16, 2200.0, 1.38, 770.0, 0.57e-6]), ("Borosilicate-33", [64e9, 0.2, 2200.0, 1.2, 830.0, 3.25e-6])]
+        {
+            let e = entry(id).unwrap();
+            assert_eq!(e.family, "glass");
+            let properties =
+                [Property::Young, Property::Poisson, Property::Density, Property::Conductivity, Property::SpecificHeat, Property::Expansion];
+            assert_eq!(e.properties.len(), properties.len(), "{id}: no strength");
+            for (p, v) in properties.into_iter().zip(sheet) {
+                assert!(close(e.value(p).unwrap(), v), "{id} {p:?}");
+            }
+            let m = e.material(293.15, 293.15).unwrap();
+            assert!(m.elastic.is_some() && m.thermal.is_some() && m.fluid.is_none());
+        }
+    }
+
     #[test]
     fn catalogue_is_cited_and_materials_remain_si_in_every_display_system() {
         let all = entries().unwrap();
-        assert_eq!(all.len(), 29);
+        assert_eq!(all.len(), 31);
         validate(all).unwrap();
         for e in all {
             let material = e.material(293.15, 293.15).unwrap();
