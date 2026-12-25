@@ -1,7 +1,7 @@
 //! Section views: a plane cuts the drawn model, what lies on one side of it is taken away and the
 //! cut is closed with caps, so the inside of a part and the field in it show on the plane.
 //!
-//! Three pieces, all pure geometry so the window's viewport and the headless pictures cut alike:
+//! Four pieces, all pure geometry so the window's viewport and the headless pictures cut alike:
 //!
 //! - [`clip_scene`] keeps the part of every drawn triangle and line on the kept side of the plane
 //!   (Sutherland–Hodgman clipping of each polygon against one half-space: I. E. Sutherland,
@@ -13,6 +13,7 @@
 //!   method of triangulating equi-valued surfaces by using tetrahedral cells*, IEICE Trans.
 //!   E74(1):214–224, 1991). Each corner keeps the two nodes and the fraction between them, so a
 //!   nodal field is interpolated linearly along the edge onto the plane.
+//! - [`level_caps`] cuts the same tetrahedra where a nodal field takes a value: an iso-surface.
 //! - [`surface_caps`] closes the cut of a closed tessellated body (a design body that is not
 //!   meshed): the plane meets its triangles in segments, chained into closed loops; loops inside
 //!   an odd number of others are holes; each region is triangulated by ear clipping with its
@@ -72,8 +73,16 @@ impl Plane {
 /// Where edge `a`–`b` meets the plane, from `a`: called only for an edge one end of which is taken
 /// away and the other kept, so the denominator is above 0.
 fn crossing(plane: &Plane, a: Vec3, b: Vec3) -> f64 {
-    let (da, db) = (plane.distance(a), plane.distance(b));
-    let t = da / (da - db);
+    share(plane.distance(a), plane.distance(b))
+}
+
+/// Where a cut crosses an edge, from its kept end: `kept` (at most 0) and `away` (above 0) are its
+/// ends' signed distances into what is taken away. An end infinitely far puts it at the other.
+fn share(kept: f64, away: f64) -> f64 {
+    if kept.is_infinite() {
+        return 1.0;
+    }
+    let t = kept / (kept - away);
     if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.5 }
 }
 
@@ -177,44 +186,181 @@ fn sub_tets(kind: ElementKind) -> &'static [[usize; 4]] {
     }
 }
 
-/// The caps of the solid elements `plane` cuts: every element but the `hidden` ones, its nodes at
-/// `pos` (a deformed shape's, or `None` for a node not drawn). Elements come in label order.
-pub fn mesh_caps(model: &Model, pos: &impl Fn(u32) -> Option<Vec3>, hidden: &std::collections::BTreeSet<u32>, plane: &Plane) -> Vec<CapTri> {
-    let mut out = Vec::new();
+/// A corner of a tetrahedron: its node, position and signed distance into what is taken away
+/// (above 0: taken away).
+type Corner = (u32, Vec3, f64);
+
+/// Where the edge from the kept corner `k` to the corner `w` taken away crosses the cut, from `k`.
+fn cut(k: &Corner, w: &Corner) -> CapPoint {
+    let t = share(k.2, w.2);
+    CapPoint { p: k.1 + (w.1 - k.1) * t, a: k.0, b: w.0, t }
+}
+
+/// The tetrahedra of the solid elements of `model`, every element but the `hidden` ones in label
+/// order, their nodes at `pos` (a deformed shape's, or `None` for a node not drawn). `side` is
+/// a node's signed distance into what is taken away; a tetrahedron with a corner that has none
+/// (NaN) is left out. With `crossed`, only of elements with corners on both sides.
+fn each_tet(
+    model: &Model,
+    pos: &impl Fn(u32) -> Option<Vec3>,
+    hidden: &std::collections::BTreeSet<u32>,
+    side: &impl Fn(u32, Vec3) -> f64,
+    crossed: bool,
+    out: &mut impl FnMut(ElementKind, u32, &[Corner], &[Corner]),
+) {
     for (&label, e) in model.elements().iter().filter(|(l, _)| !hidden.contains(l)) {
         let tets = sub_tets(e.kind);
         if tets.is_empty() {
             continue;
         }
-        let Some(at) = e.nodes.iter().map(|&n| pos(n).map(|p| (n, p))).collect::<Option<Vec<(u32, Vec3)>>>() else { continue };
-        // Most elements are far from the plane: skip them on their corners' sides.
-        let sides: Vec<bool> = at.iter().map(|(_, p)| plane.away(*p)).collect();
-        if sides.iter().all(|s| *s) || sides.iter().all(|s| !*s) {
+        let Some(at) = e.nodes.iter().map(|&n| pos(n).map(|p| (n, p, side(n, p)))).collect::<Option<Vec<Corner>>>() else { continue };
+        // Most elements are far from the cut: skip them on their corners' sides.
+        if crossed && (at.iter().all(|c| c.2 > 0.0) || at.iter().all(|c| c.2 <= 0.0)) {
             continue;
         }
         for tet in tets {
-            let Some(v) = tet.iter().map(|&i| at.get(i).copied()).collect::<Option<Vec<(u32, Vec3)>>>() else { continue };
-            let (away, kept): (Vec<(u32, Vec3)>, Vec<(u32, Vec3)>) = v.into_iter().partition(|(_, p)| plane.away(*p));
-            // Each crossing from its kept end, so a shared edge gives the same point either side.
-            let cut = |k: (u32, Vec3), w: (u32, Vec3)| {
-                let t = crossing(plane, k.1, w.1);
-                CapPoint { p: k.1 + (w.1 - k.1) * t, a: k.0, b: w.0, t }
-            };
-            let poly: Vec<CapPoint> = match (away.as_slice(), kept.as_slice()) {
-                ([w], [k0, k1, k2]) => vec![cut(*k0, *w), cut(*k1, *w), cut(*k2, *w)],
-                ([w0, w1, w2], [k]) => vec![cut(*k, *w0), cut(*k, *w1), cut(*k, *w2)],
-                // Two each side: the quadrilateral's corners in turn round it.
-                ([w0, w1], [k0, k1]) => vec![cut(*k0, *w0), cut(*k0, *w1), cut(*k1, *w1), cut(*k1, *w0)],
-                _ => continue,
-            };
-            for k in 1..poly.len().saturating_sub(1) {
-                if let (Some(&a), Some(&b), Some(&c)) = (poly.first(), poly.get(k), poly.get(k + 1)) {
-                    out.push(CapTri { p: [a, b, c], kind: e.kind, element: label });
-                }
+            let Some(v) = tet.iter().map(|&i| at.get(i).copied()).collect::<Option<Vec<Corner>>>() else { continue };
+            if v.iter().any(|c| c.2.is_nan()) {
+                continue;
             }
+            let (away, kept): (Vec<Corner>, Vec<Corner>) = v.into_iter().partition(|c| c.2 > 0.0);
+            out(e.kind, label, &kept, &away);
         }
     }
+}
+
+/// The caps of the solid elements cut where `side` is zero ([`each_tet`]).
+fn caps(
+    model: &Model,
+    pos: &impl Fn(u32) -> Option<Vec3>,
+    hidden: &std::collections::BTreeSet<u32>,
+    side: &impl Fn(u32, Vec3) -> f64,
+) -> Vec<CapTri> {
+    let mut out = Vec::new();
+    each_tet(model, pos, hidden, side, true, &mut |kind, element, kept, away| {
+        // Each crossing from its kept end, so a shared edge gives the same point either side.
+        let poly: Vec<CapPoint> = match (away, kept) {
+            ([w], [k0, k1, k2]) => vec![cut(k0, w), cut(k1, w), cut(k2, w)],
+            ([w0, w1, w2], [k]) => vec![cut(k, w0), cut(k, w1), cut(k, w2)],
+            // Two each side: the quadrilateral's corners in turn round it.
+            ([w0, w1], [k0, k1]) => vec![cut(k0, w0), cut(k0, w1), cut(k1, w1), cut(k1, w0)],
+            _ => return,
+        };
+        for k in 1..poly.len().saturating_sub(1) {
+            if let (Some(&a), Some(&b), Some(&c)) = (poly.first(), poly.get(k), poly.get(k + 1)) {
+                out.push(CapTri { p: [a, b, c], kind, element });
+            }
+        }
+    });
     out
+}
+
+/// The caps of the solid elements `plane` cuts: every element but the `hidden` ones, its nodes at
+/// `pos` (a deformed shape's, or `None` for a node not drawn). Elements come in label order.
+pub fn mesh_caps(model: &Model, pos: &impl Fn(u32) -> Option<Vec3>, hidden: &std::collections::BTreeSet<u32>, plane: &Plane) -> Vec<CapTri> {
+    caps(model, pos, hidden, &|_, p| plane.distance(p))
+}
+
+/// The part of a model where a nodal field is at least (`above`) or at most `value`. A value may be
+/// infinite (a safety factor where nothing is stressed); a node without one is NaN.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Level {
+    pub value: f64,
+    pub above: bool,
+}
+
+impl Level {
+    /// How far a value is into the part taken away: above 0, taken away.
+    fn away(&self, v: f64) -> f64 {
+        if self.above { self.value - v } else { v - self.value }
+    }
+
+    /// The part of the segment `p`, with the field's values `v` at its ends, that is kept.
+    pub fn clip_line(&self, p: [Vec3; 2], v: [f64; 2]) -> Option<[Vec3; 2]> {
+        let [a, b] = v.map(|v| self.away(v));
+        let at = |from: Vec3, to: Vec3, t: f64| from + (to - from) * t;
+        match (a > 0.0, b > 0.0) {
+            _ if a.is_nan() || b.is_nan() => None,
+            (false, false) => Some(p),
+            (true, true) => None,
+            (false, true) => Some([p[0], at(p[0], p[1], share(a, b))]),
+            (true, false) => Some([at(p[1], p[0], share(b, a)), p[1]]),
+        }
+    }
+
+    /// The part of the triangle `p`, with the field's values `v` at its corners, that is kept, as
+    /// triangles with the values `drawn` at the corners carried along; none with a corner without
+    /// a value.
+    pub fn clip(&self, p: [Vec3; 3], v: [f64; 3], drawn: [f64; 3]) -> Vec<([Vec3; 3], [f64; 3])> {
+        let d = v.map(|v| self.away(v));
+        if d.iter().any(|d| d.is_nan()) {
+            return Vec::new();
+        }
+        if d.iter().all(|d| *d <= 0.0) {
+            return vec![(p, drawn)];
+        }
+        let mut poly: Vec<(Vec3, f64)> = Vec::with_capacity(4);
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            if d[i] <= 0.0 {
+                poly.push((p[i], drawn[i]));
+            }
+            if (d[i] > 0.0) != (d[j] > 0.0) {
+                // From the kept end, as the caps' corners.
+                let (k, w) = if d[i] > 0.0 { (j, i) } else { (i, j) };
+                let t = share(d[k], d[w]);
+                poly.push((p[k] + (p[w] - p[k]) * t, drawn[k] + (drawn[w] - drawn[k]) * t));
+            }
+        }
+        (1..poly.len().saturating_sub(1))
+            .filter_map(|k| Some([*poly.first()?, *poly.get(k)?, *poly.get(k + 1)?]))
+            .map(|c| (c.map(|c| c.0), c.map(|c| c.1)))
+            .collect()
+    }
+}
+
+/// The surface inside the solid elements where the nodal field `at` is `level`'s value, linear in
+/// each tetrahedron ([`mesh_caps`] takes the same nodes and elements).
+pub fn level_caps(
+    model: &Model,
+    pos: &impl Fn(u32) -> Option<Vec3>,
+    hidden: &std::collections::BTreeSet<u32>,
+    at: &impl Fn(u32) -> f64,
+    level: &Level,
+) -> Vec<CapTri> {
+    caps(model, pos, hidden, &|n, _| level.away(at(n)))
+}
+
+/// The volume of the solid elements on the kept side of `level`, and of them all: exact for the
+/// linear field of each tetrahedron.
+pub fn level_volume(
+    model: &Model,
+    pos: &impl Fn(u32) -> Option<Vec3>,
+    hidden: &std::collections::BTreeSet<u32>,
+    at: &impl Fn(u32) -> f64,
+    level: &Level,
+) -> (f64, f64) {
+    let volume = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| (b - a).cross(c - a).dot(d - a).abs() / 6.0;
+    let (mut inside, mut total) = (0.0, 0.0);
+    each_tet(model, pos, hidden, &|n, _| level.away(at(n)), false, &mut |_, _, kept, away| {
+        let corners: Vec<Vec3> = kept.iter().chain(away).map(|c| c.1).collect();
+        let [a, b, c, d] = corners.as_slice() else { return };
+        let whole = volume(*a, *b, *c, *d);
+        total += whole;
+        inside += match (away, kept) {
+            ([], _) => whole,
+            ([w], [k0, k1, k2]) => whole - volume(w.1, cut(k0, w).p, cut(k1, w).p, cut(k2, w).p),
+            ([w0, w1, w2], [k]) => volume(k.1, cut(k, w0).p, cut(k, w1).p, cut(k, w2).p),
+            // The wedge between the triangles at the two kept corners, as three tetrahedra.
+            ([w0, w1], [k0, k1]) => {
+                let [a, b, c] = [k0.1, cut(k0, w0).p, cut(k0, w1).p];
+                let [d, e, f] = [k1.1, cut(k1, w0).p, cut(k1, w1).p];
+                volume(a, b, c, d) + volume(b, c, d, f) + volume(b, d, e, f)
+            }
+            _ => 0.0,
+        };
+    });
+    (inside, total)
 }
 
 /// A point's identity: its coordinates' bits.
@@ -558,6 +704,66 @@ mod tests {
                 assert!((v - (2.0 * p.y + 3.0 * p.z)).abs() < 1e-12);
             }
         }
+    }
+
+    fn one_tet4() -> Model {
+        let mut m = Model::default();
+        for (i, p) in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].into_iter().enumerate() {
+            m.set_node(i as u32 + 1, p).unwrap();
+        }
+        m.set_element(1, ElementKind::Tet4, vec![1, 2, 3, 4]).unwrap();
+        m
+    }
+
+    /// The surfaces of fields linear in the unit tetrahedron, one corner or two on a side: their area and
+    /// the volume on each side against the integrals.
+    #[test]
+    fn a_level_of_a_linear_field_has_its_area_and_volume() {
+        for m in [one_tet4(), one_tet10()] {
+            let pos = |l: u32| m.node(l).map(|n| Vec3::from(n.xyz));
+            let none = Default::default();
+            type Case = (fn([f64; 3]) -> f64, f64, f64, f64);
+            // x = 1/2: the triangle of legs 1/2 and the corner (1/2)³/6. x + y = 1/4: the rectangle √2/4 by
+            // 3/4, and beyond it 1/6 − ∫₀^¼ s (1 − s) ds.
+            let cases: [Case; 2] =
+                [(|p| p[0], 0.5, 0.125, 1.0 / 48.0), (|p| p[0] + p[1], 0.25, 3.0 * 2.0_f64.sqrt() / 16.0, 1.0 / 6.0 - (1.0 / 32.0 - 1.0 / 192.0))];
+            for (field, value, surface, volume) in cases {
+                let at = |l: u32| m.node(l).map_or(f64::NAN, |n| field(n.xyz));
+                for above in [true, false] {
+                    let level = Level { value, above };
+                    let total: f64 = level_caps(&m, &pos, &none, &at, &level).iter().map(|c| area(&c.positions())).sum();
+                    assert!((total - surface).abs() < 1e-12, "{total} of {surface}");
+                    let (inside, whole) = level_volume(&m, &pos, &none, &at, &level);
+                    let want = if above { volume } else { 1.0 / 6.0 - volume };
+                    assert!((inside - want).abs() < 1e-12 && (whole - 1.0 / 6.0).abs() < 1e-12, "{inside} of {want}, {whole}");
+                }
+            }
+        }
+    }
+
+    /// An infinite value cuts an edge at its finite end; a corner without a value leaves its
+    /// tetrahedron and triangle out.
+    #[test]
+    fn infinite_and_missing_values_cut_cleanly() {
+        let m = one_tet4();
+        let pos = |l: u32| m.node(l).map(|n| Vec3::from(n.xyz));
+        let none = Default::default();
+        let infinite = |l: u32| if l == 2 { f64::INFINITY } else { 1.0 };
+        let (below, whole) = level_volume(&m, &pos, &none, &infinite, &Level { value: 1.5, above: false });
+        let (above, _) = level_volume(&m, &pos, &none, &infinite, &Level { value: 1.5, above: true });
+        assert!(below.abs() < 1e-15 && (above - whole).abs() < 1e-15, "{below} {above} {whole}");
+        let missing = |l: u32| if l == 2 { f64::NAN } else { 1.0 };
+        assert_eq!(level_volume(&m, &pos, &none, &missing, &Level { value: 0.5, above: true }), (0.0, 0.0));
+
+        let p = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let level = Level { value: 0.5, above: true };
+        let kept = level.clip(p, [0.0, 1.0, 0.0], [0.0, 10.0, 0.0]);
+        let total: f64 = kept.iter().map(|(p, _)| area(p)).sum();
+        assert!((total - 0.125).abs() < 1e-15, "{total}");
+        assert!(kept.iter().all(|(p, v)| p.iter().zip(v).all(|(p, v)| (v - 10.0 * p.x).abs() < 1e-12)));
+        assert!(level.clip(p, [f64::NAN, 1.0, 0.0], [0.0; 3]).is_empty());
+        assert_eq!(level.clip_line([Vec3::ZERO, Vec3::X], [0.0, 2.0]), Some([Vec3::new(0.25, 0.0, 0.0), Vec3::X]));
+        assert_eq!(level.clip_line([Vec3::ZERO, Vec3::X], [0.0, 0.2]), None);
     }
 
     #[test]
