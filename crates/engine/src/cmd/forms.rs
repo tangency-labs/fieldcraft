@@ -42,6 +42,9 @@ pub const MATERIAL_LIBRARY: &[Field] = &[
     num("reference_temperature", "Stress-free temperature", D::Temperature).hint("20 degC").help("Your modelling choice: temperature of zero thermal strain. Defaults to 20 degrees Celsius, regardless of display units."),
     num("temperature", "Property temperature", D::Temperature).hint("20 degC").help("Where temperature-dependent properties give their constants (the material keeps the whole curves: heat transfer follows them). Defaults to 20 degrees Celsius, regardless of display units."),
 ];
+pub const MATERIAL_FROM_DESIGN: &[Field] = &[references("bodies", "Bodies", C::Body)
+    .help("Bodies whose design materials to import into the model; every solid body of the design when empty.")
+    .hint("every solid body")];
 pub const SECTION_DELETE: &[Field] = existing!("Section", C::Section);
 pub const REFERENCE_POINT_DELETE: &[Field] = existing!("Reference point", C::ReferencePoint);
 pub const COUPLING_DELETE: &[Field] = existing!("Coupling", C::Coupling);

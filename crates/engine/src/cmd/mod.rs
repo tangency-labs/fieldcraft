@@ -9,6 +9,7 @@ pub(crate) mod datum;
 pub(crate) mod deck;
 mod defeature;
 pub(crate) mod define;
+pub(crate) mod design_materials;
 pub mod diagnostics;
 mod difference;
 pub(crate) mod edit;
@@ -100,6 +101,7 @@ pub static ALL: &[CommandSpec] = &[
     model::INFO,
     library::LIST,
     library::ADD,
+    design_materials::FROM_DESIGN,
     geometry::OPEN,
     step::EXPORT,
     geometry::BODIES,

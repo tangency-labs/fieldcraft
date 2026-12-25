@@ -13,7 +13,7 @@ constant and temperature-dependent properties, each value with its source.
 
 | | |
 |---|---|
-| **Commands** | `model.material.create`, `model.material.edit`, `model.material.strength`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.fatigue` ([fatigue](fatigue.md)), `model.material.specific_volume`, `model.material.delete`; `model.material.library.list` and `model.material.library.add` for the [cited material library](material-library.md) |
+| **Commands** | `model.material.create`, `model.material.edit`, `model.material.strength`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.fatigue` ([fatigue](fatigue.md)), `model.material.specific_volume`, `model.material.delete`; `model.material.library.list` and `model.material.library.add` for the [cited material library](material-library.md); `model.material.from_design` for [the open design's](#materials-of-the-open-design) |
 | **Step procedure** | all structural and heat transfer procedures; see [Procedures](#procedures) |
 | **Solver** | `crates/fem` material kernels, used by `crates/solver` (CPU, f64) and `crates/explicit` |
 | **Method** | orthotropic compliance (Jones 1999); radial return (Simo & Hughes 1998, §3.3); multiplicative finite-strain plasticity (Simo 1992); Lagrangian logarithmic kinematic plasticity (Miehe, Apel & Lambrecht 2002); Johnson–Cook flow and fracture (Johnson & Cook 1983, 1985); decoupled hyperelasticity (Holzapfel 2000, §6.6); two-domain Tait PVT (Chang et al. 1996; Willerer et al. 2024, eqs. 1–9) |
@@ -54,6 +54,37 @@ properties.
 | `elastic.type` | `engineering_constants` | — | orthotropic: `young` [E1, E2, E3] > 0, `poisson` [ν12, ν13, ν23], `shear` [G12, G13, G23] > 0; ν_ij is the contraction in j under stress in i |
 | `density` | > 0 | none | mass per volume: needed by frequency steps, gravity, centrifugal loads, transient heat transfer and explicit dynamics |
 | `fluid` | `{"type": "newtonian", "viscosity"}` | none | dynamic viscosity, for fluid domains (needs a density; [Lattice Boltzmann flow](../fluid/lattice-boltzmann.md)) |
+
+### Materials of the open design
+
+`model.material.from_design` (**Materials from Design**) reads the material of each solid body of
+the open SolidCraft design or STEP file, and makes the materials, one body set `design_<Material>`
+and one solid section per material. `bodies` limits it to some bodies.
+
+```json
+{"command": "model.material.from_design", "params": {"bodies": ["Base", "Post"]}}
+```
+
+- **Taken over.** The density, and from an engineering card of a SolidCraft material its elastic
+  constants, conductivity, specific heat, expansion, yield strength and, beside it, tensile
+  strength. The reply warns of what is left out (compressive and shear strengths).
+- **Never filled in.** SolidCraft's built-in materials have a density and no elastic constants:
+  the reply names them in `missing_mechanical`, and a structural solve refuses them until you add
+  the constants. A material without a density is not made (`missing_density`): create one under the name shown in the warning and run the command again.
+- **Bodies without a material.** In a SolidCraft design they have its `Default` material and
+  density, as in its own mass; the reply says so. In a STEP file they get no section. A STEP
+  material named without a density takes the one of SolidCraft's built-in material of that name,
+  if there is one, with a warning.
+- **Assumed.** Directional properties act along the global X, Y and Z axes, and thermal strain is
+  zero at 20 °C; the reply warns of both.
+- **Your definitions stay.** A material of the same name is kept, with a warning where it differs.
+  Bodies in a section of yours, or in one of the command's you gave another material, are left.
+  Sheet bodies need a shell section and are skipped.
+
+After the design changed (`geometry.open` with `"model": "keep"`), run it again: it moves the
+bodies between its sets and removes the sections left without bodies. A material made by an
+earlier run is a material of the model by then: it is kept, and the reply says where the design now
+differs. One undo takes back the whole run.
 
 ### Strength for post-processing (`strength`)
 
