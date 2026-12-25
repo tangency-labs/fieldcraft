@@ -223,7 +223,13 @@ fn shape_at<T: Real>(p: &[Flat<T>], y: Flat<T>) -> Option<[T; 4]> {
                 if !(k1.val().abs() > 0.0) {
                     return None;
                 }
-                -k0 / k1
+                // `k0 / q` of the quadratic formula avoids dividing by `k2` while preserving the
+                // exact `Dual`/`Hyper` derivatives with respect to `k2` at `k2 = 0` (rectangular
+                // faces).
+                let disc = k1 * k1 - k2 * k0 * 4.0;
+                let root = if disc.val() > 0.0 { disc.sqrt() } else { T::cst(0.0) };
+                let q = if k1.val() >= 0.0 { -(k1 + root) * 0.5 } else { (root - k1) * 0.5 };
+                if q.val().abs() > 0.0 { k0 / q } else { -k0 / k1 }
             } else {
                 // The roots of k2 u² + k1 u + k0, computed without cancellation; the one in [0, 1]
                 // (the nearer when round-off puts both outside).
@@ -834,6 +840,41 @@ mod tests {
         for c in 0..3 {
             let sum: f64 = (0..8).map(|n| d.g[3 * n + c]).sum();
             assert!(sum.abs() < 1e-13, "{sum}");
+        }
+    }
+
+    #[test]
+    fn the_automatic_derivatives_of_a_rectangular_pair() {
+        // Exact rectangles in XY (k2 == 0 on both faces), with no coincident edges so finite
+        // differences stay strictly smooth. Tests that `shape_at` preserves the `k2` derivatives
+        // at `k2 = 0` instead of dropping them in the linear branch.
+        let base: [f64; VARS] = [
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, // secondary
+            -0.2, -0.3, 0.10, -0.2, 0.7, 0.12, 0.8, 0.7, 0.11, 0.8, -0.3, 0.09, // main, facing down
+        ];
+        let a = 2;
+        let duals: [Dual; VARS] = std::array::from_fn(|k| Dual::var(base[k], k));
+        let hypers: [Hyper; VARS] = std::array::from_fn(|k| Hyper::var(base[k], k));
+        let d = weighted_gap(&duals, a);
+        let e = weighted_gap(&hypers, a);
+        let v = weighted_gap(&base, a);
+        assert!((d.v - v).abs() < 1e-14 && (e.v - v).abs() < 1e-14);
+        let h = 1e-6;
+        let shifted = |k: usize, by: f64| {
+            let mut x = base;
+            x[k] += by;
+            x
+        };
+        for k in 0..VARS {
+            let fd = (weighted_gap(&shifted(k, h), a) - weighted_gap(&shifted(k, -h), a)) / (2.0 * h);
+            assert!((d.g[k] - fd).abs() < 1e-7 && (e.g[k] - d.g[k]).abs() < 1e-13, "gradient {k}: {} {fd}", d.g[k]);
+            let (plus, minus) = (shifted(k, h), shifted(k, -h));
+            let gp = weighted_gap(&std::array::from_fn::<Dual, VARS, _>(|i| Dual::var(plus[i], i)), a);
+            let gm = weighted_gap(&std::array::from_fn::<Dual, VARS, _>(|i| Dual::var(minus[i], i)), a);
+            for j in 0..VARS {
+                let fd = (gp.g[j] - gm.g[j]) / (2.0 * h);
+                assert!((e.hessian(k, j) - fd).abs() < 1e-6, "hessian ({k}, {j}): {} {fd}", e.hessian(k, j));
+            }
         }
     }
 

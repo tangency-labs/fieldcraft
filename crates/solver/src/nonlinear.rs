@@ -852,6 +852,7 @@ impl Problem<'_> {
         tangent: bool,
         committed: &[Vec<f64>],
         contact: &[contact::Committed],
+        contact_weight: &[Vec<f64>],
         reference: &[f64],
         band: f64,
     ) -> Result<Evaluation> {
@@ -863,7 +864,18 @@ impl Problem<'_> {
         let mut states = Vec::with_capacity(self.contacts.len());
         for (i, c) in self.contacts.iter().enumerate() {
             let empty = contact::Committed::default();
-            states.push(c.evaluate(self.mesh, u, reference, contact.get(i).unwrap_or(&empty), band, tangent, &mut internal, &mut blocks)?);
+            let weights = contact_weight.get(i).map_or(&[][..], Vec::as_slice);
+            states.push(c.evaluate_weighted(
+                self.mesh,
+                u,
+                reference,
+                contact.get(i).unwrap_or(&empty),
+                weights,
+                band,
+                tangent,
+                &mut internal,
+                &mut blocks,
+            )?);
         }
         let linear_k_seeded = blocks.is_empty() && self.mesh_tangent.linear().is_some();
         let mut k = tangent.then(|| {
@@ -1055,6 +1067,11 @@ struct Run<'a> {
     /// The contacts' multipliers per secondary node (the last converged increment's, or the
     /// current augmentation's), and the augmentations over the step.
     contact: Vec<contact::Committed>,
+    /// Frozen finite-sliding overlap weights per contact node for the current augmentation (held
+    /// constant within each Newton solve, refreshed on Uzawa updates and accepted commits).
+    contact_weight: Vec<Vec<f64>>,
+    /// Initial frozen overlap weights at step fraction 0 (for [`Run::undeformed`]).
+    contact_weight0: Vec<Vec<f64>>,
     /// The displacements of the last converged increment (all degrees of freedom).
     reference: Vec<f64>,
     /// The band of the engaged contact nodes ([`contact::ENGAGED_BAND`] once an increment's
@@ -1084,6 +1101,9 @@ impl Run<'_> {
         self.couplings_committed.clone_from(&state.couplings);
         for (l, s) in self.contact.iter_mut().zip(&evaluation.contact) {
             l.commit(s);
+        }
+        for ((c, w), s) in self.problem.contacts.iter().zip(&mut self.contact_weight).zip(&evaluation.contact) {
+            c.commit_weights(w, s);
         }
         self.problem.couplings.sync_reduction(&state.couplings, &mut self.problem.red);
         self.reference = self.problem.expand_state(state, lambda);
@@ -1181,7 +1201,7 @@ impl Run<'_> {
     fn state(&mut self, state: &NonlinearState, lambda: f64, tangent: bool) -> std::result::Result<Evaluation, Failure> {
         self.problem.couplings.sync_reduction(&state.couplings, &mut self.problem.red);
         let u = self.problem.expand_state(state, lambda);
-        Ok(self.problem.evaluate(&u, lambda, tangent, &self.committed, &self.contact, &self.reference, self.band)?)
+        Ok(self.problem.evaluate(&u, lambda, tangent, &self.committed, &self.contact, &self.contact_weight, &self.reference, self.band)?)
     }
 
     /// How the tangent of the undeformed, unloaded model factors (Cholesky): a first tangent
@@ -1194,7 +1214,16 @@ impl Run<'_> {
         let identity = CouplingState::identity(self.problem.couplings.items.len());
         self.problem.couplings.sync_reduction(&identity, &mut self.problem.red);
         let start = self.problem.start_displacement();
-        let mut e = self.problem.evaluate(&start, 0.0, true, &self.problem.committed0, &self.problem.contact0, &start, 0.0)?;
+        let mut e = self.problem.evaluate(
+            &start,
+            0.0,
+            true,
+            &self.problem.committed0,
+            &self.problem.contact0,
+            &self.contact_weight0,
+            &start,
+            contact::ROUND_OFF,
+        )?;
         let k = e.tangent.take().ok_or_else(|| Failure::Fatal(Error::Internal("tangent".into())))?;
         let [kff] = self.problem.red.reduce([&k])?;
         // A state inherited from an earlier step is an equilibrium, possibly past a limit point:
@@ -1253,10 +1282,10 @@ impl Run<'_> {
         let [mut kff] = self.problem.red.reduce([&k])?;
         drop(k);
         crate::sparse::add_entries_expanding(&mut kff, &sym_entries)?;
+        let factor = self.factor(&kff, first)?;
         if first {
             self.seed_force_floor(&kff);
         }
-        let factor = self.factor(&kff, first)?;
         self.factor_entries = factor.entries();
         let Some(prep) = TangentPrep::new(&factor, self.problem.red.neq(), &skew_blocks, self.problem.red.max_bytes())? else {
             return Err(Failure::Cutback("the tangent stiffness is singular (coupling geometric stiffness)".into()));
@@ -1275,7 +1304,7 @@ impl Run<'_> {
     fn tangent_predictor(&mut self, state0: &NonlinearState, from: f64, to: f64) -> std::result::Result<Option<(NonlinearState, f64)>, Failure> {
         self.problem.couplings.sync_reduction(&state0.couplings, &mut self.problem.red);
         let u0 = self.problem.expand_state(state0, from);
-        let mut e = self.problem.evaluate(&u0, to, true, &self.committed, &self.contact, &self.reference, self.band)?;
+        let mut e = self.problem.evaluate(&u0, to, true, &self.committed, &self.contact, &self.contact_weight, &self.reference, self.band)?;
         let k = e.tangent.take().ok_or_else(|| Failure::Fatal(Error::Internal("tangent".into())))?;
         let rf: Vec<f64> =
             self.problem.free_residual_at(&e, to).iter().zip(prescribed_force(&self.problem.red, &k, to - from)).map(|(a, b)| a - b).collect();
@@ -1347,7 +1376,18 @@ impl Run<'_> {
             }
             self.iterations += 1;
             let first = self.force_floor.is_none();
-            let (factor, prep) = self.assemble_and_factor(&current, &mut eval, first)?;
+            let (factor, prep) = match self.assemble_and_factor(&current, &mut eval, first) {
+                Err(Failure::Cutback(_))
+                    if first && self.band == 0.0 && !self.problem.contacts.is_empty() && matches!(self.undeformed()?, Ok(())) =>
+                {
+                    self.band = contact::ENGAGED_BAND;
+                    eval = self.state(&current, lambda, true)?;
+                    r = self.residual(&eval, lambda);
+                    sets = (None, active_sets(&eval));
+                    self.assemble_and_factor(&current, &mut eval, true)?
+                }
+                other => other?,
+            };
             let mut dq = r.clone();
             prep.solve(&factor, &mut dq)?;
             if dq.iter().any(|v| !v.is_finite()) {
@@ -1423,13 +1463,11 @@ impl Run<'_> {
             return Ok(c);
         }
         loop {
-            let error = self
-                .problem
-                .contacts
-                .iter()
-                .zip(&self.contact)
-                .zip(&c.evaluation.contact)
-                .fold(0.0f64, |m, ((i, l), s)| m.max(i.augmentation_error(&l.multipliers, s)));
+            let error =
+                self.problem.contacts.iter().enumerate().zip(&self.contact).zip(&c.evaluation.contact).fold(0.0f64, |m, (((idx, i), l), s)| {
+                    let w = self.contact_weight.get(idx).map_or(&[][..], Vec::as_slice);
+                    m.max(i.augmentation_error_with_weight(&l.multipliers, w, s))
+                });
             if error <= contact::GAP_TOLERANCE {
                 return Ok(c);
             }
@@ -1443,8 +1481,12 @@ impl Run<'_> {
             *count += 1;
             self.augmentations += 1;
             self.augmentation = *count;
-            for (l, s) in self.contact.iter_mut().zip(&c.evaluation.contact) {
-                l.multipliers.clone_from(&s.pressure);
+            if self.contact_weight.len() < self.problem.contacts.len() {
+                self.contact_weight.resize_with(self.problem.contacts.len(), Vec::new);
+            }
+            for ((i, (l, w)), s) in self.problem.contacts.iter().zip(self.contact.iter_mut().zip(&mut self.contact_weight)).zip(&c.evaluation.contact)
+            {
+                i.update_augmentation(l, w, s);
             }
             // From the converged state, measured against the increment's start and its first
             // correction like the increment itself.
@@ -2014,7 +2056,11 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     // The starting state first: an element that is bad before the step moves is an error in
     // the model, not a reason to cut increments back.
     let start_u = problem.start_displacement();
-    let undeformed = problem.evaluate(&start_u, 0.0, false, &committed0, &contact0, &start_u, 0.0)?;
+    let undeformed = problem.evaluate(&start_u, 0.0, false, &committed0, &contact0, &[], &start_u, 0.0)?;
+    let mut contact_weight0: Vec<Vec<f64>> = problem.contacts.iter().map(|c| vec![0.0; c.nodes.len()]).collect();
+    for ((c, w), s) in problem.contacts.iter().zip(&mut contact_weight0).zip(&undeformed.contact) {
+        c.commit_weights(w, s);
+    }
     let path_dependent = problem.materials.iter().any(MaterialModel::is_path_dependent);
     // Rotations (radians, their forces moments) are measured apart from translations.
     let rotation: Vec<bool> = (0..mesh.dofs()).map(|d| matches!(mesh.layout.locate(d), Some((_, DofKind::Rx | DofKind::Ry | DofKind::Rz)))).collect();
@@ -2072,6 +2118,8 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         couplings_committed,
         undeformed: None,
         contact: contact0,
+        contact_weight: contact_weight0.clone(),
+        contact_weight0,
         reference: start_u.clone(),
         band: 0.0,
         augmentations: 0,
@@ -2132,6 +2180,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
                 }
             }
             let saved = run.contact.clone();
+            let saved_weight = run.contact_weight.clone();
             let mut augmentations = 0;
             run.augmentation = 0;
             let solved = run
@@ -2139,6 +2188,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
                 .and_then(|c| run.augment(c, &state, target_lambda, change.abs(), &mut iterations, &mut augmentations, &mut warnings));
             if solved.is_err() {
                 run.contact = saved;
+                run.contact_weight = saved_weight;
             }
             match solved {
                 Ok(c) => {
@@ -2203,7 +2253,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let u = run.problem.expand_state(&state, lambda);
     let evaluation = match last {
         Some(e) => e,
-        None => run.problem.evaluate(&u, lambda, false, &run.committed, &run.contact, &run.reference, 0.0)?,
+        None => run.problem.evaluate(&u, lambda, false, &run.committed, &run.contact, &run.contact_weight, &run.reference, 0.0)?,
     };
     if let Some((at, negative)) = history
         .increments
@@ -3033,6 +3083,8 @@ mod tests {
             couplings_committed,
             undeformed: None,
             contact: Vec::new(),
+            contact_weight: Vec::new(),
+            contact_weight0: Vec::new(),
             reference: vec![0.0; mesh.dofs()],
             band: 0.0,
             augmentations: 0,
@@ -3597,7 +3649,7 @@ mod tests {
         }
 
         for with_tangent in [true, false] {
-            let ec = cached.evaluate(&end.u, lambda, with_tangent, &end.committed, &end.contact, &zero_ref, 0.0).unwrap();
+            let ec = cached.evaluate(&end.u, lambda, with_tangent, &end.committed, &end.contact, &[], &zero_ref, 0.0).unwrap();
             let eu = evaluate_uncached_reference(&cached, &end.u, lambda, with_tangent, &end.committed, &end.contact, &zero_ref, 0.0);
             for i in 0..n {
                 let v = lin_valence[i];
@@ -3770,7 +3822,7 @@ mod tests {
         let t1 = std::time::Instant::now();
         let mut f_checksum = 0.0f64;
         for tangent in [true, false].into_iter().cycle().take(40) {
-            let ev = problem.evaluate(&end.u, 1.0, tangent, &end.committed, &end.contact, &zero_ref, 0.0).unwrap();
+            let ev = problem.evaluate(&end.u, 1.0, tangent, &end.committed, &end.contact, &[], &zero_ref, 0.0).unwrap();
             f_checksum += ev.internal.iter().map(|x| x * x).sum::<f64>().sqrt();
         }
         let eval_ms = t1.elapsed().as_secs_f64() * 1e3;
@@ -3787,5 +3839,270 @@ mod tests {
             u_norm,
             f_checksum
         );
+    }
+
+    #[test]
+    fn repro_issue_824() {
+        use fieldcraft_model::{
+            Contact, ContactSurfaces, Elastic, ElementFace, ElementKind, Formulation, Hyperelastic, Material, Section, Set, Target,
+        };
+        fn make_model(n: usize, line_search: bool, max_iterations: u32) -> (Model, Vec<[f64; 3]>) {
+            let mut model = Model::default();
+            let mut nodes = Vec::new();
+            let mut elements = 0u32;
+            let mut add_block = |m: usize, nz: usize, z0: f64, top: bool| -> Vec<ElementFace> {
+                let first = nodes.len() as u32 + 1;
+                let id = |i: usize, j: usize, k: usize| first + (i + (m + 1) * (j + (m + 1) * k)) as u32;
+                for k in 0..=nz {
+                    for j in 0..=m {
+                        for i in 0..=m {
+                            nodes.push([i as f64 / m as f64, j as f64 / m as f64, z0 + k as f64 * 0.5 / nz as f64]);
+                            model.set_node(nodes.len() as u32, *nodes.last().unwrap()).unwrap();
+                        }
+                    }
+                }
+                let mut faces = Vec::new();
+                for k in 0..nz {
+                    for j in 0..m {
+                        for i in 0..m {
+                            elements += 1;
+                            model
+                                .set_element(
+                                    elements,
+                                    ElementKind::Hex8,
+                                    vec![
+                                        id(i, j, k),
+                                        id(i + 1, j, k),
+                                        id(i + 1, j + 1, k),
+                                        id(i, j + 1, k),
+                                        id(i, j, k + 1),
+                                        id(i + 1, j, k + 1),
+                                        id(i + 1, j + 1, k + 1),
+                                        id(i, j + 1, k + 1),
+                                    ],
+                                )
+                                .unwrap();
+                            if (top && k == nz - 1) || (!top && k == 0) {
+                                faces.push(ElementFace { element: elements, face: if top { 2 } else { 1 } });
+                            }
+                        }
+                    }
+                }
+                faces
+            };
+            let lower = add_block(n, n, -0.5, true);
+            let upper = add_block(n + 1, n, 0.0, false);
+            model.add_set("all", Set { elements: (1..=elements).collect(), ..Set::default() }).unwrap();
+            model
+                .add_material(
+                    "material",
+                    Material {
+                        elastic: Some(Elastic::Isotropic { young: 1e6, poisson: 0.3 }),
+                        hyperelastic: Some(Hyperelastic::NeoHookean {}),
+                        density: Some(1000.0),
+                        ..Material::default()
+                    },
+                )
+                .unwrap();
+            model
+                .add_section(
+                    "section",
+                    Section {
+                        set: "all".into(),
+                        material: "material".into(),
+                        kind: SectionKind::Solid {},
+                        formulation: Formulation::default(),
+                        reference_point: None,
+                    },
+                )
+                .unwrap();
+            model.add_set("lower", Set { faces: lower, ..Set::default() }).unwrap();
+            model.add_set("upper", Set { faces: upper, ..Set::default() }).unwrap();
+            let mut contact = Contact::new(ContactSurfaces::Pair { main: "lower".into(), secondary: "upper".into() });
+            contact.initial_penetration = fieldcraft_model::InitialPenetration::Refuse;
+            model.add_contact("interface", contact).unwrap();
+            let settings = NonlinearStatic {
+                initial_increment: 0.05,
+                max_increment: 0.05,
+                min_increment: 1e-8,
+                max_increments: 1000,
+                max_iterations,
+                nonlinear_geometry: true,
+                line_search,
+                tolerances: fieldcraft_model::Tolerances { force: 1e-6, displacement: 1e-5, energy: 1e-10 },
+                ..NonlinearStatic::default()
+            };
+            model.add_step(Step::new("step", Procedure::NonlinearStatic(settings)), None).unwrap();
+            for (label, xyz) in (1u32..).zip(&nodes) {
+                let mut values = [None; 6];
+                if xyz[0].abs() < 1e-12 {
+                    values[0] = Some(0.0);
+                }
+                if xyz[1].abs() < 1e-12 {
+                    values[1] = Some(0.0);
+                }
+                if (xyz[2] + 0.5).abs() < 1e-12 {
+                    values[2] = Some(0.0);
+                }
+                if (xyz[2] - 0.5).abs() < 1e-12 {
+                    values[2] = Some(-0.1);
+                }
+                if values.iter().any(Option::is_some) {
+                    let name = format!("bc{label}");
+                    model.add_set(&name, Set { nodes: vec![label], ..Set::default() }).unwrap();
+                    model.add_boundary_condition(&name, BoundaryCondition::Displacement { target: Target::Set(name.clone()), values }).unwrap();
+                    model.set_boundary_condition_active("step", &name, true).unwrap();
+                }
+            }
+            (model, nodes)
+        }
+        let mut ok = Vec::new();
+        for (n, ls) in [(1, false), (2, false), (3, false), (3, true), (4, false), (4, true), (5, false)] {
+            let (model, nodes) = make_model(n, ls, 30);
+            let r = solve_nonlinear(&model, Some("step"), &Limits::default())
+                .unwrap_or_else(|e| panic!("non-matching contact block compression failed for n={n} ls={ls}: {e}"));
+            let top: f64 = r.nodes.iter().zip(&r.reaction).filter(|&(&l, _)| (nodes[l as usize - 1][2] - 0.5).abs() < 1e-12).map(|(_, f)| f[2]).sum();
+            let bot: f64 = r.nodes.iter().zip(&r.reaction).filter(|&(&l, _)| (nodes[l as usize - 1][2] + 0.5).abs() < 1e-12).map(|(_, f)| f[2]).sum();
+            assert!((top + bot).abs() < 1e-5 * top.abs().max(1.0), "n={n} ls={ls}: top {top} vs bot {bot}");
+            ok.push(format!("n={n}:OK({}/{})", r.nonlinear.as_ref().unwrap().increments.len(), r.nonlinear.as_ref().unwrap().iterations));
+        }
+        assert_eq!(ok.len(), 7);
+    }
+
+    #[test]
+    fn stacked_hex8_blocks_5_20_50_pieces_balance_reactions() {
+        use fieldcraft_model::{
+            Contact, ContactSurfaces, Elastic, ElementFace, ElementKind, Formulation, Hyperelastic, Material, Section, Set, Target,
+        };
+        for n_pieces in [5usize, 20, 50] {
+            let mut model = Model::default();
+            let mut nodes: Vec<[f64; 3]> = Vec::new();
+            let mut elements = 0u32;
+            let mut block_faces: Vec<(Vec<ElementFace>, Vec<ElementFace>)> = Vec::with_capacity(n_pieces);
+            for p in 0..n_pieces {
+                let m = if p % 2 == 0 { 1usize } else { 2usize };
+                let z0 = p as f64;
+                let first = nodes.len() as u32 + 1;
+                let id = |i: usize, j: usize, k: usize| first + (i + (m + 1) * (j + (m + 1) * k)) as u32;
+                for k in 0..=1 {
+                    for j in 0..=m {
+                        for i in 0..=m {
+                            nodes.push([i as f64 / m as f64, j as f64 / m as f64, z0 + k as f64]);
+                            model.set_node(nodes.len() as u32, *nodes.last().unwrap()).unwrap();
+                        }
+                    }
+                }
+                let (mut bot, mut top) = (Vec::new(), Vec::new());
+                for j in 0..m {
+                    for i in 0..m {
+                        elements += 1;
+                        model
+                            .set_element(
+                                elements,
+                                ElementKind::Hex8,
+                                vec![
+                                    id(i, j, 0),
+                                    id(i + 1, j, 0),
+                                    id(i + 1, j + 1, 0),
+                                    id(i, j + 1, 0),
+                                    id(i, j, 1),
+                                    id(i + 1, j, 1),
+                                    id(i + 1, j + 1, 1),
+                                    id(i, j + 1, 1),
+                                ],
+                            )
+                            .unwrap();
+                        bot.push(ElementFace { element: elements, face: 1 });
+                        top.push(ElementFace { element: elements, face: 2 });
+                    }
+                }
+                block_faces.push((bot, top));
+            }
+            model.add_set("all", Set { elements: (1..=elements).collect(), ..Set::default() }).unwrap();
+            model
+                .add_material(
+                    "material",
+                    Material {
+                        elastic: Some(Elastic::Isotropic { young: 1e6, poisson: 0.3 }),
+                        hyperelastic: Some(Hyperelastic::NeoHookean {}),
+                        density: Some(1000.0),
+                        ..Material::default()
+                    },
+                )
+                .unwrap();
+            model
+                .add_section(
+                    "section",
+                    Section {
+                        set: "all".into(),
+                        material: "material".into(),
+                        kind: SectionKind::Solid {},
+                        formulation: Formulation::default(),
+                        reference_point: None,
+                    },
+                )
+                .unwrap();
+            for p in 0..(n_pieces - 1) {
+                let main = format!("top_{p}");
+                let sec = format!("bot_{}", p + 1);
+                model.add_set(&main, Set { faces: block_faces[p].1.clone(), ..Set::default() }).unwrap();
+                model.add_set(&sec, Set { faces: block_faces[p + 1].0.clone(), ..Set::default() }).unwrap();
+                let mut contact = Contact::new(ContactSurfaces::Pair { main, secondary: sec });
+                contact.initial_penetration = fieldcraft_model::InitialPenetration::Refuse;
+                model.add_contact(&format!("pair_{p}"), contact).unwrap();
+            }
+            let z_top = n_pieces as f64;
+            let uz = -0.002 * z_top;
+            let settings = NonlinearStatic {
+                initial_increment: 0.25,
+                max_increment: 0.5,
+                min_increment: 1e-6,
+                max_increments: 200,
+                max_iterations: 40,
+                nonlinear_geometry: true,
+                tolerances: fieldcraft_model::Tolerances { force: 1e-6, displacement: 1e-5, energy: 1e-10 },
+                ..NonlinearStatic::default()
+            };
+            model.add_step(Step::new("step", Procedure::NonlinearStatic(settings)), None).unwrap();
+            for (label, xyz) in (1u32..).zip(&nodes) {
+                let mut values = [None; 6];
+                if xyz[0].abs() < 1e-12 {
+                    values[0] = Some(0.0);
+                }
+                if xyz[1].abs() < 1e-12 {
+                    values[1] = Some(0.0);
+                }
+                if xyz[2].abs() < 1e-12 {
+                    values[2] = Some(0.0);
+                }
+                if (xyz[2] - z_top).abs() < 1e-12 {
+                    values[2] = Some(uz);
+                }
+                if values.iter().any(Option::is_some) {
+                    let name = format!("bc{label}");
+                    model.add_set(&name, Set { nodes: vec![label], ..Set::default() }).unwrap();
+                    model.add_boundary_condition(&name, BoundaryCondition::Displacement { target: Target::Set(name.clone()), values }).unwrap();
+                    model.set_boundary_condition_active("step", &name, true).unwrap();
+                }
+            }
+            let t0 = std::time::Instant::now();
+            let res = solve_nonlinear(&model, Some("step"), &Limits::default())
+                .unwrap_or_else(|e| panic!("stack of {n_pieces} non-matching pieces failed: {e}"));
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+            let nl = res.nonlinear.as_ref().unwrap();
+            assert!((nl.increments.last().unwrap().load_factor - 1.0).abs() < 1e-9, "stack={n_pieces}: incomplete");
+            let top: f64 =
+                res.nodes.iter().zip(&res.reaction).filter(|&(&l, _)| (nodes[l as usize - 1][2] - z_top).abs() < 1e-12).map(|(_, f)| f[2]).sum();
+            let bot: f64 = res.nodes.iter().zip(&res.reaction).filter(|&(&l, _)| nodes[l as usize - 1][2].abs() < 1e-12).map(|(_, f)| f[2]).sum();
+            assert!(bot > 0.0 && top < 0.0 && (top + bot).abs() < 1e-5 * bot, "stack={n_pieces}: top {top} vs bot {bot}");
+            eprintln!(
+                "stack={n_pieces} incs={} iters={} time_ms={elapsed_ms:.1} dofs={} eqs={} factor_entries={}",
+                nl.increments.len(),
+                nl.iterations,
+                res.stats.dofs,
+                res.stats.equations,
+                res.stats.factor_entries
+            );
+        }
     }
 }
