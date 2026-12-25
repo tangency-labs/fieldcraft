@@ -692,6 +692,22 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.spectrum",
+        &[
+            ("/max_displacement/value", Dim::Length),
+            ("/max_von_mises/value", Dim::Stress),
+            ("/base_force", Dim::Force),
+            ("/modes/*/frequency", Dim::Hertz),
+            ("/modes/*/acceleration", Dim::Acceleration),
+            ("/modes/*/effective_mass", Dim::Mass),
+            ("/modes/*/base_force", Dim::Force),
+            ("/nodes/*/displacement", Dim::Length),
+            ("/nodes/*/displacement_magnitude", Dim::Length),
+            ("/nodes/*/stress", Dim::Stress),
+            ("/nodes/*/von_mises", Dim::Stress),
+        ],
+    ),
+    (
         "solve.explicit",
         &[
             ("/time", Dim::Time),
