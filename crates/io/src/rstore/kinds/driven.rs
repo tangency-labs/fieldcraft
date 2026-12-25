@@ -1,15 +1,16 @@
 //! The `driven` kind: a driven electromagnetic step's port modes and, per frequency, its S-matrix, propagation
 //! constants, absorbed shares and far field. It holds no nodal field.
 //!
-//! The table `ports` holds one row per port: its number, mode name, sides (broad, narrow) and cutoffs (its own, the
-//! next mode's). The table `points` holds one row per frequency: the frequency, the S-matrix as ragged
-//! (re, im) records row by row (`ports²` of them), β per port as (re, im), the absorbed share per port, the far
-//! field's flag and power, and its pattern as ragged records (θ, φ, E_θ re, im, E_φ re, im, directivity,
-//! cross-section). An absent absorbed share, directivity, cross-section or power is NaN: the check holds every
-//! present one finite, so NaN stands for absent alone.
+//! The table `ports` holds one row per port: its number, mode name, sides (broad, narrow; a lumped port's width across
+//! the gap, then the gap's length, whichever is longer) and cutoffs (its own, the next mode's), and with a lumped port
+//! among them its reference resistance (Ω), absent for a mode. The table `points` holds one row per frequency: the frequency,
+//! the S-matrix as ragged (re, im) records row by row (`ports²` of them), β per port as (re, im), the absorbed share per
+//! port, the far field's flag and power, and its pattern as ragged records (θ, φ, E_θ re, im, E_φ re, im, directivity, cross-section). An absent absorbed share, directivity,
+//! cross-section, power or resistance is NaN, as are a lumped port's cutoffs and β: the check holds every present one
+//! finite, so NaN stands for absent alone.
 
 use fieldcraft_solver::analysis::Stats;
-use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, FarFieldPoint, PatternPoint, PortMode};
+use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, FarFieldPoint, LUMPED, PatternPoint, PortMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -19,7 +20,14 @@ use crate::store::{ReadStore, WriteStore};
 use crate::{Error, Result};
 
 pub const KIND: &str = "driven";
-pub const SCHEMA: u32 = 1;
+/// Schema 2 has lumped ports.
+pub const SCHEMA: u32 = 2;
+
+/// The schema `r` is written with: 1 without a lumped port, which every version reads, so only a result an older
+/// version would misread is newer than it.
+pub fn schema(r: &DrivenResult) -> u32 {
+    if r.ports.iter().any(|p| p.resistance.is_some()) { SCHEMA } else { 1 }
+}
 
 /// The values of one pattern record.
 const PATTERN: usize = 8;
@@ -71,8 +79,13 @@ fn write_ports<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, ports:
     w.strings(store, "tables/ports/mode", &modes)?;
     let sides: Vec<f64> = ports.iter().flat_map(|p| [p.width, p.height]).collect();
     w.column_f64(store, "ports", "sides", 2, &sides)?;
-    let cutoffs: Vec<f64> = ports.iter().flat_map(|p| [p.cutoff, p.next_cutoff]).collect();
-    w.column_f64(store, "ports", "cutoffs", 2, &cutoffs)
+    let cutoffs: Vec<f64> = ports.iter().flat_map(|p| [p.cutoff, p.next_cutoff]).map(|c| c.unwrap_or(f64::NAN)).collect();
+    w.column_f64(store, "ports", "cutoffs", 2, &cutoffs)?;
+    if ports.iter().any(|p| p.resistance.is_some()) {
+        let resistances: Vec<f64> = ports.iter().map(|p| p.resistance.unwrap_or(f64::NAN)).collect();
+        w.column_f64(store, "ports", "resistance", 1, &resistances)?;
+    }
+    Ok(())
 }
 
 fn read_ports<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<PortMode>> {
@@ -83,11 +96,23 @@ fn read_ports<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<PortMo
     check_count("the port sides", sides.len(), numbers.len(), false)?;
     let cutoffs = records::<2>(&r.column_f64("ports", "cutoffs", 2)?)?;
     check_count("the port cutoffs", cutoffs.len(), numbers.len(), false)?;
+    let resistances = if modes.iter().any(|m| m == LUMPED) { r.column_f64("ports", "resistance", 1)? } else { vec![f64::NAN; numbers.len()] };
+    check_count("the port resistances", resistances.len(), numbers.len(), false)?;
+    let present = |x: f64| (!x.is_nan()).then_some(x);
     Ok(numbers
         .into_iter()
         .zip(modes)
         .zip(sides.into_iter().zip(cutoffs))
-        .map(|((port, mode), ([width, height], [cutoff, next_cutoff]))| PortMode { port, mode, width, height, cutoff, next_cutoff })
+        .zip(resistances)
+        .map(|(((port, mode), ([width, height], [cutoff, next_cutoff])), resistance)| PortMode {
+            port,
+            mode,
+            width,
+            height,
+            cutoff: present(cutoff),
+            next_cutoff: present(next_cutoff),
+            resistance: present(resistance),
+        })
         .collect())
 }
 
@@ -98,7 +123,7 @@ fn write_points<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, point
     let s: Vec<f64> = points.iter().flat_map(|p| p.s.iter().flatten().flatten().copied()).collect();
     w.ragged_f64(store, "tables/points/s", 2, &s_at, &s)?;
     let beta_at = ragged_offsets(points.iter().map(|p| p.beta.len()))?;
-    let beta: Vec<f64> = points.iter().flat_map(|p| p.beta.iter().flatten().copied()).collect();
+    let beta: Vec<f64> = points.iter().flat_map(|p| p.beta.iter().flat_map(|b| b.unwrap_or([f64::NAN; 2]))).collect();
     w.ragged_f64(store, "tables/points/beta", 2, &beta_at, &beta)?;
     let absorbed_at = ragged_offsets(points.iter().map(|p| p.absorbed.len()))?;
     let absorbed: Vec<f64> = points.iter().flat_map(|p| p.absorbed.iter().map(|a| a.unwrap_or(f64::NAN))).collect();
@@ -141,7 +166,8 @@ fn read_points<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<Drive
             } else {
                 return Err(Error::Invalid("a frequency without a far field has a pattern".into()));
             };
-            Ok(DrivenPoint { frequency, s, beta: next_of(&mut beta, "points")?, absorbed, far_field })
+            let beta = next_of(&mut beta, "points")?.into_iter().map(|b| (!b.iter().all(|x| x.is_nan())).then_some(b)).collect();
+            Ok(DrivenPoint { frequency, s, beta, absorbed, far_field })
         })
         .collect()
 }
@@ -184,8 +210,18 @@ pub fn check(d: &DrivenResult) -> Result<()> {
     if !ascending(&d.ports.iter().map(|m| m.port).collect::<Vec<_>>()) {
         return Err(Error::Invalid("its ports do not ascend".into()));
     }
-    if d.ports.iter().any(|m| ![m.width, m.height, m.cutoff, m.next_cutoff].iter().all(|x| x.is_finite())) {
+    if d.ports.iter().any(|m| ![Some(m.width), Some(m.height), m.cutoff, m.next_cutoff].iter().flatten().all(|x| x.is_finite())) {
         return Err(Error::Invalid("a port's sides or cutoffs are not finite numbers".into()));
+    }
+    // A lumped port has a resistance and no mode; every other port the reverse.
+    for m in &d.ports {
+        let lumped = m.mode == LUMPED;
+        if m.resistance.is_some() != lumped || m.cutoff.is_some() == lumped || m.next_cutoff.is_some() == lumped {
+            return Err(Error::Invalid(format!("port {} is neither a mode with its cutoffs nor a lumped port with its resistance", m.port)));
+        }
+        if m.resistance.is_some_and(|r| !(r.is_finite() && r > 0.0)) {
+            return Err(Error::Invalid(format!("port {}'s resistance is not a positive finite number", m.port)));
+        }
     }
     let bad = |x: &f64| !x.is_finite();
     let mut last = 0.0;
@@ -201,7 +237,10 @@ pub fn check(d: &DrivenResult) -> Result<()> {
         check_count("an S-matrix", p.s.len(), n, false)?;
         check_count("a β", p.beta.len(), n, false)?;
         check_count("an absorbed share", p.absorbed.len(), n, false)?;
-        if p.s.iter().flatten().chain(&p.beta).flatten().any(bad) || p.absorbed.iter().flatten().any(bad) {
+        if d.ports.iter().zip(&p.beta).any(|(m, b)| m.resistance.is_some() == b.is_some()) {
+            return Err(Error::Invalid(format!("at {} Hz a mode has no β, or a lumped port has one", p.frequency)));
+        }
+        if p.s.iter().flatten().chain(p.beta.iter().flatten()).flatten().any(bad) || p.absorbed.iter().flatten().any(bad) {
             return Err(Error::Invalid(format!("an S-matrix, β or absorbed share at {} Hz is not a finite number", p.frequency)));
         }
         if let Some(f) = &p.far_field {

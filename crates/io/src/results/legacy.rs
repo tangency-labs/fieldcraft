@@ -293,6 +293,68 @@ struct ExplicitV16 {
     warnings: Vec<String>,
 }
 
+/// A port of a driven result as encoding 16 holds it: every port has a mode.
+#[derive(serde::Deserialize)]
+struct PortModeV16 {
+    port: u32,
+    mode: String,
+    width: f64,
+    height: f64,
+    cutoff: f64,
+    next_cutoff: f64,
+}
+
+/// One frequency of a driven result as encoding 16 holds it.
+#[derive(serde::Deserialize)]
+struct DrivenPointV16 {
+    frequency: f64,
+    s: Vec<Vec<[f64; 2]>>,
+    beta: Vec<[f64; 2]>,
+    absorbed: Vec<Option<f64>>,
+    #[serde(default)]
+    far_field: Option<fieldcraft_solver::FarFieldPoint>,
+}
+
+/// A driven result as encoding 16 holds it.
+#[derive(serde::Deserialize)]
+struct DrivenV16 {
+    step: String,
+    ports: Vec<PortModeV16>,
+    points: Vec<DrivenPointV16>,
+    order: u8,
+    stats: fieldcraft_solver::analysis::Stats,
+    warnings: Vec<String>,
+}
+
+impl DrivenV16 {
+    fn into_result(self) -> fieldcraft_solver::DrivenResult {
+        let port = |p: PortModeV16| fieldcraft_solver::PortMode {
+            port: p.port,
+            mode: p.mode,
+            width: p.width,
+            height: p.height,
+            cutoff: Some(p.cutoff),
+            next_cutoff: Some(p.next_cutoff),
+            resistance: None,
+        };
+        let point = |p: DrivenPointV16| fieldcraft_solver::DrivenPoint {
+            frequency: p.frequency,
+            s: p.s,
+            beta: p.beta.into_iter().map(Some).collect(),
+            absorbed: p.absorbed,
+            far_field: p.far_field,
+        };
+        fieldcraft_solver::DrivenResult {
+            step: self.step,
+            ports: self.ports.into_iter().map(port).collect(),
+            points: self.points.into_iter().map(point).collect(),
+            order: self.order,
+            stats: self.stats,
+            warnings: self.warnings,
+        }
+    }
+}
+
 impl ExplicitV16 {
     fn into_result(self) -> ExplicitResult {
         ExplicitResult {
@@ -413,7 +475,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
             6 => Solved::Implicit(StepResult::Harmonic(codec::decode(payload).map_err(damaged)?)),
             7 => Solved::Implicit(StepResult::Magnetostatic(codec::decode(payload).map_err(damaged)?)),
             FLUID_FV_KIND => Solved::FluidFv(Box::new(codec::decode(payload).map_err(damaged)?)),
-            DRIVEN_KIND => Solved::Implicit(StepResult::Driven(codec::decode(payload).map_err(damaged)?)),
+            DRIVEN_KIND => Solved::Implicit(StepResult::Driven(codec::decode::<DrivenV16>(payload).map_err(damaged)?.into_result())),
             k => {
                 return invalid(format!(
                     "{PART}: step `{name}` has a result of unknown kind {k} (a newer encoding than this version reads, or a damaged file)"
@@ -446,7 +508,7 @@ fn check_driven(d: &fieldcraft_solver::DrivenResult) -> std::result::Result<(), 
     if !ascending(&d.ports.iter().map(|m| m.port).collect::<Vec<_>>()) {
         return Err("its ports do not ascend".into());
     }
-    if d.ports.iter().any(|m| ![m.width, m.height, m.cutoff, m.next_cutoff].iter().all(|x| x.is_finite())) {
+    if d.ports.iter().any(|m| ![Some(m.width), Some(m.height), m.cutoff, m.next_cutoff].iter().flatten().all(|x| x.is_finite())) {
         return Err("a port's sides or cutoffs are not finite numbers".into());
     }
     let mut last = 0.0;
@@ -461,7 +523,7 @@ fn check_driven(d: &fieldcraft_solver::DrivenResult) -> std::result::Result<(), 
         }
         lengths(n, &[("an S-matrix", p.s.len(), false), ("a β", p.beta.len(), false), ("an absorbed share", p.absorbed.len(), false)])?;
         let bad = |x: &f64| !x.is_finite();
-        if p.s.iter().flatten().chain(&p.beta).flatten().any(bad) || p.absorbed.iter().flatten().any(bad) {
+        if p.s.iter().flatten().chain(p.beta.iter().flatten()).flatten().any(bad) || p.absorbed.iter().flatten().any(bad) {
             return Err(format!("an S-matrix, β or absorbed share at {} Hz is not a finite number", p.frequency));
         }
         if let Some(f) = &p.far_field {

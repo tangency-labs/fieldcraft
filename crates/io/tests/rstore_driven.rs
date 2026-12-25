@@ -8,10 +8,10 @@ use fieldcraft_io::results::SolvedRef;
 use fieldcraft_io::rstore::kinds::{check_solved, driven, kind_of};
 use fieldcraft_solver::StepResult;
 use fieldcraft_solver::analysis::Stats;
-use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, FarFieldPoint, PatternPoint, PortMode};
+use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, FarFieldPoint, LUMPED, PatternPoint, PortMode};
 
 fn port(port: u32) -> PortMode {
-    PortMode { port, mode: "TE10".into(), width: 0.02286, height: 0.01016, cutoff: 6.557e9, next_cutoff: 1.3114e10 }
+    PortMode { port, mode: "TE10".into(), width: 0.02286, height: 0.01016, cutoff: Some(6.557e9), next_cutoff: Some(1.3114e10), resistance: None }
 }
 
 fn direction(theta: f64, directivity: Option<f64>) -> PatternPoint {
@@ -24,7 +24,7 @@ fn result() -> DrivenResult {
     let point = |frequency: f64, absorbed: Vec<Option<f64>>, far_field: Option<FarFieldPoint>| DrivenPoint {
         frequency,
         s: vec![vec![[0.01, -0.02], [0.99, 0.1]], vec![[0.99, 0.1], [-0.0, 1e-300]]],
-        beta: vec![[150.0, 0.0], [0.0, -3.5]],
+        beta: vec![Some([150.0, 0.0]), Some([0.0, -3.5])],
         absorbed,
         far_field,
     };
@@ -58,6 +58,25 @@ fn driven_round_trips_bit_for_bit_with_every_array_read() {
     }
 }
 
+/// The result with port 2 a lumped one.
+fn with_lumped() -> DrivenResult {
+    let mut r = result();
+    r.ports[1] = PortMode { mode: LUMPED.into(), cutoff: None, next_cutoff: None, resistance: Some(50.0), ..port(2) };
+    for p in &mut r.points {
+        p.beta[1] = None;
+    }
+    r
+}
+
+/// A lumped port reads back with its resistance, no cutoff and no β, under a schema of its own, so a version that
+/// knows modes only leaves the step out instead of misreading it; a result without one keeps schema 1.
+#[test]
+fn a_lumped_port_reads_back() {
+    assert_eq!((driven::schema(&result()), driven::schema(&with_lumped())), (1, driven::SCHEMA));
+    let step = StepResult::Driven(with_lumped());
+    common::assert_bit_exact(SolvedRef::Implicit(&step));
+}
+
 /// Each result its readers could not index is refused by the kind's check, which `write_solved` runs first.
 #[test]
 fn a_driven_result_readers_could_not_index_is_refused() {
@@ -83,9 +102,24 @@ fn a_driven_result_readers_could_not_index_is_refused() {
     refused("frequencies out of order", &|r| r.points.swap(0, 1));
     refused("ports out of order", &|r| r.ports.swap(0, 1));
     refused("a port width that is not a number", &|r| r.ports[0].width = f64::NAN);
-    refused("an infinite next cutoff", &|r| r.ports[1].next_cutoff = f64::INFINITY);
+    refused("an infinite next cutoff", &|r| r.ports[1].next_cutoff = Some(f64::INFINITY));
     refused("an S-parameter that is not a number", &|r| r.points[0].s[0][0] = [f64::NAN, 0.0]);
-    refused("an infinite β", &|r| r.points[0].beta[0][1] = f64::INFINITY);
+    refused("an infinite β", &|r| r.points[0].beta[0] = Some([150.0, f64::INFINITY]));
+    refused("a mode without its cutoff", &|r| r.ports[0].cutoff = None);
+    refused("a mode without its β", &|r| r.points[0].beta[0] = None);
+    refused("a mode with a resistance", &|r| r.ports[0].resistance = Some(50.0));
+    refused("a lumped port without a resistance", &|r| {
+        *r = with_lumped();
+        r.ports[1].resistance = None;
+    });
+    refused("a lumped port of no resistance", &|r| {
+        *r = with_lumped();
+        r.ports[1].resistance = Some(0.0);
+    });
+    refused("a lumped port with a β", &|r| {
+        *r = with_lumped();
+        r.points[0].beta[1] = Some([1.0, 0.0]);
+    });
     refused("an absorbed share that is not a number", &|r| r.points[0].absorbed[0] = Some(f64::NAN));
     let far_field = |f: fn(&mut FarFieldPoint)| {
         move |r: &mut DrivenResult| {
