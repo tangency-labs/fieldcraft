@@ -18,6 +18,7 @@ pub(crate) mod file;
 pub(crate) mod forms;
 mod geometry;
 mod hex;
+mod history_spectrum;
 mod image;
 mod implicit_dynamic;
 mod initial;
@@ -352,6 +353,7 @@ pub static ALL: &[CommandSpec] = &[
     results::CLEAR,
     results::VIEW_SAVE,
     xy::XY,
+    history_spectrum::SPECTRUM,
     path::PATH,
     linearize::LINEARIZE,
     fatigue::REPORT,

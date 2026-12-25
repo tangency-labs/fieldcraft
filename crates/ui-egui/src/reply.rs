@@ -244,6 +244,10 @@ fn displayed(command: &str, params: &Value, v: &Value, units: &DisplaySystem) ->
             let what = v.pointer("/y/label").and_then(Value::as_str).unwrap_or("the series");
             Some(format!("Plotted {what}: {}", plural(points, "point")))
         }
+        "results.spectrum" => {
+            let peaks = v.get("peaks").and_then(Value::as_array).map_or(0, Vec::len);
+            Some(format!("Spectrum of {}: {}", v["step"].as_str().unwrap_or(step), plural(peaks as u64, "peak")))
+        }
         "file.sample" => {
             let label = v.get("sample").and_then(Value::as_str).and_then(fieldcraft_engine::sample::find).map(|s| s.label);
             label.map(|l| format!("Opened the {l} sample"))
@@ -420,14 +424,14 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 app.submit_dialog();
             }
             // Opening a model again asks about unsaved changes, as any open does; opening a CAD
-            // file again runs in the background, with the parameters it was opened with.
+            // file again runs in the background, with the parameters it was opened with, as a spectrum does.
             Act::Rerun if reply.command == "file.open" => {
                 if let Some(path) = reply.params["path"].as_str() {
                     app.open_model(path);
                 }
             }
-            Act::Rerun if reply.command == "geometry.open" => {
-                if let Err(e) = app.start_job("geometry.open", reply.params.clone()) {
+            Act::Rerun if matches!(reply.command.as_str(), "geometry.open" | "results.spectrum") => {
+                if let Err(e) = app.start_job(&reply.command, reply.params.clone()) {
                     app.set_status(e, true);
                 }
             }
@@ -1851,6 +1855,29 @@ mod tests {
         app.reply = Some(Reply { command, label, params: json!({}), value: v, can_rerun: false });
         let texts = shown_texts(&mut app);
         for text in ["Amplitude [mm]", "7.250 at 2.000", "Phase [deg]", "0.0625"] {
+            assert!(texts.iter().any(|t| t.contains(text)), "{text} in {texts:?}");
+        }
+    }
+
+    /// The spectrum of a history opens as a plot, with its peaks below (#1750).
+    #[test]
+    fn a_spectrum_is_plotted() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "model.set.create", "params": {"name": "n", "nodes": [1]}},
+            {"command": "model.mass.create", "params": {"name": "m", "target": {"set": "n"}, "mass": 1}},
+            {"command": "model.spring.create", "params": {"name": "k", "type": "spring", "first": {"set": "n"}, "direction": {"dof": 1}, "stiffness": 100}},
+            {"command": "model.boundary_condition.create", "params": {"name": "yz", "type": "displacement", "target": {"set": "n"}, "values": [null, 0, 0, null, null, null]}},
+            {"command": "model.load.create", "params": {"name": "F", "type": "force", "target": {"set": "n"}, "vector": [1, 0, 0]}},
+            {"command": "model.step.create", "params": {"name": "Shake", "procedure": {"type": "implicit_dynamic", "end_time": 5, "increment": 0.02, "history_interval": 0.02, "output_interval": 2.5, "history_nodes": "n"}, "boundary_conditions": ["yz"], "loads": ["F"]}},
+            {"command": "solve.implicit_dynamic", "params": {"step": "Shake"}},
+        ]))
+        .unwrap();
+        app.run("results.spectrum", json!({"step": "Shake", "y": {"history_node": 1, "quantity": "displacement_x"}})).unwrap();
+        assert_eq!(app.reply.as_ref().map(|r| r.command.as_str()), Some("results.spectrum"));
+        let texts = shown_texts(&mut app);
+        for text in ["Amplitude of", "Largest", "PEAKS (1)"] {
             assert!(texts.iter().any(|t| t.contains(text)), "{text} in {texts:?}");
         }
     }

@@ -32,6 +32,7 @@
   - [Nonlinear static](manual/structural/nonlinear-static.md)
   - [Explicit dynamics](manual/structural/explicit-dynamics.md)
   - [Implicit dynamics](manual/structural/implicit-dynamics.md)
+  - [Spectrum of a history](manual/structural/spectrum.md)
   - [Element library](manual/structural/elements.md)
   - [Materials](manual/structural/materials.md)
     - [Cited material library](manual/structural/material-library.md)

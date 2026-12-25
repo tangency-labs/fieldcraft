@@ -4503,6 +4503,20 @@ const XY_ENERGIES: &[(&str, &str)] = &[
     ("added_kinetic", "Added kinetic (mass scaling)"),
     ("balance", "Energy balance"),
 ];
+/// The options of `first`, then those of `second`: `N` together.
+const fn joined<const N: usize>(
+    first: &[(&'static str, &'static str)],
+    second: &[(&'static str, &'static str)],
+) -> [(&'static str, &'static str); N] {
+    let mut out = [("", ""); N];
+    let mut i = 0;
+    while i < N {
+        out[i] = if i < first.len() { first[i] } else { second[i - first.len()] };
+        i += 1;
+    }
+    out
+}
+
 /// An explicit step's other histories (`xy::HISTORIES`).
 const XY_HISTORIES: &[(&str, &str)] = &[
     ("constraint_force_x", "Constraint force X"),
@@ -4524,6 +4538,19 @@ const XY_NODE_QUANTITIES: &[(&str, &str)] = &[
     ("velocity_y", "Velocity Y"),
     ("velocity_z", "Velocity Z"),
 ];
+/// [`XY_HISTORIES`] and those of a finite-volume step's wall.
+const SERIES_HISTORIES: &[(&str, &str)] = &joined::<{ XY_HISTORIES.len() + 5 }>(
+    &[
+        ("c_d", "Drag coefficient (wall)"),
+        ("c_l", "Lift coefficient (wall)"),
+        ("force_x", "Force X (wall)"),
+        ("force_y", "Force Y (wall)"),
+        ("force_z", "Force Z (wall)"),
+    ],
+    XY_HISTORIES,
+);
+/// The nodal fields, and the speed only a probe has.
+const SERIES_FIELDS: &[(&str, &str)] = &joined::<{ NODAL_FIELDS.len() + 1 }>(&[("speed", "Speed (probe)")], NODAL_FIELDS);
 const XY_COMPONENTS: &[(&str, &str)] = &[("x", "X"), ("y", "Y"), ("z", "Z"), ("magnitude", "Magnitude")];
 /// `results.xy`'s `y` by name: a step's own modal series.
 const XY_MODAL: Field = choice("", "Modal series", &[("frequency", "Frequencies (frequency step)"), ("load_factor", "Load factors (buckling step)")])
@@ -4531,10 +4558,12 @@ const XY_MODAL: Field = choice("", "Modal series", &[("frequency", "Frequencies 
 /// `results.xy`'s `y` as an object: fill in one pair (a field and a node, an energy, a history,
 /// a history node and its quantity, or a reaction set and its component).
 const XY_SERIES: &[Field] = &[
-    choice("field", "Nodal field", NODAL_FIELDS).help("A nodal field at a node, per frame or mode; with Node."),
+    choice("field", "Field", SERIES_FIELDS)
+        .help("A nodal field at a node, per frame or mode, with Node; or what a finite-volume step's probe keeps, with Probe."),
     int("node", "Node", 1, 99_999_999).help("The node whose field to plot; with Nodal field."),
     choice("energy", "Energy", XY_ENERGIES).help("An explicit step's energy."),
-    choice("history", "History", XY_HISTORIES).help("An explicit step's constraint force, momentum or time increment."),
+    choice("history", "History", SERIES_HISTORIES)
+        .help("A dynamic step's constraint force, momentum or time increment; or a finite-volume step's force or coefficient, with Wall."),
     int("history_node", "History node", 1, 99_999_999).help("An explicit step's history node; with Quantity."),
     choice("quantity", "Quantity", XY_NODE_QUANTITIES).help("What of the history node to plot."),
     reference("reaction", "Reaction set", C::Set).help("Nonlinear static: the reaction sum on this set per frame; with Component."),
@@ -4557,6 +4586,19 @@ pub const RESULTS_XY: &[Field] = &[
     .def("\"auto\""),
     int("every", "Keep one in", 1, 1_000_000_000).help("Keep one point in this many; by default enough to fit 100000 points."),
     path("path", "CSV file", true).help("Also write the series as a two-column CSV."),
+];
+pub const RESULTS_SPECTRUM: &[Field] = &[
+    SOLVED,
+    group("y", "Quantity", XY_SERIES)
+        .help("What to take the spectrum of: a history node's quantity, an energy or history, a finite-volume wall's force or probe, or a nodal field at a node.")
+        .req(),
+    choice("window", "Window", &[("hann", "Hann"), ("none", "None")])
+        .help("Hann keeps a frequency from leaking into the others; without a window a record of whole periods has sharper peaks.")
+        .def("\"hann\""),
+    num("from", "From", D::Time).help("Leave out what comes before this time, such as a start-up transient."),
+    num("to", "To", D::Time).help("Leave out what comes after this time."),
+    above_zero("max_frequency", "Max frequency", D::Hertz).help("The highest frequency to list; by default the highest the samples can show."),
+    path("path", "CSV file", true).help("Also write the spectrum as a two-column CSV."),
 ];
 pub const RESULTS_PATH: &[Field] = &[
     SOLVED,
@@ -4805,6 +4847,7 @@ mod tests {
         "no relaxation field",
         "no saved view",
         "no render",
+        "nothing to plot against",
     ];
 
     /// Fill top-level required names (a fresh one) and references (the first existing item).
