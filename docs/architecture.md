@@ -291,7 +291,7 @@ element names, cards and keywords):
 
 `fieldcraft-solver` solves a model's linear static and frequency steps (`solve.static`,
 `solve.frequency`; `solve.probe` reads the stored results), and its linear implicit dynamic steps
-by Newmark's average acceleration and HHT-α (`solve.implicit_dynamic`, stored as an explicit
+by Newmark's average acceleration, HHT-α and generalised-α (`solve.implicit_dynamic`, stored as an explicit
 step's frames and histories). Methods and papers are cited in the module docs; ADR 0001 records
 why the linear algebra is our own.
 

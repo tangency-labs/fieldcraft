@@ -1037,9 +1037,12 @@ impl Model {
                         d.warning(&subject, "nothing loads or moves the model in this step");
                     }
                 }
-                // The loads act from the start; the boundary conditions hold at zero.
+                // The loads act from the start; the boundary conditions hold at zero; a continued
+                // step moves as the step before it left the model.
                 Procedure::ImplicitDynamic(i) => {
-                    let moves = i.initial_velocities.iter().any(|v| v.velocity.iter().any(|c| *c != 0.0));
+                    let moves = i.continues_from.is_some()
+                        || i.initial_velocities.iter().any(|v| v.velocity.iter().any(|c| *c != 0.0))
+                        || i.initial_displacements.iter().any(|d| d.displacement.iter().any(|c| *c != 0.0));
                     if s.loads.is_empty() && !moves {
                         d.warning(&subject, "nothing loads or moves the model in this step");
                     }
@@ -1089,17 +1092,30 @@ impl Model {
         // Amplitudes are functions of the step time ([`crate::amplitudes`]): a step that applies
         // its loads and prescribed values without a time refuses them rather than guess one.
         for s in &self.steps {
+            // An implicit dynamic step scales its loads by their amplitudes; a prescribed motion
+            // that follows one (base excitation) it does not take yet.
+            if matches!(s.procedure, Procedure::ImplicitDynamic(_)) {
+                for (name, amplitude) in s.boundary_conditions.iter().filter_map(|b| self.boundary_condition_amplitude(b).map(|a| (b, a))) {
+                    d.error(
+                        format!("step `{}`", s.name),
+                        format!(
+                            "boundary condition `{name}` follows amplitude `{amplitude}`: an implicit dynamic step does not take a prescribed motion yet (its loads may follow amplitudes; its boundary conditions hold at zero)"
+                        ),
+                    );
+                }
+                continue;
+            }
             let timeless = match &s.procedure {
                 Procedure::Static {}
                 | Procedure::NonlinearStatic(_)
                 | Procedure::Harmonic(_)
-                | Procedure::ImplicitDynamic(_)
                 | Procedure::Buckle { .. }
                 | Procedure::HeatTransfer { transient: None }
                 | Procedure::CoupledTemperatureDisplacement {}
                 | Procedure::Magnetostatic {} => true,
                 // Timed, or loads and prescribed values do not act.
                 Procedure::ExplicitDynamic(_)
+                | Procedure::ImplicitDynamic(_)
                 | Procedure::HeatTransfer { transient: Some(_) }
                 | Procedure::Frequency { .. }
                 | Procedure::Cavity { .. }
@@ -1117,7 +1133,7 @@ impl Model {
                 d.error(
                     format!("step `{}`", s.name),
                     format!(
-                        "{what} `{name}` follows amplitude `{amplitude}`, but a {kind} step has no time to evaluate it at: amplitudes act in explicit dynamic and transient heat transfer steps (leave the amplitude out here, or give a nonlinear step a load path)"
+                        "{what} `{name}` follows amplitude `{amplitude}`, but a {kind} step has no time to evaluate it at: amplitudes act in explicit and implicit dynamic and transient heat transfer steps (leave the amplitude out here, or give a nonlinear step a load path)"
                     ),
                 );
             }

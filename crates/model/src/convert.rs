@@ -606,17 +606,21 @@ impl Quantities for Step {
                 }
             }
             Procedure::ImplicitDynamic(d) => {
-                // The HHT-α parameter has no unit; Rayleigh's α is a rate (per time unit), β a time;
-                // the structural loss factor is disallowed in the time domain.
+                // The HHT-α parameter and the generalised-α ρ∞ have no unit; Rayleigh's α is a
+                // rate (per time unit), β a time; the structural loss factor is disallowed in the
+                // time domain.
                 let crate::steps::ImplicitDynamic {
                     end_time,
                     increment,
                     hht_alpha: _,
+                    rho_infinity: _,
                     damping,
                     output_interval,
                     history_interval,
                     history_nodes: _,
                     initial_velocities,
+                    initial_displacements,
+                    continues_from: _,
                 } = d;
                 f(Q::Time, end_time);
                 f(Q::Time, increment);
@@ -628,6 +632,9 @@ impl Quantities for Step {
                 }
                 for InitialVelocity { set: _, velocity } in initial_velocities {
                     each(velocity, Q::Velocity, f);
+                }
+                for crate::steps::InitialDisplacement { set: _, displacement } in initial_displacements {
+                    each(displacement, Q::Length, f);
                 }
             }
             Procedure::FluidFv(x) => x.quantities(f),
