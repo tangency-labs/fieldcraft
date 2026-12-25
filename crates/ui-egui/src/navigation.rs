@@ -8,7 +8,7 @@
 //! (`solidcraft_ui_kit::nav_bar`); the display menu is FieldCraft's own (its switches and slider
 //! are more than the kit's slot menus hold).
 //!
-//! The presets after FieldCraft's own are SolidCraft's, all thirteen, with their bindings, chords
+//! The presets after FieldCraft's own are SolidCraft's, all fourteen, with their bindings, chords
 //! and what choosing one sets (`crates/ui-egui/src/prefs.rs`: `NavPreset`, `NAV_PRESETS`,
 //! `choose_nav_preset`, `nav_mode`, `nav_chord`; MIT OR Apache-2.0), see ATTRIBUTION.md. In every
 //! preset a left drag the preset does not bind does what the navigation bar's mode says (orbit
@@ -528,6 +528,13 @@ pub struct NavPreset {
     /// While the middle button drags, holding one of these buttons too does its mode instead (NX:
     /// middle + right pans, middle + left zooms). Empty: a second button changes nothing.
     pub chords: &'static [(NavButton, NavMode)],
+    /// Once a chord's second button has been held during a middle drag, letting it go turns the
+    /// rest of the drag into this mode, until it is held again (CATIA: zoom). `None`: the drag
+    /// goes back to its own mode.
+    pub chord_release: Option<NavMode>,
+    /// A middle click brings the point under the pointer to the middle of the view, and orbits
+    /// turn about it from then on, until the view is framed again (CATIA).
+    pub middle_click_centres: bool,
     /// What a two-finger scroll does.
     pub trackpad: TrackpadScroll,
     /// Moving the pointer with no button pressed navigates, by the keys held (Touchpad).
@@ -575,6 +582,8 @@ const fn preset_of(id: &'static str, label: &'static str, help: &'static str, bi
         right_drag_orbits: None,
         bindings,
         chords: &[],
+        chord_release: None,
+        middle_click_centres: false,
         trackpad: TrackpadScroll::Pans,
         buttonless: false,
         sideways_zoom: false,
@@ -584,7 +593,7 @@ const fn preset_of(id: &'static str, label: &'static str, help: &'static str, bi
 /// The mouse mappings: FieldCraft's own first (the default), then SolidCraft's, in its order and
 /// with its bindings (`crates/ui-egui/src/prefs.rs`, `NAV_PRESETS`). Each follows the product's
 /// public navigation documentation; no product code or assets are used.
-pub const NAV_PRESETS: [NavPreset; 14] = [
+pub const NAV_PRESETS: [NavPreset; 15] = [
     preset_of(
         DEFAULT_PRESET,
         "FieldCraft",
@@ -632,6 +641,18 @@ pub const NAV_PRESETS: [NavPreset; 14] = [
             "Creo",
             "Middle drag orbits, Shift+middle pans, Ctrl+middle drag vertically zooms (down to zoom in); scroll the wheel to zoom",
             &[bind(Middle, NavKeys::CTRL, Zoom), bind(Middle, NavKeys::SHIFT, Pan), bind(Middle, NavKeys::NONE, Orbit)],
+        )
+    },
+    NavPreset {
+        middle_double_click: Some(MiddleDoubleClick::Fit),
+        chords: &[(Left, Orbit), (Right, Orbit)],
+        chord_release: Some(Zoom),
+        middle_click_centres: true,
+        ..preset_of(
+            "catia",
+            "CATIA",
+            "Middle drag pans; hold middle and hold left or right to orbit, let that button go with middle still held to zoom; Shift+middle orbits and Ctrl+middle zooms; a middle click centres the view on the point",
+            &[bind(Middle, NavKeys::SHIFT, Orbit), bind(Middle, NavKeys::CTRL, Zoom), bind(Middle, NavKeys::NONE, Pan)],
         )
     },
     NavPreset {
@@ -1156,12 +1177,13 @@ mod tests {
     fn presets_bind_as_listed() {
         let shift_alt = Modifiers { shift: true, alt: true, ..NONE };
         let alt = Modifiers::ALT;
-        let cases: [(&str, &[(NavButton, Modifiers, Option<NavMode>)]); 14] = [
+        let cases: [(&str, &[(NavButton, Modifiers, Option<NavMode>)]); 15] = [
             ("fieldcraft", &[(Middle, NONE, Some(Orbit)), (Middle, SHIFT, Some(Pan)), (Right, NONE, Some(Pan)), (Left, NONE, None)]),
             ("fusion", &[(Middle, NONE, Some(Pan)), (Middle, SHIFT, Some(Orbit)), (Right, NONE, Some(Orbit)), (Left, NONE, None)]),
             ("right-drag-orbit", &[(Right, NONE, Some(Orbit)), (Right, CTRL, Some(Pan)), (Middle, NONE, Some(Pan))]),
             ("solidworks", &[(Middle, NONE, Some(Orbit)), (Middle, CTRL, Some(Pan)), (Middle, SHIFT, Some(Zoom)), (Right, NONE, Some(Orbit))]),
             ("creo", &[(Middle, NONE, Some(Orbit)), (Middle, SHIFT, Some(Pan)), (Middle, CTRL, Some(Zoom)), (Right, NONE, None)]),
+            ("catia", &[(Middle, NONE, Some(Pan)), (Middle, SHIFT, Some(Orbit)), (Middle, CTRL, Some(Zoom)), (Right, NONE, None)]),
             ("nx", &[(Middle, NONE, Some(Orbit)), (Middle, SHIFT, Some(Pan)), (Middle, CTRL, Some(Zoom)), (Right, NONE, None)]),
             ("inventor", &[(Middle, NONE, Some(Pan)), (Middle, SHIFT, Some(Orbit)), (Middle, CTRL, Some(Zoom)), (Right, NONE, Some(Orbit))]),
             ("alias", &[(Left, shift_alt, Some(Orbit)), (Middle, shift_alt, Some(Pan)), (Right, shift_alt, Some(Zoom)), (Middle, NONE, Some(Pan))]),
@@ -1186,6 +1208,7 @@ mod tests {
         assert_eq!(preset("no such preset").id, DEFAULT_PRESET);
         assert!(preset("solidworks").reverse_zoom && preset("creo").reverse_drag_zoom);
         assert_eq!(preset("nx").chords, &[(Right, Pan), (Left, Zoom)]);
+        assert_eq!((preset("catia").chords, preset("catia").chord_release), (&[(Left, Orbit), (Right, Orbit)][..], Some(Zoom)));
         assert_eq!(preset("touchpad").motion_mode(SHIFT), Some(Pan));
         assert_eq!(preset("touchpad").motion_mode(alt), Some(Orbit));
         assert_eq!(preset("touchpad").motion_mode(Modifiers { shift: true, ctrl: true, ..NONE }), None);
