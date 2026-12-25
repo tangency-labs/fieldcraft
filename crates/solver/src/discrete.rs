@@ -50,11 +50,35 @@ pub struct SpringAt {
     pub value: f64,
 }
 
+/// Full 6 × 6 symmetric positive-semidefinite stiffness matrix of a connector, expressed on
+/// the global degrees of freedom of its six local relative motions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConnectorMatrix {
+    pub name: String,
+    pub grounded: bool,
+    pub terms: [Vec<(usize, f64)>; 6],
+    pub matrix: [[f64; 6]; 6],
+}
+
+/// Travel stop on one local relative DOF of a connector: zero force and stiffness inside
+/// `[min, max]`, constant penalty/contact stiffness outside.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StopAt {
+    pub name: String,
+    pub grounded: bool,
+    pub terms: Vec<(usize, f64)>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub stiffness: f64,
+}
+
 /// Every discrete element of the model on the mesh's degrees of freedom.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Discrete {
     pub masses: Vec<MassAt>,
     pub springs: Vec<SpringAt>,
+    pub matrices: Vec<ConnectorMatrix>,
+    pub stops: Vec<StopAt>,
 }
 
 /// The kinds each discrete copy needs at the labels it acts on: translations for a mass,
@@ -75,8 +99,7 @@ pub fn needs(resolved: &Resolved, planar: bool) -> impl Iterator<Item = (u32, Do
         std::iter::once((s.first, kinds)).chain(s.second.map(|b| (b, kinds)))
     });
     let connectors = resolved.connectors.iter().flat_map(move |c| {
-        let rot = c.kind.locks_rotation() || c.stiffness[3..].iter().any(|&v| v > 0.0) || c.damping[3..].iter().any(|&v| v > 0.0);
-        let kinds = if rot { translations.union(rotations) } else { translations };
+        let kinds = if c.needs_rotations() { translations.union(rotations) } else { translations };
         std::iter::once((c.first, kinds)).chain(c.second.map(|b| (b, kinds)))
     });
     masses.chain(springs).chain(connectors)
@@ -122,6 +145,42 @@ fn connector_end(mesh: &Mesh, c: &ResolvedConnector, label: u32, comp: usize, si
         let d = offset + k;
         let dof = dof_of(mesh, label, d).ok_or_else(|| missing("connector", &c.name, label, d))?;
         terms.push((dof, sign * v));
+    }
+    Ok(terms)
+}
+
+/// Global DOF coefficients of local relative motion `comp` (`0..3` translations, `3..6`
+/// rotations) for connector `c`: `e_comp · (u_second - u_first - theta_first × r)` for two-point
+/// joints (`second` present), or `e_comp · u_first` when grounded.
+fn connector_terms(
+    mesh: &Mesh,
+    c: &ResolvedConnector,
+    xa: Option<[f64; 3]>,
+    xb: Option<[f64; 3]>,
+    comp: usize,
+    planar: bool,
+) -> Result<Vec<(usize, f64)>> {
+    let Some(b) = c.second else {
+        return connector_end(mesh, c, c.first, comp, 1.0);
+    };
+    let mut terms = connector_end(mesh, c, c.first, comp, -1.0)?;
+    terms.extend(connector_end(mesh, c, b, comp, 1.0)?);
+    if comp < 3
+        && c.kind != fieldcraft_model::ConnectorKind::Bushing
+        && let (Some(xa), Some(xb)) = (xa, xb)
+    {
+        let r = [xb[0] - xa[0], xb[1] - xa[1], xb[2] - xa[2]];
+        let e = c.frame[comp];
+        // −eᵢ · (θ × r) = −(r × eᵢ) · θ_first, matching `connector_rows`.
+        let lever = [r[1] * e[2] - r[2] * e[1], r[2] * e[0] - r[0] * e[2], r[0] * e[1] - r[1] * e[0]];
+        for (k, &lv) in lever.iter().enumerate() {
+            if lever_zero(lv, r) || (planar && k != 2) {
+                continue;
+            }
+            if let Some(dr) = dof_of(mesh, c.first, 3 + k) {
+                terms.push((dr, -lv));
+            }
+        }
     }
     Ok(terms)
 }
@@ -181,27 +240,7 @@ impl Discrete {
                 if k_val == 0.0 && c_val == 0.0 {
                     continue;
                 }
-                let mut terms = connector_end(mesh, c, c.first, comp, -1.0)?;
-                if let Some(b) = c.second {
-                    terms.extend(connector_end(mesh, c, b, comp, 1.0)?);
-                    if comp < 3
-                        && c.kind != fieldcraft_model::ConnectorKind::Bushing
-                        && let (Some(xa), Some(xb)) = (xa, xb)
-                    {
-                        let r = [xb[0] - xa[0], xb[1] - xa[1], xb[2] - xa[2]];
-                        let e = c.frame[comp];
-                        // −eᵢ · (θ × r) = −(r × eᵢ) · θ_first, matching `connector_rows`.
-                        let lever = [r[1] * e[2] - r[2] * e[1], r[2] * e[0] - r[0] * e[2], r[0] * e[1] - r[1] * e[0]];
-                        for (k, &lv) in lever.iter().enumerate() {
-                            if lever_zero(lv, r) || (planar && k != 2) {
-                                continue;
-                            }
-                            if let Some(dr) = dof_of(mesh, c.first, 3 + k) {
-                                terms.push((dr, -lv));
-                            }
-                        }
-                    }
-                }
+                let terms = connector_terms(mesh, c, xa, xb, comp, planar)?;
                 if k_val > 0.0 {
                     out.springs.push(SpringAt {
                         name: c.name.clone(),
@@ -223,6 +262,19 @@ impl Discrete {
                     });
                 }
             }
+            if let Some(matrix) = c.stiffness_matrix {
+                let mut terms: [Vec<(usize, f64)>; 6] = Default::default();
+                for (comp, row) in matrix.iter().enumerate() {
+                    if row.iter().any(|&v| v != 0.0) {
+                        terms[comp] = connector_terms(mesh, c, xa, xb, comp, planar)?;
+                    }
+                }
+                out.matrices.push(ConnectorMatrix { name: c.name.clone(), grounded: c.second.is_none(), terms, matrix });
+            }
+            for s in &c.stops {
+                let terms = connector_terms(mesh, c, xa, xb, s.component - 1, planar)?;
+                out.stops.push(StopAt { name: c.name.clone(), grounded: c.second.is_none(), terms, min: s.min, max: s.max, stiffness: s.stiffness });
+            }
         }
         Ok(out)
     }
@@ -230,7 +282,10 @@ impl Discrete {
     /// The groups of degrees of freedom each element couples, for the matrix pattern.
     pub fn couplings(&self) -> impl Iterator<Item = Vec<usize>> + '_ {
         let masses = self.masses.iter().map(|m| m.translations.iter().map(|t| t.0).chain(m.rotations.iter().map(|r| r.1)).collect());
-        masses.chain(self.springs.iter().map(|s| s.terms.iter().map(|t| t.0).collect()))
+        let springs = self.springs.iter().map(|s| s.terms.iter().map(|t| t.0).collect());
+        let matrices = self.matrices.iter().map(|m| m.terms.iter().flatten().map(|t| t.0).collect());
+        let stops = self.stops.iter().map(|s| s.terms.iter().map(|t| t.0).collect());
+        masses.chain(springs).chain(matrices).chain(stops)
     }
 
     /// Every degree of freedom a discrete element acts on.
@@ -240,7 +295,7 @@ impl Discrete {
 
     /// Whether any spring or elastic connector adds stiffness.
     pub fn has_stiffness(&self) -> bool {
-        self.springs.iter().any(|s| !s.dashpot)
+        self.springs.iter().any(|s| !s.dashpot) || !self.matrices.is_empty()
     }
 
     /// Names of the dashpots, which static and frequency steps ignore.
@@ -266,7 +321,103 @@ impl Discrete {
                 }
             }
         }
+        for mat in &self.matrices {
+            for (a, row) in mat.matrix.iter().enumerate() {
+                for (b, &k_ab) in row.iter().enumerate() {
+                    if k_ab == 0.0 {
+                        continue;
+                    }
+                    for (i, ci) in &mat.terms[a] {
+                        for (j, cj) in &mat.terms[b] {
+                            add_entry(k, *i, *j, k_ab * ci * cj)?;
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// Add the internal force and tangent stiffness of any active connector travel stops, and
+    /// return the active state (`0` = open, `1` = lower bound, `2` = upper bound) and absolute
+    /// relative travel `|q|` per stop.
+    ///
+    /// When `band > 0.0`, `motion_scale` must carry one observed motion scale per stop (the
+    /// maximum `|q|` seen so far); for stops whose clearance bounds give no positive span (e.g.
+    /// zero-gap `[0, 0]` or a one-sided stop at `0`), the grazing tangent band scales with
+    /// `max(motion_scale[i], |q|)` and disables itself (`margin = 0`) when both bound and motion
+    /// are zero.
+    pub fn evaluate_stops(
+        &self,
+        u: &[f64],
+        band: f64,
+        motion_scale: &[f64],
+        mut k: Option<&mut Csr>,
+        internal: &mut [f64],
+    ) -> Result<(Vec<u8>, Vec<f64>)> {
+        if band > 0.0 && motion_scale.len() != self.stops.len() {
+            return Err(Error::Internal(format!(
+                "connector stop motion scale count {} does not match {} stop(s)",
+                motion_scale.len(),
+                self.stops.len()
+            )));
+        }
+        let mut states = Vec::with_capacity(self.stops.len());
+        let mut motions = Vec::with_capacity(self.stops.len());
+        for (idx, s) in self.stops.iter().enumerate() {
+            let mut q = 0.0;
+            for &(d, c) in &s.terms {
+                let ud =
+                    u.get(d).copied().ok_or_else(|| Error::Internal(format!("connector `{}` stop degree of freedom {d} out of range", s.name)))?;
+                q += c * ud;
+            }
+            let abs_q = q.abs();
+            let (state, force, stiff) = if let Some(hi) = s.max
+                && q > hi
+            {
+                (2u8, s.stiffness * (q - hi), s.stiffness)
+            } else if let Some(lo) = s.min
+                && q < lo
+            {
+                (1u8, s.stiffness * (q - lo), s.stiffness)
+            } else if band > 0.0 {
+                // Grazing stabilization band on the tangent only: internal force remains exact zero inside [min, max].
+                let bound_scale = match (s.min, s.max) {
+                    (Some(lo), Some(hi)) if hi > lo => hi - lo,
+                    (Some(lo), Some(hi)) => lo.abs().max(hi.abs()),
+                    (Some(b), None) | (None, Some(b)) => b.abs(),
+                    (None, None) => 0.0,
+                };
+                let seen = motion_scale.get(idx).copied().ok_or_else(|| Error::Internal("connector stop motion scale index out of range".into()))?;
+                let scale = if bound_scale > 0.0 { bound_scale } else { seen.max(abs_q) };
+                let margin = band * scale;
+                let near_hi = margin > 0.0 && s.max.is_some_and(|hi| hi - q <= margin);
+                let near_lo = margin > 0.0 && s.min.is_some_and(|lo| q - lo <= margin);
+                (0u8, 0.0, if near_hi || near_lo { s.stiffness } else { 0.0 })
+            } else {
+                (0u8, 0.0, 0.0)
+            };
+            states.push(state);
+            motions.push(abs_q);
+            if force != 0.0 {
+                for &(d, c) in &s.terms {
+                    let f = internal
+                        .get_mut(d)
+                        .ok_or_else(|| Error::Internal(format!("connector `{}` stop degree of freedom {d} out of range", s.name)))?;
+                    *f += force * c;
+                }
+            }
+            if stiff > 0.0
+                && let Some(k_mat) = k.as_deref_mut()
+            {
+                for (i, ci) in &s.terms {
+                    for (j, cj) in &s.terms {
+                        add_entry(k_mat, *i, *j, stiff * ci * cj)?;
+                    }
+                }
+            }
+        }
+        Ok((states, motions))
     }
 
     /// Add the dashpots' damping C_d: c dᵀd on the velocities, as a spring's k dᵀd on the
@@ -312,6 +463,41 @@ impl Discrete {
             for (d, c) in &s.terms {
                 if let Some(t) = mesh.kind(*d).and_then(DofKind::direction).filter(|d| *d < 3).and_then(|d| total.get_mut(d)) {
                     *t -= s.value * stretch * c;
+                }
+            }
+        }
+        for mat in self.matrices.iter().filter(|m| m.grounded) {
+            let delta: [f64; 6] = std::array::from_fn(|b| mat.terms[b].iter().filter_map(|(d, c)| u.get(*d).map(|ud| c * ud)).sum());
+            for (a, row) in mat.matrix.iter().enumerate() {
+                let force_a: f64 = row.iter().zip(&delta).map(|(k_ab, d)| k_ab * d).sum();
+                if force_a == 0.0 {
+                    continue;
+                }
+                for (d, c) in &mat.terms[a] {
+                    if let Some(t) = mesh.kind(*d).and_then(DofKind::direction).filter(|d| *d < 3).and_then(|d| total.get_mut(d)) {
+                        *t -= force_a * c;
+                    }
+                }
+            }
+        }
+        for s in self.stops.iter().filter(|s| s.grounded) {
+            let q: f64 = s.terms.iter().filter_map(|(d, c)| u.get(*d).map(|ud| c * ud)).sum();
+            let force = if let Some(hi) = s.max
+                && q > hi
+            {
+                s.stiffness * (q - hi)
+            } else if let Some(lo) = s.min
+                && q < lo
+            {
+                s.stiffness * (q - lo)
+            } else {
+                0.0
+            };
+            if force != 0.0 {
+                for (d, c) in &s.terms {
+                    if let Some(t) = mesh.kind(*d).and_then(DofKind::direction).filter(|d| *d < 3).and_then(|d| total.get_mut(d)) {
+                        *t -= force * c;
+                    }
                 }
             }
         }

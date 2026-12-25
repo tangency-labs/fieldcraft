@@ -85,7 +85,7 @@ pub use amplitudes::{Amplitude, AmplitudePoint, MAX_AMPLITUDE_POINTS, MAX_PERIOD
 pub use bcs::{BoundaryCondition, Dofs, MAGNETIC_POTENTIAL_DOF, MAX_PORTS, Symmetry, TEMPERATURE_DOF, Target};
 pub use bond::{Bond, Grip};
 pub use check::{Diagnostic, Resolved, ResolvedSet, Severity};
-pub use connector::{Connector, ConnectorKind, ResolvedConnector};
+pub use connector::{Connector, ConnectorKind, ConnectorStop, ResolvedConnector};
 pub use constraints::{Coupling, CouplingKind, ReferencePoint};
 pub use contact::{Contact, ContactSurfaces, Friction, InitialPenetration};
 pub use curves::{TableRange, TemperatureDependent, TemperatureTable};

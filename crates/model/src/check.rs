@@ -1249,6 +1249,8 @@ impl Model {
                 }
             };
             let stiffness = c.stiffness.unwrap_or([0.0; 6]);
+            let stiffness_matrix = c.stiffness_matrix.map(crate::connector::symmetrize_matrix);
+            let k_diag = stiffness_matrix.map_or(stiffness, |m| std::array::from_fn(|i| m[i][i]));
             let damping = c.damping.unwrap_or([0.0; 6]);
             if resolved.is_planar() {
                 match c.kind {
@@ -1270,13 +1272,25 @@ impl Model {
                     d.error(&subject, "in a 2D model local axes stay in the XY plane or along Z");
                 }
                 for (i, axis) in frame.iter().enumerate() {
-                    if !resolved.twist && (stiffness[i] > 0.0 || damping[i] > 0.0) && !axis_zero(axis[2]) {
+                    if !resolved.twist && (k_diag[i] > 0.0 || damping[i] > 0.0) && !axis_zero(axis[2]) {
                         d.error(&subject, "in a 2D model translational stiffness and damping lie in the XY plane");
                         break;
                     }
-                    if (stiffness[i + 3] > 0.0 || damping[i + 3] > 0.0) && (!axis_zero(axis[0]) || !axis_zero(axis[1])) {
+                    if (k_diag[i + 3] > 0.0 || damping[i + 3] > 0.0) && (!axis_zero(axis[0]) || !axis_zero(axis[1])) {
                         d.error(&subject, "in a 2D model rotational stiffness and damping act about Z");
                         break;
+                    }
+                }
+                for s in &c.stops {
+                    if let Some(axis) = frame.get((s.component - 1) % 3) {
+                        if s.component <= 3 && !resolved.twist && !axis_zero(axis[2]) {
+                            d.error(&subject, "in a 2D model translational stops lie in the XY plane");
+                            break;
+                        }
+                        if s.component >= 4 && (!axis_zero(axis[0]) || !axis_zero(axis[1])) {
+                            d.error(&subject, "in a 2D model rotational stops act about Z");
+                            break;
+                        }
                     }
                 }
             }
@@ -1339,7 +1353,17 @@ impl Model {
                 break;
             }
             for (a, b) in pairs {
-                connectors.push(ResolvedConnector { name: name.clone(), kind: c.kind, first: a, second: b, frame, stiffness, damping });
+                connectors.push(ResolvedConnector {
+                    name: name.clone(),
+                    kind: c.kind,
+                    first: a,
+                    second: b,
+                    frame,
+                    stiffness,
+                    stiffness_matrix,
+                    damping,
+                    stops: c.stops.clone(),
+                });
             }
         }
         if over {
@@ -1631,27 +1655,48 @@ impl Model {
     /// both in-plane XY translations and rotation about Z, plus Z hoop translation when `twist`).
     fn connector_restrains_all_dofs(c: &crate::ResolvedConnector, planar: bool, twist: bool) -> bool {
         let locked = c.kind.locked_dofs();
+        let k_diag = c.effective_stiffness();
         if !planar {
-            return (0..6).all(|i| locked[i] || c.stiffness[i] > 0.0);
+            if !(0..6).all(|i| locked[i] || k_diag[i] > 0.0) {
+                return false;
+            }
+            if let Some(m) = &c.stiffness_matrix {
+                let free: Vec<usize> = (0..6).filter(|&i| !locked[i]).collect();
+                return crate::connector::is_positive_definite_on(m, &free);
+            }
+            return true;
         }
         let mut xy_count = 0usize;
         let mut z_rot_ok = false;
         let mut z_tr_ok = !twist;
+        let mut free_active = Vec::new();
         for (i, axis) in c.frame.iter().enumerate() {
             if axis_zero(axis[2]) {
-                if locked[i] || c.stiffness[i] > 0.0 {
+                if locked[i] || k_diag[i] > 0.0 {
                     xy_count += 1;
+                    if !locked[i] {
+                        free_active.push(i);
+                    }
                 }
             } else if axis_zero(axis[0]) && axis_zero(axis[1]) {
-                if locked[3 + i] || c.stiffness[3 + i] > 0.0 {
+                if locked[3 + i] || k_diag[3 + i] > 0.0 {
                     z_rot_ok = true;
+                    if !locked[3 + i] {
+                        free_active.push(3 + i);
+                    }
                 }
-                if twist && (locked[i] || c.stiffness[i] > 0.0) {
+                if twist && (locked[i] || k_diag[i] > 0.0) {
                     z_tr_ok = true;
+                    if !locked[i] {
+                        free_active.push(i);
+                    }
                 }
             }
         }
-        xy_count == 2 && z_rot_ok && z_tr_ok
+        if xy_count != 2 || !z_rot_ok || !z_tr_ok {
+            return false;
+        }
+        c.stiffness_matrix.as_ref().is_none_or(|m| crate::connector::is_positive_definite_on(m, &free_active))
     }
 
     /// Whether every structural component (elements, masses, springs, connectors, couplings, ties)

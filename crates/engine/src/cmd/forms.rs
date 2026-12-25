@@ -766,6 +766,23 @@ pub const SPRING: &[Field] = &[
     .def("\"spring\""),
 ];
 
+const MATRIX_COLS: &[&str] = &["1", "2", "3", "4", "5", "6"];
+const STIFFNESS_MATRIX_ROWS: &[Field] = &[
+    vector("u1", "Row u1", D::ConnectorStiffnessRowTr, MATRIX_COLS).help("Row 1 (u1): local stiffness coupling [u1, u2, u3, ur1, ur2, ur3]."),
+    vector("u2", "Row u2", D::ConnectorStiffnessRowTr, MATRIX_COLS).help("Row 2 (u2): local stiffness coupling [u1, u2, u3, ur1, ur2, ur3]."),
+    vector("u3", "Row u3", D::ConnectorStiffnessRowTr, MATRIX_COLS).help("Row 3 (u3): local stiffness coupling [u1, u2, u3, ur1, ur2, ur3]."),
+    vector("ur1", "Row ur1", D::ConnectorStiffnessRowRot, MATRIX_COLS).help("Row 4 (ur1): local stiffness coupling [u1, u2, u3, ur1, ur2, ur3]."),
+    vector("ur2", "Row ur2", D::ConnectorStiffnessRowRot, MATRIX_COLS).help("Row 5 (ur2): local stiffness coupling [u1, u2, u3, ur1, ur2, ur3]."),
+    vector("ur3", "Row ur3", D::ConnectorStiffnessRowRot, MATRIX_COLS).help("Row 6 (ur3): local stiffness coupling [u1, u2, u3, ur1, ur2, ur3]."),
+];
+
+const CONNECTOR_STOP_FIELDS: &[Field] = &[
+    int("component", "Component", 1, 6).help("Local DOF component: 1–3 translations, 4–6 rotations.").req().def("1"),
+    num("min", "Lower bound", D::ConnectorStopMotion).help("Optional lower travel bound before the stop engages.").hint("unbounded"),
+    num("max", "Upper bound", D::ConnectorStopMotion).help("Optional upper travel bound before the stop engages.").hint("unbounded"),
+    above_zero("stiffness", "Stop stiffness", D::ConnectorStopStiffness).help("Penalty stiffness applied past the lower or upper bound.").req(),
+];
+
 pub const CONNECTOR: &[Field] = &[
     NAME,
     choice(
@@ -788,11 +805,19 @@ pub const CONNECTOR: &[Field] = &[
     target("second", "Second end").help("Where the connector ends; ground when empty.").hint("ground when empty"),
     xyz("axis", "Primary axis", D::None).help("Local axis 1 (joint axis, or plane normal for planar); global X when empty.").hint("global X"),
     xyz("axis2", "Secondary axis", D::None).help("Optional vector in the local 1–2 plane (requires primary axis).").hint("auto"),
-    vector("stiffness", "Stiffness", D::ConnectorStiffness, &["K1", "K2", "K3", "KR1", "KR2", "KR3"])
+    vector("stiffness", "Diagonal", D::ConnectorStiffness, &["K1", "K2", "K3", "KR1", "KR2", "KR3"])
         .help("Optional local stiffness: three translational and three rotational values on unconstrained DOFs.")
-        .hint("none"),
+        .hint("none")
+        .one_of("Stiffness"),
+    seq("stiffness_matrix", "6×6 matrix", STIFFNESS_MATRIX_ROWS)
+        .help("Optional symmetric positive-semidefinite 6 × 6 local stiffness matrix (not with diagonal stiffness).")
+        .hint("none")
+        .one_of("Stiffness"),
     vector("damping", "Damping", D::ConnectorDamping, &["C1", "C2", "C3", "CR1", "CR2", "CR3"])
         .help("Optional local damping: three translational and three rotational values on unconstrained DOFs.")
+        .hint("none"),
+    rows_up_to("stops", "Stops", CONNECTOR_STOP_FIELDS, 6)
+        .help("Optional travel stops on unconstrained local DOFs (active in nonlinear static steps).")
         .hint("none"),
 ];
 
@@ -2146,6 +2171,9 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("stiffness", "Stiffness").help("Shows and takes stiffness values in this unit.").hint("N/m in SI"),
     text("force_per_length", "Force per length").help("Shows and takes force per length values in this unit.").hint("N/m in SI"),
     text("rotational_stiffness", "Rotational stiffness").help("Shows and takes rotational stiffness values in this unit.").hint("N·m/rad in SI"),
+    text("coupling_stiffness", "Coupling stiffness")
+        .help("Shows and takes translational–rotational coupling stiffness values in this unit.")
+        .hint("N/rad in SI"),
     text("damping", "Damping").help("Shows and takes damping values in this unit.").hint("N·s/m in SI"),
     text("rotational_damping", "Rotational damping").help("Shows and takes rotational damping values in this unit.").hint("N·m·s/rad in SI"),
     text("energy", "Energy").help("Shows and takes energy values in this unit.").hint("J in SI"),

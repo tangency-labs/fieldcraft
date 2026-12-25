@@ -86,7 +86,7 @@ use crate::analysis::{Assembled, GRAIN, MassKind, Setup, Stats, assemble, budget
 use crate::cholesky::FactorError;
 use crate::constraints::Reduction;
 use crate::sparse::Csr;
-use crate::system::{Mesh, loads, refuse_contact};
+use crate::system::{Mesh, loads, refuse_connector_stops, refuse_contact};
 use crate::{Error, Limits, Result};
 
 /// The most values an implicit dynamic step keeps over its frames and history samples (8 bytes
@@ -205,6 +205,7 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     };
     settings.damping.validate_viscous()?;
     refuse_contact(model, "implicit dynamic")?;
+    refuse_connector_stops(model, "implicit dynamic")?;
     if let Some(name) = step.loads.iter().find(|n| model.load(n).is_some_and(Load::is_temperature)) {
         return Err(Error::NotSupported(format!(
             "temperature load `{name}` in an implicit dynamic step: thermal strain in transient dynamics is not supported yet"

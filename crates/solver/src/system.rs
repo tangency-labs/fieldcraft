@@ -978,6 +978,30 @@ fn refuse_contact_in(model: &Model, linear_step: Option<&str>, analysis: &str) -
     }
 }
 
+/// Refuse connector travel stops in an analysis other than `nonlinear_static`.
+pub fn refuse_connector_stops(model: &Model, analysis: &str) -> Result<()> {
+    refuse_connector_stops_in(model, None, analysis)
+}
+
+/// [`refuse_connector_stops`], naming the linear static step that can be switched to
+/// `nonlinear_static`.
+pub fn refuse_connector_stops_in_step(model: &Model, step: &Step, analysis: &str) -> Result<()> {
+    let linear_step = matches!(step.procedure, fieldcraft_model::Procedure::Static {}).then_some(step.name.as_str());
+    refuse_connector_stops_in(model, linear_step, analysis)
+}
+
+fn refuse_connector_stops_in(model: &Model, linear_step: Option<&str>, analysis: &str) -> Result<()> {
+    match (model.connectors().iter().find(|(_, c)| !c.stops.is_empty()), linear_step) {
+        (Some((name, _)), Some(step)) => Err(Error::NotSupported(format!(
+            "connector stops (`{name}`) in {analysis} steps: change step `{step}`'s procedure to `nonlinear_static` (or remove `stops` from connector `{name}`)"
+        ))),
+        (Some((name, _)), None) => Err(Error::NotSupported(format!(
+            "connector stops (`{name}`) are only supported in `nonlinear_static` steps (not {analysis} steps): remove `stops` from connector `{name}` or solve in `nonlinear_static`"
+        ))),
+        (None, _) => Ok(()),
+    }
+}
+
 /// The prescribed value of every degree of freedom (`None` = free) under a step's boundary
 /// conditions; `values: false` holds them at zero (frequency steps). Rotations of solid nodes do
 /// not exist and are ignored, like the directions of a reference point no coupling ties

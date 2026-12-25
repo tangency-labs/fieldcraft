@@ -288,6 +288,20 @@ impl Form<'_> {
         self.names.entry(c.label()).or_insert_with(|| (self.cx.names)(c))
     }
 
+    fn sync_scope(&mut self, obj: &Map<String, Value>) {
+        if let Some((_, snap)) = self.scopes.last_mut() {
+            *snap = obj.clone();
+        }
+    }
+
+    fn parent(&self) -> Option<Value> {
+        self.scopes.last().map(|(_, obj)| Value::Object(obj.clone()))
+    }
+
+    fn unit_at(&self, f: &Field, index: usize) -> Option<String> {
+        f.unit_label_at(self.cx.units, self.parent().as_ref(), index)
+    }
+
     /// The fields of one object. `common` are the fields beside a flattened variant (kept when it
     /// switches). A body a Pick took for a topology name drawn within, whose body field is one of
     /// `fields`, is written once they are drawn.
@@ -313,6 +327,7 @@ impl Form<'_> {
                 let path = join(prefix, tag);
                 if let Some(t) = self.variant_choice(ui, f, variants, current.as_deref(), &path) {
                     *obj = schema::switch_variant(f, common, obj, &t);
+                    self.sync_scope(obj);
                     self.touch(&path);
                 }
                 self.problem_note(ui, &path);
@@ -366,6 +381,7 @@ impl Form<'_> {
             }
             let kept = self.id(&path).with("one_of");
             ui.data_mut(|d| d.insert_temp(kept, picked.key.to_string()));
+            self.sync_scope(obj);
             self.touch(&join(prefix, picked.key));
         }
         let Some(shown) = members.get(clicked.unwrap_or(index)) else { return };
@@ -465,7 +481,7 @@ impl Form<'_> {
             _ => {
                 let value = obj.get(f.key).cloned();
                 let style = self.style;
-                let help = f.help_text(self.cx.units);
+                let help = f.help_text_at(self.cx.units, self.parent().as_ref());
                 let new = match self.choice_row(ui, f, value.as_ref(), &path) {
                     Some(picked) => picked,
                     None if stacked(ui, f, style.label_width) => {
@@ -483,6 +499,7 @@ impl Form<'_> {
                         Value::Null => obj.remove(f.key),
                         v => obj.insert(f.key.into(), v),
                     };
+                    self.sync_scope(obj);
                     self.touch(&path);
                 }
                 if is_name(f) && ui.data(|d| d.get_temp::<bool>(self.id(&path).with("spaced"))).unwrap_or(false) {
@@ -504,7 +521,7 @@ impl Form<'_> {
         let id = self.id(path);
         match f.kind {
             Kind::Number { .. } => {
-                let unit = f.unit_label(self.cx.units);
+                let unit = self.unit_at(f, 0);
                 self.number(ui, id, value, f.hint, false, fill(ui), unit.as_deref())
             }
             Kind::Integer { .. } => self.number(ui, id, value, f.hint, true, fill(ui), None),
@@ -658,7 +675,7 @@ impl Form<'_> {
         };
         let mut next = current.clone();
         let mut changed = false;
-        let unit = f.unit_label(self.cx.units);
+        let parent = self.parent();
         // Up to three components share a line when each still shows a value such as -12000
         // whole; otherwise each takes a line of its own.
         let gap = 3.0;
@@ -685,6 +702,7 @@ impl Form<'_> {
                         }
                         let slot = current.get(i).cloned().unwrap_or(Value::Null);
                         let shown = (!slot.is_null()).then_some(&slot);
+                        let unit = f.unit_label_at(self.cx.units, parent.as_ref(), i);
                         if let Some(v) = self.number(ui, id.with(i), shown, "", false, width, unit.as_deref()) {
                             if let Some(n) = next.get_mut(i) {
                                 *n = v;
@@ -1473,7 +1491,7 @@ impl Form<'_> {
                 out = Some(if on { json!("auto") } else { json!(1.0) });
             }
             if !auto {
-                let unit = f.unit_label(self.cx.units);
+                let unit = self.unit_at(f, 0);
                 let width = fill(ui);
                 if let Some(v) = self.number(ui, id, value, f.hint, false, width, unit.as_deref()) {
                     out = Some(v);
@@ -1504,7 +1522,7 @@ impl Form<'_> {
                 }
             } else {
                 ui.horizontal(|ui| {
-                    let unit = f.unit_label(self.cx.units);
+                    let unit = self.unit_at(f, 0);
                     let width = fill(ui);
                     if let Some(v) = self.number(ui, id, value, f.hint, false, width, unit.as_deref()) {
                         out = Some(v);
@@ -3221,5 +3239,53 @@ pub(crate) mod tests {
     fn open_design_keeps_or_starts_a_model_in_a_row() {
         let shown = drawn("geometry.open", &mm(), json!({}));
         assert!(shown.lines().any(|l| l == "Keep") && shown.lines().any(|l| l == "New"), "{shown}");
+    }
+
+    /// Vector components and dependent stop fields show each component's own resolved unit.
+    #[test]
+    fn connector_matrix_damping_and_stops_show_per_component_units() {
+        let units = mm();
+        let matrix = vec![
+            vec![1000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![0.0, 2000.0, 0.0, 0.0, 0.0, 20000.0],
+            vec![0.0, 0.0, 2000.0, 0.0, -20000.0, 0.0],
+            vec![0.0, 0.0, 0.0, 500000.0, 0.0, 0.0],
+            vec![0.0, 0.0, -20000.0, 0.0, 800000.0, 0.0],
+            vec![0.0, 20000.0, 0.0, 0.0, 0.0, 800000.0],
+        ];
+        let known = ["N/mm", "N/rad", "N·mm/rad", "N·s/mm", "N·mm·s/rad", "mm", "rad"];
+        let slice_units = |text: &str, start: &str, end: &str| -> Vec<String> {
+            let lines: Vec<&str> = text.lines().collect();
+            let i0 = lines.iter().position(|l| *l == start).unwrap_or_else(|| panic!("missing `{start}` in:\n{text}"));
+            let i1 = lines[i0 + 1..].iter().position(|l| *l == end).map(|k| i0 + 1 + k).unwrap_or(lines.len());
+            lines[i0 + 1..i1].iter().filter(|l| known.contains(l)).map(|s| (*s).to_string()).collect()
+        };
+
+        let text = drawn(
+            "model.connector.create",
+            &units,
+            json!({
+                "name": "Bearing",
+                "kind": "bushing",
+                "stiffness_matrix": matrix,
+                "damping": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+                "stops": [{"component": 1, "min": -1.0, "max": 2.0, "stiffness": 9900.0}],
+            }),
+        );
+        assert_eq!(slice_units(&text, "Row u1", "Row u2"), ["N/mm", "N/mm", "N/mm", "N/rad", "N/rad", "N/rad"], "{text}");
+        assert_eq!(slice_units(&text, "Row ur1", "Row ur2"), ["N/rad", "N/rad", "N/rad", "N·mm/rad", "N·mm/rad", "N·mm/rad"], "{text}");
+        assert_eq!(slice_units(&text, "Damping", "Stops"), ["N·s/mm", "N·s/mm", "N·s/mm", "N·mm·s/rad", "N·mm·s/rad", "N·mm·s/rad"], "{text}");
+        assert_eq!(slice_units(&text, "Stops", "+ Add"), ["mm", "mm", "N/mm"], "{text}");
+
+        let rot_stop = drawn(
+            "model.connector.create",
+            &units,
+            json!({
+                "name": "Bearing",
+                "kind": "bushing",
+                "stops": [{"component": 4, "min": -0.1, "max": 0.2, "stiffness": 5000.0}],
+            }),
+        );
+        assert_eq!(slice_units(&rot_stop, "Stops", "+ Add"), ["rad", "rad", "N·mm/rad"], "{rot_stop}");
     }
 }
