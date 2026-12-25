@@ -39,6 +39,7 @@
   - [Contact](manual/structural/contact.md)
   - [Constraints and connectors](manual/structural/constraints-and-connectors.md)
   - [Bolts](manual/structural/bolts.md)
+  - [Spot welds](manual/structural/spot-welds.md)
   - [Supports: frictionless, cylindrical, remote](manual/structural/supports.md)
   - [Linear solvers](manual/structural/linear-solvers.md)
 - [Fluid]()

@@ -71,7 +71,7 @@ pub(super) fn along(a: [f64; 3], t: f64, b: [f64; 3]) -> [f64; 3] {
 /// The area centroid and area vector (outward) of an element face, by the triangles of its corners.
 pub(super) struct Facet {
     pub centroid: [f64; 3],
-    vector: [f64; 3],
+    pub vector: [f64; 3],
 }
 
 /// The corner positions of an element face.
