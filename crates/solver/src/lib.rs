@@ -53,6 +53,7 @@ pub mod radiation;
 pub mod scalar;
 pub mod section;
 pub mod sparse;
+pub mod spectrum;
 pub mod system;
 mod tem;
 pub mod tie;
@@ -73,6 +74,7 @@ pub use implicit_dynamic::{DynamicEnergy, DynamicFrame, DynamicHistory, DynamicR
 pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetostatic};
 pub use nonlinear::{solve_nonlinear, solve_nonlinear_chain, solve_nonlinear_from};
 pub use psd::{PsdDamping, PsdInput, PsdInterpolation, PsdResult, solve_psd};
+pub use spectrum::{Combination, SpectrumInput, SpectrumMode, SpectrumResult, solve_spectrum};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {

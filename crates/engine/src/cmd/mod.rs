@@ -71,6 +71,7 @@ pub(crate) mod sizes;
 pub(crate) mod solve;
 mod spacemouse;
 pub mod spacemouse_driver;
+mod spectrum;
 mod static_grid;
 pub(crate) mod stitch;
 mod supports;
@@ -316,6 +317,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::FREQUENCY,
     solve::HARMONIC,
     psd::PSD,
+    spectrum::SPECTRUM,
     solve::CAVITY,
     solve::DRIVEN,
     solve::MAGNETOSTATIC,

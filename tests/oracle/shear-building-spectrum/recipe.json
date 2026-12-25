@@ -1,0 +1,20 @@
+[
+ {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+ {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0.0, 0.0, 0.0]}},
+ {"command": "mesh.node.add", "params": {"label": 2, "xyz": [0.0, 0.0, 3.0]}},
+ {"command": "mesh.node.add", "params": {"label": 3, "xyz": [0.0, 0.0, 6.0]}},
+ {"command": "model.set.create", "params": {"name": "base", "nodes": [1]}},
+ {"command": "model.set.create", "params": {"name": "first", "nodes": [2]}},
+ {"command": "model.set.create", "params": {"name": "second", "nodes": [3]}},
+ {"command": "model.mass.create", "params": {"name": "mfirst", "target": {"set": "first"}, "mass": 4.0}},
+ {"command": "model.spring.create", "params": {"name": "kfirst", "type": "spring", "first": {"set": "base"}, "second": {"set": "first"}, "direction": {"dof": 1}, "stiffness": 90000.0}},
+ {"command": "model.boundary_condition.create", "params": {"name": "guide_first", "type": "displacement", "target": {"set": "first"}, "values": [null, 0.0, 0.0, null, null, null]}},
+ {"command": "model.mass.create", "params": {"name": "msecond", "target": {"set": "second"}, "mass": 4.0}},
+ {"command": "model.spring.create", "params": {"name": "ksecond", "type": "spring", "first": {"set": "first"}, "second": {"set": "second"}, "direction": {"dof": 1}, "stiffness": 90000.0}},
+ {"command": "model.boundary_condition.create", "params": {"name": "guide_second", "type": "displacement", "target": {"set": "second"}, "values": [null, 0.0, 0.0, null, null, null]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "fix", "type": "fixed", "target": {"set": "base"}}},
+ {"command": "model.step.create", "params": {"name": "Modes", "procedure": {"type": "frequency", "modes": 2}, "boundary_conditions": ["fix", "guide_first", "guide_second"], "loads": []}},
+ {"command": "solve.frequency", "params": {"step": "Modes"}, "id": "modes"},
+ {"command": "solve.spectrum", "params": {"step": "Modes", "direction": [1.0, 0.0, 0.0], "damping": 0.05, "spectrum": [[0.1, 3.0], [1000.0, 3.0]], "combination": "srss", "nodes": [2, 3]}, "id": "srss"},
+ {"command": "solve.spectrum", "params": {"step": "Modes", "direction": [1.0, 0.0, 0.0], "damping": 0.05, "spectrum": [[0.1, 3.0], [1000.0, 3.0]], "combination": "cqc", "nodes": [2, 3]}, "id": "cqc"}
+]
