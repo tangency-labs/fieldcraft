@@ -1419,6 +1419,13 @@ faces and bodies share an edge.
   meshes*, Proc. 6th IMR, 1997, and J. Daniels II, C. T. Silva, E. Cohen, *Localized quadrilateral
   coarsening*, CGF 28(5):1437–1444, 2009, are cases of it. Kept only when no more vertices inside the
   face are irregular, the exact corner test passes and the smallest corner scaled Jacobian around does not drop.
+- **Aligned quadrilaterals** (`shell::aligned`, `"method": "aligned"`, #1402): points a size apart
+  along the orientation field, one front from every curve inwards, a new one taken where no other
+  is within size/√2 in the L∞ norm of the local cross (the metric and the frontal order of J.-F.
+  Remacle, F. Henrotte, T. Carrier-Baudouin, E. Béchet, E. Marchandise, C. Geuzaine, T. Mouton, *A
+  frontal Delaunay quad mesh generator using the L∞ norm*, IJNME 94(5):494–512, 2013, DOI
+  10.1002/nme.4458; paper only). The points are placed first and triangulated exactly after, in
+  place of the paper's insertion into a Delaunay kernel; gaps and pairs are the field method's.
 - **All quadrilaterals without the split** (`"method": "matched"`, #1399, #1403): a face's triangle
   count has the parity of its boundary's edge count (Euler), so every curve gets an even number of
   segments and each face may have a perfect matching (Blossom-Quad 2012, §4.2, B7.2; W. T. Tutte,
