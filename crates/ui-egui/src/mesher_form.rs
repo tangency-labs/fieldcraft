@@ -61,10 +61,17 @@ pub(crate) fn hidden_main(fields: &'static [Field]) -> Vec<&'static str> {
     out
 }
 
-/// The fields the Advanced fold hides: every one but the tuning fields.
-pub(crate) fn hidden_advanced(fields: &'static [Field]) -> Vec<&'static str> {
+/// The fields the Advanced fold hides: every one but the tuning fields that `given` uses.
+pub(crate) fn hidden_advanced(fields: &'static [Field], given: &Map<String, Value>) -> Vec<&'static str> {
     let tuning = advanced(fields);
-    fields.iter().map(|f| f.key).filter(|k| !tuning.contains(k)).collect()
+    fields.iter().map(|f| f.key).filter(|k| !tuning.contains(k) || unused(k, given)).collect()
+}
+
+/// Whether the choices made leave the tuning field `key` nothing to do: how round faces are meshed is a matter of
+/// the fast method's quadrilaterals.
+fn unused(key: &str, given: &Map<String, Value>) -> bool {
+    let is = |key: &str, value: &str| given.get(key).and_then(Value::as_str) == Some(value);
+    key == "round_faces" && (!is("kind", "quad4") || is("method", "field"))
 }
 
 /// What the Size box says: the global size in the display units, or the automatic size the
@@ -1516,6 +1523,37 @@ mod tests {
         assert_eq!(in_words("`F1:top` is curved; LPrism:F9 stays", "LPrism", &words), "Face 1 · top is curved; LPrism:F9 stays");
     }
 
+    /// How round faces are meshed is asked for the fast method's quadrilaterals only, and the choice reaches `mesh.shell`:
+    /// the ends of a drum with a small bore follow the field by default, and are rings and radii when asked.
+    #[test]
+    fn round_faces_are_asked_for_fast_quadrilaterals_and_reach_the_mesher() {
+        let Some(shell) = fieldcraft_engine::find_command("mesh.shell").and_then(|c| c.form) else { panic!("the shell form") };
+        let shown = |given: Value| !hidden_advanced(shell, given.as_object().unwrap()).contains(&"round_faces");
+        assert!(shown(json!({"kind": "quad4"})) && shown(json!({"kind": "quad4", "method": "fast"})));
+        assert!(!shown(json!({})) && !shown(json!({"kind": "tri3"})) && !shown(json!({"kind": "quad4", "method": "field"})));
+        let drum = json!([
+            {"command": "solid.cylinder", "params": {"diameter": 600, "height": 200, "base": [0, 0, 0], "body_name": "Drum"}},
+            {"command": "solid.cylinder", "params": {"diameter": 60, "height": 200, "base": [0, 0, 0], "operation": "cut", "targets": ["Drum"]}},
+        ]);
+        let dir = std::env::temp_dir().join(format!("fieldcraft-round-faces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("drum.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::script_design(&drum.to_string()).unwrap()).unwrap();
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        for (choice, faces) in [(None, 2), (Some("radial"), 0)] {
+            app.start("mesh.shell.quad").unwrap();
+            let form = app.dialog.as_mut().unwrap();
+            let mut given: Map<String, Value> = serde_json::from_str(&form.text).unwrap();
+            given.insert("size".into(), json!(30));
+            given.extend(choice.map(|c| ("round_faces".to_string(), json!(c))));
+            form.text = Value::Object(given).to_string();
+            let r = app.run_dialog().unwrap();
+            assert_eq!(r["field_faces"], faces, "{choice:?}: {r}");
+        }
+    }
+
     /// The tet form keeps its method-free main fields in the body, folds its tuning fields under
     /// Advanced, and draws size, bodies and order itself; Run waits for a size or the picks.
     #[test]
@@ -1523,7 +1561,7 @@ mod tests {
         let Some(tet) = fieldcraft_engine::find_command("mesh.tet.generate").and_then(|c| c.form) else { panic!("the tet form") };
         assert_eq!(crate::pick_form::chosen("mesh.tet.generate", &Map::new()), ["meshing"]);
         let main = hidden_main(tet);
-        let fold = hidden_advanced(tet);
+        let fold = hidden_advanced(tet, &Map::new());
         for key in ["size", "body", "bodies", "order", "tolerance", "weld", "weld_distance", "feature_angle"] {
             assert!(main.contains(&key), "{key} is not in the body");
         }
