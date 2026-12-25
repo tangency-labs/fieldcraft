@@ -573,6 +573,10 @@ struct Work<'a> {
     /// Whether the quadrilateral stage splits every element (all quadrilaterals) or keeps the
     /// recombined ones and the triangles left.
     halve: bool,
+    /// Whether a split, collapse, flip or move is made only where no triangle it changes turns
+    /// over against its face ([`Work::turns_over`]): on from the field method's curve division,
+    /// whose many sweeps can turn a triangle by steps none of which folds it (#1663).
+    facing: bool,
     max_elements: usize,
     report: ShellReport,
 }
@@ -792,6 +796,7 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         held_chain,
         fixed,
         halve: options.kind == ShellKind::Quad4,
+        facing: false,
         max_elements: options.max_elements,
         report: ShellReport { imprinted, ..ShellReport::default() },
     };
@@ -805,6 +810,7 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         w.report.passes += 1;
     }
     if options.method == QuadMethod::Field {
+        w.facing = true;
         w.divide_curves(crate::quad::QuadOptions::default().smoothing_sweeps)?;
     }
     // Needles left where curves and junctions crowd the mesh go by Delaunay flips. The last
@@ -1230,7 +1236,7 @@ impl Work<'_> {
         // The halves of every triangle on the edge must keep facing its way with area; where the
         // projected midpoint would fold one (on a hole's rim it may pass the opposite vertex), it
         // stays on the chord, which halves them exactly.
-        let keeps = tris.iter().all(|&t| self.tris.get(t as usize).is_none_or(|tri| self.splits_cleanly(tri, a, b, m)));
+        let keeps = tris.iter().all(|&t| self.tris.get(t as usize).is_none_or(|tri| self.splits_cleanly(tri, self.face_of(t), a, b, m)));
         (place, if keeps { m } else { chord })
     }
 
@@ -1297,9 +1303,14 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// Whether splitting the edge `a`–`b` of `tri` at `m` leaves two triangles that face as
-    /// `tri` does, unfolded and with area.
-    fn splits_cleanly(&self, tri: &[u32; 3], a: u32, b: u32, m: P) -> bool {
+    /// Triangle `t`'s face.
+    fn face_of(&self, t: u32) -> u32 {
+        self.face.get(t as usize).copied().unwrap_or(u32::MAX)
+    }
+
+    /// Whether splitting the edge `a`–`b` of `tri`, on face `face`, at `m` leaves two triangles
+    /// that face as `tri` does, unfolded and with area.
+    fn splits_cleanly(&self, tri: &[u32; 3], face: u32, a: u32, b: u32, m: P) -> bool {
         let Some(k) = (0..3).find(|&k| {
             let (u, v) = (tri[k], tri[(k + 1) % 3]);
             (u == a && v == b) || (u == b && v == a)
@@ -1308,15 +1319,32 @@ impl Work<'_> {
         };
         let (u, v, x) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
         let before = tri.map(|w| self.pt(w));
-        [[self.pt(u), m, self.pt(x)], [m, self.pt(v), self.pt(x)]].into_iter().all(|after| self.keeps(before, after))
+        [[self.pt(u), m, self.pt(x)], [m, self.pt(v), self.pt(x)]].into_iter().all(|after| self.keeps(face, before, after))
     }
 
-    /// Whether triangle `after`, replacing `before`, keeps area, turns by at most
-    /// [`FOLD_ANGLE`] and faces the same way (exactly).
-    fn keeps(&self, before: [P; 3], after: [P; 3]) -> bool {
+    /// Whether triangle `after`, replacing `before` on face `face`, keeps area, turns by at most
+    /// [`FOLD_ANGLE`], faces the same way (exactly) and, with [`Work::facing`], does not turn over
+    /// against the face.
+    fn keeps(&self, face: u32, before: [P; 3], after: [P; 3]) -> bool {
         let (nb, na) = (normal(before[0], before[1], before[2]), normal(after[0], after[1], after[2]));
         let (lb, la) = (norm(nb), norm(na));
-        0.5 * la > self.min_area() && dot(nb, na) > FOLD_COSINE * lb * la && exact::same_facing(before, after)
+        0.5 * la > self.min_area()
+            && dot(nb, na) > FOLD_COSINE * lb * la
+            && exact::same_facing(before, after)
+            && !self.turns_over(face, &[before], &[after])
+    }
+
+    /// With [`Work::facing`]: whether more of the triangles `after` than of the ones `before` they
+    /// replace, all on face `face`, do not face it, decided exactly by the final check's own test
+    /// ([`Work::facing_face`]). Never without it. A step changes no other triangle, so steps that
+    /// each pass this leave every triangle that faced its face facing it, however many they are;
+    /// the bound on one step's turn alone does not, as small turns add up.
+    fn turns_over(&self, face: u32, before: &[[P; 3]], after: &[[P; 3]]) -> bool {
+        let wrong = |tris: &[[P; 3]]| tris.iter().filter(|x| self.facing_face(**x, face) != Some(Sign::Positive)).count();
+        self.facing && {
+            let now = wrong(after);
+            now > 0 && now > wrong(before)
+        }
     }
 
     /// Per vertex, the triangles around it.
@@ -1329,7 +1357,7 @@ impl Work<'_> {
     fn keeps_triangles(&self, v: u32, p: P, around: &[u32], skip: &[u32]) -> bool {
         around.iter().filter(|t| !skip.contains(t)).all(|&t| {
             let Some(tri) = self.tris.get(t as usize) else { return true };
-            self.keeps(tri.map(|u| self.pt(u)), tri.map(|u| if u == v { p } else { self.pt(u) }))
+            self.keeps(self.face_of(t), tri.map(|u| self.pt(u)), tri.map(|u| if u == v { p } else { self.pt(u) }))
         })
     }
 
@@ -1553,7 +1581,7 @@ impl Work<'_> {
                         continue;
                     }
                     let (place, m) = self.remesh_split_point(a, b, &tris, true);
-                    if !tris.iter().all(|&t| self.tris.get(t as usize).is_none_or(|tri| self.splits_cleanly(tri, a, b, m))) {
+                    if !tris.iter().all(|&t| self.tris.get(t as usize).is_none_or(|tri| self.splits_cleanly(tri, self.face_of(t), a, b, m))) {
                         continue;
                     }
                     for &t in &tris {
@@ -1805,7 +1833,7 @@ impl Work<'_> {
                 }
                 let new1 = [c, u, d];
                 let new2 = [c, d, v];
-                if !self.flip_keeps(tri1, tri2, new1, new2) {
+                if !self.flip_keeps(self.face_of(t1), tri1, tri2, new1, new2) {
                     continue;
                 }
                 for x in [u, v, c, d] {
@@ -1839,16 +1867,20 @@ impl Work<'_> {
 
     /// Whether triangles `new1` and `new2` may replace `tri1` and `tri2` (a flip of their shared
     /// edge): each keeps area and turns by at most [`FOLD_ANGLE`] from the pair's normal, they do
-    /// not fold against each other, and neither turns over against either one it replaces
-    /// (exactly).
-    fn flip_keeps(&self, tri1: [u32; 3], tri2: [u32; 3], new1: [u32; 3], new2: [u32; 3]) -> bool {
+    /// not fold against each other, neither turns over against either one it replaces (exactly),
+    /// and, with [`Work::facing`], nor against their face `face`.
+    fn flip_keeps(&self, face: u32, tri1: [u32; 3], tri2: [u32; 3], new1: [u32; 3], new2: [u32; 3]) -> bool {
         let (n1, n2) = (self.tri_normal(&tri1), self.tri_normal(&tri2));
         let old = add(scale(n1, 1.0 / norm(n1).max(f64::MIN_POSITIVE)), scale(n2, 1.0 / norm(n2).max(f64::MIN_POSITIVE)));
         let (m1, m2) = (self.tri_normal(&new1), self.tri_normal(&new2));
         let kept = |n: P| 0.5 * norm(n) > self.min_area() && dot(n, old) > FOLD_COSINE * norm(n) * norm(old);
         let at = |t: &[u32; 3]| t.map(|x| self.pt(x));
         let turned = [new1, new2].iter().any(|m| [tri1, tri2].iter().any(|o| !exact::same_facing(at(o), at(m))));
-        kept(m1) && kept(m2) && !turned && dot(m1, m2) > FOLD_COSINE * norm(m1) * norm(m2)
+        kept(m1)
+            && kept(m2)
+            && !turned
+            && dot(m1, m2) > FOLD_COSINE * norm(m1) * norm(m2)
+            && !self.turns_over(face, &[at(&tri1), at(&tri2)], &[at(&new1), at(&new2)])
     }
 
     /// The least corner (degrees) of the triangle on positions `p`.
@@ -1900,7 +1932,7 @@ impl Work<'_> {
                         let exists = around.of(c).iter().any(|&o| self.tris.get(o as usize).is_some_and(|x| x.contains(&d)));
                         let (new1, new2) = ([c, u, d], [c, d, v]);
                         let gains = corner(self, &new1).min(corner(self, &new2)) > corner(self, &tri).min(corner(self, &tri2));
-                        if d != c && !exists && !is_locked(&locked, d) && gains && self.flip_keeps(tri, tri2, new1, new2) {
+                        if d != c && !exists && !is_locked(&locked, d) && gains && self.flip_keeps(self.face_of(t as u32), tri, tri2, new1, new2) {
                             if let Some(x) = self.tris.get_mut(t) {
                                 *x = new1;
                             }

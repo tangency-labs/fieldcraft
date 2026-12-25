@@ -378,6 +378,7 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         held_chain: Default::default(),
         fixed: Default::default(),
         halve: true,
+        facing: false,
         max_elements: 1000,
         report: ShellReport::default(),
     }
@@ -402,6 +403,99 @@ fn a_triangle_turned_over_or_flat_or_off_its_face_is_refused() {
     w.face = vec![7];
     let e = w.check_facing().unwrap_err().to_string();
     assert!(e.contains("no normal"), "{e}");
+}
+
+/// #1663: with `facing` on, a move, a flip or a split is refused where a triangle it changes would
+/// turn over against its face, though no step of it folds the triangle: the step's own bound is
+/// against where the triangle was.
+#[test]
+fn no_step_turns_a_triangle_over_against_its_face() {
+    let square = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    let target = Tessellation::of_faces(square.clone(), vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![None]);
+    // A triangle hinged on its edge along x, raised off the face's plane by an angle: past 90° it
+    // faces away.
+    let lean = |deg: f64| [0.5, deg.to_radians().cos(), deg.to_radians().sin()];
+    let mut w = work(vec![[0.0; 3], [1.0, 0.0, 0.0], lean(80.0)], vec![[0, 1, 2]], &target, 1.0);
+    assert_eq!(w.facing_face([[0.0; 3], [1.0, 0.0, 0.0], lean(80.0)], 0), Some(Sign::Positive));
+    assert!(w.keeps_triangles(2, lean(100.0), &[0], &[]), "20 degrees is no fold");
+    w.facing = true;
+    assert!(!w.keeps_triangles(2, lean(100.0), &[0], &[]), "but it faces away from the face");
+    assert!(w.keeps_triangles(2, lean(89.0), &[0], &[]));
+    // One that faces away already may move: the final check names it if it stays so.
+    let mut w = work(vec![[0.0; 3], [1.0, 0.0, 0.0], lean(100.0)], vec![[0, 1, 2]], &target, 1.0);
+    w.facing = true;
+    assert!(w.keeps_triangles(2, lean(110.0), &[0], &[]) && w.keeps_triangles(2, lean(80.0), &[0], &[]));
+    // A flip and a split by the same test: more triangles facing away than before are refused.
+    let (up, over) = (lean(80.0), lean(100.0));
+    let tri = |c: P| [[0.0; 3], [1.0, 0.0, 0.0], c];
+    assert!(w.turns_over(0, &[tri(up), tri(up)], &[tri(up), tri(over)]));
+    assert!(w.turns_over(0, &[tri(up)], &[tri(up), tri(over)]));
+    assert!(!w.turns_over(0, &[tri(up), tri(over)], &[tri(over), tri(up)]));
+    w.facing = false;
+    assert!(!w.turns_over(0, &[tri(up)], &[tri(over)]));
+    // The split itself: the far edge of the leaning triangle divided at a point that leans past 90°. Neither half
+    // folds against the triangle, but one faces away from the face.
+    let half = lean(100.0);
+    let past = [0.75, 0.5 * half[1], 0.5 * half[2]];
+    let mut w = work(vec![[0.0; 3], [1.0, 0.0, 0.0], up, past], vec![[0, 1, 2]], &target, 1.0);
+    assert!(w.splits_cleanly(&[0, 1, 2], 0, 1, 2, past), "no fold");
+    w.facing = true;
+    assert!(!w.splits_cleanly(&[0, 1, 2], 0, 1, 2, past), "but one half faces away");
+    // The flip itself: a nearly upright pair whose shared edge, turned the other way, leaves one triangle just past 90°.
+    let pair = vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 0.2, 1.0], [-0.5, -0.05, 1.0]];
+    let (old, new) = ([[0, 1, 2], [0, 2, 3]], [[0, 1, 3], [1, 2, 3]]);
+    let mut w = work(pair, old.to_vec(), &target, 1.0);
+    assert!(w.flip_keeps(0, old[0], old[1], new[0], new[1]), "no fold");
+    w.facing = true;
+    assert!(!w.flip_keeps(0, old[0], old[1], new[0], new[1]), "but one faces away");
+}
+
+impl Soup {
+    /// A surface of revolution about Z on `face`: the polyline `profile` of (radius, height),
+    /// `n` facets round, facing away from the axis where the profile goes up.
+    fn revolved(&mut self, profile: &[[f64; 2]], n: usize, face: u32) {
+        let (base, m) = (self.positions.len() as u32, profile.len());
+        for k in 0..n {
+            let a = std::f64::consts::TAU * k as f64 / n as f64;
+            self.positions.extend(profile.iter().map(|[r, z]| [r * a.cos(), r * a.sin(), *z]));
+        }
+        let id = |k: usize, j: usize| base + ((k % n) * m + j) as u32;
+        for k in 0..n {
+            for j in 0..m - 1 {
+                self.triangles.push([id(k, j), id(k + 1, j), id(k + 1, j + 1)]);
+                self.triangles.push([id(k, j), id(k + 1, j + 1), id(k, j + 1)]);
+                self.tri_face.extend([face, face]);
+            }
+        }
+    }
+}
+
+/// #1663: a vessel's top, a cylinder, a toroidal knuckle about as high as the size and a flat ring
+/// inside it. The field method divides the knuckle's rims, a few elements apart, by many sweeps of
+/// small moves; none turns a triangle over (the final check, which refuses the mesh, passes), and
+/// every rim gets its number of segments.
+#[test]
+fn the_field_method_meshes_a_knuckle_no_wider_than_the_size() {
+    let (major, minor) = (6.0, 1.25);
+    let arc = |k: usize| {
+        let a = std::f64::consts::FRAC_PI_2 * k as f64 / 12.0;
+        [major + minor * a.cos(), minor * a.sin()]
+    };
+    let knuckle: Vec<[f64; 2]> = (0..=12).map(arc).collect();
+    let mut s = Soup::default();
+    s.revolved(&[[major + minor, -4.0], [major + minor, 0.0]], 96, 0);
+    s.revolved(&knuckle, 96, 1);
+    s.revolved(&[[major, minor], [3.0, minor]], 96, 2);
+    let axis = [0.0, 0.0, 1.0];
+    let analytic = [
+        Some(AnalyticSurface::Cylinder { origin: [0.0; 3], axis, radius: major + minor }),
+        Some(AnalyticSurface::Torus { center: [0.0; 3], axis, major, minor }),
+        None,
+    ];
+    let m = s.mesh_with(&analytic, &field_method(1.0)).unwrap();
+    assert!(m.quads.len() > m.triangles.len(), "{:?}", m.report);
+    assert!((0..3).all(|f| m.quad_face.contains(&f)), "{:?}", m.report);
+    assert_eq!(m.report.undivided_curves, 0, "{:?}", m.report);
 }
 
 #[test]
