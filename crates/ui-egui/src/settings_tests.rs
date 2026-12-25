@@ -684,7 +684,7 @@ fn the_3d_mouse_page_draws_offscreen() {
     from_control(&mut app, &json!({"page": "mouse3d"})).unwrap();
     let size = crate::capture::CaptureSize { width: SCREEN.x, height: SCREEN.y, scale: 1.0 };
     let image = app.capture(size).expect("the window draws offscreen");
-    assert_eq!(image.size, [SCREEN.x as usize, SCREEN.y as usize]);
+    assert_eq!(image.resolution(), [SCREEN.x as usize, SCREEN.y as usize]);
     if let Ok(path) = std::env::var("FIELDCRAFT_SETTINGS_CAPTURE") {
         let reply = crate::control::capture_to(&mut app, size, Some(&path));
         assert_eq!(reply["ok"], true, "{reply}");
