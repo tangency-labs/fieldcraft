@@ -679,6 +679,7 @@ fn linear(kind: ElementKind) -> Option<ElementKind> {
         ElementKind::Quad4 | ElementKind::Quad8 => ElementKind::Quad4,
         ElementKind::Tet4 | ElementKind::Tet10 => ElementKind::Tet4,
         ElementKind::Wedge6 => ElementKind::Wedge6,
+        ElementKind::Pyramid5 | ElementKind::Pyramid13 => ElementKind::Pyramid5,
         ElementKind::Hex8 | ElementKind::Hex20 => ElementKind::Hex8,
         _ => return None,
     })
@@ -714,6 +715,11 @@ fn shape(kind: ElementKind, xi: P) -> (Vec<f64>, usize) {
         ElementKind::Wedge6 => {
             let t = [1.0 - u - v, u, v];
             (t.iter().map(|a| a * (1.0 - w)).chain(t.iter().map(|a| a * w)).collect(), 3)
+        }
+        // A hexahedron whose top is the apex.
+        ElementKind::Pyramid5 => {
+            let b = [(1.0 - u) * (1.0 - v), u * (1.0 - v), u * v, (1.0 - u) * v];
+            (b.iter().map(|a| a * (1.0 - w)).chain([w]).collect(), 3)
         }
         _ => {
             let b = [(1.0 - u) * (1.0 - v), u * (1.0 - v), u * v, (1.0 - u) * v];
@@ -779,6 +785,10 @@ fn locate(c: &RelaxationCell, x: P) -> (P, f64) {
     }
     let map = |xi: P| combine(&shape(c.kind, xi).0, &c.at);
     for _ in 0..20 {
+        // Every (u, v) is the pyramid's apex.
+        if c.kind == ElementKind::Pyramid5 && xi[2] >= 1.0 - ROUND_OFF {
+            break;
+        }
         let r = sub(x, map(xi));
         // The Jacobian's columns (the map is at most trilinear: a unit-step difference of the
         // two sides of `xi` is exact along each axis).

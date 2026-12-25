@@ -579,7 +579,10 @@ impl Session {
             };
             let shown = self.units().clone();
             let mut reply = self
-                .in_frame(&target, |s| (spec.run)(s, &converted).and_then(|v| cmd::relax::after_remesh(s, id, v)))
+                .in_frame(&target, |s| {
+                    let old = cmd::relax::before_remesh(s, id);
+                    (spec.run)(s, &converted).and_then(|v| cmd::relax::after_remesh(s, old.as_ref(), id, v))
+                })
                 .map_err(|e| e.shown(&target, &shown))?;
             units::convert_reply(id, &mut reply, &target, &shown)?;
             Ok(reply)
@@ -788,7 +791,7 @@ impl Session {
         }
         // A command over the whole mesh (no body, nodes, region or sphere) acts on the blocks too
         // when the mesh has both kinds.
-        const WHOLE_MESH: [&str; 4] = ["mesh.node.relax", "mesh.node.relax.apply", "mesh.node.merge", "mesh.mirror"];
+        const WHOLE_MESH: [&str; 6] = ["mesh.smooth", "mesh.untangle", "mesh.node.relax", "mesh.node.relax.apply", "mesh.node.merge", "mesh.mirror"];
         const TARGETS: [&str; 10] = ["body", "bodies", "nodes", "elements", "faces", "edges", "set", "center", "around_element", "geometry"];
         if WHOLE_MESH.contains(&id)
             && !TARGETS.iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null()))
