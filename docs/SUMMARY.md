@@ -28,6 +28,7 @@
   - [Harmonic response](manual/structural/harmonic.md)
   - [Linear buckling](manual/structural/buckling.md)
   - [Fatigue (stress-life)](manual/structural/fatigue.md)
+  - [Requirements and margins](manual/structural/requirements.md)
   - [Heat transfer](manual/structural/heat-transfer.md)
   - [Nonlinear static](manual/structural/nonlinear-static.md)
   - [Explicit dynamics](manual/structural/explicit-dynamics.md)

@@ -167,7 +167,7 @@ fn v6_to_v7(parts: &mut Parts) -> Result<()> {
 }
 
 /// Format 7 → 8 (#1033, #1536). Format 8 adds optional stress-life fatigue data to a material and
-/// fatigue assessments to the model, and `mesh.bin` becomes `MCMESH03` with a table of beams that
+/// fatigue assessments and design requirements (#1783) to the model, and `mesh.bin` becomes `MCMESH03` with a table of beams that
 /// have their own orientation; a format 7 file has none of them, so its `MCMESH02` part gains a
 /// zero count of oriented beams after its five counts and every other byte stays. FieldCraft
 /// 0.11 wrote format 7 and refuses fields it does not know: a later format is how it refuses a

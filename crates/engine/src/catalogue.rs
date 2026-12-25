@@ -1044,6 +1044,14 @@ pub static CATALOGUE: &[Capability] = &[
         "Stress-life fatigue of a linear static step: life, damage and safety factor under a cycled load or a rainflow-counted history",
         &["model.fatigue.set", "model.fatigue.delete"],
     ),
+    ready_more(
+        "results.requirements",
+        "Requirements",
+        Evaluate,
+        "Assess",
+        "The limits the part has to keep against every solved step: value, margin and whether each is met",
+        &["model.requirement.create", "model.requirement.edit", "model.requirement.delete"],
+    ),
     soon("results.failure_criteria", "Failure Criteria", Evaluate, "Assess", "M18", "Failure indices of composite layups"),
     soon("results.buckling_factors", "Buckling Factors", Evaluate, "Assess", "M9", "Buckling load factors of a buckling step"),
     ready_more(
