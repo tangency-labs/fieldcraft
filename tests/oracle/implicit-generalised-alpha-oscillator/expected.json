@@ -1,0 +1,87 @@
+{
+ "title": "Damped oscillator under a step force by the generalised-α method (implicit dynamics)",
+ "kind": "theory",
+ "source": "The step response of a damped single-degree-of-freedom oscillator m ü + c u̇ + k u = F₀ (t > 0) from rest: u(t) = (F₀/k)[1 − e^{−ζω₀t}(cos ω_d t + ζ/√(1 − ζ²) sin ω_d t)], v(t) = (F₀/(m ω_d)) e^{−ζω₀t} sin ω_d t, with ω₀ = √(k/m), ζ = c/(2√(km)), ω_d = ω₀ √(1 − ζ²); Chopra, Dynamics of Structures, §4.3; integrated by the generalised-α method of Chung & Hulbert, J. Appl. Mech. 60(2), 371–375, 1993, with ρ∞ = 0.8",
+ "quantities": [
+  {
+   "id": "u25",
+   "quantity": "displacement u_x at t = 0.25 s (frame 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.015704156886808967,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "generalised-α is second-order accurate in h; with ω₀ h = 0.001 the paper's recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 4.8e-8 relative here"
+  },
+  {
+   "id": "v25",
+   "quantity": "velocity v_x at t = 0.25 s (frame 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/velocity/0"
+   },
+   "value": 0.0476259792838652,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "generalised-α is second-order accurate in h; with ω₀ h = 0.001 the paper's recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 3.4e-7 relative here"
+  },
+  {
+   "id": "u50",
+   "quantity": "displacement u_x at t = 0.50 s (frame 2)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 2
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.00901449332381414,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "generalised-α is second-order accurate in h; with ω₀ h = 0.001 the paper's recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 2.7e-7 relative here"
+  },
+  {
+   "id": "v50",
+   "quantity": "velocity v_x at t = 0.50 s (frame 2)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 2
+    },
+    "pointer": "/nodes/0/velocity/0"
+   },
+   "value": -0.058869679350110476,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "generalised-α is second-order accurate in h; with ω₀ h = 0.001 the paper's recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 2.4e-7 relative here"
+  }
+ ]
+}
