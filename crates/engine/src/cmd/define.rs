@@ -1144,6 +1144,7 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
         RenameKind::Load => Some(ItemKind::Load),
         RenameKind::ReferencePoint => Some(ItemKind::ReferencePoint),
         RenameKind::Coupling => Some(ItemKind::Coupling),
+        RenameKind::CoordinateSystem => Some(ItemKind::CoordinateSystem),
         _ => None,
     };
     if let Some(kind) = item

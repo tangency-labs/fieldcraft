@@ -1024,6 +1024,12 @@ impl Glyphs {
 const DATUM_MARGIN: f64 = 0.05;
 /// A datum point's cross: each arm's length, as a fraction of the bounding box diagonal.
 const DATUM_POINT: f64 = 0.02;
+/// A coordinate system's arrows, as a fraction of the bounding box diagonal; their heads, and how
+/// far out their letters and, behind the origin, the name stand, as fractions of the arrows.
+const AXES_ARM: f64 = 0.08;
+const AXES_HEAD: f64 = 0.2;
+const AXES_LETTER: f64 = 1.15;
+const AXES_NAME: f64 = 0.4;
 /// The smallest diagonal a datum is sized against, so an empty model still draws one.
 const MIN_DIAGONAL: f64 = 1e-9; // unit-factors: a floor in metres (SI) against a zero-size box
 /// A datum plane's fill: how opaque its translucent rectangle is.
@@ -1147,6 +1153,40 @@ pub fn datums(
                 d.scene.labels.push(SceneLabel { p: p + (Vec3::X + Vec3::Y) * arm, text: name.clone(), color });
             }
         }
+    }
+    d.bounds
+}
+
+/// Draw the model's coordinate systems: three arrows from the origin of each, a fraction of the
+/// model's size long and marked with the letters of its axes (those of a cylindrical system are
+/// its directions at θ = 0), and its name. Which are drawn, and what is returned, is as for
+/// [`datums`].
+pub fn coordinate_systems(
+    model: &Model,
+    bounds: &Aabb3,
+    shown: &dyn Fn(&str) -> bool,
+    highlight: Option<&str>,
+    colors: &GlyphColors,
+    scene: &mut Scene,
+) -> Aabb3 {
+    let mut d = Draw { scene, bounds: Aabb3::EMPTY, color: colors.datum, width: OUTLINE_WIDTH, on_top: false };
+    let arm = AXES_ARM * if bounds.is_empty() { 1.0 } else { bounds.diagonal().max(MIN_DIAGONAL) };
+    for (name, system) in model.coordinate_systems() {
+        let picked = highlight == Some(name.as_str());
+        if !picked && !shown(name) {
+            continue;
+        }
+        d.color = if picked { colors.highlight } else { colors.datum };
+        d.width = if picked { HIGHLIGHT_WIDTH } else { OUTLINE_WIDTH };
+        // The one selected in the browser shows through the part.
+        d.on_top = picked;
+        let origin = Vec3::from(system.origin);
+        let (axis, zero) = (Vec3::from(system.axis), Vec3::from(system.zero));
+        for (dir, letter) in [zero, axis.cross(zero), axis].into_iter().zip(system.kind.letters()) {
+            d.arrow(origin, dir, arm, AXES_HEAD * arm);
+            d.scene.labels.push(SceneLabel { p: origin + dir * (arm * AXES_LETTER), text: letter.into(), color: d.color });
+        }
+        d.scene.labels.push(SceneLabel { p: origin - axis * (arm * AXES_NAME), text: name.clone(), color: d.color });
     }
     d.bounds
 }
@@ -1912,6 +1952,29 @@ mod tests {
         b.add(Vec3::new(lo, lo, lo));
         b.add(Vec3::new(hi, hi, hi));
         b
+    }
+
+    #[test]
+    fn coordinate_systems_draw_their_axes_and_letters() {
+        use fieldcraft_model::{CoordinateSystem, CoordinateSystemKind};
+        let mut m = Model::default();
+        let system = CoordinateSystem::new(CoordinateSystemKind::Cylindrical, [1.0, 2.0, 3.0], [0.0, 1.0, 0.0], None).unwrap();
+        m.add_coordinate_system("Bore", system).unwrap();
+        let mut bounds = Aabb3::EMPTY;
+        bounds.add(Vec3::ZERO);
+        bounds.add(Vec3::new(3.0, 4.0, 12.0));
+        let mut scene = Scene::default();
+        let drawn = coordinate_systems(&m, &bounds, &|_| true, None, &COLORS, &mut scene);
+        let texts: Vec<&str> = scene.labels.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["r", "t", "z", "Bore"]);
+        // z along the axis, 8 % of the diagonal 13 long.
+        assert!((drawn.max.y - (2.0 + 0.08 * 13.0)).abs() < 1e-12, "{drawn:?}");
+        assert!(scene.on_top.is_empty() && !scene.lines.is_empty());
+        // Hidden, it draws only while selected, through the part.
+        let mut hidden = Scene::default();
+        assert!(coordinate_systems(&m, &bounds, &|_| false, None, &COLORS, &mut hidden).is_empty() && hidden.lines.is_empty());
+        coordinate_systems(&m, &bounds, &|_| false, Some("Bore"), &COLORS, &mut hidden);
+        assert!(!hidden.on_top.is_empty());
     }
 
     #[test]

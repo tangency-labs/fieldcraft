@@ -679,7 +679,9 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             cut_scene(&mut scene, s, &base, Show::DEFAULT, plane, None, p);
         }
         let shows = |n: &str| s.shows(fieldcraft_io::ItemKind::Datum, n);
-        let datums = fieldcraft_render::glyphs::datums(&s.model, &extent, &shows, None, &p.glyphs, &mut scene);
+        let mut datums = fieldcraft_render::glyphs::datums(&s.model, &extent, &shows, None, &p.glyphs, &mut scene);
+        let shows = |n: &str| s.shows(fieldcraft_io::ItemKind::CoordinateSystem, n);
+        datums.union(fieldcraft_render::glyphs::coordinate_systems(&s.model, &extent, &shows, None, &p.glyphs, &mut scene));
         return Picture { scene, drawn: base, bounds, extent, framing_bounds, shown, glyphs, colors: p.glyphs, datums, bodies };
     };
     shown.step = Some(view.step.clone());

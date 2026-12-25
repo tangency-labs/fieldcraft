@@ -1552,6 +1552,7 @@ impl ModelApp {
             "geometry.datum" => ("Plane", Collection::Datum),
             "geometry.datum.axis" => ("Axis", Collection::Datum),
             "geometry.datum.point" => ("Point", Collection::Datum),
+            "model.coordinate_system.create" => ("Axes", Collection::CoordinateSystem),
             "geometry.partition" => ("Partition", Collection::Partition),
             "geometry.faces.merge" => ("Merge", Collection::FaceMerge),
             // An absorption is a face merge.
@@ -1979,7 +1980,17 @@ impl ModelApp {
         let mut h = std::hash::DefaultHasher::new();
         let plot = self.plot.1.as_ref().map(|p| Arc::as_ptr(p) as usize);
         let marks = fieldcraft_engine::view::geometry_marks(&self.session).map(|m| m as *const _ as usize);
-        (self.revision, self.ui.style, self.ui.show(), self.ui.dark, theme::revision(), plot, self.selected_datum(), marks, monitor::revision(self))
+        (
+            self.revision,
+            self.ui.style,
+            self.ui.show(),
+            self.ui.dark,
+            theme::revision(),
+            plot,
+            (self.selected_datum(), self.selected_axes()),
+            marks,
+            monitor::revision(self),
+        )
             .hash(&mut h);
         self.session.section.map(|p| [p.origin.x, p.origin.y, p.origin.z, p.normal.x, p.normal.y, p.normal.z].map(f64::to_bits)).hash(&mut h);
         self.results_drawn().hash(&mut h);
@@ -2114,6 +2125,7 @@ impl ModelApp {
             if show.geometry && self.plot.1.is_none() {
                 let extent = show.extent(&self.display.1);
                 datums = scene::datums(&mut s, &self.session, &extent, self.selected_datum().as_deref(), &t);
+                datums.union(scene::coordinate_systems(&mut s, &self.session, &extent, self.selected_axes(), &t));
                 if let Some(d) = self.datum_preview() {
                     datums.union(scene::datum_preview(&mut s, d, &extent, &t));
                 }
@@ -2131,6 +2143,14 @@ impl ModelApp {
         bounds.union(self.scene.2);
         self.scene.1.radius = scene::radius(&bounds, &self.cam);
         (key, &self.scene.1)
+    }
+
+    /// The coordinate system selected in the browser: drawn highlighted, shown or hidden.
+    fn selected_axes(&self) -> Option<&str> {
+        match &self.selected {
+            Some((browser::Def::CoordinateSystem, name)) => Some(name),
+            _ => None,
+        }
     }
 
     /// The datum drawn highlighted, shown or hidden: the one the open Partition form cuts by,

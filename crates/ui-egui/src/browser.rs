@@ -110,10 +110,12 @@ pub enum Def {
     Relaxation,
     /// A named time history that scales loads and boundary conditions (`model.amplitude.create`).
     Amplitude,
+    /// Named rectangular or cylindrical axes (`model.coordinate_system.create`).
+    CoordinateSystem,
 }
 
 impl Def {
-    pub const ALL: [Def; 28] = [
+    pub const ALL: [Def; 29] = [
         Def::Set,
         Def::Material,
         Def::Section,
@@ -142,6 +144,7 @@ impl Def {
         Def::MeshPlan,
         Def::Relaxation,
         Def::Amplitude,
+        Def::CoordinateSystem,
     ];
 
     /// The kind `model.rename` takes for it; `None` for a partition (its cut faces are named
@@ -162,6 +165,7 @@ impl Def {
             Def::FluidDomain => "fluid_domain",
             Def::FluidRegion => return None,
             Def::Datum => "datum",
+            Def::CoordinateSystem => "coordinate_system",
             Def::Mass => "point_mass",
             Def::Spring => "spring",
             Def::Connector => "connector",
@@ -210,7 +214,8 @@ impl Def {
             | Def::InitialField
             | Def::MeshPlan
             | Def::Relaxation
-            | Def::Amplitude => return None,
+            | Def::Amplitude
+            | Def::CoordinateSystem => return None,
         })
     }
 
@@ -245,6 +250,7 @@ impl Def {
             Def::MeshPlan => Collection::MeshPlan,
             Def::Relaxation => Collection::Relaxation,
             Def::Amplitude => Collection::Amplitude,
+            Def::CoordinateSystem => Collection::CoordinateSystem,
         }
     }
 
@@ -280,6 +286,7 @@ impl Def {
             Def::MeshPlan => "mesh_plan",
             Def::Relaxation => "relaxation",
             Def::Amplitude => "amplitude",
+            Def::CoordinateSystem => "coordinate_system",
         }
     }
 
@@ -313,6 +320,7 @@ impl Def {
             Def::MeshPlan => "Mesh Plan",
             Def::Relaxation => "Relaxation Field",
             Def::Amplitude => "Amplitude",
+            Def::CoordinateSystem => "Coordinate System",
         }
     }
 
@@ -350,6 +358,7 @@ impl Def {
             Def::Relaxation => "mesh.node.relax",
             // Its own entry, the create command's icon (Loads & BCs › Amplitude).
             Def::Amplitude => "model.amplitude",
+            Def::CoordinateSystem => "model.coordinate_system.create",
         }
     }
 
@@ -454,6 +463,7 @@ impl Def {
             Def::ReferencePoint => Some(K::ReferencePoint),
             Def::Coupling => Some(K::Coupling),
             Def::Datum => Some(K::Datum),
+            Def::CoordinateSystem => Some(K::CoordinateSystem),
             _ => None,
         }
     }
@@ -489,7 +499,8 @@ impl Def {
             | Def::Midsurface
             | Def::InitialField
             | Def::MeshPlan
-            | Def::Relaxation => Vec::new(),
+            | Def::Relaxation
+            | Def::CoordinateSystem => Vec::new(),
         }
     }
 
@@ -524,6 +535,7 @@ impl Def {
             Def::MeshPlan => m.mesh_plans().len(),
             Def::Relaxation => m.relaxations().len(),
             Def::Amplitude => m.amplitudes().len(),
+            Def::CoordinateSystem => m.coordinate_systems().len(),
         }
     }
 
@@ -558,6 +570,7 @@ impl Def {
             Def::MeshPlan => m.mesh_plan(name).is_some(),
             Def::Relaxation => m.relaxation(name).is_some(),
             Def::Amplitude => m.amplitude(name).is_some(),
+            Def::CoordinateSystem => m.coordinate_system(name).is_some(),
         }
     }
 
@@ -592,6 +605,7 @@ impl Def {
             Def::MeshPlan => m.mesh_plans().keys().cloned().collect(),
             Def::Relaxation => m.relaxations().keys().cloned().collect(),
             Def::Amplitude => m.amplitudes().keys().cloned().collect(),
+            Def::CoordinateSystem => m.coordinate_systems().keys().cloned().collect(),
         }
     }
 }
@@ -609,6 +623,7 @@ pub fn definition_exists(m: &Model, kind: Def, name: &str) -> bool {
         Def::MeshPlan => m.mesh_plan(name).is_some(),
         Def::Relaxation => m.relaxation(name).is_some(),
         Def::Amplitude => m.amplitude(name).is_some(),
+        Def::CoordinateSystem => m.coordinate_system(name).is_some(),
         Def::Mass => m.mass(name).is_some(),
         Def::Spring => m.spring(name).is_some(),
         Def::Connector => m.connector(name).is_some(),
@@ -678,6 +693,7 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
         Def::Bond => serde_json::to_value(m.bond(name)?),
         Def::FluidDomain => serde_json::to_value(m.fluid_domain(name)?),
         Def::FluidRegion => serde_json::to_value(m.fluid_region(name)?),
+        Def::CoordinateSystem => serde_json::to_value(m.coordinate_system(name)?),
         Def::Datum => serde_json::to_value(m.datum(name)?),
         Def::Partition => serde_json::to_value(m.partitions().iter().find(|p| p.name == name)?),
     }
@@ -1192,7 +1208,7 @@ fn mesh_rows(model: &Model) -> Vec<MeshRow> {
     rows
 }
 
-/// What Geometry lists under the design: datum planes, axes and points, the partitions in the
+/// What Geometry lists under the design: datum planes, axes and points, the coordinate systems, the partitions in the
 /// order they cut, then what is kept for meshing only: face merges and absorbs, face splits,
 /// stitches, defeatures and midsurfaces.
 fn geometry_items(m: &Model) -> Vec<Item> {
@@ -1207,6 +1223,13 @@ fn geometry_items(m: &Model) -> Vec<Item> {
         let off = m.datum_suppressed(n);
         let note = if off { format!("{kind} · suppressed") } else { kind.into() };
         out.push(Item { dim: off, ..Item::new(Target::Def(Def::Datum, n.clone()), icon, n, Some(note)) });
+    }
+    for (n, c) in m.coordinate_systems() {
+        let note = match &c.face {
+            Some(face) => format!("{} · on {}", c.kind.name(), face.body),
+            None => c.kind.name().into(),
+        };
+        out.push(Item::def(m, Def::CoordinateSystem, n, Some(note)));
     }
     for p in m.partitions() {
         let off = !m.partition_cuts(p);
@@ -1842,6 +1865,7 @@ pub(crate) mod tests {
         m.set_mesh_plan("Plan-Base", serde_json::from_value(plan).unwrap()).unwrap();
         let ramp = json!({"name": "Ramp", "type": "tabular", "points": [{"time": 0, "value": 0}, {"time": 1, "value": 1}]});
         app.run("model.amplitude.create", ramp).unwrap();
+        app.run("model.coordinate_system.create", json!({"name": "Bore", "type": "cylindrical"})).unwrap();
         app.run("view.save", json!({"name": "Front", "camera": {"yaw": 0, "pitch": 0}, "results": false})).unwrap();
         app.run("results.render.save", json!({"name": "Clip", "view": "Front", "step": "Impact"})).unwrap();
         app
@@ -1892,6 +1916,7 @@ pub(crate) mod tests {
             Def::MeshPlan,
             Def::Relaxation,
             Def::Amplitude,
+            Def::CoordinateSystem,
         ] {
             assert!(!kind.names(&app.session.model).is_empty(), "the fixture has a {kind:?}");
         }
@@ -1902,7 +1927,16 @@ pub(crate) mod tests {
         assert!(listed.contains(&Target::View("Front".into())) && listed.contains(&Target::Render("Clip".into())));
         // Each kind sits in one place.
         let mut placed: Vec<Def> = GROUPS.iter().flat_map(|(_, _, k)| k.iter().copied()).collect();
-        placed.extend([Def::Datum, Def::Partition, Def::FaceMerge, Def::FaceSplit, Def::Stitch, Def::Defeature, Def::Midsurface]);
+        placed.extend([
+            Def::Datum,
+            Def::CoordinateSystem,
+            Def::Partition,
+            Def::FaceMerge,
+            Def::FaceSplit,
+            Def::Stitch,
+            Def::Defeature,
+            Def::Midsurface,
+        ]);
         placed.extend([Def::SizeControl, Def::MeshPlan, Def::Relaxation]);
         placed.sort_by_key(|k| format!("{k:?}"));
         let mut all = Def::ALL.to_vec();
