@@ -69,6 +69,7 @@ pub(crate) mod relax;
 mod render;
 pub mod replace;
 pub(crate) mod results;
+mod safety_factor;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
@@ -365,6 +366,7 @@ pub static ALL: &[CommandSpec] = &[
     path::PATH,
     linearize::LINEARIZE,
     difference::DIFFERENCE,
+    safety_factor::SAFETY_FACTOR,
     fatigue::REPORT,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,
