@@ -308,6 +308,9 @@ fn plural(n: usize, word: &str) -> String {
 /// resolves to in the mesh.
 fn set_rows(model: &Model, name: &str, obj: &Map<String, Value>) -> Vec<(String, String)> {
     let mut out = Vec::new();
+    if let Some(why) = obj.get("stale").and_then(Value::as_str) {
+        out.push(("Stale".into(), why.to_string()));
+    }
     if let Some(geometry) = obj.get("geometry").and_then(Value::as_array).filter(|g| !g.is_empty()) {
         let mut kinds: std::collections::BTreeMap<&str, usize> = Default::default();
         let mut bodies = std::collections::BTreeSet::new();
