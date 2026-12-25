@@ -4408,6 +4408,13 @@ pub const CONTOUR: &[Field] = &[
     )
     .help("Clamp the legend, e.g. below a singular peak; empty follows the field."),
 ];
+pub const ISOSURFACE: &[Field] = &[
+    SOLVED,
+    choice("field", "Field", NODAL_FIELDS).help("The field to cut at a value.").hint("the field shown"),
+    num("value", "Value", D::None).help("Where to cut, in the field's unit and within its range.").hint("the middle of the range"),
+    choice("keep", "Show", &[("above", "Above the value"), ("below", "Below the value")]).help("The side of the value that stays.").def("\"above\""),
+    flag("show", "Cut at the value").help("Off brings the whole part back.").def("true"),
+];
 pub const MODES: &[Field] = &[SOLVED, int("mode", "Mode", 1, 1_000_000).help("The mode shape shown.").def("1")];
 pub const ANIMATE: &[Field] = &[flag("on", "Animate").help("Play the deformation or the frames.").def("true")];
 pub const FRAME: &[Field] = &[

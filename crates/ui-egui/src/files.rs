@@ -1036,6 +1036,7 @@ enum Product {
 
 /// The contour command, a job when its fatigue field takes long ([`ModelApp::takes_job`]).
 const CONTOUR: &str = "results.contour";
+const ISOSURFACE: &str = "results.isosurface";
 
 /// Start `work` on a worker thread. The web has no threads: the work comes back, to run on the
 /// window thread once the window has shown that it runs ([`Loading::shown`]).
@@ -1420,7 +1421,7 @@ impl ModelApp {
     fn submit_now(&mut self) {
         let Some(command) = self.dialog.as_ref().map(|d| d.command) else { return };
         if !BACKGROUND.contains(&command) {
-            if command == CONTOUR
+            if matches!(command, CONTOUR | ISOSURFACE)
                 && let Ok((command, params)) = self.form_command()
                 && self.takes_job(command, &params)
             {
@@ -1624,9 +1625,13 @@ impl ModelApp {
         self.begin_job("solve.run", json!({}), "Solving".into(), done, None);
     }
 
-    /// Whether `command` with `params` runs as a job: a long command, or a contour of a fatigue field that takes long.
+    /// Whether `command` with `params` runs as a job: a long command, or a contour or an iso-surface of a fatigue field that takes long.
     pub(crate) fn takes_job(&self, command: &str, params: &Value) -> bool {
-        is_long(command) || (command == CONTOUR && self.session.contour_takes_long(params))
+        match command {
+            CONTOUR => self.session.contour_takes_long(params),
+            ISOSURFACE => self.session.isosurface_takes_long(params),
+            _ => is_long(command),
+        }
     }
 
     /// Run a command of the Results panel, as a job when it takes one. A contour chosen while another is being calculated
@@ -4027,6 +4032,18 @@ pub(crate) mod tests {
         app.cancel_loading();
         assert!(!app.poll_loading(), "it does not start again");
         assert!(app.plot().is_some_and(|p| !p.waiting && p.contour.is_none() && p.view.contour.is_none()));
+        // An iso-surface of the field evaluates it too, given or shown.
+        app.run_or_start(CONTOUR, choose("fatigue_damage"));
+        app.wait_loaded();
+        assert!(!app.takes_job(ISOSURFACE, &json!({"step": "Load"})), "evaluated");
+        assess(&mut app, 3.5);
+        for (params, long) in
+            [(json!({"step": "Load"}), true), (choose("fatigue_damage"), true), (choose("von_mises"), false), (json!({"show": false}), false)]
+        {
+            assert_eq!(app.takes_job(ISOSURFACE, &params), long, "{params}");
+        }
+        app.wait_loaded();
+
         // Cancelled from another workspace too.
         app.run_or_start(CONTOUR, choose("fatigue_damage"));
         app.wait_loaded();

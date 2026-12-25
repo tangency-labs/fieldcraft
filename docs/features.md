@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+136 ready, 46 coming soon.
 
 ## Geometry
 
@@ -169,7 +169,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Fringes | Flow Slice — A fluid step's velocity, pressure or temperature on a slice | ready | `results.slice` |
 | Fringes | Flow on Surfaces — Colour a fluid step's obstacles by a field | ready | `results.surface` |
 | Fringes | Vectors — Vector fields as arrows | coming soon (M9) |  |
-| Fringes | Iso-surface — Surfaces of constant value | coming soon (M9) |  |
+| Fringes | Iso-surface — Only the part where a field is above or below a value, closed by the surface at the value, with its area and volume | ready | `results.isosurface` |
 | Fringes | Envelope — The largest and smallest values over steps and frames | coming soon (M9) |  |
 | Fringes | Difference — The difference of two results | coming soon (M9) |  |
 | Flow | Streamlines — A fluid step's velocity, pressure or temperature on slices and obstacles, speed or temperature along streamlines, and signed wall heat per area | ready | `results.streamlines` |

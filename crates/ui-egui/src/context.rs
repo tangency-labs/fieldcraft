@@ -666,7 +666,19 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                         .then(|| fieldcraft_engine::results::Field::form_choices(session, step))
                         .flatten()
                         .map(|(ids, _)| ids.into_iter().map(String::from).collect::<Vec<_>>());
+                    let value_unit = (spec.id == "results.isosurface")
+                        .then(|| fieldcraft_engine::results::Field::form_unit(session, step, obj.get("field").and_then(Value::as_str)))
+                        .flatten();
                     ui.data_mut(|d| {
+                        let id = egui::Id::unique(crate::form::VALUE_UNIT);
+                        match value_unit {
+                            Some(unit) => {
+                                d.insert_temp(id, unit);
+                            }
+                            None => {
+                                d.remove::<(fieldcraft_engine::results::Quantity, String)>(id);
+                            }
+                        }
                         let id = egui::Id::unique(crate::form::FIELD_CHOICES);
                         match field_choices {
                             Some(ids) => {
@@ -2060,6 +2072,27 @@ mod tests {
         let mut out = Vec::new();
         shapes.iter().for_each(|c| walk(&c.shape, within, &mut out));
         out
+    }
+
+    /// The Iso-surface form's value shows the unit of the field chosen, else of the one shown.
+    #[test]
+    fn an_isosurface_value_shows_its_fields_unit() {
+        use fieldcraft_engine::results::Quantity;
+        let mut app = with_results();
+        app.run("results.contour", json!({"field": "displacement"})).unwrap();
+        let ctx = egui::Context::default();
+        let [stress, length] = [Quantity::Pressure, Quantity::Length].map(|q| app.session.units().symbol(q).to_string());
+        for (params, unit, other) in [(json!({"field": "von_mises", "value": 1}), &stress, &length), (json!({"value": 1}), &length, &stress)] {
+            app.open_form("results.isosurface", params);
+            frame(&mut app, &ctx, vec![]);
+            let raw =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+            out.textures_delta.clear();
+            let card = app.layout.get("context:form").copied().unwrap();
+            let texts = texts_in(&out.shapes, card);
+            assert!(texts.contains(unit) && !texts.contains(other), "{unit}: {texts:?}");
+        }
     }
 
     /// Opens each `(command, parameters)` form on the meshed cantilever, one over the last as a

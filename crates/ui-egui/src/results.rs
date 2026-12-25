@@ -15,7 +15,8 @@ use std::sync::Arc;
 use fieldcraft_engine::flow::FlowPlot;
 use fieldcraft_engine::results::{Field, Kind, Pick, ResultsView, displacements, field_values, range};
 use fieldcraft_engine::{Session, StepResult};
-use fieldcraft_render::contour::{Bands, banded, bands_color, layer_range};
+use fieldcraft_render::contour::{Bands, bands_color, layer_range};
+use fieldcraft_render::section::Level;
 use fieldcraft_render::{DisplayMesh, Scene, Vec3};
 
 use crate::Style;
@@ -51,13 +52,17 @@ impl Contour {
         nodes.binary_search(&label).ok().and_then(|i| self.values.get(i).copied()).unwrap_or(f64::NAN)
     }
 
-    /// The value a node is drawn at: [`Contour::at`], except that an infinite fatigue life or safety factor is
+    /// The value a node is drawn at: [`Contour::at`], except that an infinite life or safety factor is
     /// drawn at the top of the colour scale ([`fieldcraft_engine::results::fatigue_plot_value`]), so the band
     /// interpolation of a face with finite and infinite corners has finite geometry. The probe reads
     /// [`Contour::at`].
     pub fn drawn_at(&self, nodes: &[u32], label: u32) -> f64 {
         let value = self.at(nodes, label);
-        if self.field.is_fatigue() { fieldcraft_engine::results::fatigue_plot_value(value, &self.bands) } else { value }
+        if self.field.is_fatigue() || self.field == Field::SafetyFactor {
+            fieldcraft_engine::results::fatigue_plot_value(value, &self.bands)
+        } else {
+            value
+        }
     }
 }
 
@@ -430,7 +435,8 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         let mut bands = if field.is_signed() { bands.centred() } else { bands };
         let (min, max) = if field == Field::SafetyFactor {
             let extrema = fieldcraft_engine::results::safety_factor_extrema(result.nodes(), &values).unwrap_or((min, max));
-            fieldcraft_engine::results::safety_factor_plot_values(&mut values, &mut bands);
+            // The values stay as they are: the infinite ones are drawn in the over band ([`Contour::drawn_at`]).
+            bands.over |= values.contains(&f64::INFINITY);
             extrema
         } else if field.is_fatigue() {
             fieldcraft_engine::results::fatigue_extrema(result.nodes(), &values).unwrap_or((min, max))
@@ -552,7 +558,9 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, se
 fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, session: Option<&fieldcraft_engine::Session>) {
     let section = session.and_then(|x| x.section.map(|p| (x, p)));
     let palette = t.palette();
-    let Some(c) = plot.contour.as_ref().filter(|_| style != Style::Wireframe && show.mesh) else {
+    // The wireframe has no faces to band, but the part an iso-surface leaves out is not drawn there either.
+    let wireframe = style == Style::Wireframe;
+    let Some(c) = plot.contour.as_ref().filter(|c| show.mesh && (!wireframe || shown_level(plot, c).is_some())) else {
         if let Some((x, plane)) = &section {
             fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, None, &palette);
         }
@@ -561,14 +569,15 @@ fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::S
     let nodes = plot.result.nodes();
     let stops = t.contour_stops();
     let color = |band: Option<u32>| band.map_or(rgb(t.no_result), |k| bands_color(&stops, rgb(t.contour_over), &c.bands, k));
-    s.tris.clear();
-    for tri in &plot.display.tris {
-        banded(tri.p, tri.nodes.map(|l| c.drawn_at(nodes, l)), tri.normal, &c.bands, &color, &mut s.tris);
+    let (at, raw) = (|l: u32| c.drawn_at(nodes, l), |l: u32| c.at(nodes, l));
+    // The values are in the display units; the view's level is stored in SI.
+    let level = plot.view.level.map(|l| Level { value: c.field.shown(&plot.result, l.value, &plot.units), ..l });
+    let field = fieldcraft_engine::view::CapField { at: &at, raw: &raw, bands: &c.bands, color: &color, level };
+    match &field.level {
+        Some(level) if wireframe => fieldcraft_engine::view::clip_lines(s, &plot.display, style, show, level, &raw),
+        _ => fieldcraft_engine::view::field_scene(s, session, &plot.display, style, show, &field, &palette),
     }
-    s.tris.extend(fieldcraft_engine::view::context_tris(&plot.display, &palette));
     if let Some((x, plane)) = &section {
-        let at = |l: u32| c.drawn_at(nodes, l);
-        let field = fieldcraft_engine::view::CapField { at: &at, bands: &c.bands, color: &color };
         fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, Some(field), &palette);
     }
 }

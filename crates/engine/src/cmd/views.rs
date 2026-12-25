@@ -238,6 +238,10 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     let mut pending = false;
     if let Some(r) = &view.results {
         if s.latest_result(&r.step).is_some() {
+            // A saved view keeps no iso-surface: the one shown is not the view's.
+            if let Some(v) = &mut s.results_view {
+                v.level = None;
+            }
             for (id, params) in setup_commands(r) {
                 if let Err(e) = run_in(s, id, &params, &view.units) {
                     warnings.push(format!("view `{name}`: {id}: {e}"));

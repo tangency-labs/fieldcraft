@@ -26,6 +26,8 @@ const INDENT: f32 = 10.0;
 
 /// The `ui` data key of the ids a `field` choice is limited to (a contour's fields, set by the form's card).
 pub const FIELD_CHOICES: &str = "fc_form_field_choices";
+/// The `ui` data key of the unit of a `value` whose quantity is the form's `field`'s (set by the form's card).
+pub const VALUE_UNIT: &str = "fc_form_value_unit";
 
 /// What the form reads beside the parameters.
 pub struct Context<'a> {
@@ -678,12 +680,13 @@ impl Form<'_> {
     /// another unit of the quantity (`7850 kg/m³`, `0.3 in`), which is converted (#1592). The
     /// quantity and unit of a dependent dimension come from `parent`, the object holding it.
     fn number_with_unit(&mut self, ui: &mut Ui, id: Id, value: Option<&Value>, f: &Field, parent: Option<&Value>) -> Option<Value> {
-        let unit = f.dim().and_then(|d| d.unit_in(self.cx.units, parent));
+        let of_field = ui.data(|d| d.get_temp::<(Quantity, String)>(Id::unique(VALUE_UNIT))).filter(|_| f.key == "value");
+        let quantity = f.dim().and_then(|d| d.resolve(parent, 0)).or(of_field.as_ref().map(|(q, _)| *q));
+        let unit = f.dim().and_then(|d| d.unit_in(self.cx.units, parent)).or(of_field.map(|(_, unit)| unit));
         let current = value.and_then(Value::as_f64);
         if let Some(v) = value.filter(|v| !v.is_null() && current.is_none()) {
             return self.unshown(ui, v);
         }
-        let quantity = f.dim().and_then(|d| d.resolve(parent, 0));
         let units = self.cx.units;
         let shown_in = unit.as_deref().and_then(|u| Unit::parse(u).ok());
         let typed = |text: &str| -> Option<f64> { typed_value(text, quantity?, shown_in.as_ref()?, units) };

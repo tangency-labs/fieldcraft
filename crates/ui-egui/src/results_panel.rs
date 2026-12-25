@@ -668,6 +668,21 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             });
         }
     }
+    // Not while an animation plays: the measures are of the frame or mode the view is on.
+    if plot.view.level.is_some()
+        && !plot.view.animate
+        && let Some(part) = app.isosurface_part(plot)
+    {
+        let read = |key: &str| part.get(key).and_then(Value::as_f64);
+        for (label, key, quantity) in [("Surface area", "area", Quantity::Area), ("Volume shown", "volume", Quantity::Volume)] {
+            if let Some(v) = read(key) {
+                kit::row(ui, label, |ui| kit::text(ui, &with_unit(number(v), unit_of(quantity, &plot.units).as_deref()), kit::Text::Cell));
+            }
+        }
+        if let Some(share) = read("share") {
+            kit::row(ui, "Share shown", |ui| kit::text(ui, &format!("{} %", number(share * 100.0)), kit::Text::Cell));
+        }
+    }
     // A finite-volume vorticity range is saved into the step (results.view.save), as the multiple of U/D its bound is.
     if plot.view.contour == Some(Field::Vorticity) && matches!(plot.result.kind(), Kind::FluidFv(_)) {
         kit::row(ui, "Saved range", |ui| {
@@ -1482,6 +1497,26 @@ fn xy_section(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens, ru
 }
 
 impl ModelApp {
+    /// The iso-surface's measures ([`fieldcraft_engine::Session::isosurface`]), read again when the model, the
+    /// result, the display units or the view's cut changed.
+    fn isosurface_part(&mut self, plot: &Plot) -> Option<Value> {
+        let v = &plot.view;
+        let key = format!(
+            "{} {:p} {} {} {:?} {:?} {:?}",
+            self.revision,
+            Arc::as_ptr(&plot.result),
+            self.session.units().label(),
+            v.step,
+            v.pick(),
+            v.contour,
+            v.level
+        );
+        if self.isosurface.0 != key {
+            self.isosurface = (key, self.session.isosurface());
+        }
+        self.isosurface.1.clone()
+    }
+
     /// XY Plot from the ribbon: the plot opens in the results panel, on the step shown (the
     /// first solved one when none is).
     pub(crate) fn open_xy(&mut self) {
@@ -1999,6 +2034,44 @@ mod tests {
             assert!((edge - step).abs() <= 1.0, "{row} ends at {edge}, the Step drop-down at {step}");
         }
         assert!(right("Deformed").is_some(), "the deformed shape has its own toggle");
+    }
+
+    /// The iso-surface's area and the volume it leaves are in the panel, in the display units, and go with it.
+    #[test]
+    fn the_isosurface_measures_show() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.run("solve.run", json!({})).unwrap();
+        let texts = |app: &mut ModelApp| {
+            let plot = app.plot().unwrap();
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, true);
+            let t = Tokens::get(true);
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    ui.allocate_ui(vec2(320.0, 2000.0), |ui| controls(app, &plot, ui, &t));
+                });
+                out.textures_delta.clear();
+                seen = crate::components::test_support::texts(&out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>());
+            }
+            seen
+        };
+        for keep in ["above", "below"] {
+            let r = app.run("results.isosurface", json!({"field": "displacement", "keep": keep})).unwrap();
+            let read = |key: &str| r["isosurface"][key].as_f64().unwrap();
+            let units = app.session.units().clone();
+            let seen = texts(&mut app);
+            for text in [
+                with_unit(number(read("area")), unit_of(Quantity::Area, &units).as_deref()),
+                with_unit(number(read("volume")), unit_of(Quantity::Volume, &units).as_deref()),
+                format!("{} %", number(read("share") * 100.0)),
+            ] {
+                assert!(seen.contains(&text), "{keep}: {text} in {seen:?}");
+            }
+        }
+        app.run("results.isosurface", json!({"show": false})).unwrap();
+        assert!(!texts(&mut app).iter().any(|t| t == "Surface area"));
     }
 
     /// The Loads & BCs switch shows only while the model has loads or boundary conditions to mark:
