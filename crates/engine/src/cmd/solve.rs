@@ -33,7 +33,7 @@ pub const RUN: CommandSpec = CommandSpec {
 pub const STATIC: CommandSpec = CommandSpec {
     id: "solve.static",
     label: "Solve Static Step",
-    params: r#"{"step": "Load", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — solves a linear static or coupled temperature–displacement step (the only one when `step` is left out) and keeps the result in the session; `max_dofs` may only be lowered; `max_factor_entries` defaults to 400000000 and may be deliberately raised up to 2000000000 (8 bytes per factor value; indices and workspace are additional); `threads` (1 to 256, by default the session's: `FIELDCRAFT_THREADS` or the cores) changes only the time, never the result"#,
+    params: r#"{"step": "Load", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — solves a linear static or coupled temperature–displacement step (the only one when `step` is left out) and keeps the result in the session; `max_dofs` may only be lowered; `max_factor_entries` defaults to 400000000 and may be deliberately raised up to 2000000000, or up to one entry per 16 bytes of the machine's physical memory where that is more (8 bytes per factor value, so the values take at most half the memory; indices and workspace are additional); `threads` (1 to 256, by default the session's: `FIELDCRAFT_THREADS` or the cores) changes only the time, never the result"#,
     form: Some(super::forms::SOLVE_STATIC),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -103,7 +103,7 @@ pub const CAVITY: CommandSpec = CommandSpec {
 pub const DRIVEN: CommandSpec = CommandSpec {
     id: "solve.driven",
     label: "Solve Driven Step",
-    params: r#"{"step": "Sweep", "far_field": {"min": [x, y, z], "max": [x, y, z], "panels": [4, 4, 4], "points": 4, "angles": [[theta, phi], …] (degrees)}, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — a driven electromagnetic step driven by its sources (dipole and plane_wave loads) radiates through its absorbing boundaries and matched layer: with `far_field`, the reply gives per frequency `far_field` with the `power` out through the Huygens box (min to max, round the sources and scatterers and clear of the layer) and per direction `e_theta`, `e_phi` (r e^{jkr} E, [re, im], V), `directivity` and, for one plane wave, the bistatic `cross_section`; otherwise the S-matrix of a driven electromagnetic step's waveguide ports over its frequency sweep, on Nédélec edge elements of its tetrahedra: each port driven in turn in its mode (TE₁₀ of a rectangle, TEM of a ring between two conductors) with the others matched, perfect_conductor faces held and conductor faces by their surface impedance; the reply gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalised to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); ports are rectangles, or rings between two conductors, in a coordinate plane with one medium behind them, for now, a square port and a frequency at a cutoff are refused, and the reply warns below cutoff and above the next mode's (for a ring an estimate from above, so no warning just under it does not prove one mode); the result stays in the session and is saved with the results, read by results.sparameters, results.port_modes and results.far_field; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Sweep", "far_field": {"min": [x, y, z], "max": [x, y, z], "panels": [4, 4, 4], "points": 4, "angles": [[theta, phi], …] (degrees)}, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — a driven electromagnetic step driven by its sources (dipole and plane_wave loads) radiates through its absorbing boundaries and matched layer: with `far_field`, the reply gives per frequency `far_field` with the `power` out through the Huygens box (min to max, round the sources and scatterers and clear of the layer) and per direction `e_theta`, `e_phi` (r e^{jkr} E, [re, im], V), `directivity` and, for one plane wave, the bistatic `cross_section`; otherwise the S-matrix of a driven electromagnetic step's waveguide ports over its frequency sweep, on Nédélec edge elements of its tetrahedra: each port driven in turn in its mode (TE₁₀ of a rectangle, TEM of a ring between two conductors) with the others matched, perfect_conductor faces held and conductor faces by their surface impedance; the reply gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalised to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); ports are rectangles, or rings between two conductors, in a coordinate plane with one medium behind them, for now, a square port and a frequency at a cutoff are refused, and the reply warns below cutoff and above the next mode's (for a ring an estimate from above, so no warning just under it does not prove one mode); the result stays in the session and is saved with the results, read by results.sparameters, results.port_modes and results.far_field; `max_factor_entries` defaults to 400000000 and may be deliberately raised up to 2000000000 (not further with memory: its port matrices and right-hand sides share the cap); `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_DRIVEN),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -212,7 +212,8 @@ pub const PROBE: CommandSpec = CommandSpec {
     run: probe,
 };
 
-/// Largest explicit factor cap accepted by solve commands; the default remains 400M entries.
+/// Largest explicit factor cap accepted by solve commands on any machine, and more where the
+/// session's memory bound holds it ([`factor_ceiling`]); the default remains 400M entries.
 pub(super) const FACTOR_ENTRY_CEILING: usize = 2_000_000_000;
 
 /// Most nodes one probe lists.
@@ -254,18 +255,41 @@ pub(super) fn threads(s: &Session, p: &Value) -> Result<usize> {
     }
 }
 
-pub(super) fn limits(p: &Value) -> Result<Limits> {
+pub(super) fn limits(s: &Session, p: &Value) -> Result<Limits> {
+    limits_with(p, factor_entries(p, factor_ceiling(s.limits.memory))?)
+}
+
+/// The caps with the factor's already read.
+fn limits_with(p: &Value, max_factor_entries: usize) -> Result<Limits> {
     Ok(Limits {
         max_dofs: cap(p, "max_dofs", Limits::MAX_DOFS)?,
-        max_factor_entries: if p.get("max_factor_entries").is_none() {
-            Limits::MAX_FACTOR_ENTRIES
-        } else {
-            cap(p, "max_factor_entries", FACTOR_ENTRY_CEILING)?
-        },
+        max_factor_entries,
         max_lanczos_vectors: cap(p, "max_iterations", Limits::MAX_LANCZOS_VECTORS)?,
         max_newton_iterations: cap(p, "max_newton_iterations", Limits::MAX_NEWTON_ITERATIONS)?,
         max_result_values: cap(p, "max_result_values", Limits::MAX_RESULT_VALUES)?,
     })
+}
+
+/// The largest `max_factor_entries` a session with the memory bound `memory`
+/// ([`crate::Limits::memory`], in bytes) accepts: the 8-byte values it holds, and at least
+/// [`FACTOR_ENTRY_CEILING`]. What other programs hold is not counted: an allocation that fails
+/// is the solver's error.
+fn factor_ceiling(memory: u64) -> usize {
+    usize::try_from(memory / std::mem::size_of::<f64>() as u64).unwrap_or(usize::MAX).max(FACTOR_ENTRY_CEILING)
+}
+
+/// The `max_factor_entries` parameter: 1 to `ceiling`, by default [`Limits::MAX_FACTOR_ENTRIES`].
+fn factor_entries(p: &Value, ceiling: usize) -> Result<usize> {
+    match p.get("max_factor_entries") {
+        None => Ok(Limits::MAX_FACTOR_ENTRIES),
+        Some(v) if whole(v).is_some_and(|n| n > ceiling as u64) => Err(EngineError::invalid(
+            "max_factor_entries",
+            format!(
+                "must be at most {ceiling} here: {FACTOR_ENTRY_CEILING}, or more for a step whose factor values (8 bytes each) then take at most half the machine's memory"
+            ),
+        )),
+        Some(_) => cap(p, "max_factor_entries", ceiling),
+    }
 }
 
 /// The node with the value that `better` prefers, as `{"node", "value"}`.
@@ -368,7 +392,7 @@ fn smallest(values: impl Iterator<Item = (u32, f64)>) -> Value {
 }
 
 fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(p)?;
+    let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_static(model, step.as_deref(), &limits))?;
@@ -396,7 +420,7 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(p)?;
+    let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let chosen = s.model.select_step(step.as_deref(), |p| matches!(p, Procedure::NonlinearStatic(_)), "nonlinear static")?.name.clone();
     // The nearest ancestor with a current result starts the chain; the result is shared, not copied.
@@ -478,7 +502,7 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_heat(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(p)?;
+    let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_heat(model, step.as_deref(), &limits))?;
@@ -502,7 +526,7 @@ fn run_heat(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_frequency(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(p)?;
+    let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let mass = opt::<MassKind>(p, "mass")?.unwrap_or_default();
     let shift = opt::<f64>(p, "shift")?;
@@ -537,7 +561,7 @@ fn run_frequency(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_harmonic(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(p)?;
+    let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let mass = opt::<MassKind>(p, "mass")?.unwrap_or_default();
     let model = &s.model;
@@ -566,7 +590,7 @@ fn run_harmonic(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_cavity(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(p)?;
+    let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_cavity(model, step.as_deref(), &limits))?;
@@ -596,7 +620,7 @@ fn run_cavity(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_magnetostatic(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(p)?;
+    let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_magnetostatic(model, step.as_deref(), &limits))?;
@@ -619,7 +643,9 @@ fn run_magnetostatic(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_driven(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(p)?;
+    // Its port matrices and right-hand sides are each held to the factor's cap as well, so the
+    // machine's memory does not raise it.
+    let limits = limits_with(p, factor_entries(p, FACTOR_ENTRY_CEILING)?)?;
     let step = opt::<String>(p, "step")?;
     // The directions come in degrees (their field's fixed unit) and go back as they came.
     let mut far = opt::<fieldcraft_solver::FarFieldRequest>(p, "far_field")?;
@@ -661,7 +687,7 @@ fn run_driven(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_buckle(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(p)?;
+    let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_buckle(model, step.as_deref(), &limits))?;
@@ -2676,33 +2702,96 @@ pub(crate) mod tests {
 
     #[test]
     fn factor_cap_can_be_raised_deliberately_to_a_finite_ceiling() {
-        assert_eq!(limits(&json!({})).unwrap(), Limits::default());
+        // A 16 GB machine: its bound holds 1e9 entries, under the ceiling every machine has.
+        let mut s = Session::default();
+        s.limits.memory = 8_000_000_000;
+        assert_eq!(limits(&s, &json!({})).unwrap(), Limits::default());
         for entries in [1, 400_000_000, 400_000_001, 467_000_000, 2_000_000_000] {
-            assert_eq!(limits(&json!({"max_factor_entries": entries})).unwrap().max_factor_entries, entries);
+            assert_eq!(limits(&s, &json!({"max_factor_entries": entries})).unwrap().max_factor_entries, entries);
         }
         for entries in
             [json!(null), json!(true), json!("467000000"), json!(-1), json!(0), json!(2.5), json!(2_000_000_001u64), json!(u64::MAX), json!(1e300)]
         {
-            assert!(limits(&json!({"max_factor_entries": entries})).is_err(), "{entries}");
+            assert!(limits(&s, &json!({"max_factor_entries": entries})).is_err(), "{entries}");
         }
         for params in [
             json!({"max_dofs": Limits::MAX_DOFS + 1}),
             json!({"max_iterations": Limits::MAX_LANCZOS_VECTORS + 1}),
             json!({"max_newton_iterations": Limits::MAX_NEWTON_ITERATIONS + 1}),
         ] {
-            assert!(limits(&params).is_err(), "{params}");
+            assert!(limits(&s, &params).is_err(), "{params}");
         }
-        for id in ["solve.static", "solve.nonlinear", "solve.heat", "solve.magnetostatic", "solve.frequency", "solve.buckle"] {
+        for id in [
+            "solve.static",
+            "solve.nonlinear",
+            "solve.heat",
+            "solve.magnetostatic",
+            "solve.frequency",
+            "solve.harmonic",
+            "solve.cavity",
+            "solve.buckle",
+            "solve.implicit_dynamic",
+            "solve.static.grid",
+        ] {
             let schema = crate::schema::json_schema(crate::find_command(id).unwrap().form.unwrap());
             let factor = &schema["properties"]["max_factor_entries"];
             assert_eq!(factor["minimum"], 1, "{id}: {factor}");
-            assert_eq!(factor["maximum"], 2_000_000_000u64, "{id}: {factor}");
+            // The schema is the same on every machine: the ceiling is checked by the command.
+            assert_eq!(factor["maximum"], i64::MAX, "{id}: {factor}");
         }
+    }
+
+    /// A 128 GB machine's bound (half) holds 8e9 factor values; without a bound, or with a small
+    /// one, the ceiling stays 2e9.
+    #[test]
+    fn factor_ceiling_follows_the_memory_bound() {
+        let mut s = Session::default();
+        for (memory, ceiling) in [
+            (0, 2_000_000_000u64),
+            (8_000_000_000, 2_000_000_000),
+            (16_000_000_000, 2_000_000_000),
+            (16_000_000_008, 2_000_000_001),
+            (64_000_000_000, 8_000_000_000),
+        ] {
+            if usize::try_from(ceiling).is_err() {
+                continue;
+            }
+            s.limits.memory = memory;
+            let most = limits(&s, &json!({"max_factor_entries": ceiling})).unwrap().max_factor_entries;
+            assert_eq!(most as u64, ceiling, "{memory}");
+            let e = limits(&s, &json!({"max_factor_entries": ceiling + 1})).unwrap_err().to_string();
+            assert!(e.contains(&format!("at most {ceiling} here")), "{memory}: {e}");
+        }
+        // Whole numbers written as floats follow the same ceiling.
+        if usize::try_from(8_000_000_000u64).is_ok() {
+            s.limits.memory = 64_000_000_000;
+            assert_eq!(limits(&s, &json!({"max_factor_entries": 8e9})).unwrap().max_factor_entries as u64, 8_000_000_000);
+        }
+        s.limits.memory = 8_000_000_000;
+        assert!(limits(&s, &json!({"max_factor_entries": 8e9})).is_err());
+        // Huge memory bounds saturate cleanly without overflowing.
+        assert_eq!(factor_ceiling(u64::MAX), usize::try_from(u64::MAX / std::mem::size_of::<f64>() as u64).unwrap_or(usize::MAX));
+    }
+
+    /// A driven step holds several stores to the factor's cap: memory does not raise it.
+    #[test]
+    fn a_driven_step_keeps_the_fixed_factor_ceiling() {
+        let mut s = Session::default();
+        s.limits.memory = 64_000_000_000;
+        let accepted = run_driven(&mut s, &json!({"max_factor_entries": 2_000_000_000u64})).unwrap_err().to_string();
+        assert!(!accepted.contains("max_factor_entries"), "2B must pass the factor cap check: {accepted}");
+        let e = run_driven(&mut s, &json!({"max_factor_entries": 2_000_000_001u64})).unwrap_err().to_string();
+        assert!(e.contains("at most 2000000000 here"), "{e}");
+        let schema = crate::schema::json_schema(crate::find_command("solve.driven").unwrap().form.unwrap());
+        let factor = &schema["properties"]["max_factor_entries"];
+        assert_eq!(factor["minimum"], 1, "{factor}");
+        assert_eq!(factor["maximum"], 2_000_000_000u64, "{factor}");
     }
 
     #[test]
     fn raised_factor_caps_solve_small_models_and_failures_keep_results() {
         let mut s = Session::default();
+        s.limits.memory = 0;
         cantilever(&mut s);
         s.run_script(&json!([
             {"command": "model.section.edit", "params": {"name": "bar", "set": "all", "material": "Mat", "kind": {"type": "solid"}, "formulation": {}}},

@@ -46,7 +46,7 @@ small negative shift automatically, so its rigid-body modes come out at zero fre
 | `mass` | `consistent`, `lumped` | `consistent` | the mass matrix |
 | `shift` | finite, eigenvalue units (rad per time unit)² | 0 for a supported structure, −10⁻⁶ Σ K_ii / Σ M_ii for a free one | the spectral shift σ; it must lie below every eigenvalue of the free equations |
 | `max_dofs` | 1 to 6 000 000 | 6 000 000 | may only be lowered |
-| `max_factor_entries` | 1 to 2 000 000 000 | 400 000 000 | factor entries; also bounds the Lanczos basis ([Linear solvers](linear-solvers.md#memory-limits)) |
+| `max_factor_entries` | 1 to 2 000 000 000, or more with memory | 400 000 000 | factor entries; also bounds the Lanczos basis ([Linear solvers](linear-solvers.md#memory-limits)) |
 | `max_iterations` | 1 to 3000 | 3000 | cap on the Lanczos vectors (iterations × block size); may only be lowered |
 | `threads` | 1 to 256 | the session's | changes the time, never the result |
 
@@ -107,7 +107,7 @@ body carry the whole mass as effective mass.
    if it is not positive definite, σ = −10⁻⁶ Σ diag K / Σ diag M is taken, K − σM factored, and
    the warning "the structure is not fully supported; rigid-body modes appear at (near) zero
    frequency" added.
-5. **Lanczos.** The basis may hold at most min(`max_iterations`, `max_factor_entries` / (2 n))
+5. **Lanczos.** The basis may hold at most min(`max_iterations`, min(`max_factor_entries`, 2 000 000 000) / (2 n))
    vectors (n the free equations), and at least min(6, n). The start block is pseudo-random from a
    fixed seed (xorshift64*), so results are reproducible. Each block's six solves run in parallel.
    A vector that vanishes under orthogonalization is replaced by a fresh random direction (up to

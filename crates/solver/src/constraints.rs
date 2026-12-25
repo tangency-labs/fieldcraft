@@ -820,7 +820,7 @@ pub struct Reduction {
 }
 
 /// The memory the reduced matrices may take, checked before they are built: the same budget as
-/// the factorization's (`Limits::max_factor_entries` doubles of 8 bytes).
+/// [`crate::Limits::max_store_entries`] doubles of 8 bytes.
 #[derive(Debug, Clone, Copy)]
 pub struct Budget {
     pub max_bytes: usize,
@@ -2084,7 +2084,7 @@ impl Reduction {
         self.prescribed_motion.get(dof).copied().unwrap_or(0.0)
     }
 
-    /// Maximum memory budget in bytes from `Limits::max_factor_entries`.
+    /// Maximum memory budget in bytes from [`crate::Limits::max_store_entries`].
     pub fn max_bytes(&self) -> usize {
         self.budget.max_bytes
     }
