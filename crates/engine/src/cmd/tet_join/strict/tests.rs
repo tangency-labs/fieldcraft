@@ -412,6 +412,24 @@ fn shared_patch_uses_face_box_and_sphere_sizes_before_volume_refinement() {
     }
 }
 
+/// A body control with a growth rate of its own grades the body beside it in a joint mesh from
+/// its surface at that rate; at the model's rate it stays its body's size only (#1595). The size
+/// away from the shared face is followed by the refinement, so this runs the quality stage.
+#[test]
+fn a_body_controls_own_growth_grades_the_body_beside_it() {
+    let (_dir, mut s, faces) = blocks(2.0);
+    let params = together(&faces);
+    let beside = |s: &mut Session| {
+        s.execute("mesh.tet.generate", &params).unwrap();
+        s.model.body_elements(&faces[0].body).len()
+    };
+    s.execute("mesh.size.set", &json!({"name":"InsertSize","size":0.5,"bodies":[faces[1].body]})).unwrap();
+    let alone = beside(&mut s);
+    s.execute("mesh.size.set", &json!({"name":"InsertSize","size":0.5,"growth":0.05,"bodies":[faces[1].body]})).unwrap();
+    let graded = beside(&mut s);
+    assert!(graded > alone, "{graded} elements beside the graded control, {alone} beside the plain one");
+}
+
 #[test]
 fn filled_cavity_has_six_two_sided_patches_and_separate_materials() {
     let script = json!([

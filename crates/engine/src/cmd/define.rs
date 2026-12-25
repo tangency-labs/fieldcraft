@@ -24,6 +24,13 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 fn fields<T: DeserializeOwned>(p: &Value, what: &str) -> Result<T> {
     let mut obj = p.as_object().cloned().ok_or_else(|| EngineError::Params(format!("the parameters of a {what} are a JSON object")))?;
     obj.remove("name");
+    // The mark a remesh leaves on a set of labels ([`fieldcraft_model::Set::stale`]) is the
+    // model's own: a definition given here is new, and its labels mean the mesh of now.
+    if what == "set" && obj.contains_key("stale") {
+        return Err(EngineError::Params(
+            "set: `stale` is set by a remesh, not by a command: leave it out, and defining the set again clears it".into(),
+        ));
+    }
     serde_json::from_value(Value::Object(obj)).map_err(|e| EngineError::Params(format!("{what}: {e}")))
 }
 
@@ -598,7 +605,7 @@ attached_definition_commands!(
     BoundaryCondition,
     "boundary_condition",
     "Boundary Condition",
-    r#"{"name": "clamp", "type": "fixed", "target": {"set": "root"} | {"reference_point": "RP"}} | {"name", "type": "displacement", "target", "values": [u1, u2, u3, ur1, ur2, ur3] (null leaves a degree of freedom free)} | {"name", "type": "symmetry", "target", "plane": "x|y|z" | {"normal": [nx, ny, nz]} (the plane's normal; an inclined plane holds n · u = 0 and the rotations about its in-plane axes)} | {"name", "type": "perfect_conductor", "target": {"set": "…"} (element faces: E × n = 0)} | {"name", "type": "conductor", "target": {"set": "…"}, "conductivity": 5.8e7 (electrical conductivity: S/m in every preset, or with its unit, "58 MS/m"), "permeability": 1 (relative, default 1)} (element faces of an unmeshed metal wall: cavity steps hold it as a perfect conductor and give each mode's quality factor from the power it absorbs through its surface resistance; driven steps take it by its surface impedance) | {"name", "type": "waveguide_port", "target": {"set": "…"}, "port": 1} (the element faces of a waveguide's cross-section where a driven step's mode enters and leaves; ports numbered 1 to 64) | {"name", "type": "absorbing", "target": {"set": "…"}} (element faces of the model's outer boundary where a driven step's waves leave as into open space) | {"name", "type": "matched_layer", "target": {"set": "…"}, "reflection": 1e-6} (elements of a shell around the rest of the model's box where a driven step's waves decay; reflection between 0 and 1, at normal incidence there and back) | {"name", "type": "frictionless", "target": {"set": "…"}} (element faces, flat or curved, or a 2D model's element edges: the motion normal to them is held at zero, along them free) | {"name", "type": "cylindrical", "target": {"set": "…"}, "origin": [x, y, z] (a point on the axis), "axis": [ax, ay, az], "radial": 0, "axial": null, "tangential": 0} (each node held about the axis in any of its radial, axial and tangential displacements, at zero or a value; null or left out is free; a node on the axis holds only its axial one); "amplitude": "ramp" (optional, a displacement or a temperature: its value times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time) — active in the steps that list it (model.step.activate)"#,
+    r#"{"name": "clamp", "type": "fixed", "target": {"set": "root"} | {"reference_point": "RP"}} | {"name", "type": "displacement", "target", "values": [u1, u2, u3, ur1, ur2, ur3] (null leaves a degree of freedom free)} | {"name", "type": "symmetry", "target", "plane": "x|y|z" | {"normal": [nx, ny, nz]} (the plane's normal; an inclined plane holds n · u = 0 and the rotations about its in-plane axes)} | {"name", "type": "perfect_conductor", "target": {"set": "…"} (element faces: E × n = 0)} | {"name", "type": "conductor", "target": {"set": "…"}, "conductivity": 5.8e7 (electrical conductivity: S/m in every preset, or with its unit, "58 MS/m"), "permeability": 1 (relative, default 1)} (element faces of an unmeshed metal wall: cavity steps hold it as a perfect conductor and give each mode's quality factor from the power it absorbs through its surface resistance; driven steps take it by its surface impedance) | {"name", "type": "waveguide_port", "target": {"set": "…"}, "port": 1} (the element faces of a waveguide's or a coaxial line's cross-section where a driven step's mode enters and leaves: TE₁₀ of a rectangle, TEM of a ring whose two rims are on conductors; ports numbered 1 to 64) | {"name", "type": "absorbing", "target": {"set": "…"}} (element faces of the model's outer boundary where a driven step's waves leave as into open space) | {"name", "type": "matched_layer", "target": {"set": "…"}, "reflection": 1e-6} (elements of a shell around the rest of the model's box where a driven step's waves decay; reflection between 0 and 1, at normal incidence there and back) | {"name", "type": "frictionless", "target": {"set": "…"}} (element faces, flat or curved, or a 2D model's element edges: the motion normal to them is held at zero, along them free) | {"name", "type": "cylindrical", "target": {"set": "…"}, "origin": [x, y, z] (a point on the axis), "axis": [ax, ay, az], "radial": 0, "axial": null, "tangential": 0} (each node held about the axis in any of its radial, axial and tangential displacements, at zero or a value; null or left out is free; a node on the axis holds only its axial one); "amplitude": "ramp" (optional, a displacement or a temperature: its value times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time) — active in the steps that list it (model.step.activate)"#,
     super::forms::BOUNDARY_CONDITION,
     super::forms::BOUNDARY_CONDITION_DELETE,
     add_boundary_condition,
@@ -636,7 +643,7 @@ definition_commands!(
     Amplitude,
     "amplitude",
     "Amplitude",
-    r#"{"name": "ramp", "type": "tabular", "points": [{"time": 0, "value": 0}, {"time": 1, "value": 1}] (1 to 10000 points, times rising strictly; linear between them, held at the first and last values outside them)} | {"name", "type": "smooth_step", "start_time": 0, "start_value": 0, "end_time": 1, "end_value": 1} (a0 + (a1 − a0)(10ξ³ − 15ξ⁴ + 6ξ⁵), ξ = (t − t0) / (t1 − t0) clamped to [0, 1]: no jump in rate or acceleration at either end) | {"name", "type": "periodic", "frequency": 6.283 (ω, radians per time unit), "start_time": 0 (t0, default 0), "a0": 0, "terms": [{"a": 0, "b": 1}] (1 to 64 terms: A0 + Σₙ Aₙ cos nω(t − t0) + Bₙ sin nω(t − t0); A0 before t0)} — a time history of a factor that scales the loads and boundary conditions naming it (their `amplitude`) in explicit dynamic and transient heat transfer steps; steps without a time (static, nonlinear static, buckling, steady heat) refuse it"#,
+    r#"{"name": "ramp", "type": "tabular", "points": [{"time": 0, "value": 0}, {"time": 1, "value": 1}] (1 to 1000000 points, times rising strictly; linear between them, held at the first and last values outside them)} | {"name", "type": "smooth_step", "start_time": 0, "start_value": 0, "end_time": 1, "end_value": 1} (a0 + (a1 − a0)(10ξ³ − 15ξ⁴ + 6ξ⁵), ξ = (t − t0) / (t1 − t0) clamped to [0, 1]: no jump in rate or acceleration at either end) | {"name", "type": "periodic", "frequency": 6.283 (ω, radians per time unit), "start_time": 0 (t0, default 0), "a0": 0, "terms": [{"a": 0, "b": 1}] (1 to 64 terms: A0 + Σₙ Aₙ cos nω(t − t0) + Bₙ sin nω(t − t0); A0 before t0)} — a time history of a factor that scales the loads and boundary conditions naming it (their `amplitude`) in explicit dynamic and transient heat transfer steps; steps without a time (static, nonlinear static, buckling, steady heat) refuse it"#,
     super::forms::AMPLITUDE,
     super::forms::AMPLITUDE_DELETE,
     add_amplitude,
@@ -648,6 +655,234 @@ definition_commands!(
     requires: &[],
     exists: Amplitude
 );
+
+pub const AMPLITUDE_IMPORT_CSV: CommandSpec = CommandSpec {
+    id: "model.amplitude.import_csv",
+    label: "Import Amplitudes from CSV",
+    params: r#"{"path": "loads.csv", "time"?: "time", "channels"?: ["Fx", {"column": "Fz", "name": "push_z"}], "prefix"?: "run1_", "time_unit"?: "s", "separator"?: "auto" | "," | ";" | "tab", "decimal"?: "auto" | "." | ",", "replace"?: false} — reads a CSV file with one time column (first column when `time` is left out) and named channel columns, creating one tabular amplitude per chosen channel (every non-time column when `channels` is left out; up to 1000000 points per curve). Supports `,`, `;`, and tab separators and `.` or `,` decimal marks; refuses non-increasing times, NaN/non-finite values, or missing columns with the line number; converts times from `time_unit` (default "s") to seconds. Replies {amplitudes: [{name, column, points, value_range}], points, time_column, time_range, time_unit, separator, decimal}"#,
+    form: Some(super::forms::AMPLITUDE_IMPORT_CSV),
+    kind: CommandKind::Model,
+    requires: &[],
+    run: amplitude_import_csv,
+};
+
+fn amplitude_import_csv(s: &mut Session, p: &Value) -> Result<Value> {
+    use fieldcraft_io::csv::{self, CsvOptions, DecimalMark, Separator};
+    use fieldcraft_io::roots::Access;
+    use fieldcraft_model::units::{Quantity, Unit};
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NamedChannel {
+        column: String,
+        name: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum ChannelSpec {
+        Column(String),
+        Named(NamedChannel),
+    }
+
+    let path = super::file_param(s, p, "path", Access::Read)?;
+    let time_col_raw: Option<String> = opt(p, "time")?;
+    let time_col = time_col_raw.as_deref().map(str::trim).filter(|t| !t.is_empty());
+
+    let channel_specs: Option<Vec<ChannelSpec>> = opt(p, "channels")?;
+    if let Some(specs) = &channel_specs {
+        if specs.is_empty() {
+            return Err(EngineError::invalid("channels", "select at least one channel (or leave `channels` out to import all channels)"));
+        }
+        if specs.len() > csv::MAX_COLUMNS {
+            return Err(EngineError::invalid("channels", format!("at most {} channels may be selected", csv::MAX_COLUMNS)));
+        }
+    }
+    let wanted_cols: Option<Vec<&str>> = channel_specs.as_ref().map(|specs| {
+        specs
+            .iter()
+            .map(|c| match c {
+                ChannelSpec::Column(col) => col.trim(),
+                ChannelSpec::Named(named) => named.column.trim(),
+            })
+            .collect()
+    });
+    let explicit_names: Option<Vec<Option<&str>>> = channel_specs.as_ref().map(|specs| {
+        specs
+            .iter()
+            .map(|c| match c {
+                ChannelSpec::Column(_) => None,
+                ChannelSpec::Named(named) => Some(named.name.as_str()),
+            })
+            .collect()
+    });
+
+    let prefix_raw: Option<String> = opt(p, "prefix")?;
+    let prefix = prefix_raw.as_deref().filter(|v| !v.is_empty());
+
+    let time_unit_raw: Option<String> = opt(p, "time_unit")?;
+    let time_unit = time_unit_raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(Unit::parse)
+        .transpose()
+        .map_err(|e| EngineError::invalid("time_unit", e.to_string()))?;
+    if let Some(unit) = &time_unit {
+        Quantity::Time.to_si(0.0, unit).map_err(|e| EngineError::invalid("time_unit", e.to_string()))?;
+    }
+
+    let separator = match opt::<String>(p, "separator")?.as_deref() {
+        None | Some("auto") => Separator::Auto,
+        Some("," | "comma") => Separator::Comma,
+        Some(";" | "semicolon") => Separator::Semicolon,
+        Some("\t" | "tab") => Separator::Tab,
+        Some(other) => return Err(EngineError::invalid("separator", format!("expected `auto`, `,`, `;`, or `tab`, got `{other}`"))),
+    };
+    let decimal = match opt::<String>(p, "decimal")?.as_deref() {
+        None | Some("auto") => DecimalMark::Auto,
+        Some("." | "dot") => DecimalMark::Dot,
+        Some("," | "comma") => DecimalMark::Comma,
+        Some(other) => return Err(EngineError::invalid("decimal", format!("expected `auto`, `.`, or `,`, got `{other}`"))),
+    };
+    let replace = opt::<bool>(p, "replace")?.unwrap_or(false);
+
+    let existing_points: usize = if replace {
+        0
+    } else {
+        s.model
+            .amplitudes()
+            .values()
+            .filter_map(|a| match a {
+                Amplitude::Tabular { points } => Some(points.len()),
+                _ => None,
+            })
+            .fold(0usize, usize::saturating_add)
+    };
+    let bytes = super::file::read_file(&path, csv::MAX_BYTES)?;
+    let opts = CsvOptions {
+        time_column: time_col,
+        channels: wanted_cols.as_deref(),
+        separator,
+        decimal,
+        max_points: fieldcraft_model::MAX_AMPLITUDE_POINTS,
+        max_total_points: csv::MAX_TOTAL_POINTS.saturating_sub(existing_points),
+    };
+    let mut parsed = csv::read_amplitude_csv_bytes(&bytes, &opts)?;
+
+    if let Some(unit) = time_unit.as_ref().filter(|u| !u.is_si()) {
+        for ch in &mut parsed.channels {
+            for (row_idx, pt) in ch.points.iter_mut().enumerate() {
+                let converted = Quantity::Time.to_si(pt.time, unit).map_err(|e| EngineError::Params(format!("line {}: {e}", row_idx + 2)))?;
+                if !converted.is_finite() {
+                    return Err(EngineError::Params(format!("line {}: time is out of range in seconds", row_idx + 2)));
+                }
+                pt.time = converted;
+            }
+        }
+    }
+
+    let mut prepared: Vec<(String, String, Amplitude, bool, [f64; 2], usize)> = Vec::with_capacity(parsed.channels.len());
+    let mut new_count = 0usize;
+    for (idx, ch) in parsed.channels.into_iter().enumerate() {
+        let explicit = explicit_names.as_ref().and_then(|list| list.get(idx).copied().flatten());
+        let amp_name = match explicit {
+            Some(custom) => custom.to_string(),
+            None => match prefix {
+                Some(pre) => format!("{pre}{}", ch.column),
+                None => ch.column.clone(),
+            },
+        };
+        fieldcraft_model::check_name("amplitude", &amp_name)?;
+        if prepared.iter().any(|(existing, ..)| existing == &amp_name) {
+            return Err(EngineError::Params(format!("amplitude `{amp_name}` would be created more than once")));
+        }
+        let exists = s.model.amplitude(&amp_name).is_some();
+        if exists && !replace {
+            return Err(EngineError::Model(fieldcraft_model::Error::Invalid(format!("amplitude `{amp_name}` already exists"))));
+        }
+        if !exists {
+            new_count += 1;
+        }
+        let (mut v_min, mut v_max) = (f64::INFINITY, f64::NEG_INFINITY);
+        for pt in &ch.points {
+            v_min = v_min.min(pt.value);
+            v_max = v_max.max(pt.value);
+        }
+        let count = ch.points.len();
+        let amp = Amplitude::Tabular { points: ch.points.into() };
+        amp.validate().map_err(|e| EngineError::Params(format!("amplitude `{amp_name}`: {e}")))?;
+        prepared.push((amp_name, ch.column, amp, exists, [v_min, v_max], count));
+    }
+    if s.model.amplitudes().len().saturating_add(new_count) > fieldcraft_model::MAX_DEFINITIONS {
+        return Err(EngineError::Model(fieldcraft_model::Error::Limit(format!(
+            "a model holds at most {} of each kind of definition",
+            fieldcraft_model::MAX_DEFINITIONS
+        ))));
+    }
+
+    let time_range = prepared
+        .first()
+        .and_then(|(_, _, amp, ..)| match amp {
+            Amplitude::Tabular { points } => points.first().zip(points.last()).map(|(a, b)| [a.time, b.time]),
+            _ => None,
+        })
+        .unwrap_or([0.0, 0.0]);
+    let point_count = prepared.first().map_or(0, |(_, _, _, _, _, n)| *n);
+
+    let mut next = s.model.clone();
+    let mut summary = Vec::with_capacity(prepared.len());
+    for (amp_name, col_name, amp, exists, value_range, count) in prepared {
+        if exists {
+            next.replace_amplitude(&amp_name, amp)?;
+        } else {
+            next.add_amplitude(&amp_name, amp)?;
+        }
+        summary.push(json!({"name": amp_name, "column": col_name, "points": count, "value_range": value_range}));
+    }
+    check_amplitude_text_budget(&next, fieldcraft_io::MAX_TEXT_PART_BYTES)?;
+    s.model = next;
+
+    Ok(json!({
+        "amplitudes": summary,
+        "points": point_count,
+        "time_column": parsed.time_column,
+        "time_range": time_range,
+        "time_unit": time_unit.as_ref().map_or("s", Unit::symbol),
+        "separator": parsed.separator.label(),
+        "decimal": parsed.decimal.symbol(),
+    }))
+}
+
+struct LimitedCounter {
+    written: u64,
+    limit: u64,
+}
+
+impl std::io::Write for LimitedCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.written = self.written.saturating_add(buf.len() as u64);
+        if self.written > self.limit {
+            return Err(std::io::Error::other("text part size limit exceeded"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn check_amplitude_text_budget(model: &fieldcraft_model::Model, text_part_cap: u64) -> Result<()> {
+    let mut counter = LimitedCounter { written: 0, limit: text_part_cap };
+    if serde_json::to_writer_pretty(&mut counter, &model.without_mesh()).is_err() {
+        let cap_mb = text_part_cap >> 20;
+        return Err(EngineError::Model(fieldcraft_model::Error::Limit(format!(
+            "the model's tabular amplitudes would push `model.json` over {cap_mb} MB ({text_part_cap} bytes) so a saved file could not be reopened; import fewer channels or downsample"
+        ))));
+    }
+    Ok(())
+}
 
 definition_commands!(
     "fluid domain",
@@ -1016,6 +1251,25 @@ pub(crate) mod tests {
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar"}, "elements": [1, 2]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "left"}, "faces": [{"element": 1, "face": 6}]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "right"}, "faces": [{"element": 2, "face": 4}]})).unwrap();
+    }
+
+    /// Only a remesh marks a set stale: the set commands refuse the mark, whatever it says, and
+    /// an edit without it clears it (#1599).
+    #[test]
+    fn a_command_cannot_mark_a_set_stale_or_keep_the_mark() {
+        let mut s = Session::default();
+        tagged_bar(&mut s);
+        let e = s.execute("model.set.create", &json!({"name": "s", "nodes": [1], "stale": "anything"})).unwrap_err();
+        assert!(e.to_string().contains("`stale`"), "{e}");
+        assert!(s.model.set("s").is_none());
+        s.execute("model.set.create", &json!({"name": "s", "nodes": [1]})).unwrap();
+        s.model.mark_sets_stale(&["s".to_string()], "a remesh replaced the mesh they were on");
+        for stale in [json!("a remesh replaced the mesh they were on"), json!(null)] {
+            assert!(s.execute("model.set.edit", &json!({"name": "s", "nodes": [1, 2], "stale": stale})).is_err());
+        }
+        assert!(s.model.set("s").is_some_and(|set| set.stale.is_some() && set.nodes == [1]), "a refused edit changes nothing");
+        s.execute("model.set.edit", &json!({"name": "s", "nodes": [1, 2]})).unwrap();
+        assert!(s.model.set("s").is_some_and(|set| set.stale.is_none()));
     }
 
     #[test]
@@ -1836,5 +2090,200 @@ pub(crate) mod tests {
         s.execute("model.beam.orientation.clear", &json!({"element": 2})).unwrap();
         assert!(s.model.beam_orientation(2).is_none());
         assert!(fieldcraft_decks::abaqus::write(&s.model, preset).is_ok());
+    }
+
+    #[test]
+    fn amplitude_import_csv_handles_channels_units_locales_and_hostile_files() {
+        let dir = std::env::temp_dir().join(format!("fieldcraft-amp-csv-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Semicolon-separated, decimal-comma CSV with milliseconds time and custom channel names.
+        let eu_path = dir.join("eu.csv");
+        std::fs::write(&eu_path, "\u{FEFF}temps;Force X;Fy\r\n0,0;0,0;10,0\r\n500,0;2,5;20,0\r\n1000,0;5,0;30,0\r\n").unwrap();
+
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-kg-ms-kN-GPa"})).unwrap();
+        let reply = s
+            .execute(
+                "model.amplitude.import_csv",
+                &json!({
+                    "path": eu_path.to_string_lossy(),
+                    "time": "temps",
+                    "channels": [{"column": "Force X", "name": "Force_X"}, "Fy"],
+                    "prefix": "Test_",
+                    "time_unit": "ms",
+                }),
+            )
+            .unwrap();
+        assert_eq!(reply["points"], 3);
+        assert_eq!(reply["separator"], ";");
+        assert_eq!(reply["decimal"], ",");
+        assert_eq!(reply["time_unit"], "ms");
+        // Stored in SI seconds (0.0 .. 1.0 s), replied in display time units (0.0 .. 1000.0 ms).
+        assert_eq!(reply["time_range"], json!([0.0, 1000.0]));
+        assert_eq!(reply["units"]["time"], "ms");
+        let fx = s.model.amplitude("Force_X").unwrap();
+        let fy = s.model.amplitude("Test_Fy").unwrap();
+        assert!((fx.value(0.5) - 2.5).abs() < 1e-12);
+        assert!((fy.value(0.75) - 25.0).abs() < 1e-12);
+
+        // Collision fails unless replace: true; undo restores previous state cleanly.
+        assert!(
+            s.execute(
+                "model.amplitude.import_csv",
+                &json!({"path": eu_path.to_string_lossy(), "time": "temps", "channels": ["Fy"], "prefix": "Test_"}),
+            )
+            .is_err()
+        );
+        std::fs::write(&eu_path, "temps;Fy\n0;99\n1000;199\n").unwrap();
+        s.execute(
+            "model.amplitude.import_csv",
+            &json!({
+                "path": eu_path.to_string_lossy(),
+                "time": "temps",
+                "channels": ["Fy"],
+                "prefix": "Test_",
+                "time_unit": "ms",
+                "replace": true,
+            }),
+        )
+        .unwrap();
+        assert_eq!(s.model.amplitude("Test_Fy").unwrap().value(0.0), 99.0);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.model.amplitude("Test_Fy").unwrap().value(0.0), 10.0);
+
+        // Hostile CSVs fail atomically with line numbers and leave the model untouched.
+        let bad_path = dir.join("bad.csv");
+        for (content, expect) in [
+            ("", "line 1:"),
+            ("0,1\n1,2\n", "line 1:"),
+            ("t,A,B\n0,1,2\n0,3,4\n", "line 3:"),
+            ("t,A,B\n0,1,2\n1,NaN,4\n", "line 3:"),
+            ("t,A,B\n0,1,2\n1,3\n", "line 3:"),
+        ] {
+            std::fs::write(&bad_path, content).unwrap();
+            let before = s.model.clone();
+            let err =
+                s.execute("model.amplitude.import_csv", &json!({"path": bad_path.to_string_lossy(), "prefix": "Bad_"})).unwrap_err().to_string();
+            assert!(err.contains(expect), "{err}");
+            assert_eq!(s.model, before);
+        }
+        // Valid first channel + invalid second channel name must fail atomically without inserting the first.
+        let multi_bad_path = dir.join("multi_bad.csv");
+        std::fs::write(&multi_bad_path, "t,Good,1bad\n0,1,2\n1,3,4\n").unwrap();
+        let before = s.model.clone();
+        assert!(s.execute("model.amplitude.import_csv", &json!({"path": multi_bad_path.to_string_lossy()})).is_err());
+        assert_eq!(s.model, before);
+
+        // Missing column fails on line 1 without mutating the model.
+        std::fs::write(&bad_path, "t,Fx\n0,1\n1,2\n").unwrap();
+        let before = s.model.clone();
+        let missing_col =
+            s.execute("model.amplitude.import_csv", &json!({"path": bad_path.to_string_lossy(), "channels": ["Fz"]})).unwrap_err().to_string();
+        assert!(missing_col.contains("line 1:") && missing_col.contains("Fz"), "{missing_col}");
+        assert_eq!(s.model, before);
+
+        // Omitting `time_unit` defaults to seconds even when the session display unit is ms, and tab separator works.
+        let tab_path = dir.join("tab.tsv");
+        std::fs::write(&tab_path, "t\tTabAmp\n0.0\t10.0\n0.5\t20.0\n").unwrap();
+        let tab_reply = s.execute("model.amplitude.import_csv", &json!({"path": tab_path.to_string_lossy(), "separator": "tab"})).unwrap();
+        assert_eq!(tab_reply["separator"], "tab");
+        assert_eq!(tab_reply["time_unit"], "s");
+        assert_eq!(tab_reply["time_range"], json!([0.0, 500.0]));
+        assert_eq!(s.model.amplitude("TabAmp").unwrap().value(0.25), 15.0);
+
+        assert!(s.execute("model.amplitude.import_csv", &json!({"path": eu_path.to_string_lossy(), "channels": []})).is_err());
+        assert!(s.execute("model.amplitude.import_csv", &json!({"path": eu_path.to_string_lossy(), "time_unit": "MPa"})).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn amplitude_csv_300k_points_saves_reopens_and_measures_size() {
+        use std::fmt::Write as _;
+
+        let dir = std::env::temp_dir().join(format!("fieldcraft-amp-csv-300k-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let n = 300_000usize;
+        let mut csv = String::with_capacity(n * 24);
+        csv.push_str("time,Fx,Fz\n");
+        for i in 0..n {
+            let t = i as f64 * 0.001;
+            let fx = (i as f64) * 0.01;
+            let fz = -(i as f64) * 0.005;
+            let _ = writeln!(csv, "{t:.3},{fx:.2},{fz:.3}");
+        }
+        let csv_path = dir.join("machine_5min_1khz.csv");
+        std::fs::write(&csv_path, csv.as_bytes()).unwrap();
+
+        let mut s = Session::default();
+        let reply = s.execute("model.amplitude.import_csv", &json!({"path": csv_path.to_string_lossy()})).unwrap();
+        assert_eq!(reply["points"], n);
+        assert_eq!(reply["amplitudes"].as_array().map(Vec::len), Some(2));
+
+        let model_path = dir.join("recording.fieldcraft");
+        s.execute("file.save_as", &json!({"path": model_path.to_string_lossy()})).unwrap();
+        let saved_bytes = std::fs::metadata(&model_path).unwrap().len();
+        println!("amplitude_csv 300k x 2 channels .fieldcraft size: {saved_bytes} bytes ({:.2} MiB)", saved_bytes as f64 / (1024.0 * 1024.0));
+        assert!(saved_bytes > 0 && saved_bytes < fieldcraft_io::MAX_FILE_BYTES, "saved size: {saved_bytes} bytes");
+
+        let mut reopened = Session::default();
+        reopened.execute("file.open", &json!({"path": model_path.to_string_lossy()})).unwrap();
+        for ch in ["Fx", "Fz"] {
+            let before = s.model.amplitude(ch).unwrap();
+            let after = reopened.model.amplitude(ch).unwrap();
+            assert_eq!(after, before, "channel `{ch}` round-tripped identically (saved size {saved_bytes} bytes)");
+            assert_eq!(after.value(150.0005), before.value(150.0005));
+            assert_eq!(after.value(299.999), before.value(299.999));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn amplitude_text_budget_rejects_oversized_models_before_saving() {
+        use fieldcraft_model::{Amplitude, AmplitudePoint, Model};
+
+        let mut model = Model::default();
+        let pts: Vec<AmplitudePoint> = (0..30).map(|i| AmplitudePoint { time: f64::from(i), value: f64::from(i) }).collect();
+        model.add_amplitude("C1", Amplitude::Tabular { points: pts.into() }).unwrap();
+        let err = super::check_amplitude_text_budget(&model, 512).unwrap_err().to_string();
+        assert!(err.contains("model.json") && err.contains("reopened"), "{err}");
+    }
+
+    #[test]
+    fn amplitude_import_csv_counts_existing_model_points_in_parse_budget() {
+        use fieldcraft_model::{Amplitude, AmplitudePoint, AmplitudePoints, MAX_AMPLITUDE_POINTS};
+        use std::fmt::Write as _;
+
+        let mut s = Session::default();
+        let shared = AmplitudePoints::from_vec((0..MAX_AMPLITUDE_POINTS).map(|i| AmplitudePoint { time: i as f64, value: 1.0 }).collect());
+        for i in 0..4 {
+            s.model.add_amplitude(&format!("Existing{i}"), Amplitude::Tabular { points: shared.clone() }).unwrap();
+        }
+
+        let dir = std::env::temp_dir().join(format!("fieldcraft-amp-csv-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv_path = dir.join("wide.csv");
+        let channels = 200usize;
+        let mut csv = String::from("t");
+        for c in 0..channels {
+            let _ = write!(csv, ",c{c}");
+        }
+        csv.push('\n');
+        let tail = ",1".repeat(channels);
+        for r in 0..60 {
+            let _ = writeln!(csv, "{r}{tail}");
+        }
+        std::fs::write(&csv_path, csv.as_bytes()).unwrap();
+
+        let err = s.execute("model.amplitude.import_csv", &json!({"path": csv_path.to_string_lossy()})).unwrap_err().to_string();
+        assert!(err.contains("line ") && err.contains("budget"), "{err}");
+        assert_eq!(s.model.amplitudes().len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

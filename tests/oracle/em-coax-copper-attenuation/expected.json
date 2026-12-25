@@ -1,0 +1,31 @@
+{
+ "title": "Loss, phase and next cutoff of a copper coaxial line",
+ "kind": "theory",
+ "source": "TEM mode of a coaxial line with lossy conductors: α = Rₛ (1/a + 1/b) / (2 η ln(b/a)), Rₛ = √(ω μ₀ / (2σ)), and TE11's cutoff; D. M. Pozar, Microwave Engineering, 4th ed., Wiley 2012, ch. 2, §1.7 and §3.5",
+ "quantities": [
+  {
+   "id": "absorbed",
+   "quantity": "share of the TEM mode's power the copper conductors absorb over 10 mm at 10 GHz",
+   "measure": {"from": "sweep", "pointer": "/points/0/absorbed/0"},
+   "value": 0.00078230811481661,
+   "tolerance": {"relative": 0.02},
+   "reason": "mesh: the conductors' losses take the tangential H on them, and the tetrahedra's straight edges cut the circles; the error falls as h², 5.4 % on 2 × 3 × 4 cells a quarter, 1.17 % on these 4 × 6 × 8 and 0.49 % on 6 × 9 × 12 (README)"
+  },
+  {
+   "id": "phase",
+   "quantity": "phase of S21 over 10 mm at 10 GHz (degrees)",
+   "measure": {"command": "results.sparameters", "params": {"step": "Sweep"}, "pointer": "/points/0/phase/1/0"},
+   "value": -120.10549451888,
+   "tolerance": {"absolute": 0.02},
+   "reason": "mesh: 0.054° on 2 × 3 × 4 cells a quarter, 0.0070° on these 4 × 6 × 8 and 0.0021° on 6 × 9 × 12 (README)"
+  },
+  {
+   "id": "next_cutoff",
+   "quantity": "TE11's cutoff, the port's next mode (Hz)",
+   "measure": {"command": "results.port_modes", "params": {"step": "Sweep"}, "pointer": "/ports/0/next_cutoff"},
+   "value": 19404351170.16536,
+   "tolerance": {"relative": 0.01},
+   "reason": "mesh: found from above on the port's straight-edged triangles, the error falling as h²: 2.45 % on 2 × 3 cells a quarter, 0.58 % on these 4 × 6 and 0.26 % on 6 × 9 (README)"
+  }
+ ]
+}

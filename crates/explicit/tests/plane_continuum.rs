@@ -650,7 +650,7 @@ fn plane_wave_propagation_and_convergence() {
 
             m.add_amplitude(
                 "linear",
-                Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: t_half, value: 1.0 }] },
+                Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: t_half, value: 1.0 }].into() },
             )
             .unwrap();
             add_active_disp_bc(&mut m, "Dynamic", "y0", "y0", 1, 0.0);

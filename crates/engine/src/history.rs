@@ -325,6 +325,23 @@ fn model_bytes(m: &Model) -> usize {
         + definitions * DEFINITION_BYTES
 }
 
+fn amplitude_bytes(state: &Model, current: &Model) -> usize {
+    state
+        .amplitudes()
+        .iter()
+        .filter_map(|(name, amp)| match amp {
+            fieldcraft_model::Amplitude::Tabular { points } => {
+                let shared = matches!(
+                    current.amplitude(name),
+                    Some(fieldcraft_model::Amplitude::Tabular { points: cur }) if points.ptr_eq(cur)
+                );
+                (!shared).then(|| points.storage_bytes())
+            }
+            _ => None,
+        })
+        .fold(0usize, usize::saturating_add)
+}
+
 fn surface_bytes(s: &TaggedSurface) -> usize {
     s.mesh.positions.len() * 24 + s.mesh.triangles.len() * 16
 }
@@ -425,7 +442,11 @@ impl Session {
             .filter(|doc| doc.external_generation != self.external_generation)
             .and_then(|doc| doc.external.as_ref())
             .map_or(0, |data| data.frames.iter().map(fieldcraft_io::external::Frame::storage_bytes).sum::<usize>());
-        model_bytes(&state.model).saturating_add(design).saturating_add(surfaces).saturating_add(external)
+        model_bytes(&state.model)
+            .saturating_add(amplitude_bytes(&state.model, &self.model))
+            .saturating_add(design)
+            .saturating_add(surfaces)
+            .saturating_add(external)
     }
 
     fn edit_snapshot_bytes(
@@ -940,5 +961,28 @@ mod tests {
         s.set_undo_memory(0);
         assert_eq!(s.undo_depth(), (0, 0));
         assert_eq!(s.history.bytes, 0);
+    }
+
+    #[test]
+    fn amplitude_points_are_shared_in_undo_and_counted_when_unshared() {
+        let mut s = Session::default();
+        let pts: Vec<Value> = (0..5_000).map(|i| json!({"time": f64::from(i), "value": 1.0})).collect();
+        s.execute("model.amplitude.create", &json!({"name": "Long", "type": "tabular", "points": pts})).unwrap();
+        let after_create = s.history.bytes;
+        // Unrelated edits share the Arc point buffer with the current model (`kept_bytes` adds 0 point bytes).
+        add_node(&mut s, 1);
+        let fieldcraft_model::Amplitude::Tabular { points: live_pts } = s.model.amplitude("Long").unwrap() else {
+            panic!("expected tabular amplitude");
+        };
+        let fieldcraft_model::Amplitude::Tabular { points: snap_pts } = s.history.undo.back().unwrap().state.model.amplitude("Long").unwrap() else {
+            panic!("expected tabular amplitude in snapshot");
+        };
+        assert!(live_pts.ptr_eq(snap_pts), "undo snapshot shares amplitude points by Arc");
+        let delta = s.history.bytes.saturating_sub(after_create);
+        assert!(delta < 4096, "shared curve costs 0 point bytes in kept_bytes (delta {delta})");
+
+        // Deleting the amplitude makes the prior snapshot hold the unshared 5,000 * 16 = 80,000 bytes.
+        s.execute("model.amplitude.delete", &json!({"name": "Long"})).unwrap();
+        assert!(s.history.bytes >= 80_000, "unshared curve bytes counted after deletion: {}", s.history.bytes);
     }
 }

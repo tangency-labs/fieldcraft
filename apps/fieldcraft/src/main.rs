@@ -82,12 +82,18 @@ fn fit_first_window(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
 }
 
+/// What the title of a window without its graphics device goes by: whether a job runs, the session's state, and
+/// whether closing would lose a result.
+type LossState = (bool, u64, bool, bool);
+
 struct App {
     app: ModelApp,
     /// Autosave for crash recovery (`None` when the recovery folder is unavailable).
     autosaver: Option<Autosaver>,
     /// App time of the last autosave check.
     autosaved_at: f64,
+    /// The graphics device was lost: what the window's title went by ([`App::loss_state`]).
+    told_loss: Option<LossState>,
     /// Frames drawn so far, up to 2 (the second means the first was presented: the app is up).
     frames: u8,
     /// Cached winit global-coordinate capability (`outer_position().is_ok()`), avoiding a
@@ -98,12 +104,48 @@ struct App {
 }
 
 impl App {
-    fn autosave(&mut self) {
-        if let Some(a) = &mut self.autosaver
-            && let Err(e) = a.save(&self.app.session)
-        {
-            log::warn!("autosave: {e}");
+    /// Autosave what is unsaved. Returns whether a new start would find all the work.
+    fn autosave(&mut self) -> bool {
+        let Some(a) = &mut self.autosaver else { return !self.app.session.is_dirty() };
+        match a.save(&self.app.session) {
+            Ok(_) => true,
+            Err(e) => {
+                log::warn!("autosave: {e}");
+                false
+            }
         }
+    }
+
+    /// The window can draw no more: leave a report, keep the work for the next start, and say so in
+    /// the title bar, which the system draws. The app goes on, so a running solve is not lost.
+    fn graphics_lost(&mut self, ctx: &egui::Context, message: &str) {
+        // The report first: an autosave starts the journal afresh, without the commands that led here.
+        crash::graphics_lost(message);
+        // The app draws its own title bar where the system's is off, and draws no more: the
+        // system's shows the title.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+        self.tell_graphics_lost(ctx);
+    }
+
+    fn loss_state(&self) -> LossState {
+        let s = &self.app.session;
+        (self.app.busy().is_some(), s.revision(), s.is_dirty(), s.would_lose_results())
+    }
+
+    /// Autosave and say in the window's title what a new start would find; told again when that changes (a job
+    /// starts or ends, or the control channel edits or saves the model).
+    fn tell_graphics_lost(&mut self, ctx: &egui::Context) {
+        let kept = self.autosave();
+        let running = self.app.busy().is_some();
+        self.told_loss = Some(self.loss_state());
+        // Recovery keeps the model, not the solver's results; a job works on a copy of the model.
+        let what = match (kept, self.app.session.would_lose_results()) {
+            (false, _) => "your latest changes could not be saved for recovery",
+            _ if running => "a job is still running and its result is not saved; wait until this title changes",
+            (true, true) => "your model is saved for recovery, but not all of its results; save it with them, or close and start again",
+            (true, false) => "your work is saved for recovery; close and start again",
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("FieldCraft: graphics device lost, {what}")));
     }
 }
 
@@ -152,6 +194,11 @@ impl eframe::App for App {
             );
         }
         self.app.logic(ctx);
+        if let Some(message) = self.app.take_graphics_loss() {
+            self.graphics_lost(ctx, &message);
+        } else if self.told_loss.is_some_and(|told| told != self.loss_state()) {
+            self.tell_graphics_lost(ctx);
+        }
         if self.app.now - self.autosaved_at >= AUTOSAVE_SECONDS {
             self.autosaved_at = self.app.now;
             self.autosave();
@@ -349,6 +396,14 @@ fn parse_args(args: impl IntoIterator<Item = String>, env_port: Option<String>) 
 }
 
 fn main() -> eframe::Result {
+    // What this binary was built from, for `app.version` and a solve's provenance.
+    fieldcraft_engine::provenance::register(fieldcraft_engine::provenance::Build {
+        commit: fieldcraft_build_info::COMMIT,
+        modified: fieldcraft_build_info::modified(),
+        target: fieldcraft_build_info::TARGET,
+        profile: fieldcraft_build_info::PROFILE,
+        rustc: fieldcraft_build_info::RUSTC,
+    });
     // The lattice Boltzmann GPU backend, for `solve.fluid` with `backend: "gpu"`.
     fieldcraft_lbm_gpu::register();
     // The finite-volume GPU stepper, for `solve.fluid` on a finite-volume step.
@@ -508,7 +563,7 @@ fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16) -> eframe::Ap
         });
         app.announce_crashes(&crashed);
         crash::phase("first frame");
-        Ok(Box::new(App { app, autosaver, autosaved_at: 0.0, frames: 0, global_coords_ok: None, usage }))
+        Ok(Box::new(App { app, autosaver, autosaved_at: 0.0, told_loss: None, frames: 0, global_coords_ok: None, usage }))
     })
 }
 

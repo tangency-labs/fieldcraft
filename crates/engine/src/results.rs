@@ -1537,6 +1537,16 @@ impl Session {
     /// field's range, a frequency step's modes and an explicit step's frame times (the
     /// `results.*` commands' reply), every number in the display system ([`Session::units`]).
     pub fn results_report(&self) -> Value {
+        self.report(true)
+    }
+
+    /// [`Session::results_report`] for the window: a fatigue field that takes long and is not evaluated yet is said to be
+    /// unavailable, not evaluated here.
+    pub fn results_report_now(&self) -> Value {
+        self.report(false)
+    }
+
+    fn report(&self, evaluate: bool) -> Value {
         let display = self.units();
         let Some(v) = &self.results_view else { return json!({"view": null}) };
         let Some((r, current)) = self.latest_result(&v.step) else { return json!({"view": view_json(v, None, display)}) };
@@ -1548,8 +1558,10 @@ impl Session {
         {
             let values = if f.needs_current_solve() && !current {
                 Err(EngineError::Params(f.stale_message().into()))
+            } else if !evaluate && f.is_fatigue() && self.fatigue_takes_long(&v.step) {
+                Err(EngineError::Params(format!("{} is still being calculated", f.label().to_lowercase())))
             } else {
-                field_values(&self.model, r, f, v.pick())
+                self.field_values(r, f, v.pick())
             };
             match values {
                 Ok(values) => {

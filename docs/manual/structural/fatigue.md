@@ -325,10 +325,12 @@ them: they assess the load as the assessment gives it, not the illustrative defo
   sequences (high then low, low then high) can fail at sums well away from 1.
 - **No welds**, no welded-joint detail categories or hot-spot stresses, no crack growth (Paris),
   no fracture mechanics.
-- **Cost and cancelling.** The fatigue fields are recomputed from the result on every contour,
-  probe, path and summary call (nothing is cached), over all nodes and distinct cycles; the work
-  is capped at 5·10⁸ node-cycle evaluations, and a cancel is honoured every 2048 nodes. A long
-  history on a large mesh is slow to redraw. The desktop path editor's field list checks which
+- **Cost and cancelling.** The fatigue fields are computed from the result over all nodes and
+  distinct cycles, all three at once, and kept until the model changes: contours and path plots
+  reuse them, probes and `results.fatigue` compute their own. The work is capped at 5·10⁸
+  node-cycle evaluations, and a cancel is honoured every 2048 of them. In the desktop app a long
+  one runs in the background: a cancelled contour leaves the last one, or none when an edit of the
+  assessment had started it. The desktop path editor's field list checks which
   fatigue fields the step has (a pass over the sections' elements, no stresses) each time it is
   drawn.
 - **Signed measures near pure shear.** Where shear dominates, the sign of a signed measure is

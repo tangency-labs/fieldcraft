@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::results::{Cell, Table, Want, step_for};
 use crate::path::{MAX_POINTS, MAX_SAMPLES};
-use crate::results::{Field, Kind, Pick, Quantity, field_values};
+use crate::results::{Field, Kind, Pick, Quantity};
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
 
 pub const PATH: CommandSpec = CommandSpec {
@@ -165,7 +165,7 @@ fn path(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::invalid("path", "name a CSV file, not a directory path ending in a separator"));
     }
     let index = path_index(s, &step, &result)?;
-    let values = field_values(&s.model, &result, field, pick)?;
+    let values = s.field_values(&result, field, pick)?;
     // An infinite fatigue life interpolates to no number: say where the plot is infinite (a mark
     // sampled the same way, at least one half) so that it is not read as "outside the part".
     let infinite: Option<Vec<Option<bool>>> = if field == Field::FatigueLogLife {
@@ -464,6 +464,7 @@ mod tests {
             stats: Default::default(),
             warnings: vec![],
             table_ranges: vec![],
+            history: None,
         };
         s.store_result(StepResult::Implicit(fieldcraft_solver::StepResult::Heat(heat)));
         p["frame"] = json!(0);
@@ -500,7 +501,7 @@ mod tests {
             assert!((value.as_f64().unwrap() - expected).abs() / expected < 0.10, "{point}: {value}, expected {expected}");
         }
         let result = s.result("Load").unwrap().clone();
-        let values = field_values(&s.model, &result, Field::StressXx, Pick { mode: 1, frame: None }).unwrap();
+        let values = s.field_values(&result, Field::StressXx, Pick { mode: 1, frame: None }).unwrap();
         for (i, node) in result.nodes().iter().enumerate().step_by(11) {
             let p = s.model.node(*node).unwrap().xyz.map(|v| s.units().express(Quantity::Length, v).unwrap());
             let end = [p[0] + 1e-8, p[1], p[2]];
@@ -600,7 +601,7 @@ mod tests {
         let result = s.result("Bend").unwrap().clone();
         let definition = s.result_inputs["Bend"];
         let index = s.path_index.index(&s.model, &result, definition).unwrap();
-        let values = field_values(&s.model, &result, Field::StressXx, Pick { mode: 1, frame: None }).unwrap();
+        let values = s.field_values(&result, Field::StressXx, Pick { mode: 1, frame: None }).unwrap();
         let stopped = fieldcraft_model::progress::scoped(Some(progress.clone()), || {
             index.sample(
                 &s.model,

@@ -5,7 +5,7 @@
 //! the mesher's global size they make one size field: the size at a point is the smallest of the
 //! global size and, over the controls, the control's size plus the growth rate times the
 //! distance to its region, so the elements grow away from a refined region at most by the
-//! growth rate per unit length. A control coarser than the global size leaves it alone, except a
+//! growth rate per unit length (the control's own rate where it has one, else the model's). A control coarser than the global size leaves it alone, except a
 //! control on a whole body, which sets that body's global size. Controls are definitions of the
 //! model: journalled with the command that made them and saved in the `.fieldcraft` file.
 
@@ -40,12 +40,21 @@ pub struct SizeControl {
     pub region: SizeRegion,
     /// Target element edge length.
     pub size: f64,
+    /// The control's own growth rate away from its region (in [`GROWTH_RANGE`]); `None`: the
+    /// model's ([`Model::size_growth`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growth: Option<f64>,
 }
 
 impl SizeControl {
     pub fn check(&self) -> Result<()> {
         positive("size", self.size)?;
         check_coordinates(&[self.size])?;
+        if let Some(g) = self.growth
+            && !GROWTH_RANGE.contains(&g)
+        {
+            return Err(Error::Invalid(format!("the growth rate must be from {} to {}, got {g}", GROWTH_RANGE.start(), GROWTH_RANGE.end())));
+        }
         match &self.region {
             SizeRegion::Geometry(refs) => {
                 if refs.is_empty() || refs.len() > MAX_SIZE_TARGETS {
@@ -156,11 +165,14 @@ mod tests {
     #[test]
     fn controls_are_checked_replaced_and_round_trip() {
         let mut m = Model::default();
-        m.set_size_control("Hole", SizeControl { region: SizeRegion::Geometry(vec![face("F3")]), size: 0.5 }).unwrap();
-        m.set_size_control("Zone", SizeControl { region: SizeRegion::Box { min: [0.0; 3], max: [1.0, 2.0, 3.0] }, size: 1.0 }).unwrap();
-        m.set_size_control("Zone", SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius: 2.0 }, size: 0.8 }).unwrap();
-        m.set_size_control("Whole", SizeControl { region: SizeRegion::Geometry(vec![GeometryRef::new("Body1", Entity::Body).unwrap()]), size: 3.0 })
-            .unwrap();
+        m.set_size_control("Hole", SizeControl { region: SizeRegion::Geometry(vec![face("F3")]), size: 0.5, growth: None }).unwrap();
+        m.set_size_control("Zone", SizeControl { region: SizeRegion::Box { min: [0.0; 3], max: [1.0, 2.0, 3.0] }, size: 1.0, growth: None }).unwrap();
+        m.set_size_control("Zone", SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius: 2.0 }, size: 0.8, growth: None }).unwrap();
+        m.set_size_control(
+            "Whole",
+            SizeControl { region: SizeRegion::Geometry(vec![GeometryRef::new("Body1", Entity::Body).unwrap()]), size: 3.0, growth: None },
+        )
+        .unwrap();
         m.set_size_growth(Some(0.5)).unwrap();
         assert_eq!(m.size_controls().len(), 3);
         assert_eq!(m.body_size("Body1"), Some(3.0));
@@ -176,7 +188,7 @@ mod tests {
     #[test]
     fn hostile_controls_are_refused() {
         let mut m = Model::default();
-        let ball = |radius: f64, size: f64| SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius }, size };
+        let ball = |radius: f64, size: f64| SizeControl { region: SizeRegion::Sphere { center: [0.0; 3], radius }, size, growth: None };
         for c in [
             ball(1.0, 0.0),
             ball(1.0, -1.0),
@@ -184,10 +196,13 @@ mod tests {
             ball(1.0, 1e300),
             ball(0.0, 1.0),
             ball(f64::INFINITY, 1.0),
-            SizeControl { region: SizeRegion::Box { min: [1.0, 0.0, 0.0], max: [0.0, 1.0, 1.0] }, size: 1.0 },
-            SizeControl { region: SizeRegion::Box { min: [f64::NAN, 0.0, 0.0], max: [1.0; 3] }, size: 1.0 },
-            SizeControl { region: SizeRegion::Geometry(vec![]), size: 1.0 },
-            SizeControl { region: SizeRegion::Geometry(vec![GeometryRef::new("Body1", Entity::Edge("E".into())).unwrap()]), size: 1.0 },
+            SizeControl { region: SizeRegion::Box { min: [1.0, 0.0, 0.0], max: [0.0, 1.0, 1.0] }, size: 1.0, growth: None },
+            SizeControl { region: SizeRegion::Box { min: [f64::NAN, 0.0, 0.0], max: [1.0; 3] }, size: 1.0, growth: None },
+            SizeControl { region: SizeRegion::Geometry(vec![]), size: 1.0, growth: None },
+            SizeControl { growth: Some(0.0), ..ball(1.0, 1.0) },
+            SizeControl { growth: Some(5.0), ..ball(1.0, 1.0) },
+            SizeControl { growth: Some(f64::NAN), ..ball(1.0, 1.0) },
+            SizeControl { region: SizeRegion::Geometry(vec![GeometryRef::new("Body1", Entity::Edge("E".into())).unwrap()]), size: 1.0, growth: None },
         ] {
             assert!(m.set_size_control("Bad", c.clone()).is_err(), "{c:?}");
         }

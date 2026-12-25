@@ -1,0 +1,9 @@
+[package]
+name = "fieldcraft-build-info"
+description = "What a FieldCraft binary was built from: the commit, the target, the profile and the compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

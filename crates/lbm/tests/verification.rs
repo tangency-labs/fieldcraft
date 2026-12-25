@@ -202,13 +202,78 @@ fn pipe_poiseuille_on_a_staircase_wall_converges() {
     assert!(l2[2] < l2[0] && l2[2] < 0.05, "{l2:?}");
 }
 
-/// A sphere of radius `r` cells at the centre of a periodic box of `l` cells, the fluid driven by
-/// a small body force (Re ≪ 1); returns the measured K over Hasimoto's, and the relative mass
-/// drift.
+/// The relaxation times of the mean flow a sphere array run lasts.
+const SETTLE: f64 = 12.0;
+
+/// One periodic Stokes sphere run: a sphere of radius `r` cells in a periodic box of `l` cells,
+/// the fluid driven by a small body force.
+#[derive(Clone, Copy)]
+struct SphereCase {
+    r: f64,
+    l: usize,
+    /// How far the sphere moves from the box centre, in cells. The cells have their centres at
+    /// half-integer positions, so a shift of 0 puts the sphere's centre on a cell corner and a
+    /// shift of (½, ½, ½) puts it on a cell centre. The box is periodic, so a shift moves the
+    /// sphere against the grid and nothing else.
+    shift: [f64; 3],
+    /// The icosahedron subdivisions of the sphere's surface.
+    levels: u32,
+    /// The kinematic viscosity in lattice units (τ = 3ν + ½).
+    nu: f64,
+    /// The TRT magic parameter Λ (`None`: the solver's 3/16).
+    magic: Option<f64>,
+    /// The body acceleration in lattice units; the Reynolds number grows with a L³ / ν².
+    a: f64,
+}
+
+impl SphereCase {
+    /// The sphere at 3/16 of the box side, so the solid fraction is 0.0276 at every radius, on a
+    /// cell corner, with τ = 3 and a body force that keeps the Reynolds number at about 3e-4.
+    /// `r` is a multiple of 3, so the box side 16 R / 3 is a whole number of cells.
+    fn new(r: usize) -> Self {
+        assert_eq!(r % 3, 0, "R = {r}: the box side 16 R / 3 must be whole cells");
+        Self { r: r as f64, l: 16 * r / 3, shift: [0.0; 3], levels: 5, nu: 5.0 / 6.0, magic: None, a: 1e-6 * (3.0 / r as f64).powi(3) }
+    }
+
+    /// `SETTLE` relaxation times ρ V / (6 π μ R K) of the mean flow, which starts at rest: the
+    /// error left in a steady state is about e^-SETTLE, far below the errors the study measures.
+    fn steps(&self) -> u64 {
+        let cells = (self.l * self.l * self.l) as f64;
+        let c = 4.0 / 3.0 * std::f64::consts::PI * self.r.powi(3) / cells;
+        (SETTLE * cells / (6.0 * std::f64::consts::PI * self.nu * self.r * hasimoto(c))).ceil() as u64
+    }
+}
+
+/// What one periodic Stokes sphere run measured.
+struct SphereRun {
+    /// The drag coefficient K = F / (6 π μ R U) of the sphere, from the momentum exchange.
+    k: f64,
+    /// The solid fraction of the sphere as designed, 4π R³ / (3 L³): the one Hasimoto's K is for.
+    c: f64,
+    /// The solid fraction of the voxelised sphere: the cells that are not fluid, over all cells.
+    c_voxel: f64,
+    /// The Reynolds number 2 R U / ν of the mean velocity U.
+    re: f64,
+    /// The largest speed of any cell over the lattice speed of sound.
+    mach: f64,
+    /// The relative change of the total mass.
+    mass_drift: f64,
+}
+
+/// A sphere of radius `r` cells at a cell corner in a periodic box of `l` cells, the fluid driven
+/// by a small body force (Re ≪ 1), τ = 3; returns the measured K over Hasimoto's, and the relative
+/// mass drift.
 fn sphere_drag(r: f64, l: usize, steps: u64) -> (f64, f64) {
     // τ = 3: with Λ = 3/16 the steady solution does not depend on τ, and a high viscosity
-    // reaches it sooner (the mean flow relaxes over ρ V / (6 π μ R K) steps).
-    let (nu, a) = (5.0 / 6.0, 1e-6);
+    // reaches it sooner.
+    let case = SphereCase { r, l, shift: [0.0; 3], levels: 4, nu: 5.0 / 6.0, magic: None, a: 1e-6 };
+    let run = sphere_drag_run(&case, steps);
+    (run.k / hasimoto(run.c), run.mass_drift)
+}
+
+/// Runs `case` for `steps` steps and measures its drag.
+fn sphere_drag_run(case: &SphereCase, steps: u64) -> SphereRun {
+    let SphereCase { r, l, shift, levels, nu, magic, a } = *case;
     let side = l as f64;
     let mut d = domain([0.0; 3], [side; 3], 1.0);
     for f in fieldcraft_model::BoxFace::ALL {
@@ -216,7 +281,8 @@ fn sphere_drag(r: f64, l: usize, steps: u64) -> (f64, f64) {
     }
     d.acceleration = [a, 0.0, 0.0];
     d.obstacles = vec!["Ball".into()];
-    let ball = obstacle("Ball", sphere([side / 2.0; 3], r, 4), &["skin"]);
+    let centre = [side / 2.0 + shift[0], side / 2.0 + shift[1], side / 2.0 + shift[2]];
+    let ball = obstacle("Ball", sphere(centre, r, levels), &["skin"]);
     let m = model(
         1.0,
         nu,
@@ -227,7 +293,7 @@ fn sphere_drag(r: f64, l: usize, steps: u64) -> (f64, f64) {
             steps: Some(steps),
             time_step: Some(1.0),
             frames: 1,
-            magic: None,
+            magic,
             sigma: None,
             collision: None,
             turbulence: None,
@@ -241,7 +307,9 @@ fn sphere_drag(r: f64, l: usize, steps: u64) -> (f64, f64) {
     let mass0 = flow.mass();
     run_all(&setup, &mut flow);
     let cells = (l * l * l) as f64;
-    let u: f64 = (0..l * l * l).filter_map(|c| flow.moments(c)).map(|(_, u)| u[0]).sum::<f64>() / cells;
+    let moments: Vec<[f64; 3]> = (0..l * l * l).filter_map(|c| flow.moments(c)).map(|(_, u)| u).collect();
+    let u: f64 = moments.iter().map(|u| u[0]).sum::<f64>() / cells;
+    let u_max = moments.iter().map(|u| (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt()).fold(0.0, f64::max);
     let skin = flow.groups().iter().position(|g| g.name == "skin").unwrap();
     let force = flow.forces()[skin][0];
     let fluid = flow.fluid_cells() as f64;
@@ -254,7 +322,7 @@ fn sphere_drag(r: f64, l: usize, steps: u64) -> (f64, f64) {
     let re = u * 2.0 * r / nu;
     println!("sphere array, R = {r}, L = {l}: c = {c:.4}, Re = {re:.1e}, K = {k:.4}, Hasimoto {:.4}", hasimoto(c));
     assert!(re < 0.1);
-    (k / hasimoto(c), (flow.mass() - mass0).abs() / mass0)
+    SphereRun { k, c, c_voxel: 1.0 - fluid / cells, re, mach: u_max * 3f64.sqrt(), mass_drift: (flow.mass() - mass0).abs() / mass0 }
 }
 
 #[test]
@@ -267,6 +335,134 @@ fn stokes_drag_of_a_sphere_array_matches_hasimoto() {
     assert!((fine.0 - 1.0).abs() < 0.05, "{}", fine.0);
     // Round-off: each step's rounding moves the sum by a few ulps at most.
     assert!(coarse.1 < 1500.0 * 1e-14 && fine.1 < 3000.0 * 1e-14, "mass is conserved to round-off with bounce-back walls: {} {}", coarse.1, fine.1);
+}
+
+/// `n` offsets in [0, 1)³ from a fixed xorshift sequence, so every run moves the sphere to the
+/// same places.
+fn grid_phases(n: usize) -> Vec<[f64; 3]> {
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    (0..n).map(|_| [next(), next(), next()]).collect()
+}
+
+/// Where the sphere sits on the grid: on a cell corner, on a cell centre, then the first `random`
+/// offsets of `grid_phases`.
+fn sphere_positions(random: usize) -> Vec<[f64; 3]> {
+    let mut positions = vec![[0.0; 3], [0.5; 3]];
+    positions.extend(grid_phases(random));
+    positions
+}
+
+/// Runs `case` to its steady state, prints what it measured and checks the mass is conserved to
+/// round-off (bounce-back walls neither add nor remove mass; a leak would be many orders larger).
+fn sphere_case(case: &SphereCase) -> SphereRun {
+    let run = sphere_drag_run(case, case.steps());
+    let s = case.shift;
+    println!(
+        "R = {:>2}, L = {}, shift ({:.3}, {:.3}, {:.3}), levels {}, ν = {:.4}, Λ = {:?}: K = {:.6}, {:+.3} % of Hasimoto's ({:+.3} % against the voxelised solid fraction), Re = {:.1e}, Ma = {:.1e}, mass drift {:.1e}",
+        case.r,
+        case.l,
+        s[0],
+        s[1],
+        s[2],
+        case.levels,
+        case.nu,
+        case.magic,
+        run.k,
+        100.0 * (run.k / hasimoto(run.c) - 1.0),
+        100.0 * (run.k / hasimoto(run.c_voxel) - 1.0),
+        run.re,
+        run.mach,
+        run.mass_drift
+    );
+    assert!(run.mass_drift < 1e-9, "mass drift {}", run.mass_drift);
+    run
+}
+
+/// The periodic Stokes sphere array (halfway walls, τ = 3, Λ = 3/16, c = 0.0276) at R = 3 to 15
+/// cells and eight positions on the grid: prints K's error per position, the mean, its standard
+/// error, the range and the observed order of the mean error; asserts the runs are Stokes flow and
+/// the range over the positions falls at least as 1/R, the order of the halfway wall, whose
+/// position is within half a cell of the surface (Ladd 1994).
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn stokes_drag_of_a_sphere_array_over_radii_and_grid_phase() {
+    const RADII: [usize; 5] = [3, 6, 9, 12, 15];
+    let positions = sphere_positions(6);
+    let n = positions.len() as f64;
+    // (R, errors per position, mean, standard error of the mean, range)
+    let mut rows = vec![];
+    for r in RADII {
+        let errors: Vec<f64> = positions
+            .iter()
+            .map(|&shift| {
+                let run = sphere_case(&SphereCase { shift, ..SphereCase::new(r) });
+                assert!(run.re < 1e-3 && run.mach < 1e-3, "Stokes flow: Re {}, Ma {}", run.re, run.mach);
+                run.k / hasimoto(run.c) - 1.0
+            })
+            .collect();
+        let mean = errors.iter().sum::<f64>() / n;
+        let se = (errors.iter().map(|e| (e - mean) * (e - mean)).sum::<f64>() / (n - 1.0) / n).sqrt();
+        let range = errors.iter().fold(f64::MIN, |a, &e| a.max(e)) - errors.iter().fold(f64::MAX, |a, &e| a.min(e));
+        rows.push((r as f64, errors, mean, se, range));
+    }
+    println!("| R | corner | centre | mean of {n} | standard error | range |\n|---|---|---|---|---|---|");
+    for (r, errors, mean, se, range) in &rows {
+        println!(
+            "| {r} | {:+.2} % | {:+.2} % | {:+.2} % | {:.2} points | {:.1} points |",
+            100.0 * errors[0],
+            100.0 * errors[1],
+            100.0 * mean,
+            100.0 * se,
+            100.0 * range
+        );
+    }
+    let pair_orders: Vec<f64> = rows.windows(2).map(|w| orders(&[w[0].2.abs(), w[1].2.abs()], w[1].0 / w[0].0)[0]).collect();
+    let radii: Vec<f64> = rows.iter().map(|row| row.0).collect();
+    let means: Vec<f64> = rows.iter().map(|row| row.2).collect();
+    println!(
+        "observed order of the mean error between successive R: {pair_orders:.2?}; fitted over R = 3 to 15: {:.2}",
+        fitted_order(&radii, &means)
+    );
+    let (r0, range0) = (rows[0].0, rows[0].4);
+    for (r, _, _, _, range) in &rows[1..] {
+        assert!(range * r <= range0 * r0, "range {range} at R = {r} against {range0} at R = {r0}");
+    }
+}
+
+/// One factor at a time at R = 9 on a cell corner, a cell centre and one pseudo-random position:
+/// τ = 1 and 2 against 3, a fixed body force (Re 27 times higher), 6 surface subdivisions against 5,
+/// and Λ = 1/4 and 1/12 against 3/16. Asserts that τ leaves K unchanged at a fixed Λ (Ginzburg &
+/// d'Humières 2003), to the transient the run leaves; the other factors are reported.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn stokes_drag_of_a_sphere_array_one_factor_at_a_time() {
+    const R: usize = 9;
+    let base = SphereCase::new(R);
+    for shift in sphere_positions(1) {
+        let case = SphereCase { shift, ..base };
+        let k = sphere_case(&case).k;
+        let relative = |other: SphereCase| sphere_case(&other).k / k - 1.0;
+        // The force scales with ν so the mean velocity, Re and every lattice field stay the same.
+        let tau: Vec<f64> = [1.0 / 6.0, 0.5].iter().map(|&nu| relative(SphereCase { nu, a: case.a * nu / case.nu, ..case })).collect();
+        let fixed_force = relative(SphereCase { a: 1e-6, ..case });
+        let finer_surface = relative(SphereCase { levels: case.levels + 1, ..case });
+        let magic: Vec<f64> = [0.25, 1.0 / 12.0].iter().map(|&m| relative(SphereCase { magic: Some(m), ..case })).collect();
+        println!(
+            "shift {shift:.3?}: K moves by τ = 1, 2: {}; fixed force: {fixed_force:.1e}; 6 subdivisions: {finer_surface:.1e}; Λ = 1/4, 1/12: {}",
+            sci(&tau),
+            sci(&magic)
+        );
+        // Each run stops SETTLE relaxation times after starting at rest, so each K carries a
+        // transient of about e^-SETTLE and two of them differ by at most twice that.
+        let transient = 2.0 * (-SETTLE).exp();
+        assert!(tau.iter().all(|d| d.abs() < transient), "τ moves K by {tau:?}, transient {transient:.1e}");
+    }
 }
 
 #[test]

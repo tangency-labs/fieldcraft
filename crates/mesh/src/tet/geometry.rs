@@ -1116,9 +1116,15 @@ pub fn curvature_radii(surface: &BoundarySurface, geometry: &Tessellation) -> Ve
 }
 
 /// A size field from a global size and the boundary's curvature, graded: the size at `x` is
-/// `min(global, min_i (h_i + g |x − x_i|))` over curvature samples `h_i = θ r_i` (θ radians per
-/// element along a curve of radius `r_i`), stored on a background grid relaxed by fast sweeping
-/// and interpolated trilinearly.
+/// about `min(global, min_i (h_i + g |x − x_i|))` over curvature samples `h_i = θ r_i` (θ radians
+/// per element along a curve of radius `r_i`), stored on a background grid relaxed by fast
+/// sweeping and interpolated trilinearly.
+///
+/// An approximation of that field, not the field itself: the sweep measures distances along
+/// the grid's axes, so off the axes through a seed the size grows faster than `g` per unit of
+/// Euclidean length (by up to √2 in a coordinate plane and √3 along a cube diagonal), and
+/// trilinear interpolation smooths the seeds' values over a cell. The exact field, without a
+/// grid, is [`crate::size::RegionSize`].
 #[derive(Debug, Clone)]
 pub struct GradedSize {
     global: f64,
@@ -1130,35 +1136,34 @@ pub struct GradedSize {
 
 /// The most nodes of the background grid.
 pub const MAX_GRID_NODES: usize = 1 << 21;
+/// The most grids [`GradedSize`] relaxes besides the first for local sizes with a growth rate of
+/// their own ([`LocalSize::growth`]), one per rate.
+pub const MAX_RATES: usize = 8;
 
-impl GradedSize {
-    /// `samples`: points with their local size. `grading`: the largest change of size per unit
-    /// length.
-    ///
-    /// `locals`: regions with their size ([`crate::size::LocalSize`]), seeded at every grid node
-    /// within a cell of the region (boxes and balls: inside too) at the local size plus the
-    /// grading times the distance, then graded with the rest.
-    pub fn new(global: f64, samples: &[(P, f64)], locals: &[LocalSize], lo: P, hi: P, grading: f64) -> GradedSize {
-        let diag = measure::dist(lo, hi).max(f64::MIN_POSITIVE);
-        let finest = samples.iter().map(|s| s.1).chain(locals.iter().map(|l| l.size)).filter(|h| *h > 0.0).fold(global, f64::min).max(diag * 1e-4);
-        let mut cell = finest.max(diag / 64.0) * 0.5;
-        let dims_for = |c: f64| [0, 1, 2].map(|k| (((hi[k] - lo[k]) / c).ceil().max(1.0) as usize) + 2);
-        let mut dims = dims_for(cell);
-        while dims.iter().product::<usize>() > MAX_GRID_NODES {
-            cell *= 1.25;
-            dims = dims_for(cell);
-        }
-        let lo = [lo[0] - cell, lo[1] - cell, lo[2] - cell];
-        let n = dims.iter().product::<usize>();
-        let mut values = vec![global; n];
-        let idx = |i: usize, j: usize, k: usize| (k * dims[1] + j) * dims[0] + i;
-        let g = grading.max(0.0);
-        // Seed: each sample's cell corners.
+/// The background grid of a [`GradedSize`]: its lowest node, its spacing and its node counts.
+struct Grid {
+    lo: P,
+    cell: f64,
+    dims: [usize; 3],
+}
+
+impl Grid {
+    fn idx(&self, i: usize, j: usize, k: usize) -> usize {
+        (k * self.dims[1] + j) * self.dims[0] + i
+    }
+
+    fn node(&self, i: usize, j: usize, k: usize) -> P {
+        [self.lo[0] + i as f64 * self.cell, self.lo[1] + j as f64 * self.cell, self.lo[2] + k as f64 * self.cell]
+    }
+
+    /// Seed each sample's cell corners: the sample's size plus `g` times the distance to it.
+    fn seed_samples(&self, values: &mut [f64], samples: &[(P, f64)], g: f64) {
+        let dims = self.dims;
         for &(x, h) in samples {
             if !(h > 0.0 && h.is_finite()) {
                 continue;
             }
-            let c = [0, 1, 2].map(|k| ((x[k] - lo[k]) / cell).floor().max(0.0) as usize);
+            let c = [0, 1, 2].map(|k| ((x[k] - self.lo[k]) / self.cell).floor().max(0.0) as usize);
             for dk in 0..2 {
                 for dj in 0..2 {
                     for di in 0..2 {
@@ -1166,35 +1171,59 @@ impl GradedSize {
                         if i >= dims[0] || j >= dims[1] || k >= dims[2] {
                             continue;
                         }
-                        let node = [lo[0] + i as f64 * cell, lo[1] + j as f64 * cell, lo[2] + k as f64 * cell];
-                        let v = h + g * measure::dist(node, x);
-                        if let Some(s) = values.get_mut(idx(i, j, k)) {
+                        let v = h + g * measure::dist(self.node(i, j, k), x);
+                        if let Some(s) = values.get_mut(self.idx(i, j, k)) {
                             *s = s.min(v);
                         }
                     }
                 }
             }
         }
-        // Seed: the grid nodes near each local region.
+    }
+
+    /// Seed the grid nodes within a cell of each local region (boxes and balls: inside too) at
+    /// the local size plus `g` times the distance. A region (or part of one) outside the grid
+    /// seeds the grid's boundary nodes nearest it, at their true distance, so its refinement
+    /// still reaches the grid. Local sizes not below `global` change nothing.
+    fn seed_locals(&self, values: &mut [f64], locals: &[&LocalSize], g: f64, global: f64) {
+        let (lo, cell, dims) = (self.lo, self.cell, self.dims);
         let reach = cell * 3f64.sqrt();
-        let range = |a: f64, b: f64, k: usize| -> (usize, usize) {
-            let first = ((a - reach - lo[k]) / cell).ceil().max(0.0);
-            let last = ((b + reach - lo[k]) / cell).floor().min((dims[k] - 1) as f64);
-            if first.is_finite() && last.is_finite() && first <= last { (first as usize, last as usize) } else { (1, 0) }
+        // The nodes within `reach` of [a, b] along axis k, and whether [a, b] lies beyond
+        // `reach` outside the grid along it: then the grid's nearest layer of nodes.
+        let range = |a: f64, b: f64, k: usize| -> (usize, usize, bool) {
+            let top = (dims[k] - 1) as f64;
+            let first = ((a - reach - lo[k]) / cell).ceil();
+            let last = ((b + reach - lo[k]) / cell).floor();
+            let outside = first > top || last < 0.0;
+            let (first, last) = (first.clamp(0.0, top), last.clamp(0.0, top));
+            if first.is_finite() && last.is_finite() && first <= last { (first as usize, last as usize, outside) } else { (1, 0, false) }
         };
         let mut seed_near = |a: P, b: P, h: f64, distance: &dyn Fn(P) -> f64| {
             let r = [0, 1, 2].map(|k| range(a[k], b[k], k));
-            for k in r[2].0..=r[2].1 {
-                for j in r[1].0..=r[1].1 {
-                    for i in r[0].0..=r[0].1 {
-                        let node = [lo[0] + i as f64 * cell, lo[1] + j as f64 * cell, lo[2] + k as f64 * cell];
-                        let d = distance(node);
-                        if d <= reach
-                            && let Some(s) = values.get_mut(idx(i, j, k))
-                        {
-                            *s = s.min(h + g * d);
+            let outside = r.iter().any(|x| x.2);
+            // A region outside the grid only geometrically (a large ball beside a corner, its
+            // bounds across the grid) has no node within `reach`: then a second pass seeds every
+            // node in range, as the boundary layer of one outside by its bounds.
+            let mut near = false;
+            for all in [outside, true] {
+                for k in r[2].0..=r[2].1 {
+                    for j in r[1].0..=r[1].1 {
+                        for i in r[0].0..=r[0].1 {
+                            let d = distance(self.node(i, j, k));
+                            near |= d <= reach;
+                            // Any node may take h + g d at its true distance d (never finer
+                            // than asked); a region outside the grid seeds the nodes nearest it
+                            // whatever the distance, so its refinement reaches the grid.
+                            if (d <= reach || all)
+                                && let Some(s) = values.get_mut(self.idx(i, j, k))
+                            {
+                                *s = s.min(h + g * d);
+                            }
                         }
                     }
+                }
+                if near || all {
+                    break;
                 }
             }
         };
@@ -1216,38 +1245,102 @@ impl GradedSize {
                 }
             }
         }
-        // Fast sweeping: eight sweep orders, each relaxing against the three axis neighbours
-        // behind the sweep direction (and diagonals through them over passes).
-        if g > 0.0 {
-            for _ in 0..2 {
-                for dir in 0..8 {
-                    let rev = [dir & 1 != 0, dir & 2 != 0, dir & 4 != 0];
-                    for kk in 0..dims[2] {
-                        let k = if rev[2] { dims[2] - 1 - kk } else { kk };
-                        for jj in 0..dims[1] {
-                            let j = if rev[1] { dims[1] - 1 - jj } else { jj };
-                            for ii in 0..dims[0] {
-                                let i = if rev[0] { dims[0] - 1 - ii } else { ii };
-                                let mut best = values.get(idx(i, j, k)).copied().unwrap_or(global);
-                                let back = |x: usize, r: bool, n: usize| -> Option<usize> {
-                                    if r { (x + 1 < n).then_some(x + 1) } else { x.checked_sub(1) }
-                                };
-                                if let Some(pi) = back(i, rev[0], dims[0]) {
-                                    best = best.min(values.get(idx(pi, j, k)).copied().unwrap_or(global) + g * cell);
-                                }
-                                if let Some(pj) = back(j, rev[1], dims[1]) {
-                                    best = best.min(values.get(idx(i, pj, k)).copied().unwrap_or(global) + g * cell);
-                                }
-                                if let Some(pk) = back(k, rev[2], dims[2]) {
-                                    best = best.min(values.get(idx(i, j, pk)).copied().unwrap_or(global) + g * cell);
-                                }
-                                if let Some(s) = values.get_mut(idx(i, j, k)) {
-                                    *s = best;
-                                }
+    }
+
+    /// Fast sweeping: eight sweep orders, each relaxing against the three axis neighbours behind
+    /// the sweep direction (and diagonals through them over passes), so the values grow by at
+    /// most `g` per unit length along the grid's axes. Off the axes the path through axis
+    /// neighbours is longer than the straight line, so the values there are larger than
+    /// `h + g d` with `d` the Euclidean distance (up to √3 times the growth, along a diagonal):
+    /// never finer than asked, but coarser than the exact field off the axes.
+    fn sweep(&self, values: &mut [f64], g: f64, global: f64) {
+        if !(g > 0.0) {
+            return;
+        }
+        let dims = self.dims;
+        let step = g * self.cell;
+        for _ in 0..2 {
+            for dir in 0..8 {
+                let rev = [dir & 1 != 0, dir & 2 != 0, dir & 4 != 0];
+                for kk in 0..dims[2] {
+                    let k = if rev[2] { dims[2] - 1 - kk } else { kk };
+                    for jj in 0..dims[1] {
+                        let j = if rev[1] { dims[1] - 1 - jj } else { jj };
+                        for ii in 0..dims[0] {
+                            let i = if rev[0] { dims[0] - 1 - ii } else { ii };
+                            let mut best = values.get(self.idx(i, j, k)).copied().unwrap_or(global);
+                            let back =
+                                |x: usize, r: bool, n: usize| -> Option<usize> { if r { (x + 1 < n).then_some(x + 1) } else { x.checked_sub(1) } };
+                            if let Some(pi) = back(i, rev[0], dims[0]) {
+                                best = best.min(values.get(self.idx(pi, j, k)).copied().unwrap_or(global) + step);
+                            }
+                            if let Some(pj) = back(j, rev[1], dims[1]) {
+                                best = best.min(values.get(self.idx(i, pj, k)).copied().unwrap_or(global) + step);
+                            }
+                            if let Some(pk) = back(k, rev[2], dims[2]) {
+                                best = best.min(values.get(self.idx(i, j, pk)).copied().unwrap_or(global) + step);
+                            }
+                            if let Some(s) = values.get_mut(self.idx(i, j, k)) {
+                                *s = best;
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+impl GradedSize {
+    /// `samples`: points with their local size. `grading`: the largest change of size per unit
+    /// length.
+    ///
+    /// `locals`: regions with their size ([`crate::size::LocalSize`]), seeded at every grid node
+    /// within a cell of the region (boxes and balls: inside too) at the local size plus the
+    /// grading times the distance, then graded with the rest. A local size with a growth rate of
+    /// its own grows at it: those are graded on grids of their own rates ([`MAX_RATES`] at most)
+    /// and the field is the smallest of the grids.
+    pub fn new(global: f64, samples: &[(P, f64)], locals: &[LocalSize], lo: P, hi: P, grading: f64) -> GradedSize {
+        let diag = measure::dist(lo, hi).max(f64::MIN_POSITIVE);
+        let finest = samples.iter().map(|s| s.1).chain(locals.iter().map(|l| l.size)).filter(|h| *h > 0.0).fold(global, f64::min).max(diag * 1e-4);
+        let mut cell = finest.max(diag / 64.0) * 0.5;
+        let dims_for = |c: f64| [0, 1, 2].map(|k| (((hi[k] - lo[k]) / c).ceil().max(1.0) as usize) + 2);
+        let mut dims = dims_for(cell);
+        while dims.iter().product::<usize>() > MAX_GRID_NODES {
+            cell *= 1.25;
+            dims = dims_for(cell);
+        }
+        let lo = [lo[0] - cell, lo[1] - cell, lo[2] - cell];
+        let grid = Grid { lo, cell, dims };
+        let n = dims.iter().product::<usize>();
+        let g = grading.max(0.0);
+        // The samples and the controls at the field's rate on one grid; each control with a rate
+        // of its own on a grid of its rate's; the field the smallest of them (Persson 2006: a
+        // minimum of fields of slope at most g_c has slope at most max g_c).
+        let mut values = vec![global; n];
+        grid.seed_samples(&mut values, samples, g);
+        let rate = |l: &LocalSize| l.growth.filter(|r| *r > 0.0 && r.is_finite()).unwrap_or(g);
+        let own: Vec<&LocalSize> = locals.iter().filter(|l| rate(l) == g).collect();
+        grid.seed_locals(&mut values, &own, g, global);
+        grid.sweep(&mut values, g, global);
+        // Only the controls that refine take a grid (seed_locals skips the others).
+        let refines = |l: &&LocalSize| l.size > 0.0 && l.size.is_finite() && l.size < global;
+        let mut rates: Vec<f64> = locals.iter().filter(refines).map(rate).filter(|r| *r != g).collect();
+        rates.sort_by(f64::total_cmp);
+        rates.dedup();
+        // At most MAX_RATES grids more: past that, neighbouring rates share the grid of the
+        // smallest of them, which grades no faster than any of them asks.
+        let per = rates.len().div_ceil(MAX_RATES).max(1);
+        for group in rates.chunks(per) {
+            let (Some(&first), Some(&last)) = (group.first(), group.last()) else { continue };
+            // Not the controls at the field's rate, between two of these though it may be: they
+            // grow at it, on the first grid.
+            let these: Vec<&LocalSize> = locals.iter().filter(refines).filter(|l| rate(l) != g && (first..=last).contains(&rate(l))).collect();
+            let mut layer = vec![global; n];
+            grid.seed_locals(&mut layer, &these, first, global);
+            grid.sweep(&mut layer, first, global);
+            for (v, l) in values.iter_mut().zip(&layer) {
+                *v = v.min(*l);
             }
         }
         GradedSize { global, lo, cell, dims, values }
@@ -1371,8 +1464,8 @@ mod tests {
 
     #[test]
     fn graded_size_takes_local_regions() {
-        let boxed = LocalSize { region: Region::Box { lo: [8.0; 3], hi: [12.0; 3] }, size: 2.0 };
-        let face = LocalSize { region: Region::Triangles(vec![[[0.0, 0.0, 20.0], [20.0, 0.0, 20.0], [0.0, 20.0, 20.0]]]), size: 1.0 };
+        let boxed = LocalSize { region: Region::Box { lo: [8.0; 3], hi: [12.0; 3] }, size: 2.0, growth: None };
+        let face = LocalSize { region: Region::Triangles(vec![[[0.0, 0.0, 20.0], [20.0, 0.0, 20.0], [0.0, 20.0, 20.0]]]), size: 1.0, growth: None };
         let f = GradedSize::new(8.0, &[], &[boxed, face], [0.0; 3], [20.0, 20.0, 20.0], 0.5);
         let inside = f.size([10.0, 10.0, 10.0]);
         assert!((inside - 2.0).abs() < 0.3, "{inside}");
@@ -1382,6 +1475,87 @@ mod tests {
         let off = f.size([10.0, 10.0, 4.0]);
         assert!((off - 4.0).abs() < 0.6, "{off}");
         assert_eq!(f.size([20.0, 20.0, 0.0]), 8.0);
+    }
+
+    /// Local sizes with rates of their own grow at them, on the same field as the samples and the
+    /// local sizes at the field's rate (#1595).
+    #[test]
+    fn graded_size_takes_each_local_sizes_own_rate() {
+        let at = |lo: f64, growth: Option<f64>| LocalSize { region: Region::Box { lo: [lo, 4.0, 4.0], hi: [lo + 2.0, 6.0, 6.0] }, size: 1.0, growth };
+        let field = |slow: Option<f64>| GradedSize::new(10.0, &[], &[at(0.0, slow), at(38.0, None)], [0.0; 3], [40.0, 10.0, 10.0], 0.5);
+        let f = field(Some(0.1));
+        // Six units off the slow box: 1 + 0.1 × 6; four off the other: 1 + 0.5 × 4.
+        let slow = f.size([8.0, 5.0, 5.0]);
+        assert!((slow - 1.6).abs() < 0.3, "{slow}");
+        let fast = f.size([34.0, 5.0, 5.0]);
+        assert!((fast - 3.0).abs() < 0.3, "{fast}");
+        // At the field's rate the slow box's surroundings are coarser.
+        let plain = field(None).size([8.0, 5.0, 5.0]);
+        assert!((plain - 4.0).abs() < 0.3, "{plain}");
+        // A rate of its own equal to the field's is the field's.
+        assert_eq!(field(Some(0.5)).size([8.0, 5.0, 5.0]), plain);
+    }
+
+    /// A box outside the grid whose refinement reaches the body still refines it, at its own
+    /// rate and at the field's (the grid's boundary nodes nearest it are seeded at their true
+    /// distance).
+    #[test]
+    fn graded_size_takes_local_regions_outside_the_grid() {
+        let outside = |growth: Option<f64>| LocalSize { region: Region::Box { lo: [-30.0, 0.0, 0.0], hi: [-25.0, 20.0, 20.0] }, size: 1.0, growth };
+        let f = GradedSize::new(10.0, &[], &[outside(Some(0.05))], [0.0; 3], [20.0; 3], 0.5);
+        // 25 units from the box at 0.05: about 1 + 0.05 × 25 = 2.25.
+        let near = f.size([0.0, 10.0, 10.0]);
+        assert!((near - 2.25).abs() < 0.3, "{near}");
+        // 5 units off at the field's 0.5: about 1 + 0.5 × 5 = 3.5.
+        let close = LocalSize { region: Region::Box { lo: [-6.0, 0.0, 0.0], hi: [-5.0, 20.0, 20.0] }, ..outside(None) };
+        let f = GradedSize::new(10.0, &[], &[close], [0.0; 3], [20.0; 3], 0.5);
+        let near = f.size([0.0, 10.0, 10.0]);
+        assert!((near - 3.5).abs() < 0.5, "{near}");
+        // Too far to reach the body: nothing changes.
+        let far = LocalSize { region: Region::Box { lo: [-80.0, 0.0, 0.0], hi: [-75.0, 20.0, 20.0] }, ..outside(None) };
+        assert_eq!(GradedSize::new(10.0, &[], &[far], [0.0; 3], [20.0; 3], 0.5).size([0.0, 10.0, 10.0]), 10.0);
+    }
+
+    /// A region outside the grid only geometrically, its bounds across the grid (a large ball
+    /// beside a corner), still refines it: no node lies within a cell of it, so every node in
+    /// range is seeded at its true distance (#1595).
+    #[test]
+    fn graded_size_takes_a_ball_beside_a_corner() {
+        let ball = LocalSize { region: Region::Sphere { center: [-100.0, -100.0, 10.0], radius: 110.0 }, size: 1.0, growth: None };
+        let f = GradedSize::new(10.0, &[], &[ball], [0.0; 3], [20.0; 3], 0.05);
+        // 31.4 units from the ball at 0.05: about 2.57.
+        let expected = 1.0 + 0.05 * (measure::dist([0.0, 0.0, 10.0], [-100.0, -100.0, 10.0]) - 110.0);
+        let corner = f.size([0.0, 0.0, 10.0]);
+        assert!((corner - expected).abs() < 0.05, "{corner}, expected {expected}");
+    }
+
+    /// A control at the field's rate grows at it, even when the rates of their own share grids
+    /// in groups and one group's spans the field's (#1595).
+    #[test]
+    fn graded_size_keeps_field_rate_controls_off_the_other_grids() {
+        let g = 0.2;
+        let near = LocalSize { region: Region::Box { lo: [0.0; 3], hi: [2.0; 3] }, size: 1.0, growth: None };
+        // Nine rates of their own: grids in pairs, the first .1 to .3.
+        let rates = [0.1, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1];
+        let mut locals = vec![near];
+        locals.extend(rates.iter().map(|&r| LocalSize { region: Region::Sphere { center: [18.0; 3], radius: 0.5 }, size: 1.0, growth: Some(r) }));
+        let f = GradedSize::new(10.0, &[], &locals, [0.0; 3], [20.0; 3], g);
+        // Six units off the box at 0.2: 2.2 (at 0.1 it would be 1.6).
+        let off = f.size([8.0, 1.0, 1.0]);
+        assert!((off - 2.2).abs() < 0.1, "{off}");
+    }
+
+    /// Controls that do not refine take no grid of their own, so they never make the refining
+    /// rates share one (#1595).
+    #[test]
+    fn graded_size_gives_grids_only_to_refining_rates() {
+        let at =
+            |x: f64, growth: f64| LocalSize { region: Region::Box { lo: [x, 4.0, 4.0], hi: [x + 1.0, 6.0, 6.0] }, size: 1.0, growth: Some(growth) };
+        let mut locals: Vec<LocalSize> = (0..MAX_RATES).map(|k| at(5.0 * k as f64, 0.1 + 0.1 * k as f64)).collect();
+        let alone = GradedSize::new(10.0, &[], &locals, [0.0; 3], [40.0, 10.0, 10.0], 0.05);
+        locals.push(LocalSize { size: 20.0, ..at(0.0, 1.5) });
+        let with_coarse = GradedSize::new(10.0, &[], &locals, [0.0; 3], [40.0, 10.0, 10.0], 0.05);
+        assert_eq!(alone.values, with_coarse.values);
     }
 
     #[test]

@@ -221,10 +221,12 @@ pub(super) fn opened_stale(s: &Session, names: &super::names::Report) -> Value {
 }
 
 fn fit(s: &Session, design: &Design) -> Fit {
-    let has = |body: &str| design.body(body).is_some() || s.surfaces.iter().any(|t| t.name == body);
+    // A sketch's line members are tagged on a body named after it (mesh.line.generate).
+    let sketches = super::names::SketchNames::new(design);
+    let has = |body: &str| design.body(body).is_some() || s.surfaces.iter().any(|t| t.name == body) || sketches.has(body);
     let resolves = |r: &GeometryRef| match (&r.entity, design.body(&r.body)) {
         (Entity::Face(face), Some(b)) => b.faces().iter().any(|f| &f.name == face),
-        _ => has(&r.body),
+        _ => sketches.resolves(r).unwrap_or_else(|| has(&r.body)),
     };
     let tagged: BTreeSet<&str> = s.model.classification().entities().iter().map(|r| r.body.as_str()).collect();
     let mut referenced = tagged.clone();

@@ -92,7 +92,8 @@ error stream.
 
 - `report.json` (`"format": "fieldcraft-crash/1"`): `kind` (`command_panic`: a command hit an
   internal error, caught, the model left unchanged; `recovered_panic`: one caught inside a command;
-  `panic`: an internal error outside commands; `unclean_exit`: the app ended without a clean exit
+  `panic`: an internal error outside commands; `graphics_lost`: the window's graphics device was
+  lost (below); `unclean_exit`: the app ended without a clean exit
   — an abort, a stack overflow, a crash in a graphics driver, the process being killed outright
   (SIGKILL) — found at the next start), `message`, `location`, `thread`, `backtrace`, `app`, `system`, `command`,
   `recent_commands` (up to 32), `last_activity` (the last control request, such as
@@ -125,6 +126,26 @@ still written.
 
 The next start after a crash asks "FieldCraft closed unexpectedly": **Report It…** opens Report a
 Bug for that report.
+
+### A lost graphics device
+
+A driver reset or a GPU that is removed takes the window's graphics device away. The app does not
+rebuild it: the last picture stays while the app runs on. It writes a `graphics_lost` report with
+the model and commands of the journal, autosaves the model for recovery at once, and changes the
+window's title to say so, bringing back the system's title bar where the app draws its own (on
+macOS, whose window shows no title, the Window menu and Mission Control have it). A control
+channel that was on before the loss (`--control`) still answers: `ui.inspect` gives the reason in `graphics_lost`, and `file.save` still
+saves.
+
+Close the window and start again; the next start offers the report, unless it offered one of the
+same loss before. Two things to check first, both in the title: autosave can fail (a full disk, no
+recovery folder), and then the unsaved changes are only in the running app; and recovery keeps the
+model but not the solver's results, so one no file holds is solved again after the restart. To keep
+it instead, save the model with `file.save` over that control channel before closing; without one it
+cannot be saved. A grid solve's result is in no file, saved or not: it is always solved again. Imported
+result frames are kept by recovery, unless the model was last saved without its results. While a job
+runs (a solve, a mesher, a file opening) the title says to wait: what it makes is not saved until it
+ends, and the title then changes (`busy` in `ui.inspect`), as it does when a later job starts or ends.
 
 ### For agents
 

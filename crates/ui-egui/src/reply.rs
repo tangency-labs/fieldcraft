@@ -1161,7 +1161,7 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         let word = face(body, name);
         if several { format!("{word} of {body}") } else { word }
     };
-    let rows: [(&str, &str, Row); 29] = [
+    let rows: [(&str, &str, Row); 31] = [
         ("step", "Step", Row::Text),
         ("body", "Body", Row::Text),
         ("material", "Material", Row::Text),
@@ -1169,6 +1169,8 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         ("max_von_mises", "Max Mises", Row::Peak(Quantity::Pressure)),
         ("max_temperature", "Max T", Row::Peak(Quantity::Temperature)),
         ("min_temperature", "Min T", Row::Peak(Quantity::Temperature)),
+        ("highest_temperature", "Highest T reached", Row::Peak(Quantity::Temperature)),
+        ("lowest_temperature", "Lowest T reached", Row::Peak(Quantity::Temperature)),
         ("max_plastic_strain", "Max plastic strain", Row::Peak(Quantity::Dimensionless)),
         ("applied_total", "Applied force", Row::Vector(Quantity::Force)),
         ("reaction_total", "Reaction force", Row::Vector(Quantity::Force)),
