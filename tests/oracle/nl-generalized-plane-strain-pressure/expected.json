@@ -1,0 +1,89 @@
+{
+ "title": "Follower pressure round a neo-Hookean generalized plane strain section",
+ "kind": "theory",
+ "source": "Closed form of the compressible neo-Hookean model W = μ/2 (Ī₁ − 3) + κ/2 (J − 1)² (G. A. Holzapfel, Nonlinear Solid Mechanics, Wiley 2000, §6.4–6.5) under the uniform Cauchy stress (−p, −p, 0): the mean stress −2p/3 = κ (J − 1) gives J, and the axial deviator p = (μ/J)(a² − 1/a) the isochoric axial stretch a (by bisection); λz = J^⅓ a, λ = J^⅓ a^(−½)",
+ "quantities": [
+  {
+   "id": "opening",
+   "quantity": "motion apart of the bounding planes, t (λz − 1), λz = 1.049985",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/displacement/2"
+   },
+   "value": 0.09997048792863117,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a homogeneous deformation every element represents exactly: the tolerance only admits rounding and the Newton tolerance"
+  },
+  {
+   "id": "lateral",
+   "quantity": "lateral displacement u_x at the corner (10, 5), 10 (λ − 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Squeeze",
+     "at": [
+      [
+       10,
+       5,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": -0.6394295591020371,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a homogeneous deformation every element represents exactly: the tolerance only admits rounding and the Newton tolerance"
+  },
+  {
+   "id": "lateral_y",
+   "quantity": "lateral displacement u_y at the corner (10, 5), 5 (λ − 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Squeeze",
+     "at": [
+      [
+       10,
+       5,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/1"
+   },
+   "value": -0.31971477955101857,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a homogeneous deformation every element represents exactly: the tolerance only admits rounding and the Newton tolerance"
+  },
+  {
+   "id": "sigma",
+   "quantity": "lateral Cauchy stress σxx at the corner, −p",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Squeeze",
+     "at": [
+      [
+       10,
+       5,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": -1.0,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a homogeneous deformation every element represents exactly: the tolerance only admits rounding and the Newton tolerance"
+  }
+ ]
+}

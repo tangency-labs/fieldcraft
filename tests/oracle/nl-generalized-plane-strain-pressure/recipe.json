@@ -1,0 +1,18 @@
+[
+ {"command": "mesh.block", "params": {"body": "Prism", "kind": "quad8", "corners": [[0, 0, 0], [10.0, 0, 0], [10.0, 5.0, 0], [0, 5.0, 0]], "divisions": [2, 1], "edges": [{"corners": [1, 2], "name": "y0"}, {"corners": [2, 3], "name": "x1"}, {"corners": [3, 4], "name": "y1"}, {"corners": [4, 1], "name": "x0"}]}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Prism", "face": "area"}]}},
+ {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Prism", "edge": "x0"}]}},
+ {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Prism", "edge": "y0"}]}},
+ {"command": "model.set.create", "params": {"name": "x1", "geometry": [{"body": "Prism", "edge": "x1"}]}},
+ {"command": "model.set.create", "params": {"name": "y1", "geometry": [{"body": "Prism", "edge": "y1"}]}},
+ {"command": "model.material.create", "params": {"name": "Rubber", "elastic": {"type": "isotropic", "young": 10.0, "poisson": 0.3}, "hyperelastic": {"type": "neo_hookean"}}},
+ {"command": "model.reference_point.create", "params": {"name": "RP", "xyz": [0, 0, 0]}},
+ {"command": "model.section.create", "params": {"name": "prism", "set": "all", "material": "Rubber", "kind": {"type": "generalized_plane_strain", "thickness": 2.0}, "reference_point": "RP"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "sx", "type": "symmetry", "target": {"set": "x0"}, "plane": "x"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "sy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "parallel", "type": "displacement", "target": {"reference_point": "RP"}, "values": [null, null, null, 0, 0, null]}},
+ {"command": "model.load.create", "params": {"name": "side", "type": "pressure", "set": "x1", "magnitude": 1.0}},
+ {"command": "model.load.create", "params": {"name": "top", "type": "pressure", "set": "y1", "magnitude": 1.0}},
+ {"command": "model.step.create", "params": {"name": "Squeeze", "procedure": {"type": "nonlinear_static", "tolerances": {"force": 1e-08, "displacement": 1e-07, "energy": 1e-14}}, "boundary_conditions": ["sx", "sy", "parallel"], "loads": ["side", "top"]}},
+ {"command": "solve.nonlinear", "params": {"step": "Squeeze"}, "id": "solve"}
+]
