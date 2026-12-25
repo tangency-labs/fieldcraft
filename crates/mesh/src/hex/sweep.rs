@@ -55,7 +55,7 @@ use crate::message;
 use crate::message::{Message, face};
 use crate::quad::curved::{Chart, CurvedFace};
 use crate::quad::transfinite_grid;
-use crate::vec3::{P, dist, dot, lerp, sub};
+use crate::vec3::{P, dist, dot, lerp, sub, unit};
 use crate::{Error, Result};
 use fieldcraft_model::ElementKind;
 
@@ -64,6 +64,12 @@ const SAME_DIRECTION: f64 = 1e-9; // unit-factors: a component of a unit vector
 /// A face's metric is degenerate below this, relative to its diagonal's product.
 const MIN_DET: f64 = 1e-12; // unit-factors: relative to the diagonal's product
 
+/// The most passes of a stage's path ([`stage_path`]), each cutting across the previous one's,
+/// before it stops unsettled and says so in the mesh's description.
+pub(super) const MAX_PATH_PASSES: usize = 32;
+/// The most triangle × plane tests a stage's path may spend on its section cuts, over all its
+/// passes ([`stage_path`]).
+const MAX_SECTION_WORK: u64 = 2_000_000_000;
 /// The most source faces tried.
 const MAX_SOURCES: usize = 8;
 /// The most interior-node × ring-node × layer products the residual correction may spend.
@@ -313,7 +319,12 @@ fn chain(edge_nodes: &[Vec<u32>], uses: &[(usize, bool)]) -> Vec<u32> {
 }
 
 fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
-    with_chart(ctx, topo, |chart| build_on(ctx, topo, refine, chart))
+    build_passes(ctx, topo, refine, MAX_PATH_PASSES)
+}
+
+/// [`build`] with the stage paths held to at most `passes` passes ([`stage_path`]).
+pub(super) fn build_passes(ctx: &Ctx, topo: &Topology, refine: u32, passes: usize) -> Result<Raw> {
+    with_chart(ctx, topo, |chart| build_on(ctx, topo, refine, chart, passes))
 }
 
 /// `f` of the source's plane: its own for a planar source (u × v along the sweep, into the
@@ -340,13 +351,15 @@ struct Layers {
     edge_nodes: Vec<Vec<u32>>,
     rings_by_layer: Vec<Vec<Vec<u32>>>,
     n_layers: usize,
+    /// Per stage whose path reports something ([`PathReport`]): the stage and its report.
+    reports: Vec<(usize, PathReport)>,
 }
 
 /// The centres of the sweep's layers, source to target: the centroid of each layer's ring of
 /// outer-loop nodes, as [`build`] places them (`mesh.hex.detect`'s path).
 pub(crate) fn path(ctx: &Ctx, topo: &Topology) -> Result<Vec<P>> {
     with_chart(ctx, topo, |chart| {
-        let layers = layers(ctx, topo, 0, chart)?;
+        let layers = layers(ctx, topo, 0, chart, MAX_PATH_PASSES)?;
         let outer = layers.rings_by_layer.first().map(Vec::as_slice).unwrap_or(&[]);
         Ok(outer
             .iter()
@@ -360,7 +373,7 @@ pub(crate) fn path(ctx: &Ctx, topo: &Topology) -> Result<Vec<P>> {
 /// and the hexahedra, and the centre of each layer's ring ([`path`]).
 pub(crate) fn grid(ctx: &Ctx, topo: &Topology) -> Result<super::SweepGrid> {
     with_chart(ctx, topo, |chart| {
-        let l = layers(ctx, topo, 0, chart)?;
+        let l = layers(ctx, topo, 0, chart, MAX_PATH_PASSES)?;
         let Section { mesh, ring0, .. } = section(ctx, topo, chart, &l)?;
         let boundary: Vec<u32> = ring0.concat();
         let mut nodes: Vec<P> = boundary.iter().map(|&i| l.nodes.get(i)).collect();
@@ -379,7 +392,7 @@ pub(crate) fn grid(ctx: &Ctx, topo: &Topology) -> Result<super::SweepGrid> {
 }
 
 /// The edge counts, the edge nodes, the linking faces' grids and the rings of every layer.
-fn layers(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Layers> {
+fn layers(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source, passes: usize) -> Result<Layers> {
     let brep = ctx.brep;
     let source = brep.faces.get(topo.source).ok_or_else(|| Error::Failed("source face".into()))?;
     // Interval assignment over the B-rep edges.
@@ -496,12 +509,16 @@ fn layers(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Lay
         }
         edge_nodes.push(ids);
     }
-    // Each stage's path: the mean of the outer loop's side nodes at every layer, with its
+    // Each stage's path: the centroid of the outer loop's section at every layer, with its
     // rotation-minimising frames.
+    // Layers between a planar source and a planar target are planes, which rows may be placed in;
+    // between curved ends they curve with them ([`StagePath::on_section`]).
+    let planar = [topo.source, topo.target].iter().all(|&f| brep.faces.get(f).is_some_and(|f| f.plane.is_some()));
     let paths: Vec<Option<StagePath>> = topo
         .rings
         .first()
-        .map(|stages| stages.iter().map(|ring| StagePath::of(ring.iter().map(|l| chain(&edge_nodes, &[l.right])).collect(), &nodes)).collect())
+        .map(|stages| stages.iter().map(|ring| stage_path(ctx, &edge_nodes, ring, &nodes, passes, planar)).collect::<Result<Vec<_>>>())
+        .transpose()?
         .unwrap_or_default();
     // Linking-face grids and the ring of every layer: rings_by_layer[loop][layer].
     let mut rings_by_layer: Vec<Vec<Vec<u32>>> = Vec::with_capacity(topo.rings.len());
@@ -541,7 +558,8 @@ fn layers(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Lay
     if n_layers == 0 || rings_by_layer.iter().any(|l| l.len() != n_layers + 1) {
         return Err(Error::Failed("the rings have different numbers of layers".into()));
     }
-    Ok(Layers { nodes, edge_nodes, rings_by_layer, n_layers })
+    let reports = paths.iter().enumerate().filter_map(|(k, p)| p.as_ref().filter(|p| !p.report.is_clean()).map(|p| (k, p.report.clone()))).collect();
+    Ok(Layers { nodes, edge_nodes, rings_by_layer, n_layers, reports })
 }
 
 /// The source's mesh ([`section`]).
@@ -590,11 +608,11 @@ fn all_quad(ctx: &Ctx) -> bool {
     ctx.opts.elements == super::SweepElements::HexOnly || ctx.opts.quadratic
 }
 
-fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<Raw> {
+fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source, passes: usize) -> Result<Raw> {
     let brep = ctx.brep;
-    let built = layers(ctx, topo, refine, chart)?;
+    let built = layers(ctx, topo, refine, chart, passes)?;
     let Section { mesh, ring0, loops2 } = section(ctx, topo, chart, &built)?;
-    let Layers { mut nodes, rings_by_layer, n_layers, .. } = built;
+    let Layers { mut nodes, rings_by_layer, n_layers, reports, .. } = built;
     let n_boundary = ring0.iter().map(Vec::len).sum::<usize>();
     let interior2: Vec<[f64; 2]> = mesh.nodes.iter().skip(n_boundary).copied().collect();
     let count = (mesh.quads.len() + mesh.tris.len()).saturating_mul(n_layers);
@@ -672,9 +690,206 @@ fn build_on(ctx: &Ctx, topo: &Topology, refine: u32, chart: &Source) -> Result<R
         mesh.quads.len(),
         mesh.tris.len(),
     )];
+    // A path that stopped before it settled says so: the mesh is valid, its layers may lean.
+    let description = reports.iter().fold(description, |mut d, (k, report)| {
+        if let Some((passes, moved)) = report.unsettled {
+            d = d.then(message![
+                format!("; stage {k}'s path stopped unsettled after {passes} passes, its centres still moving by "),
+                crate::message::length(moved)
+            ]);
+        }
+        if !report.sectionless.is_empty() {
+            d = d.then(message![format!(
+                "; stage {k}'s {} {} {} no closed section, so {} not its centroid",
+                if report.sectionless.len() == 1 { "layer" } else { "layers" },
+                layer_ranges(&report.sectionless),
+                if report.sectionless.len() == 1 { "has" } else { "have" },
+                if report.sectionless.len() == 1 { "its centre is" } else { "their centres are" }
+            )]);
+        }
+        d
+    });
     // General sweeps keep the least-squares placement. The loft corpus case gains
     // less than 0.001 in minimum scaled Jacobian for about three times the hex time.
     Ok(Raw { nodes: nodes.xyz, hexes, others, description, optimize_volume: false, edge_mids: std::collections::HashMap::new() })
+}
+
+/// Ascending layer numbers as ranges: `1–3, 7`.
+fn layer_ranges(layers: &[usize]) -> String {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for &j in layers {
+        match runs.last_mut() {
+            Some((_, end)) if *end + 1 == j => *end = j,
+            _ => runs.push((j, j)),
+        }
+    }
+    let each: Vec<String> = runs.iter().map(|&(a, b)| if a == b { a.to_string() } else { format!("{a}–{b}") }).collect();
+    each.join(", ")
+}
+
+/// The arc length along `points` at each point, from 0 at the first.
+fn arc_lengths(points: &[P]) -> Vec<f64> {
+    let mut acc = Vec::with_capacity(points.len().max(1));
+    acc.push(0.0);
+    for w in points.windows(2) {
+        acc.push(acc.last().copied().unwrap_or(0.0) + dist(w[0], w[1]));
+    }
+    acc
+}
+
+/// The length-weighted centroid of the polylines of oriented edge uses `uses` (a closed loop of
+/// B-rep edges, on their geometry): independent of how the edges are divided, so a graded seed on
+/// a cap edge does not move it.
+fn loop_centroid(brep: &Brep, uses: &[(usize, bool)]) -> Option<P> {
+    let (mut sum, mut length) = ([0.0; 3], 0.0);
+    for &(e, forward) in uses {
+        for w in brep.edge_points(e, forward).windows(2) {
+            let l = dist(w[0], w[1]);
+            sum = add(sum, scale(add(w[0], w[1]), 0.5 * l));
+            length += l;
+        }
+    }
+    (length > 0.0 && length.is_finite()).then(|| scale(sum, 1.0 / length))
+}
+
+/// A stage's path: through the centroid of its section at every layer, whatever its linking
+/// faces and wherever their sides lie round the section.
+///
+/// The ends are the centroids of the ring's bottom and top loops ([`loop_centroid`]). Inside,
+/// layer `j`'s centre is the centroid of the ring's linking faces cut ([`section_cut`]) by the
+/// plane through the mean of the layer's side nodes, across the path; the cut is followed from the
+/// first side's node, on the wall. The path starts as the chord between the end centroids at the
+/// sides' arc-length fractions and is cut again across each pass's path until no centre moves by
+/// more than the chordal tolerance (a bend's chord settles onto its centre line), at most
+/// `passes` times ([`MAX_PATH_PASSES`]); a path that has not settled by then is kept and reported. A layer
+/// whose plane gives no closed section keeps its previous centre.
+///
+/// A linking face's row is placed on the layer's cut ([`StagePath::on_section`]) where both its
+/// ends (the side nodes) lie in the cut's plane, so the layer stays in it: on a band, whose one
+/// side's node the plane passes through, and on faces between sides at one height. Elsewhere the
+/// row is projected onto the face, as its ends need not be in the plane; so are all rows of a
+/// sweep with a curved source or target (`planar` false), whose layers curve with it.
+fn stage_path(ctx: &Ctx, edge_nodes: &[Vec<u32>], ring: &[Link], nodes: &Nodes, passes: usize, planar: bool) -> Result<Option<StagePath>> {
+    let brep = ctx.brep;
+    let sides: Vec<Vec<P>> = ring.iter().map(|l| chain(edge_nodes, &[l.right]).iter().map(|&v| nodes.get(v)).collect()).collect();
+    let Some(n) = sides.first().map(Vec::len) else { return Ok(None) };
+    if n < 3 || sides.iter().any(|s| s.len() != n) {
+        return Ok(None);
+    }
+    // The plane's point at each layer, and the arc-length fractions along them.
+    let mid: Vec<P> = (0..n)
+        .map(|j| scale(sides.iter().fold([0.0; 3], |acc, s| add(acc, s.get(j).copied().unwrap_or([0.0; 3]))), 1.0 / sides.len() as f64))
+        .collect();
+    let acc = arc_lengths(&mid);
+    let total = acc.last().copied().unwrap_or(0.0);
+    if !(total > 0.0 && total.is_finite()) {
+        return Ok(None);
+    }
+    let bottom: Vec<(usize, bool)> = ring.iter().flat_map(|l| l.bottom.iter().copied()).collect();
+    let top: Vec<(usize, bool)> = ring.iter().flat_map(|l| l.top.iter().copied()).collect();
+    let (Some(c0), Some(c1)) = (loop_centroid(brep, &bottom), loop_centroid(brep, &top)) else { return Ok(None) };
+    let mut a: Vec<P> = acc.iter().map(|&s| add(scale(c0, 1.0 - s / total), scale(c1, s / total))).collect();
+    let triangles: Vec<u32> = ring.iter().filter_map(|l| brep.faces.get(l.face)).flat_map(|f| f.triangles.iter().copied()).collect();
+    let tolerance = ctx.opts.chordal_tolerance.max(super::brep::RELATIVE_EPS * brep.diagonal);
+    // Each pass tests every linking triangle against every inner layer's plane.
+    let per_pass = (triangles.len() as u64).saturating_mul(n.saturating_sub(2) as u64);
+    if per_pass > MAX_SECTION_WORK {
+        return Err(Error::Limit(format!("cutting the sweep's sections would take {per_pass} steps a pass; the limit is {MAX_SECTION_WORK}")));
+    }
+    // Within the work budget; a path the budget stops is reported as unsettled.
+    let passes = passes.min(usize::try_from(MAX_SECTION_WORK / per_pass.max(1)).unwrap_or(usize::MAX));
+    let mut cuts: Vec<Option<Cut>> = vec![None; n];
+    let mut report = PathReport::default();
+    for pass in 1..=passes {
+        fieldcraft_model::progress::check()?;
+        let previous = a.clone();
+        let mut moved: f64 = 0.0;
+        let mut sectionless = Vec::new();
+        for j in 1..n - 1 {
+            let (Some(&before), Some(&after), Some(&on), Some(start)) =
+                (previous.get(j - 1), previous.get(j + 1), mid.get(j), sides.first().and_then(|s| s.get(j)).copied())
+            else {
+                continue;
+            };
+            let (Some(slot), Some(at)) = (a.get_mut(j), cuts.get_mut(j)) else { continue };
+            match unit(sub(after, before)).and_then(|normal| Some((normal, section_cut(brep, &triangles, on, normal, start)?))) {
+                Some((normal, (c, cut))) => {
+                    moved = moved.max(dist(c, *slot));
+                    *slot = c;
+                    *at = Some(Cut { point: on, normal, segments: cut });
+                }
+                // No section: the layer keeps its previous centre (on the first pass, the chord's
+                // point), which is no centroid, and it is reported.
+                None => {
+                    sectionless.push(j);
+                    *at = None;
+                }
+            }
+        }
+        report.sectionless = sectionless;
+        // A pass that moves no centre cuts the same planes as the next would.
+        if moved <= tolerance {
+            report.unsettled = None;
+            break;
+        }
+        report.unsettled = Some((pass, moved));
+    }
+    let faces = ring.iter().map(|l| l.face).collect();
+    let sections = planar.then_some(Sections { faces, cuts, tolerance });
+    Ok(StagePath::through(a).map(|path| StagePath { sections, report, ..path }))
+}
+
+/// The cut of `triangles` (of the body's tessellation) by the plane through `on` with unit normal
+/// `normal`, as segments, and its length-weighted centroid: the cut's piece through the segment
+/// nearest `start`, followed from triangle to triangle across the edges the cut crosses, so another
+/// piece of the faces across the same plane (the far leg of a U bend, a contour past a ridge) does
+/// not pull it. `None` when the plane misses the triangles or the piece is not closed: where it
+/// runs off the faces (the layers of a sweep between curved faces are no planes, and a plane
+/// through one meets the sides in separate pieces), it is no section of the ring.
+fn section_cut(brep: &Brep, triangles: &[u32], on: P, normal: P, start: P) -> Option<(P, Vec<(P, P)>)> {
+    let points = brep.surface.points();
+    let (all, neighbors) = (brep.surface.triangles(), brep.surface.neighbors());
+    // Each cut triangle's segment and the edges (0 ab, 1 bc, 2 ca) it crosses, by triangle.
+    let mut segments: BTreeMap<u32, ((P, P), [usize; 2])> = BTreeMap::new();
+    for &t in triangles {
+        let corners = all.get(t as usize)?.map(|v| points.get(v as usize).copied());
+        let [Some(a), Some(b), Some(c)] = corners else { return None };
+        let p = [a, b, c];
+        let h = p.map(|x| dot(sub(x, on), normal));
+        if h.iter().all(|&x| x >= 0.0) || h.iter().all(|&x| x < 0.0) {
+            continue;
+        }
+        let crossed: Vec<usize> = (0..3).filter(|&e| (h[e] >= 0.0) != (h[(e + 1) % 3] >= 0.0)).collect();
+        let end = |e: usize| add(p[e], scale(sub(p[(e + 1) % 3], p[e]), h[e] / (h[e] - h[(e + 1) % 3])));
+        if let [e0, e1] = crossed[..] {
+            segments.insert(t, ((end(e0), end(e1)), [e0, e1]));
+        }
+    }
+    // The piece through the cut segment nearest `start`, walked across the edges the cut crosses
+    // (a neighbour cut elsewhere, past a ridge, is another piece).
+    let near = |&(p, q): &(P, P)| dist(crate::tet::geometry::closest_on_segment(start, p, q), start);
+    let first = segments.iter().map(|(&t, (s, _))| (near(s), t)).min_by(|x, y| x.0.total_cmp(&y.0)).map(|x| x.1)?;
+    let mut seen = BTreeSet::from([first]);
+    let mut stack = vec![first];
+    let (mut sum, mut length, mut cut) = ([0.0; 3], 0.0, Vec::new());
+    while let Some(t) = stack.pop() {
+        let Some(&((p, q), crossed)) = segments.get(&t) else { continue };
+        cut.push((p, q));
+        let w = dist(p, q);
+        sum = add(sum, scale(add(p, q), 0.5 * w));
+        length += w;
+        for e in crossed {
+            // The cut leaves the faces here: it is no section round the ring.
+            let o = *neighbors.get(t as usize)?.get(e)?;
+            if !segments.contains_key(&o) {
+                return None;
+            }
+            if seen.insert(o) {
+                stack.push(o);
+            }
+        }
+    }
+    (length > 0.0 && length.is_finite()).then(|| (scale(sum, 1.0 / length), cut))
 }
 
 /// The transfinite grid of a linking face projected onto it: `grid[j][i]`, `i` along the bottom
@@ -693,10 +908,7 @@ fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link, pa
     let (nu, nv) = (bottom.len().saturating_sub(1), right.len().saturating_sub(1));
     // The bottom row's arc-length fractions.
     let fractions: Vec<f64> = {
-        let mut acc = vec![0.0];
-        for w in bottom.windows(2) {
-            acc.push(acc.last().copied().unwrap_or(0.0) + dist(nodes.get(w[0]), nodes.get(w[1])));
-        }
+        let acc = arc_lengths(&pts(&bottom));
         let total = acc.last().copied().unwrap_or(0.0);
         acc.iter().map(|&a| if total > 0.0 { a / total } else { 0.0 }).collect()
     };
@@ -727,6 +939,11 @@ fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link, pa
                     }
                     None => tfi,
                 };
+                // Onto the layer's cut first where the row's ends are in its plane, so the row stays
+                // in it.
+                let end = |ids: &[u32]| ids.get(j).map(|&v| nodes.get(v)).unwrap_or([0.0; 3]);
+                let ends = [end(&left), end(&right)];
+                let p = path.and_then(|path| path.on_section(l.face, j, ends, p)).unwrap_or(p);
                 Some(nodes.add(project_to_face(ctx, l.face, p).unwrap_or(p)))
             };
             row.push(id.ok_or_else(|| Error::Failed("grid side".into()))?);
@@ -736,8 +953,24 @@ fn face_grid(ctx: &Ctx, nodes: &mut Nodes, edge_nodes: &[Vec<u32>], l: &Link, pa
     Ok(out)
 }
 
-/// A stage's path through its layers and the rigid motions along it: the mean `a[j]` of the outer
-/// loop's side nodes at layer `j`, its tangents (central differences inside; at the ends, the
+/// A layer's section ([`section_cut`]): its plane and its segments.
+#[derive(Clone)]
+struct Cut {
+    point: P,
+    normal: P,
+    segments: Vec<(P, P)>,
+}
+
+/// A stage path's sections: the outer ring's faces, each layer's section (none where the plane gave
+/// no closed one) and the tolerance within which a point is in a section's plane.
+struct Sections {
+    faces: Vec<usize>,
+    cuts: Vec<Option<Cut>>,
+    tolerance: f64,
+}
+
+/// A stage's path through its layers and the rigid motions along it: the centre `a[j]` of the
+/// outer loop's section at layer `j` ([`stage_path`]), its tangents (central differences inside; at the ends, the
 /// next tangent reflected in the end chord, exact on a circular arc), and its
 /// rotation-minimising frames by the double reflection method (Wang, Jüttler, Zheng and Liu,
 /// *Computation of rotation minimizing frames*, ACM Transactions on Graphics 27(1):2, 2008).
@@ -748,26 +981,39 @@ struct StagePath {
     a: Vec<P>,
     /// Per layer, the rotation from the bottom's frame to the layer's, as its rows.
     rot: Vec<[P; 3]>,
+    /// The sections the centres are the centroids of ([`stage_path`]): where the outer ring's rows
+    /// are placed ([`StagePath::on_section`]). The other loops' faces (a tube's inner wall) are
+    /// carried along the path and projected as any other.
+    sections: Option<Sections>,
+    /// What is wrong with the path, if anything ([`stage_path`]).
+    report: PathReport,
+}
+
+/// What a stage's path ([`stage_path`]) reports: where its centres are not what it claims.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct PathReport {
+    /// When the path stopped at its pass cap ([`MAX_PATH_PASSES`]) before settling: the passes and
+    /// how far a centre still moved in the last one.
+    unsettled: Option<(usize, f64)>,
+    /// The layers whose plane gave no closed section in the last pass: their centres are the
+    /// previous pass's, on the first pass the chord's point between the stage's ends.
+    sectionless: Vec<usize>,
+}
+
+impl PathReport {
+    fn is_clean(&self) -> bool {
+        self.unsettled.is_none() && self.sectionless.is_empty()
+    }
 }
 
 impl StagePath {
-    /// The path of a stage whose outer loop's sides are `sides` (each a side edge's nodes, bottom
-    /// to top); `None` with fewer than three layers' points or where the path stops (two equal
-    /// points, a zero tangent).
-    fn of(sides: Vec<Vec<u32>>, nodes: &Nodes) -> Option<StagePath> {
-        let n = sides.first()?.len();
-        if n < 3 || sides.iter().any(|s| s.len() != n) {
+    /// The path through the centres `a` (one per layer) and its frames; `None` with fewer than three
+    /// layers' points or where the path stops (two equal points, a zero tangent).
+    fn through(a: Vec<P>) -> Option<StagePath> {
+        let n = a.len();
+        if n < 3 {
             return None;
         }
-        let a: Vec<P> = (0..n)
-            .map(|j| {
-                scale(sides.iter().fold([0.0; 3], |acc, s| add(acc, s.get(j).map(|&v| nodes.get(v)).unwrap_or([0.0; 3]))), 1.0 / sides.len() as f64)
-            })
-            .collect();
-        let unit = |v: P| {
-            let l = dot(v, v).sqrt();
-            (l > 0.0 && l.is_finite()).then(|| scale(v, 1.0 / l))
-        };
         let reflect = |v: P, d: P| sub(scale(d, 2.0 * dot(v, d)), v);
         let mut t: Vec<P> = Vec::with_capacity(n);
         for j in 0..n {
@@ -816,7 +1062,27 @@ impl StagePath {
                 std::array::from_fn(|row| std::array::from_fn(|col| (0..3).map(|k| fj[k][row] * f0[k][col]).sum::<f64>()))
             })
             .collect();
-        Some(StagePath { a, rot })
+        Some(StagePath { a, rot, sections: None, report: PathReport::default() })
+    }
+
+    /// The point of layer `j`'s cut nearest `p`, for a row of the ring's face `f` whose ends
+    /// `ends` lie in the cut's plane (within the chordal tolerance); `None` otherwise.
+    fn on_section(&self, f: usize, j: usize, ends: [P; 2], p: P) -> Option<P> {
+        let Sections { faces, cuts, tolerance } = self.sections.as_ref()?;
+        let section = cuts.get(j)?.as_ref()?;
+        let in_plane = |x: P| dot(sub(x, section.point), section.normal).abs() <= *tolerance;
+        if !faces.contains(&f) || !ends.into_iter().all(in_plane) {
+            return None;
+        }
+        section
+            .segments
+            .iter()
+            .map(|&(a, b)| {
+                let q = crate::tet::geometry::closest_on_segment(p, a, b);
+                (dist(q, p), q)
+            })
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|x| x.1)
     }
 
     /// Point `p` of layer `from`'s section carried rigidly to layer `to`.
@@ -1115,6 +1381,9 @@ mod tests {
         let raw = build(&ctx, &topo, 0).unwrap();
         assert!(raw.hexes.len() > 100, "{}", raw.hexes.len());
         assert!(raw.hexes.iter().all(|h| corners_positive(&raw.nodes, h)), "an inverted hex");
+        // Its layers are spheres: no plane meets the sides in a closed section, and it says so.
+        let d = raw.description.to_string();
+        assert!(d.contains("stage 0's layer 1 has no closed section"), "{d}");
         // Every node between the spheres; the volume of the shell sector.
         assert!(raw.nodes.iter().all(|p| (20.0 - 1e-9..=24.0 + 1e-9).contains(&norm(*p))));
         let volume: f64 = raw
