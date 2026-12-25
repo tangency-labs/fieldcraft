@@ -219,7 +219,8 @@ pub fn controls(app: &mut ModelApp, view: &crate::results::Plot, ui: &mut egui::
         let current = editor.step.clone();
         kit::row(ui, "Step", |ui| {
             kit::bounded_dropdown_menu(ui, "fc_path_step", &current, ui.available_width(), |ui| {
-                for step in app.session.solved_steps() {
+                // The solved steps, and the load combination shown.
+                for step in app.session.result_names().map(|(name, _)| name).filter(|name| app.session.result(name).is_some()) {
                     if ui.selectable_label(editor.step == step, step).clicked() {
                         editor.step = step.to_owned();
                         editor.frame = None;
