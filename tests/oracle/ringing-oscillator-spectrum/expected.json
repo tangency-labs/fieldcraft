@@ -1,0 +1,33 @@
+{
+ "title": "Spectrum of an oscillator ringing under a step load (results.spectrum)",
+ "kind": "theory",
+ "source": "R. R. Craig, A. J. Kurdila, Fundamentals of Structural Dynamics, 2nd ed., Wiley 2006, §5.1: u(t) = F/k (1 − cos ω_n t) of an undamped oscillator under a step load; the period error (ωh)²/12 of the average acceleration method: T. J. R. Hughes, The Finite Element Method, Dover 2000, §9.1",
+ "quantities": [
+  {
+   "id": "frequency",
+   "quantity": "the largest peak's frequency, √(k/m)/(2π) (Hz)",
+   "measure": {
+    "from": "spectrum",
+    "pointer": "/peaks/0/frequency"
+   },
+   "value": 1.5915494309189535,
+   "tolerance": {
+    "relative": 0.0002
+   },
+   "reason": "the time integration lengthens the period by (ωh)²/12 = 3.3·10⁻⁵"
+  },
+  {
+   "id": "amplitude",
+   "quantity": "the largest peak's amplitude, F/k (mm)",
+   "measure": {
+    "from": "spectrum",
+    "pointer": "/peaks/0/amplitude"
+   },
+   "value": 0.01,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the integrated motion is a pure sinusoid about F/k, which the fit gives back whatever the record's length"
+  }
+ ]
+}
