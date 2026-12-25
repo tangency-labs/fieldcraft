@@ -4,12 +4,14 @@
 //! A material keeps its constants beside the tables (the library takes them at a temperature the
 //! user chooses), so a solver that does not follow a table yet still has a value; the heat
 //! transfer solver reads the conductivity, specific heat and density tables, the fluid solver the
-//! viscosity table (with heat in the fluid domain). The tables are saved with the model, so a
-//! result does not change when the library is updated.
+//! viscosity table (with heat in the fluid domain) and the linear static solver the elastic and
+//! expansion tables. A solver that would silently use a structural constant in place of its table
+//! refuses the material instead ([`crate::Material::structural_tables`]). The tables are saved
+//! with the model, so a result does not change when the library is updated.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, positive};
+use crate::{Error, Result, finite, positive};
 
 /// Most points of a temperature table.
 pub const MAX_POINTS: usize = 256;
@@ -61,6 +63,11 @@ impl TemperatureTable {
     /// Check `what`'s table: 2 to [`MAX_POINTS`] points, finite temperatures at or above zero
     /// kelvin rising strictly, every value finite and positive.
     pub fn validate(&self, what: &str) -> Result<()> {
+        self.validate_values(what, |what, v| positive(what, v).map(|_| ()))
+    }
+
+    /// As [`Self::validate`], each value checked by `check` (its name in an error, the value).
+    pub fn validate_values(&self, what: &str, check: impl Fn(&str, f64) -> Result<()>) -> Result<()> {
         let n = self.0.len();
         if !(2..=MAX_POINTS).contains(&n) {
             return Err(Error::Invalid(format!("the {what} table needs 2 to {MAX_POINTS} points, got {n}")));
@@ -72,8 +79,45 @@ impl TemperatureTable {
                     "the {what} table's temperatures must be finite, at or above zero kelvin and strictly increasing, got {t} K after {previous} K"
                 )));
             }
-            positive(&format!("{what} table value at {t} K"), v)?;
+            check(&format!("{what} table value at {t} K"), v)?;
             previous = t;
+        }
+        Ok(())
+    }
+}
+
+/// A mean (secant) linear expansion coefficient α(T), as data sheets give it: the strain of free
+/// expansion from the table's reference temperature T_ref to T is α(T) (T − T_ref). The strain
+/// between two temperatures needs T_ref, so the table carries it. It is where the coefficient was
+/// measured from, not where the part is free of stress (the initial temperature, or
+/// [`crate::Thermal::reference_temperature`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeanExpansion {
+    pub table: TemperatureTable,
+    /// The temperature the mean coefficients are measured from (kelvin).
+    pub reference_temperature: f64,
+}
+
+impl MeanExpansion {
+    /// The strain of free expansion from `start` to `start + change` (kelvin):
+    /// α(T) (T − T_ref) − α(T_i) (T_i − T_ref) with T_i = `start`, written as
+    /// α(T) (T − T_i) + (α(T) − α(T_i)) (T_i − T_ref), which is α ΔT to the last bit when the
+    /// table is constant.
+    pub fn strain(&self, start: f64, change: f64) -> f64 {
+        let (a, a0) = (self.table.value(start + change), self.table.value(start));
+        a * change + (a - a0) * (start - self.reference_temperature)
+    }
+
+    /// Check the table (as [`TemperatureTable::validate`], but a coefficient may be zero or
+    /// negative) and its reference temperature.
+    pub fn validate(&self, what: &str) -> Result<()> {
+        self.table.validate_values(what, |what, v| finite(what, v).map(|_| ()))?;
+        if !(self.reference_temperature.is_finite() && self.reference_temperature >= 0.0) {
+            return Err(Error::Invalid(format!(
+                "the {what} table's reference temperature must be finite and at or above zero kelvin, got {} K",
+                self.reference_temperature
+            )));
         }
         Ok(())
     }
@@ -96,32 +140,77 @@ pub struct TemperatureDependent {
     /// Dynamic viscosity μ(T) of a Newtonian fluid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viscosity: Option<TemperatureTable>,
+    /// Young's modulus E(T) of an isotropic material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub young: Option<TemperatureTable>,
+    /// Poisson's ratio ν(T) of an isotropic material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poisson: Option<TemperatureTable>,
+    /// Isotropic mean expansion coefficient α(T), with the temperature it is measured from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expansion: Option<MeanExpansion>,
 }
 
 impl TemperatureDependent {
     /// The tables by name, in a fixed order.
     pub fn tables(&self) -> impl Iterator<Item = (&'static str, &TemperatureTable)> {
-        [("conductivity", &self.conductivity), ("specific heat", &self.specific_heat), ("density", &self.density), ("viscosity", &self.viscosity)]
-            .into_iter()
-            .filter_map(|(what, t)| t.as_ref().map(|t| (what, t)))
+        [
+            ("conductivity", self.conductivity.as_ref()),
+            ("specific heat", self.specific_heat.as_ref()),
+            ("density", self.density.as_ref()),
+            ("viscosity", self.viscosity.as_ref()),
+            ("Young's modulus", self.young.as_ref()),
+            ("Poisson's ratio", self.poisson.as_ref()),
+            ("expansion", self.expansion.as_ref().map(|e| &e.table)),
+        ]
+        .into_iter()
+        .filter_map(|(what, t)| t.map(|t| (what, t)))
     }
 
     /// The tables mutably, for unit conversion: the value quantity of each.
     pub(crate) fn tables_mut(&mut self) -> impl Iterator<Item = (crate::units::Quantity, &mut TemperatureTable)> {
         use crate::units::Quantity as Q;
         [
-            (Q::ThermalConductivity, &mut self.conductivity),
-            (Q::SpecificHeat, &mut self.specific_heat),
-            (Q::Density, &mut self.density),
-            (Q::DynamicViscosity, &mut self.viscosity),
+            (Q::ThermalConductivity, self.conductivity.as_mut()),
+            (Q::SpecificHeat, self.specific_heat.as_mut()),
+            (Q::Density, self.density.as_mut()),
+            (Q::DynamicViscosity, self.viscosity.as_mut()),
+            (Q::Pressure, self.young.as_mut()),
+            (Q::Dimensionless, self.poisson.as_mut()),
+            (Q::ThermalExpansion, self.expansion.as_mut().map(|e| &mut e.table)),
         ]
         .into_iter()
-        .filter_map(|(q, t)| t.as_mut().map(|t| (q, t)))
+        .filter_map(|(q, t)| t.map(|t| (q, t)))
     }
 
     /// Whether the heat transfer solver follows a table of this material.
     pub fn conducts(&self) -> bool {
         self.conductivity.is_some() || self.specific_heat.is_some() || self.density.is_some()
+    }
+
+    /// The tables the heat transfer solver follows.
+    pub fn heat(&self) -> TemperatureDependent {
+        TemperatureDependent {
+            conductivity: self.conductivity.clone(),
+            specific_heat: self.specific_heat.clone(),
+            density: self.density.clone(),
+            ..TemperatureDependent::default()
+        }
+    }
+
+    /// The tables of the elastic constants.
+    pub fn elastic(&self) -> TemperatureDependent {
+        TemperatureDependent { young: self.young.clone(), poisson: self.poisson.clone(), ..TemperatureDependent::default() }
+    }
+
+    /// The elastic and expansion tables, by name.
+    pub fn structural_names(&self) -> impl Iterator<Item = &'static str> {
+        self.tables().map(|(what, _)| what).filter(|what| matches!(*what, "Young's modulus" | "Poisson's ratio" | "expansion"))
+    }
+
+    /// Whether an elastic constant or the expansion follows the temperature.
+    pub fn is_structural(&self) -> bool {
+        self.young.is_some() || self.poisson.is_some() || self.expansion.is_some()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -139,7 +228,7 @@ impl TemperatureDependent {
                 (low < a || high > b).then(|| (what.to_string(), [a, b]))
             })
             .collect();
-        (!tables.is_empty()).then(|| TableRange { material: material.to_string(), tables, reached: [low, high] })
+        (!tables.is_empty()).then(|| TableRange { material: material.to_string(), tables, reached: [low, high], points: None })
     }
 }
 
@@ -152,14 +241,19 @@ pub struct TableRange {
     pub tables: Vec<(String, [f64; 2])>,
     /// The lowest and highest temperatures the material reached.
     pub reached: [f64; 2],
+    /// How many integration points were outside, of how many; `None` from the heat transfer
+    /// solver, which reads its tables at the elements' mean temperatures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<[usize; 2]>,
 }
 
 impl TableRange {
     /// The warning, each temperature written by `show` (kelvin in, value and unit out).
     pub fn message(&self, show: impl Fn(f64) -> String) -> String {
         let tables: Vec<String> = self.tables.iter().map(|(what, [a, b])| format!("{what} ({} to {})", show(*a), show(*b))).collect();
+        let points = self.points.map_or(String::new(), |[outside, all]| format!(" ({outside} of its {all} integration points are outside)"));
         format!(
-            "material `{}` reaches {} to {}, outside its {} table range: the end values are held there, an extrapolation the source does not cover",
+            "material `{}` reaches {} to {}{points}, outside its {} table range: the end values are held there, an extrapolation the source does not cover",
             self.material,
             show(self.reached[0]),
             show(self.reached[1]),
@@ -235,7 +329,10 @@ mod tests {
         };
         assert!(d.range("Steel", 310.0, 390.0).is_none());
         let r = d.range("Steel", 290.0, 390.0).unwrap();
-        assert_eq!(r, TableRange { material: "Steel".into(), tables: vec![("conductivity".into(), [300.0, 400.0])], reached: [290.0, 390.0] });
+        assert_eq!(
+            r,
+            TableRange { material: "Steel".into(), tables: vec![("conductivity".into(), [300.0, 400.0])], reached: [290.0, 390.0], points: None }
+        );
         let w = r.to_string();
         assert!(w.contains("290 K to 390 K") && w.contains("conductivity (300 K to 400 K)") && !w.contains("density"), "{w}");
         // The caller's own formatting, as a command's display system does.

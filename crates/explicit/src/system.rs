@@ -423,6 +423,7 @@ fn invalid(m: impl Into<String>) -> Error {
 /// A material's constants for the explicit elements.
 fn material(model: &Model, name: &str) -> Result<Material> {
     let m = model.material(name).ok_or_else(|| invalid(format!("material `{name}` is missing")))?;
+    m.refuse_structural_tables(name, "an explicit dynamic step").map_err(Error::NotSupported)?;
     let elastic = m.elastic.as_ref().ok_or_else(|| invalid(format!("material `{name}` has no elastic constants")))?;
     let density = m
         .density

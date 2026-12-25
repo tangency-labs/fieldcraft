@@ -161,6 +161,9 @@ impl Quantities for Material {
                 f(q, v);
             }
         }
+        if let Some(e) = temperature_dependent.as_mut().and_then(|d| d.expansion.as_mut()) {
+            f(Q::Temperature, &mut e.reference_temperature);
+        }
         if let Some(Fatigue { curve, endurance_limit }) = fatigue {
             // The exponent and the cycle counts are dimensionless.
             match curve {

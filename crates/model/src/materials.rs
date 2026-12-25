@@ -36,15 +36,21 @@ pub enum Elastic {
     EngineeringConstants { young: [f64; 3], poisson: [f64; 3], shear: [f64; 3] },
 }
 
+/// Check an isotropic Poisson's ratio: −1 < ν < 0.5.
+fn poisson_ratio(what: &str, poisson: f64) -> Result<()> {
+    if !(poisson > -1.0 && poisson < 0.5) {
+        return Err(Error::Invalid(format!("{what} must be above -1 and below 0.5, got {poisson}")));
+    }
+    Ok(())
+}
+
 impl Elastic {
     /// Check the constants describe a stable material (positive-definite stiffness).
     pub fn validate(&self) -> Result<()> {
         match *self {
             Elastic::Isotropic { young, poisson } => {
                 positive("Young's modulus", young)?;
-                if !(poisson > -1.0 && poisson < 0.5) {
-                    return Err(Error::Invalid(format!("Poisson's ratio must be above -1 and below 0.5, got {poisson}")));
-                }
+                poisson_ratio("Poisson's ratio", poisson)?;
             }
             Elastic::EngineeringConstants { young, poisson, shear } => {
                 for (i, e) in young.iter().enumerate() {
@@ -934,15 +940,40 @@ impl Material {
         Ok(())
     }
 
+    /// The material's elastic and expansion tables, when it has any. A solver or writer that does
+    /// not follow them refuses the material ([`Self::refuse_structural_tables`]) rather than use
+    /// the constants beside them.
+    pub fn structural_tables(&self) -> Option<&TemperatureDependent> {
+        self.temperature_dependent.as_ref().filter(|d| d.is_structural())
+    }
+
+    /// Why `reader` (such as "a frequency step") cannot use this material, named `name`: its
+    /// elastic constants or expansion follow the temperature.
+    pub fn refuse_structural_tables(&self, name: &str, reader: &str) -> std::result::Result<(), String> {
+        let Some(d) = self.structural_tables() else { return Ok(()) };
+        let tables: Vec<&str> = d.structural_names().collect();
+        Err(format!("material `{name}` has a temperature table of its {}, which {reader} does not follow yet", tables.join(" and its ")))
+    }
+
     /// Each temperature table is well formed and has its constant: an isotropic conductivity, a
-    /// specific heat, a density, a Newtonian viscosity.
+    /// specific heat, a density, a Newtonian viscosity, isotropic elastic constants, an isotropic
+    /// expansion.
     fn validate_tables(&self, d: &TemperatureDependent) -> Result<()> {
         if d.is_empty() {
             return Err(Error::Invalid("temperature-dependent properties need at least one table".into()));
         }
         for (what, t) in d.tables() {
-            t.validate(what)?;
+            match what {
+                "Poisson's ratio" => t.validate_values(what, poisson_ratio)?,
+                // Checked with its reference temperature below.
+                "expansion" => {}
+                _ => t.validate(what)?,
+            }
         }
+        if let Some(e) = &d.expansion {
+            e.validate("expansion")?;
+        }
+        let isotropic = matches!(self.elastic, Some(Elastic::Isotropic { .. }));
         let thermal = self.thermal.as_ref();
         let missing = [
             (
@@ -952,6 +983,12 @@ impl Material {
             (d.specific_heat.is_some() && thermal.and_then(|t| t.specific_heat).is_none(), "a specific heat table needs a specific heat"),
             (d.density.is_some() && self.density.is_none(), "a density table needs a density"),
             (d.viscosity.is_some() && self.fluid.and_then(|f| f.newtonian()).is_none(), "a viscosity table needs a Newtonian fluid"),
+            (d.young.is_some() && !isotropic, "a Young's modulus table needs isotropic elastic constants"),
+            (d.poisson.is_some() && !isotropic, "a Poisson's ratio table needs isotropic elastic constants"),
+            (
+                d.expansion.is_some() && !matches!(thermal.and_then(|t| t.expansion), Some(Directional::Isotropic(_))),
+                "an expansion table needs an isotropic expansion coefficient",
+            ),
         ];
         match missing.iter().find(|(m, _)| *m) {
             Some((_, why)) => Err(Error::Invalid(format!("{why} (the constant solvers use where they do not follow the table)"))),
@@ -1421,6 +1458,67 @@ mod tests {
         assert!(serde_json::from_value::<Material>(serde_json::json!({"thermal": {"heat": 1}})).is_err());
         // Negative expansion (invar-like behaviour of some composites) is allowed.
         assert!(Thermal { expansion: Some(Directional::Isotropic(-1e-6)), ..Thermal::default() }.validate().is_ok());
+    }
+
+    #[test]
+    fn elastic_and_expansion_tables_are_checked_and_convert_with_the_model() {
+        use crate::curves::MeanExpansion;
+        let steel = |tables: serde_json::Value| -> serde_json::Result<Material> {
+            serde_json::from_value(serde_json::json!({
+                "elastic": {"type": "isotropic", "young": 210e9, "poisson": 0.3}, "thermal": {"expansion": 1.2e-5},
+                "temperature_dependent": tables
+            }))
+        };
+        let good = serde_json::json!({
+            "young": [[293.15, 210e9], [673.15, 170e9]], "poisson": [[293.15, 0.0], [673.15, -0.1]],
+            "expansion": {"table": [[293.15, -1e-6], [673.15, 1.4e-5]], "reference_temperature": 293.15}
+        });
+        let m = steel(good.clone()).unwrap();
+        m.validate().unwrap();
+        assert_eq!(serde_json::from_value::<Material>(serde_json::to_value(&m).unwrap()).unwrap(), m);
+        // A mean coefficient without the temperature it is measured from is refused, not guessed.
+        let e = steel(serde_json::json!({"expansion": {"table": [[293.15, 1e-5], [673.15, 1.4e-5]]}})).unwrap_err().to_string();
+        assert!(e.contains("reference_temperature"), "{e}");
+        for (bad, why) in [
+            (serde_json::json!({"young": [[293.15, 210e9]]}), "2 to 256 points"),
+            (serde_json::json!({"young": [[673.15, 170e9], [293.15, 210e9]]}), "strictly increasing"),
+            (serde_json::json!({"young": [[293.15, 210e9], [293.15, 170e9]]}), "strictly increasing"),
+            (serde_json::json!({"young": [[293.15, 210e9], [673.15, -1.0]]}), "Young's modulus"),
+            (serde_json::json!({"young": [[293.15, 210e9], [673.15, 0.0]]}), "Young's modulus"),
+            (serde_json::json!({"poisson": [[293.15, 0.3], [673.15, 0.5]]}), "below 0.5"),
+            (serde_json::json!({"poisson": [[293.15, -1.0], [673.15, 0.3]]}), "above -1"),
+            (serde_json::json!({"expansion": {"table": [[293.15, 1e-5]], "reference_temperature": 293.15}}), "2 to 256 points"),
+            (serde_json::json!({"expansion": {"table": [[293.15, 1e-5], [673.15, 1.4e-5]], "reference_temperature": -1.0}}), "zero kelvin"),
+        ] {
+            let e = steel(bad.clone()).unwrap().validate().unwrap_err().to_string();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+        // Hostile numbers no JSON can write.
+        for v in [f64::NAN, f64::INFINITY] {
+            let table = crate::TemperatureTable(vec![[293.15, v], [673.15, 1.0]]);
+            for d in [
+                TemperatureDependent { young: Some(table.clone()), ..TemperatureDependent::default() },
+                TemperatureDependent { poisson: Some(table.clone()), ..TemperatureDependent::default() },
+                TemperatureDependent {
+                    expansion: Some(MeanExpansion { table: table.clone(), reference_temperature: 293.15 }),
+                    ..TemperatureDependent::default()
+                },
+            ] {
+                assert!(Material { temperature_dependent: Some(d), ..m.clone() }.validate().is_err());
+            }
+        }
+        // Each table needs its isotropic constant.
+        let orthotropic = Elastic::EngineeringConstants { young: [1e9; 3], poisson: [0.3; 3], shear: [4e8; 3] };
+        assert!(Material { elastic: Some(orthotropic), ..m.clone() }.validate().unwrap_err().to_string().contains("isotropic elastic"));
+        assert!(Material { thermal: None, ..m.clone() }.validate().unwrap_err().to_string().contains("isotropic expansion"));
+        // Values, table temperatures and the reference temperature all go through the display system.
+        let mut converted = m.clone();
+        let mut seen = Vec::new();
+        crate::convert::Quantities::quantities(&mut converted, &mut |q, _| seen.push(q));
+        use crate::units::Quantity as Q;
+        let count = |q: Q| seen.iter().filter(|s| **s == q).count();
+        assert_eq!((count(Q::Pressure), count(Q::ThermalExpansion)), (1 + 2, 1 + 2));
+        assert_eq!((count(Q::Dimensionless), count(Q::Temperature)), (2, 1 + 6 + 1));
     }
 
     #[test]
