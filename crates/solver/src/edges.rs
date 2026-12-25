@@ -128,6 +128,8 @@ pub(crate) enum Impedance {
     /// n × curl E + j k n × (n × E) = 0 (A. F. Peterson, Microwave Opt. Technol. Lett.
     /// 1(2):62–64, 1988), whose coefficient is j k₀ √(εᵣ/μᵣ).
     Open { nu: f64, eps: f64 },
+    /// A uniform resistive sheet of Z_s = R_s (Ω): a lumped port's.
+    Sheet { resistance: f64 },
 }
 
 impl Impedance {
@@ -141,6 +143,7 @@ impl Impedance {
                 Complex64::new(rs, rs)
             }
             Impedance::Open { nu, eps } => Complex64::new(eta0 / (eps * nu).sqrt(), 0.0),
+            Impedance::Sheet { resistance } => Complex64::new(resistance, 0.0),
         };
         Complex64::new(0.0, k0 * eta0) / z
     }
