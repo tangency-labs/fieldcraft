@@ -977,6 +977,13 @@ impl Model {
                     }) {
                         d.warning(&subject, format!("boundary condition `{b}` absorbs a driven step's waves; a cavity step ignores it"));
                     }
+                    for b in s
+                        .boundary_conditions
+                        .iter()
+                        .filter(|b| matches!(self.boundary_conditions.get(*b), Some(BoundaryCondition::LumpedPort { .. })))
+                    {
+                        d.warning(&subject, format!("boundary condition `{b}` feeds a driven step; a cavity step ignores it and its resistance"));
+                    }
                     continue;
                 }
                 Procedure::Magnetostatic {} => {
@@ -1016,16 +1023,21 @@ impl Model {
                     let ports = s
                         .boundary_conditions
                         .iter()
-                        .filter(|b| matches!(self.boundary_conditions.get(*b), Some(BoundaryCondition::WaveguidePort { .. })))
+                        .filter(|b| {
+                            matches!(
+                                self.boundary_conditions.get(*b),
+                                Some(BoundaryCondition::WaveguidePort { .. } | BoundaryCondition::LumpedPort { .. })
+                            )
+                        })
                         .count();
                     let sources = s.loads.iter().any(|l| self.loads.get(l).is_some_and(Load::is_electromagnetic));
                     if ports == 0 && !sources {
                         d.error(
                             &subject,
-                            "a driven step needs a waveguide port (a waveguide_port boundary condition) or a source (a dipole or plane_wave load) to drive it",
+                            "a driven step needs a waveguide port or a lumped port (a waveguide_port or lumped_port boundary condition) or a source (a dipole or plane_wave load) to drive it",
                         );
                     } else if ports > 0 && sources {
-                        d.error(&subject, "a driven step is driven by its waveguide ports or by its sources, not both (not supported yet)");
+                        d.error(&subject, "a driven step is driven by its ports or by its sources, not both (not supported yet)");
                     }
                     continue;
                 }
