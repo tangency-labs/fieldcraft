@@ -53,7 +53,7 @@ fn install(out: &mut impl Write) -> Result<(), Error> {
             writeln!(out, "Installed FieldCraft {} ({}). A running FieldCraft app uses it from its next start.", staged.version, here.describe())?;
         }
         Finish::Package { file, command } => {
-            writeln!(out, "Downloaded and verified {}.\nInstall it with the system's package manager:\n  {command}", file.display())?;
+            writeln!(out, "Downloaded and verified {}.\nInstall it with:\n  {command}", file.display())?;
         }
     }
     Ok(())

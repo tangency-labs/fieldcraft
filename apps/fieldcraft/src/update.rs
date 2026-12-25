@@ -88,7 +88,8 @@ fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Open a downloaded package with the system's handler for it (Linux: the software installer).
+/// Open a downloaded package with the system's handler for it (Linux: the software installer; Windows:
+/// Windows Installer).
 fn open_file(path: &Path) -> Result<(), String> {
     let opener = if cfg!(target_os = "macos") {
         "open"
