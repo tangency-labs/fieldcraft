@@ -4556,6 +4556,30 @@ pub const REACTIONS: &[Field] = &[
     int("frame", "Frame", 0, 1_000_000_000)
         .help("Nonlinear static steps: the frame (converged increment) whose reactions to sum; the final state when empty."),
 ];
+const EXTREMES_ALL_FRAMES: Field = choice("", "All frames", &[("all", "All frames")]).help("Scan every stored frame of the step.");
+const EXTREMES_FRAME_INDEX: Field = int("", "Frame index", 0, 1_000_000_000).help("Stored frame index, from 0.");
+pub const RESULTS_EXTREMES: &[Field] = &[
+    SOLVED,
+    choice("field", "Field", NODAL_FIELDS)
+        .help(
+            "Nodal field to locate extremes of; empty uses the step's default (von_mises for static, temperature for heat, displacement for modal and dynamic, amplitude for harmonic, magnetic_field for magnetostatic, electric_field for cavity).",
+        )
+        .hint("step default"),
+    reference("set", "Set", C::Set).help("Restrict the search to this named set's nodes; mutually exclusive with Body.").hint("whole model"),
+    reference("body", "Body", C::Body)
+        .help("Restrict the search to the nodes of this tagged geometry body; mutually exclusive with Set.")
+        .hint("whole model"),
+    name_or_value("frame", "Frame", &EXTREMES_ALL_FRAMES, &EXTREMES_FRAME_INDEX)
+        .help("Stored frame index from 0, or \"all\" to scan every stored frame; empty uses the final state.")
+        .hint("final state"),
+    int("mode", "Mode", 1, 1_000_000).help("Mode number from 1 for frequency, buckling and cavity steps; empty uses mode 1.").hint("1"),
+    int("top", "Top N", 1, super::extremes::MAX_TOP_EXTREMES as i64)
+        .help("Number of largest and smallest distinct locations to return (1 to 100); values above 1 add top_max and top_min lists.")
+        .def("1"),
+    positive("min_distance", "Minimum distance", D::Length)
+        .help("Optional spatial separation between reported top-N hotspots; nodes closer than this distance to an already-selected hotspot are suppressed.")
+        .hint("none"),
+];
 
 #[cfg(test)]
 mod tests {
