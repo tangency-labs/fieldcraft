@@ -804,6 +804,22 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "results.seam_stress",
+        &[
+            ("/sides/*/ends/*/normal", Dim::Of(Quantity::ForcePerLength)),
+            ("/sides/*/ends/*/shear", Dim::Of(Quantity::ForcePerLength)),
+            ("/sides/*/ends/*/transverse", Dim::Of(Quantity::ForcePerLength)),
+            ("/sides/*/ends/*/resultant", Dim::Of(Quantity::ForcePerLength)),
+            ("/sides/*/ends/*/moment", Dim::Force),
+            ("/sides/*/ends/*/membrane", Dim::Stress),
+            ("/sides/*/ends/*/bending", Dim::Stress),
+            ("/sides/*/ends/*/structural", Dim::Stress),
+            ("/sides/*/ends/*/throat", Dim::Stress),
+            ("/largest/structural/stress", Dim::Stress),
+            ("/largest/throat/stress", Dim::Stress),
+        ],
+    ),
+    (
         "results.reactions",
         &[
             ("/about", Dim::Length),

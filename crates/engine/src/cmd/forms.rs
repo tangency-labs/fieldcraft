@@ -964,6 +964,10 @@ pub const SEAM_WELD: &[Field] = &[
     reference("material", "Material", C::Material).help("The weld's material.").req(),
 ];
 
+/// `results.seam_stress`: the line forces and structural stress along a seam weld.
+pub const RESULTS_SEAM_STRESS: &[Field] =
+    &[SOLVED, reference("name", "Seam weld", C::Section).help("A seam weld made by Seam Weld, by the name of its section.").req()];
+
 /// `model.boundary_condition.remote`: a region that follows a remote point's prescribed motion.
 pub const REMOTE: &[Field] = &[
     NAME,

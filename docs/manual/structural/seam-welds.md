@@ -6,11 +6,11 @@ between the edge and the sheet. The meshes need not match.
 
 | | |
 |---|---|
-| **Commands** | `interaction.weld.seam`, `interaction.weld.delete`, `solve.probe` (the strip's section forces) |
+| **Commands** | `interaction.weld.seam`, `interaction.weld.delete`, `results.seam_stress` |
 | **Step procedure** | `"static"`, `"frequency"` |
 | **Solver** | `crates/solver` (`constraints`, shells); CPU, f64 |
 | **Method** | Shell elements with the weld's throat as their thickness, one of the ways to model welds in Hobbacher 2016, fastened by distributing couplings |
-| **Verified by** | `crates/engine/src/cmd/seam.rs` (unit tests) |
+| **Verified by** | `crates/engine/src/cmd/seam.rs`, `crates/engine/src/cmd/seam_stress.rs` (unit tests) |
 
 ## Synopsis
 
@@ -37,7 +37,7 @@ nodes.
 
 Refused, with the model left as it was:
 
-- an edge that touches the other sheet, which leaves the weld no height;
+- an edge that touches the other sheet, which leaves the weld no height, or goes through it;
 - a side at more than 45° to the sheet, which runs into it rather than along it;
 - a side of a second-order shell, and a node whose closest face could be a curved second-order one.
 
@@ -53,9 +53,22 @@ The command reports the strip's elements, the seam's `length` and the least and 
 bridges. Check the gap: a node far from the sheet is still welded to it.
 
 `solve.probe` with the strip's elements gives the weld's line forces in each element's axes (e₁ along
-the seam, e₂ across it): `forces` holds N₁₁, N₂₂, N₁₂, M₁₁, M₂₂, M₁₂, Q₁, Q₂ per length. The force
+the line midway between its side on the edge and that on the sheet, e₂ across it; along and across the seam where the gap is constant): `forces` holds N₁₁, N₂₂, N₁₂, M₁₁, M₂₂, M₁₂, Q₁, Q₂ per length. The force
 across the weld is N₂₂, the shear along it N₁₂ and the moment about it M₂₂. `bottom` and `top` are the
 stresses at the two sides of the throat.
+
+`results.seam_stress` with the step and the weld's `name` gives, at both ends of each side:
+
+| Key | Meaning |
+|---|---|
+| `normal`, `shear`, `transverse` | Force per length across the seam in the welded plate (positive in tension), along the seam, and out of the plate |
+| `resultant`, `throat` | The size of that force, and the stress it makes on the throat |
+| `moment` | Moment per length about the seam, at the plate's mid-surface |
+| `membrane`, `bending` | The stresses they make in the welded plate at the weld's toe |
+| `structural` | \|`membrane`\| + `bending`, the stress at the worse of the plate's faces |
+
+`largest` names the node with the largest `structural` and the largest `throat` stress. The edge must
+belong to one shell only on each side, besides the weld.
 
 ## Theory
 
@@ -67,17 +80,25 @@ equal legs. The distributing coupling gives the node the best rigid fit of the m
 and spreads its force and moment over them
 ([constraints and connectors](constraints-and-connectors.md)).
 
+**Structural stress.** The forces and moments F the strip puts on the edge's nodes are those of a line
+force that varies linearly along each side (Dong 2001): M f = F, with the consistent matrix
+l/6 [2 1; 1 2] of each side. They balance the load on any mesh. Gravity and body forces on
+the strip itself are taken off F; a step with any other load on the strip (a pressure, a temperature) is refused. In a plate of thickness t the stress at
+the toe is then f⊥/t + 6 m/t². The stress on the throat is |f|/a, which the simplified method of EN
+1993-1-8:2005, §4.5.3.3 compares with the weld's design shear strength. No strength or fatigue class is applied.
+
 ## Verification
 
 A web of height h and thickness t on a rigid flange whose mesh does not match, with ν = 0, is a bar of
 two parts in series. A pull F moves its top by F / (E w) (h / t + g / a), and a moment M about the
 seam turns it by 12 M / (E w) (h / t³ + g / a³). Both hold to 10⁻⁶, and the strip carries F / w and
-M / w per length.
+M / w per length. `results.seam_stress` gives F / (w t) and 6 M / (w t²) at the toe, also for a web whose
+nodes are not at its mid-surface, and a push along the seam comes back as its shear.
 
 ## Limitations
 
 - Solid parts are not welded along an edge yet: tie their faces with `interaction.tie`.
-- The structural stress along a seam for fatigue assessment is not worked out yet.
+- The structural stress is that of the welded edge's plate. The other sheet's toe is not assessed.
 - The element faces are listed by label: after a remesh, delete the weld and make it again.
 - The stiffness of the sheet under the seam depends on the mesh size there, as for
   [spot welds](spot-welds.md).
@@ -86,10 +107,15 @@ M / w per length.
 
 ## Implementation
 
-- `crates/engine/src/cmd/seam.rs`; `crates/engine/src/cmd/weld.rs`: the closest point of a sheet and
+- `crates/engine/src/cmd/seam.rs`, `crates/engine/src/cmd/seam_stress.rs`; `crates/engine/src/cmd/weld.rs`: the closest point of a sheet and
   the faces around it, shared with spot welds; `crates/engine/src/cmd/bolt.rs`: `fasten`.
 
 ## References
 
 - A. F. Hobbacher, *Recommendations for Fatigue Design of Welded Joints and Components*, 2nd ed., IIW
   Collection, Springer 2016.
+- P. Dong, *A structural stress definition and numerical implementation for fatigue analysis of welded
+  joints*, International Journal of Fatigue 23(10):865–876, 2001.
+- A. J. Wathen, *Realistic eigenvalue bounds for the Galerkin mass matrix*, IMA Journal of Numerical
+  Analysis 7(4):449–457, 1987.
+- EN 1993-1-8:2005, *Eurocode 3: Design of steel structures, Part 1-8: Design of joints*.

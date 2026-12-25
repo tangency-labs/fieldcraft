@@ -194,7 +194,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Panel | Capability | Status | Command |
 |---|---|---|---|
 | Values | Probe — Displacement, rotation, reaction and stress at nodes, element section forces, a mode shape, or an explicit field frame (or click the model) | ready | `solve.probe` |
-| Values | Reactions — Reaction force and moment sums per set | ready | `results.reactions` |
+| Values | Reactions — Reaction force and moment sums per set, and the line forces and structural stress along a seam weld | ready | `results.reactions`, `results.seam_stress` |
 | Values | Free Body — Free-body forces across a cut | coming soon (M9) |  |
 | Values | Max / Min — The largest and smallest values of a field, located | coming soon (M9) |  |
 | Assess | Linearize — Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A) | ready | `results.linearize` |
