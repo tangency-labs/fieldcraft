@@ -70,12 +70,24 @@ pub enum Error {
     #[error("not supported yet: {0}")]
     Unsupported(String),
     /// A design saved by a SolidCraft newer than the one FieldCraft is built with
-    /// ([`open_design`]): FieldCraft needs updating, not SolidCraft.
-    #[error("this design was saved by a newer SolidCraft (format {format}); this FieldCraft reads up to {reads}. Update FieldCraft to open it")]
-    NewerDesign { format: u32, reads: u32 },
+    /// ([`open_design`]) and using features or data this build cannot read or safely ignore:
+    /// FieldCraft needs updating, not SolidCraft.
+    #[error("{}", newer_design_message(*format, *reads, reason.as_deref()))]
+    NewerDesign { format: u32, reads: u32, reason: Option<String> },
     /// From the model layer: a cancelled job ([`fieldcraft_model::progress::check`]).
     #[error(transparent)]
     Model(#[from] fieldcraft_model::Error),
+}
+
+fn newer_design_message(format: u32, reads: u32, reason: Option<&str>) -> String {
+    match reason {
+        Some(why) if !why.is_empty() => format!(
+            "this design was saved by a newer SolidCraft (format {format}); this FieldCraft reads up to {reads} ({why}). Update FieldCraft to open it"
+        ),
+        _ => format!(
+            "this design was saved by a newer SolidCraft (format {format}); this FieldCraft reads up to {reads}. Update FieldCraft to open it"
+        ),
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
