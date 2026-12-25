@@ -109,20 +109,37 @@ const IN_PLANE_WITH_TWIST: u8 = IN_PLANE | 0b000_100;
 const BOUNDING_PLANES: u8 = 0b011_100;
 
 /// What a step's boundary conditions hold, without the values they give: the global degrees of
-/// freedom by node (bit i is degree of freedom i + 1) and the other directions (inclined symmetry
-/// planes, frictionless and cylindrical supports).
+/// freedom by node (bit i is degree of freedom i + 1) and the directions inclined to the axes
+/// (symmetry planes, frictionless and cylindrical supports).
 #[derive(Default)]
 struct Held {
     dofs: BTreeMap<u32, u8>,
     directions: BTreeMap<u32, BTreeSet<Direction>>,
 }
 
-/// The unit vector `n` or `-n`, one of the two for both: they hold the same motion.
-fn one_sign(n: [f64; 3]) -> [u64; 3] {
-    let n = snapped(n);
-    let sign = canonical_sign(n);
-    // Adding zero makes a negative zero a positive one.
-    n.map(|c| (sign * c + 0.0).to_bits())
+impl Held {
+    /// Hold those of the global degrees of freedom `mask` that `node` has (`exists`).
+    fn dofs(&mut self, node: u32, mask: u8, exists: u8) {
+        if mask & exists != 0 {
+            *self.dofs.entry(node).or_default() |= mask & exists;
+        }
+    }
+
+    /// Hold the translation of `node` along the unit vector `n`: a global degree of freedom when
+    /// `n` lies along an axis, however the support gives it. `rotates`: the rotations about the
+    /// other two directions are held too.
+    fn direction(&mut self, node: u32, n: [f64; 3], rotates: bool, exists: u8) {
+        let n = snapped(n);
+        match n.iter().position(|c| *c != 0.0) {
+            Some(k) if !rotates && n.iter().skip(k + 1).all(|c| *c == 0.0) => self.dofs(node, 1 << k, exists),
+            _ => {
+                // `n` and `-n` hold the same motion: one of the two for both. Adding zero makes a
+                // negative zero a positive one.
+                let sign = canonical_sign(n);
+                self.directions.entry(node).or_default().insert((n.map(|c| (sign * c + 0.0).to_bits()), rotates));
+            }
+        }
+    }
 }
 
 impl Model {
@@ -277,10 +294,7 @@ impl Model {
             let point = bc.target().reference_point().map(|name| self.point_dofs(name, in_plane));
             let exists = |node: u32| point.unwrap_or(if rotating.contains(&node) { in_plane } else { in_plane & TRANSLATIONS });
             for &node in resolved.target_nodes(bc.target()) {
-                let mask = bc.dofs().bits() & exists(node);
-                if mask != 0 {
-                    *held.dofs.entry(node).or_default() |= mask;
-                }
+                held.dofs(node, bc.dofs().bits(), exists(node));
             }
             if let BoundaryCondition::Symmetry { target, plane } = bc
                 && let Some(n) = plane.inclined()
@@ -288,12 +302,12 @@ impl Model {
                 for &node in resolved.target_nodes(target) {
                     let exists = exists(node);
                     if exists != 0 {
-                        held.directions.entry(node).or_default().insert((one_sign(n), exists & ROTATIONS != 0));
+                        held.direction(node, n, exists & ROTATIONS != 0, exists);
                     }
                 }
             }
             for d in bc.held_directions(self, resolved).map_err(|e| context("boundary condition", name, e))?.held {
-                held.directions.entry(d.node).or_default().insert((one_sign(d.direction), false));
+                held.direction(d.node, d.direction, false, exists(d.node));
             }
         }
         Ok(held)
@@ -487,7 +501,7 @@ mod tests {
             (fixed(), held([zero, zero, None, None, None, None]), "node 1 is held along Z in `A`, not in `B`"),
             (BoundaryCondition::Fixed { target: Target::Set("corner".into()) }, fixed(), "node 2 is held along X in `B`, not in `A`"),
             (leaning([1.0, 1.0, 0.0]), leaning([1.0, 2.0, 0.0]), "node 1 is held along other directions"),
-            (cylinder(zero, zero), cylinder(zero, None), "node 1 is held along other directions"),
+            (cylinder(zero, zero), cylinder(zero, None), "node 1 is held along Z in `A`, not in `B`"),
         ] {
             let e = model(a, b).superposable(&both).unwrap_err().to_string();
             assert!(e.contains("steps `A` and `B` hold different degrees of freedom") && e.contains(why), "{e}");
@@ -534,6 +548,34 @@ mod tests {
             m.set_boundary_condition_active("B", bc, on).unwrap();
         }
         m.superposable(&both).unwrap();
+    }
+
+    /// A support along a global axis is the same support however it is given; an inclined one is
+    /// not.
+    #[test]
+    fn a_direction_along_an_axis_is_the_global_degree_of_freedom() {
+        let both = combination(&[("A", 1.0), ("B", 1.0)]);
+        let held = |values: [Option<f64>; 6]| BoundaryCondition::Displacement { target: base(), values };
+        let zero = Some(0.0);
+        let along =
+            |axis, radial| BoundaryCondition::Cylindrical { target: base(), origin: [0.5, -1.0, 0.0], axis, radial, axial: zero, tangential: None };
+        let x = held([zero, None, None, None, None, None]);
+        for (a, b) in [
+            (along([1.0, 0.0, 0.0], None), x.clone()),
+            (x.clone(), along([-3.0, 0.0, 0.0], None)),
+            // In the plane z = 0 of the axis the radial direction is Y at every node.
+            (along([1.0, 0.0, 0.0], zero), held([Some(1e-3), zero, None, None, None, None])),
+        ] {
+            model(a.clone(), b.clone()).superposable(&both).unwrap_or_else(|e| panic!("{a:?} and {b:?}: {e}"));
+        }
+        for (a, why) in [
+            (along([0.0, 1.0, 0.0], None), "node 1 is held along X in `B`, not in `A`"),
+            (along([1.0, 0.0, 0.0], zero), "node 1 is held along Y in `A`, not in `B`"),
+            (along([1.0, 1e-6, 0.0], None), "node 1 is held along X in `B`, not in `A`"),
+        ] {
+            let e = model(a, x.clone()).superposable(&both).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+        }
     }
 
     /// The reference point of a generalized plane strain section moves along Z and turns about X

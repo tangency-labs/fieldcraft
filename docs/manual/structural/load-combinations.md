@@ -84,6 +84,11 @@ Each refusal names the step and the reason and leaves the model as it was.
 
 `model.check` warns about a combination whose steps can no longer be added.
 
+Supports are compared by the motion they hold, not by the values they give or by their type: a
+cylindrical support whose axis is X holds the same as a prescribed displacement in X. Directions
+inclined to the axes must be the same in every step. The reference point of a generalized plane
+strain section counts with its motion along Z and its rotations about X and Y.
+
 A pipe's wall stresses are in a step's result only when a pipe pressure acts in it. When only some
 of the combined steps have one, the combination leaves the wall stresses out and says so in its
 warnings. The [fatigue](fatigue.md) assessment is a step's, not a combination's.
