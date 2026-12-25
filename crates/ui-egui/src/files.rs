@@ -281,6 +281,7 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.export.step",
     "geometry.partition",
     "results.path",
+    "results.spectrum",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
@@ -1896,6 +1897,17 @@ impl ModelApp {
                 can_rerun: false,
             });
         }
+        // A spectrum's plot is its answer: it opens as when the command runs on the window's thread.
+        if o.command == "results.spectrum" {
+            crate::context::opened(self, crate::context::Opened::Reply);
+            self.reply = Some(crate::reply::Reply {
+                command: o.command.into(),
+                label: crate::command_label(o.command).into(),
+                params: self.session.params_with_units(o.command, &o.params),
+                value: o.reply.clone(),
+                can_rerun: true,
+            });
+        }
         if o.command == "file.sample" && !self.session.model.steps().is_empty() {
             done.push_str(" — Solve shows its results");
         }
@@ -2049,6 +2061,7 @@ impl ModelApp {
         let what = match command {
             "results.xy" => "xy".to_string(),
             "results.path" => "path".to_string(),
+            "results.spectrum" => "spectrum".to_string(),
             _ => part("what"),
         };
         let name = format!("{}-{}-{what}.csv", self.model_name(), part("step"));

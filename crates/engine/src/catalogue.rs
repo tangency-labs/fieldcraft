@@ -1012,7 +1012,7 @@ pub static CATALOGUE: &[Capability] = &[
     ready("results.path", "Path Plot", Graphs, "Plots", "Interpolate a solid nodal field along a reference-coordinate path, with CSV export").short("Path"),
     ready("solve.history", "Result Histories", Graphs, "Plots", "Time histories of a solved explicit step: energies, momentum, constraint and contact forces"),
     soon("results.frequency_response", "Frequency Response", Graphs, "Frequency", "M16", "Response against frequency"),
-    soon("results.spectrum", "Spectrum", Graphs, "Frequency", "M16", "The frequency content of a response"),
+    ready("results.spectrum", "Spectrum", Graphs, "Frequency", "The frequency content of a quantity over time: its amplitude spectrum and largest peaks"),
     soon("results.psd_response", "PSD Response", Graphs, "Frequency", "M16", "Random vibration response over frequency"),
     soon("results.s_parameters", "S-Parameters", Graphs, "Frequency", "M19", "Scattering parameters over frequency"),
     soon("results.convergence", "Convergence", Graphs, "Studies", "M9", "Mesh convergence studies"),
