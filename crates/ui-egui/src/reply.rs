@@ -1793,6 +1793,38 @@ mod tests {
         texts
     }
 
+    /// The factors of safety open in the panel, a row for each section (#1747).
+    #[test]
+    fn the_safety_factors_open_in_the_panel() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run_script(&json!([
+            {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [10, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [10, 10, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 4, "xyz": [0, 10, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "quad4", "nodes": [1, 2, 3, 4]}},
+            {"command": "model.set.create", "params": {"name": "strip", "elements": [1]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1, 4]}},
+            {"command": "model.set.create", "params": {"name": "tip", "nodes": [2, 3]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0}}},
+            {"command": "model.material.strength", "params": {"name": "Steel", "yield": 240}},
+            {"command": "model.section.create", "params": {"name": "strip", "set": "strip", "material": "Steel", "kind": {"type": "shell", "thickness": 1}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "Root", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.load.create", "params": {"name": "N", "type": "force", "target": {"set": "tip"}, "vector": [1000, 0, 0]}},
+            {"command": "model.load.create", "params": {"name": "M", "type": "moment", "target": {"set": "tip"}, "vector": [0, -100, 0]}},
+            {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["Root"], "loads": ["N", "M"]}},
+            {"command": "solve.static", "params": {"step": "Load"}},
+        ]))
+        .unwrap();
+        app.run("results.safety_factor", json!({"step": "Load", "required": 1.4})).unwrap();
+        assert_eq!(app.reply.as_ref().map(|r| r.command.as_str()), Some("results.safety_factor"));
+        let texts = shown_texts(&mut app);
+        for text in ["Passes", "yes", "SECTIONS (1)", "strip"] {
+            assert!(texts.iter().any(|t| t.contains(text)), "{text} in {texts:?}");
+        }
+    }
+
     /// A grid solve run from its form opens its summary beside the result, read from its reply.
     #[test]
     fn a_grid_solve_from_its_form_shows_its_summary() {

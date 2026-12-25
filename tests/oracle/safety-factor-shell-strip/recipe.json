@@ -1,0 +1,20 @@
+[
+ {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+ {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+ {"command": "mesh.node.add", "params": {"label": 2, "xyz": [10, 0, 0]}},
+ {"command": "mesh.node.add", "params": {"label": 3, "xyz": [10, 10, 0]}},
+ {"command": "mesh.node.add", "params": {"label": 4, "xyz": [0, 10, 0]}},
+ {"command": "mesh.element.add", "params": {"label": 1, "kind": "quad4", "nodes": [1, 2, 3, 4]}},
+ {"command": "model.set.create", "params": {"name": "strip", "elements": [1]}},
+ {"command": "model.set.create", "params": {"name": "root", "nodes": [1, 4]}},
+ {"command": "model.set.create", "params": {"name": "tip", "nodes": [2, 3]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0}}},
+ {"command": "model.material.strength", "params": {"name": "Steel", "yield": 240}},
+ {"command": "model.section.create", "params": {"name": "strip", "set": "strip", "material": "Steel", "kind": {"type": "shell", "thickness": 1}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "Root", "type": "fixed", "target": {"set": "root"}}},
+ {"command": "model.load.create", "params": {"name": "N", "type": "force", "target": {"set": "tip"}, "vector": [1000, 0, 0]}},
+ {"command": "model.load.create", "params": {"name": "M", "type": "moment", "target": {"set": "tip"}, "vector": [0, -100, 0]}},
+ {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["Root"], "loads": ["N", "M"]}},
+ {"command": "solve.static", "params": {"step": "Load"}},
+ {"command": "results.safety_factor", "params": {"step": "Load", "required": 1.4}, "id": "factor"}
+]

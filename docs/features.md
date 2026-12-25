@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+136 ready, 46 coming soon.
 
 ## Geometry
 
@@ -198,7 +198,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Values | Free Body — Free-body forces across a cut | coming soon (M9) |  |
 | Values | Max / Min — The largest and smallest values of a field, located | coming soon (M9) |  |
 | Assess | Linearize — Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A) | ready | `results.linearize` |
-| Assess | Safety Factor — Safety factor against an allowable | coming soon (M9) |  |
+| Assess | Safety Factor — The least factor of safety against yield in each section, where it is, and whether it reaches a required one | ready | `results.safety_factor` |
 | Assess | Fatigue — Stress-life fatigue of a linear static step: life, damage and safety factor under a cycled load or a rainflow-counted history | ready | `results.fatigue`, `model.fatigue.set`, `model.fatigue.delete` |
 | Assess | Failure Criteria — Failure indices of composite layups | coming soon (M18) |  |
 | Assess | Buckling Factors — Buckling load factors of a buckling step | coming soon (M9) |  |
