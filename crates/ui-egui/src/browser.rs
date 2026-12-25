@@ -1690,7 +1690,8 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     }
     // Results.
     if holds(app, "results") {
-        let steps: Vec<(String, bool)> = app.session.result_steps().map(|(n, c)| (n.to_string(), c)).collect();
+        // The solved steps, then the load combinations of them.
+        let steps: Vec<(String, bool)> = app.session.result_names().map(|(n, c)| (n.to_string(), c)).collect();
         let imported = app.session.external_results().map(|s| s.frames.len());
         let count = steps.len() + usize::from(imported.is_some());
         let external_shown = fieldcraft_engine::external_view::visible(&app.session).is_some();
@@ -2171,6 +2172,19 @@ pub(crate) mod tests {
         let shown = shown_nodes(&mut app);
         assert!(shown.contains(&"results".to_string()) && !shown.contains(&"sections".to_string()), "{shown:?}");
         inspect_matches_frame(&mut app);
+    }
+
+    /// A load combination of solved steps is listed with them under Results, and its row shows it.
+    #[test]
+    fn a_load_combination_is_listed_with_the_results() {
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        app.run("model.combination.create", json!({"name": "Twice", "terms": [{"step": "Load", "factor": 2}]})).unwrap();
+        inspect_matches_frame(&mut app);
+        assert!(row_texts().iter().any(|t| t == "Twice"), "{:?}", row_texts());
+        let (command, params) = show_result(&app.session, "Twice");
+        app.run(command, params).unwrap();
+        assert_eq!(app.session.results_view.as_ref().map(|v| v.step.as_str()), Some("Twice"));
+        assert!(app.plot().is_some_and(|p| p.view.step == "Twice" && !p.stale));
     }
 
     /// The cantilever with its load in a step but no material, section or boundary condition

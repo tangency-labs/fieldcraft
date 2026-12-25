@@ -1027,9 +1027,8 @@ type Finished = Result<(Value, Product), String>;
 enum Product {
     /// The session the job ran on, which replaces the window's, with its display data.
     Session(Box<Session>, Box<Prebuilt>),
-    /// A read-only query leaves the model as it was: only the path plot and its
-    /// search index come back, so the window keeps its session and its display.
-    PathPlot(Option<Arc<fieldcraft_engine::path::Plot>>, fieldcraft_engine::path::Cache),
+    /// The plot, its index and any load combination it sampled.
+    PathPlot(fieldcraft_engine::path::Update),
     /// `results.contour` of a fatigue field: the window's session shares the fields the job evaluated
     /// ([`Session::field_values`]) and runs the command itself.
     Contour,
@@ -1077,7 +1076,7 @@ fn spawn(
             // A command that only reads the model does not return a whole session: the copy is dropped here, on the worker,
             // not in a frame.
             let r = r.map(|v| match command {
-                "results.path" => (v, Product::PathPlot(s.path_plot.take(), std::mem::take(&mut s.path_index))),
+                "results.path" => (v, Product::PathPlot(s.take_path_update())),
                 CONTOUR => (v, Product::Contour),
                 _ => {
                     // What the window draws of the new session is built here too, not in a frame. A fatigue field that
@@ -1755,9 +1754,8 @@ impl ModelApp {
         let took = elapsed(l.started.elapsed().as_secs_f64());
         let l = Loading { done: finished(l.command, &l.done, &took, &reply, self.session.units()), ..l };
         match outcome {
-            Some(Ok((reply, Product::PathPlot(plot, index)))) => {
-                self.session.path_plot = plot;
-                self.session.path_index = index;
+            Some(Ok((reply, Product::PathPlot(update)))) => {
+                self.session.apply_path_update(update);
                 self.restore_path_plot();
                 if self.dialog.as_ref().is_some_and(|d| l.form == Some((d.command, d.opening))) {
                     self.form_done();
