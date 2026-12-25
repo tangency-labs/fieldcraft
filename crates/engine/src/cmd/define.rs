@@ -1137,6 +1137,11 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Params(format!("`kind` is one of {}", kinds.join(", "))));
     };
     s.model.rename(*k, from, to)?;
+    if *k == RenameKind::CoordinateSystem
+        && let Some(axes) = s.results_view.as_mut().and_then(|v| v.axes.as_mut()).filter(|a| a.name == from)
+    {
+        axes.name = to.to_string();
+    }
     // What the viewport hides follows the new name.
     let item = match k {
         RenameKind::Datum => Some(ItemKind::Datum),

@@ -2,13 +2,16 @@
 
 A named coordinate system is a set of right-handed axes placed in the model: **rectangular** (x, y,
 z, the same everywhere) or **cylindrical** (r, θ, z about an axis). It is given by numbers, or taken
-from a face of the design so that it follows a design change.
+from a face of the design so that it follows a design change. Displacements and stresses can be read
+along its axes: the hoop stress of a tube at any angle, the normal and shear stress in the plane of
+a joint.
 
 | | |
 |---|---|
 | **Commands** | `model.coordinate_system.create`, `.edit`, `.delete`; `model.rename` with `"kind": "coordinate_system"` |
 | **Code** | `crates/model/src/coordinate_systems.rs` (definition and directions), `crates/engine/src/cmd/coordinate_system.rs` (commands, faces) |
-| **Verified by** | the unit tests in both files |
+| **Results** | `"axes"` of `results.contour`, `solve.probe`, `results.path` and `results.export.csv` (probe); `crates/engine/src/results/axes.rs` |
+| **Verified by** | the unit tests in these files: Lamé's thick tube at every angle and its convergence, Mohr's circle, a model turned with its system |
 
 ## Synopsis
 
@@ -17,7 +20,9 @@ from a face of the design so that it follows a design change.
   {"command": "model.coordinate_system.create", "params": {
     "name": "Tube", "type": "cylindrical", "origin": [0, 0, 0], "axis": [0, 0, 1]}},
   {"command": "model.coordinate_system.create", "params": {
-    "name": "Bore", "type": "cylindrical", "face": {"body": "Hub", "face": "F3:side"}}}
+    "name": "Bore", "type": "cylindrical", "face": {"body": "Hub", "face": "F3:side"}}},
+  {"command": "results.contour", "params": {"step": "Load", "field": "stress_tt", "axes": "Tube"}},
+  {"command": "solve.probe", "params": {"step": "Load", "set": "bore", "axes": "Tube"}}
 ]
 ```
 
@@ -53,6 +58,27 @@ positive direction, unless `axis` says otherwise.
 The system is placed again each time the design is opened or cut. If the face is gone, or is no
 longer flat or cylindrical, opening the design says so and the system is refused by name until its
 face is picked again.
+
+## Results along the axes
+
+| Global | Rectangular system | Cylindrical system |
+|---|---|---|
+| `displacement_x`, `_y`, `_z` | the same ids | `displacement_r`, `displacement_t`, `displacement_z` |
+| `stress_xx`, `_yy`, `_zz` | the same ids | `stress_rr`, `stress_tt` (hoop), `stress_zz` |
+| `stress_xy`, `_xz`, `_yz` | the same ids | `stress_rt`, `stress_rz`, `stress_tz` |
+
+- The nodal value is turned at the node, v′ = R v and σ′ = R σ Rᵀ, with the directions at the
+  node's undeformed position. Averaging between elements comes first, in global axes.
+- Magnitudes, von Mises and principal stresses do not depend on the axes and are the same numbers.
+- A node on the axis of a cylindrical system has no value: null in a probe, left out of a contour's
+  range, a gap in a path. The replies count such nodes.
+- `solve.probe` turns displacements, rotations, reactions, mode shapes, velocities, heat fluxes and
+  stresses at the nodes. Element results (`elements`) keep their own axes. It also gives
+  `principal_directions`, the unit vectors of the principal stresses; one that is not unique (two
+  equal principal stresses) is null.
+- Not read along named axes yet: harmonic amplitudes and phases, XY histories, stress
+  linearisation, the VTU export.
+- A shell's nodal stress is that of its top surface, as in the global contours.
 
 ## References
 

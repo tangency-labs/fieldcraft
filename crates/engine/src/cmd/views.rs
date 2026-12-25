@@ -116,7 +116,10 @@ fn capture_results(s: &Session, v: &ResultsView) -> Option<ResultsSetup> {
     if r.kind().modes().is_some() {
         out.mode = Some(v.mode as u64);
     }
-    let mut contour = json!({"field": v.contour.map_or("none", Field::id), "bands": v.bands});
+    let mut contour = json!({"field": v.contour.map_or("none", |f| crate::results::axes::id(f, v.axes.as_ref())), "bands": v.bands});
+    if let Some(a) = &v.axes {
+        contour["axes"] = json!(a.name);
+    }
     if let Some(f) = v.contour
         && (v.range_min.is_some() || v.range_max.is_some())
     {

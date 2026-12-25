@@ -24,7 +24,7 @@ pub const DEFORMED: CommandSpec = CommandSpec {
 pub const CONTOUR: CommandSpec = CommandSpec {
     id: "results.contour",
     label: "Contours",
-    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
+    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field; "axes"?: "Bore" (a coordinate system, model.coordinate_system.create) gives displacement and stress components along its axes: the same ids for a rectangular one, displacement_r/t/z and stress_rr/tt/zz/rt/rz/tz (tt: hoop) for a cylindrical one, no value at a node on its axis (counted in `contour.axes.without_directions`). Fields: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
     form: Some(super::forms::CONTOUR),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -84,7 +84,7 @@ pub const EXPORT_VTU: CommandSpec = CommandSpec {
 pub const EXPORT_CSV: CommandSpec = CommandSpec {
     id: "results.export.csv",
     label: "Export Results (CSV)",
-    params: r#"{"what": "probe" | "reactions", "path": "tip.csv", "step": "Load", …} — writes probe or reaction results as a CSV file (RFC 4180, a header line, numbers in shortest round-trip form); the other parameters are solve.probe's (`nodes`, `at` or `set`, `mode`, `frame`) or results.reactions' (`sets`, `about`). Probe: a row per node with node, x, y, z and the quantities the step has; reactions: a row per set, a total row and an applied row. Replies with the path, rows, columns, step and units"#,
+    params: r#"{"what": "probe" | "reactions", "path": "tip.csv", "step": "Load", …} — writes probe or reaction results as a CSV file (RFC 4180, a header line, numbers in shortest round-trip form); the other parameters are solve.probe's (`nodes`, `at` or `set`, `mode`, `frame`, `axes`) or results.reactions' (`sets`, `about`). Probe: a row per node with node, x, y, z and the quantities the step has; reactions: a row per set, a total row and an applied row. Replies with the path, rows, columns, step and units"#,
     form: Some(super::forms::EXPORT_CSV),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -255,12 +255,10 @@ fn deformed(s: &mut Session, p: &Value) -> Result<Value> {
 fn contour(s: &mut Session, p: &Value) -> Result<Value> {
     let step = step_for(s, p, Want::Any)?;
     let name = opt::<String>(p, "field")?.ok_or_else(|| EngineError::param("field", ProblemKind::Required))?;
+    let axes = crate::results::axes::param(s, p)?;
     let field = match name.as_str() {
         "none" => None,
-        id => Some(Field::parse(id).ok_or_else(|| {
-            let ids: Vec<&str> = Field::ALL.iter().map(|f| f.id()).collect();
-            EngineError::Params(format!("unknown field `{id}` (one of {}, or none)", ids.join(", ")))
-        })?),
+        id => Some(crate::results::axes::parse(id, axes.as_ref())?),
     };
     let bands = match p.get("bands") {
         None => None,
@@ -338,10 +336,11 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         crate::flow::wall::faces(s, f, pick)?;
     }
     let v = view_of(s, &step)?;
-    if v.contour != field {
+    if v.contour != field || v.axes != axes {
         (v.range_min, v.range_max) = (None, None);
     }
     v.contour = field;
+    v.axes = axes;
     if let Some(b) = bands {
         v.bands = b;
     }
@@ -1413,7 +1412,7 @@ fn titled(name: &str, unit: Option<&str>) -> String {
 /// The CSV columns of a quantity of a probe's node entry: a vector's components (and a
 /// displacement's magnitude), a stress tensor's six components, a scalar under its own name;
 /// each with `unit`.
-fn quantity_cells(key: &str, v: &Value, unit: Option<&str>, out: &mut Vec<(String, Cell)>) {
+fn quantity_cells(key: &str, v: &Value, unit: Option<&str>, round: bool, out: &mut Vec<(String, Cell)>) {
     const VECTORS: [(&str, &[&str]); 7] = [
         ("displacement", &["ux", "uy", "uz"]),
         ("rotation", &["rx", "ry", "rz"]),
@@ -1428,6 +1427,8 @@ fn quantity_cells(key: &str, v: &Value, unit: Option<&str>, out: &mut Vec<(Strin
         Value::Array(items) if items.iter().all(Value::is_number) => {
             let nums: Vec<f64> = items.iter().filter_map(Value::as_f64).collect();
             let names: Vec<String> = match VECTORS.iter().find(|(k, _)| *k == key) {
+                // Along a cylindrical system's axes r and t stand for x and y: `ur`, `rft`, `s_rt`.
+                Some((_, n)) if n.len() == nums.len() && round => n.iter().map(|s| s.replace('x', "r").replace('y', "t")).collect(),
                 Some((_, n)) if n.len() == nums.len() => n.iter().map(|s| (*s).to_string()).collect(),
                 _ => (1..=nums.len()).map(|i| format!("{key}_{i}")).collect(),
             };
@@ -1445,6 +1446,7 @@ fn quantity_cells(key: &str, v: &Value, unit: Option<&str>, out: &mut Vec<(Strin
 fn probe_table(r: &Value, position: &dyn Fn(u32) -> Option<[f64; 3]>, display: &fieldcraft_model::DisplaySystem) -> Result<Table> {
     let length = display.symbol(fieldcraft_model::units::Quantity::Length).to_string();
     let unit_of = |key: &str| r.get("units").and_then(|u| u.get(key)).and_then(Value::as_str).map(str::to_string);
+    let round = r.pointer("/axes/type").and_then(Value::as_str) == Some("cylindrical");
     let nodes = r.get("nodes").and_then(Value::as_array).ok_or_else(|| EngineError::Params("the probe has no node results to export".into()))?;
     let rows = nodes
         .iter()
@@ -1466,7 +1468,7 @@ fn probe_table(r: &Value, position: &dyn Fn(u32) -> Option<[f64; 3]>, display: &
             }
             if let Some(o) = e.as_object() {
                 for (k, v) in o.iter().filter(|(k, _)| !matches!(k.as_str(), "node" | "reference_point" | "xyz" | "distance")) {
-                    quantity_cells(k, v, unit_of(k).as_deref(), &mut row);
+                    quantity_cells(k, v, unit_of(k).as_deref(), round, &mut row);
                 }
             }
             row
