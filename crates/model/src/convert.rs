@@ -335,7 +335,12 @@ impl Quantities for Load {
             Load::Radiation { set: _, emissivity: _, ambient } => f(Q::Temperature, ambient),
             Load::HeatSource { set: _, power } => f(Q::HeatGeneration, power),
             Load::CurrentDensity { set: _, density } => f(Q::ElectricCurrentDensity, density),
-            Load::Temperature { target: _, value } => f(Q::Temperature, value),
+            Load::Temperature { target: _, value, thickness_difference } => {
+                f(Q::Temperature, value);
+                if let Some(d) = thickness_difference {
+                    f(Q::TemperatureDifference, d);
+                }
+            }
             // The expression names its own units, through which every evaluation converts.
             Load::TemperatureField { target: _, expression: _, length_unit: _, temperature_unit: _ } => {}
             Load::PipePressure { set: _, internal, external } => {

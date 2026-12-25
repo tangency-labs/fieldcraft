@@ -624,7 +624,7 @@ attached_definition_commands!(
     Load,
     "load",
     "Load",
-    r#"{"name": "push", "type": "force|moment", "target": {"set": "…"} | {"reference_point": "…"}, "vector": [x, y, z], "distribution": "total" (default: the vector is the total, split by area over the set's faces, or equally over its nodes) | "per_node" (at every node: depends on the mesh)} | {"name", "type": "traction", "set", "vector" (per area, on the set's faces)} | {"name", "type": "pressure", "set", "magnitude" (positive pushes in)} | {"name", "type": "gravity", "acceleration": [x, y, z], "set" (optional, default the whole model)} | {"name", "type": "body_force", "set", "vector" (per volume)} | {"name", "type": "pipe_pressure", "set" (beam elements whose profile is a pipe with a bore), "internal", "external" (the pressures inside and around the pipes, default 0, not both zero; they stress the wall and act on the pipes' closed ends)} | {"name", "type": "hydrostatic_pressure", "set" (element faces), "density" (the liquid's), "level" (the free surface's height along the up direction), "gravity" (optional, default the model's gravity load's magnitude), "up": [x, y, z] (optional, default opposite to the model's gravity load): pressure ρ g max(0, level − x·normalized(up)) pushing into the faces} | {"name", "type": "bearing_load", "set" (cylindrical element faces), "origin": [x, y, z] (on the axis), "axis": [x, y, z], "force": [x, y, z] (normal to the axis): radial compressive pressure cos φ (a + b sin φ) on the half of the faces the force points to (p₀ cos φ when symmetric), balancing the force with zero transverse resultant and refused if tension is needed} | {"name", "type": "remote_load", "set" (faces, edges or nodes), "point": [x, y, z], "force": [x, y, z], "moment": [x, y, z] (default 0, not both zero): nodal forces whose total force and moment about the point are these} | {"name", "type": "centrifugal", "angular_velocity" (rad per time unit), "point": [x, y, z] (on the axis), "axis": [x, y, z], "set" (optional)} | {"name", "type": "surface_flux", "set", "flux" (heat per area into the set's faces)} | {"name", "type": "convection", "set", "film" (film coefficient h), "sink" (surrounding temperature): heat flux h (sink − T) into the set's faces} | {"name", "type": "radiation", "set", "emissivity" (0 < ε ≤ 1), "ambient" (the surroundings' temperature): heat flux ε σ (T⁴ − ambient⁴) out of the set's faces, to the surroundings only (no view factors between faces)} | {"name", "type": "heat_source", "set", "power" (heat per volume in the set's elements)} | {"name", "type": "temperature", "target": {"set": "…"} | {"reference_point": "…"}, "value" (a temperature that strains the material in stress steps)} | {"name", "type": "temperature_field", "target": {"set": "…"}, "expression": "sqrt(x^2 + y^2) + z" (the temperature at each node from its coordinates: + - * / ^, parentheses, pi, sqrt, abs, exp, ln, log10, sin, cos, tan, asin, acos, atan, atan2, min, max, pow; radians), "length_unit": "mm", "temperature_unit": "°C" (the units the expression is written in; left out, the input units') (a temperature that varies over the part and strains it in stress steps)} | {"name", "type": "dipole", "point": [x, y, z], "moment": [x, y, z] (current moment I·l in A·m)} | {"name", "type": "plane_wave", "direction": [x, y, z], "field": [x, y, z] (E₀ in V/m at the origin, normal to the direction; the step solves for the scattered field)} — electromagnetic sources drive driven steps; heat loads act in heat transfer and coupled steps; 2D models: in-plane vectors, surface loads on element edges; "amplitude": "ramp" (optional, forces, moments, tractions, pressures, gravity, body forces, surface fluxes and heat sources: the load times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time); active in the steps that list it (model.step.activate)"#,
+    r#"{"name": "push", "type": "force|moment", "target": {"set": "…"} | {"reference_point": "…"}, "vector": [x, y, z], "distribution": "total" (default: the vector is the total, split by area over the set's faces, or equally over its nodes) | "per_node" (at every node: depends on the mesh)} | {"name", "type": "traction", "set", "vector" (per area, on the set's faces)} | {"name", "type": "pressure", "set", "magnitude" (positive pushes in)} | {"name", "type": "gravity", "acceleration": [x, y, z], "set" (optional, default the whole model)} | {"name", "type": "body_force", "set", "vector" (per volume)} | {"name", "type": "pipe_pressure", "set" (beam elements whose profile is a pipe with a bore), "internal", "external" (the pressures inside and around the pipes, default 0, not both zero; they stress the wall and act on the pipes' closed ends)} | {"name", "type": "hydrostatic_pressure", "set" (element faces), "density" (the liquid's), "level" (the free surface's height along the up direction), "gravity" (optional, default the model's gravity load's magnitude), "up": [x, y, z] (optional, default opposite to the model's gravity load): pressure ρ g max(0, level − x·normalized(up)) pushing into the faces} | {"name", "type": "bearing_load", "set" (cylindrical element faces), "origin": [x, y, z] (on the axis), "axis": [x, y, z], "force": [x, y, z] (normal to the axis): radial compressive pressure cos φ (a + b sin φ) on the half of the faces the force points to (p₀ cos φ when symmetric), balancing the force with zero transverse resultant and refused if tension is needed} | {"name", "type": "remote_load", "set" (faces, edges or nodes), "point": [x, y, z], "force": [x, y, z], "moment": [x, y, z] (default 0, not both zero): nodal forces whose total force and moment about the point are these} | {"name", "type": "centrifugal", "angular_velocity" (rad per time unit), "point": [x, y, z] (on the axis), "axis": [x, y, z], "set" (optional)} | {"name", "type": "surface_flux", "set", "flux" (heat per area into the set's faces)} | {"name", "type": "convection", "set", "film" (film coefficient h), "sink" (surrounding temperature): heat flux h (sink − T) into the set's faces} | {"name", "type": "radiation", "set", "emissivity" (0 < ε ≤ 1), "ambient" (the surroundings' temperature): heat flux ε σ (T⁴ − ambient⁴) out of the set's faces, to the surroundings only (no view factors between faces)} | {"name", "type": "heat_source", "set", "power" (heat per volume in the set's elements)} | {"name", "type": "temperature", "target": {"set": "…"} | {"reference_point": "…"}, "value" (a temperature that strains the material in stress steps), "thickness_difference" (optional, shells only: top minus bottom temperature difference T(+t/2) − T(−t/2))} | {"name", "type": "temperature_field", "target": {"set": "…"}, "expression": "sqrt(x^2 + y^2) + z" (the temperature at each node from its coordinates: + - * / ^, parentheses, pi, sqrt, abs, exp, ln, log10, sin, cos, tan, asin, acos, atan, atan2, min, max, pow; radians), "length_unit": "mm", "temperature_unit": "°C" (the units the expression is written in; left out, the input units') (a temperature that varies over the part and strains it in stress steps)} | {"name", "type": "dipole", "point": [x, y, z], "moment": [x, y, z] (current moment I·l in A·m)} | {"name", "type": "plane_wave", "direction": [x, y, z], "field": [x, y, z] (E₀ in V/m at the origin, normal to the direction; the step solves for the scattered field)} — electromagnetic sources drive driven steps; heat loads act in heat transfer and coupled steps; 2D models: in-plane vectors, surface loads on element edges; "amplitude": "ramp" (optional, forces, moments, tractions, pressures, gravity, body forces, surface fluxes and heat sources: the load times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time); active in the steps that list it (model.step.activate)"#,
     super::forms::LOAD,
     super::forms::LOAD_DELETE,
     add_load,
@@ -2090,6 +2090,73 @@ pub(crate) mod tests {
         s.execute("model.beam.orientation.clear", &json!({"element": 2})).unwrap();
         assert!(s.model.beam_orientation(2).is_none());
         assert!(fieldcraft_decks::abaqus::write(&s.model, preset).is_ok());
+    }
+
+    #[test]
+    fn thermal_beam_and_shell_commands_and_hostile_params() {
+        let mut s = Session::default();
+        // Hostile parameters: non-finite thickness_difference is refused at load creation.
+        assert!(
+            s.execute(
+                "model.load.create",
+                &json!({"name": "bad", "type": "temperature", "target": {"set": "all"}, "value": 20, "thickness_difference": "nan"})
+            )
+            .is_err()
+        );
+
+        // Beam command test: free thermal expansion via model.load.create + solve.static.
+        let beam_script = json!([
+            {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [2, 0, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "all", "elements": [1], "nodes": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "left", "nodes": [1]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 2.0e11, "poisson": 0.3}, "thermal": {"expansion": 1.2e-5, "reference_temperature": 293.15}}},
+            {"command": "model.section.create", "params": {"name": "beam", "set": "all", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 0.1, "height": 0.1}, "orientation": [0, 1, 0]}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "fix", "type": "fixed", "target": {"set": "left"}}},
+            {"command": "model.load.create", "params": {"name": "warm", "type": "temperature", "target": {"set": "all"}, "value": 343.15}},
+            {"command": "model.step.create", "params": {"name": "Thermal", "procedure": {"type": "static"}, "boundary_conditions": ["fix"], "loads": ["warm"]}},
+            {"command": "solve.static", "params": {"step": "Thermal"}},
+            {"command": "solve.probe", "params": {"step": "Thermal", "nodes": [2]}}
+        ]);
+        let replies = s.run_script(&beam_script).unwrap();
+        let u2 = replies.last().unwrap().pointer("/nodes/0/displacement/0").and_then(serde_json::Value::as_f64).unwrap();
+        let want_u = 1.2e-5 * 50.0 * 2.0;
+        assert!((u2 - want_u).abs() < 1e-12, "{u2} vs {want_u}");
+
+        // Hostile parameter on non-shell: nonzero thickness_difference on a beam is refused by solve.static.
+        s.execute(
+            "model.load.edit",
+            &json!({"name": "warm", "type": "temperature", "target": {"set": "all"}, "value": 343.15, "thickness_difference": 10.0}),
+        )
+        .unwrap();
+        let err = s.execute("solve.static", &json!({"step": "Thermal"})).unwrap_err().to_string();
+        assert!(err.contains("through-thickness temperature difference acts on shells only"), "{err}");
+
+        // Shell command test: cantilever plate with thickness_difference bends to exact curvature -κ L² / 2.
+        let mut sh = Session::default();
+        let shell_script = json!([
+            {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [4, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [4, 1, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 4, "xyz": [0, 1, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "quad4", "nodes": [1, 2, 3, 4]}},
+            {"command": "model.set.create", "params": {"name": "all", "elements": [1], "nodes": [1, 2, 3, 4]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1, 4]}},
+            {"command": "model.material.create", "params": {"name": "ZeroNu", "elastic": {"type": "isotropic", "young": 2.0e11, "poisson": 0.0}, "thermal": {"expansion": 1.2e-5, "reference_temperature": 293.15}}},
+            {"command": "model.section.create", "params": {"name": "plate", "set": "all", "material": "ZeroNu", "kind": {"type": "shell", "thickness": 0.05}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.load.create", "params": {"name": "grad", "type": "temperature", "target": {"set": "all"}, "value": 293.15, "thickness_difference": 40.0}},
+            {"command": "model.step.create", "params": {"name": "Bend", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["grad"]}},
+            {"command": "solve.static", "params": {"step": "Bend"}},
+            {"command": "solve.probe", "params": {"step": "Bend", "nodes": [2]}}
+        ]);
+        let replies = sh.run_script(&shell_script).unwrap();
+        let w2 = replies.last().unwrap().pointer("/nodes/0/displacement/2").and_then(serde_json::Value::as_f64).unwrap();
+        let want_w = -0.5 * (1.2e-5 * 40.0 / 0.05) * 16.0;
+        assert!((w2 - want_w).abs() < 1e-11, "{w2} vs {want_w}");
     }
 
     #[test]

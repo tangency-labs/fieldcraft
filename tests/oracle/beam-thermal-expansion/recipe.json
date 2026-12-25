@@ -1,0 +1,23 @@
+[
+ {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+ {"command": "mesh.node.add", "params": {"label": 2, "xyz": [250, 0, 0]}},
+ {"command": "mesh.node.add", "params": {"label": 3, "xyz": [500, 0, 0]}},
+ {"command": "mesh.node.add", "params": {"label": 4, "xyz": [750, 0, 0]}},
+ {"command": "mesh.node.add", "params": {"label": 5, "xyz": [1000, 0, 0]}},
+ {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+ {"command": "mesh.element.add", "params": {"label": 2, "kind": "beam2", "nodes": [2, 3]}},
+ {"command": "mesh.element.add", "params": {"label": 3, "kind": "beam2", "nodes": [3, 4]}},
+ {"command": "mesh.element.add", "params": {"label": 4, "kind": "beam2", "nodes": [4, 5]}},
+ {"command": "model.set.create", "params": {"name": "beam", "elements": [1, 2, 3, 4]}},
+ {"command": "model.set.create", "params": {"name": "left", "nodes": [1]}},
+ {"command": "model.set.create", "params": {"name": "ends", "nodes": [1, 5]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}, "thermal": {"expansion": 1.2e-05, "reference_temperature": 20.0}}},
+ {"command": "model.section.create", "params": {"name": "beam", "set": "beam", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 20.0, "height": 40.0}, "orientation": [0, 1, 0]}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "hold_ends", "type": "fixed", "target": {"set": "ends"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "hold_left", "type": "fixed", "target": {"set": "left"}}},
+ {"command": "model.load.create", "params": {"name": "warm", "type": "temperature", "target": {"set": "beam"}, "value": 120.0}},
+ {"command": "model.step.create", "params": {"name": "Held", "procedure": {"type": "static"}, "boundary_conditions": ["hold_ends"], "loads": ["warm"]}},
+ {"command": "model.step.create", "params": {"name": "Free", "procedure": {"type": "static"}, "boundary_conditions": ["hold_left"], "loads": ["warm"]}},
+ {"command": "solve.static", "params": {"step": "Held"}, "id": "held"},
+ {"command": "solve.static", "params": {"step": "Free"}, "id": "free"}
+]

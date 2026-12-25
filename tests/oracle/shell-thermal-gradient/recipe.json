@@ -1,0 +1,15 @@
+[
+ {"command": "mesh.block", "params": {"body": "Plate", "kind": "quad4", "corners": [[0, 0, 0], [100, 0, 0], [100, 100, 0], [0, 100, 0]], "divisions": [4, 4], "edges": [{"corners": [4, 1], "name": "x0"}, {"corners": [1, 2], "name": "y0"}, {"corners": [2, 3], "name": "x1"}, {"corners": [3, 4], "name": "y1"}], "vertices": {"1": "origin"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Plate", "face": "area"}]}},
+ {"command": "model.set.create", "params": {"name": "edges", "geometry": [{"body": "Plate", "edge": "x0"}, {"body": "Plate", "edge": "y0"}, {"body": "Plate", "edge": "x1"}, {"body": "Plate", "edge": "y1"}]}},
+ {"command": "model.set.create", "params": {"name": "origin", "geometry": [{"body": "Plate", "vertex": "origin"}]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}, "thermal": {"expansion": 1.2e-05, "reference_temperature": 20.0}}},
+ {"command": "model.section.create", "params": {"name": "plate", "set": "all", "material": "Steel", "kind": {"type": "shell", "thickness": 2.0}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "clamp_edges", "type": "fixed", "target": {"set": "edges"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "clamp_origin", "type": "fixed", "target": {"set": "origin"}}},
+ {"command": "model.load.create", "params": {"name": "grad", "type": "temperature", "target": {"set": "all"}, "value": 20.0, "thickness_difference": 40.0}},
+ {"command": "model.step.create", "params": {"name": "Clamped", "procedure": {"type": "static"}, "boundary_conditions": ["clamp_edges"], "loads": ["grad"]}},
+ {"command": "model.step.create", "params": {"name": "Free", "procedure": {"type": "static"}, "boundary_conditions": ["clamp_origin"], "loads": ["grad"]}},
+ {"command": "solve.static", "params": {"step": "Clamped"}, "id": "clamped"},
+ {"command": "solve.static", "params": {"step": "Free"}, "id": "free"}
+]

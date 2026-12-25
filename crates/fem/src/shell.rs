@@ -69,6 +69,17 @@
 //!   at the integration points, extrapolated bilinearly to the nodes (quadrilateral) or taken at
 //!   the nodes (triangle, constant membrane and bending fields). Transverse shear stresses are
 //!   reported at the mid-surface as the peak of the parabolic distribution, 3/2 Q/t.
+//! - **Thermal loads.** A mid-surface temperature change ΔT_mid and a linear through-thickness
+//!   temperature difference ΔT_diff = T(+t/2) − T(−t/2) induce the free thermal curvature
+//!   κ_th = α ΔT_diff / t and, about a reference surface at z = 0 (mid-surface at z = e = −offset · t),
+//!   the generalized thermal strain ε₀,th = α ΔT_mid − e κ_th, giving the thermal membrane force
+//!   N_th and bending moment M_th = E t² α ΔT_diff / (12 (1 − ν)) for an isotropic layer
+//!   (S. Timoshenko, S. Woinowsky-Krieger, *Theory of Plates and Shells*, 2nd ed., McGraw-Hill
+//!   1959). Equivalent nodal forces are assembled consistently as
+//!   f_th = ∫ Bᵀ [A B; B D] [ε₀,th; κ_th] dA, and stress recovery subtracts the same generalized
+//!   thermal strain before applying the section constitutive matrix (R. D. Cook, D. S. Malkus,
+//!   M. E. Plesha, R. J. Witt, *Concepts and Applications of Finite Element Analysis*, 4th ed.,
+//!   Wiley 2002).
 //! - **Explicit shells ([`ExplicitShell`]).** For explicit central-difference dynamics, `Quad4`
 //!   uses the one-point Belytschko–Lin–Tsay formulation (T. Belytschko, J. I. Lin, C.-S. Tsay,
 //!   *Explicit algorithms for the nonlinear dynamics of shells*, CMAME 42(2):225–251, 1984) with
@@ -111,6 +122,32 @@ pub const DRILLING: f64 = 1e-2;
 /// Degrees of freedom per shell node: translations along local (or global) x, y, z, then
 /// rotations about them.
 pub const NODE_DOFS: usize = 6;
+
+/// Thermal loading on a shell element: global expansion coefficients, nodal mid-surface
+/// temperature changes `T - T_ref` (`delta`), and through-thickness temperature differences
+/// `T_top - T_bottom` (`difference`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShellThermal {
+    pub alpha: [f64; 3],
+    pub delta: Vec<f64>,
+    pub difference: Vec<f64>,
+}
+
+impl ShellThermal {
+    pub(crate) fn check(&self, nodes: usize) -> Result<()> {
+        if self.delta.len() != nodes || self.difference.len() != nodes {
+            return Err(Error::Invalid(format!(
+                "{} temperatures and {} thickness differences for a {nodes}-node shell",
+                self.delta.len(),
+                self.difference.len()
+            )));
+        }
+        if self.alpha.iter().chain(&self.delta).chain(&self.difference).any(|v| !v.is_finite()) {
+            return Err(Error::Invalid("temperatures, thickness differences and expansion coefficients must be finite".into()));
+        }
+        Ok(())
+    }
+}
 
 /// A shell section with an isotropic material.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -635,11 +672,68 @@ impl Shell {
         Ok(rotate_to_global(&self.local_mass(1.0)?.mul_vec(&r), &self.axes))
     }
 
+    /// Global thermal expansion tensor projected onto the local in-plane axes `[e1, e2]` as
+    /// `(alpha_xx, alpha_yy, gamma_xy_per_K)`.
+    fn local_alpha(&self, alpha: [f64; 3]) -> [f64; 3] {
+        let [e1, e2, _] = self.axes;
+        let a11 = (0..3).map(|k| alpha[k] * e1[k] * e1[k]).sum();
+        let a22 = (0..3).map(|k| alpha[k] * e2[k] * e2[k]).sum();
+        let a12 = 2.0 * (0..3).map(|k| alpha[k] * e1[k] * e2[k]).sum::<f64>();
+        [a11, a22, a12]
+    }
+
+    /// Generalized thermal strains `[eps0, kappa]` about the reference surface `z = 0` from the
+    /// mid-surface temperature change `dt_mid` and top-minus-bottom difference `dt_diff`.
+    fn thermal_generalized(&self, alpha_local: [f64; 3], dt_mid: f64, dt_diff: f64) -> [f64; 6] {
+        let kappa = alpha_local.map(|a| a * dt_diff / self.section.thickness);
+        let eps_mid = alpha_local.map(|a| a * dt_mid);
+        let e = self.section.eccentricity;
+        [eps_mid[0] - e * kappa[0], eps_mid[1] - e * kappa[1], eps_mid[2] - e * kappa[2], kappa[0], kappa[1], kappa[2]]
+    }
+
+    /// Consistent nodal forces and moments (global, `6n`) of a shell thermal load:
+    /// `∫ Bᵀ [A B; B D] [eps_0_th; kappa_th] dA` (Timoshenko & Woinowsky-Krieger 1959;
+    /// Cook, Malkus, Plesha & Witt 2002).
+    pub fn thermal_load(&self, thermal: &ShellThermal) -> Result<Vec<f64>> {
+        thermal.check(self.nodes)?;
+        let alpha_local = self.local_alpha(thermal.alpha);
+        let abd = self.section.abd();
+        let tying = self.tying()?;
+        let n = self.size();
+        let mut fl = vec![0.0; n];
+        for p in self.rule().points() {
+            let (b, m) = self.operator(&tying, p.xi[0], p.xi[1])?;
+            let dt_mid: f64 = (0..self.nodes).map(|i| m.n[i] * thermal.delta.get(i).copied().unwrap_or(0.0)).sum();
+            let dt_diff: f64 = (0..self.nodes).map(|i| m.n[i] * thermal.difference.get(i).copied().unwrap_or(0.0)).sum();
+            let e_th = self.thermal_generalized(alpha_local, dt_mid, dt_diff);
+            let nm_th: [f64; 6] = std::array::from_fn(|a| (0..6).map(|d| abd[a][d] * e_th[d]).sum());
+            let w = m.det * p.weight;
+            for j in 0..n {
+                let v: f64 = (0..6).map(|a| b[a][j] * nm_th[a]).sum();
+                fl[j] += w * v;
+            }
+        }
+        if !fl.iter().all(|v| v.is_finite()) {
+            return Err(Error::Invalid("the loads of a thermal strain are not finite".into()));
+        }
+        Ok(rotate_to_global(&fl, &self.axes))
+    }
+
     /// Section forces and surface stresses for the element's nodal displacements and rotations
     /// (global, 6 per node).
     pub fn stresses(&self, u: &[f64]) -> Result<ShellStress> {
+        self.stresses_with(u, None)
+    }
+
+    /// Section forces and surface stresses as [`Self::stresses`], subtracting an optional
+    /// thermal strain and through-thickness thermal curvature (Timoshenko & Woinowsky-Krieger
+    /// 1959; Cook, Malkus, Plesha & Witt 2002).
+    pub fn stresses_with(&self, u: &[f64], thermal: Option<&ShellThermal>) -> Result<ShellStress> {
         if u.len() != self.size() {
             return Err(Error::Invalid(format!("{} values for a shell element with {} degrees of freedom", u.len(), self.size())));
+        }
+        if let Some(th) = thermal {
+            th.check(self.nodes)?;
         }
         let ul = rotate_to_local(u, &self.axes);
         let tying = self.tying()?;
@@ -666,17 +760,27 @@ impl Shell {
         let q = self.section.plane_stress();
         let ks = self.section.shear();
         let (t, e) = (self.section.thickness, self.section.eccentricity);
+        let alpha_local = thermal.map(|th| self.local_alpha(th.alpha));
         let mut out = ShellStress { axes: self.axes, forces: Vec::new(), bottom: Vec::new(), middle: Vec::new(), top: Vec::new() };
-        for g in &nodal {
+        for (i, g) in nodal.iter().enumerate() {
+            let e_th = match (thermal, alpha_local) {
+                (Some(th), Some(al)) => {
+                    let dt_mid = th.delta.get(i).copied().unwrap_or(0.0);
+                    let dt_diff = th.difference.get(i).copied().unwrap_or(0.0);
+                    self.thermal_generalized(al, dt_mid, dt_diff)
+                }
+                _ => [0.0; 6],
+            };
+            let gm: [f64; 6] = std::array::from_fn(|a| g[a] - e_th[a]);
             let mut f = [0.0; 8];
             for a in 0..6 {
-                f[a] = (0..6).map(|b| abd[a][b] * g[b]).sum();
+                f[a] = (0..6).map(|b| abd[a][b] * gm[b]).sum();
             }
             f[6] = ks * g[6];
             f[7] = ks * g[7];
             out.forces.push(f);
             let at = |z: f64, shear: f64| {
-                let strain = [g[0] + z * g[3], g[1] + z * g[4], g[2] + z * g[5]];
+                let strain = [gm[0] + z * gm[3], gm[1] + z * gm[4], gm[2] + z * gm[5]];
                 let s: [f64; 3] = std::array::from_fn(|a| (0..3).map(|b| q[a][b] * strain[b]).sum());
                 let (txz, tyz) = (shear * f[6] / t, shear * f[7] / t);
                 tensor_to_global(&self.axes, [[s[0], s[2], txz], [s[2], s[1], tyz], [txz, tyz, 0.0]])
@@ -1583,6 +1687,67 @@ mod tests {
             let w2_base = sh_thin.critical_frequency_bound(&mt, &mr, rho, hg).unwrap();
             let w2_scaled = sh_thin.critical_frequency_bound(&mt_s, &mr_s, rho * f, hg).unwrap();
             assert!((w2_scaled * f - w2_base).abs() < 1e-12 * w2_base, "{hg:?}: {w2_scaled} * {f} vs {w2_base}");
+        }
+    }
+
+    #[test]
+    fn thermal_expansion_and_through_thickness_curvature_match_exact_fields() {
+        let tilt = |x: f64, y: f64| [x, 0.6 * y, 0.8 * y + 1.0];
+        let quad = [tilt(0.0, 0.0), tilt(2.0, 0.0), tilt(2.0, 1.5), tilt(0.0, 1.5)];
+        let tri = [tilt(0.0, 0.0), tilt(2.0, 0.2), tilt(0.4, 1.5)];
+        let (t, alpha, dt_mid, dt_diff) = (0.2, 1.2e-5, 50.0, 40.0);
+        let (young, nu) = (210e3, 0.3);
+        for offset in [0.0, 0.25] {
+            let section = ShellSection::new(t, offset, &STEEL).unwrap();
+            let e = section.eccentricity;
+            for (kind, xyz) in [(ElementKind::Quad4, &quad[..]), (ElementKind::Tri3, &tri[..])] {
+                let shell = Shell::new(kind, xyz, section).unwrap();
+                let k = shell.stiffness().unwrap();
+                let th = ShellThermal { alpha: [alpha; 3], delta: vec![dt_mid; xyz.len()], difference: vec![dt_diff; xyz.len()] };
+                let f = shell.thermal_load(&th).unwrap();
+                // Exact free displacement & rotation field in the shell's local frame.
+                let mut centre = [0.0; 3];
+                for p in xyz {
+                    for c in 0..3 {
+                        centre[c] += p[c] / xyz.len() as f64;
+                    }
+                }
+                let kappa = alpha * dt_diff / t;
+                let eps_0 = alpha * dt_mid - e * kappa;
+                let u_local: Vec<f64> = xyz
+                    .iter()
+                    .flat_map(|p| {
+                        let d = sub(*p, centre);
+                        let (x, y) = (dot(d, shell.axes[0]), dot(d, shell.axes[1]));
+                        [eps_0 * x, eps_0 * y, -0.5 * kappa * (x * x + y * y), -kappa * y, kappa * x, 0.0]
+                    })
+                    .collect();
+                let u_global = rotate_to_global(&u_local, &shell.axes);
+                let ku = k.mul_vec(&u_global);
+                let f_scale = f.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                for (a, b) in ku.iter().zip(&f) {
+                    assert!((a - b).abs() < 1e-9 * f_scale, "{kind:?} offset={offset}: {a} vs {b}");
+                }
+                let free = shell.stresses_with(&u_global, Some(&th)).unwrap();
+                assert!(free.forces.iter().flatten().all(|v| v.abs() < 1e-8 * young * t), "{kind:?}: {:?}", free.forces);
+                for s in free.bottom.iter().chain(&free.middle).chain(&free.top) {
+                    assert!(s.iter().all(|v| v.abs() < 1e-8 * young * alpha * dt_mid), "{kind:?}: {s:?}");
+                }
+                // Fully clamped: N = -E t α ΔT_mid / (1 - ν), M_mid = -E t² α ΔT_diff / (12 (1 - ν)).
+                let clamped = shell.stresses_with(&vec![0.0; 6 * xyz.len()], Some(&th)).unwrap();
+                let want_n = -young * t * alpha * dt_mid / (1.0 - nu);
+                let want_m = want_n * e - young * t * t * alpha * dt_diff / (12.0 * (1.0 - nu));
+                for force in &clamped.forces {
+                    assert!((force[0] - want_n).abs() < 1e-9 * want_n.abs() && (force[1] - want_n).abs() < 1e-9 * want_n.abs());
+                    assert!((force[3] - want_m).abs() < 1e-9 * want_m.abs() && (force[4] - want_m).abs() < 1e-9 * want_m.abs());
+                }
+                assert!(shell.thermal_load(&ShellThermal { alpha: [alpha; 3], delta: vec![dt_mid], difference: vec![dt_diff; xyz.len()] }).is_err());
+                assert!(
+                    shell
+                        .thermal_load(&ShellThermal { alpha: [alpha; 3], delta: vec![dt_mid; xyz.len()], difference: vec![f64::NAN; xyz.len()] })
+                        .is_err()
+                );
+            }
         }
     }
 }

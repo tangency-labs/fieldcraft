@@ -145,8 +145,15 @@ pub enum Load {
     CurrentDensity { set: String, density: f64 },
     /// A temperature field at the target's nodes in a stress step: it strains the material
     /// thermally (ε = α (T − T_ref)); nodes it does not reach stay at their material's reference
-    /// temperature.
-    Temperature { target: Target, value: f64 },
+    /// temperature. `thickness_difference` is an optional temperature difference across a shell's
+    /// thickness (top minus bottom, T(+t/2) − T(−t/2)), adding a linear through-thickness thermal
+    /// gradient about the mid-surface.
+    Temperature {
+        target: Target,
+        value: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thickness_difference: Option<f64>,
+    },
     /// A temperature field that varies over the model, given as an expression of the node's
     /// coordinates x, y, z ([`crate::expression`]), for example `sqrt(x^2 + y^2) + z`. Like
     /// `temperature`, it strains the material in stress steps. The expression is written in the
@@ -264,7 +271,7 @@ impl NodalTemperature {
     /// error for a field that cannot be read.
     pub fn of(load: &Load) -> Option<Result<(&Target, NodalTemperature)>> {
         match load {
-            Load::Temperature { target, value } => Some(Ok((target, NodalTemperature::Uniform(*value)))),
+            Load::Temperature { target, value, .. } => Some(Ok((target, NodalTemperature::Uniform(*value)))),
             Load::TemperatureField { target, expression, length_unit, temperature_unit } => {
                 Some(TemperatureExpression::new(expression, length_unit, temperature_unit).map(|f| (target, NodalTemperature::Field(f))))
             }
@@ -446,8 +453,11 @@ impl Load {
                 if let Some(Err(e)) = NodalTemperature::of(self) {
                     return Err(e);
                 }
-                if let Load::Temperature { value, .. } = self {
+                if let Load::Temperature { value, thickness_difference, .. } = self {
                     finite("temperature", *value)?;
+                    if let Some(d) = thickness_difference {
+                        finite("thickness temperature difference", *d)?;
+                    }
                 }
                 return Ok(());
             }
@@ -600,11 +610,20 @@ mod tests {
         assert!(Load::HeatSource { set: set(), power: f64::NAN }.validate().is_err());
         assert!(Load::Convection { set: set(), film: 0.0, sink: 1.0 }.validate().is_err());
         assert!(Load::Convection { set: set(), film: 1.0, sink: f64::INFINITY }.validate().is_err());
-        assert!(Load::Temperature { target: Target::ReferencePoint("RP".into()), value: 1.0 }.validate().is_err());
-        assert!(Load::Temperature { target: Target::Set(set()), value: -40.0 }.validate().is_ok());
+        assert!(Load::Temperature { target: Target::ReferencePoint("RP".into()), value: 1.0, thickness_difference: None }.validate().is_err());
+        assert!(Load::Temperature { target: Target::Set(set()), value: -40.0, thickness_difference: None }.validate().is_ok());
+        assert!(Load::Temperature { target: Target::Set(set()), value: -40.0, thickness_difference: Some(25.0) }.validate().is_ok());
+        assert!(Load::Temperature { target: Target::Set(set()), value: -40.0, thickness_difference: Some(f64::NAN) }.validate().is_err());
+        let plain: Load = serde_json::from_value(serde_json::json!({"type": "temperature", "target": {"set": "s"}, "value": 300})).unwrap();
+        assert_eq!(plain, Load::Temperature { target: Target::Set(set()), value: 300.0, thickness_difference: None });
+        assert_eq!(serde_json::to_value(&plain).unwrap(), serde_json::json!({"type": "temperature", "target": {"set": "s"}, "value": 300.0}));
+        let grad: Load =
+            serde_json::from_value(serde_json::json!({"type": "temperature", "target": {"set": "s"}, "value": 300, "thickness_difference": 40}))
+                .unwrap();
+        assert_eq!(grad, Load::Temperature { target: Target::Set(set()), value: 300.0, thickness_difference: Some(40.0) });
         let l = Load::Convection { set: set(), film: 10.0, sink: 20.0 };
         assert!(l.is_thermal() && l.set() == Some("s") && l.kind() == "convection");
-        assert!(!Load::Temperature { target: Target::Set(set()), value: 1.0 }.is_thermal());
+        assert!(!Load::Temperature { target: Target::Set(set()), value: 1.0, thickness_difference: None }.is_thermal());
         let rad = |emissivity, ambient| Load::Radiation { set: set(), emissivity, ambient }.validate();
         assert!(rad(0.8, 293.15).is_ok() && rad(1.0, 0.0).is_ok());
         for (e, t) in [(0.0, 300.0), (1.5, 300.0), (f64::NAN, 300.0), (0.5, -1.0), (0.5, f64::INFINITY)] {
@@ -637,7 +656,7 @@ mod tests {
         // not conflict at a node.
         assert_eq!(TemperatureExpression::new("32", "mm", "°F").unwrap().at([0.0; 3]).unwrap(), 273.15);
         assert_eq!(TemperatureExpression::new("x", "m", "°C").unwrap().at([20.0, 0.0, 0.0]).unwrap(), 293.15);
-        let uniform = Load::Temperature { target: Target::Set("s".into()), value: 1.0 };
+        let uniform = Load::Temperature { target: Target::Set("s".into()), value: 1.0, thickness_difference: None };
         assert!(matches!(NodalTemperature::of(&uniform), Some(Ok((_, NodalTemperature::Uniform(1.0))))));
         assert!(NodalTemperature::of(&Load::Pressure { set: "s".into(), magnitude: 1.0 }).is_none());
         // Below absolute zero, not finite: refused where evaluated.

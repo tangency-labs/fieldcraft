@@ -13,8 +13,8 @@ of threads.
 | **Commands** | `solve.static` (and `solve.run`); `solve.probe`, `results.contour`, `results.reactions`, `results.export.vtu`, `results.export.csv` |
 | **Step procedure** | `{"type": "static"}`; `{"type": "coupled_temperature_displacement"}` is solved by the same command ([Heat transfer](heat-transfer.md)) |
 | **Solver** | `crates/solver` (CPU, f64) |
-| **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000); master–slave elimination of constraints (Cook et al. 2002, §9.2); nested dissection (George 1973); supernodal Cholesky (Ng & Peyton 1993) |
-| **Verified by** | patch tests, `cantilever-*`, `lame-cylinder*`, `kirsch-plate*`, `rotating-*`, NAFEMS LE1, LE2, LE3, LE5, LE6, LE7, LE10, `scordelis-lo-roof-*`, `pinched-cylinder`, `tie-patch`, `tube-torsion-coupling`, `pure-bending-coupling`, `cyclic-*`; `crates/solver/tests/{verification,plane,structural,one_d,couplings,inclined_symmetry,cyclic}.rs` |
+| **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000); thermal initial-strain loads for beams (Przemieniecki 1968, §5.6; Cook et al. 2002) and shells with through-thickness temperature gradients (Timoshenko & Woinowsky-Krieger 1959); master–slave elimination of constraints (Cook et al. 2002, §9.2); nested dissection (George 1973); supernodal Cholesky (Ng & Peyton 1993) |
+| **Verified by** | patch tests, `cantilever-*`, `lame-cylinder*`, `kirsch-plate*`, `rotating-*`, NAFEMS LE1, LE2, LE3, LE5, LE6, LE7, LE10, `scordelis-lo-roof-*`, `pinched-cylinder`, `tie-patch`, `tube-torsion-coupling`, `pure-bending-coupling`, `cyclic-*`, `shell-thermal-gradient`, `beam-thermal-expansion`; `crates/solver/tests/{verification,plane,structural,one_d,couplings,inclined_symmetry,cyclic,thermal}.rs` |
 
 ## Synopsis
 
@@ -66,7 +66,7 @@ of threads.
 | `hydrostatic_pressure` | `set`, `density`, `level`, `gravity` and `up` (optional: from the model's gravity load) | p = ρ g max(0, h₀ − x·n̂) on the set's faces, n̂ the unit up direction and h₀ the free surface's height along it, positive pushing in; consistent nodal forces with the face rule, exact for this linear pressure on faces below the surface (a face the surface crosses is integrated through the kink at its Gauss points); 3D models only |
 | `bearing_load` | `set`, `origin`, `axis`, `force` | a pressure on the half of the set's cylindrical faces the force points to (φ the angle about the axis from its direction, \|φ\| ≤ 90°), zero on the other half: p₀ cos φ on a set that covers that half symmetrically (a half cylinder, a whole bore, an arc centred on the force), else cos φ (a + b sin φ) with a and b chosen so the discrete nodal forces sum to the force exactly, with no transverse part. When that would need a negative pressure (an arc cut so asymmetrically that the faces cannot carry the force by compression) the load is refused. The force must be normal to the axis, and the faces' nodes within 1 / cos(π/12) − 1 = 3.53 % of their mean radius about it (the faceting of a circle of at least 12 segments per turn; a coarser one is refused with this limit in the message); 3D models only |
 | `remote_load` | `set`, `point`, `force`, `moment` (each default 0) | a force and moment at a remote point carried to the set's faces (area weights) or nodes (equal weights) as a distributing coupling spreads them: nodal forces whose total force and total moment about the point are the given ones, exactly; a moment is taken by every set whose nodes span a plane or a volume, by a set on one line (the spread s₂ + s₃ across it at most 1e-8 of the along-line spread s₁, from the eigenvalues of Σ w r rᵀ) only about axes normal to the line, and by a single point not at all (the same test a distributing coupling takes for its rotations, which it accepts on a set that spans a plane or a volume and refuses on a line or a point, so the coupling and the load accept the same sets); 3D models only |
-| `temperature` | `target`, `value` | thermal strain α (T − T_ref) of the target's nodes ([Heat transfer](heat-transfer.md)) |
+| `temperature` | `target`, `value`, `thickness_difference` (optional) | thermal strain α (T − T_ref) of the target's nodes, plus optional top-minus-bottom temperature difference across a shell's thickness ([Heat transfer](heat-transfer.md)) |
 | `temperature_field` | `target`, `expression`, `length_unit`, `temperature_unit` | the same with a temperature that varies over the part: an expression of each node's x, y, z, such as `sqrt(x^2 + y^2) + z` (`+ - * / ^`, parentheses, `pi`, `sqrt abs exp ln log10 sin cos tan asin acos atan atan2 min max pow`, radians), written in the units it names (left out, the input units'); a value below absolute zero or not finite at a node is refused (NAFEMS LE11) |
 
 In a 2D model loads lie in the XY plane: surface loads act on element edges, forces are totals
@@ -328,6 +328,8 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 | A buckling preload equals the static solution, 1 and 3 threads | determinism | bit for bit | exact | `buckling_preloads_match_static_with_loads_motion_and_temperature` |
 | Field transfer of uniform and linear fields, tet4, tet10, wedge6, pyramid5, hex8, hex20 | theory | < 10⁻¹² | exact | `crates/fem/src/transfer.rs` tests |
 | Initial stress held by the supports; linear residual stress and linear initial temperature released in a free beam (w″ = 2 s / (E H), w″ = α g) | theory (Timoshenko & Goodier §150) | < 10⁻⁸ | 10⁻⁸ | `crates/solver/tests/initial.rs`, `initial-temperature-beam`, `initial-stress-beam` |
+| Square plate under a through-thickness temperature difference: clamped moment M = −E t² α ΔT / (12 (1 − ν)) and surface stresses ∓E α ΔT / (2 (1 − ν)), free spherical curling w = −κ (x² + y²)/2 (quad4 shells) | theory (Timoshenko & Woinowsky-Krieger 1959) | round-off | 10⁻⁸ rel. | `shell-thermal-gradient`, `crates/solver/tests/thermal.rs` |
+| Axially held and free beam under uniform heating: N = −E A α ΔT, reactions ±E A α ΔT, free elongation α ΔT L (beam2) | theory (Przemieniecki 1968, §5.6; Cook et al. 2002) | round-off | 10⁻⁸ rel. | `beam-thermal-expansion`, `crates/solver/tests/thermal.rs` |
 | Linear temperature and uniform stress mapped from hex20 onto tet10 of other divisions, then held | theory | 10⁻⁹ K, 10⁻⁷ rel.; solved stress 10⁻⁶ rel. | as stated | `cmd::initial::tests` |
 | Errors and caps | singular model names a node; `max_dofs`, `max_factor_entries` refuse with the byte estimate | — | — | `errors_name_the_problem` |
 
@@ -337,8 +339,7 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
   warning; hyperelastic materials take their small-strain linear limit. For large deformation,
   plasticity or contact use [Nonlinear static](nonlinear-static.md).
 - Contact is refused; ties are linear constraints.
-- Shells and beams take no thermal strain (a warning says so); centrifugal loads on trusses,
-  shells, beams and point masses are refused.
+- Centrifugal loads on trusses, shells, beams and point masses are refused.
 - Dashpots are ignored with a warning.
 - A rotation boundary condition on a solid node has no effect (solid nodes have no rotations).
 - Couplings and shells are refused in 2D models.
@@ -362,12 +363,12 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 |---|---|
 | `crates/engine/src/cmd/solve.rs` | `STATIC` spec, `run_static`, `limits`, `FACTOR_ENTRY_CEILING`, `solve.probe` |
 | `crates/solver/src/analysis.rs` | `solve_static`, `static_on`, `assemble`, `pattern`, `reduction`, `factor_error`, `StaticResult` |
-| `crates/solver/src/system.rs` | `Mesh::new`, `loads`, `prescribed`, `temperature_loads`, `add_thermal_loads`, `inelastic_warnings`, `BALANCE_TOLERANCE` |
+| `crates/solver/src/system.rs` | `Mesh::new`, `loads`, `prescribed`, `temperature_loads`, `temperature_fields`, `add_thermal_loads`, `add_thermal_loads_with`, `inelastic_warnings`, `BALANCE_TOLERANCE` |
 | `crates/solver/src/constraints.rs` | `Reduction`, `coupling_rows`, `symmetry_rows` |
 | `crates/solver/src/cyclic.rs` | a sector's cut ties, axis nodes, refusals, stresses and reactions at the cuts |
 | `crates/solver/src/tie.rs`, `discrete.rs` | tie rows; point masses, springs |
 | `crates/solver/src/sparse.rs`, `ordering.rs`, `cholesky.rs` | assembly, ordering, factorization ([Linear solvers](linear-solvers.md)) |
-| `crates/fem/src/element.rs`, `face.rs` | element kernels, stress extrapolation, pressure loads |
+| `crates/fem/src/element.rs`, `face.rs`, `shell.rs`, `axishell.rs`, `beam.rs`, `beam3.rs` | element kernels, stress extrapolation, pressure loads, thermal loads |
 
 ## References
 
@@ -381,4 +382,6 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 - NAFEMS. *The Standard NAFEMS Benchmarks*, TNSB Rev. 3, October 1990.
 - R. H. MacNeal, R. L. Harder. *A proposed standard set of problems to test finite element accuracy.* Finite Elements in Analysis and Design 1(1):3–20, 1985.
 - S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970.
+- S. Timoshenko, S. Woinowsky-Krieger. *Theory of Plates and Shells*, 2nd ed. McGraw-Hill, 1959.
+- J. S. Przemieniecki. *Theory of Matrix Structural Analysis.* McGraw-Hill, 1968.
 - D. L. Thomas. *Dynamics of rotationally periodic structures.* IJNME 14(1):81–102, 1979.

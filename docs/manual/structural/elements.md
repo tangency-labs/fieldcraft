@@ -627,9 +627,15 @@ elements have the same pair (`Plane::thermal_load`, `Plane::stresses_with`): pla
 εzz free (σzz = 0), plane strain holds it (σzz = −D₃·ε_th), generalized plane strain loads its
 reference point too (the thermal axial force and moments, so a free prism expands without
 stress), axisymmetric elements strain the hoop direction too. Trusses take the axial part Σ αₖ tₖ² ΔT along their tangent
-(`Truss::thermal_load`, `Truss::stresses_with`). Springs, dashpots and point masses have no
-thermal strain. Shells and beams take none yet: a static step with temperatures and shells or
-beams warns that only solid, 2D and truss elements are strained ([Heat transfer](heat-transfer.md)).
+(`Truss::thermal_load`, `Truss::stresses_with`). Beams take the axial thermal strain along their
+axis (`Beam::thermal_load`, `Beam::forces_with`, `Beam3::thermal_load` on the assumed axial
+strain row, `Beam3::forces_with`; Przemieniecki 1968, §5.6; Cook et al. 2002). Shells
+and axisymmetric shells take both a mid-surface temperature change and an optional
+through-thickness temperature difference `thickness_difference` (top minus bottom), producing
+membrane thermal forces and bending moments (`Shell::thermal_load`, `Shell::stresses_with`,
+`AxiShell::thermal_load`, `AxiShell::stresses_with`; Timoshenko & Woinowsky-Krieger 1959;
+Cook et al. 2002) in linear static steps. Springs, dashpots and point masses have no
+thermal strain ([Heat transfer](heat-transfer.md)).
 
 ### Availability by procedure
 
@@ -923,7 +929,7 @@ explicit, engine and io test suites hashed identically before and after.
   thermal strain are refused or warned as unsupported); buckling uses the initial-stress stiffness
   of the membrane forces only, nonlinear static refuses shells, no heat conduction.
 - Beams: beam2 (Timoshenko or Euler–Bernoulli) and beam3 (Timoshenko; no pipe pressure, Abaqus decks only); isotropic material; no warping of open sections; refused in
-  buckling, nonlinear and heat transfer steps; no thermal strain.
+  buckling, nonlinear and heat transfer steps; thermal strain in linear static steps only.
 - Pipes under pressure: uniform pressures per load, closed ends only (an open end takes an opposite nodal force); corners are rigid joints with no elbow flexibility or Bourdon effect; no stiffening of a pressurised pipe against bending (second order); the fluid's mass is not added in frequency steps; Abaqus decks only.
 - Trusses: isotropic Young's modulus only; refused in nonlinear steps.
 - Reduced integration exists for hex20 and quad8 only in implicit analyses; reduced hex8 and quad4
@@ -940,8 +946,8 @@ explicit, engine and io test suites hashed identically before and after.
 - Generalized plane strain: linear static, frequency and nonlinear static steps; no hybrid or buckling form; with nonlinear geometry, pressure and contact on the section are refused by name (the loaded area follows the out-of-plane stretch, #1282); the reference point has no mass, so its motion has no inertia in frequency steps; Abaqus decks only, and the Abaqus reader does
   not read CPEG elements.
 - Axisymmetric shells: two-node, isotropic, homogeneous, mid-surface at the nodes (no offset);
-  linear static and frequency steps only; no twist, thermal strain, centrifugal load or heat
-  conduction; Abaqus decks only (SAX1).
+  linear static and frequency steps only; no twist, centrifugal load or heat conduction; Abaqus
+  decks only (SAX1).
 - Not implemented: elbow elements (ovalisation of pipe bends, von Kármán's flexibility); open-section beams with warping; rebar and stringers;
   three-node axisymmetric shells; quad8 and tri6 shells, continuum
   shells and composite ply layups; membranes and surface elements; a modified quadratic tet;
@@ -958,10 +964,10 @@ explicit, engine and io test suites hashed identically before and after.
 | `crates/fem/src/element.rs` | `ELEMENT_TYPES`, `Formulation::from_section`, `Solid` (stiffness, mass, lumped mass, body forces, `thermal_load`, `stresses_with`, `geometric_stiffness`), `extrapolation` |
 | `crates/fem/src/hybrid.rs` | `pressures`, the deviatoric–volumetric split and the condensation |
 | `crates/fem/src/plane.rs` | `plane_type`, `formulation`, `Plane` |
-| `crates/fem/src/shell.rs` | `ShellSection`, `Shell` (MITC4, MITC3, drilling, mass, `stresses`), `ExplicitShell` (Belytschko–Lin–Tsay quad4 and MITC3 tri3 explicit shell kernels) |
-| `crates/fem/src/axishell.rs` | `AxiShell`: the two-node axisymmetric shell (stiffness, mass, body force, `stresses`) |
-| `crates/fem/src/beam.rs`, `frame.rs` | `BeamSection`, `properties`, the beam kernel and `forces`; local frames |
-| `crates/fem/src/beam3.rs` | `Beam3`: the three-node beam (assumed strains, mass, HRZ lumping, `forces`) |
+| `crates/fem/src/shell.rs` | `ShellSection`, `Shell` (MITC4, MITC3, drilling, mass, `thermal_load`, `stresses`, `stresses_with`), `ExplicitShell` (Belytschko–Lin–Tsay quad4 and MITC3 tri3 explicit shell kernels) |
+| `crates/fem/src/axishell.rs` | `AxiShell`: the two-node axisymmetric shell (stiffness, mass, body force, `thermal_load`, `stresses`, `stresses_with`) |
+| `crates/fem/src/beam.rs`, `frame.rs` | `BeamSection`, `properties`, the beam kernel, `thermal_load` and `forces` / `forces_with`; local frames |
+| `crates/fem/src/beam3.rs` | `Beam3`: the three-node beam (assumed strains, mass, HRZ lumping, `thermal_load`, `forces`, `forces_with`) |
 | `crates/solver/src/section.rs` | `section::compute`: a beam section's properties from its outline (Green's theorem, the warping function, the shear centre, I_w, the refinement estimate); `model.section.compute` in `crates/engine/src/cmd/define.rs` |
 | `crates/fem/src/pipe.rs` | `PipePressure`, `PipeWall` (Lamé), `PipeStress`; `Beam::pressure_load`, `Beam::pipe_stress` in `beam.rs` |
 | `crates/fem/src/truss.rs` | `Truss`, `young_modulus`, `DOFS` |

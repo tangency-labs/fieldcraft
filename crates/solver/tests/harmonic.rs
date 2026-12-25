@@ -356,7 +356,7 @@ fn errors_name_the_problem() {
     assert!(matches!(solve_harmonic(&m, Some("Pull"), &options, &Limits::default()), Err(Error::Model(_))));
     // A temperature load has no harmonic meaning yet.
     let mut warm = m.clone();
-    warm.add_load("warm", Load::Temperature { target: Target::Set("line".into()), value: 300.0 }).unwrap();
+    warm.add_load("warm", Load::Temperature { target: Target::Set("line".into()), value: 300.0, thickness_difference: None }).unwrap();
     warm.set_load_active("Shake", "warm", true).unwrap();
     assert!(matches!(solve_harmonic(&warm, Some("Shake"), &options, &Limits::default()), Err(Error::NotSupported(_))));
     // A cancelled job stops before it starts (between frequencies: the engine's

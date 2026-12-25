@@ -1,0 +1,25 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "axial_force_free": {
+      "band": 0.0001,
+      "value": 2.9103830456733704e-11
+    },
+    "axial_force_held": {
+      "band": 0.00020160000000000002,
+      "value": -201600.0
+    },
+    "elongation_free": {
+      "band": 1.2000000000000002e-9,
+      "value": 1.2000000000000002
+    },
+    "reaction_left": {
+      "band": 0.00020160000000000002,
+      "value": 201600.0
+    },
+    "reaction_right": {
+      "band": 0.00020160000000000002,
+      "value": -201600.0
+    }
+  }
+}
