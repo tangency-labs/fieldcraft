@@ -683,8 +683,23 @@ impl<'m> Deck<'m> {
             }
         }
         for c in &r.connectors {
+            if c.stiffness_matrix.as_ref().is_some_and(fieldcraft_model::connector::has_off_diagonal) {
+                self.problems.insert(format!(
+                    "connector `{}`: a coupled 6×6 stiffness matrix is not written to Nastran decks (PBUSH has diagonal stiffness only)",
+                    c.name
+                ));
+                continue;
+            }
+            if !c.stops.is_empty() {
+                self.problems.insert(format!(
+                    "connector `{}`: travel stops (`stops`) are not written to Nastran decks yet (solve in FieldCraft `nonlinear_static` or remove `stops`)",
+                    c.name
+                ));
+                continue;
+            }
+            let eff_stiffness = c.effective_stiffness();
             match (c.kind, c.second) {
-                (ConnectorKind::Rigid, Some(b)) if c.stiffness == [0.0; 6] && c.damping == [0.0; 6] => {
+                (ConnectorKind::Rigid, Some(b)) if eff_stiffness == [0.0; 6] && c.damping == [0.0; 6] => {
                     let (cm, dep_dofs) = if self.r.is_planar() { (126, Dofs::from_bits(0b100_011)) } else { (123456, Dofs::all()) };
                     if let Some((had, other)) = self.dependent.get(&b).copied()
                         && had.bits() & dep_dofs.bits() != 0
@@ -723,7 +738,7 @@ impl<'m> Deck<'m> {
                     let pid = match bush_pids.get(c.name.as_str()).copied() {
                         Some(p) => p,
                         None => {
-                            self.properties.push((c.name.as_str(), Property::Bush { stiffness: c.stiffness, damping: c.damping }));
+                            self.properties.push((c.name.as_str(), Property::Bush { stiffness: eff_stiffness, damping: c.damping }));
                             let p = u32::try_from(self.properties.len())
                                 .ok()
                                 .filter(|n| *n <= MAX_LABEL)

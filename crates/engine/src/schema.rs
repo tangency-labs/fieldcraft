@@ -491,8 +491,16 @@ pub enum Dim {
     SpringDamping,
     /// A connector's local stiffness `[k1, k2, k3, kr1, kr2, kr3]`: translational then rotational.
     ConnectorStiffness,
+    /// One translational row of a connector's 6 × 6 stiffness matrix: translational then coupling.
+    ConnectorStiffnessRowTr,
+    /// One rotational row of a connector's 6 × 6 stiffness matrix: coupling then rotational.
+    ConnectorStiffnessRowRot,
     /// A connector's local damping `[c1, c2, c3, cr1, cr2, cr3]`: translational then rotational.
     ConnectorDamping,
+    /// A connector stop's travel bound (`min` or `max`): length for component 1–3, angle for 4–6.
+    ConnectorStopMotion,
+    /// A connector stop's stiffness: translational (`N/m`) for component 1–3, rotational for 4–6.
+    ConnectorStopStiffness,
     /// Prescribed motion `[u1, u2, u3, ur1, ur2, ur3]`: three lengths, then three angles.
     Motion,
     /// A reaction `[f1, f2, f3, m1, m2, m3]`: three forces, then three moments.
@@ -522,7 +530,11 @@ impl Dim {
             | Dim::SpringStiffness
             | Dim::SpringDamping
             | Dim::ConnectorStiffness
+            | Dim::ConnectorStiffnessRowTr
+            | Dim::ConnectorStiffnessRowRot
             | Dim::ConnectorDamping
+            | Dim::ConnectorStopMotion
+            | Dim::ConnectorStopStiffness
             | Dim::Motion
             | Dim::Reaction
             | Dim::DofDisplacement
@@ -587,7 +599,17 @@ impl Dim {
             Dim::SpringStiffness => Some(if dof("direction").is_some_and(|d| d >= 4) { Q::RotationalStiffness } else { Q::Stiffness }),
             Dim::SpringDamping => Some(if dof("direction").is_some_and(|d| d >= 4) { Q::RotationalDamping } else { Q::Damping }),
             Dim::ConnectorStiffness => Some(if index < 3 { Q::Stiffness } else { Q::RotationalStiffness }),
+            Dim::ConnectorStiffnessRowTr => Some(if index < 3 { Q::Stiffness } else { Q::CouplingStiffness }),
+            Dim::ConnectorStiffnessRowRot => Some(if index < 3 { Q::CouplingStiffness } else { Q::RotationalStiffness }),
             Dim::ConnectorDamping => Some(if index < 3 { Q::Damping } else { Q::RotationalDamping }),
+            Dim::ConnectorStopMotion => {
+                Some(if parent.and_then(|p| p.get("component")).and_then(Value::as_u64).is_some_and(|d| d >= 4) { Q::Angle } else { Q::Length })
+            }
+            Dim::ConnectorStopStiffness => Some(if parent.and_then(|p| p.get("component")).and_then(Value::as_u64).is_some_and(|d| d >= 4) {
+                Q::RotationalStiffness
+            } else {
+                Q::Stiffness
+            }),
             Dim::Motion => Some(if index < 3 { Q::Length } else { Q::Angle }),
             Dim::Reaction => Some(if index < 3 { Q::Force } else { Q::Moment }),
             Dim::DofDisplacement => {
@@ -606,9 +628,9 @@ impl Dim {
             Dim::None => return None,
             Dim::SpringStiffness => "stiffness",
             Dim::SpringDamping => "damping",
-            Dim::ConnectorStiffness => "stiffness",
+            Dim::ConnectorStiffness | Dim::ConnectorStiffnessRowTr | Dim::ConnectorStiffnessRowRot | Dim::ConnectorStopStiffness => "stiffness",
             Dim::ConnectorDamping => "damping",
-            Dim::Motion => "displacement",
+            Dim::Motion | Dim::ConnectorStopMotion => "displacement",
             Dim::Reaction => "force",
             Dim::DofDisplacement => "displacement",
             Dim::FanCurve => "volume flow and pressure",
@@ -629,10 +651,15 @@ impl Dim {
     /// Its unit in `display` for a value held in `parent` ([`Dim::resolve`]): a rotational
     /// spring's stiffness in N·mm/rad, not N/mm.
     pub fn unit_in(self, display: &DisplaySystem, parent: Option<&Value>) -> Option<String> {
+        self.unit_at(display, parent, 0)
+    }
+
+    /// Its unit in `display` for component `index` of a value held in `parent` ([`Dim::resolve`]).
+    pub fn unit_at(self, display: &DisplaySystem, parent: Option<&Value>, index: usize) -> Option<String> {
         if let Some(fixed) = self.fixed() {
             return Some(fixed.to_string());
         }
-        let q = self.resolve(parent, 0)?;
+        let q = self.resolve(parent, index)?;
         let symbol = display.symbol(q);
         (symbol != "1").then(|| symbol.to_string())
     }
@@ -731,7 +758,11 @@ impl Field {
     /// What its value is measured in, as a form shows it: the unit in `display` ("MPa"); `None`
     /// for a number without a unit.
     pub fn unit_label(&self, display: &DisplaySystem) -> Option<String> {
-        self.dim()?.unit(display)
+        self.unit_label_at(display, None, 0)
+    }
+
+    pub fn unit_label_at(&self, display: &DisplaySystem, parent: Option<&Value>, index: usize) -> Option<String> {
+        self.dim()?.unit_at(display, parent, index)
     }
 
     /// The help as the form's tooltip shows it: [`Field::help`] and the unit.
@@ -1856,6 +1887,10 @@ mod tests {
         assert_eq!(Dim::SpringStiffness.resolve(Some(&json!({"direction": "line"})), 0), Some(Quantity::Stiffness));
         assert_eq!(Dim::Motion.resolve(None, 4), Some(Quantity::Angle));
         assert_eq!(Dim::FanCurve.resolve(None, 1), Some(Quantity::Pressure));
+        assert_eq!(Dim::ConnectorDamping.unit_at(&mm, None, 0).as_deref(), Some("N·s/mm"));
+        assert_eq!(Dim::ConnectorDamping.unit_at(&mm, None, 3).as_deref(), Some("N·mm·s/rad"));
+        assert_eq!(Dim::ConnectorStopMotion.unit_at(&mm, Some(&json!({"component": 4})), 0).as_deref(), Some("rad"));
+        assert_eq!(Dim::ConnectorStopStiffness.unit_at(&mm, Some(&json!({"component": 4})), 0).as_deref(), Some("N·mm/rad"));
         // The tooltip names the unit the field shows: a torsional spring's, not a linear one's.
         let k = num("stiffness", "Stiffness", Dim::SpringStiffness);
         let rotational = format!("Unit: {}.", mm.symbol(Quantity::RotationalStiffness));

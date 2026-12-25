@@ -380,6 +380,17 @@ const LINE_SEARCH_ACCEPT: f64 = 0.8;
 /// Line search: most trial steps, and the range of the step.
 const LINE_SEARCH_TRIALS: usize = 5;
 const LINE_SEARCH_MIN: f64 = 0.1;
+/// Most safeguarded secant-bisection trials when damping connector stop active-set cycling: each
+/// trial clamps 10 % inside `[lo, hi]`, shrinking the bracket by at least 0.9 per step and
+/// landing on the exact root in one secant step once both endpoints share a linear segment; 20
+/// trials cover up to 6 stops per connector crossing both bounds while bounding worst-case work
+/// (M. A. Crisfield, *Non-linear Finite Element Analysis of Solids and Structures*, vol. 1, Wiley
+/// 1991).
+const STOP_LINE_SEARCH_TRIALS: usize = 20;
+/// Fallback step-halving trials when `g(1) >= 0` does not bracket a sign change: halving 6 times
+/// probes down to `2^-6 = 1/64 ≈ 0.0156`, spanning below [`LINE_SEARCH_MIN`] (`0.1`) and a
+/// quarter of a double increment cutback (`CUTBACK² = 1/16`) before deferring to cutback.
+const STOP_HALVING_TRIALS: usize = 6;
 /// Cutback factor of a failed increment, growth after fast ones and shrinking after slow ones.
 const CUTBACK: f64 = 0.25;
 const GROWTH: f64 = 1.5;
@@ -509,9 +520,14 @@ struct Evaluation {
     history: Vec<Vec<f64>>,
     /// Each contact's state.
     contact: Vec<contact::State>,
+    /// Active state per connector stop (`0` = open, `1` = lower bound, `2` = upper bound).
+    stop_states: Vec<u8>,
+    /// Absolute relative travel `|q|` per connector stop at this state.
+    stop_motions: Vec<f64>,
 }
 
 /// Why an attempt at an increment failed, when that calls for a cutback rather than an error.
+#[derive(Debug)]
 enum Failure {
     Cutback(String),
     Fatal(Error),
@@ -845,6 +861,7 @@ impl Problem<'_> {
     /// `contact` is each contact's state at the last converged increment (augmented Lagrange
     /// multipliers, friction tractions; none: zero) and `reference` the displacements there (the
     /// start of the friction's slip increment; none: zero).
+    #[allow(clippy::too_many_arguments)]
     fn evaluate(
         &self,
         u: &[f64],
@@ -854,6 +871,8 @@ impl Problem<'_> {
         contact: &[contact::Committed],
         reference: &[f64],
         band: f64,
+        stop_band: f64,
+        stop_scale: &[f64],
     ) -> Result<Evaluation> {
         let layout = &self.mesh.layout;
         let n = u.len();
@@ -952,6 +971,11 @@ impl Problem<'_> {
                 add_csr(k, s)?;
             }
         }
+        let (stop_states, stop_motions) = if self.mesh.discrete.stops.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            self.mesh.discrete.evaluate_stops(u, stop_band, stop_scale, k.as_mut(), &mut internal)?
+        };
         let mut external = self.evaluate_dead(lambda);
         for f in &self.followers {
             let (force, kl) = self.follower(f, u, lambda)?;
@@ -967,7 +991,7 @@ impl Problem<'_> {
         if internal.iter().chain(&external).any(|v| !v.is_finite()) {
             return Err(Error::NotConverged("the forces are not finite".into()));
         }
-        Ok(Evaluation { internal, external, tangent: k, history, contact: states })
+        Ok(Evaluation { internal, external, tangent: k, history, contact: states, stop_states, stop_motions })
     }
 
     /// ∂f_ext/∂λ at displacements `u` (dead loads and follower pressures on the current faces).
@@ -1030,12 +1054,15 @@ struct Run<'a> {
     /// the force scale.
     force_scale: f64,
     force_floor: Option<f64>,
-    /// The largest moment seen so far (∞-norm over the rotations); the moment scale is at least
-    /// the force scale times [`Run::length`] ([`Run::moment_scale`]).
+    /// The largest moment seen so far (∞-norm over the rotations) and its round-off floor when
+    /// no characteristic length relates forces and moments ([`Run::moment_scale`]).
     moment_scale: f64,
-    /// The model's size (the diagonal of its bounding box): the characteristic length that
-    /// relates moments to forces and rotations to translations.
-    length: f64,
+    moment_floor: f64,
+    /// Characteristic length relating moments to forces and rotations to translations: the
+    /// bounding-box diagonal when the model has geometric span, or the elastic radius of gyration
+    /// `√(mean_kr / mean_kt)` when a zero-span model has both translational and rotational free
+    /// DOFs; `None` for a zero-span single-kind model (all translations or all rotations).
+    length: Option<f64>,
     /// Which degrees of freedom are rotations (reference points' today; their forces are
     /// moments), over every degree of freedom and over the free equations: the convergence
     /// tests measure them apart from the translations.
@@ -1060,6 +1087,12 @@ struct Run<'a> {
     /// The band of the engaged contact nodes ([`contact::ENGAGED_BAND`] once an increment's
     /// active set has chattered, through that increment's retries and augmentations; else 0).
     band: f64,
+    /// Grazing-tangent stabilization band for connector stops after chattering
+    /// ([`contact::ENGAGED_BAND`], cleared on increment commit).
+    stop_band: f64,
+    /// Largest observed `|q|` per connector stop in the current increment (for scale-invariant
+    /// grazing bands on zero-gap or zero-bound stops; cleared on increment commit).
+    stop_scale: Vec<f64>,
     augmentations: usize,
     /// The augmentation being solved in the current increment.
     augmentation: usize,
@@ -1095,6 +1128,8 @@ impl Run<'_> {
         // That temporary anti-chatter aid must not poison a later increment's predictor/Newton
         // tangent. Only clear it after this increment and every augmentation have committed.
         self.band = 0.0;
+        self.stop_band = 0.0;
+        self.stop_scale.fill(0.0);
     }
 
     /// The residual over the free equations, T_fᵀ (f_ext − f_int), and the force scale.
@@ -1116,40 +1151,83 @@ impl Run<'_> {
         self.problem.free_residual_at(e, lambda)
     }
 
-    /// The round-off floor of the force scale, from the first tangent's mean diagonal: a
-    /// translation's stiffness as it is, a rotation's over the length squared (the stiffness of
-    /// the translation a rotation gives at the model's size).
+    /// The round-off floor of the force and moment scales, from the first tangent's diagonal.
+    ///
+    /// With a geometric size `L` (`self.length == Some(L)`), translational diagonals and
+    /// rotational diagonals over `L²` form one mean stiffness giving `10⁻⁸ · mean · L`. On a
+    /// zero-span model (`self.length == None`, e.g. a single or coincident reference-point
+    /// model), no arbitrary length is invented: if both translational and rotational free DOFs
+    /// exist, their stiffness ratio gives the unit-invariant elastic length
+    /// `L_k = √(mean_kr / mean_kt)` and force floor `10⁻⁸ · √(mean_kt · mean_kr)`; otherwise
+    /// forces and moments keep independent scales with no cross-coupling length.
     fn seed_force_floor(&mut self, kff: &Csr) {
-        if self.force_floor.is_none() {
-            let diagonal = kff.diagonal();
-            let lever = self.length * self.length;
-            let sum: f64 = diagonal
-                .iter()
-                .enumerate()
-                .map(|(i, d)| if self.rotation_eq.get(i).copied().unwrap_or(false) { d.abs() / lever } else { d.abs() })
-                .sum();
-            let mean = sum / diagonal.len().max(1) as f64;
-            self.force_floor = Some(1e-8 * mean * self.length);
+        if self.force_floor.is_some() {
+            return;
+        }
+        let diagonal = kff.diagonal();
+        match self.length {
+            Some(length) => {
+                let lever = length * length;
+                let sum: f64 = diagonal.iter().zip(&self.rotation_eq).map(|(d, &is_rot)| if is_rot { d.abs() / lever } else { d.abs() }).sum();
+                let mean = sum / diagonal.len().max(1) as f64;
+                self.force_floor = Some(1e-8 * mean * length);
+            }
+            None => {
+                let (mut trans_sum, mut trans_count) = (0.0, 0usize);
+                let (mut rot_sum, mut rot_count) = (0.0, 0usize);
+                for (&d, &is_rot) in diagonal.iter().zip(&self.rotation_eq) {
+                    if is_rot {
+                        rot_sum += d.abs();
+                        rot_count += 1;
+                    } else {
+                        trans_sum += d.abs();
+                        trans_count += 1;
+                    }
+                }
+                if trans_count > 0 && trans_sum > 0.0 && rot_count > 0 && rot_sum > 0.0 {
+                    let mean_t = trans_sum / trans_count as f64;
+                    let mean_r = rot_sum / rot_count as f64;
+                    let elastic_length = mean_r.sqrt() / mean_t.sqrt();
+                    if elastic_length.is_finite() && elastic_length > 0.0 {
+                        self.length = Some(elastic_length);
+                        self.force_floor = Some(1e-8 * mean_t.sqrt() * mean_r.sqrt());
+                        return;
+                    }
+                }
+                self.force_floor = Some(0.0);
+                if rot_count > 0 && rot_sum > 0.0 {
+                    self.moment_floor = 1e-8 * (rot_sum / rot_count as f64);
+                }
+            }
         }
     }
 
     /// The force scale: the largest force seen, at least the round-off floor.
     fn scale(&self) -> f64 {
-        self.force_scale.max(self.force_floor.unwrap_or(0.0)).max(f64::MIN_POSITIVE)
+        let scaled = match self.force_floor {
+            Some(floor) => self.force_scale.max(floor),
+            None => self.force_scale,
+        };
+        scaled.max(f64::MIN_POSITIVE)
     }
 
-    /// The moment scale: the largest moment seen, at least the force scale times the model's
-    /// size (the moment of the largest force about a point of the model).
+    /// The moment scale: the largest moment seen, at least the force scale times the
+    /// characteristic length when one exists, or the rotational stiffness floor otherwise.
     fn moment_scale(&self) -> f64 {
-        self.moment_scale.max(self.scale() * self.length).max(f64::MIN_POSITIVE)
+        let floor = match self.length {
+            Some(length) => self.scale() * length,
+            None => self.moment_floor,
+        };
+        self.moment_scale.max(floor).max(f64::MIN_POSITIVE)
     }
 
     /// The force criterion's measure of a residual over the free equations: its largest force
     /// over the force scale or its largest moment over the moment scale, whichever is larger.
     fn force_measure(&self, r: &[f64]) -> f64 {
         let (force, moment) = norm_inf_split(r, &self.rotation_eq);
-        let measure = force / self.scale();
-        if moment > 0.0 { measure.max(moment / self.moment_scale()) } else { measure }
+        let f_measure = if force > 0.0 { force / self.scale() } else { 0.0 };
+        let m_measure = if moment > 0.0 { moment / self.moment_scale() } else { 0.0 };
+        f_measure.max(m_measure)
     }
 
     /// Whether a residual's forces are within `fraction` of the force scale and its moments
@@ -1160,13 +1238,20 @@ impl Run<'_> {
     }
 
     /// The displacement criterion's references from the largest translation and rotation of
-    /// the increment so far: a translation's, at least 10⁻¹² of the model's size; a rotation's,
-    /// at least the rotation that moves a point at the model's size by the translation's
-    /// reference (so a rotation the increment barely changes is measured by what its error
-    /// moves, not against round-off).
+    /// the increment so far: with a characteristic length `L`, a translation's is at least
+    /// `10⁻¹² L` and a rotation's at least that translation over `L`; without one, translations
+    /// and rotations use their own independent references (`10⁻¹² · |u_ref|` and `10⁻¹²` rad).
     fn motion_references(&self, translation: f64, rotation: f64) -> (f64, f64) {
-        let t = translation.max(LENGTH_FLOOR * self.length);
-        (t, rotation.max(t / self.length))
+        match self.length {
+            Some(length) => {
+                let t = translation.max(LENGTH_FLOOR * length);
+                (t, rotation.max(t / length))
+            }
+            None => {
+                let (ref_t, _) = norm_inf_split(&self.reference, &self.rotation);
+                (translation.max(LENGTH_FLOOR * ref_t), rotation.max(LENGTH_FLOOR))
+            }
+        }
     }
 
     /// The displacement criterion's measure of the correction `s · dq`: its largest translation
@@ -1174,14 +1259,31 @@ impl Run<'_> {
     /// whichever is larger.
     fn correction_measure(&self, dq: &[f64], s: f64, (translation, rotation): (f64, f64)) -> f64 {
         let (t, r) = norm_inf_split(dq, &self.rotation_eq);
-        let measure = s * t / translation;
-        if r > 0.0 { measure.max(s * r / rotation) } else { measure }
+        let t_measure = if t > 0.0 { if translation > 0.0 { s * t / translation } else { f64::INFINITY } } else { 0.0 };
+        let r_measure = if r > 0.0 { if rotation > 0.0 { s * r / rotation } else { f64::INFINITY } } else { 0.0 };
+        t_measure.max(r_measure)
     }
 
     fn state(&mut self, state: &NonlinearState, lambda: f64, tangent: bool) -> std::result::Result<Evaluation, Failure> {
         self.problem.couplings.sync_reduction(&state.couplings, &mut self.problem.red);
         let u = self.problem.expand_state(state, lambda);
-        Ok(self.problem.evaluate(&u, lambda, tangent, &self.committed, &self.contact, &self.reference, self.band)?)
+        let eval = self.problem.evaluate(
+            &u,
+            lambda,
+            tangent,
+            &self.committed,
+            &self.contact,
+            &self.reference,
+            self.band,
+            self.stop_band,
+            &self.stop_scale,
+        )?;
+        for (scale, &motion) in self.stop_scale.iter_mut().zip(&eval.stop_motions) {
+            if motion.is_finite() {
+                *scale = scale.max(motion);
+            }
+        }
+        Ok(eval)
     }
 
     /// How the tangent of the undeformed, unloaded model factors (Cholesky): a first tangent
@@ -1194,7 +1296,7 @@ impl Run<'_> {
         let identity = CouplingState::identity(self.problem.couplings.items.len());
         self.problem.couplings.sync_reduction(&identity, &mut self.problem.red);
         let start = self.problem.start_displacement();
-        let mut e = self.problem.evaluate(&start, 0.0, true, &self.problem.committed0, &self.problem.contact0, &start, 0.0)?;
+        let mut e = self.problem.evaluate(&start, 0.0, true, &self.problem.committed0, &self.problem.contact0, &start, 0.0, 0.0, &[])?;
         let k = e.tangent.take().ok_or_else(|| Failure::Fatal(Error::Internal("tangent".into())))?;
         let [kff] = self.problem.red.reduce([&k])?;
         // A state inherited from an earlier step is an equilibrium, possibly past a limit point:
@@ -1275,7 +1377,8 @@ impl Run<'_> {
     fn tangent_predictor(&mut self, state0: &NonlinearState, from: f64, to: f64) -> std::result::Result<Option<(NonlinearState, f64)>, Failure> {
         self.problem.couplings.sync_reduction(&state0.couplings, &mut self.problem.red);
         let u0 = self.problem.expand_state(state0, from);
-        let mut e = self.problem.evaluate(&u0, to, true, &self.committed, &self.contact, &self.reference, self.band)?;
+        let mut e =
+            self.problem.evaluate(&u0, to, true, &self.committed, &self.contact, &self.reference, self.band, self.stop_band, &self.stop_scale)?;
         let k = e.tangent.take().ok_or_else(|| Failure::Fatal(Error::Internal("tangent".into())))?;
         let rf: Vec<f64> =
             self.problem.free_residual_at(&e, to).iter().zip(prescribed_force(&self.problem.red, &k, to - from)).map(|(a, b)| a - b).collect();
@@ -1332,6 +1435,11 @@ impl Run<'_> {
         // before the last (chattering).
         let mut sets = (None, active_sets(&eval));
         let mut flips = 0usize;
+        // Connector stops: visited active sets so an oscillating full step triggers bracketed damping.
+        let has_stops = !self.problem.mesh.discrete.stops.is_empty();
+        let mut seen_stop_sets: Vec<Vec<u8>> = if has_stops { vec![eval.stop_states.clone()] } else { Vec::new() };
+        let mut prev_stop_set: Vec<u8> = if has_stops { eval.stop_states.clone() } else { Vec::new() };
+        let mut stop_flips = 0usize;
         let max_iterations = usize::try_from(self.settings.max_iterations).unwrap_or(usize::MAX);
         for _ in 0..max_iterations {
             fieldcraft_model::progress::check().map_err(Error::from)?;
@@ -1354,9 +1462,28 @@ impl Run<'_> {
                 return Err(Failure::Cutback("the Newton correction is not finite".into()));
             }
             let g0 = dot(&dq, &r);
-            let (s, next) = self.line_search(&current, &dq, lambda, g0)?;
+            let (s, next) = self.line_search_with_stops(&current, &dq, lambda, g0, &prev_stop_set, &seen_stop_sets)?;
             current = self.problem.advance_state(&current, &dq, s, lambda);
             eval = next;
+            if has_stops {
+                if eval.stop_states != prev_stop_set && seen_stop_sets.contains(&eval.stop_states) {
+                    stop_flips += 1;
+                    if stop_flips >= contact::CHATTER_LIMIT {
+                        self.stop_band = contact::ENGAGED_BAND;
+                        return Err(Failure::Cutback(format!(
+                            "connector stop status oscillated {stop_flips} times (limit {}, max_iterations {})",
+                            contact::CHATTER_LIMIT,
+                            self.settings.max_iterations
+                        )));
+                    }
+                }
+                if eval.stop_states != prev_stop_set {
+                    prev_stop_set.clone_from(&eval.stop_states);
+                    if !seen_stop_sets.contains(&prev_stop_set) {
+                        seen_stop_sets.push(prev_stop_set.clone());
+                    }
+                }
+            }
             if !self.problem.contacts.is_empty() {
                 let set = active_sets(&eval);
                 if sets.0 == Some(set) && set != sets.1 {
@@ -1453,12 +1580,113 @@ impl Run<'_> {
         }
     }
 
+    /// Line search wrapper that also damps active-set cycling on connector stops via bracketed
+    /// secant-bisection when a full Newton step jumps back to a previously visited stop state.
+    fn line_search_with_stops(
+        &mut self,
+        state: &NonlinearState,
+        dq: &[f64],
+        lambda: f64,
+        g0: f64,
+        prev_stop_set: &[u8],
+        seen_stop_sets: &[Vec<u8>],
+    ) -> std::result::Result<(f64, Evaluation), Failure> {
+        if self.problem.mesh.discrete.stops.is_empty() {
+            return self.line_search(state, dq, lambda, g0);
+        }
+        let full_state = self.problem.advance_state(state, dq, 1.0, lambda);
+        let full = self.state(&full_state, lambda, true);
+        let g1 = if let Ok(e_full) = &full
+            && g0 > 0.0
+            && e_full.stop_states.as_slice() != prev_stop_set
+            && seen_stop_sets.contains(&e_full.stop_states)
+        {
+            dot(dq, &self.problem.free_residual_at(e_full, lambda))
+        } else {
+            return self.line_search_from(state, dq, lambda, g0, &full_state, full);
+        };
+        let mut s_chosen = 1.0;
+        let mut best_abs_g = g1.abs();
+        if g1 < 0.0 {
+            let (mut lo, mut g_lo) = (0.0f64, g0);
+            let (mut hi, mut g_hi) = (1.0f64, g1);
+            for _ in 0..STOP_LINE_SEARCH_TRIALS {
+                let sec = lo + (hi - lo) * (g_lo / (g_lo - g_hi));
+                let pad = 0.1 * (hi - lo);
+                let s_try = sec.clamp(lo + pad, hi - pad);
+                let trial = self.problem.advance_state(state, dq, s_try, lambda);
+                let e_try = match self.state(&trial, lambda, false) {
+                    Ok(e) => e,
+                    Err(Failure::Cutback(_)) => {
+                        hi = s_try;
+                        continue;
+                    }
+                    Err(f) => return Err(f),
+                };
+                let gs = dot(dq, &self.problem.free_residual_at(&e_try, lambda));
+                if gs.abs() < best_abs_g {
+                    best_abs_g = gs.abs();
+                    s_chosen = s_try;
+                }
+                if gs.abs() <= 0.1 * g0.abs() {
+                    s_chosen = s_try;
+                    break;
+                }
+                if gs > 0.0 {
+                    lo = s_try;
+                    g_lo = gs;
+                } else {
+                    hi = s_try;
+                    g_hi = gs;
+                }
+            }
+        } else {
+            let mut s = 0.5f64;
+            for _ in 0..STOP_HALVING_TRIALS {
+                let trial = self.problem.advance_state(state, dq, s, lambda);
+                match self.state(&trial, lambda, false) {
+                    Ok(e_try) => {
+                        let gs = dot(dq, &self.problem.free_residual_at(&e_try, lambda));
+                        if gs.abs() < best_abs_g {
+                            best_abs_g = gs.abs();
+                            s_chosen = s;
+                        }
+                        if gs < 0.0 {
+                            break;
+                        }
+                    }
+                    Err(Failure::Cutback(_)) => {}
+                    Err(f) => return Err(f),
+                }
+                s *= 0.5;
+            }
+        }
+        if s_chosen == 1.0 {
+            self.problem.couplings.sync_reduction(&full_state.couplings, &mut self.problem.red);
+            return full.map(|e| (1.0, e));
+        }
+        let chosen_state = self.problem.advance_state(state, dq, s_chosen, lambda);
+        self.state(&chosen_state, lambda, true).map(|e| (s_chosen, e))
+    }
+
     /// The line search along `dq` from `state`: the accepted step and the state there (with the
     /// tangent).
     fn line_search(&mut self, state: &NonlinearState, dq: &[f64], lambda: f64, g0: f64) -> std::result::Result<(f64, Evaluation), Failure> {
         let full_state = self.problem.advance_state(state, dq, 1.0, lambda);
         // The full step, with its tangent (taken in most iterations).
         let full = self.state(&full_state, lambda, true);
+        self.line_search_from(state, dq, lambda, g0, &full_state, full)
+    }
+
+    fn line_search_from(
+        &mut self,
+        state: &NonlinearState,
+        dq: &[f64],
+        lambda: f64,
+        g0: f64,
+        full_state: &NonlinearState,
+        full: std::result::Result<Evaluation, Failure>,
+    ) -> std::result::Result<(f64, Evaluation), Failure> {
         if !self.settings.line_search {
             return full.map(|e| (1.0, e));
         }
@@ -1574,6 +1802,11 @@ fn check_supported(
         && settings.arc_length.is_some()
     {
         return Err(at(format!("contact (`{name}`) with arc-length control")));
+    }
+    if let Some((name, _)) = model.connectors().iter().find(|(_, c)| !c.stops.is_empty())
+        && settings.arc_length.is_some()
+    {
+        return Err(at(format!("connector `{name}` stops with arc-length control")));
     }
     if settings.nonlinear_geometry
         && let Some(name) = model.connectors().keys().next()
@@ -2007,14 +2240,21 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         graph,
         contacts,
     };
-    let (lo, hi) = mesh.xyz.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| {
-        (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))
-    });
-    let length = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt().max(f64::MIN_POSITIVE);
+    let (lo, hi) = if mesh.xyz.is_empty() {
+        mesh.points.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| {
+            (std::array::from_fn(|k| lo[k].min(p.xyz[k])), std::array::from_fn(|k| hi[k].max(p.xyz[k])))
+        })
+    } else {
+        mesh.xyz.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| {
+            (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))
+        })
+    };
+    let span = if lo[0].is_finite() { (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt() } else { 0.0 };
+    let length = (span > 0.0).then_some(span);
     // The starting state first: an element that is bad before the step moves is an error in
     // the model, not a reason to cut increments back.
     let start_u = problem.start_displacement();
-    let undeformed = problem.evaluate(&start_u, 0.0, false, &committed0, &contact0, &start_u, 0.0)?;
+    let undeformed = problem.evaluate(&start_u, 0.0, false, &committed0, &contact0, &start_u, 0.0, 0.0, &[])?;
     let path_dependent = problem.materials.iter().any(MaterialModel::is_path_dependent);
     // Rotations (radians, their forces moments) are measured apart from translations.
     let rotation: Vec<bool> = (0..mesh.dofs()).map(|d| matches!(mesh.layout.locate(d), Some((_, DofKind::Rx | DofKind::Ry | DofKind::Rz)))).collect();
@@ -2055,6 +2295,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         frame_plastic,
         fields,
     };
+    let stop_count = problem.mesh.discrete.stops.len();
     let mut run = Run {
         problem,
         settings,
@@ -2062,6 +2303,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         force_scale: init_scale,
         force_floor: None,
         moment_scale: init_moment,
+        moment_floor: 0.0,
         length,
         prescribed,
         rotation_eq,
@@ -2074,6 +2316,8 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         contact: contact0,
         reference: start_u.clone(),
         band: 0.0,
+        stop_band: 0.0,
+        stop_scale: vec![0.0; stop_count],
         augmentations: 0,
         augmentation: 0,
         converged_scale: init_scale,
@@ -2203,7 +2447,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let u = run.problem.expand_state(&state, lambda);
     let evaluation = match last {
         Some(e) => e,
-        None => run.problem.evaluate(&u, lambda, false, &run.committed, &run.contact, &run.reference, 0.0)?,
+        None => run.problem.evaluate(&u, lambda, false, &run.committed, &run.contact, &run.reference, 0.0, 0.0, &[])?,
     };
     if let Some((at, negative)) = history
         .increments
@@ -2597,11 +2841,16 @@ struct ArcStart {
 impl Run<'_> {
     /// The arc length's inner product of two motions over the free equations: translations as
     /// they are, rotations times L² (the translation a rotation gives at the model's size), so
-    /// the arc is a length² in any unit system and at any size of the part. Without rotations it
-    /// is the plain dot product, term for term.
+    /// the arc is a length² in any unit system and at any size of the part. Without rotations (or
+    /// on a zero-span single-kind model) it is the plain dot product, term for term.
     fn arc_dot(&self, a: &[f64], b: &[f64]) -> f64 {
-        let lever = self.length * self.length;
-        a.iter().zip(b).enumerate().map(|(i, (x, y))| if self.rotation_eq.get(i).copied().unwrap_or(false) { x * y * lever } else { x * y }).sum()
+        match self.length {
+            Some(length) => {
+                let lever = length * length;
+                a.iter().zip(b).zip(&self.rotation_eq).map(|((x, y), &is_rot)| if is_rot { x * y * lever } else { x * y }).sum()
+            }
+            None => dot(a, b),
+        }
     }
 
     /// The tangent at (state, λ) factored (Cholesky, or LDLᵀ past a critical point), the unit load
@@ -3023,7 +3272,8 @@ mod tests {
             force_scale: 0.0,
             force_floor: None,
             moment_scale: 0.0,
-            length: 6.0f64.sqrt(),
+            moment_floor: 0.0,
+            length: Some(6.0f64.sqrt()),
             prescribed,
             rotation_eq,
             rotation,
@@ -3035,6 +3285,8 @@ mod tests {
             contact: Vec::new(),
             reference: vec![0.0; mesh.dofs()],
             band: 0.0,
+            stop_band: 0.0,
+            stop_scale: Vec::new(),
             augmentations: 0,
             augmentation: 0,
             converged_scale: 0.0,
@@ -3534,7 +3786,7 @@ mod tests {
             }
         }
         let external = problem.evaluate_dead(lambda);
-        Evaluation { internal, external, tangent: k, history, contact: states }
+        Evaluation { internal, external, tangent: k, history, contact: states, stop_states: Vec::new(), stop_motions: Vec::new() }
     }
 
     fn compare_cached_vs_uncached(model: &Model, step_name: &str, end: &EndState, lambda: f64, expect_contact_extension: bool) -> (bool, usize) {
@@ -3597,7 +3849,7 @@ mod tests {
         }
 
         for with_tangent in [true, false] {
-            let ec = cached.evaluate(&end.u, lambda, with_tangent, &end.committed, &end.contact, &zero_ref, 0.0).unwrap();
+            let ec = cached.evaluate(&end.u, lambda, with_tangent, &end.committed, &end.contact, &zero_ref, 0.0, 0.0, &[]).unwrap();
             let eu = evaluate_uncached_reference(&cached, &end.u, lambda, with_tangent, &end.committed, &end.contact, &zero_ref, 0.0);
             for i in 0..n {
                 let v = lin_valence[i];
@@ -3770,7 +4022,7 @@ mod tests {
         let t1 = std::time::Instant::now();
         let mut f_checksum = 0.0f64;
         for tangent in [true, false].into_iter().cycle().take(40) {
-            let ev = problem.evaluate(&end.u, 1.0, tangent, &end.committed, &end.contact, &zero_ref, 0.0).unwrap();
+            let ev = problem.evaluate(&end.u, 1.0, tangent, &end.committed, &end.contact, &zero_ref, 0.0, 0.0, &[]).unwrap();
             f_checksum += ev.internal.iter().map(|x| x * x).sum::<f64>().sqrt();
         }
         let eval_ms = t1.elapsed().as_secs_f64() * 1e3;
@@ -3787,5 +4039,170 @@ mod tests {
             u_norm,
             f_checksum
         );
+    }
+
+    #[test]
+    fn connector_stop_grazing_band_and_secant_line_search() {
+        use fieldcraft_model::{Connector, ConnectorKind, ConnectorStop};
+
+        let mut model = Model::default();
+        model.add_reference_point("rp", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+        let (k0, ks, lo, hi, fx) = (100.0, 1.0e6, -0.01, 0.01, 50.0);
+        model
+            .add_connector(
+                "mount",
+                Connector {
+                    kind: ConnectorKind::Bushing,
+                    first: Target::ReferencePoint("rp".into()),
+                    second: None,
+                    axis: None,
+                    axis2: None,
+                    stiffness: Some([k0, k0, k0, 10.0, 10.0, 10.0]),
+                    stiffness_matrix: None,
+                    damping: None,
+                    stops: vec![ConnectorStop { component: 1, min: Some(lo), max: Some(hi), stiffness: ks }],
+                },
+            )
+            .unwrap();
+        model
+            .add_load("f", Load::Force { target: Target::ReferencePoint("rp".into()), vector: [fx, 0.0, 0.0], distribution: Distribution::Total })
+            .unwrap();
+        let mut step = Step::new("Step", Procedure::NonlinearStatic(NonlinearStatic::default()));
+        step.loads.insert("f".into());
+        model.add_step(step, None).unwrap();
+
+        let limits = Limits::default();
+        let resolved = model.resolve().unwrap();
+        let mesh = Mesh::new(&model, &resolved, limits.max_dofs).unwrap();
+        let mut problem = build_test_problem(&model, &resolved, &mesh, "Step");
+        if mesh.discrete.has_stiffness() {
+            let mut s = problem.graph.zero_matrix(&mesh.layout);
+            mesh.discrete.add_stiffness(&mut s).unwrap();
+            problem.springs = Some(s);
+        }
+
+        // Inside [lo, hi] within contact::ENGAGED_BAND * (hi - lo): tangent adds ks while internal force stays exact zero for the stop.
+        let ux_dof = mesh.layout.dof(mesh.layout.point_slot(0), DofKind::Ux).unwrap();
+        let mut u_near = vec![0.0; mesh.dofs()];
+        u_near[ux_dof] = 0.00999;
+        let ev_plain = problem.evaluate(&u_near, 1.0, true, &problem.committed0, &problem.contact0, &u_near, 0.0, 0.0, &[]).unwrap();
+        assert_eq!(ev_plain.stop_states, vec![0]);
+        assert!((ev_plain.internal[ux_dof] - k0 * 0.00999).abs() < 1e-12);
+        assert!((ev_plain.tangent.as_ref().unwrap().diagonal()[ux_dof] - k0).abs() < 1e-9);
+
+        let ev_band =
+            problem.evaluate(&u_near, 1.0, true, &problem.committed0, &problem.contact0, &u_near, 0.0, contact::ENGAGED_BAND, &[0.00999]).unwrap();
+        assert_eq!(ev_band.stop_states, vec![0]);
+        assert!((ev_band.internal[ux_dof] - k0 * 0.00999).abs() < 1e-12, "stop band must not alter internal force");
+        assert!((ev_band.tangent.as_ref().unwrap().diagonal()[ux_dof] - (k0 + ks)).abs() < 1e-6);
+
+        let mut u_mid = vec![0.0; mesh.dofs()];
+        u_mid[ux_dof] = 0.005;
+        let ev_mid =
+            problem.evaluate(&u_mid, 1.0, true, &problem.committed0, &problem.contact0, &u_mid, 0.0, contact::ENGAGED_BAND, &[0.00999]).unwrap();
+        assert!((ev_mid.tangent.as_ref().unwrap().diagonal()[ux_dof] - k0).abs() < 1e-9);
+
+        // Zero-bound / one-sided stop at 0: no hardcoded 1.0 m fallback; band scales strictly
+        // with observed motion across 0.1 mm (1e-4 m) and 100 m (1e2 m), and is disabled when
+        // both bound and motion are zero.
+        for scale in [1.0e-4, 1.0e2] {
+            let mut m_zero = Model::default();
+            m_zero.add_reference_point("rp", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+            let k0_s = k0 / scale;
+            let ks_s = ks / scale;
+            m_zero
+                .add_connector(
+                    "wall",
+                    Connector {
+                        kind: ConnectorKind::Slider,
+                        first: Target::ReferencePoint("rp".into()),
+                        second: None,
+                        axis: None,
+                        axis2: None,
+                        stiffness: Some([k0_s, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                        stiffness_matrix: None,
+                        damping: None,
+                        stops: vec![ConnectorStop { component: 1, min: None, max: Some(0.0), stiffness: ks_s }],
+                    },
+                )
+                .unwrap();
+            m_zero
+                .add_load("f", Load::Force { target: Target::ReferencePoint("rp".into()), vector: [fx, 0.0, 0.0], distribution: Distribution::Total })
+                .unwrap();
+            let mut step_z = Step::new("Step", Procedure::NonlinearStatic(NonlinearStatic::default()));
+            step_z.loads.insert("f".into());
+            m_zero.add_step(step_z, None).unwrap();
+            let res_z = m_zero.resolve().unwrap();
+            let mesh_z = Mesh::new(&m_zero, &res_z, limits.max_dofs).unwrap();
+            let mut prob_z = build_test_problem(&m_zero, &res_z, &mesh_z, "Step");
+            let mut sp = prob_z.graph.zero_matrix(&mesh_z.layout);
+            mesh_z.discrete.add_stiffness(&mut sp).unwrap();
+            prob_z.springs = Some(sp);
+            let ux_z = mesh_z.layout.dof(mesh_z.layout.point_slot(0), DofKind::Ux).unwrap();
+            let u_zero = vec![0.0; mesh_z.dofs()];
+            let ev_zero =
+                prob_z.evaluate(&u_zero, 1.0, true, &prob_z.committed0, &prob_z.contact0, &u_zero, 0.0, contact::ENGAGED_BAND, &[0.0]).unwrap();
+            assert!(
+                (ev_zero.tangent.as_ref().unwrap().diagonal()[ux_z] - k0_s).abs() <= 1e-12 * k0_s,
+                "zero bound and zero motion must not activate a grazing band"
+            );
+            let mut u_in = vec![0.0; mesh_z.dofs()];
+            u_in[ux_z] = -0.5 * contact::ENGAGED_BAND * scale;
+            let ev_in = prob_z.evaluate(&u_in, 1.0, true, &prob_z.committed0, &prob_z.contact0, &u_in, 0.0, contact::ENGAGED_BAND, &[scale]).unwrap();
+            assert!((ev_in.tangent.as_ref().unwrap().diagonal()[ux_z] - (k0_s + ks_s)).abs() <= 1e-12 * (k0_s + ks_s));
+            assert!((ev_in.internal[ux_z] - k0_s * u_in[ux_z]).abs() <= 1e-12 * (k0_s * scale));
+            let mut u_out = vec![0.0; mesh_z.dofs()];
+            u_out[ux_z] = -2.0 * contact::ENGAGED_BAND * scale;
+            let ev_out =
+                prob_z.evaluate(&u_out, 1.0, true, &prob_z.committed0, &prob_z.contact0, &u_out, 0.0, contact::ENGAGED_BAND, &[scale]).unwrap();
+            assert!((ev_out.tangent.as_ref().unwrap().diagonal()[ux_z] - k0_s).abs() <= 1e-12 * k0_s);
+        }
+
+        // Repeated active set along dq triggers bracketed secant-bisection damping (s < 1.0).
+        let Procedure::NonlinearStatic(settings) = &model.step("Step").unwrap().procedure else {
+            panic!("expected nonlinear static step");
+        };
+        let rotation: Vec<bool> =
+            (0..mesh.dofs()).map(|d| matches!(mesh.layout.locate(d), Some((_, DofKind::Rx | DofKind::Ry | DofKind::Rz)))).collect();
+        let rotation_eq: Vec<bool> = problem.red.eq_dof.iter().map(|d| rotation[*d]).collect();
+        let neq = problem.red.neq();
+        let ux_eq = problem.red.eq_dof.iter().position(|&d| d == ux_dof).unwrap();
+        let stop_count = problem.mesh.discrete.stops.len();
+        let mut run = Run {
+            problem,
+            settings,
+            limits: &limits,
+            force_scale: 0.0,
+            force_floor: None,
+            moment_scale: 0.0,
+            moment_floor: 0.0,
+            length: None,
+            prescribed: (0.0, 0.0),
+            rotation,
+            rotation_eq,
+            iterations: 0,
+            factor_entries: 0,
+            committed: Vec::new(),
+            couplings_committed: CouplingState::identity(0),
+            undeformed: None,
+            contact: Vec::new(),
+            reference: vec![0.0; mesh.dofs()],
+            band: 0.0,
+            stop_band: 0.0,
+            stop_scale: vec![0.0; stop_count],
+            augmentations: 0,
+            augmentation: 0,
+            converged_scale: 0.0,
+            converged_moment: 0.0,
+        };
+        let state = NonlinearState { q: vec![0.0; neq], couplings: CouplingState::identity(0) };
+        let mut dq = vec![0.0; neq];
+        dq[ux_eq] = 0.5;
+        let g0 = 25.0;
+        let seen = vec![vec![0u8], vec![2u8]];
+        let (s, damped_eval) = run.line_search_with_stops(&state, &dq, 1.0, g0, &[0u8], &seen).unwrap();
+        assert!(s > 0.0 && s < 0.1, "expected damped step near stop engagement, got s={s}");
+        let gs = dot(&dq, &run.problem.free_residual_at(&damped_eval, 1.0));
+        assert!(gs.abs() <= 0.1 * g0, "expected |gs| <= 0.1*g0, got {gs}");
     }
 }

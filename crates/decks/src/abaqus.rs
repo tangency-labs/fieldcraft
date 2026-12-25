@@ -837,8 +837,9 @@ fn discrete_groups<'r>(model: &Model, r: &'r Resolved) -> Result<Vec<DiscreteGro
                 rot_supported.insert(c.first);
             } else if c.kind == ConnectorKind::Bushing && !r.is_planar() && has_rot(c.first) {
                 let entry = grounded_bush_axes.entry(c.first).or_default();
-                for (i, &k) in c.stiffness[3..].iter().enumerate() {
-                    if k > 0.0 {
+                let k = c.effective_stiffness();
+                for (i, &kv) in k[3..].iter().enumerate() {
+                    if kv > 0.0 {
                         entry.push(c.frame[i]);
                     }
                 }
@@ -857,9 +858,10 @@ fn discrete_groups<'r>(model: &Model, r: &'r Resolved) -> Result<Vec<DiscreteGro
         let mut changed = false;
         for c in &r.connectors {
             let Some(b) = c.second else { continue };
+            let eff_stiffness = c.effective_stiffness();
             let propagates_full =
                 (matches!(c.kind, ConnectorKind::Rigid | ConnectorKind::Slider) && !r.is_planar() && has_rot(c.first) && has_rot(b))
-                    || (is_eligible_bushing(c) && c.stiffness[3..].iter().all(|&k| k > 0.0));
+                    || (is_eligible_bushing(c) && eff_stiffness[3..].iter().all(|&k| k > 0.0));
             if propagates_full {
                 if rot_supported.contains(&c.first) {
                     changed |= rot_supported.insert(b);
@@ -867,7 +869,7 @@ fn discrete_groups<'r>(model: &Model, r: &'r Resolved) -> Result<Vec<DiscreteGro
                     changed |= rot_supported.insert(c.first);
                 }
             } else if is_eligible_bushing(c) {
-                let axes: Vec<[f64; 3]> = (0..3).filter(|&i| c.stiffness[3 + i] > 0.0).map(|i| c.frame[i]).collect();
+                let axes: Vec<[f64; 3]> = (0..3).filter(|&i| eff_stiffness[3 + i] > 0.0).map(|i| c.frame[i]).collect();
                 if rot_supported.contains(&c.first)
                     && !rot_supported.contains(&b)
                     && rot_axes_span_3d(bc_rot.get(&b).copied().unwrap_or([false; 3]), &axes)
@@ -887,7 +889,22 @@ fn discrete_groups<'r>(model: &Model, r: &'r Resolved) -> Result<Vec<DiscreteGro
     }
     let mut connector_names: BTreeMap<(&str, &str), (Option<String>, Option<String>)> = BTreeMap::new();
     for c in &r.connectors {
-        let has_beh = c.stiffness.iter().any(|&v| v > 0.0) || c.damping.iter().any(|&v| v > 0.0);
+        if c.stiffness_matrix.as_ref().is_some_and(fieldcraft_model::connector::has_off_diagonal) {
+            bad.insert(format!(
+                "connector `{}`: a coupled 6×6 stiffness matrix is not written to Abaqus decks yet (use diagonal `stiffness` or solve in FieldCraft)",
+                c.name
+            ));
+            continue;
+        }
+        if !c.stops.is_empty() {
+            bad.insert(format!(
+                "connector `{}`: travel stops (`stops`) are not written to Abaqus decks yet (solve in FieldCraft `nonlinear_static` or remove `stops`)",
+                c.name
+            ));
+            continue;
+        }
+        let eff_stiffness = c.effective_stiffness();
+        let has_beh = eff_stiffness.iter().any(|&v| v > 0.0) || c.damping.iter().any(|&v| v > 0.0);
         let (element_type, frame) = if r.is_planar() {
             match c.kind {
                 ConnectorKind::Rigid => ("CONN2D2", c.frame),
@@ -917,7 +934,7 @@ fn discrete_groups<'r>(model: &Model, r: &'r Resolved) -> Result<Vec<DiscreteGro
                 ));
                 continue;
             }
-            let has_full_rot_k = c.stiffness[3..].iter().all(|&k| k > 0.0);
+            let has_full_rot_k = eff_stiffness[3..].iter().all(|&k| k > 0.0);
             let rot_ok = match c.second {
                 None => rot_supported.contains(&c.first) || has_full_rot_k,
                 Some(b) => {
@@ -967,7 +984,7 @@ fn discrete_groups<'r>(model: &Model, r: &'r Resolved) -> Result<Vec<DiscreteGro
             &c.name,
             "conn",
             element_type,
-            DiscreteProperty::Connector { kind: c.kind, frame, orientation, behavior, stiffness: c.stiffness, damping: c.damping },
+            DiscreteProperty::Connector { kind: c.kind, frame, orientation, behavior, stiffness: eff_stiffness, damping: c.damping },
             (label()?, nodes),
         );
     }

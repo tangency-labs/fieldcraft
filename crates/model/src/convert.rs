@@ -268,14 +268,36 @@ impl Quantities for Spring {
 
 impl Quantities for Connector {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
-        let Connector { kind: _, first: _, second: _, axis: _, axis2: _, stiffness, damping } = self;
+        let Connector { kind: _, first: _, second: _, axis: _, axis2: _, stiffness, stiffness_matrix, damping, stops } = self;
         if let Some(k) = stiffness {
             each(&mut k[..3], Q::Stiffness, f);
             each(&mut k[3..], Q::RotationalStiffness, f);
         }
+        if let Some(m) = stiffness_matrix {
+            for (i, row) in m.iter_mut().enumerate() {
+                for (j, v) in row.iter_mut().enumerate() {
+                    let q = match (i < 3, j < 3) {
+                        (true, true) => Q::Stiffness,
+                        (false, false) => Q::RotationalStiffness,
+                        (true, false) | (false, true) => Q::CouplingStiffness,
+                    };
+                    f(q, v);
+                }
+            }
+        }
         if let Some(c) = damping {
             each(&mut c[..3], Q::Damping, f);
             each(&mut c[3..], Q::RotationalDamping, f);
+        }
+        for s in stops {
+            let (q_motion, q_stiff) = if s.component <= 3 { (Q::Length, Q::Stiffness) } else { (Q::Angle, Q::RotationalStiffness) };
+            if let Some(v) = &mut s.min {
+                f(q_motion, v);
+            }
+            if let Some(v) = &mut s.max {
+                f(q_motion, v);
+            }
+            f(q_stiff, &mut s.stiffness);
         }
     }
 }

@@ -1,0 +1,24 @@
+[
+ {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+ {"command": "model.reference_point.create", "params": {"name": "Base", "xyz": [0, 0, 0]}},
+ {"command": "model.reference_point.create", "params": {"name": "Carriage", "xyz": [0, 0, 0]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "FixBase", "type": "fixed", "target": {"reference_point": "Base"}}},
+ {"command": "model.connector.create", "params": {
+  "name": "Slide",
+  "kind": "slider",
+  "first": {"reference_point": "Base"},
+  "second": {"reference_point": "Carriage"},
+  "axis": [1, 0, 0],
+  "stiffness": [100, 0, 0, 0, 0, 0],
+  "stops": [{"component": 1, "min": -1.0, "max": 2.0, "stiffness": 9900}]
+ }},
+ {"command": "model.load.create", "params": {"name": "Load1", "type": "force", "target": {"reference_point": "Carriage"}, "vector": [150, 0, 0]}},
+ {"command": "model.load.create", "params": {"name": "Load2", "type": "force", "target": {"reference_point": "Carriage"}, "vector": [1200, 0, 0]}},
+ {"command": "model.load.create", "params": {"name": "Load3", "type": "force", "target": {"reference_point": "Carriage"}, "vector": [-1100, 0, 0]}},
+ {"command": "model.step.create", "params": {"name": "BeforeStop", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false, "initial_increment": 0.5, "max_increment": 0.5}, "boundary_conditions": ["FixBase"], "loads": ["Load1"]}},
+ {"command": "model.step.create", "params": {"name": "UpperStop", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false, "continues_from": "BeforeStop", "initial_increment": 0.25, "max_increment": 0.25}, "boundary_conditions": ["FixBase"], "loads": ["Load2"]}},
+ {"command": "model.step.create", "params": {"name": "LowerStop", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false, "continues_from": "UpperStop", "initial_increment": 0.25, "max_increment": 0.25}, "boundary_conditions": ["FixBase"], "loads": ["Load3"]}},
+ {"command": "solve.nonlinear", "params": {"step": "BeforeStop"}, "id": "before_stop"},
+ {"command": "solve.nonlinear", "params": {"step": "UpperStop"}, "id": "upper_stop"},
+ {"command": "solve.nonlinear", "params": {"step": "LowerStop"}, "id": "lower_stop"}
+]

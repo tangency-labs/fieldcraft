@@ -587,7 +587,7 @@ definition_commands!(
     Connector,
     "connector",
     "Connector",
-    r#"{"name": "pin", "kind": "rigid|hinge|slider|cylindrical|spherical|planar|bushing", "first": {"set": "…"} | {"reference_point": "…"}, "second": (optional; without it `first` connects to ground), "axis": [x, y, z] (optional local axis 1; default [1, 0, 0]), "axis2": [x, y, z] (optional vector in the 1–2 plane), "stiffness": [k1, k2, k3, kr1, kr2, kr3] (optional local stiffness on unconstrained DOFs), "damping": [c1, c2, c3, cr1, cr2, cr3] (optional local damping on unconstrained DOFs)}"#,
+    r#"{"name": "pin", "kind": "rigid|hinge|slider|cylindrical|spherical|planar|bushing", "first": {"set": "…"} | {"reference_point": "…"}, "second": (optional; without it `first` connects to ground), "axis": [x, y, z] (optional local axis 1; default [1, 0, 0]), "axis2": [x, y, z] (optional vector in the 1–2 plane), "stiffness": [k1, k2, k3, kr1, kr2, kr3] (optional local stiffness on unconstrained DOFs), "stiffness_matrix": [[...], ...] (optional symmetric positive-semidefinite 6×6 local stiffness matrix; not with `stiffness`), "damping": [c1, c2, c3, cr1, cr2, cr3] (optional local damping on unconstrained DOFs), "stops": [{"component": 1..6, "min": …, "max": …, "stiffness": k}] (optional travel stops on unconstrained DOFs in nonlinear static)}"#,
     super::forms::CONNECTOR,
     super::forms::CONNECTOR_DELETE,
     add_connector,
@@ -1680,6 +1680,97 @@ pub(crate) mod tests {
         assert!(s.model.connector("Pin").is_some());
         s.execute("model.connector.delete", &json!({"name": "Pin"})).unwrap();
         assert!(s.model.connectors().is_empty());
+
+        // Full 6x6 stiffness matrix unit conversion and hostile rejections through commands.
+        let mut mat = [[0.0; 6]; 6];
+        mat[0][0] = 10.0; // N/mm -> 10_000 N/m
+        mat[1][1] = 20.0;
+        mat[2][2] = 20.0;
+        mat[3][3] = 2000.0; // N·mm/rad -> 2 N·m/rad
+        mat[4][4] = 4000.0;
+        mat[5][5] = 4000.0;
+        mat[1][5] = 50.0; // N/rad -> 50 N/rad
+        mat[5][1] = 50.0;
+        s.execute(
+            "model.connector.create",
+            &json!({"name": "Bearing", "kind": "bushing", "first": {"reference_point": "A"}, "stiffness_matrix": mat}),
+        )
+        .unwrap();
+        let stored = s.model.connector("Bearing").unwrap().stiffness_matrix.unwrap();
+        assert!((stored[0][0] - 10_000.0).abs() < 1e-8 && (stored[1][5] - 50.0).abs() < 1e-9 && (stored[3][3] - 2.0).abs() < 1e-9);
+
+        let mut edited = mat;
+        edited[0][0] = 25.0; // 25 N/mm -> 25_000 N/m
+        s.execute(
+            "model.connector.edit",
+            &json!({"name": "Bearing", "kind": "bushing", "first": {"reference_point": "A"}, "stiffness_matrix": edited}),
+        )
+        .unwrap();
+        assert!((s.model.connector("Bearing").unwrap().stiffness_matrix.unwrap()[0][0] - 25_000.0).abs() < 1e-8);
+
+        let mut bad_asym = mat;
+        bad_asym[1][5] = 75.0;
+        assert!(
+            s.execute(
+                "model.connector.create",
+                &json!({"name": "Bad", "kind": "bushing", "first": {"reference_point": "A"}, "stiffness_matrix": bad_asym}),
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("75")
+        );
+
+        // Travel stops: translational bounds mm -> m, stiffness N/mm -> N/m; rotational rad & N*mm/rad -> N*m/rad.
+        s.execute(
+            "model.connector.create",
+            &json!({
+                "name": "CylStops",
+                "kind": "cylindrical",
+                "first": {"reference_point": "A"},
+                "stops": [
+                    {"component": 1, "min": -10, "max": 20, "stiffness": 500},
+                    {"component": 4, "min": -0.25, "stiffness": 2000}
+                ]
+            }),
+        )
+        .unwrap();
+        let stops = &s.model.connector("CylStops").unwrap().stops;
+        assert_eq!(stops.len(), 2);
+        assert!((stops[0].min.unwrap() - (-0.01)).abs() < 1e-12);
+        assert!((stops[0].max.unwrap() - 0.02).abs() < 1e-12);
+        assert!((stops[0].stiffness - 500_000.0).abs() < 1e-6);
+        assert!((stops[1].min.unwrap() - (-0.25)).abs() < 1e-12);
+        assert!((stops[1].stiffness - 2.0).abs() < 1e-9);
+
+        s.execute(
+            "model.connector.edit",
+            &json!({
+                "name": "CylStops",
+                "kind": "cylindrical",
+                "first": {"reference_point": "A"},
+                "stops": [{"component": 1, "min": -5, "max": 15, "stiffness": 250}]
+            }),
+        )
+        .unwrap();
+        let edited_stops = &s.model.connector("CylStops").unwrap().stops;
+        assert_eq!(edited_stops.len(), 1);
+        assert!((edited_stops[0].min.unwrap() - (-0.005)).abs() < 1e-12);
+        assert!((edited_stops[0].max.unwrap() - 0.015).abs() < 1e-12);
+        assert!((edited_stops[0].stiffness - 250_000.0).abs() < 1e-6);
+
+        let locked_err = s
+            .execute(
+                "model.connector.create",
+                &json!({
+                    "name": "BadStop",
+                    "kind": "hinge",
+                    "first": {"reference_point": "A"},
+                    "stops": [{"component": 1, "max": 5, "stiffness": 100}]
+                }),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(locked_err.contains("locks local"), "{locked_err}");
     }
 
     /// A section form starts on the kind that fits its set's elements (#1355): solid, beam, rod,

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::bcs::Target;
-use crate::{Error, Model, Result, context, finite, insert_new, nonnegative, remove_existing, replace_existing};
+use crate::{Error, Model, Result, context, finite, insert_new, nonnegative, positive, remove_existing, replace_existing};
 
 /// Relative error bound of a unit vector's components: normalising divides three components by a
 /// norm of three squares (about four roundings, each at most `f64::EPSILON`). A component or a
@@ -117,6 +117,27 @@ impl ConnectorKind {
     }
 }
 
+/// Travel stop on one unconstrained local degree of freedom of a [`Connector`].
+///
+/// Inside `[min, max]` the stop transmits zero force and zero stiffness; outside the bound it
+/// engages with constant slope `stiffness`: `k * (q - max)` above `max`, and `k * (q - min)`
+/// below `min`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectorStop {
+    /// Local DOF component index (`1..=3` translations, `4..=6` rotations).
+    pub component: usize,
+    /// Optional lower travel bound (`m` for `1..=3`, `rad` for `4..=6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    /// Optional upper travel bound (`m` for `1..=3`, `rad` for `4..=6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// Penalty/contact stiffness engaged once relative travel crosses `min` or `max`
+    /// (`N/m` for `1..=3`, `N·m/rad` for `4..=6`).
+    pub stiffness: f64,
+}
+
 /// A mechanical connector between `first` and `second` (or ground when `second` is `None`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,9 +155,210 @@ pub struct Connector {
     /// Optional local stiffness `[k1, k2, k3, kr1, kr2, kr3]` (N/m for 1–3, N·m/rad for 4–6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stiffness: Option<[f64; 6]>,
+    /// Optional symmetric positive-semidefinite 6 × 6 local stiffness matrix (N/m for 1–3 × 1–3,
+    /// N/rad for translational–rotational coupling, N·m/rad for 4–6 × 4–6); mutually exclusive
+    /// with diagonal `stiffness`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stiffness_matrix: Option<[[f64; 6]; 6]>,
     /// Optional local damping `[c1, c2, c3, cr1, cr2, cr3]` (N·s/m for 1–3, N·m·s/rad for 4–6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damping: Option<[f64; 6]>,
+    /// Optional travel stops on unconstrained local DOFs (active only in nonlinear static steps).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<ConnectorStop>,
+}
+
+/// Relative tolerance for symmetry of a user-supplied 6 × 6 stiffness matrix: matches the `1e-12`
+/// unit-system consistency tolerance (`units::display`) so decimal/imperial conversion round-off
+/// passes while genuinely asymmetric entries are rejected.
+const SYMMETRY_TOLERANCE: f64 = 1e-12; // unit-factors: relative symmetry tolerance
+
+/// Relative eigenvalue tolerance for positive semidefiniteness of a diagonally scaled `n × n`
+/// (`n <= 6`) matrix: by Weyl's inequality (Golub & Van Loan, *Matrix Computations*, 4th ed.,
+/// 2013), a symmetry perturbation bounded by [`SYMMETRY_TOLERANCE`] shifts eigenvalues by at most
+/// `||ΔA||_F <= sqrt(30) * 1e-12 ≈ 5.5e-12`, plus `O(n · ε_mach)` Jacobi rounding; `1e-11` sits
+/// cleanly above that floor while rejecting indefinite matrices.
+const PSD_EIGENVALUE_TOLERANCE: f64 = 1e-11;
+
+/// Smallest eigenvalue of a symmetric `n × n` leading block (`1 <= n <= 6`) by cyclic Jacobi
+/// rotations (Golub & Van Loan, *Matrix Computations*, 4th ed., 2013).
+fn min_symmetric_eigenvalue(a: &mut [[f64; 6]; 6], n: usize) -> f64 {
+    // Cyclic Jacobi converges quadratically for n <= 6 in ~5–10 sweeps; 50 is a generous safety cap.
+    const MAX_SWEEPS: usize = 50;
+    for _ in 0..MAX_SWEEPS {
+        let off = a.iter().take(n).enumerate().flat_map(|(p, row)| row.iter().take(n).skip(p + 1)).fold(0.0f64, |m, v| m.max(v.abs()));
+        if off == 0.0 {
+            break;
+        }
+        let mut changed = false;
+        for p in 0..n {
+            for q in (p + 1)..n {
+                let apq = a[p][q];
+                if apq == 0.0 {
+                    continue;
+                }
+                let app = a[p][p];
+                let aqq = a[q][q];
+                let thresh = 1e-15 * (app.abs() + aqq.abs());
+                if apq.abs() <= thresh {
+                    continue;
+                }
+                changed = true;
+                let tau = (aqq - app) / (2.0 * apq);
+                let t = if tau >= 0.0 { 1.0 / (tau + (1.0 + tau * tau).sqrt()) } else { -1.0 / (-tau + (1.0 + tau * tau).sqrt()) };
+                let c = 1.0 / (1.0 + t * t).sqrt();
+                let s = t * c;
+                let rho = s / (1.0 + c);
+                let mut new_p = a[p];
+                let mut new_q = a[q];
+                new_p[p] = app - t * apq;
+                new_q[q] = aqq + t * apq;
+                new_p[q] = 0.0;
+                new_q[p] = 0.0;
+                for (r, row) in a.iter_mut().take(n).enumerate() {
+                    if r == p || r == q {
+                        continue;
+                    }
+                    let arp = row[p];
+                    let arq = row[q];
+                    let np = arp - s * (arq + rho * arp);
+                    let nq = arq + s * (arp - rho * arq);
+                    row[p] = np;
+                    row[q] = nq;
+                    new_p[r] = np;
+                    new_q[r] = nq;
+                }
+                a[p] = new_p;
+                a[q] = new_q;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut min_ev = a[0][0];
+    for row in a.iter().take(n).skip(1).enumerate() {
+        let idx = row.0 + 1;
+        if row.1[idx] < min_ev {
+            min_ev = row.1[idx];
+        }
+    }
+    min_ev
+}
+
+/// Whether `m` has any non-zero off-diagonal coupling entry.
+pub fn has_off_diagonal(m: &[[f64; 6]; 6]) -> bool {
+    for (i, row) in m.iter().enumerate() {
+        for (j, &v) in row.iter().enumerate() {
+            if i != j && v != 0.0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Symmetrize `m` by averaging `(m[i][j] + m[j][i]) / 2` after symmetry validation.
+pub fn symmetrize_matrix(m: [[f64; 6]; 6]) -> [[f64; 6]; 6] {
+    std::array::from_fn(|i| std::array::from_fn(|j| if i == j { m[i][i] } else { 0.5 * m[i][j] + 0.5 * m[j][i] }))
+}
+
+/// Whether the symmetric matrix `m` restricted to `indices` (each in `0..6`) is strictly
+/// positive definite.
+pub fn is_positive_definite_on(m: &[[f64; 6]; 6], indices: &[usize]) -> bool {
+    let n = indices.len();
+    if n == 0 {
+        return true;
+    }
+    for &i in indices {
+        if i >= 6 || m[i][i] <= 0.0 {
+            return false;
+        }
+    }
+    let mut norm = [[0.0f64; 6]; 6];
+    for (a, &ia) in indices.iter().enumerate() {
+        for (b, &ib) in indices.iter().enumerate() {
+            norm[a][b] = if a == b { 1.0 } else { ((0.5 * m[ia][ib] + 0.5 * m[ib][ia]) / m[ia][ia].sqrt()) / m[ib][ib].sqrt() };
+        }
+    }
+    min_symmetric_eigenvalue(&mut norm, n) > PSD_EIGENVALUE_TOLERANCE
+}
+
+/// Validate a 6 × 6 connector stiffness matrix: finite, symmetric, zero on locked DOFs,
+/// non-negative diagonal with at least one positive entry, and positive semidefinite.
+fn validate_stiffness_matrix(m: &[[f64; 6]; 6], locked: [bool; 6], label: &str) -> Result<()> {
+    for (i, row) in m.iter().enumerate() {
+        for (j, &v) in row.iter().enumerate() {
+            if !v.is_finite() {
+                return Err(Error::Invalid(format!("connector stiffness matrix entry ({}, {}) must be finite, got {v}", i + 1, j + 1)));
+            }
+        }
+    }
+    for (i, row) in m.iter().enumerate() {
+        for (j, &a) in row.iter().enumerate().skip(i + 1) {
+            let b = m[j][i];
+            let scale = a.abs().max(b.abs());
+            if (a - b).abs() > SYMMETRY_TOLERANCE * scale {
+                return Err(Error::Invalid(format!("connector stiffness matrix is not symmetric at ({}, {}): {a} != {b}", i + 1, j + 1)));
+            }
+        }
+    }
+    for (i, &is_locked) in locked.iter().enumerate() {
+        if is_locked {
+            for (j, &v) in m[i].iter().enumerate() {
+                if v != 0.0 {
+                    return Err(Error::Invalid(format!(
+                        "a {label} connector locks local {}, so stiffness matrix entry ({}, {}) must be zero, got {v}",
+                        DOF_NAMES[i],
+                        i + 1,
+                        j + 1
+                    )));
+                }
+            }
+        }
+    }
+    let mut active = [0usize; 6];
+    let mut n_active = 0usize;
+    for (i, row) in m.iter().enumerate() {
+        let d = row[i];
+        if d < 0.0 {
+            return Err(Error::Invalid(format!("connector stiffness matrix diagonal ({}, {}) must be non-negative, got {d}", i + 1, i + 1)));
+        }
+        if d == 0.0 {
+            for (j, &v) in row.iter().enumerate() {
+                if v != 0.0 {
+                    return Err(Error::Invalid(format!(
+                        "connector stiffness matrix is not positive semidefinite: zero diagonal ({}, {}) with entry {v} at ({}, {})",
+                        i + 1,
+                        i + 1,
+                        i + 1,
+                        j + 1
+                    )));
+                }
+            }
+        } else {
+            active[n_active] = i;
+            n_active += 1;
+        }
+    }
+    if n_active == 0 {
+        return Err(Error::Invalid("connector stiffness matrix needs at least one positive diagonal entry".into()));
+    }
+    let mut norm = [[0.0f64; 6]; 6];
+    let mut raw = [[0.0f64; 6]; 6];
+    for (a, &ia) in active.iter().take(n_active).enumerate() {
+        for (b, &ib) in active.iter().take(n_active).enumerate() {
+            let sym = if a == b { m[ia][ia] } else { 0.5 * m[ia][ib] + 0.5 * m[ib][ia] };
+            raw[a][b] = sym;
+            norm[a][b] = if a == b { 1.0 } else { (sym / m[ia][ia].sqrt()) / m[ib][ib].sqrt() };
+        }
+    }
+    let min_norm = min_symmetric_eigenvalue(&mut norm, n_active);
+    if min_norm < -PSD_EIGENVALUE_TOLERANCE {
+        let min_raw = min_symmetric_eigenvalue(&mut raw, n_active);
+        return Err(Error::Invalid(format!("connector stiffness matrix is not positive semidefinite (smallest eigenvalue {min_raw:.6e})")));
+    }
+    Ok(())
 }
 
 /// Normalize a finite non-zero 3-vector, preserving exact unit vectors bit-for-bit.
@@ -204,12 +426,32 @@ pub fn orthonormal_frame(axis: Option<[f64; 3]>, axis2: Option<[f64; 3]>) -> Res
 impl Connector {
     /// Build a rigid connector between two targets.
     pub fn rigid(first: Target, second: Option<Target>) -> Self {
-        Self { kind: ConnectorKind::Rigid, first, second, axis: None, axis2: None, stiffness: None, damping: None }
+        Self {
+            kind: ConnectorKind::Rigid,
+            first,
+            second,
+            axis: None,
+            axis2: None,
+            stiffness: None,
+            stiffness_matrix: None,
+            damping: None,
+            stops: Vec::new(),
+        }
     }
 
     /// Build a bushing connector with 6-DOF stiffness and optional damping.
     pub fn bushing(first: Target, second: Option<Target>, stiffness: [f64; 6], damping: Option<[f64; 6]>) -> Self {
-        Self { kind: ConnectorKind::Bushing, first, second, axis: None, axis2: None, stiffness: Some(stiffness), damping }
+        Self {
+            kind: ConnectorKind::Bushing,
+            first,
+            second,
+            axis: None,
+            axis2: None,
+            stiffness: Some(stiffness),
+            stiffness_matrix: None,
+            damping,
+            stops: Vec::new(),
+        }
     }
 
     /// The targets it connects (`first`, and `second` when present).
@@ -250,21 +492,80 @@ impl Connector {
             }
             Ok(())
         };
+        if self.stiffness.is_some() && self.stiffness_matrix.is_some() {
+            return Err(Error::Invalid("specify either `stiffness` or `stiffness_matrix`, not both".into()));
+        }
         if let Some(k) = self.stiffness {
             check_values("stiffness", k)?;
+        }
+        if let Some(m) = &self.stiffness_matrix {
+            validate_stiffness_matrix(m, locked, self.kind.label())?;
         }
         if let Some(c) = self.damping {
             check_values("damping", c)?;
         }
-        if self.kind == ConnectorKind::Bushing && self.stiffness.is_none() && self.damping.is_none() {
-            return Err(Error::Invalid("a bushing needs stiffness, damping or both".into()));
+        let mut stop_seen = [false; 6];
+        for stop in &self.stops {
+            if !(1..=6).contains(&stop.component) {
+                return Err(Error::Invalid(format!("connector stop component must be in 1..=6, got {}", stop.component)));
+            }
+            let idx = stop.component - 1;
+            if locked[idx] {
+                return Err(Error::Invalid(format!(
+                    "a {} connector locks local {}, so it cannot carry a stop on component {}",
+                    self.kind.label(),
+                    DOF_NAMES[idx],
+                    stop.component
+                )));
+            }
+            if stop_seen[idx] {
+                return Err(Error::Invalid(format!("duplicate stop on connector component {} ({})", stop.component, DOF_NAMES[idx])));
+            }
+            stop_seen[idx] = true;
+            if stop.min.is_none() && stop.max.is_none() {
+                return Err(Error::Invalid(format!("connector stop on component {} needs at least one bound (`min` or `max`)", stop.component)));
+            }
+            if let Some(lo) = stop.min {
+                finite("stop lower bound", lo)?;
+            }
+            if let Some(hi) = stop.max {
+                finite("stop upper bound", hi)?;
+            }
+            if let (Some(lo), Some(hi)) = (stop.min, stop.max)
+                && lo > hi
+            {
+                return Err(Error::Invalid(format!("connector stop lower bound {lo} exceeds upper bound {hi} on component {}", stop.component)));
+            }
+            if let Some(lo) = stop.min
+                && lo > 0.0
+            {
+                return Err(Error::Invalid(format!("connector stop lower bound {lo} must be <= 0 on component {}", stop.component)));
+            }
+            if let Some(hi) = stop.max
+                && hi < 0.0
+            {
+                return Err(Error::Invalid(format!("connector stop upper bound {hi} must be >= 0 on component {}", stop.component)));
+            }
+            positive("stop stiffness", stop.stiffness)?;
+        }
+        if self.kind == ConnectorKind::Bushing
+            && self.stiffness.is_none()
+            && self.stiffness_matrix.is_none()
+            && self.damping.is_none()
+            && self.stops.is_empty()
+        {
+            return Err(Error::Invalid("a bushing needs stiffness, stiffness_matrix, damping, stops or a combination".into()));
         }
         Ok(())
     }
 
-    /// Whether either stiffness or damping has a non-zero rotational component (indices 3..6).
+    /// Whether stiffness, stiffness matrix, damping or stops involve a rotational component
+    /// (indices 3..6 / components 4..=6).
     pub fn has_rotational_behavior(&self) -> bool {
-        self.stiffness.is_some_and(|k| k[3..].iter().any(|&v| v > 0.0)) || self.damping.is_some_and(|c| c[3..].iter().any(|&v| v > 0.0))
+        self.stiffness.is_some_and(|k| k[3..].iter().any(|&v| v > 0.0))
+            || self.stiffness_matrix.is_some_and(|m| (3..6).any(|i| m[i][i] > 0.0))
+            || self.damping.is_some_and(|c| c[3..].iter().any(|&v| v > 0.0))
+            || self.stops.iter().any(|s| s.component >= 4)
     }
 
     /// Whether the connector involves rotational DOFs on its endpoints.
@@ -283,7 +584,28 @@ pub struct ResolvedConnector {
     /// Right-handed orthonormal basis `[e1, e2, e3]` in global axes.
     pub frame: [[f64; 3]; 3],
     pub stiffness: [f64; 6],
+    pub stiffness_matrix: Option<[[f64; 6]; 6]>,
     pub damping: [f64; 6],
+    pub stops: Vec<ConnectorStop>,
+}
+
+impl ResolvedConnector {
+    /// Diagonal stiffness vector (from `stiffness`, or the diagonal of `stiffness_matrix`).
+    pub fn effective_stiffness(&self) -> [f64; 6] {
+        match self.stiffness_matrix {
+            Some(m) => std::array::from_fn(|i| m[i][i]),
+            None => self.stiffness,
+        }
+    }
+
+    /// Whether the resolved connector involves rotational DOFs on its endpoints.
+    pub fn needs_rotations(&self) -> bool {
+        self.kind.locks_rotation()
+            || self.stiffness[3..].iter().any(|&v| v > 0.0)
+            || self.stiffness_matrix.is_some_and(|m| (3..6).any(|i| m[i][i] > 0.0))
+            || self.damping[3..].iter().any(|&v| v > 0.0)
+            || self.stops.iter().any(|s| s.component >= 4)
+    }
 }
 
 impl Model {
@@ -362,7 +684,9 @@ mod tests {
             axis: Some([1.0, 1.0, 0.0]),
             axis2: Some([0.0, 1.0, 0.0]),
             stiffness: Some([1e5, 2e5, 3e5, 1e3, 2e3, 3e3]),
+            stiffness_matrix: None,
             damping: Some([10.0, 20.0, 30.0, 1.0, 2.0, 3.0]),
+            stops: Vec::new(),
         };
         let bf = bush.frame().unwrap();
         let s2 = std::f64::consts::FRAC_1_SQRT_2;
@@ -423,7 +747,9 @@ mod tests {
                 axis: Some([0.0, 0.0, 1.0]),
                 axis2: None,
                 stiffness: Some([0.0, 0.0, 0.0, 50.0, 0.0, 0.0]),
+                stiffness_matrix: None,
                 damping: Some([0.0, 0.0, 0.0, 2.0, 0.0, 0.0]),
+                stops: Vec::new(),
             },
         )
         .unwrap();
@@ -628,7 +954,9 @@ mod tests {
                 axis: None,
                 axis2: None,
                 stiffness: None,
+                stiffness_matrix: None,
                 damping: None,
+                stops: Vec::new(),
             },
         )
         .unwrap();
@@ -646,7 +974,9 @@ mod tests {
                 axis: None,
                 axis2: None,
                 stiffness: None,
+                stiffness_matrix: None,
                 damping: None,
+                stops: Vec::new(),
             },
         )
         .unwrap();
@@ -661,7 +991,9 @@ mod tests {
                 axis: None,
                 axis2: None,
                 stiffness: None,
+                stiffness_matrix: None,
                 damping: None,
+                stops: Vec::new(),
             },
         )
         .unwrap();
@@ -704,7 +1036,9 @@ mod tests {
                     axis: None,
                     axis2: None,
                     stiffness: Some([100.0, 100.0, 100.0, 0.0, 0.0, 0.0]),
+                    stiffness_matrix: None,
                     damping: Some([0.0, 0.0, 5.0, 0.0, 0.0, 0.0]),
+                    stops: Vec::new(),
                 },
             )
             .unwrap();
@@ -768,7 +1102,9 @@ mod tests {
                     axis,
                     axis2,
                     stiffness: Some(stiffness),
+                    stiffness_matrix: None,
                     damping: None,
+                    stops: Vec::new(),
                 },
             )
             .unwrap();
@@ -827,7 +1163,9 @@ mod tests {
                         axis: Some([0.0, 0.0, 1.0]),
                         axis2: None,
                         stiffness: None,
+                        stiffness_matrix: None,
                         damping: None,
+                        stops: Vec::new(),
                     },
                 )
                 .unwrap();
@@ -869,5 +1207,411 @@ mod tests {
     fn a_tiny_axis_gives_its_direction() {
         let f = orthonormal_frame(Some([1e-13, 0.0, 0.0]), None).unwrap();
         assert_eq!(f[0], [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn stiffness_matrix_validation_units_and_grounding() {
+        use crate::units::Preset;
+        use crate::{DisplaySystem, ReferencePoint, Step};
+
+        let mut m = Model::default();
+        m.add_reference_point("rp", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+        m.add_step(Step::new("Static", crate::Procedure::Static {}), None).unwrap();
+
+        // Coupled radial-tilt bearing stiffness matrix (SPD).
+        let mut bearing = [[0.0; 6]; 6];
+        bearing[0][0] = 1.0e6;
+        bearing[1][1] = 2.0e6;
+        bearing[2][2] = 2.0e6;
+        bearing[3][3] = 5.0e2;
+        bearing[4][4] = 8.0e2;
+        bearing[5][5] = 8.0e2;
+        bearing[1][5] = 1.5e4;
+        bearing[5][1] = 1.5e4;
+        bearing[2][4] = -1.5e4;
+        bearing[4][2] = -1.5e4;
+        m.add_connector(
+            "bearing",
+            Connector {
+                kind: ConnectorKind::Bushing,
+                first: Target::ReferencePoint("rp".into()),
+                second: None,
+                axis: None,
+                axis2: None,
+                stiffness: None,
+                stiffness_matrix: Some(bearing),
+                damping: None,
+                stops: Vec::new(),
+            },
+        )
+        .unwrap();
+        let diag = m.check();
+        assert!(!diag.iter().any(|d| d.message.contains("free to move as a rigid body")), "{diag:?}");
+
+        // Unit conversion round-trip for 3x3 translational, coupling, and 3x3 rotational blocks.
+        let mm = DisplaySystem::new(Preset::MmTonneS);
+        let converted = m.without_mesh().converted(&|q, v| mm.express(q, v).ok()).unwrap();
+        let mc = converted.connector("bearing").unwrap().stiffness_matrix.unwrap();
+        // N/m -> N/mm (* 1e-3), N/rad -> N/rad (* 1), N·m/rad -> N·mm/rad (* 1e3).
+        assert!((mc[0][0] - 1.0e3).abs() < 1e-9, "{mc:?}");
+        assert!((mc[1][5] - 1.5e4).abs() < 1e-9, "{mc:?}");
+        assert!((mc[4][4] - 8.0e5).abs() < 1e-6, "{mc:?}");
+
+        // Non-unit CouplingStiffness conversion (MmKgMs: N/m -> kN/mm *1e-6, N/rad -> kN/rad *1e-3, N·m/rad -> kN·mm/rad *1).
+        let ms = DisplaySystem::new(Preset::MmKgMs);
+        let conv_ms = m.without_mesh().converted(&|q, v| ms.express(q, v).ok()).unwrap();
+        let m_ms = conv_ms.connector("bearing").unwrap().stiffness_matrix.unwrap();
+        assert!((m_ms[0][0] - 1.0).abs() < 1e-12, "{m_ms:?}");
+        assert!((m_ms[1][5] - 15.0).abs() < 1e-12, "{m_ms:?}");
+        assert!((m_ms[4][4] - 800.0).abs() < 1e-9, "{m_ms:?}");
+
+        // Legacy JSON without `stiffness_matrix` or `stops` deserializes identically and omits new keys on save.
+        let legacy_json = r#"{"kind":"bushing","first":{"reference_point":"rp"},"stiffness":[10,20,30,1,2,3]}"#;
+        let legacy: Connector = serde_json::from_str(legacy_json).unwrap();
+        assert!(legacy.stiffness_matrix.is_none() && legacy.stops.is_empty());
+        let reserialized = serde_json::to_string(&legacy).unwrap();
+        assert!(!reserialized.contains("stiffness_matrix") && !reserialized.contains("stops"), "{reserialized}");
+
+        // Non-finite and all-zero matrices are refused.
+        for (bad_val, expected) in [(f64::NAN, "must be finite"), (f64::INFINITY, "must be finite"), (0.0, "at least one positive diagonal")] {
+            let mut bad = [[0.0; 6]; 6];
+            bad[0][0] = bad_val;
+            let err = m
+                .add_connector(
+                    "bad_entry",
+                    Connector {
+                        kind: ConnectorKind::Bushing,
+                        first: Target::ReferencePoint("rp".into()),
+                        second: None,
+                        axis: None,
+                        axis2: None,
+                        stiffness: None,
+                        stiffness_matrix: Some(bad),
+                        damping: None,
+                        stops: Vec::new(),
+                    },
+                )
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expected), "expected `{expected}` in `{err}`");
+        }
+
+        // Huge-diagonal indefinite matrix does not overflow diagonal normalization.
+        let mut huge_indef = [[0.0; 6]; 6];
+        huge_indef[0][0] = 1e200;
+        huge_indef[1][1] = 1e200;
+        huge_indef[0][1] = 2e200;
+        huge_indef[1][0] = 2e200;
+        let huge_err = m
+            .add_connector(
+                "bad_huge",
+                Connector {
+                    kind: ConnectorKind::Bushing,
+                    first: Target::ReferencePoint("rp".into()),
+                    second: None,
+                    axis: None,
+                    axis2: None,
+                    stiffness: None,
+                    stiffness_matrix: Some(huge_indef),
+                    damping: None,
+                    stops: Vec::new(),
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(huge_err.contains("not positive semidefinite"), "{huge_err}");
+
+        // Rank-deficient PSD matrix (min eigenvalue 0) is accepted on definition, but does not fully restrain rigid-body motion.
+        let mut singular = [[0.0; 6]; 6];
+        for (i, row) in singular.iter_mut().enumerate() {
+            row[i] = 100.0;
+        }
+        singular[0][1] = 100.0;
+        singular[1][0] = 100.0;
+        let mut m_sing = Model::default();
+        m_sing.add_reference_point("rp", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+        m_sing.add_step(Step::new("Static", crate::Procedure::Static {}), None).unwrap();
+        m_sing
+            .add_connector(
+                "sing_bearing",
+                Connector {
+                    kind: ConnectorKind::Bushing,
+                    first: Target::ReferencePoint("rp".into()),
+                    second: None,
+                    axis: None,
+                    axis2: None,
+                    stiffness: None,
+                    stiffness_matrix: Some(singular),
+                    damping: None,
+                    stops: Vec::new(),
+                },
+            )
+            .unwrap();
+        let diag_sing = m_sing.check();
+        assert!(diag_sing.iter().any(|d| d.message.contains("free to move as a rigid body")), "{diag_sing:?}");
+
+        // Asymmetric matrix is refused naming indices and offending values.
+        let mut asym = bearing;
+        asym[1][5] = 1.6e4;
+        let err = m
+            .add_connector(
+                "bad_asym",
+                Connector {
+                    kind: ConnectorKind::Bushing,
+                    first: Target::ReferencePoint("rp".into()),
+                    second: None,
+                    axis: None,
+                    axis2: None,
+                    stiffness: None,
+                    stiffness_matrix: Some(asym),
+                    damping: None,
+                    stops: Vec::new(),
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not symmetric") && err.contains("16000") && err.contains("15000"), "{err}");
+
+        // Indefinite matrix (coupling violates Cauchy-Schwarz) is refused with the negative eigenvalue.
+        let mut indef = [[0.0; 6]; 6];
+        indef[0][0] = 100.0;
+        indef[1][1] = 100.0;
+        indef[0][1] = 200.0;
+        indef[1][0] = 200.0;
+        let err = m
+            .add_connector(
+                "bad_indef",
+                Connector {
+                    kind: ConnectorKind::Bushing,
+                    first: Target::ReferencePoint("rp".into()),
+                    second: None,
+                    axis: None,
+                    axis2: None,
+                    stiffness: None,
+                    stiffness_matrix: Some(indef),
+                    damping: None,
+                    stops: Vec::new(),
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not positive semidefinite") && err.contains("-1.000000e2"), "{err}");
+
+        // Negative diagonal is refused with its value.
+        let mut neg = [[0.0; 6]; 6];
+        neg[0][0] = 100.0;
+        neg[2][2] = -25.0;
+        let err = m
+            .add_connector(
+                "bad_neg",
+                Connector {
+                    kind: ConnectorKind::Bushing,
+                    first: Target::ReferencePoint("rp".into()),
+                    second: None,
+                    axis: None,
+                    axis2: None,
+                    stiffness: None,
+                    stiffness_matrix: Some(neg),
+                    damping: None,
+                    stops: Vec::new(),
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("non-negative") && err.contains("-25"), "{err}");
+
+        // Zero diagonal with non-zero off-diagonal is refused with the off-diagonal value.
+        let mut zero_diag = [[0.0; 6]; 6];
+        zero_diag[0][0] = 100.0;
+        zero_diag[0][1] = 50.0;
+        zero_diag[1][0] = 50.0;
+        let err = m
+            .add_connector(
+                "bad_zd",
+                Connector {
+                    kind: ConnectorKind::Bushing,
+                    first: Target::ReferencePoint("rp".into()),
+                    second: None,
+                    axis: None,
+                    axis2: None,
+                    stiffness: None,
+                    stiffness_matrix: Some(zero_diag),
+                    damping: None,
+                    stops: Vec::new(),
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("zero diagonal") && err.contains("50"), "{err}");
+
+        // Both stiffness and stiffness_matrix at once is refused.
+        let err = m
+            .add_connector(
+                "bad_both",
+                Connector {
+                    kind: ConnectorKind::Bushing,
+                    first: Target::ReferencePoint("rp".into()),
+                    second: None,
+                    axis: None,
+                    axis2: None,
+                    stiffness: Some([1.0; 6]),
+                    stiffness_matrix: Some(bearing),
+                    damping: None,
+                    stops: Vec::new(),
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not both"), "{err}");
+
+        // Locked DOF with non-zero matrix entry is refused.
+        let err = m
+            .add_connector(
+                "bad_locked",
+                Connector {
+                    kind: ConnectorKind::Hinge,
+                    first: Target::ReferencePoint("rp".into()),
+                    second: None,
+                    axis: None,
+                    axis2: None,
+                    stiffness: None,
+                    stiffness_matrix: Some(bearing),
+                    damping: None,
+                    stops: Vec::new(),
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("locks local"), "{err}");
+    }
+
+    #[test]
+    fn connector_stops_validation_units_and_rotations() {
+        use crate::units::Preset;
+        use crate::{ConnectorStop, DisplaySystem, ReferencePoint};
+
+        let mut m = Model::default();
+        m.add_reference_point("rp", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+
+        let valid = Connector {
+            kind: ConnectorKind::Cylindrical,
+            first: Target::ReferencePoint("rp".into()),
+            second: None,
+            axis: None,
+            axis2: None,
+            stiffness: Some([100.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            stiffness_matrix: None,
+            damping: None,
+            stops: vec![
+                ConnectorStop { component: 1, min: Some(-0.01), max: Some(0.02), stiffness: 1e6 },
+                ConnectorStop { component: 4, min: Some(-0.2), max: None, stiffness: 5e3 },
+            ],
+        };
+        assert!(valid.needs_rotations());
+        m.add_connector("cyl", valid).unwrap();
+
+        // Unit conversion: translational m -> mm (* 1e3), N/m -> N/mm (* 1e-3); rotational rad and N*m/rad -> N*mm/rad (* 1e3).
+        let mm = DisplaySystem::new(Preset::MmTonneS);
+        let converted = m.without_mesh().converted(&|q, v| mm.express(q, v).ok()).unwrap();
+        let stops = &converted.connector("cyl").unwrap().stops;
+        assert!((stops[0].min.unwrap() - (-10.0)).abs() < 1e-12);
+        assert!((stops[0].max.unwrap() - 20.0).abs() < 1e-12);
+        assert!((stops[0].stiffness - 1.0e3).abs() < 1e-9);
+        assert!((stops[1].min.unwrap() - (-0.2)).abs() < 1e-12);
+        assert!((stops[1].stiffness - 5.0e6).abs() < 1e-6);
+
+        // Bushing with stops only (no baseline stiffness or damping) is valid.
+        let stop_only_bushing = Connector {
+            kind: ConnectorKind::Bushing,
+            first: Target::ReferencePoint("rp".into()),
+            second: None,
+            axis: None,
+            axis2: None,
+            stiffness: None,
+            stiffness_matrix: None,
+            damping: None,
+            stops: vec![ConnectorStop { component: 1, min: None, max: Some(0.005), stiffness: 1e5 }],
+        };
+        assert!(!stop_only_bushing.needs_rotations());
+        m.add_connector("bump", stop_only_bushing).unwrap();
+
+        // Invalid stop configurations are refused with clear reasons.
+        for (bad_stop, expected) in [
+            (ConnectorStop { component: 0, min: Some(0.0), max: None, stiffness: 100.0 }, "1..=6"),
+            (ConnectorStop { component: 7, min: Some(0.0), max: None, stiffness: 100.0 }, "1..=6"),
+            (ConnectorStop { component: 2, min: Some(0.0), max: None, stiffness: 100.0 }, "locks local u2"),
+            (ConnectorStop { component: 1, min: None, max: None, stiffness: 100.0 }, "at least one bound"),
+            (ConnectorStop { component: 1, min: Some(0.02), max: Some(0.01), stiffness: 100.0 }, "exceeds upper bound"),
+            (ConnectorStop { component: 1, min: Some(0.005), max: Some(0.02), stiffness: 100.0 }, "must be <= 0"),
+            (ConnectorStop { component: 1, min: Some(-0.02), max: Some(-0.005), stiffness: 100.0 }, "must be >= 0"),
+            (ConnectorStop { component: 1, min: Some(f64::NAN), max: None, stiffness: 100.0 }, "finite"),
+            (ConnectorStop { component: 1, min: Some(0.0), max: Some(0.01), stiffness: 0.0 }, "stop stiffness"),
+            (ConnectorStop { component: 1, min: Some(0.0), max: Some(0.01), stiffness: -10.0 }, "stop stiffness"),
+            (ConnectorStop { component: 1, min: Some(0.0), max: Some(0.01), stiffness: f64::INFINITY }, "stop stiffness"),
+        ] {
+            let err = m
+                .add_connector(
+                    "bad_stop",
+                    Connector {
+                        kind: ConnectorKind::Slider,
+                        first: Target::ReferencePoint("rp".into()),
+                        second: None,
+                        axis: None,
+                        axis2: None,
+                        stiffness: None,
+                        stiffness_matrix: None,
+                        damping: None,
+                        stops: vec![bad_stop],
+                    },
+                )
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expected), "expected `{expected}` in `{err}`");
+        }
+
+        // Duplicate component is refused.
+        let dup_err = m
+            .add_connector(
+                "dup_stop",
+                Connector {
+                    kind: ConnectorKind::Bushing,
+                    first: Target::ReferencePoint("rp".into()),
+                    second: None,
+                    axis: None,
+                    axis2: None,
+                    stiffness: None,
+                    stiffness_matrix: None,
+                    damping: None,
+                    stops: vec![
+                        ConnectorStop { component: 1, min: Some(-0.01), max: None, stiffness: 1e4 },
+                        ConnectorStop { component: 1, min: None, max: Some(0.01), stiffness: 1e4 },
+                    ],
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(dup_err.contains("duplicate stop"), "{dup_err}");
+
+        // Zero-clearance stop [0, 0] is valid; legacy JSON without `stops` deserializes cleanly.
+        m.add_connector(
+            "zero_gap",
+            Connector {
+                kind: ConnectorKind::Slider,
+                first: Target::ReferencePoint("rp".into()),
+                second: None,
+                axis: None,
+                axis2: None,
+                stiffness: None,
+                stiffness_matrix: None,
+                damping: None,
+                stops: vec![ConnectorStop { component: 1, min: Some(0.0), max: Some(0.0), stiffness: 1e4 }],
+            },
+        )
+        .unwrap();
+        let legacy_json = r#"{"kind":"bushing","first":{"reference_point":"rp"},"stiffness":[10,20,30,1,2,3]}"#;
+        let legacy: Connector = serde_json::from_str(legacy_json).unwrap();
+        assert!(legacy.stops.is_empty());
+        let re_json = serde_json::to_string(&legacy).unwrap();
+        assert!(!re_json.contains("stops"), "{re_json}");
     }
 }
