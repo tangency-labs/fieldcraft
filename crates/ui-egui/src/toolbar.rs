@@ -669,7 +669,7 @@ mod tests {
     /// A coming-soon entry draws the empty master, whether it has art or not; a ready one its own icon.
     #[test]
     fn a_planned_entry_draws_no_icon() {
-        for planned in ["results.vectors", "mesh.size.adapt"] {
+        for planned in ["results.particles", "mesh.size.adapt"] {
             let c = catalogue::find(planned).unwrap();
             assert!(c.milestone().is_some(), "{planned} is planned");
             assert_eq!(icon_of(c), NO_ICON, "{planned}");

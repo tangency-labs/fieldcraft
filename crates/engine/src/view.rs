@@ -811,6 +811,8 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         let (min, max) = crate::results::plot_range(field, nodes, &values)?;
         Some((field, min, max, values))
     });
+    // The contour's values as the field has them, before the infinite ones are drawn finite.
+    let mut own_values: Option<Vec<f64>> = None;
     if let Some((field, min, max, mut values)) = contour {
         let extrema = if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_extrema(nodes, &values).unwrap_or((min, max))
@@ -821,7 +823,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         };
         shown.contour = Some((field.id().to_string(), extrema.0, extrema.1));
         let mut bands = view.bands(min.1, max.1);
-        let stored = values.clone();
+        let stored = &*own_values.insert(values.clone());
         if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_plot_values(&mut values, &mut bands);
         } else if field.is_fatigue() {
@@ -829,7 +831,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             crate::results::fatigue_plot_values(&mut values, &bands);
         }
         let of = |values: &[f64], label: u32| nodes.binary_search(&label).ok().and_then(|i| values.get(i).copied()).unwrap_or(f64::NAN);
-        let (at, raw) = (|label: u32| of(&values, label), |label: u32| of(&stored, label));
+        let (at, raw) = (|label: u32| of(&values, label), |label: u32| of(stored, label));
         let color = |band: Option<u32>| band.map_or(p.no_result, |k| bands_color(&p.contour, p.contour_over, &bands, k));
         let field = CapField { at: &at, raw: &raw, bands: &bands, color: &color, level: view.level };
         field_scene(&mut scene, Some(s), &drawn, s.style, Show::DEFAULT, &field, p);
@@ -839,6 +841,12 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     } else if let Some(plane) = &plane {
         cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, None, p);
     }
+    let keeps = |label: u32| {
+        let Some((level, values)) = view.level.zip(own_values.as_ref()) else { return true };
+        nodes.binary_search(&label).ok().and_then(|i| values.get(i)).is_some_and(|v| level.keeps(*v))
+    };
+    let on = crate::vectors::Plotted { pick, drawn: &drawn, plane: plane.as_ref(), keeps: &keeps, swing: 1.0, turn: None };
+    crate::vectors::add(&mut scene, Some(&s.model), result, view, &on, p.streamline);
     let mut bounds = base.bounds;
     bounds.union(drawn.bounds);
     let extent = Show::DEFAULT.extent(&drawn);

@@ -475,7 +475,7 @@ fn fluid_step(s: &Session, p: &Value) -> Result<(String, std::sync::Arc<crate::S
 }
 
 /// A whole number in `range`, when given.
-fn whole(p: &Value, key: &str, range: std::ops::RangeInclusive<u64>) -> Result<Option<u64>> {
+pub(super) fn whole(p: &Value, key: &str, range: std::ops::RangeInclusive<u64>) -> Result<Option<u64>> {
     match p.get(key).filter(|v| !v.is_null()) {
         None => Ok(None),
         Some(v) => v.as_u64().filter(|n| range.contains(n)).map(Some).ok_or_else(|| EngineError::param(key, super::mesh::whole_in(&range))),

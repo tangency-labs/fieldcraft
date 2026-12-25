@@ -259,6 +259,17 @@ tetrahedra in which the field is linear (Doi & Koide 1991), so the numbers follo
 converge with the mesh. Shell faces are cut at the value too, but count in no volume. A saved view does
 not keep the surface.
 
+### Arrows
+
+`results.vectors` draws a nodal vector as arrows over the plot: `displacement`, `velocity`, `reaction`
+(the tip at its node, as a load is drawn) or `heat_flux`. The longest is `size` of the model's size and the
+others are in proportion. At most `count` are drawn, at nodes on the surface, and the largest stands for its
+neighbours, so a peak is never thinned away:
+
+```json
+{"command": "results.vectors", "params": {"step": "Load", "field": "reaction", "size": 0.15}}
+```
+
 ## Worked example
 
 The `bracket-hex` sample: the filleted steel L-bracket meshed all-hex in 30 mapped blocks,

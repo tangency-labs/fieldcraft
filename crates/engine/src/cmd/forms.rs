@@ -4415,6 +4415,21 @@ pub const ISOSURFACE: &[Field] = &[
     choice("keep", "Show", &[("above", "Above the value"), ("below", "Below the value")]).help("The side of the value that stays.").def("\"above\""),
     flag("show", "Cut at the value").help("Off brings the whole part back.").def("true"),
 ];
+pub const VECTORS: &[Field] = &[
+    SOLVED,
+    choice(
+        "field",
+        "Vectors",
+        &[("displacement", "Displacement"), ("velocity", "Velocity"), ("reaction", "Reaction force"), ("heat_flux", "Heat flux")],
+    )
+    .help("Displacement of any structural step, velocity of a dynamic one, reaction force of a static one, or heat flux of a heat step.")
+    .hint("the one shown"),
+    range("size", "Longest arrow", D::None, 0.01, 1.0).help("The longest arrow as a share of the model's size.").def("0.1"),
+    int("count", "Most arrows", 1, crate::vectors::MAX_COUNT as i64)
+        .help("Where nodes are closer, the largest arrow stands for its neighbours.")
+        .def("500"),
+    flag("show", "Show arrows").help("Off takes them away.").def("true"),
+];
 pub const MODES: &[Field] = &[SOLVED, int("mode", "Mode", 1, 1_000_000).help("The mode shape shown.").def("1")];
 pub const ANIMATE: &[Field] = &[flag("on", "Animate").help("Play the deformation or the frames.").def("true")];
 pub const FRAME: &[Field] = &[

@@ -995,7 +995,7 @@ pub static CATALOGUE: &[Capability] = &[
     soon("results.cut", "Cut", View, "Fringes", "M9", "Section cuts through the model"),
     ready("results.slice", "Flow Slice", View, "Fringes", "A fluid step's velocity, pressure or temperature on a slice"),
     ready("results.surface", "Flow on Surfaces", View, "Fringes", "Colour a fluid step's obstacles by a field"),
-    soon("results.vectors", "Vectors", View, "Fringes", "M9", "Vector fields as arrows"),
+    ready("results.vectors", "Vectors", View, "Fringes", "Arrows of a step's displacements, velocities, reaction forces or heat flux"),
     ready("results.isosurface", "Iso-surface", View, "Fringes", "Only the part where a field is above or below a value, closed by the surface at the value, with its area and volume"),
     soon("results.envelope", "Envelope", View, "Fringes", "M9", "The largest and smallest values over steps and frames"),
     soon("results.difference", "Difference", View, "Fringes", "M9", "The difference of two results"),

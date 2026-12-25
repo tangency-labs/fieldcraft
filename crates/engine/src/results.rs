@@ -985,6 +985,9 @@ pub struct ResultsView {
     /// Draw only the part where the contour's field is above or below a value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<fieldcraft_render::section::Level>,
+    /// Arrows of a nodal vector over the plot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vectors: Option<crate::vectors::VectorView>,
     /// The mode shown, from 1 (frequency steps).
     pub mode: usize,
     /// The field frame shown (explicit steps); `None` is the last.
@@ -1070,6 +1073,7 @@ impl ResultsView {
             range_min: largest.map(|m| -m),
             range_max: largest,
             level: None,
+            vectors: None,
             mode: 1,
             frame: None,
             animate: false,
@@ -1924,6 +1928,7 @@ mod tests {
             range_min: Some(-2.0),
             range_max: Some(2.0),
             level: None,
+            vectors: None,
             mode: 1,
             frame: None,
             animate: false,

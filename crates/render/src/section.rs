@@ -314,6 +314,11 @@ impl Level {
         if self.above { self.value - v } else { v - self.value }
     }
 
+    /// Whether a value is on the kept side; one that is not a number is not.
+    pub fn keeps(&self, v: f64) -> bool {
+        self.away(v) <= 0.0
+    }
+
     /// The part of the segment `p`, with the field's values `v` at its ends, that is kept.
     pub fn clip_line(&self, p: [Vec3; 2], v: [f64; 2]) -> Option<[Vec3; 2]> {
         let [a, b] = v.map(|v| self.away(v));
