@@ -1,0 +1,29 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "base_shear_cqc": {
+      "band": 2.2779598090622954e-8,
+      "value": 22.77959809062295
+    },
+    "base_shear_srss": {
+      "band": 2.2768399153212333e-8,
+      "value": 22.768399153212332
+    },
+    "first_floor_cqc": {
+      "band": 2.531066454513662e-13,
+      "value": 0.00025310664545136614
+    },
+    "first_floor_srss": {
+      "band": 2.5298221281347037e-13,
+      "value": 0.00025298221281347036
+    },
+    "second_floor_cqc": {
+      "band": 4.0871522743772067e-13,
+      "value": 0.00040871522743772065
+    },
+    "second_floor_srss": {
+      "band": 4.087922591134907e-13,
+      "value": 0.00040879225911349065
+    }
+  }
+}
