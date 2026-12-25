@@ -2,8 +2,8 @@
 
 The Material menu offers **Browse Material Library** and **Add Library Material**. The same
 actions are `model.material.library.list` and `model.material.library.add` in scripts, the CLI and
-MCP. Browse all twenty-eight entries, or filter `family` to `steel`, `stainless`, `cast_iron`,
-`aluminium`, `copper`, `titanium` or `fluid`. Adding an entry creates an ordinary editable
+MCP. Browse all thirty-one entries, or filter `family` to `steel`, `stainless`, `cast_iron`,
+`aluminium`, `copper`, `titanium`, `glass` or `fluid`. Adding an entry creates an ordinary editable
 material; it refuses a taken name.
 
 ```json
@@ -50,6 +50,8 @@ not supplied by this small catalogue. No network request or external data file i
 | `Ti6Al4V-annealed` | Annealed Ti-6Al-4V; strength row for ASTM B265 sheet/plate, 0.025-1 inch |
 | `air` | Dry air, 200-400 K: viscosity, conductivity and sea-level density curves, perfect-gas specific heat |
 | `water` | Liquid water at 0.1 MPa, 273.15-373.15 K: viscosity, conductivity, specific heat and density curves |
+| `SiO2-HPFS-7980` | Fused silica (Corning HPFS 7980), values at 25 °C, expansion 0-200 °C; no strength |
+| `Borosilicate-33` | Borosilicate glass 3.3 (SCHOTT BOROFLOAT 33), manufacturer's guide figures; no strength |
 
 ## Temperature-dependent properties
 
