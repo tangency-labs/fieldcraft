@@ -1,0 +1,59 @@
+{
+ "title": "Acceleration spectrum of an oscillator on a shaking base (results.psd_response)",
+ "kind": "theory",
+ "source": "S. H. Crandall, W. D. Mark, Random Vibration in Mechanical Systems, Academic Press 1963: the absolute acceleration's mean square under white noise, π f S₀ (1 + 4ζ²)/(4ζ), and its spectrum S₀ (1 + 4ζ²r²)/((1 − r²)² + 4ζ²r²) at r = f/f_n",
+ "quantities": [
+  {
+   "id": "rms_acceleration",
+   "quantity": "root mean square of the mass's absolute acceleration (m/s²)",
+   "measure": {
+    "from": "response",
+    "pointer": "/rms/0"
+   },
+   "value": 39.79533455334085,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "the band 0.01 to 200 Hz leaves out less than 10⁻⁴ of the white noise's mean square"
+  },
+  {
+   "id": "peak_spectrum",
+   "quantity": "largest acceleration spectral density of the mass ((m/s²)²/Hz)",
+   "measure": {
+    "from": "response",
+    "pointer": "/peak/value"
+   },
+   "value": 2504.0,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "the spectrum at the natural frequency, which is on the frequency grid; its true largest value, just below, is 4·10⁻⁴ of it higher at most"
+  },
+  {
+   "id": "base_rms",
+   "quantity": "root mean square of the base's acceleration, √(S₀ Δf) (m/s²)",
+   "measure": {
+    "from": "response",
+    "pointer": "/base_rms"
+   },
+   "value": 28.283564131841658,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "a flat spectrum, integrated exactly"
+  },
+  {
+   "id": "held_rms",
+   "quantity": "root mean square of the held node's acceleration, which is the base's (m/s²)",
+   "measure": {
+    "from": "held",
+    "pointer": "/rms/0"
+   },
+   "value": 28.283564131841658,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "the node moves with the base"
+  }
+ ]
+}
