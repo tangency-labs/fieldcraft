@@ -95,6 +95,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     // Stand-ins for working commands whose own icon is not drawn yet.
     ("model.cyclic_symmetry.create", "pattern_circ", ""),
     ("model.material.library.add", "library", ACCENT),
+    ("model.material.from_design", "render_from_material", ACCENT),
     ("solve.history", "timeline_1d", ACCENT),
     ("mesh.seed.face", "surface", ACCENT),
     ("mesh.size.growth", "measure", ACCENT),

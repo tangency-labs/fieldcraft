@@ -600,6 +600,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/transition_temperature", Dim::Temperature),
         ],
     ),
+    ("model.material.from_design", &[("/materials/*/density", Dim::Density)]),
     ("solve.static", STATIC),
     ("solve.static.grid", STATIC_GRID),
     ("solve.nonlinear", NONLINEAR),

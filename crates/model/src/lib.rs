@@ -227,6 +227,8 @@ pub struct Model {
     sets: BTreeMap<String, Set>,
     materials: BTreeMap<String, Material>,
     sections: BTreeMap<String, Section>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    design_sections: BTreeSet<String>,
     reference_points: BTreeMap<String, ReferencePoint>,
     couplings: BTreeMap<String, Coupling>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -331,6 +333,8 @@ struct ModelData {
     materials: BTreeMap<String, Material>,
     #[serde(default)]
     sections: BTreeMap<String, Section>,
+    #[serde(default)]
+    design_sections: BTreeSet<String>,
     #[serde(default)]
     reference_points: BTreeMap<String, ReferencePoint>,
     #[serde(default)]
@@ -445,7 +449,11 @@ impl TryFrom<ModelData> for Model {
             m.add_reference_point(&n, v)?;
         }
         for (n, v) in d.sections {
-            m.add_section(&n, v)?;
+            if d.design_sections.contains(&n) {
+                m.add_design_section(&n, v)?;
+            } else {
+                m.add_section(&n, v)?;
+            }
         }
         for (n, v) in d.couplings {
             m.add_coupling(&n, v)?;
@@ -664,6 +672,7 @@ impl Model {
             sets: self.sets.clone(),
             materials: self.materials.clone(),
             sections: self.sections.clone(),
+            design_sections: self.design_sections.clone(),
             reference_points: self.reference_points.clone(),
             couplings: self.couplings.clone(),
             contacts: self.contacts.clone(),

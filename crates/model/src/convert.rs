@@ -816,6 +816,7 @@ impl Model {
             sets: _,
             materials,
             sections,
+            design_sections: _,
             reference_points,
             couplings: _,
             contacts,
