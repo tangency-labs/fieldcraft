@@ -99,6 +99,7 @@ pub mod quadrature;
 pub mod rotation;
 pub mod shape;
 pub mod shell;
+pub mod surface_load;
 pub mod transfer;
 pub mod truss;
 pub mod twist;

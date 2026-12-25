@@ -1213,7 +1213,8 @@ impl<'m> Deck<'m> {
                 | Load::Moment { .. }
                 | Load::HydrostaticPressure { .. }
                 | Load::BearingLoad { .. }
-                | Load::RemoteLoad { .. } => {
+                | Load::RemoteLoad { .. }
+                | Load::NodalForces { .. } => {
                     let card = if matches!(load, Load::Moment { .. }) { "MOMENT" } else { "FORCE" };
                     let values = self.r.nodal_loads.get(*name).map(Vec::as_slice).unwrap_or_default();
                     for (node, v) in values.iter().filter(|(_, v)| v.iter().any(|c| *c != 0.0)) {

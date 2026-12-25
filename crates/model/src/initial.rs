@@ -62,7 +62,7 @@ pub enum InitialField {
 
 /// Values by node, written as `[[label, value], …]` in label order (a map's keys would be
 /// strings, which a tagged enum cannot read back as labels); a label listed twice is refused.
-mod by_node {
+pub(crate) mod by_node {
     use std::collections::BTreeMap;
 
     use serde::de::Error as _;

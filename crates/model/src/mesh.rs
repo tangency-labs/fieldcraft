@@ -499,6 +499,32 @@ impl Model {
             }
             renamed.push((label, nodes));
         }
+        // A merged node's carried force goes to its survivor; a sum that overflows is refused before anything changes.
+        let mut carried: Vec<(String, crate::Load)> = Vec::new();
+        for (name, load) in &self.loads {
+            if let crate::Load::NodalForces { values, .. } = load
+                && values.keys().any(|n| map.contains_key(n))
+            {
+                let mut load = load.clone();
+                if let crate::Load::NodalForces { values, places, .. } = &mut load {
+                    for (&from, &to) in map {
+                        let Some(f) = values.remove(&from) else { continue };
+                        // Forces carried before the node moved stay ones the check refuses, whatever the survivor's are.
+                        let stale = places.remove(&from).filter(|at| self.nodes.get(&from).is_some_and(|n| crate::check::moved(n.xyz, *at)));
+                        let sum = values.entry(to).or_insert([0.0; 3]);
+                        *sum = [sum[0] + f[0], sum[1] + f[1], sum[2] + f[2]];
+                        if let Some(at) = stale {
+                            places.insert(to, at);
+                        } else if let Some(survivor) = self.nodes.get(&to) {
+                            places.entry(to).or_insert(survivor.xyz);
+                        }
+                    }
+                }
+                load.validate().map_err(|e| Error::Invalid(format!("load `{name}` after the merge: {e}")))?;
+                carried.push((name.clone(), load));
+            }
+        }
+        self.loads.extend(carried);
         for (label, nodes) in renamed {
             // The node order is kept, so the element's face and edge tags still hold.
             if let Some(e) = self.elements.get_mut(&label) {
@@ -559,6 +585,16 @@ impl Model {
         if nodes.is_empty() && elements.is_empty() {
             return Ok(());
         }
+        // A carried load can still name a node that is gone: no other node may take that label and its force.
+        for (name, load) in &self.loads {
+            if let crate::Load::NodalForces { values, .. } = load
+                && let Some(to) = nodes.values().find(|to| values.contains_key(to) && !nodes.contains_key(to))
+            {
+                return Err(Error::Invalid(format!(
+                    "load `{name}` still names node {to}, which is gone: run model.load.from_fluid again or remove the load before another node takes its label"
+                )));
+            }
+        }
         self.nodes = std::mem::take(&mut self.nodes).into_iter().map(|(l, n)| (node(l), n)).collect();
         self.elements = std::mem::take(&mut self.elements)
             .into_iter()
@@ -589,6 +625,13 @@ impl Model {
             set.edges.dedup();
         }
         self.relabel_step_nodes(&node);
+        for load in self.loads.values_mut() {
+            if let crate::Load::NodalForces { values, places, .. } = load {
+                for by_node in [values, places] {
+                    *by_node = std::mem::take(by_node).into_iter().map(|(n, v)| (node(n), v)).collect();
+                }
+            }
+        }
         Ok(())
     }
 
@@ -792,6 +835,32 @@ mod tests {
         assert!(m.merge_nodes(&collapse).is_err());
         assert!(m.merge_nodes(&[(1, 2)].into()).is_err(), "collapses element 1");
         assert!(m.merge_nodes(&[(9, 1)].into()).is_err());
+
+        // Two carried forces whose sum overflows are refused; others go to the survivor, at its place.
+        let carried = |f: f64| crate::Load::NodalForces {
+            set: "pins".into(),
+            values: [(1, [f, 0.0, 0.0]), (4, [f, 0.0, 0.0])].into(),
+            places: [(1, [0.0; 3]), (4, [0.0; 3])].into(),
+            source: String::new(),
+        };
+        let mut loaded = m.clone();
+        loaded.add_load("Wind", carried(1e308)).unwrap();
+        let whole = loaded.clone();
+        assert!(loaded.merge_nodes(&[(4, 1)].into()).unwrap_err().to_string().contains("`Wind`") && loaded == whole);
+        loaded.replace_load("Wind", carried(2.0)).unwrap();
+        loaded.merge_nodes(&[(4, 1)].into()).unwrap();
+        let Some(crate::Load::NodalForces { values, places, .. }) = loaded.load("Wind") else { panic!() };
+        assert_eq!((values, places), (&[(1, [4.0, 0.0, 0.0])].into(), &[(1, [0.0; 3])].into()));
+        // Forces of a node that had moved stay stale on a survivor with its own.
+        let mut stale = m.clone();
+        let mut wind = carried(2.0);
+        if let crate::Load::NodalForces { places, .. } = &mut wind {
+            places.insert(4, [0.0, 0.0, 0.5]);
+        }
+        stale.add_load("Wind", wind).unwrap();
+        stale.merge_nodes(&[(4, 1)].into()).unwrap();
+        let Some(crate::Load::NodalForces { places, .. }) = stale.load("Wind") else { panic!() };
+        assert_eq!(places, &[(1, [0.0, 0.0, 0.5])].into());
         let before = m.clone();
         assert!(m.merge_nodes(&[(4, 1), (5, 2), (6, 6)].into()).is_err());
         assert_eq!(m, before, "a refused merge changes nothing");
@@ -830,6 +899,12 @@ mod tests {
         assert!(m.renumber(&[(9, 10)].into(), &BTreeMap::new()).is_err());
         assert!(m.renumber(&[(1, 0)].into(), &BTreeMap::new()).is_err());
         assert!(m.renumber(&BTreeMap::new(), &[(1, 2)].into()).is_err());
+        // A carried force of a node that is gone keeps its label from others.
+        let mut carried = m.clone();
+        let (values, places) = ([(1, [3.0, 0.0, 0.0]), (70, [2.0, 0.0, 0.0])].into(), [(1, [0.0; 3]), (70, [0.0; 3])].into());
+        carried.add_load("Wind", crate::Load::NodalForces { set: "s".into(), values, places, source: String::new() }).unwrap();
+        let whole = carried.clone();
+        assert!(carried.renumber(&[(1, 70)].into(), &BTreeMap::new()).unwrap_err().to_string().contains("`Wind`") && carried == whole);
         assert_eq!(m, before, "a refused renumbering changes nothing");
 
         // Swap nodes 1 and 8, move elements to 11 and 12.
