@@ -59,6 +59,9 @@
 //! triangles at the size carry Instant Meshes' orientation and position fields, whose lattice
 //! points each face is triangulated on and paired, so its rows run along the curves.
 //!
+//! **Cleanup** ([`ShellOptions::cleanup`], [`cleanup`]): the irregular vertices of a finished
+//! quadrilateral mesh, of either method, are made fewer by local topological operations.
+//!
 //! **Second order** ([`ShellOptions::order`] 2, [`order`]): the finished mesh gets a node on the
 //! middle of every element edge, shared by the elements along it: on its chord, or with
 //! [`ShellOptions::project_midside`] on the curve or face the edge lies on, where one that would
@@ -83,6 +86,7 @@
 //! and the element count ([`ShellOptions::max_elements`]); the report says which stopped early.
 
 pub mod blocks;
+mod cleanup;
 mod corners;
 mod exact;
 pub mod field;
@@ -98,6 +102,7 @@ mod segments;
 #[cfg(test)]
 mod tests;
 
+pub use cleanup::CleanupReport;
 pub use imprint::Imprinted;
 pub use lattice::{LatticeReport, Leftover};
 pub use measure::{PERCENTILES, ShellQuality, Spread, shell_quality};
@@ -199,6 +204,9 @@ pub struct ShellOptions {
     /// would fold ([`corners`]); nothing without one. Either order. Not with held curves. Off by
     /// default: it moves the nodes of every first-order mesh with curved edges.
     pub project_corners: bool,
+    /// Quadrilateral kinds: refill small cavities round irregular vertices with more regular
+    /// patterns, where the worst quality around does not drop ([`cleanup`]). Off by default.
+    pub cleanup: bool,
 }
 
 /// A curve [`shell_mesh`] keeps as given ([`ShellOptions::held`]).
@@ -267,6 +275,7 @@ impl Default for ShellOptions {
             order: 1,
             project_midside: false,
             project_corners: false,
+            cleanup: false,
         }
     }
 }
@@ -277,6 +286,9 @@ impl ShellOptions {
     pub fn check_method(&self) -> Result<()> {
         if self.method != QuadMethod::Field && self.backend == field::FieldBackend::Device {
             return Err(Error::Invalid("the GPU backend smooths the field method's fields: mesh with the field method, or on the CPU".into()));
+        }
+        if self.cleanup && self.kind == ShellKind::Tri3 {
+            return Err(Error::Invalid("the cleanup changes quadrilaterals: mesh with a quadrilateral kind".into()));
         }
         match (self.method, self.kind) {
             (QuadMethod::Fast, _) | (QuadMethod::Field, ShellKind::QuadDominant) => Ok(()),
@@ -362,6 +374,8 @@ pub struct ShellReport {
     pub left_out: Vec<(u32, String)>,
     /// What the field method did ([`QuadMethod::Field`]).
     pub lattice: Option<LatticeReport>,
+    /// What the cleanup did, when asked for ([`ShellOptions::cleanup`]).
+    pub cleanup: Option<CleanupReport>,
     /// Second-order meshes: the mid-side nodes put back on their chords because on the surface
     /// they would fold an element ([`order`]).
     pub straightened: usize,
@@ -820,6 +834,9 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
             w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps, options.corner_angle)
         }
     }?;
+    if options.cleanup {
+        mesh = cleanup::clean(mesh, &target, options.max_elements)?;
+    }
     if options.project_corners
         && let Some(exact) = exact
     {
