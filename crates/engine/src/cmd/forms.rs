@@ -4571,6 +4571,12 @@ pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
 ];
+pub const RESULTS_BUCKLING_FACTORS: &[Field] = &[
+    SOLVED,
+    above_zero("required", "Required factor", D::None)
+        .help("The load factor the design must reach; the reply says whether the critical one does.")
+        .hint("none"),
+];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
@@ -4804,6 +4810,7 @@ mod tests {
         "FIELDCRAFT_CRASH_TEST",
         "no relaxation field",
         "no saved view",
+        "is not a buckling step",
         "no render",
     ];
 
