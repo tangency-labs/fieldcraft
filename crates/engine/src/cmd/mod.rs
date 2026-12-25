@@ -13,6 +13,7 @@ pub mod diagnostics;
 mod difference;
 pub(crate) mod edit;
 mod em_results;
+mod extremes;
 mod extrude;
 mod fatigue;
 pub(crate) mod file;
@@ -340,6 +341,7 @@ pub static ALL: &[CommandSpec] = &[
     results::SURFACE,
     results::STREAMLINES,
     results::REACTIONS,
+    extremes::EXTREMES,
     fluid_measure::MEASURE,
     fluid_forces::FORCES,
     results::EXPORT_CSV,
