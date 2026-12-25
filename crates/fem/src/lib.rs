@@ -104,6 +104,7 @@ pub mod transfer;
 pub mod truss;
 pub mod twist;
 pub mod uniform;
+pub mod weld;
 
 pub use basis::Basis;
 pub use dof::{DofKind, DofLayout, DofSet, ElementDofs};
