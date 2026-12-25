@@ -40,7 +40,7 @@ use fieldcraft_model::ElementKind;
 
 use crate::dense::{Cholesky, Matrix};
 use crate::element::{Formulation, Solid, ThermalStrain, accumulate_symmetric, b_block};
-use crate::material::Elasticity;
+use crate::material::{AtPoints, Elasticity};
 use crate::{Error, Result};
 
 /// The pressure unknowns of the hybrid formulation of an element kind, if it has one.
@@ -91,7 +91,9 @@ struct Mixed {
 
 /// The pressure field of a hybrid element under nodal displacements, for its stresses.
 pub(crate) struct PressureField {
-    dev: Elasticity,
+    /// D_dev and κ at the integration points.
+    parts: AtPoints<'static, (Elasticity, f64)>,
+    /// κ̄, the first point's bulk modulus ([`Solid::mixed`]).
     bulk: f64,
     /// M⁻¹ Gᵀ u, the coefficients of the volumetric strain's projection.
     coefficients: [f64; 4],
@@ -100,15 +102,15 @@ pub(crate) struct PressureField {
 }
 
 impl PressureField {
-    /// D_dev ε + p m at `x`.
-    pub(crate) fn stress(&self, strain: &[f64; 6], x: [f64; 3]) -> [f64; 6] {
+    /// D_dev ε + p m at integration point `i`, which is at `x`.
+    pub(crate) fn stress(&self, i: usize, strain: &[f64; 6], x: [f64; 3]) -> Result<[f64; 6]> {
         let basis = pressure_basis(self.np, x, &self.frame);
         let p = self.bulk * self.coefficients.iter().zip(basis).map(|(a, b)| a * b).sum::<f64>();
-        let mut s = crate::material::stress(&self.dev, strain);
+        let mut s = crate::material::stress(&self.parts.at(i)?.0, strain);
         for v in s.iter_mut().take(3) {
             *v += p;
         }
-        s
+        Ok(s)
     }
 }
 
@@ -145,15 +147,20 @@ impl Solid<'_> {
     }
 
     /// G and M (and K_dev with `kdev`, and the thermal terms with `thermal`) in one pass over
-    /// the stiffness rule.
-    fn mixed(&self, dev: &Elasticity, kdev: bool, thermal: Option<&ThermalStrain>) -> Result<Mixed> {
+    /// the stiffness rule, for the `parts` (D_dev, κ) of its points. The pressure's weak form
+    /// ∫ N_p (tr ε − tr ε_th − p/κ) dV = 0 has κ inside the integral, so where it varies over the
+    /// element M is ∫ (κ̄/κ) N_p N_pᵀ dV with κ̄ the first point's; the ratio is one, and M the
+    /// plain ∫ N_p N_pᵀ dV, for a uniform κ.
+    fn mixed(&self, parts: &AtPoints<'_, (Elasticity, f64)>, kdev: bool, thermal: Option<&ThermalStrain>) -> Result<Mixed> {
+        let bulk = parts.at(0)?.1;
         let (np, nodes, frame) = (self.np(), self.ty.nodes, self.frame());
         let mut kdev = kdev.then(|| Matrix::zeros(3 * nodes));
         let mut g = vec![0.0; 3 * nodes * np];
         let mut m = Matrix::zeros(np);
         let mut h = vec![0.0; np];
         let mut f_dev = vec![0.0; 3 * nodes];
-        for p in self.rule().points() {
+        for (i, p) in self.rule().points().iter().enumerate() {
+            let (dev, kappa) = parts.at(i)?;
             let gr = self.gradients(p.xi)?;
             let w = gr.det * p.weight;
             let gu = gr.dx.get(..nodes).unwrap_or_default();
@@ -188,9 +195,10 @@ impl Solid<'_> {
                     }
                 }
             }
+            let wm = w * (bulk / kappa);
             for a in 0..np {
                 for b in 0..np {
-                    m.add(a, b, w * np_at[a] * np_at[b]);
+                    m.add(a, b, wm * np_at[a] * np_at[b]);
                 }
             }
         }
@@ -198,9 +206,10 @@ impl Solid<'_> {
     }
 
     /// K_dev + K G M⁻¹ Gᵀ, symmetric by construction (H = M⁻¹ Gᵀ once, upper triangle mirrored).
-    pub(crate) fn hybrid_stiffness(&self, d: &Elasticity) -> Result<Matrix> {
-        let (dev, bulk) = split(d)?;
-        let Mixed { kdev, g, m, .. } = self.mixed(&dev, true, None)?;
+    pub(crate) fn hybrid_stiffness(&self, d: &AtPoints<'_, Elasticity>) -> Result<Matrix> {
+        let parts = d.map(split)?;
+        let bulk = parts.at(0)?.1;
+        let Mixed { kdev, g, m, .. } = self.mixed(&parts, true, None)?;
         let mut k = kdev.ok_or_else(|| Error::Invalid("hybrid stiffness".into()))?;
         let (n, np) = (k.n, self.np());
         let row = |i: usize| g.get(i * np..(i + 1) * np).unwrap_or_default();
@@ -225,10 +234,11 @@ impl Solid<'_> {
 
     /// The equivalent nodal forces of a thermal strain: ∫ Bᵀ D_dev ε_th dV for the deviatoric
     /// part, and K G M⁻¹ ∫ N_p tr ε_th dV for the volumetric one through the pressure.
-    pub(crate) fn hybrid_thermal_load(&self, d: &Elasticity, thermal: &ThermalStrain) -> Result<Vec<[f64; 3]>> {
-        let (dev, bulk) = split(d)?;
+    pub(crate) fn hybrid_thermal_load(&self, d: &AtPoints<'_, Elasticity>, thermal: &ThermalStrain) -> Result<Vec<[f64; 3]>> {
+        let parts = d.map(split)?;
+        let bulk = parts.at(0)?.1;
         let np = self.np();
-        let Mixed { g, m, mut h, f_dev, .. } = self.mixed(&dev, false, Some(thermal))?;
+        let Mixed { g, m, mut h, f_dev, .. } = self.mixed(&parts, false, Some(thermal))?;
         m.solve(&mut h);
         let f: Vec<f64> = f_dev
             .iter()
@@ -240,10 +250,11 @@ impl Solid<'_> {
 
     /// The element's pressure field under the nodal displacements `u` and a thermal strain:
     /// p̂ = K M⁻¹ (Gᵀ u − ∫ N_p tr ε_th dV).
-    pub(crate) fn pressure_field(&self, d: &Elasticity, u: &[[f64; 3]], thermal: Option<&ThermalStrain>) -> Result<PressureField> {
-        let (dev, bulk) = split(d)?;
+    pub(crate) fn pressure_field(&self, d: &AtPoints<'_, Elasticity>, u: &[[f64; 3]], thermal: Option<&ThermalStrain>) -> Result<PressureField> {
+        let parts = d.map(split)?;
+        let bulk = parts.at(0)?.1;
         let np = self.np();
-        let Mixed { g, m, h, .. } = self.mixed(&dev, false, thermal)?;
+        let Mixed { g, m, h, .. } = self.mixed(&parts, false, thermal)?;
         let mut pc: Vec<f64> = h.iter().map(|x| -x).collect();
         for (i, ui) in u.iter().flatten().enumerate() {
             for (k, x) in pc.iter_mut().enumerate() {
@@ -255,7 +266,7 @@ impl Solid<'_> {
         for (c, v) in coefficients.iter_mut().zip(pc) {
             *c = v;
         }
-        Ok(PressureField { dev, bulk, coefficients, np, frame: self.frame() })
+        Ok(PressureField { parts, bulk, coefficients, np, frame: self.frame() })
     }
 }
 

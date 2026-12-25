@@ -10,6 +10,8 @@
 //! S₁₁ = 1/E₁, S₁₂ = −ν₁₂/E₁, S₁₃ = −ν₁₃/E₁, S₂₃ = −ν₂₃/E₂ (ν_ji/E_j = ν_ij/E_i), and
 //! 1/G on the shear diagonal.
 
+use std::borrow::Cow;
+
 use fieldcraft_model::Elastic;
 
 use crate::dense::inverse3;
@@ -17,6 +19,67 @@ use crate::{Error, Result};
 
 /// A 6 × 6 elasticity matrix, row-major.
 pub type Elasticity = [[f64; 6]; 6];
+
+/// A property over an element's stiffness integration points: one value, or one per point in the
+/// rule's order (elastic constants that follow the temperature). Every element integral reads the
+/// value at its own point, so a property given per point is integrated, not averaged.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AtPoints<'a, T: Clone> {
+    Uniform(T),
+    Points(Cow<'a, [T]>),
+}
+
+impl<T: Clone> AtPoints<'_, T> {
+    /// The value at integration point `i`.
+    pub fn at(&self, i: usize) -> Result<&T> {
+        match self {
+            AtPoints::Uniform(v) => Ok(v),
+            AtPoints::Points(p) => {
+                p.get(i).ok_or_else(|| Error::Invalid(format!("{} material points for an element with more integration points", p.len())))
+            }
+        }
+    }
+
+    /// Each value through `f`.
+    pub(crate) fn map<U: Clone>(&self, f: impl Fn(&T) -> Result<U>) -> Result<AtPoints<'static, U>> {
+        Ok(match self {
+            AtPoints::Uniform(v) => AtPoints::Uniform(f(v)?),
+            AtPoints::Points(p) => AtPoints::Points(p.iter().map(f).collect::<Result<Vec<_>>>()?.into()),
+        })
+    }
+}
+
+impl From<&Elasticity> for AtPoints<'_, Elasticity> {
+    fn from(d: &Elasticity) -> Self {
+        AtPoints::Uniform(*d)
+    }
+}
+
+impl From<f64> for AtPoints<'_, f64> {
+    fn from(v: f64) -> Self {
+        AtPoints::Uniform(v)
+    }
+}
+
+impl<T: Clone> From<Vec<T>> for AtPoints<'_, T> {
+    fn from(v: Vec<T>) -> Self {
+        AtPoints::Points(v.into())
+    }
+}
+
+impl<'a, T: Clone> From<&'a AtPoints<'_, T>> for AtPoints<'a, T> {
+    fn from(v: &'a AtPoints<'_, T>) -> Self {
+        match v {
+            AtPoints::Uniform(v) => AtPoints::Uniform(v.clone()),
+            AtPoints::Points(p) => AtPoints::Points(Cow::Borrowed(p)),
+        }
+    }
+}
+
+/// Values `nodal` interpolated by the shape values `n`.
+pub(crate) fn interpolate(n: &[f64], nodal: &[f64]) -> f64 {
+    n.iter().zip(nodal).map(|(a, b)| a * b).sum()
+}
 
 /// Check isotropic constants: E > 0 and −1 < ν < 0.5.
 fn check_isotropic(young: f64, poisson: f64) -> Result<()> {
