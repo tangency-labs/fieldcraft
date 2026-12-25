@@ -689,7 +689,7 @@ fn other_analyses_refuse_a_sector() {
     let m = with(Procedure::Buckle { modes: 1, shift: None });
     let e = fieldcraft_solver::solve_buckle(&m, Some("Other"), &limits).unwrap_err().to_string();
     assert!(e.contains("cyclic symmetry `cyc`"), "{e}");
-    let mut m = with(Procedure::CoupledTemperatureDisplacement {});
+    let mut m = with(Procedure::CoupledTemperatureDisplacement { transient: None, output_interval: None });
     let conducts = Directional::Isotropic(1.0);
     let thermal = Thermal { conductivity: Some(conducts), specific_heat: None, expansion: Some(conducts), reference_temperature: 293.0 };
     m.replace_material("Mat", Material { thermal: Some(thermal), ..m.material("Mat").unwrap().clone() }).unwrap();

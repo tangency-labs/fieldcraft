@@ -42,6 +42,16 @@ fn stored_frames(result: &StepResult, field: Field) -> usize {
         Kind::Heat(h) if field != Field::HeatFlux => h.frames.len(),
         Kind::Explicit(e) => e.frames.len(),
         Kind::Harmonic(h) => h.frames.len(),
+        Kind::Static(r) if r.transient_coupled.is_some() => {
+            if field == Field::Temperature
+                || field.is_stress()
+                || matches!(field, Field::Displacement | Field::DisplacementX | Field::DisplacementY | Field::DisplacementZ)
+            {
+                r.transient_coupled.as_ref().map_or(0, |tc| tc.frames.len())
+            } else {
+                0
+            }
+        }
         // A frame keeps stress and contact only when the step saved them; results.path names one
         // that did not.
         Kind::Static(r)

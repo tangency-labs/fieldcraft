@@ -1,0 +1,249 @@
+{
+ "title": "Transient thermal shock of a free slab quenched symmetrically by convection (Bi = 2)",
+ "kind": "theory",
+ "source": "Symmetric 1D convective quenching of a free elastic slab of half-thickness h = 0.01 m (E = 200 GPa, ν = 0.3, α = 1.2e-5 /K, ρ = 8000 kg/m³, c_p = 500 J/(kg·K), k = 40 W/(m·K), h_c = 8000 W/(m²·K), Bi = 2, τ = h²/κ = 10 s) from T₀ = T_ref = 373.15 K to T∞ = 273.15 K: exact Fourier series T(x, t) = T∞ + (T₀ − T∞) Σ C_n exp(−λ_n² Fo) cos(λ_n x/h) with λ_n tan λ_n = Bi (H. S. Carslaw and J. C. Jaeger, Conduction of Heat in Solids, 1959) and exact lateral free-slab thermal stress σ_yy(x, t) = σ_zz(x, t) = [E α / (1 − ν)] (T_mean(t) − T(x, t)), u_x(h, t) = α h (T_mean(t) − T_ref) (B. A. Boley and J. H. Weiner, Theory of Thermal Stresses, 1960)",
+ "quantities": [
+  {
+   "id": "syy_skin_t0",
+   "quantity": "lateral stress σ_yy at the quenched skin (x = h) at t = 0 s (frame 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shock",
+     "frame": 0,
+     "at": [
+      [
+       0.01,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/1"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1.0
+   },
+   "reason": "uniform initial temperature T₀ = T_ref produces zero thermal stress at t = 0; 1 Pa is below 10⁻⁸ of the 108 MPa shock peak"
+  },
+  {
+   "id": "t_skin_fo015",
+   "quantity": "skin temperature T(h, 1.5 s) at Fo = 0.15 (frame 3)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shock",
+     "frame": 3,
+     "at": [
+      [
+       0.01,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/temperature"
+   },
+   "value": 322.943672692878,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "16 Hex20 elements with Crank–Nicolson Δt = 0.025 s give a relative skin temperature error of 7.5·10⁻⁷ at Fo = 0.15; tolerance leaves an order-of-magnitude margin"
+  },
+  {
+   "id": "t_core_fo015",
+   "quantity": "midplane temperature T(0, 1.5 s) at Fo = 0.15 (frame 3)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shock",
+     "frame": 3,
+     "at": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/temperature"
+   },
+   "value": 368.961792160746,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "16 Hex20 elements with Crank–Nicolson Δt = 0.025 s give a relative midplane temperature error of 1.4·10⁻⁶ at Fo = 0.15"
+  },
+  {
+   "id": "syy_skin_fo015",
+   "quantity": "tensile skin thermal-shock stress σ_yy(h, 1.5 s) at Fo = 0.15 (frame 3)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shock",
+     "frame": 3,
+     "at": [
+      [
+       0.01,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/1"
+   },
+   "value": 108354657.569419,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "linear corner least-squares extrapolation of the curved quadratic temperature profile across 16 Hex20 elements gives ~9·10⁻⁴ relative skin stress error at Fo = 0.15; tolerance leaves a 2× margin"
+  },
+  {
+   "id": "syy_core_fo015",
+   "quantity": "compressive midplane thermal-shock stress σ_yy(0, 1.5 s) at Fo = 0.15 (frame 3)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shock",
+     "frame": 3,
+     "at": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/1"
+   },
+   "value": -49421752.0347,
+   "tolerance": {
+    "relative": 0.003
+   },
+   "reason": "linear corner extrapolation of the curved midplane thermal stress across 16 Hex20 elements gives ~1.5·10⁻³ relative error at Fo = 0.15; tolerance leaves a 2× margin"
+  },
+  {
+   "id": "peak_von_mises_time",
+   "quantity": "time of peak von Mises stress reported by solve.static (sampled every 0.5 s)",
+   "measure": {
+    "from": "shock",
+    "pointer": "/peak_von_mises/time"
+   },
+   "value": 1.5,
+   "tolerance": {
+    "absolute": 1e-12
+   },
+   "reason": "on the 0.5 s output grid, frame 3 (t = 1.5 s, Fo = 0.15) is the governing tensile skin peak"
+  },
+  {
+   "id": "peak_von_mises_value",
+   "quantity": "peak von Mises stress reported by solve.static across all transient frames",
+   "measure": {
+    "from": "shock",
+    "pointer": "/peak_von_mises/value"
+   },
+   "value": 108354657.569419,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "matches the analytical equibiaxial tensile skin stress |σ_yy(h, 1.5 s)| within the linear corner extrapolation margin"
+  },
+  {
+   "id": "syy_core_fo020",
+   "quantity": "compressive midplane stress σ_yy(0, 2.0 s) near its peak at Fo = 0.20 (frame 4)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shock",
+     "frame": 4,
+     "at": [
+      [
+       0.0,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/1"
+   },
+   "value": -51980477.119342,
+   "tolerance": {
+    "relative": 0.003
+   },
+   "reason": "linear corner extrapolation across 16 Hex20 elements gives ~1.7·10⁻³ relative error at Fo = 0.20"
+  },
+  {
+   "id": "t_skin_fo200",
+   "quantity": "skin temperature T(h, 20 s) at Fo = 2.0 (final frame 40)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shock",
+     "frame": 40,
+     "at": [
+      [
+       0.01,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/temperature"
+   },
+   "value": 278.644168330579,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "late-time decay is dominated by the fundamental eigenmode; error is 3·10⁻⁸ relative"
+  },
+  {
+   "id": "syy_skin_fo200",
+   "quantity": "relaxed skin stress σ_yy(h, 20 s) at Fo = 2.0 (final frame 40, ~8× below peak)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shock",
+     "frame": 40,
+     "at": [
+      [
+       0.01,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/1"
+   },
+   "value": 13650283.672776,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "confirms thermal-shock stress relaxes smoothly toward zero at steady state; linear corner extrapolation error is ~5·10⁻⁴"
+  },
+  {
+   "id": "ux_skin_fo200",
+   "quantity": "half-thickness contraction u_x(h, 20 s) = α h (T_mean − T_ref) at Fo = 2.0 (frame 40)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shock",
+     "frame": 40,
+     "at": [
+      [
+       0.01,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": -1.086293987178e-05,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "free thickness contraction integrates the mean temperature directly without stress extrapolation; error is 1.7·10⁻⁷ relative"
+  }
+ ]
+}

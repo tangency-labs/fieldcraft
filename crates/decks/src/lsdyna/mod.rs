@@ -1107,10 +1107,16 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
                 d.card([Field::Blank, Field::Blank, Field::Blank, Field::Blank, Field::from(1)]);
             }
         }
+        Procedure::CoupledTemperatureDisplacement { transient: Some(_), .. } => {
+            return Err(Error::Unsupported {
+                format: FORMAT,
+                what: format!("step `{}`: transient coupled_temperature_displacement steps", step.name),
+            });
+        }
         Procedure::ExplicitDynamic(_)
         | Procedure::ImplicitDynamic(_)
         | Procedure::HeatTransfer { .. }
-        | Procedure::CoupledTemperatureDisplacement {}
+        | Procedure::CoupledTemperatureDisplacement { transient: None, .. }
         | Procedure::Buckle { .. }
         | Procedure::Cavity { .. }
         | Procedure::Driven { .. }

@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_model::nodal::edge_pressure;
 use fieldcraft_model::units::{DisplaySystem, Preset};
-use fieldcraft_model::{BoundaryCondition, Coupling, CouplingKind, Diagnostic, Load, Model, Resolved, ResolvedDirection};
+use fieldcraft_model::{BoundaryCondition, Coupling, CouplingKind, Diagnostic, Load, Model, Procedure, Resolved, ResolvedDirection};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {
@@ -159,7 +159,12 @@ pub(crate) fn unsupported(format: &'static str, items: BTreeSet<String>) -> Resu
 pub(crate) fn thermal_items(model: &Model) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for step in model.steps().iter().filter(|s| s.procedure.is_thermal()) {
-        out.insert(format!("step `{}`: {} steps (not written to decks yet)", step.name, step.procedure.name()));
+        let kind = if matches!(step.procedure, Procedure::CoupledTemperatureDisplacement { transient: Some(_), .. }) {
+            "transient coupled_temperature_displacement"
+        } else {
+            step.procedure.name()
+        };
+        out.insert(format!("step `{}`: {kind} steps (not written to decks yet)", step.name));
     }
     for name in model.boundary_conditions().iter().filter(|(_, b)| b.is_thermal()).map(|(n, _)| n) {
         out.insert(format!("boundary condition `{name}`: prescribed temperatures (not written to decks yet)"));

@@ -94,7 +94,15 @@ impl<'a> Kind<'a> {
     /// state (one frame), a temperature field, a cavity or a magnetostatic field has none.
     pub fn animates(&self) -> bool {
         match self {
-            Kind::Static(r) => r.nonlinear.as_ref().is_none_or(|h| h.frames.len() > 1),
+            Kind::Static(r) => {
+                if let Some(h) = &r.nonlinear {
+                    h.frames.len() > 1
+                } else if let Some(tc) = &r.transient_coupled {
+                    tc.frames.len() > 1
+                } else {
+                    true
+                }
+            }
             Kind::Frequency(_) | Kind::Buckling(_) | Kind::Harmonic(_) => true,
             Kind::Explicit(e) => e.frames.len() > 1,
             Kind::Fluid(f) => f.frames.len() > 1,
@@ -1118,9 +1126,12 @@ fn mode_shape<'a>(step: &str, modes: &'a [Mode], pick: Pick) -> Result<&'a [[f64
 /// of the picked mode or the picked frame's displacement, in [`StepResult::nodes`] order.
 pub fn displacements(r: &StepResult, pick: Pick) -> Result<&[[f64; 3]]> {
     match r.kind() {
-        Kind::Static(s) => match (pick.frame, &s.nonlinear) {
-            (Some(k), Some(h)) => h.frames.get(k).map(|f| f.displacement.as_slice()).ok_or_else(|| {
+        Kind::Static(s) => match (pick.frame, &s.nonlinear, &s.transient_coupled) {
+            (Some(k), Some(h), _) => h.frames.get(k).map(|f| f.displacement.as_slice()).ok_or_else(|| {
                 EngineError::Params(format!("step `{}` has frames 0 to {}; there is no frame {k}", s.step, h.frames.len().saturating_sub(1)))
+            }),
+            (Some(k), _, Some(tc)) => tc.frames.get(k).map(|f| f.displacement.as_slice()).ok_or_else(|| {
+                EngineError::Params(format!("step `{}` has frames 0 to {}; there is no frame {k}", s.step, tc.frames.len().saturating_sub(1)))
             }),
             _ => Ok(&s.displacement),
         },
@@ -1177,6 +1188,14 @@ fn saved_frame(r: &StepResult, field: Field, pick: Pick) -> Result<Option<&field
     Ok(frame_fields)
 }
 
+/// The transient coupled frame `k` of `s`.
+fn transient_coupled_frame(s: &StaticResult, k: usize) -> Result<&fieldcraft_solver::TransientCoupledFrame> {
+    let tc = s.transient_coupled.as_ref().ok_or_else(|| EngineError::Params(format!("step `{}` has no transient coupled frames", s.step)))?;
+    tc.frames
+        .get(k)
+        .ok_or_else(|| EngineError::Params(format!("step `{}` has frames 0 to {}; there is no frame {k}", s.step, tc.frames.len().saturating_sub(1))))
+}
+
 /// The stress at every node of a static or explicit result, from `frame_fields` when given.
 fn nodal_stresses<'a>(
     model: &Model,
@@ -1187,7 +1206,26 @@ fn nodal_stresses<'a>(
 ) -> Result<std::borrow::Cow<'a, [[f64; 6]]>> {
     let unavailable = || EngineError::Params(format!("{} is not available for step `{}`", field.label(), r.step()));
     match r.kind() {
-        Kind::Static(s) => Ok(std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()))),
+        Kind::Static(s) => {
+            if let Some(f) = frame_fields {
+                return Ok(std::borrow::Cow::Borrowed(f.stress.as_slice()));
+            }
+            if let (Some(k), Some(tc)) = (pick.frame, &s.transient_coupled) {
+                let f = transient_coupled_frame(s, k)?;
+                if f.has_stress() {
+                    return Ok(std::borrow::Cow::Borrowed(f.stress.as_slice()));
+                }
+                if tc.is_final_frame(k) {
+                    return Ok(std::borrow::Cow::Borrowed(s.stress.as_slice()));
+                }
+                return Err(EngineError::Params(format!(
+                    "{} was not saved at frame {k} of transient coupled step `{}` (frames keep stress only when the step's output requests stress); only final-state stress is available",
+                    field.label(),
+                    s.step
+                )));
+            }
+            Ok(std::borrow::Cow::Borrowed(s.stress.as_slice()))
+        }
         Kind::Frequency(_)
         | Kind::Buckling(_)
         | Kind::Fluid(_)
@@ -1257,7 +1295,12 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
         Field::WallHeatFlux => Err(unavailable()),
         Field::Temperature => match r.kind() {
             Kind::Heat(h) => Ok(heat_frame(h, pick)?.1.to_vec()),
-            Kind::Static(StaticResult { temperature: Some(t), .. }) => Ok(t.clone()),
+            Kind::Static(s) => {
+                if let (Some(k), Some(_)) = (pick.frame, &s.transient_coupled) {
+                    return Ok(transient_coupled_frame(s, k)?.temperature.clone());
+                }
+                s.temperature.clone().ok_or_else(unavailable)
+            }
             _ => Err(unavailable()),
         },
         Field::HeatFlux => match r.kind() {
@@ -1686,6 +1729,12 @@ impl Session {
                     out["frames"] = json!(h.load_factors());
                     let shown = v.frame.and_then(|k| h.frames.get(k)).or(h.frames.last());
                     out["load_factor"] = json!(shown.map(|f| f.load_factor));
+                } else if let Some(tc) = &s.transient_coupled {
+                    out["frames"] = tc.frames.iter().map(|f| time(f.time)).collect();
+                    let shown = v.frame.and_then(|k| tc.frames.get(k)).or(tc.frames.last());
+                    if let Some(f) = shown {
+                        out["time"] = json!(time(f.time));
+                    }
                 }
             }
             // A frame per frequency of the sweep.

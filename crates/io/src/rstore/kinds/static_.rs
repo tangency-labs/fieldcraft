@@ -13,6 +13,7 @@ use fieldcraft_fem::pipe::PipeStress;
 use fieldcraft_fem::shell::ShellStress;
 use fieldcraft_solver::analysis::{BeamResult, ElementStress, PointResult, ShellResult, StaticResult, Stats};
 use fieldcraft_solver::contact::ContactResult;
+use fieldcraft_solver::coupled::{TransientCoupledFrame, TransientCoupledHistory};
 use fieldcraft_solver::nonlinear::{CriticalKind, CriticalPoint, EndState, Frame, History, Increment, Iteration, PointFrame};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,7 +30,20 @@ use crate::zarr::codec::DataType;
 use crate::{Error, Result};
 
 pub const KIND: &str = "static";
-pub const SCHEMA: u32 = 1;
+/// Schema for linear static, steady coupled and nonlinear static results (unchanged from the
+/// original format-8 layout).
+pub const BASE_SCHEMA: u32 = 1;
+/// Highest static schema this reader accepts; schema 2 adds `transient_frames` for transient
+/// coupled thermo-mechanical steps.
+pub const SCHEMA: u32 = 2;
+
+const TRANSIENT_FRAMES: &str = "transient_frames";
+
+/// The schema written for `r`: schema 1 without transient coupled frames (byte-for-byte
+/// identical to pre-transient files), schema 2 with transient coupled frames.
+pub fn schema_for(r: &StaticResult) -> u32 {
+    if r.transient_coupled.is_some() { SCHEMA } else { BASE_SCHEMA }
+}
 
 /// The head: the step's name, the totals, the stats, which optional members are present, and the history's counts.
 #[derive(Serialize, Deserialize, Default)]
@@ -41,6 +55,8 @@ struct Head {
     reaction: bool,
     reaction_moment: bool,
     nonlinear: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    transient_coupled: bool,
     #[serde(flatten)]
     history: HistoryHead,
     /// The contact status names, in the order a status's index refers to; written when a result has contacts.
@@ -132,12 +148,22 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
     let status = contacts::status_names()?;
     let end_contacts: Vec<(Option<u32>, &ContactResult)> = r.contacts.iter().map(|c| (None, c)).collect();
     contacts::write(store, w, "contacts", &status, &end_contacts)?;
-    let (nonlinear, history, frames) = match &r.nonlinear {
+    let (nonlinear, history, mut frames) = match &r.nonlinear {
         Some(h) => {
             let (history, frames) = write_history(store, w, h, shape, &status, enc)?;
             (true, history, frames)
         }
         None => (false, HistoryHead::default(), Vec::new()),
+    };
+    let transient_coupled = match &r.transient_coupled {
+        Some(tc) => {
+            let count = write_transient_coupled(store, w, tc, n, enc)?;
+            if count > 0 {
+                frames.push((TRANSIENT_FRAMES.to_string(), count));
+            }
+            true
+        }
+        None => false,
     };
     let framed_contacts = r.nonlinear.as_ref().is_some_and(|h| h.frames.iter().any(|f| !f.contacts.is_empty()));
     let contact_status_names = if r.contacts.is_empty() && !framed_contacts { Vec::new() } else { status };
@@ -148,6 +174,7 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
         reaction,
         reaction_moment,
         nonlinear,
+        transient_coupled,
         history,
         contact_status_names,
     };
@@ -187,6 +214,7 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<StaticResult
     let shape = Shape { nodes: n, dofs: head.stats.dofs, elements: elements.len(), contacts: contact_list.len() };
     let points: Vec<usize> = elements.iter().map(|e| e.plastic_strain.len()).collect();
     let nonlinear = if head.nonlinear { Some(read_history(r, head.history, shape, &points, &contact_list, &names)?) } else { None };
+    let transient_coupled = if head.transient_coupled { Some(read_transient_coupled(r, n, reference_points.len())?) } else { None };
     Ok(StaticResult {
         step: head.step,
         nodes,
@@ -209,6 +237,7 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<StaticResult
         nonlinear,
         contacts: contact_list,
         plastic_strain,
+        transient_coupled,
     })
 }
 
@@ -887,6 +916,126 @@ fn read_end_state<S: ReadStore + ?Sized>(
     Ok(EndState { u, committed, contact, external, dead_external, internal, follower_mags, temperatures })
 }
 
+/// Writes the `transient_frames` frame set and sparse reaction / reference-point tables of a
+/// transient coupled thermo-mechanical step; returns the committed frame count.
+fn write_transient_coupled<S: WriteStore + ?Sized>(
+    store: &mut S,
+    w: &mut StepWriter,
+    tc: &TransientCoupledHistory,
+    n: usize,
+    enc: Encoding,
+) -> Result<u64> {
+    let frames = &tc.frames;
+    if frames.is_empty() {
+        return Ok(0);
+    }
+    let stress = frames.iter().any(TransientCoupledFrame::has_stress);
+    let count = u64::try_from(frames.len()).map_err(|_| Error::Limit("the transient coupled frames".into()))?;
+    let mut set = w.frames(store, TRANSIENT_FRAMES, "time", count)?;
+    set.declare(store, "displacement", DataType::F64, "nodes", 3, Some("length"), enc)?;
+    set.declare(store, "temperature", DataType::F64, "nodes", 1, Some("temperature"), enc)?;
+    if stress {
+        set.declare(store, "stress", DataType::F64, "nodes", 6, Some("pressure"), enc)?;
+    }
+    let blank =
+        if stress { vec![f64::NAN; n.checked_mul(6).ok_or_else(|| Error::Limit("a frame's stress is too large".into()))?] } else { Vec::new() };
+    for f in frames {
+        let displacement = flat(&f.displacement);
+        let owned;
+        let stress_values: &[f64] = if f.stress.is_empty() {
+            &blank
+        } else {
+            owned = flat(&f.stress);
+            &owned
+        };
+        let mut data = vec![FrameData::F64(&displacement), FrameData::F64(&f.temperature)];
+        if stress {
+            data.push(FrameData::F64(stress_values));
+        }
+        set.push(store, f.time, &data)?;
+    }
+    let present: Vec<bool> = frames.iter().map(TransientCoupledFrame::has_stress).collect();
+    w.column_bool(store, TRANSIENT_FRAMES, "stress_present", &present)?;
+    let reaction_at = ragged_offsets(frames.iter().map(|f| f.reaction.len()))?;
+    let rows = frames.iter().flat_map(|f| f.reaction.iter()).map(|(i, _)| u32_of("a reaction row", *i)).collect::<Result<Vec<u32>>>()?;
+    w.ragged_u32(store, "tables/transient_frames/reaction_rows", &reaction_at, &rows)?;
+    let reaction: Vec<f64> = frames.iter().flat_map(|f| f.reaction.iter()).flat_map(|(_, v)| v.iter().copied()).collect();
+    w.ragged_f64(store, "tables/transient_frames/reaction", 3, &reaction_at, &reaction)?;
+    let point_at = ragged_offsets(frames.iter().map(|f| f.reference_points.len()))?;
+    let points: Vec<f64> =
+        frames.iter().flat_map(|f| f.reference_points.iter()).flat_map(|p| p.displacement.iter().chain(&p.reaction).copied()).collect();
+    w.ragged_f64(store, "tables/transient_frames/reference_points", 12, &point_at, &points)?;
+    set.finish(store)
+}
+
+/// Reads the `transient_frames` frame set back and validates its counts and ascending reaction
+/// indices.
+fn read_transient_coupled<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, n: usize, point_count: usize) -> Result<TransientCoupledHistory> {
+    let committed = r.frames(TRANSIENT_FRAMES);
+    if committed == 0 {
+        return Err(Error::Invalid("a transient coupled result has no committed frames".into()));
+    }
+    let count = usize::try_from(committed).map_err(|_| Error::Limit("the transient coupled frames".into()))?;
+    let axis = r.axis(TRANSIENT_FRAMES)?;
+    check_count("the transient coupled frame axis", axis.len(), count, false)?;
+    let present = r.column_bool(TRANSIENT_FRAMES, "stress_present")?;
+    check_count("the transient coupled frame stress flags", present.len(), count, false)?;
+    let reaction_rows = ragged_u32(r, "tables/transient_frames/reaction_rows", count)?;
+    let reaction_values = ragged::<_, 3>(r, "tables/transient_frames/reaction", count)?;
+    let reference = ragged::<_, 12>(r, "tables/transient_frames/reference_points", count)?;
+
+    let displacement_all = r.frames_f64(TRANSIENT_FRAMES, "displacement")?;
+    let expected_disp =
+        count.checked_mul(3).and_then(|c| c.checked_mul(n)).ok_or_else(|| Error::Limit("the transient coupled displacements".into()))?;
+    check_count("the transient coupled frame displacements", displacement_all.len(), expected_disp, false)?;
+    let temperature_all = r.frames_f64(TRANSIENT_FRAMES, "temperature")?;
+    let expected_temp = count.checked_mul(n).ok_or_else(|| Error::Limit("the transient coupled temperatures".into()))?;
+    check_count("the transient coupled frame temperatures", temperature_all.len(), expected_temp, false)?;
+    let stress_all = if present.contains(&true) {
+        let s = r.frames_f64(TRANSIENT_FRAMES, "stress")?;
+        let expected_stress =
+            count.checked_mul(6).and_then(|c| c.checked_mul(n)).ok_or_else(|| Error::Limit("the transient coupled stresses".into()))?;
+        check_count("the transient coupled frame stresses", s.len(), expected_stress, false)?;
+        s
+    } else {
+        Vec::new()
+    };
+
+    let mut axis = axis.into_iter();
+    let mut present = present.into_iter();
+    let mut reaction_rows = reaction_rows.into_iter();
+    let mut reaction_values = reaction_values.into_iter();
+    let mut reference = reference.into_iter();
+    let mut frames: Vec<TransientCoupledFrame> = Vec::with_capacity(count);
+    for i in 0..count {
+        let rows = next_of(&mut reaction_rows, TRANSIENT_FRAMES)?;
+        let values = next_of(&mut reaction_values, TRANSIENT_FRAMES)?;
+        check_count("a transient coupled frame's reaction values", values.len(), rows.len(), false)?;
+        let indices = rows.iter().map(|&row| usize_of("a reaction row", row)).collect::<Result<Vec<usize>>>()?;
+        if !ascending(&indices) || indices.iter().any(|&node| node >= n) {
+            return Err(Error::Invalid("a transient coupled frame's reactions are not at ascending nodes of the result".into()));
+        }
+        let reaction = indices.into_iter().zip(values).collect::<Vec<(usize, [f64; 3])>>();
+        let displacement = records::<3>(frame_of(&displacement_all, i, 3 * n)?)?;
+        let temperature = frame_of(&temperature_all, i, n)?.to_vec();
+        let has_stress = next_of(&mut present, TRANSIENT_FRAMES)?;
+        let stress = if has_stress { records::<6>(frame_of(&stress_all, i, 6 * n)?)? } else { Vec::new() };
+        let reference_points: Vec<PointFrame> = next_of(&mut reference, TRANSIENT_FRAMES)?.into_iter().map(point_frame_of).collect();
+        check_count("a transient coupled frame's reference points", reference_points.len(), point_count, false)?;
+        let time = next_of(&mut axis, TRANSIENT_FRAMES)?;
+        if !time.is_finite() {
+            return Err(Error::Invalid("a transient coupled frame time must be finite".into()));
+        }
+        if let Some(prev) = frames.last()
+            && time <= prev.time
+        {
+            return Err(Error::Invalid("a transient coupled history's frame times must be strictly increasing".into()));
+        }
+        frames.push(TransientCoupledFrame { time, displacement, reaction, reference_points, temperature, stress });
+    }
+    Ok(TransientCoupledHistory { frames })
+}
+
 /// The record of one point: xyz, then six strain and six stress components.
 fn point_values(p: &PointStress) -> [f64; 15] {
     let [x, y, z] = p.xyz;
@@ -943,6 +1092,9 @@ pub fn check(s: &StaticResult) -> Result<()> {
     check_count("the von Mises stress", s.von_mises.len(), n, true)?;
     check_count("the temperature", s.temperature.as_ref().map_or(0, Vec::len), n, true)?;
     check_count("the plastic strain", s.plastic_strain.len(), n, true)?;
+    if s.nonlinear.is_some() && s.transient_coupled.is_some() {
+        return Err(Error::Invalid("a static result cannot carry both nonlinear and transient coupled histories".into()));
+    }
     if let Some(h) = &s.nonlinear {
         for f in &h.frames {
             check_count("a frame's displacement", f.displacement.len(), n, false)?;
@@ -977,6 +1129,32 @@ pub fn check(s: &StaticResult) -> Result<()> {
         if let Some((weights, offsets)) = &es.temperatures {
             check_count("the end state's temperature weights", weights.len(), n, false)?;
             check_count("the end state's temperature offsets", offsets.len(), n, false)?;
+        }
+    }
+    if let Some(tc) = &s.transient_coupled {
+        if tc.frames.is_empty() {
+            return Err(Error::Invalid("a transient coupled history has no frames".into()));
+        }
+        if let Some(first) = tc.frames.first()
+            && !first.time.is_finite()
+        {
+            return Err(Error::Invalid("a transient coupled history's frame time must be finite".into()));
+        }
+        for w in tc.frames.windows(2) {
+            if let [a, b] = w
+                && (!a.time.is_finite() || !b.time.is_finite() || b.time <= a.time)
+            {
+                return Err(Error::Invalid("a transient coupled history's frame times must be finite and strictly increasing".into()));
+            }
+        }
+        for f in &tc.frames {
+            check_count("a transient coupled frame's displacement", f.displacement.len(), n, false)?;
+            check_count("a transient coupled frame's temperature", f.temperature.len(), n, false)?;
+            check_count("a transient coupled frame's stress", f.stress.len(), n, true)?;
+            check_count("a transient coupled frame's reference points", f.reference_points.len(), s.reference_points.len(), false)?;
+            if !f.reaction.windows(2).all(|w| matches!(w, [a, b] if a.0 < b.0)) || f.reaction.iter().any(|(i, _)| *i >= n) {
+                return Err(Error::Invalid("a transient coupled frame's reactions are not at ascending nodes of the result".into()));
+            }
         }
     }
     let frame_contacts = s.nonlinear.iter().flat_map(|h| &h.frames).flat_map(|f| &f.contacts);

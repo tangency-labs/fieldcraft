@@ -212,7 +212,9 @@ fn draw_clip(s: &mut Session, render: &Render, path: &str) -> Result<Value> {
         Some(Kind::Explicit(e)) => e.frames.len(),
         Some(Kind::Fluid(f)) => f.frames.len(),
         Some(Kind::FluidFv(f)) => f.frames.len(),
-        Some(Kind::Static(r)) => r.nonlinear.as_ref().map_or(0, |h| h.frames.len()),
+        Some(Kind::Static(r)) => {
+            r.nonlinear.as_ref().map_or_else(|| r.transient_coupled.as_ref().map_or(0, |tc| tc.frames.len()), |h| h.frames.len())
+        }
         Some(Kind::Harmonic(h)) => h.frames.len(),
         Some(Kind::Frequency(_) | Kind::Buckling(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Magnetostatic(_) | Kind::Driven(_)) => 0,
     };

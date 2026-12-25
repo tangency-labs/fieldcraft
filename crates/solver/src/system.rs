@@ -1090,212 +1090,216 @@ pub fn loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, activ
     let mut f = vec![0.0; mesh.dofs()];
     for name in &step.loads {
         let load = model.load(name).ok_or_else(|| Error::Invalid(format!("load `{name}` is missing")))?;
-        match load {
-            // Hydrostatic, bearing and remote loads are resolved to nodal forces like a traction.
-            Load::Force { .. }
-            | Load::Moment { .. }
-            | Load::Traction { .. }
-            | Load::HydrostaticPressure { .. }
-            | Load::BearingLoad { .. }
-            | Load::RemoteLoad { .. } => {
-                if let Some(rp) = load.reference_point()
-                    && mesh.point(rp).is_none()
-                {
-                    return Err(Error::Invalid(format!(
-                        "load `{name}` acts on reference point `{rp}`, which no coupling ties to the mesh and no spring, connector or point mass uses"
-                    )));
-                }
-                // Moments act on the rotations, which reference points and the nodes of shells
-                // and beams have.
-                let rotation = matches!(load, Load::Moment { .. });
-                // With twist a moment is a torque about the axis, resolved to ring torques Mᵢ about Y:
-                // the hoop force of each is −Mᵢ / rᵢ: the hoop direction is the model's Z, and a right-handed
-                // rotation about +Y carries +X toward −Z (M_y = z F_x − x F_z).
-                if rotation && mesh.twist {
-                    for (label, v) in resolved.nodal_loads.get(name).map(Vec::as_slice).unwrap_or_default() {
-                        if v[1] == 0.0 {
-                            continue;
-                        }
-                        let slot =
-                            mesh.layout.slot(*label).ok_or_else(|| Error::Invalid(format!("load `{name}`: node {label} belongs to no element")))?;
-                        let radius = mesh.xyz.get(slot).map_or(0.0, |p| p[0]);
-                        if radius <= 0.0 {
-                            return Err(Error::Invalid(format!("load `{name}`: node {label} is on the axis, where a torque has no lever arm")));
-                        }
-                        let dof = mesh.dof(slot, DofKind::Uz)?;
-                        if let Some(x) = f.get_mut(dof) {
-                            *x -= v[1] / radius;
-                        }
-                    }
-                    continue;
-                }
+        add_load(&mut f, model, resolved, mesh, name, load, active)?;
+    }
+    Ok(f)
+}
+
+/// Add the equivalent nodal forces of one load `name` into `f` (heat loads and temperature fields
+/// contribute nothing here; thermal strains are assembled by [`add_thermal_loads`]).
+pub(crate) fn add_load(f: &mut [f64], model: &Model, resolved: &Resolved, mesh: &Mesh, name: &str, load: &Load, active: &[bool]) -> Result<()> {
+    match load {
+        // Hydrostatic, bearing and remote loads are resolved to nodal forces like a traction.
+        Load::Force { .. }
+        | Load::Moment { .. }
+        | Load::Traction { .. }
+        | Load::HydrostaticPressure { .. }
+        | Load::BearingLoad { .. }
+        | Load::RemoteLoad { .. } => {
+            if let Some(rp) = load.reference_point()
+                && mesh.point(rp).is_none()
+            {
+                return Err(Error::Invalid(format!(
+                    "load `{name}` acts on reference point `{rp}`, which no coupling ties to the mesh and no spring, connector or point mass uses"
+                )));
+            }
+            // Moments act on the rotations, which reference points and the nodes of shells
+            // and beams have.
+            let rotation = matches!(load, Load::Moment { .. });
+            // With twist a moment is a torque about the axis, resolved to ring torques Mᵢ about Y:
+            // the hoop force of each is −Mᵢ / rᵢ: the hoop direction is the model's Z, and a right-handed
+            // rotation about +Y carries +X toward −Z (M_y = z F_x − x F_z).
+            if rotation && mesh.twist {
                 for (label, v) in resolved.nodal_loads.get(name).map(Vec::as_slice).unwrap_or_default() {
+                    if v[1] == 0.0 {
+                        continue;
+                    }
                     let slot =
-                        mesh.layout.slot(*label).ok_or_else(|| Error::Invalid(format!("load `{name}`: node {label} belongs to no solid element")))?;
-                    let dofs = component_dofs(mesh, slot, rotation).ok_or_else(|| {
-                        Error::Invalid(format!(
-                            "moment `{name}`: node {label} has no rotations (only shell and beam nodes do); apply it to a coupled reference point"
-                        ))
-                    })?;
-                    for (dof, x) in dofs.into_iter().zip(v) {
-                        match dof {
-                            Some(dof) => {
-                                if *x != 0.0 && !active.get(dof).copied().unwrap_or(false) {
-                                    return Err(Error::Invalid(format!(
-                                        "load `{name}`: {} is not coupled to the mesh (its coupling leaves that direction free)",
-                                        mesh.describe_dof(dof)
-                                    )));
-                                }
-                                if let Some(entry) = f.get_mut(dof) {
-                                    *entry += x;
-                                }
-                            }
-                            None if *x != 0.0 => {
+                        mesh.layout.slot(*label).ok_or_else(|| Error::Invalid(format!("load `{name}`: node {label} belongs to no element")))?;
+                    let radius = mesh.xyz.get(slot).map_or(0.0, |p| p[0]);
+                    if radius <= 0.0 {
+                        return Err(Error::Invalid(format!("load `{name}`: node {label} is on the axis, where a torque has no lever arm")));
+                    }
+                    let dof = mesh.dof(slot, DofKind::Uz)?;
+                    if let Some(x) = f.get_mut(dof) {
+                        *x -= v[1] / radius;
+                    }
+                }
+                return Ok(());
+            }
+            for (label, v) in resolved.nodal_loads.get(name).map(Vec::as_slice).unwrap_or_default() {
+                let slot =
+                    mesh.layout.slot(*label).ok_or_else(|| Error::Invalid(format!("load `{name}`: node {label} belongs to no solid element")))?;
+                let dofs = component_dofs(mesh, slot, rotation).ok_or_else(|| {
+                    Error::Invalid(format!(
+                        "moment `{name}`: node {label} has no rotations (only shell and beam nodes do); apply it to a coupled reference point"
+                    ))
+                })?;
+                for (dof, x) in dofs.into_iter().zip(v) {
+                    match dof {
+                        Some(dof) => {
+                            if *x != 0.0 && !active.get(dof).copied().unwrap_or(false) {
                                 return Err(Error::Invalid(format!(
-                                    "load `{name}`: node {label} of a 2D model takes forces in the XY plane and moments about Z"
+                                    "load `{name}`: {} is not coupled to the mesh (its coupling leaves that direction free)",
+                                    mesh.describe_dof(dof)
                                 )));
                             }
-                            None => {}
+                            if let Some(entry) = f.get_mut(dof) {
+                                *entry += x;
+                            }
                         }
-                    }
-                }
-            }
-            Load::Pressure { set, magnitude } if mesh.theory.is_some() => {
-                if resolved.sets.get(set).is_some_and(|s| !s.faces.is_empty()) {
-                    return Err(Error::Invalid(format!(
-                        "load `{name}`: a 2D model's pressures act on element edges, and set `{set}` has element faces"
-                    )));
-                }
-                for g in resolved.planar_edges(set) {
-                    let extent = resolved
-                        .planar
-                        .get(&g.element)
-                        .copied()
-                        .ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} is missing", g.element)))?;
-                    let labels = model
-                        .edge_nodes(g)
-                        .ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} edge {} is missing", g.element, g.edge)))?;
-                    let idx: Vec<usize> = labels.iter().filter_map(|l| mesh.node(*l)).collect();
-                    let xyz: Vec<[f64; 3]> = idx.iter().filter_map(|i| mesh.xyz.get(*i).copied()).collect();
-                    let forces = edge_pressure(&xyz, extent, *magnitude)
-                        .map_err(|err| Error::element(g.element, fieldcraft_fem::Error::Invalid(err.to_string())))?;
-                    for (i, v) in idx.iter().zip(forces) {
-                        add(&mut f, &translations(mesh, *i)?, v);
-                    }
-                }
-            }
-            Load::Pressure { set, magnitude } => {
-                let faces = resolved.sets.get(set).map(|s| s.faces.as_slice()).unwrap_or_default();
-                for fc in faces {
-                    let labels = model
-                        .face_nodes(*fc)
-                        .ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} face {} is missing", fc.element, fc.face)))?;
-                    let idx: Vec<usize> = labels
-                        .iter()
-                        .map(|l| mesh.node(*l).ok_or_else(|| Error::Invalid(format!("load `{name}`: node {l} belongs to no solid element"))))
-                        .collect::<Result<_>>()?;
-                    let xyz: Vec<[f64; 3]> = idx.iter().filter_map(|i| mesh.xyz.get(*i).copied()).collect();
-                    let forces = face::pressure(&xyz, *magnitude).map_err(|e| Error::element(fc.element, e))?;
-                    for (i, v) in idx.iter().zip(forces) {
-                        add(&mut f, &translations(mesh, *i)?, v);
-                    }
-                }
-            }
-            Load::Gravity { acceleration, set } => {
-                let chosen: Option<&[u32]> = set.as_ref().map(|s| resolved.sets.get(s).map(|r| r.elements.as_slice()).unwrap_or_default());
-                for e in &mesh.elements {
-                    if chosen.is_some_and(|c| c.binary_search(&e.label).is_err()) {
-                        continue;
-                    }
-                    let rho = e.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", e.label)))?;
-                    body(&mut f, mesh, e, acceleration.map(|a| rho * a))?;
-                }
-                for t in &mesh.trusses {
-                    if chosen.is_some_and(|c| c.binary_search(&t.label).is_err()) {
-                        continue;
-                    }
-                    let rho = t.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", t.label)))?;
-                    bar_body(&mut f, mesh, t, acceleration.map(|a| rho * a))?;
-                }
-                for e in &mesh.structural {
-                    if chosen.is_some_and(|c| c.binary_search(&e.label).is_err()) {
-                        continue;
-                    }
-                    let rho = e.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", e.label)))?;
-                    structural_body(&mut f, mesh, e, acceleration.map(|a| rho * a))?;
-                }
-                // Point masses take gravity on the whole model.
-                if set.is_none() {
-                    mesh.discrete.add_gravity(&mut f, *acceleration, mesh);
-                }
-            }
-            // Heat loads act in heat transfer; temperature fields through their thermal strain
-            // (add_thermal_loads).
-            Load::SurfaceFlux { .. }
-            | Load::Convection { .. }
-            | Load::Radiation { .. }
-            | Load::HeatSource { .. }
-            | Load::CurrentDensity { .. }
-            | Load::Temperature { .. }
-            | Load::TemperatureField { .. } => {}
-            Load::BodyForce { set, vector } => {
-                for label in resolved.sets.get(set).map(|r| r.elements.as_slice()).unwrap_or_default() {
-                    if let Some(t) = mesh.truss(*label) {
-                        bar_body(&mut f, mesh, t, *vector)?;
-                        continue;
-                    }
-                    if let Some(e) = mesh.structural_index(*label).and_then(|i| mesh.structural.get(i)) {
-                        structural_body(&mut f, mesh, e, *vector)?;
-                        continue;
-                    }
-                    let e = mesh.element(*label).ok_or_else(|| Error::Invalid(format!("load `{name}`: element {label} is not a solid element")))?;
-                    body(&mut f, mesh, e, *vector)?;
-                }
-            }
-            Load::Dipole { .. } | Load::PlaneWave { .. } => {
-                return Err(Error::Invalid(format!("load `{name}` is an electromagnetic source; it drives driven steps only")));
-            }
-            Load::PipePressure { set, internal, external } => {
-                if mesh.theory.is_some() {
-                    return Err(Error::NotSupported(format!("pipe pressure in a 2D model (load `{name}`): planar beams carry no pipe wall")));
-                }
-                let pressure = PipePressure { internal: *internal, external: *external };
-                for label in resolved.sets.get(set).map(|r| r.elements.as_slice()).unwrap_or_default() {
-                    let not_a_pipe = || Error::Invalid(format!("load `{name}`: element {label} is not a pipe"));
-                    let e = mesh.structural_index(*label).and_then(|i| mesh.structural.get(i)).ok_or_else(not_a_pipe)?;
-                    let StructuralKernel::Beam(beam) = e.kernel()? else { return Err(not_a_pipe()) };
-                    let forces = beam.pressure_load(pressure).map_err(|err| Error::element(e.label, err))?;
-                    add_structural(&mut f, mesh, e, &forces)?;
-                }
-            }
-            Load::Centrifugal { angular_velocity, point, axis, set } => {
-                let chosen: Option<&[u32]> = set.as_ref().map(|s| resolved.sets.get(s).map(|r| r.elements.as_slice()).unwrap_or_default());
-                if let Some(t) = mesh.trusses.iter().find(|t| chosen.is_none_or(|c| c.binary_search(&t.label).is_ok())) {
-                    return Err(Error::NotSupported(format!("centrifugal loads on trusses (load `{name}`, element {})", t.label)));
-                }
-                if let Some(e) = mesh.structural.iter().find(|e| chosen.is_none_or(|c| c.binary_search(&e.label).is_ok())) {
-                    return Err(Error::NotSupported(format!("centrifugal loads on shells and beams (load `{name}`, element {})", e.label)));
-                }
-                if set.is_none() && !mesh.discrete.masses.is_empty() {
-                    return Err(Error::NotSupported(format!("centrifugal loads on point masses (load `{name}`)")));
-                }
-                for e in &mesh.elements {
-                    if chosen.is_some_and(|c| c.binary_search(&e.label).is_err()) {
-                        continue;
-                    }
-                    let rho = e.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", e.label)))?;
-                    let forces = e
-                        .kernel()?
-                        .body_force_field(|x| centrifugal_acceleration(*angular_velocity, *point, *axis, x).map(|a| rho * a))
-                        .map_err(|err| Error::element(e.label, err))?;
-                    for (node, v) in e.nodes.iter().zip(forces) {
-                        add(&mut f, &translations(mesh, *node)?, v);
+                        None if *x != 0.0 => {
+                            return Err(Error::Invalid(format!(
+                                "load `{name}`: node {label} of a 2D model takes forces in the XY plane and moments about Z"
+                            )));
+                        }
+                        None => {}
                     }
                 }
             }
         }
+        Load::Pressure { set, magnitude } if mesh.theory.is_some() => {
+            if resolved.sets.get(set).is_some_and(|s| !s.faces.is_empty()) {
+                return Err(Error::Invalid(format!("load `{name}`: a 2D model's pressures act on element edges, and set `{set}` has element faces")));
+            }
+            for g in resolved.planar_edges(set) {
+                let extent = resolved
+                    .planar
+                    .get(&g.element)
+                    .copied()
+                    .ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} is missing", g.element)))?;
+                let labels =
+                    model.edge_nodes(g).ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} edge {} is missing", g.element, g.edge)))?;
+                let idx: Vec<usize> = labels.iter().filter_map(|l| mesh.node(*l)).collect();
+                let xyz: Vec<[f64; 3]> = idx.iter().filter_map(|i| mesh.xyz.get(*i).copied()).collect();
+                let forces = edge_pressure(&xyz, extent, *magnitude)
+                    .map_err(|err| Error::element(g.element, fieldcraft_fem::Error::Invalid(err.to_string())))?;
+                for (i, v) in idx.iter().zip(forces) {
+                    add(f, &translations(mesh, *i)?, v);
+                }
+            }
+        }
+        Load::Pressure { set, magnitude } => {
+            let faces = resolved.sets.get(set).map(|s| s.faces.as_slice()).unwrap_or_default();
+            for fc in faces {
+                let labels = model
+                    .face_nodes(*fc)
+                    .ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} face {} is missing", fc.element, fc.face)))?;
+                let idx: Vec<usize> = labels
+                    .iter()
+                    .map(|l| mesh.node(*l).ok_or_else(|| Error::Invalid(format!("load `{name}`: node {l} belongs to no solid element"))))
+                    .collect::<Result<_>>()?;
+                let xyz: Vec<[f64; 3]> = idx.iter().filter_map(|i| mesh.xyz.get(*i).copied()).collect();
+                let forces = face::pressure(&xyz, *magnitude).map_err(|e| Error::element(fc.element, e))?;
+                for (i, v) in idx.iter().zip(forces) {
+                    add(f, &translations(mesh, *i)?, v);
+                }
+            }
+        }
+        Load::Gravity { acceleration, set } => {
+            let chosen: Option<&[u32]> = set.as_ref().map(|s| resolved.sets.get(s).map(|r| r.elements.as_slice()).unwrap_or_default());
+            for e in &mesh.elements {
+                if chosen.is_some_and(|c| c.binary_search(&e.label).is_err()) {
+                    continue;
+                }
+                let rho = e.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", e.label)))?;
+                body(f, mesh, e, acceleration.map(|a| rho * a))?;
+            }
+            for t in &mesh.trusses {
+                if chosen.is_some_and(|c| c.binary_search(&t.label).is_err()) {
+                    continue;
+                }
+                let rho = t.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", t.label)))?;
+                bar_body(f, mesh, t, acceleration.map(|a| rho * a))?;
+            }
+            for e in &mesh.structural {
+                if chosen.is_some_and(|c| c.binary_search(&e.label).is_err()) {
+                    continue;
+                }
+                let rho = e.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", e.label)))?;
+                structural_body(f, mesh, e, acceleration.map(|a| rho * a))?;
+            }
+            // Point masses take gravity on the whole model.
+            if set.is_none() {
+                mesh.discrete.add_gravity(f, *acceleration, mesh);
+            }
+        }
+        // Heat loads act in heat transfer; temperature fields through their thermal strain
+        // (add_thermal_loads).
+        Load::SurfaceFlux { .. }
+        | Load::Convection { .. }
+        | Load::Radiation { .. }
+        | Load::HeatSource { .. }
+        | Load::CurrentDensity { .. }
+        | Load::Temperature { .. }
+        | Load::TemperatureField { .. } => {}
+        Load::BodyForce { set, vector } => {
+            for label in resolved.sets.get(set).map(|r| r.elements.as_slice()).unwrap_or_default() {
+                if let Some(t) = mesh.truss(*label) {
+                    bar_body(f, mesh, t, *vector)?;
+                    continue;
+                }
+                if let Some(e) = mesh.structural_index(*label).and_then(|i| mesh.structural.get(i)) {
+                    structural_body(f, mesh, e, *vector)?;
+                    continue;
+                }
+                let e = mesh.element(*label).ok_or_else(|| Error::Invalid(format!("load `{name}`: element {label} is not a solid element")))?;
+                body(f, mesh, e, *vector)?;
+            }
+        }
+        Load::Dipole { .. } | Load::PlaneWave { .. } => {
+            return Err(Error::Invalid(format!("load `{name}` is an electromagnetic source; it drives driven steps only")));
+        }
+        Load::PipePressure { set, internal, external } => {
+            if mesh.theory.is_some() {
+                return Err(Error::NotSupported(format!("pipe pressure in a 2D model (load `{name}`): planar beams carry no pipe wall")));
+            }
+            let pressure = PipePressure { internal: *internal, external: *external };
+            for label in resolved.sets.get(set).map(|r| r.elements.as_slice()).unwrap_or_default() {
+                let not_a_pipe = || Error::Invalid(format!("load `{name}`: element {label} is not a pipe"));
+                let e = mesh.structural_index(*label).and_then(|i| mesh.structural.get(i)).ok_or_else(not_a_pipe)?;
+                let StructuralKernel::Beam(beam) = e.kernel()? else { return Err(not_a_pipe()) };
+                let forces = beam.pressure_load(pressure).map_err(|err| Error::element(e.label, err))?;
+                add_structural(f, mesh, e, &forces)?;
+            }
+        }
+        Load::Centrifugal { angular_velocity, point, axis, set } => {
+            let chosen: Option<&[u32]> = set.as_ref().map(|s| resolved.sets.get(s).map(|r| r.elements.as_slice()).unwrap_or_default());
+            if let Some(t) = mesh.trusses.iter().find(|t| chosen.is_none_or(|c| c.binary_search(&t.label).is_ok())) {
+                return Err(Error::NotSupported(format!("centrifugal loads on trusses (load `{name}`, element {})", t.label)));
+            }
+            if let Some(e) = mesh.structural.iter().find(|e| chosen.is_none_or(|c| c.binary_search(&e.label).is_ok())) {
+                return Err(Error::NotSupported(format!("centrifugal loads on shells and beams (load `{name}`, element {})", e.label)));
+            }
+            if set.is_none() && !mesh.discrete.masses.is_empty() {
+                return Err(Error::NotSupported(format!("centrifugal loads on point masses (load `{name}`)")));
+            }
+            for e in &mesh.elements {
+                if chosen.is_some_and(|c| c.binary_search(&e.label).is_err()) {
+                    continue;
+                }
+                let rho = e.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", e.label)))?;
+                let forces = e
+                    .kernel()?
+                    .body_force_field(|x| centrifugal_acceleration(*angular_velocity, *point, *axis, x).map(|a| rho * a))
+                    .map_err(|err| Error::element(e.label, err))?;
+                for (node, v) in e.nodes.iter().zip(forces) {
+                    add(f, &translations(mesh, *node)?, v);
+                }
+            }
+        }
     }
-    Ok(f)
+    Ok(())
 }
 
 /// A force `b` per volume on a truss.

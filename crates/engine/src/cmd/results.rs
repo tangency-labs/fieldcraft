@@ -175,7 +175,7 @@ impl Want {
             (Want::Any, _) | (Want::Frames | Want::Fluid, Kind::Fluid(_)) => true,
             (Want::Modes, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)) => true,
             (Want::Frames, Kind::Explicit(_) | Kind::Harmonic(_) | Kind::FluidFv(_)) => true,
-            (Want::Frames, Kind::Static(r)) => r.nonlinear.is_some(),
+            (Want::Frames, Kind::Static(r)) => r.nonlinear.is_some() || r.transient_coupled.is_some(),
             (Want::Driven, Kind::Driven(_)) => true,
             (Want::Modes | Want::Frames | Want::Fluid | Want::Driven, _) => false,
         })
@@ -184,7 +184,7 @@ impl Want {
         match self {
             Want::Any => "solved",
             Want::Modes => "frequency, buckling or cavity",
-            Want::Frames => "explicit, fluid, nonlinear static or harmonic",
+            Want::Frames => "explicit, fluid, nonlinear static, transient coupled or harmonic",
             Want::Fluid => "fluid",
             Want::Driven => "driven",
             Want::Mesh(_) => "mesh-solved",
@@ -430,17 +430,28 @@ fn frame(s: &mut Session, p: &Value) -> Result<Value> {
     let step = step_for(s, p, Want::Frames)?;
     let times: Vec<f64> = match s.latest_result(&step).map(|(r, _)| r.kind()) {
         Some(Kind::Explicit(e)) => e.frames.iter().map(|f| f.time).collect(),
-        Some(Kind::Static(r)) => r.nonlinear.as_ref().map(|h| h.load_factors()).unwrap_or_default(),
+        Some(Kind::Static(r)) => {
+            if let Some(h) = &r.nonlinear {
+                h.load_factors()
+            } else if let Some(tc) = &r.transient_coupled {
+                tc.times()
+            } else {
+                Vec::new()
+            }
+        }
         Some(Kind::Fluid(f)) => f.frames.iter().map(|f| f.time).collect(),
         Some(Kind::FluidFv(f)) => f.frames.iter().map(|f| f.time).collect(),
         Some(Kind::Harmonic(h)) => h.frequencies(),
         _ => Vec::new(),
     };
     let last = times.len().checked_sub(1).ok_or_else(|| EngineError::Params(format!("step `{step}` has no field frames")))?;
-    // A time (explicit, fluid) is in the display system; a nonlinear static step's is a load factor.
+    // A time (explicit, fluid, transient coupled) is in the display system; a nonlinear static
+    // step's is a dimensionless load factor.
     let time_value = match (p.get("time"), s.latest_result(&step).map(|(r, _)| r.kind())) {
         (None, _) | (Some(Value::Null), _) => None,
-        (Some(v), Some(Kind::Static(_))) => Some(v.as_f64().ok_or_else(|| EngineError::param("time", ProblemKind::NotANumber))?),
+        (Some(v), Some(Kind::Static(r))) if r.nonlinear.is_some() => {
+            Some(v.as_f64().ok_or_else(|| EngineError::param("time", ProblemKind::NotANumber))?)
+        }
         (Some(_), Some(Kind::Harmonic(_))) => {
             return Err(EngineError::invalid("time", "a harmonic step's frames are its frequencies: pick one by `frame` (from 0)"));
         }
@@ -866,14 +877,31 @@ fn reactions(s: &mut Session, p: &Value) -> Result<Value> {
             "step `{step}` is not a static step: reactions are kept for static steps (explicit steps keep the constraint force history, solve.history)"
         )));
     };
+    enum ReactionFrame<'a> {
+        Nonlinear(&'a fieldcraft_solver::nonlinear::Frame),
+        TransientCoupled(&'a fieldcraft_solver::TransientCoupledFrame),
+    }
     let frame = match frame_index {
         None => None,
-        Some(k) => Some(nonlinear_frame(&step, r, k)?),
+        Some(k) => {
+            if let Some(tc) = &r.transient_coupled {
+                let f = tc.frames.get(k).ok_or_else(|| {
+                    EngineError::invalid(
+                        "frame",
+                        format!("step `{step}` has frames 0 to {}; there is no frame {k}", tc.frames.len().saturating_sub(1)),
+                    )
+                })?;
+                Some(ReactionFrame::TransientCoupled(f))
+            } else {
+                Some(ReactionFrame::Nonlinear(nonlinear_frame(&step, r, k)?))
+            }
+        }
     };
     let sets = reaction_sets(s, &step, p)?;
     let reaction = |i: usize| -> Option<[f64; 3]> {
         match frame {
-            Some(f) => Some(f.reaction_at(i)),
+            Some(ReactionFrame::Nonlinear(f)) => Some(f.reaction_at(i)),
+            Some(ReactionFrame::TransientCoupled(f)) => Some(f.reaction_at(i)),
             None => r.reaction.get(i).copied(),
         }
     };
@@ -887,9 +915,13 @@ fn reactions(s: &mut Session, p: &Value) -> Result<Value> {
     let total = reaction_sum(s, r, &reaction, &mut r.nodes.iter().copied(), about);
     let mut out = json!({"step": step, "stale": !current, "about": about, "sets": per_set, "total": total});
     match (frame_index, frame) {
-        (Some(k), Some(f)) => {
+        (Some(k), Some(ReactionFrame::Nonlinear(f))) => {
             out["frame"] = json!(k);
             out["load_factor"] = json!(f.load_factor);
+        }
+        (Some(k), Some(ReactionFrame::TransientCoupled(f))) => {
+            out["frame"] = json!(k);
+            out["time"] = json!(f.time);
         }
         _ => out["applied"] = json!(r.applied_total),
     }
@@ -1131,8 +1163,9 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
         Kind::Harmonic(_) => return Err(EngineError::Params("harmonic results are not written to VTU files yet".into())),
         Kind::Magnetostatic(_) => return Err(EngineError::Params("magnetostatic results are not written to VTU files yet".into())),
         Kind::Driven(d) => return Err(crate::results::no_nodal_field(&d.step)),
-        Kind::Static(st) => match &st.nonlinear {
-            Some(h) if !h.frames.is_empty() => frames(h.frames.len(), "frames")?,
+        Kind::Static(st) => match (&st.nonlinear, &st.transient_coupled) {
+            (Some(h), _) if !h.frames.is_empty() => frames(h.frames.len(), "frames")?,
+            (_, Some(tc)) if !tc.frames.is_empty() => frames(tc.frames.len(), "frames")?,
             _ => vec![State::Final],
         },
         Kind::Frequency(_) | Kind::Buckling(_) => {
@@ -1336,58 +1369,91 @@ fn vtu_fields(
     let cell = Location::Cell;
     let time = match (r.kind(), state) {
         (Kind::Static(st), _) => {
-            let frame = match (state, &st.nonlinear) {
-                // The final state's own fields only on the frame that is that state (a frame cap may
-                // have stopped the frames before it).
-                (State::Frame(k), Some(h)) => {
-                    h.frames.get(k).map(|f| (f.load_factor, f.displacement.as_slice(), h.is_final_frame(k, &st.displacement), f))
+            if let (State::Frame(k), Some(tc)) = (state, &st.transient_coupled) {
+                let Some(f) = tc.frames.get(k) else { return (0.0, fields, data, units) };
+                let last = tc.is_final_frame(k);
+                add("displacement", point, 3, spread(nodes, &st.nodes, &f.displacement), false);
+                if last {
+                    add("reaction", point, 3, spread(nodes, &st.nodes, &st.reaction), false);
+                } else {
+                    let mut dense = vec![[0.0; 3]; st.nodes.len()];
+                    for &(i, r) in &f.reaction {
+                        if let Some(slot) = dense.get_mut(i) {
+                            *slot = r;
+                        }
+                    }
+                    add("reaction", point, 3, spread(nodes, &st.nodes, &dense), false);
                 }
-                _ => None,
-            };
-            let (time, displacement, last, frame_fields) = match frame {
-                Some((time, displacement, last, f)) => (time, displacement, last, Some(f)),
-                None => (0.0, st.displacement.as_slice(), true, None),
-            };
-            let frame_stress = frame_fields.map_or(&[][..], |f| f.stress.as_slice());
-            add("displacement", point, 3, spread(nodes, &st.nodes, displacement), false);
-            if last {
-                if !st.shells.is_empty() || !st.beams.is_empty() {
-                    add("rotation", point, 3, spread(nodes, &st.nodes, &st.rotation), false);
-                }
-                add("reaction", point, 3, spread(nodes, &st.nodes, &st.reaction), false);
-            }
-            // The final stress on the last state, a nonlinear frame's own before it (#205).
-            let (stress, von_mises) = if last {
-                (st.stress.as_slice(), std::borrow::Cow::Borrowed(st.von_mises.as_slice()))
-            } else {
-                (frame_stress, std::borrow::Cow::Owned(frame_stress.iter().map(fieldcraft_fem::von_mises).collect()))
-            };
-            if !stress.is_empty() {
-                let stress: Vec<[f64; 6]> = stress.iter().map(vtk_tensor).collect();
-                add("stress", point, 6, spread(nodes, &st.nodes, &stress), false);
-                add("von_mises", point, 1, spread(nodes, &st.nodes, &scalars(&von_mises)), false);
-            }
-            // The equivalent plastic strain, as the stress: averaged at the nodes, and per element
-            // the largest at its integration points.
-            let frame_plastic = frame_fields.filter(|_| !last);
-            let plastic = frame_plastic.map_or(&st.plastic_strain, |f| &f.plastic_strain);
-            if !plastic.is_empty() {
-                add("plastic_strain", point, 1, spread(nodes, &st.nodes, &scalars(plastic)), false);
-                let largest = |p: &[f64]| [p.iter().copied().fold(0.0, f64::max)];
-                let largest: Vec<[f64; 1]> = match frame_plastic {
-                    Some(f) => f.element_plastic_strain.iter().map(|p| largest(p)).collect(),
-                    None => st.elements.iter().map(|e| largest(&e.plastic_strain)).collect(),
+                let (stress, von_mises) = if f.has_stress() {
+                    (f.stress.as_slice(), std::borrow::Cow::Owned(f.stress.iter().map(fieldcraft_fem::von_mises).collect()))
+                } else if last {
+                    (st.stress.as_slice(), std::borrow::Cow::Borrowed(st.von_mises.as_slice()))
+                } else {
+                    (&[][..], std::borrow::Cow::Borrowed(&[][..]))
                 };
-                let labels: Vec<u32> = st.elements.iter().map(|e| e.label).collect();
-                add("plastic_strain_max", cell, 1, spread(elements, &labels, &largest), false);
+                if !stress.is_empty() {
+                    let stress: Vec<[f64; 6]> = stress.iter().map(vtk_tensor).collect();
+                    add("stress", point, 6, spread(nodes, &st.nodes, &stress), false);
+                    add("von_mises", point, 1, spread(nodes, &st.nodes, &scalars(&von_mises)), false);
+                }
+                add("temperature", point, 1, spread(nodes, &st.nodes, &scalars(&f.temperature)), false);
+                let time = crate::results::shown(Q::Time, f.time, display);
+                data.push(("time", time));
+                time
+            } else {
+                let frame = match (state, &st.nonlinear) {
+                    // The final state's own fields only on the frame that is that state (a frame cap may
+                    // have stopped the frames before it).
+                    (State::Frame(k), Some(h)) => {
+                        h.frames.get(k).map(|f| (f.load_factor, f.displacement.as_slice(), h.is_final_frame(k, &st.displacement), f))
+                    }
+                    _ => None,
+                };
+                let (time, displacement, last, frame_fields) = match frame {
+                    Some((time, displacement, last, f)) => (time, displacement, last, Some(f)),
+                    None => (0.0, st.displacement.as_slice(), true, None),
+                };
+                let frame_stress = frame_fields.map_or(&[][..], |f| f.stress.as_slice());
+                add("displacement", point, 3, spread(nodes, &st.nodes, displacement), false);
+                if last {
+                    if !st.shells.is_empty() || !st.beams.is_empty() {
+                        add("rotation", point, 3, spread(nodes, &st.nodes, &st.rotation), false);
+                    }
+                    add("reaction", point, 3, spread(nodes, &st.nodes, &st.reaction), false);
+                }
+                // The final stress on the last state, a nonlinear frame's own before it (#205).
+                let (stress, von_mises) = if last {
+                    (st.stress.as_slice(), std::borrow::Cow::Borrowed(st.von_mises.as_slice()))
+                } else {
+                    (frame_stress, std::borrow::Cow::Owned(frame_stress.iter().map(fieldcraft_fem::von_mises).collect()))
+                };
+                if !stress.is_empty() {
+                    let stress: Vec<[f64; 6]> = stress.iter().map(vtk_tensor).collect();
+                    add("stress", point, 6, spread(nodes, &st.nodes, &stress), false);
+                    add("von_mises", point, 1, spread(nodes, &st.nodes, &scalars(&von_mises)), false);
+                }
+                // The equivalent plastic strain, as the stress: averaged at the nodes, and per element
+                // the largest at its integration points.
+                let frame_plastic = frame_fields.filter(|_| !last);
+                let plastic = frame_plastic.map_or(&st.plastic_strain, |f| &f.plastic_strain);
+                if !plastic.is_empty() {
+                    add("plastic_strain", point, 1, spread(nodes, &st.nodes, &scalars(plastic)), false);
+                    let largest = |p: &[f64]| [p.iter().copied().fold(0.0, f64::max)];
+                    let largest: Vec<[f64; 1]> = match frame_plastic {
+                        Some(f) => f.element_plastic_strain.iter().map(|p| largest(p)).collect(),
+                        None => st.elements.iter().map(|e| largest(&e.plastic_strain)).collect(),
+                    };
+                    let labels: Vec<u32> = st.elements.iter().map(|e| e.label).collect();
+                    add("plastic_strain_max", cell, 1, spread(elements, &labels, &largest), false);
+                }
+                if let Some(t) = st.temperature.as_ref().filter(|_| last) {
+                    add("temperature", point, 1, spread(nodes, &st.nodes, &scalars(t)), false);
+                }
+                if st.nonlinear.is_some() {
+                    data.push(("load_factor", time));
+                }
+                time
             }
-            if let Some(t) = st.temperature.as_ref().filter(|_| last) {
-                add("temperature", point, 1, spread(nodes, &st.nodes, &scalars(t)), false);
-            }
-            if st.nonlinear.is_some() {
-                data.push(("load_factor", time));
-            }
-            time
         }
         (kind @ (Kind::Frequency(_) | Kind::Buckling(_)), State::Mode(m)) => {
             if let Some(modal) = kind.modal()

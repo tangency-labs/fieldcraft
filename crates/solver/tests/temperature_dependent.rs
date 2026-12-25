@@ -272,9 +272,10 @@ fn a_coupled_step_carries_the_heat_solution_s_warnings() {
     // temperature–displacement step: its thermal strain takes temperatures outside the table, and
     // the static result says so as the heat result does.
     // A nonlinear static step with the same thermal conditions takes the same heat solution.
-    for (procedure, nonlinear) in
-        [(Procedure::CoupledTemperatureDisplacement {}, false), (Procedure::NonlinearStatic(NonlinearStatic::default()), true)]
-    {
+    for (procedure, nonlinear) in [
+        (Procedure::CoupledTemperatureDisplacement { transient: None, output_interval: None }, false),
+        (Procedure::NonlinearStatic(NonlinearStatic::default()), true),
+    ] {
         let mut g = slab(ElementKind::Hex8, 0.2, steel(), CELSIUS_ZERO + 20.0, CELSIUS_ZERO + 1500.0, procedure);
         g.symmetry("x0", Symmetry::X, |p| near(p[0], 0.0));
         g.symmetry("y0", Symmetry::Y, |p| near(p[1], 0.0));

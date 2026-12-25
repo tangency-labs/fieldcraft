@@ -2157,10 +2157,16 @@ impl Deck {
                         self.comment("loads have no effect on natural frequencies and are not written");
                     }
                 }
+                Procedure::CoupledTemperatureDisplacement { transient: Some(_), .. } => {
+                    return Err(Error::Unsupported {
+                        format: FORMAT,
+                        what: format!("step `{}`: transient coupled_temperature_displacement steps", step.name),
+                    });
+                }
                 Procedure::ExplicitDynamic(_)
                 | Procedure::ImplicitDynamic(_)
                 | Procedure::HeatTransfer { .. }
-                | Procedure::CoupledTemperatureDisplacement {}
+                | Procedure::CoupledTemperatureDisplacement { transient: None, .. }
                 | Procedure::Cavity { .. }
                 | Procedure::Driven { .. }
                 | Procedure::Harmonic(_)

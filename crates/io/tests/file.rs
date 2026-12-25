@@ -692,6 +692,7 @@ fn results_round_trip_and_hostile_results_are_refused() {
         nonlinear: None,
         contacts: Vec::new(),
         plastic_strain: Vec::new(),
+        transient_coupled: None,
     };
     let static_step = fieldcraft_solver::StepResult::Static(static_result.clone());
     assert_encode_refused("Static", SolvedRef::Implicit(&static_step), "the displacement has 0 values for 1");

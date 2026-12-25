@@ -155,27 +155,46 @@ impl Plot {
         Some((k, frequency_text(h.frames.get(k)?.frequency, &self.units), n))
     }
 
-    /// An explicit or transient heat step's frame shown, its time in the display units (a nonlinear static step's:
-    /// its load factor) and the number of frames.
+    /// An explicit, transient heat, fluid or transient coupled step's frame shown, its time in
+    /// the display units (a nonlinear static step's: its load factor) and the number of frames.
     pub fn frame(&self) -> Option<(usize, f64, usize)> {
-        let (n, time): (usize, &dyn Fn(usize) -> Option<f64>) = match self.result.kind() {
-            Kind::Explicit(e) => (e.frames.len(), &|k| e.frames.get(k).map(|f| f.time)),
-            Kind::Static(r) if r.nonlinear.is_some() => {
-                let frames = r.nonlinear.as_ref().map(|h| h.frames.as_slice()).unwrap_or_default();
-                (frames.len(), &|k| frames.get(k).map(|f| f.load_factor))
+        let (k, at, n, is_load_factor) = match self.result.kind() {
+            Kind::Explicit(e) => {
+                let n = e.frames.len();
+                let k = self.pick.frame.unwrap_or(n.checked_sub(1)?);
+                (k, e.frames.get(k)?.time, n, false)
             }
-            Kind::Heat(h) if h.times.len() > 1 => (h.times.len(), &|k| h.times.get(k).copied()),
-            Kind::Fluid(f) => (f.frames.len(), &|k| f.frames.get(k).map(|f| f.time)),
-            Kind::FluidFv(f) => (f.frames.len(), &|k| f.frames.get(k).map(|f| f.time)),
+            Kind::Static(r) => {
+                if let Some(h) = &r.nonlinear {
+                    let n = h.frames.len();
+                    let k = self.pick.frame.unwrap_or(n.checked_sub(1)?);
+                    (k, h.frames.get(k)?.load_factor, n, true)
+                } else if let Some(tc) = &r.transient_coupled {
+                    let n = tc.frames.len();
+                    let k = self.pick.frame.unwrap_or(n.checked_sub(1)?);
+                    (k, tc.frames.get(k)?.time, n, false)
+                } else {
+                    return None;
+                }
+            }
+            Kind::Heat(h) if h.times.len() > 1 => {
+                let n = h.times.len();
+                let k = self.pick.frame.unwrap_or(n.checked_sub(1)?);
+                (k, *h.times.get(k)?, n, false)
+            }
+            Kind::Fluid(f) => {
+                let n = f.frames.len();
+                let k = self.pick.frame.unwrap_or(n.checked_sub(1)?);
+                (k, f.frames.get(k)?.time, n, false)
+            }
+            Kind::FluidFv(f) => {
+                let n = f.frames.len();
+                let k = self.pick.frame.unwrap_or(n.checked_sub(1)?);
+                (k, f.frames.get(k)?.time, n, false)
+            }
             _ => return None,
         };
-        let k = self.pick.frame.unwrap_or(n.checked_sub(1)?);
-        let at = time(k)?;
-        let at = if matches!(self.result.kind(), Kind::Static(_)) {
-            at
-        } else {
-            fieldcraft_engine::results::shown(fieldcraft_engine::results::Quantity::Time, at, &self.units)
-        };
+        let at = if is_load_factor { at } else { fieldcraft_engine::results::shown(fieldcraft_engine::results::Quantity::Time, at, &self.units) };
         Some((k, at, n))
     }
 
@@ -239,7 +258,7 @@ pub fn frame(view: &ResultsView, result: &StepResult, now: f64) -> Option<u64> {
         Kind::Heat(_) | Kind::Cavity(_) | Kind::Magnetostatic(_) | Kind::Driven(_) => false,
         Kind::Fluid(_) | Kind::FluidFv(_) => true,
         Kind::Explicit(_) => view.deformed || view.contour.is_some(),
-        Kind::Static(r) if r.nonlinear.is_some() => view.deformed || view.contour.is_some(),
+        Kind::Static(r) if r.nonlinear.is_some() || r.transient_coupled.is_some() => view.deformed || view.contour.is_some(),
         Kind::Static(_) | Kind::Frequency(_) | Kind::Buckling(_) | Kind::Harmonic(_) => {
             view.deformed || view.contour.is_some_and(|f| !f.is_thermal())
         }
@@ -256,8 +275,8 @@ pub fn swing(result: &StepResult, frame: Option<u64>) -> f64 {
     match result.kind() {
         Kind::Harmonic(_) => a.cos(),
         Kind::Frequency(_) | Kind::Buckling(_) => a.sin(),
-        // A nonlinear step plays its increments' frames.
-        Kind::Static(r) if r.nonlinear.is_some() => 1.0,
+        // A nonlinear or transient coupled step plays its recorded frames.
+        Kind::Static(r) if r.nonlinear.is_some() || r.transient_coupled.is_some() => 1.0,
         Kind::Static(_) => 0.5 * (1.0 - a.cos()),
         Kind::Explicit(_) | Kind::Fluid(_) | Kind::FluidFv(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Magnetostatic(_) | Kind::Driven(_) => 1.0,
     }
@@ -269,7 +288,7 @@ pub fn swing(result: &StepResult, frame: Option<u64>) -> f64 {
 fn amplitude(result: &StepResult, frame: Option<u64>) -> Option<f64> {
     frame?;
     match result.kind() {
-        Kind::Static(r) if r.nonlinear.is_none() => Some(swing(result, frame)),
+        Kind::Static(r) if r.nonlinear.is_none() && r.transient_coupled.is_none() => Some(swing(result, frame)),
         Kind::Frequency(_) | Kind::Buckling(_) => Some(swing(result, frame)),
         _ => None,
     }
@@ -289,7 +308,7 @@ pub fn pick(view: &ResultsView, result: &StepResult, frame: Option<u64>) -> Pick
         Kind::Explicit(e) => e.frames.len(),
         Kind::Fluid(f) => f.frames.len(),
         Kind::FluidFv(f) => f.frames.len(),
-        Kind::Static(r) => r.nonlinear.as_ref().map_or(0, |h| h.frames.len()),
+        Kind::Static(r) => r.nonlinear.as_ref().map_or_else(|| r.transient_coupled.as_ref().map_or(0, |tc| tc.frames.len()), |h| h.frames.len()),
         _ => 0,
     };
     if let (Some(k), Some(last)) = (frame, frames.checked_sub(1)) {
