@@ -47,6 +47,7 @@ mod external;
 mod fluid_forces;
 mod fluid_measure;
 mod fluid_region;
+mod interior;
 mod library;
 mod midsurface;
 mod mirror;
@@ -140,6 +141,8 @@ pub static ALL: &[CommandSpec] = &[
     defeature::DEFEATURE,
     defeature::DEFEATURE_DELETE,
     defeature::DEFEATURE_PROPOSE,
+    interior::INTERIOR,
+    interior::INTERIOR_DELETE,
     midsurface::MIDSURFACE,
     midsurface::MIDSURFACE_DELETE,
     midsurface::MIDSURFACE_PROPOSE,

@@ -319,6 +319,8 @@ pub enum Collection {
     Defeature,
     /// A midsurface (`geometry.midsurface`).
     Midsurface,
+    /// An interior (`geometry.interior`).
+    Interior,
     /// An initial field (`model.initial_field.*`).
     InitialField,
     /// A saved mesh plan (`mesh.plan`).
@@ -367,6 +369,7 @@ impl Collection {
             Collection::SizeControl => "size control",
             Collection::Defeature => "defeature",
             Collection::Midsurface => "midsurface",
+            Collection::Interior => "interior",
             Collection::InitialField => "initial field",
             Collection::MeshPlan => "mesh plan",
             Collection::Relaxation => "relaxation field",
@@ -430,6 +433,7 @@ impl Session {
             Collection::SizeControl => Box::new(m.size_controls().keys().map(String::as_str)),
             Collection::Defeature => Box::new(m.defeatures().iter().map(|f| f.name.as_str())),
             Collection::Midsurface => Box::new(m.midsurfaces().iter().map(|f| f.name.as_str())),
+            Collection::Interior => Box::new(m.interiors().iter().map(|f| f.name.as_str())),
             Collection::InitialField => Box::new(m.initial_fields().keys().map(String::as_str)),
             Collection::MeshPlan => Box::new(m.mesh_plans().keys().map(String::as_str)),
             Collection::Relaxation => Box::new(m.relaxations().keys().map(String::as_str)),

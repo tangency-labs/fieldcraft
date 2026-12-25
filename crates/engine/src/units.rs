@@ -912,6 +912,7 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
     ("geometry.datum.point", DATUM),
     ("geometry.datum.point.edit", DATUM),
     ("geometry.defeature.propose", &[("/candidates/*/size", Dim::Length)]),
+    ("geometry.interior", &[("/volume", Dim::Of(Quantity::Volume))]),
     (
         "geometry.midsurface",
         &[
