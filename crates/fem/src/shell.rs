@@ -144,7 +144,7 @@ impl ShellSection {
     }
 
     /// The membrane–bending stiffness [[A, B], [B, D]], 6 × 6.
-    fn abd(&self) -> [[f64; 6]; 6] {
+    pub(crate) fn abd(&self) -> [[f64; 6]; 6] {
         let q = self.plane_stress();
         let (t, e) = (self.thickness, self.eccentricity);
         let (a, b, d) = (t, t * e, t * t * t / 12.0 + t * e * e);
@@ -170,15 +170,23 @@ impl ShellSection {
     }
 }
 
+/// The least sine of a corner's angle, or of the angle between a surface's two tangents: below it the element counts as
+/// folded flat. Far above the rounding of the cross product (some ε), far below any angle that is meant.
+pub(crate) const FOLDED: f64 = 1e-10;
+
 /// Section forces and stresses of a shell element, per node in the element's node order.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellStress {
     /// The element's local axes: e₁, e₂ in its plane, e₃ its normal (the right-hand normal of
-    /// the node order).
+    /// the node order). A curved element's ([`crate::curved_shell`]) are those at its centre.
     pub axes: Axes,
     /// N_x, N_y, N_xy, M_x, M_y, M_xy, Q_x, Q_y in the local axes, per unit length, about the
-    /// reference surface.
+    /// reference surface; in `node_axes` where those are given.
     pub forces: Vec<[f64; 8]>,
+    /// The axes of `forces` at each node of a curved element: e₃ its normal there, e₁ the centre's laid onto
+    /// the tangent plane. Empty on a flat element, whose `axes` hold at every node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_axes: Vec<Axes>,
     /// Stress (global xx, yy, zz, xy, xz, yz) at the bottom (−e₃ side), the middle and the top
     /// (+e₃ side) of the section.
     pub bottom: Vec<[f64; 6]>,
@@ -186,8 +194,35 @@ pub struct ShellStress {
     pub top: Vec<[f64; 6]>,
 }
 
+impl ShellStress {
+    /// Add a node with the generalized strains `g` (membrane strains, curvatures, transverse
+    /// shear strains) in the local `axes` there.
+    pub(crate) fn push(&mut self, section: &ShellSection, axes: &Axes, g: &[f64; 8]) {
+        let abd = section.abd();
+        let q = section.plane_stress();
+        let ks = section.shear();
+        let (t, e) = (section.thickness, section.eccentricity);
+        let mut f = [0.0; 8];
+        for a in 0..6 {
+            f[a] = (0..6).map(|b| abd[a][b] * g[b]).sum();
+        }
+        f[6] = ks * g[6];
+        f[7] = ks * g[7];
+        self.forces.push(f);
+        let at = |z: f64, shear: f64| {
+            let strain = [g[0] + z * g[3], g[1] + z * g[4], g[2] + z * g[5]];
+            let s: [f64; 3] = std::array::from_fn(|a| (0..3).map(|b| q[a][b] * strain[b]).sum());
+            let (txz, tyz) = (shear * f[6] / t, shear * f[7] / t);
+            tensor_to_global(axes, [[s[0], s[2], txz], [s[2], s[1], tyz], [txz, tyz, 0.0]])
+        };
+        self.bottom.push(at(e - t / 2.0, 0.0));
+        self.middle.push(at(e, 1.5));
+        self.top.push(at(e + t / 2.0, 0.0));
+    }
+}
+
 /// The shape functions of the element's corners at (r, s) and their derivatives along r and s.
-fn shape(kind: ElementKind, r: f64, s: f64) -> ([f64; 4], [[f64; 2]; 4]) {
+pub(crate) fn shape(kind: ElementKind, r: f64, s: f64) -> ([f64; 4], [[f64; 2]; 4]) {
     if kind == ElementKind::Tri3 {
         ([1.0 - r - s, r, s, 0.0], [[-1.0, -1.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0]])
     } else {
@@ -271,7 +306,7 @@ fn frame_geometry(kind: ElementKind, nodes: usize, xyz: &[[f64; 3]]) -> Result<(
     for i in 0..nodes {
         let (a, b, c) = (local[(i + nodes - 1) % nodes], local[i], local[(i + 1) % nodes]);
         let turn = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
-        if !(turn > 1e-10 * size * size) {
+        if !(turn > FOLDED * size * size) {
             return Err(degenerate());
         }
     }
@@ -285,11 +320,10 @@ impl Shell {
         let nodes = match kind {
             ElementKind::Tri3 => 3,
             ElementKind::Quad4 => 4,
-            ElementKind::Tri6 | ElementKind::Quad8 => {
-                return Err(Error::NotSupported(format!(
-                    "{} shells (the solver has quad4 and tri3 shells so far; curved quadratic shells are #888)",
-                    kind.name()
-                )));
+            // The curved quad8 ([`crate::curved_shell`]) is an element of its own; explicit steps have none.
+            ElementKind::Quad8 => return Err(Error::NotSupported("quad8 shells in this step (it has quad4 and tri3 shells)".into())),
+            ElementKind::Tri6 => {
+                return Err(Error::NotSupported("tri6 shells (the solver has quad4, tri3 and quad8 shells so far; tri6 is #888)".into()));
             }
             _ => return Err(Error::Invalid(format!("{} is not a shell element", kind.name()))),
         };
@@ -662,28 +696,10 @@ impl Shell {
                 })
                 .collect()
         };
-        let abd = self.section.abd();
-        let q = self.section.plane_stress();
-        let ks = self.section.shear();
-        let (t, e) = (self.section.thickness, self.section.eccentricity);
-        let mut out = ShellStress { axes: self.axes, forces: Vec::new(), bottom: Vec::new(), middle: Vec::new(), top: Vec::new() };
+        let mut out =
+            ShellStress { axes: self.axes, forces: Vec::new(), node_axes: Vec::new(), bottom: Vec::new(), middle: Vec::new(), top: Vec::new() };
         for g in &nodal {
-            let mut f = [0.0; 8];
-            for a in 0..6 {
-                f[a] = (0..6).map(|b| abd[a][b] * g[b]).sum();
-            }
-            f[6] = ks * g[6];
-            f[7] = ks * g[7];
-            out.forces.push(f);
-            let at = |z: f64, shear: f64| {
-                let strain = [g[0] + z * g[3], g[1] + z * g[4], g[2] + z * g[5]];
-                let s: [f64; 3] = std::array::from_fn(|a| (0..3).map(|b| q[a][b] * strain[b]).sum());
-                let (txz, tyz) = (shear * f[6] / t, shear * f[7] / t);
-                tensor_to_global(&self.axes, [[s[0], s[2], txz], [s[2], s[1], tyz], [txz, tyz, 0.0]])
-            };
-            out.bottom.push(at(e - t / 2.0, 0.0));
-            out.middle.push(at(e, 1.5));
-            out.top.push(at(e + t / 2.0, 0.0));
+            out.push(&self.section, &self.axes, g);
         }
         Ok(out)
     }
@@ -1307,8 +1323,14 @@ impl ExplicitShell {
         let r_t = rotation::transpose(&now.axes);
         let top_strain = rotation::rotate_strain(&r_t, &[top_eps[0], top_eps[1], top_ezz, top_eps[2], 0.0, 0.0]);
         let f_vec = [n_res[0], n_res[1], n_res[2], m_res[0], m_res[1], m_res[2], qx, qy];
-        let shell_stress =
-            ShellStress { axes: now.axes, forces: vec![f_vec; nodes], bottom: vec![bot; nodes], middle: vec![mid; nodes], top: vec![top; nodes] };
+        let shell_stress = ShellStress {
+            axes: now.axes,
+            forces: vec![f_vec; nodes],
+            node_axes: Vec::new(),
+            bottom: vec![bot; nodes],
+            middle: vec![mid; nodes],
+            top: vec![top; nodes],
+        };
 
         let omega2 = self.frame_frequency_bound(now, mass, rotary, density, hourglass);
         let critical_increment = if omega2 > 0.0 && omega2.is_finite() { 2.0 / omega2.sqrt() } else { f64::INFINITY };
@@ -1378,10 +1400,10 @@ mod tests {
         let line = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
         assert!(Shell::new(ElementKind::Tri3, &line, section).is_err());
         // Second-order shells, which mesh.shell makes (#1354), are refused as not supported yet,
-        // naming the issue that adds them.
-        for kind in [ElementKind::Tri6, ElementKind::Quad8] {
+        // naming the issue that adds them; quad8 is an element of its own (`crate::curved_shell`).
+        for (kind, why) in [(ElementKind::Tri6, "#888"), (ElementKind::Quad8, "quad8 shells in this step")] {
             let e = Shell::new(kind, &flat, section).unwrap_err();
-            assert!(matches!(e, Error::NotSupported(_)) && e.to_string().contains("#888"), "{e}");
+            assert!(matches!(e, Error::NotSupported(_)) && e.to_string().contains(why), "{e}");
         }
         assert!(ShellSection::new(1.0, 0.0, &Elastic::EngineeringConstants { young: [1.0; 3], poisson: [0.0; 3], shear: [1.0; 3] }).is_err());
     }

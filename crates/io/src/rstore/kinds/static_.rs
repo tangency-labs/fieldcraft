@@ -22,6 +22,7 @@ use super::common::{
     records, scalars, serde_name, summary, write_named, write_summary,
 };
 use super::contacts;
+use super::explicit::read_optional_ragged_f64;
 use crate::rstore::frames::FrameData;
 use crate::rstore::{Encoding, StepReader, StepWriter};
 use crate::store::{ReadStore, WriteStore};
@@ -306,6 +307,11 @@ fn write_shells<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, shell
     let axes = shells.iter().flat_map(|s| s.stress.axes.iter().flatten().copied()).collect::<Vec<f64>>();
     w.column_f64(store, "shells", "axes", 9, &axes)?;
     write_ragged_rows(store, w, "tables/shells/forces", shells.iter().map(|s| &s.stress.forces))?;
+    // Only curved shells have axes at their nodes: without one the array is left out.
+    if shells.iter().any(|s| !s.stress.node_axes.is_empty()) {
+        let nodal: Vec<Vec<[f64; 9]>> = shells.iter().map(|s| s.stress.node_axes.iter().map(flat_axes).collect()).collect();
+        write_ragged_rows(store, w, "tables/shells/node_axes", nodal.iter())?;
+    }
     write_ragged_rows(store, w, "tables/shells/bottom", shells.iter().map(|s| &s.stress.bottom))?;
     write_ragged_rows(store, w, "tables/shells/middle", shells.iter().map(|s| &s.stress.middle))?;
     write_ragged_rows(store, w, "tables/shells/top", shells.iter().map(|s| &s.stress.top))?;
@@ -331,6 +337,7 @@ fn read_shells<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<Shell
     let axes = records::<9>(&r.column_f64("shells", "axes", 9)?)?;
     check_count("the shell axes", axes.len(), count, false)?;
     let forces = ragged::<_, 8>(r, "tables/shells/forces", count)?;
+    let node_axes = read_optional_ragged_f64::<_, 9>(r, "tables/shells/node_axes", count)?.unwrap_or_else(|| vec![Vec::new(); count]);
     let bottom = ragged::<_, 6>(r, "tables/shells/bottom", count)?;
     let middle = ragged::<_, 6>(r, "tables/shells/middle", count)?;
     let top = ragged::<_, 6>(r, "tables/shells/top", count)?;
@@ -338,14 +345,14 @@ fn read_shells<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<Shell
         .into_iter()
         .zip(kinds)
         .zip(axes)
-        .zip(forces)
+        .zip(forces.into_iter().zip(node_axes))
         .zip(bottom)
         .zip(middle)
         .zip(top)
-        .map(|((((((label, kind), axes), forces), bottom), middle), top)| ShellResult {
+        .map(|((((((label, kind), axes), (forces, node_axes)), bottom), middle), top)| ShellResult {
             label,
             kind,
-            stress: ShellStress { axes: axes_of(&axes), forces, bottom, middle, top },
+            stress: ShellStress { axes: axes_of(&axes), forces, node_axes: node_axes.iter().map(axes_of).collect(), bottom, middle, top },
         })
         .collect();
     Ok(shells)
@@ -904,6 +911,12 @@ fn point_of(p: [f64; 15]) -> PointStress {
 fn point_frame_of(p: [f64; 12]) -> PointFrame {
     let [d0, d1, d2, d3, d4, d5, r0, r1, r2, r3, r4, r5] = p;
     PointFrame { displacement: [d0, d1, d2, d3, d4, d5], reaction: [r0, r1, r2, r3, r4, r5] }
+}
+
+/// The nine components of `a`, row by row ([`axes_of`] undoes it).
+fn flat_axes(a: &Axes) -> [f64; 9] {
+    let [[a, b, c], [d, e, f], [g, h, i]] = *a;
+    [a, b, c, d, e, f, g, h, i]
 }
 
 fn axes_of(a: &[f64; 9]) -> Axes {
