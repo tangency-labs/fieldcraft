@@ -869,6 +869,24 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                 ],
             ),
             variant(
+                "lumped_port",
+                "Lumped port",
+                &[
+                    target("target", "Faces")
+                        .help("A set of element faces on the model's boundary filling a flat rectangle between two conductors: a source with a resistance feeds the model across it (driven steps). Keep its sides well under a tenth of the wavelength.")
+                        .req(),
+                    int("port", "Port", 1, 64).help("The port's number in the S-matrix.").req().def("1"),
+                    positive("resistance", "Resistance", D::Of(Quantity::ElectricalResistance))
+                        .help("The port's reference resistance, which its S-parameters are normalised to.")
+                        .req()
+                        .def("50"),
+                    xyz("direction", "Direction", D::None)
+                        .help("Along the gap, from one conductor to the other: the way the port's voltage is counted. Its length does not matter.")
+                        .req()
+                        .def("[0, 0, 1]"),
+                ],
+            ),
+            variant(
                 "frictionless",
                 "Frictionless support",
                 &[target("target", "Faces")
@@ -911,7 +929,7 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
             ),
         ],
     )
-    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a magnetic potential, a perfect conductor, a conductor, a waveguide port, an absorbing boundary, a matched layer, a frictionless support or a cylindrical support.")
+    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a magnetic potential, a perfect conductor, a conductor, a waveguide port, a lumped port, an absorbing boundary, a matched layer, a frictionless support or a cylindrical support.")
     .req()
     .def("\"fixed\""),
     reference("amplitude", "Amplitude", C::Amplitude)
@@ -2194,6 +2212,7 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("heat_flux", "Heat flux").help("Shows and takes heat flux values in this unit.").hint("W/m² in SI"),
     text("heat_generation", "Heat generation").help("Shows and takes heat generation values in this unit.").hint("W/m³ in SI"),
     text("electrical_conductivity", "Electrical conductivity").help("Shows and takes electrical conductivity values in this unit.").hint("S/m in SI"),
+    text("electrical_resistance", "Electrical resistance").help("Shows and takes electrical resistance values in this unit.").hint("Ω in SI"),
     text("electric_current_density", "Electric current density")
         .help("Shows and takes electric current density values in this unit.")
         .hint("A/m² in SI"),
