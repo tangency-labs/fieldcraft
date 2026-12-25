@@ -49,6 +49,31 @@ pub struct Design {
     /// The midsurfaces last built from [`Design::source`], which partitions and merges do not
     /// change: built once, not at every cut.
     pub(crate) built: std::sync::Arc<Vec<crate::midsurface::Built>>,
+    /// Distinct physical materials referenced by the opened design, converted to SI.
+    pub(crate) materials: std::sync::Arc<Vec<DesignMaterial>>,
+    /// Map from opened body name to index in [`Design::materials`].
+    pub(crate) body_materials: std::sync::Arc<std::collections::HashMap<String, usize>>,
+}
+
+/// Physical material assigned to one or more bodies of an opened design, converted to SI.
+///
+/// Mass density (`kg/m³`) is read from SolidCraft's built-in library, a design `UserMaterial`, or
+/// a CAD exchange `PhysicalMaterial`. Mechanical, thermal and strength properties come from any
+/// `ValidatedCard` attached to a `UserMaterial`; missing elastic constants stay `None` and are
+/// never guessed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesignMaterial {
+    /// Original material name as stated in the design or CAD file.
+    pub name: String,
+    /// Mass density in SI (`kg/m³`), or `None` when unknown or invalid in the design.
+    pub density_si: Option<f64>,
+    /// Engineering material properties in SI (`None` when not even a valid density is present).
+    pub material: Option<fieldcraft_model::Material>,
+    /// Whether properties came from a CAD engineering card (`ValidatedCard`).
+    pub has_card: bool,
+    /// What the user has to know of [`DesignMaterial::material`]: a value the design does not
+    /// state and where it was taken from, or data of the design it does not carry.
+    pub notes: Vec<String>,
 }
 
 /// A feature of the design that failed to rebuild.
@@ -123,6 +148,18 @@ impl Design {
         let path = name.strip_prefix(source)?;
         path.split('/').skip(1).all(fieldcraft_model::virtual_faces::cell_like).then_some(source)
     }
+
+    /// Distinct physical materials extracted from the opened design (in SI).
+    pub fn materials(&self) -> &[DesignMaterial] {
+        &self.materials
+    }
+
+    /// Physical material assigned to `body` in the opened design (partition cells inherit their
+    /// source body's material).
+    pub fn body_material(&self, body: &str) -> Option<&DesignMaterial> {
+        let idx = self.body_materials.get(body).or_else(|| self.source_of(body).and_then(|src| self.body_materials.get(src)))?;
+        self.materials.get(*idx)
+    }
 }
 
 /// The newest design format the pinned SolidCraft reads (and the one it writes).
@@ -173,6 +210,9 @@ pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, ImportNotes)> 
     let extracted = crate::instances::from_step(&imported.import, &skip, &design.bodies);
     design.source_instances = std::sync::Arc::new(extracted.instances.clone());
     design.instances = extracted.instances;
+    let (materials, body_materials) = extract_exchange_materials(&design.bodies, &imported.import, &skip)?;
+    design.materials = std::sync::Arc::new(materials);
+    design.body_materials = std::sync::Arc::new(body_materials);
     let hidden = design.bodies.iter().zip(imported.invisible).filter(|(_, hidden)| *hidden).map(|(b, _)| b.name.clone()).collect();
     // The reader's findings by kind and part; its warnings carry the same lines after those of
     // an IGES file's conversion, which no finding stands for.
@@ -298,9 +338,13 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
             Some(FeatureError { feature: r.name.clone(), message, bodies })
         })
         .collect();
+    let (materials, mut body_mat_slots) = match naming {
+        BodyNames::Design => extract_solidcraft_materials(doc, &state, bodies.len())?,
+        BodyNames::Exchange => (Vec::new(), Vec::new()),
+    };
     // The errors name the bodies as SolidCraft does; they follow the pieces' new names.
     let renamed = match naming {
-        BodyNames::Design => number_split_bodies(&mut bodies),
+        BodyNames::Design => number_split_bodies(&mut bodies, &mut body_mat_slots),
         // A numeric suffix in a CAD product name belongs to the source. It does not identify
         // pieces of a FieldCraft split, and must not change when occurrences move past each other.
         BodyNames::Exchange => Vec::new(),
@@ -321,6 +365,8 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         BodyNames::Design => crate::instances::from_solidcraft(doc, &model.state(), &renamed)?,
         BodyNames::Exchange => crate::instances::Extracted { instances: Vec::new(), warnings: Vec::new() },
     };
+    let body_materials: std::collections::HashMap<String, usize> =
+        bodies.iter().zip(body_mat_slots).filter_map(|(b, slot)| slot.map(|i| (b.name.clone(), i))).collect();
     Ok(Design {
         name: doc.name.clone(),
         source: std::sync::Arc::new(bodies.clone()),
@@ -335,7 +381,245 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         defeat: None,
         mids: Vec::new(),
         built: Default::default(),
+        materials: std::sync::Arc::new(materials),
+        body_materials: std::sync::Arc::new(body_materials),
     })
+}
+
+fn density_unit_g_cm3() -> Result<fieldcraft_model::units::Unit> {
+    fieldcraft_model::units::Unit::parse("g/cm^3").map_err(|e| crate::Error::Failed(format!("density unit `g/cm^3`: {e}")))
+}
+
+fn density_g_cm3_to_si(g_cm3: f64, unit: &fieldcraft_model::units::Unit) -> Result<f64> {
+    fieldcraft_model::units::Quantity::Density
+        .to_si(g_cm3, unit)
+        .map_err(|e| crate::Error::Failed(format!("design material density {g_cm3} g/cm³: {e}")))
+}
+
+fn directional_from_axes(axes: [f64; 3]) -> fieldcraft_model::Directional {
+    if axes[0] == axes[1] && axes[1] == axes[2] {
+        fieldcraft_model::Directional::Isotropic(axes[0])
+    } else {
+        fieldcraft_model::Directional::Orthotropic(axes)
+    }
+}
+
+/// The part of an engineering card a model's material holds.
+#[derive(Default)]
+struct CardProperties {
+    elastic: Option<fieldcraft_model::Elastic>,
+    thermal: Option<fieldcraft_model::Thermal>,
+    strength: Option<fieldcraft_model::Strength>,
+    /// See [`DesignMaterial::notes`].
+    notes: Vec<String>,
+}
+
+fn card_properties(card: &solidcraft_doc::physical_material::ValidatedCard) -> CardProperties {
+    use fieldcraft_model::{Elastic, Strength, Thermal};
+    use solidcraft_doc::physical_material::{Elasticity, PropertyData};
+
+    let mut elastic: Option<Elastic> = None;
+    let mut yield_strength: Option<f64> = None;
+    let mut ultimate: Option<f64> = None;
+    let mut conductivity = None;
+    let mut expansion = None;
+    let mut specific_heat: Option<f64> = None;
+    let mut notes = Vec::new();
+
+    for prop in &card.card().properties {
+        match &prop.data {
+            PropertyData::Elasticity { model } => {
+                let candidate = match model {
+                    Elasticity::Isotropic { young_modulus_pa, poisson_ratio } => {
+                        Elastic::Isotropic { young: *young_modulus_pa, poisson: *poisson_ratio }
+                    }
+                    Elasticity::Orthotropic { young_moduli_pa, shear_moduli_pa, poisson_ratios, .. } => {
+                        let [e1, e2, e3] = *young_moduli_pa;
+                        let [g12, g23, g31] = *shear_moduli_pa;
+                        let [n12, n23, n31] = *poisson_ratios;
+                        // SolidCraft stores [nu12, nu23, nu31]; FieldCraft uses [nu12, nu13, nu23]
+                        // with nu13 / E1 = nu31 / E3 and shear moduli [G12, G13, G23].
+                        let n13 = if e3.is_finite() && e3 > 0.0 { n31 * e1 / e3 } else { f64::NAN };
+                        Elastic::EngineeringConstants { young: [e1, e2, e3], poisson: [n12, n13, n23], shear: [g12, g31, g23] }
+                    }
+                };
+                match candidate.validate() {
+                    Ok(()) => elastic = Some(candidate),
+                    Err(e) => notes.push(format!("its elastic constants were left out: {e}")),
+                }
+            }
+            PropertyData::YieldStrength { pa } => yield_strength = Some(*pa),
+            PropertyData::TensileStrength { pa } => ultimate = Some(*pa),
+            PropertyData::ThermalConductivity { w_m_k, .. } => conductivity = Some(directional_from_axes(*w_m_k)),
+            PropertyData::ThermalExpansion { per_k, .. } => expansion = Some(directional_from_axes(*per_k)),
+            PropertyData::SpecificHeat { j_kg_k } => specific_heat = Some(*j_kg_k),
+            // The design weighs its bodies with the density beside the card, not with the card's.
+            PropertyData::Density { .. } => {}
+            PropertyData::CompressiveStrength { .. } => {
+                notes.push("its compressive strength was left out: a material here has no such property".into())
+            }
+            PropertyData::ShearStrength { .. } => notes.push("its shear strength was left out: a material here has no such property".into()),
+        }
+    }
+
+    if ultimate.is_some() && yield_strength.is_none() {
+        notes.push("its tensile strength was left out: it is kept only beside a yield strength, which the design does not give".into());
+    }
+    let strength = yield_strength.map(|y| Strength { yield_strength: y, ultimate }).filter(|s| match s.validate() {
+        Ok(()) => true,
+        Err(e) => {
+            notes.push(format!("its strengths were left out: {e}"));
+            false
+        }
+    });
+    let thermal = (conductivity.is_some() || specific_heat.is_some() || expansion.is_some())
+        .then_some(Thermal { conductivity, specific_heat, expansion, reference_temperature: fieldcraft_model::library::DEFAULT_TEMPERATURE })
+        .filter(|t| match t.validate() {
+            Ok(()) => true,
+            Err(e) => {
+                notes.push(format!("its thermal properties were left out: {e}"));
+                false
+            }
+        });
+    if thermal.is_some_and(|t| t.expansion.is_some()) {
+        notes.push("the design gives no stress-free temperature: its thermal strain is zero at 20 °C, as for a library material".into());
+    }
+    let directional = |d: Option<fieldcraft_model::Directional>| matches!(d, Some(fieldcraft_model::Directional::Orthotropic(_)));
+    if matches!(elastic, Some(Elastic::EngineeringConstants { .. }))
+        || thermal.is_some_and(|t| directional(t.conductivity) || directional(t.expansion))
+    {
+        notes.push("its directional properties act along the global X, Y and Z axes (material axes 1, 2, 3), however its bodies are turned".into());
+    }
+    CardProperties { elastic, thermal, strength, notes }
+}
+
+fn build_design_material(
+    doc: Option<&Document>,
+    raw_name: &str,
+    density_g_cm3: Option<f64>,
+    density_unit: &fieldcraft_model::units::Unit,
+    note: Option<&str>,
+) -> Result<DesignMaterial> {
+    let density_si = match density_g_cm3.filter(|d| d.is_finite() && *d > 0.0) {
+        Some(d) => Some(density_g_cm3_to_si(d, density_unit)?),
+        None => None,
+    };
+    let card = doc.and_then(|d| d.user_material(raw_name)).and_then(|u| u.physical_card.as_ref());
+    let has_card = card.is_some();
+    let CardProperties { elastic, thermal, strength, mut notes } = card.map(card_properties).unwrap_or_default();
+    notes.extend(note.map(str::to_string));
+    let candidate = fieldcraft_model::Material { density: density_si, elastic, strength, thermal, ..fieldcraft_model::Material::default() };
+    let material = candidate.validate().ok().map(|()| candidate);
+    Ok(DesignMaterial { name: raw_name.to_string(), density_si, material, has_card, notes })
+}
+
+/// The materials of `bodies`, which are those of `state`, the design placed in the world: a copy of
+/// a component's body is a body of its own there, and stands in another place of the list than in
+/// the design's own state.
+fn extract_solidcraft_materials(
+    doc: &Document,
+    state: &solidcraft_doc::ModelState,
+    body_count: usize,
+) -> Result<(Vec<DesignMaterial>, Vec<Option<usize>>)> {
+    if body_count == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let density_unit = density_unit_g_cm3()?;
+    // `doc.painted` uses `BodyCreators::indexed(doc)` once in O(B + F), preserving occurrence,
+    // component-definition and copy-lineage material inheritance.
+    let painted = guard("read materials", || Ok(doc.painted(state)))?;
+    // Detect whether `doc.materials` references any unknown/invalid-density name so known-valid
+    // large assemblies resolve `None` as "Default" in O(1) without re-indexing history.
+    let has_unrecognized = doc
+        .materials
+        .values()
+        .any(|name| !name.trim().eq_ignore_ascii_case(solidcraft_doc::DEFAULT_MATERIAL) && doc.material_density(name).is_none());
+
+    let mut materials: Vec<DesignMaterial> = Vec::new();
+    let mut cache: std::collections::HashMap<(String, Option<u64>), usize> = std::collections::HashMap::new();
+    let mut slots = vec![None; body_count];
+
+    for (slot, painted_body) in slots.iter_mut().zip(painted.bodies.iter()) {
+        let (mat_name, density_g_cm3): (String, Option<f64>) = if let Some(pm) = painted_body.body.material() {
+            (pm.name.clone(), Some(pm.density))
+        } else if has_unrecognized {
+            let assigned = doc.resolved_body_material(&painted_body.name).or_else(|| doc.resolved_body_material(painted_body.definition_name()));
+            match assigned {
+                Some(name) if !name.trim().eq_ignore_ascii_case(solidcraft_doc::DEFAULT_MATERIAL) => (name.to_string(), None),
+                _ => (solidcraft_doc::DEFAULT_MATERIAL.to_string(), Some(solidcraft_doc::DEFAULT_DENSITY)),
+            }
+        } else {
+            (solidcraft_doc::DEFAULT_MATERIAL.to_string(), Some(solidcraft_doc::DEFAULT_DENSITY))
+        };
+
+        let key = (mat_name.clone(), density_g_cm3.map(f64::to_bits));
+        let idx = match cache.get(&key) {
+            Some(&i) => i,
+            None => {
+                let note = (mat_name == solidcraft_doc::DEFAULT_MATERIAL).then_some(
+                    "the design gives its bodies no material: this is SolidCraft's default one, with the density SolidCraft weighs them with",
+                );
+                let dm = build_design_material(Some(doc), &mat_name, density_g_cm3, &density_unit, note)?;
+                let i = materials.len();
+                materials.push(dm);
+                cache.insert(key, i);
+                i
+            }
+        };
+        *slot = Some(idx);
+    }
+    Ok((materials, slots))
+}
+
+fn extract_exchange_materials(
+    bodies: &[Shape],
+    import: &solidcraft_kernel::StepImport,
+    skip: &[u64],
+) -> Result<(Vec<DesignMaterial>, std::collections::HashMap<String, usize>)> {
+    if bodies.is_empty() {
+        return Ok((Vec::new(), std::collections::HashMap::new()));
+    }
+    let density_unit = density_unit_g_cm3()?;
+    let skip: std::collections::BTreeSet<u64> = skip.iter().copied().collect();
+    let mut materials: Vec<DesignMaterial> = Vec::new();
+    let mut cache: std::collections::HashMap<(String, Option<u64>), usize> = std::collections::HashMap::new();
+    let mut body_materials = std::collections::HashMap::with_capacity(bodies.len());
+    let mut body_cursor = 0usize;
+
+    for (k, imp_body) in import.bodies.iter().enumerate() {
+        if skip.contains(&(k as u64)) {
+            continue;
+        }
+        let Some(shape) = bodies.get(body_cursor) else { break };
+        body_cursor += 1;
+        let Some(fm) = &imp_body.material else { continue };
+        let trimmed_name = fm.name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let valid_density = fm.density.filter(|d| d.is_finite() && *d > 0.0);
+        let (mat_name, density_g_cm3, note) = match (trimmed_name, valid_density) {
+            (None, None) => continue,
+            (Some(name), Some(d)) => (name.to_string(), Some(d), None),
+            // As SolidCraft reads such a file: its built-in material of that name, if there is one.
+            (Some(name), None) => {
+                let built_in = solidcraft_doc::material_density(name);
+                let note = "the file names it without a density: this one is of SolidCraft's built-in material of that name";
+                (name.to_string(), built_in, built_in.map(|_| note))
+            }
+            (None, Some(d)) => ("STEP_Material".to_string(), Some(d), Some("the file gives its density without a name")),
+        };
+        let key = (mat_name.clone(), density_g_cm3.map(f64::to_bits));
+        let idx = match cache.get(&key) {
+            Some(&i) => i,
+            None => {
+                let dm = build_design_material(None, &mat_name, density_g_cm3, &density_unit, note)?;
+                let i = materials.len();
+                materials.push(dm);
+                cache.insert(key, i);
+                i
+            }
+        };
+        body_materials.insert(shape.name.clone(), idx);
+    }
+    Ok((materials, body_materials))
 }
 
 /// A body name without the suffixes SolidCraft gives the pieces of a split body: ` (1)` for the
@@ -363,7 +647,7 @@ pub(crate) fn split_base(name: &str) -> &str {
 /// group is left as it is when one of the new names is a body's name already. The pieces keep
 /// the group's places in the list of bodies, in the order of their numbers. Returns each
 /// renamed body's (old, new) name.
-fn number_split_bodies(bodies: &mut [Shape]) -> Vec<(String, String)> {
+fn number_split_bodies(bodies: &mut [Shape], slots: &mut [Option<usize>]) -> Vec<(String, String)> {
     let mut renamed = Vec::new();
     let mut groups: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
     for (i, b) in bodies.iter().enumerate() {
@@ -390,12 +674,16 @@ fn number_split_bodies(bodies: &mut [Shape]) -> Vec<(String, String)> {
         let mut order: Vec<usize> = (0..members.len()).collect();
         order.sort_by_key(|&j| (key(j), j));
         // The group keeps its places in the list, now in the order of the numbers.
-        let ordered: Vec<Shape> = order.into_iter().filter_map(|j| members.get(j).and_then(|&i| bodies.get(i)).cloned()).collect();
+        let ordered: Vec<(Shape, Option<usize>)> =
+            order.into_iter().filter_map(|j| members.get(j).and_then(|&i| Some((bodies.get(i)?.clone(), slots.get(i).copied().flatten())))).collect();
         members.sort_unstable();
-        for ((slot, mut shape), name) in members.into_iter().zip(ordered).zip(names) {
+        for ((slot, (mut shape, mat_idx)), name) in members.into_iter().zip(ordered).zip(names) {
             renamed.push((std::mem::replace(&mut shape.name, name.clone()), name));
             if let Some(b) = bodies.get_mut(slot) {
                 *b = shape;
+            }
+            if let Some(m) = slots.get_mut(slot) {
+                *m = mat_idx;
             }
         }
     }
@@ -668,5 +956,179 @@ mod tests {
             assert!(open_design(bytes).is_err(), "{bytes:?}");
         }
         assert!(open_design(&vec![b' '; MAX_DESIGN_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn extracts_builtin_default_unknown_and_card_materials_from_design() {
+        use fieldcraft_model::{Directional, Elastic, Strength};
+        use solidcraft_doc::UserMaterial;
+        use solidcraft_doc::physical_material::ValidatedCard;
+
+        let base_bytes = sample::plate_design(&Plate::default()).unwrap();
+        let base_doc = solidcraft_io::read_design(&base_bytes).unwrap();
+        let body_name = open_design(&base_bytes).unwrap().bodies[0].name.clone();
+
+        // 1. Default unassigned body -> "Default" at SolidCraft's DEFAULT_DENSITY (1.29 g/cm^3 -> 1290 kg/m^3), no elastic constants.
+        let d_default = open_design(&base_bytes).unwrap();
+        let dm = d_default.body_material(&body_name).unwrap();
+        assert_eq!(dm.name, solidcraft_doc::DEFAULT_MATERIAL);
+        assert_eq!(dm.density_si, Some(1290.0));
+        assert!(!dm.has_card);
+        let m = dm.material.as_ref().unwrap();
+        assert_eq!(m.density, Some(1290.0));
+        assert!(m.elastic.is_none());
+        assert!(dm.notes.len() == 1 && dm.notes[0].contains("no material"), "{:?}", dm.notes);
+
+        // 2. Built-in SolidCraft material ("Steel") -> 7850 kg/m^3, no guessed elastic constants.
+        let mut doc_steel = base_doc.clone();
+        doc_steel.materials.insert(body_name.clone(), "Steel".into());
+        let d_steel = open_design(&solidcraft_io::write_design(&doc_steel).unwrap()).unwrap();
+        let dm = d_steel.body_material(&body_name).unwrap();
+        assert_eq!(dm.name, "Steel");
+        assert_eq!(dm.density_si, Some(7850.0));
+        assert!(!dm.has_card);
+        assert_eq!(dm.material.as_ref().unwrap().density, Some(7850.0));
+        assert!(dm.material.as_ref().unwrap().elastic.is_none());
+
+        // 3. Unknown material name -> density_si None, material None (never falls back to Default 1290).
+        let mut doc_unknown = base_doc.clone();
+        doc_unknown.materials.insert(body_name.clone(), "MysteryAlloy".into());
+        let d_unknown = open_design(&solidcraft_io::write_design(&doc_unknown).unwrap()).unwrap();
+        let dm = d_unknown.body_material(&body_name).unwrap();
+        assert_eq!(dm.name, "MysteryAlloy");
+        assert_eq!(dm.density_si, None);
+        assert!(dm.material.is_none());
+
+        // 4. Custom UserMaterial with isotropic ValidatedCard (UserMaterial.density overrides card Density).
+        let card = ValidatedCard::from_value(&serde_json::json!({
+            "schema_version": 1,
+            "designation": "EN AW-6061-T6",
+            "family": "metal",
+            "sources": [{"id": "s1", "title": "Handbook", "kind": "public_reference"}],
+            "properties": [
+                {"data": {"kind": "density", "kg_m3": 9999.0}, "source_id": "s1", "conditions": {"temperature_k": 293.15, "state": "T6"}},
+                {"data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 6.9e10, "poisson_ratio": 0.33}}, "source_id": "s1", "conditions": {"temperature_k": 293.15, "state": "T6"}},
+                {"data": {"kind": "yield_strength", "pa": 2.75e8}, "source_id": "s1", "conditions": {"temperature_k": 293.15, "state": "T6"}},
+                {"data": {"kind": "tensile_strength", "pa": 3.10e8}, "source_id": "s1", "conditions": {"temperature_k": 293.15, "state": "T6"}},
+                {"data": {"kind": "thermal_conductivity", "w_m_k": [167.0, 167.0, 167.0], "axes": "material123"}, "source_id": "s1", "conditions": {"temperature_k": 293.15, "state": "T6"}},
+                {"data": {"kind": "thermal_expansion", "per_k": [2.36e-5, 2.36e-5, 2.36e-5], "axes": "material123"}, "source_id": "s1", "conditions": {"temperature_k": 293.15, "state": "T6"}},
+                {"data": {"kind": "specific_heat", "j_kg_k": 896.0}, "source_id": "s1", "conditions": {"temperature_k": 293.15, "state": "T6"}}
+            ]
+        }))
+        .unwrap();
+        let mut doc_iso = base_doc.clone();
+        doc_iso.user_materials.push(UserMaterial { name: "Al 6061-T6".into(), density: 2.70, appearance: None, physical_card: Some(card) });
+        doc_iso.materials.insert(body_name.clone(), "Al 6061-T6".into());
+        let d_iso = open_design(&solidcraft_io::write_design(&doc_iso).unwrap()).unwrap();
+        let dm = d_iso.body_material(&body_name).unwrap();
+        assert!(dm.has_card);
+        assert_eq!(dm.density_si, Some(2700.0));
+        let m = dm.material.as_ref().unwrap();
+        assert_eq!(m.density, Some(2700.0));
+        assert_eq!(m.elastic, Some(Elastic::Isotropic { young: 6.9e10, poisson: 0.33 }));
+        assert_eq!(m.strength, Some(Strength { yield_strength: 2.75e8, ultimate: Some(3.10e8) }));
+        let t = m.thermal.as_ref().unwrap();
+        assert_eq!(t.conductivity, Some(Directional::Isotropic(167.0)));
+        assert_eq!(t.expansion, Some(Directional::Isotropic(2.36e-5)));
+        assert_eq!(t.specific_heat, Some(896.0));
+        assert_eq!(t.reference_temperature, fieldcraft_model::library::DEFAULT_TEMPERATURE);
+        assert!(dm.notes.len() == 1 && dm.notes[0].contains("stress-free temperature"), "{:?}", dm.notes);
+
+        // 5. Orthotropic ValidatedCard maps SolidCraft [nu12, nu23, nu31] / [G12, G23, G31] -> FieldCraft [nu12, nu13, nu23] / [G12, G13, G23].
+        let ortho_card = ValidatedCard::from_value(&serde_json::json!({
+            "schema_version": 1,
+            "designation": "Composite-UD",
+            "family": "other",
+            "sources": [{"id": "s1", "title": "Test", "kind": "measurement"}],
+            "properties": [
+                {
+                    "data": {
+                        "kind": "elasticity",
+                        "model": {
+                            "symmetry": "orthotropic",
+                            "axes": "material123",
+                            "young_moduli_pa": [1.4e11, 1.0e10, 1.0e10],
+                            "shear_moduli_pa": [5.0e9, 3.8e9, 4.5e9],
+                            "poisson_ratios": [0.30, 0.40, 0.02]
+                        }
+                    },
+                    "source_id": "s1",
+                    "conditions": {"temperature_k": 293.15, "state": "dry"}
+                },
+                {"data": {"kind": "tensile_strength", "pa": 1.5e9}, "source_id": "s1"},
+                {"data": {"kind": "compressive_strength", "pa": 1.2e9}, "source_id": "s1"}
+            ]
+        }))
+        .unwrap();
+        let mut doc_ortho = base_doc;
+        doc_ortho.user_materials.push(UserMaterial { name: "CFRP".into(), density: 1.58, appearance: None, physical_card: Some(ortho_card) });
+        doc_ortho.materials.insert(body_name.clone(), "CFRP".into());
+        let d_ortho = open_design(&solidcraft_io::write_design(&doc_ortho).unwrap()).unwrap();
+        let dm_ortho = d_ortho.body_material(&body_name).unwrap();
+        for told in ["compressive strength was left out", "tensile strength was left out", "global X, Y and Z"] {
+            assert!(dm_ortho.notes.iter().any(|n| n.contains(told)), "{told}: {:?}", dm_ortho.notes);
+        }
+        let m_ortho = dm_ortho.material.as_ref().unwrap();
+        assert_eq!(m_ortho.strength, None);
+        let expected_n13 = 0.02 * (1.4e11 / 1.0e10);
+        assert_eq!(
+            m_ortho.elastic,
+            Some(Elastic::EngineeringConstants {
+                young: [1.4e11, 1.0e10, 1.0e10],
+                poisson: [0.30, expected_n13, 0.40],
+                shear: [5.0e9, 4.5e9, 3.8e9],
+            })
+        );
+        m_ortho.validate().unwrap();
+    }
+
+    /// A placed copy of a component's body has its definition's material, and the bodies after it
+    /// in the assembly keep their own.
+    #[cfg(feature = "scripts")]
+    #[test]
+    fn copies_of_a_component_have_its_material_and_shift_no_other_bodys() {
+        let script = r#"{"commands": [
+            {"command": "component.create", "params": {"name": "Block"}},
+            {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "body_name": "B"}},
+            {"command": "component.activate", "params": {"component": "root"}},
+            {"command": "occurrence.copy", "params": {"component": "Block", "translate": [100, 0, 0]}},
+            {"command": "component.create", "params": {"name": "Pin"}},
+            {"command": "solid.box", "params": {"length": 5, "width": 5, "height": 5, "corner": [0, 50, 0], "body_name": "P"}},
+            {"command": "component.activate", "params": {"component": "root"}},
+            {"command": "material.assign", "params": {"bodies": ["B"], "material": "Steel"}},
+            {"command": "material.assign", "params": {"bodies": ["P"], "material": "Brass"}}
+        ]}"#;
+        let design = open_design(&crate::script_design(script).unwrap()).unwrap();
+        let mut found: Vec<(i64, &str)> = design
+            .bodies
+            .iter()
+            .map(|b| (b.measure().unwrap().volume.round() as i64, design.body_material(&b.name).map_or("none", |m| m.name.as_str())))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, [(125, "Brass"), (1000, "Steel"), (1000, "Steel")]);
+    }
+
+    #[test]
+    fn exchange_step_material_metadata_is_extracted() {
+        use solidcraft_kernel::{PhysicalMaterial, StepHeader, step_export_bodies};
+
+        let box_a = crate::block([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]).unwrap();
+        let box_b = crate::block([20.0, 0.0, 0.0], [30.0, 10.0, 10.0]).unwrap();
+        let b1 = box_a.body.with_material(Some(PhysicalMaterial { name: "Brass".into(), density: 8.5 }));
+        let b2 = box_b.body; // unassigned in STEP
+        let step_text = step_export_bodies(
+            &[
+                solidcraft_kernel::ExportBody { name: "PartA".into(), body: &b1, color: None },
+                solidcraft_kernel::ExportBody { name: "PartB".into(), body: &b2, color: None },
+            ],
+            &StepHeader::default(),
+        )
+        .unwrap();
+        let (design, _) = open_geometry("assembly.step", step_text.as_bytes()).unwrap();
+        assert_eq!(design.bodies.len(), 2);
+        let dm_a = design.body_material(&design.bodies[0].name).unwrap();
+        assert_eq!(dm_a.name, "Brass");
+        assert_eq!(dm_a.density_si, Some(8500.0));
+        assert!(design.body_material(&design.bodies[1].name).is_none());
     }
 }
