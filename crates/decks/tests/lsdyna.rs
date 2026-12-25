@@ -781,6 +781,16 @@ fn what_lsdyna_cannot_take_is_named() {
     m.replace_step(step("Bend", Procedure::Static {}, &["clamp", "hold_rp"], &["push"])).unwrap();
     unsupported(&m, "boundary condition `hold_rp`");
 
+    // A distributing coupling's point that leads another coupling, as each end of a bolt does.
+    let mut m = cantilever_modes();
+    m.replace_coupling("pad", Coupling { reference_point: "RP".into(), set: "tip".into(), kind: CouplingKind::Distributing, dofs: Dofs::all() })
+        .unwrap();
+    lsdyna::write(&m).unwrap();
+    m.set_node(9999, [0.0, 0.0, 0.0]).unwrap();
+    m.add_set("end", Set { nodes: vec![9999], ..Set::default() }).unwrap();
+    m.add_coupling("end", Coupling { reference_point: "RP".into(), set: "end".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() }).unwrap();
+    unsupported(&m, "couplings `end`, `pad` of reference point `RP`");
+
     let mut m = plate();
     m.replace_section(
         "skin",
