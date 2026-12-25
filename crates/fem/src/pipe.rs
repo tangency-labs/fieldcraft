@@ -32,7 +32,7 @@ use fieldcraft_model::BeamProfile;
 use crate::{Error, Result};
 
 /// Uniform pressures inside and around a pipe, positive pressing on the wall.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PipePressure {
     pub internal: f64,
     pub external: f64,
