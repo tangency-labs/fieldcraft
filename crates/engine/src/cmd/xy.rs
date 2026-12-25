@@ -90,10 +90,10 @@ struct Series<'a> {
 }
 
 /// An SI value as the display system shows it.
-type Shown<'a> = Box<dyn Fn(f64) -> f64 + 'a>;
+pub(super) type Shown<'a> = Box<dyn Fn(f64) -> f64 + 'a>;
 
 /// Values of `q` as `units` shows them.
-fn shown_as<'a>(units: &'a DisplaySystem, q: Quantity) -> Shown<'a> {
+pub(super) fn shown_as<'a>(units: &'a DisplaySystem, q: Quantity) -> Shown<'a> {
     Box::new(move |v| crate::results::shown(q, v, units))
 }
 
