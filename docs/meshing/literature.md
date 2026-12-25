@@ -1473,8 +1473,14 @@ faces and bodies share an edge.
   method's orientation and position fields (Jakob et al. 2015, below) and leaves every other face its
   grid; the triangles where rows end stay, or are split into three quadrilaterals in an
   all-quadrilateral mesh. `"radial"` keeps rings and radii and thins the count three to one in whole
-  rings by the 1:3 template above; `"free"` recombines the triangles. Which faces count as round, the
-  factor of four and the thinning's rounding are ours.
+  rings by the 1:3 template above; `"free"` recombines the triangles. `"mixed"` cuts the face at a ring
+  and does both: rings and radii of one count from the wide rim in to it, the field's rows inside. Cutting a face
+  into a part for each method is the virtual topology of Sheffer, Blacker and Bercovier 2000 (above). Which faces
+  count as round and the thinning's rounding are ours, and two ratios are derived from the element size h. The factor of
+  four: one count at its best, the geometric mean of the two rims' own, makes elements √4 = 2 times h wide at one rim and
+  h/2 at the other, where splitting or joining them in pairs gives h. The ring at ρ = 1/√2 of the wide rim's
+  radius: elements h wide at the rim are ρh wide there and 2ρh with half the count, which are equally far from h, as
+  ratios, at that ρ. Two rows of elements at least lie outside the ring, and four inside it.
 - **Butterfly faces** (`shell::mapped`): a planar face bounded by one round loop (a disk) is the
   five-block butterfly of the projection mesher's round sections (B9, `project::topology::Topology::butterfly`,
   the same inset 0.55): its circle's four quarter nodes, a square with its corners at 0.55

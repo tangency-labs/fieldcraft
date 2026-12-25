@@ -381,6 +381,7 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         held_chain: Default::default(),
         fixed: Default::default(),
         round_faces: RoundFaces::default(),
+        inner_faces: &[],
         round: Default::default(),
         tapering: Default::default(),
         halve: true,
@@ -2520,7 +2521,7 @@ fn a_hole_s_lines_do_not_run_through_another_hole() {
     let cut = |holes: &[(f64, f64, f64)]| {
         let loops = [low.clone(), high.clone()].into_iter().chain(holes.iter().map(|h| hole(h.0, h.1, h.2))).collect();
         let face = blocks::FaceLoops::of(loops, libm::cos(30f64.to_radians()));
-        revolved::revolved_blocks(&[Some(face)], &[Some(surface)], 1.0, 1e-6, false).0.len()
+        revolved::revolved_blocks(&[Some(face)], &[Some(surface)], 1.0, 1e-6, None).0.len()
     };
     let first = (0.0, 80.0, 5.0);
     assert_eq!(cut(&[first, (1.0, 92.0, 5.0)]), 1);
@@ -2548,7 +2549,7 @@ fn lines_that_stop_short_of_a_stack_s_end_are_reported() {
             })
             .collect();
         let wall = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius };
-        let (cut, stopped) = revolved::revolved_blocks(&faces, &vec![Some(wall); faces.len()], 1.0, 1e-6, false);
+        let (cut, stopped) = revolved::revolved_blocks(&faces, &vec![Some(wall); faces.len()], 1.0, 1e-6, None);
         (cut.len(), stopped)
     };
     assert_eq!(stacked(4), (4, false));

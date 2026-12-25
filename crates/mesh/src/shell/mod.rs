@@ -109,6 +109,7 @@ pub use lattice::{LatticeReport, Leftover};
 pub use measure::{PERCENTILES, ShellQuality, Spread, shell_quality};
 pub use order::ExactGeometry;
 
+pub use mapped::STEEP_BAND;
 use segments::Segments;
 
 use crate::predicates::Sign;
@@ -211,6 +212,9 @@ pub struct ShellOptions {
     /// Quadrilateral meshes by the fast method: how a face between two round rims, one much longer
     /// than the other, is meshed ([`RoundFaces`]).
     pub round_faces: RoundFaces,
+    /// The faces that are the inside of one such face, cut where its rings stop
+    /// ([`RoundFaces::Mixed`]): their rows follow the fields too, however far apart their own rims are.
+    pub inner_faces: Vec<u32>,
     /// Whether curvature sizes the elements along each principal direction of an exact surface
     /// by that direction's own radius (the default: a fillet is fine across, not along;
     /// [`directed_length`]), or by the smallest radius in every direction (a surface a volume
@@ -271,27 +275,41 @@ pub enum RoundFaces {
     Radial,
     /// The triangles recombined, as a face without a grid is.
     Free,
+    /// Rings and radii of one count from the wide rim in to [`revolved::RINGS_TO`] of its radius,
+    /// where they would get too narrow, and rows along the fields inside that ring.
+    Mixed,
 }
 
 /// A further way to mesh these faces is a variant, its row in [`RoundFaces::NAMED`], and an answer
 /// to each question below; `mesh.shell` and the planner ask nothing else.
 impl RoundFaces {
     /// Every way, by its name in `mesh.shell`.
-    pub const NAMED: [(&'static str, Self); 3] = [("field", Self::Field), ("radial", Self::Radial), ("free", Self::Free)];
+    pub const NAMED: [(&'static str, Self); 4] = [("field", Self::Field), ("radial", Self::Radial), ("free", Self::Free), ("mixed", Self::Mixed)];
 
     /// The way called `name`.
     pub fn named(name: &str) -> Option<Self> {
         Self::NAMED.iter().find(|(n, _)| *n == name).map(|(_, way)| *way)
     }
 
-    /// Whether these faces are cut into blocks and planned as grids, as the faces round them are.
+    /// How far in, of the wide rim's radius, these faces are cut into blocks along their radii:
+    /// `None` not at all, 1 no further than their rims' notches ask for.
+    pub fn rings_to(self) -> Option<f64> {
+        match self {
+            Self::Radial => Some(1.0),
+            Self::Mixed => Some(revolved::RINGS_TO),
+            Self::Field | Self::Free => None,
+        }
+    }
+
+    /// Whether what is left of these faces, between two rims of very different size, is planned as a
+    /// grid, as the faces round them are.
     pub fn keeps_grids(self) -> bool {
         self == Self::Radial
     }
 
     /// Whether the field method lays their elements.
     pub fn lays_fields(self) -> bool {
-        self == Self::Field
+        matches!(self, Self::Field | Self::Mixed)
     }
 }
 
@@ -324,6 +342,7 @@ impl Default for ShellOptions {
             project_corners: false,
             anisotropic: true,
             round_faces: RoundFaces::default(),
+            inner_faces: Vec::new(),
         }
     }
 }
@@ -645,6 +664,8 @@ struct Work<'a> {
     /// The faces [`RoundFaces`] names that get no grid of their own, and whether the fields lay
     /// their elements.
     round_faces: RoundFaces,
+    /// [`ShellOptions::inner_faces`].
+    inner_faces: &'a [u32],
     round: std::collections::BTreeSet<u32>,
     /// The faces [`RoundFaces`] names, however they are meshed.
     tapering: std::collections::BTreeSet<u32>,
@@ -970,6 +991,7 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         fixed,
         halve: options.kind == ShellKind::Quad4,
         round_faces: options.round_faces,
+        inner_faces: &options.inner_faces,
         round: Default::default(),
         tapering: Default::default(),
         max_elements: options.max_elements,
