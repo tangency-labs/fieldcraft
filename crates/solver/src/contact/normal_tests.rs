@@ -190,3 +190,33 @@ fn supports_weight_the_normal_and_missing_or_cancelling_supports_have_no_directi
     assert!(result.shear.iter().flatten().all(|v| v.is_finite()));
     assert!(result.force.iter().any(|f| *f != 0.0));
 }
+
+/// Public `augmentation_error` reports only the documented gap/multiplier error on a partial
+/// overlap; weight agreement stays in the crate-private `augmentation_error_with_weight`.
+#[test]
+fn public_augmentation_error_ignores_frozen_weights_on_partial_overlap() {
+    let (mesh, interface) = cubes(true, Friction::NONE);
+    let reference = vec![0.0; mesh.dofs()];
+    let mut u = reference.clone();
+    for (i, _) in mesh.xyz.iter().enumerate().filter(|(i, _)| mesh.labels[*i] >= 9) {
+        let dofs = translations(&mesh, i).unwrap();
+        u[dofs[0]] = 0.5;
+    }
+    let mut committed = interface.committed();
+    for (i, &slot) in interface.nodes.iter().enumerate() {
+        if mesh.xyz[slot][2] < 1.5 {
+            committed.multipliers[i] = 100.0;
+        }
+    }
+    let mut internal = reference.clone();
+    let mut blocks = Vec::new();
+    let state = interface.evaluate(&mesh, &u, &reference, &committed, 0.0, false, &mut internal, &mut blocks).unwrap();
+    assert_eq!(state.pressure.iter().filter(|p| **p > 0.0).count(), 4);
+    assert!(interface.augmentation_error(&committed.multipliers, &state) < 1e-12);
+    // Half-width overlap in x gives S = 0.0625 vs A = 0.25 at the trailing corners: |A - D| / D = 3.
+    let unrefreshed = interface.augmentation_error_with_weight(&committed.multipliers, &[], &state);
+    assert!((unrefreshed - 3.0).abs() < 1e-12, "expected weight error 3.0, got {unrefreshed}");
+    let mut weights = Vec::new();
+    interface.update_augmentation(&mut committed, &mut weights, &state);
+    assert!(interface.augmentation_error_with_weight(&committed.multipliers, &weights, &state) < 1e-12);
+}
