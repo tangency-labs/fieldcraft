@@ -156,7 +156,38 @@ struct History {
     frames: Vec<Frame>,
     iterations: usize,
     critical_points: Vec<nonlinear::CriticalPoint>,
-    end_state: nonlinear::EndState,
+    end_state: EndState,
+}
+
+/// [`nonlinear::EndState`] as `MCRSLT14`..`MCRSLT16` hold it: before structural body forces and pipe
+/// pressures.
+#[derive(serde::Deserialize)]
+struct EndState {
+    u: Vec<f64>,
+    committed: Vec<Vec<f64>>,
+    contact: Vec<fieldcraft_solver::contact::Committed>,
+    external: Vec<f64>,
+    dead_external: Vec<f64>,
+    internal: Vec<f64>,
+    follower_mags: std::collections::BTreeMap<String, f64>,
+    temperatures: Option<(Vec<f64>, Vec<f64>)>,
+}
+
+impl EndState {
+    fn into_end_state(self) -> nonlinear::EndState {
+        nonlinear::EndState {
+            u: self.u,
+            committed: self.committed,
+            contact: self.contact,
+            external: self.external,
+            dead_external: self.dead_external,
+            internal: self.internal,
+            follower_mags: self.follower_mags,
+            temperatures: self.temperatures,
+            structural_body_forces: Vec::new(),
+            structural_pipe_pressures: Vec::new(),
+        }
+    }
 }
 
 /// [`nonlinear::Frame`] as kind 0 holds it.
@@ -215,7 +246,7 @@ impl Static {
                 .collect(),
             iterations: h.iterations,
             critical_points: h.critical_points,
-            end_state: h.end_state,
+            end_state: h.end_state.into_end_state(),
         });
         StaticResult {
             step,
@@ -554,6 +585,13 @@ fn check_ref(r: SolvedRef<'_>) -> std::result::Result<(), String> {
                         ],
                     )?;
                 }
+                lengths(
+                    s.shells.len() + s.beams.len(),
+                    &[
+                        ("the end state's structural body forces", es.structural_body_forces.len(), true),
+                        ("the end state's structural pipe pressures", es.structural_pipe_pressures.len(), true),
+                    ],
+                )?;
             }
             let frame_contacts = s.nonlinear.iter().flat_map(|h| &h.frames).flat_map(|f| &f.contacts);
             for c in s.contacts.iter().chain(frame_contacts) {

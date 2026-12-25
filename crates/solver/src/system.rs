@@ -1356,6 +1356,11 @@ pub(crate) fn hold(slot: Option<&mut Option<f64>>, value: f64, conflict: impl Fn
 /// the initial temperatures.
 pub fn add_thermal_loads(f: &mut [f64], mesh: &Mesh, field: &[Option<f64>], initial: &[Option<f64>]) -> Result<()> {
     add_element_thermal_loads(f, mesh, field, initial, |_| true)?;
+    add_truss_thermal_loads(f, mesh, field, initial)
+}
+
+/// Add the equivalent nodal forces of the thermal strains of every truss element.
+pub fn add_truss_thermal_loads(f: &mut [f64], mesh: &Mesh, field: &[Option<f64>], initial: &[Option<f64>]) -> Result<()> {
     for t in &mesh.trusses {
         let Some(th) = t.thermal_strain(field, initial) else { continue };
         let forces = t.truss()?.thermal_load(t.young, t.area, &th).map_err(|err| Error::element(t.label, err))?;
@@ -1467,9 +1472,21 @@ impl InitialState {
 /// The uniform force per volume a step's gravity and body forces put on each shell and beam
 /// element ([`Mesh::structural`] order): beam end forces are recovered with it.
 pub fn structural_body_forces(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step) -> Result<Vec<[f64; 3]>> {
+    structural_body_forces_scaled(model, resolved, mesh, step, |_| 1.0)
+}
+
+/// [`structural_body_forces`] with each load scaled by `factor(load_name)`.
+pub fn structural_body_forces_scaled(
+    model: &Model,
+    resolved: &Resolved,
+    mesh: &Mesh,
+    step: &Step,
+    factor: impl Fn(&str) -> f64,
+) -> Result<Vec<[f64; 3]>> {
     let mut out = vec![[0.0; 3]; mesh.structural.len()];
     for name in &step.loads {
         let load = model.load(name).ok_or_else(|| Error::Invalid(format!("load `{name}` is missing")))?;
+        let s = factor(name);
         match load {
             Load::Gravity { acceleration, set } => {
                 let chosen: Option<&[u32]> = set.as_ref().map(|s| resolved.sets.get(s).map(|r| r.elements.as_slice()).unwrap_or_default());
@@ -1478,13 +1495,13 @@ pub fn structural_body_forces(model: &Model, resolved: &Resolved, mesh: &Mesh, s
                         continue;
                     }
                     let rho = e.density.ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} has no density", e.label)))?;
-                    *b = [0, 1, 2].map(|k| b[k] + rho * acceleration[k]);
+                    *b = [0, 1, 2].map(|k| b[k] + s * rho * acceleration[k]);
                 }
             }
             Load::BodyForce { set, vector } => {
                 for label in resolved.sets.get(set).map(|r| r.elements.as_slice()).unwrap_or_default() {
                     if let Some(b) = mesh.structural_index(*label).and_then(|i| out.get_mut(i)) {
-                        *b = [0, 1, 2].map(|k| b[k] + vector[k]);
+                        *b = [0, 1, 2].map(|k| b[k] + s * vector[k]);
                     }
                 }
             }
@@ -1498,15 +1515,27 @@ pub fn structural_body_forces(model: &Model, resolved: &Resolved, mesh: &Mesh, s
 /// ([`Mesh::structural`] order; `None` where none acts): a pipe's wall force and stresses are
 /// recovered with them.
 pub fn pipe_pressures(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step) -> Result<Vec<Option<PipePressure>>> {
+    pipe_pressures_scaled(model, resolved, mesh, step, |_| 1.0)
+}
+
+/// [`pipe_pressures`] with each load scaled by `factor(load_name)`.
+pub fn pipe_pressures_scaled(
+    model: &Model,
+    resolved: &Resolved,
+    mesh: &Mesh,
+    step: &Step,
+    factor: impl Fn(&str) -> f64,
+) -> Result<Vec<Option<PipePressure>>> {
     let mut out = vec![None; mesh.structural.len()];
     for name in &step.loads {
         let load = model.load(name).ok_or_else(|| Error::Invalid(format!("load `{name}` is missing")))?;
         let Load::PipePressure { set, internal, external } = load else { continue };
+        let s = factor(name);
         for label in resolved.sets.get(set).map(|r| r.elements.as_slice()).unwrap_or_default() {
             if let Some(p) = mesh.structural_index(*label).and_then(|i| out.get_mut(i)) {
                 let sum = p.get_or_insert(PipePressure::default());
-                sum.internal += internal;
-                sum.external += external;
+                sum.internal += s * internal;
+                sum.external += s * external;
             }
         }
     }

@@ -75,15 +75,18 @@
 //! result reports the skew part's size relative to the load stiffness when it is not small.
 //!
 //! **Elements.** Solids (tet4, tet10, wedge6, hex8, hex20 full and reduced, hybrid hex8, hex20
-//! and tet10, incompatible-mode hex8) and 2D plane strain, generalized plane strain and axisymmetric
-//! elements (quad4 with incompatible modes too), total Lagrangian ([`fieldcraft_fem::finite`]),
-//! a generalized plane strain section's reference point (w, θx, θy) being unknowns of the Newton
-//! system; pressure and contact on such a section are refused with nonlinear geometry; without nonlinear
-//! geometry an element of a plastic material takes the same loops with small strain, and an
-//! elastic one its linear stiffness (K u). Incompatible-mode elements keep their enhanced modes
-//! after the material history and solve them element by element at every evaluation, so the
-//! solver's history contract is unchanged. Springs act along their fixed directions. Trusses,
-//! shells and beams (large rotations), plane stress and centrifugal loads are refused by name.
+//! and tet10, incompatible-mode hex8), 2D plane strain, generalized plane strain and axisymmetric
+//! elements (quad4 with incompatible modes too), and trusses (rod2, rod3), total Lagrangian
+//! ([`fieldcraft_fem::finite`], [`fieldcraft_fem::truss`]), a generalized plane strain section's
+//! reference point (w, θx, θy) being unknowns of the Newton system; pressure and contact on such
+//! a section are refused with nonlinear geometry; without nonlinear geometry trusses and elastic
+//! solids/2D elements take their linear stiffness (K u), and an element of a plastic material takes
+//! the same loops with small strain. Incompatible-mode elements keep their enhanced modes after
+//! the material history and solve them element by element at every evaluation, so the solver's
+//! history contract is unchanged. Beams (beam2, beam3) are accepted without nonlinear geometry
+//! (small displacements); springs act along their fixed directions. Shells, beams with nonlinear
+//! geometry (large rotations), plastic or hyperelastic trusses and beams, plane stress and
+//! centrifugal loads are refused by name.
 //!
 //! **Thermal strain.** The step's temperatures are its temperature loads, or, when it has
 //! temperature boundary conditions or heat loads, their steady conduction solved first (one-way
@@ -131,6 +134,7 @@ use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Extrapolation, ThermalStrain, extrapolation};
 use fieldcraft_fem::finite::{Kinematics, Temperature};
+use fieldcraft_fem::pipe::PipePressure;
 use fieldcraft_fem::plane::GENERALIZED_DOFS;
 use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, ElementType, PointStress, face, von_mises};
@@ -144,7 +148,7 @@ use serde::Serialize;
 
 use crate::analysis::factor_symmetric;
 use crate::analysis::{
-    ElementStress, GRAIN, PointResult, ROUND, Setup, StaticResult, Stats, budget, factor_error, factor_raw, ignored_dashpots, pattern,
+    BeamResult, ElementStress, GRAIN, PointResult, ROUND, Setup, StaticResult, Stats, budget, factor_error, factor_raw, ignored_dashpots, pattern,
     reduction_from, split,
 };
 use crate::cholesky::FactorError;
@@ -152,7 +156,10 @@ use crate::constraints::Reduction;
 use crate::contact::{self, ContactResult, Interface};
 use crate::ldlt::{Kind, Symmetric};
 use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter, add_block, add_dofs};
-use crate::system::{Elem, Mesh, add_element_thermal_loads, loads, temperature_loads, translation_block, translations};
+use crate::system::{
+    Bar, Elem, Mesh, Section, StructuralKernel, add_element_thermal_loads, add_truss_thermal_loads, kind_block, kind_entries, kind_spread, loads,
+    pipe_pressures_scaled, structural_body_forces_scaled, temperature_loads, translation_block, translations,
+};
 use crate::{Error, Limits, Result};
 
 #[cfg(test)]
@@ -327,6 +334,14 @@ pub struct EndState {
     /// End-of-step nodal temperature representation `(weight_of_t_ref, offset)` per mesh node
     /// (`None` when no temperature field has acted in the chain).
     pub temperatures: Option<(Vec<f64>, Vec<f64>)>,
+    /// End-of-step uniform body forces per volume carried by each structural element
+    /// ([`Mesh::structural`] order); empty when there are none or loaded from an older state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structural_body_forces: Vec<[f64; 3]>,
+    /// End-of-step internal and external pipe pressures carried by each structural element
+    /// ([`Mesh::structural`] order); empty when there are none or loaded from an older state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structural_pipe_pressures: Vec<Option<PipePressure>>,
 }
 
 /// The increments of a nonlinear static step and the displacements after each converged one.
@@ -445,6 +460,8 @@ struct Problem<'a> {
     /// Each element's global degrees of freedom, in its matrices' order, and the kinds per node.
     element_dofs: Vec<Vec<usize>>,
     element_kinds: Vec<DofSet>,
+    /// Each truss element's global degrees of freedom (in [`Mesh::translation_kinds`] order).
+    truss_dofs: Vec<Vec<usize>>,
     /// Each element's material model.
     materials: Vec<MaterialModel>,
     /// Predecessor's nodal temperature state `(weight_of_t_ref, offset)` at λ = 0, if any.
@@ -604,9 +621,9 @@ fn element_kinematics(finite: bool, material: &MaterialModel) -> Option<Kinemati
 
 /// Partition elements using [`element_kinematics`] into constant linear elastic ones (`None`) and
 /// those evaluated per iteration (`Some`). For linear elastic elements (`f_int = K_e u_e`,
-/// `tangent = K_e`, with any thermal strain already carried in the dead load vector), assemble
-/// their constant stiffness matrix once on `graph` in parallel rounds and label order; otherwise
-/// return a zero template on `graph`.
+/// `tangent = K_e`, with any thermal strain already carried in the dead load vector), and when
+/// `!finite` for trusses and small-displacement beams, assemble their constant stiffness matrix
+/// once on `graph` in parallel rounds and label order; otherwise return a zero template on `graph`.
 fn assemble_linear_stiffness(
     mesh: &Mesh,
     finite: bool,
@@ -624,7 +641,8 @@ fn assemble_linear_stiffness(
             nonlinear_elements.push(e);
         }
     }
-    if linear_elements.is_empty() {
+    let has_linear_1d = !finite && (!mesh.trusses.is_empty() || !mesh.structural.is_empty());
+    if linear_elements.is_empty() && !has_linear_1d {
         return Ok((MeshTangent::Zero(graph.zero_matrix(&mesh.layout)), nonlinear_elements));
     }
     let mut k_lin = graph.zero_matrix(&mesh.layout);
@@ -649,6 +667,37 @@ fn assemble_linear_stiffness(
                     add_block(&mut k_lin, layout, &el.nodes, kinds, &ke.data)?;
                 }
             }
+        }
+    }
+    if !finite {
+        let mut scatter = Scatter::new(layout.slots());
+        let truss_kinds = mesh.translation_kinds();
+        for round in parallel::blocks(mesh.trusses.len(), ROUND) {
+            let trusses = mesh.trusses.get(round).ok_or_else(|| Error::Internal("truss round".into()))?;
+            let computed: Vec<Vec<f64>> = parallel::map_grained(trusses.len(), GRAIN, |i| -> Result<Vec<f64>> {
+                let t = trusses.get(i).ok_or_else(|| Error::Internal("truss index".into()))?;
+                let ke = t.truss()?.stiffness(t.young, t.area).map_err(|err| Error::element(t.label, err))?;
+                Ok(translation_block(&ke.data, t.nodes.len(), truss_kinds))
+            })
+            .into_iter()
+            .collect::<Result<_>>()?;
+            let entries: Vec<ElementMatrix<'_>> =
+                trusses.iter().zip(&computed).map(|(t, data)| ElementMatrix::Block { nodes: &t.nodes, kinds: truss_kinds, data }).collect();
+            scatter.add(&mut k_lin, layout, &entries)?;
+        }
+        let structural_kinds = mesh.structural_kinds();
+        for round in parallel::blocks(mesh.structural.len(), ROUND) {
+            let elements = mesh.structural.get(round).ok_or_else(|| Error::Internal("structural element round".into()))?;
+            let computed: Vec<Vec<f64>> = parallel::map_grained(elements.len(), GRAIN, |i| -> Result<Vec<f64>> {
+                let s = elements.get(i).ok_or_else(|| Error::Internal("structural element index".into()))?;
+                let ke = s.kernel()?.stiffness().map_err(|err| Error::element(s.label, err))?;
+                Ok(kind_block(&ke.data, s.nodes.len(), DofSet::STRUCTURAL, structural_kinds))
+            })
+            .into_iter()
+            .collect::<Result<_>>()?;
+            let entries: Vec<ElementMatrix<'_>> =
+                elements.iter().zip(&computed).map(|(s, data)| ElementMatrix::Block { nodes: &s.nodes, kinds: structural_kinds, data }).collect();
+            scatter.add(&mut k_lin, layout, &entries)?;
         }
     }
     Ok((MeshTangent::Linear(k_lin), nonlinear_elements))
@@ -732,9 +781,6 @@ impl Problem<'_> {
     /// temperature, or no expansion from the Johnson–Cook room temperature; `None` without a
     /// field (or predecessor temperatures) or for a material neither affects.
     fn temperature(&self, e: usize, lambda: f64) -> Option<Temperature> {
-        if self.field.is_none() && self.prev_temps.is_none() {
-            return None;
-        }
         let el = self.mesh.elements.get(e)?;
         let softens = el.plastic.as_ref().is_some_and(|j2| j2.is_temperature_dependent());
         let (alpha, reference) = match el.expansion {
@@ -742,8 +788,19 @@ impl Problem<'_> {
             None if softens => ([0.0; 3], el.plastic.as_ref().map_or(0.0, |j2| j2.initial_temperature())),
             None => return None,
         };
-        let nodal: Vec<f64> = el
-            .nodes
+        self.node_temperature(&el.nodes, alpha, reference, lambda, softens)
+    }
+
+    fn truss_temperature(&self, t: &Bar, lambda: f64) -> Option<Temperature> {
+        let (alpha, reference) = t.expansion?;
+        self.node_temperature(&t.nodes, alpha, reference, lambda, false)
+    }
+
+    fn node_temperature(&self, nodes: &[usize], alpha: [f64; 3], reference: f64, lambda: f64, always: bool) -> Option<Temperature> {
+        if self.field.is_none() && self.prev_temps.is_none() {
+            return None;
+        }
+        let nodal: Vec<f64> = nodes
             .iter()
             .map(|n| {
                 let start = match &self.prev_temps {
@@ -754,7 +811,7 @@ impl Problem<'_> {
                 (1.0 - lambda) * start + lambda * end
             })
             .collect();
-        (softens || nodal.iter().any(|t| *t != reference)).then_some(Temperature { alpha, reference, nodal })
+        (always || nodal.iter().any(|t| *t != reference)).then_some(Temperature { alpha, reference, nodal })
     }
 
     /// End-of-step nodal temperature representation `(weight_of_t_ref, offset)` at final `lambda`.
@@ -887,8 +944,12 @@ impl Problem<'_> {
         } else {
             vec![Vec::new(); self.mesh.elements.len()]
         };
+        let mut scatter = if !self.nonlinear_elements.is_empty() || (self.finite && !self.mesh.trusses.is_empty()) {
+            k.as_ref().map(|_| Scatter::new(layout.slots()))
+        } else {
+            None
+        };
         if !self.nonlinear_elements.is_empty() {
-            let mut scatter = k.as_ref().map(|_| Scatter::new(layout.slots()));
             for round in parallel::blocks(self.nonlinear_elements.len(), ROUND) {
                 let slice = self.nonlinear_elements.get(round).unwrap_or_default();
                 let computed: Vec<_> = parallel::map_grained(slice.len(), GRAIN, |i| {
@@ -929,6 +990,55 @@ impl Problem<'_> {
                                     Ok(ElementMatrix::Block { nodes: &el.nodes, kinds, data: &ke.data })
                                 }
                             }
+                        })
+                        .collect::<Result<_>>()?;
+                    scatter.add(k, layout, &entries)?;
+                }
+            }
+        }
+        if self.finite && !self.mesh.trusses.is_empty() {
+            let kinds = self.mesh.translation_kinds();
+            for round in parallel::blocks(self.mesh.trusses.len(), ROUND) {
+                let start = round.start;
+                let slice = self.mesh.trusses.get(round).ok_or_else(|| Error::Internal("truss round".into()))?;
+                let computed: Vec<(Vec<f64>, Option<Vec<f64>>)> = parallel::map_grained(slice.len(), GRAIN, |i| {
+                    let idx = start + i;
+                    let t = slice.get(i).ok_or_else(|| Error::Internal("truss index".into()))?;
+                    let dofs = self.truss_dofs.get(idx).ok_or_else(|| Error::Internal("truss degrees of freedom".into()))?;
+                    let own: Vec<f64> = dofs
+                        .iter()
+                        .map(|d| {
+                            u.get(*d).copied().ok_or_else(|| Error::Internal(format!("truss element {} degree of freedom {d} out of range", t.label)))
+                        })
+                        .collect::<Result<_>>()?;
+                    let ue = if kinds == DofSet::TRANSLATIONS { own } else { kind_spread(&own, t.nodes.len(), DofSet::TRANSLATIONS, kinds) };
+                    let r = t
+                        .truss()?
+                        .nonlinear(t.young, t.area, ue.as_chunks::<3>().0, Kinematics::Finite, self.truss_temperature(t, lambda).as_ref(), tangent)
+                        .map_err(|err| Error::element(t.label, err))?;
+                    let f = if kinds == DofSet::TRANSLATIONS { r.force } else { kind_entries(&r.force, DofSet::TRANSLATIONS, kinds) };
+                    let kt = r.tangent.map(|m| translation_block(&m.data, t.nodes.len(), kinds));
+                    Ok((f, kt))
+                })
+                .into_iter()
+                .collect::<Result<_>>()?;
+                let mut tangents = Vec::with_capacity(if k.is_some() { computed.len() } else { 0 });
+                for (i, (f, ke)) in computed.into_iter().enumerate() {
+                    let dofs = self.truss_dofs.get(start + i).ok_or_else(|| Error::Internal("truss degrees of freedom".into()))?;
+                    for (d, v) in dofs.iter().zip(&f) {
+                        let x = internal.get_mut(*d).ok_or_else(|| Error::Internal(format!("truss degree of freedom {d} out of range")))?;
+                        *x += v;
+                    }
+                    if let Some(ke) = ke {
+                        tangents.push((i, ke));
+                    }
+                }
+                if let (Some(k), Some(scatter)) = (k.as_mut(), scatter.as_mut()) {
+                    let entries: Vec<ElementMatrix<'_>> = tangents
+                        .iter()
+                        .map(|(i, data)| {
+                            let t = slice.get(*i).ok_or_else(|| Error::Internal("truss index".into()))?;
+                            Ok(ElementMatrix::Block { nodes: &t.nodes, kinds, data })
                         })
                         .collect::<Result<_>>()?;
                     scatter.add(k, layout, &entries)?;
@@ -1533,11 +1643,16 @@ fn check_supported(
     if mesh.twist {
         return Err(at("axisymmetric elements with twist".into()));
     }
-    if let Some(t) = mesh.trusses.first() {
-        return Err(at(format!("trusses (element {})", t.label)));
-    }
-    if let Some(s) = mesh.structural.first() {
+    if let Some(s) = mesh.structural.iter().find(|s| matches!(s.section, Section::Shell(_) | Section::AxiShell(_))) {
         return Err(at(format!("shells and beams, whose large rotations are not implemented yet (element {})", s.label)));
+    }
+    if settings.nonlinear_geometry
+        && let Some(s) = mesh.structural.iter().find(|s| matches!(s.section, Section::Beam { .. }))
+    {
+        return Err(at(format!(
+            "beams with nonlinear geometry, whose large rotations are not implemented yet (element {}; set nonlinear_geometry to false for small-displacement beams)",
+            s.label
+        )));
     }
     for e in &mesh.elements {
         if !settings.nonlinear_geometry && e.hyperelastic.is_some() {
@@ -1609,6 +1724,25 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
         }
         if m.plastic.is_some() && (m.damage.is_some() || m.erosion.is_some()) {
             warnings.push(format!("material `{name}`: damage and erosion act in explicit dynamics; this static step leaves them out"));
+        }
+    }
+    for (sec_name, sec) in model.sections() {
+        if !matches!(sec.kind, SectionKind::Rod { .. } | SectionKind::Beam { .. }) {
+            continue;
+        }
+        let Some(m) = model.material(&sec.material) else { continue };
+        let what = if matches!(sec.kind, SectionKind::Rod { .. }) { "trusses" } else { "beams" };
+        if m.plastic.is_some() {
+            return Err(at(format!(
+                "plastic material `{}` on {what} (section `{sec_name}`): trusses and beams are linear elastic in nonlinear static steps so far",
+                sec.material
+            )));
+        }
+        if m.hyperelastic.is_some() {
+            return Err(at(format!(
+                "hyperelastic material `{}` on {what} (section `{sec_name}`): trusses and beams are linear elastic in nonlinear static steps so far",
+                sec.material
+            )));
         }
     }
     Ok(())
@@ -1881,7 +2015,84 @@ fn check_end_state_history(es: &EndState, mesh: &Mesh, materials: &[MaterialMode
             )));
         }
     }
+    if !es.structural_body_forces.is_empty() && es.structural_body_forces.len() != mesh.structural.len() {
+        return Err(Error::Invalid(format!(
+            "predecessor step has {} structural body forces, current step has {} structural elements",
+            es.structural_body_forces.len(),
+            mesh.structural.len()
+        )));
+    }
+    if !es.structural_pipe_pressures.is_empty() && es.structural_pipe_pressures.len() != mesh.structural.len() {
+        return Err(Error::Invalid(format!(
+            "predecessor step has {} structural pipe pressures, current step has {} structural elements",
+            es.structural_pipe_pressures.len(),
+            mesh.structural.len()
+        )));
+    }
     Ok(())
+}
+
+/// Distributed body forces and internal/external pipe pressures carried by each structural
+/// element at the end of `step` (factor `lambda`): continued arc-length steps interpolate linearly
+/// between the predecessor's end state (`1 - lambda`) and the current step (`lambda`), while
+/// load-controlled steps use the step's end loads directly.
+#[allow(clippy::too_many_arguments)]
+fn structural_end_loads(
+    model: &Model,
+    resolved: &Resolved,
+    mesh: &Mesh,
+    step: &Step,
+    dead_step: &Step,
+    settings: &NonlinearStatic,
+    prev_state: Option<&EndState>,
+    lambda: f64,
+) -> Result<(Vec<[f64; 3]>, Vec<Option<PipePressure>>)> {
+    if mesh.structural.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    if settings.arc_length.is_none() {
+        let factor = |name: &str| settings.load_paths.get(name).map_or(lambda, |path| curve_value(path, 1.0));
+        return Ok((
+            structural_body_forces_scaled(model, resolved, mesh, step, factor)?,
+            pipe_pressures_scaled(model, resolved, mesh, step, factor)?,
+        ));
+    }
+    let n = mesh.structural.len();
+    let cur_body = structural_body_forces_scaled(model, resolved, mesh, dead_step, |_| 1.0)?;
+    let cur_pressures = pipe_pressures_scaled(model, resolved, mesh, dead_step, |_| 1.0)?;
+    let (sched_body, sched_pressures) = if settings.load_paths.is_empty() {
+        (vec![[0.0; 3]; n], vec![None; n])
+    } else {
+        let sf = |name: &str| settings.load_paths.get(name).map_or(0.0, |path| curve_value(path, lambda));
+        (structural_body_forces_scaled(model, resolved, mesh, step, sf)?, pipe_pressures_scaled(model, resolved, mesh, step, sf)?)
+    };
+    let prev_body = prev_state.map(|es| es.structural_body_forces.as_slice()).unwrap_or(&[]);
+    let prev_pressures = prev_state.map(|es| es.structural_pipe_pressures.as_slice()).unwrap_or(&[]);
+    let mut combined_body = Vec::with_capacity(n);
+    let mut combined_pressures = Vec::with_capacity(n);
+    for i in 0..n {
+        let pb = prev_body.get(i).copied().unwrap_or([0.0; 3]);
+        let cb = cur_body.get(i).copied().unwrap_or([0.0; 3]);
+        let sb = sched_body.get(i).copied().unwrap_or([0.0; 3]);
+        combined_body.push([0, 1, 2].map(|k| (1.0 - lambda) * pb[k] + lambda * cb[k] + sb[k]));
+
+        let pp = prev_pressures.get(i).copied().flatten();
+        let cp = cur_pressures.get(i).copied().flatten();
+        let sp = sched_pressures.get(i).copied().flatten();
+        let combined_p = if (pp.is_none() || (1.0 - lambda) == 0.0) && (cp.is_none() || lambda == 0.0) && sp.is_none() {
+            None
+        } else {
+            let p0 = pp.unwrap_or_default();
+            let p1 = cp.unwrap_or_default();
+            let ps = sp.unwrap_or_default();
+            Some(PipePressure {
+                internal: (1.0 - lambda) * p0.internal + lambda * p1.internal + ps.internal,
+                external: (1.0 - lambda) * p0.external + lambda * p1.external + ps.external,
+            })
+        };
+        combined_pressures.push(combined_p);
+    }
+    Ok((combined_body, combined_pressures))
 }
 fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev: Option<&StaticResult>) -> Result<StaticResult> {
     let resolved = model.resolve()?;
@@ -1941,6 +2152,9 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let mut dead_end = loads(model, &resolved, &mesh, &dead_step, &red.active)?;
     let mut table_ranges = Vec::new();
     let field = temperatures(model, &resolved, &mesh, step, limits, &mut warnings, &mut table_ranges)?;
+    if field.is_some() && !mesh.structural.is_empty() {
+        warnings.push("shells and beams take no thermal strain yet; the temperatures strain the solid, 2D and truss elements only".into());
+    }
     let springs = if mesh.discrete.has_stiffness() {
         let mut s = graph.zero_matrix(&mesh.layout);
         mesh.discrete.add_stiffness(&mut s)?;
@@ -1951,12 +2165,21 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let contacts = Interface::all(model, &resolved, &mesh, settings.nonlinear_geometry, &mut warnings)?;
     let element_kinds = mesh.elements.iter().map(|e| Ok(e.kernel()?.dofs().node)).collect::<Result<Vec<_>>>()?;
     let element_dofs = mesh.elements.iter().zip(&element_kinds).map(|(e, kinds)| e.dofs(&mesh.layout, *kinds)).collect::<Result<Vec<_>>>()?;
+    let truss_kinds = mesh.translation_kinds();
+    let truss_dofs = mesh
+        .trusses
+        .iter()
+        .map(|t| mesh.layout.element_dofs(&t.nodes, truss_kinds).ok_or_else(|| Error::Internal(format!("element {} degrees of freedom", t.label))))
+        .collect::<Result<Vec<_>>>()?;
     // Elements on their linear stiffness take the thermal strain as the equivalent nodal
     // forces, a dead load proportional to the load factor like the temperatures.
     if let Some(field) = field.as_ref() {
         add_element_thermal_loads(&mut dead_end, &mesh, field, &[], |i| {
             materials.get(i).is_some_and(|m| element_kinematics(settings.nonlinear_geometry, m).is_none())
         })?;
+        if !settings.nonlinear_geometry {
+            add_truss_thermal_loads(&mut dead_end, &mesh, field, &[])?;
+        }
     }
     let (committed0, contact0): (Vec<Vec<f64>>, Vec<contact::Committed>) = match prev_state {
         Some(es) => {
@@ -2001,6 +2224,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         finite: settings.nonlinear_geometry,
         element_dofs,
         element_kinds,
+        truss_dofs,
         materials,
         prev_temps,
         field,
@@ -2233,6 +2457,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
             (step.loads.contains(&f.name) || mag != 0.0).then(|| (f.name.clone(), mag))
         })
         .collect();
+    let (per_volume, pressures) = structural_end_loads(model, &resolved, &mesh, step, &dead_step, settings, prev_state, lambda)?;
     history.end_state = EndState {
         u: u.clone(),
         committed: run.committed.clone(),
@@ -2242,8 +2467,44 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         internal: evaluation.internal.clone(),
         follower_mags,
         temperatures: run.problem.end_temperatures(lambda),
+        structural_body_forces: per_volume.clone(),
+        structural_pipe_pressures: pressures.clone(),
     };
     let contacts = run.problem.contacts.iter().zip(&evaluation.contact).map(|(c, s)| c.result(&mesh, s, run.augmentations)).collect();
+    let beams = if mesh.structural.is_empty() {
+        Vec::new()
+    } else {
+        let structural = mesh.structural_kinds();
+        let mut out = Vec::with_capacity(mesh.structural.len());
+        for ((s, body), pressure) in mesh.structural.iter().zip(&per_volume).zip(&pressures) {
+            let at = |err| Error::element(s.label, err);
+            let dofs =
+                mesh.layout.element_dofs(&s.nodes, structural).ok_or_else(|| Error::Internal(format!("element {} degrees of freedom", s.label)))?;
+            let own: Vec<f64> = dofs
+                .iter()
+                .map(|d| u.get(*d).copied().ok_or_else(|| Error::Internal(format!("element {} degree of freedom {d} out of range", s.label))))
+                .collect::<Result<_>>()?;
+            let ue = kind_spread(&own, s.nodes.len(), DofSet::STRUCTURAL, structural);
+            match s.kernel()? {
+                StructuralKernel::Beam(beam) => {
+                    let forces = beam.forces(&ue, *body, *pressure).map_err(at)?;
+                    let pipe = pressure.map(|p| beam.pipe_stress(&forces, p)).transpose().map_err(at)?;
+                    out.push(BeamResult { label: s.label, kind: s.kind, forces, pipe });
+                }
+                StructuralKernel::Beam3(beam) => {
+                    if pressure.is_some() {
+                        return Err(Error::NotSupported(format!("a pipe pressure on the three-node beam {}", s.label)));
+                    }
+                    let forces = beam.forces(&ue, *body).map_err(at)?;
+                    out.push(BeamResult { label: s.label, kind: s.kind, forces, pipe: None });
+                }
+                StructuralKernel::Shell(_) | StructuralKernel::AxiShell(_) => {
+                    return Err(Error::Internal(format!("unsupported structural element {} reached nonlinear finish", s.label)));
+                }
+            }
+        }
+        out
+    };
     let result = finish(
         &mesh,
         step,
@@ -2256,6 +2517,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         &run.committed,
         history,
         run.factor_entries,
+        beams,
         contacts,
         warnings,
     )?;
@@ -2384,6 +2646,7 @@ fn finish(
     committed: &[Vec<f64>],
     history: History,
     factor_entries: usize,
+    beams: Vec<BeamResult>,
     contacts: Vec<ContactResult>,
     mut warnings: Vec<String>,
 ) -> Result<StaticResult> {
@@ -2433,7 +2696,7 @@ fn finish(
         von_mises,
         elements,
         shells: Vec::new(),
-        beams: Vec::new(),
+        beams,
         reference_points,
         applied_total,
         reaction_total,
@@ -2491,9 +2754,9 @@ fn stresses(mesh: &Mesh, problem: &Problem, u: &[f64], displacement: &[[f64; 3]]
         .map_err(at)?;
         Ok((points, kernel.ty(), kernel.rule()))
     });
-    let (at_points, plastic_strain) = plastic_strains(mesh, problem, committed)?;
+    let (at_points, plastic_strain) = solid_plastic_strains(mesh, problem, committed)?;
     let mut extrapolations = Extrapolations::default();
-    let mut elements = Vec::with_capacity(mesh.elements.len());
+    let mut elements = Vec::with_capacity(mesh.elements.len() + mesh.trusses.len());
     let mut nodal_stress = NodalAverage::new(mesh.labels.len());
     for ((el, computed), plastic_strain) in mesh.elements.iter().zip(all_points).zip(at_points) {
         let (points, ty, rule) = computed?;
@@ -2502,14 +2765,43 @@ fn stresses(mesh: &Mesh, problem: &Problem, u: &[f64], displacement: &[[f64; 3]]
         nodal_stress.add(&el.nodes, &nodal);
         elements.push(ElementStress { label: el.label, kind: el.kind, points, nodal, plastic_strain });
     }
+    for t in &mesh.trusses {
+        let truss = t.truss()?;
+        let at = |err| Error::element(t.label, err);
+        let ue: Vec<[f64; 3]> = t
+            .nodes
+            .iter()
+            .map(|n| displacement.get(*n).copied().ok_or_else(|| Error::Internal(format!("truss element {} node slot {n} out of range", t.label))))
+            .collect::<Result<_>>()?;
+        let kin = if problem.finite { Kinematics::Finite } else { Kinematics::Small };
+        let points = truss.nonlinear_stresses(t.young, &ue, kin, problem.truss_temperature(t, lambda).as_ref()).map_err(at)?;
+        let nodal = truss.extrapolate(&points.iter().map(|p| p.stress).collect::<Vec<_>>()).map_err(at)?;
+        nodal_stress.add(&t.nodes, &nodal);
+        elements.push(ElementStress { label: t.label, kind: t.kind, points, nodal, plastic_strain: Vec::new() });
+    }
+    elements.sort_by_key(|e| e.label);
     Ok(State { elements, stress: nodal_stress.mean(), plastic_strain })
 }
 
-/// The equivalent plastic strain of the material history `committed`: per element at its
-/// integration points (empty for an elastic element), and at the nodes as [`stresses`] says
-/// (empty when no element is plastic). Only the history is read, so a frame that keeps the
-/// plastic strain without the stress costs no stress recovery.
+/// The equivalent plastic strain of the material history `committed`: per element in
+/// [`StaticResult::elements`] order (solids, 2D elements and trusses sorted by label; empty for
+/// elastic elements and trusses), and at the nodes as [`stresses`] says (empty when no element is
+/// plastic). Only the history is read, so a frame that keeps the plastic strain without the
+/// stress costs no stress recovery.
 fn plastic_strains(mesh: &Mesh, problem: &Problem, committed: &[Vec<f64>]) -> Result<(Vec<Vec<f64>>, Vec<f64>)> {
+    let (per_solid, nodal) = solid_plastic_strains(mesh, problem, committed)?;
+    if mesh.trusses.is_empty() {
+        return Ok((per_solid, nodal));
+    }
+    let mut by_label: Vec<(u32, Vec<f64>)> =
+        mesh.elements.iter().zip(per_solid).map(|(el, p)| (el.label, p)).chain(mesh.trusses.iter().map(|t| (t.label, Vec::new()))).collect();
+    by_label.sort_by_key(|(label, _)| *label);
+    Ok((by_label.into_iter().map(|(_, p)| p).collect(), nodal))
+}
+
+/// The equivalent plastic strain of the solid and 2D elements (`mesh.elements` order) at their
+/// integration points and averaged at the nodes.
+fn solid_plastic_strains(mesh: &Mesh, problem: &Problem, committed: &[Vec<f64>]) -> Result<(Vec<Vec<f64>>, Vec<f64>)> {
     let mut extrapolations = Extrapolations::default();
     let mut at_points = Vec::with_capacity(mesh.elements.len());
     let mut nodal = NodalAverage::new(mesh.labels.len());
@@ -3003,6 +3295,7 @@ mod tests {
             finite: settings.nonlinear_geometry,
             element_dofs,
             element_kinds,
+            truss_dofs: Vec::new(),
             materials,
             prev_temps: None,
             field: None,
@@ -3461,6 +3754,7 @@ mod tests {
             finite: settings.nonlinear_geometry,
             element_dofs,
             element_kinds,
+            truss_dofs: Vec::new(),
             materials,
             prev_temps: None,
             field,
