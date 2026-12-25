@@ -93,7 +93,8 @@ A web of height h and thickness t on a rigid flange whose mesh does not match, w
 two parts in series. A pull F moves its top by F / (E w) (h / t + g / a), and a moment M about the
 seam turns it by 12 M / (E w) (h / t³ + g / a³). Both hold to 10⁻⁶, and the strip carries F / w and
 M / w per length. `results.seam_stress` gives F / (w t) and 6 M / (w t²) at the toe, also for a web whose
-nodes are not at its mid-surface, and a push along the seam comes back as its shear.
+nodes are not at its mid-surface, and a push along the seam comes back as its shear. The oracle case
+`seam-welded-web` has the pull and the moment together.
 
 ## Limitations
 
