@@ -453,7 +453,14 @@ impl Design {
         let shapes: Vec<&Shape> = match body {
             Some(name) => {
                 let source = self.source_of(name).ok_or_else(|| crate::Error::Invalid(format!("no body `{name}`")))?;
-                self.opened.iter().filter(|b| b.name == source).collect()
+                let opened: Vec<&Shape> = self.opened.iter().filter(|b| b.name == source).collect();
+                if opened.is_empty() {
+                    // Its source's features are placed where the source is.
+                    return Err(crate::Error::Invalid(format!(
+                        "`{name}` is a copy an instance pattern made, which has no features of its own: use the body it copies"
+                    )));
+                }
+                opened
             }
             None => self.opened.iter().collect(),
         };
