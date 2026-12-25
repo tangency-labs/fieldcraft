@@ -82,7 +82,7 @@ fn defined() -> Model {
     s.boundary_conditions.insert("clamp".into());
     s.loads.extend(["push".to_string(), "press".to_string()]);
     m.add_step(s, None).unwrap();
-    let mut f = Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None });
+    let mut f = Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None, preload: None });
     f.boundary_conditions.insert("clamp".into());
     m.add_step(f, None).unwrap();
     m

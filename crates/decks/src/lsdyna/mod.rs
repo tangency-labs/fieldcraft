@@ -1091,7 +1091,13 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
             d.header(&["iauto", "iteopt", "itewin", "dtmin", "dtmax"]);
             d.card([Field::from(1), Field::Blank, Field::Blank, Field::from(n.min_increment), Field::from(n.max_increment)]);
         }
-        &Procedure::Frequency { modes, min_hz, max_hz } => {
+        &Procedure::Frequency { modes, min_hz, max_hz, ref preload } => {
+            if preload.is_some() {
+                return Err(Error::Unsupported {
+                    format: FORMAT,
+                    what: format!("step `{}`: prestressed frequency steps (LS-DYNA's eigenvalue step starts from the undeformed state)", step.name),
+                });
+            }
             d.line("*CONTROL_IMPLICIT_EIGENVALUE");
             d.header(&["neig", "center", "lflag", "lftend", "rflag", "rhtend"]);
             let bound = |b: Option<f64>| match b {

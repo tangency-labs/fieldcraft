@@ -204,7 +204,7 @@ fn a_cylinder_breathes_at_the_ring_frequency() {
     let (radius, t, length) = (0.5, 0.02, 0.4);
     let n = 8;
     let points: Vec<[f64; 2]> = (0..=n).map(|i| [radius, length * i as f64 / n as f64]).collect();
-    let mut m = meridian(&points, t, Procedure::Frequency { modes: 1, min_hz: None, max_hz: None });
+    let mut m = meridian(&points, t, Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None });
     m.add_set("nodes", Set { nodes: (1..=n as u32 + 1).collect(), ..Set::default() }).unwrap();
     hold(&mut m, "axial", "nodes", &[2, 6]);
     let f = solve_frequency(&m, None, &FrequencyOptions::default(), &Limits::default()).unwrap();

@@ -331,6 +331,9 @@ fn solution(steps: &[&Step]) -> std::result::Result<u32, String> {
     if let Some(s) = steps.iter().find(|s| s.procedure.is_electromagnetic() || s.procedure.is_thermal()) {
         return Err(format!("step `{}`: {} steps (not written to Nastran decks yet)", s.name, s.procedure.name()));
     }
+    if let Some(s) = steps.iter().find(|s| matches!(s.procedure, Procedure::Frequency { preload: Some(_), .. })) {
+        return Err(format!("step `{}`: prestressed frequency steps (Nastran's SOL 103 starts from the stress-free state)", s.name));
+    }
     let statics = steps.iter().find(|s| matches!(s.procedure, Procedure::Static {}));
     let modes = steps.iter().find(|s| matches!(s.procedure, Procedure::Frequency { .. }));
     match (statics, modes) {
@@ -985,7 +988,10 @@ impl<'m> Deck<'m> {
             comment(&mut out, "eigenvalue extraction");
         }
         for sub in &self.subcases {
-            if let (Some(sid), Procedure::Frequency { modes, min_hz, max_hz }) = (sub.method, &sub.step.procedure) {
+            if let (Some(sid), Procedure::Frequency { modes, min_hz, max_hz, preload }) = (sub.method, &sub.step.procedure) {
+                if preload.is_some() {
+                    return Err(Error::Unsupported { format: FORMAT, what: format!("step `{}`: prestressed frequency steps", sub.step.name) });
+                }
                 Card::new("EIGRL").int(sid).opt(*min_hz).opt(*max_hz).int(*modes).write(&mut out)?;
             }
         }

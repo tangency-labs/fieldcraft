@@ -516,7 +516,7 @@ fn masses_and_rigid_modes() {
     let rho = 2.0;
     for (theory, mass) in [(STRESS, rho * 2.0 * 0.5), (AXI, rho * 2.0 * PI * 1.5 * 2.0)] {
         let mut g = grid([4, 2], ElementKind::Quad8, |p| [1.0 + p[0], 2.0 * p[1]]);
-        g.define(theory, 1000.0, 0.3, Some(rho), full(), Procedure::Frequency { modes: 4, min_hz: None, max_hz: None });
+        g.define(theory, 1000.0, 0.3, Some(rho), full(), Procedure::Frequency { modes: 4, min_hz: None, max_hz: None, preload: None });
         let f = solve_frequency(&g.model, None, &FrequencyOptions::default(), &Limits::default()).unwrap();
         eprintln!("{}: mass {} vs {mass}, frequencies {:?}", theory.name(), f.total_mass, f.modes.iter().map(|m| m.frequency).collect::<Vec<_>>());
         assert!((f.total_mass - mass).abs() < 1e-12 * mass);
@@ -532,7 +532,7 @@ fn masses_and_rigid_modes() {
 fn an_axisymmetric_body_has_only_axial_rigid_motion() {
     let rho = 2.0;
     let mut g = grid([4, 2], ElementKind::Quad8, |p| [1.0 + p[0], 2.0 * p[1]]);
-    g.define(AXI, 1000.0, 0.3, Some(rho), full(), Procedure::Frequency { modes: 4, min_hz: None, max_hz: None });
+    g.define(AXI, 1000.0, 0.3, Some(rho), full(), Procedure::Frequency { modes: 4, min_hz: None, max_hz: None, preload: None });
     let f = solve_frequency(&g.model, None, &FrequencyOptions::default(), &Limits::default()).unwrap();
     let mass = rho * 2.0 * PI * 1.5 * 2.0;
     assert_eq!(f.total_mass_axis[0], 0.0, "a radial translation is not a rigid motion");
@@ -816,7 +816,7 @@ fn torsional_frequency_of_a_shaft_held_at_one_end() {
     let exact = (young / (2.0 * (1.0 + nu)) / rho).sqrt() / (4.0 * length);
     for (kind, name) in [(ElementKind::Quad8, "quad8"), (ElementKind::Quad4, "quad4")] {
         let mut g = grid([2, 8], kind, |p| [b * p[0], length * p[1]]);
-        g.define(TWIST, young, nu, Some(rho), full(), Procedure::Frequency { modes: 1, min_hz: None, max_hz: None });
+        g.define(TWIST, young, nu, Some(rho), full(), Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None });
         g.fixed("bottom", |p| near(p[1], 0.0));
         // Hold the meridian motion, so the modes are the torsional ones.
         let nodes = g.nodes_where(|_| true);
@@ -1194,7 +1194,7 @@ fn a_held_reference_point_is_plane_strain() {
             let f = solve_frequency(&g.model, None, &FrequencyOptions::default(), &Limits::default()).unwrap();
             f.modes.iter().map(|m| m.frequency).collect::<Vec<_>>()
         };
-        let modes = Procedure::Frequency { modes: 4, min_hz: None, max_hz: None };
+        let modes = Procedure::Frequency { modes: 4, min_hz: None, max_hz: None, preload: None };
         let (fp, fh, ff) = (freq(make(None, modes.clone())), freq(make(Some(true), modes.clone())), freq(make(Some(false), modes)));
         eprintln!("frequencies {name}: plane strain {fp:?}, held {fh:?}, free {ff:?}");
         for ((p, h), free) in fp.iter().zip(&fh).zip(&ff) {

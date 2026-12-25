@@ -551,7 +551,7 @@ impl Quantities for Step {
         let Step { name: _, procedure, output: _, boundary_conditions: _, loads: _ } = self;
         match procedure {
             Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {} | Procedure::Magnetostatic {} => {}
-            Procedure::Frequency { modes: _, min_hz, max_hz } | Procedure::Cavity { modes: _, min_hz, max_hz, order: _ } => {
+            Procedure::Frequency { modes: _, min_hz, max_hz, preload: _ } | Procedure::Cavity { modes: _, min_hz, max_hz, order: _ } => {
                 for v in [min_hz, max_hz].into_iter().flatten() {
                     f(Q::Frequency, v);
                 }

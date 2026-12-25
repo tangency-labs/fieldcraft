@@ -139,13 +139,17 @@ pub enum Procedure {
     /// Linear static equilibrium under the active loads and boundary conditions.
     Static {},
     /// Natural frequencies and mode shapes: the lowest `modes` modes, optionally only those
-    /// between `min_hz` and `max_hz` (cycles per time unit of the unit system).
+    /// between `min_hz` and `max_hz` (cycles per time unit of the unit system). With `preload`,
+    /// the modes are small linear vibrations around that earlier static or nonlinear static step's
+    /// loaded state (including its geometric stiffness and closed contacts).
     Frequency {
         modes: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         min_hz: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_hz: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preload: Option<String>,
     },
     /// Linear buckling: the load factors λ at which the step's loads (and prescribed motions),
     /// applied as a linear preload, make K + λ K_σ singular, and their mode shapes; the lowest
@@ -1812,7 +1816,7 @@ impl Procedure {
         {
             return Err(Error::Invalid(format!("edge elements are of order 1 or 2, got {order}")));
         }
-        if let Procedure::Frequency { modes, min_hz, max_hz } | Procedure::Cavity { modes, min_hz, max_hz, .. } = *self {
+        if let Procedure::Frequency { modes, min_hz, max_hz, .. } | Procedure::Cavity { modes, min_hz, max_hz, .. } = *self {
             if !(1..=MAX_MODES).contains(&modes) {
                 return Err(Error::Invalid(format!("a {} step extracts 1 to {MAX_MODES} modes, got {modes}", self.name())));
             }
@@ -2056,7 +2060,29 @@ impl Model {
         let step = self.step(name)?;
         let own = self.step_own(step);
         let mut continues_from = Vec::new();
-        let mut cursor = step;
+        let mut preload_acts_in_initial = false;
+        let mut cursor = match &step.procedure {
+            Procedure::Frequency { preload: Some(pred), .. } => {
+                let first = self.step(pred)?;
+                preload_acts_in_initial = crate::initial::acts_in(&first.procedure);
+                continues_from.push(self.step_own(first));
+                first
+            }
+            Procedure::Frequency { preload: None, .. }
+            | Procedure::Static {}
+            | Procedure::Buckle { .. }
+            | Procedure::ExplicitDynamic(_)
+            | Procedure::ImplicitDynamic(_)
+            | Procedure::HeatTransfer { .. }
+            | Procedure::CoupledTemperatureDisplacement {}
+            | Procedure::Fluid { .. }
+            | Procedure::NonlinearStatic(_)
+            | Procedure::Cavity { .. }
+            | Procedure::Driven { .. }
+            | Procedure::Harmonic(_)
+            | Procedure::Magnetostatic {}
+            | Procedure::FluidFv(_) => step,
+        };
         while let Procedure::NonlinearStatic(n) = &cursor.procedure
             && let Some(pred) = &n.continues_from
             && continues_from.len() < self.steps.len()
@@ -2089,7 +2115,7 @@ impl Model {
             load_amplitudes: own.load_amplitudes,
             boundary_condition_amplitudes: own.boundary_condition_amplitudes,
             model_gravity: own.model_gravity,
-            initial_fields: if crate::initial::acts_in(&step.procedure) { &self.initial_fields } else { &NO_FIELDS },
+            initial_fields: if crate::initial::acts_in(&step.procedure) || preload_acts_in_initial { &self.initial_fields } else { &NO_FIELDS },
             fluid_domains: &self.fluid_domains,
             fluid_regions: &self.fluid_regions,
             step: step.as_solved(),
@@ -2183,6 +2209,10 @@ impl Model {
         self.steps.iter_mut().find(|s| s.name == name).ok_or_else(|| Error::NotFound(format!("step `{name}`")))
     }
 
+    fn is_static_preload(p: &Procedure) -> bool {
+        matches!(p, Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {} | Procedure::NonlinearStatic(_))
+    }
+
     fn check_step(&self, step: &Step, at: usize) -> Result<()> {
         step.procedure.validate().map_err(|e| context("step", &step.name, e))?;
         for set in step.procedure.sets() {
@@ -2259,6 +2289,26 @@ impl Model {
                 }
             }
         }
+        if let Procedure::Frequency { preload: Some(pred_name), .. } = &step.procedure {
+            if pred_name == &step.name {
+                return Err(context("step", &step.name, Error::Invalid("cannot preload from itself".into())));
+            }
+            let pred_idx = self.step_index(pred_name).map_err(|e| context("step", &step.name, e))?;
+            if pred_idx >= at {
+                return Err(context("step", &step.name, Error::Invalid(format!("preloads from `{pred_name}`, which does not come before it"))));
+            }
+            let pred = self.steps.get(pred_idx).ok_or_else(|| Error::NotFound(format!("step `{pred_name}`")))?;
+            if !Self::is_static_preload(&pred.procedure) {
+                return Err(context(
+                    "step",
+                    &step.name,
+                    Error::Invalid(format!(
+                        "preloads from `{pred_name}`, which is a {} step, not a static or nonlinear_static one",
+                        pred.procedure.name()
+                    )),
+                ));
+            }
+        }
         if let Procedure::Harmonic(h) = &step.procedure
             && let Some(p) = h.phases.iter().find(|p| !step.loads.contains(&p.load))
         {
@@ -2290,6 +2340,16 @@ impl Model {
         let at = self.step_index(&step.name)?;
         self.check_step(&step, at)?;
         for later in self.steps.iter().skip(at + 1) {
+            if let Procedure::Frequency { preload: Some(pred_name), .. } = &later.procedure
+                && pred_name == &step.name
+                && !Self::is_static_preload(&step.procedure)
+            {
+                return Err(context(
+                    "step",
+                    &later.name,
+                    Error::Invalid(format!("preloads from `{}`, so `{}` must remain a static or nonlinear_static step", step.name, step.name)),
+                ));
+            }
             if let Procedure::NonlinearStatic(ln) = &later.procedure
                 && ln.continues_from.as_deref() == Some(step.name.as_str())
             {
@@ -2342,13 +2402,25 @@ impl Model {
             .steps
             .iter()
             .filter_map(|s| {
-                if let Procedure::NonlinearStatic(n) = &s.procedure
-                    && (n.continues_from.as_deref() == Some(name) || n.imperfection.as_ref().is_some_and(|imp| imp.step == name))
-                {
-                    Some(format!("step `{}`", s.name))
-                } else {
-                    None
-                }
+                let uses = match &s.procedure {
+                    Procedure::NonlinearStatic(n) => {
+                        n.continues_from.as_deref() == Some(name) || n.imperfection.as_ref().is_some_and(|imp| imp.step == name)
+                    }
+                    Procedure::Frequency { preload, .. } => preload.as_deref() == Some(name),
+                    Procedure::Static {}
+                    | Procedure::Buckle { .. }
+                    | Procedure::ExplicitDynamic(_)
+                    | Procedure::ImplicitDynamic(_)
+                    | Procedure::HeatTransfer { .. }
+                    | Procedure::CoupledTemperatureDisplacement {}
+                    | Procedure::Fluid { .. }
+                    | Procedure::Cavity { .. }
+                    | Procedure::Driven { .. }
+                    | Procedure::Harmonic(_)
+                    | Procedure::Magnetostatic {}
+                    | Procedure::FluidFv(_) => false,
+                };
+                uses.then(|| format!("step `{}`", s.name))
             })
             .collect();
         crate::not_in_use("step", name, referrers)?;
@@ -2415,7 +2487,7 @@ mod tests {
     #[test]
     fn a_frequency_range_is_bounded() {
         let cavity = |min_hz, max_hz| Procedure::Cavity { modes: 3, min_hz, max_hz, order: 1 };
-        let frequency = |min_hz, max_hz| Procedure::Frequency { modes: 3, min_hz, max_hz };
+        let frequency = |min_hz, max_hz| Procedure::Frequency { modes: 3, min_hz, max_hz, preload: None };
         for p in [cavity(Some(1e9), Some(MAX_HZ)), frequency(None, Some(MAX_HZ))] {
             assert!(p.validate().is_ok(), "{p:?}");
         }
@@ -2523,12 +2595,12 @@ mod tests {
         m.add_set("base", Set { nodes: vec![1], ..Set::default() }).unwrap();
         m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
         m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
-        m.add_step(Step::new("Modes", Procedure::Frequency { modes: 10, min_hz: None, max_hz: None }), Some("Load")).unwrap();
+        m.add_step(Step::new("Modes", Procedure::Frequency { modes: 10, min_hz: None, max_hz: None, preload: None }), Some("Load")).unwrap();
         assert_eq!(m.steps().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Modes", "Load"]);
         assert!(m.add_step(Step::new("Load", Procedure::Static {}), None).is_err());
         assert!(m.add_step(Step::new("X", Procedure::Static {}), Some("Nope")).is_err());
-        assert!(m.add_step(Step::new("Y", Procedure::Frequency { modes: 0, min_hz: None, max_hz: None }), None).is_err());
-        assert!(m.add_step(Step::new("Y", Procedure::Frequency { modes: 5, min_hz: Some(10.0), max_hz: Some(1.0) }), None).is_err());
+        assert!(m.add_step(Step::new("Y", Procedure::Frequency { modes: 0, min_hz: None, max_hz: None, preload: None }), None).is_err());
+        assert!(m.add_step(Step::new("Y", Procedure::Frequency { modes: 5, min_hz: Some(10.0), max_hz: Some(1.0), preload: None }), None).is_err());
         assert!(serde_json::from_value::<Procedure>(serde_json::json!({"type": "static", "modes": 3})).is_err(), "typos are errors");
 
         m.set_boundary_condition_active("Load", "fix", true).unwrap();
@@ -3098,5 +3170,53 @@ mod tests {
             assert!(e.contains("rises from 0 to 1"), "{e}");
         }
         assert!(step(&rising, Some("A")).validate().is_ok());
+    }
+
+    #[test]
+    fn prestressed_frequency_validates_tracks_and_renames_preload() {
+        let mut m = Model::default();
+        m.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        m.add_set("s", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        m.add_load("p", crate::Load::Pressure { set: "s".into(), magnitude: 1.0 }).unwrap();
+        m.add_load("q", crate::Load::Pressure { set: "s".into(), magnitude: 2.0 }).unwrap();
+        let mut lin = Step::new("Lin", Procedure::Static {});
+        lin.loads.insert("p".into());
+        m.add_step(lin, None).unwrap();
+        let mut nl = Step::new("Preload", Procedure::NonlinearStatic(NonlinearStatic::default()));
+        nl.loads.insert("q".into());
+        m.add_step(nl, None).unwrap();
+        m.add_step(Step::new("Buck", Procedure::Buckle { modes: 1, shift: None }), None).unwrap();
+
+        let freq = |preload: Option<&str>| Procedure::Frequency { modes: 3, min_hz: None, max_hz: None, preload: preload.map(Into::into) };
+        // Invalid targets: self, missing, non-static, later step.
+        assert!(m.add_step(Step::new("SelfRef", freq(Some("SelfRef"))), None).is_err());
+        assert!(m.add_step(Step::new("Missing", freq(Some("Nope"))), None).is_err());
+        assert!(m.add_step(Step::new("FromBuck", freq(Some("Buck"))), None).is_err());
+        assert!(m.add_step(Step::new("Before", freq(Some("Lin"))), Some("Lin")).is_err());
+
+        // Valid preload from both static and nonlinear_static.
+        m.add_step(Step::new("LinModes", freq(Some("Lin"))), None).unwrap();
+        m.add_step(Step::new("NlModes", freq(Some("Preload"))), None).unwrap();
+
+        // Preload cannot be deleted or replaced by a non-static procedure while referenced.
+        assert!(matches!(m.remove_step("Lin"), Err(Error::InUse(_))));
+        assert!(matches!(m.remove_step("Preload"), Err(Error::InUse(_))));
+        assert!(m.replace_step(Step::new("Preload", Procedure::Buckle { modes: 1, shift: None })).is_err());
+
+        // Step inputs follow changes in the preload step's loads and initial fields.
+        let before_lin = serde_json::to_vec(&m.step_inputs("LinModes").unwrap()).unwrap();
+        m.replace_load("p", crate::Load::Pressure { set: "s".into(), magnitude: 9.0 }).unwrap();
+        let after_lin = serde_json::to_vec(&m.step_inputs("LinModes").unwrap()).unwrap();
+        assert_ne!(before_lin, after_lin);
+
+        let before_nl = serde_json::to_vec(&m.step_inputs("NlModes").unwrap()).unwrap();
+        m.replace_load("q", crate::Load::Pressure { set: "s".into(), magnitude: 7.0 }).unwrap();
+        let after_nl = serde_json::to_vec(&m.step_inputs("NlModes").unwrap()).unwrap();
+        assert_ne!(before_nl, after_nl);
+
+        // Renaming the preload step updates Frequency::preload.
+        m.rename(crate::rename::Kind::Step, "Preload", "Tighten").unwrap();
+        let Procedure::Frequency { preload, .. } = &m.step("NlModes").unwrap().procedure else { panic!() };
+        assert_eq!(preload.as_deref(), Some("Tighten"));
     }
 }

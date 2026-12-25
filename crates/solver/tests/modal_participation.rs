@@ -74,7 +74,7 @@ fn free_block_captures_all_six_dof_mass_and_inertia() {
             },
         )
         .unwrap();
-    model.add_step(Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None }), None).unwrap();
+    model.add_step(Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None, preload: None }), None).unwrap();
 
     let res = solve_frequency(&model, Some("Modes"), &FrequencyOptions { mass: MassKind::Consistent, shift: None }, &Limits::default()).unwrap();
     let expected_mass = rho * a * b * c;
@@ -98,7 +98,7 @@ fn free_block_captures_all_six_dof_mass_and_inertia() {
 #[test]
 fn multi_dof_spring_mass_system_sums_to_total_mass() {
     let mut model = Model::default();
-    model.add_step(Step::new("Modes", Procedure::Frequency { modes: 12, min_hz: None, max_hz: None }), None).unwrap();
+    model.add_step(Step::new("Modes", Procedure::Frequency { modes: 12, min_hz: None, max_hz: None, preload: None }), None).unwrap();
     for i in 1..=5u32 {
         model.set_node(i, [f64::from(i - 1), 0.0, 0.0]).unwrap();
     }
@@ -148,7 +148,7 @@ fn cantilever_beam_first_mode_effective_mass_matches_euler_bernoulli() {
     let n_elem = 20u32;
     let dx = length / f64::from(n_elem);
     let mut model = Model::default();
-    model.add_step(Step::new("Modes", Procedure::Frequency { modes: 24, min_hz: None, max_hz: None }), None).unwrap();
+    model.add_step(Step::new("Modes", Procedure::Frequency { modes: 24, min_hz: None, max_hz: None, preload: None }), None).unwrap();
     for i in 0..=n_elem {
         model.set_node(i + 1, [f64::from(i) * dx, 0.0, 0.0]).unwrap();
     }
@@ -210,7 +210,7 @@ fn sdof_white_noise_psd_matches_miles_equation() {
     let s0_si = 4.0; // (m/s²)²/Hz
 
     let mut model = Model::default();
-    model.add_step(Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }), None).unwrap();
+    model.add_step(Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None }), None).unwrap();
     model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
     model.set_node(2, [1.0, 0.0, 0.0]).unwrap();
     model.add_set("base", Set { nodes: vec![1], ..Set::default() }).unwrap();
@@ -310,7 +310,7 @@ fn solid_bar_tip_mass_psd_stress_matches_miles() {
         )
         .unwrap();
     model.add_mass("tip_m", PointMass { target: Target::Set("tip".into()), mass: Some(Mass::Isotropic(tip_mass / 4.0)), inertia: None }).unwrap();
-    model.add_step(Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }), None).unwrap();
+    model.add_step(Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None }), None).unwrap();
     model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
     model
         .add_boundary_condition(

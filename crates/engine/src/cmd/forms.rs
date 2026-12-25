@@ -1784,6 +1784,10 @@ const PROCEDURE: Field = variants(
                 int("modes", "Modes", 1, 10_000).help("How many natural frequencies to find.").req().def("10"),
                 positive("min_hz", "Min frequency", D::Hertz).help("Lowest frequency of interest."),
                 positive("max_hz", "Max frequency", D::Hertz).help("Highest frequency of interest."),
+                reference("preload", "Preload step", C::Step)
+                    .existing()
+                    .help("An earlier static or nonlinear static step whose loaded state, geometric stiffness and closed contacts the modes vibrate around.")
+                    .hint("undeformed when empty"),
             ],
         ),
         variant(

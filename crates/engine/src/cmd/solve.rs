@@ -12,7 +12,7 @@ use fieldcraft_model::{BoxFace, DisplaySystem, Model, Procedure, SectionKind};
 use fieldcraft_parallel as parallel;
 use fieldcraft_solver::{
     FrequencyOptions, HarmonicOptions, Limits, Location, MassKind, StaticResult, StepResult as ImplicitResult, solve_buckle, solve_cavity,
-    solve_frequency, solve_harmonic, solve_heat, solve_magnetostatic, solve_nonlinear_chain, solve_static,
+    solve_frequency_from, solve_harmonic, solve_heat, solve_magnetostatic, solve_nonlinear_chain, solve_static,
 };
 use serde_json::{Value, json};
 
@@ -64,7 +64,7 @@ pub const HEAT: CommandSpec = CommandSpec {
 pub const FREQUENCY: CommandSpec = CommandSpec {
     id: "solve.frequency",
     label: "Solve Frequency Step",
-    params: r#"{"step": "Modes", "mass": "consistent|lumped", "shift": 0.0, "max_dofs": 6000000, "max_factor_entries": 400000000, "max_iterations": 3000, "threads": 8} — natural frequencies, mode shapes, 6-DOF participation factors (X..RZ; √mass for the translations, √mass·length for the rotations), translational and rotational effective modal masses, centre of mass, total inertia, and cumulative mass fractions (%) of a frequency step (its modes and range); `max_iterations` caps the Lanczos vectors; the result stays in the session; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Modes", "mass": "consistent|lumped", "shift": 0.0, "max_dofs": 6000000, "max_factor_entries": 400000000, "max_iterations": 3000, "threads": 8} — natural frequencies, mode shapes, 6-DOF participation factors (X..RZ; √mass for the translations, √mass·length for the rotations), translational and rotational effective modal masses, centre of mass, total inertia, and cumulative mass fractions (%) of a frequency step (its modes and range; around the loaded state and closed contacts of its `preload` step when set); `max_iterations` caps the Lanczos vectors; the result stays in the session; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_FREQUENCY),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -517,8 +517,38 @@ fn run_frequency(s: &mut Session, p: &Value) -> Result<Value> {
     let step = opt::<String>(p, "step")?;
     let mass = opt::<MassKind>(p, "mass")?.unwrap_or_default();
     let shift = opt::<f64>(p, "shift")?;
+    let chosen = s.model.select_step(step.as_deref(), |p| matches!(p, Procedure::Frequency { .. }), "frequency")?.name.clone();
+    let Some(chosen_step) = s.model.step(&chosen) else {
+        return Err(EngineError::Params(format!("frequency step `{chosen}` is missing")));
+    };
+    let Procedure::Frequency { preload: preload_name, .. } = &chosen_step.procedure else {
+        return Err(EngineError::Params(format!("step `{chosen}` is not a frequency step")));
+    };
+    let preload_name = preload_name.clone();
+    let cached_preload = preload_name.as_deref().and_then(|name| s.result(name)).cloned();
+    let preload_ref = match cached_preload.as_deref() {
+        Some(StepResult::Implicit(ImplicitResult::Static(r))) => Some(r),
+        Some(
+            StepResult::Implicit(
+                ImplicitResult::Frequency(_)
+                | ImplicitResult::Heat(_)
+                | ImplicitResult::Cavity(_)
+                | ImplicitResult::Buckling(_)
+                | ImplicitResult::Harmonic(_)
+                | ImplicitResult::Magnetostatic(_)
+                | ImplicitResult::Driven(_),
+            )
+            | StepResult::Explicit(_)
+            | StepResult::Fluid(_)
+            | StepResult::Grid(_)
+            | StepResult::FluidFv(_),
+        )
+        | None => None,
+    };
     let model = &s.model;
-    let r = with_threads(threads(s, p)?, || solve_frequency(model, step.as_deref(), &FrequencyOptions { mass, shift }, &limits))?;
+    let r =
+        with_threads(threads(s, p)?, || solve_frequency_from(model, Some(chosen.as_str()), &FrequencyOptions { mass, shift }, &limits, preload_ref))?;
+    drop(cached_preload);
     let cumulative = r.cumulative_mass_fraction();
     let total_cumulative = r.total_cumulative_mass_fraction();
     let summary = json!({
@@ -6087,6 +6117,100 @@ pub(crate) mod tests {
                 }
                 Ok(reply) => panic!("{id} {p} was accepted: {reply}"),
             }
+        }
+    }
+
+    #[test]
+    fn prestressed_frequency_runs_through_commands_and_tracks_preload_staleness() {
+        let mut s = Session::default();
+        for (i, [x, y, z]) in [
+            [0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.02, 0.0],
+            [0.5, 0.02, 0.0],
+            [1.0, 0.02, 0.0],
+            [0.0, 0.0, 0.01],
+            [0.5, 0.0, 0.01],
+            [1.0, 0.0, 0.01],
+            [0.0, 0.02, 0.01],
+            [0.5, 0.02, 0.01],
+            [1.0, 0.02, 0.01],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            s.execute("mesh.node.add", &json!({"label": i + 1, "xyz": [x * 1000.0, y * 1000.0, z * 1000.0]})).unwrap();
+        }
+        s.execute("mesh.element.add", &json!({"label": 1, "kind": "hex8", "nodes": [1, 2, 5, 4, 7, 8, 11, 10]})).unwrap();
+        s.execute("mesh.element.add", &json!({"label": 2, "kind": "hex8", "nodes": [2, 3, 6, 5, 8, 9, 12, 11]})).unwrap();
+        for (cmd, params) in [
+            ("model.set.create", json!({"name": "all", "elements": [1, 2]})),
+            ("model.set.create", json!({"name": "root", "nodes": [1, 4, 7, 10]})),
+            ("model.set.create", json!({"name": "tip", "nodes": [3, 6, 9, 12]})),
+            (
+                "model.material.create",
+                json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210_000.0, "poisson": 0.0}, "density": 7.8e-9}),
+            ),
+            ("model.section.create", json!({"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}})),
+            ("model.boundary_condition.create", json!({"name": "clamp", "type": "fixed", "target": {"set": "root"}})),
+            ("model.load.create", json!({"name": "pull", "type": "force", "target": {"set": "tip"}, "vector": [50_000.0, 0.0, 0.0]})),
+            (
+                "model.step.create",
+                json!({
+                    "name": "Preload",
+                    "procedure": {"type": "nonlinear_static", "nonlinear_geometry": true, "initial_increment": 1.0},
+                    "boundary_conditions": ["clamp"],
+                    "loads": ["pull"]
+                }),
+            ),
+            (
+                "model.step.create",
+                json!({
+                    "name": "Modes",
+                    "procedure": {"type": "frequency", "modes": 2, "preload": "Preload"},
+                    "boundary_conditions": ["clamp"]
+                }),
+            ),
+            (
+                "model.step.create",
+                json!({
+                    "name": "Unloaded",
+                    "procedure": {"type": "frequency", "modes": 2},
+                    "boundary_conditions": ["clamp"]
+                }),
+            ),
+        ] {
+            s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        }
+
+        // Solving Modes directly works without Preload solved first; solve.run solves all in order.
+        let direct = s.execute("solve.frequency", &json!({"step": "Modes"})).unwrap();
+        let all = s.execute("solve.run", &json!({})).unwrap();
+        assert_eq!(all["steps"][1]["summary"]["modes"][0]["frequency"], direct["modes"][0]["frequency"]);
+        let f_pre = direct["modes"][0]["frequency"].as_f64().unwrap();
+        let f_unloaded = all["steps"][2]["summary"]["modes"][0]["frequency"].as_f64().unwrap();
+        assert!(f_pre > f_unloaded, "tension must stiffen the first mode: {f_pre} vs {f_unloaded}");
+
+        // Renaming Preload updates Modes.preload; editing Preload makes Modes stale.
+        s.execute("model.rename", &json!({"kind": "step", "from": "Preload", "to": "Tension"})).unwrap();
+        let Procedure::Frequency { preload, .. } = &s.model.step("Modes").unwrap().procedure else { panic!() };
+        assert_eq!(preload.as_deref(), Some("Tension"));
+        s.execute("solve.frequency", &json!({"step": "Modes"})).unwrap();
+        assert!(s.result("Modes").is_some());
+        s.execute("model.load.edit", &json!({"name": "pull", "type": "force", "target": {"set": "tip"}, "vector": [10_000.0, 0.0, 0.0]})).unwrap();
+        assert!(s.result("Modes").is_none(), "changing preload load must invalidate prestressed Modes");
+
+        // Hostile parameters are rejected cleanly without mutating the model.
+        for bad in [
+            json!({"name": "Bad", "procedure": {"type": "frequency", "modes": 1, "preload": "Missing"}}),
+            json!({"name": "Bad", "procedure": {"type": "frequency", "modes": 1, "preload": "Bad"}}),
+            json!({"name": "Bad", "procedure": {"type": "frequency", "modes": 1, "preload": "Unloaded"}}),
+            json!({"name": "Bad", "procedure": {"type": "frequency", "modes": 1, "preload": "Tension"}, "before": "Tension"}),
+        ] {
+            let before = s.model.clone();
+            assert!(s.execute("model.step.create", &bad).is_err(), "{bad}");
+            assert_eq!(s.model, before);
         }
     }
 }

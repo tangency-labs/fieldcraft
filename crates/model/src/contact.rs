@@ -477,10 +477,20 @@ mod tests {
             !m.check().into_iter().any(|d| d.message.contains(crate::check::CONTACT_LINEAR_STEP_HINT)),
             "the warning clears once the step is nonlinear static"
         );
-        m.add_step(crate::Step::new("Modes", crate::Procedure::Frequency { modes: 4, min_hz: Some(0.0), max_hz: Some(500.0) }), None).unwrap();
+        m.add_step(crate::Step::new("Modes", crate::Procedure::Frequency { modes: 4, min_hz: Some(0.0), max_hz: Some(500.0), preload: None }), None)
+            .unwrap();
+        m.add_step(
+            crate::Step::new(
+                "PreModes",
+                crate::Procedure::Frequency { modes: 4, min_hz: Some(0.0), max_hz: Some(500.0), preload: Some("Linear".into()) },
+            ),
+            None,
+        )
+        .unwrap();
         m.add_step(crate::Step::new("Buckle", crate::Procedure::Buckle { modes: 2, shift: None }), None).unwrap();
         let warnings: Vec<_> = m.check().into_iter().filter(|d| d.severity == crate::Severity::Warning).collect();
         assert!(warnings.iter().any(|d| d.subject == "step `Modes`" && d.message.contains("frequency steps do not carry")), "{warnings:?}");
+        assert!(!warnings.iter().any(|d| d.subject == "step `PreModes`" && d.message.contains("frequency steps")), "{warnings:?}");
         assert!(warnings.iter().any(|d| d.subject == "step `Buckle`" && d.message.contains("buckling steps do not carry")), "{warnings:?}");
     }
 }

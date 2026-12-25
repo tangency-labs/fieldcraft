@@ -965,12 +965,30 @@ impl Session {
         cmd::views::show_pending(self, &step);
     }
 
+    fn step_dependency(procedure: &fieldcraft_model::Procedure) -> Option<&str> {
+        use fieldcraft_model::Procedure;
+        match procedure {
+            Procedure::NonlinearStatic(ns) => ns.continues_from.as_deref(),
+            Procedure::Frequency { preload, .. } => preload.as_deref(),
+            Procedure::Static {}
+            | Procedure::Buckle { .. }
+            | Procedure::ExplicitDynamic(_)
+            | Procedure::ImplicitDynamic(_)
+            | Procedure::HeatTransfer { .. }
+            | Procedure::CoupledTemperatureDisplacement {}
+            | Procedure::Fluid { .. }
+            | Procedure::Cavity { .. }
+            | Procedure::Driven { .. }
+            | Procedure::Harmonic(_)
+            | Procedure::Magnetostatic {}
+            | Procedure::FluidFv(_) => None,
+        }
+    }
+
     fn invalidate_continued_after(&mut self, root: &str) {
         let mut stale = vec![root.to_string()];
         for s in self.model.steps() {
-            if let fieldcraft_model::Procedure::NonlinearStatic(ns) = &s.procedure
-                && ns.continues_from.as_deref().is_some_and(|p| stale.iter().any(|x| x == p))
-            {
+            if Self::step_dependency(&s.procedure).is_some_and(|p| stale.iter().any(|x| x == p)) {
                 stale.push(s.name.clone());
                 if let Some((rev, _)) = self.results.get_mut(&s.name) {
                     *rev = next_revision();
@@ -1019,8 +1037,7 @@ impl Session {
             }
         }
         for s in self.model.steps() {
-            if let fieldcraft_model::Procedure::NonlinearStatic(ns) = &s.procedure
-                && let Some(pred) = ns.continues_from.as_deref()
+            if let Some(pred) = Self::step_dependency(&s.procedure)
                 && self.results.get(pred).is_some_and(|(r, _)| *r != revision)
                 && let Some((r, _)) = self.results.get_mut(&s.name)
             {

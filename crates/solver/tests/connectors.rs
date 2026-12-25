@@ -329,7 +329,7 @@ fn bushing_static_modal_nonlinear_and_thread_determinism() {
     static_step.loads.insert("f".into());
     static_step.loads.insert("m".into());
     m.add_step(static_step, None).unwrap();
-    m.add_step(Step::new("Freq", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None }), None).unwrap();
+    m.add_step(Step::new("Freq", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None, preload: None }), None).unwrap();
     let mut nl_step = Step::new("NL", Procedure::NonlinearStatic(NonlinearStatic::default()));
     nl_step.loads.insert("f".into());
     nl_step.loads.insert("m".into());

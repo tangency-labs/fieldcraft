@@ -151,7 +151,7 @@ use crate::cholesky::FactorError;
 use crate::constraints::Reduction;
 use crate::contact::{self, ContactResult, Interface};
 use crate::ldlt::{Kind, Symmetric};
-use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter, add_block, add_dofs};
+use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter, add_block, add_csr, add_dofs};
 use crate::system::{Elem, Mesh, add_element_thermal_loads, loads, temperature_loads, translation_block, translations};
 use crate::{Error, Limits, Result};
 
@@ -557,42 +557,6 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 /// ½(K + sign Kᵀ) of a row-major m × m matrix: its symmetric (sign 1) or skew (−1) part.
 fn half(k: &[f64], m: usize, sign: f64) -> Vec<f64> {
     (0..m * m).map(|i| 0.5 * (k.get(i).copied().unwrap_or(0.0) + sign * k.get((i % m) * m + i / m).copied().unwrap_or(0.0))).collect()
-}
-
-/// Add `src` into `dst`, whose pattern must be equal to or a superset of `src`'s.
-fn add_csr(dst: &mut Csr, src: &Csr) -> Result<()> {
-    if dst.ptr == src.ptr && dst.idx == src.idx {
-        dst.val.iter_mut().zip(&src.val).for_each(|(x, v)| *x += v);
-        return Ok(());
-    }
-    for r in 0..src.n {
-        let (src_cols, src_vals) = src.row(r);
-        let (da, db) = (dst.ptr.get(r).copied().unwrap_or(0), dst.ptr.get(r + 1).copied().unwrap_or(0));
-        let dst_cols = dst.idx.get(da..db).ok_or_else(|| Error::Internal("pattern".into()))?;
-        let dst_vals = dst.val.get_mut(da..db).ok_or_else(|| Error::Internal("pattern".into()))?;
-        if dst_cols == src_cols {
-            dst_vals.iter_mut().zip(src_vals).for_each(|(x, v)| *x += v);
-            continue;
-        }
-        let mut j = 0;
-        for (&sc, &sv) in src_cols.iter().zip(src_vals) {
-            if sv == 0.0 {
-                continue;
-            }
-            while dst_cols.get(j).is_some_and(|&dc| dc < sc) {
-                j += 1;
-            }
-            if dst_cols.get(j) == Some(&sc) {
-                if let Some(x) = dst_vals.get_mut(j) {
-                    *x += sv;
-                }
-                j += 1;
-            } else {
-                return Err(Error::Internal("entry outside the pattern".into()));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// How an element with material `material` is evaluated under `finite` geometry: total Lagrangian
@@ -1752,18 +1716,10 @@ pub fn solve_nonlinear_chain(model: &Model, step: Option<&str>, limits: &Limits,
     chain_results(model, step, limits, predecessor, true)
 }
 
-/// The chain's results: every link's with `keep_all`, else only the last (an earlier link is
-/// dropped once its successor is solved, so a long chain holds two results, not all of them).
-fn chain_results(
-    model: &Model,
-    step: Option<&str>,
-    limits: &Limits,
-    predecessor: Option<&StaticResult>,
-    keep_all: bool,
-) -> Result<Vec<StaticResult>> {
-    // A job cancelled before it starts stops here, before any setup work.
-    fieldcraft_model::progress::check()?;
-    let chosen = model.select_step(step, |p| matches!(p, Procedure::NonlinearStatic(_)), "nonlinear static")?;
+/// Walk `step`'s `continues_from` chain (oldest first) and build the perturbed model when the root
+/// step carries a buckling imperfection.
+fn step_chain<'a>(model: &'a Model, step: &str) -> Result<Vec<(&'a Step, &'a NonlinearStatic)>> {
+    let chosen = model.select_step(Some(step), |p| matches!(p, Procedure::NonlinearStatic(_)), "nonlinear static")?;
     let mut chain: Vec<(&Step, &NonlinearStatic)> = Vec::new();
     let mut cursor = Some(chosen.name.as_str());
     while let Some(name) = cursor {
@@ -1779,15 +1735,38 @@ fn chain_results(
         cursor = settings.continues_from.as_deref();
     }
     chain.reverse();
-    let start_idx = predecessor.and_then(|p| chain.iter().position(|(_, ns)| ns.continues_from.as_deref() == Some(p.step.as_str()))).unwrap_or(0);
+    Ok(chain)
+}
+
+/// Perturbed model and note when the root step of `step`'s `continues_from` chain carries a
+/// buckling imperfection.
+pub(crate) fn chain_work_model(model: &Model, step: &str, limits: &Limits) -> Result<(Option<Model>, Vec<String>)> {
+    let chain = step_chain(model, step)?;
     let root_imperfection = chain.first().and_then(|(_, ns)| ns.imperfection.as_ref());
-    let (perturbed, root_note) = match root_imperfection {
+    match root_imperfection {
         Some(imperfection) => {
             let (m, note) = imperfect(model, imperfection, limits)?;
-            (Some(m), vec![note])
+            Ok((Some(m), vec![note]))
         }
-        None => (None, Vec::new()),
-    };
+        None => Ok((None, Vec::new())),
+    }
+}
+
+/// The chain's results: every link's with `keep_all`, else only the last (an earlier link is
+/// dropped once its successor is solved, so a long chain holds two results, not all of them).
+fn chain_results(
+    model: &Model,
+    step: Option<&str>,
+    limits: &Limits,
+    predecessor: Option<&StaticResult>,
+    keep_all: bool,
+) -> Result<Vec<StaticResult>> {
+    // A job cancelled before it starts stops here, before any setup work.
+    fieldcraft_model::progress::check()?;
+    let chosen = model.select_step(step, |p| matches!(p, Procedure::NonlinearStatic(_)), "nonlinear static")?;
+    let chain = step_chain(model, &chosen.name)?;
+    let start_idx = predecessor.and_then(|p| chain.iter().position(|(_, ns)| ns.continues_from.as_deref() == Some(p.step.as_str()))).unwrap_or(0);
+    let (perturbed, root_note) = chain_work_model(model, &chosen.name, limits)?;
     let work_model = perturbed.as_ref().unwrap_or(model);
     let mut out = Vec::with_capacity(chain.len() - start_idx);
     for (idx, (s, _)) in chain.iter().enumerate().skip(start_idx) {
@@ -1883,6 +1862,100 @@ fn check_end_state_history(es: &EndState, mesh: &Mesh, materials: &[MaterialMode
     }
     Ok(())
 }
+/// Assemble the consistent tangent stiffness matrix `K_T` at the converged end state of a
+/// nonlinear static step (for prestressed frequency extraction `(K_T - ω² M) φ = 0`; Bathe 2014,
+/// §6.8.2; Puso & Laursen 2004), returning `(tangent, red, u0, finite)`.
+///
+/// The end-of-step follower pressure magnitudes (`es.follower_mags`) and nodal temperatures
+/// (`es.temperatures`) are read directly from `EndState` at `lambda = 0.0`, so `load_path`,
+/// `arc_length`, and `continues_from` chains all evaluate at their exact achieved end state.
+pub(crate) fn end_tangent(
+    model: &Model,
+    resolved: &Resolved,
+    mesh: &Mesh,
+    step: &Step,
+    red: Reduction,
+    preload: &StaticResult,
+    warnings: &mut Vec<String>,
+) -> Result<(Csr, Reduction, Vec<f64>, bool)> {
+    let Procedure::NonlinearStatic(settings) = &step.procedure else {
+        return Err(Error::Internal("nonlinear static step".into()));
+    };
+    let Some(history) = preload.nonlinear.as_ref() else {
+        return Err(Error::Invalid(format!("preload step `{}` has no nonlinear state", preload.step)));
+    };
+    let es = &history.end_state;
+    check_supported(model, resolved, mesh, step, settings, warnings)?;
+    if settings.nonlinear_geometry && !model.couplings().is_empty() {
+        return Err(Error::NotSupported(format!(
+            "prestressed frequency analysis with couplings and nonlinear geometry in preload step `{}`",
+            step.name
+        )));
+    }
+    let graph = pattern(mesh);
+    let ndofs = mesh.dofs();
+    check_end_state_dofs(es, ndofs, mesh.labels.len())?;
+    let materials: Vec<MaterialModel> = mesh
+        .elements
+        .iter()
+        .map(|e| match &e.plastic {
+            Some(j2) => MaterialModel::Plastic(j2.clone()),
+            None => MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref()),
+        })
+        .collect();
+    let contacts = Interface::all(model, resolved, mesh, settings.nonlinear_geometry, warnings)?;
+    check_end_state_history(es, mesh, &materials, &contacts)?;
+    let (follower_loads, _) =
+        if settings.nonlinear_geometry { followers(model, resolved, mesh, step, &es.follower_mags)? } else { (Vec::new(), step.clone()) };
+    let springs = if mesh.discrete.has_stiffness() {
+        let mut s = graph.zero_matrix(&mesh.layout);
+        mesh.discrete.add_stiffness(&mut s)?;
+        Some(s)
+    } else {
+        None
+    };
+    let element_kinds = mesh.elements.iter().map(|e| Ok(e.kernel()?.dofs().node)).collect::<Result<Vec<_>>>()?;
+    let element_dofs = mesh.elements.iter().zip(&element_kinds).map(|(e, kinds)| e.dofs(&mesh.layout, *kinds)).collect::<Result<Vec<_>>>()?;
+    let (mesh_tangent, nonlinear_elements) =
+        assemble_linear_stiffness(mesh, settings.nonlinear_geometry, &materials, &element_dofs, &element_kinds, &graph)?;
+    let problem = Problem {
+        mesh,
+        red,
+        couplings: FiniteCouplings::default(),
+        u0: Vec::new(),
+        committed0: es.committed.clone(),
+        contact0: es.contact.clone(),
+        dead_start: vec![0.0; ndofs],
+        dead_end: vec![0.0; ndofs],
+        released_free: Vec::new(),
+        scheduled: Vec::new(),
+        followers: follower_loads,
+        springs,
+        mesh_tangent,
+        nonlinear_elements,
+        finite: settings.nonlinear_geometry,
+        element_dofs,
+        element_kinds,
+        materials,
+        prev_temps: es.temperatures.clone(),
+        field: None,
+        graph,
+        contacts,
+    };
+    // At lambda = 0.0, `follower` uses `start_magnitude` (= `es.follower_mags`) and `temperature`
+    // uses `prev_temps` (= `es.temperatures`), reproducing the achieved end state exactly.
+    let mut eval = problem.evaluate(&es.u, 0.0, true, &es.committed, &es.contact, &es.u, 0.0)?;
+    let k = eval.tangent.take().ok_or_else(|| Error::Internal("tangent".into()))?;
+    if let Some(a) = problem.follower_asymmetry(&es.u, 0.0)?
+        && a > NOTABLE_ASYMMETRY
+    {
+        warnings.push(format!(
+            "follower pressure: the skew part of its load stiffness ({a:.1e} of it, over the free degrees of freedom) is left out of the tangent"
+        ));
+    }
+    Ok((k, problem.red, es.u.clone(), settings.nonlinear_geometry))
+}
+
 fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev: Option<&StaticResult>) -> Result<StaticResult> {
     let resolved = model.resolve()?;
     let step = model.step(step).ok_or_else(|| Error::Internal("nonlinear static step".into()))?;

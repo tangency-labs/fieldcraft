@@ -1,0 +1,72 @@
+{
+ "title": "Natural frequencies of an axially preloaded simply supported beam",
+ "kind": "theory",
+ "source": "Simply supported Euler–Bernoulli beam under axial force T: f_n = (1/(2π))·√((EI/ρA)(nπ/L)⁴ + (T/ρA)(nπ/L)²); S. Timoshenko, D. H. Young and W. Weaver, Vibration Problems in Engineering, 4th ed., Wiley 1974; R. D. Blevins, Formulas for Natural Frequency and Mode Shape, Van Nostrand Reinhold 1979",
+ "quantities": [
+  {
+   "id": "f1_linear",
+   "quantity": "first bending frequency under tension T = 0.8 (linear static preload, K + K_σ)",
+   "measure": {
+    "from": "linear",
+    "pointer": "/modes/0/frequency"
+   },
+   "value": 0.004696399427599859,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "20 hex20 elements along the half-span at L/h = 100; 3D shear and rotary inertia differ from Euler–Bernoulli by < 0.05%"
+  },
+  {
+   "id": "f3_linear",
+   "quantity": "third bending frequency under tension T = 0.8 (linear static preload, K + K_σ)",
+   "measure": {
+    "from": "linear",
+    "pointer": "/modes/2/frequency"
+   },
+   "value": 0.01861584202415735,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "shear deformation and rotary inertia lower the third mode by about 0.13% at L/h = 100"
+  },
+  {
+   "id": "f1_nonlinear",
+   "quantity": "first bending frequency under tension T = 0.8 (nonlinear static preload with NLGEOM, K_T)",
+   "measure": {
+    "from": "nonlinear",
+    "pointer": "/modes/0/frequency"
+   },
+   "value": 0.004696399427599859,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "total Lagrangian preload adds ~0.08% finite axial stretch besides 3D shear and rotary inertia"
+  },
+  {
+   "id": "f3_nonlinear",
+   "quantity": "third bending frequency under tension T = 0.8 (nonlinear static preload with NLGEOM, K_T)",
+   "measure": {
+    "from": "nonlinear",
+    "pointer": "/modes/2/frequency"
+   },
+   "value": 0.01861584202415735,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "total Lagrangian preload adds ~0.08% finite axial stretch besides 3D shear and rotary inertia (~0.13%)"
+  },
+  {
+   "id": "f1_compression",
+   "quantity": "first bending frequency under compression T = -0.04 (~48.6% of P_e, linear static preload)",
+   "measure": {
+    "from": "compression",
+    "pointer": "/modes/0/frequency"
+   },
+   "value": 0.0010277001428239093,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "20 hex20 elements along the half-span at L/h = 100; 3D shear and rotary inertia slightly lower the buckling load and compressed frequency"
+  }
+ ]
+}

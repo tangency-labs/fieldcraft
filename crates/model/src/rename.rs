@@ -283,6 +283,9 @@ impl Model {
                         }
                         swap_opt(&mut n.continues_from, from, to);
                     }
+                    if let Procedure::Frequency { preload, .. } = &mut step.procedure {
+                        swap_opt(preload, from, to);
+                    }
                 }
             }
             Kind::FluidDomain => {

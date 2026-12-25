@@ -687,7 +687,7 @@ fn prepare(
                     if values.len() > 3 {
                         return Err(unsupported(row.line, "additional frequency controls"));
                     }
-                    Procedure::Frequency { modes, min_hz: bound(1)?, max_hz: bound(2)? }
+                    Procedure::Frequency { modes, min_hz: bound(1)?, max_hz: bound(2)?, preload: None }
                 } else {
                     if values.len() > 1 {
                         return Err(unsupported(row.line, "buckling shift and extraction controls"));
@@ -1998,7 +1998,7 @@ mod tests {
         roundtrip_step_with(
             &mut frequency_boundary,
             "Modes",
-            Procedure::Frequency { modes: 3, min_hz: Some(1.0), max_hz: Some(4.0) },
+            Procedure::Frequency { modes: 3, min_hz: Some(1.0), max_hz: Some(4.0), preload: None },
             &["Clamp", "Modal"],
             &[],
         );
@@ -2121,7 +2121,7 @@ mod tests {
     fn frequency_writer_roundtrip_keeps_the_modal_step() {
         let mut read = read_in(MODEL, Preset::MKgS).unwrap().model;
         read.add_boundary_condition("InpAnalysis1", BoundaryCondition::Fixed { target: Target::Set("Root".into()) }).unwrap();
-        let mut step = Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: Some(1.0), max_hz: Some(4.0) });
+        let mut step = Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: Some(1.0), max_hz: Some(4.0), preload: None });
         step.boundary_conditions.insert("InpAnalysis1".into());
         read.add_step(step, None).unwrap();
         let written = crate::abaqus::write(&read, Preset::MKgS).unwrap();

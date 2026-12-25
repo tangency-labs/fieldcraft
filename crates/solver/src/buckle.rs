@@ -39,13 +39,102 @@ use fieldcraft_model::{Model, Procedure};
 use serde::Serialize;
 
 use crate::analysis::{
-    BLOCK, Mode, Setup, Stats, TOLERANCE, assemble, budget, factor_error, factor_symmetric, lanczos_basis, pattern, reduction, split, static_on,
+    BLOCK, Mode, Setup, StaticResult, Stats, TOLERANCE, assemble, budget, factor_error, factor_symmetric, lanczos_basis, pattern, reduction, split,
+    static_on,
 };
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
-use crate::sparse::{Csr, ElementMatrix, Scatter};
+use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter};
 use crate::system::{Mesh, Section, StructuralKernel, kind_block, translation_block};
 use crate::{Error, Limits, Result};
+
+/// Refuse element types whose initial-stress stiffness `K_σ` is not implemented yet.
+pub(crate) fn refuse_geometric_unsupported(mesh: &Mesh, analysis: &str) -> Result<()> {
+    if !mesh.generalized.is_empty() {
+        return Err(Error::NotSupported(format!(
+            "generalized plane strain sections in {analysis} steps: their initial-stress stiffness is not implemented"
+        )));
+    }
+    if mesh.twist {
+        return Err(Error::NotSupported(format!(
+            "axisymmetric elements with twist in {analysis} steps: their initial-stress stiffness is not implemented"
+        )));
+    }
+    if let Some(s) = mesh.structural.iter().find(|s| !matches!(s.section, Section::Shell(_))) {
+        let what = if matches!(s.section, Section::AxiShell(_)) { "axisymmetric shells" } else { "beams" };
+        return Err(Error::NotSupported(format!(
+            "{what} in {analysis} steps (element {}): their initial-stress stiffness is not implemented",
+            s.label
+        )));
+    }
+    Ok(())
+}
+
+/// Assemble the initial-stress (geometric) stiffness matrix `K_σ` on `graph` from a linear
+/// preload's element integration-point stresses (solids, 2D elements and trusses) and nodal shell
+/// section forces (flat shells; Bathe 2014, §6.8.2; Cook et al. 2002, ch. 18).
+pub(crate) fn geometric_stiffness(mesh: &Mesh, graph: &NodeGraph, preload: &StaticResult) -> Result<Csr> {
+    let stresses: BTreeMap<u32, Vec<[f64; 6]>> = preload.elements.iter().map(|e| (e.label, e.points.iter().map(|p| p.stress).collect())).collect();
+    let mut kg = graph.zero_matrix(&mesh.layout);
+    let mut scatter = Scatter::new(mesh.layout.slots());
+    for round in fieldcraft_parallel::blocks(mesh.elements.len(), crate::analysis::ROUND) {
+        let elements = mesh.elements.get(round).ok_or_else(|| Error::Internal("element round".into()))?;
+        let computed: Vec<_> = fieldcraft_parallel::map_grained(elements.len(), crate::analysis::GRAIN, |i| -> Result<_> {
+            let e = elements.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
+            let kernel = e.kernel()?;
+            let stress = stresses.get(&e.label).ok_or_else(|| Error::Invalid(format!("element {} has no preload stress", e.label)))?;
+            Ok((kernel.dofs().node, kernel.geometric_stiffness(stress).map_err(|err| Error::element(e.label, err))?.data))
+        })
+        .into_iter()
+        .collect::<Result<_>>()?;
+        let entries: Vec<ElementMatrix<'_>> =
+            elements.iter().zip(&computed).map(|(e, (kinds, data))| ElementMatrix::Block { nodes: &e.nodes, kinds: *kinds, data }).collect();
+        scatter.add(&mut kg, &mesh.layout, &entries)?;
+    }
+    // Trusses from their integration-point stresses, shells from their nodal section forces,
+    // each in label order after the solids, a round at a time as the solids (the matrices of one
+    // round only are held).
+    let translations = mesh.translation_kinds();
+    for round in fieldcraft_parallel::blocks(mesh.trusses.len(), crate::analysis::ROUND) {
+        let trusses = mesh.trusses.get(round).ok_or_else(|| Error::Internal("truss round".into()))?;
+        let computed: Vec<Vec<f64>> = fieldcraft_parallel::map_grained(trusses.len(), crate::analysis::GRAIN, |i| -> Result<_> {
+            let t = trusses.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
+            let stress = stresses.get(&t.label).ok_or_else(|| Error::Invalid(format!("element {} has no preload stress", t.label)))?;
+            let data = t.truss()?.geometric_stiffness(t.area, stress).map_err(|err| Error::element(t.label, err))?.data;
+            Ok(translation_block(&data, t.nodes.len(), translations))
+        })
+        .into_iter()
+        .collect::<Result<_>>()?;
+        let entries: Vec<ElementMatrix<'_>> =
+            trusses.iter().zip(&computed).map(|(t, data)| ElementMatrix::Block { nodes: &t.nodes, kinds: translations, data }).collect();
+        scatter.add(&mut kg, &mesh.layout, &entries)?;
+    }
+    if preload.shells.len() != mesh.structural.len() {
+        return Err(Error::Invalid("the preload has no section forces for every shell".into()));
+    }
+    let structural = mesh.structural_kinds();
+    for round in fieldcraft_parallel::blocks(mesh.structural.len(), crate::analysis::ROUND) {
+        let shells = mesh.structural.get(round.clone()).ok_or_else(|| Error::Internal("shell round".into()))?;
+        let forces = preload.shells.get(round).ok_or_else(|| Error::Internal("shell force round".into()))?;
+        let computed: Vec<Vec<f64>> = fieldcraft_parallel::map_grained(shells.len(), crate::analysis::GRAIN, |i| -> Result<_> {
+            let (s, r) = shells.get(i).zip(forces.get(i)).ok_or_else(|| Error::Internal("element index".into()))?;
+            let StructuralKernel::Shell(shell) = s.kernel()? else {
+                return Err(Error::Internal(format!("element {} is not a shell", s.label)));
+            };
+            if r.label != s.label {
+                return Err(Error::Invalid(format!("element {} has no preload section forces", s.label)));
+            }
+            let data = shell.geometric_stiffness(&r.stress.forces).map_err(|err| Error::element(s.label, err))?.data;
+            Ok(kind_block(&data, s.nodes.len(), DofSet::STRUCTURAL, structural))
+        })
+        .into_iter()
+        .collect::<Result<_>>()?;
+        let entries: Vec<ElementMatrix<'_>> =
+            shells.iter().zip(&computed).map(|(s, data)| ElementMatrix::Block { nodes: &s.nodes, kinds: structural, data }).collect();
+        scatter.add(&mut kg, &mesh.layout, &entries)?;
+    }
+    Ok(kg)
+}
 
 /// What a buckling eigenproblem found besides its modes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
@@ -144,28 +233,11 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     let resolved = model.resolve()?;
     crate::system::refuse_contact(model, "buckling")?;
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
-    if !mesh.generalized.is_empty() {
-        return Err(Error::NotSupported(
-            "generalized plane strain sections in buckling steps: their initial-stress stiffness is not implemented".into(),
-        ));
-    }
-    if mesh.twist {
-        return Err(Error::NotSupported(
-            "axisymmetric elements with twist in buckling steps: their initial-stress stiffness is not implemented".into(),
-        ));
-    }
-    if let Some(s) = mesh.structural.iter().find(|s| !matches!(s.section, Section::Shell(_))) {
-        let what = if matches!(s.section, Section::AxiShell(_)) { "axisymmetric shells" } else { "beams" };
-        return Err(Error::NotSupported(format!(
-            "{what} in buckling steps (element {}): their initial-stress stiffness is not implemented",
-            s.label
-        )));
-    }
+    refuse_geometric_unsupported(&mesh, "buckling")?;
     // The preload: the step solved as a linear static step.
     let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
     let preload = static_on(&setup, limits)?;
     let mut warnings: Vec<String> = preload.warnings.clone();
-    let stresses: BTreeMap<u32, Vec<[f64; 6]>> = preload.elements.iter().map(|e| (e.label, e.points.iter().map(|p| p.stress).collect())).collect();
 
     let graph = pattern(&mesh);
     let red = reduction(&setup, false, &graph, budget(limits, &mesh, &graph, 2), &mut Vec::new())?;
@@ -174,64 +246,7 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         return Err(Error::Invalid("every degree of freedom is held; there is nothing to buckle".into()));
     }
     let k = assemble(&mesh, &graph, None)?.k;
-    let mut kg = graph.zero_matrix(&mesh.layout);
-    let mut scatter = Scatter::new(mesh.layout.slots());
-    for round in fieldcraft_parallel::blocks(mesh.elements.len(), crate::analysis::ROUND) {
-        let elements = mesh.elements.get(round).unwrap_or_default();
-        let computed: Vec<_> = fieldcraft_parallel::map_grained(elements.len(), crate::analysis::GRAIN, |i| -> Result<_> {
-            let e = elements.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
-            let kernel = e.kernel()?;
-            let stress = stresses.get(&e.label).ok_or_else(|| Error::Internal(format!("element {} has no preload stress", e.label)))?;
-            Ok((kernel.dofs().node, kernel.geometric_stiffness(stress).map_err(|err| Error::element(e.label, err))?.data))
-        })
-        .into_iter()
-        .collect::<Result<_>>()?;
-        let entries: Vec<ElementMatrix<'_>> =
-            elements.iter().zip(&computed).map(|(e, (kinds, data))| ElementMatrix::Block { nodes: &e.nodes, kinds: *kinds, data }).collect();
-        scatter.add(&mut kg, &mesh.layout, &entries)?;
-    }
-    // Trusses from their integration-point stresses, shells from their nodal section forces,
-    // each in label order after the solids, a round at a time as the solids (the matrices of one
-    // round only are held).
-    let translations = mesh.translation_kinds();
-    for round in fieldcraft_parallel::blocks(mesh.trusses.len(), crate::analysis::ROUND) {
-        let trusses = mesh.trusses.get(round).unwrap_or_default();
-        let computed: Vec<Vec<f64>> = fieldcraft_parallel::map_grained(trusses.len(), crate::analysis::GRAIN, |i| -> Result<_> {
-            let t = trusses.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
-            let stress = stresses.get(&t.label).ok_or_else(|| Error::Internal(format!("element {} has no preload stress", t.label)))?;
-            let data = t.truss()?.geometric_stiffness(t.area, stress).map_err(|err| Error::element(t.label, err))?.data;
-            Ok(translation_block(&data, t.nodes.len(), translations))
-        })
-        .into_iter()
-        .collect::<Result<_>>()?;
-        let entries: Vec<ElementMatrix<'_>> =
-            trusses.iter().zip(&computed).map(|(t, data)| ElementMatrix::Block { nodes: &t.nodes, kinds: translations, data }).collect();
-        scatter.add(&mut kg, &mesh.layout, &entries)?;
-    }
-    if preload.shells.len() != mesh.structural.len() {
-        return Err(Error::Internal("the preload has no section forces for every shell".into()));
-    }
-    let structural = mesh.structural_kinds();
-    for round in fieldcraft_parallel::blocks(mesh.structural.len(), crate::analysis::ROUND) {
-        let shells = mesh.structural.get(round.clone()).unwrap_or_default();
-        let forces = preload.shells.get(round).unwrap_or_default();
-        let computed: Vec<Vec<f64>> = fieldcraft_parallel::map_grained(shells.len(), crate::analysis::GRAIN, |i| -> Result<_> {
-            let (s, r) = shells.get(i).zip(forces.get(i)).ok_or_else(|| Error::Internal("element index".into()))?;
-            let StructuralKernel::Shell(shell) = s.kernel()? else {
-                return Err(Error::Internal(format!("element {} is not a shell", s.label)));
-            };
-            if r.label != s.label {
-                return Err(Error::Internal(format!("element {} has no preload section forces", s.label)));
-            }
-            let data = shell.geometric_stiffness(&r.stress.forces).map_err(|err| Error::element(s.label, err))?.data;
-            Ok(kind_block(&data, s.nodes.len(), DofSet::STRUCTURAL, structural))
-        })
-        .into_iter()
-        .collect::<Result<_>>()?;
-        let entries: Vec<ElementMatrix<'_>> =
-            shells.iter().zip(&computed).map(|(s, data)| ElementMatrix::Block { nodes: &s.nodes, kinds: structural, data }).collect();
-        scatter.add(&mut kg, &mesh.layout, &entries)?;
-    }
+    let kg = geometric_stiffness(&mesh, &graph, &preload)?;
     let [kff, gff] = red.reduce([&k, &kg])?;
     drop((k, kg));
     if gff.val.iter().all(|v| *v == 0.0) {

@@ -10,10 +10,10 @@ small negative shift automatically, so its rigid-body modes come out at zero fre
 | | |
 |---|---|
 | **Commands** | `solve.frequency` (and `solve.run`); `solve.probe` (`mode`), `results.modes`, `results.animate`, `results.export.vtu` |
-| **Step procedure** | `{"type": "frequency", "modes", "min_hz", "max_hz"}` |
+| **Step procedure** | `{"type": "frequency", "modes", "min_hz", "max_hz", "preload"}` |
 | **Solver** | `crates/solver` (CPU, f64) |
-| **Method** | spectral transformation Lanczos (Ericsson & Ruhe 1980), shifted block Lanczos (Grimes, Lewis & Simon 1994), full reorthogonalization (Parlett 1998, ch. 13), dense tridiagonal QR (Golub & Van Loan 2013, §8.3) |
-| **Verified by** | `cantilever-frequencies`, `free-beam-frequencies`, `nafems-fv32`; `cantilever_natural_frequencies`, `free_free_beam_has_six_rigid_body_modes`, `simply_supported_plate_deflection_and_frequency`, `cantilever_beam_frequencies`, `crates/solver/tests/one_d.rs`, `eigen::tests` |
+| **Method** | spectral transformation Lanczos (Ericsson & Ruhe 1980), shifted block Lanczos (Grimes, Lewis & Simon 1994), full reorthogonalization (Parlett 1998, ch. 13), dense tridiagonal QR (Golub & Van Loan 2013, §8.3); prestressed geometric / tangent stiffness (Bathe 2014, §6.8.2; Puso & Laursen 2004) |
+| **Verified by** | `cantilever-frequencies`, `free-beam-frequencies`, `nafems-fv32`, `prestressed-beam-frequencies`; `cantilever_natural_frequencies`, `free_free_beam_has_six_rigid_body_modes`, `simply_supported_plate_deflection_and_frequency`, `cantilever_beam_frequencies`, `crates/solver/tests/one_d.rs`, `crates/solver/tests/prestressed_modes.rs`, `eigen::tests` |
 
 ## Synopsis
 
@@ -35,6 +35,7 @@ small negative shift automatically, so its rigid-body modes come out at zero fre
 | `modes` | 1 to 100 000 | — | the number of modes to extract (lowest first, within the range) |
 | `min_hz` | ≥ 0 | none | lower bound of the range, cycles per time unit |
 | `max_hz` | ≥ 0, above `min_hz` | none | upper bound of the range |
+| `preload` | earlier step name | none | optional earlier `static`, `coupled_temperature_displacement`, or `nonlinear_static` step whose loaded state, geometric stiffness, and (for `nonlinear_static`) closed contacts the modes vibrate around |
 | `boundary_conditions` | names | none | held at zero in the eigenproblem; prescribed values are ignored |
 | `loads` | names | none | no effect |
 
@@ -67,6 +68,25 @@ with K the stiffness of the [element library](elements.md) and M its mass: **con
 diagonal scaled to its mass). Point masses and rotary inertia add the same terms to both. Springs
 add stiffness; dashpots are ignored with a warning.
 
+**Prestressed (stress-stiffened) modes.** When `preload` names an earlier structural static step,
+the eigenproblem linearises small free vibrations around that step's equilibrium state (Bathe
+2014, §6.8.2):
+
+- **Linear static or coupled temperature–displacement preload:** the preload's element stresses
+  and shell section forces assemble the initial-stress (geometric) stiffness K_σ (solids, 2D
+  elements, trusses and flat shells; shared with [buckling](buckling.md); Cook et al. 2002,
+  ch. 18), and the solver extracts `(K + K_σ) φ = ω² M φ`. Tension raises natural frequencies
+  (for a simply supported slender beam, ω_n² = (EI/ρA)(nπ/L)⁴ + (T/ρA)(nπ/L)²; Timoshenko,
+  Young & Weaver 1974; Blevins 1979) and compression lowers them toward zero at the buckling load.
+- **Nonlinear static preload:** the consistent tangent stiffness K_T is assembled at the
+  converged end state of the preload step (material tangent, total Lagrangian geometric
+  stiffness when `nonlinear_geometry: true`, symmetric part of follower-pressure load stiffness,
+  springs/connectors, and closed/sticking mortar contact stiffness; Puso & Laursen 2004), and
+  the solver extracts `K_T φ = ω² M φ`. Contact interfaces closed at the end of the preload
+  couple the contacting bodies during vibration while open regions remain decoupled; when
+  `nonlinear_geometry: true`, the centre of mass and rotational participation vectors are
+  evaluated on the deformed coordinates.
+
 **Spectral transformation** (Ericsson & Ruhe 1980). With a shift σ below the wanted eigenvalues,
 the operator
 
@@ -96,13 +116,21 @@ body carry the whole mass as effective mass.
 ## Algorithm
 
 1. **Select and check.** The step named, or the only frequency step; a non-finite `shift` is
-   refused; a model with contact is refused.
+   refused. Without `preload`, or with a linear static preload, a model with contact is refused;
+   with a `nonlinear_static` preload, contact is carried through the end-state tangent.
 2. **Mesh and reduction.** As for [linear static](linear-static.md#algorithm), with every
-   prescribed value held at zero. Every unknown held: "every degree of freedom is held; there is
-   nothing to vibrate". The reduction's memory is budgeted for two matrices.
-3. **Assemble K and M** on the same node pattern; the total mass is the sum of the
-   translation–translation mass entries divided by the number of translation directions (3, or
-   2 in a 2D model); rotary inertia and translation–rotation coupling are left out of it.
+   prescribed value held at zero (on the perturbed coordinates when a nonlinear preload chain
+   starts from a buckling imperfection). Every unknown held: "every degree of freedom is held;
+   there is nothing to vibrate". The reduction's memory is budgeted for two matrices.
+3. **Assemble stiffness and M.** Without `preload`, K and M are assembled on the same node
+   pattern. With a linear static preload, the cached preload result is reused (or solved first),
+   K_σ is assembled via `buckle::geometric_stiffness`, and K + K_σ is formed. With a nonlinear
+   static preload, the cached preload result is reused (or solved first), K_T is assembled at its
+   converged `EndState` (including achieved end-of-step follower pressures and temperatures), and
+   M is extended onto K_T's sparsity pattern when active contacts widen it. The total mass is the
+   sum of the translation–translation mass entries divided by the number of translation
+   directions (3, or 2 in a 2D model); rotary inertia and translation–rotation coupling are left
+   out of it.
 4. **Factor.** With `shift` given, K − σM is factored by Cholesky. Without one, K is factored;
    if it is not positive definite, σ = −10⁻⁶ Σ diag K / Σ diag M is taken, K − σM factored, and
    the warning "the structure is not fully supported; rigid-body modes appear at (near) zero
@@ -226,23 +254,33 @@ amplitude has no physical size; the pictures use deformation scales of 0.4 and 0
 | Spring–mass, skew springs, two-mass chain, bar with a tip mass, torsional pendulum | theory | 10⁻¹² to 10⁻⁸ | as stated | `crates/solver/tests/one_d.rs` |
 | 2D total mass (area × thickness, Pappus) and three in-plane rigid modes | theory | 10⁻¹² | exact | `masses_and_rigid_modes` |
 | Repeated and zero eigenvalues; dense symmetric eigenproblem | theory | — | — | `eigen::tests::lanczos_finds_repeated_and_zero_eigenvalues`, `dense_symmetric_eigen` |
+| Prestressed slender beam under axial tension and compression (`static` and `nonlinear_static` preloads) | theory (Timoshenko, Young & Weaver 1974; Blevins 1979) | < 0.5 % (tension & compression) | 0.5 % / 1 % | `prestressed-beam-frequencies`, `tensioned_beam_matches_prestressed_euler_bernoulli_and_string_limit` |
+| Spring-braced tensioned/compressed rod2 truss | theory (string matrix K_σ = P/L; Cook et al. 2002, ch. 18) | < 10⁻¹⁰ | 10⁻¹⁰ | `tensioned_truss_matches_exact_string_stiffness_and_beam_is_refused` |
+| Pressed stacked beams with sticking, partial and frictionless mortar contact | tied monolithic beam & uncoupled halves | < 3 % vs tied; closed pairs stay coupled, open prongs vibrate freely | as stated | `two_pressed_beams_vibrate_as_one_where_contact_is_closed` |
 | Two runs of the same model | determinism | identical | exact | `results_are_deterministic` |
 
 ## Limitations
 
-- Undamped, real modes only; no damping, no complex eigenvalues, no prestressed (stress-stiffened)
-  frequencies.
-- `shift` is factored by Cholesky: a shift above the lowest eigenvalue makes K − σM indefinite and
-  the solve stops with the singular-matrix error naming a degree of freedom.
-- Contact is refused; dashpots are ignored.
+- Undamped, real modes only; no damping, no complex eigenvalues.
+- `shift` is factored by Cholesky: a shift above the lowest eigenvalue (or a compressive preload
+  that makes K + K_σ or K_T indefinite beyond the automatic rigid-body shift) stops with the
+  singular-matrix error naming a degree of freedom.
+- Contact requires a `nonlinear_static` `preload` step; unpreloaded and linearly preloaded
+  frequency steps refuse contact, and dashpots are ignored.
+- Linear static preloads refuse beams, axisymmetric shells, generalized plane strain sections
+  and axisymmetric elements with twist (the same `K_σ` limits as [buckling](buckling.md)).
+  Nonlinear static preloads carry the same element limits as [nonlinear static](nonlinear-static.md)
+  and currently refuse couplings when `nonlinear_geometry: true`.
 - Rotary inertia and translation–rotation mass coupling are not part of `total_mass`.
 
 ## Implementation
 
 | File | Contents |
 |---|---|
-| `crates/engine/src/cmd/solve.rs` | `FREQUENCY` spec, `run_frequency` |
-| `crates/solver/src/analysis.rs` | `solve_frequency`, `FrequencyOptions`, `MassKind`, `Mode`, `FrequencyResult`, `BLOCK`, `lanczos_basis`, `RIGID_SHIFT`, `TOLERANCE` |
+| `crates/engine/src/cmd/solve.rs` | `FREQUENCY` spec, `run_frequency` (reusing cached preload results) |
+| `crates/solver/src/analysis.rs` | `solve_frequency`, `solve_frequency_from`, `FrequencyOptions`, `MassKind`, `Mode`, `FrequencyResult`, `BLOCK`, `lanczos_basis`, `RIGID_SHIFT`, `TOLERANCE` |
+| `crates/solver/src/buckle.rs` | `refuse_geometric_unsupported`, `geometric_stiffness` (linear preload `K_σ`) |
+| `crates/solver/src/nonlinear.rs` | `end_tangent`, `chain_work_model` (nonlinear preload `K_T`) |
 | `crates/solver/src/eigen.rs` | `symmetric_eigen`, `lanczos`, `Operator`, `Wanted`, the xorshift64* generator |
 | `crates/fem/src/element.rs`, `shell.rs`, `beam.rs`, `truss.rs` | consistent and lumped element masses |
 | `crates/solver/src/discrete.rs` | point masses and rotary inertia |
@@ -257,4 +295,8 @@ amplitude has no physical size; the pictures use deformation scales of 0.4 and 0
 - E. Hinton, T. Rock, O. C. Zienkiewicz. *A note on mass lumping and related processes in the finite element method.* Earthquake Eng. Struct. Dyn. 4(3):245–249, 1976.
 - S. Timoshenko, D. H. Young, W. Weaver. *Vibration Problems in Engineering*, 4th ed. Wiley, 1974.
 - S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970.
+- R. D. Blevins. *Formulas for Natural Frequency and Mode Shape.* Van Nostrand Reinhold, 1979.
+- K.-J. Bathe. *Finite Element Procedures*, 2nd ed. 2014.
+- R. D. Cook, D. S. Malkus, M. E. Plesha, R. J. Witt. *Concepts and Applications of Finite Element Analysis*, 4th ed. Wiley, 2002.
+- M. A. Puso, T. A. Laursen. *A mortar segment-to-segment contact method for large deformation solid mechanics.* Comput. Methods Appl. Mech. Engrg. 193:601–629, 2004.
 - NAFEMS. *The Standard NAFEMS Benchmarks*, TNSB Rev. 3, October 1990.
