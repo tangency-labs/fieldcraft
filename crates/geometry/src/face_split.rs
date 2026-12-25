@@ -50,6 +50,11 @@ impl Cut {
     pub(crate) fn faces(&self) -> (u32, u32) {
         (self.a, self.b)
     }
+
+    /// This cut on a copy of its shape moved by `m`.
+    pub(crate) fn copied(&self, m: &fieldcraft_model::Motion) -> Cut {
+        Cut { point: m.point(self.point), normal: m.vector(self.normal), ..self.clone() }
+    }
 }
 
 fn signed(c: &Cut, p: [f64; 3]) -> f64 {
