@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+136 ready, 46 coming soon.
 
 ## Geometry
 
@@ -240,7 +240,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | File | Units — The units the model is shown and typed in | ready | `model.units` |
 | View | Show All — Show every item hidden in the viewport (hide, show and isolate items from the browser) | ready | `view.show_all`, `view.save`, `view.restore`, `view.delete`, `view.list`, `view.spacemouse.settings`, `view.spacemouse.set`, `view.spacemouse.button.set`, `view.spacemouse.driver.status`, (`view.hide`), (`view.show`), (`view.isolate`) |
 | View | Section View — Cut the model by a plane and close the cut: the mesh sliced with its field on the plane, the design's bodies capped in their colours | ready | `view.section`, `view.style` |
-| View | Display Group — Show and hide parts of the model | coming soon (M9) |  |
+| View | Display Group — Show a part of the mesh alone, by sets, sections, materials and elements | ready | `results.display_group` |
 | History | Undo — Undo the last command that changed the model | ready | `edit.undo`, (`edit.journal.step`), (`edit.roll`) |
 | History | Redo — Redo the command undone last | ready | `edit.redo` |
 | Help | Report a Bug — Draft a GitHub bug report with the version, the OS and the last error; you review it, and nothing is sent until you submit it | ready | `diagnostics.bug_report`, `diagnostics.crash_reports`, `diagnostics.crash_report`, `diagnostics.crash_reports.delete`, `app.update.check`, `app.version` |

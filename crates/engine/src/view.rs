@@ -495,7 +495,8 @@ fn display_parts(s: &Session) -> (DisplayMesh, Vec<String>, Vec<String>) {
     let hidden = s.hidden_elements();
     let mut d = DisplayMesh::from_model_hiding(&s.model, &hidden);
     let mut failed = Vec::new();
-    for body in s.design.iter().flat_map(|d| &d.bodies).filter(|b| s.shows(fieldcraft_io::ItemKind::Body, &b.name)) {
+    let flow = s.shows_flow();
+    for body in s.design.iter().flat_map(|d| &d.bodies).filter(|b| s.draws_body(&b.name, &hidden, flow)) {
         // SolidCraft's display tessellation, each face in its own (u, v), with surface normals.
         match body.display_mesh() {
             Ok((mut m, normals)) => {
@@ -520,6 +521,14 @@ fn display_parts(s: &Session) -> (DisplayMesh, Vec<String>, Vec<String>) {
     let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
     (d.meshed, d.colors) = body_context(s, &names);
     (d, failed, bodies)
+}
+
+/// The bodies a camera target may name: those `drawn`, then those shown that only the sampled surfaces of
+/// `grid` draw, as the display group leaves out the whole of their mesh.
+fn with_sampled<'a>(s: &Session, drawn: &[&'a str], grid: Option<&'a crate::results::GridResult>) -> Vec<&'a str> {
+    let sampled = grid.into_iter().flat_map(|g| &g.bodies).map(String::as_str);
+    let more: Vec<&str> = sampled.filter(|b| !drawn.contains(b) && s.shows(fieldcraft_io::ItemKind::Body, b)).collect();
+    [drawn, &more].concat()
 }
 
 /// Move every point within `distance` of an earlier one (in x order) onto it, so copies of one
@@ -705,6 +714,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     // A grid solve's result is drawn on the surface it was sampled on, not on the model's mesh.
     let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
     let own = result.own_display(&base, &names, |b| s.shows(fieldcraft_io::ItemKind::Body, b));
+    let bodies: Vec<String> = with_sampled(s, &names, own.as_ref().and(result.grid())).into_iter().map(String::from).collect();
     let base = own.as_ref().unwrap_or(&base);
     let pick = view.pick();
     let nodes = result.nodes();
@@ -720,7 +730,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     // the faces of a mesh, they are not drawn again as geometry (their bodies are no context
     // bodies).
     if let (Some(_), Some(grid)) = (&own, result.grid()) {
-        // Each body of the result by its place among the bodies drawn.
+        // Each body of the result by its place among those named.
         let places: Vec<Option<u32>> =
             grid.bodies.iter().map(|name| bodies.iter().position(|b| b == name).and_then(|place| u32::try_from(place).ok())).collect();
         let body = |t: &fieldcraft_render::DisplayTri| places.get(grid.face_of(t.nodes[0])?.body).copied().flatten();
@@ -733,10 +743,10 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             return None;
         }
         let mut values = s.field_values(result, field, pick).ok()?;
-        // The range (and the bands) follow what is drawn: the points of a grid result's hidden
-        // body have no value.
+        // The range (and the bands) follow what is drawn, as in the window: nodes that are not
+        // (a hidden body's, or outside the display group) have no value.
         for (v, label) in values.iter_mut().zip(nodes) {
-            if own.is_some() && base.node_position(*label).is_none() {
+            if base.node_position(*label).is_none() {
                 *v = f64::NAN;
             }
         }
@@ -1197,7 +1207,8 @@ pub fn aim_in_view(s: &Session, request: &Aim, cam: Camera, aspect: f64, display
         };
         let extent = d.show.extent(d.drawn);
         if target.bodies().is_some() {
-            let places: Vec<_> = d.grid.into_iter().flat_map(|g| &g.bodies).map(|name| d.bodies.iter().position(|&b| b == name.as_str())).collect();
+            let names = with_sampled(s, d.bodies, d.grid);
+            let places: Vec<_> = d.grid.into_iter().flat_map(|g| &g.bodies).map(|name| names.iter().position(|&b| b == name.as_str())).collect();
             let sampled = d.grid.into_iter().flat_map(|grid| {
                 let places = &places;
                 d.drawn.tris.iter().filter_map(move |t| {
@@ -1211,7 +1222,7 @@ pub fn aim_in_view(s: &Session, request: &Aim, cam: Camera, aspect: f64, display
                 let body = t.body as usize;
                 (!places.contains(&Some(body))).then_some((body, &t.p))
             });
-            return named_target(target, d.bodies, cad.chain(sampled), extent);
+            return named_target(target, &names, cad.chain(sampled), extent);
         }
         Ok((model_target(target, d.drawn, d.show, extent), bounds))
     })
@@ -1784,6 +1795,19 @@ mod tests {
         assert_eq!((in_part_colour(&scene), scene.tris.len()), (base.surface_tris.len(), base.surface_tris.len()), "the part alone");
         let (png, _) = render_png(&s, &Orientation::of(StandardView::Iso), 160, 120, &p).unwrap();
         assert!(count_color(&png, p.background.0) < 160 * 120, "the part is in the picture");
+
+        // A display group that leaves out the part's own mesh leaves its surfaces to the flow alone.
+        let part = s.design.as_ref().unwrap().bodies[0].name.clone();
+        for (body, x) in [(part.as_str(), 0.0), ("Other", 100.0)] {
+            let corners = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+            let corners = corners.map(|c: [i32; 3]| [x + f64::from(c[0]), f64::from(c[1]), f64::from(c[2])]);
+            s.execute("mesh.block", &json!({"body": body, "kind": "hex8", "corners": corners, "divisions": [1, 1, 1]})).unwrap();
+        }
+        let whole = display(&s).0.surface_tris.len();
+        s.execute("results.display_group", &json!({"elements": s.model.body_elements("Other")})).unwrap();
+        assert!(s.shows_flow() && display(&s).0.surface_tris.len() == whole);
+        s.results_view = None;
+        assert!(display(&s).0.surface_tris.len() < whole);
     }
 
     /// Pixels of colour `c` (within a few levels) in a PNG.

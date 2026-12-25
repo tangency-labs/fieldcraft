@@ -438,6 +438,8 @@ pub struct Session {
     /// The section plane the viewport and pictures cut the model by (`view.section`, in metres);
     /// `None` draws it whole.
     pub section: Option<fieldcraft_render::section::Plane>,
+    /// The part of the mesh shown (`results.display_group`); `None` shows it whole.
+    pub display_group: Option<cmd::display_group::DisplayGroup>,
     /// How pictures draw the model (`view.style`): shaded with element edges by default.
     pub style: view::Style,
     /// The default work caps of commands; a file replacing the session keeps them.

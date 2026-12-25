@@ -881,7 +881,7 @@ pub(crate) mod tests {
     }
 
     /// A 40 × 30 × 10 mm plate in a tank of 5 mm cells, a liquid flowing past it along x, solved.
-    fn plate_in_a_tank(thermal: bool) -> Session {
+    pub(crate) fn plate_in_a_tank(thermal: bool) -> Session {
         use fieldcraft_geometry::sample::{Plate, plate_design};
         // A folder of its own per call: tests run in parallel, and one removing a shared folder
         // took the design from under another's `geometry.open`.
