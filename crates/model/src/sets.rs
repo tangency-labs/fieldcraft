@@ -23,8 +23,9 @@
 //! A shell element has two faces, one per side, so a set of shells (by geometry or by label)
 //! holds no element faces until it names a `side` ([`ShellSide`]): each of its shell elements
 //! then also contributes its face on that side, decided again on every remesh, so a pressure or
-//! traction on the set acts there (`crate::shell_side`). Each set a union includes keeps its
-//! own side. Plane stress, plane strain and axisymmetric elements are not shells: their surface
+//! traction on the set acts there (`crate::shell_side`). A union's side is for the shells of the
+//! sets it includes too, in place of any side of their own; without one, each included set keeps
+//! its own. Plane stress, plane strain and axisymmetric elements are not shells: their surface
 //! loads act on the set's edges.
 //!
 //! A set may be **owned** by the load, boundary condition or section it was made for
@@ -456,8 +457,6 @@ impl Model {
         let (mut resolved, mut missing) = self.resolve_own(set);
         let mut refusal = None;
         let sided = set.side.is_some() || set.sets.iter().any(|n| self.set_or(name, set, n).is_some_and(|s| s.side.is_some()));
-        // The set's side is for its own members.
-        let own = resolved.elements.clone();
         let planar = if sided { self.planar_elements(name, set) } else { BTreeSet::new() };
         // A union: add each included set's own members (one level, checked when the set was made).
         for n in &set.sets {
@@ -467,7 +466,9 @@ impl Model {
             };
             let (r, m) = self.resolve_own(included);
             missing.include(n, m);
-            if let Some(side) = &included.side {
+            if set.side.is_none()
+                && let Some(side) = &included.side
+            {
                 match self.side_faces(&r.elements, side, &planar) {
                     Ok(on_side) => resolved.faces.extend(on_side),
                     Err(m) => refusal = refusal.or(Some(format!("set `{n}`: {m}"))),
@@ -482,9 +483,10 @@ impl Model {
             v.sort_unstable();
             v.dedup();
         }
-        // The faces a side adds bring no nodes: they are their elements'.
+        // The set's side, once it has every element it is for. Its faces add no nodes: they are
+        // their elements'.
         if let Some(side) = &set.side {
-            match self.side_faces(&own, side, &planar) {
+            match self.side_faces(&resolved.elements, side, &planar) {
                 Ok(on_side) => resolved.faces.extend(on_side),
                 Err(m) => refusal = Some(m),
             }

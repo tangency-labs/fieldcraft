@@ -986,6 +986,51 @@ mod tests {
         assert_eq!(resolved.edges, vec![ElementEdge { element: 1, edge: 1 }]);
     }
 
+    /// A union's side is for the shells of the sets it includes, in place of their own; without
+    /// one each keeps its own. Why a side cannot be decided is said for an included set too, and
+    /// however many members are missing.
+    #[test]
+    fn a_union_takes_its_side_to_the_sets_it_includes() {
+        let mut m = cube(&[2]);
+        m.add_set("low", Set { elements: vec![1, 3, 4], ..Set::default() }).unwrap();
+        m.add_set("high", Set { elements: vec![2, 5, 6], side: Some(ShellSide::Positive {}), ..Set::default() }).unwrap();
+        let sets = || vec!["high".to_string(), "low".to_string()];
+        m.add_set("all", Set { sets: sets(), side: Some(ShellSide::Inside {}), ..Set::default() }).unwrap();
+        assert_eq!(m.resolve_set("all").unwrap().faces, vec![face(1, 2), face(2, 1), face(3, 2), face(4, 2), face(5, 2), face(6, 2)]);
+        m.add_set("own", Set::of_sets(sets())).unwrap();
+        assert_eq!(m.resolve_set("own").unwrap().faces, vec![face(2, 1), face(5, 1), face(6, 1)]);
+
+        // The bottom encloses nothing on its own.
+        m.add_set("flat", Set { elements: (1..=1).chain(100..130).collect(), side: Some(ShellSide::Inside {}), ..Set::default() }).unwrap();
+        let union = Set::of_sets(vec!["flat".into()]);
+        let why = m.resolve_draft(None, &union).unwrap_err();
+        assert!(why.starts_with("set `flat`: side `inside`") && why.contains("flat and encloses"), "{why}");
+        m.add_set("over", union).unwrap();
+        let e = m.resolve_set("over").unwrap_err().to_string();
+        assert!(e.contains("and 10 more") && e.contains("flat and encloses"), "{e}");
+    }
+
+    /// A plane stress section on a union whose included set names a side resolves: which elements
+    /// are no shells is read from the members alone, not from sides that ask the same.
+    #[test]
+    fn a_planar_section_on_a_union_of_sided_sets_resolves() {
+        use crate::{Elastic, Formulation, Material, Section, SectionKind};
+        let mut m = cube(&[]);
+        m.add_set("S", Set { elements: vec![1], side: Some(ShellSide::Positive {}), ..Set::default() }).unwrap();
+        m.add_set("U", Set::of_sets(vec!["S".into()])).unwrap();
+        m.add_material("steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Material::default() }).unwrap();
+        let kind = SectionKind::PlaneStress { thickness: 2.0 };
+        m.add_section(
+            "plate",
+            Section { set: "U".into(), material: "steel".into(), kind, formulation: Formulation::default(), reference_point: None },
+        )
+        .unwrap();
+        for set in ["S", "U"] {
+            let resolved = m.resolve_set(set).unwrap();
+            assert_eq!((resolved.elements, resolved.faces), (vec![1], vec![]), "{set}");
+        }
+    }
+
     /// A pressure on the inside of a box with its top left out warns of the opening and the net
     /// force it leaves (p × its area); on the closed box it is quiet.
     #[test]
@@ -1006,6 +1051,28 @@ mod tests {
         let (loops, net, messages) = warnings((1..=6).collect());
         assert_eq!((loops, net), (0, 0.0));
         assert!(!messages.iter().any(|m| m.contains("open along")), "{messages:?}");
+    }
+
+    /// A union without a side of its own keeps its sets' sides, so its openings are named too; a
+    /// side of its own takes their place, and a plate loaded beside a closed box opens nothing.
+    #[test]
+    fn an_opening_is_named_through_a_union() {
+        let named = |elements: Vec<u32>, side: Option<ShellSide>| {
+            let mut m = cube(&[3]);
+            for (n, [x, y]) in (9..).zip([[5.0, 0.0], [6.0, 0.0], [6.0, 1.0], [5.0, 1.0]]) {
+                m.set_node(n, [x, y, 0.0]).unwrap();
+            }
+            m.set_element(7, ElementKind::Quad4, vec![9, 10, 11, 12]).unwrap();
+            m.add_set("S", Set { elements, side: Some(ShellSide::Inside {}), ..Set::default() }).unwrap();
+            m.add_set("Plate", Set { elements: vec![7], side: Some(ShellSide::Positive {}), ..Set::default() }).unwrap();
+            m.add_set("U", Set { side, ..Set::of_sets(vec!["S".into(), "Plate".into()]) }).unwrap();
+            m.add_load("P", crate::Load::Pressure { set: "U".into(), magnitude: 2.0 }).unwrap();
+            m.check().iter().any(|d| d.subject == "load `P`" && d.message.contains("loaded on the inside") && d.message.contains("open along 1 loop"))
+        };
+        let open = vec![1, 3, 4, 5, 6];
+        assert!(named(open.clone(), None));
+        assert!(!named(open, Some(ShellSide::Positive {})));
+        assert!(!named((1..=6).collect(), None));
     }
 
     /// A quadratic edge bowed out by its mid-side node widens the opening by the area between
