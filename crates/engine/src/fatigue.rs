@@ -449,6 +449,19 @@ impl Session {
             && crate::cmd::results::step_for(self, params, crate::cmd::results::Want::Any).is_ok_and(|step| self.fatigue_takes_long(&step))
     }
 
+    /// Whether `results.isosurface` with `params` would, of the field given or the one shown.
+    pub fn isosurface_takes_long(&self, params: &serde_json::Value) -> bool {
+        if params.get("show").and_then(serde_json::Value::as_bool) == Some(false) {
+            return false;
+        }
+        if params.get("field").is_some_and(|f| !f.is_null()) {
+            return self.contour_takes_long(params);
+        }
+        let Some(view) = self.results_view.as_ref().filter(|v| v.contour.is_some_and(Field::is_fatigue)) else { return false };
+        // Another step starts from its own first look, which is no fatigue field.
+        params.get("step").and_then(serde_json::Value::as_str).is_none_or(|step| step == view.step) && self.fatigue_takes_long(&view.step)
+    }
+
     /// Evaluate the fatigue field the results view shows, if it shows one, so that drawing it does not have to.
     pub fn prepare_contour(&self) -> Result<()> {
         let Some((view, field)) = self.results_view.as_ref().and_then(|v| Some((v, v.contour.filter(|f| f.is_fatigue())?))) else {

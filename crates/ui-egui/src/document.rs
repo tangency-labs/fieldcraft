@@ -72,6 +72,8 @@ impl ModelApp {
             // The units the probe was read in, followed by [`ModelApp::follow_units`].
             shown_units: _,
             reactions,
+            // Keyed by the model revision and the result it was read of.
+            isosurface: _,
             fluid_forces,
             xy,
             path_editor,
