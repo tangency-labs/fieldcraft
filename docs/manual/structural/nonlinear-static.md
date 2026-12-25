@@ -13,7 +13,7 @@ materials from locking.
 | **Step procedure** | `"nonlinear_static"` |
 | **Solver** | `crates/solver` (CPU, f64): `fieldcraft_solver::nonlinear`, `fieldcraft_solver::contact`; element and material kernels in `crates/fem` |
 | **Method** | Total Lagrangian finite strain, Newton–Raphson with the consistent tangent (Bathe 2014 §8.4; Crisfield 1991 ch. 9); J2 plasticity by Simo's exponential return map (Simo 1992) or the Lagrangian logarithmic-strain return (Miehe, Apel & Lambrecht 2002); arc length after Riks (1979) and Crisfield (1981) |
-| **Verified by** | `crates/solver/tests/{nonlinear,plasticity,hybrid,nonlinear_thermal,arc_length}.rs`; oracle cases `nl-*`, `j2-bauschinger`, `j2-heated-bar`, `plastic-thick-cylinder`, `plastic-hinge-cantilever`, `arc-shallow-arch` |
+| **Verified by** | `crates/solver/tests/{nonlinear,nonlinear_shells,plasticity,hybrid,nonlinear_thermal,arc_length}.rs`; oracle cases `nl-*`, `j2-bauschinger`, `j2-heated-bar`, `plastic-thick-cylinder`, `plastic-hinge-cantilever`, `arc-shallow-arch` |
 
 ## Synopsis
 
@@ -188,7 +188,8 @@ of its forces.
 | generalized plane strain (tri3, tri6, quad4, quad8; hybrid refused) | total Lagrangian with F₃₃ = λz = 1 + r(x)·q at the current position (ring-sector reading of Rivlin's flexure); the point's forces and tangent are symmetric for a hyperelastic material; pressure and contact refused with nonlinear geometry |
 | hex8 and quad4 incompatible modes (plane strain, axisymmetric) | enhanced assumed strain (Simo & Armero 1992): F = I + Σ u_a ⊗ ∇₀N_a + Σ α_k ⊗ G̃_k with the linear element's mapped mode gradients; the modes α solved element by element at every evaluation (bounded local Newton iteration from the last converged α) and condensed into the consistent tangent; an hourglass check stops the step in large compression (see Limitations) |
 | plane stress | refused |
-| trusses, shells, beams | refused |
+| shells (quad4, tri3) | total Lagrangian MITC4 and MITC3 with finite rotations, elastic, with nonlinear geometry only: see [Shells](#shells) |
+| trusses, beams, axisymmetric shells | refused |
 
 Without nonlinear geometry (`"nonlinear_geometry": false`) an elastic element is the linear one
 (K u), and an element of a plastic material runs the same loops with small strain
@@ -321,8 +322,8 @@ pressures with their current faces.
    L is the diagonal of the model's bounding box. Force and moment share the `force` tolerance,
    translation and rotation the `displacement` tolerance; each iteration records the larger
    measure of each pair. In the round-off floor of the force scale a rotation's diagonal
-   stiffness counts over L². Only coupled reference points carry rotations in a nonlinear step,
-   so a model without them converges exactly as with one norm. With path-dependent materials an
+   stiffness counts over L². Only coupled reference points and shells carry rotations in a nonlinear step,
+   so a model without either converges exactly as with one norm. With path-dependent materials an
    increment that starts within the force tolerance waives the energy criterion. With contact,
    the force scale is that of the converged states, the loads and the current state.
 5. **Adapt.** Two increments in a row that converge in at most four iterations let the next grow
@@ -475,6 +476,25 @@ to 2 607 N/mm. Each converged increment takes two or three iterations with the r
 by orders of magnitude per iteration, the signature of Newton's method with the consistent
 tangent.
 
+### Shells
+
+A quad4 or tri3 shell with `nonlinear_geometry` follows finite rotations
+(`fieldcraft_fem::finite_shell`): a total Lagrangian Reissner–Mindlin shell on the curved surface
+through its nodes, x = Σ Nᵢ xᵢ + z Σ Nᵢ Qᵢ Dᵢ, with Dᵢ the element's own normal at node i and Qᵢ
+the node's rotation. Its Green–Lagrange membrane strains, curvatures and transverse shears (tied as
+in the linear MITC4 and MITC3; Dvorkin & Bathe 1984, Lee & Bathe 2004) and its drilling measure
+½ (x,₁ · t₂ − x,₂ · t₁) are all quadratic in the nodal positions and rotated axes, so they vanish
+under any rigid rotation and the tangent is exact. At rest a flat element's tangent is the linear
+element's stiffness, so linear and nonlinear steps agree for small displacements.
+
+Every shell node keeps its rotation on SO(3), like a coupled reference point: Newton corrects it by
+spatial spins, Q ← exp([δθ]×) Q (Simo & Vu-Quoc 1986), so no total rotation is singular. A free
+node's rotation is reported as its rotation vector, of length at most π; one that turns about a single
+held axis reports the angle it has turned through. Loads keep their directions, moments included, and
+pressures follow the surface. Section forces are those of the deformed element,
+in the axes it has turned to; the bottom, middle and top stresses are Cauchy stresses in global
+components.
+
 ## Verification
 
 Oracle cases ([results](../../oracle.md)):
@@ -534,13 +554,23 @@ Tests:
   the linear and coupled solvers, tangents with a temperature field.
 - `crates/solver/tests/plasticity.rs`: includes `#1304` two-step 10×1×1 bar (`0.05 mm` then `0.02 mm`, matching single-step `load_path` `-209.74 N` reaction and `0.0048721` plastic strain bit-for-bit across threads), split `j2-bauschinger` (small and finite strain), and BC-release springback.
 - `crates/solver/tests/nonlinear.rs` and `crates/solver/tests/contact.rs`: continued step carryover for dead loads, follower pressures, and frictional contact preload + tangential slip.
+- `crates/solver/tests/nonlinear_shells.rs`: shells (quad4 and tri3) against closed forms: a strip
+  rolled into a full circle by an end moment, with second-order convergence; the elastica at two
+  thirds of its length of deflection; and, with quad4 only, the shallow arch's snap-through by arc
+  length and a ring inflated by a follower pressure.
 - `crates/solver/tests/arc_length.rs`: the shallow arch's snap-through (path within 1.9 % of the
   closed form, both limit points, inertia 0 → 1 → 0) and the refusals.
 
 ## Limitations
 
-- Trusses, shells and beams are refused (large rotations of structural elements are not
-  implemented).
+- Trusses, beams and axisymmetric shells are refused (their large rotations are not implemented).
+- Shells: quad4 and tri3, linear elastic, with nonlinear geometry only. Refused by name: plastic or
+  hyperelastic shells, contact in a model with shells, a step continued from an earlier one, a
+  node that holds one of its three rotations and leaves the other two free, and rotational
+  springs and connectors on shell nodes. Temperatures strain the solids only (a warning says so). The weight of
+  an offset shell acts through its undeformed lever arm. Where more nodes carry an applied moment
+  than the tangent's skew correction has memory or time for, that of the smallest moments is left out
+  and a warning says of how many nodes: Newton may then need smaller increments, or stall.
 - Plane stress is refused (σ_zz = 0 needs a local iteration for the thickness).
 - Incompatible-mode hex8 and quad4 hourglass in large compression (Wriggers & Reese 1996), and no
   published stabilisation (Glaser & Armero 1997; Reese, Wriggers & Reddy 2000) is implemented.
@@ -566,6 +596,8 @@ Tests:
 - Refused in nonlinear steps: the Johnson–Cook strain-rate term (C ≠ 0; a static step has no time), centrifugal
   loads. Damage, erosion and adiabatic heating act in explicit dynamics only (a warning says so).
 - Kinematic couplings enforce finite rotations on `SO(3)` when `nonlinear_geometry` is enabled;
+  a coupled point (or shell node) free to turn about one axis only must have its other rotations held
+  at zero: a prescribed value there is refused;
   distributing couplings under `nonlinear_geometry` are refused; ties remain small-displacement
   linear constraints; springs act along their fixed directions; dashpots are ignored with a
   warning.
@@ -587,6 +619,7 @@ Tests:
 - `crates/fem/src/elastoplastic.rs`: finite- and small-strain J2 with consistent tangents;
   `crates/fem/src/plasticity.rs`: `J2::radial_return`, `J2::tangent`.
 - `crates/fem/src/finite.rs`: total Lagrangian element loops, `Kinematics`, `Temperature`.
+- `crates/fem/src/finite_shell.rs`: `FiniteShell`, the finite-rotation MITC4 and MITC3 shells.
 - `crates/fem/src/hybrid.rs`, `crates/fem/src/plane.rs`: hybrid pressure fields and mean
   dilatation.
 - `crates/fem/src/face.rs`: `follower_pressure`, `follower_edge_pressure`.
@@ -618,5 +651,9 @@ Tests:
 - J. C. Nagtegaal, D. M. Parks, J. R. Rice. *On numerically accurate finite element solutions in the fully plastic range.* CMAME 4(2):153–177, 1974.
 - F. Brezzi, M. Fortin. *Mixed and Hybrid Finite Element Methods*, Springer 1991 (ch. VI).
 - K. Schweizerhof, E. Ramm. *Displacement dependent pressure loads in nonlinear finite element analyses.* Comput. Struct. 18(6):1099–1114, 1984.
+- E. N. Dvorkin, K.-J. Bathe. *A continuum mechanics based four-node shell element for general nonlinear analysis.* Engineering Computations 1(1):77–88, 1984.
+- P.-S. Lee, K.-J. Bathe. *Development of MITC isotropic triangular shell finite elements.* Computers & Structures 82:945–962, 2004.
+- J. C. Simo, L. Vu-Quoc. *A three-dimensional finite-strain rod model. Part II: Computational aspects.* CMAME 58(1):79–116, 1986.
+- J. C. Simo. *The (symmetric) Hessian for geometrically nonlinear models in solid mechanics: intrinsic definition and geometric interpretation.* CMAME 96(2):189–200, 1992.
 - V. A. Lubarda. *Constitutive theories based on the multiplicative decomposition of deformation gradient: thermoelasticity, elastoplasticity, and biomechanics.* Appl. Mech. Rev. 57(2):95–108, 2004.
 - M. Mooney. J. Appl. Phys. 11:582–592, 1940; R. S. Rivlin. Phil. Trans. R. Soc. A 241:379–397, 1948; O. H. Yeoh. Rubber Chem. Technol. 66(5):754–771, 1993.
