@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use fieldcraft_model::DisplaySystem;
+use fieldcraft_model::{DisplaySystem, Term};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -40,6 +40,9 @@ pub type Params = Map<String, Value>;
 #[serde(deny_unknown_fields)]
 pub struct ResultsSetup {
     pub step: String,
+    /// Ordered steps and factors for a load combination, absent for a step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combination_terms: Option<Vec<Term>>,
     /// `results.deformed`'s parameters (`show`, `scale`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deformed: Option<Params>,
@@ -139,6 +142,9 @@ pub struct Render {
     /// The step whose frames it plays: the view's step when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
+    /// The terms of an explicit combination override. An omitted step follows the saved view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combination_terms: Option<Vec<Term>>,
     pub frames: Frames,
     /// Frames per second of the clip.
     pub fps: u32,
@@ -161,6 +167,7 @@ impl Default for Render {
             name: String::new(),
             view: String::new(),
             step: None,
+            combination_terms: None,
             frames: Frames::All,
             fps: 12,
             hold: Hold::default(),
@@ -185,6 +192,14 @@ pub fn check_view_name(what: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Only the shape belongs to the file check. The definition may have changed since the view was saved.
+fn check_terms(terms: &[Term]) -> Result<()> {
+    if terms.is_empty() || terms.len() > fieldcraft_model::combinations::MAX_TERMS {
+        return invalid("invalid number of terms in a saved load combination");
+    }
+    Ok(())
+}
+
 impl Render {
     /// Whether its numbers are in range and its texts are names and captions.
     pub fn check(&self) -> Result<()> {
@@ -192,6 +207,12 @@ impl Render {
         check_view_name("view", &self.view)?;
         if let Some(step) = &self.step {
             fieldcraft_model::check_name("step", step).map_err(|e| Error::Invalid(e.to_string()))?;
+        }
+        if let Some(terms) = &self.combination_terms {
+            if self.step.is_none() {
+                return invalid("a render with load combination terms needs a step");
+            }
+            check_terms(terms)?;
         }
         if let Frames::Range([from, to]) = self.frames
             && from > to
@@ -230,6 +251,9 @@ pub(crate) fn check(views: &[SavedView], current: Option<&str>, renders: &[Rende
         }
         if let Some(r) = &v.results {
             fieldcraft_model::check_name("step", &r.step).map_err(|e| Error::Invalid(format!("view `{}`: {e}", v.name)))?;
+            if let Some(terms) = &r.combination_terms {
+                check_terms(terms)?;
+            }
         }
     }
     if let Some(c) = current
@@ -255,6 +279,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn only_combination_targets_store_terms() {
+        let step = json!({"step": "S"});
+        let setup: ResultsSetup = serde_json::from_value(step.clone()).unwrap();
+        assert!(setup.combination_terms.is_none());
+        assert_eq!(json!(setup), step);
+        let terms = vec![Term { step: "S".into(), factor: -1.5 }];
+        let view = ResultsSetup { step: "Sum".into(), combination_terms: Some(terms.clone()), ..ResultsSetup::default() };
+        assert_eq!(json!(view), json!({"step": "Sum", "combination_terms": [{"step": "S", "factor": -1.5}]}));
+        let render =
+            Render { name: "Clip".into(), view: "Both".into(), step: Some("Sum".into()), combination_terms: Some(terms), ..Render::default() };
+        assert_eq!(serde_json::from_value::<ResultsSetup>(json!(view)).unwrap(), view);
+        assert_eq!(serde_json::from_value::<Render>(json!(render)).unwrap(), render);
+        assert!(Render { step: None, ..render }.check().is_err());
+    }
 
     #[test]
     fn a_render_reads_with_its_defaults_and_writes_back() {

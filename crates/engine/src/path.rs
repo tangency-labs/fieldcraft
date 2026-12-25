@@ -95,6 +95,31 @@ pub struct Plot {
     pub fatigue: Option<String>,
 }
 
+/// A background path query returns the sum it sampled as well as the plot. The plot
+/// keeps only a weak reference to its result, which may exist only on the worker.
+pub struct Update {
+    plot: Option<Arc<Plot>>,
+    index: Cache,
+    sum: Option<crate::combination::Combined>,
+}
+
+impl crate::Session {
+    pub fn take_path_update(&mut self) -> Update {
+        let plot = self.path_plot.take();
+        let sum = plot.as_ref().and_then(|p| self.combined.remove(&p.step));
+        Update { plot, index: std::mem::take(&mut self.path_index), sum }
+    }
+
+    pub fn apply_path_update(&mut self, update: Update) {
+        self.path_plot = update.plot;
+        self.path_index = update.index;
+        if let (Some(plot), Some(sum)) = (&self.path_plot, update.sum) {
+            self.combined.insert(plot.step.clone(), sum);
+        }
+        self.settle_combinations();
+    }
+}
+
 impl Plot {
     /// Whether the plot still shows the session's state: the same result of its step and, for a
     /// fatigue field, the same assessment and fatigue data.
@@ -124,8 +149,8 @@ impl Plot {
         if factor == 0.0 {
             return Some(point);
         }
-        let result = session.result(&self.step)?;
-        let displacement = crate::results::displacements(result, pick).ok()?;
+        let result = self.result.upgrade()?;
+        let displacement = crate::results::displacements(&result, pick).ok()?;
         let label = self.elements.get(index).copied().flatten()?;
         let natural = self.natural.get(index).copied().flatten()?;
         let element = session.model.element(label)?;

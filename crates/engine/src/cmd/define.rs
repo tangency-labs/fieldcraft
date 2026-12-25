@@ -21,7 +21,7 @@ use crate::requirement::Requirement;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
 /// The parameters other than `name`, read as a definition's JSON form.
-fn fields<T: DeserializeOwned>(p: &Value, what: &str) -> Result<T> {
+pub(super) fn fields<T: DeserializeOwned>(p: &Value, what: &str) -> Result<T> {
     let mut obj = p.as_object().cloned().ok_or_else(|| EngineError::Params(format!("the parameters of a {what} are a JSON object")))?;
     obj.remove("name");
     // The mark a remesh leaves on a set of labels ([`fieldcraft_model::Set::stale`]) is the

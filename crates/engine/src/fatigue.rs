@@ -70,6 +70,9 @@ pub struct Evaluation {
 
 /// The assessment of `step` in `model`, or why there is none.
 pub fn assessment<'a>(model: &'a Model, step: &str) -> Result<&'a FatigueAssessment> {
+    if model.combination(step).is_some() {
+        return Err(EngineError::Params(format!("`{step}` is a load combination: fatigue is assessed for a step, whose load repeats")));
+    }
     model.fatigue(step).ok_or_else(|| EngineError::Params(format!("step `{step}` has no fatigue assessment: define one with model.fatigue.set")))
 }
 

@@ -50,7 +50,7 @@ fn solver_failure(e: &EngineError) -> bool {
     use fieldcraft_lbm::Error as F;
     use fieldcraft_solver::Error as S;
     match e {
-        EngineError::Context { source, .. } => solver_failure(source),
+        EngineError::Context { source, .. } | EngineError::Warned { source, .. } => solver_failure(source),
         EngineError::Solver(S::NotConverged(_) | S::Singular(_) | S::Internal(_) | S::Element { .. })
         | EngineError::Explicit(E::Unstable(_))
         | EngineError::Fluid(F::Unstable(_) | F::Backend(_) | F::NoDevice) => true,
