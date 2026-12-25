@@ -1,0 +1,31 @@
+{
+ "title": "Mismatched parallel-plate line between two lumped ports",
+ "kind": "theory",
+ "source": "Line section of a parallel-plate line, Z₀ = η d / w, between reference resistances R₁ and R₂: its ABCD matrix and the S-matrix it gives; D. M. Pozar, Microwave Engineering, 4th ed., Wiley 2012, §3.2, table 4.1 and §4.4",
+ "quantities": [
+  {
+   "id": "s11",
+   "quantity": "S11 of the line at 5 GHz (dB)",
+   "measure": {"command": "results.sparameters", "params": {"step": "Sweep"}, "pointer": "/points/0/db/0/0"},
+   "value": -13.96406749855,
+   "tolerance": {"absolute": 0.0005},
+   "reason": "mesh: order-2 edge elements, whose error in S falls about 15 times per halving: 4.7e-5 dB on 1 × 1 × 4 blocks, 3.3e-6 dB on these 2 × 1 × 8 and 2.2e-7 dB on 4 × 2 × 16 (README); ten times the coarsest mesh's error"
+  },
+  {
+   "id": "s21",
+   "quantity": "S21 of the line at 5 GHz (dB)",
+   "measure": {"command": "results.sparameters", "params": {"step": "Sweep"}, "pointer": "/points/0/db/1/0"},
+   "value": -0.1779277036633,
+   "tolerance": {"absolute": 2e-5},
+   "reason": "mesh: 2.0e-6 dB on 1 × 1 × 4 blocks, 1.4e-7 dB on these 2 × 1 × 8 and 9.1e-9 dB on 4 × 2 × 16 (README); ten times the coarsest mesh's error"
+  },
+  {
+   "id": "phase",
+   "quantity": "phase of S21 at 5 GHz (degrees)",
+   "measure": {"command": "results.sparameters", "params": {"step": "Sweep"}, "pointer": "/points/0/phase/1/0"},
+   "value": -58.739869817758,
+   "tolerance": {"absolute": 0.0005},
+   "reason": "mesh: 5.5e-5° on 1 × 1 × 4 blocks, 3.4e-6° on these 2 × 1 × 8 and 2.3e-7° on 4 × 2 × 16 (README); ten times the coarsest mesh's error"
+  }
+ ]
+}

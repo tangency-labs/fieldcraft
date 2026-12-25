@@ -1,0 +1,14 @@
+[
+ {"command": "mesh.block", "params": {"body": "Line", "kind": "tet4", "corners": [[0, 0, 0], [3, 0, 0], [3, 0.5, 0], [0, 0.5, 0], [0, 0, 10], [3, 0, 10], [3, 0.5, 10], [0, 0.5, 10]], "divisions": [2, 1, 8], "faces": {"1": "z0", "2": "z1", "3": "y0", "4": "x1", "5": "y1", "6": "x0"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Line"}]}},
+ {"command": "model.set.create", "params": {"name": "plates", "geometry": [{"body": "Line", "face": "y0"}, {"body": "Line", "face": "y1"}]}},
+ {"command": "model.set.create", "params": {"name": "in", "geometry": [{"body": "Line", "face": "z0"}]}},
+ {"command": "model.set.create", "params": {"name": "out", "geometry": [{"body": "Line", "face": "z1"}]}},
+ {"command": "model.material.create", "params": {"name": "Air", "electromagnetic": {"permittivity": 1.0, "permeability": 1.0}}},
+ {"command": "model.section.create", "params": {"name": "air", "set": "all", "material": "Air", "kind": {"type": "solid"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "plates", "type": "perfect_conductor", "target": {"set": "plates"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "port1", "type": "lumped_port", "target": {"set": "in"}, "port": 1, "resistance": 50, "direction": [0, 1, 0]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "port2", "type": "lumped_port", "target": {"set": "out"}, "port": 2, "resistance": 100, "direction": [0, 1, 0]}},
+ {"command": "model.step.create", "params": {"name": "Sweep", "procedure": {"type": "driven", "start_hz": 5e9, "stop_hz": 5e9, "points": 1, "order": 2}, "boundary_conditions": ["plates", "port1", "port2"]}},
+ {"command": "solve.driven", "params": {"step": "Sweep"}, "id": "sweep"}
+]
