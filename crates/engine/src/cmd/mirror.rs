@@ -42,7 +42,7 @@ pub const MIRROR: CommandSpec = CommandSpec {
 
 /// Relative difference of volume and centroid (to the body's size) under which a body is the
 /// image of another.
-const SAME_PLACE: f64 = 1e-4;
+pub(super) const SAME_PLACE: f64 = 1e-4;
 
 /// Distance (relative to the mesh's bounding-box diagonal) within which nodes are on the plane.
 const ON_PLANE: f64 = 1e-7;

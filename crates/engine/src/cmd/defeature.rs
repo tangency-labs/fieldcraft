@@ -134,7 +134,8 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     let removed = s.model.remove_defeature(name)?;
     let bodies = shaped(s, &removed.features.iter().copied().collect());
     let mut cleared = super::datum::recut(s)?;
-    cleared.extend(super::replace::clear(&mut s.model, bodies.iter().map(String::as_str)));
+    let changed = super::virtual_faces::with_copies(s, &bodies);
+    cleared.extend(super::replace::clear(&mut s.model, changed.iter().map(String::as_str)));
     Ok(cleared.report_if_any(s, json!({"deleted": name, "features": removed.features, "bodies": bodies})))
 }
 

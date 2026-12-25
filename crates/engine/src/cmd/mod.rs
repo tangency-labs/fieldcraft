@@ -62,6 +62,7 @@ pub(crate) mod octree;
 pub(crate) mod openfoam;
 mod orphan;
 mod path;
+mod patterns;
 pub(crate) mod plan;
 mod project;
 mod psd;
@@ -216,6 +217,7 @@ pub static ALL: &[CommandSpec] = &[
     instances::LIST,
     instances::SET,
     instances::RENAME,
+    patterns::PATTERN,
     define::MATERIAL_CREATE,
     define::MATERIAL_EDIT,
     define::MATERIAL_DELETE,

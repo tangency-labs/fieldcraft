@@ -31,7 +31,8 @@ Before a solve, `model.mass` gives the mass, centre and inertia of the model fro
 and densities: [Mass properties](structural/mass.md).
 The fatigue of a linear static step is post-processing of its stress: [Fatigue (stress-life)](structural/fatigue.md).
 The structural pages that apply to several procedures: [elements](structural/elements.md),
-[materials](structural/materials.md), [contact](structural/contact.md),
+[materials](structural/materials.md), [part instances and patterns](structural/part-instances.md),
+[contact](structural/contact.md),
 [constraints and connectors](structural/constraints-and-connectors.md),
 [supports](structural/supports.md) (frictionless, cylindrical and remote displacement) and
 [linear solvers](structural/linear-solvers.md). The fluid pages: [collision

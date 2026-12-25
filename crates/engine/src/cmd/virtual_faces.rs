@@ -100,9 +100,16 @@ fn stale_sets(s: &Session, body: &str) -> Vec<String> {
     s.model.sets().iter().filter(|(_, set)| set.geometry.iter().any(gone)).map(|(n, _)| n.clone()).collect()
 }
 
+/// `bodies` and the copies instance patterns made of them: a copy has its source's faces, so what changes
+/// those changes the copy's too.
+pub(super) fn with_copies(s: &Session, bodies: &[String]) -> Vec<String> {
+    let copies = s.design.as_deref().map(|d| d.copies_of(bodies)).unwrap_or_default();
+    bodies.iter().cloned().chain(copies).collect()
+}
+
 /// Apply the model's partitions, midsurfaces, merges and splits to the design again, failing with
 /// the error of one of `features` (`merge <name>`, `split <name>`, …) when it has one; the meshes
-/// of `bodies` go (their faces changed).
+/// of `bodies` and of the copies patterns made of them go (their faces changed).
 pub(super) fn reapply(s: &mut Session, features: &[String], bodies: &[String], reply: Value) -> Result<Value> {
     let mut cleared = super::datum::recut(s)?;
     // Without an open design nothing was rebuilt, so no feature can have failed (a delete still
@@ -115,6 +122,7 @@ pub(super) fn reapply(s: &mut Session, features: &[String], bodies: &[String], r
     if !errors.is_empty() {
         return Err(EngineError::Params(errors.join("; ")));
     }
+    let bodies = with_copies(s, bodies);
     cleared.extend(super::replace::clear(&mut s.model, bodies.iter().map(String::as_str)));
     let stale: Vec<String> = bodies.iter().flat_map(|b| stale_sets(s, b)).collect();
     let mut reply = cleared.report_if_any(s, reply);
@@ -250,7 +258,8 @@ fn split_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = super::name(p)?;
     let removed = s.model.remove_face_split(name)?;
     let mut cleared = super::datum::recut(s)?;
-    cleared.extend(super::replace::clear(&mut s.model, [removed.body.as_str()]));
+    let bodies = with_copies(s, std::slice::from_ref(&removed.body));
+    cleared.extend(super::replace::clear(&mut s.model, bodies.iter().map(String::as_str)));
     Ok(cleared.report_if_any(s, json!({"deleted": name, "body": removed.body})))
 }
 
@@ -258,7 +267,8 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = super::name(p)?;
     let removed = s.model.remove_face_merge(name)?;
     let mut cleared = super::datum::recut(s)?;
-    cleared.extend(super::replace::clear(&mut s.model, [removed.body.as_str()]));
+    let bodies = with_copies(s, std::slice::from_ref(&removed.body));
+    cleared.extend(super::replace::clear(&mut s.model, bodies.iter().map(String::as_str)));
     Ok(cleared.report_if_any(s, json!({"deleted": name, "body": removed.body})))
 }
 
