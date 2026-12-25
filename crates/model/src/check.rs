@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::connector::axis_zero;
 use crate::loads::Distribution;
-use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, FluidDomain, Load, Model, Procedure, Result, SectionKind, Target};
+use crate::{BoundaryCondition, CouplingKind, Elastic, ElementKind, Error, Extent, FluidDomain, Load, Model, Procedure, Result, SectionKind, Target};
 
 /// Phrase starting the warning and refusal for contact in a linear static step, matched by UI
 /// quick-fixes to offer switching the step to nonlinear static.
@@ -135,6 +135,11 @@ impl Resolved {
 
 /// Labels listed in a message before it says how many more there are.
 const LISTED: usize = 5;
+
+/// A bolt's shank no longer fits its bearing faces when an end is off their centroid by more than
+/// this fraction of the grip: its stiffness E A / L is then wrong by about as much. A remesh of
+/// the same faces moves the centroid of their facets by far less.
+const GRIP_CHANGE: f64 = 0.01;
 
 impl Model {
     /// The elements of `faces` on the smaller side of a flip: the faces joined by edges that
@@ -272,6 +277,65 @@ impl Model {
                 && s.loads.is_empty()
                 && matches!(s.procedure, Procedure::Static {} | Procedure::NonlinearStatic(_) | Procedure::Buckle { .. })
         })
+    }
+
+    /// The ends of the bolts (`interaction.bolt`: section `B`, points and distributing couplings
+    /// `B-head` and `B-nut`, whose points hold the shank's ends) that no longer lie where the faces
+    /// they bear on are: the couplings follow a remesh, the shank's nodes and points stay where they
+    /// were made. An end counts when the faces' centroid is off its point by more than
+    /// [`GRIP_CHANGE`] of the grip, along the shank or, for faces picked by geometry, in any
+    /// direction. Faces listed by label may be those round a hole, whose centroid need not lie on its axis;
+    /// they do not follow a remesh. As (bolt, "head" or "nut", set).
+    fn moved_bolt_ends(&self, resolved: &Resolved) -> Vec<(&str, &'static str, &str)> {
+        let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let mut out = Vec::new();
+        for (bolt, section) in &self.sections {
+            if section.set != *bolt || !matches!(section.kind, SectionKind::Beam { .. }) {
+                continue;
+            }
+            let Some(&[shank]) = self.sets.get(bolt).map(|s| s.elements.as_slice()) else { continue };
+            let Some(&[first, last]) = self.elements.get(&shank).filter(|e| e.kind == ElementKind::Beam2).map(|e| e.nodes.as_slice()) else {
+                continue;
+            };
+            let end = |part: &str, node: u32| {
+                let name = format!("{bolt}-{part}");
+                let on = |coupling: &str, kind: CouplingKind| self.couplings.get(coupling).filter(|c| c.kind == kind && c.reference_point == name);
+                // The point holds the shank's node.
+                let held = format!("{name}-node");
+                on(&held, CouplingKind::Kinematic).filter(|c| c.set == held && self.sets.get(&held).is_some_and(|s| s.nodes == [node]))?;
+                Some((on(&name, CouplingKind::Distributing)?, self.reference_points.get(&name)?.xyz))
+            };
+            let (Some(head), Some(nut)) = (end("head", first), end("nut", last)) else { continue };
+            let shank = sub(nut.1, head.1);
+            let grip = dot(shank, shank).sqrt();
+            for (part, (c, at)) in [("head", head), ("nut", nut)] {
+                let Some(centre) = resolved.sets.get(&c.set).and_then(|r| self.centroid(&r.faces)) else { continue };
+                let off = sub(centre, at);
+                let by_geometry = self.sets.get(&c.set).is_some_and(|s| !s.geometry.is_empty());
+                let far = if by_geometry { dot(off, off).sqrt() } else { dot(off, shank).abs() / grip };
+                if far > GRIP_CHANGE * grip {
+                    out.push((bolt.as_str(), part, c.set.as_str()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The area centroid of element faces; `None` when they have no area.
+    fn centroid(&self, faces: &[crate::ElementFace]) -> Option<[f64; 3]> {
+        let weights = self.surface_weights(faces).ok()?;
+        let area: f64 = weights.values().sum();
+        // From the first node, so a part far from the origin loses no digits.
+        let first = weights.keys().next().and_then(|n| self.nodes.get(n))?.xyz;
+        let mut at = first;
+        for (n, w) in &weights {
+            let xyz = self.nodes.get(n)?.xyz;
+            for ((a, x), o) in at.iter_mut().zip(xyz).zip(first) {
+                *a += w / area * (x - o);
+            }
+        }
+        (area > 0.0 && at.iter().all(|c| c.is_finite())).then_some(at)
     }
 
     /// Resolve the model for writing or solving. Fails with every error the check finds, and on a
@@ -670,6 +734,12 @@ impl Model {
             if set_of(&c.set).nodes.is_empty() {
                 d.error(format!("coupling `{name}`"), format!("set `{}` has no nodes", c.set));
             }
+        }
+        for (bolt, end, set) in self.moved_bolt_ends(&resolved) {
+            d.warning(
+                format!("bolt `{bolt}`"),
+                format!("the faces of set `{set}`, which its {end} bears on, have moved off the end of its shank since it was made (a remesh or a changed design): delete the bolt and make it again, so that the shank runs between them"),
+            );
         }
 
         // Contacts: their surfaces are element faces of solids, or edges of 2D elements.

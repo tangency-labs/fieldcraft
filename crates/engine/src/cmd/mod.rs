@@ -1,6 +1,7 @@
 //! The command registry. Each area has its own module; [`ALL`] lists every command.
 
 mod block;
+mod bolt;
 pub(crate) mod bond_find;
 mod cells;
 mod contact;
@@ -255,6 +256,8 @@ pub static ALL: &[CommandSpec] = &[
     define::CONNECTOR_CREATE,
     define::CONNECTOR_EDIT,
     define::CONNECTOR_DELETE,
+    bolt::CREATE,
+    bolt::DELETE,
     define::BOUNDARY_CONDITION_CREATE,
     define::BOUNDARY_CONDITION_EDIT,
     define::BOUNDARY_CONDITION_DELETE,

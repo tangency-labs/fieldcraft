@@ -48,6 +48,7 @@ pub const COUPLING_DELETE: &[Field] = existing!("Coupling", C::Coupling);
 pub const MASS_DELETE: &[Field] = existing!("Point mass", C::Mass);
 pub const SPRING_DELETE: &[Field] = existing!("Spring", C::Spring);
 pub const CONNECTOR_DELETE: &[Field] = existing!("Connector", C::Connector);
+pub const BOLT_DELETE: &[Field] = existing!("Bolt", C::Section);
 pub const BOUNDARY_CONDITION_DELETE: &[Field] = existing!("Boundary condition", C::BoundaryCondition);
 pub const LOAD_DELETE: &[Field] = existing!("Load", C::Load);
 pub const AMPLITUDE_DELETE: &[Field] = existing!("Amplitude", C::Amplitude);
@@ -917,6 +918,26 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
     reference("amplitude", "Amplitude", C::Amplitude)
         .help("A time history that scales a prescribed displacement or temperature in explicit dynamic and transient heat steps: the value times its factor at each time. Steps without a time refuse it.")
         .hint("none: the value as given"),
+];
+
+/// `interaction.bolt`: a bolt between two bearing faces.
+pub const BOLT: &[Field] = &[
+    NAME,
+    reference("material", "Material", C::Material).help("The bolt's material.").req(),
+    above_zero("diameter", "Diameter", D::Length).help("The shank's diameter.").req(),
+    reference("holes", "Holes", C::Set)
+        .help(
+            "The cylindrical faces of the coaxial holes the bolt passes through: a set by geometry. The bolt runs along their axis, from end to end.",
+        )
+        .hint("or the two bearing faces below"),
+    above_zero("head_diameter", "Head diameter", D::Length).help("The bearing diameter under the head, with holes.").hint("needed with holes"),
+    above_zero("nut_diameter", "Nut diameter", D::Length).help("The bearing diameter under the nut, with holes.").hint("the head's"),
+    flag("flip", "Flip")
+        .help("With holes, the head is at the end furthest along X, Y or Z, whichever the hole follows most; flipped, it is at the other end."),
+    reference("head", "Head bears on", C::Set).help(
+        "The element faces the head bears on, instead of holes: for chamfered, counterbored or tapped holes. A set by geometry follows a remesh.",
+    ),
+    reference("nut", "Nut bears on", C::Set).help("The element faces the nut bears on (a tapped hole's thread), instead of holes."),
 ];
 
 /// `model.boundary_condition.remote`: a region that follows a remote point's prescribed motion.
@@ -4804,6 +4825,7 @@ mod tests {
         "FIELDCRAFT_CRASH_TEST",
         "no relaxation field",
         "no saved view",
+        "names no bolt made by",
         "no render",
     ];
 

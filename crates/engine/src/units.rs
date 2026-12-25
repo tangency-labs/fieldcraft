@@ -555,6 +555,18 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
     ("model.initial_field.map", &[("/max_distance", Dim::Length), ("/tolerance", Dim::Length)]),
     ("model.amplitude.import_csv", &[("/time_range", Dim::Time)]),
     (
+        "interaction.bolt",
+        &[
+            ("/grip_length", Dim::Length),
+            ("/head/xyz", Dim::Length),
+            ("/head/area", Dim::Area),
+            ("/head/ring_area", Dim::Area),
+            ("/nut/xyz", Dim::Length),
+            ("/nut/area", Dim::Area),
+            ("/nut/ring_area", Dim::Area),
+        ],
+    ),
+    (
         "interaction.bond.find",
         &[("/tolerance", Dim::Length), ("/pairs/*/tolerance", Dim::Length), ("/pairs/*/area", Dim::Area), ("/pairs/*/faces/*/area", Dim::Area)],
     ),
