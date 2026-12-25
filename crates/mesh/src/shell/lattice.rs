@@ -95,7 +95,7 @@ const MAX_CELLS_PER_TRIANGLE: i64 = 64;
 const AREA_RATIO: f64 = 2.0;
 /// Barycentric coordinates down to this below zero count as inside a triangle, so a lattice point
 /// on an edge is found by both triangles (the copies are merged).
-const INSIDE: f64 = 1e-9; // unit-factors: a barycentric coordinate, not a conversion
+pub(super) const INSIDE: f64 = 1e-9; // unit-factors: a barycentric coordinate, not a conversion
 
 /// What the field method did.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -208,10 +208,10 @@ struct FaceMesh {
 
 /// A lattice point candidate: its place on the face and in the chart, and the size's triangle
 /// that gave it.
-struct Candidate {
-    p: P,
-    uv: [f64; 2],
-    from: [u32; 3],
+pub(super) struct Candidate {
+    pub(super) p: P,
+    pub(super) uv: [f64; 2],
+    pub(super) from: [u32; 3],
 }
 
 /// Candidates within [`CLEARANCE`] of each other, one lattice point: the sums of their places,
@@ -243,7 +243,7 @@ impl Cluster {
 impl Work<'_> {
     /// Fields, lattice points, a triangulation per face, pairing and checks: the quad-dominant,
     /// field-aligned mesh.
-    pub(super) fn lattice_quads(mut self, device: Option<Box<dyn FieldDevice>>) -> Result<ShellMesh> {
+    pub(super) fn lattice_quads(mut self, device: Option<Box<dyn FieldDevice>>, aligned: bool) -> Result<ShellMesh> {
         fieldcraft_model::progress::stage("shell: field-aligned quadrilaterals", None, "");
         fieldcraft_model::progress::check()?;
         self.compact()?;
@@ -286,7 +286,8 @@ impl Work<'_> {
             if i.is_multiple_of(super::GRAIN) {
                 fieldcraft_model::progress::check()?;
             }
-            if s || f.position_singular(&self.points, tri) {
+            // The aligned method's points follow no lattice for the position field to break.
+            if s || (!aligned && f.position_singular(&self.points, tri)) {
                 causes.singular.push(exact::centroid(tri.map(|v| self.pt(v))));
             }
         }
@@ -304,7 +305,7 @@ impl Work<'_> {
             fieldcraft_model::progress::check()?;
             waiting = waiting.saturating_sub(list.len());
             let budget = self.max_elements.saturating_sub(tris.len().saturating_add(waiting));
-            match self.lattice_face(face, list, &f, &singular, &curve_of, budget)? {
+            match self.lattice_face(face, list, &f, &singular, &curve_of, budget, aligned)? {
                 Some(m) => {
                     report.faces += 1;
                     report.lattice_points += m.lattice_points;
@@ -349,8 +350,18 @@ impl Work<'_> {
     /// One face's lattice triangulation, or `None` when the face keeps its own triangles (it
     /// cannot be flattened, its boundary is not loops the chart takes, its triangulation fails or
     /// would take more than `budget` triangles, or an element of it fails the exact check;
-    /// [`soft`], [`within_budget`]).
-    fn lattice_face(&self, face: u32, list: &[usize], f: &Fields, singular: &[bool], curve_of: &CurveOf, budget: usize) -> Result<Option<FaceMesh>> {
+    /// [`soft`], [`within_budget`]). With `aligned` the points are the front's ([`super::aligned`])
+    /// in place of the lattice's.
+    fn lattice_face(
+        &self,
+        face: u32,
+        list: &[usize],
+        f: &Fields,
+        singular: &[bool],
+        curve_of: &CurveOf,
+        budget: usize,
+        aligned: bool,
+    ) -> Result<Option<FaceMesh>> {
         let h = self.size;
         let base = index(self.points.len())?;
         // The face's own numbering: its vertices ascending.
@@ -408,7 +419,7 @@ impl Work<'_> {
             if i.is_multiple_of(super::GRAIN) {
                 fieldcraft_model::progress::check()?;
             }
-            if singular.get(t).copied().unwrap_or(true) {
+            if aligned || singular.get(t).copied().unwrap_or(true) {
                 continue;
             }
             let Some(&tri) = self.tris.get(t) else { continue };
@@ -453,6 +464,14 @@ impl Work<'_> {
             }
             (near, on_node)
         };
+
+        if aligned {
+            let front = super::aligned::Front { chart: &chart, points: &points, triangles: &triangles, vertex: &verts, field: &f.cross, size: h };
+            match soft(front.points(&loops.concat(), &|p| near_boundary(p).0, budget))?.flatten() {
+                Some(points) => candidates = points,
+                None => return Ok(None),
+            }
+        }
 
         // Candidates within the clearance of each other are one lattice point, at their mean
         // (Jakob et al. 2015: the extraction merges the points the position field puts at one
@@ -945,7 +964,7 @@ fn boundary_loops(triangles: &[[u32; 3]], n: usize, is_curve: impl Fn(u32, u32) 
 }
 
 /// The point of triangle `w` with barycentric coordinates `l`.
-fn combine(w: [[f64; 2]; 3], l: [f64; 3]) -> [f64; 2] {
+pub(super) fn combine(w: [[f64; 2]; 3], l: [f64; 3]) -> [f64; 2] {
     [l[0] * w[0][0] + l[1] * w[1][0] + l[2] * w[2][0], l[0] * w[0][1] + l[1] * w[1][1] + l[2] * w[2][1]]
 }
 

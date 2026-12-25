@@ -1402,6 +1402,13 @@ faces and bodies share an edge.
   the max–min objective of Freitag 1997 and Freitag and Plassmann 2000, B7.4, as the planar mesher
   does in the plane), and the exact corner test about the face normal. The cross-field point placement of the shell survey (P3.4) can replace the
   recombination later without changing the rest.
+- **Aligned quadrilaterals** (`shell::aligned`, `"method": "aligned"`, #1402): points a size apart
+  along the orientation field, one front from every curve inwards, a new one taken where no other
+  is within size/√2 in the L∞ norm of the local cross (the metric and the frontal order of J.-F.
+  Remacle, F. Henrotte, T. Carrier-Baudouin, E. Béchet, E. Marchandise, C. Geuzaine, T. Mouton, *A
+  frontal Delaunay quad mesh generator using the L∞ norm*, IJNME 94(5):494–512, 2013, DOI
+  10.1002/nme.4458; paper only). The points are placed first and triangulated exactly after, in
+  place of the paper's insertion into a Delaunay kernel; gaps and pairs are the field method's.
 - **All quadrilaterals without the split** (`"method": "matched"`, #1399, #1403): a face's triangle
   count has the parity of its boundary's edge count (Euler), so every curve gets an even number of
   segments and each face may have a perfect matching (Blossom-Quad 2012, §4.2, B7.2; W. T. Tutte,

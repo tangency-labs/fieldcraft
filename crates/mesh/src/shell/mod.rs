@@ -59,6 +59,9 @@
 //! triangles at the size carry Instant Meshes' orientation and position fields, whose lattice
 //! points each face is triangulated on and paired, so its rows run along the curves.
 //!
+//! With [`QuadMethod::Aligned`] ([`aligned`]) the points come from one front instead, a size
+//! apart along the orientation field from every curve inwards.
+//!
 //! With [`QuadMethod::Matched`] the fast method pairs the triangles at the size without a split:
 //! every curve gets an even number of segments, so each face can pair up completely, and an
 //! all-quadrilateral mesh falls back on the split only where triangles are still left.
@@ -86,6 +89,7 @@
 //! reaching the model (docs/architecture.md, Quality). Every loop is bounded: passes, sub-passes,
 //! and the element count ([`ShellOptions::max_elements`]); the report says which stopped early.
 
+mod aligned;
 pub mod blocks;
 mod corners;
 mod exact;
@@ -254,6 +258,10 @@ pub enum QuadMethod {
     /// Option D of #1353: lattice points of Instant Meshes' fields, triangulated per face and
     /// paired ([`lattice`]): quad-dominant only, rows along the curves and across blends.
     Field,
+    /// Option C of #1353: points a size apart along the cross field, one front from every curve
+    /// ([`aligned`]), triangulated and paired as the field method's: quad-dominant only, rows
+    /// parallel to the curves and round holes.
+    Aligned,
     /// The fast method at the size without the split (#1399, #1403): every curve is given an even
     /// number of segments first, so every face has an even number of triangles and may pair up
     /// completely, and the triangles the matching leaves are paired by flips ([`repair`]). With
@@ -312,7 +320,13 @@ impl ShellOptions {
             (QuadMethod::Matched, ShellKind::Tri3) => {
                 Err(Error::Invalid("the matched method makes quadrilaterals: mesh with a quadrilateral kind".into()))
             }
-            (QuadMethod::Fast | QuadMethod::Matched, _) | (QuadMethod::Field, ShellKind::QuadDominant) => Ok(()),
+            (QuadMethod::Aligned, ShellKind::Tri3) => {
+                Err(Error::Invalid("the aligned method makes quadrilaterals: mesh with a quadrilateral kind".into()))
+            }
+            (QuadMethod::Aligned, ShellKind::Quad4) => Err(Error::Unsupported(
+                "not supported yet: an all-quadrilateral mesh by the aligned method (#1353); allow triangles for a quad-dominant mesh, or use the fast or matched method for all quadrilaterals".into(),
+            )),
+            (QuadMethod::Fast | QuadMethod::Matched, _) | (QuadMethod::Field | QuadMethod::Aligned, ShellKind::QuadDominant) => Ok(()),
             (QuadMethod::Field, ShellKind::Tri3) => Err(Error::Invalid("the field method makes quadrilaterals: mesh with a quadrilateral kind".into())),
             (QuadMethod::Field, ShellKind::Quad4) => Err(Error::Unsupported(
                 "not supported yet: an all-quadrilateral mesh by the field method (#1353); allow triangles for a quad-dominant mesh, or use the fast method for all quadrilaterals".into(),
@@ -837,7 +851,7 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         w.smooth();
         w.report.passes += 1;
     }
-    if options.method == QuadMethod::Field {
+    if matches!(options.method, QuadMethod::Field | QuadMethod::Aligned) {
         w.divide_curves(crate::quad::QuadOptions::default().smoothing_sweeps)?;
     }
     if options.method == QuadMethod::Matched {
@@ -852,7 +866,8 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
     let attempt = w.report.matched.clone();
     let mesh = match (options.kind, options.method) {
         (ShellKind::Tri3, _) => w.finish(),
-        (ShellKind::QuadDominant, QuadMethod::Field) => w.lattice_quads(device),
+        (ShellKind::QuadDominant, QuadMethod::Field) => w.lattice_quads(device, false),
+        (ShellKind::QuadDominant, QuadMethod::Aligned) => w.lattice_quads(None, true),
         (ShellKind::Quad4 | ShellKind::QuadDominant, _) => {
             w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps, options.corner_angle)
         }
@@ -888,7 +903,7 @@ fn finish(mut mesh: ShellMesh, options: &ShellOptions, size: f64, target: &Tesse
         && let Some(exact) = exact
     {
         // The fast and matched methods' quadrilateral meshes report their quadrilaterals' angles alone.
-        let quads_only = options.kind != ShellKind::Tri3 && options.method != QuadMethod::Field;
+        let quads_only = options.kind != ShellKind::Tri3 && matches!(options.method, QuadMethod::Fast | QuadMethod::Matched);
         corners::project_corners(&mut mesh, exact, size, quads_only)?;
     }
     if options.order == 2 { order::second_order(mesh, target, exact, options.project_midside) } else { Ok(mesh) }

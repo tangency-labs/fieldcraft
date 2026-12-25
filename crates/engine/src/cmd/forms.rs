@@ -2972,8 +2972,8 @@ pub const SHELL: &[Field] = &[
     choice("kind", "Elements", &[("tri3", "Triangles (tri3)"), ("quad4", "Quadrilaterals (quad4)")])
         .help("The elements to make: triangles, or quadrilaterals as Quad method says.")
         .def("\"tri3\""),
-    choice("method", "Quad method", &[("fast", "Fast: recombine"), ("matched", "Matched: no split"), ("field", "Field-aligned (Instant Meshes)")])
-        .help("Quadrilaterals only. Fast: the triangles remeshed at twice the size, recombined in pairs and split once, so all quadrilaterals; with triangles allowed, recombined at the size without that split. Matched: recombined at the size with every edge evenly divided, split only if a triangle is left. Field-aligned: element rows follow the edges and continue across fillets and blends; needs triangles allowed.")
+    choice("method", "Quad method", &[("fast", "Fast: recombine"), ("matched", "Matched: no split"), ("aligned", "Aligned to edges"), ("field", "Field-aligned (Instant Meshes)")])
+        .help("Quadrilaterals only. Fast: the triangles remeshed at twice the size, recombined in pairs and split once, so all quadrilaterals; with triangles allowed, recombined at the size without that split. Matched: recombined at the size with every edge evenly divided, split only if a triangle is left. Aligned to edges: rows start at every edge and hole and run parallel to it; needs triangles allowed. Field-aligned: element rows follow the edges and continue across fillets and blends; needs triangles allowed.")
         .def("\"fast\""),
     flag("allow_triangles", "Allow triangles")
         .help("Quadrilaterals only: keep the triangles that pair into no good quadrilateral (quad-dominant). The fast method then skips the final split into quadrilaterals; the field-aligned method needs it for now.")
