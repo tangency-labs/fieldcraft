@@ -106,8 +106,8 @@ pub mod uniform;
 
 pub use basis::Basis;
 pub use dof::{DofKind, DofLayout, DofSet, ElementDofs};
-pub use element::{ELEMENT_TYPES, ElementType, Family, Formulation, PointStress, Solid, ThermalStrain, element_type};
-pub use material::{Elasticity, elasticity, principal, von_mises};
+pub use element::{ELEMENT_TYPES, ElementType, Family, Formulation, MeanStrain, PointStress, Solid, ThermalStrain, element_type};
+pub use material::{AtPoints, Elasticity, elasticity, principal, von_mises};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {

@@ -23,6 +23,7 @@ use crate::system::{
     InitialState, Mesh, StructuralKernel, add_thermal_loads, inelastic_warnings, kind_block, kind_spread, loads, pipe_pressures, prescribed,
     structural_body_forces, temperature_loads, translation_block,
 };
+use crate::tables::Temperatures;
 use crate::{Error, Limits, Result};
 
 /// Size and effort of a solution.
@@ -115,7 +116,8 @@ pub struct StaticResult {
     pub reaction_total: [f64; 3],
     pub stats: Stats,
     pub warnings: Vec<String>,
-    /// The temperature tables the step's heat solution read beyond their ranges, in kelvin:
+    /// The temperature tables read beyond their ranges, in kelvin, by the step's heat solution
+    /// ([`fieldcraft_model::TableRange::points`] is `None`) and by its elasticity and expansion:
     /// warnings the caller words in its display system. Reported by the solve, not saved, like
     /// [`crate::heat::HeatResult::table_ranges`].
     #[serde(skip)]
@@ -298,6 +300,11 @@ pub(crate) const GRAIN: usize = 16;
 
 /// Assemble the stiffness (and the mass when `mass` is set) on the mesh's node graph.
 pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -> Result<Assembled> {
+    assemble_at(mesh, graph, mass, None)
+}
+
+/// As [`assemble`], the elastic constants that follow the temperature taken at `temperatures`.
+fn assemble_at(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>, temperatures: Option<Temperatures>) -> Result<Assembled> {
     let layout = &mesh.layout;
     let mut k = graph.zero_matrix(layout);
     let mut m = mass.map(|_| graph.zero_matrix(layout));
@@ -311,7 +318,7 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
             let Some(e) = elements.get(i) else { return Err(Error::Internal("element index".into())) };
             let kernel = e.kernel()?;
             let at = |err| Error::element(e.label, err);
-            let stiffness = kernel.stiffness(&e.d).map_err(at)?.data;
+            let stiffness = kernel.stiffness(&e.elasticity(temperatures)?).map_err(at)?.data;
             let element_mass = match mass {
                 None => None,
                 Some(kind) => {
@@ -372,7 +379,7 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
             let Some(t) = trusses.get(i) else { return Err(Error::Internal("element index".into())) };
             let truss = t.truss()?;
             let at = |err| Error::element(t.label, err);
-            let stiffness = translation_block(&truss.stiffness(t.young, t.area).map_err(at)?.data, t.nodes.len(), kinds);
+            let stiffness = translation_block(&truss.stiffness(t.young(temperatures)?, t.area).map_err(at)?.data, t.nodes.len(), kinds);
             let element_mass = match mass {
                 None => None,
                 Some(kind) => {
@@ -631,7 +638,7 @@ pub fn solve_static(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         "static or coupled temperature–displacement",
     )?;
     crate::system::refuse_contact_in_step(model, step, "linear static")?;
-    let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
+    let mesh = Mesh::with_tables(model, &resolved, limits.max_dofs)?;
     let sector = Sector::new(model, &resolved, &mesh, step)?;
     static_on(&Setup { model, resolved: &resolved, mesh: &mesh, step, sector: sector.as_ref() }, limits)
 }
@@ -654,6 +661,8 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         _ => (temperature_loads(model, resolved, mesh, step)?, None),
     };
     let initial = InitialState::new(model, mesh, step, &mut warnings)?;
+    let temperatures = Temperatures::new(field.as_deref(), &initial.temperature);
+    table_ranges.extend(crate::tables::ranges(mesh, temperatures, &mut warnings)?);
     if let Some(sector) = sector {
         sector.check_fields(mesh, &[field.as_deref().unwrap_or_default(), &initial.temperature], &initial.stress)?;
     }
@@ -667,8 +676,8 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     if let Some(field) = &field {
         add_thermal_loads(&mut f, mesh, field, &initial.temperature)?;
     }
-    initial.add_stress_loads(&mut f, mesh)?;
-    let k = assemble(mesh, &graph, None)?.k;
+    initial.add_stress_loads(&mut f, mesh, temperatures)?;
+    let k = assemble_at(mesh, &graph, None, temperatures)?.k;
     if red.neq() == 0 {
         return Err(Error::Invalid("every degree of freedom is prescribed; there is nothing to solve".into()));
     }
@@ -713,7 +722,9 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         let thermal = field.as_deref().and_then(|t| e.thermal_strain(t, &initial.temperature));
         let sigma0 = e.initial_stress(&initial.stress);
         let reference = e.reference_motion(&mesh.layout, &u)?;
-        let points = kernel.stresses_from(&e.d, &ue, &reference, thermal.as_ref(), sigma0.as_deref()).map_err(|err| Error::element(e.label, err))?;
+        let points = kernel
+            .stresses_from(&e.elasticity(temperatures)?, &ue, &reference, thermal.as_ref(), sigma0.as_deref())
+            .map_err(|err| Error::element(e.label, err))?;
         Ok((points, kernel.ty(), kernel.rule()))
     });
     for (e, computed) in mesh.elements.iter().zip(all_points) {
@@ -744,7 +755,7 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         let at = |err| Error::element(t.label, err);
         let ue: Vec<[f64; 3]> = t.nodes.iter().map(|n| displacement.get(*n).copied().unwrap_or_default()).collect();
         let thermal = field.as_deref().and_then(|f| t.thermal_strain(f, &initial.temperature));
-        let points = truss.stresses_with(t.young, &ue, thermal.as_ref()).map_err(at)?;
+        let points = truss.stresses_with(t.young(temperatures)?, &ue, thermal.as_ref()).map_err(at)?;
         let nodal = truss.extrapolate(&points.iter().map(|p| p.stress).collect::<Vec<_>>()).map_err(at)?;
         for (n, s) in t.nodes.iter().zip(&nodal) {
             if let (Some(acc), Some(c)) = (sum.get_mut(*n), count.get_mut(*n)) {

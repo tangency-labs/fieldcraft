@@ -70,8 +70,10 @@ convergence (see [heat transfer](heat-transfer.md)), with a warning where the te
 a curve. A CPU Newtonian fluid step with heat (`thermal`), without turbulence or porous zones,
 follows a viscosity curve cell by cell; the fluid's density, conductivity and specific heat,
 and the curves of conducting solids in the flow, stay at
-their constants there, said in the run's warnings. The structural and explicit solvers and the
-deck writers use the constants. A `temperature` outside a curve takes its end value and the
+their constants there, said in the run's warnings. The library has no
+curves of elastic constants, strengths or expansion yet; a material can be given tables of its
+elastic constants and expansion by hand ([Linear static](linear-static.md#elastic-constants-that-follow-the-temperature)).
+The structural and explicit solvers and the deck writers use the constants of the curves above. A `temperature` outside a curve takes its end value and the
 reply warns.
 
 Every curve cites a document a reader can open and check. Aluminium has no curves yet: the

@@ -97,12 +97,52 @@ the source by at most the tolerance (a quarter of the source's mean element size
 takes the value at the closest point; nodes farther out get none and are counted in the reply.
 `model.initial_field.delete` removes a field.
 
+### Elastic constants that follow the temperature
+
+A material's `temperature_dependent` block takes tables of `young`, `poisson` and `expansion`
+beside the constants, each `[[temperature, value], …]` with 2 to 256 points of rising temperature:
+
+```json
+{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3},
+ "thermal": {"expansion": 1.2e-5, "reference_temperature": 20},
+ "temperature_dependent": {
+   "young": [[20, 210000], [400, 170000]],
+   "expansion": {"table": [[20, 1.1e-5], [400, 1.4e-5]], "reference_temperature": 20}}}
+```
+
+- The value is linear between points and the end value outside the table; the reply then says
+  which temperatures were reached and at how many integration points.
+- The **expansion** is the mean coefficient of data sheets, measured from the table's own
+  `reference_temperature`. Without that temperature the command is refused. It is not the
+  temperature the part is free of stress at, which is the initial temperature, or else
+  `thermal.reference_temperature`.
+- A node takes the step's temperature, or else its initial one, or else the stress-free
+  temperature. A step without any temperature uses the constants and warns.
+- Solid, 2D and truss elements follow the tables, in linear static and coupled
+  temperature–displacement steps. Shell and beam sections, every other step and the deck writers
+  refuse the material by name. The [grid solver](grid-static.md) uses the constants and warns.
+- The tables need isotropic constants. A yield strength over the temperature is not supported yet.
+
 ## Theory
 
 The principle of virtual work with the isoparametric elements of the [Element
 library](elements.md) gives K u = f, K = Σₑ ∫ Bᵀ D B dV assembled over the elements, f the
 consistent loads (∫ Nᵀ t dA for tractions and pressures, ∫ Nᵀ b dV for body forces and gravity,
 ∫ Bᵀ D ε_th dV for thermal strain).
+
+**Constants that follow the temperature.** The temperatures are known before the displacements, so
+E(T), ν(T) and α(T) are functions of position and the problem stays linear (Boley & Weiner 1960).
+D and ε_th are taken at each stiffness integration point, at the temperature interpolated there
+from the nodes. With a mean coefficient α(T) measured from T_ref, the strain from the initial
+temperature T_i is
+
+```text
+ε_th = α(T) (T − T_ref) − α(T_i) (T_i − T_ref)
+```
+
+evaluated as α(T) (T − T_i) + (α(T) − α(T_i)) (T_i − T_ref), so a constant table gives the constant's
+result to the last bit in solid and 2D elements. In a hybrid element the bulk modulus κ varies too: its pressure satisfies
+∫ N_p (tr ε − tr ε_th − p/κ) dV = 0, with κ inside the integral.
 
 **Constraints.** Every degree of freedom is free, prescribed (a boundary condition), dependent
 (a coupling, tie or inclined symmetry plane), or inactive (a reference point direction no
@@ -304,6 +344,8 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 |---|---|---|---|---|
 | Patch test, every solid and 2D element | theory | < 10⁻¹² (3D), < 10⁻¹⁵ (2D) | exact | `patch-*`, `patch_test_every_element`, `patch_test_every_element_and_theory` |
 | Uniaxial tension by pressure, distorted block, every solid | theory | σxx = p, balance to 10⁻⁹ | exact | `uniaxial_tension_by_pressure` |
+| Bar with a hot end, E(T) falling linearly along it, every solid; a confined column with E(T) and ν(T), hybrids and 2D elements too | theory: ∫ σ/E dx | second-order elements ≤ 3·10⁻⁸, first-order ≤ 6·10⁻⁵ with 8 along the bar | as stated | `bar-hot-end-modulus`, `crates/solver/tests/elastic_tables.rs`, `plane.rs` |
+| Free expansion with a mean α(T) from a start that is not its reference; a clamped bar; a two-metal strip | theory | stress-free to 10⁻⁹ E ε; −E(T) ε_th to 10⁻⁹; strip 0.04 % | 10⁻⁹, 2 % | `crates/solver/tests/elastic_tables.rs` |
 | Gravity and body force totals | theory: ρ g V | 10⁻⁹ | exact | `gravity_and_body_force_totals` |
 | Cantilever, Timoshenko deflection | theory | hex20 0.013 %, hex8 incompatible 0.16 %, tet10 0.018 %; reactions < 10⁻⁴ % | 0.5 % | `cantilever-hex20`, `cantilever-hex8-incompatible`, `cantilever-tet10` |
 | Cantilever convergence: hex8, tet4, wedge6 | theory | monotone, rate > 1.5; < 4 %, 12 %, 4 % at 40 × 8 × 8 | as stated | `cantilever_tip_deflection_and_convergence` (heavy) |
@@ -363,6 +405,7 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 | `crates/engine/src/cmd/solve.rs` | `STATIC` spec, `run_static`, `limits`, `FACTOR_ENTRY_CEILING`, `solve.probe` |
 | `crates/solver/src/analysis.rs` | `solve_static`, `static_on`, `assemble`, `pattern`, `reduction`, `factor_error`, `StaticResult` |
 | `crates/solver/src/system.rs` | `Mesh::new`, `loads`, `prescribed`, `temperature_loads`, `add_thermal_loads`, `inelastic_warnings`, `BALANCE_TOLERANCE` |
+| `crates/solver/src/tables.rs` | `Tables`, `Temperatures`: elastic constants and expansion at the integration points, range reports |
 | `crates/solver/src/constraints.rs` | `Reduction`, `coupling_rows`, `symmetry_rows` |
 | `crates/solver/src/cyclic.rs` | a sector's cut ties, axis nodes, refusals, stresses and reactions at the cuts |
 | `crates/solver/src/tie.rs`, `discrete.rs` | tie rows; point masses, springs |
@@ -380,5 +423,6 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 - E. Ng, B. W. Peyton. *Block sparse Cholesky algorithms on advanced uniprocessor computers.* SIAM J. Sci. Comput. 14(5):1034–1056, 1993.
 - NAFEMS. *The Standard NAFEMS Benchmarks*, TNSB Rev. 3, October 1990.
 - R. H. MacNeal, R. L. Harder. *A proposed standard set of problems to test finite element accuracy.* Finite Elements in Analysis and Design 1(1):3–20, 1985.
+- B. A. Boley, J. H. Weiner. *Theory of Thermal Stresses.* Wiley, 1960.
 - S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970.
 - D. L. Thomas. *Dynamics of rotationally periodic structures.* IJNME 14(1):81–102, 1979.

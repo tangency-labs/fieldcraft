@@ -634,7 +634,7 @@ fn assemble_linear_stiffness(
         let matrices = parallel::map_grained(slice.len(), GRAIN, |i| -> Result<Matrix> {
             let e = *slice.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
             let el = mesh.elements.get(e).ok_or_else(|| Error::Internal("element index".into()))?;
-            el.kernel()?.stiffness(&el.d).map_err(|err| Error::element(el.label, err))
+            el.kernel()?.stiffness(&(&el.d).into()).map_err(|err| Error::element(el.label, err))
         });
         for (&e, computed) in slice.iter().zip(matrices) {
             let ke = computed?;
@@ -2482,10 +2482,12 @@ fn stresses(mesh: &Mesh, problem: &Problem, u: &[f64], displacement: &[[f64; 3]]
             Some(kin) => kernel.nonlinear_stresses(material, nodal, reference, kin, problem.temperature(i, lambda).as_ref(), history),
             None => {
                 let per_node: Vec<[f64; 3]> = el.nodes.iter().map(|n| displacement.get(*n).copied().unwrap_or_default()).collect();
-                let thermal = problem
-                    .temperature(i, lambda)
-                    .map(|t| ThermalStrain { alpha: t.alpha, delta: t.nodal.iter().map(|temp| temp - t.reference).collect() });
-                kernel.stresses_from(&el.d, &per_node, reference, thermal.as_ref(), None)
+                let thermal = problem.temperature(i, lambda).map(|t| ThermalStrain {
+                    alpha: t.alpha,
+                    delta: t.nodal.iter().map(|temp| temp - t.reference).collect(),
+                    mean: None,
+                });
+                kernel.stresses_from(&(&el.d).into(), &per_node, reference, thermal.as_ref(), None)
             }
         }
         .map_err(at)?;
@@ -3516,7 +3518,7 @@ mod tests {
             let el = &problem.mesh.elements[e];
             let (f, ke, updated) = if problem.kinematics(e).is_none() {
                 let ue = problem.element_vector(e, u);
-                let ke = el.kernel().unwrap().stiffness(&el.d).unwrap();
+                let ke = el.kernel().unwrap().stiffness(&(&el.d).into()).unwrap();
                 let f = ke.mul_vec(&ue);
                 (f, tangent.then_some(ke), committed.get(e).cloned().unwrap_or_default())
             } else {
@@ -3576,7 +3578,7 @@ mod tests {
             let dofs = &cached.element_dofs[e];
             if cached.kinematics(e).is_none() {
                 let el = &mesh.elements[e];
-                let ke = el.kernel().unwrap().stiffness(&el.d).unwrap();
+                let ke = el.kernel().unwrap().stiffness(&(&el.d).into()).unwrap();
                 let m = dofs.len();
                 let ue: Vec<f64> = dofs.iter().map(|&d| end.u[d]).collect();
                 for (r, &gi) in dofs.iter().enumerate() {
