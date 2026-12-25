@@ -1,0 +1,172 @@
+{
+ "title": "Shaft pressed into a hub, plane strain quarter with facets that do not match, finite sliding (interference fit)",
+ "kind": "theory",
+ "source": "Lamé's thick-walled cylinders pressed together, plane strain: S. P. Timoshenko, J. N. Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, §28 (the built-up cylinder); with a = 10, b = 30, c = 60 and the radial interference δ = 0.03, p = E/(1 − ν²) δ (b² − a²)(c² − b²) / (2 b³ (c² − a²))",
+ "quantities": [
+  {
+   "id": "pressure",
+   "quantity": "mean contact pressure, N/(bLπ/2)",
+   "measure": {
+    "from": "press",
+    "pointer": "/contacts/0/normal_force",
+    "scale": 0.02122065907891938
+   },
+   "value": 79.12087912087912,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "facets of the joint that do not match (40 against 56 over the quarter) and finite sliding carries terms of relative size δ/b = 0.1 % that Lamé's small strain leaves out"
+  },
+  {
+   "id": "resultant_x",
+   "quantity": "resultant of the joint along x, p b L",
+   "measure": {
+    "from": "press",
+    "pointer": "/contacts/0/force/0"
+   },
+   "value": 2373.6263736263736,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "as the pressure"
+  },
+  {
+   "id": "hub_mid_hoop",
+   "quantity": "hoop stress σ_θ in the hub at r = 45",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "at": [
+      [
+       45.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/1"
+   },
+   "value": 73.26007326007327,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "inside the parts the averaged stress of linear elements is second order"
+  },
+  {
+   "id": "hub_mid_radial",
+   "quantity": "radial stress σ_r in the hub at r = 45",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "at": [
+      [
+       45.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": -20.51282051282051,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "as the hoop stress; the radial stress varies faster"
+  },
+  {
+   "id": "shaft_mid_hoop",
+   "quantity": "hoop stress σ_θ in the shaft at r = 20",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "at": [
+      [
+       20.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/1"
+   },
+   "value": -111.26373626373628,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "inside the parts the averaged stress of linear elements is second order"
+  },
+  {
+   "id": "shaft_mid_radial",
+   "quantity": "radial stress σ_r in the shaft at r = 20",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "at": [
+      [
+       20.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": -66.75824175824177,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "as the hoop stress; the radial stress varies faster"
+  },
+  {
+   "id": "shaft_hoop_a",
+   "quantity": "hoop stress σ_θ in the shaft at its bore",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "at": [
+      [
+       10.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/1"
+   },
+   "value": -178.02197802197804,
+   "tolerance": {
+    "relative": 0.032
+   },
+   "reason": "at the surface the averaged stress of linear elements lags by half an element of its gradient: 0.31 mm of 17.8 MPa/mm is 3.1 % (first order: the README's refinement)"
+  },
+  {
+   "id": "u_c",
+   "quantity": "radial displacement of the hub's outside",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Press",
+     "at": [
+      [
+       60.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.013714285714285715,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "as the pressure"
+  }
+ ]
+}

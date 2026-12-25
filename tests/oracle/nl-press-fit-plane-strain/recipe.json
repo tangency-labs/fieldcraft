@@ -1,0 +1,16 @@
+[
+ {"command": "mesh.block", "params": {"body": "Shaft", "kind": "quad4", "corners": [[10.0, 0, 0], [30.0, 0, 0], [0, 30.0, 0], [0, 10.0, 0]], "divisions": [32, 40], "edges": [{"corners": [2, 3], "arc": {"center": [0, 0, 0]}, "name": "outside"}, {"corners": [1, 4], "arc": {"center": [0, 0, 0]}, "name": "inside"}, {"corners": [1, 2], "name": "y0"}, {"corners": [3, 4], "name": "x0"}], "merge": 0}},
+ {"command": "mesh.block", "params": {"body": "Hub", "kind": "quad4", "corners": [[30.0, 0, 0], [60.0, 0, 0], [0, 60.0, 0], [0, 30.0, 0]], "divisions": [48, 56], "edges": [{"corners": [2, 3], "arc": {"center": [0, 0, 0]}, "name": "outside"}, {"corners": [1, 4], "arc": {"center": [0, 0, 0]}, "name": "inside"}, {"corners": [1, 2], "name": "y0"}, {"corners": [3, 4], "name": "x0"}], "merge": 0}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Shaft", "face": "area"}, {"body": "Hub", "face": "area"}]}},
+ {"command": "model.set.create", "params": {"name": "seat", "geometry": [{"body": "Shaft", "edge": "outside"}]}},
+ {"command": "model.set.create", "params": {"name": "bore", "geometry": [{"body": "Hub", "edge": "inside"}]}},
+ {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Shaft", "edge": "x0"}, {"body": "Hub", "edge": "x0"}]}},
+ {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Shaft", "edge": "y0"}, {"body": "Hub", "edge": "y0"}]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}}},
+ {"command": "model.section.create", "params": {"name": "all", "set": "all", "material": "Steel", "kind": {"type": "plane_strain", "thickness": 1.0}}},
+ {"command": "interaction.contact.pair", "params": {"name": "fit", "main": "seat", "secondary": "bore", "initial_penetration": {"interference": 0.03}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "sx", "type": "symmetry", "target": {"set": "x0"}, "plane": "x"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "sy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
+ {"command": "model.step.create", "params": {"name": "Press", "procedure": {"type": "nonlinear_static"}, "boundary_conditions": ["sx", "sy"], "loads": []}},
+ {"command": "solve.nonlinear", "params": {"step": "Press"}, "id": "press"}
+]
