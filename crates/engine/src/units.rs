@@ -566,6 +566,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/nut/ring_area", Dim::Area),
         ],
     ),
+    ("interaction.weld", &[("/spots/*/first", Dim::Length), ("/spots/*/second", Dim::Length), ("/spots/*/length", Dim::Length)]),
     (
         "interaction.bond.find",
         &[("/tolerance", Dim::Length), ("/pairs/*/tolerance", Dim::Length), ("/pairs/*/area", Dim::Area), ("/pairs/*/faces/*/area", Dim::Area)],

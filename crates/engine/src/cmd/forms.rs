@@ -49,6 +49,7 @@ pub const MASS_DELETE: &[Field] = existing!("Point mass", C::Mass);
 pub const SPRING_DELETE: &[Field] = existing!("Spring", C::Spring);
 pub const CONNECTOR_DELETE: &[Field] = existing!("Connector", C::Connector);
 pub const BOLT_DELETE: &[Field] = existing!("Bolt", C::Section);
+pub const WELD_DELETE: &[Field] = existing!("Weld", C::Section);
 pub const BOUNDARY_CONDITION_DELETE: &[Field] = existing!("Boundary condition", C::BoundaryCondition);
 pub const LOAD_DELETE: &[Field] = existing!("Load", C::Load);
 pub const AMPLITUDE_DELETE: &[Field] = existing!("Amplitude", C::Amplitude);
@@ -938,6 +939,18 @@ pub const BOLT: &[Field] = &[
         "The element faces the head bears on, instead of holes: for chamfered, counterbored or tapped holes. A set by geometry follows a remesh.",
     ),
     reference("nut", "Nut bears on", C::Set).help("The element faces the nut bears on (a tapped hole's thread), instead of holes."),
+];
+
+/// `interaction.weld`: spot welds between two sheets.
+pub const SPOT_WELD: &[Field] = &[
+    NAME,
+    reference("first", "First sheet", C::Set).help("A set of the shells or the element faces the spots start on.").req(),
+    reference("second", "Second sheet", C::Set).help("A set of the shells or the element faces the spots end on.").req(),
+    points("points", "Spots", D::Length, super::weld::MAX_SPOTS)
+        .help("A point near each spot, on either sheet or between them: the spot starts at the closest point of the first sheet.")
+        .req(),
+    above_zero("diameter", "Diameter", D::Length).help("The nugget's diameter.").req(),
+    reference("material", "Material", C::Material).help("The weld's material.").req(),
 ];
 
 /// `model.boundary_condition.remote`: a region that follows a remote point's prescribed motion.
@@ -4825,6 +4838,7 @@ mod tests {
         "FIELDCRAFT_CRASH_TEST",
         "no relaxation field",
         "no saved view",
+        "names no weld made by",
         "names no bolt made by",
         "no render",
     ];

@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-136 ready, 46 coming soon.
+137 ready, 45 coming soon.
 
 ## Geometry
 
@@ -122,7 +122,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Connectors | Connector — Mechanical joint, rigid link or 6-DOF bushing between points or to the ground | ready | `model.connector.create`, `model.connector.edit`, `model.connector.delete` |
 | Connectors | Bolt — A bolt through coaxial holes or between two bearing faces: a beam whose ends are spread under the head and the nut | ready | `interaction.bolt`, `interaction.bolt.delete` |
 | Connectors | Bolt Pretension — Pretension a bolt | coming soon (M7) |  |
-| Connectors | Weld — Weld connections | coming soon (M7) |  |
+| Connectors | Weld — Spot welds between two sheets whose meshes need not match: a beam of the nugget's diameter at each point | ready | `interaction.weld`, `interaction.weld.delete` |
 | Coupled | FSI Interface — The fluid–structure interface | coming soon (M13) |  |
 
 ## Loads & BCs

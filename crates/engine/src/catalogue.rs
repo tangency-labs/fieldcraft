@@ -824,7 +824,14 @@ pub static CATALOGUE: &[Capability] = &[
         &["interaction.bolt.delete"],
     ),
     soon("interaction.bolt.pretension", "Bolt Pretension", Interactions, "Connectors", "M7", "Pretension a bolt"),
-    soon("interaction.weld", "Weld", Interactions, "Connectors", "M7", "Weld connections"),
+    ready_more(
+        "interaction.weld",
+        "Weld",
+        Interactions,
+        "Connectors",
+        "Spot welds between two sheets whose meshes need not match: a beam of the nugget's diameter at each point",
+        &["interaction.weld.delete"],
+    ),
     soon("interaction.fsi", "FSI Interface", Interactions, "Coupled", "M13", "The fluid–structure interface").short("Fluid–Structure"),
     ready_more(
         "model.boundary_condition.create",
