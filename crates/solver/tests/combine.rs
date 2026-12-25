@@ -7,8 +7,8 @@ mod common;
 
 use common::*;
 use fieldcraft_model::{
-    BeamProfile, BoundaryCondition, CouplingKind, Distribution, Elastic, ElementKind, Load, Material, Model, Procedure, Section, SectionKind, Set,
-    Step, Target,
+    BeamProfile, BoundaryCondition, Combination, CouplingKind, Distribution, Elastic, ElementEdge, ElementKind, Load, Material, Model, Procedure,
+    ReferencePoint, Section, SectionKind, Set, Step, Target, Term,
 };
 use fieldcraft_solver::{Limits, StaticResult, combine, solve_static};
 
@@ -284,6 +284,51 @@ fn prescribed_displacements_add_with_their_factor() {
     };
     let (a, b) = (build([1e-3, 0.0]), build([2e-4, -3e-3]));
     compare("prescribed", &combine("Sum", &[(&a, 2.0), (&b, -0.5)]).unwrap(), &build([2e-3 - 1e-4, 1.5e-3]), 1e-10);
+}
+
+/// Generalized plane strain: the bounding planes of a 2D slab are held at its reference point in
+/// both steps, moved apart and turned in one and still in the other under a pressure. The sum is
+/// the direct solution, the forces on the planes included, and the model accepts the steps.
+#[test]
+fn a_combination_is_the_direct_solution_in_generalized_plane_strain() {
+    let mut m = Model::default();
+    m.add_material("Mat", Material { elastic: Some(iso(1000.0, 0.3)), ..Material::default() }).unwrap();
+    for (label, x, y) in [(1, 0.0, 0.0), (2, 1.0, 0.0), (3, 2.0, 0.0), (4, 0.0, 1.0), (5, 1.0, 1.0), (6, 2.0, 1.0)] {
+        m.set_node(label, [x, y, 0.0]).unwrap();
+    }
+    m.set_element(1, ElementKind::Quad4, vec![1, 2, 5, 4]).unwrap();
+    m.set_element(2, ElementKind::Quad4, vec![2, 3, 6, 5]).unwrap();
+    m.add_reference_point("RP", ReferencePoint { xyz: [0.7, 0.4, 0.0], label: 0 }).unwrap();
+    m.add_set("all", Set { elements: vec![1, 2], edges: vec![ElementEdge { element: 1, edge: 3 }], ..Set::default() }).unwrap();
+    m.add_set("left", Set { nodes: vec![1, 4], ..Set::default() }).unwrap();
+    let section = Section {
+        set: "all".into(),
+        material: "Mat".into(),
+        kind: SectionKind::GeneralizedPlaneStrain { thickness: 0.5 },
+        formulation: full(),
+        reference_point: Some("RP".into()),
+    };
+    m.add_section("slab", section).unwrap();
+    m.add_boundary_condition("left", BoundaryCondition::Fixed { target: Target::Set("left".into()) }).unwrap();
+    let (planes, pressure) = ([1e-3, 2e-4, -5e-4], 3.0);
+    let [f, g] = [1.4, -0.6];
+    for (step, planes, pressure) in [("Planes", planes, 0.0), ("Press", [0.0; 3], pressure), ("Direct", planes.map(|v| f * v), g * pressure)] {
+        let (held, load) = (format!("held{step}"), format!("load{step}"));
+        let values = [None, None, Some(planes[0]), Some(planes[1]), Some(planes[2]), None];
+        m.add_boundary_condition(&held, BoundaryCondition::Displacement { target: Target::ReferencePoint("RP".into()), values }).unwrap();
+        m.add_load(&load, Load::Pressure { set: "all".into(), magnitude: pressure }).unwrap();
+        let mut s = Step::new(step, Procedure::Static {});
+        s.boundary_conditions = [held, "left".into()].into();
+        s.loads = [load].into();
+        m.add_step(s, None).unwrap();
+    }
+    let terms = [("Planes", f), ("Press", g)].map(|(step, factor)| Term { step: step.into(), factor });
+    m.superposable(&Combination { terms: terms.to_vec(), note: String::new() }).unwrap();
+    let parts = ["Planes", "Press"].map(|s| solve(&m, s));
+    let direct = solve(&m, "Direct");
+    let held = direct.reference_points[0].reaction;
+    assert!(held[2..5].iter().all(|v| v.abs() > 0.0), "{held:?}");
+    compare("generalized plane strain", &combine("Sum", &[(&parts[0], f), (&parts[1], g)]).unwrap(), &direct, 1e-10);
 }
 
 #[test]

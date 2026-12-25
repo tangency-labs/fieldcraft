@@ -95,6 +95,7 @@ warnings. The [fatigue](fatigue.md) assessment is a step's, not a combination's.
 | Bar 200 × 20 × 20 mm, 1000 N along and 100 N across: combination against both loads in one step | the direct solution | equal to 10⁻¹⁰, von Mises 12.418 MPa at (50, 0, 0) mm; the larger of the two steps is 9.925 MPa |
 | Cantilever of solids, axial and two transverse end loads, factors of both signs: σₓ at mid-span | N/A + M_y z/I_y − M_z y/I_z (Timoshenko & Goodier 1970) | within 0.01 % of the largest stress |
 | Cantilever of one three-node beam, the same loads: tip deflection, root forces and moments | Timoshenko beam (Cook et al. 2002) | equal to 10⁻⁹ |
+| Generalized plane strain, the bounding planes moved apart and turned in one step, a pressure in the other, every field | the direct solution | equal to 10⁻¹⁰ |
 | Solids with a distributing coupling, shells, beams and a pipe under pressure, every field | the direct solution | equal to 10⁻¹⁰ |
 | Reactions of a combination | the sum of the factored loads | equal to 10⁻¹⁰ |
 | One step with factor 1; every factor 0 | the step; zero | bit for bit |

@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::bcs::{canonical_sign, snapped};
 use crate::{
-    BoundaryCondition, Error, InitialField, Load, Model, Procedure, Resolved, Result, Step, context, finite, insert_new, remove_existing, short,
+    BoundaryCondition, CouplingKind, Error, InitialField, Load, Model, Procedure, Resolved, Result, Step, context, finite, insert_new,
+    remove_existing, short,
 };
 
 /// The most steps one combination adds.
@@ -92,6 +93,20 @@ const DOF_WORDS: [&str; 6] = ["along X", "along Y", "along Z", "about X", "about
 /// A direction a support holds at a node: a unit vector (as bits, to compare), and whether the
 /// support holds the rotations that go with a symmetry plane too.
 type Direction = ([u64; 3], bool);
+
+/// Sets of degrees of freedom, as [`crate::Dofs::bits`] writes them: bit i is degree of freedom
+/// i + 1. Along X, Y and Z.
+const TRANSLATIONS: u8 = 0b000_111;
+/// About X, Y and Z.
+const ROTATIONS: u8 = 0b111_000;
+/// All six.
+const ALL_DOFS: u8 = TRANSLATIONS | ROTATIONS;
+/// Those in the plane of a 2D model: along X and Y, and about Z.
+const IN_PLANE: u8 = 0b100_011;
+/// Those of an axisymmetric model with twist: also the circumferential displacement along Z.
+const IN_PLANE_WITH_TWIST: u8 = IN_PLANE | 0b000_100;
+/// The relative motion of the bounding planes of generalized plane strain: along Z, about X and Y.
+const BOUNDING_PLANES: u8 = 0b011_100;
 
 /// What a step's boundary conditions hold, without the values they give: the global degrees of
 /// freedom by node (bit i is degree of freedom i + 1) and the other directions (inclined symmetry
@@ -231,20 +246,36 @@ impl Model {
         }
     }
 
+    /// The degrees of freedom of reference point `name` that a step can hold: those that
+    /// something acts on (`fieldcraft_solver::constraints`), since a condition on another one
+    /// holds nothing. `model` are the ones a point of the model has: all six, or those in the plane
+    /// of a 2D model. A generalized plane strain section adds the relative motion of its bounding
+    /// planes: along Z, about X and about Y ([`crate::Section::reference_point`]).
+    fn point_dofs(&self, name: &str, model: u8) -> u8 {
+        let coupled = self.couplings.values().filter(|c| c.reference_point == name).map(|c| match c.kind {
+            // A translation of the coupled nodes takes the point's rotations along.
+            CouplingKind::Kinematic if c.dofs.bits() & TRANSLATIONS != 0 => c.dofs.bits() | ROTATIONS,
+            _ => c.dofs.bits(),
+        });
+        let discrete = if self.discrete_users(|t| t.reference_point() == Some(name)).is_empty() { 0 } else { ALL_DOFS };
+        let slice = if self.sections.values().any(|s| s.reference_point.as_deref() == Some(name)) { BOUNDING_PLANES } else { 0 };
+        coupled.fold(discrete, |all, dofs| all | dofs) & model | slice
+    }
+
     /// What step `step` holds on the mesh as it is. The degrees of freedom a node does not have
-    /// are left out: rotations where no shell or beam ends (`rotating`), and motion out of the
-    /// plane of a 2D model.
+    /// are left out: rotations where no shell or beam ends (`rotating`), motion out of the plane
+    /// of a 2D model, and those of a reference point that nothing acts on.
     fn held(&self, step: &Step, resolved: &Resolved, rotating: &BTreeSet<u32>) -> Result<Held> {
         let in_plane: u8 = match (resolved.is_planar(), resolved.twist) {
-            (false, _) => 0b111_111,
-            (true, false) => 0b100_011,
-            (true, true) => 0b100_111,
+            (false, _) => ALL_DOFS,
+            (true, false) => IN_PLANE,
+            (true, true) => IN_PLANE_WITH_TWIST,
         };
-        let points: BTreeSet<u32> = resolved.reference_point_nodes.values().copied().collect();
-        let exists = |node: u32| if rotating.contains(&node) || points.contains(&node) { in_plane } else { in_plane & 0b000_111 };
         let mut held = Held::default();
         for name in &step.boundary_conditions {
             let Some(bc) = self.boundary_conditions.get(name) else { continue };
+            let point = bc.target().reference_point().map(|name| self.point_dofs(name, in_plane));
+            let exists = |node: u32| point.unwrap_or(if rotating.contains(&node) { in_plane } else { in_plane & TRANSLATIONS });
             for &node in resolved.target_nodes(bc.target()) {
                 let mask = bc.dofs().bits() & exists(node);
                 if mask != 0 {
@@ -255,8 +286,10 @@ impl Model {
                 && let Some(n) = plane.inclined()
             {
                 for &node in resolved.target_nodes(target) {
-                    let rotates = exists(node) & 0b111_000 != 0;
-                    held.directions.entry(node).or_default().insert((one_sign(n), rotates));
+                    let exists = exists(node);
+                    if exists != 0 {
+                        held.directions.entry(node).or_default().insert((one_sign(n), exists & ROTATIONS != 0));
+                    }
                 }
             }
             for d in bc.held_directions(self, resolved).map_err(|e| context("boundary condition", name, e))?.held {
@@ -501,6 +534,75 @@ mod tests {
             m.set_boundary_condition_active("B", bc, on).unwrap();
         }
         m.superposable(&both).unwrap();
+    }
+
+    /// The reference point of a generalized plane strain section moves along Z and turns about X
+    /// and Y (`fieldcraft_fem::plane::GENERALIZED_KINDS`), out of the plane of its 2D model.
+    #[test]
+    fn a_generalized_plane_strain_point_holds_its_bounding_planes() {
+        let both = combination(&[("A", 1.0), ("B", 1.0)]);
+        let zero = Some(0.0);
+        let slab = |a: [Option<f64>; 6], b: [Option<f64>; 6]| {
+            let mut m = model(fixed(), fixed());
+            m.remove_element(1).unwrap();
+            m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+            m.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+            m.add_material("Steel", crate::Material { density: Some(7850.0), ..Default::default() }).unwrap();
+            m.add_reference_point("RP", crate::ReferencePoint { xyz: [0.5, 0.5, 0.0], label: 50 }).unwrap();
+            let section = json!({"set": "all", "material": "Steel", "kind": {"type": "generalized_plane_strain"}, "reference_point": "RP"});
+            m.add_section("S", serde_json::from_value::<Section>(section).unwrap()).unwrap();
+            for (step, values) in [("A", a), ("B", b)] {
+                let name = format!("planes{step}");
+                m.add_boundary_condition(&name, BoundaryCondition::Displacement { target: Target::ReferencePoint("RP".into()), values }).unwrap();
+                m.set_boundary_condition_active(step, &name, true).unwrap();
+            }
+            m
+        };
+        let held = [None, None, zero, zero, zero, None];
+        for (k, word) in [(2, "along Z"), (3, "about X"), (4, "about Y")] {
+            let mut free = held;
+            free[k] = None;
+            let e = slab(held, free).superposable(&both).unwrap_err().to_string();
+            assert!(e.contains(&format!("reference point `RP` is held {word} in `A`, not in `B`")), "{e}");
+            let e = slab(free, held).superposable(&both).unwrap_err().to_string();
+            assert!(e.contains(&format!("reference point `RP` is held {word} in `B`, not in `A`")), "{e}");
+        }
+        // The same supports, with other values or with a degree of freedom the point does not have.
+        for b in [held, [None, None, Some(1e-3), zero, zero, None], [zero; 6]] {
+            slab(held, b).superposable(&both).unwrap_or_else(|e| panic!("{b:?}: {e}"));
+        }
+    }
+
+    /// A coupled reference point has the degrees of freedom its coupling ties; one that nothing
+    /// acts on has none.
+    #[test]
+    fn a_reference_point_has_the_degrees_of_freedom_that_act() {
+        let both = combination(&[("A", 1.0), ("B", 1.0)]);
+        let zero = Some(0.0);
+        let pinned = [zero, zero, zero, None, None, None];
+        let with = |coupling: Option<(CouplingKind, &[u8])>, b| {
+            let mut m = model(fixed(), fixed());
+            m.add_reference_point("RP", crate::ReferencePoint { xyz: [0.5, 0.5, 2.0], label: 50 }).unwrap();
+            m.add_set("top", Set { nodes: vec![5, 6, 7, 8], ..Set::default() }).unwrap();
+            if let Some((kind, dofs)) = coupling {
+                let coupling = json!({"reference_point": "RP", "set": "top", "kind": kind, "dofs": dofs});
+                m.add_coupling("tie", serde_json::from_value(coupling).unwrap()).unwrap();
+            }
+            for (step, values) in [("A", [zero; 6]), ("B", b)] {
+                let name = format!("point{step}");
+                m.add_boundary_condition(&name, BoundaryCondition::Displacement { target: Target::ReferencePoint("RP".into()), values }).unwrap();
+                m.set_boundary_condition_active(step, &name, true).unwrap();
+            }
+            m.superposable(&both)
+        };
+        for coupling in [(CouplingKind::Kinematic, &[1, 2, 3][..]), (CouplingKind::Distributing, &[1, 2, 3, 4, 5, 6])] {
+            let e = with(Some(coupling), pinned).unwrap_err().to_string();
+            assert!(e.contains("reference point `RP` is held about X in `A`, not in `B`"), "{e}");
+        }
+        with(Some((CouplingKind::Distributing, &[1, 2, 3])), pinned).unwrap();
+        with(None, [None, zero, None, None, None, None]).unwrap();
+        let e = with(Some((CouplingKind::Distributing, &[1, 2, 3])), [zero, zero, None, zero, zero, zero]).unwrap_err().to_string();
+        assert!(e.contains("reference point `RP` is held along Z in `A`, not in `B`"), "{e}");
     }
 
     #[test]
