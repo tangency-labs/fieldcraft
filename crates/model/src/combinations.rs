@@ -1,0 +1,539 @@
+//! Load combinations: a named sum of linear static steps, each times a factor.
+//!
+//! In a linear static analysis the displacements, reactions and stresses are proportional to the
+//! loads, so the response to several loads acting together is the sum of the responses to each
+//! (the principle of superposition: S. P. Timoshenko and J. N. Goodier, *Theory of Elasticity*,
+//! 3rd ed., McGraw-Hill, 1970; R. D. Cook, D. S. Malkus, M. E. Plesha and R. J. Witt, *Concepts and
+//! Applications of Finite Element Analysis*, 4th ed., Wiley, 2002). The model keeps the terms
+//! only: the sum is formed from the steps' results when it is asked for
+//! (`fieldcraft_solver::combine`). No solver reads a combination, so it is left out of what a
+//! step's result depends on ([`Model::step_inputs`]) and defining one keeps every result current.
+//!
+//! The sum describes a solution only when the steps share one stiffness matrix:
+//! [`Model::superposable`] refuses steps that hold different degrees of freedom, and steps with a
+//! part that does not follow the load (an initial stress, a thermal strain), which a factor would
+//! scale without the user seeing it.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::bcs::{canonical_sign, snapped};
+use crate::{
+    BoundaryCondition, Error, InitialField, Load, Model, Procedure, Resolved, Result, Step, context, finite, insert_new, remove_existing, short,
+};
+
+/// The most steps one combination adds.
+pub const MAX_TERMS: usize = 1_000;
+
+/// The largest factor (in magnitude) a term takes: a cap on hostile input.
+pub const MAX_FACTOR: f64 = 1e9; // unit-factors: a cap on a load factor, not a conversion
+
+/// The most characters a note holds.
+pub const MAX_NOTE: usize = 1_000;
+
+/// One step of a combination and the factor its loads are taken with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Term {
+    pub step: String,
+    pub factor: f64,
+}
+
+/// A sum of linear static steps, each times its factor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Combination {
+    pub terms: Vec<Term>,
+    /// Where the factors come from, for the person reading the model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl Combination {
+    /// The steps it adds, in the order they are added.
+    pub fn steps(&self) -> impl Iterator<Item = &str> {
+        self.terms.iter().map(|t| t.step.as_str())
+    }
+
+    /// Whether it adds step `step`.
+    pub fn uses(&self, step: &str) -> bool {
+        self.steps().any(|s| s == step)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.terms.is_empty() {
+            return Err(Error::Invalid("give at least one term, a step and its factor".into()));
+        }
+        if self.terms.len() > MAX_TERMS {
+            return Err(Error::Limit(format!("{} terms; a combination adds at most {MAX_TERMS} steps", self.terms.len())));
+        }
+        let mut seen = BTreeSet::new();
+        for t in &self.terms {
+            finite(&format!("the factor of step `{}`", short(&t.step)), t.factor)?;
+            if t.factor.abs() > MAX_FACTOR {
+                return Err(Error::Invalid(format!("the factor {} of step `{}` is beyond ±{MAX_FACTOR:e}", t.factor, short(&t.step))));
+            }
+            if !seen.insert(t.step.as_str()) {
+                return Err(Error::Invalid(format!("step `{}` is listed twice: give it once, with the sum of its factors", short(&t.step))));
+            }
+        }
+        if self.note.chars().count() > MAX_NOTE || self.note.chars().any(|c| c.is_control() && c != '\n') {
+            return Err(Error::Invalid(format!("the note is at most {MAX_NOTE} characters, with no control characters but line breaks")));
+        }
+        Ok(())
+    }
+}
+
+/// The words for the global degrees of freedom 1 to 6.
+const DOF_WORDS: [&str; 6] = ["along X", "along Y", "along Z", "about X", "about Y", "about Z"];
+
+/// A direction a support holds at a node: a unit vector (as bits, to compare), and whether the
+/// support holds the rotations that go with a symmetry plane too.
+type Direction = ([u64; 3], bool);
+
+/// What a step's boundary conditions hold, without the values they give: the global degrees of
+/// freedom by node (bit i is degree of freedom i + 1) and the other directions (inclined symmetry
+/// planes, frictionless and cylindrical supports).
+#[derive(Default)]
+struct Held {
+    dofs: BTreeMap<u32, u8>,
+    directions: BTreeMap<u32, BTreeSet<Direction>>,
+}
+
+/// The unit vector `n` or `-n`, one of the two for both: they hold the same motion.
+fn one_sign(n: [f64; 3]) -> [u64; 3] {
+    let n = snapped(n);
+    let sign = canonical_sign(n);
+    // Adding zero makes a negative zero a positive one.
+    n.map(|c| (sign * c + 0.0).to_bits())
+}
+
+impl Model {
+    /// The combinations, by name.
+    pub fn combinations(&self) -> &BTreeMap<String, Combination> {
+        &self.combinations
+    }
+
+    pub fn combination(&self, name: &str) -> Option<&Combination> {
+        self.combinations.get(name)
+    }
+
+    /// Add a combination of linear static steps. Steps and combinations share their names, since
+    /// results are asked for by either. Whether the steps can be added is
+    /// [`Model::superposable`]'s to say: it depends on the mesh and the supports, which may change.
+    pub fn add_combination(&mut self, name: &str, combination: Combination) -> Result<()> {
+        if self.step(name).is_some() {
+            return Err(Error::Invalid(format!("combination `{name}`: a step has this name, and results are asked for by either; choose another")));
+        }
+        combination.validate().map_err(|e| context("combination", name, e))?;
+        for step in combination.steps() {
+            self.linear_static(step).map_err(|e| context("combination", name, e))?;
+        }
+        insert_new(&mut self.combinations, "combination", name, combination)
+    }
+
+    pub fn remove_combination(&mut self, name: &str) -> Result<Combination> {
+        remove_existing(&mut self.combinations, "combination", name)
+    }
+
+    /// Refuse `name` for a step when a combination has it: results are asked for by either.
+    pub(crate) fn not_a_combination(&self, name: &str) -> Result<()> {
+        if self.combinations.contains_key(name) {
+            return Err(Error::Invalid(format!("step `{name}`: a combination has this name, and results are asked for by either; choose another")));
+        }
+        Ok(())
+    }
+
+    /// The combinations that add step `step`, in words.
+    pub(crate) fn combination_users(&self, step: &str) -> impl Iterator<Item = String> {
+        self.combinations.iter().filter(move |(_, c)| c.uses(step)).map(|(n, _)| format!("combination `{n}`"))
+    }
+
+    /// Step `name`, which must be a linear static one.
+    fn linear_static(&self, name: &str) -> Result<&Step> {
+        let step = self.step(name).ok_or_else(|| Error::NotFound(format!("step `{}`", short(name))))?;
+        if !matches!(step.procedure, Procedure::Static {}) {
+            return Err(Error::Invalid(format!(
+                "step `{name}` is a {} step: only linear static steps are added (their results are proportional to their loads)",
+                step.procedure.name()
+            )));
+        }
+        Ok(step)
+    }
+
+    /// Whether the steps of `combination` can be added as the model stands: linear static steps
+    /// without an initial stress or a thermal strain that hold the same degrees of freedom. The
+    /// error names the step and the reason. Prescribed displacements may differ between the
+    /// steps: they are loads like the others, taken with the step's factor.
+    pub fn superposable(&self, combination: &Combination) -> Result<()> {
+        self.superposable_on(combination, || Cow::Owned(self.resolve_supports(combination)))
+    }
+
+    /// [`Model::superposable`] with the resolved sets at hand, asked for only when the steps have
+    /// different boundary conditions.
+    pub(crate) fn superposable_on<'r>(&self, combination: &Combination, resolved: impl FnOnce() -> Cow<'r, Resolved>) -> Result<()> {
+        if let Some(contact) = self.contacts.keys().next() {
+            return Err(Error::Invalid(format!(
+                "contact `{contact}` acts in every step, and what it transmits is not proportional to the load: a model with contacts has no linear static results to add"
+            )));
+        }
+        let mut steps = Vec::with_capacity(combination.terms.len());
+        for name in combination.steps() {
+            let step = self.linear_static(name)?;
+            if let Some(load) = step.loads.iter().find(|l| self.load(l).is_some_and(Load::is_temperature)) {
+                return Err(Error::Invalid(format!(
+                    "step `{name}` has a thermal strain (load `{load}`): not supported yet in a combination, whose factor would scale it"
+                )));
+            }
+            if let Some((field, _)) = self.initial_fields.iter().find(|(_, f)| matches!(f, InitialField::Stress { .. })) {
+                return Err(Error::Invalid(format!(
+                    "step `{name}` starts from an initial stress (initial field `{field}`): not supported yet in a combination, whose factor would scale it"
+                )));
+            }
+            steps.push(step);
+        }
+        // Steps with the same boundary conditions hold the same: nothing to compare on the mesh.
+        let Some((first, others)) = steps.split_first() else { return Ok(()) };
+        if others.iter().all(|s| s.boundary_conditions == first.boundary_conditions) {
+            return Ok(());
+        }
+        let resolved = resolved();
+        let rotating = self.rotational_nodes(|l| resolved.planar.contains_key(&l));
+        let reference = self.held(first, &resolved, &rotating)?;
+        for step in others.iter().filter(|s| s.boundary_conditions != first.boundary_conditions) {
+            let held = self.held(step, &resolved, &rotating)?;
+            if let Some(why) = held_apart(&resolved, (&first.name, &reference), (&step.name, &held)) {
+                return Err(Error::Invalid(format!(
+                    "steps `{}` and `{}` hold different degrees of freedom ({why}): the sum of their results solves neither support",
+                    first.name, step.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// What [`Model::held`] reads of the model resolved against its mesh: the sets the steps of
+    /// `combination` hold and those of the 2D sections.
+    fn resolve_supports(&self, combination: &Combination) -> Resolved {
+        let supports = combination.steps().filter_map(|s| self.step(s)).flat_map(|s| &s.boundary_conditions);
+        let supported = supports.filter_map(|name| self.boundary_conditions.get(name)?.target().set());
+        let planar = self.sections.values().filter(|s| s.kind.extent().is_some()).map(|s| s.set.as_str());
+        let names: BTreeSet<&str> = supported.chain(planar).collect();
+        let sets = names.into_iter().filter_map(|name| Some((name.to_string(), self.resolve_set_partial(name)?))).collect();
+        Resolved {
+            planar: self.planar_elements(&sets),
+            twist: self.sections.values().any(|s| s.kind.twist()),
+            reference_point_nodes: self.reference_point_nodes(),
+            sets,
+            ..Resolved::default()
+        }
+    }
+
+    /// What step `step` holds on the mesh as it is. The degrees of freedom a node does not have
+    /// are left out: rotations where no shell or beam ends (`rotating`), and motion out of the
+    /// plane of a 2D model.
+    fn held(&self, step: &Step, resolved: &Resolved, rotating: &BTreeSet<u32>) -> Result<Held> {
+        let in_plane: u8 = match (resolved.is_planar(), resolved.twist) {
+            (false, _) => 0b111_111,
+            (true, false) => 0b100_011,
+            (true, true) => 0b100_111,
+        };
+        let points: BTreeSet<u32> = resolved.reference_point_nodes.values().copied().collect();
+        let exists = |node: u32| if rotating.contains(&node) || points.contains(&node) { in_plane } else { in_plane & 0b000_111 };
+        let mut held = Held::default();
+        for name in &step.boundary_conditions {
+            let Some(bc) = self.boundary_conditions.get(name) else { continue };
+            for &node in resolved.target_nodes(bc.target()) {
+                let mask = bc.dofs().bits() & exists(node);
+                if mask != 0 {
+                    *held.dofs.entry(node).or_default() |= mask;
+                }
+            }
+            if let BoundaryCondition::Symmetry { target, plane } = bc
+                && let Some(n) = plane.inclined()
+            {
+                for &node in resolved.target_nodes(target) {
+                    let rotates = exists(node) & 0b111_000 != 0;
+                    held.directions.entry(node).or_default().insert((one_sign(n), rotates));
+                }
+            }
+            for d in bc.held_directions(self, resolved).map_err(|e| context("boundary condition", name, e))?.held {
+                held.directions.entry(d.node).or_default().insert((one_sign(d.direction), false));
+            }
+        }
+        Ok(held)
+    }
+}
+
+/// The first place where two steps, each with its name, hold different motion, in words; `None`
+/// when they hold the same.
+fn held_apart(resolved: &Resolved, a: (&str, &Held), b: (&str, &Held)) -> Option<String> {
+    let place = |node: u32| match resolved.reference_point_nodes.iter().find(|(_, label)| **label == node) {
+        Some((name, _)) => format!("reference point `{name}`"),
+        None => format!("node {node}"),
+    };
+    let nodes: BTreeSet<u32> = a.1.dofs.keys().chain(b.1.dofs.keys()).copied().collect();
+    for node in nodes {
+        let (x, y) = (a.1.dofs.get(&node).copied().unwrap_or(0), b.1.dofs.get(&node).copied().unwrap_or(0));
+        if let Some((bit, word)) = (0u8..).zip(DOF_WORDS).find(|(bit, _)| ((x ^ y) >> bit) & 1 != 0) {
+            let (with, without) = if (x >> bit) & 1 != 0 { (a.0, b.0) } else { (b.0, a.0) };
+            return Some(format!("{} is held {word} in `{with}`, not in `{without}`", place(node)));
+        }
+    }
+    let nodes: BTreeSet<u32> = a.1.directions.keys().chain(b.1.directions.keys()).copied().collect();
+    nodes.into_iter().find(|n| a.1.directions.get(n) != b.1.directions.get(n)).map(|n| {
+        format!(
+            "{} is held along other directions in `{}` than in `{}` (an inclined symmetry plane, a frictionless or a cylindrical support)",
+            place(n),
+            b.0,
+            a.0
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ElementKind, NonlinearStatic, Section, Set, Symmetry, Target};
+    use serde_json::json;
+
+    fn combination(terms: &[(&str, f64)]) -> Combination {
+        Combination { terms: terms.iter().map(|(s, f)| Term { step: (*s).into(), factor: *f }).collect(), note: String::new() }
+    }
+
+    /// One hex8 with a set at its base (`base`), one at a corner (`corner`), and the static steps
+    /// `A` and `B`, each with the boundary conditions named after it.
+    fn model(a: BoundaryCondition, b: BoundaryCondition) -> Model {
+        let mut m = Model::default();
+        for (i, xyz) in
+            [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]].iter().enumerate()
+        {
+            m.set_node(i as u32 + 1, *xyz).unwrap();
+        }
+        m.set_element(1, ElementKind::Hex8, (1..=8).collect()).unwrap();
+        m.add_set("base", Set { nodes: vec![1, 2, 3, 4], ..Set::default() }).unwrap();
+        m.add_set("corner", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        for (step, bc) in [("A", a), ("B", b)] {
+            let name = format!("hold{step}");
+            m.add_boundary_condition(&name, bc).unwrap();
+            let mut s = Step::new(step, Procedure::Static {});
+            s.boundary_conditions.insert(name);
+            m.add_step(s, None).unwrap();
+        }
+        m
+    }
+
+    fn base() -> Target {
+        Target::Set("base".into())
+    }
+
+    fn fixed() -> BoundaryCondition {
+        BoundaryCondition::Fixed { target: base() }
+    }
+
+    #[test]
+    fn a_combination_round_trips_and_a_model_without_one_writes_nothing_new() {
+        let mut m = model(fixed(), fixed());
+        assert!(serde_json::to_value(&m).unwrap().get("combinations").is_none());
+        let mut c = combination(&[("A", 1.35), ("B", -1.5)]);
+        c.note = "factors from the project's load list".into();
+        m.add_combination("Lift", c.clone()).unwrap();
+        m.superposable(&c).unwrap();
+        let saved = serde_json::to_value(&m).unwrap();
+        assert_eq!(
+            saved["combinations"]["Lift"],
+            json!({"terms": [{"step": "A", "factor": 1.35}, {"step": "B", "factor": -1.5}], "note": "factors from the project's load list"})
+        );
+        assert_eq!(serde_json::from_value::<Model>(saved).unwrap(), m);
+        assert_eq!(m.without_mesh().combinations(), m.combinations());
+        assert!(m.definition_counts().contains(&("combinations", 1)));
+        // It is no input of a step.
+        let before = serde_json::to_string(&m.step_inputs("A").unwrap()).unwrap();
+        m.remove_combination("Lift").unwrap();
+        assert_eq!(serde_json::to_string(&m.step_inputs("A").unwrap()).unwrap(), before);
+        assert!(m.remove_combination("Lift").is_err());
+    }
+
+    #[test]
+    fn steps_and_combinations_share_their_names() {
+        let mut m = model(fixed(), fixed());
+        let e = m.add_combination("A", combination(&[("B", 1.0)])).unwrap_err().to_string();
+        assert!(e.contains("`A`") && e.contains("a step has this name"), "{e}");
+        m.add_combination("Both", combination(&[("A", 1.0), ("B", 1.0)])).unwrap();
+        assert!(m.add_combination("Both", combination(&[("A", 1.0)])).is_err());
+        let before = m.clone();
+        for e in
+            [m.add_step(Step::new("Both", Procedure::Static {}), None).unwrap_err(), m.rename(crate::rename::Kind::Step, "A", "Both").unwrap_err()]
+        {
+            assert!(e.to_string().contains("combination") && e.to_string().contains("`Both`"), "{e}");
+        }
+        assert_eq!(m, before);
+        // Names keep the rule of every definition; the note takes free text.
+        let e = m.add_combination("Lift, side wind", combination(&[("A", 1.0)])).unwrap_err().to_string();
+        assert!(e.contains("try `Lift__side_wind`"), "{e}");
+    }
+
+    #[test]
+    fn a_step_in_use_is_renamed_along_and_kept() {
+        let mut m = model(fixed(), fixed());
+        m.add_combination("Both", combination(&[("A", 1.0), ("B", 2.0)])).unwrap();
+        m.rename(crate::rename::Kind::Step, "A", "Weight").unwrap();
+        assert_eq!(m.combination("Both"), Some(&combination(&[("Weight", 1.0), ("B", 2.0)])));
+        let before = m.clone();
+        let e = m.remove_step("Weight").unwrap_err();
+        assert!(matches!(e, Error::InUse(_)) && e.to_string().contains("combination `Both`"), "{e}");
+        // A step that is no longer linear static would leave a file that cannot be opened again.
+        let e = m.replace_step(Step::new("B", Procedure::NonlinearStatic(NonlinearStatic::default()))).unwrap_err().to_string();
+        assert!(e.contains("combination `Both`") && e.contains("model.combination.delete"), "{e}");
+        assert_eq!(m, before);
+        m.remove_combination("Both").unwrap();
+        m.remove_step("Weight").unwrap();
+    }
+
+    #[test]
+    fn hostile_combinations_are_refused() {
+        let mut m = model(fixed(), fixed());
+        m.add_step(Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }), None).unwrap();
+        m.add_step(Step::new("Large", Procedure::NonlinearStatic(NonlinearStatic::default())), None).unwrap();
+        let before = m.clone();
+        for (terms, why) in [
+            (vec![], "at least one term"),
+            (vec![("A", 1.0), ("Nope", 1.0)], "step `Nope`"),
+            (vec![("A", 1.0), ("Modes", 1.0)], "only linear static"),
+            (vec![("Large", 1.0)], "only linear static"),
+            (vec![("A", f64::NAN)], "finite"),
+            (vec![("A", f64::INFINITY)], "finite"),
+            (vec![("A", 1e10)], "beyond"),
+            (vec![("A", 1.0), ("A", 2.0)], "listed twice"),
+            (vec![("A", 1.0); MAX_TERMS + 1], "at most"),
+        ] {
+            let e = m.add_combination("C", combination(&terms)).unwrap_err().to_string();
+            assert!(e.contains("combination `C`") && e.contains(why), "{e}");
+        }
+        for note in ["x".repeat(MAX_NOTE + 1), "bell \u{7}".into()] {
+            assert!(m.add_combination("C", Combination { note, ..combination(&[("A", 1.0)]) }).is_err());
+        }
+        for name in ["", "1st", "a b", &"n".repeat(200)] {
+            assert!(m.add_combination(name, combination(&[("A", 1.0)])).is_err(), "{name}");
+        }
+        for bad in [json!({"terms": [{"step": "A"}]}), json!({"terms": [{"step": "A", "factor": 1, "sign": -1}]}), json!({"note": "none"})] {
+            assert!(serde_json::from_value::<Combination>(bad.clone()).is_err(), "{bad}");
+        }
+        assert_eq!(m, before, "refusals change nothing");
+    }
+
+    #[test]
+    fn the_steps_must_hold_the_same_degrees_of_freedom() {
+        let both = combination(&[("A", 1.0), ("B", 1.0)]);
+        let held = |values: [Option<f64>; 6]| BoundaryCondition::Displacement { target: base(), values };
+        let zero = Some(0.0);
+        let x = |plane| BoundaryCondition::Symmetry { target: base(), plane };
+        let leaning = |n| x(Symmetry::Normal(n));
+        let cylinder = |radial, axial| BoundaryCondition::Cylindrical {
+            target: base(),
+            origin: [0.5, 0.5, 0.0],
+            axis: [0.0, 0.0, 1.0],
+            radial,
+            axial,
+            tangential: None,
+        };
+        // The same motion held under another name, with another value or from the other side; a
+        // solid node has no rotations to hold.
+        for (a, b) in [
+            (fixed(), held([zero, zero, zero, None, None, None])),
+            (held([zero, None, None, None, None, None]), held([Some(1e-3), None, None, None, None, None])),
+            (x(Symmetry::X), held([zero, None, None, None, None, None])),
+            (leaning([1.0, 1.0, 0.0]), leaning([-1.0, -1.0, 0.0])),
+            (cylinder(zero, zero), cylinder(Some(1e-3), zero)),
+        ] {
+            model(a.clone(), b.clone()).superposable(&both).unwrap_or_else(|e| panic!("{a:?} and {b:?}: {e}"));
+        }
+        for (a, b, why) in [
+            (fixed(), held([zero, zero, None, None, None, None]), "node 1 is held along Z in `A`, not in `B`"),
+            (BoundaryCondition::Fixed { target: Target::Set("corner".into()) }, fixed(), "node 2 is held along X in `B`, not in `A`"),
+            (leaning([1.0, 1.0, 0.0]), leaning([1.0, 2.0, 0.0]), "node 1 is held along other directions"),
+            (cylinder(zero, zero), cylinder(zero, None), "node 1 is held along other directions"),
+        ] {
+            let e = model(a, b).superposable(&both).unwrap_err().to_string();
+            assert!(e.contains("steps `A` and `B` hold different degrees of freedom") && e.contains(why), "{e}");
+        }
+    }
+
+    /// On shells the rotations are held too, and in a 2D model nothing moves out of the plane.
+    #[test]
+    fn only_the_degrees_of_freedom_a_node_has_count() {
+        let both = combination(&[("A", 1.0), ("B", 1.0)]);
+        let held = |values| BoundaryCondition::Displacement { target: base(), values };
+        let zero = Some(0.0);
+        let sheet = |b: BoundaryCondition, kind| {
+            let mut m = model(fixed(), b);
+            m.remove_element(1).unwrap();
+            m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+            m.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+            m.add_material("Steel", crate::Material { density: Some(7850.0), ..Default::default() }).unwrap();
+            m.add_section("S", serde_json::from_value::<Section>(json!({"set": "all", "material": "Steel", "kind": kind})).unwrap()).unwrap();
+            m
+        };
+        let shell = json!({"type": "shell", "thickness": 0.1});
+        let e = sheet(held([zero, zero, zero, None, None, None]), shell.clone()).superposable(&both).unwrap_err().to_string();
+        assert!(e.contains("node 1 is held about X in `A`, not in `B`"), "{e}");
+        sheet(held([zero; 6]), shell).superposable(&both).unwrap();
+        let plane = json!({"type": "plane_stress", "thickness": 0.1});
+        sheet(held([zero, zero, None, None, None, None]), plane.clone()).superposable(&both).unwrap();
+        // A frictionless support of a 2D model holds the normals of its set's edges.
+        let smooth = |kind| {
+            let mut m = sheet(fixed(), kind);
+            m.add_set("side", Set { edges: vec![crate::ElementEdge { element: 1, edge: 1 }], ..Set::default() }).unwrap();
+            m.add_boundary_condition("slide", BoundaryCondition::Frictionless { target: Target::Set("side".into()) }).unwrap();
+            for (bc, on) in [("holdA", false), ("slide", true)] {
+                m.set_boundary_condition_active("A", bc, on).unwrap();
+            }
+            m
+        };
+        let mut m = smooth(plane);
+        let e = m.superposable(&both).unwrap_err().to_string();
+        assert!(e.contains("node 1 is held along X in `B`, not in `A`"), "{e}");
+        // The same face held under two names.
+        m.add_boundary_condition("again", BoundaryCondition::Frictionless { target: Target::Set("side".into()) }).unwrap();
+        for (bc, on) in [("holdB", false), ("again", true)] {
+            m.set_boundary_condition_active("B", bc, on).unwrap();
+        }
+        m.superposable(&both).unwrap();
+    }
+
+    #[test]
+    fn a_part_that_does_not_follow_the_load_is_refused() {
+        let mut m = model(fixed(), fixed());
+        let both = combination(&[("A", 1.0), ("B", 1.0)]);
+        // An initial temperature alone strains nothing.
+        m.set_initial_field("Warm", InitialField::Temperature { values: BTreeMap::from([(1, 300.0)]), source: String::new() }).unwrap();
+        m.superposable(&both).unwrap();
+        let mut hot = m.clone();
+        hot.add_load("Heat", Load::Temperature { target: base(), value: 400.0 }).unwrap();
+        hot.set_load_active("B", "Heat", true).unwrap();
+        let e = hot.superposable(&both).unwrap_err().to_string();
+        assert!(e.contains("step `B` has a thermal strain (load `Heat`)"), "{e}");
+        hot.superposable(&combination(&[("A", 2.0)])).unwrap();
+        m.set_initial_field("Weld", InitialField::Stress { values: BTreeMap::from([(1, [1.0; 6])]), source: String::new() }).unwrap();
+        let e = m.superposable(&both).unwrap_err().to_string();
+        assert!(e.contains("step `A` starts from an initial stress (initial field `Weld`)"), "{e}");
+    }
+
+    #[test]
+    fn contacts_and_later_edits_are_named() {
+        let mut m = model(fixed(), fixed());
+        let both = combination(&[("A", 1.0), ("B", 1.0)]);
+        m.add_combination("Both", both.clone()).unwrap();
+        let warned = |m: &Model| m.check().into_iter().filter(|d| d.subject == "combination `Both`").map(|d| d.message).collect::<Vec<_>>();
+        assert!(warned(&m).is_empty());
+        // The supports of one step change after the combination was defined.
+        m.set_boundary_condition_active("B", "holdB", false).unwrap();
+        assert!(matches!(warned(&m).as_slice(), [w] if w.contains("hold different degrees of freedom")), "{:?}", warned(&m));
+        m.set_boundary_condition_active("B", "holdB", true).unwrap();
+        m.add_contact("touch", serde_json::from_value(json!({"surfaces": {"type": "general"}})).unwrap()).unwrap();
+        let e = m.superposable(&both).unwrap_err().to_string();
+        assert!(e.contains("contact `touch`") && e.contains("not proportional"), "{e}");
+    }
+}
