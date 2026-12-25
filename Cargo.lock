@@ -2489,10 +2489,12 @@ dependencies = [
  "fieldcraft-lbm-gpu",
  "fieldcraft-mcp",
  "fieldcraft-mesh-gpu",
+ "fieldcraft-model",
  "fieldcraft-render",
  "fieldcraft-update",
  "png",
  "serde_json",
+ "signal-hook",
 ]
 
 [[package]]

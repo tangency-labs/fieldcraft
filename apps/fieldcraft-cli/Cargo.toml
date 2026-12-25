@@ -14,12 +14,17 @@ fieldcraft-engine = { workspace = true }
 fieldcraft-lbm-gpu = { workspace = true }
 fieldcraft-fv-gpu = { workspace = true }
 fieldcraft-mesh-gpu = { workspace = true }
+fieldcraft-model = { workspace = true }
 fieldcraft-gpu = { workspace = true }
 fieldcraft-render = { workspace = true }
 fieldcraft-io = { workspace = true }
 fieldcraft-mcp = { workspace = true }
 fieldcraft-update = { workspace = true }
 serde_json = { workspace = true }
+
+# SIGTERM and SIGINT end a script the soft way (interrupt.rs), with the app's crate for it.
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.4"
 
 [dev-dependencies]
 png = { workspace = true }

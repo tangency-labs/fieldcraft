@@ -12,6 +12,9 @@ use crate::{EngineError, Result, Session};
 /// The parameters that ask for an early stop.
 pub(super) const KEYS: [&str; 3] = ["max_seconds", "stop_at", "stop_file"];
 
+/// What ended a run that was interrupted, in place of a parameter's name.
+pub(super) const INTERRUPT: &str = "interrupt";
+
 /// What ends the run, asked between chunks of steps ([`fieldcraft_lbm::solve::Halt`]).
 pub(super) struct StopRule {
     started: Instant,

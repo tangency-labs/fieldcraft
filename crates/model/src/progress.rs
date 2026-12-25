@@ -17,7 +17,7 @@
 //! discards what it was building, so a cancelled command changes nothing.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -279,6 +279,10 @@ pub struct Progress {
     state: Mutex<State>,
     live: Mutex<Live>,
     cancelled: AtomicBool,
+    /// Asked to finish early ([`Progress::interrupt`]).
+    interrupted: AtomicBool,
+    /// How many [`Finishing`] guards are alive: the work under way ends by itself when asked.
+    finishing: AtomicUsize,
     backend: Mutex<Option<BackendDiagnostic>>,
     observations: AtomicU64,
 }
@@ -339,9 +343,28 @@ impl Progress {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
-    /// Whether [`Progress::cancel`] was called.
+    /// Ask the work under way to finish early and nothing to follow it: work that can end with
+    /// what it has so far ([`Progress::finishing`]) does, and any other is cancelled.
+    pub fn interrupt(&self) {
+        self.interrupted.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Progress::interrupt`] was called.
+    pub fn is_interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::Relaxed)
+    }
+
+    /// While the guard lives, [`Progress::interrupt`] does not cancel: its holder watches
+    /// [`Progress::is_interrupted`] and ends by itself.
+    pub fn finishing(self: &Arc<Self>) -> Finishing {
+        self.finishing.fetch_add(1, Ordering::Relaxed);
+        Finishing(self.clone())
+    }
+
+    /// Whether the work is to be dropped: [`Progress::cancel`] was called, or
+    /// [`Progress::interrupt`] with nothing that ends by itself.
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
+        self.cancelled.load(Ordering::Relaxed) || (self.is_interrupted() && self.finishing.load(Ordering::Relaxed) == 0)
     }
 
     /// `Err(Cancelled)` once cancelled: for work on a thread that does not report (a thread
@@ -355,6 +378,16 @@ impl Progress {
             f(&mut s);
             self.observations.fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+/// Work that ends by itself when interrupted ([`Progress::finishing`]).
+#[derive(Debug)]
+pub struct Finishing(Arc<Progress>);
+
+impl Drop for Finishing {
+    fn drop(&mut self) {
+        self.0.finishing.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -517,6 +550,22 @@ mod tests {
         let live = Live { wall_cells: Arc::new(vec![3, 4]), ..Live::default() };
         let back = Live::from_wire(&serde_json::to_string(&live).unwrap()).unwrap();
         assert_eq!(*back.wall_cells, vec![3, 4]);
+    }
+
+    /// An interrupt cancels, except work that ends by itself, and again once that has ended; a
+    /// cancel always does.
+    #[test]
+    fn an_interrupt_leaves_finishing_work_alone() {
+        let p = Progress::new();
+        let guard = p.finishing();
+        p.interrupt();
+        assert!(p.is_interrupted() && !p.is_cancelled() && p.check().is_ok());
+        drop(guard);
+        assert!(p.is_cancelled() && p.check().is_err());
+        let p = Progress::new();
+        let _guard = p.finishing();
+        p.cancel();
+        assert!(p.is_cancelled());
     }
 
     #[test]
