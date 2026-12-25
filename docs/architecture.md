@@ -230,6 +230,12 @@ Three checks keep the pin current:
    The model keeps the walls by persistent face names, and the surfaces are built again whenever
    the design is opened, after the defeatures and partitions and before the face merges and
    splits.
+   `geometry.interior` makes the space inside a hollow solid a body `<body>/<name>` beside it
+   (`fieldcraft-geometry::interior`): the edges round its openings part the solid's faces, the
+   group whose enclosed volume is negative (its normals point into the space) is the wall, and
+   the kernel closes each opening with a flat face and sews them. Wall faces keep the solid's
+   names, the openings are `opening:<k>`. It is built after the defeatures and before the
+   partitions, so an interior is cut, merged and meshed as any body is.
    `shell::field` computes a cross (4-RoSy) orientation field over the whole finished mesh, across
    faces and bodies, for the aligned quad meshers to come (#1353): extrinsic smoothing (Jakob et
    al. 2015) on a multiresolution hierarchy, curve tangents as hard constraints, colour phases

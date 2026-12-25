@@ -391,6 +391,14 @@ pub static CATALOGUE: &[Capability] = &[
         "Close an imported surface's gaps under a tolerance: open points welded, T-junctions split",
         &["geometry.stitch.delete"],
     ),
+    covering(
+        "geometry.interior",
+        "Interior",
+        Geometry,
+        "Clean up",
+        "Make the space inside a hollow solid a body: its openings closed by flat faces, its walls named as the solid's",
+        &["geometry.interior.delete"],
+    ),
     // Propose lists the walls first, the clear ones and those to decide.
     Capability {
         more: &["geometry.midsurface.propose"],

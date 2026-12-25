@@ -860,6 +860,7 @@ impl Model {
             face_splits: _,
             defeatures: _,
             midsurfaces,
+            interiors: _,
             instances,
             // Load factors and choices only: dimensionless.
             fatigue: _,

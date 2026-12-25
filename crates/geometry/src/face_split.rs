@@ -89,6 +89,18 @@ impl Design {
 }
 
 impl Shape {
+    /// Face `face` and the faces splits cut from it, and from those.
+    pub(crate) fn pieces_of(&self, face: u32) -> Vec<u32> {
+        let mut out = vec![face];
+        // A split applies after those that made its face.
+        for c in &self.cuts {
+            if out.contains(&c.a) {
+                out.push(c.b);
+            }
+        }
+        out
+    }
+
     /// This shape with face `face` split along the plane through `point` normal to `normal`:
     /// `split:<name>:a` on its negative side, `split:<name>:b` on the other.
     pub fn split_face(&self, name: &str, face: &str, point: [f64; 3], normal: [f64; 3]) -> Result<Shape> {

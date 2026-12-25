@@ -49,6 +49,8 @@ pub struct Design {
     /// The midsurfaces last built from [`Design::source`], which partitions and merges do not
     /// change: built once, not at every cut.
     pub(crate) built: std::sync::Arc<Vec<crate::midsurface::Built>>,
+    /// The interiors among the bodies ([`Design::with_interiors`]).
+    pub(crate) interiors: std::sync::Arc<crate::interior::Interiors>,
 }
 
 /// A feature of the design that failed to rebuild.
@@ -103,6 +105,23 @@ impl Design {
     /// The body `name` of the design as opened (before any partition), with its merged faces.
     pub fn source_body(&self, name: &str) -> Option<&Shape> {
         self.opened.iter().find(|b| b.name == name)
+    }
+
+    /// What the faces of body `name`, named as they were before any merge or split, are called with them: every piece of
+    /// a split face, each name once, in the order given.
+    pub fn merged_names(&self, name: &str, faces: &[String]) -> Vec<String> {
+        let (Some(before), Some(now)) = (self.source.iter().find(|b| b.name == name), self.source_body(name)) else { return faces.to_vec() };
+        let mut out: Vec<String> = Vec::with_capacity(faces.len());
+        for i in faces.iter().flat_map(|f| before.faces_named(f)) {
+            // The source has no merges, so its faces are the B-rep's, which a merge only maps to others.
+            let f = if now.face_map.is_empty() { Some(i) } else { now.face_map.get(i as usize).copied() };
+            for f in f.iter().flat_map(|f| now.pieces_of(*f)) {
+                if let Some(f) = now.faces.get(f as usize).filter(|f| !out.contains(&f.name)) {
+                    out.push(f.name.clone());
+                }
+            }
+        }
+        out
     }
 
     /// The body of the design as opened that `name` is, or that partitions cut it from
@@ -337,6 +356,7 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         defeat: None,
         mids: Vec::new(),
         built: Default::default(),
+        interiors: Default::default(),
     })
 }
 
