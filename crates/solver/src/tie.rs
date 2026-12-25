@@ -54,14 +54,18 @@
 //! leaving one side enters the other.
 //!
 //! **Scope.** Linear and quadratic solid faces (tri3, quad4, tri6, quad8, including mixed
-//! linear/quadratic pairs) in 3D models; explicit dynamics refuses ties by name.
+//! linear/quadratic pairs) and linear 3D shell edges (tri3, quad4) tied to solid faces
+//! ([`shell_solid`]) in 3D linear implicit analyses; explicit dynamics, nonlinear static, and heat
+//! transfer refuse shell-edge ties by name.
+
+mod shell_solid;
 
 use std::collections::BTreeMap;
 
 use fieldcraft_fem::DofKind;
 use fieldcraft_fem::contact::{Aabb, Grid, bounds};
 use fieldcraft_fem::mortar::{FACE_NODES, alpha, integrate_faces, reversed};
-use fieldcraft_model::{Model, Resolved};
+use fieldcraft_model::{Model, Resolved, Tie};
 
 use crate::constraints::{Row, Source};
 use crate::contact::faces;
@@ -154,12 +158,13 @@ pub(crate) struct TieNodes<'a, F> {
     pub faces: F,
 }
 
-/// The constraint rows of the ties, one per secondary node (of one tie or several) and kind in
-/// `kinds` (secondary nodes by slot, kinds in order); `dof(slot, kind)` numbers the degrees of
-/// freedom. The same mortar weights tie displacements (the translations) and temperatures (one
-/// scalar per node). Warnings name the secondary nodes left free and those several ties share.
+/// The constraint rows of the solid–solid ties `ties`, one per secondary node (of one tie or
+/// several) and kind in `kinds` (secondary nodes by slot, kinds in order); `dof(slot, kind)`
+/// numbers the degrees of freedom. The same mortar weights tie displacements (the translations)
+/// and temperatures (one scalar per node). Warnings name the secondary nodes left free and those
+/// several ties share.
 pub(crate) fn rows_of<'m, F>(
-    model: &'m Model,
+    ties: &[(&'m str, &'m Tie)],
     nodes: &TieNodes<'_, F>,
     kinds: &[DofKind],
     dof: impl Fn(usize, DofKind) -> Result<usize>,
@@ -176,7 +181,7 @@ where
     let mut mid_sides: BTreeMap<usize, (usize, usize, usize)> = BTreeMap::new();
     let corners = |f: &TieFace| -> Vec<Vec3> { f.nodes.iter().map(|n| nodes.xyz.get(*n).copied().unwrap_or_default()).collect() };
     let label = |n: usize| nodes.labels.get(n).copied().unwrap_or(0);
-    for (name, tie) in model.ties() {
+    for &(name, tie) in ties {
         let owner = format!("tie `{name}`");
         let secondary = (nodes.faces)(&owner, &tie.secondary)?;
         let main = (nodes.faces)(&owner, &tie.main)?;
@@ -212,8 +217,8 @@ where
             let coefficients = dual(&xs).ok_or_else(|| Error::Invalid(format!("{owner}: a secondary face at node {first} has no area")))?;
             for n in &f.nodes {
                 let (ties, _) = held.entry(*n).or_default();
-                if ties.last() != Some(&name.as_str()) {
-                    ties.push(name.as_str());
+                if ties.last() != Some(&name) {
+                    ties.push(name);
                 }
             }
             grid.candidates_in(&bounds(&xs, 0.0), &mut candidates);
@@ -332,8 +337,8 @@ where
     Ok(out)
 }
 
-/// The displacement constraint rows of every tie in a structural analysis (three translations
-/// per secondary node).
+/// The displacement (and, for shell-edge ties, rotational) constraint rows of every tie in a
+/// structural analysis.
 pub fn rows<'m>(model: &'m Model, resolved: &Resolved, mesh: &Mesh, warnings: &mut Vec<String>) -> Result<Vec<Row<'m>>> {
     if model.ties().is_empty() {
         return Ok(Vec::new());
@@ -342,15 +347,40 @@ pub fn rows<'m>(model: &'m Model, resolved: &Resolved, mesh: &Mesh, warnings: &m
         let name = model.ties().keys().next().map_or("", String::as_str);
         return Err(Error::NotSupported(format!("ties (tie `{name}`) in 2D models")));
     }
-    let nodes = TieNodes {
-        xyz: &mesh.xyz,
-        labels: &mesh.labels,
-        faces: |owner: &str, set: &str| -> Result<Vec<TieFace>> {
-            Ok(faces(model, resolved, mesh, owner, set, true)?.into_iter().map(|f| TieFace { nodes: f.nodes, thickness: f.thickness }).collect())
-        },
-    };
-    let translations = [DofKind::Ux, DofKind::Uy, DofKind::Uz];
-    rows_of(model, &nodes, &translations, |slot, kind| mesh.dof(slot, kind), warnings)
+    let (shell_ties, solid_ties): (Vec<(&'m str, &'m Tie)>, Vec<(&'m str, &'m Tie)>) =
+        model.ties().iter().map(|(n, t)| (n.as_str(), t)).partition(|(_, t)| model.is_shell_edge_tie(resolved, t));
+    let mut out = Vec::new();
+    let mut solid_secondary: BTreeMap<usize, &'m str> = BTreeMap::new();
+    if !solid_ties.is_empty() {
+        let nodes = TieNodes {
+            xyz: &mesh.xyz,
+            labels: &mesh.labels,
+            faces: |owner: &str, set: &str| -> Result<Vec<TieFace>> {
+                Ok(faces(model, resolved, mesh, owner, set, true)?.into_iter().map(|f| TieFace { nodes: f.nodes, thickness: f.thickness }).collect())
+            },
+        };
+        let translations = [DofKind::Ux, DofKind::Uy, DofKind::Uz];
+        out.extend(rows_of(&solid_ties, &nodes, &translations, |slot, kind| mesh.dof(slot, kind), warnings)?);
+        if !shell_ties.is_empty() {
+            for &(name, tie) in &solid_ties {
+                let set =
+                    resolved.sets.get(&tie.secondary).ok_or_else(|| Error::Internal(format!("unresolved tie secondary set `{}`", tie.secondary)))?;
+                for face in &set.faces {
+                    if let Some(face_nodes) = model.face_nodes(*face) {
+                        for node_label in face_nodes {
+                            if let Some(slot) = mesh.node(node_label) {
+                                solid_secondary.entry(slot).or_insert(name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !shell_ties.is_empty() {
+        out.extend(shell_solid::rows(model, resolved, mesh, &shell_ties, &solid_secondary, warnings)?);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

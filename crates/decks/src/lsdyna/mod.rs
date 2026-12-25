@@ -333,8 +333,12 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
     for c in model.contacts().values() {
         segment_sets.extend(c.surfaces.sets());
     }
-    for t in model.ties().values() {
-        segment_sets.extend([t.main.as_str(), t.secondary.as_str()]);
+    for (name, t) in model.ties() {
+        if model.is_shell_edge_tie(r, t) {
+            refused.insert(format!("tie `{name}`: shell-edge-to-solid-face tie (*CONTACT_TIED_SHELL_EDGE_TO_SURFACE is not written yet)"));
+        } else {
+            segment_sets.extend([t.main.as_str(), t.secondary.as_str()]);
+        }
     }
     let mut gravity_sets: BTreeSet<Option<&str>> = BTreeSet::new();
     for step in model.steps() {

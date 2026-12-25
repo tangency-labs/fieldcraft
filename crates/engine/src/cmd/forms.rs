@@ -2469,7 +2469,9 @@ pub const CONTACT_EDIT: &[Field] = &[
 pub const TIE: &[Field] = &[
     NAME,
     reference("main", "Main surface", C::Set).help("The surface the secondary is tied to; usually the coarser mesh.").req(),
-    reference("secondary", "Secondary surface", C::Set).help("The surface whose nodes are tied to the main surface.").req(),
+    reference("secondary", "Secondary surface", C::Set)
+        .help("The surface whose nodes are tied to the main surface (solid element faces, or linear 3D shell element edges).")
+        .req(),
     positive("position_tolerance", "Position tolerance", D::Length)
         .help("Secondary nodes farther than this from the main surface are left untied.")
         .hint("half the main element's thickness"),
@@ -2477,7 +2479,9 @@ pub const TIE: &[Field] = &[
 pub const TIE_EDIT: &[Field] = &[
     reference("name", "Tie", C::Tie).help("The tie to change.").req(),
     reference("main", "Main surface", C::Set).help("The surface the secondary is tied to; usually the coarser mesh.").req(),
-    reference("secondary", "Secondary surface", C::Set).help("The surface whose nodes are tied to the main surface.").req(),
+    reference("secondary", "Secondary surface", C::Set)
+        .help("The surface whose nodes are tied to the main surface (solid element faces, or linear 3D shell element edges).")
+        .req(),
     positive("position_tolerance", "Position tolerance", D::Length)
         .help("Secondary nodes farther than this from the main surface are left untied.")
         .hint("half the main element's thickness"),
