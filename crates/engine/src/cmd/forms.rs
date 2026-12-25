@@ -4171,6 +4171,22 @@ pub const SOLVE_PSD: &[Field] = &[
     int("max_newton_iterations", "Max Newton iterations", 1, 500).help("Cap on Newton iterations.").hint("50"),
     int("max_result_values", "Max result values", 1, 50_000_000).help("Cap on the modal stress values held: modes × surfaces × nodes × 6.").hint("50000000"),
 ];
+pub const RESULTS_PSD_RESPONSE: &[Field] = &[
+    SOLVED,
+    int("node", "Node", 1, u32::MAX as i64).req().help("The node whose acceleration spectrum to work out."),
+    xyz("direction", "Base direction", D::None).req().help("The direction of the base motion (normalized internally)."),
+    range("damping", "Modal damping ζ", D::None, MIN_MODAL_DAMPING, 0.999_999)
+        .help("The critical damping ratio ζ of every mode; omit when passing `modal_damping`.")
+        .hint("0.02"),
+    list("modal_damping", "Per-mode damping", &DAMPING_ITEM, 10_000).help("Optional critical damping ratios ζ, one per mode."),
+    table("psd", "Base PSD", D::PsdCurve, &["frequency", "spectral density"], fieldcraft_solver::psd::MAX_PSD_POINTS).req().help(
+        "The base's one-sided acceleration PSD: ascending frequencies and spectral densities, in display units or with a unit such as `G²/Hz`.",
+    ),
+    choice("interpolation", "Interpolation", &[("log_log", "Log–log"), ("linear", "Linear")])
+        .help("Interpolation law between the PSD's points.")
+        .def("\"log_log\""),
+    int("max_modes", "Max modes", 1, 10_000).help("The most modes to superpose, from the first."),
+];
 pub const SOLVE_SPECTRUM: &[Field] = &[
     SOLVED,
     xyz("direction", "Base direction", D::None).req().help("The direction of the base motion (normalized internally)."),

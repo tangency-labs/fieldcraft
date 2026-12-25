@@ -335,6 +335,16 @@ pub(crate) fn curves(command: &str, v: &Value) -> Option<Curves> {
         return None;
     }
     let numbers = |v: &Value| -> Option<Vec<f64>> { Some(v.as_array()?.iter().map(|n| n.as_f64().unwrap_or(f64::NAN)).collect()) };
+    if command == "results.psd_response" {
+        let xs = numbers(v.get("frequencies")?)?;
+        let label = |what: &str, quantity: &str| titled(what, v["units"][quantity].as_str());
+        let curves = [("base", "Base"), ("x", "Along X"), ("y", "Along Y"), ("z", "Along Z")];
+        let curve = |(member, name): (&'static str, &str)| {
+            Some((label(name, "acceleration_psd"), xs.iter().copied().zip(numbers(v.get(member)?)?).collect()))
+        };
+        let plots = vec![curves.into_iter().map(curve).collect::<Option<Vec<_>>>()?];
+        return Some(Curves { x_label: label("Frequency", "frequency"), plots, members: vec!["frequencies", "base", "x", "y", "z"] });
+    }
     let xs = numbers(v.pointer("/x/values")?)?;
     let (mut plots, mut members) = (Vec::new(), vec!["x"]);
     for member in ["y", "amplitude", "phase"] {
@@ -1851,6 +1861,32 @@ mod tests {
         app.reply = Some(Reply { command, label, params: json!({}), value: v, can_rerun: false });
         let texts = shown_texts(&mut app);
         for text in ["Amplitude [mm]", "7.250 at 2.000", "Phase [deg]", "0.0625"] {
+            assert!(texts.iter().any(|t| t.contains(text)), "{text} in {texts:?}");
+        }
+    }
+
+    /// The PSD response of a node opens as a plot of the base's and the node's spectra (#1748).
+    #[test]
+    fn a_psd_response_is_plotted() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run_script(&json!([
+            {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1, 0, 0]}},
+            {"command": "model.set.create", "params": {"name": "base", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "mass", "nodes": [2]}},
+            {"command": "model.mass.create", "params": {"name": "m", "target": {"set": "mass"}, "mass": 2.5}},
+            {"command": "model.spring.create", "params": {"name": "kx", "type": "spring", "first": {"set": "base"}, "second": {"set": "mass"}, "direction": {"dof": 1}, "stiffness": 1e4}},
+            {"command": "model.boundary_condition.create", "params": {"name": "fix", "type": "fixed", "target": {"set": "base"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "guide", "type": "displacement", "target": {"set": "mass"}, "values": [null, 0, 0, null, null, null]}},
+            {"command": "model.step.create", "params": {"name": "Modes", "procedure": {"type": "frequency", "modes": 1}, "boundary_conditions": ["fix", "guide"]}},
+            {"command": "solve.frequency", "params": {"step": "Modes"}},
+        ]))
+        .unwrap();
+        app.run("results.psd_response", json!({"node": 2, "direction": [1, 0, 0], "damping": 0.02, "psd": [[1, 4], [100, 4]]})).unwrap();
+        assert_eq!(app.reply.as_ref().map(|r| r.command.as_str()), Some("results.psd_response"));
+        let texts = shown_texts(&mut app);
+        for text in ["Base [(m/s²)²/Hz]", "Along X [(m/s²)²/Hz]", "Base rms"] {
             assert!(texts.iter().any(|t| t.contains(text)), "{text} in {texts:?}");
         }
     }

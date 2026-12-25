@@ -61,6 +61,7 @@ mod path;
 pub(crate) mod plan;
 mod project;
 mod psd;
+mod psd_response;
 pub(crate) mod relax;
 mod render;
 pub mod replace;
@@ -317,6 +318,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::FREQUENCY,
     solve::HARMONIC,
     psd::PSD,
+    psd_response::PSD_RESPONSE,
     spectrum::SPECTRUM,
     solve::CAVITY,
     solve::DRIVEN,

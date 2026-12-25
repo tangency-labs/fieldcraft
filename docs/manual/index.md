@@ -29,7 +29,8 @@ A step's procedure decides which solver runs it. `solve.run` solves every step i
 
 The fatigue of a linear static step is post-processing of its stress: [Fatigue (stress-life)](structural/fatigue.md).
 The peak response to an earthquake or a shock combines the modes of a frequency step (`solve.spectrum`):
-[Response spectrum](structural/response-spectrum.md).
+[Response spectrum](structural/response-spectrum.md). A node's acceleration under a random motion of the
+supports is a spectrum over frequency (`results.psd_response`): [PSD response](structural/psd-response.md).
 The structural pages that apply to several procedures: [elements](structural/elements.md),
 [materials](structural/materials.md), [contact](structural/contact.md),
 [constraints and connectors](structural/constraints-and-connectors.md),
