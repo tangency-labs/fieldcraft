@@ -1426,9 +1426,13 @@ faces and bodies share an edge.
   one edge trisected cut into four through two inner nodes: R. Garimella, *Conformal refinement of
   unstructured quadrilateral meshes*, 18th IMR, 2009, fig. 1(b), read from LANL's open report LA-UR;
   R. Schneiders, *Refining quadrilateral and hexahedral element meshes*, 5th Int. Conf. on Numerical Grid
-  Generation, 1996), in the fewest concentric transition rows that fit (a template takes three edges of its
-  row into one), each a whole circle round the ring with its templates evenly along it, the rows evenly
-  between rim and bore and plain mapped bands between them. A round outline round a round hole
+  Generation, 1996), a template taking three edges of its layer into one, the templates of a layer evenly
+  along it and plain mapped layers between. The layers step where the size field asks (#1594): walking from
+  the finer chain, a layer steps where the elements round it, at the count so far, would be shorter than the
+  field's length by more than the growth rate allows, and no layer steps by more than `1 + growth` (one
+  template always allowed), the gradient limit of the field itself (Persson 2006, above: `|∇h| ≤ g`, so
+  neighbouring elements differ by at most `1 + g`); a block that cannot reach its coarser chain so within
+  the layers across it is left to the free method, which grades by the field. A round outline round a round hole
   (an annulus) is the same ring, its corners its circles' quarter nodes; a curved band between
   two coaxial round loops (a bore's wall) is the same ring along the wall. Every circle's quarter nodes lie
   on four directions a quarter turn apart from the world axis least along its normal, so coaxial circles
