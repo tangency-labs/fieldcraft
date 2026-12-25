@@ -1,0 +1,16 @@
+[
+ {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+ {"command": "mesh.node.add", "params": {"label": 2, "xyz": [-1, 0, 0]}},
+ {"command": "model.set.create", "params": {"name": "mass", "nodes": [1]}},
+ {"command": "model.set.create", "params": {"name": "base", "nodes": [2]}},
+ {"command": "model.mass.create", "params": {"name": "m", "target": {"set": "mass"}, "mass": 4}},
+ {"command": "model.spring.create", "params": {"name": "k", "type": "spring", "first": {"set": "mass"}, "second": {"set": "base"}, "direction": {"dof": 1}, "stiffness": 400}},
+ {"command": "model.spring.create", "params": {"name": "c", "type": "dashpot", "first": {"set": "mass"}, "second": {"set": "base"}, "direction": {"dof": 1}, "coefficient": 8}},
+ {"command": "model.boundary_condition.create", "params": {"name": "yz", "type": "displacement", "target": {"set": "mass"}, "values": [null, 0, 0, null, null, null]}},
+ {"command": "model.amplitude.create", "params": {"name": "motion", "type": "periodic", "frequency": 6, "a0": 0, "terms": [{"a": 0, "b": 1}]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "shake", "type": "displacement", "target": {"set": "base"}, "values": [0.02, 0, 0, null, null, null], "amplitude": "motion"}},
+ {"command": "model.step.create", "params": {"name": "Newmark", "procedure": {"type": "implicit_dynamic", "end_time": 0.6, "increment": 0.0001, "output_interval": 0.2}, "boundary_conditions": ["yz", "shake"], "loads": []}},
+ {"command": "model.step.create", "params": {"name": "Alpha", "procedure": {"type": "implicit_dynamic", "end_time": 0.6, "increment": 0.0001, "output_interval": 0.2, "rho_infinity": 0.8}, "boundary_conditions": ["yz", "shake"], "loads": []}},
+ {"command": "solve.implicit_dynamic", "params": {"step": "Newmark"}, "id": "newmark"},
+ {"command": "solve.implicit_dynamic", "params": {"step": "Alpha"}, "id": "alpha"}
+]

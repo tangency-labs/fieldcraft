@@ -20,8 +20,8 @@
 //!
 //! Only steps with a time use them: explicit dynamics and transient heat transfer evaluate a(t)
 //! at the time of each increment, implicit dynamics at the time its integrator balances the
-//! increment's forces (its loads only: a prescribed motion that follows an amplitude is refused
-//! there for now). A static, nonlinear static, buckling or steady heat step has no
+//! increment's forces, with a prescribed motion's velocity and acceleration from its differences
+//! over the increment. A static, nonlinear static, buckling or steady heat step has no
 //! time (a nonlinear step's load path is a fraction of the step, not a time), so the model check
 //! refuses an amplitude on a load or boundary condition active in one ([`crate::check`]).
 
