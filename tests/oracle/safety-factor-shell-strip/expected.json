@@ -1,0 +1,33 @@
+{
+ "title": "Factor of safety of a shell strip in tension and bending (results.safety_factor)",
+ "kind": "theory",
+ "source": "Strength of materials: σ = N/(b t) ± 6 M/(b t²) (S. P. Timoshenko, Strength of Materials, part I, 3rd ed., Van Nostrand 1955); the factor of safety against yield by the von Mises criterion, σ_y/σ_vM",
+ "quantities": [
+  {
+   "id": "von_mises",
+   "quantity": "largest von Mises stress, N/(b t) + 6 M/(b t²) (MPa)",
+   "measure": {
+    "from": "factor",
+    "pointer": "/minimum/von_mises"
+   },
+   "value": 160.0,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "with ν = 0 the strip is in a uniform state of stress that the shell holds exactly"
+  },
+  {
+   "id": "factor",
+   "quantity": "least factor of safety, σ_y/σ_vM",
+   "measure": {
+    "from": "factor",
+    "pointer": "/minimum/factor"
+   },
+   "value": 1.5,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the yield strength 240 MPa over the stress above"
+  }
+ ]
+}
