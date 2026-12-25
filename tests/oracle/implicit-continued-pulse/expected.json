@@ -1,0 +1,107 @@
+{
+ "title": "A rectangular pulse that ends between two implicit dynamic steps, and a release from a displaced start",
+ "kind": "theory",
+ "source": "The free vibration of an undamped single-degree-of-freedom oscillator after a rectangular pulse F₀ of duration t₁: for t ≥ t₁, u(t) = (F₀/k)[cos ω₀(t − t₁) − cos ω₀t]; Chopra, Dynamics of Structures, §4.7. Free vibration from u₀ at rest: u(t) = u₀ cos ω₀t; ibid., §2.1",
+ "quantities": [
+  {
+   "id": "u30",
+   "quantity": "displacement u_x at t = 0.3 s, 0.1 s into the continued step",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "After",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.0038257370061714623,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "Newmark average acceleration is second-order accurate in h; with ω₀ h = 0.001 its recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 2.3e-08 relative here"
+  },
+  {
+   "id": "v30",
+   "quantity": "velocity v_x at t = 0.3 s, 0.1 s into the continued step",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "After",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/velocity/0"
+   },
+   "value": -0.01750877441870075,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "Newmark average acceleration is second-order accurate in h; with ω₀ h = 0.001 its recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 4.2e-07 relative here"
+  },
+  {
+   "id": "u50",
+   "quantity": "displacement u_x at t = 0.5 s, 0.3 s into the continued step",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "After",
+     "nodes": [
+      1
+     ],
+     "frame": 3
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": -0.003184136705159179,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "Newmark average acceleration is second-order accurate in h; with ω₀ h = 0.001 its recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 3.4e-07 relative here"
+  },
+  {
+   "id": "v50",
+   "quantity": "velocity v_x at t = 0.5 s, 0.3 s into the continued step",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "After",
+     "nodes": [
+      1
+     ],
+     "frame": 3
+    },
+    "pointer": "/nodes/0/velocity/0"
+   },
+   "value": -0.027501107068075143,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "Newmark average acceleration is second-order accurate in h; with ω₀ h = 0.001 its recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 3.3e-07 relative here"
+  },
+  {
+   "id": "release_u30",
+   "quantity": "displacement u_x 0.3 s after a release from u₀ = 0.01",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Release",
+     "nodes": [
+      1
+     ],
+     "frame": 3
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": -0.009899924966004454,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "Newmark average acceleration is second-order accurate in h; with ω₀ h = 0.001 its recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 3.6e-08 relative here"
+  }
+ ]
+}
