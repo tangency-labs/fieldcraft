@@ -53,6 +53,10 @@ pub struct DisplayEdge {
     pub corners: [u32; 2],
     /// The element edge lies on a geometry edge: a feature line of the mesh.
     pub feature: bool,
+    /// The element edge bounds a tagged B-rep face (adjacent skin faces have different face tags,
+    /// or one tagged face on an open boundary): drawn in shaded style so part contours stay
+    /// readable without mesh lines.
+    pub outline: bool,
 }
 
 /// A line element.
@@ -340,7 +344,14 @@ impl DisplayMesh {
         let mut inner: Vec<_> = keys.windows(2).filter(|w| w.first() == w.get(1)).filter_map(|w| w.first().copied()).collect();
         inner.dedup();
         drop(keys);
-        out.add_elements(elements, pos, &features, |nodes, f| face_key(nodes, f).is_some_and(|k| inner.binary_search(&k).is_ok()), Vec::new());
+        out.add_elements(
+            elements,
+            pos,
+            &features,
+            |nodes, f| face_key(nodes, f).is_some_and(|k| inner.binary_search(&k).is_ok()),
+            |element, face| classification.elements().get(&element).and_then(|t| t.faces.get(&face)).copied(),
+            Vec::new(),
+        );
         out.add_beam_profiles(model, hidden);
         out
     }
@@ -437,7 +448,7 @@ impl DisplayMesh {
         reserve_display(&mut out.edges, sides, &mut budget)?;
         reserve_display(&mut out.tris, triangles, &mut budget)?;
         reserve_display(&mut out.lines, lines, &mut budget)?;
-        out.add_elements(elements, |id| positions.get(id as usize).copied().map(Vec3::from), &[], hidden, edges);
+        out.add_elements(elements, |id| positions.get(id as usize).copied().map(Vec3::from), &[], hidden, |_, _| None, edges);
         Ok(out)
     }
 
@@ -447,7 +458,8 @@ impl DisplayMesh {
         pos: impl Fn(u32) -> Option<Vec3>,
         features: &[(u32, u32)],
         hidden: impl Fn(&[u32], &[usize]) -> bool,
-        mut edges: Vec<((u32, u32), (u32, u32))>,
+        face_tag: impl Fn(u32, u8) -> Option<u32>,
+        mut edges: Vec<((u32, u32), Option<u32>, (u32, u32))>,
     ) {
         for (label, kind, nodes) in elements {
             if kind.dimension() == 1 {
@@ -489,20 +501,23 @@ impl DisplayMesh {
                         self.tris.push(DisplayTri { p: [pa, pb, pc], nodes: [la, lb, lc], normal, kind, element: label, face });
                     }
                 }
+                let tag = face_tag(label, face);
                 let step = ring.len() / corners.max(1);
                 for (k, &(_, a)) in ring.iter().enumerate() {
                     let b = ring.get((k + 1) % ring.len()).map_or(a, |r| r.1);
                     let (c0, c1) = (ring.get(k - k % step).map_or(a, |r| r.1), ring.get((k - k % step + step) % ring.len()).map_or(b, |r| r.1));
-                    edges.push(((a.min(b), a.max(b)), (c0.min(c1), c0.max(c1))));
+                    edges.push(((a.min(b), a.max(b)), tag, (c0.min(c1), c0.max(c1))));
                 }
             }
         }
         edges.sort_unstable();
-        edges.dedup();
-        self.edges.extend(edges.into_iter().filter_map(|((a, b), corners)| {
+        for run in edges.chunk_by(|x, y| x.0 == y.0) {
+            let (Some(&((a, b), first_tag, corners)), Some(&(_, last_tag, _))) = (run.first(), run.last()) else { continue };
+            let (Some(pa), Some(pb)) = (pos(a), pos(b)) else { continue };
             let feature = features.binary_search(&corners).is_ok();
-            Some(DisplayEdge { p: [pos(a)?, pos(b)?], nodes: [a, b], corners: [corners.0, corners.1], feature })
-        }));
+            let outline = (run.len() == 1 && first_tag.is_some()) || first_tag != last_tag;
+            self.edges.push(DisplayEdge { p: [pa, pb], nodes: [a, b], corners: [corners.0, corners.1], feature, outline });
+        }
         self.update_mesh_bounds();
     }
 
@@ -1206,5 +1221,51 @@ mod tests {
         .unwrap();
         let d_i = DisplayMesh::from_model(&m);
         assert_eq!(d_i.beam_tris.len(), 24);
+    }
+
+    /// Face-tagged volume elements (like tet and hex meshes without explicit edge tags) mark
+    /// edges between distinct B-rep faces as `outline`, leaving interior face edges unmarked and
+    /// `feature` untouched.
+    #[test]
+    fn face_tags_mark_outline_edges_only_between_different_faces() {
+        let mut m = block(2, 1, 1);
+        let tag = |m: &mut Model, name: &str| m.geometry_tag(&fieldcraft_model::GeometryRef::face("B", name).unwrap()).unwrap();
+        let (x0, x1, y0, y1, z0, z1) =
+            (tag(&mut m, "-x"), tag(&mut m, "+x"), tag(&mut m, "-y"), tag(&mut m, "+y"), tag(&mut m, "-z"), tag(&mut m, "+z"));
+        // Tag every exterior face of the 2x1x1 block according to its outer normal (Hex8 face numbering).
+        let elems: Vec<(u32, Vec<u32>)> = m.elements().iter().map(|(&l, e)| (l, e.nodes.clone())).collect();
+        for (label, nodes) in elems {
+            for (i, f) in ElementKind::Hex8.faces().iter().enumerate() {
+                let c = [0, 1, 2].map(|ax| f.iter().map(|&k| m.node(nodes[k]).unwrap().xyz[ax]).sum::<f64>() / 4.0);
+                let face = (i + 1) as u8;
+                let t = if c[0] == 0.0 {
+                    Some(x0)
+                } else if c[0] == 2.0 {
+                    Some(x1)
+                } else if c[1] == 0.0 {
+                    Some(y0)
+                } else if c[1] == 1.0 {
+                    Some(y1)
+                } else if c[2] == 0.0 {
+                    Some(z0)
+                } else if c[2] == 1.0 {
+                    Some(z1)
+                } else {
+                    None
+                };
+                if let Some(t) = t {
+                    m.tag_element_face(label, face, t).unwrap();
+                }
+            }
+        }
+        let d = DisplayMesh::from_model(&m);
+        assert_eq!(d.edges.iter().filter(|e| e.feature).count(), 0);
+        // 4 edges along x split into 2 segments each (8) + 8 edges along y/z (8) = 16 outline segments;
+        // the 4 interior seam edges across x = 1 share the same B-rep face tag on both elements.
+        assert_eq!(d.edges.iter().filter(|e| e.outline).count(), 16);
+        // Hiding element 2 exposes the untagged interior face at x = 1, so its 4 seam edges now
+        // separate tagged exterior faces from the untagged exposed face and become outlines.
+        let hidden = DisplayMesh::from_model_hiding(&m, &[2].into_iter().collect());
+        assert_eq!(hidden.edges.iter().filter(|e| e.outline).count(), 12);
     }
 }

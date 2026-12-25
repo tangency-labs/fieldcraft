@@ -542,7 +542,7 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, se
     if let Some(flow) = &plot.flow {
         let stops = t.contour_stops();
         let colors = fieldcraft_engine::flow::FlowColors { stops: &stops, over: rgb(t.contour_over), plain: rgb(t.streamline) };
-        fieldcraft_engine::flow::draw(flow, &mut s, &colors);
+        fieldcraft_engine::flow::draw(flow, &mut s, &colors, style != Style::Wireframe);
     }
     s
 }
@@ -554,7 +554,7 @@ fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::S
     let palette = t.palette();
     let Some(c) = plot.contour.as_ref().filter(|_| style != Style::Wireframe && show.mesh) else {
         if let Some((x, plane)) = &section {
-            fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, None, &palette);
+            fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, None, &palette, style);
         }
         return;
     };
@@ -569,7 +569,7 @@ fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::S
     if let Some((x, plane)) = &section {
         let at = |l: u32| c.drawn_at(nodes, l);
         let field = fieldcraft_engine::view::CapField { at: &at, bands: &c.bands, color: &color };
-        fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, Some(field), &palette);
+        fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, Some(field), &palette, style);
     }
 }
 
