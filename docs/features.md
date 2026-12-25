@@ -195,6 +195,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Values | Free Body — Free-body forces across a cut | coming soon (M9) |  |
 | Values | Difference — A nodal field of one result less that of another, node by node: load cases or frames | ready | `results.difference` |
 | Values | Max / Min — The largest and smallest values of a field, located | coming soon (M9) |  |
+| Assess | Energy Balance — Each energy of an explicit step at its peak and end, and how far the account is from closing | ready | `results.energy_balance` |
 | Assess | Linearize — Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A) | ready | `results.linearize` |
 | Assess | Safety Factor — Safety factor against an allowable | coming soon (M9) |  |
 | Assess | Fatigue — Stress-life fatigue of a linear static step: life, damage and safety factor under a cycled load or a rainflow-counted history | ready | `results.fatigue`, `model.fatigue.set`, `model.fatigue.delete` |
@@ -204,7 +205,6 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Flow | Heat Balance — Heat in, out, into the walls and stored over a time window, with what is left over | ready | `results.fluid.energy` |
 | Flow | Heat Exchanger — A hot and a cold stream's duty, effectiveness, log-mean temperature difference and transfer units | ready | `results.fluid.exchanger` |
 | Flow | Forces — A finite-volume step's wall forces: C_d and C_l over an averaging window, and the Strouhal number | ready | `results.fluid.forces` |
-| Flow | Energy Balance — Energy balance of a transient step | coming soon (M9) |  |
 
 ## Export
 

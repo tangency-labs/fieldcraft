@@ -2247,6 +2247,7 @@ mod tests {
             "results.fluid.forces",
             "results.linearize",
             "results.difference",
+            "results.energy_balance",
             "results.xy",
             "results.path",
             "results.streamlines",

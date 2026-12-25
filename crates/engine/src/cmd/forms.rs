@@ -4838,6 +4838,8 @@ pub const RESULTS_DIFFERENCE: &[Field] = &[
     labels("nodes", "Nodes", LabelOf::Node).help("Node labels to list, each with its own difference.").hint("none"),
     reference("set", "Set", C::Set).help("A set whose nodes to list, instead of node labels."),
 ];
+
+pub const RESULTS_ENERGY_BALANCE: &[Field] = &[SOLVED];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
@@ -5096,6 +5098,7 @@ mod tests {
         "no relaxation field",
         "no saved view",
         "cannot be subtracted",
+        "keeps no energy history",
         "no render",
     ];
 

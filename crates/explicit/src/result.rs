@@ -42,18 +42,16 @@ pub struct Energies {
 }
 
 impl Energies {
+    /// The largest energy in the account, with the kinetic energy the run started from.
+    pub fn largest(&self, initial_kinetic: f64) -> f64 {
+        [initial_kinetic, self.kinetic, self.internal + self.hourglass + self.viscous, self.external.abs(), self.constraint.abs(), self.contact.abs()]
+            .into_iter()
+            .fold(0.0, f64::max)
+    }
+
     /// The balance relative to the largest energy in the account.
     pub fn relative_error(&self, initial_kinetic: f64) -> f64 {
-        let scale = [
-            initial_kinetic,
-            self.kinetic,
-            self.internal + self.hourglass + self.viscous,
-            self.external.abs(),
-            self.constraint.abs(),
-            self.contact.abs(),
-        ]
-        .into_iter()
-        .fold(0.0, f64::max);
+        let scale = self.largest(initial_kinetic);
         if scale > 0.0 { self.balance.abs() / scale } else { 0.0 }
     }
 }
