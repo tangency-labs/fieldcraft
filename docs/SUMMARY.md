@@ -38,6 +38,7 @@
   - [Contact](manual/structural/contact.md)
   - [Constraints and connectors](manual/structural/constraints-and-connectors.md)
   - [Supports: frictionless, cylindrical, remote](manual/structural/supports.md)
+  - [Coordinate systems](manual/structural/coordinate-systems.md)
   - [Linear solvers](manual/structural/linear-solvers.md)
 - [Fluid]()
   - [Lattice Boltzmann flow](manual/fluid/lattice-boltzmann.md)

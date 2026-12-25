@@ -2119,6 +2119,7 @@ pub const RENAME: &[Field] = &[
             ("connector", "Connector"),
             ("fluid_domain", "Fluid domain"),
             ("datum", "Datum"),
+            ("coordinate_system", "Coordinate system"),
             ("amplitude", "Amplitude"),
         ],
     )
@@ -2767,6 +2768,23 @@ pub const SYMMETRY: &[Field] = &[
     reference("set", "Set", C::Set).help("The faces on the plane; found from the design when empty.").hint("the faces of the design on the plane"),
     references("bodies", "Bodies", C::Body).help("The bodies cut by the symmetry plane; every body when empty.").hint("every body"),
 ];
+
+/// `model.coordinate_system.create` and `.edit`.
+pub const COORDINATE_SYSTEM: &[Field] = &[
+    NAME,
+    choice("type", "Type", &[("rectangular", "Rectangular (x, y, z)"), ("cylindrical", "Cylindrical (r, θ, z)")])
+        .help("The axes: the same everywhere, or radial, tangential and axial about an axis.")
+        .req()
+        .def("\"cylindrical\""),
+    group("face", "From face", FACE_ROW)
+        .help("A face to take the origin and the axis from: a bore or a pin for cylindrical axes, a flat face for rectangular ones. The system follows it when the design changes."),
+    xyz("origin", "Origin", D::Length).help("The origin, on the axis; not used with a face.").hint("the origin"),
+    xyz("axis", "Axis", D::None).help("The direction of axis 3 (z); any length. With a face it only says which way along the axis is positive.").hint("Z"),
+    xyz("zero", "Axis 1", D::None)
+        .help("The direction of x, or where θ = 0 is; only its part perpendicular to the axis counts.")
+        .hint("the first of X, Y, Z farthest from the axis"),
+];
+pub const COORDINATE_SYSTEM_DELETE: &[Field] = existing!("Coordinate system", C::CoordinateSystem);
 
 pub const CYCLIC_SYMMETRY_CREATE: &[Field] = &[
     NAME,

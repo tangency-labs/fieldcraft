@@ -515,6 +515,8 @@ pub(super) fn recut(s: &mut Session) -> Result<super::replace::Cleared> {
     let cut = partitioned(d, &s.model)?;
     let gone: Vec<String> = d.bodies.iter().filter(|b| cut.body(&b.name).is_none()).map(|b| b.name.clone()).collect();
     super::instances::sync_model_instances(&mut s.model, &cut, true)?;
+    // One that cannot follow is refused when it is used, and named when the design is opened.
+    super::coordinate_system::follow_design(&mut s.model, &cut, true);
     s.design = Some(Arc::new(cut));
     Ok(super::replace::clear(&mut s.model, gone.iter().map(String::as_str)))
 }
