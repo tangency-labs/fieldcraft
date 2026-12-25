@@ -221,7 +221,12 @@ pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Sc
     if show.geometry {
         let color = p.geometry_edge;
         if mesh_faces {
-            s.lines.extend(display.edges.iter().filter(|e| e.feature).map(|e| SceneLine { a: e.p[0], b: e.p[1], color, width: GEOMETRY_EDGE_WIDTH }));
+            s.lines.extend(display.edges.iter().filter(|e| e.feature || (style == Style::Shaded && e.outline)).map(|e| SceneLine {
+                a: e.p[0],
+                b: e.p[1],
+                color,
+                width: GEOMETRY_EDGE_WIDTH,
+            }));
             // The outlines of the bodies drawn beside the mesh.
             s.lines.extend(
                 display
@@ -301,8 +306,20 @@ pub struct CapField<'a> {
 /// the bodies drawn as faces get caps in their own colour. Hidden elements are not sliced. A
 /// surface a grid solve's result is sampled on has no elements: its cut is closed in the colour
 /// of a missing value, as its inside has none.
-pub fn cut_scene(scene: &mut Scene, s: &Session, drawn: &DisplayMesh, show: Show, plane: &Plane, field: Option<CapField<'_>>, p: &Palette) {
+pub fn cut_scene(
+    scene: &mut Scene,
+    s: &Session,
+    drawn: &DisplayMesh,
+    show: Show,
+    plane: &Plane,
+    field: Option<CapField<'_>>,
+    p: &Palette,
+    style: Style,
+) {
     clip_scene(scene, plane);
+    if style == Style::Wireframe {
+        return;
+    }
     let mesh_faces = show.mesh && !drawn.tris.is_empty();
     if show.mesh {
         let pos = |label: u32| drawn.node_position(label);
@@ -434,6 +451,8 @@ pub struct Shown {
     /// The contour field drawn, with its smallest and largest value and their nodes (a fluid
     /// step's: their cells).
     pub contour: Option<(String, (u32, f64), (u32, f64))>,
+    /// The contour bands drawn in the picture, after hidden-body filtering and clamping.
+    pub contour_bands: Option<fieldcraft_render::contour::Bands>,
     /// Bodies that could not be tessellated for display.
     pub failed: Vec<String>,
     /// Definitions whose symbols are a sample (`Clamp: 400 of 12000 nodes`).
@@ -548,6 +567,7 @@ fn weld_points(positions: &mut [[f64; 3]], distance: f64) {
 }
 
 /// The model drawn in the session's style (`view.style`; shaded with element edges by default).
+#[cfg(test)]
 fn model_scene(s: &Session, d: &DisplayMesh, p: &Palette) -> Scene {
     build(d, s.style, Show::DEFAULT, p)
 }
@@ -636,9 +656,14 @@ impl Session {
 }
 
 fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> Picture {
+    picture_in(s, p, section, None, toward)
+}
+
+fn picture_in(s: &Session, p: &Palette, section: Option<Section>, style: Option<Style>, toward: Vec3) -> Picture {
     if let Some((frame, view)) = crate::external_view::visible(s) {
         let cut = section.map(|c| (Section { at: c.at.map(|x| length_si(s, x)), ..c }, toward));
-        let (scene, drawn, shown) = crate::external_view::scene(frame, view, Style::ShadedEdges, Show::DEFAULT, p, s.external_bands(), cut);
+        let ext_style = style.unwrap_or(Style::ShadedEdges);
+        let (scene, drawn, shown) = crate::external_view::scene(frame, view, ext_style, Show::DEFAULT, p, s.external_bands(), cut);
         return Picture {
             scene,
             bounds: drawn.bounds,
@@ -652,6 +677,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             bodies: Vec::new(),
         };
     }
+    let style = style.unwrap_or(s.style);
     let (base, failed, bodies) = display_parts(s);
     let extent = Show::DEFAULT.extent(&base);
     let plane = section_plane(s, section, &base, toward);
@@ -662,7 +688,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     let glyphs = s.glyphs(&base, plot.map(|(v, _)| v.step.as_str()));
     let anchors = |display, extent| glyphs.anchor_bounds(display, Show::DEFAULT.glyphs(), extent);
     let Some((view, result)) = plot else {
-        let mut scene = model_scene(s, &base, p);
+        let mut scene = build(&base, style, Show::DEFAULT, p);
         mark(&mut scene, &base, &marked(s), p.marked);
         // `bodies` names the drawn surfaces in order.
         let drawn: Vec<&str> = bodies.iter().map(String::as_str).collect();
@@ -676,7 +702,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         let mut framing_bounds = extent;
         framing_bounds.union(anchors(&base, extent));
         if let Some(plane) = &plane {
-            cut_scene(&mut scene, s, &base, Show::DEFAULT, plane, None, p);
+            cut_scene(&mut scene, s, &base, Show::DEFAULT, plane, None, p, style);
         }
         let shows = |n: &str| s.shows(fieldcraft_io::ItemKind::Datum, n);
         let datums = fieldcraft_render::glyphs::datums(&s.model, &extent, &shows, None, &p.glyphs, &mut scene);
@@ -686,17 +712,25 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     let colors = p.glyphs.over_results(p.background.1);
     if matches!(result.kind(), Kind::Fluid(_) | Kind::FluidFv(_)) {
         // The part as it is, with the flow drawn through and around it.
-        let mut scene = model_scene(s, &base, p);
+        let mut scene = build(&base, style, Show::DEFAULT, p);
         let mut bounds = base.bounds;
         let mut framing_bounds = extent;
         framing_bounds.union(anchors(&base, extent));
         let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
         if let Ok(fp) = crate::flow::plot_with_surfaces(view, result, &s.traced, s, &base, &names) {
-            if let Some(c) = &fp.contour {
+            if style != Style::Wireframe
+                && let Some(c) = &fp.contour
+            {
                 let cell = |(k, v): (usize, f64)| (u32::try_from(k).unwrap_or(u32::MAX), v);
                 shown.contour = Some((c.field.id().to_string(), cell(c.min), cell(c.max)));
+                shown.contour_bands = Some(c.bands);
             }
-            crate::flow::draw(&fp, &mut scene, &crate::flow::FlowColors { stops: &p.contour, over: p.contour_over, plain: p.streamline });
+            crate::flow::draw(
+                &fp,
+                &mut scene,
+                &crate::flow::FlowColors { stops: &p.contour, over: p.contour_over, plain: p.streamline },
+                style != Style::Wireframe,
+            );
             bounds.union(fp.bounds());
             framing_bounds.union(fp.bounds());
         }
@@ -727,8 +761,8 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         let sampled = drawn.tris.iter().filter_map(|t| Some(SurfaceTri { p: t.p, normal: t.normal, normals: None, body: body(t)?, face: u32::MAX }));
         drawn.surface_tris.extend(sampled.collect::<Vec<_>>());
     }
-    let mut scene = model_scene(s, &drawn, p);
-    let contour = view.contour.and_then(|field| {
+    let mut scene = build(&drawn, style, Show::DEFAULT, p);
+    let contour = view.contour.filter(|_| style != Style::Wireframe).and_then(|field| {
         if field.needs_current_solve() && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
             return None;
         }
@@ -759,6 +793,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             // After the extrema: the infinite nodes are drawn at the top of the scale.
             crate::results::fatigue_plot_values(&mut values, &bands);
         }
+        shown.contour_bands = Some(bands);
         let at = |label: u32| nodes.binary_search(&label).ok().and_then(|i| values.get(i).copied()).unwrap_or(f64::NAN);
         let color = |band: Option<u32>| band.map_or(p.no_result, |k| bands_color(&p.contour, p.contour_over, &bands, k));
         scene.tris.clear();
@@ -767,10 +802,10 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         }
         scene.tris.extend(context_tris(&drawn, p));
         if let Some(plane) = &plane {
-            cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, Some(CapField { at: &at, bands: &bands, color: &color }), p);
+            cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, Some(CapField { at: &at, bands: &bands, color: &color }), p, style);
         }
     } else if let Some(plane) = &plane {
-        cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, None, p);
+        cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, None, p, style);
     }
     let mut bounds = base.bounds;
     bounds.union(drawn.bounds);
@@ -1233,10 +1268,16 @@ pub struct Framed {
 /// the GPU (`fieldcraft-cli snapshot`) draw the same [`Framed`]. A `section` draws the mesh cut
 /// ([`Section`]).
 pub fn frame(s: &Session, at: &Orientation, w: usize, h: usize, p: &Palette, section: Option<Section>) -> Framed {
+    frame_styled(s, at, w, h, p, section, None)
+}
+
+/// [`frame`] drawn in `style` when given (`None` keeps the session's `view.style`,
+/// or `ShadedEdges` for external VTU/PVD views).
+pub fn frame_styled(s: &Session, at: &Orientation, w: usize, h: usize, p: &Palette, section: Option<Section>, style: Option<Style>) -> Framed {
     let at = &orientation_si(s, at);
     let mut cam = Camera::default();
     cam.orient(at);
-    let mut pic = picture(s, p, section, cam.back());
+    let mut pic = picture_in(s, p, section, style, cam.back());
     let aspect = w as f64 / h.max(1) as f64;
     let unit = |cam: &Camera| glyphs::unit_for(cam, h as f64, glyphs::DEFAULT_SIZE, 1.0).unwrap_or(f64::NAN);
     // Framed on the model, then again with its symbols at that camera's size, which reach a
@@ -1262,11 +1303,17 @@ pub fn frame(s: &Session, at: &Orientation, w: usize, h: usize, p: &Palette, sec
 /// a `section` as [`frame`] draws them. An error names a body the target asks for that is not
 /// drawn.
 pub fn frame_at(s: &Session, aim: &Aim, w: usize, h: usize, p: &Palette, section: Option<Section>) -> Result<Framed> {
+    frame_at_styled(s, aim, w, h, p, section, None)
+}
+
+/// [`frame_at`] drawn in `style` when given (`None` keeps the session's `view.style`,
+/// or `ShadedEdges` for external VTU/PVD views).
+pub fn frame_at_styled(s: &Session, aim: &Aim, w: usize, h: usize, p: &Palette, section: Option<Section>, style: Option<Style>) -> Result<Framed> {
     let aim = aim_si(s, aim);
     let aim = Aim { target: Some(aim.target.clone().unwrap_or(Target::MODEL)), ..aim };
     let mut cam = Camera::default();
     cam.orient(&aim.at);
-    let mut pic = picture(s, p, section, cam.back());
+    let mut pic = picture_in(s, p, section, style, cam.back());
     let cam = pic.aim(&aim, Camera { fov: 0.0, ..cam }, w as f64 / h.max(1) as f64)?;
     let mut symbols = Scene::default();
     let mut bounds = pic.bounds;
@@ -1365,6 +1412,12 @@ pub fn render_png(s: &Session, at: &Orientation, w: usize, h: usize, p: &Palette
     let f = frame(s, at, w, h, p, None);
     let png = fieldcraft_render::render_layers_png(&f.scene, &[&f.symbols], &f.cam, w, h).map_err(|e| EngineError::Params(format!("render: {e}")))?;
     Ok((png, f.shown))
+}
+
+/// Draw `results.render.save`'s contour legend bar under `rgba` (`w` × `h` pixels) from the
+/// picture's `shown` state; returns `(pixels, total_height)` (unchanged when there is no contour).
+pub fn under_legend(s: &Session, shown: &Shown, rgba: Vec<u8>, w: usize, h: usize) -> (Vec<u8>, usize) {
+    crate::cmd::render::under_legend(s, shown, rgba, w, h)
 }
 
 #[cfg(test)]
@@ -1945,11 +1998,14 @@ mod tests {
         // Cut through both: the box is capped in a darker shade of its colour.
         let plane = Plane::new(Vec3::new(0.0, 0.5, 0.0), Vec3::Y).unwrap();
         let mut cut = scene.clone();
-        cut_scene(&mut cut, &s, &d, Show::DEFAULT, &plane, None, &Palette::LIGHT);
+        cut_scene(&mut cut, &s, &d, Show::DEFAULT, &plane, None, &Palette::LIGHT, Style::ShadedEdges);
         let capped: f64 = on_plane(&cut, &plane, 5.0).filter(|t| t.color == shade_cap(own)).map(area).sum();
         assert!((capped - 1.0).abs() < 1e-12, "{capped}");
         let mesh_cap: f64 = on_plane(&cut, &plane, 5.0).filter(|t| t.color == Palette::LIGHT.hex).map(area).sum();
         assert!((mesh_cap - 1.0).abs() < 1e-12, "{mesh_cap}");
+        let mut wire_cut = scene.clone();
+        cut_scene(&mut wire_cut, &s, &d, Show::DEFAULT, &plane, None, &Palette::LIGHT, Style::Wireframe);
+        assert_eq!(on_plane(&wire_cut, &plane, 5.0).count(), 0, "wireframe cuts edges only without caps");
     }
 
     #[test]
@@ -1990,5 +2046,109 @@ mod tests {
         assert_eq!(s.style, Style::Shaded);
         assert!(s.execute("view.style", &json!({"style": "glossy"})).is_err());
         assert_eq!(s.style, Style::Shaded);
+    }
+
+    /// A tet-meshed CAD part keeps its B-rep face boundary outlines in `Style::Shaded` without
+    /// mesh lines (including deformed contour plots), leaves `Style::ShadedEdges` unchanged, and
+    /// draws edges only in `Style::Wireframe`.
+    #[test]
+    fn shaded_style_draws_part_outlines_without_mesh_lines() {
+        let bytes = fieldcraft_geometry::script_design(
+            &json!({"commands": [{"command": "solid.box", "params": {"length": 40, "width": 20, "height": 10, "body_name": "Box"}}]}).to_string(),
+        )
+        .unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        s.execute("mesh.tet.generate", &json!({"body": "Box", "tolerance": 0.5, "size": 10})).unwrap();
+        let p = Palette::LIGHT;
+        let edges = picture_in(&s, &p, None, Some(Style::ShadedEdges), Vec3::Z);
+        let shaded = picture_in(&s, &p, None, Some(Style::Shaded), Vec3::Z);
+        let wire = picture_in(&s, &p, None, Some(Style::Wireframe), Vec3::Z);
+        assert!(!edges.scene.tris.is_empty());
+        assert_eq!(shaded.scene.tris.len(), edges.scene.tris.len());
+        assert!(wire.scene.tris.is_empty());
+        // ShadedEdges has only mesh_edge lines (tet meshes don't tag ElementEdge); Shaded drops all
+        // mesh_edge lines and draws the 12 B-rep box edges as geometry_edge outlines.
+        assert!(edges.scene.lines.iter().all(|l| l.color == p.mesh_edge));
+        assert!(!edges.scene.lines.is_empty());
+        assert!(shaded.scene.lines.iter().all(|l| l.color == p.geometry_edge));
+        assert!(shaded.scene.lines.len() >= 12 && shaded.scene.lines.len() < edges.scene.lines.len());
+        assert!(wire.scene.lines.iter().all(|l| l.color == p.hex));
+        // Solved and contoured: Shaded still keeps the part outlines; Wireframe draws edges only.
+        s.execute("model.set.create", &json!({"name": "all", "geometry": [{"body": "Box"}]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "root", "geometry": [{"body": "Box", "face": "F1:-x"}]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "tip", "geometry": [{"body": "Box", "face": "F1:+x"}]})).unwrap();
+        s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
+        s.execute("model.section.create", &json!({"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}})).unwrap();
+        s.execute("model.boundary_condition.create", &json!({"name": "clamp", "type": "fixed", "target": {"set": "root"}})).unwrap();
+        s.execute("model.load.create", &json!({"name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -100]})).unwrap();
+        s.execute(
+            "model.step.create",
+            &json!({"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["push"]}),
+        )
+        .unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        s.execute("results.deformed", &json!({"step": "Load", "show": true})).unwrap();
+        let solved_shaded = picture_in(&s, &p, None, Some(Style::Shaded), Vec3::Z);
+        assert!(solved_shaded.shown.contour.is_some());
+        assert!(solved_shaded.scene.lines.iter().all(|l| l.color == p.geometry_edge));
+        assert_eq!(solved_shaded.scene.lines.len(), shaded.scene.lines.len());
+        let solved_wire = picture_in(&s, &p, None, Some(Style::Wireframe), Vec3::Z);
+        assert!(solved_wire.scene.tris.is_empty());
+        assert!(solved_wire.shown.contour.is_none());
+    }
+
+    #[test]
+    fn under_legend_draws_a_bar_only_when_a_contour_is_shown() {
+        let mut s = Session::default();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
+        let iso = Orientation::of(StandardView::Iso);
+        let p = Palette::LIGHT;
+        let (w, h) = (320, 180);
+        let blank = vec![255u8; w * h * 4];
+        let no_res = frame(&s, &iso, w, h, &p, None);
+        assert_eq!(under_legend(&s, &no_res.shown, blank.clone(), w, h), (blank.clone(), h));
+        s.execute("solve.static", &json!({})).unwrap();
+        let f_int = frame(&s, &iso, w, h, &p, None);
+        let (pixels, total) = under_legend(&s, &f_int.shown, blank.clone(), w, h);
+        assert_eq!(total, h + fieldcraft_render::caption::height(h));
+        assert_eq!(&pixels[..w * h * 4], &blank[..]);
+        assert_ne!(&pixels[w * h * 4..], &vec![255u8; w * (total - h) * 4][..]);
+
+        // An active external VTU view keeps its ShadedEdges default even when view.style is Shaded,
+        // and uses its own contour legend (even when an internal solve is hidden behind it).
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/recipes/vtu-bending-strip");
+        s.execute("results.import.vtu", &json!({"path": example.join("bending.pvd")})).unwrap();
+        s.execute("view.style", &json!({"style": "shaded"})).unwrap();
+        let f_ext = frame(&s, &iso, w, h, &p, None);
+        assert_ne!(f_ext.scene.lines.len(), 0, "external view keeps ShadedEdges when style is omitted");
+        let (ext_pixels, ext_total) = under_legend(&s, &f_ext.shown, blank.clone(), w, h);
+        assert_eq!(ext_total, total);
+        assert_ne!(ext_pixels, pixels);
+        s.execute("results.external.view", &json!({"field": ""})).unwrap();
+        let f_ext_off = frame(&s, &iso, w, h, &p, None);
+        assert_eq!(under_legend(&s, &f_ext_off.shown, blank.clone(), w, h), (blank, h));
+    }
+
+    #[test]
+    fn frame_styled_and_frame_at_styled_preserve_session_style_and_defaults() {
+        let mut s = Session::default();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
+        let iso = Orientation::of(StandardView::Iso);
+        let p = Palette::LIGHT;
+        let base = frame(&s, &iso, 120, 80, &p, None);
+        let omitted = frame_styled(&s, &iso, 120, 80, &p, None, None);
+        let explicit = frame_styled(&s, &iso, 120, 80, &p, None, Some(Style::ShadedEdges));
+        assert_eq!(omitted.scene, base.scene);
+        assert_eq!(explicit.scene, base.scene);
+
+        let aim = Aim::new(iso).targeted();
+        let base_at = frame_at(&s, &aim, 120, 80, &p, None).unwrap();
+        let omitted_at = frame_at_styled(&s, &aim, 120, 80, &p, None, None).unwrap();
+        let shaded_at = frame_at_styled(&s, &aim, 120, 80, &p, None, Some(Style::Shaded)).unwrap();
+        assert_eq!(omitted_at.scene, base_at.scene);
+        assert_ne!(shaded_at.scene.lines.len(), base_at.scene.lines.len());
+        assert_eq!(s.style, Style::ShadedEdges);
     }
 }
