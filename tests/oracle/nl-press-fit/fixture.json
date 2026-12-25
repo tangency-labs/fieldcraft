@@ -1,0 +1,61 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "closed_area": {
+      "band": 1.8849555921538763e-6,
+      "value": 1884.955592153876
+    },
+    "length_hub_hoop_b": {
+      "band": 1.3230378481302942e-7,
+      "value": 132.3037848130294
+    },
+    "length_interference": {
+      "band": 3e-11,
+      "value": 0.03
+    },
+    "length_pressure": {
+      "band": 7.912138785529385e-8,
+      "value": 79.12138785529385
+    },
+    "length_shaft_hoop_a": {
+      "band": 1.7910071515613354e-7,
+      "value": -179.10071515613353
+    },
+    "length_shaft_hoop_b": {
+      "band": 9.89010989010989e-8,
+      "value": -98.85951993776206
+    },
+    "length_u_c": {
+      "band": 1.3714318776830126e-11,
+      "value": 0.013714318776830124
+    },
+    "mesh_hub_hoop_b": {
+      "band": 1.3235299635946215e-7,
+      "value": 132.35299635946214
+    },
+    "mesh_interference": {
+      "band": 3.000000000000362e-11,
+      "value": 0.030000000000003614
+    },
+    "mesh_pressure": {
+      "band": 7.919271965145718e-8,
+      "value": 79.19271965145718
+    },
+    "mesh_shaft_hoop_a": {
+      "band": 1.7906142747994343e-7,
+      "value": -179.06142747994343
+    },
+    "mesh_shaft_hoop_b": {
+      "band": 9.89010989010989e-8,
+      "value": -98.82755227316922
+    },
+    "mesh_u_c": {
+      "band": 1.3714285714285715e-11,
+      "value": 0.013708391232478828
+    },
+    "pull_out": {
+      "band": 0.000022371045375238512,
+      "value": 22371.04537523851
+    }
+  }
+}

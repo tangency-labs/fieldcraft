@@ -47,7 +47,7 @@ the step.
 | `tolerances.force` | (0, 1) | 1e-6 | Largest residual force over the force scale, and largest residual moment over the moment scale. |
 | `tolerances.displacement` | (0, 1) | 1e-5 | Largest translation of the correction over the increment's, and largest rotation over the increment's. |
 | `tolerances.energy` | (0, 1) | 1e-10 | Work of the correction against the residual over that of the first iteration. |
-| `line_search` | bool | `false` | A line search along each Newton correction. Off by default: on large elastic rotations the full step converges in fewer iterations. |
+| `line_search` | bool | `false` | A line search along each Newton correction. Off by default: on large elastic rotations the full step converges in fewer iterations. An [interference fit](contact.md#interference-fits) with friction always has one of its own. |
 | `load_path` | `[[fraction, factor], …]`, 2 to 1000 points | none (factor = fraction) | Piecewise linear load factor against the step fraction, from `[0, 0]` to fraction 1, fractions increasing. Increments end at its points, and the extrapolated predictor scales with the change of the load factor, so it turns with the path. |
 | `arc_length` | `{"constraint": "cylindrical" \| "spherical", "max_load_factor": 1, "displacement_limit": {"node", "direction": 1–3, "displacement"}}` | none (load control) | Arc-length control: the load factor becomes an unknown. `max_load_factor` > 0; a displacement limit is non-zero. Takes no load path. |
 | `imperfection` | `{"step", "mode", "scale"}` | none | Mode `mode` (from 1) of buckling step `step`, scaled so its largest component is `scale` (a length), added to the node coordinates before the step is solved. |
@@ -357,7 +357,7 @@ The reply of `solve.nonlinear`:
 | `iterations` | Newton iterations over the step |
 | `frames`, `load_factor` | The load factor of every frame (from 0) and the last one |
 | `critical_points` | Arc length: `kind` (limit or bifurcation), `increment`, `load_factor`, `negative_before`, `negative_after` |
-| `contacts` | Per contact: `normal_force`, `force`, `max_pressure`, `closed_nodes`, `slipping_nodes`, `penetration`, `augmentations` |
+| `contacts` | Per contact: `normal_force`, `force`, `max_pressure`, `closed_nodes`, `closed_area`, `interference` (of an [interference fit](contact.md#interference-fits)), `slipping_nodes`, `penetration`, `augmentations` |
 | `max_displacement`, `max_von_mises`, `max_plastic_strain` | The largest values and where |
 | `applied_total`, `reaction_total` | Load and reaction resultants |
 | `reference_points` | Each coupled point's six displacements and reactions |

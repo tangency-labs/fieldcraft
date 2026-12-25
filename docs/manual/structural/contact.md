@@ -12,7 +12,7 @@ test on non-matching meshes. Planar rigid walls stop a set's nodes in explicit d
 | **Step procedure** | `"explicit_dynamic"` (pairs, general contact, rigid walls), `"nonlinear_static"` (pairs, general contact) |
 | **Solver** | `crates/explicit` (penalty), `crates/solver` (mortar, augmented Lagrangian); geometry in `crates/fem` (`contact`, `mortar`, `dual`); CPU, f64 |
 | **Method** | Explicit: mortar segmentation with the penalty at the integration points (Puso & Laursen 2004; Fischer & Wriggers 2005). Static: mortar contact (Puso & Laursen 2004) by augmented Lagrangian (Simo & Laursen 1992; Alart & Curnier 1991) |
-| **Verified by** | `crates/explicit/tests/contact.rs`, `crates/explicit/tests/self_contact.rs`, `crates/solver/tests/contact.rs`; oracle cases `explicit-bars-collision`, `explicit-contact-patch`, `explicit-sliding-block-*`, `bar-rigid-wall-impact`, `nl-contact-patch*`, `nl-hertz-cylinder*`, `nl-friction-sliding-blocks` |
+| **Verified by** | `crates/explicit/tests/contact.rs`, `crates/explicit/tests/self_contact.rs`, `crates/solver/tests/contact.rs`, `crates/solver/tests/press_fit.rs`; oracle cases `explicit-bars-collision`, `explicit-contact-patch`, `explicit-sliding-block-*`, `bar-rigid-wall-impact`, `nl-contact-patch*`, `nl-hertz-cylinder*`, `nl-friction-sliding-blocks`, `nl-press-fit*` |
 
 ## Synopsis
 
@@ -55,7 +55,7 @@ contact and offer a one-click button to perform this conversion.
 | `friction.kinetic` | 0 to 10 | the static one | Kinetic coefficient μ_k; a different value needs a decay. |
 | `friction.decay` | 0 to 10¹⁵ s/m | 0 | Decay d of μ = μ_k + (μ_s − μ_k) e^{−d γ̇} with the slip rate γ̇. |
 | `penalty_scale` | 10⁻⁶ to 1 | 1 | Factor on the solver's penalty: explicit, the stiffest that leaves the time increment alone; static, the augmented Lagrangian's. |
-| `initial_penetration` | `"adjust"` \| `"refuse"` | `"adjust"` | Nodes that start inside the other surface. Explicit moves them onto it, strain-free; static takes the overlap out of their gap; both report them. `refuse` stops the analysis naming the first node, its depth and the face. |
+| `initial_penetration` | `"adjust"` \| `"refuse"` \| `{"interference": length}` \| `{"interference": "mesh"}` | `"adjust"` | Nodes that start inside the other surface. Explicit moves them onto it, strain-free; static takes the overlap out of their gap; both report them. `refuse` stops the analysis naming the first node, its depth and the face. `interference` (a pair, in nonlinear static steps) presses the surfaces apart: see [interference fits](#interference-fits). |
 
 `interaction.contact.edit` replaces a contact with the model's form: `{"name", "surfaces":
 {"type": "pair", "main", "secondary"} | {"type": "general", "surface"}, "friction",
@@ -73,6 +73,41 @@ The solid elements are split into connected parts (elements sharing a node belon
 a node of one part's exterior faces within `tolerance` of an exterior face of another makes the
 two parts touch there. Each touching pair is reported with the faces of each side that are close
 to the other. At most 1000 pairs are reported and 2 · 10⁸ point–face checks made.
+
+### Interference fits
+
+A shaft that is pressed or shrunk into a smaller hub, a bush in its housing or a sleeve on a tube:
+
+```json
+{"command": "interaction.contact.pair", "params": {
+  "name": "seat", "main": "shaft_seat", "secondary": "hub_bore",
+  "friction": {"static": 0.15}, "initial_penetration": {"interference": 0.03}}}
+```
+
+- **A length** is how much larger one part is than the other, normal to the surface. On a cylinder
+  that is the difference of the **radii**: half of the interference given on the diameter. The
+  mesh does not have to show it: draw the parts touching, overlapping or a little apart, the fit
+  is the length given.
+- **`"mesh"`** takes the overlap the parts are drawn with, node by node, and reports the least and
+  the most of it. Curved surfaces whose meshes do not match overlap by a different amount at every
+  node, up to the height of the facets (b Δθ²/8 for facets of angle Δθ on a radius b): with 1°
+  facets on a radius of 30 mm that is 0.001 mm, with 5° facets 0.03 mm, as much as a typical fit.
+  The parts then press with the mean of their overlap, and coarse facets touch only in part, with
+  peaks of the pressure where they do. Give a length there, or match the meshes around the joint.
+
+The interference is a load. In the first nonlinear static step it grows with the load factor from
+nothing to the whole of it (a `load_path` scales it like the loads), and the steps that continue
+from that step (`continues_from`) hold it, so the usual order is a step that presses the parts
+together and then the steps with the service loads. The two surfaces should hold only the faces
+that are fitted, and in the elements at them the interference has to be smaller than an element is
+thick. Refused by name: a negative, infinite or huge length; an interference or an overlap larger
+than the thickness of the elements at the joint; surfaces that do not face each other; general
+contact, which has no two surfaces to press together; and every analysis and deck that does not
+have it (linear and explicit steps, the Abaqus, Nastran and LS-DYNA writers).
+
+`solve.nonlinear` gives for each contact the `interference` reached, the `normal_force`, the
+`max_pressure` and the `closed_area`. With friction, the axial force the fit carries is
+2 π b L μ p, its torque 2 π b² L μ p.
 
 `interaction.rigid_wall` (explicit dynamic steps only; the same list as the step's
 `rigid_walls`):
@@ -299,6 +334,49 @@ committed when an increment converges.
 out of their weighted gap (an offset: strain-free, the nodes are not moved), `refuse` stops naming
 the node and the depth.
 
+**Interference fits** (`crates/solver/src/contact/interference.rs`). Two parts pressed together with
+the interference δ settle where the one surface has moved out and the other in by δ together,
+u_hub − u_shaft = δ (Timoshenko & Goodier 1970, §28). For the contact that is a separation d_A the
+surfaces are kept at along the normal, which each secondary node's weighted gap leaves out:
+
+```text
+g̃_A = Σ_segments ∫ Φ_A ((x_m − x_s) · n − d_A) dA,   d_A = d⁰_A + f δ_A,   f = f₀ + λ (1 − f₀)
+```
+
+with the load factor λ and the share f₀ of the interference the step starts with (0 in a first
+step, 1 after a step that applied it). With ḡ_A the gap the mesh shows at the node, a length δ has
+d⁰_A = ḡ_A and δ_A = δ: at f = 0 the parts are stress-free as drawn and at f = 1 pushed apart by δ,
+facets included. `mesh` has d⁰_A = min(ḡ_A, 0) and δ_A = −min(ḡ_A, 0): the surfaces are brought to
+touch. Everything else is the contact above, its forces and tangent the derivatives of this gap. As
+d is a function of the load factor alone, an increment that is cut back meets the same interference
+again.
+
+The augmentations go on until the mean gap left on every pressed face is within the step's force
+tolerance of δ, because what is left is missing from the pressure in the same proportion. Under
+finite sliding the linear faces at an end where both parts are flush are carried on past it by twice
+the largest separation or overlap of the fit: the ends coincide there, and without that the
+smallest tilt of a facet would decide whether a sliver of the joint counts, which leaves Newton's
+method without a solution on facets that do not match.
+
+With friction, parts that are free along the joint contract differently as they are pressed
+together and slide on each other near its ends. The same nodes slide at every size of the
+interference, so smaller increments do not make that easier, and a fit with friction is solved in
+its own way (a model without one as above):
+
+- The bound of a node's friction is μ λ_A, with the multiplier of the last augmentation in place of
+  the pressure being solved for (Laursen & Simo 1993; before the first augmentation the penalty's
+  answer to the growth of the interference). The tangent is then symmetric without leaving the
+  coupling to the pressure out. The augmentations go on until pressure and multiplier agree at every
+  node to the force tolerance.
+- A Newton correction whose residual turns against it by more than half of its first work is cut to
+  where the work vanishes, by regula falsi with the Illinois modification (Matthies & Strang 1979),
+  and a residual that grows does not cut the increment back. Both act on the model as a whole, so
+  also on other contacts beside such a fit.
+- Sliding nodes keep a thousandth of their stiffness along the slip in the tangent, which nothing
+  else would hold where all of them slide: the parts then move as a whole until a node that slid
+  the other way comes to rest and holds. If none does, the friction is used up and the step stops
+  with "the parts of an interference fit slide on each other as a whole".
+
 ## Algorithm
 
 **Explicit dynamics**, every increment ([explicit dynamics](explicit-dynamics.md)):
@@ -341,15 +419,18 @@ walls).
 carries, ∫ Φ_A over the overlaps, which is smoother than the multipliers at the contact's edge), the
 multiplier, the gap ĝ, the status (open, closed; with friction stick or slip), and with friction
 the shear traction and the slip over the last increment; per contact the force on the secondary
-surface, the normal force Σ p_A ∫Φ_A, the deepest penetration and the augmentations.
+surface, the normal force Σ p_A ∫Φ_A, the closed area Σ ∫Φ_A over the closed nodes, the
+interference applied (of an interference fit), the deepest penetration and the augmentations.
 `solve.nonlinear` summarises each contact (`normal_force`, `force`, `max_pressure`,
-`closed_nodes`, `slipping_nodes`, `penetration`, `augmentations`), `solve.probe` gives a secondary
+`closed_nodes`, `closed_area`, `interference`, `slipping_nodes`, `penetration`, `augmentations`),
+`solve.probe` gives a secondary
 node's `contact` entries, and the results display draws `contact_pressure`, `contact_gap`,
 `contact_status`, `contact_shear` and `contact_slip`.
 
 **Decks.** Abaqus writes `*SURFACE INTERACTION` with `*FRICTION` (exponential decay),
 `*CONTACT PAIR` and general `*CONTACT`; LS-DYNA writes `*CONTACT_AUTOMATIC_SURFACE_TO_SURFACE` and
-`_SINGLE_SURFACE` (`fs`, `fd`, `dc`, `sfsa`, `sfsb`). Nastran refuses contact by name.
+`_SINGLE_SURFACE` (`fs`, `fd`, `dc`, `sfsa`, `sfsb`). Nastran refuses contact by name, and all
+three refuse an interference fit.
 
 A worked loading–unloading example is in [contact loading and
 unloading](../../recipes/contact-load-unload.md).
@@ -493,6 +574,8 @@ Nonlinear static, oracle cases:
 | `nl-hertz-cylinder`, `-plane-strain` | theory: Hertz line contact | peak pressure p₀; contact force; pressure at x = 0.296 and 0.367; σ_yy at depth 0.471 | 0.25 %; 0.022 %; −2.9 %, 6.1 %; 1.9 % | 2 %; 0.2 %; 5 %, 10 %; 4 % |
 | `nl-hertz-cylinder-hex20` / `-tet10` (curved quadratic faces, half the divisions) | theory: Hertz line contact | peak pressure p₀; contact force; gap at x = 0.42 (inside b); pressure and separation at x = 0.72 (outside b) | 0.14 % / 1.7 %; 0.024 % / 0.023 %; < 10⁻⁷; 0; 4.5 % / 21 % | 2 % / 3 %; 0.2 %; 10⁻⁵ abs.; 1 abs.; 10 % / 25 % |
 | `nl-friction-sliding-blocks` | theory: Coulomb slip | tangential over normal force (μ = 0.2); balance with the reaction; slipping nodes | −10⁻⁶; < 10⁻⁶; 9 of 9 | 0.1 %; 10⁻⁶ rel.; exact |
+| `nl-press-fit` (axisymmetric quad4; a length, and the overlap of the mesh) | theory: Lamé's built-up cylinder; Coulomb slip | pressure; hoop stress in the hub at the joint, in the shaft at its bore and at the joint; the force the shaft slides at, 2 π b L μ p | 0.0006 %, 0.09 %; 0.33 %, 0.61 %, −0.04 %; 0.0006 % | 0.1 %, 0.2 %; 1 %; 0.2 % |
+| `nl-press-fit-plane-strain` (quad4, 40 facets on 56, finite sliding) | theory: Lamé's built-up cylinder | mean pressure; hoop and radial stress at mid-thickness of hub and shaft; hoop stress in the shaft at its bore | 0.018 %; ≤ 0.03 %; 2.0 % | 0.5 %; 0.5 %, 1 %; 3.2 % |
 
 Tests in `crates/solver/tests/contact.rs`: the contact patch test on non-matching hex8, tet4 and
 (plane strain, axisymmetric) quad4 meshes, to 10⁻⁹ with small sliding and 10⁻⁴ with finite sliding,
@@ -514,6 +597,31 @@ general (self) contact, a rubber ring's two ends meet and press on each other wi
 through, keeping the model's mirror symmetry; a quarter rubber bellows squeezed axially by 0.8
 folds onto itself (heavy suite).
 
+Tests in `crates/solver/tests/press_fit.rs`, a steel shaft (radii 10 and 30 mm) in a hub (to 60 mm)
+with 0.03 mm of interference on the radius, against Lamé's 79.121 MPa in plane strain (errors on
+the coarse and the refined mesh; a length and the overlap of the mesh):
+
+| Model | Error of the pressure |
+|---|---|
+| axisymmetric, a length, drawn touching, 4 and 8 cells per 10 mm, nodes that match or not | 0.14 %, 0.036 % |
+| axisymmetric, `mesh` | 0.062 %, 0.045 % |
+| 3D quarter, a length, matching and not | 1.5 %, 0.37 %; 1.3 %, 0.32 % |
+| 3D quarter, `mesh`, matching | 0.57 %, 0.078 % |
+
+Facets that do not match (20 of the shaft on 28 of the hub around a quarter, then 40 on 56) press
+with their mean overlap, δ − b (Δθ_s² − Δθ_h²)/12, under `mesh`: 0.748 and 0.937 of the full force,
+to 2 % and 0.05 %; under a length with all of it. The stresses at the joint and at the
+shaft's bore lag by half an element of their gradient (axisymmetric 5.9 % and 3.7 %; the oracle case
+shows them halve with the element size), those over the radius are within 0.7 % of the pressure. A
+length of zero on
+surfaces that touch gives the plain contact bit for bit. One increment, ten, and an interference
+that needs cutbacks give the same fit to 10⁻⁷; the steps that continue hold it. Moved along its axis
+as a whole the shaft slides at 44 783 N (2 π b L μ p = 44 742 N, 0.09 %); a force on the end of a
+shaft that is free to contract pulls it out at 40 262 N (μ N = 40 295 N with the normal force left
+on it, 0.08 %). With free ends and friction the fit is pressed in with
+either surface the main one, small and finite sliding, and over three meshes (heavy) the normal
+force settles to 0.01 %.
+
 ## Limitations
 
 - Nonlinear static contact takes linear and quadratic faces (tri3, quad4, tri6, quad8: tet4, tet10,
@@ -525,8 +633,8 @@ folds onto itself (heavy suite).
   are consistent, a node's pressure is its force over its area in the transformed basis.
 - Arc-length steps refuse contact. The linear implicit analyses (static, frequency, buckling,
   heat) refuse contact by name.
-- The static friction tangent is symmetrised: convergence slows while nodes slip. A static step
-  has no slip rate, so the exponential decay is not used there.
+- The static friction tangent is symmetrised (but for interference fits, above): convergence slows
+  while nodes slip. A static step has no slip rate, so the exponential decay is not used there.
 - Explicit contact: faces exposed by eroded elements do not join the contact (eroding contact is
   not implemented).
 - Explicit self contact is face against face: two edges that cross without either touching the
@@ -551,6 +659,13 @@ folds onto itself (heavy suite).
   larger `penalty_scale` (a stiffer penalty) or a finer mesh, so that the element is not crushed
   that far.
 - Rigid walls are fixed planes in explicit dynamic steps only.
+- An interference fit is pressed in by nonlinear static steps only; the explicit solver, the linear
+  steps and the deck writers refuse it by name. It has no temperature of its own: a shrink fit is
+  given by the interference left when both parts are at the same temperature.
+- An interference fit leaves the gap of its faces to the augmentations' limit of 25 on coarse
+  quadratic faces, whose multipliers ring between corners and mid-side nodes; the step then
+  warns. The mean pressure is right to a percent there, the nodal pressures are not: read stresses
+  inside the parts, or use linear faces or a finer mesh.
 - `interaction.contact.find` looks at solid elements only.
 - Caps: 1000 contacts per model; 10⁷ contact faces in explicit (`max_contact_faces`), 2 · 10⁶ in
   nonlinear static steps.
@@ -563,7 +678,8 @@ folds onto itself (heavy suite).
   (`GAMMA`, `FACING`, `DEPTH_FRACTION`).
 - `crates/explicit/src/integrate.rs`: rigid walls (`constrain`, `wall_friction`).
 - `crates/solver/src/contact.rs`: mortar contact, augmented Lagrangian, friction, active set
-  (`PENALTY_FACTOR`, `GAP_TOLERANCE`, `MAX_AUGMENTATIONS`, `CHATTER_LIMIT`, `ENGAGED_BAND`).
+  (`PENALTY_FACTOR`, `GAP_TOLERANCE`, `MAX_AUGMENTATIONS`, `CHATTER_LIMIT`, `ENGAGED_BAND`);
+  `crates/solver/src/contact/interference.rs`: interference fits.
 - `crates/fem/src/mortar.rs`: segmentation and integration; `crates/fem/src/dual.rs`: `Dual`,
   `Hyper`; `crates/fem/src/contact.rs`: closest point, bucket grid.
 - `crates/engine/src/cmd/contact.rs`: the `interaction.contact.*` and `interaction.rigid_wall*`
@@ -576,9 +692,12 @@ folds onto itself (heavy suite).
 - K. A. Fischer, P. Wriggers. *Frictionless 2D contact formulations for finite deformations based on the mortar method.* Comput. Mech. 36:226–244, 2005.
 - T. W. McDevitt, T. A. Laursen. *A mortar-finite element formulation for frictional contact problems.* IJNME 48:1525–1547, 2000.
 - J. C. Simo, T. A. Laursen. *An augmented Lagrangian treatment of contact problems involving friction.* Comput. Struct. 42(1):97–116, 1992.
+- T. A. Laursen, J. C. Simo. *Algorithmic symmetrization of Coulomb frictional problems using augmented Lagrangians.* CMAME 108:133–146, 1993.
+- H. Matthies, G. Strang. *The solution of nonlinear finite element equations.* IJNME 14:1613–1626, 1979 (the line search).
 - P. Alart, A. Curnier. *A mixed formulation for frictional contact problems prone to Newton like solution methods.* CMAME 92:353–375, 1991.
 - B. Yang, T. A. Laursen, X. Meng. IJNME 62:1183–1225, 2005 (2D mortar contact).
 - P. Wriggers. *Computational Contact Mechanics*, 2nd ed., Springer 2006.
+- S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed., McGraw-Hill 1970: §28 (the built-up cylinder).
 - R. L. Taylor, P. Papadopoulos. *On a patch test for contact problems in two dimensions*, 1991.
 - D. J. Benson, J. O. Hallquist. *A single surface contact algorithm for the post-buckling analysis of shell structures.* CMAME 78:141–163, 1990.
 - T. Belytschko, W. K. Liu, B. Moran, K. I. Elkhodary. *Nonlinear Finite Elements for Continua and Structures*, 2nd ed. Wiley, 2014: ch. 10 (contact-impact).
