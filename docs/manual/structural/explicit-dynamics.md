@@ -384,6 +384,20 @@ forces (and `constraint_moment` when rotational DOFs are active) of the boundary
 rigid walls, the normal force across each contact, and the history nodes' displacement and velocity
 (plus `rotation` and `angular_velocity` on beam and shell models).
 
+**Energy balance** (`results.energy_balance`): the energy account over the whole run, from the
+history samples. For each energy it gives the value at the end and the peak with its time; then the
+largest energy of the run, and the balance relative to it at the end and at its worst. The errors
+are relative to the run's largest energy, not to each sample's own, since at the first increments
+every energy is close to zero. That largest energy is the largest, at any sample, of the kinetic
+energy (the initial one included), the sum of the internal, hourglass and viscous energies, and the
+magnitudes of the external work, the constraint work and the contact energy. `hourglass_ratio` is the peak hourglass energy over the peak
+internal energy (`solve.explicit` warns when the hourglass energy at the end is over 10 % of it).
+Peaks are those of the samples, so a coarse `history_interval` can miss a short one.
+
+```json
+{"command": "results.energy_balance", "params": {"step": "Drop"}}
+```
+
 ## Worked example
 
 The `drop-test` sample: an aluminium L-bracket dropped 2 m onto a rigid floor tilted 15°, so the

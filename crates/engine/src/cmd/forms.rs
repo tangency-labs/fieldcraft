@@ -4571,6 +4571,7 @@ pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
 ];
+pub const RESULTS_ENERGY_BALANCE: &[Field] = &[SOLVED];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
@@ -4804,6 +4805,7 @@ mod tests {
         "FIELDCRAFT_CRASH_TEST",
         "no relaxation field",
         "no saved view",
+        "keeps no energy history",
         "no render",
     ];
 

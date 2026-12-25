@@ -790,6 +790,16 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "results.energy_balance",
+        &[
+            ("/energies/*/end", Dim::Of(Quantity::Energy)),
+            ("/energies/*/peak", Dim::Of(Quantity::Energy)),
+            ("/energies/*/time", Dim::Time),
+            ("/largest", Dim::Of(Quantity::Energy)),
+            ("/worst_time", Dim::Time),
+        ],
+    ),
+    (
         "results.reactions",
         &[
             ("/about", Dim::Length),
