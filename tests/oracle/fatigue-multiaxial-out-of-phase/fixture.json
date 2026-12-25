@@ -1,0 +1,61 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "in_phase_fp": {
+      "band": 1.7764823060233446e-7,
+      "value": 177.64823060233445
+    },
+    "in_phase_life": {
+      "band": 0.0003000218713041792,
+      "value": 300021.8713041722
+    },
+    "out_of_phase_fp": {
+      "band": 1.6000000000000037e-7,
+      "value": 160.00000000000037
+    },
+    "out_of_phase_life": {
+      "band": 0.0008542046892022192,
+      "value": 854204.6892022002
+    },
+    "out_of_phase_mean_fp": {
+      "band": 1.9000000000000043e-7,
+      "value": 190.00000000000043
+    },
+    "out_of_phase_mean_life": {
+      "band": 0.00015318836052107603,
+      "value": 153188.3605210727
+    },
+    "out_of_phase_plane_x": {
+      "band": 1e-9,
+      "value": 1.0
+    },
+    "out_of_phase_sf": {
+      "band": 6.300143676051821e-10,
+      "value": 0.6300143676051807
+    },
+    "torsion_eq": {
+      "band": 1.5535816094653738e-7,
+      "value": 155.35816094653737
+    },
+    "torsion_life": {
+      "band": 0.06104207498444059,
+      "value": 61042074.984437965
+    },
+    "two_block_miner_blocks": {
+      "band": 7.218829757721157e-6,
+      "value": 7218.829757720996
+    },
+    "two_block_miner_damage": {
+      "band": 1.3852660799078088e-13,
+      "value": 0.00013852660799078086
+    },
+    "uniaxial_life": {
+      "band": 0.004882812500000024,
+      "value": 4882812.500000024
+    },
+    "uniaxial_sf": {
+      "band": 7.500000000000004e-10,
+      "value": 0.7500000000000003
+    }
+  }
+}

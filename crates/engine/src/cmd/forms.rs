@@ -4838,6 +4838,58 @@ pub const RESULTS_DIFFERENCE: &[Field] = &[
     labels("nodes", "Nodes", LabelOf::Node).help("Node labels to list, each with its own difference.").hint("none"),
     reference("set", "Set", C::Set).help("A set whose nodes to list, instead of node labels."),
 ];
+pub const RESULTS_FATIGUE_MULTIAXIAL: &[Field] = &[
+    variants(
+        "loading",
+        "Loading",
+        &[variant(
+            "history",
+            "Multi-channel history",
+            &[
+                rows_up_to(
+                    "channels",
+                    "Channels",
+                    &[
+                        reference("step", "Step", C::Step).help("Solved linear static step whose stress field this channel scales.").req(),
+                        list("factors", "Load factors", &LOAD_FACTOR, fieldcraft_model::fatigue::MAX_HISTORY)
+                            .help("Time-ordered load factors multiplying this step's stress field (2 to 100000, matching length across channels).")
+                            .req(),
+                    ],
+                    crate::fatigue::MAX_MULTIAXIAL_CHANNELS,
+                )
+                .help("One row per linear static load case (1 to 64, unique step names), superposed sample by sample.")
+                .req(),
+                choice("counting", "Counting", COUNTING)
+                    .help("Repeated: the block repeats and every cycle closes. Once: it happens once, and unclosed ranges count as half cycles.")
+                    .def("\"repeated\""),
+            ],
+        )],
+    )
+    .help("Multi-channel time-ordered load history across solved linear static steps.")
+    .req(),
+    variants(
+        "criterion",
+        "Criterion",
+        &[variant(
+            "findley",
+            "Findley critical plane",
+            &[range("k", "Findley k", D::None, 0.0, fieldcraft_fem::fatigue::multiaxial::MAX_FINDLEY_K)
+                .help("Normal-stress sensitivity k in tau_a + k sigma_n,max (0 for Tresca, typically 0.2 to 0.3 for ductile steels).")
+                .req()],
+        )],
+    )
+    .help("Multiaxial stress-life criterion evaluated on candidate planes.")
+    .req(),
+    above("stress_factor", "Stress factor", D::None, 0.0, fieldcraft_model::FatigueAssessment::MAX_STRESS_FACTOR)
+        .help("Multiplies every stress component linearly before the criterion and strength checks (1 leaves stresses as solved).")
+        .def("1"),
+    reference("set", "Set", C::Set)
+        .help("Assess only this set's nodes (leave empty for every node with fatigue data; do not combine with `nodes`).")
+        .hint("every node"),
+    labels("nodes", "Nodes", LabelOf::Node)
+        .help("Assess only these mesh node labels and include per-node entries (do not combine with `set`).")
+        .hint("none"),
+];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)

@@ -1,0 +1,189 @@
+{
+ "title": "Multiaxial out-of-phase stress–life (S–N) fatigue with Findley critical-plane criterion",
+ "kind": "theory",
+ "source": "W. N. Findley, A Theory for the Effect of Mean Stress on Fatigue of Metals Under Combined Torsion and Axial Load or Bending, Trans. ASME, J. Eng. Ind., 1959; D. F. Socie & G. B. Marquis, Multiaxial Fatigue, SAE International, 2000; O. H. Basquin, Proc. ASTM 10:625–630, 1910; M. A. Miner, J. Appl. Mech. 12(3):A159–A164, 1945; S. D. Downing & D. F. Socie, Int. J. Fatigue 4(1):31–40, 1982; ASTM E1049-85 (2017)",
+ "quantities": [
+  {
+   "id": "uniaxial_life",
+   "quantity": "Findley (k = 0.3) uniaxial R = -1 Basquin life (σ_a = 200)",
+   "measure": {
+    "from": "uniaxial",
+    "pointer": "/min_life/life"
+   },
+   "value": 4882812.5,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact uniaxial R = -1 calibration σ_ar = 200 into Basquin 0.5 × (200/1000)^(-10) = 4 882 812.5 cycles, matching fatigue-sn-uniaxial"
+  },
+  {
+   "id": "uniaxial_sf",
+   "quantity": "Findley (k = 0.3) uniaxial R = -1 endurance safety factor",
+   "measure": {
+    "from": "uniaxial",
+    "pointer": "/min_safety_factor/value"
+   },
+   "value": 0.75,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact S_e / σ_ar = 150 / 200 = 0.75"
+  },
+  {
+   "id": "torsion_eq",
+   "quantity": "Findley (k = 0.3) pure torsion (τ_a = 100) equivalent fully reversed amplitude",
+   "measure": {
+    "from": "torsion",
+    "pointer": "/min_life/equivalent_amplitude"
+   },
+   "value": 155.3581609465367,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact pure torsion FP = 100 sqrt(1.09) divided by C_F(0.3) = (0.3 + sqrt(1.09)) / 2"
+  },
+  {
+   "id": "torsion_life",
+   "quantity": "Findley (k = 0.3) pure torsion (τ_a = 100) Basquin life",
+   "measure": {
+    "from": "torsion",
+    "pointer": "/min_life/life"
+   },
+   "value": 61042074.98444059,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact Basquin life at pure torsion equivalent amplitude 200 sqrt(1.09) / (0.3 + sqrt(1.09))"
+  },
+  {
+   "id": "in_phase_fp",
+   "quantity": "Findley (k = 0.3) in-phase combined axial (200) + shear (100) parameter FP",
+   "measure": {
+    "from": "in_phase",
+    "pointer": "/min_life/findley_parameter"
+   },
+   "value": 177.64823060233402,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact closed-form proportional critical-plane maximum FP = 100 (k + sqrt(2(1 + k^2)))"
+  },
+  {
+   "id": "in_phase_life",
+   "quantity": "Findley (k = 0.3) in-phase combined axial (200) + shear (100) Basquin life",
+   "measure": {
+    "from": "in_phase",
+    "pointer": "/min_life/life"
+   },
+   "value": 300021.87130417913,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact Basquin life at σ_ar = FP / C_F(0.3)"
+  },
+  {
+   "id": "out_of_phase_fp",
+   "quantity": "Findley (k = 0.3) 90° out-of-phase axial (200) + shear (100) parameter FP",
+   "measure": {
+    "from": "out_of_phase",
+    "pointer": "/min_life/findley_parameter"
+   },
+   "value": 160.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact global 3D maximum on n* = [1, 0, 0] with τ_a = 100 and σ_{n,max} = 200: FP = 100 + 0.3 × 200 = 160"
+  },
+  {
+   "id": "out_of_phase_plane_x",
+   "quantity": "Findley (k = 0.3) 90° out-of-phase critical plane normal x-component",
+   "measure": {
+    "from": "out_of_phase",
+    "pointer": "/min_life/critical_plane/0"
+   },
+   "value": 1.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact unique 3D critical plane normal n* = [1, 0, 0] for σ_0 = 2 τ_0 at 90° phase shift"
+  },
+  {
+   "id": "out_of_phase_life",
+   "quantity": "Findley (k = 0.3) 90° out-of-phase axial (200) + shear (100) Basquin life",
+   "measure": {
+    "from": "out_of_phase",
+    "pointer": "/min_life/life"
+   },
+   "value": 854204.6892022191,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact Basquin life at σ_ar = 320 / (0.3 + sqrt(1.09))"
+  },
+  {
+   "id": "out_of_phase_sf",
+   "quantity": "Findley (k = 0.3) 90° out-of-phase endurance safety factor",
+   "measure": {
+    "from": "out_of_phase",
+    "pointer": "/min_safety_factor/value"
+   },
+   "value": 0.630014367605182,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact S_e / σ_ar = 150 × (0.3 + sqrt(1.09)) / 320"
+  },
+  {
+   "id": "out_of_phase_mean_fp",
+   "quantity": "Findley (k = 0.3) 90° out-of-phase with static tensile mean (σ_{xx,m} = 100) parameter FP",
+   "measure": {
+    "from": "out_of_phase_mean",
+    "pointer": "/min_life/findley_parameter"
+   },
+   "value": 190.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact global 3D maximum on n* = [1, 0, 0] with τ_a = 100 and σ_{n,max} = 300: FP = 100 + 0.3 × 300 = 190"
+  },
+  {
+   "id": "out_of_phase_mean_life",
+   "quantity": "Findley (k = 0.3) 90° out-of-phase with static tensile mean Basquin life",
+   "measure": {
+    "from": "out_of_phase_mean",
+    "pointer": "/min_life/life"
+   },
+   "value": 153188.360521076,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact Basquin life at σ_ar = 380 / (0.3 + sqrt(1.09))"
+  },
+  {
+   "id": "two_block_miner_damage",
+   "quantity": "Findley (k = 0.3) two-block out-of-phase Miner damage (2 × 1.5x + 3 × 1.0x)",
+   "measure": {
+    "from": "two_block",
+    "pointer": "/min_life/damage"
+   },
+   "value": 0.0001385266079907778,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact Palmgren–Miner sum 2 / N(1.5 σ_ar,90°) + 3 / N(σ_ar,90°) on critical plane n* = [1, 0, 0]"
+  },
+  {
+   "id": "two_block_miner_blocks",
+   "quantity": "Findley (k = 0.3) two-block out-of-phase block life 1 / D",
+   "measure": {
+    "from": "two_block",
+    "pointer": "/min_life/life"
+   },
+   "value": 7218.829757721156,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact block life 1 / D for the repeating two-block out-of-phase history"
+  }
+ ]
+}

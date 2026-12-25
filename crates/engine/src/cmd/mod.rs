@@ -366,6 +366,7 @@ pub static ALL: &[CommandSpec] = &[
     linearize::LINEARIZE,
     difference::DIFFERENCE,
     fatigue::REPORT,
+    fatigue::MULTIAXIAL,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,
     diagnostics::CRASH_REPORTS_DELETE,
