@@ -45,7 +45,7 @@ fn plate(in_modes: bool) -> Model {
     load.boundary_conditions = ["clamp", "sym"].map(String::from).into();
     load.loads = ["q".to_string()].into();
     m.add_step(load, None).unwrap();
-    let mut modes = Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None });
+    let mut modes = Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None, preload: None });
     modes.boundary_conditions = if in_modes { ["clamp", "sym"].map(String::from).into() } else { ["clamp".to_string()].into() };
     m.add_step(modes, None).unwrap();
     m

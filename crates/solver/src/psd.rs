@@ -1473,7 +1473,7 @@ mod tests {
                 },
             )
             .unwrap();
-        model.add_step(Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None }), None).unwrap();
+        model.add_step(Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None, preload: None }), None).unwrap();
         model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
         model.set_boundary_condition_active("Modes", "clamp", true).unwrap();
         model
@@ -1524,7 +1524,7 @@ mod tests {
                 },
             )
             .unwrap();
-        model.add_step(Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None }), None).unwrap();
+        model.add_step(Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None, preload: None }), None).unwrap();
         model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
         model.set_boundary_condition_active("Modes", "clamp", true).unwrap();
         model

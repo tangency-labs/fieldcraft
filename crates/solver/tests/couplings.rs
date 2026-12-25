@@ -109,7 +109,7 @@ fn clamping_through_a_coupled_reference_point_is_clamping() {
     assert!((p.reaction[4] + 8.0).abs() < 1e-8 && p.reaction[3].abs() < 1e-8 && p.reaction[5].abs() < 1e-8, "{:?}", p.reaction);
     assert!((b.reaction_total[2] - 1.0).abs() < 1e-9, "{:?}", b.reaction_total);
 
-    let modes = Procedure::Frequency { modes: 3, min_hz: None, max_hz: None };
+    let modes = Procedure::Frequency { modes: 3, min_hz: None, max_hz: None, preload: None };
     let (direct, coupled) = (build(false, modes.clone()), build(true, modes));
     let f = |g: &Grid| solve_frequency(&g.model, Some("Step"), &FrequencyOptions::default(), &Limits::default()).unwrap();
     let (fa, fb) = (f(&direct), f(&coupled));

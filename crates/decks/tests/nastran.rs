@@ -281,7 +281,7 @@ fn modes() -> Model {
     m.add_reference_point("RP", ReferencePoint { xyz: [1.0, 0.75, 2.0], label: 0 }).unwrap();
     m.add_coupling("lid", Coupling { reference_point: "RP".into(), set: "top".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() }).unwrap();
     m.remove_step("Load").unwrap();
-    let mut s = Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: Some(5000.0) });
+    let mut s = Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: Some(5000.0), preload: None });
     s.boundary_conditions.insert("hold".into());
     m.add_step(s, None).unwrap();
     m
@@ -792,7 +792,7 @@ fn general_profiles_are_pbeam_with_their_section_properties() {
 #[test]
 fn steps_are_chosen_and_mixed_solutions_are_refused() {
     let mut m = cantilever();
-    let mut s = Step::new("Modes", Procedure::Frequency { modes: 4, min_hz: Some(1.0), max_hz: None });
+    let mut s = Step::new("Modes", Procedure::Frequency { modes: 4, min_hz: Some(1.0), max_hz: None, preload: None });
     s.boundary_conditions.insert("clamp".into());
     m.add_step(s, None).unwrap();
     assert!(unsupported(&m).contains("separate decks"));
@@ -973,4 +973,13 @@ fn nonlinear_static_steps_are_refused_by_name() {
     s.set_procedure(Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic::default()));
     m.replace_step(s).unwrap();
     assert!(unsupported(&m).contains(&format!("step `{name}`: nonlinear static steps (Nastran's SOL 400")), "{}", unsupported(&m));
+}
+
+#[test]
+fn prestressed_frequency_steps_are_refused_by_name() {
+    let mut m = cantilever();
+    let mut s = Step::new("Modes", Procedure::Frequency { modes: 4, min_hz: None, max_hz: None, preload: Some(m.steps()[0].name.clone()) });
+    s.boundary_conditions.insert("clamp".into());
+    m.add_step(s, None).unwrap();
+    assert!(unsupported(&m).contains("prestressed frequency steps"), "{}", unsupported(&m));
 }

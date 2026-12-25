@@ -118,7 +118,8 @@ fn frequency() -> Model {
     m.add_load("swell", Load::BodyForce { set: "all".into(), vector: [0.0, 1e-3, 0.0] }).unwrap();
     m.add_boundary_condition("lift", BoundaryCondition::Displacement { target: rp(), values: [None, None, Some(0.5), None, None, None] }).unwrap();
     m.add_step(step("Twist", Procedure::Static {}, &["clamp"], &["twist"]), None).unwrap();
-    m.add_step(step("Modes", Procedure::Frequency { modes: 6, min_hz: Some(1.0), max_hz: None }, &["clamp", "lift"], &[]), None).unwrap();
+    m.add_step(step("Modes", Procedure::Frequency { modes: 6, min_hz: Some(1.0), max_hz: None, preload: None }, &["clamp", "lift"], &[]), None)
+        .unwrap();
     m.add_step(step("Lift", Procedure::Static {}, &["clamp", "lift"], &["twist", "swell"]), None).unwrap();
     let mut release = step("Release", Procedure::Static {}, &["clamp"], &[]);
     release.output = [OutputVariable::Displacement].into_iter().collect();
@@ -572,7 +573,7 @@ fn one_element(kind: ElementKind) -> Model {
     };
     m.add_section("s", Section { set: "all".into(), material: "Steel".into(), kind: section, formulation, reference_point: None }).unwrap();
     m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
-    m.add_step(step("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }, &["fix"], &[]), None).unwrap();
+    m.add_step(step("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None }, &["fix"], &[]), None).unwrap();
     m
 }
 
@@ -707,7 +708,12 @@ fn largest_labels_longest_numbers_and_names_fit_a_line() {
     m.add_coupling(&long, Coupling { reference_point: long.clone(), set: long.clone(), kind: CouplingKind::Kinematic, dofs: Dofs::all() }).unwrap();
     m.add_boundary_condition(&long, BoundaryCondition::Fixed { target: Target::Set(long.clone()) }).unwrap();
     m.add_step(
-        step(&long, Procedure::Frequency { modes: 100_000, min_hz: Some(ugly.abs()), max_hz: Some(fieldcraft_model::MAX_HZ) }, &[&long], &[]),
+        step(
+            &long,
+            Procedure::Frequency { modes: 100_000, min_hz: Some(ugly.abs()), max_hz: Some(fieldcraft_model::MAX_HZ), preload: None },
+            &[&long],
+            &[],
+        ),
         None,
     )
     .unwrap();
@@ -820,7 +826,7 @@ fn what_abaqus_cannot_express_is_named() {
         Section { set: "all".into(), material: "Steel".into(), kind: shell, formulation: Formulation::default(), reference_point: None },
     )
     .unwrap();
-    tri6.add_step(step("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }, &[], &[]), None).unwrap();
+    tri6.add_step(step("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None }, &[], &[]), None).unwrap();
     assert!(unsupported(&tri6).contains("tri6 shells"));
 
     assert!(unsupported(&with_section(ElementKind::Quad8, shell, Integration::Full)).contains("full integration of quad8"));
@@ -883,7 +889,7 @@ fn orthotropic_solids_beams_and_rods_are_written() {
     )
     .unwrap();
     f.add_boundary_condition("pin", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
-    f.add_step(step("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: Some(500.0) }, &["pin"], &[]), None).unwrap();
+    f.add_step(step("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: Some(500.0), preload: None }, &["pin"], &[]), None).unwrap();
     let deck = abaqus::write(&f).unwrap();
     for expected in [
         "*ELEMENT, TYPE=B31\n1, 1, 2\n",
@@ -1323,4 +1329,30 @@ fn three_node_beams_are_b32_or_refused_by_name() {
     section.formulation.beam_theory = BeamTheory::EulerBernoulli;
     m.replace_section("arc", section).unwrap();
     assert!(abaqus::write(&m).is_err());
+}
+
+#[test]
+fn prestressed_frequency_writes_after_nlgeom_and_refuses_others() {
+    let mut m = cantilever();
+    m.replace_step(step(
+        "Bend",
+        Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic { nonlinear_geometry: true, ..Default::default() }),
+        &["clamp"],
+        &["end"],
+    ))
+    .unwrap();
+    m.add_step(step("Modes", Procedure::Frequency { modes: 4, min_hz: None, max_hz: None, preload: Some("Bend".into()) }, &["clamp"], &[]), None)
+        .unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    assert!(deck.contains("NLGEOM=YES") && deck.contains("*FREQUENCY, EIGENSOLVER=LANCZOS"), "{deck}");
+
+    // Non-NLGEOM or non-immediately-preceding preload is refused.
+    let mut linear = cantilever();
+    linear
+        .add_step(step("Modes", Procedure::Frequency { modes: 4, min_hz: None, max_hz: None, preload: Some("Bend".into()) }, &["clamp"], &[]), None)
+        .unwrap();
+    assert!(matches!(abaqus::write(&linear), Err(Error::Unsupported { .. })));
+
+    m.add_step(step("After", Procedure::Static {}, &["clamp"], &[]), Some("Modes")).unwrap();
+    assert!(matches!(abaqus::write(&m), Err(Error::Unsupported { .. })));
 }

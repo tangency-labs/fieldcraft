@@ -1,4 +1,12 @@
 //! Linear static and frequency analysis of a model's step, and their results.
+//!
+//! Prestressed natural frequencies (Bathe 2014, §6.8.2) linearise small free vibrations
+//! around the converged state of an earlier structural static step: `(K + K_σ - ω² M) φ = 0` for
+//! a linear static or coupled temperature–displacement preload (using `buckle::geometric_stiffness`
+//! for solids, 2D elements, trusses and flat shells), and `(K_T - ω² M) φ = 0` for a nonlinear
+//! static preload (using the full consistent tangent `K_T` at the converged end state, including
+//! total Lagrangian geometric stiffness, follower-pressure load stiffness, springs, and closed
+//! mortar contact stiffness; Puso & Laursen 2004).
 
 use fieldcraft_fem::ElementType;
 use fieldcraft_fem::beam::BeamForces;
@@ -298,20 +306,32 @@ pub(crate) const GRAIN: usize = 16;
 
 /// Assemble the stiffness (and the mass when `mass` is set) on the mesh's node graph.
 pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -> Result<Assembled> {
+    let (k, m) = assemble_with(mesh, graph, true, mass)?;
+    Ok(Assembled { k: k.ok_or_else(|| Error::Internal("stiffness matrix".into()))?, m })
+}
+
+/// Assemble the mass matrix alone on `graph`.
+pub(crate) fn assemble_mass(mesh: &Mesh, graph: &NodeGraph, mass: MassKind) -> Result<Csr> {
+    let (_, m) = assemble_with(mesh, graph, false, Some(mass))?;
+    m.ok_or_else(|| Error::Internal("mass matrix".into()))
+}
+
+/// Assemble the stiffness (when `stiffness`) and/or mass (when `mass` is set) on `graph`.
+fn assemble_with(mesh: &Mesh, graph: &NodeGraph, stiffness: bool, mass: Option<MassKind>) -> Result<(Option<Csr>, Option<Csr>)> {
     let layout = &mesh.layout;
-    let mut k = graph.zero_matrix(layout);
+    let mut k = stiffness.then(|| graph.zero_matrix(layout));
     let mut m = mass.map(|_| graph.zero_matrix(layout));
     let mut scatter = Scatter::new(layout.slots());
     // Element matrices are computed in parallel, a round at a time, and scattered by fixed
     // layout-slot ownership in label order (every entry receives the exact sums of a sequential
     // loop, and errors are reported in element order).
     for round in parallel::blocks(mesh.elements.len(), ROUND) {
-        let elements = mesh.elements.get(round).unwrap_or_default();
+        let elements = mesh.elements.get(round).ok_or_else(|| Error::Internal("element round".into()))?;
         let computed: Vec<_> = parallel::map_grained(elements.len(), GRAIN, |i| -> Result<_> {
             let Some(e) = elements.get(i) else { return Err(Error::Internal("element index".into())) };
             let kernel = e.kernel()?;
             let at = |err| Error::element(e.label, err);
-            let stiffness = kernel.stiffness(&e.d).map_err(at)?.data;
+            let ke = if stiffness { Some(kernel.stiffness(&e.d).map_err(at)?.data) } else { None };
             let element_mass = match mass {
                 None => None,
                 Some(kind) => {
@@ -322,34 +342,46 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
                     })
                 }
             };
-            Ok((kernel.dofs().node, stiffness, element_mass))
+            Ok((kernel.dofs().node, ke, element_mass))
         })
         .into_iter()
         .collect::<Result<_>>()?;
-        let has_ref = elements.iter().any(|e| e.reference.is_some());
-        let ref_dofs: Vec<Option<Vec<usize>>> = if has_ref {
-            elements.iter().zip(&computed).map(|(e, (kinds, _, _))| e.reference.map(|_| e.dofs(layout, *kinds)).transpose()).collect::<Result<_>>()?
-        } else {
-            Vec::new()
-        };
-        let k_entries: Vec<ElementMatrix<'_>> = if has_ref {
-            elements
-                .iter()
-                .zip(&computed)
-                .zip(&ref_dofs)
-                .map(|((e, (kinds, stiffness, _)), dofs)| match dofs {
-                    Some(dofs) => ElementMatrix::Dofs { dofs, data: stiffness },
-                    None => ElementMatrix::Block { nodes: &e.nodes, kinds: *kinds, data: stiffness },
-                })
-                .collect()
-        } else {
-            elements
-                .iter()
-                .zip(&computed)
-                .map(|(e, (kinds, stiffness, _))| ElementMatrix::Block { nodes: &e.nodes, kinds: *kinds, data: stiffness })
-                .collect()
-        };
-        scatter.add(&mut k, layout, &k_entries)?;
+        if let Some(kk) = k.as_mut() {
+            let has_ref = elements.iter().any(|e| e.reference.is_some());
+            let ref_dofs: Vec<Option<Vec<usize>>> = if has_ref {
+                elements
+                    .iter()
+                    .zip(&computed)
+                    .map(|(e, (kinds, _, _))| e.reference.map(|_| e.dofs(layout, *kinds)).transpose())
+                    .collect::<Result<_>>()?
+            } else {
+                Vec::new()
+            };
+            let k_entries: Vec<ElementMatrix<'_>> = if has_ref {
+                elements
+                    .iter()
+                    .zip(&computed)
+                    .zip(&ref_dofs)
+                    .filter_map(|((e, (kinds, ke, _)), dofs)| {
+                        let data = ke.as_deref()?;
+                        Some(match dofs {
+                            Some(dofs) => ElementMatrix::Dofs { dofs, data },
+                            None => ElementMatrix::Block { nodes: &e.nodes, kinds: *kinds, data },
+                        })
+                    })
+                    .collect()
+            } else {
+                elements
+                    .iter()
+                    .zip(&computed)
+                    .filter_map(|(e, (kinds, ke, _))| {
+                        let data = ke.as_deref()?;
+                        Some(ElementMatrix::Block { nodes: &e.nodes, kinds: *kinds, data })
+                    })
+                    .collect()
+            };
+            scatter.add(kk, layout, &k_entries)?;
+        }
         if let (Some(mm), Some(kind)) = (m.as_mut(), mass) {
             let m_entries: Vec<ElementMatrix<'_>> = elements
                 .iter()
@@ -367,12 +399,13 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
     }
     let kinds = mesh.translation_kinds();
     for round in parallel::blocks(mesh.trusses.len(), ROUND) {
-        let trusses = mesh.trusses.get(round).unwrap_or_default();
+        let trusses = mesh.trusses.get(round).ok_or_else(|| Error::Internal("truss round".into()))?;
         let computed: Vec<_> = parallel::map_grained(trusses.len(), GRAIN, |i| -> Result<_> {
             let Some(t) = trusses.get(i) else { return Err(Error::Internal("element index".into())) };
             let truss = t.truss()?;
             let at = |err| Error::element(t.label, err);
-            let stiffness = translation_block(&truss.stiffness(t.young, t.area).map_err(at)?.data, t.nodes.len(), kinds);
+            let ke =
+                if stiffness { Some(translation_block(&truss.stiffness(t.young, t.area).map_err(at)?.data, t.nodes.len(), kinds)) } else { None };
             let element_mass = match mass {
                 None => None,
                 Some(kind) => {
@@ -383,13 +416,18 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
                     })
                 }
             };
-            Ok((stiffness, element_mass))
+            Ok((ke, element_mass))
         })
         .into_iter()
         .collect::<Result<_>>()?;
-        let k_entries: Vec<ElementMatrix<'_>> =
-            trusses.iter().zip(&computed).map(|(t, (stiffness, _))| ElementMatrix::Block { nodes: &t.nodes, kinds, data: stiffness }).collect();
-        scatter.add(&mut k, layout, &k_entries)?;
+        if let Some(kk) = k.as_mut() {
+            let k_entries: Vec<ElementMatrix<'_>> = trusses
+                .iter()
+                .zip(&computed)
+                .filter_map(|(t, (ke, _))| ke.as_deref().map(|data| ElementMatrix::Block { nodes: &t.nodes, kinds, data }))
+                .collect();
+            scatter.add(kk, layout, &k_entries)?;
+        }
         if let (Some(mm), Some(kind)) = (m.as_mut(), mass) {
             let m_entries: Vec<ElementMatrix<'_>> = trusses
                 .iter()
@@ -410,12 +448,13 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
     // beam keeps its in-plane block (Ux, Uy, Rz).
     let structural = mesh.structural_kinds();
     for round in parallel::blocks(mesh.structural.len(), ROUND) {
-        let elements = mesh.structural.get(round).unwrap_or_default();
+        let elements = mesh.structural.get(round).ok_or_else(|| Error::Internal("structural element round".into()))?;
         let computed: Vec<_> = parallel::map_grained(elements.len(), GRAIN, |i| -> Result<_> {
             let Some(s) = elements.get(i) else { return Err(Error::Internal("element index".into())) };
             let kernel = s.kernel()?;
             let at = |err| Error::element(s.label, err);
-            let stiffness = kind_block(&kernel.stiffness().map_err(at)?.data, s.nodes.len(), DofSet::STRUCTURAL, structural);
+            let ke =
+                if stiffness { Some(kind_block(&kernel.stiffness().map_err(at)?.data, s.nodes.len(), DofSet::STRUCTURAL, structural)) } else { None };
             let element_mass = match mass {
                 Some(kind) => {
                     let rho = s.density.ok_or_else(|| Error::Invalid(format!("element {} has no density", s.label)))?;
@@ -423,16 +462,18 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
                 }
                 None => None,
             };
-            Ok((stiffness, element_mass))
+            Ok((ke, element_mass))
         })
         .into_iter()
         .collect::<Result<_>>()?;
-        let k_entries: Vec<ElementMatrix<'_>> = elements
-            .iter()
-            .zip(&computed)
-            .map(|(s, (stiffness, _))| ElementMatrix::Block { nodes: &s.nodes, kinds: structural, data: stiffness })
-            .collect();
-        scatter.add(&mut k, layout, &k_entries)?;
+        if let Some(kk) = k.as_mut() {
+            let k_entries: Vec<ElementMatrix<'_>> = elements
+                .iter()
+                .zip(&computed)
+                .filter_map(|(s, (ke, _))| ke.as_deref().map(|data| ElementMatrix::Block { nodes: &s.nodes, kinds: structural, data }))
+                .collect();
+            scatter.add(kk, layout, &k_entries)?;
+        }
         if let Some(mm) = m.as_mut() {
             let m_entries: Vec<ElementMatrix<'_>> = elements
                 .iter()
@@ -445,11 +486,13 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
             scatter.add(mm, layout, &m_entries)?;
         }
     }
-    mesh.discrete.add_stiffness(&mut k)?;
+    if let Some(kk) = k.as_mut() {
+        mesh.discrete.add_stiffness(kk)?;
+    }
     if let Some(mm) = m.as_mut() {
         mesh.discrete.add_mass(mm)?;
     }
-    Ok(Assembled { k, m })
+    Ok((k, m))
 }
 
 /// Factor a free-dof matrix; a singular pivot is reported as the free-dof column it hit.
@@ -897,11 +940,26 @@ pub const TOLERANCE: f64 = 1e-9; // unit-factors: a relative residual
 /// Solve a frequency step (the step named `step`, or the model's only frequency step): the
 /// lowest natural modes within the step's frequency range.
 pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOptions, limits: &Limits) -> Result<FrequencyResult> {
+    solve_frequency_from(model, step, options, limits, None)
+}
+
+/// Solve a frequency step, reusing `preload` when supplied for the step's `preload` reference
+/// (otherwise solving that preload step first).
+pub fn solve_frequency_from(
+    model: &Model,
+    step: Option<&str>,
+    options: &FrequencyOptions,
+    limits: &Limits,
+    preload: Option<&StaticResult>,
+) -> Result<FrequencyResult> {
     // A job cancelled before it starts stops here, before any setup work.
     fieldcraft_model::progress::check()?;
-    let resolved: Resolved = model.resolve()?;
-    let step = model.select_step(step, |p| matches!(p, Procedure::Frequency { .. }), "frequency")?;
-    let Procedure::Frequency { modes, min_hz, max_hz } = step.procedure else {
+    let mut resolved: Resolved = model.resolve()?;
+    let chosen = model.select_step(step, |p| matches!(p, Procedure::Frequency { .. }), "frequency")?.name.clone();
+    let step_idx = model.steps().iter().position(|s| s.name == chosen).ok_or_else(|| Error::Internal("frequency step".into()))?;
+    let step = model.steps().get(step_idx).ok_or_else(|| Error::Internal("frequency step".into()))?;
+    step.procedure.validate()?;
+    let Procedure::Frequency { modes, min_hz, max_hz, preload: ref preload_name } = step.procedure else {
         return Err(Error::Internal("frequency step".into()));
     };
     if let Some(s) = options.shift
@@ -909,18 +967,130 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     {
         return Err(Error::Invalid(format!("the shift must be a finite number, got {s}")));
     }
-    crate::system::refuse_contact(model, "frequency")?;
-    let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
-    let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).chain(mesh.warnings.iter().cloned()).collect();
-    warnings.extend(inelastic_warnings(model));
-    warnings.extend(fieldcraft_model::initial::left_out(model, step));
+    #[derive(Clone, Copy)]
+    enum Preload<'a> {
+        Linear(&'a Step),
+        Nonlinear(&'a Step),
+    }
+    let preload_step = match preload_name {
+        None => {
+            crate::system::refuse_contact(model, "frequency")?;
+            None
+        }
+        Some(pred_name) => {
+            let pred_idx = model
+                .steps()
+                .iter()
+                .position(|s| s.name == *pred_name)
+                .ok_or_else(|| Error::Invalid(format!("step `{chosen}` preloads from `{pred_name}`, which does not exist")))?;
+            if pred_idx >= step_idx {
+                return Err(Error::Invalid(format!("step `{chosen}` preloads from `{pred_name}`, which does not come before it")));
+            }
+            let pred = model.steps().get(pred_idx).ok_or_else(|| Error::Internal("preload step".into()))?;
+            let kind = match pred.procedure {
+                Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {} => {
+                    crate::system::refuse_contact_in_step(model, pred, "prestressed frequency")?;
+                    Preload::Linear(pred)
+                }
+                Procedure::NonlinearStatic(_) => Preload::Nonlinear(pred),
+                Procedure::Frequency { .. }
+                | Procedure::Buckle { .. }
+                | Procedure::ExplicitDynamic(_)
+                | Procedure::ImplicitDynamic(_)
+                | Procedure::HeatTransfer { .. }
+                | Procedure::Fluid { .. }
+                | Procedure::Cavity { .. }
+                | Procedure::Driven { .. }
+                | Procedure::Harmonic(_)
+                | Procedure::Magnetostatic {}
+                | Procedure::FluidFv(_) => {
+                    return Err(Error::Invalid(format!(
+                        "step `{chosen}` preloads from `{pred_name}`, which is a {} step, not a static or nonlinear_static one",
+                        pred.procedure.name()
+                    )));
+                }
+            };
+            Some(kind)
+        }
+    };
+    // A nonlinear preload chain whose root carries a buckling imperfection solves on the
+    // perturbed coordinates, so the modal mesh and mass must share those coordinates.
+    let (perturbed, mut warnings): (Option<Model>, Vec<String>) = match preload_step {
+        Some(Preload::Nonlinear(pred)) => crate::nonlinear::chain_work_model(model, &pred.name, limits)?,
+        Some(Preload::Linear(_)) | None => (None, Vec::new()),
+    };
+    let work_model = perturbed.as_ref().unwrap_or(model);
+    if perturbed.is_some() {
+        resolved = work_model.resolve()?;
+    }
+    let work_step = work_model.step(&chosen).ok_or_else(|| Error::Internal("frequency step".into()))?;
+    let mesh = Mesh::new(work_model, &resolved, limits.max_dofs)?;
+    warnings.extend(resolved.warnings.iter().map(ToString::to_string));
+    warnings.extend(mesh.warnings.iter().cloned());
+    if preload_step.is_none() {
+        warnings.extend(inelastic_warnings(work_model));
+        warnings.extend(fieldcraft_model::initial::left_out(work_model, work_step));
+    }
     let graph = pattern(&mesh);
     ignored_dashpots(&mesh, &mut warnings);
-    let setup = Setup { model, resolved: &resolved, mesh: &mesh, step, sector: None };
-    let red = reduction(&setup, false, &graph, budget(limits, &mesh, &graph, 2), &mut warnings)?;
-    let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
+    let setup = Setup { model: work_model, resolved: &resolved, mesh: &mesh, step: work_step, sector: None };
+    let mut red = reduction(&setup, false, &graph, budget(limits, &mesh, &graph, 2), &mut warnings)?;
+    let (k, m, deformed_u) = match preload_step {
+        None => {
+            let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
+            (k, m.ok_or_else(|| Error::Internal("mass matrix".into()))?, None)
+        }
+        Some(Preload::Nonlinear(pred)) => {
+            let owned_pred: Option<StaticResult> = match preload {
+                Some(r) if r.step == pred.name && r.nonlinear.is_some() => None,
+                Some(r) => {
+                    return Err(Error::Invalid(format!(
+                        "preload result is for step `{}` (nonlinear: {}), expected nonlinear static step `{}`",
+                        r.step,
+                        r.nonlinear.is_some(),
+                        pred.name
+                    )));
+                }
+                None => Some(crate::nonlinear::solve_nonlinear_from(model, Some(&pred.name), limits, None)?),
+            };
+            let pred_res = owned_pred.as_ref().or(preload).ok_or_else(|| Error::Internal("preload result".into()))?;
+            if pred_res.nodes != mesh.labels {
+                return Err(Error::Invalid(format!("preload step `{}` mesh does not match current mesh", pred.name)));
+            }
+            let pred_work = work_model.step(&pred.name).ok_or_else(|| Error::Internal("preload step".into()))?;
+            let (kt, returned_red, u0, finite) =
+                crate::nonlinear::end_tangent(work_model, &resolved, &mesh, pred_work, red, pred_res, &mut warnings)?;
+            red = returned_red;
+            let mut m = assemble_mass(&mesh, &graph, options.mass)?;
+            if kt.ptr != m.ptr || kt.idx != m.idx {
+                let mut m_ext = Csr { n: kt.n, ptr: kt.ptr.clone(), idx: kt.idx.clone(), val: vec![0.0; kt.val.len()] };
+                crate::sparse::add_csr(&mut m_ext, &m)?;
+                m = m_ext;
+            }
+            (kt, m, finite.then_some(u0))
+        }
+        Some(Preload::Linear(pred)) => {
+            crate::buckle::refuse_geometric_unsupported(&mesh, "prestressed frequency")?;
+            warnings.extend(inelastic_warnings(work_model));
+            let pred_work = work_model.step(&pred.name).ok_or_else(|| Error::Internal("preload step".into()))?;
+            let owned_pred: Option<StaticResult> = match preload {
+                Some(r) if r.step == pred.name && r.nonlinear.is_none() => None,
+                Some(r) => {
+                    return Err(Error::Invalid(format!("preload result is for step `{}`, expected linear static step `{}`", r.step, pred.name)));
+                }
+                None => Some(static_on(&Setup { model: work_model, resolved: &resolved, mesh: &mesh, step: pred_work, sector: None }, limits)?),
+            };
+            let pred_res = owned_pred.as_ref().or(preload).ok_or_else(|| Error::Internal("preload result".into()))?;
+            if pred_res.nodes != mesh.labels {
+                return Err(Error::Invalid(format!("preload step `{}` mesh does not match current mesh", pred.name)));
+            }
+            let kg = crate::buckle::geometric_stiffness(&mesh, &graph, pred_res)?;
+            let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
+            let k_eff = k.add_scaled(1.0, &kg)?;
+            (k_eff, m.ok_or_else(|| Error::Internal("mass matrix".into()))?, None)
+        }
+    };
     fieldcraft_model::progress::check()?;
-    let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
     // Rigid-body influence vectors r_0..r_5 (unit translations along X, Y, Z, then unit rotations
     // about X, Y, Z through the centre of mass) on the full DOF space. r_dᵀ M r_d is the mass along
     // axis d, and the first moments give the exact centre of mass (consistent mass, lumped mass,
@@ -940,11 +1110,26 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
         Some(_) => [false, false, true],
     };
     let slot_xyz = |slot: usize| -> Result<[f64; 3]> {
-        mesh.xyz
+        let base = mesh
+            .xyz
             .get(slot)
             .copied()
             .or_else(|| slot.checked_sub(mesh.labels.len()).and_then(|k| mesh.points.get(k)).map(|p| p.xyz))
-            .ok_or_else(|| Error::Internal(format!("degree of freedom slot {slot} has no position")))
+            .ok_or_else(|| Error::Internal(format!("degree of freedom slot {slot} has no position")))?;
+        let Some(u) = deformed_u.as_deref() else {
+            return Ok(base);
+        };
+        if theory.is_some() && slot >= mesh.labels.len() {
+            return Ok(base);
+        }
+        let mut xyz = base;
+        for (coord, kind) in xyz.iter_mut().zip([DofKind::Ux, DofKind::Uy, DofKind::Uz]) {
+            if let Some(d) = mesh.layout.dof(slot, kind) {
+                let delta = u.get(d).copied().ok_or_else(|| Error::Internal(format!("degree of freedom {d} out of range")))?;
+                *coord += delta;
+            }
+        }
+        Ok(xyz)
     };
     let mut r_full: Vec<Vec<f64>> = vec![vec![0.0; m.n]; 6];
     let mut mr_full: Vec<Vec<f64>> = vec![vec![0.0; m.n]; 6];
@@ -1092,7 +1277,7 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
         warnings.push(format!("found {} of the {modes} modes asked for", out.len()));
     }
     Ok(FrequencyResult {
-        step: step.name.clone(),
+        step: work_step.name.clone(),
         nodes: mesh.labels.clone(),
         reference_points: mesh.points.iter().map(|p| (p.name.clone(), p.label)).collect(),
         modes: out,
@@ -1573,7 +1758,7 @@ mod tests {
         static_step.loads.insert("push".into());
         model.add_step(static_step, None).unwrap();
 
-        let mut freq_step = Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None });
+        let mut freq_step = Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None, preload: None });
         freq_step.boundary_conditions.insert("fix".into());
         model.add_step(freq_step, None).unwrap();
 

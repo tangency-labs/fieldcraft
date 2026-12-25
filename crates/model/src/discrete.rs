@@ -466,7 +466,7 @@ mod tests {
         m.add_set("b", Set { nodes: vec![2], ..Set::default() }).unwrap();
         m.add_set("ab", Set { nodes: vec![1, 2], ..Set::default() }).unwrap();
         m.add_reference_point("RP", ReferencePoint { xyz: [0.0, 0.0, 1.0], label: 0 }).unwrap();
-        m.add_step(Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }), None).unwrap();
+        m.add_step(Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None }), None).unwrap();
         let spring = |first: &str, second: Option<&str>, direction| Spring::Spring {
             first: Target::Set(first.into()),
             second: second.map(|s| Target::Set(s.into())),

@@ -312,7 +312,7 @@ fn a_cantilever_swings_about_its_static_deflection_at_its_first_frequency() {
     let statics = solve_static(&g.model, Some("Step"), &Limits::default()).unwrap();
     let static_tip = tip(&statics.displacement, &statics.nodes, &tip_nodes);
 
-    let mut modes = Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None });
+    let mut modes = Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None });
     modes.boundary_conditions.insert("root".into());
     g.model.add_step(modes, None).unwrap();
     let f1 =
@@ -774,7 +774,7 @@ fn nafems_test_5t_simply_supported_deep_beam_step_response() {
 
     // 2. First natural frequency check against NAFEMS R0016 f₁ = 42.65 Hz.
     let freq = solve_frequency(
-        &build(Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }),
+        &build(Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None }),
         None,
         &FrequencyOptions { mass: MassKind::Consistent, ..FrequencyOptions::default() },
         &Limits::default(),

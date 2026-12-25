@@ -38,7 +38,7 @@ impl Build {
     }
 
     fn modes(n: u32) -> Build {
-        Build::new(Procedure::Frequency { modes: n, min_hz: None, max_hz: None })
+        Build::new(Procedure::Frequency { modes: n, min_hz: None, max_hz: None, preload: None })
     }
 
     fn node(&mut self, label: u32, xyz: [f64; 3]) {

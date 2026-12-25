@@ -94,7 +94,8 @@ fn cantilever_modes() -> Model {
     m.add_load("push", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [0.0, -10.0, 0.0], distribution: Distribution::Total })
         .unwrap();
     m.add_step(step("Bend", Procedure::Static {}, &["clamp"], &["push", "twist"]), None).unwrap();
-    m.add_step(step("Modes", Procedure::Frequency { modes: 6, min_hz: Some(1.0), max_hz: Some(5000.0) }, &["clamp"], &[]), None).unwrap();
+    m.add_step(step("Modes", Procedure::Frequency { modes: 6, min_hz: Some(1.0), max_hz: Some(5000.0), preload: None }, &["clamp"], &[]), None)
+        .unwrap();
     m
 }
 
@@ -590,7 +591,7 @@ fn written_coordinates(kind: ElementKind, xyz: &[[f64; 3]]) -> Vec<[f64; 3]> {
     )
     .unwrap();
     m.add_boundary_condition("b", BoundaryCondition::Fixed { target: Target::Set("fix".into()) }).unwrap();
-    m.add_step(step("S", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }, &["b"], &[]), None).unwrap();
+    m.add_step(step("S", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None }, &["b"], &[]), None).unwrap();
     let deck = read(&lsdyna::write_si(&m).unwrap().text);
     deck.elements[&1].iter().map(|n| deck.nodes[n]).collect()
 }
@@ -1053,4 +1054,12 @@ fn amplitudes_are_refused_by_name() {
     m.set_load_amplitude("tip_load", Some("ramp")).unwrap();
     unsupported(&m, "load `tip_load`: follows amplitude `ramp` (amplitudes are not written to decks yet)");
     unsupported(&m, "step `Impact`: explicit dynamic");
+}
+
+#[test]
+fn prestressed_frequency_steps_are_refused_by_name() {
+    let mut m = cantilever();
+    m.add_step(step("Modes", Procedure::Frequency { modes: 4, min_hz: None, max_hz: None, preload: Some("Bend".into()) }, &["clamp"], &[]), None)
+        .unwrap();
+    unsupported(&m, "step `Modes`: prestressed frequency steps");
 }
