@@ -106,12 +106,16 @@ impl ComputeDevice {
             self.queue.submit([enc.finish()]);
             return Ok(vec![Vec::new(); regions.len()]);
         }
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("fieldcraft readback"),
-            size: total,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        // Scoped: as large as the data read, it can fail with the memory full, and an error outside a
+        // scope goes to wgpu's uncaptured-error handler, which panics.
+        let staging = self.scoped(|device| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("fieldcraft readback"),
+                size: total,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        })?;
         // Every size is a multiple of the copy alignment, so each region lands aligned.
         let mut at = 0;
         for (&(src, offset, _), &size) in regions.iter().zip(&sizes) {
@@ -194,14 +198,19 @@ impl ComputeDevice {
             let n = PER_SUBMISSION.min(count - first);
             let queries = u32::try_from(2 * n).map_err(|_| map(compute_error("too many timestamp queries")))?;
             let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
-            let query =
-                self.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some(label), ty: wgpu::QueryType::Timestamp, count: queries });
-            let result = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: u64::from(queries) * 8,
-                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            });
+            let (query, result) = self
+                .scoped(|device| {
+                    let query =
+                        device.create_query_set(&wgpu::QuerySetDescriptor { label: Some(label), ty: wgpu::QueryType::Timestamp, count: queries });
+                    let result = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some(label),
+                        size: u64::from(queries) * 8,
+                        usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                        mapped_at_creation: false,
+                    });
+                    (query, result)
+                })
+                .map_err(&map)?;
             for i in 0..n {
                 let mut compute_pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some(label),
