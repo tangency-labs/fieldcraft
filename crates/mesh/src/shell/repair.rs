@@ -62,6 +62,16 @@ pub struct Repaired {
 }
 
 impl Pairing {
+    /// The pairing `pairs` make of `n` triangles; those `skip` accepts stand as paired with
+    /// themselves, so nothing pairs them.
+    pub(super) fn of(n: usize, pairs: impl Iterator<Item = (u32, u32, [u32; 4])>, skip: impl Fn(u32) -> bool) -> Pairing {
+        let mut pairing = Pairing { partner: (0..n as u32).map(|t| if skip(t) { t } else { NONE }).collect(), quad: vec![None; n] };
+        for p in pairs {
+            pairing.set(p);
+        }
+        pairing
+    }
+
     fn set(&mut self, (t1, t2, quad): Pair) {
         for (t, u) in [(t1, t2), (t2, t1)] {
             if let Some(s) = self.partner.get_mut(t as usize) {

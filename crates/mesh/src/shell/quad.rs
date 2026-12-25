@@ -29,6 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::repair::Pairing;
 use super::{Place, Rows, ShellMesh, Work, edge_groups, edge_list, index};
 use crate::predicates::{Sign, corner_turn_sign};
 use crate::vec3::{add, cross, dot, norm, scale, sub, unit};
@@ -247,10 +248,12 @@ impl Work<'_> {
     /// worth that less the same of the two triangles' own splits, so the matching also chooses
     /// which triangles stay unpaired. No pair makes a quadrilateral with a corner on two
     /// boundary edges where the boundary does not turn ([`Work::flat_ear`]). The unmatched
-    /// triangles stay triangles. Returns
+    /// triangles stay triangles, but with the matched method, which first pairs what flips of
+    /// the diagonals beside them allow ([`super::repair`]; the matching left no path without).
+    /// Returns
     /// the elements (quadrilaterals, then the triangles in order) and the number recombined.
     pub(super) fn recombine(
-        &self,
+        &mut self,
         edges: &[(u32, u32, u32)],
         groups: &[(u32, u32, std::ops::Range<usize>)],
         mapped: &BTreeSet<u32>,
@@ -303,10 +306,21 @@ impl Work<'_> {
             pairs.push((t1, t2, quad));
         }
         let matched = crate::matching::max_weight_matching(self.tris.len(), &graph, true)?;
+        let mut made: Vec<(u32, u32, [u32; 4])> = matched.into_iter().filter_map(|k| pairs.get(k).copied()).collect();
+        if self.report.matched.is_some() {
+            let gridded = |t: u32| self.face.get(t as usize).is_some_and(|f| mapped.contains(f));
+            let mut pairing = Pairing::of(self.tris.len(), made.iter().copied(), gridded);
+            // The 20° rule as a scaled Jacobian: no corner within POOR_ANGLE of flat or folded.
+            let floor = libm::sin(super::POOR_ANGLE.to_radians());
+            let (repaired, _) = self.repair_pairing(&mut pairing, edges, groups, floor)?;
+            made = pairing.pairs();
+            if let Some(m) = self.report.matched.as_mut() {
+                (m.repaired, m.flips) = (repaired.pairs, repaired.flips);
+            }
+        }
         let mut used = vec![false; self.tris.len()];
         let mut elements: Vec<Element> = Vec::with_capacity(self.tris.len());
-        for k in matched {
-            let Some(&(t1, t2, quad)) = pairs.get(k) else { continue };
+        for (t1, t2, quad) in made {
             for t in [t1, t2] {
                 if let Some(x) = used.get_mut(t as usize) {
                     *x = true;
@@ -400,10 +414,12 @@ impl Work<'_> {
 
         let (elements, recombined) = self.recombine(&edges, &groups, &mapped, &curve_of)?;
         self.report.free_elements = elements.len();
-        let count = elements.iter().map(|e| e.corners.len()).sum::<usize>() + grids.iter().map(|g| g.1.len()).sum::<usize>();
+        // The split makes a quadrilateral of each corner; without it each element stays one.
+        let free = if self.halve { elements.iter().map(|e| e.corners.len()).sum::<usize>() } else { elements.len() };
+        let count = free + grids.iter().map(|g| g.1.len()).sum::<usize>();
         if count > self.max_elements {
             return Err(Error::Limit(format!(
-                "the split would make {count} quadrilaterals, more than the {} elements allowed: mesh coarser or allow more",
+                "the mesh would have {count} elements, more than the {} elements allowed: mesh coarser or allow more",
                 self.max_elements
             )));
         }

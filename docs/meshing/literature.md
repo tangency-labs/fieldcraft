@@ -1402,6 +1402,13 @@ faces and bodies share an edge.
   the max–min objective of Freitag 1997 and Freitag and Plassmann 2000, B7.4, as the planar mesher
   does in the plane), and the exact corner test about the face normal. The cross-field point placement of the shell survey (P3.4) can replace the
   recombination later without changing the rest.
+- **All quadrilaterals without the split** (`"method": "matched"`, #1399, #1403): a face's triangle
+  count has the parity of its boundary's edge count (Euler), so every curve gets an even number of
+  segments and each face may have a perfect matching (Blossom-Quad 2012, §4.2, B7.2; W. T. Tutte,
+  *The factorization of linear graphs*, J. London Math. Soc. 22:107–111, 1947, for when one
+  exists). Triangles the matching leaves are paired by flipping a diagonal beside them (Blossom-Quad
+  §5.3.1), never by doubling a boundary vertex (its §5.3.2), which would break conformity; if one
+  is still left, the whole surface is made again by the split.
 - **Mapped faces** (`shell::mapped`): a face whose triangles form a disk bounded by one loop
   turning at exactly four corners is the transfinite grid of its four sides (Gordon and Hall 1973,
   B7.1) on the side nodes the split gives every face, so it conforms with its neighbours. Opposite
