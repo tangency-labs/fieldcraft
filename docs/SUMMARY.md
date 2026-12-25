@@ -25,6 +25,7 @@
   - [Linear static](manual/structural/linear-static.md)
   - [Static on a grid](manual/structural/grid-static.md)
   - [Natural frequencies](manual/structural/frequency.md)
+  - [Craig–Bampton CMS](manual/structural/cms.md)
   - [Harmonic response](manual/structural/harmonic.md)
   - [Linear buckling](manual/structural/buckling.md)
   - [Fatigue (stress-life)](manual/structural/fatigue.md)

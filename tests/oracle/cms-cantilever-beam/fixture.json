@@ -1,0 +1,45 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "fixed_f1": {
+      "band": 1.0633258875815953e-8,
+      "value": 10.633258875815953
+    },
+    "fixed_f2": {
+      "band": 2.9312007603822865e-8,
+      "value": 29.312007603822863
+    },
+    "k_bb_coupling": {
+      "band": 0.0016800000000006259,
+      "value": -1680000.0000006258
+    },
+    "k_bb_moment": {
+      "band": 0.011200000000001193,
+      "value": 11200000.000001192
+    },
+    "k_bb_shear": {
+      "band": 0.00033600000000047687,
+      "value": 336000.00000047684
+    },
+    "m_bb_trans": {
+      "band": 1.1662857142857144e-6,
+      "value": 1166.2857142855864
+    },
+    "reduced_f1": {
+      "band": 1.6710423817619486e-9,
+      "value": 1.6710423817619484
+    },
+    "reduced_f2": {
+      "band": 1.0473694228970817e-8,
+      "value": 10.473694228970816
+    },
+    "reduced_f3": {
+      "band": 2.9344189848558962e-8,
+      "value": 29.34418984855896
+    },
+    "static_tip_deflection": {
+      "band": 1.1904761904761904e-11,
+      "value": 0.011904761904717138
+    }
+  }
+}
