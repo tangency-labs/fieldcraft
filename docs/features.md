@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+137 ready, 45 coming soon.
 
 ## Geometry
 
@@ -120,9 +120,9 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Connectors | Spring — Spring or dashpot to the ground or between two points, along a direction or their line | ready | `model.spring.create`, `model.spring.edit`, `model.spring.delete` |
 | Connectors | Point Mass — Point mass and rotary inertia at nodes or a reference point | ready | `model.mass.create`, `model.mass.edit`, `model.mass.delete` |
 | Connectors | Connector — Mechanical joint, rigid link or 6-DOF bushing between points or to the ground | ready | `model.connector.create`, `model.connector.edit`, `model.connector.delete` |
-| Connectors | Bolt Load — Bolt pretension | coming soon (M7) |  |
+| Connectors | Bolt — A bolt through coaxial holes or between two bearing faces: a beam whose ends are spread under the head and the nut | ready | `interaction.bolt`, `interaction.bolt.delete` |
 | Connectors | Bolt Pretension — Pretension a bolt | coming soon (M7) |  |
-| Connectors | Weld — Weld connections | coming soon (M7) |  |
+| Connectors | Weld — Welds between two sheets whose meshes need not match: spots, a beam of the nugget's diameter at each point, or a seam along an edge, a strip of shells as thick as its throat | ready | `interaction.weld`, `interaction.weld.seam`, `interaction.weld.delete` |
 | Coupled | FSI Interface — The fluid–structure interface | coming soon (M13) |  |
 
 ## Loads & BCs
@@ -194,7 +194,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Panel | Capability | Status | Command |
 |---|---|---|---|
 | Values | Probe — Displacement, rotation, reaction and stress at nodes, element section forces, a mode shape, or an explicit field frame (or click the model) | ready | `solve.probe` |
-| Values | Reactions — Reaction force and moment sums per set | ready | `results.reactions` |
+| Values | Reactions — Reaction force and moment sums per set, and the line forces and structural stress along a seam weld | ready | `results.reactions`, `results.seam_stress` |
 | Values | Free Body — Free-body forces across a cut | coming soon (M9) |  |
 | Values | Max / Min — The largest and smallest values of a field, located | coming soon (M9) |  |
 | Assess | Linearize — Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A) | ready | `results.linearize` |

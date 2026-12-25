@@ -555,6 +555,20 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
     ("model.initial_field.map", &[("/max_distance", Dim::Length), ("/tolerance", Dim::Length)]),
     ("model.amplitude.import_csv", &[("/time_range", Dim::Time)]),
     (
+        "interaction.bolt",
+        &[
+            ("/grip_length", Dim::Length),
+            ("/head/xyz", Dim::Length),
+            ("/head/area", Dim::Area),
+            ("/head/ring_area", Dim::Area),
+            ("/nut/xyz", Dim::Length),
+            ("/nut/area", Dim::Area),
+            ("/nut/ring_area", Dim::Area),
+        ],
+    ),
+    ("interaction.weld.seam", &[("/length", Dim::Length), ("/gap/min", Dim::Length), ("/gap/max", Dim::Length)]),
+    ("interaction.weld", &[("/spots/*/first", Dim::Length), ("/spots/*/second", Dim::Length), ("/spots/*/length", Dim::Length)]),
+    (
         "interaction.bond.find",
         &[("/tolerance", Dim::Length), ("/pairs/*/tolerance", Dim::Length), ("/pairs/*/area", Dim::Area), ("/pairs/*/faces/*/area", Dim::Area)],
     ),
@@ -787,6 +801,22 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/reference_points/*/displacement", Dim::Motion),
             ("/reference_points/*/reaction", Dim::Reaction),
             ("/node/displacement", Dim::Length),
+        ],
+    ),
+    (
+        "results.seam_stress",
+        &[
+            ("/sides/*/ends/*/normal", Dim::Of(Quantity::ForcePerLength)),
+            ("/sides/*/ends/*/shear", Dim::Of(Quantity::ForcePerLength)),
+            ("/sides/*/ends/*/transverse", Dim::Of(Quantity::ForcePerLength)),
+            ("/sides/*/ends/*/resultant", Dim::Of(Quantity::ForcePerLength)),
+            ("/sides/*/ends/*/moment", Dim::Force),
+            ("/sides/*/ends/*/membrane", Dim::Stress),
+            ("/sides/*/ends/*/bending", Dim::Stress),
+            ("/sides/*/ends/*/structural", Dim::Stress),
+            ("/sides/*/ends/*/throat", Dim::Stress),
+            ("/largest/structural/stress", Dim::Stress),
+            ("/largest/throat/stress", Dim::Stress),
         ],
     ),
     (

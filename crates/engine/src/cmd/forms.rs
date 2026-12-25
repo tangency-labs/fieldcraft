@@ -48,6 +48,8 @@ pub const COUPLING_DELETE: &[Field] = existing!("Coupling", C::Coupling);
 pub const MASS_DELETE: &[Field] = existing!("Point mass", C::Mass);
 pub const SPRING_DELETE: &[Field] = existing!("Spring", C::Spring);
 pub const CONNECTOR_DELETE: &[Field] = existing!("Connector", C::Connector);
+pub const BOLT_DELETE: &[Field] = existing!("Bolt", C::Section);
+pub const WELD_DELETE: &[Field] = existing!("Weld", C::Section);
 pub const BOUNDARY_CONDITION_DELETE: &[Field] = existing!("Boundary condition", C::BoundaryCondition);
 pub const LOAD_DELETE: &[Field] = existing!("Load", C::Load);
 pub const AMPLITUDE_DELETE: &[Field] = existing!("Amplitude", C::Amplitude);
@@ -918,6 +920,53 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
         .help("A time history that scales a prescribed displacement or temperature in explicit dynamic and transient heat steps: the value times its factor at each time. Steps without a time refuse it.")
         .hint("none: the value as given"),
 ];
+
+/// `interaction.bolt`: a bolt between two bearing faces.
+pub const BOLT: &[Field] = &[
+    NAME,
+    reference("material", "Material", C::Material).help("The bolt's material.").req(),
+    above_zero("diameter", "Diameter", D::Length).help("The shank's diameter.").req(),
+    reference("holes", "Holes", C::Set)
+        .help(
+            "The cylindrical faces of the coaxial holes the bolt passes through: a set by geometry. The bolt runs along their axis, from end to end.",
+        )
+        .hint("or the two bearing faces below"),
+    above_zero("head_diameter", "Head diameter", D::Length).help("The bearing diameter under the head, with holes.").hint("needed with holes"),
+    above_zero("nut_diameter", "Nut diameter", D::Length).help("The bearing diameter under the nut, with holes.").hint("the head's"),
+    flag("flip", "Flip")
+        .help("With holes, the head is at the end furthest along X, Y or Z, whichever the hole follows most; flipped, it is at the other end."),
+    reference("head", "Head bears on", C::Set).help(
+        "The element faces the head bears on, instead of holes: for chamfered, counterbored or tapped holes. A set by geometry follows a remesh.",
+    ),
+    reference("nut", "Nut bears on", C::Set).help("The element faces the nut bears on (a tapped hole's thread), instead of holes."),
+];
+
+/// `interaction.weld`: spot welds between two sheets.
+pub const SPOT_WELD: &[Field] = &[
+    NAME,
+    reference("first", "First sheet", C::Set).help("A set of the shells or the element faces the spots start on.").req(),
+    reference("second", "Second sheet", C::Set).help("A set of the shells or the element faces the spots end on.").req(),
+    points("points", "Spots", D::Length, super::weld::MAX_SPOTS)
+        .help("A point near each spot, on either sheet or between them: the spot starts at the closest point of the first sheet.")
+        .req(),
+    above_zero("diameter", "Diameter", D::Length).help("The nugget's diameter.").req(),
+    reference("material", "Material", C::Material).help("The weld's material.").req(),
+];
+
+/// `interaction.weld.seam`: a weld from a shell edge onto another sheet.
+pub const SEAM_WELD: &[Field] = &[
+    NAME,
+    reference("edge", "Edge", C::Set)
+        .help("The welded edge of the first sheet: a set of its nodes, geometry edges or element edges. Of nodes, the free sides between them are welded.")
+        .req(),
+    reference("sheet", "Sheet", C::Set).help("A set of the shells or the element faces the edge is welded to.").req(),
+    above_zero("throat", "Throat", D::Length).help("The weld's throat; both throats together for a weld on both sides of the edge.").req(),
+    reference("material", "Material", C::Material).help("The weld's material.").req(),
+];
+
+/// `results.seam_stress`: the line forces and structural stress along a seam weld.
+pub const RESULTS_SEAM_STRESS: &[Field] =
+    &[SOLVED, reference("name", "Seam weld", C::Section).help("A seam weld made by Seam Weld, by the name of its section.").req()];
 
 /// `model.boundary_condition.remote`: a region that follows a remote point's prescribed motion.
 pub const REMOTE: &[Field] = &[
@@ -4804,6 +4853,8 @@ mod tests {
         "FIELDCRAFT_CRASH_TEST",
         "no relaxation field",
         "no saved view",
+        "names no weld made by",
+        "names no bolt made by",
         "no render",
     ];
 

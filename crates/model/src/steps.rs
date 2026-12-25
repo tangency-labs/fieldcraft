@@ -1724,6 +1724,14 @@ impl Procedure {
         matches!(self, Procedure::ExplicitDynamic(_) | Procedure::ImplicitDynamic(_))
     }
 
+    /// The node whose displacement ends the procedure's arc-length step.
+    pub fn limit_node(&self) -> Option<u32> {
+        match self {
+            Procedure::NonlinearStatic(n) => n.arc_length.as_ref()?.displacement_limit.as_ref().map(|l| l.node),
+            _ => None,
+        }
+    }
+
     /// The sets the procedure's own settings refer to.
     pub fn sets(&self) -> impl Iterator<Item = &str> {
         let explicit = match self {

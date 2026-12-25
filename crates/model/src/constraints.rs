@@ -63,14 +63,15 @@ impl Model {
     /// Check a reference point's coordinates and label, choosing a label when it has none.
     fn place_reference_point(&self, name: &str, mut point: ReferencePoint, current: Option<u32>) -> Result<ReferencePoint> {
         check_coordinates(&point.xyz).map_err(|e| context("reference point", name, e))?;
-        let taken = |l: u32| self.reference_points.iter().any(|(n, p)| n != name && p.label == l);
+        let taken: std::collections::BTreeSet<u32> = self.reference_points.iter().filter(|(n, _)| *n != name).map(|(_, p)| p.label).collect();
         if point.label == 0 {
             point.label = match current {
                 Some(l) => l,
+                // Clear of the mesh's nodes too, whose labels it shares in decks and results.
                 None => (1..=MAX_LABEL)
                     .rev()
-                    .take(crate::MAX_DEFINITIONS + 1)
-                    .find(|l| !taken(*l))
+                    .take(crate::MAX_DEFINITIONS + 1 + self.nodes.len())
+                    .find(|l| !self.nodes.contains_key(l) && !taken.contains(l))
                     .ok_or_else(|| Error::Limit(format!("no node label left for reference point `{name}`")))?,
             };
         }
@@ -113,6 +114,10 @@ impl Model {
         users.extend(self.loads.iter().filter(|(_, l)| l.reference_point() == Some(name)).map(|(n, _)| format!("load `{n}`")));
         users.extend(self.discrete_users(|t| t.reference_point() == Some(name)));
         users.extend(self.sections.iter().filter(|(_, s)| s.reference_point.as_deref() == Some(name)).map(|(n, _)| format!("section `{n}`")));
+        // An arc-length step may watch the point by its node label.
+        if let Some(point) = self.reference_points.get(name) {
+            users.extend(self.steps.iter().filter(|s| s.procedure.limit_node() == Some(point.label)).map(|s| format!("step `{}`", s.name)));
+        }
         users
     }
 

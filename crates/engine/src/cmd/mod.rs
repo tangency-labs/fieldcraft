@@ -1,6 +1,7 @@
 //! The command registry. Each area has its own module; [`ALL`] lists every command.
 
 mod block;
+mod bolt;
 pub(crate) mod bond_find;
 mod cells;
 mod contact;
@@ -65,6 +66,8 @@ pub(crate) mod relax;
 mod render;
 pub mod replace;
 pub(crate) mod results;
+mod seam;
+mod seam_stress;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
@@ -83,6 +86,7 @@ pub mod update;
 pub(crate) mod view;
 pub(crate) mod views;
 mod virtual_faces;
+mod weld;
 pub mod xy;
 
 use crate::schema::ProblemKind;
@@ -255,6 +259,12 @@ pub static ALL: &[CommandSpec] = &[
     define::CONNECTOR_CREATE,
     define::CONNECTOR_EDIT,
     define::CONNECTOR_DELETE,
+    bolt::CREATE,
+    bolt::DELETE,
+    weld::CREATE,
+    seam::CREATE,
+    seam_stress::SEAM_STRESS,
+    weld::DELETE,
     define::BOUNDARY_CONDITION_CREATE,
     define::BOUNDARY_CONDITION_EDIT,
     define::BOUNDARY_CONDITION_DELETE,
