@@ -897,8 +897,8 @@ fn saved_capture(image: Result<egui::ColorImage, String>, size: CaptureSize, pat
 
 /// Save a screenshot as PNG: at `path`, or `fieldcraft-shot.png` in the temporary folder.
 pub fn save_screenshot(image: &egui::ColorImage, path: Option<&str>) -> Value {
-    let [w, h] = image.size;
-    let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+    let [w, h] = image.resolution();
+    let rgba: Vec<u8> = image.pixels().iter().flat_map(|c| c.to_array()).collect();
     let Some(png) = fieldcraft_render::png(w, h, &rgba) else { return json!({"ok": false, "error": "could not encode the screenshot"}) };
     let path = path.map(str::to_string).unwrap_or_else(|| std::env::temp_dir().join("fieldcraft-shot.png").to_string_lossy().to_string());
     match fieldcraft_engine::write_output(std::path::Path::new(&path), &png) {

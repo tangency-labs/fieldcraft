@@ -144,7 +144,7 @@ mod tests {
         }
         for (name, bytes) in THUMBNAILS {
             let image = decode(bytes).unwrap_or_else(|| panic!("{name} does not decode"));
-            assert_eq!(image.size[0], 320, "{name}");
+            assert_eq!(image.resolution()[0], 320, "{name}");
         }
     }
 }

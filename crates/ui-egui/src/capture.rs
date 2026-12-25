@@ -181,17 +181,17 @@ impl Offscreen {
         let linear = d.options.magnification == egui::TextureFilter::Linear;
         match d.pos {
             None => {
-                self.textures.insert(id, Texture { size: image.size, pixels: image.pixels.clone(), linear });
+                self.textures.insert(id, Texture { size: image.resolution(), pixels: image.pixels().to_vec(), linear });
             }
             Some([x0, y0]) => {
                 let Some(t) = self.textures.get_mut(&id) else { return };
-                let [pw, ph] = image.size;
+                let [pw, ph] = image.resolution();
                 for y in 0..ph {
                     for x in 0..pw {
                         let (tx, ty) = (x0 + x, y0 + y);
                         if tx < t.size[0]
                             && ty < t.size[1]
-                            && let (Some(dst), Some(src)) = (t.pixels.get_mut(ty * t.size[0] + tx), image.pixels.get(y * pw + x))
+                            && let (Some(dst), Some(src)) = (t.pixels.get_mut(ty * t.size[0] + tx), image.pixels().get(y * pw + x))
                         {
                             *dst = *src;
                         }
@@ -331,7 +331,7 @@ impl Canvas {
                 Color32::from_rgb(p[0].round().clamp(0.0, 255.0) as u8, p[1].round().clamp(0.0, 255.0) as u8, p[2].round().clamp(0.0, 255.0) as u8)
             })
             .collect();
-        ColorImage { size: [self.w, self.h], source_size: egui::vec2(self.w as f32, self.h as f32), pixels }
+        ColorImage::new([self.w, self.h], pixels)
     }
 }
 
@@ -346,7 +346,7 @@ mod tests {
     }
 
     fn pixel(image: &ColorImage, x: usize, y: usize) -> Color32 {
-        image.pixels[y * image.size[0] + x]
+        image.pixels()[y * image.resolution()[0] + x]
     }
 
     /// A clean capture fits the model for its picture and leaves the window's camera, framing and mode as they were.
@@ -388,7 +388,7 @@ mod tests {
         let mut app = ModelApp::new(Session::default());
         app.run_script(&fieldcraft_engine::sample::script()).unwrap();
         let image = app.capture(size(900.0, 600.0)).unwrap();
-        assert_eq!(image.size, [900, 600]);
+        assert_eq!(image.resolution(), [900, 600]);
         let t = Tokens::dark();
         // The title bar along the top, the timeline near the bottom (their own colours).
         assert!((520..600).any(|y| pixel(&image, 450, y) == t.toolbar), "timeline");
@@ -403,7 +403,7 @@ mod tests {
         assert!(app.viewport.rect.is_none() && app.toolbar_rects.is_empty() && app.layout.is_empty());
         // A second capture reuses the offscreen context; at scale 2 it doubles the pixels.
         let twice = app.capture(CaptureSize { width: 450.0, height: 300.0, scale: 2.0 }).unwrap();
-        assert_eq!(twice.size, [900, 600]);
+        assert_eq!(twice.resolution(), [900, 600]);
     }
 
     /// A capture after the theme changed draws in the new theme: the reused offscreen context is
@@ -471,8 +471,8 @@ mod tests {
         app.run_script(&fieldcraft_engine::sample::script()).unwrap();
         let full = app.capture(size(640.0, 400.0)).unwrap();
         let clean = app.capture_clean(size(640.0, 400.0)).unwrap();
-        assert_eq!(clean.size, full.size);
-        assert_ne!(clean.pixels, full.pixels);
+        assert_eq!(clean.resolution(), full.resolution());
+        assert_ne!(clean.pixels(), full.pixels());
         let t = Tokens::dark();
         assert_eq!(pixel(&full, 639, 1), t.app_bar, "the full capture has the title bar");
         assert_ne!(pixel(&clean, 639, 1), t.app_bar, "the clean one has none");
@@ -493,7 +493,7 @@ mod tests {
         let prefs_before = app.panels.as_ref().and_then(|p| p.to_prefs_value());
 
         let image = app.capture(size(640.0, 420.0)).unwrap();
-        assert_eq!(image.size, [640, 420]);
+        assert_eq!(image.resolution(), [640, 420]);
         assert!(!app.capturing);
         assert_eq!(app.layout.get("browser").copied(), browser_rect_before);
         assert_eq!(app.layout.get("timeline").copied(), timeline_rect_before);
@@ -536,8 +536,8 @@ mod tests {
         assert!(!snapshot.is_open(crate::panels::PANEL_BROWSER));
 
         let image = app.capture(size(900.0, 600.0)).unwrap();
-        assert_eq!(image.size, [900, 600]);
-        assert_ne!(image.pixels, image_docked.pixels, "offscreen capture must omit popped-out Browser");
+        assert_eq!(image.resolution(), [900, 600]);
+        assert_ne!(image.pixels(), image_docked.pixels(), "offscreen capture must omit popped-out Browser");
         assert!(!app.capturing);
         // Live native host and Prefs remain untouched after capture.
         assert_eq!(app.prefs.panel_layout, prefs_before);

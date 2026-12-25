@@ -407,13 +407,23 @@ mod tests {
         use solidcraft_kernel::{ExportBody, ExportProduct, StepHeader, guard, step_export_products};
         let shape = crate::block([0.0; 3], [2.0, 3.0, 4.0]).unwrap();
         let place = |x| [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [x, 0.0, 0.0, 1.0]];
-        let root = ExportProduct { name: "Root".into(), bodies: vec![], children: vec![(1, place(0.0), "Asm".into())] };
+        let root = ExportProduct {
+            part_number: String::new(),
+            revision: String::new(),
+            name: "Root".into(),
+            bodies: vec![],
+            children: vec![(1, place(0.0), "Asm".into())],
+        };
         let asm = ExportProduct {
+            part_number: String::new(),
+            revision: String::new(),
             name: "Asm".into(),
             bodies: vec![ExportBody { name: "Cap".into(), body: &shape.body, color: None }],
             children: vec![(2, place(5.0), "Leaf".into())],
         };
         let leaf = ExportProduct {
+            part_number: String::new(),
+            revision: String::new(),
             name: "Leaf".into(),
             bodies: vec![ExportBody { name: "Insert".into(), body: &shape.body, color: None }],
             children: vec![],

@@ -1482,7 +1482,9 @@ mod tests {
     fn in_the_room(app: &ModelApp, cards: &[(&str, Rect)]) {
         stacked_in_the_room(app, cards);
         for (key, card) in cards {
-            assert!(card.height() >= kit::header_height(), "{key}'s header is cut: {card:?}");
+            // A form's header is the kit's; the other cards are panels, with the panel header.
+            let header = if *key == "context:form" { kit::header_height() } else { kit::panel_runtime::HostMetrics::default().header_height };
+            assert!(card.height() >= header, "{key}'s header is cut: {card:?}");
         }
     }
 

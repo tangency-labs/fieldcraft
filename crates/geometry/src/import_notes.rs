@@ -50,6 +50,11 @@ pub enum ReaderKind {
     NeedsRepair,
     /// Something was repaired on the way.
     Repaired,
+    /// The file's length unit is not known: its sizes were taken as millimetres.
+    UnitAssumed,
+    /// The same of an assembly file whose parts are files of their own: the places it puts them in
+    /// were taken as millimetres.
+    PositionUnitAssumed,
     /// The file as a whole.
     File,
 }
@@ -94,6 +99,8 @@ pub struct Note {
 /// The kinds of note, in the order they are given.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
+    UnitAssumed,
+    PositionUnitAssumed,
     NotImported,
     LeftOut,
     Unplaced,
@@ -121,6 +128,8 @@ fn kind(issue: &ReaderIssue) -> (Kind, u64) {
         ReaderKind::OpenBody => (Kind::OpenBody, 1),
         ReaderKind::FacesNotShown => (Kind::Unmeshed, issue.faces.max(1) as u64),
         ReaderKind::NeedsRepair => (Kind::NeedsRepair, 1),
+        ReaderKind::UnitAssumed => (Kind::UnitAssumed, 1),
+        ReaderKind::PositionUnitAssumed => (Kind::PositionUnitAssumed, 1),
         ReaderKind::Repaired => match edges_off(d) {
             Some(edges) => (Kind::EdgesOff, edges.saturating_mul(times)),
             None => (Kind::Repaired, 1),
@@ -209,8 +218,15 @@ impl ImportNotes {
     /// The notes, one per kind of finding, the ones to check first; lengths in `units`.
     pub fn explain(&self, units: &DisplaySystem) -> Vec<Note> {
         let mut groups: std::collections::BTreeMap<Kind, Group> = std::collections::BTreeMap::new();
+        // What the reader repaired in a solid it still could not close is a detail of that note: a
+        // note of its own would say there is nothing to do.
+        let as_surfaces: std::collections::BTreeSet<&str> =
+            self.issues.iter().filter(|i| i.kind == ReaderKind::ImportedAsSurfaces).filter_map(|i| i.part.as_deref()).collect();
         for issue in &self.issues {
-            let (k, count) = kind(issue);
+            let (k, count) = match kind(issue) {
+                (Kind::Repaired, _) if issue.part.as_deref().is_some_and(|p| as_surfaces.contains(p)) => (Kind::AsSurfaces, 0),
+                found => found,
+            };
             let g = groups.entry(k).or_default();
             if let Some(part) = issue.part.as_ref().filter(|p| !g.solids.contains(p)) {
                 g.solids.push(part.clone());
@@ -249,6 +265,19 @@ fn note(kind: Kind, g: Group, length: &dyn Fn(f64) -> String) -> Note {
     let solids = solids_phrase(&g.solids);
     let n = g.count;
     let (level, text) = match kind {
+        Kind::UnitAssumed => (
+            Level::Check,
+            "The file's length unit is not one the reader knows (the details name it), so its sizes were taken as millimetres. \
+             Measure a known length before meshing: if it is wrong, export the file again in millimetres, metres or inches."
+                .to_string(),
+        ),
+        Kind::PositionUnitAssumed => (
+            Level::Check,
+            "The assembly's length unit is not one the reader knows (the details name it), so the places of its parts were taken \
+             as millimetres; the parts' own sizes are right. Check a known distance between two parts before meshing: if it is \
+             wrong, export the assembly again in millimetres, metres or inches."
+                .to_string(),
+        ),
         Kind::NoValue(name) => {
             let entries = if n == 1 {
                 format!("1 `{name}` entry in the file has no value, so it was left out.")
@@ -517,6 +546,42 @@ mod tests {
         assert!(texts[2].starts_with("Solid Frame could not be read as a closed solid"), "{}", texts[2]);
         assert!(texts[3].starts_with("3 solids (#1000, #1001 and #1002) were imported as open bodies"), "{}", texts[3]);
         assert!(texts.iter().all(|t| !t.contains("pcurves") && !t.contains("B-rep")), "{texts:#?}");
+    }
+
+    /// A length unit the reader had to assume is said first, for sizes and for places apart.
+    #[test]
+    fn an_assumed_unit_is_to_be_checked() {
+        let notes = ImportNotes {
+            issues: vec![
+                issue(ReaderKind::NotImported, Some("#2"), 0, 1, "body 2: not imported: no faces"),
+                issue(ReaderKind::PositionUnitAssumed, Some("frame.step"), 0, 1, "unknown length unit 'CUBIT'"),
+                issue(ReaderKind::UnitAssumed, None, 0, 1, "unknown length unit 'CUBIT'"),
+            ],
+            ..Default::default()
+        }
+        .explain(&DisplaySystem::new(Preset::MmTonneS));
+        assert_eq!(notes.len(), 3, "{notes:#?}");
+        assert!(notes[0].text.starts_with("The file's length unit") && notes[1].text.starts_with("The assembly's length unit"), "{notes:#?}");
+        assert!(notes.iter().all(|n| n.level == Level::Check));
+        assert_eq!((notes[0].details.len(), &notes[1].solids), (1, &vec!["frame.step".to_string()]));
+    }
+
+    /// A repair of a solid that came in as surfaces is one of that note's details; another
+    /// solid's keeps its own note.
+    #[test]
+    fn a_repair_of_a_solid_left_open_is_a_detail_of_it() {
+        let notes = ImportNotes {
+            issues: vec![
+                issue(ReaderKind::Repaired, Some("Pad"), 0, 1, "solid 'Pad': 2 faces turned over"),
+                issue(ReaderKind::ImportedAsSurfaces, Some("Pad"), 0, 1, "solid 'Pad': read as surfaces"),
+                issue(ReaderKind::Repaired, Some("Lid"), 0, 1, "solid 'Lid': 1 face turned over"),
+            ],
+            ..ImportNotes::default()
+        };
+        let notes = notes.explain(&DisplaySystem::default());
+        assert_eq!(notes.len(), 2, "{notes:#?}");
+        assert_eq!((notes[0].level, &notes[0].solids, notes[0].details.len()), (Level::Check, &vec!["Pad".to_string()], 2));
+        assert_eq!((notes[1].level, &notes[1].solids), (Level::Info, &vec!["Lid".to_string()]));
     }
 
     #[test]
