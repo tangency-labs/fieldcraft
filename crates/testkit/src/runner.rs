@@ -364,6 +364,7 @@ impl Stage for StructuredHex {
             let s = hex_surface(mesh).map_err(|e| Failure::mesh(&body.name, &e))?;
             let faces: Vec<Option<Surface>> =
                 body.face_surfaces().map_err(|e| Failure::geometry(&body.name, &e))?.into_iter().map(|f| f.map(analytic)).collect();
+            eprintln!("DIAG part {} hex8 start", l.part.name);
             let m_method = match hex_mesh(&s, &faces, &size, &linear) {
                 Ok(m) => {
                     methods.push(m.report.method.name());
@@ -374,6 +375,7 @@ impl Stage for StructuredHex {
                 Err(e) => return Ok(Outcome::refused(&body.name, &e, width, start)),
             };
             // The hex20 run goes straight to the method that meshed the body.
+            eprintln!("DIAG part {} hex20 start {}", l.part.name, m_method.name());
             let quadratic = HexOptions { method: m_method, ..quadratic.clone() };
             sj20 = match (sj20, hex_mesh(&s, &faces, &size, &quadratic)) {
                 (Ok(a), Ok(m)) => Ok(a.min(m.report.min_scaled_jacobian)),
@@ -726,6 +728,7 @@ fn run_part(part: &Part, stages: &[Box<dyn Stage>]) -> PartRun {
     row.extend([l.design.bodies.len().to_string(), faces.to_string(), triangles.to_string(), format!("{:.3}", l.tolerance), format!("{ms:.0}")]);
     for s in &stages {
         let width = s.headers().len();
+        eprintln!("DIAG part {} stage {} start", part.name, s.name());
         match s.run(&l) {
             Ok(o) if o.cells.len() == width => {
                 results.stages.insert(s.name().into(), o.status);

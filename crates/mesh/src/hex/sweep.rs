@@ -94,8 +94,12 @@ pub(crate) struct Topology {
 
 /// Sweep the body, with the source's curves `2^refine` times finer than the size asks.
 pub(crate) fn mesh(ctx: &Ctx, refine: u32) -> Result<super::HexMesh> {
-    let topo = find(ctx)?;
+    eprintln!("DIAG sweep find start");
+    let topo = find(ctx).inspect_err(|e| eprintln!("DIAG sweep find err {e}"))?;
+    eprintln!("DIAG sweep found source {} target {}; corner_to_smooth start", topo.source, topo.target);
+    eprintln!("DIAG sweep corner_to_smooth {}", corner_to_smooth(ctx.brep, &topo));
     let (mut mesh, refused) = with_collar(ctx, &topo, |collar| {
+        eprintln!("DIAG sweep attempt collar {collar}");
         let raw = build(ctx, &topo, refine, collar)?;
         super::finish(&super::Cells::one(ctx), raw, super::HexMethod::Sweep)
     })?;

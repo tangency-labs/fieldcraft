@@ -91,6 +91,27 @@ jobs:
           echo "args=${args[*]}" >> "$GITHUB_OUTPUT"
           echo "jobs=$((10#$JOBS))" >> "$GITHUB_OUTPUT"
 
+      - name: DIAG build and run the two parts under lldb
+        if: inputs.platform == 'macos-aarch64'
+        env:
+          RUST_BACKTRACE: "1"
+          MallocDebugReport: stderr
+        run: |
+          set -uo pipefail
+          cargo build --release -p fieldcraft-testkit --bin corpus 2>&1 | tail -3
+          sudo DevToolsSecurity -enable || true
+          ulimit -a || true
+          sysctl hw.memsize hw.ncpu || true
+          lldb --batch -o run -k 'thread backtrace all' -k 'register read' -k 'image list -o -f corpus' -k quit -- target/release/corpus --part perforated-plate --part pinhole-block --jobs 4 --no-write 2>&1 | grep -v '^| ' | tee lldb.log || true
+          echo "DIAG lldb step done"
+
+      - name: DIAG crash reports after lldb
+        if: always() && inputs.platform == 'macos-aarch64'
+        run: |
+          sleep 30
+          ls -la ~/Library/Logs/DiagnosticReports/ /Library/Logs/DiagnosticReports/ 2>&1 || true
+          for f in ~/Library/Logs/DiagnosticReports/*corpus* /Library/Logs/DiagnosticReports/*corpus*; do [ -f "$f" ] && { echo "=== $f"; head -c 300000 "$f"; mkdir -p crash-seen; mv "$f" crash-seen/ || sudo mv "$f" crash-seen/ || true; }; done || true
+
       - name: Bless
         id: bless
         env:
@@ -101,8 +122,17 @@ jobs:
           read -r -a args <<< "$ARGS"
           # The run's status is kept, not acted on yet: the fixtures it blessed are uploaded first.
           status=0
-          cargo run --release -p fieldcraft-testkit --bin corpus -- "${args[@]}" --jobs "$JOBS" --no-write 2>&1 | tee bless.log || status=$?
+          export RUST_BACKTRACE=1
+          /usr/bin/time -l cargo run --release -p fieldcraft-testkit --bin corpus -- "${args[@]}" --jobs "$JOBS" --no-write 2>&1 | tee bless.log || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
+
+      - name: DIAG crash reports after the bless
+        if: always() && inputs.platform == 'macos-aarch64'
+        run: |
+          sleep 45
+          ls -la ~/Library/Logs/DiagnosticReports/ /Library/Logs/DiagnosticReports/ 2>&1 || true
+          for f in ~/Library/Logs/DiagnosticReports/*corpus* /Library/Logs/DiagnosticReports/*corpus*; do [ -f "$f" ] && { echo "=== $f"; head -c 300000 "$f"; }; done || true
+          log show --last 10m --style compact --predicate 'process == "corpus" OR eventMessage CONTAINS "corpus"' 2>/dev/null | tail -60 || true
 
       - name: Collect the changed fixtures
         id: changed

@@ -693,6 +693,7 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
     let mut reasons: Vec<(HexMethod, Message)> = Vec::new();
     let faces_held = opts.hints.source.is_some() || opts.hints.target.is_some();
     for &method in methods {
+        eprintln!("DIAG hex method {} start ({} faces)", method.name(), brep.faces.len());
         fieldcraft_model::progress::check()?;
         // Only a sweep starts from a source face and ends on a target face.
         if faces_held && matches!(method, HexMethod::Revolve | HexMethod::Mapped | HexMethod::Decompose) {
@@ -903,6 +904,7 @@ fn with_refinement(run: impl Fn(u32) -> Result<HexMesh>) -> Result<HexMesh> {
     let mut last = Error::Failed("no attempt".into());
     for refine in 0..=MAX_REFINE {
         fieldcraft_model::progress::check()?;
+        eprintln!("DIAG with_refinement refine {refine}");
         match run(refine) {
             Ok(mesh) => return Ok(mesh),
             Err(e) if e.kind() == Some(crate::Kind::Failed) => last = e,
