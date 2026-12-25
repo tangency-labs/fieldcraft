@@ -29,6 +29,9 @@ pub struct Editor {
     pub mode: Option<usize>,
     pub picking: bool,
     pub selected: Option<usize>,
+    /// Why the load combination `step` cannot be formed from the model at a revision, so that it is
+    /// not tried again in every frame.
+    refused: Option<(String, u64, String)>,
 }
 
 /// The fields a path can plot: those `results.path` takes for `result` in `model` (the fatigue
@@ -68,7 +71,32 @@ impl Editor {
             mode: result.kind().modes().map(|n| if (1..=n).contains(&pick.mode) { pick.mode } else { 1 }),
             picking: false,
             selected: None,
+            refused: None,
         }
+    }
+
+    /// Have the result of the step at hand, or say why there is none. The sum of a load
+    /// combination is formed here when it is missing: the session keeps the one on display only.
+    fn prepare(&mut self, session: &mut Session) -> Result<(), String> {
+        if session.result(&self.step).is_some() {
+            return Ok(());
+        }
+        let current = session.result_names().any(|(name, current)| name == self.step && current);
+        if !current || session.model.combination(&self.step).is_none() {
+            return Err("Result is stale; solve it again".into());
+        }
+        let revision = session.revision();
+        if let Some((step, at, why)) = &self.refused
+            && *step == self.step
+            && *at == revision
+        {
+            return Err(why.clone());
+        }
+        session.combine(&self.step).map_err(|e| {
+            let why = e.to_string();
+            self.refused = Some((self.step.clone(), revision, why.clone()));
+            why
+        })
     }
 
     pub fn params(&self, session: &Session) -> Result<Value, String> {
@@ -219,8 +247,8 @@ pub fn controls(app: &mut ModelApp, view: &crate::results::Plot, ui: &mut egui::
         let current = editor.step.clone();
         kit::row(ui, "Step", |ui| {
             kit::bounded_dropdown_menu(ui, "fc_path_step", &current, ui.available_width(), |ui| {
-                // The solved steps, and the load combination shown.
-                for step in app.session.result_names().map(|(name, _)| name).filter(|name| app.session.result(name).is_some()) {
+                // The steps with a current result, then the load combinations of them.
+                for step in app.session.result_names().filter(|(_, current)| *current).map(|(name, _)| name) {
                     if ui.selectable_label(editor.step == step, step).clicked() {
                         editor.step = step.to_owned();
                         editor.frame = None;
@@ -229,10 +257,11 @@ pub fn controls(app: &mut ModelApp, view: &crate::results::Plot, ui: &mut egui::
                 }
             })
         });
-        let Some(result) = app.session.result(&editor.step) else {
-            kit::status_line(ui, "Result is stale; solve it again", kit::StatusTone::Error);
+        if let Err(why) = editor.prepare(&mut app.session) {
+            kit::status_line(ui, &why, kit::StatusTone::Error);
             return;
-        };
+        }
+        let Some(result) = app.session.result(&editor.step) else { return };
         let available = fields(&app.session.model, result);
         if !available.contains(&editor.field) {
             editor.field = available.first().copied().unwrap_or(Field::Displacement);
@@ -532,6 +561,78 @@ mod tests {
         editor.field = Field::StressXx;
     }
 
+    /// A load combination that is not on display is offered with the steps, formed when it is
+    /// chosen and again after a command dropped it; one that cannot be added says why.
+    #[test]
+    fn a_load_combination_that_is_not_shown_can_be_plotted() {
+        let mut app = app();
+        app.run("model.combination.create", json!({"name": "Twice", "terms": [{"step": "Load", "factor": 2}]})).unwrap();
+        app.open_path_plot();
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx);
+        assert_eq!(app.path_editor.as_ref().unwrap().step, "Load");
+        let chosen = |app: &mut ModelApp| {
+            let mut editor = app.path_editor.take().unwrap();
+            editor.step = "Twice".into();
+            query(&mut editor);
+            app.path_editor = Some(editor);
+        };
+        chosen(&mut app);
+        assert!(app.session.result("Twice").is_none(), "not formed yet");
+        draw(&mut app, &ctx);
+        assert!(app.session.result("Twice").is_some());
+        assert_eq!(app.path_editor.as_ref().unwrap().field, Field::StressXx, "its fields are offered");
+        // A command that shows a step drops the sum, and the next frame has it again.
+        app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
+        assert!(app.session.result("Twice").is_none());
+        draw(&mut app, &ctx);
+        assert!(app.session.result("Twice").is_some());
+        app.sample_path().unwrap();
+        app.wait_loaded();
+        let plot = app.session.path_plot.clone().unwrap();
+        assert!(plot.step == "Twice" && plot.current(&app.session));
+        // Twice the step's values along the same path.
+        app.session
+            .execute("results.path", &json!({"step": "Load", "field": "stress_xx", "points": [[20, 5, 20], [80, 5, 20]], "samples": 17}))
+            .unwrap();
+        let single = app.session.path_plot.clone().unwrap();
+        for (twice, once) in plot.values.iter().zip(&single.values) {
+            assert_eq!(twice.unwrap(), 2.0 * once.unwrap());
+        }
+        // An edit makes it stale like its step.
+        app.run("mesh.node.add", json!({"label": 900000, "xyz": [0, 0, 0]})).unwrap();
+        let mut editor = app.path_editor.take().unwrap();
+        assert_eq!(editor.prepare(&mut app.session), Err("Result is stale; solve it again".into()));
+    }
+
+    /// The panel gives the reason when current steps can no longer be added.
+    #[test]
+    fn a_load_combination_that_cannot_be_formed_says_why() {
+        let mut app = app();
+        for (command, params) in [
+            (
+                "model.boundary_condition.create",
+                json!({"name": "hold", "type": "displacement", "target": {"set": "tip"}, "values": [null, 0, null, null, null, null]}),
+            ),
+            ("model.step.create", json!({"name": "Side", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp"], "loads": ["Push"]})),
+            ("model.combination.create", json!({"name": "Both", "terms": [{"step": "Load", "factor": 1}, {"step": "Side", "factor": -1}]})),
+            ("model.step.activate", json!({"step": "Side", "boundary_conditions": ["hold"]})),
+            ("solve.run", json!({})),
+        ] {
+            app.session.execute(command, &params).unwrap();
+        }
+        app.open_path_plot();
+        let mut editor = app.path_editor.take().unwrap();
+        editor.step = "Both".into();
+        // The second time from the first.
+        for _ in 0..2 {
+            let why = editor.prepare(&mut app.session).unwrap_err();
+            assert!(why.contains("combination `Both`") && why.contains("hold different degrees of freedom"), "{why}");
+        }
+        editor.step = "Side".into();
+        editor.prepare(&mut app.session).unwrap();
+    }
+
     /// The editor offers the fields `results.path` takes: the fatigue fields once the step has a
     /// fatigue assessment and a material fatigue data, never the contact status.
     #[test]
@@ -576,6 +677,7 @@ mod tests {
                 mode: None,
                 picking: false,
                 selected: None,
+                refused: None,
             };
             let params = editor.params(&session).unwrap();
             let form = fieldcraft_engine::find_command("results.path").unwrap().form.unwrap();
