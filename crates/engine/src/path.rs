@@ -77,6 +77,10 @@ impl Cache {
 pub struct Plot {
     pub step: String,
     pub field: Field,
+    /// The coordinate system the field's component is along; `None`: the global axes.
+    pub axes: Option<crate::results::axes::ViewAxes>,
+    /// That system as it was when the path was sampled: an edit of it changes the values.
+    pub system: Option<fieldcraft_model::CoordinateSystem>,
     pub pick: Pick,
     /// Original query mode, None for a result without modes (not a frequency or cavity step),
     /// even after the step is replaced.
@@ -101,6 +105,7 @@ impl Plot {
     pub fn current(&self, session: &crate::Session) -> bool {
         session.result(&self.step).is_some_and(|r| self.result.upgrade().is_some_and(|a| Arc::ptr_eq(&a, r)))
             && self.fatigue.as_ref().is_none_or(|was| *was == crate::fatigue::inputs(&session.model, &self.step))
+            && self.axes.as_ref().is_none_or(|a| session.model.coordinate_system(&a.name) == self.system.as_ref())
     }
 
     /// The stored reference station plus the displayed frame/mode's interpolated displacement.
@@ -451,6 +456,8 @@ impl Index {
         let mut plot = Plot {
             step: result.step().into(),
             field,
+            axes: None,
+            system: None,
             pick,
             mode: result.kind().modes().map(|_| pick.mode),
             points,

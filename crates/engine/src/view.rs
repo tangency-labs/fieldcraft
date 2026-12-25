@@ -762,7 +762,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         if field.needs_current_solve() && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
             return None;
         }
-        let mut values = s.field_values(result, field, pick).ok()?;
+        let mut values = crate::results::axes::values_in(s, result, field, view.axes.as_ref(), pick).ok()?;
         // The range (and the bands) follow what is drawn: the points of a grid result's hidden
         // body have no value.
         for (v, label) in values.iter_mut().zip(nodes) {
@@ -785,7 +785,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         } else {
             (min, max)
         };
-        shown.contour = Some((field.id().to_string(), extrema.0, extrema.1));
+        shown.contour = Some((crate::results::axes::id(field, view.axes.as_ref()).to_string(), extrema.0, extrema.1));
         // The automatic range of a finite-volume step leaves out its wall layer, whose shear dwarfs the flow off it.
         let mut bands = match fv.map(|f| crate::fv::fields::wall_nodes(&s.model, f)).filter(|w| !w.is_empty()) {
             Some(wall) => {
