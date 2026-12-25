@@ -46,6 +46,7 @@ mod convert;
 pub mod curves;
 pub mod cyclic;
 pub mod datums;
+pub mod design_requirements;
 pub mod discrete;
 pub mod expression;
 pub mod fatigue;
@@ -91,6 +92,7 @@ pub use contact::{Contact, ContactSurfaces, Friction, InitialPenetration};
 pub use curves::{TableRange, TemperatureDependent, TemperatureTable};
 pub use cyclic::CyclicSymmetry;
 pub use datums::{Datum, Partition};
+pub use design_requirements::{Assessment, Bound, DesignRequirement, LimitedQuantity, ReactionPart, Take};
 pub use discrete::{Direction, Mass, PointMass, ResolvedDirection, ResolvedMass, ResolvedSpring, Spring};
 pub use fatigue::{Counting, FatigueAssessment, Loading, MeanStress, StressMeasure};
 pub use fluid_regions::{Depth, FluidRegion, PeriodicPair, RegionBoundary, RegionCondition};
@@ -311,6 +313,9 @@ pub struct Model {
     /// Fatigue assessments of linear static steps, by step name ([`fatigue`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     fatigue: BTreeMap<String, FatigueAssessment>,
+    /// The limits the part has to keep ([`design_requirements`]), by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    requirements: BTreeMap<String, DesignRequirement>,
 }
 
 /// A [`Model`] as stored, before it is checked.
@@ -399,6 +404,8 @@ struct ModelData {
     instances: Vec<PartInstance>,
     #[serde(default)]
     fatigue: BTreeMap<String, FatigueAssessment>,
+    #[serde(default)]
+    requirements: BTreeMap<String, DesignRequirement>,
 }
 
 impl TryFrom<ModelData> for Model {
@@ -541,6 +548,9 @@ impl TryFrom<ModelData> for Model {
         }
         for (step, a) in d.fatigue {
             m.set_fatigue(&step, a)?;
+        }
+        for (n, v) in d.requirements {
+            m.add_design_requirement(&n, v)?;
         }
         Ok(m)
     }
@@ -698,6 +708,7 @@ impl Model {
             midsurfaces: self.midsurfaces.clone(),
             instances: self.instances.clone(),
             fatigue: self.fatigue.clone(),
+            requirements: self.requirements.clone(),
         }
     }
 
@@ -748,7 +759,7 @@ impl Model {
     }
 
     /// Counts of each kind of definition, for summaries.
-    pub fn definition_counts(&self) -> [(&'static str, usize); 27] {
+    pub fn definition_counts(&self) -> [(&'static str, usize); 28] {
         [
             ("sets", self.sets.len()),
             ("materials", self.materials.len()),
@@ -777,6 +788,7 @@ impl Model {
             ("face_splits", self.face_splits.len()),
             ("defeatures", self.defeatures.len()),
             ("midsurfaces", self.midsurfaces.len()),
+            ("requirements", self.requirements.len()),
         ]
     }
 

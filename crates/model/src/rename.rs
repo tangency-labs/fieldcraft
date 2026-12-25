@@ -35,6 +35,7 @@ pub enum Kind {
     FluidDomain,
     Datum,
     Amplitude,
+    Requirement,
 }
 
 impl Kind {
@@ -58,6 +59,7 @@ impl Kind {
             Kind::FluidDomain => "fluid domain",
             Kind::Datum => "datum",
             Kind::Amplitude => "amplitude",
+            Kind::Requirement => "requirement",
         }
     }
 }
@@ -120,6 +122,7 @@ impl Model {
             Kind::FluidDomain => rekey(&mut self.fluid_domains, what, from, to)?,
             Kind::Datum => rekey(&mut self.datums, what, from, to)?,
             Kind::Amplitude => rekey(&mut self.amplitudes, what, from, to)?,
+            Kind::Requirement => rekey(&mut self.requirements, what, from, to)?,
             Kind::Step => {
                 if self.steps.iter().any(|s| s.name == to) {
                     return Err(Error::Invalid(format!("step `{to}` already exists")));
@@ -154,6 +157,7 @@ impl Model {
             Kind::FluidDomain => self.fluid_domains.contains_key(name),
             Kind::Datum => self.datums.contains_key(name),
             Kind::Amplitude => self.amplitudes.contains_key(name),
+            Kind::Requirement => self.requirements.contains_key(name),
             Kind::Step => self.steps.iter().any(|s| s.name == name),
         };
         if found { Ok(()) } else { Err(Error::NotFound(format!("{} `{name}`", kind.word()))) }
@@ -284,6 +288,9 @@ impl Model {
                         swap_opt(&mut n.continues_from, from, to);
                     }
                 }
+                for r in self.requirements.values_mut() {
+                    r.steps.iter_mut().for_each(|s| swap(s, from, to));
+                }
             }
             Kind::FluidDomain => {
                 for step in &mut self.steps {
@@ -305,12 +312,25 @@ impl Model {
                     self.suppressed_datums.insert(to.to_string());
                 }
             }
-            Kind::Section | Kind::Coupling | Kind::Contact | Kind::Tie | Kind::Bond | Kind::PointMass | Kind::Spring | Kind::Connector => {}
+            Kind::Section
+            | Kind::Coupling
+            | Kind::Contact
+            | Kind::Tie
+            | Kind::Bond
+            | Kind::PointMass
+            | Kind::Spring
+            | Kind::Connector
+            | Kind::Requirement => {}
         }
     }
 
-    /// The references only a set has: sections, contacts, ties, bonds and dynamic steps.
+    /// The references only a set has: sections, contacts, ties, bonds, dynamic steps and requirements.
     fn rewrite_set_only(&mut self, from: &str, to: &str) {
+        for r in self.requirements.values_mut() {
+            if let Some(s) = r.quantity.set_mut() {
+                swap(s, from, to);
+            }
+        }
         for s in self.sections.values_mut() {
             swap(&mut s.set, from, to);
         }
