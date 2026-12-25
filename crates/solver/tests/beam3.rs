@@ -167,7 +167,7 @@ fn simply_supported_frequencies_converge_to_timoshenko_beam_theory() {
     let p = profile.properties(nu);
     let g = e / (2.0 * (1.0 + nu));
     let errors = |n: usize, mass: MassKind| -> [f64; 3] {
-        let mut b = Build::new(e, nu, Procedure::Frequency { modes: 3, min_hz: None, max_hz: None });
+        let mut b = Build::new(e, nu, Procedure::Frequency { modes: 3, min_hz: None, max_hz: None, preload: None });
         b.line(n, |s| [length * s, 0.0, 0.0]);
         // Orientation along Z: the height bends in the XY plane, with I_y and the shear area along z.
         b.section(profile, [0.0, 0.0, 1.0]);

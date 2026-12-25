@@ -171,7 +171,7 @@ fn bar(harmonic: Harmonic) -> Model {
     m.add_load("pull", Load::Force { target: Target::Set("tip".into()), vector: [F, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
     for (name, procedure, loaded) in [
         ("Pull", Procedure::Static {}, true),
-        ("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }, false),
+        ("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None }, false),
         ("Shake", Procedure::Harmonic(harmonic), true),
     ] {
         let mut step = Step::new(name, procedure);

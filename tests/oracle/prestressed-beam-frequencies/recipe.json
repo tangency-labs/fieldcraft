@@ -1,0 +1,21 @@
+[
+ {"command": "mesh.block", "params": {"body": "Beam", "kind": "hex20", "corners": [[0, 0, 0], [50.0, 0, 0], [50.0, 1.0, 0], [0, 1.0, 0], [0, 0, 1.0], [50.0, 0, 1.0], [50.0, 1.0, 1.0], [0, 1.0, 1.0]], "divisions": [20, 1, 1], "faces": {"6": "x0", "4": "x1"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Beam"}]}},
+ {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Beam", "face": "x0"}]}},
+ {"command": "model.set.create", "params": {"name": "x1", "geometry": [{"body": "Beam", "face": "x1"}]}},
+ {"command": "model.material.create", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 1000.0, "poisson": 0.0}, "density": 1.0}},
+ {"command": "model.section.create", "params": {"name": "beam", "set": "all", "material": "Mat", "kind": {"type": "solid"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "pin", "type": "displacement", "target": {"set": "x0"}, "values": [null, 0.0, 0.0, null, null, null]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "mid", "type": "symmetry", "target": {"set": "x1"}, "plane": "x"}},
+ {"command": "model.load.create", "params": {"name": "pull", "type": "traction", "set": "x0", "vector": [-0.8, 0.0, 0.0]}},
+ {"command": "model.load.create", "params": {"name": "push", "type": "traction", "set": "x0", "vector": [0.04, 0.0, 0.0]}},
+ {"command": "model.step.create", "params": {"name": "TensionLinear", "procedure": {"type": "static"}, "boundary_conditions": ["pin", "mid"], "loads": ["pull"]}},
+ {"command": "model.step.create", "params": {"name": "ModesLinear", "procedure": {"type": "frequency", "modes": 4, "preload": "TensionLinear"}, "boundary_conditions": ["pin", "mid"]}},
+ {"command": "model.step.create", "params": {"name": "TensionNonlinear", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": true, "initial_increment": 0.5}, "boundary_conditions": ["pin", "mid"], "loads": ["pull"]}},
+ {"command": "model.step.create", "params": {"name": "ModesNonlinear", "procedure": {"type": "frequency", "modes": 4, "preload": "TensionNonlinear"}, "boundary_conditions": ["pin", "mid"]}},
+ {"command": "model.step.create", "params": {"name": "CompressionLinear", "procedure": {"type": "static"}, "boundary_conditions": ["pin", "mid"], "loads": ["push"]}},
+ {"command": "model.step.create", "params": {"name": "ModesCompression", "procedure": {"type": "frequency", "modes": 2, "preload": "CompressionLinear"}, "boundary_conditions": ["pin", "mid"]}},
+ {"command": "solve.frequency", "params": {"step": "ModesLinear"}, "id": "linear"},
+ {"command": "solve.frequency", "params": {"step": "ModesNonlinear"}, "id": "nonlinear"},
+ {"command": "solve.frequency", "params": {"step": "ModesCompression"}, "id": "compression"}
+]

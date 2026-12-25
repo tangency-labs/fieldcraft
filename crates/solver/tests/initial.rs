@@ -165,7 +165,7 @@ fn steps_and_elements_that_take_no_initial_fields_say_so() {
             Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: full(), reference_point: None },
         )
         .unwrap();
-    g.model.add_step(Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None }), None).unwrap();
+    g.model.add_step(Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None, preload: None }), None).unwrap();
     let modes = solve_frequency(&g.model, Some("Modes"), &Default::default(), &Limits::default()).unwrap();
     assert!(modes.warnings.iter().any(|w| w.contains("step `Modes` starts without them")), "{:?}", modes.warnings);
     // Two fields disagreeing at a node are refused.

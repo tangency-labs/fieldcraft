@@ -455,7 +455,7 @@ mod tests {
         // Only linear static steps tie the cuts.
         let refused = |m: &Model| m.check().iter().any(|d| d.severity == crate::Severity::Error && d.subject == "cyclic symmetry `cyc`");
         assert!(!refused(&m), "a sector alone is no error");
-        m.add_step(Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }), None).unwrap();
+        m.add_step(Step::new("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None }), None).unwrap();
         assert!(refused(&m), "no step of the model can solve the sector");
         m.add_step(Step::new("Spin", Procedure::Static {}), None).unwrap();
         assert!(!refused(&m), "the static step can");

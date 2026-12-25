@@ -312,7 +312,7 @@ fn simply_supported_plate_deflection_and_frequency() {
             let centre = b.nodes_where(|p| (p[0] - 0.5).abs() < 1e-9 && (p[1] - 0.5).abs() < 1e-9)[0];
             let got = -r.displacement[at(&r, centre)][2];
             assert!((r.reaction_total[2] + r.applied_total[2]).abs() < 1e-9 * r.applied_total[2].abs());
-            let b = plate(kind, n, Procedure::Frequency { modes: 1, min_hz: None, max_hz: None });
+            let b = plate(kind, n, Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None });
             let fr = solve_frequency(&b.model, None, &FrequencyOptions::default(), &Limits::default()).unwrap();
             errors.push((n, rel(got, w), rel(fr.modes[0].frequency, f11)));
         }
@@ -396,7 +396,7 @@ fn a_general_profile_solves_like_the_shape_it_describes() {
     };
     assert_eq!(statics(shape), statics(general));
     let modes = |profile| {
-        let (b, _, _) = cantilever(8, 1000.0, profile, Procedure::Frequency { modes: 6, min_hz: None, max_hz: None });
+        let (b, _, _) = cantilever(8, 1000.0, profile, Procedure::Frequency { modes: 6, min_hz: None, max_hz: None, preload: None });
         let r = solve_frequency(&b.model, None, &FrequencyOptions::default(), &Limits::default()).unwrap();
         r.modes.iter().map(|m| m.frequency).collect::<Vec<f64>>()
     };
@@ -413,7 +413,7 @@ fn cantilever_beam_frequencies() {
     let base = (210e3 * p.iy / (7.85e-9 * p.area * length.powi(4))).sqrt() / (2.0 * std::f64::consts::PI);
     let beta = [1.875_104_068_711_961, 4.694_091_132_974_175, 7.854_757_438_237_613];
     for mass in [MassKind::Consistent, MassKind::Lumped] {
-        let (b, _, _) = cantilever(40, length, profile, Procedure::Frequency { modes: 6, min_hz: None, max_hz: None });
+        let (b, _, _) = cantilever(40, length, profile, Procedure::Frequency { modes: 6, min_hz: None, max_hz: None, preload: None });
         let r = solve_frequency(&b.model, None, &FrequencyOptions { mass, shift: None }, &Limits::default()).unwrap();
         // The pipe bends alike in both planes: modes come in pairs.
         let errors: Vec<f64> = beta.iter().enumerate().map(|(k, bl)| r.modes[2 * k].frequency / (bl * bl * base) - 1.0).collect();
@@ -612,7 +612,7 @@ fn euler_bernoulli_portal_frame_matches_the_slope_deflection_solution() {
 /// A cantilever along X that bends in the X–Z plane only (every other freedom of every node is
 /// held), `n` elements, for a frequency step of three modes.
 fn planar_cantilever(n: usize, length: f64, profile: BeamProfile, shear_rigid: bool) -> Build {
-    let procedure = Procedure::Frequency { modes: 3, min_hz: None, max_hz: None };
+    let procedure = Procedure::Frequency { modes: 3, min_hz: None, max_hz: None, preload: None };
     let mut b = Build::new(Elastic::Isotropic { young: 210e3, poisson: 0.3 }, 7.85e-9, procedure);
     for i in 0..=n {
         b.node(i as u32 + 1, [length * i as f64 / n as f64, 0.0, 0.0]);
@@ -968,7 +968,11 @@ fn pin_ended_double_cross_in_plane_frequencies() {
     let (arm, side, young, density): (f64, f64, f64, f64) = (5.0, 0.125, 200e9, 8000.0);
     let profile = BeamProfile::Rectangle { width: side, height: side };
     let n = 4u32;
-    let mut b = Build::new(Elastic::Isotropic { young, poisson: 0.3 }, density, Procedure::Frequency { modes: 16, min_hz: None, max_hz: None });
+    let mut b = Build::new(
+        Elastic::Isotropic { young, poisson: 0.3 },
+        density,
+        Procedure::Frequency { modes: 16, min_hz: None, max_hz: None, preload: None },
+    );
     b.node(1, [0.0; 3]);
     let (mut elements, mut ends) = (Vec::new(), Vec::new());
     for k in 0..8u32 {
@@ -1093,7 +1097,7 @@ fn planar_beam_cantilever(profile: BeamProfile, length: f64, procedure: Procedur
 fn rotary_inertia_at_a_planar_beam_node_acts_about_z() {
     let profile = BeamProfile::Circle { radius: 0.1 };
     let (length, disc) = (1.0, 1.0);
-    let mut b = planar_beam_cantilever(profile, length, Procedure::Frequency { modes: 1, min_hz: None, max_hz: None });
+    let mut b = planar_beam_cantilever(profile, length, Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None });
     b.model.add_set("tip", Set { nodes: vec![2], ..Set::default() }).unwrap();
     b.model.add_mass("disc", PointMass { target: Target::Set("tip".into()), mass: None, inertia: Some([0.0, 0.0, disc, 0.0, 0.0, 0.0]) }).unwrap();
     let r = solve_frequency(&b.model, None, &FrequencyOptions { mass: MassKind::Consistent, shift: None }, &Limits::default()).unwrap();
@@ -1109,7 +1113,7 @@ fn rotary_inertia_at_a_planar_beam_node_acts_about_z() {
 #[test]
 fn discrete_elements_that_leave_the_plane_of_a_2d_model_are_refused() {
     let profile = BeamProfile::Circle { radius: 0.1 };
-    let procedure = || Procedure::Frequency { modes: 1, min_hz: None, max_hz: None };
+    let procedure = || Procedure::Frequency { modes: 1, min_hz: None, max_hz: None, preload: None };
     let solve = |b: &Build| {
         solve_frequency(&b.model, None, &FrequencyOptions { mass: MassKind::Consistent, shift: None }, &Limits::default()).unwrap_err().to_string()
     };
