@@ -425,14 +425,14 @@ pub enum StructuralKernel {
     AxiShell(AxiShell),
     /// Boxed: its geometry at five points outweighs the other kernels.
     Beam3(Box<Beam3>),
-    /// The quad8 shell, boxed for its eight nodes and directors.
+    /// The quad8 and tri6 shells, boxed for their nodes and directors.
     CurvedShell(Box<CurvedShell>),
 }
 
 impl Structural {
     pub fn kernel(&self) -> Result<StructuralKernel> {
         let k = match self.section {
-            Section::Shell(s) if self.kind == ElementKind::Quad8 => {
+            Section::Shell(s) if matches!(self.kind, ElementKind::Quad8 | ElementKind::Tri6) => {
                 CurvedShell::new(self.kind, &self.xyz, s).map(|c| StructuralKernel::CurvedShell(Box::new(c)))
             }
             Section::Shell(s) => Shell::new(self.kind, &self.xyz, s).map(StructuralKernel::Shell),
