@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Fluid, GeometryRef, Material, Model, Result, context, finite, insert_new, require};
+use crate::{Element, ElementKind, Error, Fluid, GeometryRef, Material, Model, Result, context, finite, insert_new, require};
 
 /// Most boundary rows a region holds (work cap on input).
 pub const MAX_REGION_BOUNDARIES: usize = 1000;
@@ -191,6 +191,18 @@ fn material_fits_fluid_region(m: &Material, name: &str) -> Result<()> {
 impl Model {
     pub fn fluid_regions(&self) -> &BTreeMap<String, FluidRegion> {
         &self.fluid_regions
+    }
+
+    /// The cells of every finite-volume region: a grid, not structure, so they need no section.
+    pub fn fluid_cells(&self) -> BTreeSet<u32> {
+        let cell = |e: &Element| matches!(e.kind, ElementKind::Hex8 | ElementKind::Wedge6);
+        self.fluid_regions
+            .values()
+            .flat_map(|r| match r.bodies.as_slice() {
+                [] => self.elements().iter().filter(|(_, e)| cell(e)).map(|(l, _)| *l).collect(),
+                bodies => bodies.iter().flat_map(|b| self.body_elements(b)).collect::<Vec<u32>>(),
+            })
+            .collect()
     }
 
     pub fn fluid_region(&self, name: &str) -> Option<&FluidRegion> {
