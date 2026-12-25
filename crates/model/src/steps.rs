@@ -1416,10 +1416,12 @@ fn no_hht(alpha: &f64) -> bool {
 /// model (at rest, apart from `initial_velocities`) to `end_time` in constant increments by the
 /// HHT-α method (Hilber, Hughes & Taylor 1977) with `hht_alpha` α ∈ [−1/3, 0], β = (1 − α)²/4 and
 /// γ = ½ − α; α = 0 is Newmark's average acceleration (β = ¼, γ = ½), which neither damps nor
-/// amplifies any mode. The step is linear: small displacements, elastic materials, C the step's
-/// Rayleigh `damping` plus the model's dashpots.
+/// amplifies any mode. With `rho_infinity` ρ∞ the step is integrated by the generalised-α method
+/// (Chung & Hulbert 1993) instead ([`Self::integrator`]). The step is linear: small displacements,
+/// elastic materials, C the step's Rayleigh `damping` plus the model's dashpots.
 ///
-/// The step's loads act in full from the start (a step load, constant from t = 0⁺); the boundary
+/// The step's loads act in full from the start (a step load, constant from t = 0⁺), or as a(t)
+/// times their value when they follow an amplitude ([`crate::amplitudes`]); the boundary
 /// conditions hold their degrees of freedom at zero (a prescribed motion is not supported yet).
 /// The increment taken is `end_time` / n with n = ⌈`end_time` / `increment`⌉, so the step ends
 /// exactly at `end_time`. Field frames are written every `output_interval` (a twentieth of the step
@@ -1436,6 +1438,14 @@ pub struct ImplicitDynamic {
     /// below 0 the method damps the modes the increment does not resolve.
     #[serde(default, skip_serializing_if = "no_hht")]
     pub hht_alpha: f64,
+    /// The generalised-α method (Chung & Hulbert 1993) with this spectral radius at ωh → ∞, from
+    /// 0 (the strongest damping of the modes the increment does not resolve: their spectral
+    /// radius tends to 0, which does not stop them in one increment) to 1 (no numerical damping:
+    /// the average acceleration method's response, under loads that follow an amplitude while
+    /// each amplitude is linear over every increment); none: the HHT-α method of
+    /// `hht_alpha`. Not with a nonzero `hht_alpha`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rho_infinity: Option<f64>,
     /// Rayleigh damping besides the model's dashpots; undamped by default (a structural loss
     /// factor is refused in the time domain).
     #[serde(default, skip_serializing_if = "Damping::is_undamped")]
@@ -1465,6 +1475,7 @@ impl ImplicitDynamic {
             end_time,
             increment,
             hht_alpha: 0.0,
+            rho_infinity: None,
             damping: Damping::default(),
             output_interval: None,
             history_interval: None,
@@ -1484,10 +1495,36 @@ impl ImplicitDynamic {
         self.end_time / self.increments() as f64
     }
 
-    /// Newmark's β and γ of the HHT-α method: β = (1 − α)²/4, γ = ½ − α.
+    /// Newmark's β and γ of the step's method ([`Self::integrator`]): under HHT-α
+    /// β = (1 − α)²/4, γ = ½ − α.
     pub fn newmark(&self) -> (f64, f64) {
-        let a = self.hht_alpha;
-        ((1.0 - a) * (1.0 - a) / 4.0, 0.5 - a)
+        let i = self.integrator();
+        (i.beta, i.gamma)
+    }
+
+    /// The parameters of the step's method in Chung & Hulbert's form (see [`Integrator`]).
+    ///
+    /// Generalised-α with spectral radius ρ∞ at ωh → ∞ (J. Chung, G. M. Hulbert, *A time
+    /// integration algorithm for structural dynamics with improved numerical dissipation: the
+    /// generalized-α method*, J. Appl. Mech. 60:371–375, 1993):
+    /// α_m = (2ρ∞ − 1)/(ρ∞ + 1), α_f = ρ∞/(ρ∞ + 1), γ = ½ − α_m + α_f and
+    /// β = ¼ (1 − α_m + α_f)², second-order accurate, unconditionally stable and with the least
+    /// low-frequency dissipation for the high-frequency dissipation ρ∞ asks for. HHT-α with
+    /// Hilber, Hughes & Taylor's α is α_m = 0, α_f = −α (as Chung & Hulbert relate the two),
+    /// β = (1 − α)²/4 and γ = ½ − α; α = 0 is Newmark's average acceleration (β = ¼, γ = ½).
+    pub fn integrator(&self) -> Integrator {
+        match self.rho_infinity {
+            Some(rho) => {
+                let alpha_m = (2.0 * rho - 1.0) / (rho + 1.0);
+                let alpha_f = rho / (rho + 1.0);
+                let g = 1.0 - alpha_m + alpha_f;
+                Integrator { alpha_m, alpha_f, beta: g * g / 4.0, gamma: 0.5 - alpha_m + alpha_f }
+            }
+            None => {
+                let a = self.hht_alpha;
+                Integrator { alpha_m: 0.0, alpha_f: -a, beta: (1.0 - a) * (1.0 - a) / 4.0, gamma: 0.5 - a }
+            }
+        }
     }
 
     /// The increments between field frames: the output interval in whole increments, at least 1.
@@ -1519,6 +1556,19 @@ impl ImplicitDynamic {
         if !(MIN_HHT_ALPHA..=0.0).contains(&self.hht_alpha) {
             return Err(Error::Invalid(format!("the HHT-α parameter is in [−1/3, 0] (unconditionally stable), got {}", self.hht_alpha)));
         }
+        if let Some(rho) = self.rho_infinity {
+            if !(0.0..=1.0).contains(&rho) {
+                return Err(Error::Invalid(format!(
+                    "the generalised-α spectral radius rho_infinity is in [0, 1] (unconditionally stable), got {rho}"
+                )));
+            }
+            if self.hht_alpha != 0.0 {
+                return Err(Error::Invalid(format!(
+                    "rho_infinity (generalised-α) and hht_alpha {} (HHT-α) pick two different methods; give one of them",
+                    self.hht_alpha
+                )));
+            }
+        }
         self.damping.validate_viscous()?;
         for (what, interval, most) in
             [("output interval", self.output_interval, MAX_FRAMES), ("history interval", self.history_interval, MAX_HISTORY_SAMPLES)]
@@ -1540,6 +1590,22 @@ impl ImplicitDynamic {
         }
         Ok(())
     }
+}
+
+/// The parameters of an implicit dynamic step's method in the form of Chung & Hulbert 1993:
+///
+/// ```text
+/// M aₙ₊₁₋α_m + C vₙ₊₁₋α_f + K uₙ₊₁₋α_f = F,   xₙ₊₁₋α = (1 − α) xₙ₊₁ + α xₙ
+/// uₙ₊₁ = uₙ + h vₙ + h² ((½ − β) aₙ + β aₙ₊₁),   vₙ₊₁ = vₙ + h ((1 − γ) aₙ + γ aₙ₊₁)
+/// ```
+///
+/// α_m = α_f = 0 is Newmark's method; α_m = 0 the HHT-α method ([`ImplicitDynamic::integrator`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Integrator {
+    pub alpha_m: f64,
+    pub alpha_f: f64,
+    pub beta: f64,
+    pub gamma: f64,
 }
 
 /// A velocity given to the nodes of a set at the start of an explicit step.
@@ -2909,6 +2975,19 @@ mod tests {
         let (beta, gamma) = d.newmark();
         assert!((beta - 0.3025).abs() < 1e-15 && (gamma - 0.6).abs() < 1e-15, "{beta} {gamma}");
         assert_eq!(ImplicitDynamic::new(1.0, 0.1).newmark(), (0.25, 0.5));
+        assert_eq!(d.integrator(), Integrator { alpha_m: 0.0, alpha_f: 0.1, beta, gamma });
+        // Generalised-α (Chung & Hulbert 1993): ρ∞ = 1 is α_m = α_f = ½ with β = ¼, γ = ½;
+        // ρ∞ = 0 is α_m = −1, α_f = 0, β = 1, γ = 3/2; ρ∞ = 0.5 is α_m = 0, α_f = 1/3 (HHT-α's
+        // α = −1/3, its own ρ∞ = (1 + α)/(1 − α) = ½), β = 4/9, γ = 5/6.
+        let ga = |rho: f64| ImplicitDynamic { rho_infinity: Some(rho), ..ImplicitDynamic::new(1.0, 0.1) }.integrator();
+        assert_eq!(ga(1.0), Integrator { alpha_m: 0.5, alpha_f: 0.5, beta: 0.25, gamma: 0.5 });
+        assert_eq!(ga(0.0), Integrator { alpha_m: -1.0, alpha_f: 0.0, beta: 1.0, gamma: 1.5 });
+        let half = ga(0.5);
+        for (x, y) in [(half.alpha_m, 0.0), (half.alpha_f, 1.0 / 3.0), (half.beta, 4.0 / 9.0), (half.gamma, 5.0 / 6.0)] {
+            assert!((x - y).abs() < 1e-15, "{half:?}");
+        }
+        let p: Procedure = serde_json::from_value(json_step(serde_json::json!({"rho_infinity": 0.8}))).unwrap();
+        assert_eq!(serde_json::to_value(&p).unwrap()["rho_infinity"], 0.8);
         // 20 increments of 0.1; frames every 4, history every 2.
         assert_eq!((d.increments(), d.output_stride(), d.history_stride()), (20, 4, 2));
         for bad in [json_step(serde_json::json!({"dt": 1})), json_step(serde_json::json!({"damping": {"zeta": 0.1}}))] {
@@ -2935,6 +3014,10 @@ mod tests {
             ImplicitDynamic { hht_alpha: 0.1, ..base.clone() },
             ImplicitDynamic { hht_alpha: -0.34, ..base.clone() },
             ImplicitDynamic { hht_alpha: f64::NAN, ..base.clone() },
+            ImplicitDynamic { rho_infinity: Some(-0.1), ..base.clone() },
+            ImplicitDynamic { rho_infinity: Some(1.01), ..base.clone() },
+            ImplicitDynamic { rho_infinity: Some(f64::NAN), ..base.clone() },
+            ImplicitDynamic { rho_infinity: Some(0.8), hht_alpha: -0.1, ..base.clone() },
             ImplicitDynamic { damping: Damping::rayleigh(-1.0, 0.0), ..base.clone() },
             ImplicitDynamic { damping: Damping::rayleigh(0.0, f64::NAN), ..base.clone() },
             ImplicitDynamic { damping: Damping::rayleigh(f64::INFINITY, 0.0), ..base.clone() },
@@ -2948,6 +3031,8 @@ mod tests {
         // The bounds themselves are taken.
         for good in [
             ImplicitDynamic { hht_alpha: MIN_HHT_ALPHA, ..base.clone() },
+            ImplicitDynamic { rho_infinity: Some(0.0), ..base.clone() },
+            ImplicitDynamic { rho_infinity: Some(1.0), ..base.clone() },
             ImplicitDynamic { damping: Damping::rayleigh(MAX_DAMPING, 0.0), ..base.clone() },
             ImplicitDynamic::new(1.0, 1.0 / MAX_IMPLICIT_INCREMENTS as f64),
         ] {

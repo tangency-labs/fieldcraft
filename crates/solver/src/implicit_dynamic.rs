@@ -1,5 +1,5 @@
-//! Linear transient dynamics of an implicit dynamic step: Newmark's average acceleration method
-//! and the HHT-α method.
+//! Linear transient dynamics of an implicit dynamic step: Newmark's average acceleration method,
+//! the HHT-α method and the generalised-α method.
 //!
 //! The equations of motion of the discretised structure, M ü + C u̇ + K u = F, with K the
 //! stiffness, M the mass (consistent or lumped) and C = αM + βK + C_d (the step's Rayleigh damping
@@ -23,31 +23,71 @@
 //! system exactly and lengthens a mode's period by T̄/T = (ωh/2)/atan(ωh/2) ≈ 1 + (ωh)²/12
 //! (Hughes 2000, §9.3.2).
 //!
+//! A step with `rho_infinity` ρ∞ is integrated by the generalised-α method instead (J. Chung,
+//! G. M. Hulbert, *A time integration algorithm for structural dynamics with improved numerical
+//! dissipation: the generalized-α method*, J. Appl. Mech. 60:371–375, 1993), which weights the
+//! inertia too. In Chung & Hulbert's notation, of which HHT-α is α_m = 0, α_f = −α:
+//!
+//! ```text
+//! M aₙ₊₁₋α_m + C vₙ₊₁₋α_f + K uₙ₊₁₋α_f = F,   xₙ₊₁₋α = (1 − α) xₙ₊₁ + α xₙ
+//! α_m = (2ρ∞ − 1)/(ρ∞ + 1),   α_f = ρ∞/(ρ∞ + 1),   γ = ½ − α_m + α_f,   β = ¼ (1 − α_m + α_f)²
+//! ```
+//!
+//! with the same Newmark correctors: second-order accurate (γ = ½ − α_m + α_f), unconditionally
+//! stable (α_m ≤ α_f ≤ ½, β ≥ ¼ + ½(α_f − α_m)), all three roots of the amplification matrix
+//! equal to −ρ∞ at ωh → ∞, and, for that high-frequency dissipation, the least dissipation of the
+//! modes the increment resolves (Chung & Hulbert 1993). ρ∞ = 1 (α_m = α_f = ½, β = ¼, γ = ½)
+//! gives the average acceleration method's response (under loads that follow an amplitude, while
+//! each amplitude is linear over every increment: see the energy account); ρ∞ = 0 damps the
+//! unresolved modes the most, their spectral radius tending to 0 as ωh → ∞ (an asymptotic limit:
+//! the motion of such a mode is not gone after one increment) ([`ImplicitDynamic::integrator`]).
+//!
 //! Each increment solves for the acceleration:
 //!
 //! ```text
-//! A aₙ₊₁ = F − K((1 + α) ũ − α uₙ) − C((1 + α) ṽ − α vₙ),   A = M + (1 + α) γ h C + (1 + α) β h² K
+//! A aₙ₊₁ = F − α_m M aₙ − K((1 − α_f) ũ + α_f uₙ) − C((1 − α_f) ṽ + α_f vₙ)
+//! A = (1 − α_m) M + (1 − α_f) γ h C + (1 − α_f) β h² K
 //! ```
 //!
-//! A is β h² times the effective stiffness K_eff = (1 + α) K + (1 + α) γ/(β h) C + M/(β h²) of the
-//! displacement form, symmetric and positive definite when M is. It is factored once, by the
+//! (under HHT-α, A = M + (1 + α) γ h C + (1 + α) β h² K). A is β h² times the effective stiffness
+//! of the displacement form, symmetric and positive definite when M is (1 − α_m ≥ ½,
+//! 1 − α_f ≥ ½). It is factored once, by the
 //! sparse Cholesky factorization ([`crate::cholesky`]), so each increment is a forward and back
-//! substitution and a product with K and with C. The loads are the step's, constant from t = 0⁺
-//! (a step load). The motion starts from the acceleration of M a₀ = F − C v₀ − K u₀ (one more
-//! factorization, of M, always: it refuses a free equation without mass even when the right-hand
-//! side is zero, and only the substitution is skipped then), so the load's jump at t = 0 is taken
-//! exactly and the scheme keeps its second order.
+//! substitution and a product with K and with C.
+//!
+//! The loads are the step's: F(t) = F_c + Σₖ aₖ(t) Fₖ, with F_c the loads that follow no
+//! amplitude, constant from t = 0⁺ (a step load), and Fₖ those that follow amplitude aₖ
+//! ([`fieldcraft_model::amplitudes`]), each assembled once and scaled at every increment. The
+//! increment's equation takes the load at the time it balances the elastic and damping forces,
+//! F(tₙ₊₁ − α_f h): F(tₙ₊₁ + α h) under HHT-α (Hilber, Hughes & Taylor 1977) and
+//! F(tₙ₊₁₋α_f) under generalised-α (Chung & Hulbert 1993), F(tₙ₊₁) under Newmark's
+//! method; a step's response to a ramp, a pulse or a harmonic force thereby keeps the scheme's
+//! second order (A. K. Chopra, *Dynamics of Structures*, 5th ed., Pearson 2017, §5.4 and ch. 3–4
+//! for the closed forms the tests compare to). The motion starts from the acceleration of
+//! M a₀ = F(0) − C v₀ − K u₀ (one more factorization, of M, always: it refuses a free equation
+//! without mass even when the right-hand side is zero, and only the substitution is skipped then),
+//! so a load's jump at t = 0 is taken exactly and the scheme keeps its second order.
 //!
 //! The boundary conditions hold their degrees of freedom at zero and are eliminated with the
 //! couplings and ties as in the static and frequency solves ([`crate::constraints`]); a
-//! prescribed motion, contact, temperature loads and plastic, damaged or hyperelastic materials
-//! are refused.
+//! prescribed motion (one that follows an amplitude is refused by the model check), contact,
+//! temperature loads and plastic, damaged or hyperelastic materials are refused.
 //!
 //! The energy account of each history sample: kinetic ½ vᵀMv, internal ½ uᵀKu, the work of the
-//! loads Fᵀu, the damping's dissipation Σ h v̄ᵀC v̄ (v̄ the mean velocity of each increment), and
-//! the balance kinetic + internal + damping − external − the initial kinetic energy. With α = 0
-//! the scheme satisfies this account exactly (the trapezoidal rule's energy identity), so the
-//! balance is round-off; with α < 0 it is the energy the method itself dissipates (negative).
+//! loads, the damping's dissipation Σ h v̄ᵀC v̄ (v̄ the mean velocity of each increment), and
+//! the balance kinetic + internal + damping − external − the initial kinetic energy. The work of
+//! the constant loads is F_cᵀu; that of the loads following an amplitude is summed over the
+//! increments by the trapezoidal rule, Σ ½(aₖ(tₙ) + aₖ(tₙ₊₁)) Fₖᵀ(uₙ₊₁ − uₙ), the work the
+//! average acceleration method's equations at tₙ and tₙ₊₁ balance. With α = 0 the scheme
+//! satisfies this account exactly (the trapezoidal rule's energy identity), so the balance is
+//! round-off; with α < 0, or generalised-α with ρ∞ < 1, it is the error of the discrete
+//! physical-energy account, which takes in the method's own dissipation but has no guaranteed
+//! sign (a loaded oscillator's first increment at ρ∞ = 0 can gain energy in it). The equation of
+//! motion takes an amplitude at tₙ₊₁ − α_f h, where the scheme balances it, and the account at the
+//! increment's ends: where an amplitude is not linear over an increment the two differ, so with
+//! α_f ≠ 0 (HHT-α below 0, generalised-α) the balance also takes in that quadrature difference,
+//! and generalised-α at ρ∞ = 1 gives the average acceleration method's response (and a round-off
+//! balance) only while every amplitude is linear over each increment.
 //!
 //! The constraint force of a history sample is the sum of the reactions the scheme's own
 //! equilibrium carries, over every degree of freedom of the layout (the mesh nodes and the
@@ -57,13 +97,15 @@
 //! g = M aₙ₊₁ + (1 + α)(C vₙ₊₁ + K uₙ₊₁) − α (C vₙ + K uₙ) − F
 //! ```
 //!
-//! (the equation of motion above, F the step load, constant from t = 0⁺) are carried to the held
+//! (the equation of motion above, F the step load at tₙ₊₁ − α_f h; under generalised-α
+//! g = M aₙ₊₁₋α_m + C vₙ₊₁₋α_f + K uₙ₊₁₋α_f − F, the inertia weighted too) are carried to the held
 //! degrees of freedom ([`Reduction::reactions_of`]); they vanish on the free equations, so an
 //! inclined symmetry plane takes only a force along its normal, its row's multiplier seen through
 //! the couplings and ties (the force a coupling carries to a reference point that nothing holds is
 //! not the plane's). The sample is reported at tₙ₊₁:
-//! the inertia and the load are those of tₙ₊₁, the elastic and damping forces their α-weighted
-//! mean over the increment, i.e. at tₙ₊₁ + α h, where HHT-α balances them. With α = 0 every term
+//! the inertia is that of tₙ₊₁, the load and the elastic and damping forces their α-weighted
+//! mean over the increment, i.e. at tₙ₊₁ + α h, where HHT-α balances them (generalised-α weights
+//! the inertia to tₙ₊₁ − α_m h, and the others to tₙ₊₁ − α_f h). With α = 0 every term
 //! is at tₙ₊₁ and g = M a + C v + K u − F. The first sample (t = 0) is the starting equilibrium
 //! M a₀ + C v₀ + K u₀ = F.
 //!
@@ -75,11 +117,11 @@
 //! order and the element stresses are one element per task, so the result is the same bit for bit
 //! on any number of threads.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::{DofKind, PointStress};
-use fieldcraft_model::steps::{Damping, ImplicitDynamic};
-use fieldcraft_model::{Load, Model, OutputVariable, Procedure, Resolved};
+use fieldcraft_model::steps::{Damping, ImplicitDynamic, Integrator};
+use fieldcraft_model::{Amplitude, Load, Model, OutputVariable, Procedure, Resolved, Step};
 use fieldcraft_parallel as parallel;
 
 use crate::analysis::{Assembled, GRAIN, MassKind, Setup, Stats, assemble, budget, factor_error, factor_raw, pattern, reduction, split};
@@ -150,8 +192,9 @@ pub struct DynamicHistory {
     pub momentum: Vec<[f64; 3]>,
     /// Sum of the forces the boundary conditions exert on the model (inertia, damping and
     /// elastic forces at the held degrees of freedom less their loads, reference points
-    /// included), from the HHT-α equilibrium: at the sample's time, the elastic and damping
-    /// forces weighted as the scheme balances them (see the module documentation).
+    /// included), from the scheme's equilibrium: at the sample's time, the elastic and damping
+    /// forces (and, under generalised-α, the inertia) weighted as the scheme balances them (see
+    /// the module documentation).
     pub constraint_force: Vec<[f64; 3]>,
     /// The step's history nodes, and per sample their displacement and velocity.
     pub nodes: Vec<u32>,
@@ -177,6 +220,8 @@ pub struct DynamicResult {
     /// The time reached: the step's end time.
     pub time: f64,
     pub hht_alpha: f64,
+    /// The generalised-α spectral radius at ωh → ∞, when the step was integrated by that method.
+    pub rho_infinity: Option<f64>,
     /// Mass of the model (translations).
     pub total_mass: f64,
     /// The energy account at the end.
@@ -263,13 +308,46 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     if neq == 0 {
         return Err(Error::Invalid("every degree of freedom is held; nothing moves".into()));
     }
-    let f = loads(model, &resolved, &mesh, step, &red.active)?;
+    // The loads that follow an amplitude, by amplitude name (a fixed order); `f` is the others.
+    let mut followed: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for name in &step.loads {
+        if let Some(amplitude) = model.load_amplitude(name) {
+            followed.entry(amplitude).or_default().insert(name.clone());
+        }
+    }
+    // Each amplitude keeps its loads over every degree of freedom and on the free equations for
+    // the whole solve: counted against `max_factor_entries`, the values (8 bytes each) the solve
+    // may hold, as the Lanczos basis is.
+    let kept = (followed.len() as u128).saturating_mul((mesh.dofs() as u128).saturating_add(neq as u128));
+    if kept > limits.max_factor_entries as u128 {
+        return Err(Error::Limit(format!(
+            "the step's loads follow {} amplitudes, whose load vectors keep {kept} values; the limit is {} (max_factor_entries): let fewer amplitudes drive the loads",
+            followed.len(),
+            limits.max_factor_entries
+        )));
+    }
+    let f = if followed.is_empty() {
+        loads(model, &resolved, &mesh, step, &red.active)?
+    } else {
+        let constant = Step { loads: step.loads.iter().filter(|l| model.load_amplitude(l).is_none()).cloned().collect(), ..step.clone() };
+        loads(model, &resolved, &mesh, &constant, &red.active)?
+    };
     let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
     let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
     let mut cd = graph.zero_matrix(&mesh.layout);
     mesh.discrete.add_damping(&mut cd)?;
     fieldcraft_model::progress::check()?;
     let fq = red.rhs(&f, &k);
+    let mut scaled = Vec::with_capacity(followed.len());
+    // One step to assemble each amplitude's loads with, cloned once.
+    let mut group = Step { loads: BTreeSet::new(), ..step.clone() };
+    for (name, names) in followed {
+        let amplitude = model.amplitude(name).ok_or_else(|| Error::Invalid(format!("amplitude `{name}` does not exist")))?;
+        group.loads = names;
+        let full = loads(model, &resolved, &mesh, &group, &red.active)?;
+        let reduced = red.rhs(&full, &k);
+        scaled.push(Scaled { amplitude, full, reduced });
+    }
     let [kq, mq, cdq] = red.reduce([&k, &m, &cd])?;
     let rayleigh = settings.damping;
     let cq = cdq.add_scaled(rayleigh.alpha, &mq)?.add_scaled(rayleigh.beta, &kq)?;
@@ -282,6 +360,9 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     let mut u = vec![0.0; neq];
     let mut v = initial_velocities(settings, &resolved, &mesh, &red, &mut warnings)?;
     let mut a = fq.clone();
+    if !scaled.is_empty() {
+        load_at(&fq, &scaled, false, 0.0, &mut a);
+    }
     if damped {
         let cv = product(&cq, &v);
         for (x, y) in a.iter_mut().zip(&cv) {
@@ -303,14 +384,18 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     }
     drop(mass);
 
-    // A = M + (1 + α) γ h C + (1 + α) β h² K, factored once.
-    let alpha = settings.hht_alpha;
-    let (beta, gamma) = settings.newmark();
-    let c1 = 1.0 + alpha;
-    let effective = mq.add_scaled(c1 * gamma * h, &cq)?.add_scaled(c1 * beta * h * h, &kq)?;
+    // A = (1 − α_m) M + (1 − α_f) γ h C + (1 − α_f) β h² K, factored once (HHT-α: α_m = 0,
+    // α_f = −α).
+    let scheme = settings.integrator();
+    let Integrator { alpha_m, alpha_f, beta, gamma } = scheme;
+    let c1 = 1.0 - alpha_f;
+    let damped_mass =
+        if alpha_m == 0.0 { mq.add_scaled(c1 * gamma * h, &cq)? } else { mq.map_values(|x| (1.0 - alpha_m) * x).add_scaled(c1 * gamma * h, &cq)? };
+    let effective = damped_mass.add_scaled(c1 * beta * h * h, &kq)?;
+    drop(damped_mass);
     let factor = factor_raw(&effective, limits).map_err(|e| match e {
         FactorError::NotPositiveDefinite { column } => Error::Singular(format!(
-            "the matrix M + (1 + α) γ h C + (1 + α) β h² K is not positive definite at {}: that degree of freedom has neither mass nor stiffness",
+            "the matrix (1 − α_m) M + (1 − α_f) γ h C + (1 − α_f) β h² K is not positive definite at {}: that degree of freedom has neither mass nor stiffness",
             describe(column, &mesh, &red)
         )),
         e => factor_error(e, &mesh, &red),
@@ -326,7 +411,11 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
         red: &red,
         full: Full { k: &k, m: &m, cd: cd.as_ref(), f: &f, rayleigh },
         reduced: Reduced { k: &kq, m: &mq, f: &fq },
-        alpha,
+        scaled: &scaled,
+        u_last: if scaled.is_empty() { Vec::new() } else { vec![0.0; neq] },
+        scaled_work: 0.0,
+        scheme,
+        increment: h,
         history_slots: &history_slots,
         stressed: &stressed,
         want_stress,
@@ -338,28 +427,47 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     rec.frame(0.0, &u, &v)?;
     rec.sample(0.0, &u, &v, &a, 0.0, None)?;
 
-    // Each increment: the predictors, A aₙ₊₁ = F − K w − C z, the correctors.
+    // Each increment: the predictors, A aₙ₊₁ = F − α_m M aₙ − K w − C z, the correctors.
     let (mut ut, mut vt, mut w, mut rhs, mut z, mut cz, mut mean) =
         (vec![0.0; neq], vec![0.0; neq], vec![0.0; neq], vec![0.0; neq], vec![0.0; neq], vec![0.0; neq], vec![0.0; neq]);
-    // uₙ, vₙ of an increment that ends on a history sample, for its HHT-α reactions (α < 0 only).
-    let weighted = alpha != 0.0;
-    let (mut u_before, mut v_before) = if weighted { (vec![0.0; neq], vec![0.0; neq]) } else { (Vec::new(), Vec::new()) };
+    let mut ma = if alpha_m != 0.0 { vec![0.0; neq] } else { Vec::new() };
+    // uₙ, vₙ, aₙ of an increment that ends on a history sample, for its weighted reactions (HHT-α
+    // with α < 0, or generalised-α).
+    let weighted = alpha_m != 0.0 || alpha_f != 0.0;
+    let (mut u_before, mut v_before, mut a_before) =
+        if weighted { (vec![0.0; neq], vec![0.0; neq], vec![0.0; neq]) } else { (Vec::new(), Vec::new(), Vec::new()) };
     let mut dissipated = 0.0;
+    // The reduced load at the increment's load time, when some loads follow an amplitude.
+    let mut f_t = Vec::new();
+    let mut t_before = 0.0;
     fieldcraft_model::progress::stage("Time increment", Some(n as f64), "");
     for i in 1..=n {
         fieldcraft_model::progress::check()?;
         fieldcraft_model::progress::count((i - 1) as f64);
+        let time = if i == n { settings.end_time } else { i as f64 * h };
+        let f_now: &[f64] = if scaled.is_empty() {
+            &fq
+        } else {
+            load_at(&fq, &scaled, false, time - alpha_f * h, &mut f_t);
+            &f_t
+        };
         for ((((t, s), x), y), b) in ut.iter_mut().zip(vt.iter_mut()).zip(&u).zip(&v).zip(&a) {
             *t = x + h * y + (0.5 - beta) * h * h * b;
             *s = y + (1.0 - gamma) * h * b;
         }
         for (((wi, t), x), (zi, (s, y))) in w.iter_mut().zip(&ut).zip(&u).zip(z.iter_mut().zip(vt.iter().zip(&v))) {
-            *wi = c1 * t - alpha * x;
-            *zi = c1 * s - alpha * y;
+            *wi = c1 * t + alpha_f * x;
+            *zi = c1 * s + alpha_f * y;
         }
         kq.mul(&w, &mut rhs);
-        for (r, fv) in rhs.iter_mut().zip(&fq) {
+        for (r, fv) in rhs.iter_mut().zip(f_now) {
             *r = fv - *r;
+        }
+        if alpha_m != 0.0 {
+            mq.mul(&a, &mut ma);
+            for (r, x) in rhs.iter_mut().zip(&ma) {
+                *r -= alpha_m * x;
+            }
         }
         if damped {
             cq.mul(&z, &mut cz);
@@ -381,6 +489,7 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
         if weighted && sampled {
             u_before.copy_from_slice(&u);
             v_before.copy_from_slice(&v);
+            a_before.copy_from_slice(&a);
         }
         for (((x, y), b), (t, s)) in u.iter_mut().zip(v.iter_mut()).zip(&rhs).zip(ut.iter().zip(&vt)) {
             *x = t + beta * h * h * b;
@@ -390,12 +499,13 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
         if u.iter().chain(&v).chain(&a).any(|x| !x.is_finite()) {
             return Err(Error::Singular(format!("the response is not finite at t = {}: the model is ill-conditioned", i as f64 * h)));
         }
-        let time = if i == n { settings.end_time } else { i as f64 * h };
+        rec.add_scaled_work(t_before, time, &u)?;
+        t_before = time;
         if i % out_every == 0 || i == n {
             rec.frame(time, &u, &v)?;
         }
         if sampled {
-            rec.sample(time, &u, &v, &a, dissipated, weighted.then_some((u_before.as_slice(), v_before.as_slice())))?;
+            rec.sample(time, &u, &v, &a, dissipated, weighted.then_some((u_before.as_slice(), v_before.as_slice(), a_before.as_slice())))?;
         }
     }
     fieldcraft_model::progress::count(n as f64);
@@ -410,7 +520,8 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
         increment: h,
         increments: n,
         time: settings.end_time,
-        hht_alpha: alpha,
+        hht_alpha: settings.hht_alpha,
+        rho_infinity: settings.rho_infinity,
         total_mass,
         energy,
         initial_kinetic: kinetic0,
@@ -566,11 +677,35 @@ struct Full<'a> {
     rayleigh: Damping,
 }
 
-/// The matrices and loads on the free equations, for the energies.
+/// The matrices and loads on the free equations, for the energies (`f`: the loads that follow
+/// no amplitude).
 struct Reduced<'a> {
     k: &'a Csr,
     m: &'a Csr,
     f: &'a [f64],
+}
+
+/// The loads that follow one amplitude: over every degree of freedom (for the reactions) and on
+/// the free equations.
+struct Scaled<'a> {
+    amplitude: &'a Amplitude,
+    full: Vec<f64>,
+    reduced: Vec<f64>,
+}
+
+/// The step's load at time `t` into `out`: `constant` (the loads that follow no amplitude) plus
+/// a(t) times the loads that follow each amplitude, over every degree of freedom (`full`) or on
+/// the free equations, one amplitude after the other.
+fn load_at(constant: &[f64], scaled: &[Scaled<'_>], full: bool, t: f64, out: &mut Vec<f64>) {
+    out.clear();
+    out.extend_from_slice(constant);
+    for s in scaled {
+        let factor = s.amplitude.value(t);
+        let part = if full { &s.full } else { &s.reduced };
+        for (o, x) in out.iter_mut().zip(part) {
+            *o += factor * x;
+        }
+    }
 }
 
 /// The frames and history samples as the run makes them.
@@ -579,8 +714,17 @@ struct Recorder<'a> {
     red: &'a Reduction,
     full: Full<'a>,
     reduced: Reduced<'a>,
-    /// The HHT-α parameter, which weights the reactions' elastic and damping forces.
-    alpha: f64,
+    /// The loads that follow an amplitude.
+    scaled: &'a [Scaled<'a>],
+    /// uₙ, the free displacements at the last increment, when some loads follow an amplitude.
+    u_last: Vec<f64>,
+    /// The work of the loads that follow an amplitude so far (see the module documentation).
+    scaled_work: f64,
+    /// The method's parameters: α_f weights the reactions' elastic and damping forces, α_m their
+    /// inertia.
+    scheme: Integrator,
+    /// The time increment h.
+    increment: f64,
     history_slots: &'a [usize],
     stressed: &'a [(u32, Stressed)],
     want_stress: bool,
@@ -591,6 +735,28 @@ struct Recorder<'a> {
 }
 
 impl Recorder<'_> {
+    /// Add the work of the loads that follow an amplitude over the increment from `t0` to `t1`
+    /// that ends at the displacements `u`: ½(a(t0) + a(t1)) Fₖᵀ(u − uₙ) for each amplitude.
+    /// Refuses a work that is no longer finite, so no result carries an infinite
+    /// energy account.
+    fn add_scaled_work(&mut self, t0: f64, t1: f64, u: &[f64]) -> Result<()> {
+        if self.scaled.is_empty() {
+            return Ok(());
+        }
+        for s in self.scaled {
+            let mean = 0.5 * (s.amplitude.value(t0) + s.amplitude.value(t1));
+            let work: f64 = s.reduced.iter().zip(u.iter().zip(&self.u_last)).map(|(f, (x, y))| mean * f * (x - y)).sum();
+            self.scaled_work += work;
+        }
+        self.u_last.copy_from_slice(u);
+        if !self.scaled_work.is_finite() {
+            return Err(Error::Invalid(format!(
+                "the work of the loads that follow an amplitude is not finite at t = {t1}: the amplitudes' factors and the loads are too large to account for"
+            )));
+        }
+        Ok(())
+    }
+
     /// A field frame at `time` of the free equations' displacements `u` and velocities `v`.
     fn frame(&mut self, time: f64, u: &[f64], v: &[f64]) -> Result<()> {
         let u_full = self.red.expand(u, false);
@@ -613,39 +779,54 @@ impl Recorder<'_> {
 
     /// A history sample at `time`: the energies, the momentum, the constraint force and the
     /// history nodes' motion, with `dissipated` the damping's energy so far. `before` is
-    /// (uₙ, vₙ), the state at the start of the increment that ends here, when α ≠ 0: the
-    /// reactions then come from the HHT-α equilibrium (see the module documentation); without it
-    /// (α = 0, or the first sample) from M a + C v + K u = F.
-    fn sample(&mut self, time: f64, u: &[f64], v: &[f64], a: &[f64], dissipated: f64, before: Option<(&[f64], &[f64])>) -> Result<()> {
+    /// (uₙ, vₙ, aₙ), the state at the start of the increment that ends here, when α_m or α_f is
+    /// not 0: the reactions then come from the scheme's weighted equilibrium (see the module
+    /// documentation); without it (Newmark, or the first sample) from M a + C v + K u = F.
+    fn sample(&mut self, time: f64, u: &[f64], v: &[f64], a: &[f64], dissipated: f64, before: Option<(&[f64], &[f64], &[f64])>) -> Result<()> {
         let r = &self.reduced;
         let kinetic = 0.5 * dot(v, &product(r.m, v));
         let internal = 0.5 * dot(u, &product(r.k, u));
-        let external = dot(r.f, u);
+        let external = dot(r.f, u) + self.scaled_work;
         let balance = kinetic + internal + dissipated - external - self.kinetic0;
         let (uf, vf, af) = (self.red.expand(u, false), self.red.expand(v, false), self.red.expand(a, false));
-        // The displacement and velocity the elastic and damping forces are taken at: those of
-        // tₙ₊₁, or (1 + α)(·)ₙ₊₁ − α (·)ₙ under HHT-α.
-        let alpha = self.alpha;
-        let mixed = before.filter(|_| alpha != 0.0).map(|(un, vn)| {
-            let mix = |now: &[f64], then: Vec<f64>| -> Vec<f64> { now.iter().zip(&then).map(|(x, y)| (1.0 + alpha) * x - alpha * y).collect() };
-            (mix(&uf, self.red.expand(un, false)), mix(&vf, self.red.expand(vn, false)))
+        // The displacement and velocity the elastic and damping forces are taken at, and the
+        // acceleration of the inertia: those of tₙ₊₁, or (1 − α_f)(·)ₙ₊₁ + α_f (·)ₙ and
+        // (1 − α_m) aₙ₊₁ + α_m aₙ under HHT-α (α_f = −α, α_m = 0) and generalised-α.
+        let Integrator { alpha_m, alpha_f, .. } = self.scheme;
+        let mixed = before.filter(|_| alpha_m != 0.0 || alpha_f != 0.0).map(|(un, vn, an)| {
+            let mix = |w: f64, now: &[f64], then: Vec<f64>| -> Vec<f64> { now.iter().zip(&then).map(|(x, y)| (1.0 - w) * x + w * y).collect() };
+            (
+                mix(alpha_f, &uf, self.red.expand(un, false)),
+                mix(alpha_f, &vf, self.red.expand(vn, false)),
+                mix(alpha_m, &af, self.red.expand(an, false)),
+            )
         });
-        let (ue, ve) = mixed.as_ref().map_or((uf.as_slice(), vf.as_slice()), |(x, y)| (x.as_slice(), y.as_slice()));
+        let (ue, ve, ae) =
+            mixed.as_ref().map_or((uf.as_slice(), vf.as_slice(), af.as_slice()), |(x, y, z)| (x.as_slice(), y.as_slice(), z.as_slice()));
         // The held degrees of freedom's share of K u + C v + M a − F, C v = β K v + α M v + C_d v,
         // over every degree of freedom of the layout, as the static reactions are: the matrices'
         // rows stop at the mesh nodes when only couplings tie the reference points, whose
         // residual is then − F.
         let full = &self.full;
+        // The load where the scheme balances it: at tₙ₊₁ − α_f h (tₙ₊₁ for the first sample).
+        let mut scaled_load = Vec::new();
+        let load: &[f64] = if self.scaled.is_empty() {
+            full.f
+        } else {
+            let at = if before.is_some() { time - alpha_f * self.increment } else { time };
+            load_at(full.f, self.scaled, true, at, &mut scaled_load);
+            &scaled_load
+        };
         let (b, al) = (full.rayleigh.beta, full.rayleigh.alpha);
         let elastic = product(full.k, &ue.iter().zip(ve).map(|(x, y)| x + b * y).collect::<Vec<_>>());
-        let inertia = product(full.m, &af.iter().zip(ve).map(|(x, y)| x + al * y).collect::<Vec<_>>());
+        let inertia = product(full.m, &ae.iter().zip(ve).map(|(x, y)| x + al * y).collect::<Vec<_>>());
         let dashpots = full.cd.map(|c| product(c, ve));
-        let dofs = self.mesh.dofs().max(full.f.len()).max(elastic.len());
+        let dofs = self.mesh.dofs().max(load.len()).max(elastic.len());
         let g: Vec<f64> = (0..dofs)
             .map(|dof| {
                 elastic.get(dof).copied().unwrap_or(0.0)
                     + (inertia.get(dof).copied().unwrap_or(0.0) + dashpots.as_ref().and_then(|d| d.get(dof)).copied().unwrap_or(0.0)
-                        - full.f.get(dof).copied().unwrap_or(0.0))
+                        - load.get(dof).copied().unwrap_or(0.0))
             })
             .collect();
         let reactions = self.red.reactions_of(&g);
@@ -659,6 +840,16 @@ impl Recorder<'_> {
                     *p += pv;
                 }
             }
+        }
+        // The motion is checked at every increment; its squares and the loads on held degrees of
+        // freedom, which move nothing, can still overflow here.
+        if [kinetic, internal, dissipated, external, balance].iter().any(|x| !x.is_finite()) {
+            return Err(Error::Invalid(format!("the energies are not finite at t = {time}: the motion or the loads are too large to account for")));
+        }
+        if constraint_force.iter().chain(&momentum).any(|x| !x.is_finite()) {
+            return Err(Error::Invalid(format!(
+                "the constraint force or the momentum is not finite at t = {time}: a load with its amplitude's factor, or the motion, is too large"
+            )));
         }
         let h = &mut self.history;
         h.time.push(time);

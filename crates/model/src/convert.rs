@@ -606,12 +606,14 @@ impl Quantities for Step {
                 }
             }
             Procedure::ImplicitDynamic(d) => {
-                // The HHT-α parameter has no unit; Rayleigh's α is a rate (per time unit), β a time;
-                // the structural loss factor is disallowed in the time domain.
+                // The HHT-α parameter and the generalised-α ρ∞ have no unit; Rayleigh's α is a
+                // rate (per time unit), β a time; the structural loss factor is disallowed in the
+                // time domain.
                 let crate::steps::ImplicitDynamic {
                     end_time,
                     increment,
                     hht_alpha: _,
+                    rho_infinity: _,
                     damping,
                     output_interval,
                     history_interval,
