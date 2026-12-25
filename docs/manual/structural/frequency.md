@@ -101,8 +101,8 @@ body carry the whole mass as effective mass.
    prescribed value held at zero. Every unknown held: "every degree of freedom is held; there is
    nothing to vibrate". The reduction's memory is budgeted for two matrices.
 3. **Assemble K and M** on the same node pattern; the total mass, the centre of mass and the
-   moments of inertia about it come from the element mass matrices: RᵀMR over the rigid motions R of
-   each element, moved to the common centre by the parallel axis theorem.
+   moments of inertia about it come from the element mass matrices, in the calculation
+   [`model.mass`](mass.md) makes before a solve.
 4. **Factor.** With `shift` given, K − σM is factored by Cholesky. Without one, K is factored;
    if it is not positive definite, σ = −10⁻⁶ Σ diag K / Σ diag M is taken, K − σM factored, and
    the warning "the structure is not fully supported; rigid-body modes appear at (near) zero
@@ -129,7 +129,7 @@ body carry the whole mass as effective mass.
 |---|---|
 | `step`, `dofs`, `equations` | the step, its unknowns, the free ones |
 | `lanczos_vectors` | the basis size used |
-| `total_mass`, `center_of_mass`, `total_inertia` | the model's mass, its centre and its moments of inertia about it (0 for a rotation a 2D model does not have) |
+| `total_mass`, `center_of_mass`, `total_inertia` | the model's mass, its centre and its moments of inertia about it, as [`model.mass`](mass.md) gives them (0 for a rotation a 2D model does not have) |
 | `modes` | per mode: `mode` (from 1), `frequency` (cycles per display time unit; 0 for a rigid-body mode), `eigenvalue` λ = ω², `effective_mass` [x, y, z] |
 | `warnings` | free structure, modes not found, ignored dashpots |
 

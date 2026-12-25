@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use super::mesh::{number_in, optional_count};
 use super::opt;
-use super::solve::{CANCELLED, limits, threads, with_threads};
+use super::solve::{limits, threads, with_threads, without_round_off};
 use crate::requirement::Requirement;
 use crate::results::{DesignStamp, FaceReaction, GridFace, GridResult, short};
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
@@ -196,14 +196,6 @@ fn peak(peak: Option<Peak>, parts: &[Part], solutions: &[Solution]) -> Value {
         "face": part.map(|part| part.face_name(p.face)),
         "fraction": solutions.get(p.body).and_then(|solution| solution.material_fraction(p.at)),
     })
-}
-
-/// `sum` with its round-off set to 0, as the reply gives it: a component below [`CANCELLED`],
-/// the meshed solve's fraction, of the magnitudes of all the forces of the step, applied and
-/// carried (`all`), and not of its own terms alone: a support that only lets a face slide
-/// carries what rounding leaves of the forces across it.
-fn settled(sum: [f64; 3], all: f64) -> [f64; 3] {
-    sum.map(|c| if c.abs() <= CANCELLED * all { 0.0 } else { c })
 }
 
 /// One of the words of `choices`; anything else names them.
@@ -440,8 +432,11 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         "iteration_condition": system.filter(|_| iterated).map(|stats| stats.iteration_condition),
         "max_von_mises": peak(solved.max_von_mises, &parts, &solved.solutions),
         "max_displacement": peak(solved.max_displacement, &parts, &solved.solutions),
-        "applied_total": settled(applied_total, solved.forces),
-        "reaction_total": settled(reaction_total, solved.forces),
+        // Round-off of all the forces of the step, applied and carried, and not of the sum's own
+        // terms alone: a support that only lets a face slide carries what rounding leaves of the
+        // forces across it.
+        "applied_total": without_round_off(applied_total, solved.forces),
+        "reaction_total": without_round_off(reaction_total, solved.forces),
         "reactions": face_reactions.iter().map(|r| json!({"body": r.body, "face": r.face, "force": r.force})).collect::<Vec<_>>(),
         "strain_energy": solved.solutions.iter().map(|solution| solution.strain_energy).sum::<f64>(),
         "points": points,

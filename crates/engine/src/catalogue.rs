@@ -978,7 +978,15 @@ pub static CATALOGUE: &[Capability] = &[
             "solve.magnetostatic",
         ],
     ),
-    ready("model.check", "Check Model", Steps, "Run", "Name every missing or bad definition before writing or solving").short("Check"),
+    ready_more(
+        "model.check",
+        "Check Model",
+        Steps,
+        "Run",
+        "Name every missing or bad definition before writing or solving",
+        &["model.mass"],
+    )
+    .short("Check"),
     soon("solve.blast", "Blast & Impact", Steps, "Run", "M14", "EOS-driven fluids with fluid–structure contact (ALE or SPH)").row_only(),
     soon("solve.fsi", "Fluid–Structure", Steps, "Run", "M13", "Coupled fluid and structure solve").row_only(),
     ready_more("results.deformed", "Deformed", View, "Shape", "The deformed shape of a solved step, to scale", &["results.clear"]),
