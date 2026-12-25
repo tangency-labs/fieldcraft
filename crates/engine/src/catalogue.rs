@@ -340,6 +340,14 @@ pub static CATALOGUE: &[Capability] = &[
         "A datum point: coordinates, a mesh vertex, along an edge, a face's centre, an axis through a plane",
         &["geometry.datum.point.edit"],
     ).short("Point"),
+    ready_more(
+        "model.coordinate_system.create",
+        "Coordinate System",
+        Geometry,
+        "Reference",
+        "Named rectangular or cylindrical axes, by origin and axis or taken from a face of the design",
+        &["model.coordinate_system.edit", "model.coordinate_system.delete"],
+    ).short("Axes"),
     covering(
         "geometry.partition",
         "Partition",
