@@ -1,0 +1,17 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "phase": {
+      "band": 5.587398698177579e-7,
+      "value": -58.73986644041129
+    },
+    "s11": {
+      "band": 5.1396406749855e-7,
+      "value": -13.964064172300878
+    },
+    "s21": {
+      "band": 2.0177927842949283e-8,
+      "value": -0.17792784294928354
+    }
+  }
+}
