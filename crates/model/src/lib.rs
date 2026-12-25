@@ -254,6 +254,9 @@ pub struct Model {
     /// The amplitude each boundary condition follows, by condition name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     boundary_condition_amplitudes: BTreeMap<String, String>,
+    /// The sections a meshing command made, which it may replace or remove ([`Model::made_sections`]).
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    made_sections: BTreeSet<String>,
     /// Initial temperature and stress fields, by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     initial_fields: BTreeMap<String, InitialField>,
@@ -359,6 +362,8 @@ struct ModelData {
     load_amplitudes: BTreeMap<String, String>,
     #[serde(default)]
     boundary_condition_amplitudes: BTreeMap<String, String>,
+    #[serde(default)]
+    made_sections: BTreeSet<String>,
     #[serde(default)]
     initial_fields: BTreeMap<String, InitialField>,
     #[serde(default)]
@@ -485,6 +490,9 @@ impl TryFrom<ModelData> for Model {
         }
         for (n, a) in d.boundary_condition_amplitudes {
             m.set_boundary_condition_amplitude(&n, Some(&a))?;
+        }
+        for n in d.made_sections {
+            m.record_made_section(&n)?;
         }
         for (n, v) in d.initial_fields {
             m.set_initial_field(&n, v)?;
@@ -678,6 +686,7 @@ impl Model {
             amplitudes: self.amplitudes.clone(),
             load_amplitudes: self.load_amplitudes.clone(),
             boundary_condition_amplitudes: self.boundary_condition_amplitudes.clone(),
+            made_sections: self.made_sections.clone(),
             initial_fields: self.initial_fields.clone(),
             fluid_domains: self.fluid_domains.clone(),
             fluid_regions: self.fluid_regions.clone(),
