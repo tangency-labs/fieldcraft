@@ -608,7 +608,7 @@ fn heat_bounds_stand_only_where_the_conditions_set_them() {
     let h = solve_heat(&g.model, None, &Limits::default()).unwrap().history.unwrap();
     assert_eq!((h.lower, h.upper), (Some(293.15), Some(393.15)));
     // A temperature ramped from 0 K is held from the first increment's end on, so 0 K is never imposed.
-    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 10.0, value: 1.0 }] };
+    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 10.0, value: 1.0 }].into() };
     let mut g = stepped_slab(2, 10.0);
     g.model.add_amplitude("ramp", ramp).unwrap();
     g.model.set_boundary_condition_amplitude("hot", Some("ramp")).unwrap();
