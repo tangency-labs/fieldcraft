@@ -449,7 +449,7 @@ pub enum StructuralKernel {
     AxiShell(AxiShell),
     /// Boxed: its geometry at five points outweighs the other kernels.
     Beam3(Box<Beam3>),
-    /// The quad8 shell, boxed for its eight nodes and directors.
+    /// The quad8 and tri6 shells, boxed for their nodes and directors.
     CurvedShell(Box<CurvedShell>),
 }
 
@@ -462,7 +462,9 @@ impl Structural {
 impl StructuralKernel {
     pub fn new(kind: ElementKind, xyz: &[[f64; 3]], section: &Section) -> fieldcraft_fem::Result<StructuralKernel> {
         match *section {
-            Section::Shell(s) if kind == ElementKind::Quad8 => CurvedShell::new(kind, xyz, s).map(|c| StructuralKernel::CurvedShell(Box::new(c))),
+            Section::Shell(s) if matches!(kind, ElementKind::Quad8 | ElementKind::Tri6) => {
+                CurvedShell::new(kind, xyz, s).map(|c| StructuralKernel::CurvedShell(Box::new(c)))
+            }
             Section::Shell(s) => Shell::new(kind, xyz, s).map(StructuralKernel::Shell),
             Section::Beam { section, orientation } if kind == ElementKind::Beam3 => {
                 Beam3::new(xyz, orientation, section).map(|b| StructuralKernel::Beam3(Box::new(b)))

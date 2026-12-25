@@ -309,8 +309,8 @@ why the linear algebra is our own.
    ignored with a warning (no velocities in static and frequency steps). Every reference point a
    coupling or a discrete element uses gets six degrees of freedom (translations, rotations) after
    the mesh's. Shell sections make quad4 (MITC4) and tri3 (MITC3) flat shells with a drilling
-   rotation (`fieldcraft_fem::shell`) and quad8 curved ones (MITC8, `fieldcraft_fem::curved_shell`;
-   tri6 shells are "not supported yet"), beam
+   rotation (`fieldcraft_fem::shell`) and quad8 and tri6 curved ones (MITC8 and
+   MITC6-a, `fieldcraft_fem::curved_shell`), beam
    sections two-node Timoshenko beams with the profile's section properties and the section's
    orientation vector (`fieldcraft_fem::beam`); both declare `ElementDofs::new(DofSet::STRUCTURAL)`
    (`system::Structural`), so their nodes carry translations and rotations and the solids and

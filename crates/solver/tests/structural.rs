@@ -1,5 +1,5 @@
 //! Analytic verification of the structural elements: shell patch tests (membrane and bending,
-//! quad4, tri3 and quad8, in a tilted plane), the curved quad8 shell on a thin ring, the simply supported plate under uniform pressure against
+//! quad4, tri3, quad8 and tri6, in a tilted plane), the curved quad8 and tri6 shells on a thin ring, the simply supported plate under uniform pressure against
 //! Navier's series (deflection and first frequency), cantilever beams against Timoshenko and
 //! Euler–Bernoulli theory (deflection and frequencies), a portal frame against the
 //! slope-deflection hand calculation, mixed meshes of solids with shells and rods, and linear
@@ -85,17 +85,24 @@ impl Build {
     /// A structured surface mesh of n[0] × n[1] cells on the map of [0, 1]², quadrilaterals or
     /// two triangles per cell, starting at node label `base`; returns the elements.
     fn surface(&mut self, n: [usize; 2], kind: ElementKind, base: u32, map: impl Fn(f64, f64) -> [f64; 3]) -> Vec<u32> {
-        if kind == ElementKind::Quad8 {
-            // Nodes on a grid of half cells, without the cells' centres.
+        if matches!(kind, ElementKind::Quad8 | ElementKind::Tri6) {
+            // Nodes on a grid of half cells: a cell's centre is on the triangles' diagonal, and not
+            // a node of the quadrilaterals.
+            let quads = kind == ElementKind::Quad8;
             let label = |i: usize, j: usize| base + (i + (2 * n[0] + 1) * j) as u32;
             for j in 0..=2 * n[1] {
-                for i in (0..=2 * n[0]).filter(|i| i % 2 == 0 || j % 2 == 0) {
+                for i in (0..=2 * n[0]).filter(|i| !quads || i % 2 == 0 || j % 2 == 0) {
                     self.node(label(i, j), map(i as f64 / (2 * n[0]) as f64, j as f64 / (2 * n[1]) as f64));
                 }
             }
-            let at = [[0, 0], [2, 0], [2, 2], [0, 2], [1, 0], [2, 1], [1, 2], [0, 1]];
+            let shapes: &[&[[usize; 2]]] = if quads {
+                &[&[[0, 0], [2, 0], [2, 2], [0, 2], [1, 0], [2, 1], [1, 2], [0, 1]]]
+            } else {
+                &[&[[0, 0], [2, 0], [2, 2], [1, 0], [2, 1], [1, 1]], &[[0, 0], [2, 2], [0, 2], [1, 1], [1, 2], [0, 1]]]
+            };
             let cells = (0..n[1]).flat_map(|j| (0..n[0]).map(move |i| [2 * i, 2 * j]));
-            return cells.map(|[i, j]| self.element(kind, at.iter().map(|[a, b]| label(i + a, j + b)).collect())).collect();
+            let elements = cells.flat_map(|[i, j]| shapes.iter().map(move |at| at.iter().map(|[a, b]| label(i + a, j + b)).collect()));
+            return elements.collect::<Vec<Vec<u32>>>().into_iter().map(|nodes| self.element(kind, nodes)).collect();
         }
         let label = |i: usize, j: usize| base + (i + (n[0] + 1) * j) as u32;
         for j in 0..=n[1] {
@@ -176,41 +183,38 @@ fn to_global(local: [f64; 6]) -> [f64; 6] {
     [t[0], t[1], t[2], r[0], r[1], r[2]]
 }
 
-/// The patch with a prescribed exact field on its boundary nodes (1–4, and quad8's mid-side nodes
-/// between them): returns the worst nodal error of the inner nodes (relative to the field's size)
+/// The patch with a prescribed exact field on its boundary nodes (1–4, and the mid-side nodes between
+/// them): returns the worst nodal error of the inner nodes (relative to the field's size)
 /// and the solution.
 fn patch(kind: ElementKind, field: impl Fn([f64; 2]) -> [f64; 6]) -> (f64, StaticResult, Build) {
     let mut b = Build::new(Elastic::Isotropic { young: 1e6, poisson: 0.25 }, 1.0, Procedure::Static {});
+    let triangles = matches!(kind, ElementKind::Tri3 | ElementKind::Tri6);
+    let corners: Vec<Vec<u32>> =
+        PATCH_QUADS.iter().flat_map(|q| if triangles { vec![vec![q[0], q[1], q[2]], vec![q[0], q[2], q[3]]] } else { vec![q.to_vec()] }).collect();
     let mut points = PATCH.to_vec();
     let mut held: Vec<usize> = (0..4).collect();
     let mut middles = BTreeMap::new();
-    if kind == ElementKind::Quad8 {
-        for [i, j] in PATCH_QUADS.iter().flat_map(|q| [0, 1, 2, 3].map(|k| [q[k], q[(k + 1) % 4]])) {
-            middles.entry([i.min(j), i.max(j)]).or_insert_with(|| {
-                let (p, q) = (PATCH[i as usize - 1], PATCH[j as usize - 1]);
-                points.push([0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])]);
-                if i <= 4 && j <= 4 {
-                    held.push(points.len() - 1);
-                }
-                points.len() as u32
-            });
+    let mut connectivity = Vec::new();
+    for mut nodes in corners {
+        if matches!(kind, ElementKind::Quad8 | ElementKind::Tri6) {
+            let n = nodes.len();
+            for (i, j) in (0..n).map(|k| (nodes[k], nodes[(k + 1) % n])).collect::<Vec<_>>() {
+                nodes.push(*middles.entry([i.min(j), i.max(j)]).or_insert_with(|| {
+                    let (p, q) = (PATCH[i as usize - 1], PATCH[j as usize - 1]);
+                    points.push([0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])]);
+                    if i <= 4 && j <= 4 {
+                        held.push(points.len() - 1);
+                    }
+                    points.len() as u32
+                }));
+            }
         }
+        connectivity.push(nodes);
     }
     for (i, p) in points.iter().enumerate() {
         b.node(i as u32 + 1, tilted(*p));
     }
-    let mut elements = Vec::new();
-    for q in PATCH_QUADS {
-        if kind == ElementKind::Quad8 {
-            let mid = [0, 1, 2, 3].map(|k: usize| middles[&[q[k].min(q[(k + 1) % 4]), q[k].max(q[(k + 1) % 4])]]);
-            elements.push(b.element(kind, [q, mid].concat()));
-        } else if kind == ElementKind::Quad4 {
-            elements.push(b.element(kind, q.to_vec()));
-        } else {
-            elements.push(b.element(kind, vec![q[0], q[1], q[2]]));
-            elements.push(b.element(kind, vec![q[0], q[2], q[3]]));
-        }
-    }
+    let elements: Vec<u32> = connectivity.into_iter().map(|nodes| b.element(kind, nodes)).collect();
     b.section("shell", elements, SectionKind::Shell { thickness: PATCH_THICKNESS, offset: 0.0, points: 5 });
     for &i in &held {
         let g = to_global(field(points[i]));
@@ -234,7 +238,7 @@ fn patch(kind: ElementKind, field: impl Fn([f64; 2]) -> [f64; 6]) -> (f64, Stati
 fn shell_membrane_patch_test() {
     // u = 10⁻³ (x + y/2), v = 10⁻³ (y + x/2): constant strain, no in-plane rotation.
     let field = |p: [f64; 2]| [1e-3 * (p[0] + p[1] / 2.0), 1e-3 * (p[1] + p[0] / 2.0), 0.0, 0.0, 0.0, 0.0];
-    for kind in [ElementKind::Quad4, ElementKind::Tri3, ElementKind::Quad8] {
+    for kind in [ElementKind::Quad4, ElementKind::Tri3, ElementKind::Quad8, ElementKind::Tri6] {
         let (err, r, _) = patch(kind, field);
         // σ in local axes: E/(1 − ν²) [[1, ν], [ν, 1]] ε, τ = G γ.
         let (e, nu) = (1e6, 0.25);
@@ -267,7 +271,7 @@ fn shell_bending_patch_test() {
         let [x, y] = p;
         [0.0, 0.0, k * (x * x + x * y + y * y) / 2.0, k * (x / 2.0 + y), -k * (x + y / 2.0), 0.0]
     };
-    for kind in [ElementKind::Quad4, ElementKind::Tri3, ElementKind::Quad8] {
+    for kind in [ElementKind::Quad4, ElementKind::Tri3, ElementKind::Quad8, ElementKind::Tri6] {
         let (err, r, _) = patch(kind, field);
         // κx = θy,x = −k, κy = −θx,y = −k, κxy = θy,y − θx,x = −k.
         let (e, nu, t) = (1e6, 0.25, PATCH_THICKNESS);
@@ -335,7 +339,9 @@ fn simply_supported_plate_deflection_and_frequency() {
     let d = e * t * t * t / (12.0 * (1.0 - nu * nu));
     let w = navier(1.0, a, d);
     let f11 = std::f64::consts::PI * 2.0 / (a * a) * (d / (rho * t)).sqrt() / 2.0;
-    for (kind, cells) in [(ElementKind::Quad4, [4, 8, 16]), (ElementKind::Tri3, [4, 8, 16]), (ElementKind::Quad8, [2, 4, 8])] {
+    for (kind, cells) in
+        [(ElementKind::Quad4, [4, 8, 16]), (ElementKind::Tri3, [4, 8, 16]), (ElementKind::Quad8, [2, 4, 8]), (ElementKind::Tri6, [2, 4, 8])]
+    {
         let mut errors = Vec::new();
         for n in cells {
             let b = plate(kind, n, Procedure::Static {});
@@ -357,11 +363,11 @@ fn simply_supported_plate_deflection_and_frequency() {
 }
 
 /// A quarter of a thin ring (radius 1, the arc from z = R to x = R, a strip 0.25 wide with ν = 0,
-/// which bends in its plane as a beam) of `n` quad8 shells, held by symmetry at both ends.
-fn ring(n: usize, thickness: f64, procedure: Procedure) -> (Build, Vec<u32>) {
+/// which bends in its plane as a beam) of `n` cells of curved shells, held by symmetry at both ends.
+fn ring(kind: ElementKind, n: usize, thickness: f64, procedure: Procedure) -> (Build, Vec<u32>) {
     let mut b = Build::new(Elastic::Isotropic { young: 1e7, poisson: 0.0 }, 1.0, procedure);
     let quarter = std::f64::consts::FRAC_PI_2;
-    let elements = b.surface([n, 1], ElementKind::Quad8, 1, |u, v| [(quarter * u).sin(), RING_WIDTH * v, (quarter * u).cos()]);
+    let elements = b.surface([n, 1], kind, 1, |u, v| [(quarter * u).sin(), RING_WIDTH * v, (quarter * u).cos()]);
     b.section("ring", elements.clone(), SectionKind::Shell { thickness, offset: 0.0, points: 5 });
     b.hold("plane", [FREE, Some(0.0), FREE, Some(0.0), FREE, Some(0.0)], |_| true);
     b.hold("top", [Some(0.0), FREE, FREE, FREE, Some(0.0), FREE], |p| p[0].abs() < 1e-9);
@@ -378,15 +384,17 @@ const RING_WIDTH: f64 = 0.25;
 /// Treatise on the Mathematical Theory of Elasticity*, 4th ed., 1927, §293, n = 2), and an internal
 /// pressure p widens it by p R²/(E t).
 #[test]
-fn curved_quad8_shells_bend_a_thin_ring_without_locking() {
-    for t in [0.01, 0.001] {
+fn curved_shells_bend_a_thin_ring_without_locking() {
+    let quads = (ElementKind::Quad8, [2, 4, 8], 0.01);
+    let triangles = (ElementKind::Tri6, [8, 16, 32], 0.025);
+    for ((kind, cells, even), t) in [(quads, 0.01), (quads, 0.001), (triangles, 0.01), (triangles, 0.001)] {
         let inertia = RING_WIDTH * t * t * t / 12.0;
         let load = 1e3 * t * t * t;
         let pinch = 0.5 * (std::f64::consts::FRAC_PI_4 - std::f64::consts::FRAC_2_PI) * load / (1e7 * inertia);
         let hz = (36.0 / 5.0 * 1e7 * inertia / (RING_WIDTH * t)).sqrt() / (2.0 * std::f64::consts::PI);
         let mut errors = Vec::new();
-        for n in [2, 4, 8] {
-            let (mut b, _) = ring(n, t, Procedure::Static {});
+        for n in cells {
+            let (mut b, _) = ring(kind, n, t, Procedure::Static {});
             // Half the force on this side of the symmetry plane, by the edge's functions: ⅙, ⅔, ⅙.
             let top = b.nodes_where(|p| p[0].abs() < 1e-9);
             assert_eq!(top.len(), 3);
@@ -396,11 +404,11 @@ fn curved_quad8_shells_bend_a_thin_ring_without_locking() {
             }
             let r = b.solve();
             let moved = -r.displacement[at(&r, top[0])][2];
-            let (b, _) = ring(n, t, Procedure::Frequency { modes: 1, min_hz: None, max_hz: None });
+            let (b, _) = ring(kind, n, t, Procedure::Frequency { modes: 1, min_hz: None, max_hz: None });
             let modes = solve_frequency(&b.model, None, &FrequencyOptions::default(), &Limits::default()).unwrap();
             errors.push([moved / pinch - 1.0, modes.modes[0].frequency / hz - 1.0]);
 
-            let (mut b, elements) = ring(n, t, Procedure::Static {});
+            let (mut b, elements) = ring(kind, n, t, Procedure::Static {});
             let faces = elements.iter().map(|e| ElementFace { element: *e, face: 1 }).collect();
             b.model.add_set("outside", Set { faces, ..Set::default() }).unwrap();
             // Outward on the outer side, whose normal the elements' is.
@@ -409,12 +417,12 @@ fn curved_quad8_shells_bend_a_thin_ring_without_locking() {
             for (label, x) in &b.xyz {
                 let u = r.displacement[at(&r, *label)];
                 let radial = (u[0] * x[0] + u[2] * x[2]) * 1e7;
-                assert!((radial - 1.0).abs() < 0.01, "t {t}, {n} elements: node {label} moves by {radial} of p R²/(E t)");
+                assert!((radial - 1.0).abs() < even, "{kind:?}, t {t}, {n} cells: node {label} moves by {radial} of p R²/(E t)");
             }
         }
-        eprintln!("thin ring, t = {t}: errors of [pinch, frequency] with 2, 4 and 8 elements {errors:.5?}");
-        assert!(errors[1].iter().all(|e| e.abs() < 0.01), "t {t}: {errors:?}");
-        assert!(errors[2].iter().all(|e| e.abs() < 0.002), "t {t}: {errors:?}");
+        eprintln!("thin ring of {kind:?}, t = {t}: errors of [pinch, frequency] with {cells:?} cells {errors:.5?}");
+        assert!(errors[1].iter().all(|e| e.abs() < 0.01), "{kind:?}, t {t}: {errors:?}");
+        assert!(errors[2].iter().all(|e| e.abs() < 0.002), "{kind:?}, t {t}: {errors:?}");
     }
 }
 
@@ -1434,9 +1442,8 @@ fn structural_models_that_cannot_be_solved_are_errors() {
     let err = solve_static(&b.model, None, &Limits::default()).unwrap_err();
     assert!(err.to_string().contains("parallel"), "{err}");
 
-    // A tri6 shell is not supported yet; a degenerate quad4 or quad8 is an error naming the element.
-    for (kind, nodes, want) in [(ElementKind::Tri6, 6, "not supported"), (ElementKind::Quad4, 4, "degenerate"), (ElementKind::Quad8, 8, "degenerate")]
-    {
+    // A degenerate shell is an error naming the element.
+    for (kind, nodes, want) in [(ElementKind::Quad4, 4, "degenerate"), (ElementKind::Quad8, 8, "degenerate"), (ElementKind::Tri6, 6, "degenerate")] {
         let mut b = Build::new(Elastic::Isotropic { young: 1.0, poisson: 0.0 }, 1.0, Procedure::Static {});
         for i in 0..nodes {
             b.node(i as u32 + 1, [f64::from(i as u8 % 2), 0.0, 0.0]);
@@ -1447,10 +1454,12 @@ fn structural_models_that_cannot_be_solved_are_errors() {
         assert!(err.to_string().contains(want), "{kind:?}: {err}");
     }
 
-    // Quad8 shells have no initial-stress stiffness yet.
-    let (b, _) = ring(2, 0.01, Procedure::Buckle { modes: 1, shift: None });
-    let err = solve_buckle(&b.model, None, &Limits::default()).unwrap_err();
-    assert!(err.to_string().contains("quad8 shells in buckling steps"), "{err}");
+    // Curved shells have no initial-stress stiffness yet.
+    for (kind, name) in [(ElementKind::Quad8, "quad8"), (ElementKind::Tri6, "tri6")] {
+        let (b, _) = ring(kind, 2, 0.01, Procedure::Buckle { modes: 1, shift: None });
+        let err = solve_buckle(&b.model, None, &Limits::default()).unwrap_err();
+        assert!(err.to_string().contains(&format!("{name} shells in buckling steps")), "{err}");
+    }
 
     // A moment on the nodes of a rod: they have no rotations.
     let mut b = Build::new(Elastic::Isotropic { young: 1.0, poisson: 0.0 }, 1.0, Procedure::Static {});

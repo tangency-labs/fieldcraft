@@ -161,9 +161,10 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
             s.label
         )));
     }
-    if let Some(s) = mesh.structural.iter().find(|s| s.kind == ElementKind::Quad8) {
+    if let Some(s) = mesh.structural.iter().find(|s| matches!(s.kind, ElementKind::Quad8 | ElementKind::Tri6)) {
         return Err(Error::NotSupported(format!(
-            "quad8 shells in buckling steps (element {}): their initial-stress stiffness is not implemented (quad4 and tri3 shells have one)",
+            "{} shells in buckling steps (element {}): their initial-stress stiffness is not implemented (quad4 and tri3 shells have one)",
+            s.kind.name(),
             s.label
         )));
     }

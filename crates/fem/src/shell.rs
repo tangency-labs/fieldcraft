@@ -320,10 +320,9 @@ impl Shell {
         let nodes = match kind {
             ElementKind::Tri3 => 3,
             ElementKind::Quad4 => 4,
-            // The curved quad8 ([`crate::curved_shell`]) is an element of its own; explicit steps have none.
-            ElementKind::Quad8 => return Err(Error::NotSupported("quad8 shells in this step (it has quad4 and tri3 shells)".into())),
-            ElementKind::Tri6 => {
-                return Err(Error::NotSupported("tri6 shells (the solver has quad4, tri3 and quad8 shells so far; tri6 is #888)".into()));
+            // The curved quad8 and tri6 ([`crate::curved_shell`]) are elements of their own; explicit steps have none.
+            ElementKind::Quad8 | ElementKind::Tri6 => {
+                return Err(Error::NotSupported(format!("{} shells in this step (it has quad4 and tri3 shells)", kind.name())));
             }
             _ => return Err(Error::Invalid(format!("{} is not a shell element", kind.name()))),
         };
@@ -1399,9 +1398,8 @@ mod tests {
         assert!(Shell::new(ElementKind::Quad4, &flat, section).is_err(), "not convex");
         let line = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
         assert!(Shell::new(ElementKind::Tri3, &line, section).is_err());
-        // Second-order shells, which mesh.shell makes (#1354), are refused as not supported yet,
-        // naming the issue that adds them; quad8 is an element of its own (`crate::curved_shell`).
-        for (kind, why) in [(ElementKind::Tri6, "#888"), (ElementKind::Quad8, "quad8 shells in this step")] {
+        // Second-order shells are elements of their own (`crate::curved_shell`).
+        for (kind, why) in [(ElementKind::Tri6, "tri6 shells in this step"), (ElementKind::Quad8, "quad8 shells in this step")] {
             let e = Shell::new(kind, &flat, section).unwrap_err();
             assert!(matches!(e, Error::NotSupported(_)) && e.to_string().contains(why), "{e}");
         }
