@@ -117,6 +117,11 @@ struct Held {
     directions: BTreeMap<u32, BTreeSet<Direction>>,
 }
 
+/// Whether the results of `step` are proportional to its loads, so that they add.
+fn is_linear_static(step: &Step) -> bool {
+    matches!(step.procedure, Procedure::Static {})
+}
+
 impl Held {
     /// Hold those of the global degrees of freedom `mask` that `node` has (`exists`).
     fn dofs(&mut self, node: u32, mask: u8, exists: u8) {
@@ -183,10 +188,15 @@ impl Model {
         self.combinations.iter().filter(move |(_, c)| c.uses(step)).map(|(n, _)| format!("combination `{n}`"))
     }
 
+    /// The steps a combination may add, in the model's order.
+    pub fn linear_static_steps(&self) -> impl Iterator<Item = &Step> {
+        self.steps().iter().filter(|s| is_linear_static(s))
+    }
+
     /// Step `name`, which must be a linear static one.
     fn linear_static(&self, name: &str) -> Result<&Step> {
         let step = self.step(name).ok_or_else(|| Error::NotFound(format!("step `{}`", short(name))))?;
-        if !matches!(step.procedure, Procedure::Static {}) {
+        if !is_linear_static(step) {
             return Err(Error::Invalid(format!(
                 "step `{name}` is a {} step: only linear static steps are added (their results are proportional to their loads)",
                 step.procedure.name()

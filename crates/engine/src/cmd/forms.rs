@@ -447,7 +447,7 @@ pub const COMBINATION: &[Field] = &[
         "terms",
         "Steps",
         &[
-            reference("step", "Step", C::Step).help("A linear static step.").req(),
+            reference("step", "Step", C::LinearStaticStep).help("A linear static step.").req(),
             num("factor", "Factor", D::None).help("The factor its loads are taken with, of either sign.").req(),
         ],
         fieldcraft_model::combinations::MAX_TERMS,

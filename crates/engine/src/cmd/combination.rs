@@ -16,7 +16,7 @@ pub const CREATE: CommandSpec = CommandSpec {
     params: r#"{"name": "Lift_side_wind", "terms": [{"step": "Lift", "factor": 1.35}, {"step": "SideWind", "factor": 1.5}, …], "note"?: "where the factors come from"} — a sum of linear static steps, each times its factor (of either sign, at most 1e9; at most 1000 steps, each once), without solving again: give its name where a results command takes a solved step (solve.probe, results.contour, results.reactions, results.linearize, results.path, results.export.vtu, results.export.csv, …). Displacements, reactions, section forces and stress tensors are added; the von Mises stress, the principal stresses and the safety factor are computed from the summed tensor. A prescribed displacement is a load like the others and takes its step's factor. The sum is formed from the steps' results when it is asked for and is stale as soon as one of them is. Refused, naming the reason: a step that is not linear static, steps that hold different degrees of freedom, an initial stress or a thermal strain in a step, a name a step has. Steps solved on different meshes are refused when the combination is read. The factors are yours: no design code's are built in"#,
     form: Some(super::forms::COMBINATION),
     kind: CommandKind::Model,
-    requires: &[Requirement::Step],
+    requires: &[Requirement::LinearStaticStep],
     run: create,
 };
 

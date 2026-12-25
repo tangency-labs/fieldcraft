@@ -291,6 +291,38 @@ fn a_view_says_why_its_combination_cannot_be_formed() {
     assert!(e.contains("combination `Sum`") && e.contains("hold different degrees of freedom"), "{e}");
 }
 
+/// The form offers the steps the command takes, by the command's own rule.
+#[test]
+fn the_form_offers_the_linear_static_steps_only() {
+    use crate::schema::{Collection, Kind};
+    let mut s = bar([4, 1, 1]);
+    for (name, procedure) in [
+        ("Modes", json!({"type": "frequency", "modes": 1})),
+        ("Large", json!({"type": "nonlinear_static"})),
+        ("Buckle", json!({"type": "buckle", "modes": 1})),
+    ] {
+        run(&mut s, "model.step.create", json!({"name": name, "procedure": procedure, "boundary_conditions": ["clamp"], "loads": ["L0"]}));
+    }
+    let terms = crate::cmd::forms::COMBINATION.iter().find(|f| f.key == "terms").unwrap();
+    let Kind::Rows { fields, .. } = terms.kind else { panic!("{:?}", terms.kind) };
+    let Kind::Ref(steps) = fields.iter().find(|f| f.key == "step").unwrap().kind else { panic!("{fields:?}") };
+    let offered = s.names(steps);
+    assert_eq!(offered, ["S0", "S1"]);
+    for (i, step) in s.names(Collection::Step).iter().enumerate() {
+        let made = s.execute("model.combination.create", &combination(&format!("C{i}"), &[(step, 1.0)]));
+        assert_eq!(made.is_ok(), offered.contains(step), "{step}: {made:?}");
+    }
+    // Without one the command says what it needs, and the form has nothing to offer.
+    let mut s = bar([4, 1, 1]);
+    run(&mut s, "model.step.create", json!({"name": "Modes", "procedure": {"type": "frequency", "modes": 1}, "boundary_conditions": ["clamp"]}));
+    for step in ["S0", "S1"] {
+        run(&mut s, "model.step.delete", json!({"name": step}));
+    }
+    assert!(s.names(steps).is_empty());
+    let e = refused(&mut s, "model.combination.create", combination("Sum", &[("Modes", 1.0)]));
+    assert!(e.contains("Needs a linear static step"), "{e}");
+}
+
 /// Undo, redo and delete; the display of a combination that is gone shows the model.
 #[test]
 fn defining_a_combination_is_an_edit() {
