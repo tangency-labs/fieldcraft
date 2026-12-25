@@ -283,6 +283,7 @@ pub const BACKGROUND: &[&str] = &[
     "geometry.partition",
     "model.mass",
     "results.path",
+    "results.spectrum",
 ];
 
 /// Most entries the recent-files list keeps, and the longest path it keeps.
@@ -1264,7 +1265,7 @@ impl ModelApp {
         let base = if fresh(command) { self.session.empty_like() } else { self.session.clone() };
         let progress = Progress::new();
         // Run again must read bare values as the worker did, even if the defaults change before it replies.
-        let rerun = if command == "model.mass" { base.params_with_units(command, &params) } else { params.clone() };
+        let rerun = if matches!(command, "model.mass" | "results.spectrum") { base.params_with_units(command, &params) } else { params.clone() };
         let (rx, pending) = spawn(base, command, params, progress.clone(), self.bodies.0.clone());
         self.set_status(format!("{title}…"), false);
         let started = web_time::Instant::now();
@@ -1931,6 +1932,17 @@ impl ModelApp {
                 can_rerun: false,
             });
         }
+        // A spectrum's plot is its answer: it opens as when the command runs on the window's thread.
+        if o.command == "results.spectrum" {
+            crate::context::opened(self, crate::context::Opened::Reply);
+            self.reply = Some(crate::reply::Reply {
+                command: o.command.into(),
+                label: crate::command_label(o.command).into(),
+                params: o.params.clone(),
+                value: o.reply.clone(),
+                can_rerun: true,
+            });
+        }
         if o.command == "file.sample" && !self.session.model.steps().is_empty() {
             done.push_str(" — Solve shows its results");
         }
@@ -2084,6 +2096,7 @@ impl ModelApp {
         let what = match command {
             "results.xy" => "xy".to_string(),
             "results.path" => "path".to_string(),
+            "results.spectrum" => "spectrum".to_string(),
             _ => part("what"),
         };
         let name = format!("{}-{}-{what}.csv", self.model_name(), part("step"));

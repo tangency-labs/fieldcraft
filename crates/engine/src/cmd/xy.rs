@@ -33,7 +33,7 @@ pub const MAX_POINTS: usize = 100_000;
 
 /// What a series is plotted against.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Axis {
+pub(super) enum Axis {
     LoadFactor,
     Time,
     Mode,
@@ -76,24 +76,24 @@ pub const NODE_QUANTITIES: [&str; 8] =
     ["displacement", "displacement_x", "displacement_y", "displacement_z", "velocity", "velocity_x", "velocity_y", "velocity_z"];
 
 /// A series: its labels, its x values and a function giving the point at an index.
-struct Series<'a> {
+pub(super) struct Series<'a> {
     x_label: String,
-    y_label: String,
-    len: usize,
+    pub y_label: String,
+    pub len: usize,
     /// Point `i`, in SI.
-    point: Box<dyn Fn(usize) -> Result<(f64, f64)> + 'a>,
+    pub point: Box<dyn Fn(usize) -> Result<(f64, f64)> + 'a>,
     /// The values as the display system shows them.
     x_shown: Shown<'a>,
-    y_shown: Shown<'a>,
+    pub y_shown: Shown<'a>,
     /// Whether point `i` is field frame `i` (results.frame can show it).
     frames: bool,
 }
 
 /// An SI value as the display system shows it.
-type Shown<'a> = Box<dyn Fn(f64) -> f64 + 'a>;
+pub(super) type Shown<'a> = Box<dyn Fn(f64) -> f64 + 'a>;
 
 /// Values of `q` as `units` shows them.
-fn shown_as<'a>(units: &'a DisplaySystem, q: Quantity) -> Shown<'a> {
+pub(super) fn shown_as<'a>(units: &'a DisplaySystem, q: Quantity) -> Shown<'a> {
     Box::new(move |v| crate::results::shown(q, v, units))
 }
 
@@ -163,7 +163,7 @@ fn ids(list: &[&str]) -> String {
 }
 
 /// The series `y` asks for on step `step`'s result `r`, against `axis`.
-fn series<'a>(s: &'a Session, units: &'a DisplaySystem, step: &str, r: &'a StepResult, axis: Axis, y: &Value) -> Result<Series<'a>> {
+pub(super) fn series<'a>(s: &'a Session, units: &'a DisplaySystem, step: &str, r: &'a StepResult, axis: Axis, y: &Value) -> Result<Series<'a>> {
     if let StepResult::FluidFv(f) = r {
         return fv_series(units, step, f.as_ref(), y);
     }
@@ -443,7 +443,7 @@ fn travel<'a>(s: &'a Session, step: &str, r: &'a StepResult, x: &Value) -> Resul
 }
 
 /// The step's own axis.
-fn natural(step: &str, r: &StepResult) -> Result<Axis> {
+pub(super) fn natural(step: &str, r: &StepResult) -> Result<Axis> {
     match r.kind() {
         Kind::Static(st) if st.nonlinear.is_some() => Ok(Axis::LoadFactor),
         Kind::Static(_) => Err(EngineError::Params(format!(
