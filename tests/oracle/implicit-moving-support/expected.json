@@ -1,0 +1,167 @@
+{
+ "title": "Damped oscillator on a support that moves harmonically (implicit dynamics)",
+ "kind": "theory",
+ "source": "The response from rest of a damped single-degree-of-freedom oscillator to a harmonic motion u_g = G sin Ωt of its support, m ü + c (u̇ − u̇_g) + k (u − u_g) = 0: the steady state G (k + icΩ)/(k − mΩ² + icΩ) and the free vibration that starts it from rest; Chopra, Dynamics of Structures, §3.6 (transmission of harmonic ground motion) and §2.2. Generalised-α: Chung & Hulbert, J. Appl. Mech. 60(2), 371–375, 1993",
+ "quantities": [
+  {
+   "id": "u20_n",
+   "quantity": "absolute displacement u_x of the mass at t = 0.2 s, by Newmark's average acceleration",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Newmark",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.01358535739284076,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the method and the central differences of the support's motion are second-order accurate in h; with ω₀h = 0.001 the recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 1.3e-07 relative here"
+  },
+  {
+   "id": "v20_n",
+   "quantity": "absolute velocity v_x of the mass at t = 0.2 s, by Newmark's average acceleration",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Newmark",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/velocity/0"
+   },
+   "value": 0.13882848232169903,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the method and the central differences of the support's motion are second-order accurate in h; with ω₀h = 0.001 the recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 8.3e-08 relative here"
+  },
+  {
+   "id": "u60_n",
+   "quantity": "absolute displacement u_x of the mass at t = 0.6 s, by Newmark's average acceleration",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Newmark",
+     "nodes": [
+      1
+     ],
+     "frame": 3
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": -0.007654992968730387,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the method and the central differences of the support's motion are second-order accurate in h; with ω₀h = 0.001 the recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 7.5e-07 relative here"
+  },
+  {
+   "id": "v60_n",
+   "quantity": "absolute velocity v_x of the mass at t = 0.6 s, by Newmark's average acceleration",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Newmark",
+     "nodes": [
+      1
+     ],
+     "frame": 3
+    },
+    "pointer": "/nodes/0/velocity/0"
+   },
+   "value": -0.26787871689448006,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the method and the central differences of the support's motion are second-order accurate in h; with ω₀h = 0.001 the recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 5.8e-08 relative here"
+  },
+  {
+   "id": "u20_a",
+   "quantity": "absolute displacement u_x of the mass at t = 0.2 s, by generalised-α, ρ∞ = 0.8",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Alpha",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.01358535739284076,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the method and the central differences of the support's motion are second-order accurate in h; with ω₀h = 0.001 the recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 1.4e-07 relative here"
+  },
+  {
+   "id": "v20_a",
+   "quantity": "absolute velocity v_x of the mass at t = 0.2 s, by generalised-α, ρ∞ = 0.8",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Alpha",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/velocity/0"
+   },
+   "value": 0.13882848232169903,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the method and the central differences of the support's motion are second-order accurate in h; with ω₀h = 0.001 the recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 9.0e-08 relative here"
+  },
+  {
+   "id": "u60_a",
+   "quantity": "absolute displacement u_x of the mass at t = 0.6 s, by generalised-α, ρ∞ = 0.8",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Alpha",
+     "nodes": [
+      1
+     ],
+     "frame": 3
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": -0.007654992968730387,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the method and the central differences of the support's motion are second-order accurate in h; with ω₀h = 0.001 the recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 7.9e-07 relative here"
+  },
+  {
+   "id": "v60_a",
+   "quantity": "absolute velocity v_x of the mass at t = 0.6 s, by generalised-α, ρ∞ = 0.8",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Alpha",
+     "nodes": [
+      1
+     ],
+     "frame": 3
+    },
+    "pointer": "/nodes/0/velocity/0"
+   },
+   "value": -0.26787871689448006,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the method and the central differences of the support's motion are second-order accurate in h; with ω₀h = 0.001 the recurrence for this oscillator, worked out apart from the solver, differs from the closed form by 5.9e-08 relative here"
+  }
+ ]
+}
