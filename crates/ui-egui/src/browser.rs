@@ -35,7 +35,8 @@ use solidcraft_ui_kit as kit;
 /// The browser's top-level nodes below the model, in order (`ui.inspect`'s `browser`): the order a
 /// model is set up in, top to bottom, as the Stages dock and the ribbon read left to right
 /// (#1589): a step comes after the loads it activates, and the interactions before them.
-pub const NODES: [&str; 10] = ["geometry", "mesh", "materials", "sets", "sections", "fluids", "interactions", "loads", "steps", "results"];
+pub const NODES: [&str; 11] =
+    ["geometry", "mesh", "materials", "sets", "sections", "fluids", "interactions", "loads", "steps", "requirements", "results"];
 
 /// Whether `node` holds anything the tree lists under it: the tree draws only such nodes.
 fn holds(app: &ModelApp, node: &str) -> bool {
@@ -110,10 +111,12 @@ pub enum Def {
     Relaxation,
     /// A named time history that scales loads and boundary conditions (`model.amplitude.create`).
     Amplitude,
+    /// A limit the part has to keep (`model.requirement.create`).
+    Requirement,
 }
 
 impl Def {
-    pub const ALL: [Def; 28] = [
+    pub const ALL: [Def; 29] = [
         Def::Set,
         Def::Material,
         Def::Section,
@@ -142,6 +145,7 @@ impl Def {
         Def::MeshPlan,
         Def::Relaxation,
         Def::Amplitude,
+        Def::Requirement,
     ];
 
     /// The kind `model.rename` takes for it; `None` for a partition (its cut faces are named
@@ -166,6 +170,7 @@ impl Def {
             Def::Spring => "spring",
             Def::Connector => "connector",
             Def::Amplitude => "amplitude",
+            Def::Requirement => "requirement",
             Def::Partition
             | Def::SizeControl
             | Def::FaceMerge
@@ -210,7 +215,8 @@ impl Def {
             | Def::InitialField
             | Def::MeshPlan
             | Def::Relaxation
-            | Def::Amplitude => return None,
+            | Def::Amplitude
+            | Def::Requirement => return None,
         })
     }
 
@@ -245,6 +251,7 @@ impl Def {
             Def::MeshPlan => Collection::MeshPlan,
             Def::Relaxation => Collection::Relaxation,
             Def::Amplitude => Collection::Amplitude,
+            Def::Requirement => Collection::DesignRequirement,
         }
     }
 
@@ -280,6 +287,7 @@ impl Def {
             Def::MeshPlan => "mesh_plan",
             Def::Relaxation => "relaxation",
             Def::Amplitude => "amplitude",
+            Def::Requirement => "requirement",
         }
     }
 
@@ -313,6 +321,7 @@ impl Def {
             Def::MeshPlan => "Mesh Plan",
             Def::Relaxation => "Relaxation Field",
             Def::Amplitude => "Amplitude",
+            Def::Requirement => "Requirement",
         }
     }
 
@@ -350,6 +359,8 @@ impl Def {
             Def::Relaxation => "mesh.node.relax",
             // Its own entry, the create command's icon (Loads & BCs › Amplitude).
             Def::Amplitude => "model.amplitude",
+            // Listed under the entry that evaluates them.
+            Def::Requirement => "results.requirements",
         }
     }
 
@@ -489,7 +500,8 @@ impl Def {
             | Def::Midsurface
             | Def::InitialField
             | Def::MeshPlan
-            | Def::Relaxation => Vec::new(),
+            | Def::Relaxation
+            | Def::Requirement => Vec::new(),
         }
     }
 
@@ -524,6 +536,7 @@ impl Def {
             Def::MeshPlan => m.mesh_plans().len(),
             Def::Relaxation => m.relaxations().len(),
             Def::Amplitude => m.amplitudes().len(),
+            Def::Requirement => m.design_requirements().len(),
         }
     }
 
@@ -558,6 +571,7 @@ impl Def {
             Def::MeshPlan => m.mesh_plan(name).is_some(),
             Def::Relaxation => m.relaxation(name).is_some(),
             Def::Amplitude => m.amplitude(name).is_some(),
+            Def::Requirement => m.design_requirement(name).is_some(),
         }
     }
 
@@ -592,6 +606,7 @@ impl Def {
             Def::MeshPlan => m.mesh_plans().keys().cloned().collect(),
             Def::Relaxation => m.relaxations().keys().cloned().collect(),
             Def::Amplitude => m.amplitudes().keys().cloned().collect(),
+            Def::Requirement => m.design_requirements().keys().cloned().collect(),
         }
     }
 }
@@ -609,6 +624,7 @@ pub fn definition_exists(m: &Model, kind: Def, name: &str) -> bool {
         Def::MeshPlan => m.mesh_plan(name).is_some(),
         Def::Relaxation => m.relaxation(name).is_some(),
         Def::Amplitude => m.amplitude(name).is_some(),
+        Def::Requirement => m.design_requirement(name).is_some(),
         Def::Mass => m.mass(name).is_some(),
         Def::Spring => m.spring(name).is_some(),
         Def::Connector => m.connector(name).is_some(),
@@ -662,6 +678,7 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
             Ok(json!({"bodies": r.bodies, "reapply": r.reapply}))
         }
         Def::Amplitude => serde_json::to_value(m.amplitude(name)?),
+        Def::Requirement => serde_json::to_value(m.design_requirement(name)?),
         Def::Mass => serde_json::to_value(m.mass(name)?),
         Def::Spring => serde_json::to_value(m.spring(name)?),
         Def::Connector => serde_json::to_value(m.connector(name)?),
@@ -1263,7 +1280,7 @@ fn mesh_items(m: &Model) -> Vec<Item> {
 }
 
 /// The definition groups below Mesh: key, label and the kinds each lists.
-const GROUPS: [(&str, &str, &[Def]); 7] = [
+const GROUPS: [(&str, &str, &[Def]); 8] = [
     ("materials", "Materials", &[Def::Material]),
     ("sets", "Sets", &[Def::Set]),
     ("sections", "Sections", &[Def::Section]),
@@ -1276,6 +1293,7 @@ const GROUPS: [(&str, &str, &[Def]); 7] = [
     // The amplitudes are listed with the loads and boundary conditions they scale (#1587).
     ("loads", "Loads & BCs", &[Def::BoundaryCondition, Def::Load, Def::InitialField, Def::Amplitude]),
     ("steps", "Steps", &[Def::Step]),
+    ("requirements", "Requirements", &[Def::Requirement]),
 ];
 
 /// How many items the browser lists under the group `key` (`loads`, `interactions`…).
@@ -1842,6 +1860,8 @@ pub(crate) mod tests {
         m.set_mesh_plan("Plan-Base", serde_json::from_value(plan).unwrap()).unwrap();
         let ramp = json!({"name": "Ramp", "type": "tabular", "points": [{"time": 0, "value": 0}, {"time": 1, "value": 1}]});
         app.run("model.amplitude.create", ramp).unwrap();
+        let travel = json!({"name": "Travel", "quantity": {"type": "field", "field": "displacement", "take": "max"}, "bound": "max", "limit": 5});
+        app.run("model.requirement.create", travel).unwrap();
         app.run("view.save", json!({"name": "Front", "camera": {"yaw": 0, "pitch": 0}, "results": false})).unwrap();
         app.run("results.render.save", json!({"name": "Clip", "view": "Front", "step": "Impact"})).unwrap();
         app
@@ -1892,6 +1912,7 @@ pub(crate) mod tests {
             Def::MeshPlan,
             Def::Relaxation,
             Def::Amplitude,
+            Def::Requirement,
         ] {
             assert!(!kind.names(&app.session.model).is_empty(), "the fixture has a {kind:?}");
         }
