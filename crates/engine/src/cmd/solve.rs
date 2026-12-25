@@ -1233,6 +1233,12 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
             )));
         }
     }
+    if let Some(l) = domain.layers.first().filter(|_| estimate.memory.backend != fieldcraft_lbm::Choice::Cpu) {
+        return Err(EngineError::Params(format!(
+            "absorbing layers (box face {}) are not supported on the GPU yet: solve on the CPU (`backend: \"cpu\"`)",
+            l.face.name()
+        )));
+    }
     if opt::<bool>(p, "estimate")? == Some(true) {
         let mut reply = json!({"memory": estimate.to_json()});
         if checkpoint_path.is_some() {

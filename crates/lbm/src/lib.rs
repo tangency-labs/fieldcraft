@@ -16,6 +16,7 @@
 //! - [`bounce`]: Han, Ooka and Kikumoto's on-node wall-function bounce (their eq. 14).
 //! - [`outlet`]: convective pressure outlets, which carry a wake or vortices out of the box, and
 //!   characteristic ones, which let an outgoing pressure wave leave.
+//! - `absorb`: absorbing layers next to inlets and outlets (Xu & Sagaut 2013).
 //! - [`reflection`]: the plane-pulse check of the characteristic outlet's reflection.
 //! - [`solve`]: the time loop, output frames and force histories in model units.
 //! - [`steady`]: the steady-state monitor and stop rule of a run.
@@ -64,6 +65,7 @@
 // Population arrays are indexed by cell and direction counts fixed when they are allocated.
 #![allow(clippy::needless_range_loop)]
 
+mod absorb;
 pub mod backend;
 pub mod baffle;
 pub mod bounce;

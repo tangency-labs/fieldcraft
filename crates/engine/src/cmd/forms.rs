@@ -1585,7 +1585,7 @@ pub const FLUID_DOMAIN: &[Field] = &[
             xyz("reference_velocity", "Reference velocity", D::Velocity).help("Pressure face only: the far-field velocity the layer pulls the flow toward."),
         ],
     )
-    .help("Absorbing layers next to open faces, kept on edit. The fluid solve refuses them for now (not supported yet)."),
+    .help("Layers next to inlets and outlets that let sound leave. Their cells are not physical flow. The CPU solves them."),
     FREE_SURFACE,
     rows_up_to(
         "refinement",

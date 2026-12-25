@@ -753,8 +753,8 @@ fn fluid_component_limit(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub const FLUID_ABSORBING_LAYER: CommandSpec = CommandSpec {
     id: "model.fluid_domain.absorbing_layer",
-    label: "Absorbing Layer (preview)",
-    params: r#"{"domain": "Flow", "face": "x_max", "width": 0.5 (a whole number of spacings from the face into the box), "reflection": 0.01 (the fraction of a wave's amplitude it may send back, above 0 and below 1), "reference_velocity": [u, v, w] (pressure faces only: the far-field velocity it pulls toward), "remove": true (clears the face's layer; the other keys are then left out)} — an absorbing layer next to a velocity or pressure face (Xu & Sagaut 2013): the layer is stored in the model, but the fluid solve refuses a domain that has one (not supported yet), so no solve runs it yet; the cells inside it are not physical flow"#,
+    label: "Absorbing Layer",
+    params: r#"{"domain": "Flow", "face": "x_max", "width": 0.5 (a whole number of spacings from the face into the box), "reflection": 0.01 (the fraction of a wave's amplitude it may send back, above 0 and below 1), "reference_velocity": [u, v, w] (pressure faces only: the far-field velocity it pulls toward), "remove": true (clears the face's layer; the other keys are then left out)} — an absorbing layer next to a velocity or pressure face (Xu & Sagaut 2013): within its width the flow is pulled toward the far field, so sound leaves instead of ringing between the open faces. Make it 20 cells wide or more, and about two wavelengths for sound that meets it at an angle. The cells inside it are not physical flow: keep obstacles and probes out of it. The CPU solves it; the GPU, a characteristic outflow on the same face, a free surface and a refined domain do not take it yet"#,
     form: Some(super::forms::FLUID_ABSORBING_LAYER),
     kind: CommandKind::Model,
     requires: &[Requirement::FluidDomain],

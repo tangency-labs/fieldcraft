@@ -757,8 +757,9 @@ JCP 232(1):100–117, 2013, DOI [10.1016/j.jcp.2012.07.023](https://doi.org/10.1
   PML damps waves crossing a layer of cells but leaves the closure that feeds the mode as it is, and it changes the
   flow (and the domain) in that layer; Ricot et al.'s filter would act on the bulk, which #820 rules out (collision
   and viscosity stay as set). FieldCraft takes Ricot et al.'s idea, a selective filter that removes only the
-  unstable high-wavenumber part, and applies it to the inlet's density residual alone. Neither absorbing layer was
-  implemented and measured.
+  unstable high-wavenumber part, and applies it to the inlet's density residual alone.
+- **Built since, for #1419.** Xu & Sagaut's equilibrium-difference term is the lattice's absorbing layer
+  (`crates/lbm/src/absorb.rs`), with a rate derived from the target reflection. The PML was not implemented.
 
 **C3.3e The TRT velocity inlet (#820): FieldCraft's own combination.** **Verdict: build on (own method).**
 - **Parts.** Base closure: Zou & He 1997 with Hecht & Harting 2010 (C3.3). Extrapolation: Guo, Zheng & Shi 2002's
