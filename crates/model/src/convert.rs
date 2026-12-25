@@ -616,6 +616,7 @@ impl Quantities for Step {
                     rho_infinity: _,
                     damping,
                     output_interval,
+                    output_times,
                     history_interval,
                     history_nodes: _,
                     initial_velocities,
@@ -627,7 +628,7 @@ impl Quantities for Step {
                 let crate::steps::Damping { alpha, beta, structural: _ } = damping;
                 f(Q::StrainRate, alpha);
                 f(Q::Time, beta);
-                for v in [output_interval, history_interval].into_iter().flatten() {
+                for v in [output_interval, history_interval].into_iter().flatten().chain(output_times) {
                     f(Q::Time, v);
                 }
                 for InitialVelocity { set: _, velocity } in initial_velocities {

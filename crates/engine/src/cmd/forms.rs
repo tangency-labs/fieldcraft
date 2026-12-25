@@ -442,6 +442,7 @@ pub const MATERIAL_PHASE_CHANGE: &[Field] = &[reference("name", "Material", C::M
 pub const MATERIAL_FATIGUE: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), FATIGUE.req()];
 
 const LOAD_FACTOR: Field = num("", "Load factor", D::None).help("A multiple of the step's load.");
+const OUTPUT_TIME: Field = positive("", "Time", D::Time).help("A time within the step.");
 const COUNTING: &[(&str, &str)] = &[("repeated", "Repeated block"), ("once", "Once")];
 const STRESS_MEASURES: &[(&str, &str)] = &[("signed_von_mises", "Signed von Mises"), ("max_abs_principal", "Largest principal (signed)")];
 const MEAN_STRESS: &[(&str, &str)] =
@@ -1878,6 +1879,8 @@ const PROCEDURE: Field = variants(
                 .help("Damping besides the model's dashpots; undamped when empty.")
                 .hint("undamped"),
                 positive("output_interval", "Field output every", D::Time).help("Time between saved result frames; twenty frames over the step when empty."),
+                list("output_times", "Output times", &OUTPUT_TIME, fieldcraft_model::steps::MAX_FRAMES as usize)
+                    .help("Times that also get a result frame and a history sample, each at the nearest increment. With times and no interval, only these, the start and the end are saved."),
                 positive("history_interval", "History every", D::Time).help("Time between history samples; a thousand over the step when empty."),
                 reference("history_nodes", "History nodes", C::Set).help("The nodes whose displacements are recorded over time."),
                 rows(

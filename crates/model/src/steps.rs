@@ -1453,9 +1453,13 @@ pub struct ImplicitDynamic {
     #[serde(default, skip_serializing_if = "Damping::is_undamped")]
     pub damping: Damping,
     /// Time between field frames (displacement, velocity, stress); by default a twentieth of the
-    /// step.
+    /// step, or none between the start and the end when `output_times` lists some.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_interval: Option<f64>,
+    /// Times that also get a field frame and a history sample: each at the end of the increment
+    /// nearest to it, whose own time the frame gives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_times: Vec<f64>,
     /// Time between history samples (energies, momentum, constraint forces and the histories of
     /// `history_nodes`); by default a thousandth of the step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1490,6 +1494,7 @@ impl ImplicitDynamic {
             rho_infinity: None,
             damping: Damping::default(),
             output_interval: None,
+            output_times: Vec::new(),
             history_interval: None,
             history_nodes: None,
             initial_velocities: Vec::new(),
@@ -1543,7 +1548,14 @@ impl ImplicitDynamic {
 
     /// The increments between field frames: the output interval in whole increments, at least 1.
     pub fn output_stride(&self) -> u64 {
-        self.stride(self.output_interval.unwrap_or(self.end_time / 20.0))
+        let default = if self.output_times.is_empty() { self.end_time / 20.0 } else { self.end_time };
+        self.stride(self.output_interval.unwrap_or(default))
+    }
+
+    /// The increments (0 the start of the step) nearest to the `output_times`.
+    pub fn output_increments(&self) -> BTreeSet<u64> {
+        let h = self.time_increment();
+        self.output_times.iter().map(|t| (t / h).round()).filter(|k| *k >= 0.0).map(|k| (k as u64).min(self.increments())).collect()
     }
 
     /// The increments between history samples, at least 1.
@@ -1597,6 +1609,12 @@ impl ImplicitDynamic {
                     return Err(Error::Invalid(format!("the {what} {i} gives more than {most} samples over the step")));
                 }
             }
+        }
+        if self.output_times.len() > MAX_FRAMES as usize {
+            return Err(Error::Limit(format!("a step lists at most {MAX_FRAMES} output times")));
+        }
+        if let Some(t) = self.output_times.iter().find(|t| !(0.0..=end).contains(*t)) {
+            return Err(Error::Invalid(format!("output time {t} is not within the step, from 0 to {end}")));
         }
         if self.initial_velocities.len() > MAX_STEP_ITEMS {
             return Err(Error::Limit(format!("a step lists at most {MAX_STEP_ITEMS} initial velocities")));
@@ -3078,6 +3096,11 @@ mod tests {
         assert_eq!((d.output_stride(), d.history_stride()), (5, 1));
         let d = ImplicitDynamic { output_interval: Some(0.024), history_interval: Some(5.0), ..ImplicitDynamic::new(1.0, 0.01) };
         assert_eq!((d.output_stride(), d.history_stride()), (2, 100));
+        // Listed times take the nearest increments, once each, and the default interval goes.
+        let d = ImplicitDynamic { output_times: vec![0.5, 0.123, 0.0, 1.0, 0.1249], ..ImplicitDynamic::new(1.0, 0.01) };
+        assert_eq!((d.output_increments().into_iter().collect::<Vec<_>>(), d.output_stride()), (vec![0, 12, 50, 100], 100));
+        let d = ImplicitDynamic { output_interval: Some(0.1), ..d };
+        assert_eq!(d.output_stride(), 10);
 
         let base = ImplicitDynamic::new(1.0, 0.01);
         for bad in [
@@ -3099,6 +3122,10 @@ mod tests {
             ImplicitDynamic { damping: Damping { structural: 0.02, ..Damping::rayleigh(1.0, 0.0) }, ..base.clone() },
             ImplicitDynamic { output_interval: Some(1e-300), ..base.clone() },
             ImplicitDynamic { history_interval: Some(-1.0), ..base.clone() },
+            ImplicitDynamic { output_times: vec![0.5, -0.1], ..base.clone() },
+            ImplicitDynamic { output_times: vec![1.1], ..base.clone() },
+            ImplicitDynamic { output_times: vec![f64::NAN], ..base.clone() },
+            ImplicitDynamic { output_times: vec![0.5; MAX_FRAMES as usize + 1], ..base.clone() },
             ImplicitDynamic { initial_velocities: vec![InitialVelocity { set: "s".into(), velocity: [f64::NAN, 0.0, 0.0] }], ..base.clone() },
         ] {
             assert!(Procedure::ImplicitDynamic(bad.clone()).validate().is_err(), "{bad:?}");

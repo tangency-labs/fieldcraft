@@ -348,6 +348,7 @@ fn solve_step(
     let n = settings.increments();
     let h = settings.time_increment();
     let (out_every, history_every) = (settings.output_stride(), settings.history_stride());
+    let listed = settings.output_increments();
     let history_slots: Vec<usize> = match &settings.history_nodes {
         Some(set) => resolved
             .sets
@@ -369,13 +370,16 @@ fn solve_step(
     }
 
     // The result's size, refused before anything is solved.
-    let samples = |every: u64| u128::from(n / every) + 1 + u128::from(n % every != 0);
+    let samples = |every: u64| {
+        let extra = listed.iter().filter(|i| **i % every != 0 && **i != n).count();
+        u128::from(n / every) + 1 + u128::from(n % every != 0) + extra as u128
+    };
     let per_frame = mesh.labels.len() * 6 + stressed.len() * 6 * (usize::from(want_stress) + usize::from(want_strain));
     let per_sample = SAMPLE_VALUES + history_slots.len() * 6;
     let values = samples(out_every) * per_frame as u128 + samples(history_every) * per_sample as u128;
     if values > options.max_output_values as u128 {
         return Err(Error::Limit(format!(
-            "the step's frames and history samples keep {values} values; the limit is {} (lengthen output_interval or history_interval, request less output, or raise max_output_values)",
+            "the step's frames and history samples keep {values} values; the limit is {} (lengthen output_interval or history_interval, list fewer output_times, request less output, or raise max_output_values)",
             options.max_output_values
         )));
     }
@@ -618,7 +622,8 @@ fn solve_step(
             cq.mul(&mean, &mut cz);
             dissipated += h * (dot(&mean, &cz) + base.quadratic(1, 1, &mean, &base::mix(&moved, &moved_before, 0.5, 0.5)));
         }
-        let sampled = i % history_every == 0 || i == n;
+        let asked = i == n || listed.contains(&i);
+        let sampled = i % history_every == 0 || asked;
         if weighted && sampled {
             u_before.copy_from_slice(&u);
             v_before.copy_from_slice(&v);
@@ -635,7 +640,7 @@ fn solve_step(
         rec.move_base(moved_before, &moved, [&u, &v, &a]);
         rec.add_scaled_work(t_before, time, &u)?;
         t_before = time;
-        if i % out_every == 0 || i == n {
+        if i % out_every == 0 || asked {
             rec.frame(time, &u, &v)?;
         }
         if sampled {

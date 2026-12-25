@@ -43,7 +43,8 @@ Procedure fields go inside `"procedure": {"type": "implicit_dynamic", ...}`:
 | `hht_alpha` | −1/3 to 0 | 0 | the HHT-α parameter: 0 is Newmark's average acceleration (no numerical damping); below 0 the modes the increment does not resolve are damped |
 | `rho_infinity` | 0 to 1; not with a nonzero `hht_alpha` | none (HHT-α) | the generalised-α method with this spectral radius at ωh → ∞: 1 damps no mode, 0 damps the unresolved modes the most (their spectral radius tends to 0, an asymptotic limit: it does not stop them in one increment); for the same ρ∞ above ½ it damps the resolved modes less than HHT-α; at ½ it is HHT-α with `hht_alpha` −1/3; below ½ no `hht_alpha` allowed here damps the unresolved modes as much |
 | `damping` | `{"alpha", "beta"}`, each 0 to 10³⁰ (`MAX_DAMPING`) | 0, 0 | Rayleigh damping C = α M + β K, α per time unit, β a time (`structural` loss factor is refused in the time domain) |
-| `output_interval` | > 0, at most 10 000 frames | `end_time` / 20 | time between field frames, rounded to whole increments |
+| `output_interval` | > 0, at most 10 000 frames | `end_time` / 20; with `output_times`, none | time between field frames, rounded to whole increments |
+| `output_times` | times from 0 to `end_time`, at most 10 000 | none | times that also get a frame and a history sample, each at the end of the nearest increment, so at most half an increment away; the frame gives its own time |
 | `history_interval` | > 0, at most 10⁶ samples | `end_time` / 1000 | time between history samples, rounded to whole increments |
 | `history_nodes` | set | none | nodes whose displacement and velocity are recorded as histories |
 | `initial_velocities` | `[{"set", "velocity": [vx, vy, vz]}]`, at most 10 000 | none | velocities at the start; a node in several sets takes the last one listed |
@@ -252,9 +253,9 @@ first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
    ṽ = vₙ + (1 − γ)h aₙ; the solve
    A aₙ₊₁ = F(tₙ₊₁ − α_f h) − α_m M aₙ − K((1 − α_f)ũ + α_f uₙ) − C((1 − α_f)ṽ + α_f vₙ); the correctors uₙ₊₁ = ũ + βh² aₙ₊₁ and vₙ₊₁ = ṽ + γh aₙ₊₁. A response that is not finite stops the
    solve, naming the time.
-7. **Output.** At every `output_interval` (and at the end) a frame: the displacement and velocity
+7. **Output.** At every `output_interval` and `output_times` (and at the end) a frame: the displacement and velocity
    at every node and the elements' mean stress and strain as `output` asks. At every
-   `history_interval` (and at the end) a sample: the energies, the momentum (M v summed per
+   `history_interval` and `output_times` (and at the end) a sample: the energies, the momentum (M v summed per
    direction), the constraint force (the reactions' sum from the scheme's weighted equilibrium, see
    [The constraint force](#the-constraint-force)) and the history nodes' displacement and velocity.
 

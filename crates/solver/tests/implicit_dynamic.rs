@@ -1642,3 +1642,24 @@ fn motions_no_support_can_follow_are_refused() {
         assert!(e.contains("amplitude `motion` jumps"), "{start_time}: {e}");
     }
 }
+
+/// Listed times get a frame and a history sample at the nearest increment, the same as a step
+/// that keeps every increment has there; without an interval only those, the start and the end.
+#[test]
+fn listed_times_get_a_frame_and_a_history_sample() {
+    let release = |step: ImplicitDynamic| {
+        let initial = vec![InitialVelocity { set: "n".into(), velocity: [1.5, 0.0, 0.0] }];
+        solve(&oscillator(400.0, 4.0, ImplicitDynamic { history_nodes: Some("n".into()), initial_velocities: initial, ..step }))
+    };
+    let every = release(ImplicitDynamic { output_interval: Some(0.01), history_interval: Some(0.01), ..ImplicitDynamic::new(1.0, 0.01) });
+    assert_eq!((every.frames.len(), every.history.time.len()), (101, 101));
+    let listed = release(ImplicitDynamic { output_times: vec![0.5, 0.123, 0.124], history_interval: Some(1.0), ..ImplicitDynamic::new(1.0, 0.01) });
+    let at = [0usize, 12, 50, 100];
+    assert_eq!((listed.frames.len(), listed.history.time.len()), (at.len(), at.len()));
+    for (k, i) in at.into_iter().enumerate() {
+        assert_eq!(listed.frames[k], every.frames[i]);
+        assert_eq!(listed.history.time[k], every.history.time[i]);
+        assert_eq!(listed.history.displacement[k], every.history.displacement[i]);
+        assert_eq!(listed.history.energies[k], every.history.energies[i]);
+    }
+}
