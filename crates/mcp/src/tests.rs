@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use fieldcraft_io::roots::Roots;
 use serde_json::{Value, json};
 
-use crate::{Headless, MAX_LINE, Options, Server};
+use crate::{Backend, Headless, MAX_LINE, Options, Server};
 
 fn server() -> Server {
     Server::new(Box::new(Headless::default()))
@@ -254,6 +254,115 @@ fn screenshot_takes_a_camera_orientation() {
     for bad in [json!({"section": "w"}), json!({"camera": {"yaw": 0, "pitch": 0, "target": {"center_of": "mass", "bodies": ["Nope"]}}})] {
         let (text, err) = call(&mut s, "screenshot", bad.clone());
         assert!(err, "{bad}: {text}");
+    }
+}
+
+fn decode_b64(s: &str) -> Vec<u8> {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        _ => 63,
+    };
+    let bytes: Vec<u8> = s.bytes().filter(|c| *c != b'=').collect();
+    let mut out = Vec::new();
+    for chunk in bytes.chunks(4) {
+        let n = chunk.iter().enumerate().fold(0u32, |acc, (i, c)| acc | (u32::from(val(*c)) << (18 - 6 * i)));
+        out.extend(n.to_be_bytes().into_iter().skip(1).take(chunk.len() - 1));
+    }
+    out
+}
+
+fn png_dims(png: &[u8]) -> (u32, u32) {
+    assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]));
+    (u32::from_be_bytes([png[16], png[17], png[18], png[19]]), u32::from_be_bytes([png[20], png[21], png[22], png[23]]))
+}
+
+/// `screenshot` supports `style` and `legend` (headless only): without options, pictures stay
+/// byte-identical; `style` does not persist across calls; invalid options are schema errors.
+#[test]
+fn screenshot_supports_style_and_legend_options() {
+    let mut s = server();
+    ok(&mut s, "execute", json!({"command": "file.sample", "params": {"name": "cantilever"}}));
+    let shot = |s: &mut Server, args: Value| -> (Vec<u8>, Value) {
+        let r = send(s, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "screenshot", "arguments": args}}));
+        assert!(r["result"]["isError"] != json!(true), "{args}: {r}");
+        let content = r["result"]["content"].as_array().unwrap();
+        let png = decode_b64(content[0]["data"].as_str().unwrap());
+        let info: Value = serde_json::from_str(content[1]["text"].as_str().unwrap()).unwrap();
+        (png, info)
+    };
+    let (plain, info_plain) = shot(&mut s, json!({"view": "iso", "width": 160, "height": 100}));
+    let (explicit, _) = shot(&mut s, json!({"width": 160, "height": 100, "style": "shaded_edges", "legend": false}));
+    assert_eq!(plain, explicit, "default options must match omitting them byte-for-byte");
+    assert_eq!((info_plain["width"].as_u64(), info_plain["height"].as_u64()), (Some(160), Some(100)));
+    assert_eq!(png_dims(&plain), (160, 100));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut h = Headless::default();
+        h.execute("file.sample", json!({"name": "cantilever"})).unwrap();
+        let f = fieldcraft_engine::view::frame(
+            &h.session,
+            &fieldcraft_render::Orientation::of(fieldcraft_render::StandardView::Iso),
+            160,
+            100,
+            &fieldcraft_engine::view::Palette::LIGHT,
+            None,
+        );
+        let policy = fieldcraft_gpu::select::Policy::from_env().unwrap();
+        let (unchanged, _) =
+            fieldcraft_gpu::capture::png(fieldcraft_gpu::capture::shared(), policy, &f.scene, &[&f.symbols], &f.cam, 160, 100).unwrap();
+        assert_eq!(plain, unchanged, "omitted options must match the unchanged capture::png path byte-for-byte");
+    }
+
+    // Before solving there is no contour, so `legend: true` adds no bar.
+    let (unsolved_legend, info_ul) = shot(&mut s, json!({"width": 160, "height": 100, "legend": true}));
+    assert_eq!(unsolved_legend, plain);
+    assert_eq!(info_ul["height"], 100);
+
+    let (shaded, _) = shot(&mut s, json!({"width": 160, "height": 100, "style": "shaded"}));
+    let (wire, _) = shot(&mut s, json!({"width": 160, "height": 100, "style": "wireframe"}));
+    assert_ne!(shaded, plain);
+    assert_ne!(wire, shaded);
+    // `style` is per-screenshot and leaves the session's style intact.
+    let (after, _) = shot(&mut s, json!({"width": 160, "height": 100}));
+    assert_eq!(after, plain);
+
+    // Solve and show contours: `legend: true` grows the image height by the caption bar's height.
+    ok(&mut s, "solve", json!({"analysis": "static", "step": "Load"}));
+    ok(&mut s, "show_results", json!({"step": "Load", "field": "von_mises"}));
+    let (solved_plain, _) = shot(&mut s, json!({"width": 160, "height": 100}));
+    let (with_legend, info_legend) = shot(&mut s, json!({"width": 160, "height": 100, "style": "shaded", "legend": true}));
+    let expected_h = 100 + fieldcraft_render::caption::height(100) as u32;
+    assert_eq!(png_dims(&with_legend), (160, expected_h));
+    assert_eq!(info_legend["height"], u64::from(expected_h));
+    assert_ne!(solved_plain, with_legend);
+
+    // Aimed camera (`frame_at_styled`) and minimum image dimensions (16x16) with legend work cleanly.
+    let (cam_legend, info_cam) =
+        shot(&mut s, json!({"camera": {"yaw": -45, "pitch": 25}, "width": 16, "height": 16, "style": "shaded", "legend": true}));
+    let min_h = 16 + fieldcraft_render::caption::height(16) as u32;
+    assert_eq!(png_dims(&cam_legend), (16, min_h));
+    assert_eq!(info_cam["height"], u64::from(min_h));
+
+    // Session `view.style` is not mutated by per-screenshot `style`.
+    ok(&mut s, "execute", json!({"command": "view.style", "params": {"style": "shaded"}}));
+    let (session_shaded, _) = shot(&mut s, json!({"view": "iso", "width": 160, "height": 100}));
+    let _ = shot(&mut s, json!({"width": 160, "height": 100, "style": "wireframe"}));
+    let (still_shaded, _) = shot(&mut s, json!({"width": 160, "height": 100}));
+    assert_eq!(still_shaded, session_shaded);
+
+    // Wireframe draws no contour bands, so `legend: true` adds no bar.
+    let (wire_legend, info_wl) = shot(&mut s, json!({"width": 160, "height": 100, "style": "wireframe", "legend": true}));
+    assert_eq!(png_dims(&wire_legend), (160, 100));
+    assert_eq!(info_wl["height"], 100);
+
+    // Hostile/invalid `style` and `legend` values are rejected by schema validation (-32602).
+    for bad in [json!({"style": "glossy"}), json!({"style": 7}), json!({"legend": "yes"}), json!({"legend": 1})] {
+        let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "screenshot", "arguments": bad.clone()}});
+        let r = send(&mut s, req);
+        assert_eq!(r["error"]["code"], -32602, "{bad}: {r}");
     }
 }
 
