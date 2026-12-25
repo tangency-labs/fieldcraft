@@ -38,7 +38,12 @@ impl Quantities for Material {
             phase_change,
             temperature_dependent,
             fatigue,
+            damping,
         } = self;
+        if let Some(crate::steps::Damping { alpha, beta, structural: _ }) = damping {
+            f(Q::StrainRate, alpha);
+            f(Q::Time, beta);
+        }
         match elastic {
             Some(Elastic::Isotropic { young, poisson: _ }) => f(Q::Pressure, young),
             Some(Elastic::EngineeringConstants { young, poisson: _, shear }) => {

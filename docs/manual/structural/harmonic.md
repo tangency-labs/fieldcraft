@@ -70,7 +70,7 @@ u(t) = Re(U e^{iωt}), the complex amplitude U the solution of
 ```
 
 K is the stiffness of the [element library](elements.md), M its mass (consistent or lumped, as in
-[natural frequencies](frequency.md#theory)), C the dashpots' damping, αM + βK Rayleigh damping
+[natural frequencies](frequency.md#theory)), C the dashpots' and the [materials' own](implicit-dynamics.md#rayleigh-damping) damping, αM + βK Rayleigh damping
 and η the structural loss factor, a damping force in step with the velocity and proportional to
 the elastic force (Craig & Kurdila 2006, §3.4). For mode r, Rayleigh damping gives the damping ratio
 ζ_r = α/(2ω_r) + βω_r/2 (§11.2), and structural damping ζ_r = η/2 at resonance; at its undamped
@@ -118,7 +118,7 @@ supernodes) is done once, as every frequency's matrix has the same pattern.
 | `factor_entries` | the complex factor's entries |
 | `frequencies` | the sweep, in display frequency units |
 | `peak` | the largest displacement amplitude: `node`, `frequency`, `amplitude` |
-| `warnings` | mesh, material and initial-condition warnings, "undamped: …" when the step has no α, β or η and the model no dashpots, and the worst relative backward error of the solves when it is above 10⁻¹² |
+| `warnings` | mesh, material and initial-condition warnings, "undamped: …" when the step has no α, β or η and the model no dashpots or material damping, and the worst relative backward error of the solves when it is above 10⁻¹² |
 
 The stored result keeps a frame per frequency. Its displacement fields show the real part X (the
 deformed shape at phase 0); the contour fields `amplitude`, `amplitude_x`/`y`/`z`, `phase_x`/`y`/`z`
