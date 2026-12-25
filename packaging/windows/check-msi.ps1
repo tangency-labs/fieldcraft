@@ -16,7 +16,7 @@ $Expected = "fieldcraft-cli $Version"
 $Dir = Join-Path $env:ProgramFiles 'FieldCraft'
 $Shortcut = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\FieldCraft.lnk'
 $Log = Join-Path ([IO.Path]::GetTempPath()) 'fieldcraft-msi.log'
-if (Test-Path $Dir) { throw "$Dir already exists: run this on a clean machine" }
+if ((Test-Path $Dir) -or (Test-Path 'HKLM:\Software\FieldCraft')) { throw 'FieldCraft is already installed: run this on a clean machine' }
 
 function Invoke-Msi([string] $Action, [string] $What) {
   $p = Start-Process msiexec.exe -ArgumentList $Action, "`"$Msi`"", '/qn', '/norestart', '/l*v', "`"$Log`"" -Wait -PassThru
