@@ -1371,8 +1371,8 @@ impl Model {
         (masses, springs, connectors)
     }
 
-    /// A force, moment, traction, hydrostatic pressure, bearing load or remote load as nodal
-    /// values (`None` for other loads), or why it cannot be distributed.
+    /// A force, moment, traction, hydrostatic pressure, bearing load, remote load or nodal forces as
+    /// nodal values (`None` for other loads), or why it cannot be distributed.
     fn nodal_values(&self, load: &Load, r: &Resolved) -> std::result::Result<Option<Vec<(u32, [f64; 3])>>, String> {
         let scale = |v: [f64; 3], k: f64| v.map(|c| c * k);
         let (target, vector, distribution) = match load {
@@ -1393,6 +1393,12 @@ impl Model {
             Load::RemoteLoad { set, point, force, moment } => {
                 let empty = ResolvedSet::default();
                 return self.remote_values(set, r.sets.get(set).unwrap_or(&empty), *point, *force, *moment).map(Some);
+            }
+            Load::NodalForces { values, .. } => {
+                if let Some(n) = values.keys().find(|n| self.node(**n).is_none()) {
+                    return Err(format!("node {n} is not in the mesh any more; carry the forces over again"));
+                }
+                return Ok(Some(values.iter().map(|(n, f)| (*n, *f)).collect()));
             }
             _ => return Ok(None),
         };
@@ -1614,7 +1620,7 @@ impl Model {
                 true
             }
             Load::Pressure { .. } => true,
-            Load::HydrostaticPressure { .. } | Load::BearingLoad { .. } | Load::RemoteLoad { .. } => {
+            Load::HydrostaticPressure { .. } | Load::BearingLoad { .. } | Load::RemoteLoad { .. } | Load::NodalForces { .. } => {
                 d.error(subject, format!("a {} is not supported in a 2D model yet", load.kind().replace('_', " ")));
                 true
             }

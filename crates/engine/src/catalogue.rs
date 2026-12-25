@@ -834,8 +834,8 @@ pub static CATALOGUE: &[Capability] = &[
         "Load",
         Loads,
         "Loads",
-        "Force, moment, pressure, traction, gravity or body force; hydrostatic pressure, bearing and remote loads; initial temperature and residual stress mapped from another analysis",
-        &["model.load.edit", "model.load.delete", "model.initial_field.map", "model.initial_field.delete"],
+        "Force, moment, pressure, traction, gravity or body force; hydrostatic pressure, bearing and remote loads; initial temperature and residual stress mapped from another analysis; the pressure and shear of a solved flow",
+        &["model.load.edit", "model.load.delete", "model.load.from_fluid", "model.initial_field.map", "model.initial_field.delete"],
     ),
     // An entry of its own (its icon's id) running the create command, its form opening on the
     // tabular kind; beside the loads and boundary conditions it scales (#1587).

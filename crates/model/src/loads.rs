@@ -199,6 +199,17 @@ pub enum Load {
         #[serde(default)]
         moment: [f64; 3],
     },
+    /// The force at each node of the set's faces, carried there from another analysis (a fluid's
+    /// pressure and shear on its walls, `model.load.from_fluid`). It is tied to the node labels: a
+    /// remeshed part needs it carried over again.
+    NodalForces {
+        set: String,
+        #[serde(with = "crate::initial::by_node")]
+        values: BTreeMap<u32, [f64; 3]>,
+        /// Where the forces came from (a file and step), for the person reading the model.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        source: String,
+    },
     /// A Hertzian dipole at `point`, in driven electromagnetic steps: a short current element of
     /// moment I·l = `moment` (A·m, the peak of a phasor in phase at every frequency), radiating
     /// the field of C. A. Balanis, *Antenna Theory*, 4th ed., Wiley 2016, §4.2. The moment is given
@@ -323,7 +334,7 @@ pub fn centrifugal_acceleration(angular_velocity: f64, point: [f64; 3], axis: [f
 impl Load {
     /// The `type` it is written with: `force`, `moment`, `traction`, `pressure`, `gravity`,
     /// `body_force`, `centrifugal`, the heat loads, `temperature`, `pipe_pressure`,
-    /// `hydrostatic_pressure`, `bearing_load` or `remote_load`.
+    /// `hydrostatic_pressure`, `bearing_load`, `remote_load` or `nodal_forces`.
     pub fn kind(&self) -> &'static str {
         match self {
             Load::Force { .. } => "force",
@@ -344,6 +355,7 @@ impl Load {
             Load::HydrostaticPressure { .. } => "hydrostatic_pressure",
             Load::BearingLoad { .. } => "bearing_load",
             Load::RemoteLoad { .. } => "remote_load",
+            Load::NodalForces { .. } => "nodal_forces",
             Load::Dipole { .. } => "dipole",
             Load::PlaneWave { .. } => "plane_wave",
         }
@@ -388,7 +400,8 @@ impl Load {
             | Load::PipePressure { set, .. }
             | Load::HydrostaticPressure { set, .. }
             | Load::BearingLoad { set, .. }
-            | Load::RemoteLoad { set, .. } => Some(set),
+            | Load::RemoteLoad { set, .. }
+            | Load::NodalForces { set, .. } => Some(set),
             Load::Gravity { set, .. } | Load::Centrifugal { set, .. } => set.as_deref(),
             Load::Dipole { .. } | Load::PlaneWave { .. } => None,
         }
@@ -495,6 +508,23 @@ impl Load {
                 }
                 if force.iter().chain(moment).all(|c| *c == 0.0) {
                     return Err(Error::Invalid("a remote load needs a force or a moment that is not zero".into()));
+                }
+                return Ok(());
+            }
+            Load::NodalForces { values, source, .. } => {
+                if values.len() > crate::MAX_NODES || source.len() > crate::initial::MAX_SOURCE_LEN {
+                    return Err(Error::Limit(format!(
+                        "nodal forces act on at most {} nodes, and their source is described in at most {} bytes",
+                        crate::MAX_NODES,
+                        crate::initial::MAX_SOURCE_LEN
+                    )));
+                }
+                for c in values.values().flatten() {
+                    finite("nodal force", *c)?;
+                }
+                // All zero is a flow at rest.
+                if values.is_empty() {
+                    return Err(Error::Invalid("nodal forces need at least one node".into()));
                 }
                 return Ok(());
             }
@@ -724,5 +754,22 @@ mod tests {
         // An old file's loads read as before.
         let old = read(json!({"type": "pressure", "set": "s", "magnitude": 2})).unwrap();
         assert_eq!(old, Load::Pressure { set: "s".into(), magnitude: 2.0 });
+    }
+
+    /// Nodal forces are written as pairs of node and force, convert as forces, and refuse a node
+    /// listed twice, a force that is not finite and none at all.
+    #[test]
+    fn nodal_forces_keep_their_nodes() {
+        let load =
+            |values: &[(u32, [f64; 3])]| Load::NodalForces { set: "wet".into(), values: values.iter().copied().collect(), source: "Flow".into() };
+        let wind = load(&[(7, [1.0, 0.0, 0.0]), (12, [0.0, -2.0, 0.0])]);
+        let text = serde_json::to_value(&wind).unwrap();
+        assert_eq!(text["values"], serde_json::json!([[7, [1.0, 0.0, 0.0]], [12, [0.0, -2.0, 0.0]]]));
+        assert_eq!(serde_json::from_value::<Load>(text.clone()).unwrap(), wind);
+        let mut twice = text;
+        twice["values"][1][0] = 7.into();
+        assert!(serde_json::from_value::<Load>(twice).is_err());
+        assert!(wind.validate().is_ok() && load(&[]).validate().is_err());
+        assert!(load(&[(1, [0.0; 3])]).validate().is_ok() && load(&[(1, [f64::NAN, 0.0, 0.0])]).validate().is_err());
     }
 }

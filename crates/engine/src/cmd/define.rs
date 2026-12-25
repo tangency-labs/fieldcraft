@@ -84,6 +84,10 @@ macro_rules! definition_commands {
 fn fields_and_amplitude<T: DeserializeOwned>(p: &Value, what: &str) -> Result<(T, Option<String>)> {
     let mut obj = p.as_object().cloned().ok_or_else(|| EngineError::Params(format!("the parameters of a {what} are a JSON object")))?;
     obj.remove("name");
+    // Their form has no units for the engine to convert, and nobody types them.
+    if obj.get("type").and_then(Value::as_str) == Some("nodal_forces") {
+        return Err(EngineError::invalid("type", "nodal forces are carried over from a solved flow: model.load.from_fluid"));
+    }
     let amplitude = match obj.remove("amplitude") {
         None | Some(Value::Null) => None,
         Some(Value::String(a)) if a.is_empty() => None,

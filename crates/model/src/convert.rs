@@ -359,6 +359,11 @@ impl Quantities for Load {
                 each(force, Q::Force, f);
                 each(moment, Q::Moment, f);
             }
+            Load::NodalForces { set: _, values, source: _ } => {
+                for v in values.values_mut() {
+                    each(v, Q::Force, f);
+                }
+            }
             // The units carry no electric current: a moment is given and stored in A·m, a field in
             // V/m (as a conductor's conductivity in S/m); a direction has no unit.
             Load::Dipole { point, moment: _ } => each(point, Q::Length, f),
