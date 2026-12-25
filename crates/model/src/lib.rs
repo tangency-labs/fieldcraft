@@ -81,7 +81,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub use amplitudes::{Amplitude, AmplitudePoint, AmplitudePoints, MAX_AMPLITUDE_POINTS, MAX_PERIODIC_TERMS, PeriodicTerm};
+pub use amplitudes::{Amplitude, AmplitudePoint, AmplitudePoints, MAX_AMPLITUDE_POINTS, MAX_PERIODIC_TERMS, MAX_RATE_POINTS, PeriodicTerm};
 pub use bcs::{BoundaryCondition, Dofs, MAGNETIC_POTENTIAL_DOF, MAX_PORTS, Symmetry, TEMPERATURE_DOF, Target};
 pub use bond::{Bond, Grip};
 pub use check::{Diagnostic, Resolved, ResolvedSet, Severity};

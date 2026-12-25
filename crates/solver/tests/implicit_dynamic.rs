@@ -1716,3 +1716,28 @@ fn a_material_takes_no_structural_loss_factor() {
     let e = m.validate().unwrap_err().to_string();
     assert!(e.contains("structural loss factor"), "{e}");
 }
+
+/// A support that accelerates at a constant A from rest: the mass lags it by (A/ω²)(1 − cos ωt),
+/// u = ½At² − (A/ω²)(1 − cos ωt) (Chopra §3.1 for the relative motion), with second-order errors,
+/// and the support itself is at ½At² exactly.
+#[test]
+fn a_support_s_acceleration_table_moves_it() {
+    let (k, m, a) = (400.0_f64, 4.0_f64, 3.0_f64);
+    let omega = (k / m).sqrt();
+    let mut errors = Vec::new();
+    for n in [100u32, 200] {
+        let h = 1.0 / f64::from(n);
+        let points = vec![AmplitudePoint { time: 0.0, value: a }, AmplitudePoint { time: 2.0, value: a }].into();
+        let step = ImplicitDynamic { history_interval: Some(h), ..ImplicitDynamic::new(1.0, h) };
+        let r = solve(&on_a_moving_support(k, m, 1.0, Amplitude::Acceleration { points }, step));
+        let mut worst = 0.0_f64;
+        for (t, d) in r.history.time.iter().zip(&r.history.displacement) {
+            let base = 0.5 * a * t * t;
+            assert!((d[1][0] - base).abs() < 1e-12, "{} vs {base}", d[1][0]);
+            worst = worst.max((d[0][0] - (base - a / (omega * omega) * (1.0 - (omega * t).cos()))).abs());
+        }
+        errors.push(worst);
+    }
+    eprintln!("accelerated support: errors {errors:?}");
+    assert!((3.0..5.0).contains(&(errors[0] / errors[1])) && errors[1] < 0.01 * a / (omega * omega), "{errors:?}");
+}

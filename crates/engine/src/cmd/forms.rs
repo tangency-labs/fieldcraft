@@ -1178,6 +1178,36 @@ pub const AMPLITUDE: &[Field] = &[
                 .req()],
             ),
             variant(
+                "velocity",
+                "Velocity table",
+                &[rows_up_to(
+                    "points",
+                    "Points",
+                    &[
+                        num("time", "Time", D::Time).help("The step time of the point; from 0 on, the times rising strictly.").req(),
+                        num("value", "Rate", D::StrainRate).help("The factor's velocity at that time.").req(),
+                    ],
+                    fieldcraft_model::MAX_RATE_POINTS,
+                )
+                .help("Two or more (time, rate) points: linear between them, zero outside them. The factor is their integral, from rest at 0.")
+                .req()],
+            ),
+            variant(
+                "acceleration",
+                "Acceleration table",
+                &[rows_up_to(
+                    "points",
+                    "Points",
+                    &[
+                        num("time", "Time", D::Time).help("The step time of the point; from 0 on, the times rising strictly.").req(),
+                        num("value", "Rate", D::Of(Quantity::Eigenvalue)).help("The factor's acceleration at that time.").req(),
+                    ],
+                    fieldcraft_model::MAX_RATE_POINTS,
+                )
+                .help("Two or more (time, rate) points: linear between them, zero outside them. The factor is their integral, from rest at 0.")
+                .req()],
+            ),
+            variant(
                 "smooth_step",
                 "Smooth step",
                 &[
@@ -1209,7 +1239,7 @@ pub const AMPLITUDE: &[Field] = &[
             ),
         ],
     )
-    .help("Tabular points, a smooth step with no jump in rate or acceleration at its ends, or a Fourier series.")
+    .help("Tabular points, a table of velocity or acceleration that is integrated, a smooth step with no jump in rate or acceleration at its ends, or a Fourier series.")
     .req()
     .def("\"tabular\""),
 ];

@@ -163,7 +163,10 @@ The displacements, velocities and energies are absolute, not relative to the bas
 in the work of the forces that move the supports, and the balance of such a step is a second-order
 error, not round-off. A nonzero displacement that follows no amplitude, and a periodic amplitude
 that jumps after t = 0, are refused: either is an infinite velocity. To apply a measured
-acceleration, integrate it twice to a displacement history first.
+velocity or acceleration, prescribe a displacement of 1 (one display length unit) that follows a
+`velocity` or `acceleration` amplitude: its points are the rate, linear between them and zero
+outside, and the motion is their exact integral from rest at 0. An acceleration record that does
+not end at zero velocity goes on drifting after its last point.
 
 ### Rayleigh damping
 
@@ -315,8 +318,7 @@ the same way. The acceleration is not stored.
 - Linear: small displacements and elastic materials; no contact, no temperature loads.
 - The frames keep no stress or strain for shells and beams (a warning says so); a static step
   reports the shells' stresses and the beams' section forces.
-- Prescribed motions are displacements: velocity and acceleration histories are not taken, nor is a
-  frictionless or cylindrical support at a nonzero value.
+- A frictionless or cylindrical support at a nonzero value is not taken as a prescribed motion.
 - Constant increments.
 - Modal superposition is not implemented.
 - A step continues only from another implicit dynamic step (not from a static, nonlinear or

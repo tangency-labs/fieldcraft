@@ -7,7 +7,7 @@
 //! that names none acts as it always did. The attachment is kept beside the load (a map from the
 //! load's name to the amplitude's), so a model without amplitudes is stored exactly as before.
 //!
-//! Three kinds:
+//! The kinds:
 //! - **Tabular**: piecewise linear between `(time, value)` points with strictly increasing times,
 //!   held at the end values outside them (one point is a constant).
 //! - **Smooth step**: from `(t0, a0)` to `(t1, a1)` by the quintic
@@ -17,6 +17,10 @@
 //! - **Periodic**: a Fourier series A0 + Σₙ (Aₙ cos nω(t − t0) + Bₙ sin nω(t − t0)), n = 1…N, from
 //!   `t0` on; before `t0` it is A0, the series' mean, so the history does not start with a jump
 //!   from its mean (a periodic amplitude whose series is not A0 at t0 still jumps there).
+//! - **Velocity** and **acceleration**: the same table of points, of the factor's first or second
+//!   derivative in time, zero outside the points. The factor is its exact integral from rest at
+//!   zero (a cubic between points for an acceleration), for a motion known by its rate: a
+//!   prescribed displacement of 1 that follows a measured acceleration moves with it.
 //!
 //! Only steps with a time use them: explicit dynamics and transient heat transfer evaluate a(t)
 //! at the time of each increment, implicit dynamics at the time its integrator balances the
@@ -41,6 +45,10 @@ use crate::{
 /// `model.json` (~75 MB, within `fieldcraft_io::MAX_TEXT_PART_BYTES`); binary-search lookup in
 /// [`Amplitude::value`] takes at most 20 comparisons.
 pub const MAX_AMPLITUDE_POINTS: usize = 1_000_000;
+
+/// Most points of a velocity or acceleration table: its factor at a time sums over every point
+/// before it, once for each time a solve asks.
+pub const MAX_RATE_POINTS: usize = 10_000;
 
 /// Most terms of a periodic amplitude.
 pub const MAX_PERIODIC_TERMS: usize = 64;
@@ -151,6 +159,11 @@ impl<'de> Deserialize<'de> for AmplitudePoints {
 pub enum Amplitude {
     /// Linear between the points, held at the end values outside them.
     Tabular { points: AmplitudePoints },
+    /// The integral over time of a rate linear between the points and zero outside them, from 0.
+    Velocity { points: AmplitudePoints },
+    /// The second integral over time of such a table, from 0 at rest; at the last point's velocity
+    /// after it.
+    Acceleration { points: AmplitudePoints },
     /// The C² quintic step from `start_value` at `start_time` to `end_value` at `end_time`.
     SmoothStep { start_time: f64, start_value: f64, end_time: f64, end_value: f64 },
     /// A0 + Σₙ (Aₙ cos nω(t − t0) + Bₙ sin nω(t − t0)) from `start_time` (t0) on, A0 before it;
@@ -175,11 +188,46 @@ fn smooth(xi: f64) -> f64 {
     xi * xi * xi * (10.0 + xi * (-15.0 + 6.0 * xi))
 }
 
+/// The first and second integrals up to time `t` of the rate that is linear between `points` and
+/// zero outside them, from zero.
+fn integral(points: &[AmplitudePoint], t: f64) -> [f64; 2] {
+    let (mut once, mut twice) = (0.0, 0.0);
+    for (a, b) in points.iter().zip(points.iter().skip(1)) {
+        // A NaN time reads as before the first point.
+        if !(t > a.time) {
+            return [once, twice];
+        }
+        let slope = (b.value - a.value) / (b.time - a.time);
+        let dt = t.min(b.time) - a.time;
+        twice += dt * (once + dt * (a.value / 2.0 + slope * dt / 6.0));
+        once += dt * (a.value + slope * dt / 2.0);
+    }
+    match points.last() {
+        Some(last) if t > last.time => [once, twice + once * (t - last.time)],
+        _ => [once, twice],
+    }
+}
+
+/// Whether [`integral`] is finite at every time up to the last point: bounds of the integrals of
+/// the rate's magnitude, which hold between the points too, where the rate changes sign.
+fn integrals_stay_finite(points: &[AmplitudePoint]) -> bool {
+    let (mut once, mut twice) = (0.0, 0.0);
+    points.iter().zip(points.iter().skip(1)).all(|(a, b)| {
+        let dt = b.time - a.time;
+        let most = a.value.abs().max(b.value.abs());
+        twice += dt * (once + dt * most);
+        once += dt * most;
+        ((b.value - a.value) / dt).is_finite() && f64::is_finite(twice) && f64::is_finite(once)
+    })
+}
+
 impl Amplitude {
-    /// Its `type`: `tabular`, `smooth_step` or `periodic`.
+    /// Its `type`: `tabular`, `velocity`, `acceleration`, `smooth_step` or `periodic`.
     pub fn kind(&self) -> &'static str {
         match self {
             Amplitude::Tabular { .. } => "tabular",
+            Amplitude::Velocity { .. } => "velocity",
+            Amplitude::Acceleration { .. } => "acceleration",
             Amplitude::SmoothStep { .. } => "smooth_step",
             Amplitude::Periodic { .. } => "periodic",
         }
@@ -204,6 +252,8 @@ impl Amplitude {
                     _ => last.value,
                 }
             }
+            Amplitude::Velocity { points } => integral(points, t)[0],
+            Amplitude::Acceleration { points } => integral(points, t)[1],
             Amplitude::SmoothStep { start_time, start_value, end_time, end_value } => {
                 let s = smooth((t - start_time) / (end_time - start_time));
                 start_value + (end_value - start_value) * s
@@ -224,12 +274,13 @@ impl Amplitude {
     }
 
     /// Check it: a tabular amplitude has 1 to [`MAX_AMPLITUDE_POINTS`] points with finite values
-    /// and finite, strictly increasing times, the differences between neighbours finite too; a smooth step finite numbers with the end after the
-    /// start; a periodic one a positive finite ω, a finite start and A0, and 1 to
-    /// [`MAX_PERIODIC_TERMS`] terms of finite coefficients. Every value it can take is finite.
+    /// and finite, strictly increasing times, the differences between neighbours finite too; a
+    /// velocity or acceleration one 2 to [`MAX_RATE_POINTS`] such points from time 0 on, whose
+    /// integrals stay finite; a smooth step finite numbers with the end after the start; a
+    /// periodic one a positive finite ω, a finite start and A0, and 1 to [`MAX_PERIODIC_TERMS`] terms of finite coefficients. Every value it can take is finite.
     pub fn validate(&self) -> Result<()> {
         match self {
-            Amplitude::Tabular { points } => {
+            Amplitude::Tabular { points } | Amplitude::Velocity { points } | Amplitude::Acceleration { points } => {
                 let n = points.len();
                 if !(1..=MAX_AMPLITUDE_POINTS).contains(&n) {
                     return Err(Error::Invalid(format!("a tabular amplitude needs 1 to {MAX_AMPLITUDE_POINTS} points, got {n}")));
@@ -252,6 +303,20 @@ impl Amplitude {
                             "a tabular amplitude's points at times {} and {} are too far apart to interpolate between",
                             a.time, b.time
                         )));
+                    }
+                }
+                if !matches!(self, Amplitude::Tabular { .. }) {
+                    if !(2..=MAX_RATE_POINTS).contains(&n) {
+                        return Err(Error::Invalid(format!(
+                            "a {} amplitude needs 2 to {MAX_RATE_POINTS} points (it is zero outside them), got {n}",
+                            self.kind()
+                        )));
+                    }
+                    if points.first().is_some_and(|p| p.time < 0.0) {
+                        return Err(Error::Invalid(format!("a {} amplitude is at rest at time 0: its points start there or later", self.kind())));
+                    }
+                    if !integrals_stay_finite(points) {
+                        return Err(Error::Invalid(format!("the integral of a {} amplitude is not finite", self.kind())));
                     }
                 }
             }
@@ -418,6 +483,39 @@ impl Model {
 mod tests {
     use super::*;
     use crate::{Set, Target};
+
+    /// A rate's integral is exact: a constant one, a ramp (t²/2 and t³/6), nothing before the first
+    /// point, and at rest or at the last velocity after the last.
+    #[test]
+    fn a_rate_is_integrated_exactly_from_rest() {
+        let table = |p: &[(f64, f64)]| p.iter().map(|&(time, value)| AmplitudePoint { time, value }).collect::<AmplitudePoints>();
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-14, "{a} vs {b}");
+        let (v, a) = (
+            Amplitude::Velocity { points: table(&[(1.0, 2.0), (2.0, 2.0), (4.0, 0.0)]) },
+            Amplitude::Acceleration { points: table(&[(1.0, 2.0), (2.0, 2.0), (4.0, 0.0)]) },
+        );
+        v.validate().unwrap();
+        a.validate().unwrap();
+        for (t, once, twice) in [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.5, 1.0, 0.25), (2.0, 2.0, 1.0), (3.0, 3.5, 1.0 + 2.0 + 1.0 - 1.0 / 6.0)] {
+            near(v.value(t), once);
+            near(a.value(t), twice);
+        }
+        let end = 1.0 + 4.0 + 4.0 - 8.0 / 6.0;
+        near(v.value(9.0), 4.0);
+        near(a.value(4.0), end);
+        near(a.value(9.0), end + 5.0 * 4.0);
+        assert_eq!((v.value(f64::NAN), a.value(f64::NAN)), (0.0, 0.0));
+        assert!(Amplitude::Velocity { points: table(&[(0.0, 1.0)]) }.validate().is_err());
+        // Refused: an integral that overflows, at a point or between two where the rate turns, a
+        // table from before time 0 (not at rest there), and one too long to sum at every time.
+        for p in [&[(0.0, 1e200), (1e200, 1e200)][..], &[(0.0, 5e307), (16.0, -5e307)], &[(-1.0, 2.0), (1.0, 2.0)]] {
+            for bad in [Amplitude::Velocity { points: table(p) }, Amplitude::Acceleration { points: table(p) }] {
+                assert!(bad.validate().is_err(), "{bad:?}");
+            }
+        }
+        let long = |n: usize| Amplitude::Velocity { points: (0..n).map(|i| AmplitudePoint { time: i as f64, value: 1.0 }).collect() };
+        assert!(long(MAX_RATE_POINTS).validate().is_ok() && long(MAX_RATE_POINTS + 1).validate().is_err());
+    }
 
     fn step(t0: f64, a0: f64, t1: f64, a1: f64) -> Amplitude {
         Amplitude::SmoothStep { start_time: t0, start_value: a0, end_time: t1, end_value: a1 }

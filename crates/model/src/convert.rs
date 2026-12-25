@@ -795,8 +795,25 @@ impl Quantities for MeshPlan {
 
 impl Quantities for Amplitude {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
-        // The values are factors: dimensionless.
+        // The values are factors: dimensionless, or per time and per time squared for a rate.
         match self {
+            Amplitude::Velocity { points } => {
+                points.map_mut(|slice| {
+                    for p in slice {
+                        f(Q::Time, &mut p.time);
+                        f(Q::StrainRate, &mut p.value);
+                    }
+                });
+            }
+            Amplitude::Acceleration { points } => {
+                points.map_mut(|slice| {
+                    for p in slice {
+                        f(Q::Time, &mut p.time);
+                        // 1/s², the one quantity of that dimension.
+                        f(Q::Eigenvalue, &mut p.value);
+                    }
+                });
+            }
             Amplitude::Tabular { points } => {
                 points.map_mut(|slice| {
                     for p in slice {
