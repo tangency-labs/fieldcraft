@@ -143,6 +143,8 @@ pub enum Action {
     Edit,
     /// Rename a definition (`model.rename`'s form, filled in).
     Rename,
+    /// The form that repeats a part instance in a row or a ring.
+    Pattern,
     /// The create form of a definition, filled in from it under a new name.
     Duplicate,
     /// Suppress a datum or partition, or bring it back.
@@ -247,6 +249,7 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         (Action::MeshPart, Target::Part { .. }) => "Mesh this part's bodies, in the mesher's form".to_string(),
         (Action::FitPart, Target::Part { .. }) => "Frame this part's bodies in the viewport".to_string(),
         (Action::Rename, Target::Part { instance: Some(_), .. }) => "Rename this instance, in its form".to_string(),
+        (Action::Pattern, Target::Part { .. }) => "Repeat this instance in a row or about an axis, in its form".to_string(),
         (Action::Rename, Target::Part { .. }) => "Rename this part on every instance of it, in its form".to_string(),
         (Action::AssignMaterial, Target::Part { .. }) => "Give this part's bodies a section with a material, in its form".to_string(),
         (Action::CreateSet, Target::Part { .. }) => "Make a set whose members are this part's bodies".to_string(),
@@ -501,6 +504,18 @@ pub fn part_shown(app: &ModelApp, bodies: &[String]) -> bool {
     bodies.iter().any(|b| app.session.shows(ItemKind::Body, b))
 }
 
+/// The instance a part's Pattern entry repeats: its own, or the only one of its component.
+fn pattern_instance(app: &ModelApp, component: Option<&str>, instance: Option<&str>) -> Option<String> {
+    if let Some(id) = instance {
+        return Some(id.to_string());
+    }
+    let mut placed = app.session.model.instances().iter().filter(|i| Some(i.component.as_str()) == component);
+    match (placed.next(), placed.next()) {
+        (Some(only), None) => Some(only.id.clone()),
+        _ => None,
+    }
+}
+
 /// A part's menu: the view (Hide or Show, Isolate, Zoom to part), what is made of its bodies
 /// (mesh, section, set), its instances and name, then the entries still to come, greyed. The keys
 /// shown (H, I, F, F2) are the ones a focused part row takes ([`crate::browser`]).
@@ -539,6 +554,9 @@ fn part_items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
         }
         push_entry(&mut items, target, true, "rename", "Rename", Action::Rename);
         keyed(&mut items, "F2");
+        if !bodies.is_empty() && pattern_instance(app, component.as_deref(), instance.as_deref()).is_some() {
+            push_entry(&mut items, target, true, "pattern", "Pattern…", Action::Pattern);
+        }
     }
     items.push(kit::Item::sep());
     for id in PART_PLANNED {
@@ -551,7 +569,7 @@ fn part_items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
 }
 
 /// The part entries still to come, greyed with their milestone (catalogue ids).
-const PART_PLANNED: [&str; 2] = ["assembly.instance.move", "assembly.instance.pattern"];
+const PART_PLANNED: [&str; 1] = ["assembly.instance.move"];
 
 /// The prefix of an "Active in step" row's id; the step's name follows.
 const ACTIVE: &str = "active:";
@@ -562,6 +580,7 @@ pub fn picked(item: &kit::Item) -> Option<Action> {
         "edit" => Action::Edit,
         "apply" => Action::Apply,
         "rename" => Action::Rename,
+        "pattern" => Action::Pattern,
         "duplicate" => Action::Duplicate,
         "suppress" => Action::Suppress(true),
         "unsuppress" => Action::Suppress(false),
@@ -713,6 +732,14 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             {
                 app.select_definition(Some((*def, name.clone())));
                 app.open_form("model.rename", json!({"kind": kind, "from": name, "to": name}));
+            }
+            Ok(Value::Null)
+        }
+        Action::Pattern => {
+            if let Target::Part { component, instance, .. } = &target
+                && let Some(id) = pattern_instance(app, component.as_deref(), instance.as_deref())
+            {
+                app.open_form("assembly.instance.pattern", json!({"instance": id}));
             }
             Ok(Value::Null)
         }
@@ -1177,6 +1204,7 @@ mod tests {
         let actions = [
             Action::Edit,
             Action::Rename,
+            Action::Pattern,
             Action::Duplicate,
             Action::FitView,
             Action::CheckGeometry,
@@ -2179,6 +2207,16 @@ mod tests {
         let jaw = Target::Part { label: "Jaw".into(), bodies: Vec::new(), component: Some("Jaw".into()), instance: None };
         apply(&mut app, jaw, Action::Rename);
         assert_eq!(open_form_of(&app).1["component"], "Jaw");
+        // An instance with bodies can be repeated; an empty one or a part with several cannot.
+        let part =
+            |bodies: Vec<String>, instance: Option<String>| Target::Part { label: "Jaw".into(), bodies, component: Some("Jaw".into()), instance };
+        let offers = |app: &ModelApp, target: &Target| items(app, target).iter().any(|i| picked(i) == Some(Action::Pattern));
+        let jaw2 = part(vec!["B".into()], Some("1/3".into()));
+        assert!(offers(&app, &jaw2));
+        assert!(!offers(&app, &part(vec!["B".into()], None)) && !offers(&app, &part(Vec::new(), Some("1/3".into()))));
+        apply(&mut app, jaw2, Action::Pattern);
+        let (command, params) = open_form_of(&app);
+        assert_eq!((command.as_str(), &params["instance"]), ("assembly.instance.pattern", &json!("1/3")));
     }
 
     /// Seed on a face opens Seed Faces, on an edge Seed Edges, each with that entity; it runs.

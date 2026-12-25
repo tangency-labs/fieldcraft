@@ -455,6 +455,7 @@ mod tests {
     /// An instance new to the model (a pattern's copy, and what is in it) is below its parent's renamed path.
     #[test]
     fn a_new_instance_is_below_its_renamed_parent() {
+        use super::sync_model_instances;
         let make = |id: &str, name: &str, path: &str, parent: Option<&str>| fieldcraft_model::PartInstance {
             id: id.into(),
             occurrence_path: Vec::new(),
