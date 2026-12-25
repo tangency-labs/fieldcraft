@@ -101,7 +101,7 @@ fn written_as(solved: SolvedRef<'_>, kind: &str) -> Result<Written> {
         (SolvedRef::Implicit(StepResult::Cavity(_)), cavity::KIND) => (cavity::KIND, cavity::SCHEMA),
         (SolvedRef::Implicit(StepResult::Harmonic(_)), harmonic::KIND) => (harmonic::KIND, harmonic::SCHEMA),
         (SolvedRef::Implicit(StepResult::Magnetostatic(_)), magnetostatic::KIND) => (magnetostatic::KIND, magnetostatic::SCHEMA),
-        (SolvedRef::Implicit(StepResult::Driven(_)), driven::KIND) => (driven::KIND, driven::SCHEMA),
+        (SolvedRef::Implicit(StepResult::Driven(r)), driven::KIND) => (driven::KIND, driven::schema(r)),
         (SolvedRef::Explicit(_), explicit::EXPLICIT) => (explicit::EXPLICIT, explicit::SCHEMA),
         (SolvedRef::Explicit(_), explicit::IMPLICIT_DYNAMIC) => (explicit::IMPLICIT_DYNAMIC, explicit::SCHEMA),
         (SolvedRef::Fluid(_), lattice::KIND) => (lattice::KIND, lattice::SCHEMA),

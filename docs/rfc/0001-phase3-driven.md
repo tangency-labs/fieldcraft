@@ -61,6 +61,7 @@ power ratio; the step warns for every frequency where a port mode is evanescent.
 | Piece | Proposal | In this slice |
 |---|---|---|
 | Port | `model.port.create` (waveguide or lumped, RFC §3.6), its own entity in the browser | a boundary condition `waveguide_port { target, port }`, so it reuses the sets, the checks, the renames and the forms. Moving it to its own entity later is a rename in the model |
+| Lumped port | with the above, RFC §3.6 | a boundary condition `lumped_port { target, port, resistance, direction }` (§3.2), beside `waveguide_port` and numbered with it |
 | Port modes | `results.port_modes`: cutoff, β, Z per mode | TE₁₀ of a rectangle (§3) or TEM of a ring between two conductors (§3.1), taken from the face |
 | Step | `model.step.create` with `{"type": "driven", "start_hz", "stop_hz", "points", "order"}` | as proposed |
 | Solve | `solve.driven` | as proposed; the S-matrix in the reply |
@@ -111,6 +112,36 @@ medium carries the line's TEM mode (Pozar §3.1). It needs no edge-element eigen
   a rectangle TE₁₀, anything else is refused, as are a ring with a rim off the conductors and one
   with a conductor between its rims.
 
+### 3.2 Lumped ports
+
+Where a model is fed across a gap, such as a microstrip's end or an antenna's terminals, there is
+no guide or line whose mode could enter. A lumped port is a source of reference resistance R
+across a flat rectangle of the model's boundary, l long along the gap from one conductor to the
+other and w wide across it:
+
+- **Condition:** the rectangle is a uniform resistive sheet of Z_s = R w / l, which between its
+  ends is the resistor R, with an incident wave impressed on it. With the uniform field
+  e = l̂ / √(w l), ∫ e · e dS = 1, in the mode's place and Z_s in its wave impedance's, §1.1 holds:
+  the matrix term is that of §1.2, j k₀ η₀ / Z_s ∮ E_t · W_t dS, the source
+  2 j k₀ η₀ / Z_s ∫ e · W dS, and b_q = c_qᵀ x − δ_qp. The matrix term is local to the port's faces, so
+  the port adds no dense block to the factor.
+- **Voltage and S:** V = (1/w) ∫ E · l̂ dS, the mean over the width of ∫ E · dl along the gap, is
+  √(l/w) (a + b), and the power |a|² / (2 Z_s) is |V_inc|² / (2R). S is then the S-matrix of a network
+  whose port has the reference R (Pozar §4.3), and with waveguide ports in the same step every
+  wave is in unit power (§1.3). `direction` is the way V counts: turned round, the port's row and
+  column change sign.
+- **What V does not count:** the sheet absorbs the whole tangential field, S takes its uniform
+  part. In a lossless model Σ_q |S_qp|² = 1 only when the field on the ports is uniform; the rest
+  is in `absorbed`.
+- **Size:** the mean of a wave over a side d, its phase k d along it, is
+  sin(k d / 2) / (k d / 2) ≈ 1 − (k d)² / 24 of the wave. The step warns where that loses more than
+  1 %, at d ≈ λ / 13, with the slowest medium's λ behind the port.
+- **Refused:** faces that are not a flat rectangle in a coordinate plane on the model's boundary; a
+  direction that is not along one of its sides; an end of the gap off the conductors; a conductor
+  along a side of the gap or across it, which shorts the port; a face on the matched layer; R not finite and positive. Both ends on
+  one connected conductor are accepted: a loop fed across a gap is that.
+- **Not here:** a reactance beside R, a port inside the model, and faces on a curve.
+
 ## 4. Verification
 
 | Case | Reference | Check |
@@ -123,13 +154,15 @@ medium carries the line's TEM mode (Pozar §3.1). It needs no edge-element eigen
 | Off-centre coaxial line, PEC | Lienhard & Lienhard, *A Heat Transfer Textbook*, 6th ed. 2024, Table 5.4 item 11 (its shape factor is η / Z₀) | Z₀ in each coordinate plane; S₁₁ ≈ 0, ∠S₂₁ = −k₀L |
 | Coaxial line, lossy conductors | Pozar §2.2 | 1 − e^{−2αL} absorbed |
 | Dielectric bead in a coaxial line | Pozar ch. 2: the bead as a line section | S₁₁, S₂₁ in closed form |
+| Parallel-plate line between two lumped ports, PEC plates, open sides | Pozar §3.2 (Z₀ = η d / w), table 4.1 and §4.4 (the line's ABCD matrix and its S) | S matched and mismatched, equal and unequal R, in vacuum and a dielectric; the error's order in h |
 | Reciprocity, passivity | — | S = Sᵀ, Σ_q \|S_qp\|² ≤ 1 |
 
 ## 5. What this leaves to the owner
 
 1. Port as its own entity (`model.port.create`), as the phase 3 owner proposes: a reference
    impedance, a mode number, a reference-plane shift and lumped ports belong to it. This note's
-   first pull request still carries the port as a boundary condition until that is agreed.
+   first pull request still carries the port as a boundary condition until that is agreed, and
+   the lumped port (§3.2) follows it: moving both is one change.
 2. The stored result and `results.sparameters`: one results encoding bump for the cavity and
    the driven step together (each mode's or solution's edge and face coefficients).
 3. Whether the closed-form rectangular port stays beside the 2D solver (as a cross-check and

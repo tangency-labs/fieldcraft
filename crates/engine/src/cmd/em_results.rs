@@ -115,7 +115,7 @@ fn port_modes(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .map(|pt| {
             let wavelength: Vec<Option<f64>> =
-                pt.beta.iter().map(|&[re, _]| (re.is_finite() && re > 0.0).then(|| std::f64::consts::TAU / re)).collect();
+                pt.beta.iter().map(|b| b.and_then(|[re, _]| (re.is_finite() && re > 0.0).then(|| std::f64::consts::TAU / re))).collect();
             json!({"frequency": pt.frequency, "beta": pt.beta, "guide_wavelength": wavelength})
         })
         .collect();
