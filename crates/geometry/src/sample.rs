@@ -80,6 +80,7 @@ fn extrude(sketch: u64, distance: &str, operation: Operation) -> FeatureKind {
         },
         operation,
         targets: vec![],
+        target_features: Vec::new(),
         thin: None,
     }
 }
@@ -166,12 +167,19 @@ pub fn step_assembly(offset: f64) -> Result<Vec<u8>> {
     let shape = crate::block([0.0; 3], [2.0, 3.0, 4.0])?;
     let placement = |x| [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [x, 0.0, 0.0, 1.0]];
     let pair = ExportProduct {
+        part_number: String::new(),
+        revision: String::new(),
         name: "Pair".into(),
         bodies: vec![],
         children: vec![(1, placement(0.0), "Left".into()), (1, placement(offset), "Right".into())],
     };
-    let pad =
-        ExportProduct { name: "Pad".into(), bodies: vec![ExportBody { name: "Insert".into(), body: &shape.body, color: None }], children: vec![] };
+    let pad = ExportProduct {
+        part_number: String::new(),
+        revision: String::new(),
+        name: "Pad".into(),
+        bodies: vec![ExportBody { name: "Insert".into(), body: &shape.body, color: None }],
+        children: vec![],
+    };
     let text = guard("write sample STEP assembly", || step_export_products(&[pair, pad], 0, &StepHeader::default()))?;
     Ok(text.into_bytes())
 }

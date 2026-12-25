@@ -194,6 +194,8 @@ fn reader_issue(i: &solidcraft_kernel::ImportIssue) -> ReaderIssue {
         K::FacesNotShown => ReaderKind::FacesNotShown,
         K::NeedsRepair => ReaderKind::NeedsRepair,
         K::Repaired => ReaderKind::Repaired,
+        K::UnitAssumed => ReaderKind::UnitAssumed,
+        K::PositionUnitAssumed => ReaderKind::PositionUnitAssumed,
         K::File => ReaderKind::File,
     };
     let part = match (i.part.trim(), i.item) {
@@ -506,7 +508,7 @@ mod tests {
         let near = texts(moved_face(0.02).as_bytes());
         assert_eq!(near.len(), 1, "{near:#?}");
         assert_eq!(near[0].0, crate::ImportLevel::Info);
-        assert!(near[0].1.starts_with("4 edges in solid Pad lie up to 0.060 mm away from the surfaces they bound"), "{near:#?}");
+        assert!(near[0].1.starts_with("4 edges in solid Pad lie up to 0.020 mm away from the surfaces they bound"), "{near:#?}");
         let far = texts(moved_face(3.0).as_bytes());
         assert_eq!(far.len(), 2, "{far:#?}");
         assert!(far.iter().all(|(level, _)| *level == crate::ImportLevel::Check), "{far:#?}");

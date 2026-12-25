@@ -68,7 +68,7 @@ A native open runs on the same background job as opening a SolidCraft design.
 
 `solidcraft-*` come from https://github.com/tangency-labs/solidcraft (formerly
 bherbruck/solidcraft, which redirects there), pinned in the workspace `Cargo.toml` by
-`tag = "v0.67.1"` (SolidCraft's release, which contains the relicence 615a4adc1f) on every SolidCraft git line: the `solidcraft-*` and `solidcore-*` crates
+`tag = "v0.72.0"` (SolidCraft's release, which contains the relicence 615a4adc1f) on every SolidCraft git line: the `solidcraft-*` and `solidcore-*` crates
 and the patches. They must all name the same commit, so they resolve to one; `Cargo.lock` records
 it. A bare commit needs an explicit owner exception, recorded beside the
 pin. The pin lines and the comments there name the tag, so a repin changes them together
@@ -79,7 +79,7 @@ gives solidcore's records (`Vec3`, `Plane`, `Region2`, …), so `fieldcraft-geom
 on `solidcore-record` and `solidcore-tess`, from SolidCraft's repository at the same commit: bump
 them together, or the build carries two copies of them whose types do not match. The desktop UI draws with SolidCraft's UI
 kit (`solidcraft-ui-kit`, and the `solidcraft-theme` tokens it draws from) at the same commit, so
-FieldCraft is on SolidCraft's egui line (0.37) and moves with it. SolidCraft's `[patch.crates-io]`
+FieldCraft is on SolidCraft's egui line (0.38) and moves with it. SolidCraft's `[patch.crates-io]`
 does not reach dependents; the workspace repeats the patches its desktop app needs (egui and `egui-wgpu`, stock
 apart from SolidCraft's fixes, among them the drawable acquired before paint callbacks are
 prepared; `winit`) from the same commit. From v0.52 SolidCraft's `egui-wgpu` no longer clamps
@@ -97,7 +97,7 @@ reads up to 27, SolidCraft 0.17 and 0.18 save 28; the pin after 0.40.1 reads up 
 SolidCraft 0.41.0 saves, and 0.42.0 saves 57; SolidCraft 0.50.0 saves 69, and the post-0.50.0 pin
 reads up to 70 and dropped `.solvecraft` from `solidcraft_io::DESIGN_EXTS`; the v0.54.0 pin read up
 to 77, which SolidCraft 0.54.0 saves, so it opened the designs of 0.51 and 0.52 that #1198 found
-refused; the v0.57.0 pin read up to 81, which SolidCraft 0.57.0 saves, the v0.65.0 pin read up to 92, which SolidCraft 0.65.0 saves, and the v0.67.1 pin reads up to 95, which SolidCraft 0.67.1 saves).
+refused; the v0.57.0 pin read up to 81, which SolidCraft 0.57.0 saves, the v0.65.0 pin read up to 92, which SolidCraft 0.65.0 saves, the v0.67.1 pin read up to 95, which SolidCraft 0.67.1 saves, and the v0.72.0 pin reads up to 101, which SolidCraft 0.72.0 saves).
 
 A newer pin can also name the same geometry otherwise: SolidCraft 0.16 names the pieces of a
 split face from their history (`F9:face:4` became `F9:section`), so a model saved before names

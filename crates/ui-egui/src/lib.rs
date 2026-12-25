@@ -7292,7 +7292,7 @@ mod tests {
         .collect::<Vec<_>>();
         assert_eq!(animated.contour.as_ref().unwrap().values, expected);
         let image = app.capture(capture::CaptureSize { width: 1200.0, height: 800.0, scale: 1.0 }).unwrap();
-        assert_eq!(image.size, [1200, 800]);
+        assert_eq!(image.resolution(), [1200, 800]);
         // Probing reads the frame drawn.
         app.run("results.animate", json!({"on": false})).unwrap();
         app.run("results.frame", json!({"frame": 4})).unwrap();
@@ -7315,7 +7315,7 @@ mod tests {
                 && (i32::from(c.g()) - i32::from(d.g())).abs() < 40
                 && (i32::from(c.b()) - i32::from(d.b())).abs() < 30
         };
-        let found = (0..600).any(|x| (150..400).any(|y| near(image.pixels[y * 1200 + x], red)));
+        let found = (0..600).any(|x| (150..400).any(|y| near(image.pixels()[y * 1200 + x], red)));
         assert!(found, "a red legend swatch");
     }
 

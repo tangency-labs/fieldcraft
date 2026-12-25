@@ -2735,7 +2735,7 @@ pub(crate) mod tests {
         settle(&mut app, &ctx, size);
         let (card, header) = (region(&app, "browser"), region(&app, "browser:header"));
         let capture = crate::capture::CaptureSize { width: size.x, height: size.y, scale: 1.0 };
-        let pixel = |image: &egui::ColorImage, p: Pos2| image.pixels[p.y as usize * image.size[0] + p.x as usize];
+        let pixel = |image: &egui::ColorImage, p: Pos2| image.pixels()[p.y as usize * image.resolution()[0] + p.x as usize];
         // An unobstructed background pixel in the header, and the view beside the card.
         let (inside, beside) = (pos2(header.center().x, header.top() + 3.0), pos2(card.right() + 40.0, header.center().y));
         let opaque = app.capture(capture).unwrap();
