@@ -1,0 +1,13 @@
+[
+ {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+ {"command": "model.set.create", "params": {"name": "n", "nodes": [1]}},
+ {"command": "model.mass.create", "params": {"name": "m", "target": {"set": "n"}, "mass": 4}},
+ {"command": "model.spring.create", "params": {"name": "k", "type": "spring", "first": {"set": "n"}, "direction": {"dof": 1}, "stiffness": 400}},
+ {"command": "model.boundary_condition.create", "params": {"name": "yz", "type": "displacement", "target": {"set": "n"}, "values": [null, 0, 0, null, null, null]}},
+ {"command": "model.amplitude.create", "params": {"name": "ramp", "type": "tabular", "points": [{"time": 0, "value": 0}, {"time": 0.4, "value": 1}]}},
+ {"command": "model.load.create", "params": {"name": "F", "type": "force", "target": {"set": "n"}, "vector": [1, 0, 0], "amplitude": "ramp"}},
+ {"command": "model.step.create", "params": {"name": "Newmark", "procedure": {"type": "implicit_dynamic", "end_time": 0.6, "increment": 0.0001, "output_interval": 0.2}, "boundary_conditions": ["yz"], "loads": ["F"]}},
+ {"command": "model.step.create", "params": {"name": "Alpha", "procedure": {"type": "implicit_dynamic", "end_time": 0.6, "increment": 0.0001, "output_interval": 0.2, "rho_infinity": 0.8}, "boundary_conditions": ["yz"], "loads": ["F"]}},
+ {"command": "solve.implicit_dynamic", "params": {"step": "Newmark"}, "id": "newmark"},
+ {"command": "solve.implicit_dynamic", "params": {"step": "Alpha"}, "id": "alpha"}
+]
