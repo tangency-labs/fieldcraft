@@ -186,6 +186,101 @@ fn a_short_curve_grades_its_neighbours_divisions() {
     assert!(m.report.min_scaled_jacobian > 0.3, "{}", m.report.description);
 }
 
+/// A block whose side y = 0 runs straight into a quarter-round fillet of radius `r` about
+/// (10, r) and straight on up x = 10 + r: the polygon, its side tags (the fillet 5) and faces.
+fn filleted_block(r: f64) -> (BoundarySurface, Vec<Option<Surface>>, Vec<[f64; 3]>) {
+    use std::f64::consts::FRAC_PI_2;
+    let arc = 12;
+    let x = 10.0 + r;
+    let mut poly = vec![[0.0, 0.0]];
+    let mut tags = vec![2];
+    let mut fillet = Vec::new();
+    for k in 0..=arc {
+        let t = -FRAC_PI_2 + FRAC_PI_2 * k as f64 / arc as f64;
+        fillet.push([10.0 + r * t.cos(), r + r * t.sin(), 0.0]);
+    }
+    for p in fillet.iter().take(arc) {
+        poly.push([p[0], p[1]]);
+        tags.push(5);
+    }
+    poly.extend([[x, r], [x, 7.0], [0.0, 7.0]]);
+    tags.extend([3, 4, 6]);
+    let surface = tagged_prism(&poly, &tags, 0.0, 6.0);
+    let plane = |point: [f64; 3], normal: [f64; 3]| Some(Surface::Plane { point, normal });
+    let faces = vec![
+        plane([0.0; 3], [0.0, 0.0, -1.0]),
+        plane([0.0, 0.0, 6.0], [0.0, 0.0, 1.0]),
+        plane([0.0; 3], [0.0, -1.0, 0.0]),
+        plane([x, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        plane([0.0, 7.0, 0.0], [0.0, 1.0, 0.0]),
+        Some(Surface::Cylinder { origin: [10.0, r, 0.0], axis: [0.0, 0.0, 1.0], radius: r }),
+        plane([0.0; 3], [-1.0, 0.0, 0.0]),
+    ];
+    (surface, faces, fillet)
+}
+
+/// Walls meeting tangentially are one side of an extruded section where one of them is narrower
+/// than an element (#1501): a 10 mm side running straight into a quarter-round fillet of radius
+/// 1.5 (2.4 mm) and straight on again holds no node at the two tangent points at 3 mm, but
+/// does at 1 mm, where the fillet is wider than an element. The nodes along it lie on the
+/// fillet's cylinder or the sides' planes. A seed on one of the edges keeps its ends as curve
+/// ends.
+#[test]
+fn walls_meeting_tangentially_are_one_side_of_an_extruded_section() {
+    let r = 1.5;
+    let (surface, faces, _) = filleted_block(r);
+    let opts = HexOptions { method: HexMethod::Extrude, ..HexOptions::default() };
+    let m = hex_mesh(&surface, &faces, &UniformSize(3.0), &opts).unwrap();
+    let on = |m: &HexMesh, q: [f64; 2]| m.nodes.iter().any(|p| (p[0] - q[0]).hypot(p[1] - q[1]) < 1e-9);
+    assert!(!on(&m, [10.0, 0.0]) && !on(&m, [10.0 + r, r]), "a node at a tangent point");
+    // The side's nodes (those within 0.25 of it; the next ones inside are farther) on the
+    // fillet's cylinder or on the planes y = 0 and x = 10 + r.
+    for p in &m.nodes {
+        let (dx, dy) = (p[0] - 10.0, p[1] - r);
+        let off = if dx > 0.0 && dy < 0.0 {
+            (dx.hypot(dy) - r).abs()
+        } else if p[0] <= 10.0 {
+            p[1].abs()
+        } else {
+            (p[0] - 10.0 - r).abs()
+        };
+        assert!(off < 1e-9 || off > 0.25, "{p:?} is {off} off the side");
+    }
+    assert!(m.report.min_scaled_jacobian > 0.3, "{}", m.report.description);
+    // At 1 mm the fillet is wider than an element: both tangent edges keep their lines of
+    // nodes, so a set on either face ends on them.
+    let fine = hex_mesh(&surface, &faces, &UniformSize(1.0), &opts).unwrap();
+    assert!(on(&fine, [10.0, 0.0]) && on(&fine, [10.0 + r, r]), "a tangent edge lost its nodes at 1 mm");
+    // An exact seed on the straight side's bottom edge keeps its ends: 3 divisions from (0, 0)
+    // to the tangent point (10, 0).
+    let seeds = vec![seed("side", vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], 3, None, fieldcraft_model::SeedConstraint::Exact)];
+    let m = hex_mesh(&surface, &faces, &UniformSize(3.0), &HexOptions { seeds, ..opts }).unwrap();
+    let xs = along(&m, 0, |p| p[1].abs() < 1e-9 && p[2].abs() < 1e-9);
+    assert_eq!(xs.len(), 4, "{xs:?}");
+    assert!(xs.last().is_some_and(|x| (x - 10.0).abs() < 1e-9), "{xs:?}");
+}
+
+/// The arc of a joined curve keeps the divisions its own turn needs (#1501): the fillet of
+/// [`filleted_block`] joined to its long sides at 3 mm holds at least as many edges as its
+/// quarter turn alone needs ([`super::curve_floor`]), not the share of the 13.4 mm side its
+/// length would get.
+#[test]
+fn a_joined_curves_arc_keeps_the_edges_its_turn_needs() {
+    let r = 1.5;
+    let (surface, faces, fillet) = filleted_block(r);
+    let opts = HexOptions { method: HexMethod::Extrude, chordal_tolerance: 0.01, ..HexOptions::default() };
+    let floor = super::curve_floor(&fillet, opts.chordal_tolerance);
+    assert!(floor >= 3, "{floor}");
+    let m = hex_mesh(&surface, &faces, &UniformSize(3.0), &opts).unwrap();
+    // The section's nodes strictly inside the fillet, on its cylinder.
+    let inside = m
+        .nodes
+        .iter()
+        .filter(|p| p[2].abs() < 1e-9 && p[0] > 10.0 + 1e-9 && p[1] < r - 1e-9 && ((p[0] - 10.0).hypot(p[1] - r) - r).abs() < 1e-9)
+        .count();
+    assert!(inside + 1 >= floor, "{inside} nodes inside the fillet, its turn needs {floor} edges");
+}
+
 /// A sweep held to a count of layers makes that many, and its preview counts the mesh it makes.
 #[test]
 fn a_sweep_held_to_its_layers_makes_them() {
