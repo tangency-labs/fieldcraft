@@ -4838,6 +4838,13 @@ pub const RESULTS_DIFFERENCE: &[Field] = &[
     labels("nodes", "Nodes", LabelOf::Node).help("Node labels to list, each with its own difference.").hint("none"),
     reference("set", "Set", C::Set).help("A set whose nodes to list, instead of node labels."),
 ];
+
+pub const RESULTS_COMPARE: &[Field] = &[
+    // A result solved before the last change is the one a change is compared with.
+    reference("step", "Step", C::ResultStep).help("The solved step; the step shown when empty.").hint("the step shown"),
+    reference("with", "With", C::ResultStep).req().help("The solved step to compare with it: the changes are from the first step to this one."),
+    path("path", "CSV file", true).help("Optional CSV of the rows, in display units."),
+];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
@@ -5096,6 +5103,7 @@ mod tests {
         "no relaxation field",
         "no saved view",
         "cannot be subtracted",
+        "compared with itself",
         "no render",
     ];
 

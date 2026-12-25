@@ -217,7 +217,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Media | Save Image — Write the view as a PNG image | ready | `view.image.save` |
 | Media | Export Animation — Draw a saved render picture by picture into a video | ready | `results.export.animation`, `results.render.save`, `results.render.delete` |
 | Report | Report — A report of the model and its results | coming soon (M9) |  |
-| Report | Compare Runs — Compare the results of two runs | coming soon (M9) |  |
+| Report | Compare Runs — The main outcomes of two solved steps side by side, with their differences and relative changes | ready | `results.compare` |
 | Report | Results Library — Keep and reuse results | coming soon (M9) |  |
 
 ## Tools
