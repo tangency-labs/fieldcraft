@@ -157,6 +157,8 @@ pub(crate) enum Want {
     Any,
     /// Steps with modes: frequency, buckling and cavity.
     Modes,
+    /// Frequency steps alone.
+    Frequency,
     /// Steps with frames: explicit dynamics, fluid, nonlinear static (one per converged
     /// increment) and harmonic (one per frequency).
     Frames,
@@ -176,16 +178,18 @@ impl Want {
             (Want::Mesh(_), _) => r.on_mesh("").is_ok(),
             (Want::Any, _) | (Want::Frames | Want::Fluid | Want::Flow, Kind::Fluid(_)) | (Want::Flow, Kind::FluidFv(_)) => true,
             (Want::Modes, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)) => true,
+            (Want::Frequency, Kind::Frequency(_)) => true,
             (Want::Frames, Kind::Explicit(_) | Kind::Harmonic(_) | Kind::FluidFv(_)) => true,
             (Want::Frames, Kind::Static(r)) => r.nonlinear.is_some(),
             (Want::Driven, Kind::Driven(_)) => true,
-            (Want::Modes | Want::Frames | Want::Fluid | Want::Flow | Want::Driven, _) => false,
+            (Want::Modes | Want::Frequency | Want::Frames | Want::Fluid | Want::Flow | Want::Driven, _) => false,
         })
     }
     fn name(self) -> &'static str {
         match self {
             Want::Any => "solved",
             Want::Modes => "frequency, buckling or cavity",
+            Want::Frequency => "frequency",
             Want::Frames => "explicit, fluid, nonlinear static or harmonic",
             Want::Fluid | Want::Flow => "fluid",
             Want::Driven => "driven",
@@ -2247,6 +2251,7 @@ mod tests {
             "results.fluid.forces",
             "results.linearize",
             "results.difference",
+            "results.mode_participation",
             "results.xy",
             "results.path",
             "results.streamlines",

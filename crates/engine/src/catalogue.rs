@@ -1023,7 +1023,6 @@ pub static CATALOGUE: &[Capability] = &[
     soon("results.psd_response", "PSD Response", Graphs, "Frequency", "M16", "Random vibration response over frequency"),
     soon("results.s_parameters", "S-Parameters", Graphs, "Frequency", "M19", "Scattering parameters over frequency"),
     soon("results.convergence", "Convergence", Graphs, "Studies", "M9", "Mesh convergence studies"),
-    soon("results.mode_participation", "Mode Participation", Graphs, "Studies", "M16", "How much each mode contributes to a response"),
     ready_more(
         "solve.probe",
         "Probe",
@@ -1036,6 +1035,7 @@ pub static CATALOGUE: &[Capability] = &[
     soon("results.free_body", "Free Body", Evaluate, "Values", "M9", "Free-body forces across a cut"),
     ready("results.difference", "Difference", Evaluate, "Values", "A nodal field of one result less that of another, node by node: load cases or frames"),
     soon("results.extremes", "Max / Min", Evaluate, "Values", "M9", "The largest and smallest values of a field, located"),
+    ready("results.mode_participation", "Mode Participation", Evaluate, "Assess", "The modes that move most of the mass per direction, and how many reach a wanted share"),
     ready(
         "results.linearize",
         "Linearize",

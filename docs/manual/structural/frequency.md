@@ -139,6 +139,15 @@ gives the shape at nodes; `results.modes` shows a mode and lists every frequency
 `results.animate` swings it; `results.export.vtu` writes `mode_shape` with the mode, frequency and
 eigenvalue.
 
+`results.mode_participation` ranks the modes of a solved step by the share of the model's mass
+they move in each direction. With `target`, a percentage, it counts how many of the lowest modes
+together reach it; null means that all the modes found fall short of it. More modes may reach it,
+except in a direction the model cannot move in, such as Z in a plane model:
+
+```json
+{"command": "results.mode_participation", "params": {"step": "Modes", "direction": "z", "target": 90}}
+```
+
 ## Worked example
 
 A slender steel cantilever of square section, clamped at one end: its first eight modes against

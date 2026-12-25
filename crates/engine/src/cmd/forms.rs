@@ -4838,6 +4838,17 @@ pub const RESULTS_DIFFERENCE: &[Field] = &[
     labels("nodes", "Nodes", LabelOf::Node).help("Node labels to list, each with its own difference.").hint("none"),
     reference("set", "Set", C::Set).help("A set whose nodes to list, instead of node labels."),
 ];
+
+pub const RESULTS_MODE_PARTICIPATION: &[Field] = &[
+    SOLVED,
+    choice("direction", "Direction", &[("x", "X"), ("y", "Y"), ("z", "Z"), ("rx", "About X"), ("ry", "About Y"), ("rz", "About Z")])
+        .help("One direction only; rotations are about the centre of mass.")
+        .hint("all six"),
+    above("target", "Target percent", D::None, 0.0, 100.0)
+        .help("Count the lowest modes that together move this percentage of the mass.")
+        .hint("none"),
+    int("top", "Modes listed", 1, 1000).help("The modes listed per direction, the largest share first.").def("5"),
+];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
@@ -5096,6 +5107,7 @@ mod tests {
         "no relaxation field",
         "no saved view",
         "cannot be subtracted",
+        "is not a frequency step",
         "no render",
     ];
 
