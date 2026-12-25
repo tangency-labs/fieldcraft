@@ -50,6 +50,14 @@ not supplied by this small catalogue. No network request or external data file i
 | `Ti6Al4V-annealed` | Annealed Ti-6Al-4V; strength row for ASTM B265 sheet/plate, 0.025-1 inch |
 | `air` | Dry air, 200-400 K: viscosity, conductivity and sea-level density curves, perfect-gas specific heat |
 
+## In the app
+
+The ribbon's **Material** button, and **Create** beside a section's material, open on the library: type
+part of a name, grade or standard, or choose a family, then click a material to see what it brings
+and what it lacks. **Add** puts it in the model under its entry id unless you name it. **Custom**, at the
+top of the form, opens the empty material form instead, and **Library** there leads back; what was
+typed on one side is not carried to the other.
+
 ## Temperature-dependent properties
 
 Some entries give a property as a **curve** of (temperature, value) points instead of a constant;

@@ -372,7 +372,7 @@ fn activity(app: &mut ModelApp, ui: &mut egui::Ui) {
     }
     app.place("study:event", event_rect);
     let started = match (clicked, next) {
-        (Some(0), Some(Next::Start { command, .. })) => app.start(command),
+        (Some(0), Some(Next::Start { command, .. })) => app.start_button(command),
         (Some(0), Some(Next::Remesh)) => app.remesh(),
         _ => Ok(()),
     };

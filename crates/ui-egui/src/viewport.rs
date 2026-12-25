@@ -168,7 +168,7 @@ fn refusal_toast(app: &mut ModelApp, ui: &egui::Ui, content: Rect) -> bool {
         } else if let Some(command) = toast.clicked.and_then(|i| providers.get(i)) {
             app.refused = None;
             app.status = None;
-            let _ = app.start(command);
+            let _ = app.start_button(command);
         }
     }
     true
