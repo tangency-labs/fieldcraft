@@ -64,6 +64,7 @@ pub mod materials;
 mod mesh;
 pub mod mesh_plans;
 pub mod nodal;
+pub mod patterns;
 pub mod progress;
 pub mod pvt;
 pub mod relaxations;
@@ -118,6 +119,7 @@ pub use mesh::{
     tet4_jacobian,
 };
 pub use mesh_plans::{CutRole, MeshPlan, PlanCut, PlanFeature, PlanMesher, PlanRing, PlanUnmapped, RingKind};
+pub use patterns::{InstancePattern, Motion, PatternLayout};
 pub use pvt::{Pvt, PvtDomain, PvtState, TaitDomain};
 pub use relaxations::{Relaxation, RelaxationCell};
 pub use sections::{BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, Section, SectionKind};
@@ -308,6 +310,9 @@ pub struct Model {
     /// Placed part instances from the design's occurrences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     instances: Vec<PartInstance>,
+    /// Linear and circular patterns of part instances, in the order they were made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    instance_patterns: Vec<InstancePattern>,
     /// Fatigue assessments of linear static steps, by step name ([`fatigue`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     fatigue: BTreeMap<String, FatigueAssessment>,
@@ -397,6 +402,8 @@ struct ModelData {
     midsurfaces: Vec<Midsurface>,
     #[serde(default)]
     instances: Vec<PartInstance>,
+    #[serde(default)]
+    instance_patterns: Vec<InstancePattern>,
     #[serde(default)]
     fatigue: BTreeMap<String, FatigueAssessment>,
 }
@@ -538,6 +545,10 @@ impl TryFrom<ModelData> for Model {
         }
         if !d.instances.is_empty() {
             m.set_instances(d.instances)?;
+        }
+        for v in d.instance_patterns {
+            v.check()?;
+            m.add_instance_pattern(v)?;
         }
         for (step, a) in d.fatigue {
             m.set_fatigue(&step, a)?;
@@ -697,6 +708,7 @@ impl Model {
             defeatures: self.defeatures.clone(),
             midsurfaces: self.midsurfaces.clone(),
             instances: self.instances.clone(),
+            instance_patterns: self.instance_patterns.clone(),
             fatigue: self.fatigue.clone(),
         }
     }
@@ -748,7 +760,7 @@ impl Model {
     }
 
     /// Counts of each kind of definition, for summaries.
-    pub fn definition_counts(&self) -> [(&'static str, usize); 27] {
+    pub fn definition_counts(&self) -> [(&'static str, usize); 28] {
         [
             ("sets", self.sets.len()),
             ("materials", self.materials.len()),
@@ -777,6 +789,7 @@ impl Model {
             ("face_splits", self.face_splits.len()),
             ("defeatures", self.defeatures.len()),
             ("midsurfaces", self.midsurfaces.len()),
+            ("instance_patterns", self.instance_patterns.len()),
         ]
     }
 

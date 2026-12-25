@@ -848,6 +848,7 @@ impl Model {
             defeatures: _,
             midsurfaces,
             instances,
+            instance_patterns,
             // Load factors and choices only: dimensionless.
             fatigue: _,
         } = self;
@@ -909,6 +910,15 @@ impl Model {
             f(Q::Length, &mut inst.transform[3]);
             f(Q::Length, &mut inst.transform[7]);
             f(Q::Length, &mut inst.transform[11]);
+        }
+        for p in instance_patterns {
+            match &mut p.layout {
+                PatternLayout::Linear { direction: _, spacing } => f(Q::Length, spacing),
+                PatternLayout::Circular { point, axis: _, step } => {
+                    each(point, Q::Length, f);
+                    f(Q::Angle, step);
+                }
+            }
         }
     }
 
@@ -1005,6 +1015,7 @@ impl Model {
         keep_map(&self.mesh_plans, &c.mesh_plans, &b.mesh_plans, &mut out.mesh_plans);
         keep_list(&self.stitches, &c.stitches, &b.stitches, &mut out.stitches);
         keep_list(&self.midsurfaces, &c.midsurfaces, &b.midsurfaces, &mut out.midsurfaces);
+        keep_list(&self.instance_patterns, &c.instance_patterns, &b.instance_patterns, &mut out.instance_patterns);
         keep_by_id(&self.instances, &c.instances, &b.instances, &mut out.instances, |inst| inst.id.as_str());
         Ok(out)
     }
