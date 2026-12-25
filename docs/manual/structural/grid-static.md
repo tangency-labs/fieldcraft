@@ -59,7 +59,7 @@ draws it, and probes and reaction sums read it.
 | `tolerance` | a length, 10⁻⁵ to 1 of each body's diagonal | see below | the chordal tolerance of the bodies' triangulations |
 | `at` | up to 10 000 points `[x, y, z]` | none | points at which the reply gives the displacement and the stress |
 | `max_dofs` | 1 to 6 000 000 | 6 000 000 | cap on the unknowns; may only be lowered |
-| `max_factor_entries` | 1 to 2 000 000 000 | 400 000 000 | cap on the factor's entries, as for `solve.static` ([Linear solvers](linear-solvers.md#memory-limits)) |
+| `max_factor_entries` | 1 to 2 000 000 000, or more with memory | 400 000 000 | cap on the factor's entries, as for `solve.static` ([Linear solvers](linear-solvers.md#memory-limits)) |
 | `threads` | 1 to 256 | the session's | changes the time, never the result |
 
 The model, the solver and the result are in SI; the parameters and the reply are in the display

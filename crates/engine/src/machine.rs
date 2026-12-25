@@ -1,5 +1,6 @@
 //! The machine a session runs on: its physical memory, which bounds how far a fluid solve's
-//! memory caps may be raised above their defaults ([`Limits::memory`](crate::Limits::memory)).
+//! memory caps and the direct solver's `max_factor_entries` may be raised above their defaults
+//! ([`Limits::memory`](crate::Limits::memory)).
 
 /// The share of physical memory a run with raised caps may take: half, leaving the rest to the
 /// system, the application, its results and other programs.

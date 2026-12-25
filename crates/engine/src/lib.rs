@@ -339,7 +339,7 @@ pub struct Limits {
     /// The memory in bytes a fluid solve may take once its caps (`max_cells`,
     /// `max_cell_updates`, `max_frame_bytes`) are raised above their defaults, which also bounds
     /// how far they may be raised: half the machine's physical memory ([`machine`]), 0 where it
-    /// is unknown.
+    /// is unknown. It also bounds how far the direct solver's `max_factor_entries` may be raised.
     pub memory: u64,
 }
 

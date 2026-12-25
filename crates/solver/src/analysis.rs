@@ -606,9 +606,9 @@ pub(crate) fn reduction_from(
     )
 }
 
-/// The reduced matrices' memory budget: the factorization's.
+/// The reduced matrices' memory budget: [`Limits::max_store_entries`] doubles of 8 bytes.
 pub(crate) fn budget(limits: &Limits, mesh: &Mesh, graph: &NodeGraph, matrices: usize) -> Budget {
-    Budget { max_bytes: limits.max_factor_entries.saturating_mul(8), pattern_entries: graph.entries(&mesh.layout), matrices }
+    Budget { max_bytes: limits.max_store_entries().saturating_mul(8), pattern_entries: graph.entries(&mesh.layout), matrices }
 }
 
 /// Solve a linear static step: the step named `step`, or the model's only static step.
@@ -880,9 +880,9 @@ impl Operator for ShiftInvert<'_> {
 pub(crate) const BLOCK: usize = 6;
 
 /// Most Lanczos vectors for `neq` equations: the basis (vectors and their mass products) costs
-/// 2 n × vectors, capped with the factor's entry limit.
+/// 2 n × vectors, capped with [`Limits::max_store_entries`].
 pub(crate) fn lanczos_basis(limits: &Limits, neq: usize) -> usize {
-    let by_memory = limits.max_factor_entries / (2 * neq).max(1);
+    let by_memory = limits.max_store_entries() / (2 * neq).max(1);
     limits.max_lanczos_vectors.min(by_memory).max(BLOCK.min(neq))
 }
 
@@ -1181,12 +1181,18 @@ mod tests {
     #[test]
     fn raised_factor_budget_keeps_the_lanczos_vector_limit() {
         let neq = Limits::MAX_DOFS;
-        for (entries, expected) in [(400_000_000, 33), (2_000_000_000, 166)] {
+        let model = block();
+        let resolved = model.resolve().unwrap();
+        let mesh = Mesh::new(&model, &resolved, Limits::MAX_DOFS).unwrap();
+        let graph = pattern(&mesh);
+        // Above 2e9 entries the factor's cap no longer raises the basis's or reduction's budget.
+        for (entries, expected) in [(400_000_000, 33), (2_000_000_000, 166), (usize::MAX, 166)] {
             let limits = Limits { max_factor_entries: entries, ..Limits::default() };
             let vectors = lanczos_basis(&limits, neq);
             assert_eq!(vectors, expected);
-            assert!(2 * neq * vectors <= entries);
+            assert!(2 * neq * vectors <= limits.max_store_entries());
             assert_eq!(lanczos_basis(&Limits { max_lanczos_vectors: 7, ..limits }, neq), 7);
+            assert_eq!(budget(&limits, &mesh, &graph, 1).max_bytes, limits.max_store_entries().saturating_mul(8));
         }
     }
 

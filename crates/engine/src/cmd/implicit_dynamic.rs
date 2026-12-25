@@ -32,7 +32,7 @@ pub const IMPLICIT_DYNAMIC: CommandSpec = CommandSpec {
 
 /// Solve the step and keep its result.
 pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    let limits = limits(p)?;
+    let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let mass = opt::<MassKind>(p, "mass")?.unwrap_or_default();
     let options = ImplicitDynamicOptions { mass, max_output_values: cap(p, "max_output_values", MAX_OUTPUT_VALUES)? };
