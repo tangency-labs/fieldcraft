@@ -22,6 +22,7 @@ mod image;
 mod implicit_dynamic;
 mod initial;
 mod instances;
+mod isosurface;
 mod linearize;
 pub(crate) mod mesh;
 mod step;
@@ -325,6 +326,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::PROBE,
     results::DEFORMED,
     results::CONTOUR,
+    isosurface::ISOSURFACE,
     results::MODES,
     results::ANIMATE,
     results::FRAME,

@@ -965,6 +965,9 @@ pub struct ResultsView {
     pub range_min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range_max: Option<f64>,
+    /// Draw only the part where the contour's field is above or below a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<fieldcraft_render::section::Level>,
     /// The mode shown, from 1 (frequency steps).
     pub mode: usize,
     /// The field frame shown (explicit steps); `None` is the last.
@@ -1049,6 +1052,7 @@ impl ResultsView {
             bands: DEFAULT_BANDS,
             range_min: largest.map(|m| -m),
             range_max: largest,
+            level: None,
             mode: 1,
             frame: None,
             animate: false,
@@ -1780,6 +1784,9 @@ pub fn view_json(v: &ResultsView, r: Option<&StepResult>, display: &DisplaySyste
                 out[key] = json!(field.shown(r, x, display));
             }
         }
+        if let Some(level) = v.level {
+            out["level"]["value"] = json!(field.shown(r, level.value, display));
+        }
     }
     if let Some(position) = v.flow.as_ref().and_then(|f| f.slice.as_ref()).and_then(|s| s.position) {
         out["flow"]["slice"]["position"] = json!(shown(Quantity::Length, position, display));
@@ -1887,6 +1894,7 @@ mod tests {
             bands: 12,
             range_min: Some(-2.0),
             range_max: Some(2.0),
+            level: None,
             mode: 1,
             frame: None,
             animate: false,

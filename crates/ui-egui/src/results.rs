@@ -15,7 +15,8 @@ use std::sync::Arc;
 use fieldcraft_engine::flow::FlowPlot;
 use fieldcraft_engine::results::{Field, Kind, Pick, ResultsView, displacements, field_values, range};
 use fieldcraft_engine::{Session, StepResult};
-use fieldcraft_render::contour::{Bands, banded, bands_color, layer_range};
+use fieldcraft_render::contour::{Bands, bands_color, layer_range};
+use fieldcraft_render::section::Level;
 use fieldcraft_render::{DisplayMesh, Scene, Vec3};
 
 use crate::Style;
@@ -555,14 +556,12 @@ fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::S
     let nodes = plot.result.nodes();
     let stops = t.contour_stops();
     let color = |band: Option<u32>| band.map_or(rgb(t.no_result), |k| bands_color(&stops, rgb(t.contour_over), &c.bands, k));
-    s.tris.clear();
-    for tri in &plot.display.tris {
-        banded(tri.p, tri.nodes.map(|l| c.drawn_at(nodes, l)), tri.normal, &c.bands, &color, &mut s.tris);
-    }
-    s.tris.extend(fieldcraft_engine::view::context_tris(&plot.display, &palette));
+    let at = |l: u32| c.drawn_at(nodes, l);
+    // The values are in the display units; the view's level is stored in SI.
+    let level = plot.view.level.map(|l| Level { value: c.field.shown(&plot.result, l.value, &plot.units), ..l });
+    let field = fieldcraft_engine::view::CapField { at: &at, bands: &c.bands, color: &color, level };
+    fieldcraft_engine::view::field_scene(s, session, &plot.display, style, show, &field, &palette);
     if let Some((x, plane)) = &section {
-        let at = |l: u32| c.drawn_at(nodes, l);
-        let field = fieldcraft_engine::view::CapField { at: &at, bands: &c.bands, color: &color };
         fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, Some(field), &palette);
     }
 }

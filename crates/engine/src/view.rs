@@ -15,7 +15,7 @@
 use fieldcraft_model::ElementKind;
 use fieldcraft_render::contour::{Bands, banded, bands_color};
 use fieldcraft_render::glyphs::{self, GlyphColors, GlyphShow, GlyphView, Glyphs};
-use fieldcraft_render::section::{Plane, clip_scene, mesh_caps, surface_caps};
+use fieldcraft_render::section::{Level, Plane, clip_scene, level_caps, mesh_caps, surface_caps};
 use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Orientation, Rgb, Scene, SceneLine, ScenePoint, SceneTri, SurfaceTri, Vec3};
 use serde_json::Value;
 
@@ -289,11 +289,70 @@ pub fn body_context(s: &Session, bodies: &[&str]) -> (Vec<bool>, Vec<Option<[u8;
     (bodies.iter().map(|b| has_elements(b)).collect(), bodies.iter().map(|b| color(b)).collect())
 }
 
-/// A field drawn on a section's mesh caps: the nodal values, the legend's bands and their colours.
+/// A field drawn on the mesh's faces and a section's caps: the nodal values, the legend's bands and
+/// their colours.
 pub struct CapField<'a> {
     pub at: &'a dyn Fn(u32) -> f64,
     pub bands: &'a Bands,
     pub color: &'a dyn Fn(Option<u32>) -> Rgb,
+    /// Draw only the part on this side of a value (`results.isosurface`), in the unit of `at`.
+    pub level: Option<Level>,
+}
+
+impl CapField<'_> {
+    /// A drawn value as the field has it: an infinite one is drawn just above the legend
+    /// ([`crate::results::safety_factor_plot_values`]).
+    fn stored(&self, v: f64) -> f64 {
+        if self.bands.over && v == self.bands.max.next_up() { f64::INFINITY } else { v }
+    }
+
+    /// Draw the triangle `p` with the values `v`, or its part on the level's side.
+    fn draw(&self, p: [Vec3; 3], v: [f64; 3], normal: Vec3, out: &mut Vec<SceneTri>) {
+        let color = |band: Option<u32>| (self.color)(band);
+        match &self.level {
+            None => banded(p, v, normal, self.bands, &color, out),
+            Some(level) => {
+                for (p, v) in level.clip(p, v.map(|v| self.stored(v)), v) {
+                    banded(p, v, normal, self.bands, &color, out);
+                }
+            }
+        }
+    }
+}
+
+/// Draw the field on the faces of `drawn` in place of the elements' colours of `scene`, which
+/// [`build`] made with `style` and `show` and nothing was added to. With a level, only the part on
+/// its side is drawn, closed by the surface at the level through the solid elements of `s`, and
+/// the element edges are cut there; the feature edges stay whole and outline the part.
+pub fn field_scene(scene: &mut Scene, s: Option<&Session>, drawn: &DisplayMesh, style: Style, show: Show, field: &CapField<'_>, p: &Palette) {
+    scene.tris.clear();
+    for tri in &drawn.tris {
+        field.draw(tri.p, tri.nodes.map(|l| (field.at)(l)), tri.normal, &mut scene.tris);
+    }
+    if let Some(level) = &field.level {
+        let value = |l: u32| field.stored((field.at)(l));
+        if let Some(s) = s {
+            let caps = level_caps(&s.model, &|l| drawn.node_position(l), &s.hidden_elements(), &value, level);
+            for (q, v) in caps.iter().map(|c| (c.positions(), c.values(&|l| (field.at)(l)))) {
+                // A cut through a corner has triangles without an area.
+                let Some(normal) = (q[1] - q[0]).cross(q[2] - q[0]).normalized() else { continue };
+                banded(q, v, normal, field.bands, &|b| (field.color)(b), &mut scene.tris);
+            }
+        }
+        if style != Style::Shaded && show.mesh {
+            // The first lines are the element edges, in order ([`mesh_outlines`]).
+            let mut lines = std::mem::take(&mut scene.lines).into_iter();
+            for (e, line) in drawn.edges.iter().zip(lines.by_ref()) {
+                if e.feature {
+                    scene.lines.push(line);
+                } else if let Some([a, b]) = level.clip_line(e.p, e.nodes.map(value)) {
+                    scene.lines.push(SceneLine { a, b, ..line });
+                }
+            }
+            scene.lines.extend(lines);
+        }
+    }
+    scene.tris.extend(context_tris(drawn, p));
 }
 
 /// Cut `scene` (built from `drawn` by [`build`], with `show`) by `plane` and close the cut: the
@@ -310,7 +369,7 @@ pub fn cut_scene(scene: &mut Scene, s: &Session, drawn: &DisplayMesh, show: Show
         match &field {
             Some(f) => {
                 for c in &caps {
-                    banded(c.positions(), c.values(&|l| (f.at)(l)), plane.normal, f.bands, &|b| (f.color)(b), &mut scene.tris);
+                    f.draw(c.positions(), c.values(&|l| (f.at)(l)), plane.normal, &mut scene.tris);
                 }
             }
             None => scene.tris.extend(caps.iter().map(|c| SceneTri::flat(c.positions(), plane.normal, p.element(c.kind)))),
@@ -761,13 +820,10 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         }
         let at = |label: u32| nodes.binary_search(&label).ok().and_then(|i| values.get(i).copied()).unwrap_or(f64::NAN);
         let color = |band: Option<u32>| band.map_or(p.no_result, |k| bands_color(&p.contour, p.contour_over, &bands, k));
-        scene.tris.clear();
-        for tri in &drawn.tris {
-            banded(tri.p, tri.nodes.map(at), tri.normal, &bands, &color, &mut scene.tris);
-        }
-        scene.tris.extend(context_tris(&drawn, p));
+        let field = CapField { at: &at, bands: &bands, color: &color, level: view.level };
+        field_scene(&mut scene, Some(s), &drawn, Style::ShadedEdges, Show::DEFAULT, &field, p);
         if let Some(plane) = &plane {
-            cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, Some(CapField { at: &at, bands: &bands, color: &color }), p);
+            cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, Some(field), p);
         }
     } else if let Some(plane) = &plane {
         cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, None, p);
