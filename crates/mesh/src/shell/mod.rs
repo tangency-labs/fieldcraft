@@ -99,6 +99,7 @@ mod order;
 pub mod overlap;
 mod quad;
 mod repair;
+pub mod revolved;
 mod segments;
 #[cfg(test)]
 mod tests;
@@ -113,7 +114,7 @@ use segments::Segments;
 use crate::predicates::Sign;
 use crate::size::SizeField;
 use crate::surface::weld::weld;
-use crate::tet::geometry::{AnalyticSurface, GradedSize, Principal, Tessellation, closest_on_segment};
+use crate::tet::geometry::{AnalyticSurface, GradedSize, Principal, Tessellation};
 use crate::vec3::{add, cross, dist, dot, mid, norm, scale, sub};
 use crate::{Error, Result};
 
@@ -140,6 +141,9 @@ pub(crate) const COLLAPSE_BELOW: f64 = 0.8;
 /// The multiple of its target length above which the remesher splits an edge (Botsch and
 /// Kobbelt's 4/3).
 const SPLIT_ABOVE: f64 = 4.0 / 3.0;
+/// The shortest edges a grid may give a chain beside a freely meshed face, of their target length: a
+/// little shorter than the remesher leaves, so one edge more does not cost a whole row of grids.
+const FINEST_BESIDE: f64 = 0.65;
 /// Sub-passes of the closing Delaunay flips.
 const DELAUNAY_SUBPASSES: usize = 16;
 /// The largest turn (degrees) of a triangle's normal, against the triangle it replaces, that an
@@ -204,6 +208,9 @@ pub struct ShellOptions {
     /// would fold ([`corners`]); nothing without one. Either order. Not with held curves. Off by
     /// default: it moves the nodes of every first-order mesh with curved edges.
     pub project_corners: bool,
+    /// Quadrilateral meshes by the fast method: how a face between two round rims, one much longer
+    /// than the other, is meshed ([`RoundFaces`]).
+    pub round_faces: RoundFaces,
     /// Whether curvature sizes the elements along each principal direction of an exact surface
     /// by that direction's own radius (the default: a fillet is fine across, not along;
     /// [`directed_length`]), or by the smallest radius in every direction (a surface a volume
@@ -250,6 +257,44 @@ pub enum ShellKind {
     QuadDominant,
 }
 
+/// How the fast method meshes a face between two round rims, one more than four times the other (a
+/// funnel, a disc round a small bore): a grid of one count between them has slivers at the
+/// shorter rim, so its rows must end somewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RoundFaces {
+    /// Rows along the field method's fields ([`lattice`]), of one size all over: they run straight
+    /// across the middle and bend to follow the rims, a triangle where one ends (split into three
+    /// quadrilaterals in an all-quadrilateral mesh).
+    #[default]
+    Field,
+    /// Rings and radii, the count thinned three to one in whole rings ([`mapped`]).
+    Radial,
+    /// The triangles recombined, as a face without a grid is.
+    Free,
+}
+
+/// A further way to mesh these faces is a variant, its row in [`RoundFaces::NAMED`], and an answer
+/// to each question below; `mesh.shell` and the planner ask nothing else.
+impl RoundFaces {
+    /// Every way, by its name in `mesh.shell`.
+    pub const NAMED: [(&'static str, Self); 3] = [("field", Self::Field), ("radial", Self::Radial), ("free", Self::Free)];
+
+    /// The way called `name`.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::NAMED.iter().find(|(n, _)| *n == name).map(|(_, way)| *way)
+    }
+
+    /// Whether these faces are cut into blocks and planned as grids, as the faces round them are.
+    pub fn keeps_grids(self) -> bool {
+        self == Self::Radial
+    }
+
+    /// Whether the field method lays their elements.
+    pub fn lays_fields(self) -> bool {
+        self == Self::Field
+    }
+}
+
 /// How a quad-dominant shell mesh is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QuadMethod {
@@ -278,6 +323,7 @@ impl Default for ShellOptions {
             project_midside: false,
             project_corners: false,
             anisotropic: true,
+            round_faces: RoundFaces::default(),
         }
     }
 }
@@ -350,6 +396,9 @@ pub struct ShellReport {
     /// Quadrilateral meshes: faces round one hole meshed as O-grids, and disks as butterflies
     /// ([`mapped`]).
     pub o_grids: usize,
+    /// Quadrilateral meshes by the fast method: round faces whose elements the fields laid
+    /// ([`RoundFaces::Field`]).
+    pub field_faces: usize,
     /// Quadrilateral meshes: the elements the free method made outside the grids (recombined
     /// pairs and triangles left), before the split; none when every face is a grid.
     pub free_elements: usize,
@@ -593,6 +642,12 @@ struct Work<'a> {
     /// Whether the quadrilateral stage splits every element (all quadrilaterals) or keeps the
     /// recombined ones and the triangles left.
     halve: bool,
+    /// The faces [`RoundFaces`] names that get no grid of their own, and whether the fields lay
+    /// their elements.
+    round_faces: RoundFaces,
+    round: std::collections::BTreeSet<u32>,
+    /// The faces [`RoundFaces`] names, however they are meshed.
+    tapering: std::collections::BTreeSet<u32>,
     max_elements: usize,
     report: ShellReport,
 }
@@ -914,10 +969,16 @@ pub fn shell_mesh_on(input: &ShellInput, options: &ShellOptions, exact: Option<&
         held_chain,
         fixed,
         halve: options.kind == ShellKind::Quad4,
+        round_faces: options.round_faces,
+        round: Default::default(),
+        tapering: Default::default(),
         max_elements: options.max_elements,
         report: ShellReport { imprinted, ..ShellReport::default() },
     };
     w.classify(options.corner_angle)?;
+    if options.kind != ShellKind::Tri3 && options.method == QuadMethod::Fast {
+        w.find_round_faces(libm::cos(options.corner_angle.to_radians()));
+    }
     for _ in 0..options.passes {
         fieldcraft_model::progress::stage("shell: remesh", None, "");
         w.split()?;
@@ -1122,7 +1183,7 @@ impl Work<'_> {
     /// between its fixed ends and may still take the one node a grid beside it needs.
     fn most_edges(&self, nodes: &[u32]) -> usize {
         let field: f64 = nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1])) / self.edge_length(w[0], w[1])).sum();
-        let room = (field / COLLAPSE_BELOW).ceil() as usize;
+        let room = (field / FINEST_BESIDE).ceil() as usize;
         room.max((field.round() as usize).max(1) + 1)
     }
 

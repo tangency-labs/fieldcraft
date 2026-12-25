@@ -206,6 +206,28 @@ struct FaceMesh {
     torn: Vec<P>,
 }
 
+/// The fields a face's lattice is read from, on the points they were made on: the shell's own, or
+/// numbered by `local` from the shell's.
+struct FaceFields<'a> {
+    fields: &'a Fields,
+    points: &'a [P],
+    local: Option<&'a BTreeMap<u32, u32>>,
+}
+
+impl FaceFields<'_> {
+    /// The lattice coordinates of the shell's triangle `tri` ([`Fields::triangle_coordinates`]).
+    fn triangle_coordinates(&self, tri: [u32; 3]) -> Option<[[f64; 2]; 3]> {
+        let tri = match self.local {
+            None => tri,
+            Some(l) => {
+                let [Some(&a), Some(&b), Some(&c)] = tri.map(|v| l.get(&v)) else { return None };
+                [a, b, c]
+            }
+        };
+        self.fields.triangle_coordinates(self.points, tri)
+    }
+}
+
 /// A lattice point candidate: its place on the face and in the chart, and the size's triangle
 /// that gave it.
 struct Candidate {
@@ -291,6 +313,8 @@ impl Work<'_> {
             }
         }
 
+        let fields_points = self.points.clone();
+        let fields = FaceFields { fields: &f, points: &fields_points, local: None };
         // Each face's triangles, faces ascending.
         let mut by_face: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
         for (t, &face) in self.face.iter().enumerate() {
@@ -304,7 +328,7 @@ impl Work<'_> {
             fieldcraft_model::progress::check()?;
             waiting = waiting.saturating_sub(list.len());
             let budget = self.max_elements.saturating_sub(tris.len().saturating_add(waiting));
-            match self.lattice_face(face, list, &f, &singular, &curve_of, budget)? {
+            match self.lattice_face(face, list, &fields, &singular, &curve_of, budget)? {
                 Some(m) => {
                     report.faces += 1;
                     report.lattice_points += m.lattice_points;
@@ -346,11 +370,100 @@ impl Work<'_> {
         self.pair_and_finish(&curve_of, report, &causes)
     }
 
+    /// Lay the elements of `faces` along the fields, on the curve nodes they have (the fast method's
+    /// round faces, [`super::RoundFaces::Field`]): each face's triangles become its lattice
+    /// triangulation's, for the matching to pair. How many faces were; a face the lattice does not
+    /// take keeps its triangles.
+    pub(super) fn lay_field(&mut self, faces: &std::collections::BTreeSet<u32>) -> Result<usize> {
+        fieldcraft_model::progress::stage("shell: field-aligned faces", None, "");
+        let h = self.size;
+        let edges = edge_list(&self.tris);
+        let curve_of = self.curve_edge_map(&edges, &edge_groups(&edges));
+        // The fields of these faces alone: every curve round them is a hard isoline, so nothing
+        // beyond it reaches them.
+        let list: Vec<usize> = (0..self.tris.len()).filter(|&t| self.face.get(t).is_some_and(|f| faces.contains(f))).collect();
+        let mut local: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut verts: Vec<u32> = list.iter().filter_map(|&t| self.tris.get(t)).flatten().copied().collect();
+        verts.sort_unstable();
+        verts.dedup();
+        for (i, &v) in verts.iter().enumerate() {
+            local.insert(v, index(i)?);
+        }
+        let at = |v: u32| local.get(&v).copied().unwrap_or(0);
+        let points: Vec<P> = verts.iter().map(|&v| self.pt(v)).collect();
+        let tris: Vec<[u32; 3]> = list.iter().filter_map(|&t| self.tris.get(t)).map(|t| t.map(at)).collect();
+        // A curve's nodes are lattice points only where they stand about a size apart: rows meet
+        // the others where they come.
+        let mut spaced: BTreeMap<u32, bool> = BTreeMap::new();
+        let mut field_curves: Vec<(u32, u32, u32)> = Vec::new();
+        for (&(a, b), c) in curve_of.iter().filter(|((a, b), _)| local.contains_key(a) && local.contains_key(b)) {
+            let l = dist(self.pt(a), self.pt(b)) / h;
+            for v in [a, b] {
+                *spaced.entry(at(v)).or_insert(true) &= (super::COLLAPSE_BELOW..=super::SPLIT_ABOVE).contains(&l);
+            }
+            field_curves.push((at(a).min(at(b)), at(a).max(at(b)), c.unwrap_or(u32::MAX)));
+        }
+        field_curves.sort_unstable();
+        let corners: Vec<u32> = Vec::new();
+        let nodes: Vec<u32> = spaced.into_iter().filter(|(_, s)| *s).map(|(v, _)| v).collect();
+        let options = FieldOptions { max_elements: self.max_elements.max(points.len()), ..FieldOptions::default() };
+        let input = FieldInput { points: &points, triangles: &tris, curve_edges: &field_curves, corners: &corners, nodes: &nodes };
+        let f = fields_on(&input, &options, h, || Ok(None))?;
+        let mut laid: BTreeMap<u32, FaceMesh> = BTreeMap::new();
+        // The mesh's triangles with the faces laid so far: each budget is what the others leave.
+        let mut total = self.tris.len();
+        // One face at a time: its new nodes are numbered from the points there are.
+        for &face in faces {
+            fieldcraft_model::progress::check()?;
+            let own: Vec<usize> = (0..self.tris.len()).filter(|&t| self.face.get(t) == Some(&face)).collect();
+            let singular: Vec<bool> = {
+                let mut s = vec![false; self.tris.len()];
+                for &t in &own {
+                    if let (Some(x), Some(tri)) = (s.get_mut(t), self.tris.get(t)) {
+                        *x = f.cross.quarter_turns(tri.map(at)) != 0;
+                    }
+                }
+                s
+            };
+            let fields = FaceFields { fields: &f, points: &points, local: Some(&local) };
+            let others = total.saturating_sub(own.len());
+            let budget = self.max_elements.saturating_sub(others);
+            if let Some(m) = self.lattice_face(face, &own, &fields, &singular, &curve_of, budget)? {
+                total = others + m.triangles.len();
+                for &p in &m.nodes {
+                    self.points.push(p);
+                    self.place.push(Place::Face(face));
+                }
+                laid.insert(face, m);
+            }
+        }
+        let (tris, tags) = (std::mem::take(&mut self.tris), std::mem::take(&mut self.face));
+        for (tri, face) in tris.into_iter().zip(tags) {
+            if !laid.contains_key(&face) {
+                self.tris.push(tri);
+                self.face.push(face);
+            }
+        }
+        for (face, m) in &laid {
+            self.face.extend(std::iter::repeat_n(*face, m.triangles.len()));
+            self.tris.extend(&m.triangles);
+        }
+        Ok(laid.len())
+    }
+
     /// One face's lattice triangulation, or `None` when the face keeps its own triangles (it
     /// cannot be flattened, its boundary is not loops the chart takes, its triangulation fails or
     /// would take more than `budget` triangles, or an element of it fails the exact check;
     /// [`soft`], [`within_budget`]).
-    fn lattice_face(&self, face: u32, list: &[usize], f: &Fields, singular: &[bool], curve_of: &CurveOf, budget: usize) -> Result<Option<FaceMesh>> {
+    fn lattice_face(
+        &self,
+        face: u32,
+        list: &[usize],
+        f: &FaceFields,
+        singular: &[bool],
+        curve_of: &CurveOf,
+        budget: usize,
+    ) -> Result<Option<FaceMesh>> {
         let h = self.size;
         let base = index(self.points.len())?;
         // The face's own numbering: its vertices ascending.
@@ -412,7 +525,7 @@ impl Work<'_> {
                 continue;
             }
             let Some(&tri) = self.tris.get(t) else { continue };
-            let Some(lc) = f.triangle_coordinates(&self.points, tri) else { continue };
+            let Some(lc) = f.triangle_coordinates(tri) else { continue };
             let x = tri.map(|v| self.pt(v));
             let [Some(qa), Some(qb), Some(qc)] = local_tri.map(|v| chart.vertex(v)) else {
                 return Err(Error::Failed("a node of the face has no place in the chart".into()));

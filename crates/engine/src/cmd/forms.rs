@@ -2975,6 +2975,9 @@ pub const SHELL: &[Field] = &[
     choice("method", "Quad method", &[("fast", "Fast: recombine"), ("field", "Field-aligned (Instant Meshes)")])
         .help("Quadrilaterals only. Fast: the triangles remeshed at twice the size, recombined in pairs and split once, so all quadrilaterals; with triangles allowed, recombined at the size without that split. Field-aligned: element rows follow the edges and continue across fillets and blends; needs triangles allowed.")
         .def("\"fast\""),
+    choice("round_faces", "Round faces", &[("field", "Field-aligned"), ("radial", "Radial"), ("free", "Free")])
+        .help("Fast quadrilaterals only: a face between two round rims of very different size, such as a funnel, or a disc round a small bore. Field-aligned: even rows that bend to follow the rims. Radial: rings and radii, thinned three to one towards the middle. Free: recombined triangles.")
+        .def("\"field\""),
     flag("allow_triangles", "Allow triangles")
         .help("Quadrilaterals only: keep the triangles that pair into no good quadrilateral (quad-dominant). The fast method then skips the final split into quadrilaterals; the field-aligned method needs it for now.")
         .def("false"),

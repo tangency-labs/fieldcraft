@@ -756,7 +756,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     let folded: Option<Vec<&str>> = if mid {
                         Some(crate::midsurface_form::hidden_advanced(fields))
                     } else if size_line.is_some() {
-                        Some(crate::mesher_form::hidden_advanced(fields))
+                        Some(crate::mesher_form::hidden_advanced(fields, &obj))
                     } else if fields.iter().any(|f| tuned.contains(&f.key)) {
                         Some(fields.iter().map(|f| f.key).filter(|k| !tuned.contains(k)).collect())
                     } else {
