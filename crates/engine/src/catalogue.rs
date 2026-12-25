@@ -1035,7 +1035,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Assess",
         "Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A)",
     ),
-    soon("results.safety_factor", "Safety Factor", Evaluate, "Assess", "M9", "Safety factor against an allowable"),
+    ready("results.safety_factor", "Safety Factor", Evaluate, "Assess", "The least factor of safety against yield in each section, where it is, and whether it reaches a required one"),
     ready_more(
         "results.fatigue",
         "Fatigue",

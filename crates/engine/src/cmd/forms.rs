@@ -4571,6 +4571,14 @@ pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
 ];
+pub const RESULTS_SAFETY_FACTOR: &[Field] = &[
+    SOLVED,
+    reference("set", "Set", C::Set).help("Assess this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
+    above_zero("required", "Required factor", D::None)
+        .help("The factor the design must reach; the reply says whether the least one does.")
+        .hint("none"),
+    int("frame", "Frame", 0, 1_000_000_000).help("The frame of an explicit or nonlinear step.").hint("the last"),
+];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
@@ -4804,6 +4812,9 @@ mod tests {
         "FIELDCRAFT_CRASH_TEST",
         "no relaxation field",
         "no saved view",
+        "has no stress to assess",
+        "factor of safety requires",
+        "Factor of safety (von Mises) is not available",
         "no render",
     ];
 

@@ -19,7 +19,7 @@ pub const PATH: CommandSpec = CommandSpec {
     run: path,
 };
 
-fn optional_index(p: &Value, key: &str) -> Result<Option<usize>> {
+pub(super) fn optional_index(p: &Value, key: &str) -> Result<Option<usize>> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v

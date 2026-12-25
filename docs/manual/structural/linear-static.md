@@ -177,6 +177,20 @@ shared by different materials.
 {"command": "results.contour", "params": {"step": "Load", "field": "safety_factor", "range": {"max": 10}}}
 ```
 
+`results.safety_factor` gives the least factor in each section and over the model, with its node, and
+checks it against a required one. A `set` limits it to that set's nodes, to leave out the singular
+stress at a support:
+
+```json
+{"command": "results.safety_factor", "params": {"step": "Load", "set": "fillet", "required": 1.5}}
+```
+
+Its factors are the contour's, with two exceptions. In linear static shells the nodal stress the contour
+draws is their top surface's, while the query takes the largest of each element's bottom, middle and top
+stresses at the node, not averaged. At a node shared by different materials the contour takes the least
+yield strength there, while the query gives each section the factor of its own. Beams and trusses are not assessed, and it says so.
+The oracle case `safety-factor-shell-strip` checks a strip in tension and bending.
+
 Assign yield strengths using `model.material.strength` before solving; missing strengths are
 reported by material name. Stale results must be solved again. Nonlinear static frames retaining
 stress use the initial specified yield strength, not the current hardening stress. A linear

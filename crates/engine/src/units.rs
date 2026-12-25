@@ -801,6 +801,15 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "results.safety_factor",
+        &[
+            ("/minimum/von_mises", Dim::Stress),
+            ("/minimum/yield", Dim::Stress),
+            ("/sections/*/von_mises", Dim::Stress),
+            ("/sections/*/yield", Dim::Stress),
+        ],
+    ),
+    (
         "results.linearize",
         &[
             ("/from", Dim::Length),

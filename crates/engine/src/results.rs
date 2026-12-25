@@ -9,9 +9,9 @@
 //! earlier revision is still shown, marked stale ([`Session::latest_result`]).
 
 use fieldcraft_explicit::{ExplicitResult, Frame};
-use fieldcraft_model::Model;
 use fieldcraft_model::units::DisplaySystem;
 pub use fieldcraft_model::units::Quantity;
+use fieldcraft_model::{Model, Section};
 use fieldcraft_render::DisplayMesh;
 use fieldcraft_solver::{
     BucklingResult, CavityResult, DrivenResult, FrequencyResult, HarmonicResult, HeatResult, MagnetostaticResult, Mode, StaticResult,
@@ -1207,6 +1207,60 @@ fn nodal_stresses<'a>(
     }
 }
 
+/// The nodal stresses a factor of safety is made of, averaged over the elements but those `left_out`.
+pub(crate) fn safety_stresses<'a>(
+    model: &Model,
+    r: &'a StepResult,
+    pick: Pick,
+    left_out: &std::collections::BTreeSet<u32>,
+) -> Result<std::borrow::Cow<'a, [[f64; 6]]>> {
+    let field = Field::SafetyFactor;
+    if let Kind::Explicit(e) = r.kind()
+        && !left_out.is_empty()
+    {
+        let f = frame(e, pick)?;
+        if !f.stress.is_empty() {
+            let kept = e.elements.iter().copied().zip(f.stress.iter().copied()).filter(|(label, _)| !left_out.contains(label));
+            let (elements, stress): (Vec<u32>, Vec<[f64; 6]>) = kept.unzip();
+            return Ok(std::borrow::Cow::Owned(nodal_average(model, &e.nodes, &elements, &stress)));
+        }
+    }
+    // Of the static steps only a linear one takes trusses.
+    if let Kind::Static(s) = r.kind()
+        && s.nonlinear.is_none()
+        && s.elements.iter().any(|e| left_out.contains(&e.label))
+    {
+        return Ok(std::borrow::Cow::Owned(static_average(model, s, left_out)));
+    }
+    nodal_stresses(model, r, field, pick, saved_frame(r, field, pick)?)
+}
+
+/// The nodal stresses of a linear static step with those at the nodes of the elements `left_out` averaged
+/// again without them, as the solver averages: the solids' and the shells' top faces'.
+fn static_average(model: &Model, r: &fieldcraft_solver::StaticResult, left_out: &std::collections::BTreeSet<u32>) -> Vec<[f64; 6]> {
+    let place = |n: &u32| r.nodes.binary_search(n).ok();
+    let of = |label: &u32| model.element(*label).into_iter().flat_map(|e| &e.nodes);
+    // Each node's sum and count.
+    let mut again: std::collections::BTreeMap<usize, ([f64; 6], f64)> =
+        left_out.iter().flat_map(of).filter_map(place).map(|i| (i, ([0.0; 6], 0.0))).collect();
+    let kept = r.elements.iter().filter(|e| !left_out.contains(&e.label)).map(|e| (&e.label, &e.nodal));
+    for (label, stresses) in kept.chain(r.shells.iter().map(|e| (&e.label, &e.stress.top))) {
+        for (n, stress) in of(label).zip(stresses) {
+            if let Some((sum, count)) = place(n).and_then(|i| again.get_mut(&i)) {
+                sum.iter_mut().zip(stress).for_each(|(a, b)| *a += b);
+                *count += 1.0;
+            }
+        }
+    }
+    let mut out = r.stress.clone();
+    for (i, (sum, count)) in again {
+        if let Some(stress) = out.get_mut(i) {
+            *stress = sum.map(|v| if count > 0.0 { v / count } else { 0.0 });
+        }
+    }
+    out
+}
+
 /// What a factor of safety between the nodes is made of: the nodal stresses and each element's
 /// yield strength. Errors as the factor of safety field does.
 pub(crate) fn stresses_and_yields<'a>(
@@ -1214,9 +1268,7 @@ pub(crate) fn stresses_and_yields<'a>(
     r: &'a StepResult,
     pick: Pick,
 ) -> Result<(std::borrow::Cow<'a, [[f64; 6]]>, std::collections::BTreeMap<u32, f64>)> {
-    let field = Field::SafetyFactor;
-    let stress = nodal_stresses(model, r, field, pick, saved_frame(r, field, pick)?)?;
-    Ok((stress, element_yields(model, r.nodes())?))
+    Ok((safety_stresses(model, r, pick, &Default::default())?, element_yields(model, r.nodes(), &|_| true)?))
 }
 
 /// A field's value at every node of the result, in [`StepResult::nodes`] order. `model` gives
@@ -1325,12 +1377,12 @@ fn safety_factors(model: &Model, nodes: &[u32], stress: &[[f64; 6]]) -> Result<V
     Ok(yields.into_iter().zip(stress).map(|(y, t)| y / fieldcraft_fem::von_mises(t)).collect())
 }
 
-/// Each element's yield strength by its section (the least of several). Refuses a material
-/// without one on an element with a result node.
-fn element_yields(model: &Model, nodes: &[u32]) -> Result<std::collections::BTreeMap<u32, f64>> {
+/// Each element's yield strength by its section (the least of several), of the sections `assessed`.
+/// Refuses a material without one on an element with one of `nodes` (sorted).
+pub(crate) fn element_yields(model: &Model, nodes: &[u32], assessed: &dyn Fn(&Section) -> bool) -> Result<std::collections::BTreeMap<u32, f64>> {
     let mut yields = std::collections::BTreeMap::new();
     let mut missing = std::collections::BTreeSet::new();
-    for section in model.sections().values() {
+    for section in model.sections().values().filter(|s| assessed(s)) {
         let set = model.resolve_set(&section.set)?;
         let strength = model.material(&section.material).and_then(|m| m.strength);
         for label in set.elements {
@@ -1358,7 +1410,7 @@ fn node_yields(model: &Model, nodes: &[u32], stress: &[[f64; 6]]) -> Result<Vec<
         return Err(EngineError::Params("factor of safety requires saved nodal stresses".into()));
     }
     let mut yields = vec![f64::NAN; nodes.len()];
-    for (label, strength) in element_yields(model, nodes)? {
+    for (label, strength) in element_yields(model, nodes, &|_| true)? {
         for node in model.element(label).into_iter().flat_map(|e| &e.nodes) {
             if let Some(least) = nodes.binary_search(node).ok().and_then(|i| yields.get_mut(i)) {
                 *least = least.min(strength);
@@ -1866,7 +1918,7 @@ mod tests {
         let factors = safety_factors(&model, &[1, 2, 3], &stress).unwrap();
         assert_eq!(factors, vec![4.0, 2.0, f64::INFINITY]);
         // Between the nodes an element yields at its own strength, the shared node's included.
-        assert_eq!(element_yields(&model, &[1, 2, 3]).unwrap().into_iter().collect::<Vec<_>>(), [(1, 400e6), (2, 200e6)]);
+        assert_eq!(element_yields(&model, &[1, 2, 3], &|_| true).unwrap().into_iter().collect::<Vec<_>>(), [(1, 400e6), (2, 200e6)]);
         let mut weak = model.material("Weak").unwrap().clone();
         weak.strength = None;
         model.replace_material("Weak", weak).unwrap();
