@@ -1099,7 +1099,7 @@ pub const STEP_ACTIVATE: CommandSpec = CommandSpec {
 pub const RENAME: CommandSpec = CommandSpec {
     id: "model.rename",
     label: "Rename",
-    params: r#"{"kind": "set" | "material" | "section" | "step" | "boundary_condition" | "load" | "reference_point" | "coupling" | "contact" | "tie" | "point_mass" | "spring" | "connector" | "fluid_domain" | "datum" | "amplitude", "from": "end", "to": "Tip"} — renames the definition and every reference to it (sets in sections, couplings, contacts, ties, discrete elements, boundary conditions, loads and explicit steps; materials in sections and fluid domains; reference points; boundary conditions and loads in the steps they are active in; steps in imperfections; fluid domains in fluid steps; datum planes in partitions). A name already taken is refused; the viewport's hidden items follow the new name"#,
+    params: r#"{"kind": "set" | "material" | "section" | "step" | "boundary_condition" | "load" | "reference_point" | "coupling" | "contact" | "tie" | "point_mass" | "spring" | "connector" | "fluid_domain" | "datum" | "amplitude" | "requirement", "from": "end", "to": "Tip"} — renames the definition and every reference to it (sets in sections, couplings, contacts, ties, discrete elements, boundary conditions, loads and explicit steps; materials in sections and fluid domains; reference points; boundary conditions and loads in the steps they are active in; steps in imperfections; fluid domains in fluid steps; datum planes in partitions). A name already taken is refused; the viewport's hidden items follow the new name"#,
     form: Some(super::forms::RENAME),
     kind: CommandKind::Model,
     requires: &[],
@@ -1125,6 +1125,7 @@ pub const RENAME_KINDS: &[(&str, RenameKind)] = &[
     ("fluid_domain", RenameKind::FluidDomain),
     ("datum", RenameKind::Datum),
     ("amplitude", RenameKind::Amplitude),
+    ("requirement", RenameKind::Requirement),
 ];
 
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {

@@ -39,7 +39,7 @@ pub(crate) const GRID_SOLVE: &str = "solve.static.grid";
 pub const NO_RERUN: [&str; 1] = ["mesh.clear"];
 
 /// Replies that only read the model, refreshed when it changes; any other reply closes then.
-pub const LIVE: [&str; 3] = ["model.check", "model.activity", "geometry.defeature.propose"];
+pub const LIVE: [&str; 4] = ["model.check", "model.activity", "geometry.defeature.propose", "results.requirements"];
 
 /// The status line's text (after the command's label) is cut to this many characters.
 const MAX_LINE: usize = 120;
@@ -121,6 +121,10 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
             Some(h) => format!("{held}; {}", h.trim_end_matches(" (details in the panel)")),
             None => held,
         }),
+        "results.requirements" => {
+            let n = |key: &str| v["summary"][key].as_u64().unwrap_or(0);
+            Some(format!("{} met, {} not met, {} not evaluated", n("met"), n("not_met"), n("not_evaluated")))
+        }
         "results.reactions" => serde_json::from_value::<Vec<f64>>(v["total"]["force"].clone())
             .ok()
             .map(|f| format!("total reaction force ({})", with_unit(components(&f, 0.0), unit(Quantity::Force, Some(units)).as_deref()))),
@@ -315,6 +319,13 @@ enum Act {
         name: String,
         features: Vec<u64>,
     },
+    /// Show where a requirement's value is: its step, its field and the node.
+    Governing {
+        requirement: String,
+        step: String,
+        node: u32,
+        frame: Option<u64>,
+    },
     /// Switch a linear static step to a small-sliding, one-increment nonlinear static step.
     MakeStepNonlinear(String),
 }
@@ -353,6 +364,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 solve_summary(ui, t, &reply.value, units, &face);
             }
             "model.activity" => activity(ui, t, &reply.value),
+            "results.requirements" => requirements(ui, t, &reply.value, &mut acts),
             "geometry.bodies" => bodies(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
@@ -421,6 +433,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 }
                 let _ = set_defeature(app, &name, all);
             }
+            Act::Governing { requirement, step, node, frame } => show_governing(app, &requirement, &step, node, frame),
             Act::MakeStepNonlinear(step) => {
                 let _ = app.make_step_nonlinear(&step);
             }
@@ -1110,6 +1123,103 @@ fn activity(ui: &mut egui::Ui, t: &Tokens, v: &Value) {
     });
 }
 
+/// The rows of `results.requirements` in the order they need a look: those not met, the largest
+/// shortfall first, those not evaluated, then those met, the smallest margin first.
+fn requirement_rows(v: &Value) -> Vec<&Value> {
+    let mut rows: Vec<&Value> = v["rows"].as_array().into_iter().flatten().collect();
+    let place = |r: &Value| match r["status"].as_str() {
+        Some("not_met") => 0,
+        Some("met") => 2,
+        _ => 1,
+    };
+    // Without a margin: a limit of 0 not met comes first, a value on the safe side last.
+    let margin = |r: &Value| r["margin"].as_f64().unwrap_or(if place(r) == 0 { f64::NEG_INFINITY } else { f64::INFINITY });
+    rows.sort_by(|a, b| place(a).cmp(&place(b)).then(margin(a).total_cmp(&margin(b))));
+    rows
+}
+
+/// A margin as a signed percentage: `+12.5 %`, 0 % exactly met.
+fn margin_text(r: &Value) -> String {
+    r["margin"].as_f64().map_or_else(
+        || "∞".into(),
+        |m| {
+            let shown = crate::describe::quantity(sig3(100.0 * m));
+            // A no-break space: the sign stays with its number.
+            if m > 0.0 { format!("+{shown}\u{a0}%") } else { format!("{shown}\u{a0}%") }
+        },
+    )
+}
+
+/// The requirements against the solved steps, an entry each as Check Model lists its findings: the
+/// requirement, its step and margin, then what was reached against the limit, or why there is no
+/// answer; Show goes to where the value is.
+fn requirements(ui: &mut egui::Ui, t: &Tokens, v: &Value, acts: &mut Vec<Act>) {
+    let rows = requirement_rows(v);
+    for (i, r) in rows.iter().take(MAX_ROWS).enumerate() {
+        let name = r["requirement"].as_str().unwrap_or_default().to_string();
+        let step = r["step"].as_str().map(str::to_string);
+        let (status, tip) = match r["status"].as_str() {
+            Some("met") => (kit::CheckStatus::Ok, "Met"),
+            Some("not_met") => (kit::CheckStatus::Error, "Not met"),
+            _ => (kit::CheckStatus::Warning, "Not evaluated"),
+        };
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            if let (Some(step), Some(node)) = (&step, r["node"].as_u64().and_then(|n| u32::try_from(n).ok()))
+                && kit::button(ui, "Show", kit::Button::Small).backing_on_hover_text(format!("Show node {node}, where the value is")).clicked()
+            {
+                acts.push(Act::Governing { requirement: name.clone(), step: step.clone(), node, frame: r["frame"].as_u64() });
+            }
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                let title = step.as_ref().map_or_else(|| name.clone(), |step| format!("{name} · {step}"));
+                kit::check_status_line(ui, &format!("fc_requirement:{i}"), &title, status).backing_on_hover_text(tip);
+                kit::text(ui, &requirement_line(r), kit::Text::Report("fc_requirement:line", false));
+            });
+        });
+        if i + 1 < rows.len() {
+            kit::divider(ui, &format!("fc_requirement:{i}"));
+        }
+    }
+    more(ui, t, rows.len());
+    ui.add_space(4.0);
+    if kit::button(ui, "New requirement", kit::Button::Normal).clicked() {
+        acts.push(Act::Start("model.requirement.create"));
+    }
+}
+
+/// What a requirement's row says under its name: `151 MPa, at most 200 MPa with factor 1.5;
+/// margin −11.7 %`, or why it was not evaluated.
+fn requirement_line(r: &Value) -> String {
+    let unit = r["unit"].as_str();
+    let amount = |x: &Value| match x.as_f64() {
+        Some(n) => with_unit(number(n), unit),
+        None => "∞".into(),
+    };
+    let side = if r["bound"] == "min" { "at least" } else { "at most" };
+    let factor =
+        r["factor"].as_f64().filter(|f| *f != 1.0).map(|f| format!(" with factor {}", crate::describe::quantity(sig3(f)))).unwrap_or_default();
+    let limit = format!("{side} {}{factor}", amount(&r["limit"]));
+    match r["reason"].as_str() {
+        Some(reason) => format!("Not evaluated ({limit}): {reason}"),
+        None if r["margin"].is_null() => format!("{}, {limit}", amount(&r["value"])),
+        None => format!("{}, {limit}; margin {}", amount(&r["value"]), margin_text(r)),
+    }
+}
+
+/// Contour the field requirement `name` limits in `step` and probe the node that governs it.
+fn show_governing(app: &mut ModelApp, name: &str, step: &str, node: u32, frame: Option<u64>) {
+    let Some(fieldcraft_model::LimitedQuantity::Field { field, .. }) = app.session.model.design_requirement(name).map(|r| r.quantity.clone()) else {
+        return;
+    };
+    // The table stays open beside what it points to.
+    let kept = app.reply.clone();
+    let shown = app.run("results.contour", serde_json::json!({"step": step, "field": field})).is_ok()
+        && frame.is_none_or(|k| app.run("results.frame", serde_json::json!({"step": step, "frame": k})).is_ok());
+    if shown {
+        let _ = app.probe_node(node);
+    }
+    app.reply = kept;
+}
+
 /// A solved step's peaks in one line: `max |U| 0.05063 mm, max Mises 1,368 MPa, 115,665 DOFs`.
 fn solve_line(v: &Value, units: Option<&DisplaySystem>) -> String {
     let mut parts = Vec::new();
@@ -1741,6 +1851,46 @@ mod tests {
         let button = solidcraft_ui_registry::rect_of("dialog:button::Run again").expect("the Run again button");
         let height = solidcraft_theme::Tokens::get().control_height;
         assert!(button.height() >= height - 0.5, "Run again is {} pt tall, the kit's buttons {height}", button.height());
+    }
+
+    /// The requirements that need a look come first; a click shows the governing node in the step's
+    /// contour, with the table still open; an edit of the model reads them again.
+    #[test]
+    fn requirements_lead_with_what_is_not_met() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
+        let step = app.session.model.steps()[0].name.clone();
+        let field = |name: &str, limit: f64| json!({"name": name, "quantity": {"type": "field", "field": "displacement", "take": "max"}, "bound": "max", "limit": limit, "steps": [step]});
+        app.run("model.requirement.create", field("Loose", 1e6)).unwrap();
+        app.run("model.requirement.create", field("Tight", 1e-9)).unwrap();
+        app.run("results.requirements", json!({})).unwrap();
+        let rows = |app: &ModelApp| -> Vec<(String, String)> {
+            let v = &app.reply.as_ref().expect("the table is open").value;
+            requirement_rows(v).iter().map(|r| (r["requirement"].as_str().unwrap().into(), r["status"].as_str().unwrap().into())).collect()
+        };
+        assert!(rows(&app).iter().all(|(_, s)| s == "not_evaluated"), "nothing is solved");
+        app.run("solve.static", json!({"step": step})).unwrap();
+        app.run("results.requirements", json!({})).unwrap();
+        assert_eq!(rows(&app), [("Tight".into(), "not_met".into()), ("Loose".into(), "met".into())]);
+        let v = app.reply.as_ref().unwrap().value.clone();
+        let line = requirement_line(&json!({"value": 151.0, "bound": "max", "limit": 200.0, "factor": 1.5, "unit": "MPa", "margin": -0.117}));
+        assert!(line.contains(", at most ") && line.contains(" with factor 1.5; margin ") && line.ends_with("11.7\u{a0}%"), "{line}");
+        assert_eq!(summary("results.requirements", &v), "1 met, 1 not met, 0 not evaluated");
+        let t = Tokens::get(false);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(&mut app, ui, &t));
+        out.textures_delta.clear();
+
+        let node = u32::try_from(requirement_rows(&v)[0]["node"].as_u64().unwrap()).unwrap();
+        show_governing(&mut app, "Tight", &step, node, None);
+        let view = app.session.results_view.as_ref().unwrap();
+        assert_eq!(view.contour, Some(fieldcraft_engine::results::Field::Displacement));
+        assert_eq!(app.probe.as_ref().map(|p| p.node), Some(node));
+        assert_eq!(rows(&app).len(), 2, "the table stays open");
+
+        let load = app.session.model.loads().keys().next().unwrap().clone();
+        app.run("model.step.activate", json!({"step": step, "loads": [load], "active": false})).unwrap();
+        assert!(rows(&app).iter().all(|(_, s)| s == "not_evaluated"), "a changed model has no answer until it is solved");
     }
 
     #[test]

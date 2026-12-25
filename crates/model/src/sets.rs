@@ -157,6 +157,7 @@ impl Model {
             .extend(self.boundary_conditions.iter().filter(|(_, b)| b.target().set() == Some(set)).map(|(n, _)| format!("boundary condition `{n}`")));
         users.extend(self.loads.iter().filter(|(_, l)| l.set() == Some(set)).map(|(n, _)| format!("load `{n}`")));
         users.extend(self.steps.iter().filter(|s| s.procedure.sets().any(|x| x == set)).map(|s| format!("step `{}`", s.name)));
+        users.extend(self.requirements.iter().filter(|(_, r)| r.quantity.set() == Some(set)).map(|(n, _)| format!("requirement `{n}`")));
         users
     }
 

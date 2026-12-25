@@ -2120,6 +2120,7 @@ pub const RENAME: &[Field] = &[
             ("fluid_domain", "Fluid domain"),
             ("datum", "Datum"),
             ("amplitude", "Amplitude"),
+            ("requirement", "Requirement"),
         ],
     )
     .help("What kind of definition to rename.")
@@ -2767,6 +2768,75 @@ pub const SYMMETRY: &[Field] = &[
     reference("set", "Set", C::Set).help("The faces on the plane; found from the design when empty.").hint("the faces of the design on the plane"),
     references("bodies", "Bodies", C::Body).help("The bodies cut by the symmetry plane; every body when empty.").hint("every body"),
 ];
+
+/// `model.requirement.create` and `.edit`.
+pub const DESIGN_REQUIREMENT: &[Field] = &[
+    NAME,
+    variants(
+        "quantity",
+        "Quantity",
+        &[
+            variant(
+                "field",
+                "Results field",
+                &[
+                    choice("field", "Field", NODAL_FIELDS)
+                        .help("The results field whose largest or smallest value is limited.")
+                        .req()
+                        .def("\"von_mises\""),
+                    reference("set", "Set", C::Set).help("The nodes read, such as those away from a singular corner.").hint("every node"),
+                    choice("take", "Value", &[("max", "Largest"), ("min", "Smallest")])
+                        .help("Which value of the field over the set.")
+                        .req()
+                        .def("\"max\""),
+                ],
+            ),
+            variant(
+                "reaction",
+                "Reaction of a set",
+                &[
+                    reference("set", "Set", C::Set).help("The supported nodes whose reactions are summed.").req(),
+                    choice(
+                        "part",
+                        "Part",
+                        &[
+                            ("force", "Force"),
+                            ("fx", "Force X"),
+                            ("fy", "Force Y"),
+                            ("fz", "Force Z"),
+                            ("moment", "Moment"),
+                            ("mx", "Moment X"),
+                            ("my", "Moment Y"),
+                            ("mz", "Moment Z"),
+                        ],
+                    )
+                    .help("A component, or the magnitude of the force or the moment.")
+                    .req()
+                    .def("\"force\""),
+                    xyz("about", "Moments about", D::Length).help("The point moments are taken about.").hint("the origin"),
+                ],
+            ),
+            variant("frequency", "Natural frequency", &[int("mode", "Mode", 1, 1_000_000).help("The mode, from 1.").req().def("1")]),
+            variant("buckling", "Buckling load factor", &[int("mode", "Mode", 1, 1_000_000).help("The mode, from 1.").req().def("1")]),
+        ],
+    )
+    .help("What is limited.")
+    .req()
+    .def(r#"{"type": "field"}"#),
+    choice("bound", "Limit is", &[("max", "The most allowed"), ("min", "The least needed")])
+        .help("Which side of the limit the value has to be on.")
+        .req()
+        .def("\"max\""),
+    num("limit", "Limit", D::Limit).help("The limit, in the quantity's unit; yours, none is built in.").req(),
+    above_zero("factor", "Factor", D::None)
+        .help("Makes the requirement harder: 1.5 asks for one and a half times the reserve. Leave it out for a temperature.")
+        .def("1"),
+    references("steps", "Steps", C::Step).help("The steps it holds for.").hint("every step that gives the quantity"),
+    text("source", "Source").help("Where the limit comes from, such as a drawing note."),
+];
+pub const DESIGN_REQUIREMENT_DELETE: &[Field] = existing!("Requirement", C::DesignRequirement);
+pub const RESULTS_REQUIREMENTS: &[Field] =
+    &[references("names", "Requirements", C::DesignRequirement).help("The requirements to evaluate.").hint("all of them")];
 
 pub const CYCLIC_SYMMETRY_CREATE: &[Field] = &[
     NAME,

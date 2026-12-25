@@ -850,6 +850,7 @@ impl Model {
             instances,
             // Load factors and choices only: dimensionless.
             fatigue: _,
+            requirements,
         } = self;
         for n in nodes.values_mut() {
             each(&mut n.xyz, Q::Length, f);
@@ -904,6 +905,13 @@ impl Model {
         }
         for m in midsurfaces {
             f(Q::Length, &mut m.max_thickness);
+        }
+        // The limits are not listed: a field's quantity is the engine's to say. No command that works on
+        // a converted copy reads or makes one, and one that is unchanged keeps its value.
+        for r in requirements.values_mut() {
+            if let LimitedQuantity::Reaction { about: Some(p), .. } = &mut r.quantity {
+                each(p, Q::Length, f);
+            }
         }
         for inst in instances {
             f(Q::Length, &mut inst.transform[3]);
@@ -1005,6 +1013,7 @@ impl Model {
         keep_map(&self.mesh_plans, &c.mesh_plans, &b.mesh_plans, &mut out.mesh_plans);
         keep_list(&self.stitches, &c.stitches, &b.stitches, &mut out.stitches);
         keep_list(&self.midsurfaces, &c.midsurfaces, &b.midsurfaces, &mut out.midsurfaces);
+        keep_map(&self.requirements, &c.requirements, &b.requirements, &mut out.requirements);
         keep_by_id(&self.instances, &c.instances, &b.instances, &mut out.instances, |inst| inst.id.as_str());
         Ok(out)
     }

@@ -9,6 +9,7 @@ pub(crate) mod datum;
 pub(crate) mod deck;
 mod defeature;
 pub(crate) mod define;
+mod design_requirement;
 pub mod diagnostics;
 pub(crate) mod edit;
 mod em_results;
@@ -260,6 +261,10 @@ pub static ALL: &[CommandSpec] = &[
     define::BOUNDARY_CONDITION_DELETE,
     symmetry::SYMMETRY,
     supports::REMOTE,
+    design_requirement::CREATE,
+    design_requirement::EDIT,
+    design_requirement::DELETE,
+    design_requirement::REPORT,
     cyclic::CYCLIC_SYMMETRY_CREATE,
     cyclic::CYCLIC_SYMMETRY_DELETE,
     define::LOAD_CREATE,

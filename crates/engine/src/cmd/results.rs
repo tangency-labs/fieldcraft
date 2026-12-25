@@ -946,6 +946,18 @@ pub(crate) fn reaction_sum(
     nodes: &mut dyn Iterator<Item = u32>,
     about: [f64; 3],
 ) -> Value {
+    let (force, moment, count) = reaction_vectors(s, r, reaction, nodes, about);
+    json!({"nodes": count, "force": force, "moment": moment})
+}
+
+/// [`reaction_sum`]'s force and moment, and how many of `nodes` have a reaction.
+pub(crate) fn reaction_vectors(
+    s: &Session,
+    r: &fieldcraft_solver::StaticResult,
+    reaction: &dyn Fn(usize) -> Option<[f64; 3]>,
+    nodes: &mut dyn Iterator<Item = u32>,
+    about: [f64; 3],
+) -> ([f64; 3], [f64; 3], usize) {
     let (mut force, mut moment, mut count) = ([0.0; 3], [0.0; 3], 0usize);
     for label in nodes {
         let (Ok(i), Some(node)) = (r.nodes.binary_search(&label), s.model.node(label)) else { continue };
@@ -959,7 +971,7 @@ pub(crate) fn reaction_sum(
         moment[2] += d[0] * f[1] - d[1] * f[0];
         count += 1;
     }
-    json!({"nodes": count, "force": force, "moment": moment})
+    (force, moment, count)
 }
 
 /// Most files one `results.export.vtu` writes.

@@ -1151,7 +1151,8 @@ impl ModelApp {
         // The results display commands reply with what is shown, which the viewport shows.
         // The reaction sums and the forces show in the results panel, not the context panel.
         let in_panel = matches!(id, "results.reactions" | "results.fluid.forces");
-        let display = (id.starts_with("results.") && !in_panel) || id == "solve.run";
+        // The requirements are a table of their own (`reply`), not a display.
+        let display = (id.starts_with("results.") && !in_panel && id != "results.requirements") || id == "solve.run";
         // The reaction sums show in the results panel, however they were asked for.
         if id == "results.reactions"
             && let Ok(v) = &r
@@ -1553,6 +1554,7 @@ impl ModelApp {
             "geometry.datum.axis" => ("Axis", Collection::Datum),
             "geometry.datum.point" => ("Point", Collection::Datum),
             "geometry.partition" => ("Partition", Collection::Partition),
+            "model.requirement.create" => ("Requirement", Collection::DesignRequirement),
             "geometry.faces.merge" => ("Merge", Collection::FaceMerge),
             // An absorption is a face merge.
             "geometry.face.absorb" => ("Absorb", Collection::FaceMerge),
