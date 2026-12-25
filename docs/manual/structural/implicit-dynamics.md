@@ -3,16 +3,16 @@
 An implicit dynamic step computes the linear transient response of a structure to loads that
 act over many periods of its lower modes: a load suddenly applied, a structure released with a
 velocity, the ring-down of a damped structure. It integrates the equations of motion
-M ü + C u̇ + K u = F by Newmark's average acceleration method or the HHT-α method in constant
-increments, on one factorization, so the increment follows the response wanted rather than the
+M ü + C u̇ + K u = F by Newmark's average acceleration method, the HHT-α method or the
+generalised-α method in constant increments, on one factorization, so the increment follows the response wanted rather than the
 mesh's highest frequency, as it must in an [explicit dynamic step](explicit-dynamics.md).
 
 | | |
 |---|---|
 | **Commands** | `solve.implicit_dynamic` (and `solve.run`), `model.step.create` / `model.step.edit` (define), `solve.history` (histories), `solve.probe` (frames), `results.frame`, `results.xy` |
-| **Step procedure** | `{"type": "implicit_dynamic", "end_time", "increment", "hht_alpha", "damping", …}` |
+| **Step procedure** | `{"type": "implicit_dynamic", "end_time", "increment", "hht_alpha" \| "rho_infinity", "damping", …}` |
 | **Solver** | `crates/solver` (CPU, f64) |
-| **Method** | HHT-α (Hilber, Hughes & Taylor 1977), Newmark's average acceleration at α = 0 (Newmark 1959), in the acceleration form of Hughes 2000, §9.3; sparse Cholesky factor of M + (1 + α)γh C + (1 + α)βh² K |
+| **Method** | HHT-α (Hilber, Hughes & Taylor 1977), Newmark's average acceleration at α = 0 (Newmark 1959), in the acceleration form of Hughes 2000, §9.3; or generalised-α (Chung & Hulbert 1993); sparse Cholesky factor of (1 − α_m) M + (1 − α_f)(γh C + βh² K) |
 | **Verified by** | Oracle `tests/oracle/implicit-damped-oscillator`; `crates/solver/tests/implicit_dynamic.rs`; `solve_run_keeps_frames_and_histories_that_reopen`, `hostile_steps_and_parameters_are_refused` (`crates/engine/src/cmd/implicit_dynamic.rs`); `damping_serves_the_harmonic_and_the_time_domain`, `implicit_dynamic_procedures` (`crates/model/src/steps.rs`) |
 
 ## Synopsis
@@ -41,6 +41,7 @@ Procedure fields go inside `"procedure": {"type": "implicit_dynamic", ...}`:
 | `end_time` | > 0 | required | duration of the step |
 | `increment` | > 0, at most 10⁶ increments over the step | required | the time increment asked for; the increment taken is `end_time` / ⌈`end_time` / `increment`⌉, so the step ends exactly at `end_time` |
 | `hht_alpha` | −1/3 to 0 | 0 | the HHT-α parameter: 0 is Newmark's average acceleration (no numerical damping); below 0 the modes the increment does not resolve are damped |
+| `rho_infinity` | 0 to 1; not with a nonzero `hht_alpha` | none (HHT-α) | the generalised-α method with this spectral radius at ωh → ∞: 1 damps no mode, 0 damps the unresolved modes the most (their spectral radius tends to 0, an asymptotic limit: it does not stop them in one increment); for the same ρ∞ above ½ it damps the resolved modes less than HHT-α; at ½ it is HHT-α with `hht_alpha` −1/3; below ½ no `hht_alpha` allowed here damps the unresolved modes as much |
 | `damping` | `{"alpha", "beta"}`, each 0 to 10³⁰ (`MAX_DAMPING`) | 0, 0 | Rayleigh damping C = α M + β K, α per time unit, β a time (`structural` loss factor is refused in the time domain) |
 | `output_interval` | > 0, at most 10 000 frames | `end_time` / 20 | time between field frames, rounded to whole increments |
 | `history_interval` | > 0, at most 10⁶ samples | `end_time` / 1000 | time between history samples, rounded to whole increments |
@@ -97,6 +98,26 @@ T̄ / T = (ωh/2) / atan(ωh/2) ≈ 1 + (ωh)²/12
 
 (Hughes 2000, §9.3.2): 0.8 % at 20 increments per period, 0.2 % at 40.
 
+### The generalised-α method
+
+With `rho_infinity` ρ∞ the step is integrated by the generalised-α method (Chung & Hulbert
+1993), which weights the inertia as well as the elastic and damping forces. In their notation,
+of which HHT-α is α_m = 0, α_f = −α:
+
+```text
+M aₙ₊₁₋α_m + C vₙ₊₁₋α_f + K uₙ₊₁₋α_f = F,   xₙ₊₁₋α = (1 − α) xₙ₊₁ + α xₙ
+α_m = (2ρ∞ − 1)/(ρ∞ + 1),   α_f = ρ∞/(ρ∞ + 1)
+γ = ½ − α_m + α_f,   β = ¼ (1 − α_m + α_f)²
+```
+
+with the same Newmark updates of u and v. For every ρ∞ in [0, 1] the method is unconditionally
+stable and second-order accurate, and its spectral radius at ωh → ∞ is ρ∞. For ½ < ρ∞ < 1 it
+damps the modes the increment resolves less than HHT-α does for the same ρ∞ (at ρ∞ = ½ and 1 the
+two are one method, and HHT-α reaches no ρ∞ below ½): at ωh = 0.3 the algorithmic damping
+ratio ξ̄ = −ln|λ|/arg λ of the principal roots λ is 1.8 × 10⁻⁵ at ρ∞ = 0.8 against HHT-α's
+2.8 × 10⁻⁴ at α = −1/9 (also ρ∞ = 0.8). ρ∞ = 1 (α_m = α_f = ½, β = ¼, γ = ½) gives the average
+acceleration method's response, and ρ∞ = ½ (α_m = 0, α_f = ⅓) is HHT-α at α = −⅓.
+
 ### Rayleigh damping
 
 C = α_R M + β_R K damps a mode of angular frequency ω_r by the fraction of critical damping
@@ -118,7 +139,10 @@ the loads Fᵀu, the energy the damping has dissipated Σ h v̄ᵀC v̄ (v̄ the
 increment; `viscous` in the reply and in the histories) and the balance
 kinetic + internal + dissipated − work − initial kinetic. At α = 0 the scheme satisfies this
 account exactly (the energy identity of the trapezoidal rule), so the balance is round-off; below
-0 the balance is the energy the method itself has removed, negative.
+0, and under generalised-α with ρ∞ < 1, the balance is the error of this discrete physical-energy
+account. It takes in the energy the method itself removes, but it is not that energy and its sign
+is not guaranteed: an oscillator with m = k = c = F = 1 starting at rest gains about 9 × 10⁻⁶ in
+its first increment of h = 0.1 at ρ∞ = 0.
 
 ### The constraint force
 
@@ -135,7 +159,8 @@ its normal only: its row's multiplier, seen through the couplings and ties, so t
 coupling carries past the plane to a reference point that nothing holds is not counted as the
 plane's (as in a static step). The sample is reported at its time tₙ₊₁: the inertia and the load are those of
 tₙ₊₁, and the elastic and damping forces are the α-weighted mean over the increment, i.e. at
-tₙ₊₁ + α h, where HHT-α balances them. At α = 0 every term is at tₙ₊₁ (M a + C v + K u − F); the
+tₙ₊₁ + α h, where HHT-α balances them. Under generalised-α g = M aₙ₊₁₋α_m + C vₙ₊₁₋α_f +
+K uₙ₊₁₋α_f − F, the inertia weighted too. At α = 0 every term is at tₙ₊₁ (M a + C v + K u − F); the
 first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
 
 ## Algorithm
@@ -152,15 +177,16 @@ first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
    out, with a warning); a₀ from M a₀ = F − C v₀. M is factored even when the right-hand side is
    zero (only the substitution is skipped, a₀ = 0), so a massless free unknown stops the solve
    whether or not anything loads it: "the mass is singular at …", naming it.
-5. **Factor** A = M + (1 + α)γh C + (1 + α)βh² K once by sparse Cholesky.
+5. **Factor** A = (1 − α_m) M + (1 − α_f)γh C + (1 − α_f)βh² K once by sparse Cholesky
+   (HHT-α: α_m = 0, α_f = −α).
 6. **March.** Each increment: the predictors ũ = uₙ + h vₙ + (½ − β)h² aₙ and
-   ṽ = vₙ + (1 − γ)h aₙ; the solve A aₙ₊₁ = F − K((1 + α)ũ − α uₙ) − C((1 + α)ṽ − α vₙ); the
-   correctors uₙ₊₁ = ũ + βh² aₙ₊₁ and vₙ₊₁ = ṽ + γh aₙ₊₁. A response that is not finite stops the
+   ṽ = vₙ + (1 − γ)h aₙ; the solve
+   A aₙ₊₁ = F − α_m M aₙ − K((1 − α_f)ũ + α_f uₙ) − C((1 − α_f)ṽ + α_f vₙ); the correctors uₙ₊₁ = ũ + βh² aₙ₊₁ and vₙ₊₁ = ṽ + γh aₙ₊₁. A response that is not finite stops the
    solve, naming the time.
 7. **Output.** At every `output_interval` (and at the end) a frame: the displacement and velocity
    at every node and the elements' mean stress and strain as `output` asks. At every
    `history_interval` (and at the end) a sample: the energies, the momentum (M v summed per
-   direction), the constraint force (the reactions' sum from the HHT-α equilibrium, see
+   direction), the constraint force (the reactions' sum from the scheme's weighted equilibrium, see
    [The constraint force](#the-constraint-force)) and the history nodes' displacement and velocity.
 
 ## Output
@@ -168,7 +194,7 @@ first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
 | Key | Meaning |
 |---|---|
 | `step`, `dofs`, `equations`, `factor_entries` | the step, its unknowns, the free ones, the factor's size |
-| `increments`, `increment`, `time`, `hht_alpha` | the increments taken, their size, the end time, the α used |
+| `increments`, `increment`, `time`, `hht_alpha`, `rho_infinity` | the increments taken, their size, the end time, the HHT α and the generalised-α ρ∞ used (null under HHT-α) |
 | `total_mass` | the model's mass |
 | `energy` | at the end: `kinetic`, `internal`, `viscous` (dissipated by the damping), `external`, `balance` |
 | `energy_balance` | \|balance\| relative to the largest energy |
@@ -188,11 +214,15 @@ the same way. The acceleration is not stored.
 | Deep simply supported square beam, L = 10 m, 2 × 2 m, q = −1 MN/m, ζ = 2% Rayleigh, h = 10⁻⁴ (NAFEMS R0016 Test 5T) | benchmark: NAFEMS R0016 Test 5T (f₁ = 42.65 Hz, δ_peak = −1.043 mm at t = 0.0117 s) | < 0.2 % on f₁, < 1.5 % on δ_peak; energy balance round-off | 0.5 % rel., 1.5 % rel., 10⁻¹⁰ abs. | `tests/oracle/nafems-test-5t` (`nafems_test_5t_simply_supported_deep_beam_step_response`) |
 | Undamped spring–mass, k = 400, m = 4, v₀ = 1.5, 20 and 40 increments per period over 50 periods | theory: energy kept; phase per increment 2 atan(ωh/2); T̄/T = 1.0081712 at 20 per period | energy < 10⁻¹²; phase < 10⁻⁹; error ratio 3.9 for h → h/2 | 10⁻¹², 10⁻⁹, 3.8 to 4.2 | `the_undamped_oscillator_keeps_its_energy_and_lengthens_its_period_by_h_squared` |
 | Damped spring–mass (ζ = 0.05 by a dashpot and Rayleigh α), step force | theory: the closed-form step response of a damped oscillator | 2.4 × 10⁻⁶ F/k at h = 2 × 10⁻⁴; ratio 4.0 for h → h/2; energy balance < 10⁻⁹ of the work | 10⁻⁴ F/k, 3.9 to 4.1, 10⁻⁹ | `the_damped_oscillator_follows_its_step_response` |
-| Two-mass chain, ω = 0.707 and 1414, h = 0.05 | theory: spectral radius of HHT-α | α = 0: both modal energies kept to 10⁻⁸; α = −0.1: high mode < 10⁻¹², low mode kept to 10⁻³ | as stated | `hht_damps_the_mode_the_increment_does_not_resolve` |
+| Two-mass chain, ω = 0.707 and 1414, h = 0.05 | theory: spectral radius of HHT-α and generalised-α | α = 0: both modal energies kept to 10⁻⁸; α = −0.1 and ρ∞ = 0.818: high mode < 10⁻¹², low mode kept to 10⁻³ | as stated | `hht_damps_the_mode_the_increment_does_not_resolve` |
+| Generalised-α on the spring–mass (k = 400, m = 4, v₀ = 1.5), ρ∞ = 0, ½, 0.8, 1 at ωh = 0.3 and 100 | theory: Chung & Hulbert's scalar recurrence; spectral radius ρ∞ at ωh = 10⁹ (HHT-α's 0.8 at α = −1/9); decay and phase per increment = the principal roots of the amplification matrix (ξ̄, T̄/T of Hughes 2000, §9.3.2) | 10⁻¹⁰ of the response; 10⁻⁴; 10⁻⁹; ξ̄ 1.8 × 10⁻⁵ against HHT-α's 2.8 × 10⁻⁴ at ρ∞ = 0.8 | as stated; ξ̄ under a fifth of HHT-α's | `generalised_alpha_follows_chung_and_hulbert_s_recurrence_and_spectrum` |
+| Generalised-α ρ∞ = 1 and ½ on the free spring–mass, 20 increments per period over 50 periods | theory: ρ∞ = 1 is the average acceleration method, ρ∞ = ½ is HHT-α at α = −⅓ | Newmark's response to round-off, energy kept; HHT-α's bits | 10⁻¹⁰; exact | `generalised_alpha_at_one_is_average_acceleration_and_at_one_half_is_hht` |
+| Generalised-α ρ∞ = 0.8 on the damped spring–mass, step force | theory: the closed-form step response | 2.6 × 10⁻⁶ F/k at h = 2 × 10⁻⁴; ratio 4.0 for h → h/2 | 10⁻⁴ F/k, 3.8 to 4.2 | `generalised_alpha_follows_the_step_response_to_second_order` |
 | Hex8 (incompatible) cantilever, 4 × 1 × 1, 20 increments (smoke) | theory: Craig & Kurdila §12.4 (T₁ ≈ 19.57 s); Chopra §9.1–§9.3 (swing towards 2 δ_st ≈ 8.05); impulse–momentum equilibrium | energy balance round-off, support = 1 + p/T | 10⁻¹⁰, 10⁻⁸ | `a_cantilever_smoke_test_checks_swing_and_support_equilibrium` |
 | Hex20 cantilever under a sudden tip load, 10 × 1 × 1, 40 increments per first period over 4 periods (heavy) | theory: Craig & Kurdila §12.4 (f₁_EB = 0.05109 Hz, T₁_EB = 19.57 s); Chopra §9.1–§9.3 (mean δ_st = 4.024, peak 2 δ_st) | mean, period < 1 %; peak < 5 %; support force = load + inertia to 10⁻⁸ | 1 %, 5 %, 10⁻⁸ | `a_cantilever_swings_about_its_static_deflection_at_its_first_frequency` |
 | Hex8 block whose coupled end is held by a reference point carrying F = (3, −2, 5) | theory: nothing moves, the point's condition carries the load | constraint force −F | 10⁻¹² | `a_load_on_a_held_reference_point_is_in_the_constraint_force` |
 | Point mass on springs k_x = 300, k_y = 100, sliding on the plane normal to (1, 1, 0), α = −0.1, F = (6, 0, 0) | theory: the HHT-α equilibrium; tangential reaction 0, normal (1 + α) 100 sₙ₊₁ − α 100 sₙ − 6/√2 | round-off | 10⁻¹⁰ F | `hht_reactions_leave_no_tangential_force_on_a_frictionless_inclined_plane` |
+| The same under generalised-α, ρ∞ = 0.8 | theory: the generalised-α equilibrium (inertia weighted); tangential reaction 0, normal 100((1 − α_f) sₙ₊₁ + α_f sₙ) − 6/√2 | round-off | 10⁻¹⁰ F | `generalised_alpha_reactions_leave_no_tangential_force_on_a_frictionless_inclined_plane` |
 | Point mass m = 2 on the plane normal to (1, 1, 0), X coupled to a free reference point at the same place, +1 on the node and −1 on the point; and without the coupling | theory: nothing moves, the plane's multiplier is 0; without the coupling a = (¼, −¼, 0) and the reaction M a − F = (−½, −½, 0) | constraint force (0, 0, 0) exactly; (−½, −½, 0) to round-off | exact, 10⁻¹² | `a_coupling_s_force_is_not_an_inclined_plane_s_reaction` |
 | Beam2 cantilever with stress and strain asked for | shells and beams keep no stresses | frames without stresses, a warning | exact | `shells_and_beams_keep_no_stress_and_say_so` |
 | Hex8 block, HHT-α and Rayleigh damping, 1 and 4 threads | determinism | identical | exact | `the_result_does_not_depend_on_the_thread_count` |
@@ -208,7 +238,7 @@ the same way. The acceleration is not stored.
 - Loads are step loads, constant over the step: no amplitudes (time functions) yet.
 - The boundary conditions hold at zero: no prescribed motion or base excitation yet.
 - Constant increments; no initial displacement.
-- Generalised-α (Chung & Hulbert 1993) and modal superposition are not implemented.
+- Modal superposition is not implemented.
 - Steps are solved independently from rest: a step does not continue the motion of the one
   before.
 - Not written to Abaqus, Nastran or LS-DYNA decks: every writer refuses the step by name.
@@ -217,7 +247,7 @@ the same way. The acceleration is not stored.
 
 | File | Contents |
 |---|---|
-| `crates/model/src/steps.rs` | `ImplicitDynamic`, `Damping`, `MAX_DAMPING`, `MAX_IMPLICIT_INCREMENTS`, `MIN_HHT_ALPHA` |
+| `crates/model/src/steps.rs` | `ImplicitDynamic` (`integrator`), `Integrator`, `Damping`, `MAX_DAMPING`, `MAX_IMPLICIT_INCREMENTS`, `MIN_HHT_ALPHA` |
 | `crates/solver/src/implicit_dynamic.rs` | `solve_implicit_dynamic`, `ImplicitDynamicOptions`, `DynamicResult` |
 | `crates/solver/src/discrete.rs` | `Discrete::add_damping` (the dashpots' damping matrix) |
 | `crates/engine/src/cmd/implicit_dynamic.rs` | `IMPLICIT_DYNAMIC` spec, the reply, the stored result |

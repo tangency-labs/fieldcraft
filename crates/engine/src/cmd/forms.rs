@@ -1864,6 +1864,9 @@ const PROCEDURE: Field = variants(
                 range("hht_alpha", "HHT α", D::None, fieldcraft_model::steps::MIN_HHT_ALPHA, 0.0)
                     .help("Numerical damping of the modes the increment does not resolve, −1/3 to 0: 0 (Newmark's average acceleration) damps nothing; −0.05 to −0.1 removes high-frequency noise.")
                     .hint("0"),
+                range("rho_infinity", "Generalised-α ρ∞", D::None, 0.0, 1.0)
+                    .help("Use the generalised-α method instead of HHT-α: the spectral radius of the modes the increment does not resolve, as ωh → ∞, 0 to 1. 1 damps nothing, 0 damps them the most (it does not stop them in one increment); 0.8 to 0.9 removes high-frequency noise while damping the resolved modes less than HHT-α. Leave HHT α at 0 when set.")
+                    .hint("HHT-α"),
                 group(
                     "damping",
                     "Rayleigh damping",
