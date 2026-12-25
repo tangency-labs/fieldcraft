@@ -4571,6 +4571,12 @@ pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
 ];
+pub const RESULTS_ENVELOPE: &[Field] = &[
+    references("steps", "Steps", C::SolvedStep).help("The static steps to compare; every solved one when empty."),
+    choice("field", "Nodal field", NODAL_FIELDS).help("The nodal field whose smallest and largest values are wanted.").def("\"von_mises\""),
+    labels("nodes", "Nodes", LabelOf::Node).help("Node labels to list, each with its own smallest and largest value.").hint("none"),
+    reference("set", "Set", C::Set).help("A set whose nodes to list, instead of `nodes`."),
+];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
