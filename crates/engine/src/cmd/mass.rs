@@ -8,7 +8,7 @@ use fieldcraft_fem::rotation::voigt;
 use fieldcraft_geometry::Design;
 use fieldcraft_model::first_few;
 use fieldcraft_model::units::Quantity;
-use fieldcraft_solver::{ElementGroup, MassBy, MassKind, ModelMass, PointMasses, RigidMass, model_mass};
+use fieldcraft_solver::{ElementGroup, MassBy, MassKind, MissingMembers, ModelMass, PointMasses, RigidMass, model_mass};
 use serde_json::{Map, Value, json};
 
 use super::solve::without_round_off;
@@ -20,7 +20,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session, units};
 pub const MASS: CommandSpec = CommandSpec {
     id: "model.mass",
     label: "Mass Properties",
-    params: r#"{"by"?: "section|body|instance", "about"?: [x, y, z], "expected"?: {"mass": 1.5, "tolerance": 0.01}, "mass"?: "consistent|lumped"} — mass, volume, centre of mass and inertia of the meshed model from its sections and densities; needs no step and no solution, changes nothing. An inertia tensor is [Ixx, Iyy, Izz, Ixy, Ixz, Iyz] about the centre of mass (`inertia_about`: about the point `about`), its products as tensor components, Ixy = −∫ x y dm, as in model.mass.create; `principal_inertia` are its principal moments, smallest first, about the unit vectors `principal_axes`. `by` adds the same for each section, body or part instance. Elements without a density or a section are named and left out of the sums, and sets a remesh made out of date are named in `stale_sets` (`complete` is then false). `expected`: a mass to compare with; `agrees` when the model is complete and its mass is within the fraction `tolerance` of it. `mass` is the mass matrix, as in solve.frequency, which gives the same mass and centre"#,
+    params: r#"{"by"?: "section|body|instance", "about"?: [x, y, z], "expected"?: {"mass": 1.5, "tolerance": 0.01}, "mass"?: "consistent|lumped"} — mass, volume, centre of mass and inertia of the meshed model from its sections and densities; needs no step and no solution, changes nothing. An inertia tensor is [Ixx, Iyy, Izz, Ixy, Ixz, Iyz] about the centre of mass (`inertia_about`: about the point `about`), its products as tensor components, Ixy = −∫ x y dm, as in model.mass.create; `principal_inertia` are its principal moments, smallest first, about the unit vectors `principal_axes`. `by` adds the same for each section, body or part instance. Elements without a density or a section are named and left out of the sums, and sets a remesh made out of date are named in `stale_sets`, and sets with members that are not on the mesh in `missing_members` (`complete` is then false). `expected`: a mass to compare with; `agrees` when the model is complete and its mass is within the fraction `tolerance` of it. `mass` is the mass matrix, as in solve.frequency, which gives the same mass and centre"#,
     form: Some(super::forms::MODEL_MASS),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable],
@@ -81,6 +81,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     out.insert("without_density".into(), json!(materials));
     out.insert("without_section".into(), listed(&m.without_section));
     out.insert("stale_sets".into(), m.stale_sets.keys().map(|s| json!(s)).collect());
+    let missing = |(set, m): (&String, &MissingMembers)| json!({"set": set, "used_by": m.used_by, "missing": m.missing});
+    out.insert("missing_members".into(), m.missing_members.iter().map(missing).collect());
     if let Some(e) = expected {
         let difference = m.total.mass() - e.mass;
         out.insert(
@@ -183,6 +185,9 @@ fn beside_design(design: &Design, meshes: &[ElementGroup], warnings: &mut Vec<St
     Ok(out)
 }
 
+/// Missing members of a set that a warning names.
+const SHOWN: usize = 5;
+
 /// What the sums leave out, or count in one way of several.
 fn warnings(m: &ModelMass) -> Vec<String> {
     let labels = |l: &[u32]| first_few(l.iter().map(u32::to_string));
@@ -204,6 +209,12 @@ fn warnings(m: &ModelMass) -> Vec<String> {
             "set `{set}` of {} lists labels of a mesh that a remesh replaced: other elements are counted; define it again (by geometry, which follows a remesh)",
             users.join(", ")
         ));
+    }
+    for (set, m) in &m.missing_members {
+        // The list is cut already, so the rest cannot be counted.
+        let more = if m.missing.len() > SHOWN { ", and more" } else { "" };
+        let first: Vec<&str> = m.missing.iter().take(SHOWN).map(String::as_str).collect();
+        out.push(format!("set `{set}` of {}: {}{more}; what is missing is not in the sum", m.used_by.join(", "), first.join(", ")));
     }
     if m.fluid_cells > 0 {
         out.push(format!("{} cells of fluid regions are not structure and are not counted", m.fluid_cells));

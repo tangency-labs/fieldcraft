@@ -16,9 +16,10 @@ design or a scale to find a wrong density, thickness or unit before it reaches a
 | `principal_inertia`, `principal_axes` | the principal moments about the centre, smallest first, and the unit vector of each (right-handed; equal moments leave the axes free in their plane) |
 | `groups` | the same for each section, geometry body or part instance (`by`); `name` is `null` for elements that mesh no named body or instance |
 | `point_masses` | the same for each point mass definition, with the number of nodes it acts on |
-| `complete` | whether every element is counted, once, with a density and in the section it was given |
+| `complete` | whether every element is counted, once, with a density and in the section it was given, and every section and point mass is on all of its set |
 | `without_density`, `without_section` | the elements left out: how many, and the labels of the first 100 |
 | `stale_sets` | the sets of sections and point masses that list labels of a mesh a remesh replaced: they name other elements now, so the sum is not complete. Define them again, by geometry if they are to follow a remesh |
+| `missing_members` | the other sets of sections and point masses that name something not on the mesh (a removed node or element, a body without a mesh): `set`, the sections and point masses on it (`used_by`) and what is `missing` (the first 20). What those would carry is not in the sum |
 | `expected` | with `expected` given: the difference, the relative difference and `agrees` |
 | `design` | with a design open: its solid bodies beside their meshes |
 | `warnings` | what the sums leave out |
@@ -109,6 +110,7 @@ A steel block of 200 × 20 × 20 mm:
 
 - Rods, beams and point masses in axisymmetric models are refused, as the solvers refuse them.
 - An element the solvers cannot integrate (turned inside out, without area) is an error that names it.
+- A point mass with no node left on the mesh is an error that names it.
 - The mass is that of the mesh. A hole or a fillet the mesh leaves out is not in it.
 
 ## References

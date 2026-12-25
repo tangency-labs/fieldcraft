@@ -617,6 +617,39 @@ fn elements_without_density_or_section_are_named() {
     assert!(empty.is_complete() && empty.total.principal().unwrap().moments == [0.0; 3]);
 }
 
+/// What a set names and the mesh has not is not counted: the sum says so for a point mass's node and a
+/// section's element, and a point mass without any node is refused. Other sets do not matter.
+#[test]
+fn members_that_are_not_on_the_mesh_are_named() {
+    let base = steel(grid([2, 1, 1], ElementKind::Hex8, |p| p).model, SectionKind::Solid {});
+    let on = |nodes: Vec<u32>| {
+        let mut model = base.clone();
+        model.add_set("tip", Set { nodes, ..Set::default() }).unwrap();
+        model.add_set("unused", Set { nodes: vec![999], ..Set::default() }).unwrap();
+        model.add_mass("bolts", PointMass { target: Target::Set("tip".into()), mass: Some(Mass::Isotropic(0.25)), inertia: None }).unwrap();
+        model_mass(&model, &[], MassKind::Consistent)
+    };
+    let all = on(vec![1, 5]).unwrap();
+    assert!(all.is_complete() && all.missing_members.is_empty());
+
+    let some = on(vec![1, 555]).unwrap();
+    assert!(!some.is_complete());
+    let (set, tip) = some.missing_members.iter().next().unwrap();
+    assert_eq!((set.as_str(), some.missing_members.len()), ("tip", 1));
+    assert_eq!((&tip.used_by[..], &tip.missing[..]), (&["point mass `bolts`".to_string()][..], &["node 555 is not in the mesh".to_string()][..]));
+    assert!((all.total.mass() - some.total.mass() - 0.25).abs() < 1e-9);
+
+    let error = on(vec![555, 556]).unwrap_err().to_string();
+    assert!(error.contains("point mass `bolts`: set `tip` has no nodes on the mesh"), "{error}");
+
+    let mut model = grid([2, 1, 1], ElementKind::Hex8, |p| p).model;
+    material(&mut model, "Steel", Some(RHO));
+    section(&mut model, "all", vec![1, 2, 3], "Steel", SectionKind::Solid {});
+    let got = mass(&model);
+    assert!(!got.is_complete() && got.elements == 2);
+    assert_eq!(got.missing_members["all"].missing, ["element 3 is not in the mesh"]);
+}
+
 /// No elastic constants are needed, and an element turned inside out is refused by name.
 #[test]
 fn mass_needs_a_density_and_a_sound_mesh_only() {

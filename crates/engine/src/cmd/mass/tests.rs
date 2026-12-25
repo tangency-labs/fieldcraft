@@ -357,6 +357,42 @@ fn a_section_on_a_replaced_mesh_is_named() {
     assert_eq!((&r["complete"], &r["stale_sets"]), (&json!(true), &json!([])));
 }
 
+/// A point mass on a node that is gone, and a section on a body that is not meshed: the sum lacks
+/// what they carry, so it is not complete, agrees with nothing and names the set. A point mass
+/// with no node left is refused.
+#[test]
+fn a_set_with_members_off_the_mesh_is_named() {
+    let mut s = steel_block();
+    for (label, x) in [(9000, 300), (9001, 400)] {
+        s.execute("mesh.node.add", &json!({"label": label, "xyz": [x, 0, 0]})).unwrap();
+    }
+    s.execute("model.set.create", &json!({"name": "tip", "nodes": [9000, 9001]})).unwrap();
+    s.execute("model.mass.create", &json!({"name": "Bolts", "target": {"set": "tip"}, "mass": 1e-4})).unwrap();
+    let whole = json!({"expected": {"mass": 8.28e-4, "tolerance": 0.5}});
+    let r = mass(&mut s, whole.clone());
+    assert_eq!((&r["complete"], &r["expected"]["agrees"], &r["missing_members"]), (&json!(true), &json!(true), &json!([])));
+    close(&r["mass"], &[8.28e-4], 1e-12);
+
+    s.execute("mesh.node.remove", &json!({"label": 9001})).unwrap();
+    let r = mass(&mut s, whole);
+    close(&r["mass"], &[7.28e-4], 1e-12);
+    assert_eq!((&r["complete"], &r["expected"]["agrees"]), (&json!(false), &json!(false)), "{r}");
+    assert_eq!(r["missing_members"], json!([{"set": "tip", "used_by": ["point mass `Bolts`"], "missing": ["node 9001 is not in the mesh"]}]));
+    assert_eq!(r["point_masses"][0]["nodes"], 1);
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("set `tip` of point mass `Bolts`: node 9001 is not in the mesh"), "{warnings}");
+
+    s.execute("mesh.node.remove", &json!({"label": 9000})).unwrap();
+    let error = s.execute("model.mass", &json!({})).unwrap_err().to_string();
+    assert!(error.contains("point mass `Bolts`: set `tip` has no nodes"), "{error}");
+    s.execute("model.mass.delete", &json!({"name": "Bolts"})).unwrap();
+    assert_eq!(mass(&mut s, json!({}))["complete"], true, "a set nothing weighs is not in the sum");
+
+    section(&mut s, "Lid", "Steel");
+    let r = mass(&mut s, json!({}));
+    assert_eq!((&r["complete"], &r["missing_members"][0]["used_by"]), (&json!(false), &json!(["section `Lid`"])), "{r}");
+}
+
 /// `model.check` names a missing density when a load needs one, before any step does.
 #[test]
 fn model_check_names_a_missing_density_under_gravity_and_spin() {

@@ -44,7 +44,7 @@ use fieldcraft_fem::rotation::{IDENTITY as AXES, Mat3};
 use fieldcraft_fem::truss::Truss;
 use fieldcraft_fem::{DofKind, DofSet};
 use fieldcraft_model::linalg::symmetric_eigen;
-use fieldcraft_model::{Elastic, ElementKind, Extent, Material, Model, SectionKind, Target};
+use fieldcraft_model::{Elastic, ElementKind, Extent, Material, Model, ResolvedSet, SectionKind, Target};
 use fieldcraft_parallel as parallel;
 
 use crate::analysis::{GRAIN, MassKind, ROUND};
@@ -479,6 +479,15 @@ pub struct PointMasses {
     pub mass: RigidMass,
 }
 
+/// What a set names that is not on the mesh.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MissingMembers {
+    /// The sections and point masses on the set.
+    pub used_by: Vec<String>,
+    /// Each member, or the first of many, with the reason ([`Model::resolve_definition`]).
+    pub missing: Vec<String>,
+}
+
 /// The mass of a model, from its mesh, sections and densities ([`model_mass`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModelMass {
@@ -499,14 +508,35 @@ pub struct ModelMass {
     /// Sets of element or node labels whose mesh a remesh replaced, with the sections and point
     /// masses on them: they name other elements now (`Set::stale`).
     pub stale_sets: BTreeMap<String, Vec<String>>,
+    /// The other sets of sections and point masses that name members not on the mesh: what those
+    /// carry is not counted.
+    pub missing_members: BTreeMap<String, MissingMembers>,
     /// Cells of fluid regions, which are not structure.
     pub fluid_cells: usize,
 }
 
 impl ModelMass {
-    /// Whether every element is counted, once, with a density and in the section it was given.
+    /// Whether every element is counted, once, with a density and in the section it was given, and
+    /// every section and point mass is on all of its set.
     pub fn is_complete(&self) -> bool {
-        self.without_density.is_empty() && self.without_section.is_empty() && self.in_two_sections.is_empty() && self.stale_sets.is_empty()
+        self.without_density.is_empty()
+            && self.without_section.is_empty()
+            && self.in_two_sections.is_empty()
+            && self.stale_sets.is_empty()
+            && self.missing_members.is_empty()
+    }
+
+    /// What `set` has on the mesh, for `user` (a section or a point mass). What it names besides is
+    /// noted.
+    fn members(&mut self, model: &Model, set: &str, user: String) -> ResolvedSet {
+        let Some(definition) = model.set(set) else { return ResolvedSet::default() };
+        let (members, missing) = model.resolve_definition(definition);
+        if definition.stale.is_some() {
+            self.stale_sets.entry(set.to_string()).or_default().push(user);
+        } else if !missing.is_empty() {
+            self.missing_members.entry(set.to_string()).or_insert(MissingMembers { used_by: Vec::new(), missing }).used_by.push(user);
+        }
+        members
     }
 }
 
@@ -566,9 +596,11 @@ fn instances(model: &Model) -> BTreeMap<&str, &str> {
 
 /// The mass, centre and inertia of a model from its mesh, sections and densities, with no step and
 /// no elastic constants. Elements that cannot be counted (no section, no density) are named in the
-/// result and left out of the sum ([`ModelMass::is_complete`]).
+/// result and left out of the sum ([`ModelMass::is_complete`]), and so are members of a section's or
+/// point mass's set that are not on the mesh.
 ///
-/// An element the solver could not integrate either (turned inside out, degenerate) is an error.
+/// An element the solver could not integrate either (turned inside out, degenerate) is an error, and
+/// so is a point mass without a node.
 pub fn model_mass(model: &Model, by: &[MassBy], mass: MassKind) -> Result<ModelMass> {
     fieldcraft_model::progress::check()?;
     let sections: Vec<Carrier<'_>> = model.sections().iter().map(|(name, s)| carrier(name, s, model.material(&s.material))).collect::<Result<_>>()?;
@@ -578,21 +610,11 @@ pub fn model_mass(model: &Model, by: &[MassBy], mass: MassKind) -> Result<ModelM
         return Err(Error::NotSupported(format!("{what} in axisymmetric models")));
     }
     let mut out = ModelMass::default();
-    let on_sets = model.sections().iter().map(|(name, s)| (&s.set, format!("section `{name}`")));
-    let weights = model.masses().iter().filter_map(|(name, m)| match &m.target {
-        Target::Set(set) => Some((set, format!("point mass `{name}`"))),
-        Target::ReferencePoint(_) => None,
-    });
-    for (set, what) in on_sets.chain(weights) {
-        if model.set(set).is_some_and(|s| s.stale.is_some()) {
-            out.stale_sets.entry(set.clone()).or_default().push(what);
-        }
-    }
     // Each element once, in the first section by name that has it.
     let mut owner: BTreeMap<u32, usize> = BTreeMap::new();
     let mut twice = BTreeSet::new();
-    for (i, section) in model.sections().values().enumerate() {
-        for label in model.resolve_set_partial(&section.set).unwrap_or_default().elements {
+    for (i, (name, section)) in model.sections().iter().enumerate() {
+        for label in out.members(model, &section.set, format!("section `{name}`")).elements {
             if *owner.entry(label).or_insert(i) != i {
                 twice.insert(label);
             }
@@ -662,8 +684,13 @@ pub fn model_mass(model: &Model, by: &[MassBy], mass: MassKind) -> Result<ModelM
     for (name, m) in model.masses() {
         let at: Vec<Vec3> = match &m.target {
             Target::ReferencePoint(p) => model.reference_point(p).map(|p| p.xyz).into_iter().collect(),
-            Target::Set(s) => model.resolve_set_partial(s).unwrap_or_default().nodes.iter().filter_map(|n| model.node(*n).map(|n| n.xyz)).collect(),
+            Target::Set(s) => {
+                out.members(model, s, format!("point mass `{name}`")).nodes.iter().filter_map(|n| model.node(*n).map(|n| n.xyz)).collect()
+            }
         };
+        if at.is_empty() {
+            return Err(Error::Invalid(format!("point mass `{name}`: {} has no nodes on the mesh; pick its target again", m.target)));
+        }
         copies = copies.saturating_add(at.len());
         if copies > fieldcraft_model::discrete::MAX_DISCRETE {
             return Err(Error::Limit(format!("more than {} copies of point masses", fieldcraft_model::discrete::MAX_DISCRETE)));
