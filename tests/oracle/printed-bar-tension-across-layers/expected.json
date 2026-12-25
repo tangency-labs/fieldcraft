@@ -1,0 +1,122 @@
+{
+ "title": "Tension across the layers of a printed bar",
+ "kind": "theory",
+ "source": "Cauchy's relation for the normal traction on a plane, n·σ·n = σ cos²θ in uniaxial tension (S. P. Timoshenko, J. N. Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970)",
+ "quantities": [
+  {
+   "id": "across_0",
+   "quantity": "largest tension across the layers, build direction at 0° to the pull",
+   "measure": {
+    "command": "results.contour",
+    "params": {
+     "step": "Tension",
+     "field": "stress_across_layers",
+     "direction": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "allowable": 4.0
+    },
+    "pointer": "/contour/tension/value"
+   },
+   "value": 10.0,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a uniform stress, which the element represents exactly: the tolerance only admits rounding"
+  },
+  {
+   "id": "across_30",
+   "quantity": "largest tension across the layers, build direction at 30° to the pull",
+   "measure": {
+    "command": "results.contour",
+    "params": {
+     "step": "Tension",
+     "field": "stress_across_layers",
+     "direction": [
+      0.8660254037844387,
+      0.0,
+      0.49999999999999994
+     ],
+     "allowable": 4.0
+    },
+    "pointer": "/contour/tension/value"
+   },
+   "value": 7.5,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a uniform stress, which the element represents exactly: the tolerance only admits rounding"
+  },
+  {
+   "id": "across_60",
+   "quantity": "largest tension across the layers, build direction at 60° to the pull",
+   "measure": {
+    "command": "results.contour",
+    "params": {
+     "step": "Tension",
+     "field": "stress_across_layers",
+     "direction": [
+      0.5000000000000001,
+      0.0,
+      0.8660254037844386
+     ],
+     "allowable": 4.0
+    },
+    "pointer": "/contour/tension/value"
+   },
+   "value": 2.5,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a uniform stress, which the element represents exactly: the tolerance only admits rounding"
+  },
+  {
+   "id": "margin_60",
+   "quantity": "margin against an allowable of 4 MPa, build direction at 60°",
+   "measure": {
+    "command": "results.contour",
+    "params": {
+     "step": "Tension",
+     "field": "stress_across_layers",
+     "direction": [
+      0.5000000000000001,
+      0.0,
+      0.8660254037844386
+     ],
+     "allowable": 4.0
+    },
+    "pointer": "/contour/tension/margin"
+   },
+   "value": 1.5,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a uniform stress, which the element represents exactly: the tolerance only admits rounding"
+  },
+  {
+   "id": "across_90",
+   "quantity": "largest tension across the layers, build direction at 90° to the pull",
+   "measure": {
+    "command": "results.contour",
+    "params": {
+     "step": "Tension",
+     "field": "stress_across_layers",
+     "direction": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "allowable": 4.0
+    },
+    "pointer": "/contour/tension/value"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-06
+   },
+   "reason": "a uniform stress, which the element represents exactly: the tolerance only admits rounding"
+  }
+ ]
+}
