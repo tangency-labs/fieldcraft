@@ -404,7 +404,7 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
     if let Some(id) = start {
         app.ui.menu = None;
         // Errors already show in the status bar.
-        let _ = app.start(id);
+        let _ = app.start_button(id);
     }
 }
 
