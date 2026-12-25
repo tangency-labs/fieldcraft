@@ -1061,6 +1061,19 @@ fn materialize(
     let mut distributed: Vec<(usize, Load)> = Vec::new();
     let mut body_forces: BTreeMap<&str, (usize, [f64; 3])> = BTreeMap::new();
     let point_names = reference_point_labels(model);
+    // Reference points used solely by generalized plane strain sections (not couplings): a row on
+    // a node set holding both 2D mesh nodes and such a point splits by direction (DOFs 3-5 to the
+    // point, others to the mesh). A coupling reference point carries all structural DOFs 1-6, so a
+    // row on a mixed set applies to both mesh nodes and the coupling reference point.
+    let coupled_points: BTreeSet<&str> = model.couplings().values().map(|c| c.reference_point.as_str()).collect();
+    let gps_only_points: BTreeSet<u32> = model
+        .sections()
+        .values()
+        .filter(|s| matches!(s.kind, SectionKind::GeneralizedPlaneStrain { .. }))
+        .filter_map(|s| s.reference_point.as_deref())
+        .filter(|name| !coupled_points.contains(name))
+        .filter_map(|name| model.reference_point(name).map(|p| p.label))
+        .collect();
     let mut work = 0usize;
     for ((family, target, dof), driven) in &state.values {
         check_work(work)?;
@@ -1131,13 +1144,16 @@ fn materialize(
         let nodes = cached_members(model, input_sets, references, target_cache, target, driven.line)?;
         let (ref_nodes, mesh_nodes): (Vec<u32>, Vec<u32>) =
             if point_names.is_empty() { (Vec::new(), nodes) } else { nodes.into_iter().partition(|node| point_names.contains_key(node)) };
-        // A set holding both mesh nodes and a reference point splits its rows by direction.
+        // A set holding both mesh nodes and generalized-plane-strain reference points splits its
+        // rows by direction (DOFs 3-5 to the GPS point, others to the mesh). Coupling reference
+        // points carry all structural DOFs 1-6, so a row on a mixed set applies to both.
         let (ref_nodes, mesh_nodes) = if ref_nodes.is_empty() || mesh_nodes.is_empty() {
             (ref_nodes, mesh_nodes)
-        } else if REFERENCE_POINT_DOFS.contains(dof) {
-            (ref_nodes, Vec::new())
+        } else if ref_nodes.iter().all(|n| gps_only_points.contains(n)) {
+            if REFERENCE_POINT_DOFS.contains(dof) { (ref_nodes, Vec::new()) } else { (Vec::new(), mesh_nodes) }
         } else {
-            (Vec::new(), mesh_nodes)
+            let ref_nodes: Vec<u32> = ref_nodes.into_iter().filter(|n| !gps_only_points.contains(n) || REFERENCE_POINT_DOFS.contains(dof)).collect();
+            (ref_nodes, mesh_nodes)
         };
         match family {
             Family::Boundary => {
