@@ -623,7 +623,25 @@ impl Model {
     }
 
     pub fn remove_section(&mut self, name: &str) -> Result<()> {
-        remove_existing(&mut self.sections, "section", name).map(|_| ())
+        remove_existing(&mut self.sections, "section", name)?;
+        self.made_sections.remove(name);
+        Ok(())
+    }
+
+    /// The sections a meshing command made and has not been told to leave since: it replaces and
+    /// removes only these, never one of the user's that looks the same.
+    pub fn made_sections(&self) -> &std::collections::BTreeSet<String> {
+        &self.made_sections
+    }
+
+    /// Record that a meshing command made section `name`; removing the section forgets it, and
+    /// renaming it keeps it.
+    pub fn record_made_section(&mut self, name: &str) -> Result<()> {
+        if !self.sections.contains_key(name) {
+            return Err(Error::NotFound(format!("section `{name}`")));
+        }
+        self.made_sections.insert(name.to_string());
+        Ok(())
     }
 }
 

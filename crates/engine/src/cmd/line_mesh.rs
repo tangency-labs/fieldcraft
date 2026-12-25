@@ -759,47 +759,31 @@ fn section_names(members: &[FrameMember]) -> Vec<std::result::Result<String, Str
 
 /// The set and section a frame member's meshing makes: both called `name` (its body's,
 /// [`section_names`]), the set holding just the member's line elements (by its edge), the section
-/// a beam on that set. Whether the model has them so, which marks them as the command's own once
-/// [`check_frame_names`] has passed them.
-fn generated(s: &Session, m: &FrameMember, name: &str) -> Result<(Vec<GeometryRef>, bool)> {
+/// a beam on that set. With the set's geometry, the section on that set the model records as made
+/// by the command ([`fieldcraft_model::Model::made_sections`]), which makes it its own to replace,
+/// under the name it has now: the user may have renamed it.
+fn generated(s: &Session, m: &FrameMember, name: &str) -> Result<(Vec<GeometryRef>, Option<String>)> {
     let geometry = vec![GeometryRef::new(m.body.clone(), Entity::Edge(m.curve.id.clone()))?];
     let set_ours = s.model.set(name).is_some_and(|set| set.geometry == geometry && set.nodes.is_empty() && set.elements.is_empty());
-    let ours = set_ours && s.model.section(name).is_some_and(|sec| sec.set == name && matches!(sec.kind, fieldcraft_model::SectionKind::Beam { .. }));
+    let on_set =
+        |n: &&String| s.model.section(n).is_some_and(|sec| sec.set == name && matches!(sec.kind, fieldcraft_model::SectionKind::Beam { .. }));
+    let ours = if set_ours { s.model.made_sections().iter().find(on_set).cloned() } else { None };
     Ok((geometry, ours))
 }
 
 /// Refuses meshing a frame whose sections would land on a user's: a set or section of a member's
-/// section name that is not the command's own, or another section on that set. The command's own is
-/// one on a member meshed before, or one that says just what the command would write now (the mesh
-/// cleared since): a user's own, made before the member was meshed, holds something else to lose.
+/// section name that is not the command's own ([`generated`]), or another section on that set.
 fn check_frame_names(s: &Session, members: &[FrameMember]) -> Result<()> {
-    let c = s.model.classification();
-    let regions: BTreeSet<u32> = c.elements().values().filter_map(|t| t.region).collect();
-    let meshed: BTreeSet<(&str, &str)> = regions
-        .into_iter()
-        .filter_map(|r| c.entity(r))
-        .filter_map(|g| match &g.entity {
-            // A piece (`l3~2`) is its curve's.
-            Entity::Edge(id) => Some((g.body.as_str(), id.rsplit_once('~').map_or(id.as_str(), |(curve, _)| curve))),
-            _ => None,
-        })
-        .collect();
     for (m, name) in members.iter().zip(section_names(members)) {
         // A member with no name of its own gets no set or section.
         let Ok(name) = name else { continue };
         let (geometry, ours) = generated(s, m, &name)?;
         // Another section on the member's set, beside the command's own or alone, would act on
         // the new members too: refused either way.
-        if let Some((other, _)) = s.model.sections().iter().find(|(n, sec)| sec.set == name && **n != name) {
+        if let Some((other, _)) = s.model.sections().iter().find(|(n, sec)| sec.set == name && **n != *ours.as_ref().unwrap_or(&name)) {
             return Err(EngineError::Params(format!("section `{other}` is on set `{name}`; rename the set to mesh member `{}`", m.body)));
         }
-        let as_made = |sec: &fieldcraft_model::Section| {
-            m.section.is_some_and(|section| {
-                let kind = fieldcraft_model::SectionKind::Beam { profile: beam_profile(section), orientation: m.x_axis };
-                sec.kind == kind && sec.formulation == Default::default() && sec.reference_point.is_none()
-            })
-        };
-        if ours && (meshed.contains(&(m.body.as_str(), m.curve.id.as_str())) || s.model.section(&name).is_some_and(as_made)) {
+        if ours.is_some() {
             continue;
         }
         if s.model.set(&name).is_some_and(|set| !(set.geometry == geometry && set.nodes.is_empty() && set.elements.is_empty())) {
@@ -828,12 +812,9 @@ fn frame_sections(s: &mut Session, members: &[FrameMember], material: Option<&st
     for (m, name) in members.iter().zip(section_names(members)) {
         let (geometry, ours) = match &name {
             Ok(name) => generated(s, m, name)?,
-            Err(_) => (Vec::new(), false),
+            Err(_) => (Vec::new(), None),
         };
-        let earlier = match (&name, ours) {
-            (Ok(name), true) => s.model.section(name).map(|sec| sec.material.clone()),
-            _ => None,
-        };
+        let earlier = ours.as_ref().and_then(|own| s.model.section(own)).map(|sec| sec.material.clone());
         let material = material.map(str::to_string).or(earlier);
         let mut sectioned = None;
         // Why it has no section: its profile, else its name, else the run.
@@ -854,19 +835,21 @@ fn frame_sections(s: &mut Session, members: &[FrameMember], material: Option<&st
                     formulation: Default::default(),
                     reference_point: None,
                 };
-                if ours {
-                    s.model.replace_section(name, section)?;
+                if let Some(own) = &ours {
+                    s.model.replace_section(own, section)?;
                 } else {
                     s.model.add_section(name, section)?;
+                    s.model.record_made_section(name)?;
                 }
                 made += 1;
-                sectioned = Some(name.clone());
+                sectioned = Some(ours.unwrap_or_else(|| name.clone()));
             }
-            (.., Ok(name)) if ours => {
-                s.model.remove_section(name)?;
-                removed += 1;
+            _ => {
+                if let Some(own) = &ours {
+                    s.model.remove_section(own)?;
+                    removed += 1;
+                }
             }
-            _ => {}
         }
         if sectioned.is_none() {
             bare += 1;
@@ -999,10 +982,11 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
     // line's box is the line) falls back to its length.
     let size = given_size.unwrap_or_else(|| DEFAULT_RELATIVE_SIZE * if diagonal > 0.0 && diagonal.is_finite() { diagonal } else { extent });
 
-    // New labels go above every label the model has now: a node or element removed below is
-    // never given to another place, so a set that named it does not move silently.
-    let mut next_node = s.model.nodes().keys().next_back().copied().unwrap_or(0);
-    let mut next_element = s.model.elements().keys().next_back().copied().unwrap_or(0);
+    // New labels go above every label the model has now or a set still lists: a node or element
+    // removed, here or before, is never given to another place, so a set that named it does not
+    // move silently.
+    let mut next_node = s.model.last_node_label();
+    let mut next_element = s.model.last_element_label();
 
     // The elements these curves had are replaced; the sketch's other curves keep theirs.
     let body_of = |ci: usize| source.bodies.get(ci).cloned().unwrap_or_else(|| source.body.clone());
@@ -3099,6 +3083,58 @@ mod tests {
         assert!(s.model.elements().is_empty());
         let r = mesh(&mut s, json!({"frame": f, "divisions": 1}));
         assert_eq!(r["sections"], 3, "{r}");
+    }
+
+    /// A user's set and beam section with a meshed member's name and edge, just as the command
+    /// would make them, are still the user's (#1758): refused, and kept. The command's own section
+    /// stays its own through a rename of the section and a saved model.
+    #[test]
+    fn a_users_section_on_a_meshed_member_is_not_taken_for_the_commands() {
+        let (_dir, mut s, f) = frame(json!({"kind": "round_tube", "diameter": 60, "wall": 4}));
+        let rail = member_bodies(&s, &f)["l2"].clone();
+        let name = section_name(&rail);
+        mesh(&mut s, json!({"frame": f, "divisions": 1, "material": "Steel"}));
+        assert_eq!(s.model.made_sections().len(), 3);
+        let section = s.model.section(&name).unwrap().clone();
+        s.model.remove_section(&name).unwrap();
+        assert!(!s.model.made_sections().contains(&name));
+        s.model.add_section(&name, section.clone()).unwrap();
+        for kind in ["rod2", "beam2"] {
+            let err = s.execute("mesh.line.generate", &json!({"frame": f, "kind": kind, "divisions": 1})).unwrap_err().to_string();
+            assert!(err.contains(&name) && err.contains(&rail), "{err}");
+        }
+        assert_eq!(s.model.section(&name), Some(&section));
+
+        let own = s.model.made_sections().first().cloned().unwrap();
+        let saved = serde_json::to_string(&s.model).unwrap();
+        let mut back: fieldcraft_model::Model = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.made_sections(), s.model.made_sections());
+        back.rename(fieldcraft_model::rename::Kind::Section, &own, "Renamed").unwrap();
+        assert!(back.made_sections().contains("Renamed") && !back.made_sections().contains(&own));
+
+        // Meshed again, the renamed section is replaced under its new name, then removed by rods.
+        s.model.remove_section(&name).unwrap();
+        s.model.rename(fieldcraft_model::rename::Kind::Section, &own, "Renamed").unwrap();
+        mesh(&mut s, json!({"frame": f, "kind": "beam2", "divisions": 2, "material": "Steel"}));
+        assert!(s.model.section("Renamed").is_some() && s.model.section(&own).is_none());
+        assert_eq!((s.model.sections().len(), s.model.made_sections().len()), (3, 3));
+        mesh(&mut s, json!({"frame": f, "kind": "rod2", "divisions": 1}));
+        assert!(s.model.sections().is_empty() && s.model.made_sections().is_empty());
+    }
+
+    /// The middle node of a quadratic beam, listed in a set and then meshed away, does not come
+    /// back elsewhere under its label (#1758).
+    #[test]
+    fn a_label_a_set_still_lists_is_not_given_again() {
+        let (_dir, mut s) = portal();
+        mesh(&mut s, json!({"sketch": "Frame", "kind": "beam3", "divisions": 1}));
+        let top = *s.model.nodes().keys().next_back().unwrap();
+        s.execute("model.set.create", &json!({"name": "Middle", "nodes": [top]})).unwrap();
+        mesh(&mut s, json!({"sketch": "Frame", "kind": "beam2", "divisions": 1}));
+        assert!(!s.model.nodes().contains_key(&top), "the middle nodes are gone");
+        mesh(&mut s, json!({"sketch": "Frame", "kind": "beam2", "divisions": 4}));
+        assert!(!s.model.nodes().contains_key(&top), "node {top} is another node now");
+        assert_eq!(s.model.last_node_label(), *s.model.nodes().keys().next_back().unwrap());
     }
 
     /// One member meshed again keeps meeting the members it was joined to.

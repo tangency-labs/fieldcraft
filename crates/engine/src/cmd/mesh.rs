@@ -857,7 +857,7 @@ fn plan_internal_nodes(a: [f64; 3], b: [f64; 3], count: usize) -> Result<Vec<[f6
 
 /// Adds the `internal` nodes and returns the member's node chain from `start` to `end`.
 fn write_member_nodes(model: &mut fieldcraft_model::Model, start: u32, end: u32, internal: &[[f64; 3]]) -> Result<Vec<u32>> {
-    let mut next_node = model.nodes().keys().next_back().copied().unwrap_or(0);
+    let mut next_node = model.last_node_label();
     let mut nodes = Vec::with_capacity(internal.len() + 2);
     nodes.push(start);
     for &xyz in internal {
@@ -877,7 +877,7 @@ fn write_straight_member(
     kind: ElementKind,
 ) -> Result<(Vec<u32>, Vec<u32>)> {
     let nodes = write_member_nodes(model, start, end, internal)?;
-    let mut next_element = model.elements().keys().next_back().copied().unwrap_or(0);
+    let mut next_element = model.last_element_label();
     let mut elements = Vec::with_capacity(internal.len() + 1);
     for ends in nodes.windows(2) {
         next_element = next_element.checked_add(1).ok_or_else(|| EngineError::Params("element labels exhausted".into()))?;
@@ -951,8 +951,8 @@ fn member_array(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
 
-    let mut next_node = s.model.nodes().keys().next_back().copied().unwrap_or(0);
-    let mut next_element = s.model.elements().keys().next_back().copied().unwrap_or(0);
+    let mut next_node = s.model.last_node_label();
+    let mut next_element = s.model.last_element_label();
     let mut created_nodes = Vec::with_capacity(add_nodes);
     let mut created_elements = Vec::with_capacity(add_elements);
     let mut node_map = std::collections::BTreeMap::new();
@@ -1016,8 +1016,7 @@ fn member_extrude(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let kind = member_kind(p)?;
     let internal = plan_internal_nodes(a, b, count)?;
-    let end =
-        s.model.nodes().keys().next_back().copied().unwrap_or(0).checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
+    let end = s.model.last_node_label().checked_add(1).ok_or_else(|| EngineError::Params("node labels exhausted".into()))?;
     s.model.set_node(end, b)?;
     let (nodes, elements) = write_straight_member(&mut s.model, start, end, &internal, kind)?;
     Ok(json!({"end": end, "nodes": nodes, "elements": elements}))
