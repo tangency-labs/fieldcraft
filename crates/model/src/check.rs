@@ -5,6 +5,7 @@
 //! writers and the solver read: every set resolved against the current mesh, the section of every
 //! element and the node label of every reference point; it fails when the check finds an error.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -324,6 +325,13 @@ impl Model {
         self.rotational_nodes(|l| planar.contains(&l))
     }
 
+    /// How each element of a 2D section extends out of its plane ([`Resolved::planar`]), from the
+    /// resolved sets.
+    pub(crate) fn planar_elements(&self, sets: &BTreeMap<String, crate::ResolvedSet>) -> BTreeMap<u32, Extent> {
+        let extents = self.sections.values().filter_map(|s| Some((s.kind.extent()?, sets.get(&s.set)?)));
+        extents.flat_map(|(extent, r)| r.elements.iter().map(move |e| (*e, extent))).collect()
+    }
+
     pub(crate) fn analyze(&self) -> (Resolved, Vec<Diagnostic>) {
         let mut d = Diagnostics::default();
         let mut resolved = Resolved::default();
@@ -387,14 +395,7 @@ impl Model {
             }
             resolved.sets.insert(name.clone(), r);
         }
-        // The elements of 2D sections.
-        for sec in self.sections.values() {
-            if let (Some(extent), Some(r)) = (sec.kind.extent(), resolved.sets.get(&sec.set)) {
-                for &e in &r.elements {
-                    resolved.planar.insert(e, extent);
-                }
-            }
-        }
+        resolved.planar = self.planar_elements(&resolved.sets);
         resolved.twist = self.sections.values().any(|s| s.kind.twist());
         let empty = crate::ResolvedSet::default();
         let set_of = |name: &str| resolved.sets.get(name).unwrap_or(&empty);
@@ -1129,6 +1130,12 @@ impl Model {
         }
         for n in self.loads.keys().filter(|n| !active_loads.contains(n)) {
             d.warning(format!("load `{n}`"), "is not active in any step");
+        }
+        // The steps of a combination may have been edited since it was defined.
+        for (name, combination) in &self.combinations {
+            if let Err(e) = self.superposable_on(combination, || Cow::Borrowed(&resolved)) {
+                d.warning(format!("combination `{name}`"), format!("its steps cannot be added: {e}"));
+            }
         }
 
         resolved.nodal_loads = nodal_loads;

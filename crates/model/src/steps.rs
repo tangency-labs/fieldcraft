@@ -2273,6 +2273,7 @@ impl Model {
         if self.step(&step.name).is_some() {
             return Err(Error::Invalid(format!("step `{}` already exists", step.name)));
         }
+        self.not_a_combination(&step.name)?;
         if self.steps.len() >= MAX_STEPS {
             return Err(Error::Limit(format!("a model holds at most {MAX_STEPS} steps")));
         }
@@ -2331,6 +2332,16 @@ impl Model {
                 step.procedure.name()
             )));
         }
+        // So does a combination, whose sum needs results proportional to their loads.
+        if !matches!(step.procedure, Procedure::Static {})
+            && let Some(user) = self.combination_users(&step.name).next()
+        {
+            return Err(Error::Invalid(format!(
+                "step `{}` is added by {user}, which needs a linear static step: delete it (model.combination.delete) before changing the procedure to {}",
+                step.name,
+                step.procedure.name()
+            )));
+        }
         let name = step.name.clone();
         *self.step_mut(&name)? = step;
         Ok(())
@@ -2350,6 +2361,7 @@ impl Model {
                     None
                 }
             })
+            .chain(self.combination_users(name))
             .collect();
         crate::not_in_use("step", name, referrers)?;
         self.steps.remove(i);

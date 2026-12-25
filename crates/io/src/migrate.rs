@@ -166,12 +166,12 @@ fn v6_to_v7(parts: &mut Parts) -> Result<()> {
     set_format(parts, 7)
 }
 
-/// Format 7 → 8 (#1033, #1536). Format 8 adds optional stress-life fatigue data to a material and
-/// fatigue assessments to the model, and `mesh.bin` becomes `MCMESH03` with a table of beams that
-/// have their own orientation; a format 7 file has none of them, so its `MCMESH02` part gains a
-/// zero count of oriented beams after its five counts and every other byte stays. FieldCraft
-/// 0.11 wrote format 7 and refuses fields it does not know: a later format is how it refuses a
-/// file that may carry them, with its "update FieldCraft" message.
+/// Format 7 → 8 (#1033, #1536, #1779). Format 8 adds optional stress-life fatigue data to a
+/// material, fatigue assessments and load combinations to the model, and `mesh.bin` becomes
+/// `MCMESH03` with a table of beams that have their own orientation; a format 7 file has none of
+/// them, so its `MCMESH02` part gains a zero count of oriented beams after its five counts and
+/// every other byte stays. FieldCraft 0.11 wrote format 7 and refuses fields it does not know: a
+/// later format is how it refuses a file that may carry them, with its "update FieldCraft" message.
 fn v7_to_v8(parts: &mut Parts) -> Result<()> {
     const COUNTS_END: usize = 8 + 5 * 8;
     if parts.mesh.get(..8) != Some(crate::mesh::MAGIC_02.as_slice()) || parts.mesh.len() < COUNTS_END {
