@@ -71,6 +71,7 @@ mod render;
 pub mod replace;
 pub(crate) mod results;
 mod seam;
+mod seam_stress;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
@@ -269,6 +270,7 @@ pub static ALL: &[CommandSpec] = &[
     bolt::DELETE,
     weld::CREATE,
     seam::CREATE,
+    seam_stress::SEAM_STRESS,
     weld::DELETE,
     define::BOUNDARY_CONDITION_CREATE,
     define::BOUNDARY_CONDITION_EDIT,

@@ -239,19 +239,19 @@ pub(super) fn delete(model: &mut Model, name: &str) -> Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const YOUNG: f64 = 210_000.0;
-    const WEB: f64 = 2.0;
-    const THROAT: f64 = 3.0;
+    pub const WEB: f64 = 2.0;
+    pub const THROAT: f64 = 3.0;
     /// The web's width along the seam, its height and the gap under it.
-    const SIZE: [f64; 3] = [10.0, 20.0, 1.0];
+    pub const SIZE: [f64; 3] = [10.0, 20.0, 1.0];
 
     /// In millimetres, newtons and megapascals: a flange of 3 × 3 quad4 shells at z = 0, all of it
     /// fixed in the step `Load`, and over it a web of one row of four quad4 shells in the plane
     /// y = 0, whose foot no node of the flange is under. Nothing joins them; Poisson's ratio is 0.
-    fn joint() -> Session {
+    pub fn joint() -> Session {
         let mut script = vec![json!({"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}})];
         let [width, height, gap] = SIZE;
         for i in 0..4u32 {
@@ -295,12 +295,12 @@ mod tests {
         s
     }
 
-    fn seam() -> Value {
+    pub fn seam() -> Value {
         json!({"name": "S", "edge": "foot", "sheet": "flange", "throat": THROAT, "material": "Steel"})
     }
 
     /// The probe of the web's top and of the strip under the load `vector` on the top.
-    fn solve(s: &mut Session, strip: &Value, kind: &str, vector: [f64; 3]) -> Value {
+    pub fn solve(s: &mut Session, strip: &Value, kind: &str, vector: [f64; 3]) -> Value {
         s.execute("model.load.create", &json!({"name": "Pull", "type": kind, "target": {"set": "top"}, "vector": vector})).unwrap();
         s.execute("model.step.activate", &json!({"step": "Load", "boundary_conditions": ["Ground"], "loads": ["Pull"]})).unwrap();
         s.execute("solve.static", &json!({"step": "Load"})).unwrap();
@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn an_edge_through_the_sheet_is_refused() {
         let mut s = joint();
-        s.model.set_node(22, [0.01, 0.0, -0.001]).unwrap(); // unit-factors: a length in metres
+        s.model.set_node(22, [0.01, 0.0, -0.001]).unwrap();
         let model = s.model.clone();
         let e = s.execute("interaction.weld.seam", &seam()).unwrap_err().to_string();
         assert!(e.contains("goes through it"), "{e}");
