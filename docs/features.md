@@ -119,7 +119,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Contact | Find Contacts — Find the parts of the mesh that touch, and make contact pairs of them | ready | `interaction.contact.find` |
 | Connectors | Spring — Spring or dashpot to the ground or between two points, along a direction or their line | ready | `model.spring.create`, `model.spring.edit`, `model.spring.delete` |
 | Connectors | Point Mass — Point mass and rotary inertia at nodes or a reference point | ready | `model.mass.create`, `model.mass.edit`, `model.mass.delete` |
-| Connectors | Connector — Mechanical joint, rigid link or 6-DOF bushing between points or to the ground | ready | `model.connector.create`, `model.connector.edit`, `model.connector.delete` |
+| Connectors | Connector — Mechanical joint, rigid link or 6-DOF bushing between points or to the ground | ready | `model.connector.create`, `model.connector.edit`, `model.connector.delete`, `model.connector.import` |
 | Connectors | Bolt Load — Bolt pretension | coming soon (M7) |  |
 | Connectors | Bolt Pretension — Pretension a bolt | coming soon (M7) |  |
 | Connectors | Weld — Weld connections | coming soon (M7) |  |

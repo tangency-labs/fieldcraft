@@ -795,6 +795,14 @@ pub const CONNECTOR: &[Field] = &[
         .help("Optional local damping: three translational and three rotational values on unconstrained DOFs.")
         .hint("none"),
 ];
+pub const CONNECTOR_IMPORT: &[Field] = &[
+    text("prefix", "Name prefix")
+        .help("Optional prefix placed before each imported connector, coupling, set and reference point name.")
+        .hint("joint name"),
+    flag("replace", "Replace existing")
+        .help("Replace existing connectors, couplings, sets and reference points with matching imported names.")
+        .def("false"),
+];
 
 /// The target of a boundary condition, force, moment or temperature.
 const TARGET: Field = target("target", "Target").help("Where it applies: a set or a reference point.").req();
