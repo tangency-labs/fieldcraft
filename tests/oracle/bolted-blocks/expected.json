@@ -1,0 +1,52 @@
+{
+ "title": "Two blocks held together by a bolt (interaction.bolt)",
+ "kind": "theory",
+ "source": "Timoshenko beam theory of a cantilever under end forces: J. S. Przemieniecki, Theory of Matrix Structural Analysis, McGraw-Hill 1968, §5.6; the shear coefficient of a solid circle κ = 6 (1 + ν)/(7 + 6 ν): G. R. Cowper, The shear coefficient in Timoshenko's beam theory, Journal of Applied Mechanics 33(2):335–340, 1966",
+ "quantities": [
+  {
+   "id": "axial_force",
+   "quantity": "axial force N of the beam, F",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Load",
+     "elements": [
+      3
+     ]
+    },
+    "pointer": "/elements/0/ends/0/0"
+   },
+   "value": 10.0,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "equilibrium: the beam is all that holds the loaded part, and the load's resultant is on its axis"
+  },
+  {
+   "id": "stretch",
+   "quantity": "displacement along the beam of the point at its loaded end, F L/(E A)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/displacement/2"
+   },
+   "value": 0.0007275654541343788,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the two-node beam is exact for end forces, the point moves with the beam's end, and the other end is held; what is left is the solver's round-off"
+  },
+  {
+   "id": "deflection",
+   "quantity": "displacement across the beam of the point at its loaded end, F L³/(3 E I) + F L/(κ G A)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/displacement/0"
+   },
+   "value": 0.14182675919259488,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "the two-node beam is exact for end forces, the point moves with the beam's end, and the other end is held; what is left is the solver's round-off"
+  }
+ ]
+}
