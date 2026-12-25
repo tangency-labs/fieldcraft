@@ -1368,6 +1368,41 @@ fn node_yields(model: &Model, nodes: &[u32], stress: &[[f64; 6]]) -> Result<Vec<
     Ok(yields)
 }
 
+/// `field`, a stress or what follows from one, at each corner of the shells of a static result, on
+/// both surfaces and not averaged, at the nodes `inside`. Empty without shells or for another field.
+pub(crate) fn shell_corner_values(model: &Model, r: &StepResult, field: Field, inside: &dyn Fn(u32) -> bool) -> Result<Vec<f64>> {
+    let Kind::Static(s) = r.kind() else { return Ok(Vec::new()) };
+    if s.shells.is_empty() || field.quantity() != Some(Quantity::Pressure) && field != Field::SafetyFactor || field.is_contact() {
+        return Ok(Vec::new());
+    }
+    let yields = if field == Field::SafetyFactor { node_yields(model, &s.nodes, &s.stress)? } else { Vec::new() };
+    let of = |label: u32, t: &[f64; 6]| {
+        let principal = |k: usize| fieldcraft_fem::principal(t).get(k).copied();
+        match field {
+            Field::VonMises => Some(fieldcraft_fem::von_mises(t)),
+            Field::SafetyFactor => s.nodes.binary_search(&label).ok().and_then(|i| yields.get(i)).map(|y| y / fieldcraft_fem::von_mises(t)),
+            Field::MaxPrincipal => principal(0),
+            Field::MidPrincipal => principal(1),
+            Field::MinPrincipal => principal(2),
+            Field::StressXx => Some(t[0]),
+            Field::StressYy => Some(t[1]),
+            Field::StressZz => Some(t[2]),
+            Field::StressXy => Some(t[3]),
+            Field::StressXz => Some(t[4]),
+            Field::StressYz => Some(t[5]),
+            _ => None,
+        }
+    };
+    let mut out = Vec::new();
+    for shell in &s.shells {
+        let nodes = model.element(shell.label).map_or(&[][..], |e| e.nodes.as_slice());
+        for side in [&shell.stress.top, &shell.stress.bottom] {
+            out.extend(nodes.iter().zip(side).filter(|(n, _)| inside(**n)).filter_map(|(n, t)| of(*n, t)).filter(|v| !v.is_nan()));
+        }
+    }
+    Ok(out)
+}
+
 /// A contact field at every node of a static result (`nodes`, from `contacts`, the final state's
 /// or a nonlinear frame's): the largest pressure, shear, slip or status code, or the smallest
 /// gap, over the contacts a node is a secondary node of; off them 0 pressure and shear, and no
