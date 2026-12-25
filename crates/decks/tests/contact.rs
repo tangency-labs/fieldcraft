@@ -6,8 +6,8 @@ mod common;
 use common::{abaqus, lsdyna, nastran};
 use fieldcraft_decks::Error;
 use fieldcraft_model::{
-    BoundaryCondition, Contact, ContactSurfaces, Elastic, ElementFace, ElementKind, Friction, InitialPenetration, Material, Model, Procedure,
-    Section, SectionKind, Set, Step, Target, Tie,
+    BoundaryCondition, Contact, ContactSurfaces, Elastic, ElementFace, ElementKind, Friction, InitialPenetration, Interference, Material, Model,
+    Procedure, Section, SectionKind, Set, Step, Target, Tie,
 };
 
 /// Two unit hex8 cubes, the second on top of the first (separate nodes), with face sets for the
@@ -103,5 +103,20 @@ fn nastran_refuses_contact_by_name() {
             assert!(what.contains("tie `glue`"), "{what}");
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn every_format_refuses_an_interference_fit_by_name() {
+    for i in [Interference::Length(1e-3), Interference::Mesh] {
+        let mut m = model();
+        let fit = Contact { initial_penetration: InitialPenetration::Interference(i), ..m.contact("stack").unwrap().clone() };
+        m.replace_contact("stack", fit).unwrap();
+        for (format, written) in [("Abaqus", abaqus::write(&m).err()), ("LS-DYNA", lsdyna::write(&m).err()), ("Nastran", nastran::write(&m).err())] {
+            match written {
+                Some(Error::Unsupported { what, .. }) => assert!(what.contains("contact `stack`"), "{format}: {what}"),
+                other => panic!("{format}: {other:?}"),
+            }
+        }
     }
 }

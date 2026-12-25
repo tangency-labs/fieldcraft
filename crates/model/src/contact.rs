@@ -29,12 +29,20 @@
 //! nonlinear static steps take the overlap out of their gap instead), or
 //! the analysis is refused naming the first node, its depth and the face it is behind
 //! (`refuse`).
+//!
+//! **Interference fit.** The third choice, `{"interference": …}`, keeps the overlap as a load: a
+//! shaft pressed or shrunk into a hub that is smaller than it by the interference δ, measured
+//! normal to the surface (on a cylinder the difference of the two radii). A nonlinear static step
+//! grows it with its load factor from nothing to the whole of it, and the steps that continue
+//! from it hold it. δ is a length, whatever overlap or clearance the mesh shows, or `"mesh"`: the
+//! overlap the mesh is drawn with, node by node. It needs a pair (general contact has no two
+//! surfaces to press together), and only nonlinear static steps take it.
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::{Error, Model, Result, context, insert_new, remove_existing, replace_existing, require};
+use crate::{Error, MAX_COORD, Model, Result, context, insert_new, remove_existing, replace_existing, require};
 
 /// Most contact definitions in a model.
 pub const MAX_CONTACTS: usize = 1000;
@@ -135,7 +143,7 @@ impl ContactSurfaces {
 }
 
 /// What happens to nodes that start inside the surface they are in contact with.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InitialPenetration {
     /// Move them onto the surface before the analysis (strain-free), and report them.
@@ -143,6 +151,69 @@ pub enum InitialPenetration {
     Adjust,
     /// Refuse the analysis, naming the first one.
     Refuse,
+    /// Press the surfaces apart by an interference fit (see the module docs).
+    Interference(Interference),
+}
+
+impl InitialPenetration {
+    /// The interference fit, if it is one.
+    pub fn interference(&self) -> Option<Interference> {
+        match self {
+            InitialPenetration::Interference(i) => Some(*i),
+            InitialPenetration::Adjust | InitialPenetration::Refuse => None,
+        }
+    }
+}
+
+/// How large an interference fit is: written as a length, or `"mesh"`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Interference {
+    /// This much normal to the surface, whatever the mesh shows.
+    Length(f64),
+    /// The overlap the mesh is drawn with.
+    Mesh,
+}
+
+/// [`Interference::Mesh`] as it is written.
+const MESH: &str = "mesh";
+
+impl Interference {
+    pub fn validate(&self) -> Result<()> {
+        match *self {
+            Interference::Length(l) if !(0.0..=MAX_COORD).contains(&l) => {
+                Err(Error::Invalid(format!("an interference is a length in 0..={MAX_COORD:e} m, or \"mesh\" for the overlap of the mesh, got {l}")))
+            }
+            Interference::Length(_) | Interference::Mesh => Ok(()),
+        }
+    }
+}
+
+impl Serialize for Interference {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Interference::Length(l) => s.serialize_f64(*l),
+            Interference::Mesh => s.serialize_str(MESH),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Interference {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Interference, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged, expecting = "an interference is a length, or \"mesh\" for the overlap of the mesh")]
+        enum Repr {
+            Length(f64),
+            Word(String),
+        }
+        match Repr::deserialize(d)? {
+            Repr::Length(l) => Ok(Interference::Length(l)),
+            Repr::Word(w) if w == MESH => Ok(Interference::Mesh),
+            Repr::Word(w) => Err(de::Error::custom(format!(
+                "an interference is a length, or \"{MESH}\" for the overlap of the mesh, got \"{}\"",
+                w.chars().take(32).collect::<String>()
+            ))),
+        }
+    }
 }
 
 /// A contact definition.
@@ -181,6 +252,15 @@ impl Contact {
         let (lo, hi) = PENALTY_SCALE_RANGE;
         if !(lo..=hi).contains(&self.penalty_scale) {
             return Err(Error::Invalid(format!("the penalty scale is in {lo:e}..={hi}, got {}", self.penalty_scale)));
+        }
+        if let Some(i) = self.initial_penetration.interference() {
+            i.validate()?;
+            if !matches!(self.surfaces, ContactSurfaces::Pair { .. }) {
+                return Err(Error::Invalid(
+                    "an interference fit needs a contact pair: general contact has no two surfaces to press together (create a pair of the two surfaces that fit)"
+                        .into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -335,6 +415,78 @@ mod tests {
         }
         let missing = Contact::new(ContactSurfaces::General { surface: Some("nope".into()) });
         assert!(matches!(m.add_contact("x", missing), Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn an_interference_fit_is_a_length_or_the_mesh_overlap() {
+        let of = |penetration: serde_json::Value| {
+            serde_json::from_value::<Contact>(serde_json::json!({
+                "surfaces": {"type": "pair", "main": "top", "secondary": "bottom"}, "initial_penetration": penetration
+            }))
+        };
+        // Every choice is written the way it is read, and `adjust` and `refuse` as they always were.
+        for (json, want) in [
+            (serde_json::json!("adjust"), InitialPenetration::Adjust),
+            (serde_json::json!("refuse"), InitialPenetration::Refuse),
+            (serde_json::json!({"interference": 3e-5}), InitialPenetration::Interference(Interference::Length(3e-5))),
+            (serde_json::json!({"interference": "mesh"}), InitialPenetration::Interference(Interference::Mesh)),
+        ] {
+            let c = of(json.clone()).unwrap();
+            assert_eq!(c.initial_penetration, want);
+            assert_eq!(serde_json::to_value(&c).unwrap()["initial_penetration"], json);
+            c.validate().unwrap();
+        }
+        // A whole number is a length too, and no interference at all is one.
+        assert_eq!(
+            of(serde_json::json!({"interference": 0})).unwrap().initial_penetration,
+            InitialPenetration::Interference(Interference::Length(0.0))
+        );
+        for bad in [
+            serde_json::json!({"interference": "geometry"}),
+            serde_json::json!({"interference": null}),
+            serde_json::json!({"interference": [1.0]}),
+            serde_json::json!({"interference": 1.0, "adjust": null}),
+            serde_json::json!("interference"),
+            serde_json::json!({"overlap": 1.0}),
+        ] {
+            assert!(of(bad.clone()).is_err(), "{bad}");
+        }
+        let e = of(serde_json::json!({"interference": "geometry"})).unwrap_err().to_string();
+        assert!(e.contains("geometry") && e.contains("a length, or \"mesh\""), "{e}");
+
+        let base = Contact::new(ContactSurfaces::Pair { main: "bottom".into(), secondary: "top".into() });
+        for l in [-1e-6, -1e-300, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300] {
+            let c = Contact { initial_penetration: InitialPenetration::Interference(Interference::Length(l)), ..base.clone() };
+            let e = c.validate().unwrap_err().to_string();
+            assert!(e.contains("interference"), "{l}: {e}");
+        }
+        let general = Contact {
+            initial_penetration: InitialPenetration::Interference(Interference::Mesh),
+            ..Contact::new(ContactSurfaces::General { surface: None })
+        };
+        assert!(general.validate().unwrap_err().to_string().contains("needs a contact pair"));
+    }
+
+    #[test]
+    fn an_interference_fit_loads_its_step() {
+        let mut m = model();
+        m.add_contact("fit", Contact::new(ContactSurfaces::Pair { main: "bottom".into(), secondary: "top".into() })).unwrap();
+        m.add_step(crate::Step::new("Press", crate::Procedure::NonlinearStatic(crate::NonlinearStatic::default())), None).unwrap();
+        let idle = |m: &Model| m.check().iter().any(|d| d.subject == "step `Press`" && d.message.contains("nothing loads the model"));
+        assert!(idle(&m));
+        let fit = |i| Contact {
+            initial_penetration: InitialPenetration::Interference(i),
+            ..Contact::new(ContactSurfaces::Pair { main: "bottom".into(), secondary: "top".into() })
+        };
+        m.replace_contact("fit", fit(Interference::Length(1e-5))).unwrap();
+        assert!(!idle(&m));
+        // It is a length: in millimetres it is a thousand times the number.
+        let mm = m.converted(&|q, v| (q == crate::units::Quantity::Length).then_some(v * 1e3).or(Some(v))).unwrap();
+        assert_eq!(mm.contact("fit").unwrap().initial_penetration, InitialPenetration::Interference(Interference::Length(1e-5 * 1e3)));
+        m.replace_contact("fit", fit(Interference::Mesh)).unwrap();
+        assert!(!idle(&m));
+        m.replace_contact("fit", fit(Interference::Length(0.0))).unwrap();
+        assert!(idle(&m), "no interference is no load");
     }
 
     #[test]

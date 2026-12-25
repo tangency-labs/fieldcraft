@@ -964,6 +964,9 @@ impl Interface {
 
     /// Adjust (offset) or refuse the nodes that start behind the main surface.
     fn overclosure(mut self, mesh: &Mesh, mode: InitialPenetration, warnings: &mut Vec<String>) -> Result<Interface> {
+        if mode.interference().is_some() {
+            return Err(Error::NotSupported(format!("the interference fit of contact `{}` in nonlinear static steps yet", self.name)));
+        }
         let zero = vec![0.0; mesh.dofs()];
         let pairs = self.pairs(mesh, &zero)?;
         let (gaps, _, corner_index) = self.sums(&pairs);

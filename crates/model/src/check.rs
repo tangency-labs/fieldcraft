@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::connector::axis_zero;
 use crate::loads::Distribution;
-use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, FluidDomain, Load, Model, Procedure, Result, SectionKind, Target};
+use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, FluidDomain, Interference, Load, Model, Procedure, Result, SectionKind, Target};
 
 /// Phrase starting the warning and refusal for contact in a linear static step, matched by UI
 /// quick-fixes to offer switching the step to nonlinear static.
@@ -935,7 +935,9 @@ impl Model {
                     }
                 }
                 Procedure::NonlinearStatic(n) => {
-                    if s.loads.is_empty() && !prescribes_motion && n.continues_from.is_none() {
+                    // An interference fit loads the step too.
+                    let pressed = self.contacts.values().filter_map(|c| c.initial_penetration.interference()).any(|i| i != Interference::Length(0.0));
+                    if s.loads.is_empty() && !prescribes_motion && !pressed && n.continues_from.is_none() {
                         d.warning(&subject, "nothing loads the model in this step");
                     }
                 }

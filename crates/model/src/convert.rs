@@ -230,6 +230,16 @@ impl Quantities for Section {
     }
 }
 
+impl Quantities for Contact {
+    fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
+        let Contact { surfaces: _, friction, penalty_scale: _, initial_penetration } = self;
+        friction.quantities(f);
+        if let InitialPenetration::Interference(Interference::Length(l)) = initial_penetration {
+            f(Q::Length, l);
+        }
+    }
+}
+
 impl Quantities for Friction {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
         let Friction { static_coefficient: _, kinetic: _, decay } = self;
@@ -857,7 +867,7 @@ impl Model {
         for rp in reference_points.values_mut() {
             each(&mut rp.xyz, Q::Length, f);
         }
-        contacts.values_mut().for_each(|c| c.friction.quantities(f));
+        contacts.values_mut().for_each(|x| x.quantities(f));
         for t in ties.values_mut() {
             if let Some(p) = &mut t.position_tolerance {
                 f(Q::Length, p);
