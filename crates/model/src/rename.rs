@@ -34,6 +34,7 @@ pub enum Kind {
     Connector,
     FluidDomain,
     Datum,
+    CoordinateSystem,
     Amplitude,
 }
 
@@ -57,6 +58,7 @@ impl Kind {
             Kind::Connector => "connector",
             Kind::FluidDomain => "fluid domain",
             Kind::Datum => "datum",
+            Kind::CoordinateSystem => "coordinate system",
             Kind::Amplitude => "amplitude",
         }
     }
@@ -124,6 +126,7 @@ impl Model {
             Kind::Connector => rekey(&mut self.connectors, what, from, to)?,
             Kind::FluidDomain => rekey(&mut self.fluid_domains, what, from, to)?,
             Kind::Datum => rekey(&mut self.datums, what, from, to)?,
+            Kind::CoordinateSystem => rekey(&mut self.coordinate_systems, what, from, to)?,
             Kind::Amplitude => rekey(&mut self.amplitudes, what, from, to)?,
             Kind::Step => {
                 if self.steps.iter().any(|s| s.name == to) {
@@ -158,6 +161,7 @@ impl Model {
             Kind::Connector => self.connectors.contains_key(name),
             Kind::FluidDomain => self.fluid_domains.contains_key(name),
             Kind::Datum => self.datums.contains_key(name),
+            Kind::CoordinateSystem => self.coordinate_systems.contains_key(name),
             Kind::Amplitude => self.amplitudes.contains_key(name),
             Kind::Step => self.steps.iter().any(|s| s.name == name),
         };
@@ -312,7 +316,15 @@ impl Model {
                     self.suppressed_datums.insert(to.to_string());
                 }
             }
-            Kind::Section | Kind::Coupling | Kind::Contact | Kind::Tie | Kind::Bond | Kind::PointMass | Kind::Spring | Kind::Connector => {}
+            Kind::Section
+            | Kind::Coupling
+            | Kind::Contact
+            | Kind::Tie
+            | Kind::Bond
+            | Kind::PointMass
+            | Kind::Spring
+            | Kind::Connector
+            | Kind::CoordinateSystem => {}
         }
     }
 
