@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::connector::axis_zero;
 use crate::loads::Distribution;
-use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, FluidDomain, Load, Model, Procedure, Result, SectionKind, Target};
+use crate::{
+    BoundaryCondition, ContactSurfaces, Elastic, ElementKind, Error, Extent, FluidDomain, Load, Model, Procedure, Result, SectionKind, Target,
+};
 
 /// Phrase starting the warning and refusal for contact in a linear static step, matched by UI
 /// quick-fixes to offer switching the step to nonlinear static.
@@ -866,6 +868,8 @@ impl Model {
             d.error("model", "there is no analysis step");
         }
         let all_grounded = std::cell::OnceCell::new();
+        // The mesh joined into parts, built for the first step that asks.
+        let parts = std::cell::OnceCell::new();
         let idle: BTreeSet<&str> = self.idle_steps().map(|s| s.name.as_str()).collect();
         for s in &self.steps {
             let subject = format!("step `{}`", s.name);
@@ -1084,6 +1088,13 @@ impl Model {
                 && !*all_grounded.get_or_init(|| self.all_components_grounded(&resolved))
             {
                 d.warning(&subject, "no boundary condition is active, so the model is free to move as a rigid body");
+            } else if matches!(s.procedure, Procedure::Static {} | Procedure::NonlinearStatic(_) | Procedure::Buckle { .. }) {
+                // Parts nothing holds make the stiffness singular in static, nonlinear static and
+                // buckling steps; frequency steps allow free rigid-body modes.
+                let cp = parts.get_or_init(|| self.connected_parts(&resolved, &fluid_cells));
+                for warning in self.unheld_parts(cp, &resolved, s) {
+                    d.warning(&subject, warning);
+                }
             }
         }
         // Amplitudes are functions of the step time ([`crate::amplitudes`]): a step that applies
@@ -1734,12 +1745,222 @@ impl Model {
         (0..uf.parent.len()).all(|i| grounded_roots.contains(&uf.find(i)))
     }
 
+    /// Connected parts of the structural mesh, grouped through shared element nodes, ties,
+    /// couplings, contacts, two-point springs (not dashpots) and two-point connectors (each holds a
+    /// stiffness or a locked direction). The grouping is generous (every node of a tie's, contact's or coupling's sets
+    /// joins one part), so a part it leaves alone is certainly free.
+    fn connected_parts(&self, resolved: &Resolved, fluid_cells: &BTreeSet<u32>) -> ConnectedParts {
+        let mut uf = UnionFind::default();
+        for (label, el) in &self.elements {
+            if !fluid_cells.contains(label) {
+                uf.union_slice(&el.nodes);
+            }
+        }
+        for t in self.ties.values() {
+            if let (Some(main), Some(sec)) = (resolved.sets.get(&t.main), resolved.sets.get(&t.secondary)) {
+                uf.union_groups(&main.nodes, &sec.nodes);
+            }
+        }
+        for c in self.couplings.values() {
+            if let (Some(&rp), Some(set)) = (resolved.reference_point_nodes.get(&c.reference_point), resolved.sets.get(&c.set)) {
+                for &n in &set.nodes {
+                    uf.union_pair(rp, n);
+                }
+            }
+        }
+        let mut everything_touches = false;
+        for c in self.contacts.values() {
+            match &c.surfaces {
+                ContactSurfaces::Pair { main, secondary } => {
+                    if let (Some(m), Some(sec)) = (resolved.sets.get(main), resolved.sets.get(secondary)) {
+                        uf.union_groups(&m.nodes, &sec.nodes);
+                    }
+                }
+                ContactSurfaces::General { surface: Some(set) } => {
+                    if let Some(r) = resolved.sets.get(set) {
+                        uf.union_slice(&r.nodes);
+                    }
+                }
+                // Every exterior face against every other: anything may touch anything.
+                ContactSurfaces::General { surface: None } => everything_touches = true,
+            }
+        }
+        for s in &resolved.springs {
+            if !s.dashpot
+                && let Some(b) = s.second
+            {
+                uf.union_pair(s.first, b);
+            }
+        }
+        for c in &resolved.connectors {
+            if let Some(b) = c.second {
+                uf.union_pair(c.first, b);
+            }
+        }
+
+        let mut root_to_part: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut part_elements: Vec<Vec<u32>> = Vec::new();
+        for (&label, el) in &self.elements {
+            if fluid_cells.contains(&label) {
+                continue;
+            }
+            let Some(&first) = el.nodes.first() else { continue };
+            let Some(&nid) = uf.ids.get(&first) else { continue };
+            let root = uf.find(nid);
+            let idx = *root_to_part.entry(root).or_insert_with(|| {
+                let i = part_elements.len();
+                part_elements.push(Vec::new());
+                i
+            });
+            if let Some(list) = part_elements.get_mut(idx) {
+                list.push(label);
+            }
+        }
+
+        let mut node_part = BTreeMap::new();
+        let all_nodes: Vec<(u32, usize)> = uf.ids.iter().map(|(&n, &id)| (n, id)).collect();
+        for (node, id) in all_nodes {
+            let root = uf.find(id);
+            if let Some(&part_idx) = root_to_part.get(&root) {
+                node_part.insert(node, part_idx);
+            }
+        }
+
+        let mut elem_part: BTreeMap<u32, usize> = BTreeMap::new();
+        for (idx, elems) in part_elements.iter().enumerate() {
+            for &e in elems {
+                elem_part.insert(e, idx);
+            }
+        }
+        let mut exclusive_sets: Vec<Vec<&str>> = vec![Vec::new(); part_elements.len()];
+        let mut shared_sets: Vec<Vec<&str>> = vec![Vec::new(); part_elements.len()];
+        for (name, r) in &resolved.sets {
+            if r.elements.is_empty() {
+                continue;
+            }
+            let touched: BTreeSet<usize> = r.elements.iter().filter_map(|e| elem_part.get(e).copied()).collect();
+            if touched.len() == 1
+                && let Some(&only) = touched.first()
+                && let Some(slot) = exclusive_sets.get_mut(only)
+            {
+                slot.push(name.as_str());
+            } else {
+                for p in touched {
+                    if let Some(slot) = shared_sets.get_mut(p) {
+                        slot.push(name.as_str());
+                    }
+                }
+            }
+        }
+
+        let format_names = |singular: &str, plural: &str, names: &[&str]| -> String {
+            let shown: Vec<String> = names.iter().take(LISTED).map(|n| format!("`{n}`")).collect();
+            let head = if names.len() == 1 { singular } else { plural };
+            match names.len().saturating_sub(LISTED) {
+                0 => format!("{head} {}", shown.join(", ")),
+                more => format!("{head} {}, and {more} more", shown.join(", ")),
+            }
+        };
+        let mut parts = Vec::with_capacity(part_elements.len());
+        for (idx, elems) in part_elements.into_iter().enumerate() {
+            let mut bodies: BTreeSet<&str> = BTreeSet::new();
+            for &e in &elems {
+                if let Some(tag) = self.classification.elements().get(&e).and_then(|t| t.region)
+                    && let Some(entity) = self.classification.entity(tag)
+                {
+                    bodies.insert(entity.body.as_str());
+                }
+            }
+            let label = if !bodies.is_empty() {
+                let names: Vec<&str> = bodies.into_iter().collect();
+                format_names("body", "bodies", &names)
+            } else if let Some(sets) = exclusive_sets.get(idx).filter(|s| !s.is_empty()) {
+                format_names("set", "sets", sets)
+            } else if let Some(sets) = shared_sets.get(idx).filter(|s| !s.is_empty()) {
+                format_names("set", "sets", sets)
+            } else {
+                format!("elements {}", first_labels(&elems))
+            };
+            parts.push(ConnectedPart { label, elements: elems.len() });
+        }
+        ConnectedParts { parts, node_part, everything_touches }
+    }
+
+    /// The warnings for the parts that nothing active in `step` holds: no structural boundary
+    /// condition (directional supports included), grounded spring or grounded connector on any of
+    /// their nodes. At most [`LISTED`], then how many more.
+    fn unheld_parts(&self, cp: &ConnectedParts, resolved: &Resolved, step: &crate::Step) -> Vec<String> {
+        if cp.everything_touches {
+            return Vec::new();
+        }
+        let structural_bcs: Vec<&BoundaryCondition> = step
+            .boundary_conditions
+            .iter()
+            .filter_map(|b| self.boundary_conditions.get(b))
+            .filter(|bc| !bc.is_thermal() && !bc.is_electromagnetic() && !bc.is_magnetostatic())
+            .collect();
+        let mut held: BTreeSet<usize> = BTreeSet::new();
+        let mut hold = |n: u32| {
+            if let Some(&p) = cp.node_part.get(&n) {
+                held.insert(p);
+            }
+        };
+        for bc in &structural_bcs {
+            for &n in resolved.target_nodes(bc.target()) {
+                hold(n);
+            }
+        }
+        for s in resolved.springs.iter().filter(|s| s.second.is_none() && !s.dashpot) {
+            hold(s.first);
+        }
+        for c in resolved.connectors.iter().filter(|c| c.second.is_none()) {
+            hold(c.first);
+        }
+        // No structural support is active (a step of other physics): nothing to say. An active
+        // one that holds no part (a reference point nothing couples) leaves every part free.
+        if structural_bcs.is_empty() && held.is_empty() {
+            return Vec::new();
+        }
+        let free: Vec<&ConnectedPart> = cp.parts.iter().enumerate().filter(|(i, _)| !held.contains(i)).map(|(_, p)| p).collect();
+        let mut out: Vec<String> = free
+            .iter()
+            .take(LISTED)
+            .map(|part| {
+                let noun = if part.elements == 1 { "element" } else { "elements" };
+                format!(
+                    "{} ({} {noun}) is not connected to any active boundary condition: no shared node, tie, coupling, contact, spring or connector links it to a held part, so it can move as a rigid body and the stiffness is singular (tie it, hold it, or merge coincident nodes)",
+                    part.label, part.elements
+                )
+            })
+            .collect();
+        if free.len() > LISTED {
+            out.push(format!("{} more parts are not connected to any active boundary condition", free.len() - LISTED));
+        }
+        out
+    }
+
     /// What [`check_line_axis`](crate::check_line_axis) finds wrong with a line element's axis and
     /// a section orientation along it: the same test the beam kernels make.
     fn axis_problem(&self, nodes: &[u32], v: [f64; 3]) -> Option<crate::AxisProblem> {
         let xyz = nodes.iter().map(|n| self.nodes.get(n).map(|n| n.xyz)).collect::<Option<Vec<_>>>()?;
         crate::check_line_axis(&xyz, v).err()
     }
+}
+
+/// One part of the mesh, as the parts check names it.
+struct ConnectedPart {
+    label: String,
+    elements: usize,
+}
+
+/// The structural mesh joined into parts ([`Model::connected_parts`]).
+#[derive(Default)]
+struct ConnectedParts {
+    parts: Vec<ConnectedPart>,
+    /// The part of every node the grouping saw.
+    node_part: BTreeMap<u32, usize>,
+    /// A general contact over every exterior face: no part is certainly free.
+    everything_touches: bool,
 }
 
 /// Disjoint sets of node labels with path halving (R. E. Tarjan, "Efficiency of a good but not
@@ -1913,5 +2134,269 @@ mod side_tests {
         assert!(side_warnings(m.clone(), vec![face(1, 4), face(3, 4)]).is_empty());
         let w = side_warnings(m, vec![face(1, 4), face(4, 6)]);
         assert!(w.len() == 1 && w[0].contains("elements 4 of"), "{w:?}");
+    }
+}
+
+#[cfg(test)]
+mod disconnected_part_tests {
+    use super::*;
+    use crate::{
+        Connector, Contact, ContactSurfaces, Coupling, CouplingKind, Direction, Elastic, ElementFace, Formulation, GeometryRef, Material,
+        NonlinearStatic, OutputVariable, ReferencePoint, Section, SectionKind, Set, Spring, Step, Tie,
+    };
+
+    fn two_part_model(procedure: Procedure) -> Model {
+        let mut m = Model::default();
+        // Part A: unit hex8 element 1 (nodes 1..=8), held on x = 0 face.
+        let coords = |dx: f64, base: u32| {
+            let mut out = Vec::new();
+            for k in 0..2 {
+                for j in 0..2 {
+                    for i in 0..2 {
+                        let l = base + i + 2 * j + 4 * k;
+                        out.push((l, [dx + f64::from(i), f64::from(j), f64::from(k)]));
+                    }
+                }
+            }
+            out
+        };
+        for (l, xyz) in coords(0.0, 1).into_iter().chain(coords(2.0, 9)) {
+            m.set_node(l, xyz).unwrap();
+        }
+        m.set_element(1, ElementKind::Hex8, vec![1, 2, 4, 3, 5, 6, 8, 7]).unwrap();
+        m.set_element(2, ElementKind::Hex8, vec![9, 10, 12, 11, 13, 14, 16, 15]).unwrap();
+        m.add_set("part_a", Set { elements: vec![1], ..Set::default() }).unwrap();
+        m.add_set("part_b", Set { elements: vec![2], ..Set::default() }).unwrap();
+        m.add_set("all_elems", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+        m.add_set("fix_a", Set { nodes: vec![1, 3, 5, 7], ..Set::default() }).unwrap();
+        m.add_set("face_a", Set { faces: vec![ElementFace { element: 1, face: 4 }], ..Set::default() }).unwrap();
+        m.add_set("face_b", Set { faces: vec![ElementFace { element: 2, face: 6 }], ..Set::default() }).unwrap();
+        m.add_set("node_a", Set { nodes: vec![2], ..Set::default() }).unwrap();
+        m.add_set("node_b", Set { nodes: vec![9], ..Set::default() }).unwrap();
+        m.add_material(
+            "steel",
+            Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
+        )
+        .unwrap();
+        m.add_section(
+            "solid",
+            Section {
+                set: "all_elems".into(),
+                material: "steel".into(),
+                kind: SectionKind::Solid {},
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("fix_a".into()) }).unwrap();
+        let mut step = Step::new("S1", procedure);
+        step.boundary_conditions.insert("hold".into());
+        step.output.insert(OutputVariable::Displacement);
+        m.add_step(step, None).unwrap();
+        m
+    }
+
+    fn disconnected_warnings(m: &Model) -> Vec<String> {
+        m.check()
+            .into_iter()
+            .filter(|d| d.severity == Severity::Warning && d.message.contains("not connected to any active boundary condition"))
+            .map(|d| d.message)
+            .collect()
+    }
+
+    #[test]
+    fn disconnected_part_warns_in_static_nonlinear_and_buckle_but_not_frequency() {
+        for proc in [Procedure::Static {}, Procedure::NonlinearStatic(NonlinearStatic::default()), Procedure::Buckle { modes: 1, shift: None }] {
+            let m = two_part_model(proc);
+            let w = disconnected_warnings(&m);
+            assert_eq!(w.len(), 1, "{w:?}");
+            assert!(
+                w[0].contains("set `part_b`") && w[0].contains("1 element") && w[0].contains("tie it, hold it, or merge coincident nodes"),
+                "{w:?}"
+            );
+        }
+        let freq = two_part_model(Procedure::Frequency { modes: 4, min_hz: None, max_hz: None });
+        assert!(disconnected_warnings(&freq).is_empty());
+    }
+
+    #[test]
+    fn tagged_body_name_and_all_link_kinds_count_as_connected() {
+        // Geometry body classification names the unheld body directly.
+        let mut tagged = two_part_model(Procedure::Static {});
+        let ta = tagged.geometry_tag(&GeometryRef::body("Bracket").unwrap()).unwrap();
+        let tb = tagged.geometry_tag(&GeometryRef::body("Pin").unwrap()).unwrap();
+        tagged.tag_element(1, ta).unwrap();
+        tagged.tag_element(2, tb).unwrap();
+        let w = disconnected_warnings(&tagged);
+        assert!(w.len() == 1 && w[0].contains("body `Pin` (1 element)"), "{w:?}");
+
+        // Tie connects part_b to part_a.
+        let mut tied = two_part_model(Procedure::Static {});
+        tied.add_tie("t", Tie::new("face_a", "face_b")).unwrap();
+        assert!(disconnected_warnings(&tied).is_empty());
+
+        // Couplings to a shared reference point connect part_b to part_a.
+        let mut coupled = two_part_model(Procedure::Static {});
+        coupled.add_reference_point("rp", ReferencePoint { xyz: [1.5, 0.5, 0.5], label: 100 }).unwrap();
+        coupled
+            .add_coupling(
+                "ca",
+                Coupling { reference_point: "rp".into(), set: "face_a".into(), kind: CouplingKind::Kinematic, dofs: crate::Dofs::all() },
+            )
+            .unwrap();
+        coupled
+            .add_coupling(
+                "cb",
+                Coupling { reference_point: "rp".into(), set: "face_b".into(), kind: CouplingKind::Kinematic, dofs: crate::Dofs::all() },
+            )
+            .unwrap();
+        assert!(disconnected_warnings(&coupled).is_empty());
+
+        // Contact pair connects part_b to part_a.
+        let mut contact = two_part_model(Procedure::NonlinearStatic(NonlinearStatic::default()));
+        contact.add_contact("c", Contact::new(ContactSurfaces::Pair { main: "face_a".into(), secondary: "face_b".into() })).unwrap();
+        assert!(disconnected_warnings(&contact).is_empty());
+
+        // Two-point spring connects part_b to part_a, whereas a dashpot does not.
+        let mut sprung = two_part_model(Procedure::Static {});
+        sprung
+            .add_spring(
+                "s",
+                Spring::Spring {
+                    first: Target::Set("node_a".into()),
+                    second: Some(Target::Set("node_b".into())),
+                    direction: Direction::Dof(1),
+                    stiffness: 1e4,
+                },
+            )
+            .unwrap();
+        assert!(disconnected_warnings(&sprung).is_empty());
+
+        let mut damped = two_part_model(Procedure::Static {});
+        damped
+            .add_spring(
+                "d",
+                Spring::Dashpot {
+                    first: Target::Set("node_a".into()),
+                    second: Some(Target::Set("node_b".into())),
+                    direction: Direction::Dof(1),
+                    coefficient: 10.0,
+                },
+            )
+            .unwrap();
+        assert_eq!(disconnected_warnings(&damped).len(), 1);
+
+        // Two-point connector (between coupled reference points) connects part_b to part_a.
+        let mut jointed = two_part_model(Procedure::Static {});
+        jointed.add_reference_point("rp_a", ReferencePoint { xyz: [1.0, 0.5, 0.5], label: 100 }).unwrap();
+        jointed.add_reference_point("rp_b", ReferencePoint { xyz: [2.0, 0.5, 0.5], label: 101 }).unwrap();
+        jointed
+            .add_coupling(
+                "ca",
+                Coupling { reference_point: "rp_a".into(), set: "face_a".into(), kind: CouplingKind::Kinematic, dofs: crate::Dofs::all() },
+            )
+            .unwrap();
+        jointed
+            .add_coupling(
+                "cb",
+                Coupling { reference_point: "rp_b".into(), set: "face_b".into(), kind: CouplingKind::Kinematic, dofs: crate::Dofs::all() },
+            )
+            .unwrap();
+        jointed.add_connector("j", Connector::rigid(Target::ReferencePoint("rp_a".into()), Some(Target::ReferencePoint("rp_b".into())))).unwrap();
+        assert!(disconnected_warnings(&jointed).is_empty());
+    }
+
+    /// A frictionless support holds its part, though it holds no global degree of freedom.
+    #[test]
+    fn a_directional_support_holds_its_part() {
+        let mut m = two_part_model(Procedure::Static {});
+        m.add_boundary_condition("slide", BoundaryCondition::Frictionless { target: Target::Set("face_b".into()) }).unwrap();
+        let mut step = m.step("S1").unwrap().clone();
+        step.boundary_conditions.insert("slide".into());
+        m.replace_step(step).unwrap();
+        assert!(disconnected_warnings(&m).is_empty(), "{:?}", m.check());
+    }
+
+    /// The cells of a fluid region are not a structural part.
+    #[test]
+    fn fluid_cells_are_not_a_part() {
+        let mut m = two_part_model(Procedure::Static {});
+        let air = m.geometry_tag(&GeometryRef::body("Air").unwrap()).unwrap();
+        m.tag_element(2, air).unwrap();
+        m.add_material("air", Material { density: Some(1.2), fluid: Some(crate::Fluid::Newtonian { viscosity: 1.8e-5 }), ..Material::default() })
+            .unwrap();
+        let region: crate::FluidRegion = serde_json::from_value(serde_json::json!({"material": "air", "bodies": ["Air"]})).unwrap();
+        m.add_fluid_region("Flow", region).unwrap();
+        assert!(disconnected_warnings(&m).is_empty(), "{:?}", m.check());
+    }
+
+    /// Nine loose parts give `LISTED` warnings and one that counts the rest.
+    #[test]
+    fn many_loose_parts_are_listed_up_to_a_cap() {
+        let mut m = two_part_model(Procedure::Static {});
+        for k in 0..8u32 {
+            let base = 100 + 8 * k;
+            let x = 10.0 + 2.0 * f64::from(k);
+            for (i, (dx, dy, dz)) in [
+                (0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0),
+                (0.0, 1.0, 0.0),
+                (1.0, 1.0, 0.0),
+                (0.0, 0.0, 1.0),
+                (1.0, 0.0, 1.0),
+                (0.0, 1.0, 1.0),
+                (1.0, 1.0, 1.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                m.set_node(base + i as u32, [x + dx, dy, dz]).unwrap();
+            }
+            m.set_element(10 + k, ElementKind::Hex8, vec![base, base + 1, base + 3, base + 2, base + 4, base + 5, base + 7, base + 6]).unwrap();
+        }
+        let mut all = m.set("all_elems").unwrap().clone();
+        all.elements.extend(10..18);
+        m.replace_set("all_elems", all).unwrap();
+        let w = disconnected_warnings(&m);
+        assert_eq!(w.len(), LISTED + 1, "{w:?}");
+        assert!(w.iter().take(LISTED).all(|t| t.contains("(1 element)")), "{w:?}");
+        assert_eq!(w.last().map(String::as_str), Some("4 more parts are not connected to any active boundary condition"), "{w:?}");
+    }
+
+    /// A support on a reference point nothing couples holds no part: every part is named.
+    #[test]
+    fn a_support_that_holds_no_part_leaves_every_part_free() {
+        let mut m = two_part_model(Procedure::Static {});
+        m.add_reference_point("rp", ReferencePoint { xyz: [5.0, 0.0, 0.0], label: 100 }).unwrap();
+        m.add_boundary_condition("pin", BoundaryCondition::Fixed { target: Target::ReferencePoint("rp".into()) }).unwrap();
+        let mut step = m.step("S1").unwrap().clone();
+        step.boundary_conditions = ["pin".to_string()].into_iter().collect();
+        m.replace_step(step).unwrap();
+        let w = disconnected_warnings(&m);
+        assert_eq!(w.len(), 2, "{:?}", m.check());
+    }
+
+    /// A spring to a node no element uses, which is held, holds the part.
+    #[test]
+    fn a_spring_to_a_held_free_node_holds_the_part() {
+        let mut m = two_part_model(Procedure::Static {});
+        m.set_node(500, [5.0, 0.0, 0.0]).unwrap();
+        m.add_set("anchor", Set { nodes: vec![500], ..Set::default() }).unwrap();
+        m.add_boundary_condition("pin", BoundaryCondition::Fixed { target: Target::Set("anchor".into()) }).unwrap();
+        let mut step = m.step("S1").unwrap().clone();
+        step.boundary_conditions.insert("pin".into());
+        m.replace_step(step).unwrap();
+        m.add_spring(
+            "s",
+            Spring::Spring {
+                first: Target::Set("node_b".into()),
+                second: Some(Target::Set("anchor".into())),
+                direction: Direction::Dof(1),
+                stiffness: 1e4,
+            },
+        )
+        .unwrap();
+        assert!(disconnected_warnings(&m).is_empty(), "{:?}", m.check());
     }
 }
