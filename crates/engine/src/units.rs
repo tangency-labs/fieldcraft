@@ -412,7 +412,7 @@ fn field(f: &Field, v: &mut Value, parent: &Value, path: &str, leaf: &mut dyn Le
             }
             Ok(())
         }
-        Kind::NameOrValue { value, .. } if !v.is_string() => field(value, v, holder, path, leaf, depth + 1),
+        Kind::NameOrValue { name, value } if !crate::schema::names(name, value, v) => field(value, v, holder, path, leaf, depth + 1),
         Kind::Seq(items) => {
             if let Value::Array(entries) = v {
                 for (i, (x, item)) in entries.iter_mut().zip(items).enumerate() {
@@ -1055,6 +1055,8 @@ const NONLINEAR: &[(&str, Dim)] = &[
     ("/contacts/*/normal_force", Dim::Force),
     ("/contacts/*/force", Dim::Force),
     ("/contacts/*/max_pressure/value", Dim::Stress),
+    ("/contacts/*/closed_area", Dim::Area),
+    ("/contacts/*/interference", Dim::Length),
     ("/contacts/*/penetration", Dim::Length),
 ];
 

@@ -192,7 +192,8 @@ pub enum Kind {
         max: usize,
     },
     /// A name (`name`, a [`Kind::Ref`] or [`Kind::Choice`] whose key is unused) as a bare string,
-    /// or `value`'s value (its key unused): a render's frames are `"all"` or `[from, to]`.
+    /// or `value`'s value (its key unused): a render's frames are `"all"` or `[from, to]`
+    /// ([`names`] tells which).
     NameOrValue {
         name: &'static Field,
         value: &'static Field,
@@ -911,6 +912,15 @@ pub const fn variant(tag: &'static str, label: &'static str, fields: &'static [F
 /// The `name` of a new or edited definition.
 pub const NAME: Field = text("name", "Name").req().help("A name for it, unique among its kind; other definitions refer to it by this name.");
 
+/// Whether `v` is the name of a [`Kind::NameOrValue`] of `name` and `value`: a text, but for one
+/// that is not a choice of `name` where the value is a number (a number with its unit, `"0.03 mm"`).
+pub fn names(name: &Field, value: &Field, v: &Value) -> bool {
+    match (v, name.kind, value.kind) {
+        (Value::String(s), Kind::Choice(options), Kind::Number { .. }) => options.iter().any(|(o, _)| o == s),
+        _ => v.is_string(),
+    }
+}
+
 /// A [`Kind::Multi`] option's value: its JSON text parsed (text that is not JSON is a string).
 pub fn multi_value(option: &str) -> Value {
     serde_json::from_str(option).unwrap_or_else(|_| Value::String(option.to_string()))
@@ -1537,10 +1547,9 @@ fn value_problem(f: &'static Field, v: &Value, path: &str, out: &mut Vec<Problem
             Some(a) if a.len() <= max => None,
             _ => Some(ProblemKind::NotAList { max, what: "entries" }),
         },
-        Kind::NameOrValue { name, value } if depth <= MAX_DEPTH => match v {
-            Value::String(_) => value_problem(name, v, path, out, depth + 1),
-            _ => value_problem(value, v, path, out, depth + 1),
-        },
+        Kind::NameOrValue { name, value } if depth <= MAX_DEPTH => {
+            value_problem(if names(name, value, v) { name } else { value }, v, path, out, depth + 1)
+        }
         Kind::NameOrValue { .. } => None,
         Kind::Seq(items) => match v.as_array() {
             Some(a) if a.len() == items.len() && depth <= MAX_DEPTH => {

@@ -222,7 +222,7 @@ fn scalar(f: &Field, v: &Value, units: &DisplaySystem) -> String {
             Some(a) => a.iter().map(|x| scalar(item, x, units)).collect::<Vec<_>>().join("; "),
             None => crate::context::value_text(v),
         },
-        Kind::NameOrValue { name, value } => scalar(if v.is_string() { name } else { value }, v, units),
+        Kind::NameOrValue { name, value } => scalar(if schema::names(name, value, v) { name } else { value }, v, units),
         Kind::Sides(side) => match v
             .as_array()
             .and_then(|a| a.iter().map(|x| Some((x.get("element")?.as_u64()?, x.get(side.key())?.as_u64()?))).collect::<Option<Vec<_>>>())
@@ -413,6 +413,19 @@ mod tests {
         let set = Def::Set.names(m).into_iter().next().unwrap();
         let set = text(&rows(m, Def::Set, &set, &mm).unwrap());
         assert!(set.contains("In the mesh: "), "{set}");
+
+        // A contact's interference fit: a length with its unit, or the overlap of the mesh.
+        let fit = |interference: fieldcraft_model::Interference| {
+            let pair = fieldcraft_model::ContactSurfaces::Pair { main: "root".into(), secondary: "tip".into() };
+            let penetration = fieldcraft_model::InitialPenetration::Interference(interference);
+            let mut m = m.clone();
+            m.add_contact("Fit", fieldcraft_model::Contact { initial_penetration: penetration, ..fieldcraft_model::Contact::new(pair) }).unwrap();
+            text(&rows(&m, Def::Contact, "Fit", &mm).unwrap())
+        };
+        let length = fit(fieldcraft_model::Interference::Length(3e-5));
+        assert!(length.contains("Initial penetration: Interference fit 0.03 mm"), "{length}");
+        let mesh = fit(fieldcraft_model::Interference::Mesh);
+        assert!(mesh.contains("Initial penetration: Interference fit Overlap of the mesh"), "{mesh}");
 
         let mut s = Session::default();
         s.run_script(&fieldcraft_engine::sample::rubber_seal()).unwrap();

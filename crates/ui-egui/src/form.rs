@@ -1223,15 +1223,14 @@ impl Form<'_> {
     }
 
     /// A [`Kind::NameOrValue`]: a choice between the name and the value, then the chosen one's
-    /// widget. A bare string is the name, anything else the value; an empty field keeps the side
+    /// widget. [`schema::names`] tells which of the two is given; an empty field keeps the side
     /// last chosen.
     #[allow(clippy::too_many_arguments)]
     fn name_or_value(&mut self, ui: &mut Ui, f: &Field, name: &Field, value: &Field, obj: &mut Map<String, Value>, path: &str, depth: usize) {
         let id = self.id(path);
         let current = obj.get(f.key).filter(|v| !v.is_null()).cloned();
         let on_value = match &current {
-            Some(Value::String(_)) => false,
-            Some(_) => true,
+            Some(v) => !schema::names(name, value, v),
             None => ui.data(|d| d.get_temp::<bool>(id.with("value"))).unwrap_or(false),
         };
         let style = self.style;

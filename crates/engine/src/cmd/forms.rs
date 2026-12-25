@@ -2229,6 +2229,27 @@ const PENALTY: Field = range("penalty_scale", "Penalty scale", D::None, 0.0, 1.0
 const PENETRATION: Field = choice("initial_penetration", "Initial penetration", &[("adjust", "Adjust nodes"), ("refuse", "Refuse")])
     .help("Adjust: move secondary nodes onto the main surface at the start. Refuse: report overlaps as errors.")
     .def("\"adjust\"");
+/// [`PENETRATION`] of a pair, which can be an interference fit too.
+const PAIR_PENETRATION: Field = either(
+    "initial_penetration",
+    "Initial penetration",
+    &[
+        unit("adjust", "Adjust nodes")
+            .help("The surfaces start touching, without stress: explicit steps move the nodes, nonlinear static steps take the overlap out of the gap."),
+        unit("refuse", "Refuse").help("A node that starts inside the main surface is an error that names it."),
+        name_or_value(
+            "interference",
+            "Interference fit",
+            &choice("", "From the mesh", &[("mesh", "Overlap of the mesh")]),
+            &positive("", "Length", D::Length)
+                .help("How much larger one part is than the other, normal to the surface: on a cylinder the difference of the radii, not of the diameters.")
+                .req(),
+        )
+        .help("Length: this much, whatever the mesh shows. From the mesh: as deep as the parts are drawn into each other, node by node."),
+    ],
+)
+.help("What an overlap at the start means: a flaw of the mesh to take out or to refuse, or a press fit whose interference loads the parts over the first nonlinear static step.")
+.def("\"adjust\"");
 
 pub const CONTACT_PAIR: &[Field] = &[
     NAME,
@@ -2236,7 +2257,7 @@ pub const CONTACT_PAIR: &[Field] = &[
     reference("secondary", "Secondary surface", C::Set).help("The finer surface; its nodes are kept out of the main surface.").req(),
     FRICTION,
     PENALTY,
-    PENETRATION,
+    PAIR_PENETRATION,
 ];
 pub const CONTACT_GENERAL: &[Field] = &[
     NAME,
@@ -2272,7 +2293,7 @@ pub const CONTACT_EDIT: &[Field] = &[
     .req(),
     FRICTION,
     PENALTY,
-    PENETRATION,
+    PAIR_PENETRATION,
 ];
 pub const TIE: &[Field] = &[
     NAME,
@@ -2325,7 +2346,7 @@ pub const CONTACT_FIND: &[Field] = &[
     flag("create", "Create pairs").help("Also create a contact for each touching pair found.").def("false"),
     FRICTION,
     PENALTY,
-    PENETRATION,
+    PAIR_PENETRATION,
 ];
 
 // ---- Meshing ----
