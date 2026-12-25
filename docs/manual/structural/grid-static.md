@@ -47,6 +47,7 @@ draws it, and probes and reaction sums read it.
 | `step` | step name | the only static step | the step to solve; with several static steps and none named: "name the step: the model has static steps …" |
 | `body` | body name | `bodies` | one body to solve |
 | `bodies` | 1 to 64 body names | the only body of the open design; of several, every body a section is assigned to (a warning names the others) | the bodies to solve, held to each other by the model's bonds ([Several bodies](#several-bodies)); not with `body` |
+| `find_bonds` | `true`, `false` | `true` | where no bond of the model joins any two of the bodies solved, they are bonded where their faces are found to touch; one such bond, and nothing is searched for ([Several bodies](#several-bodies)); `false` solves them as the model has them |
 | `cell_size` | a length, 10⁻⁴ to 2 of each body's bounding-box diagonal | a twentieth of each body's diagonal | the size of the grid's cubic cells |
 | `degree` | 1 to 8 | 3 | the polynomial degree of the shape functions of every cell |
 | `basis` | `"tensor"`, `"trunk"` | `"tensor"` | the full tensor product, (p + 1)³ modes a cell, or its trunk space: fewer unknowns a cell, less accurate degree for degree |
@@ -96,6 +97,29 @@ apart the faces may be and still touch, is twice the larger chordal tolerance of
 triangulations unless the bond gives one: two triangulations of one surface lie apart by at most
 the sum of their chordal tolerances. It is at most the smallest cell of either body.
 `interaction.bond.find` finds the faces that touch.
+
+**Bodies with no bond.** Where no bond of the model joins any two of the bodies solved, the
+solve looks for the faces that touch itself (`find_bonds`, on unless given as `false`) and
+solves the bodies bonded there: one `"bonded"` bond for each pair of bodies that touch, of all
+the faces of each that touch the other. It finds them as `interaction.bond.find` does, on the
+triangulations it solves with and for each pair of bodies within the tolerance above, twice
+the larger chordal tolerance of the two; a face that stands on another, the wall of a hole on
+the face the hole ends at, is not found with it. The reply lists each bond found under `bonds`,
+with `found` true, its faces and the area it joins, and a warning says that the bonds were
+found. With one bond of the model between any two of the bodies solved nothing is searched for,
+not between the others either, and the bonds are the model's alone; so a body that is to slide
+on one neighbour and to be bonded to another has both bonds in the model. A body that touches
+none of the others is solved on its own and needs supports of its own; a warning says which do
+(the first eight by name), or that no two of the bodies were found to touch.
+
+Nothing of the search is kept in the model. `interaction.bond.find` with `create` makes such
+bonds the model's, where one can be made sliding or one of several left out. It does not copy
+those of a solve: it searches again, among every body of the design unless `bodies` names them,
+on the triangulations of a solve left at its defaults, and within one `tolerance` for every pair
+or, with none given, that of those defaults. So call it once for each bond the reply lists, with
+the bond's two bodies and its `tolerance`, and compare the faces it finds with those of the
+reply. The next solve takes the model's bonds alone; once the last of them is deleted it
+searches again, unless `find_bonds` is `false`.
 
 Each set of a bond names faces of one body solved, and the two sets two different bodies. A
 bond whose sets name only bodies that are not solved is left out, with a warning; a bond, or a
@@ -217,7 +241,8 @@ Tichý 2005). ν is an estimate of the error and no bound of what is left of it.
    face-tagged surface; one that cannot bound a solid is an error.
 3. **Supports and loads.** The step's boundary conditions become prescribed components of faces,
    one support a face; its loads become forces, tractions and pressures on faces, and gravity;
-   the model's bonds become the faces of two bodies that touch.
+   the model's bonds become the faces of two bodies that touch, and with none between the
+   bodies solved the faces that touch are found and bonded.
 4. **Grid** (`fieldcraft_fcm::solve`; `fieldcraft_fcm::solve_assembly` for several bodies). Cubic
    cells over each surface's bounding box. A cell a
    triangle reaches into is cut; any other is inside or outside by its centre, by the winding
@@ -277,7 +302,7 @@ The reply (in the display units, with a `units` map):
 | `strain_energy` | ½ ∫ σ : ε dV over the bodies |
 | `points` | per point of `at`, read on the first body whose material holds it, or where none does (a point on a surface) on the first whose cells hold it: `at`, `body`, `displacement`, `stress` (xx, yy, zz, xy, xz, yz), `von_mises`, `fraction`; all but `at` are `null` where no cell holds it |
 | `parts` | with several bodies, what is each body's own: `body`, `material`, `cell_size`, `adapt`, `settled`, `gaps`, `tolerance`, `triangles`, `unknowns`, `cells`, `volume`, `surface_volume`, `fallbacks`; with one body these are keys of the reply |
-| `bonds` | with several bodies, each bond solved: its `name` and the `area` it joins |
+| `bonds` | with several bodies, each bond solved: its `name` (of a bond found, the names of its two bodies: `"Base to Cap"`), whether it was `found` where faces touch and is none of the model's, its `grip` (`"bonded"` or `"sliding"`; a bond found is bonded), the `body` and the `faces` it names on each side (`first`, `second`), its `tolerance` and the `area` it joins |
 | `fallbacks` | what the solver did other than what was asked: counts, yes or no, and the `fictitious` stiffness it solved with (below) |
 | `warnings` | each fallback that happened in words, and what was left out |
 
@@ -337,8 +362,8 @@ has none, and the triangles at it are drawn in the colour of a missing value.
 
 ### In the app
 
-The form shows the step, the body or the bodies, the cell size and the adaptive rounds. The
-other parameters are under Advanced, folded until it is opened; a script, the command line and
+The form shows the step, the body or the bodies, whether bonds are found for bodies that have
+none, the cell size and the adaptive rounds. The other parameters are under Advanced, folded until it is opened; a script, the command line and
 the control channel take every parameter as before.
 
 The help of the cell size, the adaptive rounds, the refinement levels and the chordal tolerance
@@ -357,8 +382,8 @@ summary:
 - the cell size, the degree, the levels and the rounds the solve ran with, the unknowns, what it
   was solved by, the volume the cells integrate beside the volume of the body, and the strain
   energy;
-- the bonds with the area each joins, and the warnings, which say what the solver did other
-  than what was asked.
+- the bonds with the area each joins, headed "Bonds found" when the solve found them where
+  faces touch, and the warnings, which say what the solver did other than what was asked.
 
 Everything else of the reply is under Details. The summary's card is above the results card and
 takes the height that card leaves of their column: its first rows in a high window, and in a low

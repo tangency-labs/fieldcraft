@@ -1037,6 +1037,7 @@ const STATIC_GRID: &[(&str, Dim)] = &[
     ("/parts/*/tolerance", Dim::Length),
     ("/parts/*/volume", Dim::Of(Quantity::Volume)),
     ("/parts/*/surface_volume", Dim::Of(Quantity::Volume)),
+    ("/bonds/*/tolerance", Dim::Length),
     ("/bonds/*/area", Dim::Area),
     ("/points/*/at", Dim::Length),
     ("/points/*/displacement", Dim::Length),

@@ -4034,6 +4034,9 @@ pub const SOLVE_STATIC_GRID: &[Field] = &[
     references("bodies", "Bodies", C::Body)
         .help("The bodies to solve, held to each other by their bonds; the only body, or every body with a section, when both are empty.")
         .hint("every body with a section"),
+    flag("find_bonds", "Find bonds")
+        .help("Where the model has no bond between any of the bodies solved, they are bonded where their faces touch, and the summary lists the bonds found. Off: the bodies are solved as the model has them.")
+        .def("true"),
     above_zero("cell_size", "Cell size", D::Length)
         .help("The size of the grid's cubic cells; a twentieth of the body's bounding-box diagonal when empty. Smaller cells resolve more and cost more.")
         .hint("automatic")
