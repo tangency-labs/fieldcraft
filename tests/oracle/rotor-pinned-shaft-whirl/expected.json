@@ -1,0 +1,59 @@
+{
+ "title": "Uniform shaft on pins at 30 000 rpm: forward and backward whirl",
+ "kind": "theory",
+ "source": "The lowest roots of the Timoshenko beam's frequency equation with the gyroscopic moment of a spinning shaft, (κGA k² − ρA ω²)(EI k² + κGA − ρI ω² ± 2ρI Ω ω) = (κGA k)², k = nπ/L: S. P. Timoshenko, 'On the correction for shear of the differential equation for transverse vibrations of prismatic bars', Phil. Mag. 41:744–746, 1921; the moment is that of a thin disk of polar inertia 2ρI per unit length; κ of a circle 6(1 + ν)/(7 + 6ν), G. R. Cowper, J. Appl. Mech. 33:335–340, 1966",
+ "quantities": [
+  {
+   "id": "b1",
+   "quantity": "frequency of backward whirl, n = 1 (Hz)",
+   "measure": {
+    "from": "rotor",
+    "pointer": "/modes/0/frequency/0"
+   },
+   "value": 100.48937971788982,
+   "tolerance": {
+    "relative": 0.0001
+   },
+   "reason": "24 linear-interpolation beams with consistent mass: the mesh's own error on the lowest two bending pairs is under 1e-4 (crates/solver/tests/rotor.rs)"
+  },
+  {
+   "id": "f1",
+   "quantity": "frequency of forward whirl, n = 1 (Hz)",
+   "measure": {
+    "from": "rotor",
+    "pointer": "/modes/1/frequency/0"
+   },
+   "value": 102.01533512197632,
+   "tolerance": {
+    "relative": 0.0001
+   },
+   "reason": "24 linear-interpolation beams with consistent mass: the mesh's own error on the lowest two bending pairs is under 1e-4 (crates/solver/tests/rotor.rs)"
+  },
+  {
+   "id": "b2",
+   "quantity": "frequency of backward whirl, n = 2 (Hz)",
+   "measure": {
+    "from": "rotor",
+    "pointer": "/modes/2/frequency/0"
+   },
+   "value": 398.45589770142647,
+   "tolerance": {
+    "relative": 0.0001
+   },
+   "reason": "24 linear-interpolation beams with consistent mass: the mesh's own error on the lowest two bending pairs is under 1e-4 (crates/solver/tests/rotor.rs)"
+  },
+  {
+   "id": "f2",
+   "quantity": "frequency of forward whirl, n = 2 (Hz)",
+   "measure": {
+    "from": "rotor",
+    "pointer": "/modes/3/frequency/0"
+   },
+   "value": 404.3731166564387,
+   "tolerance": {
+    "relative": 0.0001
+   },
+   "reason": "24 linear-interpolation beams with consistent mass: the mesh's own error on the lowest two bending pairs is under 1e-4 (crates/solver/tests/rotor.rs)"
+  }
+ ]
+}

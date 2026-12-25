@@ -1,0 +1,22 @@
+[
+ {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+ {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0.0, 0.0, 0.0]}},
+ {"command": "mesh.node.add", "params": {"label": 2, "xyz": [0.075, 0.0, 0.0]}},
+ {"command": "mesh.node.add", "params": {"label": 3, "xyz": [0.15, 0.0, 0.0]}},
+ {"command": "mesh.node.add", "params": {"label": 4, "xyz": [0.22499999999999998, 0.0, 0.0]}},
+ {"command": "mesh.node.add", "params": {"label": 5, "xyz": [0.3, 0.0, 0.0]}},
+ {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+ {"command": "mesh.element.add", "params": {"label": 2, "kind": "beam2", "nodes": [2, 3]}},
+ {"command": "mesh.element.add", "params": {"label": 3, "kind": "beam2", "nodes": [3, 4]}},
+ {"command": "mesh.element.add", "params": {"label": 4, "kind": "beam2", "nodes": [4, 5]}},
+ {"command": "model.set.create", "params": {"name": "shaft", "nodes": [1, 2, 3, 4, 5], "elements": [1, 2, 3, 4]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000000000.0, "poisson": 0.3}, "density": 1.0}},
+ {"command": "model.section.create", "params": {"name": "shaft", "set": "shaft", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "circle", "radius": 0.015}, "orientation": [0, 0, 1]}}},
+ {"command": "model.set.create", "params": {"name": "clamp", "nodes": [1]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "displacement", "target": {"set": "clamp"}, "values": [0, 0, 0, 0, 0, 0]}},
+ {"command": "model.set.create", "params": {"name": "end", "nodes": [5]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "end", "type": "displacement", "target": {"set": "end"}, "values": [null, null, null, 0, null, null]}},
+ {"command": "model.mass.create", "params": {"name": "disk", "target": {"set": "end"}, "mass": 10.0, "inertia": [0.1125, 0.05652, 0.05652, 0.0, 0.0, 0.0]}},
+ {"command": "model.step.create", "params": {"name": "Modes", "procedure": {"type": "frequency", "modes": 4}, "boundary_conditions": ["clamp", "end"], "loads": []}},
+ {"command": "solve.rotor", "params": {"step": "Modes", "rotating": "shaft", "axis": {"point": [0, 0, 0], "direction": [1, 0, 0]}, "speeds": {"from": 0, "to": 1256.6370614359173, "count": 25}, "modes": 5, "basis": 5, "orders": [1]}, "id": "rotor"}
+]
