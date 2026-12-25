@@ -1,0 +1,29 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "u25": {
+      "band": 1.5704156886808967e-11,
+      "value": 0.015704156131282968
+    },
+    "u50": {
+      "band": 9.014495725184107e-12,
+      "value": 0.009014495725184106
+    },
+    "u50-coarse": {
+      "band": 1.1384340831024259e-11,
+      "value": 0.011384340831024256
+    },
+    "v25": {
+      "band": 4.762599545133571e-11,
+      "value": 0.04762599545133571
+    },
+    "v50": {
+      "band": 5.886969363724672e-11,
+      "value": -0.058869693637246714
+    },
+    "v50-coarse": {
+      "band": 6.700513553069412e-11,
+      "value": -0.0670051355306941
+    }
+  }
+}
