@@ -953,6 +953,17 @@ pub const SPOT_WELD: &[Field] = &[
     reference("material", "Material", C::Material).help("The weld's material.").req(),
 ];
 
+/// `interaction.weld.seam`: a weld from a shell edge onto another sheet.
+pub const SEAM_WELD: &[Field] = &[
+    NAME,
+    reference("edge", "Edge", C::Set)
+        .help("The welded edge of the first sheet: a set of its nodes, geometry edges or element edges. Of nodes, the free sides between them are welded.")
+        .req(),
+    reference("sheet", "Sheet", C::Set).help("A set of the shells or the element faces the edge is welded to.").req(),
+    above_zero("throat", "Throat", D::Length).help("The weld's throat; both throats together for a weld on both sides of the edge.").req(),
+    reference("material", "Material", C::Material).help("The weld's material.").req(),
+];
+
 /// `model.boundary_condition.remote`: a region that follows a remote point's prescribed motion.
 pub const REMOTE: &[Field] = &[
     NAME,

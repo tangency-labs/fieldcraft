@@ -122,7 +122,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Connectors | Connector — Mechanical joint, rigid link or 6-DOF bushing between points or to the ground | ready | `model.connector.create`, `model.connector.edit`, `model.connector.delete` |
 | Connectors | Bolt — A bolt through coaxial holes or between two bearing faces: a beam whose ends are spread under the head and the nut | ready | `interaction.bolt`, `interaction.bolt.delete` |
 | Connectors | Bolt Pretension — Pretension a bolt | coming soon (M7) |  |
-| Connectors | Weld — Spot welds between two sheets whose meshes need not match: a beam of the nugget's diameter at each point | ready | `interaction.weld`, `interaction.weld.delete` |
+| Connectors | Weld — Welds between two sheets whose meshes need not match: spots, a beam of the nugget's diameter at each point, or a seam along an edge, a strip of shells as thick as its throat | ready | `interaction.weld`, `interaction.weld.seam`, `interaction.weld.delete` |
 | Coupled | FSI Interface — The fluid–structure interface | coming soon (M13) |  |
 
 ## Loads & BCs

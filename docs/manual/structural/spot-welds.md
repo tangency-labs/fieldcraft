@@ -71,7 +71,7 @@ of the motion of the faces under the nugget and spreads the point's force and mo
 
 ## Limitations
 
-- Seam welds are not implemented yet.
+- For a weld along an edge see [seam welds](seam-welds.md).
 - Sheets modelled as solids that touch leave the weld no length: such spots are refused; tie the
   faces with `interaction.tie`.
 - The element faces are listed by label: after a remesh, delete the weld and make it again.

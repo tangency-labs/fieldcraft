@@ -447,9 +447,7 @@ pub(super) fn not_in_use(model: &Model, element: u32, nodes: &[u32]) -> Result<(
         )));
     }
     match model.sets().iter().find(|(_, set)| holds(set)) {
-        Some((other, _)) => {
-            Err(EngineError::Params(format!("beam element {element} or a node of it is in set `{other}`: take it out of the set first")))
-        }
+        Some((other, _)) => Err(EngineError::Params(format!("element {element} or a node of it is in set `{other}`: take it out of the set first"))),
         None => Ok(()),
     }
 }
