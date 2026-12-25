@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::coordinate_systems::{ON_AXIS, offset_from_axis};
 use crate::nodal::integrate_face;
 use crate::{Error, Model, Resolved, Result, context, finite, insert_new, not_in_use, remove_existing, replace_existing, require};
 
@@ -313,10 +314,6 @@ fn one() -> f64 {
     1.0
 }
 
-/// A node closer to a cylindrical support's axis than this fraction of the support's largest
-/// radius is on the axis.
-const ON_AXIS: f64 = 1e-9; // unit-factors: relative to the support's largest radius
-
 /// One translation a support holds at a node: d · u = `value`, with d a unit vector in the global
 /// axes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -338,11 +335,11 @@ pub struct HeldDirections {
     pub on_axis: Vec<u32>,
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
@@ -560,9 +557,7 @@ fn cylindrical_directions(
     let mut offsets = Vec::new();
     for &node in resolved.target_nodes(target) {
         let x = coordinates(model, name, node)?;
-        let d = [x[0] - origin[0], x[1] - origin[1], x[2] - origin[2]];
-        let along = dot(d, a);
-        offsets.push((node, [d[0] - along * a[0], d[1] - along * a[1], d[2] - along * a[2]]));
+        offsets.push((node, offset_from_axis(x, origin, a)));
     }
     let largest = offsets.iter().fold(0.0f64, |m, (_, r)| m.max(dot(*r, *r).sqrt()));
     let mut out = HeldDirections::default();
