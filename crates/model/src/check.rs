@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::connector::axis_zero;
 use crate::loads::Distribution;
-use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, FluidDomain, Load, Model, Procedure, Result, SectionKind, Target};
+use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, Load, Model, Procedure, Result, SectionKind, Target};
 
 /// Phrase starting the warning and refusal for contact in a linear static step, matched by UI
 /// quick-fixes to offer switching the step to nonlinear static.
@@ -1048,10 +1048,12 @@ impl Model {
                     }
                 }
                 // The fluid domain holds its own conditions; nothing structural applies but the
-                // symmetry of a half model.
+                // symmetry of a half model, and what a flow needs to be one.
                 Procedure::Fluid { domain, .. } => {
-                    for w in self.fluid_domains.get(domain).map(FluidDomain::symmetry_warnings).unwrap_or_default() {
-                        d.warning(&subject, w);
+                    if let Some(f) = self.fluid_domains.get(domain) {
+                        for w in f.setup_warnings().into_iter().chain(f.symmetry_warnings()) {
+                            d.warning(&subject, w);
+                        }
                     }
                     continue;
                 }
