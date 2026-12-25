@@ -119,7 +119,11 @@ fn groups(count: usize) -> Result<(u32, u32)> {
 /// `solve.fluid` with `backend: "gpu"` steps on the device `FIELDCRAFT_GPU` picks.
 pub fn register() {
     fieldcraft_lbm::register_backend(
-        Box::new(|flow, _setup| GpuFlow::from_env(flow).map(|g| Box::new(g) as Box<dyn Backend>)),
+        Box::new(|flow, _setup| {
+            let mut g = GpuFlow::from_env(flow)?;
+            g.adapt_sa_slots_if_room();
+            Ok(Box::new(g) as Box<dyn Backend>)
+        }),
         Box::new(buffer_limit),
     );
 }
@@ -198,8 +202,12 @@ pub struct GpuFlow {
     /// Whether the Spalart–Allmaras model's own wall law runs on them (`sa_impose`).
     sa_law: bool,
     /// Whether the collision takes the finite-difference velocity gradient (the hybrid collision,
-    /// Vreman's model): `gradient_velocity` runs before it.
+    /// Vreman's model): `gradient_velocity` runs before it, or only once with the lagged velocities (`lag_velocity`).
     gradients: bool,
+    /// With [`GpuFlow::lag_gradient_velocity`]: the collision writes each step's gradient velocities, and whether the
+    /// half the next step reads holds them (no `gradient_velocity` pass needed).
+    lag_velocity: bool,
+    velocity_ready: bool,
     walls: wgpu::Buffer,
     wall_count: usize,
     /// Van Driest's damping, when it has wall cells.
@@ -251,6 +259,11 @@ pub struct GpuFlow {
     /// distance buffer.
     sa: Option<SaDevice>,
     sa_cells: Option<wgpu::Buffer>,
+    /// The buffers kernels write, and with [`GpuFlow::adapt_sa_slots`] their copies at the current chunk's start.
+    writable: Vec<wgpu::Buffer>,
+    snapshot: Option<Vec<wgpu::Buffer>>,
+    /// With the Spalart–Allmaras model in a solve: whether the sub-step slots adapt, and why not (in `name`).
+    sa_slots_note: Option<String>,
 }
 
 /// The Spalart–Allmaras model on the device (see `lbm.wgsl`): its ν̃ buffer, the gate of its sub-step passes and
@@ -262,6 +275,8 @@ struct SaDevice {
     gate: wgpu::Buffer,
     /// A fixed sub-step count ([`GpuFlow::fix_sa_substeps`]); none: as many as the monotone bound needs.
     fixed: Option<u32>,
+    /// With [`GpuFlow::adapt_sa_slots`]: the sub-step slots encoded per lattice step, from what the last chunk needed.
+    budget: Option<u32>,
     /// The last chunk's sub-stepping; none before the first chunk.
     last: Option<SaChunk>,
 }
@@ -278,7 +293,7 @@ struct SaChunk {
 impl SaDevice {
     /// The sub-step slots encoded per lattice step: the fixed count, or the most a lattice step may take.
     fn slots(&self) -> u32 {
-        self.fixed.unwrap_or(SA_MAX_SUBSTEPS)
+        self.fixed.unwrap_or(self.budget.unwrap_or(SA_MAX_SUBSTEPS))
     }
 }
 
@@ -300,6 +315,8 @@ fn sa_law_re_max() -> f64 {
 /// `params.sa`'s byte offset in the uniforms, and the fixed sub-step count's within it (0: none).
 const SA_PARAMS: u64 = 192;
 const SA_FIXED: u64 = SA_PARAMS + 8;
+/// `params.periodic.w`'s byte offset: with the lagged gradient velocity, 1 plus the first word of the half a step reads.
+const VELOCITY_HALF: u64 = SA_PARAMS - 4;
 /// The words of the `stats` buffer (lbm.wgsl) and, among them, those of ν̃'s sub-stepping.
 const STATS_WORDS: usize = 16;
 const STAT_SA_MOST: usize = 4;
@@ -307,6 +324,12 @@ const STAT_SA_NOT_FINITE: usize = 5;
 const STAT_SA_STOP: usize = 6;
 const STAT_SA_SUBSTEPS: usize = 7;
 const STAT_SA_BOUND: usize = 12;
+/// lbm.wgsl's SA_STOP_BUDGET: a lattice step needed more sub-steps than the slots encoded.
+const SA_STOP_BUDGET: u32 = 4;
+/// The largest state copy a solve takes to adapt the sub-step slots (`adapt_sa_slots_if_room`). wgpu does not report how
+/// much device memory is free, and a copy past it can be paged to host memory and slow every chunk, so larger flows keep
+/// every slot.
+const SNAPSHOT_CAP: u64 = 1 << 30;
 /// The byte offsets of the two gated passes' workgroup counts in `sa_gate` (three u32 each).
 const SA_GATE_RATE: u64 = 0;
 const SA_GATE_UPDATE: u64 = 12;
@@ -1333,9 +1356,10 @@ impl GpuFlow {
         let outlet = storage("lbm outlet cells", &bytes_f32(&outlet));
         let moments = empty("lbm moments", 16 * n as u64);
         // With the hybrid collision or Vreman's model, every cell's velocity before the collision
-        // (three f32 per cell) for the finite-difference gradient.
+        // for the finite-difference gradient: two halves of three f32 per cell (the second for the lagged velocity).
         let gradients = hybrid.is_some() || flow.vreman() > 0.0 || sa_faces.is_some();
-        let velocity = empty("lbm gradient velocities", if gradients { 12 * n as u64 } else { 16 });
+        // Two halves: with the lagged velocity a step reads one and its collision writes the other.
+        let velocity = empty("lbm gradient velocities", if gradients { 24 * n as u64 } else { 16 });
         let stats = storage("lbm stats", &bytes_u32([0; STATS_WORDS]));
         let (nu_tilde, sa_rates, sa_cell) = match (flow.spalart_allmaras(), flow.sa_wall_distance()) {
             (Some(field), Some(distance)) if sa_faces.is_some() => {
@@ -1466,7 +1490,16 @@ impl GpuFlow {
                 return Err(gpu_error(e));
             }
         }
+        // Every buffer a kernel writes that outlives a step, for the chunk snapshot (`adapt_sa_slots`).
+        let writable = [&pops[0], &pops[1], &outlet, &moments, &contrib, &forces, &partials, &therm[0], &therm[1], &solid_s_buf]
+            .into_iter()
+            .chain([&walls_buf, &damping_buf, &velocity, &fluid_buf, &nu_tilde, &sa_rates, &sa_cell])
+            .cloned()
+            .collect();
         Ok(GpuFlow {
+            writable,
+            snapshot: None,
+            sa_slots_note: None,
             compute,
             kernel_times: profile.then(Default::default),
             pipeline_seconds,
@@ -1490,6 +1523,8 @@ impl GpuFlow {
             on_node,
             sa_law,
             gradients,
+            lag_velocity: false,
+            velocity_ready: false,
             walls: walls_buf,
             wall_count,
             damping: match damping {
@@ -1535,7 +1570,7 @@ impl GpuFlow {
                 }),
                 None => None,
             },
-            sa: sa_faces.map(|_| SaDevice { nu_tilde, gate: sa_gate, fixed: None, last: None }),
+            sa: sa_faces.map(|_| SaDevice { nu_tilde, gate: sa_gate, fixed: None, budget: None, last: None }),
             sa_cells: sa_faces.map(|_| sa_cell),
         })
     }
@@ -1551,10 +1586,115 @@ impl GpuFlow {
             return Err(Error::Invalid(format!("Spalart–Allmaras: {n} sub-steps; give 1 to {SA_MAX_SUBSTEPS}")));
         }
         sa.fixed = n;
+        self.write_sa_slots();
+        Ok(())
+    }
+
+    /// `params.sa.z`: the fixed count (low half) and, adapting, the slots encoded per lattice step (high half).
+    fn write_sa_slots(&self) {
+        let Some(sa) = &self.sa else { return };
+        let budget = if sa.fixed.is_none() { sa.budget.unwrap_or(0) } else { 0 };
+        let word = sa.fixed.unwrap_or(0) | budget << 16;
         for p in &self.params {
-            self.compute.queue().write_buffer(p, SA_FIXED, &n.unwrap_or(0).to_le_bytes());
+            self.compute.queue().write_buffer(p, SA_FIXED, &word.to_le_bytes());
+        }
+    }
+
+    /// With the Spalart–Allmaras model: encode per lattice step only about twice the sub-steps the last chunk needed,
+    /// not the most a step may take. A step that needs more stops the chunk's sub-stepping; the device state is then
+    /// restored to the chunk's start and the chunk run again with every slot, so results are those of the full
+    /// encoding bit for bit. Costs a second device copy of every buffer the kernels write (`writable`: the populations
+    /// and every field beside them, about doubling the flow's device memory), refreshed at each chunk whose slots can
+    /// run out. With kernel timing on, a chunk run again is counted twice.
+    pub fn adapt_sa_slots(&mut self, on: bool) -> Result<()> {
+        if self.sa.is_none() {
+            return Err(Error::Invalid("the flow has no Spalart–Allmaras model".into()));
+        }
+        self.snapshot = if on {
+            let device = self.compute.device();
+            let scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let copies: Vec<wgpu::Buffer> = self
+                .writable
+                .iter()
+                .map(|b| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("lbm chunk snapshot"),
+                        size: b.size(),
+                        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                })
+                .collect();
+            if let Some(e) = pollster::block_on(scope.pop()) {
+                return Err(Error::Limit(format!("adapting the Spalart–Allmaras sub-step slots needs a copy of the flow's device state: {e}")));
+            }
+            Some(copies)
+        } else {
+            None
+        };
+        if let Some(sa) = &mut self.sa {
+            sa.budget = on.then_some(SA_MAX_SUBSTEPS);
+        }
+        self.write_sa_slots();
+        Ok(())
+    }
+
+    /// The finite-difference gradients (the hybrid collision's strain, the subgrid models', ν̃'s advection) from the
+    /// previous step's velocities, which each collision writes, instead of a separate pass over the populations each
+    /// step: about 76 bytes a cell less per step. Not bit for bit: the gradients lag one step, an O(Δt) change, so the
+    /// results differ within the scheme's own time error. Off by default. The buffer always holds both halves (12 bytes
+    /// a cell more than one, also in the slots' state copy), so the switch needs no new buffers or bind groups.
+    pub fn lag_gradient_velocity(&mut self, on: bool) -> Result<()> {
+        if !self.gradients {
+            return Err(Error::Invalid("the flow takes no finite-difference gradients".into()));
+        }
+        self.lag_velocity = on;
+        self.velocity_ready = false;
+        let half = 3 * self.n as u32;
+        for (k, p) in self.params.iter().enumerate() {
+            let word = if on { 1 + if k == 0 { 0 } else { half } } else { 0 };
+            self.compute.queue().write_buffer(p, VELOCITY_HALF, &word.to_le_bytes());
         }
         Ok(())
+    }
+
+    /// What a solve does (`register`): adapt the sub-step slots when the state copy is at most [`SNAPSHOT_CAP`], and
+    /// say in the backend's name which it does and why.
+    fn adapt_sa_slots_if_room(&mut self) {
+        if self.sa.is_none() {
+            return;
+        }
+        let bytes: u64 = self.writable.iter().map(|b| b.size()).sum();
+        // Short and the same on every grid: the name reaches the live panel and the solve's statistics.
+        self.sa_slots_note = Some(if bytes > SNAPSHOT_CAP {
+            "ν̃ slots: all (state copy over 1 GiB)".to_string()
+        } else {
+            match self.adapt_sa_slots(true) {
+                Ok(()) => "ν̃ slots adapting".to_string(),
+                Err(_) => "ν̃ slots: all (no room for the state copy)".to_string(),
+            }
+        });
+    }
+
+    /// The slots encoded per lattice step while adapting (tests: a small one makes a chunk run again).
+    #[doc(hidden)]
+    pub fn set_sa_slots(&mut self, n: u32) -> Result<()> {
+        let Some(sa) = &mut self.sa else { return Err(Error::Invalid("the flow has no Spalart–Allmaras model".into())) };
+        if sa.budget.is_none() || !(1..=SA_MAX_SUBSTEPS).contains(&n) {
+            return Err(Error::Invalid(format!("adapting sub-step slots: give 1 to {SA_MAX_SUBSTEPS} after adapt_sa_slots(true)")));
+        }
+        sa.budget = Some(n);
+        self.write_sa_slots();
+        Ok(())
+    }
+
+    /// Copies every buffer in `from` to the one at the same place in `to`.
+    fn copy_buffers(&self, from: &[wgpu::Buffer], to: &[wgpu::Buffer]) {
+        let mut encoder = self.compute.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("lbm snapshot") });
+        for (a, b) in from.iter().zip(to) {
+            encoder.copy_buffer_to_buffer(a, 0, b, 0, a.size());
+        }
+        self.compute.queue().submit([encoder.finish()]);
     }
 
     /// With the Spalart–Allmaras model: whether its sources act (on by default); off, ν̃ is only
@@ -1759,6 +1899,17 @@ impl GpuFlow {
     }
 
     fn advance_chunk(&mut self, steps: u64) -> Result<()> {
+        self.advance_chunk_from(steps, true)
+    }
+
+    /// `snapshot`: copy the state the kernels write first, when this chunk's slots can run out (a chunk run again
+    /// starts from that copy already).
+    fn advance_chunk_from(&mut self, steps: u64, snapshot: bool) -> Result<()> {
+        let can_stop = self.sa.as_ref().is_some_and(|s| s.fixed.is_none() && s.budget.is_some_and(|b| b < SA_MAX_SUBSTEPS));
+        if let (true, true, Some(copy)) = (snapshot, can_stop, &self.snapshot) {
+            self.copy_buffers(&self.writable, copy);
+        }
+        let (current_at_start, done_at_start, ready_at_start) = (self.current, self.steps_done, self.velocity_ready);
         let sa_slots = self.sa.as_ref().map_or(0, SaDevice::slots);
         self.compute.queue().write_buffer(&self.stats, 0, &bytes_u32([0; STATS_WORDS]));
         let mut commands = Vec::with_capacity(self.dispatches_per_step() * steps as usize + 7);
@@ -1780,9 +1931,11 @@ impl GpuFlow {
             if let Some(groups) = self.wall_groups {
                 commands.push((self.current, if self.wall_bounce || self.on_node { "bounce_sample" } else { "wall_sample" }, Groups::Fixed(groups)));
             }
-            if self.gradients {
+            if self.gradients && !(self.lag_velocity && self.velocity_ready) {
                 commands.push((self.current, "gradient_velocity", Groups::Fixed(self.cells)));
             }
+            // From here the collisions keep the other half current.
+            self.velocity_ready = self.lag_velocity;
             if sa_slots > 0 {
                 commands.push((self.current, "sa_prepare", Groups::Fixed(self.cells)));
                 commands.push((self.current, "sa_begin", Groups::Fixed((1, 1))));
@@ -1868,6 +2021,20 @@ impl GpuFlow {
         self.exchange_cache = None;
         let stats = self.read(&self.stats, 4 * STATS_WORDS as u64)?;
         let word = |k: usize| stats.get(4 * k..4 * k + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes).unwrap_or(0);
+        // A step needed more sub-steps than the slots encoded: the chunk again from its start, with every slot.
+        if word(STAT_SA_STOP) == SA_STOP_BUDGET
+            && let Some(snapshot) = &self.snapshot
+        {
+            self.copy_buffers(snapshot, &self.writable);
+            self.current = current_at_start;
+            self.steps_done = done_at_start;
+            self.velocity_ready = ready_at_start;
+            if let Some(sa) = &mut self.sa {
+                sa.budget = Some(SA_MAX_SUBSTEPS);
+            }
+            self.write_sa_slots();
+            return self.advance_chunk_from(steps, false);
+        }
         let max_u2 = f32::from_bits(word(0));
         if word(1) != 0 || !(f64::from(max_u2) <= MAX_LATTICE_SPEED * MAX_LATTICE_SPEED) {
             return Err(Error::Unstable(format!(
@@ -1918,6 +2085,10 @@ impl GpuFlow {
                 code => return Err(gpu_error(format!("the Spalart–Allmaras sub-stepping stopped with an unknown code {code}"))),
             }
             sa.last = Some(SaChunk { substeps: word(STAT_SA_SUBSTEPS), bound: f64::from(f32::from_bits(word(STAT_SA_BOUND))) });
+            if sa.budget.is_some() {
+                // Twice what the chunk needed, and at least two: the slots are cheap, a chunk run again is not.
+                sa.budget = Some((2 * word(STAT_SA_SUBSTEPS) + 2).clamp(2, SA_MAX_SUBSTEPS));
+            }
         }
         Ok(())
     }
@@ -1955,7 +2126,11 @@ impl Backend for GpuFlow {
     }
 
     fn name(&self) -> String {
-        format!("gpu: {}, {} streaming", self.adapter, if self.aa { "in-place" } else { "two-buffer" })
+        let streaming = if self.aa { "in-place" } else { "two-buffer" };
+        match &self.sa_slots_note {
+            Some(note) => format!("gpu: {}, {streaming} streaming, {note}", self.adapter),
+            None => format!("gpu: {}, {streaming} streaming", self.adapter),
+        }
     }
 
     fn advance(&mut self, steps: u64) -> Result<()> {

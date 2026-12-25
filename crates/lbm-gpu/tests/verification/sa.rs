@@ -204,6 +204,92 @@ fn the_device_sub_steps_within_the_bound_as_the_cpu_does() {
     }
 }
 
+/// Adapting the sub-step slots (`adapt_sa_slots`) gives the full encoding's ν̃ and velocity bit for bit, in both
+/// layouts: adapting from the first chunk, and with the slots forced to one before every chunk. Every chunk of this duct
+/// needs two sub-steps or more in some step (checked), so each forced chunk stops, is restored to its start and runs
+/// again; the two-buffer layout also restores which buffer is current.
+#[test]
+fn adapted_sub_step_slots_give_the_full_encoding_bit_for_bit() {
+    let (_, mut cpu) = prepare(&inflow_duct(128.0, 20.0), &[]);
+    cpu.set_sa_model(false);
+    cpu.set_sa_nu_tilde(&vec![0.0; cpu.grid().len()]).unwrap();
+    for streaming in [Streaming::InPlace, Streaming::TwoBuffers] {
+        let run = |adapt: bool, force_one: bool| -> Option<Vec<u64>> {
+            let mut g = gpu(&cpu, streaming)?;
+            g.set_sa_model(false).unwrap();
+            if adapt {
+                g.adapt_sa_slots(true).unwrap();
+            }
+            for chunk in 0..4 {
+                if force_one {
+                    g.set_sa_slots(1).unwrap();
+                }
+                g.advance(32).unwrap();
+                if force_one {
+                    let most = g.sa_substeps().unwrap();
+                    assert!(most >= 2, "{streaming:?}, chunk {chunk}: at most {most} sub-step, so it never ran again");
+                }
+            }
+            let fields = g.fields().unwrap();
+            Some(g.nu_tilde().unwrap().unwrap().iter().chain(fields.velocity.iter().flatten()).map(|v| v.to_bits()).collect())
+        };
+        let (Some(full), Some(adapted), Some(forced)) = (run(false, false), run(true, false), run(true, true)) else { return };
+        println!("SA duct, {streaming:?}, adapted slots: bit for bit {}, forced to one and run again {}", full == adapted, full == forced);
+        assert!(full == adapted && full == forced, "{streaming:?}");
+    }
+}
+
+/// The lagged gradient velocity (`lag_gradient_velocity`) in the start-up of the SA inflow channel (ν̃ advected by a
+/// flow entering a box at rest), both layouts, in chunks of 67 steps (odd, so the halves change roles across chunks): it changes the
+/// result (it engages) by less than the duct's own velocity change over the run (a lag of one step cannot move it more);
+/// and with the slots adapting and forced to one before every chunk, so that each chunk runs again from its restored
+/// start with both halves, it gives the plain lagged run bit for bit.
+#[test]
+fn the_lagged_gradient_velocity_lags_one_step_and_survives_a_chunk_run_again() {
+    let (_, mut cpu) = prepare(&inflow_channel(Collision::Trt, 201.0, 1.0), &[]);
+    cpu.set_sa_model(false);
+    cpu.set_sa_nu_tilde(&vec![0.0; cpu.grid().len()]).unwrap();
+    for streaming in [Streaming::InPlace, Streaming::TwoBuffers] {
+        let run = |lag: bool, redo: bool| -> Option<(Vec<[f64; 3]>, Vec<[f64; 3]>, Vec<u64>)> {
+            let mut g = gpu(&cpu, streaming)?;
+            g.set_sa_model(false).unwrap();
+            let start = g.fields().unwrap().velocity;
+            if lag {
+                g.lag_gradient_velocity(true).unwrap();
+            }
+            if redo {
+                g.adapt_sa_slots(true).unwrap();
+            }
+            for chunk in 0..3 {
+                if redo {
+                    g.set_sa_slots(1).unwrap();
+                }
+                g.advance(67).unwrap();
+                if redo {
+                    assert!(g.sa_substeps().unwrap() >= 2, "{streaming:?}, chunk {chunk}: never ran again");
+                }
+            }
+            let end = g.fields().unwrap().velocity;
+            let bits = g.nu_tilde().unwrap().unwrap().iter().chain(end.iter().flatten()).map(|v| v.to_bits()).collect();
+            Some((start, end, bits))
+        };
+        let (Some((start, plain, _)), Some((_, lagged, lagged_bits)), Some((_, _, redone_bits))) =
+            (run(false, false), run(true, false), run(true, true))
+        else {
+            return;
+        };
+        let largest =
+            |a: &[[f64; 3]], b: &[[f64; 3]]| a.iter().zip(b).flat_map(|(x, y)| (0..3).map(move |k| (x[k] - y[k]).abs())).fold(0.0, f64::max);
+        let (lag_change, run_change) = (largest(&plain, &lagged), largest(&start, &plain));
+        println!(
+            "SA duct, {streaming:?}, 201 steps: lagged against plain {lag_change:.2e}, the run's own change {run_change:.2e}; run again bit for bit {}",
+            lagged_bits == redone_bits
+        );
+        assert!(lag_change > 0.0 && lag_change < run_change, "{streaming:?}: lag {lag_change}, run {run_change}");
+        assert!(lagged_bits == redone_bits, "{streaming:?}");
+    }
+}
+
 /// SA-neg: a negative ν̃ patch in a periodic box at rest decays towards 0 on both backends and
 /// never crosses it; the smallest ν̃ agrees within the f32 bar (400 · 5 · γ₂₆ · 2 ν) after 200 steps.
 #[test]
@@ -245,7 +331,10 @@ fn sa_neg_recovers_like_the_cpu() {
 /// The coupled RANS channel (ν_t in the collision) at Re_τ 20 (τ 0.5057): velocity, density,
 /// ν̃, the largest ν_t/ν and each wall's shear (its mean over the last 200 steps, as a skin
 /// friction is read) follow the CPU over 2000 steps, both layouts, the two-relaxation-time and
-/// multiple-relaxation-time collisions, and the hybrid collision in place. A single step's shear
+/// multiple-relaxation-time collisions, and the hybrid collision in place, also with the gradients from the previous
+/// step's velocities (`lag_gradient_velocity`), held to the same bars after 8000 steps: the lag's error is Δt times the
+/// flow's rate of change, largest in the start-up (at 2000 steps ν_t/ν is 1.6e-3 off the CPU's, past the bar; at 8000
+/// 2.5e-5, measured on an RTX 4070 Laptop). A single step's shear
 /// is not the measure: the two-relaxation-time collision's acoustic noise moves it 1e-3 between
 /// backends whose fields agree to 5e-6 (the mean, 1e-5).
 ///
@@ -258,13 +347,16 @@ fn sa_neg_recovers_like_the_cpu() {
 fn the_sa_channel_follows_the_cpu() {
     let cases = [Collision::Trt, Collision::Mrt]
         .into_iter()
-        .flat_map(|c| [Streaming::InPlace, Streaming::TwoBuffers].map(move |s| (c, s)))
-        .chain([(Collision::Hrr, Streaming::InPlace)]);
-    for (collision, streaming) in cases {
-        let (setup, mut cpu) = prepare(&forced_channel(collision, 2000.0, 20.0), &[]);
+        .flat_map(|c| [Streaming::InPlace, Streaming::TwoBuffers].map(move |s| (c, s, false)))
+        .chain([(Collision::Hrr, Streaming::InPlace, false), (Collision::Hrr, Streaming::InPlace, true)]);
+    for (collision, streaming, lag) in cases {
+        let (setup, mut cpu) = prepare(&forced_channel(collision, if lag { 8000.0 } else { 2000.0 }, 20.0), &[]);
         cpu.set_sa_substeps(Some(2));
         let Some(mut gpu) = gpu(&cpu, streaming) else { return };
         gpu.fix_sa_substeps(Some(2)).unwrap();
+        if lag {
+            gpu.lag_gradient_velocity(true).unwrap();
+        }
         let tail = 200;
         cpu.advance(setup.steps - tail).unwrap();
         gpu.advance(setup.steps - tail).unwrap();
@@ -287,12 +379,13 @@ fn the_sa_channel_follows_the_cpu() {
         let (du, drho) = field_difference(&mut cpu, &mut gpu);
         let (rc, rg) = (Backend::eddy_viscosity_ratio(&cpu), gpu.eddy_viscosity_ratio());
         println!(
-            "SA channel ({collision:?}, {streaming:?}), Re_τ 20, 2000 steps: ν̃ {dv:.2e} of {scale:.3e}; velocity {du:.2e}, density {drho:.2e}; ν_t/ν {rc:.4} vs {rg:.4}; wall shear, mean of 200 steps {dshear:.2e} (last step {last:.2e}); CPU {mc:?} GPU {mg:?}"
+            "SA channel ({collision:?}, {streaming:?}, lagged gradients {lag}), Re_τ 20, {} steps: ν̃ {dv:.2e} of {scale:.3e}; velocity {du:.2e}, density {drho:.2e}; ν_t/ν {rc:.4} vs {rg:.4}; wall shear, mean of 200 steps {dshear:.2e} (last step {last:.2e}); CPU {mc:?} GPU {mg:?}",
+            setup.steps
         );
-        check_les(&format!("SA channel ({collision:?}, {streaming:?})"), (du, drho, rc, rg));
+        check_les(&format!("SA channel ({collision:?}, {streaming:?}, lagged gradients {lag})"), (du, drho, rc, rg));
         // ν̃ at the eddy viscosity's tolerance (ν_t = ν̃ f_v1 moves at least as fast as ν̃); each wall's mean shear
         // at the wall drag's of the coarse wall-modelled channel (`check_on_node`).
-        assert!(rc > 0.0 && dv < 1e-3 && dshear < 1e-3, "{collision:?} {streaming:?}: ν̃ {dv}, shear {dshear}");
+        assert!(rc > 0.0 && dv < 1e-3 && dshear < 1e-3, "{collision:?} {streaming:?} lagged {lag}: ν̃ {dv}, shear {dshear}");
     }
 }
 
