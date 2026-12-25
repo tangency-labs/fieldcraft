@@ -185,7 +185,7 @@ fn all_files() -> Option<Filter> {
 }
 
 pub(crate) fn deck_filters() -> Vec<Filter> {
-    std::iter::once(deck()).chain(all_files()).collect()
+    [deck(), Filter::cased("Nastran bulk data", &["bdf", "nas", "dat"])].into_iter().chain(all_files()).collect()
 }
 
 /// The Open picker's filters: everything FieldCraft opens, then each type.
@@ -1186,6 +1186,13 @@ impl ModelApp {
             PickerAction::DeckPath { opening } => {
                 let Some(d) = self.dialog.as_mut().filter(|d| d.opening == opening && d.command == "deck.read") else { return false };
                 let Ok(mut params) = serde_json::from_str::<serde_json::Map<String, Value>>(&d.text) else { return false };
+                // A name that says its format sets it.
+                let ending = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+                match ending.as_deref() {
+                    Some("bdf" | "nas" | "dat") => drop(params.insert("format".into(), json!("nastran"))),
+                    Some("inp") => drop(params.insert("format".into(), json!("abaqus"))),
+                    _ => {}
+                }
                 params.insert("path".into(), json!(path));
                 d.text = Value::Object(params).to_string();
                 d.error = None;
@@ -1874,7 +1881,7 @@ impl ModelApp {
         }
         if o.command == "deck.read" {
             self.imported_document = Some(self.session.opened());
-            done = format!("Read Abaqus Deck: {} unread keywords (details in the panel)", o.reply["unknown_count"]);
+            done = format!("Read Solver Deck: {} unread keywords (details in the panel)", o.reply["unknown_count"]);
             crate::context::opened(self, crate::context::Opened::Reply);
             self.reply = Some(crate::reply::Reply {
                 command: o.command.into(),

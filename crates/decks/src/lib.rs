@@ -40,6 +40,9 @@ pub enum Error {
     /// Invalid or unsupported input data, at its original one-based physical line.
     #[error("Abaqus input line {line}: {message}")]
     Parse { line: usize, message: String },
+    /// [`Error::Parse`] of another format, named.
+    #[error("{format} input line {line}: {message}")]
+    Line { format: &'static str, line: usize, message: String },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

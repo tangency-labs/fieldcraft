@@ -234,7 +234,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | File | Nastran Deck — Write Nastran bulk data (SOL 101, 103) | ready | `deck.write {"format":"nastran"}` |
 | File | LS-DYNA Deck — Write an LS-DYNA keyword file | ready | `deck.write {"format":"lsdyna"}` |
 | File | OpenFOAM Case — Write a fluid step as an OpenFOAM case directory, for running it in OpenFOAM (snappyHexMesh, pimpleFoam or, for a gas, rhoCentralFoam, an Allrun script) | ready | `deck.openfoam` |
-| File | Read Deck — Read an Abaqus input deck's model data and the current writer's linear history: mesh, sets, materials, sections, static/frequency/buckling steps, boundary conditions and concentrated loads; unread keywords are listed, not kept | ready | `deck.read` |
+| File | Read Deck — Read an Abaqus input deck's model data and the current writer's linear history (mesh, sets, materials, sections, static/frequency/buckling steps, boundary conditions and concentrated loads), or a Nastran bulk data deck for linear statics and modes; unread keywords are listed, not kept | ready | `deck.read` |
 | File | Export STL — Write the mesh's outer surface (or a set's faces) as binary STL | ready | `mesh.export.stl` |
 | File | Export Netgen Mesh — Write a linear 2D or 3D mesh with named regions and boundaries as Netgen VOL | ready | `mesh.export.vol` |
 | File | Units — The units the model is shown and typed in | ready | `model.units` |

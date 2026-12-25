@@ -1128,7 +1128,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Read Deck",
         Tools,
         "File",
-        "Read an Abaqus input deck's model data and the current writer's linear history: mesh, sets, materials, sections, static/frequency/buckling steps, boundary conditions and concentrated loads; unread keywords are listed, not kept",
+        "Read an Abaqus input deck's model data and the current writer's linear history (mesh, sets, materials, sections, static/frequency/buckling steps, boundary conditions and concentrated loads), or a Nastran bulk data deck for linear statics and modes; unread keywords are listed, not kept",
     ),
     ready("mesh.export.stl", "Export STL", Tools, "File", "Write the mesh's outer surface (or a set's faces) as binary STL"),
     ready("mesh.export.vol", "Export Netgen Mesh", Tools, "File", "Write a linear 2D or 3D mesh with named regions and boundaries as Netgen VOL"),
