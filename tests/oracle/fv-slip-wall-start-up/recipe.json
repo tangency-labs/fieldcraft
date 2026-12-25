@@ -1,0 +1,8 @@
+[
+ {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+ {"command": "mesh.block", "params": {"body": "Channel", "kind": "hex8", "corners": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 0.1], [1, 0, 0.1], [1, 1, 0.1], [0, 1, 0.1]], "divisions": [4, 32, 1], "faces": {"1": "front", "2": "back", "3": "bottom", "4": "right", "5": "top", "6": "left"}}},
+ {"command": "model.material.create", "params": {"name": "Liquid", "density": 1.0, "fluid": {"type": "newtonian", "viscosity": 0.01}}},
+ {"command": "model.fluid_region.create", "params": {"name": "Channel", "material": "Liquid", "boundaries": [{"faces": [{"body": "Channel", "face": "bottom"}], "condition": {"type": "moving_wall", "velocity": [1, 0, 0]}}, {"faces": [{"body": "Channel", "face": "top"}], "condition": {"type": "slip"}}], "periodic": [{"a": [{"body": "Channel", "face": "left"}], "b": [{"body": "Channel", "face": "right"}]}]}},
+ {"command": "model.step.create", "params": {"name": "Start", "procedure": {"type": "fluid_fv", "domain": "Channel", "end_time": 20.0, "time_step": 0.005, "frames": 2}}},
+ {"command": "solve.fluid", "params": {"step": "Start", "backend": "cpu"}, "id": "solve"}
+]
