@@ -201,7 +201,18 @@ fn elements(v: &Value, units: &DisplaySystem) -> Option<String> {
     });
     let n = fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
     let stopped = if stopped(v, 0) { "; a pass stopped at its cap (mesh again with more passes)" } else { "" };
-    Some(format!("{n} {kind} elements{quality}{}{stopped}", octree.unwrap_or_default()))
+    // A shell mesh named by its quadrilaterals may have triangles among them: both are counted.
+    let count = |key: &str| v.get(key).and_then(Value::as_u64).filter(|c| *c > 0);
+    let what = match (count("quads"), count("triangles")) {
+        (Some(q), Some(t)) => format!(
+            "elements ({} {kind}, {} {})",
+            fieldcraft_engine::thousands(usize::try_from(q).unwrap_or(usize::MAX)),
+            fieldcraft_engine::thousands(usize::try_from(t).unwrap_or(usize::MAX)),
+            if kind == "quad8" { "tri6" } else { "tri3" }
+        ),
+        _ => format!("{kind} elements"),
+    };
+    Some(format!("{n} {what}{quality}{}{stopped}", octree.unwrap_or_default()))
 }
 
 /// Line Mesh's reply: the elements, then what was not joined, so a crossing or an end between a
@@ -456,6 +467,9 @@ mod tests {
         assert_eq!(line("mesh.tet.generate", tet), "3,125 tet4 elements, smallest dihedral angle 36.5°");
         let shell = json!({"kind": "tri3", "elements": 994, "min_angle": 31.67, "quality": {"scaled_jacobian": null}});
         assert_eq!(line("mesh.shell", shell), "994 tri3 elements, smallest angle 31.7°");
+        // Quadrilaterals with triangles among them (#1597): both kinds counted.
+        let mixed = json!({"kind": "quad4", "elements": 1002, "quads": 998, "triangles": 4, "min_angle": 41.0});
+        assert_eq!(line("mesh.shell", mixed), "1,002 elements (998 quad4, 4 tri3), smallest angle 41.0°");
         let octree = json!({"elements": 154710, "bodies": [{"kind": "hex8", "quality": {"min_scaled_jacobian": 0.3812}, "grid": {"levels": 4, "thinnest_wall": 2.0}}]});
         assert_eq!(line("mesh.hex.octree", octree), "154,710 hex8 elements, min scaled Jacobian 0.38, 4 octree levels (thinnest wall 2 mm)");
 
