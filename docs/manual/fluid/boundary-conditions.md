@@ -661,6 +661,12 @@ this resolution: c_D 3.4 % above).
 - A uniform pressure outlet distorts the last cell layer where an unrecovered wake reaches it. The
   reported speed extremes (`max_speed`, slice ranges) leave every inlet and outlet layer out for
   this reason, convective outlets included.
+- The fluid is weakly compressible, so along a channel the density falls with the pressure and, at a
+  constant mass flux, the velocity rises: by 24 ν U L / H² of itself over a length L of a plane
+  channel of height H (all in lattice units). Refining the same flow at a fixed lattice speed U
+  does not reduce this error, whatever the outlet, because ν, L and H in lattice units all grow
+  together; lowering U with the cell size (a time step that falls as its square) restores second
+  order.
 - Inlets and outlets reflect pressure waves; there are no absorbing layers. A start from rest should raise its inlets (`inlet_ramp`). The characteristic
   outlet is partially non-reflecting, not non-reflecting: its balance is one-dimensional along the
   face's normal (oblique waves and vortices crossing it were not measured); through its pressure

@@ -74,11 +74,16 @@ fn a_seeded_box_under_mrt_survives_at_low_viscosity() {
 }
 
 /// Plane Poiseuille flow in a channel of `h` cells (no-slip y walls, periodic z), a parabolic
-/// inlet of peak U = 0.05 and a pressure outlet, tau = 0.6 under MRT, run to steady state
-/// (10 h^2 / nu steps). The parabola u(y) = 4 U y (h - y) / h^2 is the exact solution; returns the
+/// inlet of peak U = 0.05 * 16 / h and a pressure outlet, tau = 0.6 under MRT, run to steady state
+/// (10 h^2 / nu steps). The lattice speed falls with the cell size (diffusive scaling: the same
+/// Reynolds number, and a Mach number that vanishes with the cells). At a fixed lattice speed the
+/// error against the incompressible parabola is of first order in the cell size, whatever the
+/// boundaries: the pressure drop 8 rho nu U L / h^2 lowers the density by three times as much along the
+/// channel, and with the mass flux rho u constant the velocity rises by 24 nu U L / h^2 of itself,
+/// which for L in proportion to h falls as 1 / h only (#1045). The parabola u(y) = 4 U y (h - y) / h^2 is the exact solution; returns the
 /// error relative to U in the first column behind the inlet and in the middle of the channel.
 fn poiseuille_error(h: usize) -> [f64; 2] {
-    let (u, nu) = (0.05, 0.1 / 3.0);
+    let (u, nu) = (0.05 * 16.0 / h as f64, 0.1 / 3.0);
     let nx = 3 * h;
     let mut d = domain([0.0; 3], [nx as f64, h as f64, 1.0], 1.0);
     for f in [&mut d.faces.z_min, &mut d.faces.z_max] {
@@ -103,16 +108,17 @@ fn poiseuille_error(h: usize) -> [f64; 2] {
     [column(1), column(nx / 2)]
 }
 
-/// The inlet reproduces the exact parabola next to it, and the error falls at second order with
-/// the resolution (halfway bounce-back and Zou-He are second order): the observed order between
-/// h = 16 and 32 is at least 1.8. The mid-channel column is printed, not asserted: it carries the
-/// pressure outlet's error as well, which is not the inlet's.
+/// The channel reproduces the exact parabola next to the inlet and in its middle, and both errors
+/// fall at second order with the resolution (halfway bounce-back, Zou-He's inlet and the outlet's
+/// non-equilibrium extrapolation are second order, and so is the compressibility error at this
+/// scaling): the observed orders between h = 16 and 32 are at least 1.8.
 #[test]
 #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
 fn the_inlet_reproduces_plane_poiseuille_flow_at_second_order() {
     let (coarse, fine) = (poiseuille_error(16), poiseuille_error(32));
-    println!("MRT Poiseuille mid channel: error {:.3e} (h = 16), {:.3e} (h = 32)", coarse[1], fine[1]);
-    let order = (coarse[0] / fine[0]).log2();
-    println!("MRT Poiseuille next to the inlet: error {:.3e} (h = 16), {:.3e} (h = 32), order {order:.2}", coarse[0], fine[0]);
-    assert!(order > 1.8, "order {order}");
+    for ((place, coarse), fine) in ["next to the inlet", "mid channel"].into_iter().zip(coarse).zip(fine) {
+        let order = (coarse / fine).log2();
+        println!("MRT Poiseuille {place}: error {coarse:.3e} (h = 16), {fine:.3e} (h = 32), order {order:.2}");
+        assert!(order > 1.8, "{place}: order {order}");
+    }
 }
