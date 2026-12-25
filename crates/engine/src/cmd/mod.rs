@@ -2,6 +2,7 @@
 
 mod block;
 pub(crate) mod bond_find;
+mod buckling_factors;
 mod cells;
 mod contact;
 mod cyclic;
@@ -365,6 +366,7 @@ pub static ALL: &[CommandSpec] = &[
     path::PATH,
     linearize::LINEARIZE,
     difference::DIFFERENCE,
+    buckling_factors::BUCKLING_FACTORS,
     fatigue::REPORT,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,
