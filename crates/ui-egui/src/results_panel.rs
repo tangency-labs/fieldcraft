@@ -1261,6 +1261,67 @@ pub(crate) fn line_plot(
     (response, axes)
 }
 
+/// A named curve: its (x, y) points.
+pub(crate) type Curve = (String, Vec<(f64, f64)>);
+
+/// The points of a curve that a plot of [`MAX_PLOT_POINTS`] draws: all of them, or the lowest and the
+/// highest of each run with the ends, so that no peak is lost.
+fn plotted(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let [first, inner @ .., last] = points else { return points.to_vec() };
+    if points.len() <= MAX_PLOT_POINTS {
+        return points.to_vec();
+    }
+    // The ends are kept too: the axis runs from one to the other.
+    let mut out = Vec::with_capacity(MAX_PLOT_POINTS);
+    out.push(*first);
+    for run in inner.chunks(inner.len().div_ceil(MAX_PLOT_POINTS / 2 - 1)) {
+        let of = |pick: fn(std::cmp::Ordering) -> bool| {
+            (0..run.len()).reduce(|best, i| match (run.get(i), run.get(best)) {
+                (Some(a), Some(b)) if pick(a.1.total_cmp(&b.1)) => i,
+                _ => best,
+            })
+        };
+        let (low, high) = (of(std::cmp::Ordering::is_lt), of(std::cmp::Ordering::is_gt));
+        out.extend(low.min(high).and_then(|i| run.get(i)));
+        out.extend(low.max(high).filter(|_| low != high).and_then(|i| run.get(i)));
+    }
+    out.push(*last);
+    out
+}
+
+/// Named curves over one x axis: their plot, the values under the pointer, and each one's key with its
+/// largest value.
+pub(crate) fn curves_plot(ui: &mut egui::Ui, x_label: &str, curves: &[Curve], t: &Tokens) {
+    let colors = [t.accent, t.ok, t.warm, t.error];
+    let keyed = || curves.iter().zip(colors.into_iter().cycle());
+    let lines: Vec<Line> = keyed().map(|((_, points), color)| Line { color, points: plotted(points) }).collect();
+    let (response, axes) = line_plot(ui, &lines, x_label, None, None, t);
+    let scale = axes.lo.abs().max(axes.hi.abs());
+    if let Some(p) = response.hover_pos().filter(|p| axes.rect.contains(*p)) {
+        let x = axes.x_of(p.x);
+        let near = |points: &[(f64, f64)]| points.iter().copied().min_by(|a, b| (a.0 - x).abs().total_cmp(&(b.0 - x).abs()));
+        let mut text = Vec::new();
+        for (name, points) in curves {
+            let Some((x, y)) = near(points) else { continue };
+            if text.is_empty() {
+                text.push(format!("{x_label} {}", number(x)));
+            }
+            text.push(format!("{name} {}", number_in(y, scale)));
+        }
+        response.backing_on_hover_text(text.join("\n"));
+    }
+    let k = solidcraft_theme::Tokens::get();
+    for ((name, points), color) in keyed() {
+        let Some((x, y)) = points.iter().copied().filter(|p| p.1.is_finite()).max_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
+        kit::status_line(ui, name, kit::StatusTone::Dim);
+        kit::row(ui, "Largest", |ui| {
+            let (key, _) = ui.allocate_exact_size(vec2(k.space_14, k.space_10), egui::Sense::hover());
+            ui.painter().line_segment([key.left_center(), key.right_center()], Stroke::new(2.0, color));
+            kit::text(ui, &format!("{} at {}", number_in(y, scale), number(x)), kit::Text::Cell);
+        });
+    }
+}
+
 /// The quantities the XY plot offers for a result, as (label, `results.xy`'s `y`, its `x` when
 /// not the step's own axis); a nodal field's `node` is filled in from the probed node. A
 /// nonlinear static step also offers the reaction on each of its boundary-condition sets,
@@ -1711,6 +1772,17 @@ fn reactions_table(ui: &mut egui::Ui, r: &Value, plot: &Plot) {
 mod tests {
     use super::*;
     use crate::results;
+
+    /// A narrow peak among more points than a plot draws is drawn.
+    #[test]
+    fn a_plot_keeps_a_narrow_peak() {
+        let points: Vec<(f64, f64)> = (0..2001).map(|i| (f64::from(i), if i == 1234 { 9.0 } else { 1.0 })).collect();
+        let drawn = super::plotted(&points);
+        assert!(drawn.len() <= super::MAX_PLOT_POINTS && drawn.contains(&(1234.0, 9.0)), "{}", drawn.len());
+        assert!(drawn.windows(2).all(|w| w[0].0 < w[1].0));
+        assert_eq!((drawn.first(), drawn.last()), (points.first(), points.last()), "the axis ends where the curve does");
+        assert_eq!(super::plotted(&points[..300]), &points[..300]);
+    }
 
     /// "Save to step" names what it stores: the range as a multiple of U/D and in the display unit; an automatic range
     /// stores nothing.

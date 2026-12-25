@@ -1151,7 +1151,9 @@ impl ModelApp {
         // The results display commands reply with what is shown, which the viewport shows.
         // The reaction sums and the forces show in the results panel, not the context panel.
         let in_panel = matches!(id, "results.reactions" | "results.fluid.forces");
-        let display = (id.starts_with("results.") && !in_panel) || id == "solve.run";
+        // A query's curves are plotted with the rest of its reply in the context panel.
+        let curves = r.as_ref().is_ok_and(|v| reply::curves(id, v).is_some());
+        let display = (id.starts_with("results.") && !in_panel && !curves) || id == "solve.run";
         // The reaction sums show in the results panel, however they were asked for.
         if id == "results.reactions"
             && let Ok(v) = &r
