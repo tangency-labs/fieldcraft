@@ -144,7 +144,7 @@ pub struct PsdResult {
 }
 
 /// 8-point Gauss–Legendre nodes and weights on `[-1, 1]` (exact through degree 15).
-const GL8_X: [f64; 8] = [
+pub(crate) const GL8_X: [f64; 8] = [
     -0.960_289_856_497_536_3,
     -0.796_666_477_413_626_7,
     -0.525_532_409_916_329,
@@ -155,7 +155,7 @@ const GL8_X: [f64; 8] = [
     0.960_289_856_497_536_3,
 ];
 
-const GL8_W: [f64; 8] = [
+pub(crate) const GL8_W: [f64; 8] = [
     0.101_228_536_290_376_26,
     0.222_381_034_453_374_48,
     0.313_706_645_877_887_3,
@@ -241,12 +241,10 @@ pub(crate) fn eval_psd(table: &[[f64; 2]], f: f64, interp: PsdInterpolation) -> 
     }
 }
 
-/// Build a sorted, deduplicated frequency grid refined around every modal resonance.
-///
-/// Returns `(grid, truncated)` where `truncated` is `true` if [`MAX_SUBINTERVALS`] capped the
-/// refinement before reaching `f_max`.
-fn build_frequency_grid(table: &[[f64; 2]], freqs: &[f64], dampings: &[f64]) -> (Vec<f64>, bool) {
-    let (Some(first), Some(last)) = (table.first(), table.last()) else { return (Vec::new(), false) };
+/// Build a sorted, deduplicated frequency grid refined around every modal resonance. A grid of more
+/// than [`MAX_SUBINTERVALS`] is refused: with a coarser one the quadrature has no error bound.
+pub(crate) fn build_frequency_grid(table: &[[f64; 2]], freqs: &[f64], dampings: &[f64]) -> Result<Vec<f64>> {
+    let (Some(first), Some(last)) = (table.first(), table.last()) else { return Ok(Vec::new()) };
     let (f_min, f_max) = (first[0], last[0]);
     let mut pts: Vec<f64> = table.iter().map(|p| p[0]).collect();
 
@@ -257,54 +255,26 @@ fn build_frequency_grid(table: &[[f64; 2]], freqs: &[f64], dampings: &[f64]) -> 
     // `|H|²/|H(f_n)|² ≤ 1/(2·128)² ≈ 1.5e-5` (> 99.7% of the resonant tail).
     const OFFSETS: [f64; 11] = [0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0];
     for (&fn_hz, &zeta) in freqs.iter().zip(dampings) {
-        if fn_hz > f_min && fn_hz < f_max {
-            pts.push(fn_hz);
-        }
         let bw = zeta * fn_hz;
-        if bw > 0.0 {
-            for &c in &OFFSETS {
-                let lo = fn_hz - c * bw;
-                let hi = fn_hz + c * bw;
-                if lo > f_min && lo < f_max {
-                    pts.push(lo);
-                }
-                if hi > f_min && hi < f_max {
-                    pts.push(hi);
-                }
-            }
-        }
+        let around = OFFSETS.iter().filter(|_| bw > 0.0).flat_map(|c| [fn_hz - c * bw, fn_hz + c * bw]);
+        pts.extend(std::iter::once(fn_hz).chain(around).filter(|&f| f > f_min && f < f_max));
     }
     pts.sort_by(f64::total_cmp);
     // Deduplicate nearly coincident points.
     let mut grid: Vec<f64> = Vec::with_capacity(pts.len());
     for f in pts {
-        let keep = match grid.last() {
-            None => true,
-            Some(&prev) => f - prev > FREQ_DEDUP_TOL * prev.abs().max(1.0),
-        };
-        if keep {
+        if grid.last().is_none_or(|&prev| f - prev > FREQ_DEDUP_TOL * prev.abs().max(1.0)) {
             grid.push(f);
         }
     }
     // Subdivide wide off-resonant intervals to at most one-third octave (`2^(1/3)`, IEC 61260).
     let log_step = libm::log(ONE_THIRD_OCTAVE);
     let mut refined: Vec<f64> = Vec::with_capacity(grid.len() * 2);
-    let mut truncated = false;
-    if let Some(&first_f) = grid.first() {
-        refined.push(first_f);
-    }
-    for (idx, w) in grid.windows(2).enumerate() {
+    refined.extend(grid.first());
+    for w in grid.windows(2) {
         let (a, b) = (w[0], w[1]);
-        let remaining = MAX_SUBINTERVALS.saturating_sub(refined.len());
-        let subs = if remaining <= 1 {
-            1usize
-        } else if a > 0.0 && b / a > ONE_THIRD_OCTAVE {
-            (libm::log(b / a) / log_step).ceil().clamp(1.0, MAX_SUBDIVISIONS_PER_GAP as f64) as usize
-        } else {
-            1usize
-        }
-        .min(remaining.max(1));
-        if subs > 1 && a > 0.0 {
+        if a > 0.0 && b / a > ONE_THIRD_OCTAVE {
+            let subs = (libm::log(b / a) / log_step).ceil().clamp(1.0, MAX_SUBDIVISIONS_PER_GAP as f64) as usize;
             let ratio = libm::pow(b / a, 1.0 / subs as f64);
             let mut cur = a;
             for _ in 1..subs {
@@ -315,17 +285,18 @@ fn build_frequency_grid(table: &[[f64; 2]], freqs: &[f64], dampings: &[f64]) -> 
             }
         }
         refined.push(b);
-        if refined.len() >= MAX_SUBINTERVALS {
-            if idx + 1 < grid.len().saturating_sub(1) {
-                truncated = true;
-            }
-            break;
+        if refined.len() > MAX_SUBINTERVALS + 1 {
+            return Err(Error::Limit(format!(
+                "the frequencies about {} modes and {} spectrum points make more than {MAX_SUBINTERVALS} intervals: lower max_modes or give fewer points",
+                freqs.len(),
+                table.len()
+            )));
         }
     }
     if refined.last().copied() != Some(f_max) {
         refined.push(f_max);
     }
-    (refined, truncated)
+    Ok(refined)
 }
 
 /// Von Mises inner product `σ_iᵀ A σ_j` for two 6-component stress tensors
@@ -1102,12 +1073,7 @@ pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits
     }
     let two_pi = 2.0 * std::f64::consts::PI;
     let omegas: Vec<f64> = modes.frequencies.iter().map(|f| two_pi * f).collect();
-    let (grid, grid_truncated) = build_frequency_grid(&table, &modes.frequencies, &modes.dampings);
-    if grid_truncated {
-        warnings.push(format!(
-            "PSD frequency grid reached the {MAX_SUBINTERVALS}-interval limit; high-frequency off-resonant regions were integrated on a coarser grid"
-        ));
-    }
+    let grid = build_frequency_grid(&table, &modes.frequencies, &modes.dampings)?;
     let (cq, input_ms) = modal_covariance(&table, input.interpolation, &grid, &omegas, &modes.dampings, &modes.gammas)?;
     let Superposed { displacement, magnitude, stress, von_mises } = basis.superpose(&modes.indices, &cq)?;
     let [displacement_1sigma, displacement_3sigma] = displacement;
@@ -1188,12 +1154,16 @@ mod tests {
         assert!(validate_table(&[[-1.0, 1.0], [20.0, 1.0]]).is_err());
         assert!(validate_table(&[[1.0, f64::INFINITY], [20.0, 1.0]]).is_err());
 
-        // Dense spectrum exceeding MAX_SUBINTERVALS flags truncation instead of dropping silently.
-        let dense_freqs: Vec<f64> = (1..=1_500).map(|i| i as f64).collect();
-        let dense_dampings = vec![0.01; dense_freqs.len()];
-        let (grid, truncated) = build_frequency_grid(&[[0.5, 1.0], [2_000.0, 1.0]], &dense_freqs, &dense_dampings);
-        assert!(truncated, "expected MAX_SUBINTERVALS truncation flag");
+        // More clusters than MAX_SUBINTERVALS holds are refused, not thinned.
+        let dense = |modes: usize| {
+            let freqs: Vec<f64> = (1..=modes).map(|i| i as f64).collect();
+            build_frequency_grid(&[[0.5, 1.0], [2_000.0, 1.0]], &freqs, &vec![0.01; modes])
+        };
+        let e = dense(1_500).unwrap_err();
+        assert!(matches!(&e, Error::Limit(m) if m.contains("max_modes")), "{e}");
+        let grid = dense(500).unwrap();
         assert_eq!(grid.last().copied(), Some(2_000.0));
+        assert!(grid.len() <= MAX_SUBINTERVALS + 1 && grid.windows(2).all(|w| w[1] > w[0]));
     }
 
     /// Two close modes under white noise: every entry of `C_q`, the cross-modal term included,
@@ -1206,8 +1176,7 @@ mod tests {
         let (freqs, zetas, gammas, s0) = ([10.0, 13.0], [0.05, 0.08], [1.5, -0.7], 2.0);
         // A band reaching 10³ times the highest mode leaves a tail of order ζ (ω/ω_max)³ ≈ 1e-10.
         let table = [[0.0, s0], [1.0e3 * freqs[1], s0]];
-        let (grid, truncated) = build_frequency_grid(&table, &freqs, &zetas);
-        assert!(!truncated);
+        let grid = build_frequency_grid(&table, &freqs, &zetas).unwrap();
         let omegas = freqs.map(|f| two_pi * f);
         let (cq, input_ms) = modal_covariance(&table, PsdInterpolation::Linear, &grid, &omegas, &zetas, &gammas).unwrap();
         assert!((input_ms / (s0 * table[1][0]) - 1.0).abs() < 1e-12, "{input_ms}");
@@ -1662,7 +1631,7 @@ mod tests {
         let m = active_indices.len();
         let dampings = vec![0.05; m];
         let omegas: Vec<f64> = active_freqs.iter().map(|f| 2.0 * std::f64::consts::PI * f).collect();
-        let (grid, _) = build_frequency_grid(&input.table, &active_freqs, &dampings);
+        let grid = build_frequency_grid(&input.table, &active_freqs, &dampings).unwrap();
         let (cq, _) = modal_covariance(&input.table, input.interpolation, &grid, &omegas, &dampings, &active_gammas).unwrap();
         let mut max_offdiag = 0.0_f64;
         for i in 0..m {
@@ -1773,7 +1742,7 @@ mod tests {
             })
             .collect();
         let table = [[1.0, 1.5], [1000.0, 1.5]];
-        let (grid, _) = build_frequency_grid(&table, &freqs, &dampings);
+        let grid = build_frequency_grid(&table, &freqs, &dampings).unwrap();
         let omegas: Vec<f64> = freqs.iter().map(|f| 2.0 * std::f64::consts::PI * f).collect();
         let (cq, _) = modal_covariance(&table, PsdInterpolation::LogLog, &grid, &omegas, &dampings, &gammas).unwrap();
         assert!(is_symmetric(&cq, m));
@@ -2021,7 +1990,7 @@ mod tests {
         let dampings = vec![0.02; m];
         let gammas: Vec<f64> = (0..m).map(|i| if i.is_multiple_of(2) { 1.0 } else { -0.8 }).collect();
         let table = [[1.0, 1.0], [2000.0, 1.0]];
-        let (grid, _) = build_frequency_grid(&table, &freqs, &dampings);
+        let grid = build_frequency_grid(&table, &freqs, &dampings).unwrap();
         let omegas: Vec<f64> = freqs.iter().map(|f| 2.0 * std::f64::consts::PI * f).collect();
         let (cq, _) = modal_covariance(&table, PsdInterpolation::LogLog, &grid, &omegas, &dampings, &gammas).unwrap();
 
