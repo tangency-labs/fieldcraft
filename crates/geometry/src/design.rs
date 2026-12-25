@@ -49,6 +49,8 @@ pub struct Design {
     /// The midsurfaces last built from [`Design::source`], which partitions and merges do not
     /// change: built once, not at every cut.
     pub(crate) built: std::sync::Arc<Vec<crate::midsurface::Built>>,
+    /// The interiors among the bodies ([`Design::with_interiors`]).
+    pub(crate) interiors: std::sync::Arc<crate::interior::Interiors>,
 }
 
 /// A feature of the design that failed to rebuild.
@@ -335,6 +337,7 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         defeat: None,
         mids: Vec::new(),
         built: Default::default(),
+        interiors: Default::default(),
     })
 }
 

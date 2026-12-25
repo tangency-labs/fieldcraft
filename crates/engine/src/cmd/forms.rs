@@ -3768,6 +3768,25 @@ pub const DEFEATURE: &[Field] = &[
         .req(),
 ];
 pub const DEFEATURE_DELETE: &[Field] = existing!("Defeature", C::Defeature);
+/// An edge round an opening, by persistent name.
+const RIM_EDGE: Field = topology("", "Edge", Side3::Edge, "body").help("A persistent edge name of the body.");
+pub const INTERIOR: &[Field] = &[
+    NAME,
+    reference("body", "Body", C::Body).help("The hollow solid whose inside to make a body of.").req(),
+    rows(
+        "openings",
+        "Openings",
+        &[
+            topology("face", "Face with the hole", Side3::Face, "body").help("The face the opening is the one hole of."),
+            list("edges", "Or its edges", &RIM_EDGE, fieldcraft_model::interior::MAX_OPENING_EDGES)
+                .help("The closed loop of edges round the opening."),
+        ],
+    )
+    .help("Where the space inside opens on the outside; each is closed by a flat face.")
+    .hint("none: a closed void"),
+    topology("wall", "Wall", Side3::Face, "body").help("A face inside the space, where the openings leave more than one."),
+];
+pub const INTERIOR_DELETE: &[Field] = existing!("Interior", C::Interior);
 pub const MIDSURFACE: &[Field] = &[
     NAME,
     reference("body", "Body", C::Body).help("The thin-walled solid to turn into surfaces.").req(),

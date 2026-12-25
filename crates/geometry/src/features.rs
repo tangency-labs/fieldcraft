@@ -455,7 +455,8 @@ impl Design {
                 let source = self.source_of(name).ok_or_else(|| crate::Error::Invalid(format!("no body `{name}`")))?;
                 self.opened.iter().filter(|b| b.name == source).collect()
             }
-            None => self.opened.iter().collect(),
+            // An interior is no feature's body: its walls are another's faces.
+            None => self.opened.iter().filter(|b| !self.interiors().iter().any(|i| i.body == b.name)).collect(),
         };
         shapes.into_iter().map(|shape| guard("feature graph", || Ok(body_features(history, shape))).map_err(crate::Error::from)?).collect()
     }

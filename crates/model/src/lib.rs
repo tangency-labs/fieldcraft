@@ -56,6 +56,7 @@ pub mod geometry;
 pub mod geometry_names;
 pub mod initial;
 pub mod instances;
+pub mod interior;
 pub mod library;
 pub mod linalg;
 pub mod line_axis;
@@ -104,6 +105,7 @@ pub use geometry::{BodyMesh, Classification, Entity, GeometryRef};
 pub use geometry_names::NameUse;
 pub use initial::InitialField;
 pub use instances::{PartInstance, check_rigid_transform};
+pub use interior::{Interior, Opening};
 pub use line_axis::{AxisProblem, ORIENTATION_PARALLEL, check_line_axis};
 pub use loads::{
     Distribution, Load, NodalTemperature, STEFAN_BOLTZMANN, SurfaceRadiation, TRANSVERSE_ROUNDING, TemperatureExpression, VACUUM_PERMEABILITY,
@@ -305,6 +307,9 @@ pub struct Model {
     /// Midsurfaces that stand in for thin-walled solids, in the order they were made.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     midsurfaces: Vec<Midsurface>,
+    /// The spaces inside hollow bodies, in the order they were made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    interiors: Vec<Interior>,
     /// Placed part instances from the design's occurrences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     instances: Vec<PartInstance>,
@@ -395,6 +400,8 @@ struct ModelData {
     defeatures: Vec<Defeature>,
     #[serde(default)]
     midsurfaces: Vec<Midsurface>,
+    #[serde(default)]
+    interiors: Vec<Interior>,
     #[serde(default)]
     instances: Vec<PartInstance>,
     #[serde(default)]
@@ -535,6 +542,9 @@ impl TryFrom<ModelData> for Model {
         }
         for v in d.midsurfaces {
             m.set_midsurface(v)?;
+        }
+        for v in d.interiors {
+            m.set_interior(v)?;
         }
         if !d.instances.is_empty() {
             m.set_instances(d.instances)?;
@@ -696,6 +706,7 @@ impl Model {
             face_splits: self.face_splits.clone(),
             defeatures: self.defeatures.clone(),
             midsurfaces: self.midsurfaces.clone(),
+            interiors: self.interiors.clone(),
             instances: self.instances.clone(),
             fatigue: self.fatigue.clone(),
         }
@@ -748,7 +759,7 @@ impl Model {
     }
 
     /// Counts of each kind of definition, for summaries.
-    pub fn definition_counts(&self) -> [(&'static str, usize); 27] {
+    pub fn definition_counts(&self) -> [(&'static str, usize); 28] {
         [
             ("sets", self.sets.len()),
             ("materials", self.materials.len()),
@@ -777,6 +788,7 @@ impl Model {
             ("face_splits", self.face_splits.len()),
             ("defeatures", self.defeatures.len()),
             ("midsurfaces", self.midsurfaces.len()),
+            ("interiors", self.interiors.len()),
         ]
     }
 

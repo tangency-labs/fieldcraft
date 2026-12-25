@@ -30,6 +30,7 @@ pub mod formats;
 pub mod frames;
 pub mod import_notes;
 pub mod instances;
+pub mod interior;
 pub mod midsurface;
 pub mod partition;
 pub mod places;
