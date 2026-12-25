@@ -4571,6 +4571,54 @@ pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
 ];
+const WELD_CLASS: Field = group(
+    "class",
+    "Fatigue class",
+    &[
+        positive("range_at_2e6", "Range at 2e6 cycles", D::Stress)
+            .help("The stress range the weld detail stands 2 million times, for a structural (hot-spot) stress. FieldCraft has no table of classes: take it from your standard.")
+            .req(),
+        positive("slope", "Slope m", D::None).help("The slope of the S-N line: N = 2e6 (class / range)^m. Often 3 for a welded joint.").req(),
+        text("source", "Source").help("Where the class comes from, repeated in the reply: the standard and the detail.").req(),
+        positive("knee_cycles", "Knee cycles", D::None).help("The cycles after which the line goes on with the second slope.").hint("one slope"),
+        positive("second_slope", "Second slope", D::None).help("The slope beyond the knee; goes with the knee cycles.").hint("one slope"),
+        positive("cut_off", "Cut-off range", D::Stress).help("A stress range at or below this does no damage.").hint("none"),
+    ],
+)
+.help("The S-N line of the weld detail, for the structural stress.")
+.req();
+pub const RESULTS_WELD_FATIGUE: &[Field] = &[
+    reference("toe", "Weld toe", C::Set).help("The nodes along the weld toe, or the geometry edge they are on.").req(),
+    reference("surface", "Plate surface", C::Set)
+        .help("The plate's faces in front of the toe, on one side of it, with the toe as their edge. On shells the face chosen is the side read.")
+        .req(),
+    positive("thickness", "Plate thickness", D::Length)
+        .help("The thickness t of the plate the crack would grow through: the stress is read 0.4 t and 1.0 t from the toe.")
+        .req(),
+    choice("stress", "Structural stress", &[("extrapolate", "Extrapolated from the surface")])
+        .help("How the structural stress at the toe is found: a straight line through the stresses at 0.4 t and 1.0 t in front of it.")
+        .def("\"extrapolate\""),
+    group(
+        "range",
+        "Stress range",
+        &[
+            reference("from", "From", C::SolvedStep).help("The solved step at one end of the cycle; the unloaded model when empty.").hint("unloaded"),
+            reference("to", "To", C::SolvedStep).help("The solved step at the other end of the cycle.").req(),
+            list("factors", "History", &LOAD_FACTOR, fieldcraft_model::fatigue::MAX_HISTORY)
+                .help("One repeated block of loading, in time order: 0 is the first step's stress, 1 the second's. Rainflow counted.")
+                .hint("0, 1"),
+        ],
+    )
+    .help("The two load cases the stress goes between.")
+    .req(),
+    WELD_CLASS,
+    positive("cycles", "Cycles", D::None)
+        .help("How often the cycle, or the block of the history, is to be repeated: gives the damage.")
+        .hint("life only"),
+    positive("thickness_factor", "Thickness factor", D::None)
+        .help("Multiplies the class, for the effect of a thick plate, by your standard's rule.")
+        .def("1"),
+];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)

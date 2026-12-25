@@ -97,6 +97,47 @@ resolves already has its stress concentration in the solved stress: do not count
 | `step` | a solved step with an assessment | the step shown | |
 | `set` | set name | every node | summarise over the set's nodes only, for example to leave out the singular stress at a point support |
 
+### Weld toes (`results.weld_fatigue`)
+
+A sharp weld toe has no stress to converge to: every refinement raises it, and the life read from
+it falls. The structural (hot-spot) stress method leaves the notch's own peak out. FieldCraft
+reads the stress across the toe on the plate's surface at 0.4 t and 1.0 t in front of each toe
+node, t the plate's thickness, and extends the straight line through the two to the toe:
+
+σ_hs = 5/3 σ(0.4 t) − 2/3 σ(1.0 t)
+
+(Niemi, Fricke & Maddox 2018, who print the factors as 1.67 and 0.67.) The life is read from the
+class of the weld detail, N = 2·10⁶ (class · thickness factor / range)^m, and the cycles of a
+history add up by the Palmgren–Miner rule.
+
+```json
+{"command": "results.weld_fatigue", "params": {"toe": "rib_toe", "surface": "plate_top", "thickness": 10,
+  "range": {"from": "Unloaded", "to": "Loaded"}, "cycles": 500000,
+  "class": {"range_at_2e6": "90 MPa", "slope": 3, "source": "project weld specification"}}}
+```
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `toe` | set name | required | the nodes along the toe, or the geometry edge they are on |
+| `surface` | set name | required | the plate's element faces in front of the toe, on one side of it, the toe an edge of them; on shells face 1 is the side the normal points to, face 2 the other |
+| `thickness` | length > 0 | required | the plate's thickness t |
+| `range` | `from`, `to`, `factors` | `from`: unloaded | the solved linear static steps the stress goes between; `factors` is one repeated block between them (0 is `from`, 1 is `to`), rainflow counted |
+| `class` | `range_at_2e6`, `slope`, `source`; optional `knee_cycles` with `second_slope`, and `cut_off` | required | the S-N line for the structural stress; a range at or below the cut-off does no damage |
+| `thickness_factor` | > 0 | 1 | multiplies the class |
+| `cycles` | > 0 | none | how often the cycle or block is repeated: gives `damage` |
+
+FieldCraft has no table of classes. The class, its slopes and the thickness factor belong to a
+standard and a weld detail; the reply repeats the `source` given.
+
+The reply lists each toe node with the stresses read, the hot-spot stress, its range, the life and
+the damage of a block, and the `worst` node. The stresses are averaged over the elements of
+`surface` alone. A warning names elements in front of the toe longer than the distance between
+the two points (0.6 t); the method asks for elements of at most 0.4 t. Nodes where the surface ends before 1.0 t
+are listed in `skipped`.
+
+Weld toes only: cracks from the weld root, stress directions that turn during the cycle and the
+notch-stress method are not covered, and no published fatigue test series is compared yet.
+
 ## Theory
 
 ### Proportional loading
@@ -355,6 +396,7 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | `crates/fem/src/fatigue.rs` | `Properties` (a material's S-N data and its `strength`), `measure`, `reversals`, `rainflow`, `rainflow_repeated`, `life`, `equivalent_amplitude`, `safety_factor`, `assess` |
 | `crates/engine/src/fatigue.rs` | `evaluate` over a result, the nodes' materials, the fields |
 | `crates/engine/src/cmd/fatigue.rs` | `model.fatigue.set`, `model.fatigue.delete`, `results.fatigue`; the probe entries |
+| `crates/fem/src/weld.rs`, `crates/engine/src/cmd/weld_fatigue.rs` | the hot-spot stress and the class, `results.weld_fatigue` |
 | `crates/engine/src/cmd/define.rs` | `model.material.fatigue` |
 
 ## References
@@ -368,6 +410,7 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 - T. Matsuishi, T. Endo. *Fatigue of metals subjected to varying stress.* Japan Society of Mechanical Engineers, Fukuoka, 1968.
 - S. D. Downing, D. F. Socie. *Simple rainflow counting algorithms.* Int. J. Fatigue 4(1):31–40, 1982.
 - ASTM E1049-85 (reapproved 2017). *Standard Practices for Cycle Counting in Fatigue Analysis.* ASTM International.
+- E. Niemi, W. Fricke, S. J. Maddox. *Structural Hot-Spot Stress Approach to Fatigue Analysis of Welded Components*, 2nd ed. Springer, 2018. doi:10.1007/978-981-10-5568-3.
 - N. E. Dowling. *Mechanical Behavior of Materials*, 4th ed. Pearson, 2013 (chapter 9).
 - R. I. Stephens, A. Fatemi, R. R. Stephens, H. O. Fuchs. *Metal Fatigue in Engineering*, 2nd ed. Wiley, 2001.
 - J. A. Bannantine, J. J. Comer, J. L. Handrock. *Fundamentals of Metal Fatigue Analysis.* Prentice Hall, 1990 (chapters 2 and 5).

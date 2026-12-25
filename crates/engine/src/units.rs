@@ -801,6 +801,24 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "results.weld_fatigue",
+        &[
+            ("/thickness", Dim::Length),
+            ("/class/range_at_2e6", Dim::Stress),
+            ("/class/cut_off", Dim::Stress),
+            ("/worst/position", Dim::Length),
+            ("/worst/x", Dim::Length),
+            ("/worst/read/*", Dim::Stress),
+            ("/worst/hot_spot/*", Dim::Stress),
+            ("/worst/stress_range", Dim::Stress),
+            ("/points/*/position", Dim::Length),
+            ("/points/*/x", Dim::Length),
+            ("/points/*/read/*", Dim::Stress),
+            ("/points/*/hot_spot/*", Dim::Stress),
+            ("/points/*/stress_range", Dim::Stress),
+        ],
+    ),
+    (
         "results.linearize",
         &[
             ("/from", Dim::Length),
