@@ -4,9 +4,9 @@
 //! (lavapipe, llvmpipe, WARP), and by the CPU rasterizer as the last tier (`FIELDCRAFT_GPU`,
 //! [`fieldcraft_gpu::select`]).
 
-use fieldcraft_engine::view::{self, Aim, Palette, Section, Target};
+use fieldcraft_engine::view::{self, Aim, Palette, Section, Style, Target};
 use fieldcraft_gpu::Renderer;
-use fieldcraft_gpu::capture::{self, Capturer};
+use fieldcraft_gpu::capture::Capturer;
 use fieldcraft_gpu::select::Policy;
 use fieldcraft_render::{Orientation, StandardView};
 
@@ -25,6 +25,10 @@ pub struct Options {
     pub section: Option<Section>,
     /// A nodal field contoured on the last solved step (`--field von_mises`).
     pub field: Option<String>,
+    /// How the model is drawn (`--style shaded_edges|shaded|wireframe`).
+    pub style: Option<Style>,
+    /// Draw the contour legend bar under the picture (`--legend`).
+    pub legend: bool,
 }
 
 /// A view name: a standard view, or the axis looked along (`x`: from the right, `y`: from the
@@ -48,7 +52,8 @@ fn size_of(s: &str) -> Option<(u32, u32)> {
 
 /// The options: the script, then each flag once, as `--flag value` or `--flag=value`.
 pub fn options(args: &[String]) -> Result<Options, String> {
-    let (mut script, mut out, mut view, mut size, mut section, mut field, mut camera) = (None, None, None, None, None, None, None);
+    let (mut script, mut out, mut view, mut size, mut section, mut field, mut camera, mut style) = (None, None, None, None, None, None, None, None);
+    let mut legend = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         if !arg.starts_with("--") {
@@ -61,6 +66,15 @@ pub fn options(args: &[String]) -> Result<Options, String> {
             Some((f, v)) => (f, Some(v.to_string())),
             None => (arg.as_str(), None),
         };
+        if flag == "--legend" {
+            if inline.is_some() {
+                return Err("--legend takes no value".into());
+            }
+            if std::mem::replace(&mut legend, true) {
+                return Err("--legend is given twice".into());
+            }
+            continue;
+        }
         let value = inline.or_else(|| it.next().cloned()).filter(|v| !v.is_empty()).ok_or_else(|| format!("{flag} needs a value"))?;
         let twice = match flag {
             "--out" => out.replace(value).is_some(),
@@ -82,6 +96,11 @@ pub fn options(args: &[String]) -> Result<Options, String> {
                 .replace(Section::parse(&value).ok_or_else(|| format!("--section: `{value}` is not x, y, z or AXIS=VALUE (x=12.5)"))?)
                 .is_some(),
             "--field" => field.replace(value).is_some(),
+            "--style" => {
+                let s = serde_json::from_value::<Style>(serde_json::Value::String(value.clone()))
+                    .map_err(|_| format!("--style: unknown style `{value}` (shaded_edges, shaded, wireframe)"))?;
+                style.replace(s).is_some()
+            }
             "--camera" => {
                 let v: serde_json::Value = serde_json::from_str(&value).map_err(|e| format!("--camera: not JSON: {e}"))?;
                 camera.replace(view::camera(&v).map_err(|e| format!("--camera: {e}"))?).is_some()
@@ -103,35 +122,38 @@ pub fn options(args: &[String]) -> Result<Options, String> {
         size: size.unwrap_or(DEFAULT_SIZE),
         section,
         field,
+        style,
+        legend,
     })
 }
 
-/// The PNG of the session `o` describes, drawn as `policy` says ([`capture::png`]).
-pub fn picture(o: &Options, policy: Policy) -> Result<(Vec<u8>, Renderer, view::Shown), String> {
+/// The PNG of the session `o` describes, drawn as `policy` says ([`fieldcraft_mcp::encode_picture`]),
+/// and the actual image height in pixels.
+pub fn picture(o: &Options, policy: Policy) -> Result<(Vec<u8>, Renderer, view::Shown, u32), String> {
     let mut session = crate::session_of(&o.script)?;
     if let Some(field) = &o.field {
         session.execute("results.contour", &serde_json::json!({"field": field})).map_err(|e| format!("--field: {e}"))?;
     }
     let (w, h) = o.size;
     let f = match &o.camera {
-        Some(aim) => view::frame_at(&session, aim, w as usize, h as usize, &Palette::LIGHT, o.section).map_err(|e| e.to_string())?,
-        None => view::frame(&session, &Orientation::of(o.view), w as usize, h as usize, &Palette::LIGHT, o.section),
+        Some(aim) => view::frame_at_styled(&session, aim, w as usize, h as usize, &Palette::LIGHT, o.section, o.style).map_err(|e| e.to_string())?,
+        None => view::frame_styled(&session, &Orientation::of(o.view), w as usize, h as usize, &Palette::LIGHT, o.section, o.style),
     };
     let capturer = Capturer::open(policy);
-    let (png, renderer) = capture::png(&capturer, policy, &f.scene, &[&f.symbols], &f.cam, w, h).map_err(|e| e.to_string())?;
-    Ok((png, renderer, f.shown))
+    let (png, renderer, total_h) = fieldcraft_mcp::encode_picture(&capturer, policy, &session, &f, w, h, o.legend)?;
+    Ok((png, renderer, f.shown, total_h))
 }
 
 pub fn run(args: &[String], out: &mut impl std::io::Write) -> Result<(), crate::Error> {
     let o = options(args)?;
     let policy = Policy::from_env().map_err(|e| e.to_string())?;
-    let (png, renderer, shown) = picture(&o, policy)?;
+    let (png, renderer, shown, total_h) = picture(&o, policy)?;
     fieldcraft_engine::write_output(std::path::Path::new(&o.out), &png).map_err(|e| e.to_string())?;
     let mut report = crate::picture_report(&renderer, &shown);
     if let Some(r) = report.as_object_mut() {
         r.insert("out".into(), o.out.clone().into());
         r.insert("width".into(), o.size.0.into());
-        r.insert("height".into(), o.size.1.into());
+        r.insert("height".into(), total_h.into());
         match &o.camera {
             Some(aim) => r.insert("camera".into(), Aim { target: Some(aim.target.clone().unwrap_or(Target::MODEL)), ..aim.clone() }.json()),
             None => r.insert("view".into(), o.view.label().into()),
@@ -161,11 +183,16 @@ mod tests {
                 camera: None,
                 size: DEFAULT_SIZE,
                 section: None,
-                field: None
+                field: None,
+                style: None,
+                legend: false,
             }
         );
-        let o = opts(&["s", "--out", "o", "--section", "y=2.5", "--field", "displacement"]).unwrap();
-        assert_eq!((o.section, o.field.as_deref()), (Some(Section { axis: 1, at: Some(2.5) }), Some("displacement")));
+        let o = opts(&["s", "--out", "o", "--section", "y=2.5", "--field", "displacement", "--style=shaded", "--legend"]).unwrap();
+        assert_eq!(
+            (o.section, o.field.as_deref(), o.style, o.legend),
+            (Some(Section { axis: 1, at: Some(2.5) }), Some("displacement"), Some(Style::Shaded), true)
+        );
         assert_eq!(opts(&["s", "--out", "o", "--section=Z"]).unwrap().section, Some(Section { axis: 2, at: None }));
         let o = opts(&["--view=z", "s.json", "--size", "640x480", "--out=b.png"]).unwrap();
         assert_eq!((o.view, o.size), (StandardView::Top, (640, 480)));
@@ -193,6 +220,11 @@ mod tests {
             vec!["s", "--out", "o", "--camera", "{yaw: 1}"],
             vec!["s", "--out", "o", "--camera", r#"{"yaw": 0}"#],
             vec!["s", "--out", "o", "--camera", r#"{"yaw": 0, "pitch": 0}"#, "--view", "x"],
+            vec!["s", "--out", "o", "--style", "glossy"],
+            vec!["s", "--out", "o", "--style"],
+            vec!["s", "--out", "o", "--style", "shaded", "--style", "wireframe"],
+            vec!["s", "--out", "o", "--legend", "--legend"],
+            vec!["s", "--out", "o", "--legend=true"],
         ] {
             assert!(opts(&bad).is_err(), "{bad:?}");
         }
@@ -218,7 +250,17 @@ mod tests {
     }
 
     fn opts_for(script: String) -> Options {
-        Options { script, out: String::new(), view: StandardView::Iso, camera: None, size: (320, 200), section: None, field: None }
+        Options {
+            script,
+            out: String::new(),
+            view: StandardView::Iso,
+            camera: None,
+            size: (320, 200),
+            section: None,
+            field: None,
+            style: None,
+            legend: false,
+        }
     }
 
     /// The cantilever drawn headless: a PNG of the size asked for, with the model in it (pixels
@@ -231,9 +273,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let o = opts_for(script(&dir, "cantilever.json", false));
         for policy in [Policy::Auto, Policy::Cpu] {
-            let (png, drawn, _) = picture(&o, policy).unwrap();
+            let (png, drawn, _, total_h) = picture(&o, policy).unwrap();
             let (w, h, px) = decode(&png);
-            assert_eq!((w, h), (320, 200), "{drawn:?}");
+            assert_eq!((w, h, total_h), (320, 200, 200), "{drawn:?}");
             let hex = Palette::LIGHT.hex;
             let near = |p: &[u8], c: fieldcraft_render::Rgb, d: u8| p[0].abs_diff(c.0) <= d && p[1].abs_diff(c.1) <= d && p[2].abs_diff(c.2) <= d;
             // Shaded faces vary in brightness around the hex colour; the edges are near black.
@@ -249,13 +291,29 @@ mod tests {
         }
         // A section along the beam draws half of it.
         let whole = picture(&o, Policy::Cpu).unwrap().0;
+        let explicit_default = picture(&Options { style: Some(Style::ShadedEdges), ..o.clone() }, Policy::Cpu).unwrap().0;
+        assert_eq!(whole, explicit_default);
         let cut = picture(&Options { section: Some(Section { axis: 0, at: None }), ..o.clone() }, Policy::Cpu).unwrap().0;
         assert_ne!(whole, cut);
-        // A field needs a solved step; on a solved one it is the contour reported.
+        // `--style shaded` drops interior mesh lines; `--style wireframe` drops filled faces.
+        let (_, _, px_shaded) = decode(&picture(&Options { style: Some(Style::Shaded), ..o.clone() }, Policy::Cpu).unwrap().0);
+        let dark_shaded = px_shaded.chunks(4).filter(|p| p[0] < 90 && p[1] < 90 && p[2] < 90).count();
+        assert!(dark_shaded < 50, "shaded orphan mesh has no mesh lines: {dark_shaded}");
+        let (_, _, px_wire) = decode(&picture(&Options { style: Some(Style::Wireframe), ..o.clone() }, Policy::Cpu).unwrap().0);
+        let wire_faces = px_wire.chunks(4).filter(|p| p[0] < 60 && p[1] < 60 && p[2] < 60).count();
+        assert_eq!(wire_faces, 0, "wireframe draws edges in hex colour, no dark mesh edges");
+        // A field needs a solved step; on a solved one it is the contour reported, and `--legend`
+        // appends the legend bar under the picture without touching the scene pixels above.
         assert!(picture(&Options { field: Some("von_mises".into()), ..o.clone() }, Policy::Cpu).is_err());
         let solved = Options { field: Some("displacement".into()), ..opts_for(script(&dir, "solved.json", true)) };
-        let (_, _, shown) = picture(&solved, Policy::Auto).unwrap();
+        let (plain_solved, _, shown, _) = picture(&solved, Policy::Auto).unwrap();
         assert_eq!(shown.contour.map(|c| c.0).as_deref(), Some("displacement"));
+        let (with_legend, _, _, legend_h) = picture(&Options { legend: true, ..solved }, Policy::Auto).unwrap();
+        let expected_h = 200 + fieldcraft_render::caption::height(200) as u32;
+        let (lw, lh, lpx) = decode(&with_legend);
+        assert_eq!((lw, lh, legend_h), (320, expected_h, expected_h));
+        let (_, _, ppx) = decode(&plain_solved);
+        assert_eq!(&lpx[..320 * 200 * 4], &ppx[..], "legend bar leaves the picture above untouched");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

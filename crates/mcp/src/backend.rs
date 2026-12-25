@@ -9,26 +9,58 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use fieldcraft_engine::Session;
-use fieldcraft_engine::view::{Aim, Palette, Section, Shown, Target};
+use fieldcraft_engine::view::{Aim, Palette, Section, Shown, Style, Target};
 use fieldcraft_gpu::Renderer;
 use fieldcraft_io::roots::Roots;
 use fieldcraft_render::{Orientation, StandardView};
 use serde_json::{Value, json};
 
-/// A framed picture as PNG: the viewport's GPU pipeline on the process's shared device, or the
-/// CPU rasterizer (`FIELDCRAFT_GPU`).
+/// Draw `framed` (`w` × `h` pixels) on `capturer` under `policy`, optionally append the contour
+/// legend bar under it (`legend`), and encode as PNG; returns `(png, renderer, total_height)`.
 #[cfg(not(target_arch = "wasm32"))]
-fn draw(f: &fieldcraft_engine::view::Framed, w: u32, h: u32) -> Result<(Vec<u8>, Renderer), String> {
+pub fn encode_picture(
+    capturer: &fieldcraft_gpu::Result<Option<fieldcraft_gpu::capture::Capturer>>,
+    policy: fieldcraft_gpu::select::Policy,
+    session: &Session,
+    f: &fieldcraft_engine::view::Framed,
+    w: u32,
+    h: u32,
+    legend: bool,
+) -> Result<(Vec<u8>, Renderer, u32), String> {
+    use fieldcraft_gpu::capture;
+    if !legend || f.shown.contour.is_none() {
+        let (png, renderer) = capture::png(capturer, policy, &f.scene, &[&f.symbols], &f.cam, w, h).map_err(|e| e.to_string())?;
+        return Ok((png, renderer, h));
+    }
+    let (rgba, renderer) = capture::rgba(capturer, policy, &f.scene, &[&f.symbols], &f.cam, w, h).map_err(|e| e.to_string())?;
+    let (pixels, total) = fieldcraft_engine::view::under_legend(session, &f.shown, rgba, w as usize, h as usize);
+    let total_u32 = u32::try_from(total).map_err(|_| "render: the picture height exceeds u32::MAX".to_string())?;
+    let png = fieldcraft_render::png(w as usize, total, &pixels).ok_or_else(|| "render: the picture could not be encoded".to_string())?;
+    Ok((png, renderer, total_u32))
+}
+
+/// A framed picture as PNG: the viewport's GPU pipeline on the process's shared device, or the
+/// CPU rasterizer (`FIELDCRAFT_GPU`), optionally with the contour legend bar under it.
+#[cfg(not(target_arch = "wasm32"))]
+fn draw(session: &Session, f: &fieldcraft_engine::view::Framed, w: u32, h: u32, legend: bool) -> Result<(Vec<u8>, Renderer, u32), String> {
     use fieldcraft_gpu::capture;
     let policy = fieldcraft_gpu::select::Policy::from_env().map_err(|e| e.to_string())?;
-    capture::png(capture::shared(), policy, &f.scene, &[&f.symbols], &f.cam, w, h).map_err(|e| e.to_string())
+    encode_picture(capture::shared(), policy, session, f, w, h, legend)
 }
 
 /// A framed picture as PNG, drawn by the CPU rasterizer (the browser has no headless device).
 #[cfg(target_arch = "wasm32")]
-fn draw(f: &fieldcraft_engine::view::Framed, w: u32, h: u32) -> Result<(Vec<u8>, Renderer), String> {
-    let png = fieldcraft_render::render_layers_png(&f.scene, &[&f.symbols], &f.cam, w as usize, h as usize).map_err(|e| format!("render: {e}"))?;
-    Ok((png, Renderer::Cpu { why: None }))
+fn draw(session: &Session, f: &fieldcraft_engine::view::Framed, w: u32, h: u32, legend: bool) -> Result<(Vec<u8>, Renderer, u32), String> {
+    if !legend || f.shown.contour.is_none() {
+        let png =
+            fieldcraft_render::render_layers_png(&f.scene, &[&f.symbols], &f.cam, w as usize, h as usize).map_err(|e| format!("render: {e}"))?;
+        return Ok((png, Renderer::Cpu { why: None }, h));
+    }
+    let c = fieldcraft_render::render_layers(&f.scene, &[&f.symbols], &f.cam, w as usize, h as usize).map_err(|e| format!("render: {e}"))?;
+    let (pixels, total) = fieldcraft_engine::view::under_legend(session, &f.shown, c.rgba, w as usize, h as usize);
+    let total_u32 = u32::try_from(total).map_err(|_| "render: the picture height exceeds u32::MAX".to_string())?;
+    let png = fieldcraft_render::png(w as usize, total, &pixels).ok_or_else(|| "render: the picture could not be encoded".to_string())?;
+    Ok((png, Renderer::Cpu { why: None }, total_u32))
 }
 
 /// Register the engine's picture drawer ([`fieldcraft_engine::view::register_drawer`]): the
@@ -66,6 +98,10 @@ pub struct PictureRequest {
     pub camera: Option<Aim>,
     /// A section through the mesh, as `fieldcraft-cli snapshot --section` (headless only).
     pub section: Option<Section>,
+    /// How the model is drawn (headless only); `None` keeps the session's `view.style`.
+    pub style: Option<Style>,
+    /// Draw the contour legend bar under the picture when a contour field is shown (headless only).
+    pub legend: bool,
     /// The whole app window (`true`) or the model only.
     pub window: bool,
     /// Image size in pixels (a window capture: points); `None` keeps the default.
@@ -179,12 +215,12 @@ impl Backend for Headless {
         let w = r.width.unwrap_or(DEFAULT_SIZE.0).clamp(16, MAX_SIDE);
         let h = r.height.unwrap_or(DEFAULT_SIZE.1).clamp(16, MAX_SIDE);
         let f = if self.view.target.is_some() {
-            fieldcraft_engine::view::frame_at(&self.session, &self.view, w as usize, h as usize, &Palette::LIGHT, r.section)
+            fieldcraft_engine::view::frame_at_styled(&self.session, &self.view, w as usize, h as usize, &Palette::LIGHT, r.section, r.style)
                 .map_err(|e| e.to_string())?
         } else {
-            fieldcraft_engine::view::frame(&self.session, &self.view.at, w as usize, h as usize, &Palette::LIGHT, r.section)
+            fieldcraft_engine::view::frame_styled(&self.session, &self.view.at, w as usize, h as usize, &Palette::LIGHT, r.section, r.style)
         };
-        let (png, renderer) = draw(&f, w, h)?;
+        let (png, renderer, total_h) = draw(&self.session, &f, w, h, r.legend)?;
         // The camera drawn with is the session's, what `view.save` keeps.
         self.session.camera = Some(fieldcraft_engine::view::aim_of(&f.cam, &self.session));
         let mut info = picture_report(&renderer, &f.shown);
@@ -193,7 +229,7 @@ impl Backend for Headless {
             o.insert("view".into(), self.view.json());
             o.insert("camera".into(), fieldcraft_engine::view::camera_shown(&f.cam, &self.session));
             o.insert("width".into(), w.into());
-            o.insert("height".into(), h.into());
+            o.insert("height".into(), total_h.into());
         }
         Ok(Picture { png, info })
     }
@@ -312,12 +348,18 @@ impl Backend for Remote {
     }
 
     fn picture(&mut self, r: &PictureRequest) -> Result<Picture, String> {
+        if r.section.is_some() {
+            return Err("screenshot: `section` draws headless only; in the app, `execute view.section` cuts the viewport".into());
+        }
+        if r.style.is_some() {
+            return Err("screenshot: `style` draws headless only".into());
+        }
+        if r.legend {
+            return Err("screenshot: `legend` draws headless only; the app window shows its own legend".into());
+        }
         if let Some(v) = &r.view {
             standard_view(v)?;
             self.call("ui.view", json!({"view": v}))?;
-        }
-        if r.section.is_some() {
-            return Err("screenshot: `section` draws headless only; in the app, `execute view.section` cuts the viewport".into());
         }
         if let Some(a) = &r.camera {
             // Aimed as a headless picture is: at the model's centre of mass unless told otherwise.
@@ -362,5 +404,29 @@ impl Backend for Remote {
 
     fn describe(&self) -> String {
         format!("connected to the FieldCraft app at {} (the user watches its window)", self.addr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_rejects_headless_only_screenshot_options() {
+        let mut remote = Remote { addr: "127.0.0.1:1".into(), conn: None, next_id: 1, roots: Roots::default() };
+        let base = PictureRequest {
+            view: Some("iso".into()),
+            camera: None,
+            section: None,
+            style: None,
+            legend: false,
+            window: false,
+            width: None,
+            height: None,
+        };
+        let err = remote.picture(&PictureRequest { style: Some(Style::Shaded), ..base.clone() }).unwrap_err();
+        assert!(err.contains("headless only"), "{err}");
+        let err = remote.picture(&PictureRequest { legend: true, ..base }).unwrap_err();
+        assert!(err.contains("headless only"), "{err}");
     }
 }
