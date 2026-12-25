@@ -26,6 +26,8 @@
   - [Static on a grid](manual/structural/grid-static.md)
   - [Natural frequencies](manual/structural/frequency.md)
   - [Harmonic response](manual/structural/harmonic.md)
+  - [Response spectrum](manual/structural/response-spectrum.md)
+  - [PSD response](manual/structural/psd-response.md)
   - [Linear buckling](manual/structural/buckling.md)
   - [Fatigue (stress-life)](manual/structural/fatigue.md)
   - [Heat transfer](manual/structural/heat-transfer.md)

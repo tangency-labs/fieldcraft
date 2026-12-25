@@ -692,6 +692,36 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "results.psd_response",
+        &[
+            ("/frequencies", Dim::Hertz),
+            ("/base", Dim::Of(Quantity::AccelerationPsd)),
+            ("/x", Dim::Of(Quantity::AccelerationPsd)),
+            ("/y", Dim::Of(Quantity::AccelerationPsd)),
+            ("/z", Dim::Of(Quantity::AccelerationPsd)),
+            ("/rms", Dim::Acceleration),
+            ("/base_rms", Dim::Acceleration),
+            ("/peak/frequency", Dim::Hertz),
+            ("/peak/value", Dim::Of(Quantity::AccelerationPsd)),
+        ],
+    ),
+    (
+        "solve.spectrum",
+        &[
+            ("/max_displacement/value", Dim::Length),
+            ("/max_von_mises/value", Dim::Stress),
+            ("/base_force", Dim::Force),
+            ("/modes/*/frequency", Dim::Hertz),
+            ("/modes/*/acceleration", Dim::Acceleration),
+            ("/modes/*/effective_mass", Dim::Mass),
+            ("/modes/*/base_force", Dim::Force),
+            ("/nodes/*/displacement", Dim::Length),
+            ("/nodes/*/displacement_magnitude", Dim::Length),
+            ("/nodes/*/stress", Dim::Stress),
+            ("/nodes/*/von_mises", Dim::Stress),
+        ],
+    ),
+    (
         "solve.explicit",
         &[
             ("/time", Dim::Time),

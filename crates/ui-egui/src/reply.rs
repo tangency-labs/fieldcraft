@@ -319,6 +319,55 @@ enum Act {
     MakeStepNonlinear(String),
 }
 
+/// The curves in a reply, over one x axis.
+pub(crate) struct Curves {
+    x_label: String,
+    /// Plots, each of the named curves that share a unit.
+    plots: Vec<Vec<crate::results_panel::Curve>>,
+    /// The reply's members they were read from.
+    members: Vec<&'static str>,
+}
+
+/// The curves of a query's reply: each `{label, values}` it has over its `x`. The XY plot's are drawn in
+/// the results panel.
+pub(crate) fn curves(command: &str, v: &Value) -> Option<Curves> {
+    if command == "results.xy" {
+        return None;
+    }
+    let numbers = |v: &Value| -> Option<Vec<f64>> { Some(v.as_array()?.iter().map(|n| n.as_f64().unwrap_or(f64::NAN)).collect()) };
+    if command == "results.psd_response" {
+        let xs = numbers(v.get("frequencies")?)?;
+        let label = |what: &str, quantity: &str| titled(what, v["units"][quantity].as_str());
+        let curves = [("base", "Base"), ("x", "Along X"), ("y", "Along Y"), ("z", "Along Z")];
+        let curve = |(member, name): (&'static str, &str)| {
+            Some((label(name, "acceleration_psd"), xs.iter().copied().zip(numbers(v.get(member)?)?).collect()))
+        };
+        let plots = vec![curves.into_iter().map(curve).collect::<Option<Vec<_>>>()?];
+        return Some(Curves { x_label: label("Frequency", "frequency"), plots, members: vec!["frequencies", "base", "x", "y", "z"] });
+    }
+    let xs = numbers(v.pointer("/x/values")?)?;
+    let (mut plots, mut members) = (Vec::new(), vec!["x"]);
+    for member in ["y", "amplitude", "phase"] {
+        let Some(ys) = v.get(member).and_then(|c| numbers(c.get("values")?)) else { continue };
+        let label = v[member]["label"].as_str().unwrap_or(member).to_string();
+        plots.push(vec![(label, xs.iter().copied().zip(ys).collect())]);
+        members.push(member);
+    }
+    let x_label = v.pointer("/x/label").and_then(Value::as_str).unwrap_or("x").to_string();
+    (!plots.is_empty()).then_some(Curves { x_label, plots, members })
+}
+
+/// A reply's curves, then the rest of it.
+fn curves_panel(ui: &mut egui::Ui, t: &Tokens, v: &Value, curves: &Curves) {
+    for plot in &curves.plots {
+        crate::results_panel::curves_plot(ui, &curves.x_label, plot, t);
+        ui.add_space(4.0);
+    }
+    let rest = v.as_object().into_iter().flatten().filter(|(k, _)| !curves.members.contains(&k.as_str()));
+    let rest: Map<String, Value> = rest.map(|(k, x)| (k.clone(), x.clone())).collect();
+    value(ui, t, egui::Id::unique("fc_reply_curves"), &Value::Object(rest), 0);
+}
+
 /// The reply's section of the context panel.
 pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
     let Some(reply) = app.reply.clone() else { return };
@@ -362,7 +411,10 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                 let hovered = feature_graph(ui, t, &reply.value, &app.features_open, &mut acts);
                 app.set_feature_hover(hovered);
             }
-            _ => value(ui, t, egui::Id::unique("fc_reply"), &reply.value, 0),
+            command => match curves(command, &reply.value) {
+                Some(curves) => curves_panel(ui, t, &reply.value, &curves),
+                None => value(ui, t, egui::Id::unique("fc_reply"), &reply.value, 0),
+            },
         }
     });
     for a in acts {
@@ -1791,6 +1843,52 @@ mod tests {
             texts = crate::components::test_support::texts(&out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>());
         }
         texts
+    }
+
+    /// A reply's curves are plotted with their labels, a plot each, above the rest of the reply; the XY
+    /// plot's stay in the results panel.
+    #[test]
+    fn a_replys_curves_are_plotted() {
+        let v = json!({
+            "x": {"axis": "frequency", "label": "Frequency [Hz]", "values": [1.0, 2.0, 3.0]},
+            "amplitude": {"label": "Amplitude [mm]", "values": [0.5, 7.25, null]},
+            "phase": {"label": "Phase [deg]", "values": [0.0, -90.0, -180.0]},
+            "peaks": [{"frequency": 2.0, "damping_ratio": 0.0625}],
+        });
+        assert!(curves("results.xy", &v).is_none() && curves("results.any", &json!({"x": {"values": [1]}})).is_none());
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let (command, label) = ("results.any".to_string(), "Any".to_string());
+        app.reply = Some(Reply { command, label, params: json!({}), value: v, can_rerun: false });
+        let texts = shown_texts(&mut app);
+        for text in ["Amplitude [mm]", "7.250 at 2.000", "Phase [deg]", "0.0625"] {
+            assert!(texts.iter().any(|t| t.contains(text)), "{text} in {texts:?}");
+        }
+    }
+
+    /// The PSD response of a node opens as a plot of the base's and the node's spectra (#1748).
+    #[test]
+    fn a_psd_response_is_plotted() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run_script(&json!([
+            {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1, 0, 0]}},
+            {"command": "model.set.create", "params": {"name": "base", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "mass", "nodes": [2]}},
+            {"command": "model.mass.create", "params": {"name": "m", "target": {"set": "mass"}, "mass": 2.5}},
+            {"command": "model.spring.create", "params": {"name": "kx", "type": "spring", "first": {"set": "base"}, "second": {"set": "mass"}, "direction": {"dof": 1}, "stiffness": 1e4}},
+            {"command": "model.boundary_condition.create", "params": {"name": "fix", "type": "fixed", "target": {"set": "base"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "guide", "type": "displacement", "target": {"set": "mass"}, "values": [null, 0, 0, null, null, null]}},
+            {"command": "model.step.create", "params": {"name": "Modes", "procedure": {"type": "frequency", "modes": 1}, "boundary_conditions": ["fix", "guide"]}},
+            {"command": "solve.frequency", "params": {"step": "Modes"}},
+        ]))
+        .unwrap();
+        app.run("results.psd_response", json!({"node": 2, "direction": [1, 0, 0], "damping": 0.02, "psd": [[1, 4], [100, 4]]})).unwrap();
+        assert_eq!(app.reply.as_ref().map(|r| r.command.as_str()), Some("results.psd_response"));
+        let texts = shown_texts(&mut app);
+        for text in ["Base [(m/s²)²/Hz]", "Along X [(m/s²)²/Hz]", "Base rms"] {
+            assert!(texts.iter().any(|t| t.contains(text)), "{text} in {texts:?}");
+        }
     }
 
     /// A grid solve run from its form opens its summary beside the result, read from its reply.

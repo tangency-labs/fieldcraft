@@ -88,7 +88,8 @@ pub enum PsdInterpolation {
 pub enum PsdDamping {
     /// One constant damping ratio applied to every elastic mode.
     Uniform(f64),
-    /// Per-mode damping ratios (one per mode in the frequency result, or per included mode).
+    /// Damping ratios by place in the frequency result: one per mode, a rigid-body mode's (left
+    /// out, so never read) included.
     PerMode(Vec<f64>),
 }
 
@@ -143,7 +144,7 @@ pub struct PsdResult {
 }
 
 /// 8-point Gauss–Legendre nodes and weights on `[-1, 1]` (exact through degree 15).
-const GL8_X: [f64; 8] = [
+pub(crate) const GL8_X: [f64; 8] = [
     -0.960_289_856_497_536_3,
     -0.796_666_477_413_626_7,
     -0.525_532_409_916_329,
@@ -154,7 +155,7 @@ const GL8_X: [f64; 8] = [
     0.960_289_856_497_536_3,
 ];
 
-const GL8_W: [f64; 8] = [
+pub(crate) const GL8_W: [f64; 8] = [
     0.101_228_536_290_376_26,
     0.222_381_034_453_374_48,
     0.313_706_645_877_887_3,
@@ -177,27 +178,27 @@ fn normalize_direction(d: [f64; 3]) -> Result<[f64; 3]> {
     Ok([d[0] / len, d[1] / len, d[2] / len])
 }
 
-/// Validate the SI PSD table `[frequency_hz, psd_si]`.
-fn validate_table(table: &[[f64; 2]]) -> Result<Vec<[f64; 2]>> {
+/// Validate the SI table `[frequency_hz, value]` of a PSD or a response spectrum.
+pub(crate) fn validate_table(table: &[[f64; 2]]) -> Result<Vec<[f64; 2]>> {
     if table.len() < 2 {
-        return Err(Error::Invalid("PSD table must contain at least 2 frequency points".into()));
+        return Err(Error::Invalid("the spectrum table must contain at least 2 frequency points".into()));
     }
     if table.len() > MAX_PSD_POINTS {
-        return Err(Error::Invalid(format!("PSD table has {} points (at most {MAX_PSD_POINTS})", table.len())));
+        return Err(Error::Invalid(format!("the spectrum table has {} points (at most {MAX_PSD_POINTS})", table.len())));
     }
     let mut out = Vec::with_capacity(table.len());
     let mut prev_f: Option<f64> = None;
     for (idx, &[f, s]) in table.iter().enumerate() {
         if !f.is_finite() || f < 0.0 {
-            return Err(Error::Invalid(format!("PSD point {idx} has invalid frequency {f}")));
+            return Err(Error::Invalid(format!("spectrum point {idx} has invalid frequency {f}")));
         }
         if !s.is_finite() || s < 0.0 {
-            return Err(Error::Invalid(format!("PSD point {idx} has invalid spectral density {s}")));
+            return Err(Error::Invalid(format!("spectrum point {idx} has invalid value {s}")));
         }
         if let Some(pf) = prev_f
             && !(f > pf)
         {
-            return Err(Error::Invalid(format!("PSD frequencies must strictly increase (point {idx}: {f} <= {pf})")));
+            return Err(Error::Invalid(format!("spectrum frequencies must strictly increase (point {idx}: {f} <= {pf})")));
         }
         prev_f = Some(f);
         out.push([f, s]);
@@ -205,8 +206,8 @@ fn validate_table(table: &[[f64; 2]]) -> Result<Vec<[f64; 2]>> {
     Ok(out)
 }
 
-/// Evaluate the validated SI PSD table at `f` using `interp`.
-fn eval_psd(table: &[[f64; 2]], f: f64, interp: PsdInterpolation) -> f64 {
+/// Evaluate the validated SI table at `f` using `interp`; its end values hold beyond it.
+pub(crate) fn eval_psd(table: &[[f64; 2]], f: f64, interp: PsdInterpolation) -> f64 {
     let (Some(first), Some(last)) = (table.first(), table.last()) else { return 0.0 };
     if f <= first[0] {
         return first[1];
@@ -222,8 +223,16 @@ fn eval_psd(table: &[[f64; 2]], f: f64, interp: PsdInterpolation) -> f64 {
     }
     match interp {
         PsdInterpolation::LogLog if f0 > 0.0 && s0 > 0.0 && s1 > 0.0 => {
-            let t = libm::log(f / f0) / libm::log(f1 / f0);
-            s0 * libm::pow(s1 / s0, t)
+            // ln(g / f0): of close frequencies from their difference, which the logarithms apart would
+            // round away; of others from those, as their ratio can overflow.
+            let above = |g: f64| {
+                let rise = (g - f0) / f0;
+                if rise < 1.0 { libm::log1p(rise) } else { libm::log(g) - libm::log(f0) }
+            };
+            let t = above(f) / above(f1);
+            let ratio = s1 / s0;
+            // Values so far apart that their ratio overflows or vanishes are weighted apart.
+            if ratio.is_normal() { s0 * libm::pow(ratio, t) } else { libm::pow(s0, 1.0 - t) * libm::pow(s1, t) }
         }
         _ => {
             let t = (f - f0) / (f1 - f0);
@@ -232,12 +241,10 @@ fn eval_psd(table: &[[f64; 2]], f: f64, interp: PsdInterpolation) -> f64 {
     }
 }
 
-/// Build a sorted, deduplicated frequency grid refined around every modal resonance.
-///
-/// Returns `(grid, truncated)` where `truncated` is `true` if [`MAX_SUBINTERVALS`] capped the
-/// refinement before reaching `f_max`.
-fn build_frequency_grid(table: &[[f64; 2]], freqs: &[f64], dampings: &[f64]) -> (Vec<f64>, bool) {
-    let (Some(first), Some(last)) = (table.first(), table.last()) else { return (Vec::new(), false) };
+/// Build a sorted, deduplicated frequency grid refined around every modal resonance. A grid of more
+/// than [`MAX_SUBINTERVALS`] is refused: with a coarser one the quadrature has no error bound.
+pub(crate) fn build_frequency_grid(table: &[[f64; 2]], freqs: &[f64], dampings: &[f64]) -> Result<Vec<f64>> {
+    let (Some(first), Some(last)) = (table.first(), table.last()) else { return Ok(Vec::new()) };
     let (f_min, f_max) = (first[0], last[0]);
     let mut pts: Vec<f64> = table.iter().map(|p| p[0]).collect();
 
@@ -248,54 +255,26 @@ fn build_frequency_grid(table: &[[f64; 2]], freqs: &[f64], dampings: &[f64]) -> 
     // `|H|²/|H(f_n)|² ≤ 1/(2·128)² ≈ 1.5e-5` (> 99.7% of the resonant tail).
     const OFFSETS: [f64; 11] = [0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0];
     for (&fn_hz, &zeta) in freqs.iter().zip(dampings) {
-        if fn_hz > f_min && fn_hz < f_max {
-            pts.push(fn_hz);
-        }
         let bw = zeta * fn_hz;
-        if bw > 0.0 {
-            for &c in &OFFSETS {
-                let lo = fn_hz - c * bw;
-                let hi = fn_hz + c * bw;
-                if lo > f_min && lo < f_max {
-                    pts.push(lo);
-                }
-                if hi > f_min && hi < f_max {
-                    pts.push(hi);
-                }
-            }
-        }
+        let around = OFFSETS.iter().filter(|_| bw > 0.0).flat_map(|c| [fn_hz - c * bw, fn_hz + c * bw]);
+        pts.extend(std::iter::once(fn_hz).chain(around).filter(|&f| f > f_min && f < f_max));
     }
     pts.sort_by(f64::total_cmp);
     // Deduplicate nearly coincident points.
     let mut grid: Vec<f64> = Vec::with_capacity(pts.len());
     for f in pts {
-        let keep = match grid.last() {
-            None => true,
-            Some(&prev) => f - prev > FREQ_DEDUP_TOL * prev.abs().max(1.0),
-        };
-        if keep {
+        if grid.last().is_none_or(|&prev| f - prev > FREQ_DEDUP_TOL * prev.abs().max(1.0)) {
             grid.push(f);
         }
     }
     // Subdivide wide off-resonant intervals to at most one-third octave (`2^(1/3)`, IEC 61260).
     let log_step = libm::log(ONE_THIRD_OCTAVE);
     let mut refined: Vec<f64> = Vec::with_capacity(grid.len() * 2);
-    let mut truncated = false;
-    if let Some(&first_f) = grid.first() {
-        refined.push(first_f);
-    }
-    for (idx, w) in grid.windows(2).enumerate() {
+    refined.extend(grid.first());
+    for w in grid.windows(2) {
         let (a, b) = (w[0], w[1]);
-        let remaining = MAX_SUBINTERVALS.saturating_sub(refined.len());
-        let subs = if remaining <= 1 {
-            1usize
-        } else if a > 0.0 && b / a > ONE_THIRD_OCTAVE {
-            (libm::log(b / a) / log_step).ceil().clamp(1.0, MAX_SUBDIVISIONS_PER_GAP as f64) as usize
-        } else {
-            1usize
-        }
-        .min(remaining.max(1));
-        if subs > 1 && a > 0.0 {
+        if a > 0.0 && b / a > ONE_THIRD_OCTAVE {
+            let subs = (libm::log(b / a) / log_step).ceil().clamp(1.0, MAX_SUBDIVISIONS_PER_GAP as f64) as usize;
             let ratio = libm::pow(b / a, 1.0 / subs as f64);
             let mut cur = a;
             for _ in 1..subs {
@@ -306,17 +285,18 @@ fn build_frequency_grid(table: &[[f64; 2]], freqs: &[f64], dampings: &[f64]) -> 
             }
         }
         refined.push(b);
-        if refined.len() >= MAX_SUBINTERVALS {
-            if idx + 1 < grid.len().saturating_sub(1) {
-                truncated = true;
-            }
-            break;
+        if refined.len() > MAX_SUBINTERVALS + 1 {
+            return Err(Error::Limit(format!(
+                "the frequencies about {} modes and {} spectrum points make more than {MAX_SUBINTERVALS} intervals: lower max_modes or give fewer points",
+                freqs.len(),
+                table.len()
+            )));
         }
     }
     if refined.last().copied() != Some(f_max) {
         refined.push(f_max);
     }
-    (refined, truncated)
+    Ok(refined)
 }
 
 /// Von Mises inner product `σ_iᵀ A σ_j` for two 6-component stress tensors
@@ -945,127 +925,177 @@ fn superpose_stresses(
     Ok((stress_1sigma, stress_3sigma, vm_1sigma, vm_3sigma))
 }
 
+/// The elastic modes of a frequency result that a base motion along one direction excites.
+pub(crate) struct BaseModes {
+    /// The direction of the base motion, of length 1.
+    pub direction: [f64; 3],
+    /// Their places in [`FrequencyResult::modes`].
+    pub indices: Vec<usize>,
+    pub frequencies: Vec<f64>,
+    pub dampings: Vec<f64>,
+    /// Their participation factors along the direction.
+    pub gammas: Vec<f64>,
+    /// The rigid-body modes left out.
+    pub warnings: Vec<String>,
+}
+
+impl BaseModes {
+    /// The elastic ones among the first `max_modes` modes of `freq` (all by default).
+    pub fn new(freq: &FrequencyResult, direction: [f64; 3], damping: &PsdDamping, max_modes: Option<usize>, limits: &Limits) -> Result<Self> {
+        if freq.modes.is_empty() {
+            return Err(Error::Invalid("frequency result contains no modes to superpose".into()));
+        }
+        let direction = normalize_direction(direction)?;
+        if freq.modes.len() > limits.max_lanczos_vectors {
+            return Err(Error::Limit(format!(
+                "the frequency result holds {} modes; at most {} (max_lanczos_vectors) are superposed",
+                freq.modes.len(),
+                limits.max_lanczos_vectors
+            )));
+        }
+        let mode_cap = max_modes.unwrap_or(freq.modes.len()).min(freq.modes.len());
+        if mode_cap == 0 {
+            return Err(Error::Invalid("at least one mode must be superposed".into()));
+        }
+        let highest = freq.modes.iter().map(|m| m.frequency).filter(|f| f.is_finite()).fold(0.0, f64::max);
+        let mut out =
+            BaseModes { direction, indices: Vec::new(), frequencies: Vec::new(), dampings: Vec::new(), gammas: Vec::new(), warnings: Vec::new() };
+        for (idx, mode) in freq.modes.iter().take(mode_cap).enumerate() {
+            if is_rigid_mode(mode.frequency, highest) {
+                out.warnings.push(format!("mode {} ({:.3e} Hz) skipped as a rigid-body mode", idx + 1, mode.frequency));
+                continue;
+            }
+            let zeta = match damping {
+                PsdDamping::Uniform(z) => *z,
+                PsdDamping::PerMode(zs) => zs.get(idx).copied().ok_or_else(|| {
+                    Error::Invalid(format!(
+                        "modal_damping has {} entries for mode {}: give one per mode of the frequency step, rigid-body modes included",
+                        zs.len(),
+                        idx + 1
+                    ))
+                })?,
+            };
+            if !(zeta.is_finite() && zeta > 0.0 && zeta < 1.0) {
+                return Err(Error::Invalid(format!("modal damping ratio must be finite and in (0, 1), got {zeta}")));
+            }
+            let gamma = direction[0] * mode.participation[0] + direction[1] * mode.participation[1] + direction[2] * mode.participation[2];
+            out.indices.push(idx);
+            out.frequencies.push(mode.frequency);
+            out.dampings.push(zeta);
+            out.gammas.push(gamma);
+        }
+        if out.indices.is_empty() {
+            return Err(Error::Invalid("no elastic modes with positive natural frequency are available to superpose".into()));
+        }
+        Ok(out)
+    }
+}
+
+/// The nodal root mean squares of a modal superposition, and three times each.
+pub(crate) struct Superposed {
+    pub displacement: [Vec<[f64; 3]>; 2],
+    pub magnitude: [Vec<f64>; 2],
+    pub stress: [Vec<[f64; 6]>; 2],
+    pub von_mises: [Vec<f64>; 2],
+}
+
+/// The model a frequency result's modes are superposed on, checked against it.
+pub(crate) struct ModalBasis<'a> {
+    freq: &'a FrequencyResult,
+    mesh: Mesh,
+    /// The stress surfaces of [`stress_layers`]; 0 with beams.
+    layers: usize,
+    beam: Option<u32>,
+}
+
+impl<'a> ModalBasis<'a> {
+    /// The basis for `modes` modes, whose stresses are held at once (modes × surfaces × nodes × 6
+    /// numbers). A model with beams ([`Self::beam`]) has none.
+    pub fn new(model: &Model, freq: &'a FrequencyResult, modes: usize, limits: &Limits) -> Result<Self> {
+        let resolved = model.resolve()?;
+        let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
+        if mesh.labels != freq.nodes {
+            return Err(Error::Invalid("the model's nodes differ from the frequency result's: solve the frequency step again".into()));
+        }
+        let beam = first_beam(&mesh);
+        let layers = if beam.is_some() { 0 } else { stress_layers(&mesh)? };
+        let n_nodes = freq.nodes.len();
+        let stress_values = modes.saturating_mul(layers).saturating_mul(n_nodes).saturating_mul(6);
+        if stress_values > limits.max_result_values {
+            return Err(Error::Limit(format!(
+                "the modal stresses of {modes} modes at {n_nodes} nodes keep {stress_values} values; the limit is {} (use fewer modes via max_modes, or raise max_result_values)",
+                limits.max_result_values
+            )));
+        }
+        Ok(ModalBasis { freq, mesh, layers, beam })
+    }
+
+    /// The label of the first beam element, whose model has no nodal stresses.
+    pub fn beam(&self) -> Option<u32> {
+        self.beam
+    }
+
+    /// The root mean squares under the covariance `cq` (row-major) of the amplitudes of the modes
+    /// `indices`: Σᵢⱼ C_ij r_i r_j of each displacement and stress component, and the exact
+    /// Segalman–Preumont form of the von Mises stress. A shell's node has the surface with the larger one;
+    /// a model with beams has empty stress lists.
+    pub fn superpose(&self, indices: &[usize], cq: &[f64]) -> Result<Superposed> {
+        let n_nodes = self.freq.nodes.len();
+        let shapes: Vec<&[[f64; 3]]> = indices.iter().map(|&idx| self.freq.modes.get(idx).map_or(&[][..], |mode| mode.shape.as_slice())).collect();
+        let (d1, d3, m1, m3) = superpose_displacements(&shapes, cq, n_nodes)?;
+        let (s1, s3, v1, v3) = if self.beam.is_some() {
+            Default::default()
+        } else {
+            let mut modal_stresses: Vec<Vec<Vec<[f64; 6]>>> = Vec::with_capacity(indices.len());
+            for &idx in indices {
+                fieldcraft_model::progress::check()?;
+                let mode = self.freq.modes.get(idx).ok_or_else(|| Error::Internal(format!("mode index {idx} out of range")))?;
+                modal_stresses.push(mode_nodal_stresses(&self.mesh, &mode.shape, &mode.rotation, &mode.point_shape, self.layers)?);
+            }
+            superpose_stresses(&modal_stresses, cq, self.layers, n_nodes)?
+        };
+        Ok(Superposed { displacement: [d1, d3], magnitude: [m1, m3], stress: [s1, s3], von_mises: [v1, v3] })
+    }
+}
+
 /// Solve a base-excited random vibration (PSD) analysis from a solved [`FrequencyResult`].
 pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits: &Limits) -> Result<PsdResult> {
     fieldcraft_model::progress::check()?;
-    if freq.modes.is_empty() {
-        return Err(Error::Invalid("frequency result contains no modes to superpose".into()));
-    }
-    let direction = normalize_direction(input.direction)?;
     let table = validate_table(&input.table)?;
-
-    if freq.modes.len() > limits.max_lanczos_vectors {
-        return Err(Error::Limit(format!(
-            "the frequency result holds {} modes; at most {} (max_lanczos_vectors) are superposed",
-            freq.modes.len(),
-            limits.max_lanczos_vectors
-        )));
-    }
-    let mode_cap = input.max_modes.unwrap_or(freq.modes.len()).min(freq.modes.len());
-    if mode_cap == 0 {
-        return Err(Error::Invalid("at least one mode must be included in PSD superposition".into()));
-    }
-    let highest = freq.modes.iter().map(|m| m.frequency).filter(|f| f.is_finite()).fold(0.0, f64::max);
-    let mut warnings = Vec::new();
-    let mut active_indices = Vec::new();
-    let mut active_freqs = Vec::new();
-    let mut active_dampings = Vec::new();
-    let mut active_gammas = Vec::new();
-
-    for (idx, mode) in freq.modes.iter().take(mode_cap).enumerate() {
-        if is_rigid_mode(mode.frequency, highest) {
-            warnings.push(format!("mode {} ({:.3e} Hz) skipped as a rigid-body mode", idx + 1, mode.frequency));
-            continue;
-        }
-        let zeta = match &input.damping {
-            PsdDamping::Uniform(z) => *z,
-            PsdDamping::PerMode(zs) => {
-                zs.get(idx).copied().ok_or_else(|| Error::Invalid(format!("modal_damping has {} entries, need at least {}", zs.len(), idx + 1)))?
-            }
-        };
-        if !(zeta.is_finite() && zeta > 0.0 && zeta < 1.0) {
-            return Err(Error::Invalid(format!("modal damping ratio must be finite and in (0, 1), got {zeta}")));
-        }
-        let gamma = direction[0] * mode.participation[0] + direction[1] * mode.participation[1] + direction[2] * mode.participation[2];
-        active_indices.push(idx);
-        active_freqs.push(mode.frequency);
-        active_dampings.push(zeta);
-        active_gammas.push(gamma);
-    }
-
-    if active_indices.is_empty() {
-        return Err(Error::Invalid("no elastic modes with positive natural frequency are available for PSD analysis".into()));
-    }
-
-    let m = active_indices.len();
-    let resolved = model.resolve()?;
-    let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
-    if mesh.labels != freq.nodes {
-        return Err(Error::Invalid("the model's nodes differ from the frequency result's: solve the frequency step again".into()));
-    }
-    let layers = match first_beam(&mesh) {
-        None => Some(stress_layers(&mesh)?),
-        Some(beam) => {
-            warnings.push(format!(
-                "no stresses, at any node: the model has beam elements (element {beam} is the first), whose random-vibration stress is not computed; the displacements include them"
-            ));
-            None
-        }
-    };
-    let n_nodes = freq.nodes.len();
-    // The modal stresses (m modes × surfaces × nodes × 6 numbers) are held at once.
-    let stress_values = m.saturating_mul(layers.unwrap_or(0)).saturating_mul(n_nodes).saturating_mul(6);
-    if stress_values > limits.max_result_values {
-        return Err(Error::Limit(format!(
-            "the modal stresses of {m} modes at {n_nodes} nodes keep {stress_values} values; the limit is {} (use fewer modes via max_modes, or raise max_result_values)",
-            limits.max_result_values
-        )));
-    }
-    let two_pi = 2.0 * std::f64::consts::PI;
-    let omegas: Vec<f64> = active_freqs.iter().map(|f| two_pi * f).collect();
-    let (grid, grid_truncated) = build_frequency_grid(&table, &active_freqs, &active_dampings);
-    if grid_truncated {
+    let modes = BaseModes::new(freq, input.direction, &input.damping, input.max_modes, limits)?;
+    let m = modes.indices.len();
+    let basis = ModalBasis::new(model, freq, m, limits)?;
+    let mut warnings = modes.warnings;
+    if let Some(beam) = basis.beam() {
         warnings.push(format!(
-            "PSD frequency grid reached the {MAX_SUBINTERVALS}-interval limit; high-frequency off-resonant regions were integrated on a coarser grid"
+            "no stresses, at any node: the model has beam elements (element {beam} is the first), whose random-vibration stress is not computed; the displacements include them"
         ));
     }
-
-    let (cq, input_ms) = modal_covariance(&table, input.interpolation, &grid, &omegas, &active_dampings, &active_gammas)?;
-
-    let shapes: Vec<&[[f64; 3]]> = active_indices.iter().map(|&idx| freq.modes.get(idx).map_or(&[][..], |mode| mode.shape.as_slice())).collect();
-    let (disp_1sigma, disp_3sigma, disp_mag_1sigma, disp_mag_3sigma) = superpose_displacements(&shapes, &cq, n_nodes)?;
-
-    // Modal nodal stresses for RMS stress components and exact Segalman–Preumont RMS von Mises,
-    // per stress surface; a node reports the surface with the larger RMS von Mises stress.
-    let (stress_1sigma, stress_3sigma, vm_1sigma, vm_3sigma) = match layers {
-        Some(layers) => {
-            let mut modal_stresses: Vec<Vec<Vec<[f64; 6]>>> = Vec::with_capacity(m);
-            for &idx in &active_indices {
-                fieldcraft_model::progress::check()?;
-                let mode = freq.modes.get(idx).ok_or_else(|| Error::Internal(format!("mode index {idx} out of range")))?;
-                modal_stresses.push(mode_nodal_stresses(&mesh, &mode.shape, &mode.rotation, &mode.point_shape, layers)?);
-            }
-            superpose_stresses(&modal_stresses, &cq, layers, n_nodes)?
-        }
-        None => Default::default(),
-    };
-
+    let two_pi = 2.0 * std::f64::consts::PI;
+    let omegas: Vec<f64> = modes.frequencies.iter().map(|f| two_pi * f).collect();
+    let grid = build_frequency_grid(&table, &modes.frequencies, &modes.dampings)?;
+    let (cq, input_ms) = modal_covariance(&table, input.interpolation, &grid, &omegas, &modes.dampings, &modes.gammas)?;
+    let Superposed { displacement, magnitude, stress, von_mises } = basis.superpose(&modes.indices, &cq)?;
+    let [displacement_1sigma, displacement_3sigma] = displacement;
+    let [displacement_mag_1sigma, displacement_mag_3sigma] = magnitude;
+    let [stress_1sigma, stress_3sigma] = stress;
+    let [von_mises_1sigma, von_mises_3sigma] = von_mises;
     let modal_rms = (0..m).map(|i| cq.get(i * m + i).copied().unwrap_or(0.0).max(0.0).sqrt()).collect();
 
     Ok(PsdResult {
         step: freq.step.clone(),
         nodes: freq.nodes.clone(),
-        direction,
+        direction: modes.direction,
         modes_used: m,
         input_rms_acceleration: input_ms.max(0.0).sqrt(),
-        displacement_1sigma: disp_1sigma,
-        displacement_3sigma: disp_3sigma,
-        displacement_mag_1sigma: disp_mag_1sigma,
-        displacement_mag_3sigma: disp_mag_3sigma,
+        displacement_1sigma,
+        displacement_3sigma,
+        displacement_mag_1sigma,
+        displacement_mag_3sigma,
         stress_1sigma,
         stress_3sigma,
-        von_mises_1sigma: vm_1sigma,
-        von_mises_3sigma: vm_3sigma,
+        von_mises_1sigma,
+        von_mises_3sigma,
         modal_rms,
         warnings,
     })
@@ -1074,6 +1104,23 @@ pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Halfway between two values in both logarithms is their geometric mean, however far apart they are.
+    #[test]
+    fn log_log_interpolation_spans_the_floats() {
+        for (low, high) in [(1e200, 1e-200), (1e-200, 1e200), (4.0, 0.25)] {
+            let s = eval_psd(&[[1.0, low], [100.0, high]], 10.0, PsdInterpolation::LogLog);
+            assert!((s - 1.0).abs() < 1e-12, "{s} between {low} and {high}");
+        }
+        let wide = |f| eval_psd(&[[1e-200, 1.0], [1e200, 100.0]], f, PsdInterpolation::LogLog);
+        assert!((wide(1.0) - 10.0).abs() < 1e-12 && (wide(1e199) / libm::pow(10.0, 1.995) - 1.0).abs() < 1e-12, "{} {}", wide(1.0), wide(1e199));
+        // Of frequencies a few roundings apart too.
+        let close = |k: f64| 1e100 * (1.0 + k * f64::EPSILON);
+        let s = eval_psd(&[[1e100, 1.0], [close(64.0), 4.0]], close(32.0), PsdInterpolation::LogLog);
+        assert!((s - 2.0).abs() < 0.1, "{s}");
+        let next = 100.0 + 100.0 * f64::EPSILON;
+        assert_eq!(eval_psd(&[[100.0, 2.0], [next, 3.0], [200.0, 3.0]], 100.0, PsdInterpolation::LogLog), 2.0);
+    }
 
     #[test]
     fn hostile_psd_inputs_are_refused() {
@@ -1107,12 +1154,16 @@ mod tests {
         assert!(validate_table(&[[-1.0, 1.0], [20.0, 1.0]]).is_err());
         assert!(validate_table(&[[1.0, f64::INFINITY], [20.0, 1.0]]).is_err());
 
-        // Dense spectrum exceeding MAX_SUBINTERVALS flags truncation instead of dropping silently.
-        let dense_freqs: Vec<f64> = (1..=1_500).map(|i| i as f64).collect();
-        let dense_dampings = vec![0.01; dense_freqs.len()];
-        let (grid, truncated) = build_frequency_grid(&[[0.5, 1.0], [2_000.0, 1.0]], &dense_freqs, &dense_dampings);
-        assert!(truncated, "expected MAX_SUBINTERVALS truncation flag");
+        // More clusters than MAX_SUBINTERVALS holds are refused, not thinned.
+        let dense = |modes: usize| {
+            let freqs: Vec<f64> = (1..=modes).map(|i| i as f64).collect();
+            build_frequency_grid(&[[0.5, 1.0], [2_000.0, 1.0]], &freqs, &vec![0.01; modes])
+        };
+        let e = dense(1_500).unwrap_err();
+        assert!(matches!(&e, Error::Limit(m) if m.contains("max_modes")), "{e}");
+        let grid = dense(500).unwrap();
         assert_eq!(grid.last().copied(), Some(2_000.0));
+        assert!(grid.len() <= MAX_SUBINTERVALS + 1 && grid.windows(2).all(|w| w[1] > w[0]));
     }
 
     /// Two close modes under white noise: every entry of `C_q`, the cross-modal term included,
@@ -1125,8 +1176,7 @@ mod tests {
         let (freqs, zetas, gammas, s0) = ([10.0, 13.0], [0.05, 0.08], [1.5, -0.7], 2.0);
         // A band reaching 10³ times the highest mode leaves a tail of order ζ (ω/ω_max)³ ≈ 1e-10.
         let table = [[0.0, s0], [1.0e3 * freqs[1], s0]];
-        let (grid, truncated) = build_frequency_grid(&table, &freqs, &zetas);
-        assert!(!truncated);
+        let grid = build_frequency_grid(&table, &freqs, &zetas).unwrap();
         let omegas = freqs.map(|f| two_pi * f);
         let (cq, input_ms) = modal_covariance(&table, PsdInterpolation::Linear, &grid, &omegas, &zetas, &gammas).unwrap();
         assert!((input_ms / (s0 * table[1][0]) - 1.0).abs() < 1e-12, "{input_ms}");
@@ -1581,7 +1631,7 @@ mod tests {
         let m = active_indices.len();
         let dampings = vec![0.05; m];
         let omegas: Vec<f64> = active_freqs.iter().map(|f| 2.0 * std::f64::consts::PI * f).collect();
-        let (grid, _) = build_frequency_grid(&input.table, &active_freqs, &dampings);
+        let grid = build_frequency_grid(&input.table, &active_freqs, &dampings).unwrap();
         let (cq, _) = modal_covariance(&input.table, input.interpolation, &grid, &omegas, &dampings, &active_gammas).unwrap();
         let mut max_offdiag = 0.0_f64;
         for i in 0..m {
@@ -1692,7 +1742,7 @@ mod tests {
             })
             .collect();
         let table = [[1.0, 1.5], [1000.0, 1.5]];
-        let (grid, _) = build_frequency_grid(&table, &freqs, &dampings);
+        let grid = build_frequency_grid(&table, &freqs, &dampings).unwrap();
         let omegas: Vec<f64> = freqs.iter().map(|f| 2.0 * std::f64::consts::PI * f).collect();
         let (cq, _) = modal_covariance(&table, PsdInterpolation::LogLog, &grid, &omegas, &dampings, &gammas).unwrap();
         assert!(is_symmetric(&cq, m));
@@ -1940,7 +1990,7 @@ mod tests {
         let dampings = vec![0.02; m];
         let gammas: Vec<f64> = (0..m).map(|i| if i.is_multiple_of(2) { 1.0 } else { -0.8 }).collect();
         let table = [[1.0, 1.0], [2000.0, 1.0]];
-        let (grid, _) = build_frequency_grid(&table, &freqs, &dampings);
+        let grid = build_frequency_grid(&table, &freqs, &dampings).unwrap();
         let omegas: Vec<f64> = freqs.iter().map(|f| 2.0 * std::f64::consts::PI * f).collect();
         let (cq, _) = modal_covariance(&table, PsdInterpolation::LogLog, &grid, &omegas, &dampings, &gammas).unwrap();
 

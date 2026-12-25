@@ -21,7 +21,7 @@ pub const PSD: CommandSpec = CommandSpec {
     run: run_psd,
 };
 
-fn largest_node(nodes: &[u32], values: &[f64]) -> Option<Value> {
+pub(super) fn largest_node(nodes: &[u32], values: &[f64]) -> Option<Value> {
     nodes
         .iter()
         .copied()
@@ -31,22 +31,21 @@ fn largest_node(nodes: &[u32], values: &[f64]) -> Option<Value> {
         .map(|(node, value)| json!({"node": node, "value": value}))
 }
 
+/// The modes' damping ratios: `damping`, one for all, or `modal_damping`, one each.
+pub(super) fn damping(p: &Value) -> Result<PsdDamping> {
+    match (opt::<f64>(p, "damping")?, opt::<Vec<f64>>(p, "modal_damping")?) {
+        (Some(_), Some(_)) => Err(EngineError::invalid("damping", "give either `damping` or `modal_damping`, not both")),
+        (Some(z), None) => Ok(PsdDamping::Uniform(z)),
+        (None, Some(zs)) => Ok(PsdDamping::PerMode(zs)),
+        (None, None) => Err(EngineError::invalid("damping", "missing `damping` (uniform ζ) or `modal_damping`")),
+    }
+}
+
 fn run_psd(s: &mut Session, p: &Value) -> Result<Value> {
     fieldcraft_model::progress::check()?;
     let direction: [f64; 3] = req(p, "direction")?;
     let table: Vec<[f64; 2]> = req(p, "psd")?;
-    let uniform_damping = opt::<f64>(p, "damping")?;
-    let modal_damping = opt::<Vec<f64>>(p, "modal_damping")?;
-    let damping = match (uniform_damping, modal_damping) {
-        (Some(_), Some(_)) => {
-            return Err(EngineError::invalid("damping", "give either `damping` or `modal_damping`, not both"));
-        }
-        (Some(z), None) => PsdDamping::Uniform(z),
-        (None, Some(zs)) => PsdDamping::PerMode(zs),
-        (None, None) => {
-            return Err(EngineError::invalid("damping", "missing `damping` (uniform ζ) or `modal_damping`"));
-        }
-    };
+    let damping = damping(p)?;
     let interpolation = opt::<PsdInterpolation>(p, "interpolation")?.unwrap_or_default();
     let max_modes = opt::<usize>(p, "max_modes")?;
     let requested_nodes = match p.get("nodes") {
@@ -54,7 +53,7 @@ fn run_psd(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => labels(p, "nodes", 10_000)?,
     };
 
-    let step = step_for(s, p, Want::Modes)?;
+    let step = step_for(s, p, Want::Frequency)?;
     let result = current_result(s, &step)?;
     let Kind::Frequency(freq) = result.kind() else {
         return Err(EngineError::invalid(
@@ -98,10 +97,11 @@ fn run_psd(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn sdof_session() -> Session {
+    /// A mass of 2.5 kg on a spring of 10 kN/m along X, its frequency step `Modes` solved.
+    pub(in crate::cmd) fn sdof_session() -> Session {
         let mut s = Session::default();
         s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
         s.execute("mesh.node.add", &json!({"label": 1, "xyz": [0.0, 0.0, 0.0]})).unwrap();
