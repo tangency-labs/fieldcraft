@@ -4571,6 +4571,15 @@ pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
     reference("set", "Set", C::Set).help("Summarise over this set's nodes only (to leave out a support's singular stress, say).").hint("every node"),
 ];
+pub const RESULTS_DIFFERENCE: &[Field] = &[
+    SOLVED,
+    reference("minus", "Minus", C::SolvedStep).req().help("The step to subtract: another load case, or the same step at another frame."),
+    choice("field", "Nodal field", NODAL_FIELDS).help("The nodal field to subtract, computed in each result first.").def("\"von_mises\""),
+    int("frame", "Frame", 0, 1_000_000_000).help("A stored field frame of the step.").hint("the final state"),
+    int("minus_frame", "Minus frame", 0, 1_000_000_000).help("A stored field frame of the step to subtract.").hint("the final state"),
+    labels("nodes", "Nodes", LabelOf::Node).help("Node labels to list, each with its own difference.").hint("none"),
+    reference("set", "Set", C::Set).help("A set whose nodes to list, instead of node labels."),
+];
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
@@ -4804,6 +4813,7 @@ mod tests {
         "FIELDCRAFT_CRASH_TEST",
         "no relaxation field",
         "no saved view",
+        "cannot be subtracted",
         "no render",
     ];
 
