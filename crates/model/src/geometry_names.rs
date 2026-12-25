@@ -5,7 +5,7 @@
 //! naming nothing; [`Model::name_uses`] lists every such use so the opener can say which, and
 //! [`Model::rename_entity`] moves every use of a name, and the mesh's tags, to the entity's new
 //! name. The uses: sets, edge and face seeds, size controls, mesh plans, face merges and splits, fluid
-//! domains' obstacle faces and fluid steps' monitors; boundary conditions, loads, contacts and
+//! domains' obstacle faces, fluid steps' monitors and coordinate systems taken from a face; boundary conditions, loads, contacts and
 //! ties reach geometry through their sets. Defeatures name features by id, which do not change.
 //! Midsurfaces name the faces of a solid they take out of the design, so the opener cannot look
 //! them up there: a wall that is gone is an error of its midsurface, listed with the design's.
@@ -55,6 +55,11 @@ impl Model {
                 for r in refs {
                     push(format!("size control `{name}`"), r);
                 }
+            }
+        }
+        for (name, c) in &self.coordinate_systems {
+            if let Some(r) = &c.face {
+                push(format!("coordinate system `{name}`"), r);
             }
         }
         for (name, d) in &self.fluid_domains {
@@ -170,6 +175,9 @@ impl Model {
             if let SizeRegion::Geometry(refs) = &mut c.region {
                 refs.iter_mut().for_each(&mut swap);
             }
+        }
+        for c in self.coordinate_systems.values_mut() {
+            c.face.iter_mut().for_each(&mut swap);
         }
         for d in self.fluid_domains.values_mut() {
             d.surfaces.iter_mut().for_each(|s| swap(&mut s.face));

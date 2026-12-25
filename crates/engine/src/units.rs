@@ -906,6 +906,8 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
         &[("/size", Dim::Length), ("/findings/*/value", Dim::Finding), ("/findings/*/limit", Dim::Finding), ("/findings/*/at", Dim::Length)],
     ),
     ("geometry.datum", DATUM),
+    ("model.coordinate_system.create", &[("/origin", Dim::Length)]),
+    ("model.coordinate_system.edit", &[("/origin", Dim::Length)]),
     ("geometry.datum.edit", DATUM),
     ("geometry.datum.axis", DATUM),
     ("geometry.datum.axis.edit", DATUM),

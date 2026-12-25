@@ -6,7 +6,9 @@
 //! units ([`Plot::units`]): the result is stored in SI and converted here as it is shown.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
-use fieldcraft_engine::results::{ComponentCheck, Field, FluidResult, Kind, Quantity, shown as shown_in, true_scale, unit_of, with_unit as titled};
+use fieldcraft_engine::results::{
+    ComponentCheck, Field, FluidResult, Kind, Quantity, axes, shown as shown_in, true_scale, unit_of, with_unit as titled,
+};
 use fieldcraft_explicit::{Energies, ExplicitResult};
 use serde_json::{Value, json};
 
@@ -168,10 +170,10 @@ fn fluid_frame_line(playing: bool, k: usize, n: usize) -> String {
 /// The legend's title: the field with its unit (a mode shape normalised), or the shape drawn.
 fn title(plot: &Plot) -> String {
     if plot.unavailable || plot.waiting {
-        return plot.view.contour.map_or_else(|| "Field unavailable".into(), |f| f.title(&plot.result, &plot.units));
+        return plot.view.contour.map_or_else(|| "Field unavailable".into(), |f| axes::title(f, plot.view.axes.as_ref(), &plot.result, &plot.units));
     }
     match (&plot.contour, plot.mode()) {
-        (Some(l), _) => l.field.title(&plot.result, &plot.units),
+        (Some(l), _) => axes::title(l.field, plot.view.axes.as_ref(), &plot.result, &plot.units),
         (None, Some(_)) => "Mode shape (normalised)".into(),
         (None, None) if fluid_result(plot) => plot.view.contour.map_or_else(|| "Flow".into(), |f| f.title(&plot.result, &plot.units)),
         (None, None) => "Deformed shape".into(),
@@ -466,10 +468,10 @@ fn markers(app: &ModelApp, plot: &Plot, painter: &egui::Painter, rect: Rect, leg
 /// `results.contour`'s parameters that change one end of the legend's range (`key` `min` or
 /// `max`), keeping the field and the other end.
 fn legend_params(plot: &Plot, key: &str, value: Value) -> Value {
-    let field = plot.view.contour.map_or("none", Field::id);
+    let field = plot.view.contour.map_or("none", |f| axes::id(f, plot.view.axes.as_ref()));
     let mut range = json!({"min": plot.view.range_min, "max": plot.view.range_max});
     range[key] = value;
-    json!({"step": plot.view.step, "field": field, "range": range})
+    json!({"step": plot.view.step, "field": field, "axes": plot.view.axes.as_ref().map(|a| &a.name), "range": range})
 }
 
 /// The probed node: a marker on it, and where its card goes beside it, inside the viewport and
@@ -632,20 +634,38 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             }
         })
     });
-    let shown = plot.view.contour.map_or("None", Field::label);
+    let read_in = plot.view.axes.as_ref();
+    let shown = plot.view.contour.map_or_else(|| "None".into(), |f| axes::label(f, read_in));
     kit::row(ui, "Contours", |ui| {
-        kit::bounded_dropdown_menu(ui, "fc_results_field", shown, ui.available_width(), |ui| {
+        kit::bounded_dropdown_menu(ui, "fc_results_field", &shown, ui.available_width(), |ui| {
             if ui.selectable_label(plot.view.contour.is_none(), "None").clicked() {
                 run.push(("results.contour", json!({"field": "none"})));
             }
             // The fields results.contour takes: the fatigue fields of an assessed step too.
             for f in fieldcraft_engine::results::available_in(&app.session.model, &plot.result) {
-                if ui.selectable_label(plot.view.contour == Some(f), f.label()).clicked() {
-                    run.push(("results.contour", json!({"field": f.id()})));
+                if ui.selectable_label(plot.view.contour == Some(f), axes::label(f, read_in)).clicked() {
+                    run.push(("results.contour", json!({"field": axes::id(f, read_in), "axes": read_in.map(|a| &a.name)})));
                 }
             }
         })
     });
+    // The axes the components are along, once the model has a coordinate system.
+    if let Some(field) = plot.view.contour.filter(|_| !app.session.model.coordinate_systems().is_empty()) {
+        let name = read_in.map_or("Global", |a| a.name.as_str());
+        kit::row(ui, "Axes", |ui| {
+            kit::bounded_dropdown_menu(ui, "fc_results_axes", name, ui.available_width(), |ui| {
+                if ui.selectable_label(read_in.is_none(), "Global").clicked() {
+                    run.push(("results.contour", json!({"field": field.id()})));
+                }
+                for (name, system) in app.session.model.coordinate_systems() {
+                    let own = axes::ViewAxes { name: name.clone(), kind: system.kind };
+                    if ui.selectable_label(read_in == Some(&own), name).clicked() {
+                        run.push(("results.contour", json!({"field": axes::id(field, Some(&own)), "axes": name})));
+                    }
+                }
+            })
+        });
+    }
     // The legend's range: each end follows the field (Auto) or is clamped, e.g. below a
     // singular peak (#191).
     if let Some(l) = &plot.contour {

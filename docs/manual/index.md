@@ -31,8 +31,8 @@ The fatigue of a linear static step is post-processing of its stress: [Fatigue (
 The structural pages that apply to several procedures: [elements](structural/elements.md),
 [materials](structural/materials.md), [contact](structural/contact.md),
 [constraints and connectors](structural/constraints-and-connectors.md),
-[supports](structural/supports.md) (frictionless, cylindrical and remote displacement) and
-[linear solvers](structural/linear-solvers.md). The fluid pages: [collision
+[supports](structural/supports.md) (frictionless, cylindrical and remote displacement),
+[coordinate systems](structural/coordinate-systems.md) and [linear solvers](structural/linear-solvers.md). The fluid pages: [collision
 operators](fluid/collision.md), [boundary conditions](fluid/boundary-conditions.md),
 [turbulence](fluid/turbulence.md), [large-eddy simulation](fluid/les.md), [heat
 transfer](fluid/heat-transfer.md), [fans and vents](fluid/fans-and-vents.md), [free

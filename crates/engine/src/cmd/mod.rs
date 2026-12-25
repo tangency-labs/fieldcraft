@@ -4,6 +4,7 @@ mod block;
 pub(crate) mod bond_find;
 mod cells;
 mod contact;
+mod coordinate_system;
 mod cyclic;
 pub(crate) mod datum;
 pub(crate) mod deck;
@@ -27,6 +28,7 @@ mod linearize;
 pub(crate) mod mesh;
 mod step;
 
+pub(crate) use coordinate_system::placed as placed_coordinate_system;
 pub use datum::edit_params as datum_edit_params;
 pub use datum::preview as datum_preview;
 pub use fieldcraft_mesh::relax::{ElementChange, Moved as NodeMoved};
@@ -260,6 +262,9 @@ pub static ALL: &[CommandSpec] = &[
     define::BOUNDARY_CONDITION_DELETE,
     symmetry::SYMMETRY,
     supports::REMOTE,
+    coordinate_system::CREATE,
+    coordinate_system::EDIT,
+    coordinate_system::DELETE,
     cyclic::CYCLIC_SYMMETRY_CREATE,
     cyclic::CYCLIC_SYMMETRY_DELETE,
     define::LOAD_CREATE,

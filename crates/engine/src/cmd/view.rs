@@ -17,7 +17,7 @@ pub const HIDE: CommandSpec = CommandSpec {
     id: "view.hide",
     label: "Hide",
     params: concat!(
-        r#"{"items": [{"kind": "body" | "surface" | "datum" | "boundary_condition" | "load" | "reference_point" | "coupling", "name": "Sym"}]}"#,
+        r#"{"items": [{"kind": "body" | "surface" | "datum" | "boundary_condition" | "load" | "reference_point" | "coupling" | "coordinate_system", "name": "Sym"}]}"#,
         " — hides the items in the viewport (and from picking); view state, saved with the model"
     ),
     form: Some(super::forms::VIEW_ITEMS),
@@ -30,7 +30,7 @@ pub const SHOW: CommandSpec = CommandSpec {
     id: "view.show",
     label: "Show",
     params: concat!(
-        r#"{"items": [{"kind": "body" | "surface" | "datum" | "boundary_condition" | "load" | "reference_point" | "coupling", "name": "Sym"}]}"#,
+        r#"{"items": [{"kind": "body" | "surface" | "datum" | "boundary_condition" | "load" | "reference_point" | "coupling" | "coordinate_system", "name": "Sym"}]}"#,
         " — shows hidden items again"
     ),
     form: Some(super::forms::VIEW_ITEMS),
@@ -43,7 +43,7 @@ pub const ISOLATE: CommandSpec = CommandSpec {
     id: "view.isolate",
     label: "Isolate",
     params: concat!(
-        r#"{"items": [{"kind": "body" | "surface" | "datum" | "boundary_condition" | "load" | "reference_point" | "coupling", "name": "Sym"}]}"#,
+        r#"{"items": [{"kind": "body" | "surface" | "datum" | "boundary_condition" | "load" | "reference_point" | "coupling" | "coordinate_system", "name": "Sym"}]}"#,
         " — shows only these items: every other one is hidden (view.show_all brings them back)"
     ),
     form: Some(super::forms::VIEW_ITEMS),
@@ -167,6 +167,7 @@ pub(crate) fn names(s: &Session, kind: ItemKind) -> Vec<String> {
         ItemKind::Load => m.loads().keys().cloned().collect(),
         ItemKind::ReferencePoint => m.reference_points().keys().cloned().collect(),
         ItemKind::Coupling => m.couplings().keys().cloned().collect(),
+        ItemKind::CoordinateSystem => m.coordinate_systems().keys().cloned().collect(),
     }
 }
 
@@ -180,6 +181,7 @@ fn exists(s: &Session, item: &Item) -> bool {
         ItemKind::Load => m.loads().contains_key(&item.name),
         ItemKind::ReferencePoint => m.reference_points().contains_key(&item.name),
         ItemKind::Coupling => m.couplings().contains_key(&item.name),
+        ItemKind::CoordinateSystem => m.coordinate_system(&item.name).is_some(),
     }
 }
 

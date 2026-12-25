@@ -43,6 +43,7 @@ pub mod connector;
 pub mod constraints;
 pub mod contact;
 mod convert;
+pub mod coordinate_systems;
 pub mod curves;
 pub mod cyclic;
 pub mod datums;
@@ -88,6 +89,7 @@ pub use check::{Diagnostic, Resolved, ResolvedSet, Severity};
 pub use connector::{Connector, ConnectorKind, ResolvedConnector};
 pub use constraints::{Coupling, CouplingKind, ReferencePoint};
 pub use contact::{Contact, ContactSurfaces, Friction, InitialPenetration};
+pub use coordinate_systems::{CoordinateSystem, CoordinateSystemKind};
 pub use curves::{TableRange, TemperatureDependent, TemperatureTable};
 pub use cyclic::CyclicSymmetry;
 pub use datums::{Datum, Partition};
@@ -266,6 +268,9 @@ pub struct Model {
     steps: Vec<Step>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     datums: BTreeMap<String, Datum>,
+    /// Named coordinate systems ([`coordinate_systems`]), by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    coordinate_systems: BTreeMap<String, CoordinateSystem>,
     /// In the order they cut.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     partitions: Vec<Partition>,
@@ -370,6 +375,8 @@ struct ModelData {
     #[serde(default)]
     datums: BTreeMap<String, Datum>,
     #[serde(default)]
+    coordinate_systems: BTreeMap<String, CoordinateSystem>,
+    #[serde(default)]
     partitions: Vec<Partition>,
     #[serde(default)]
     suppressed_datums: BTreeSet<String>,
@@ -461,6 +468,9 @@ impl TryFrom<ModelData> for Model {
         }
         for (n, v) in d.cyclic_symmetries {
             m.add_cyclic_symmetry(&n, v)?;
+        }
+        for (n, v) in d.coordinate_systems {
+            m.add_coordinate_system(&n, v)?;
         }
         for (n, v) in d.masses {
             m.add_mass(&n, v)?;
@@ -683,6 +693,7 @@ impl Model {
             fluid_regions: self.fluid_regions.clone(),
             steps: self.steps.clone(),
             datums: self.datums.clone(),
+            coordinate_systems: self.coordinate_systems.clone(),
             partitions: self.partitions.clone(),
             suppressed_datums: self.suppressed_datums.clone(),
             seeds: self.seeds.clone(),
@@ -748,7 +759,7 @@ impl Model {
     }
 
     /// Counts of each kind of definition, for summaries.
-    pub fn definition_counts(&self) -> [(&'static str, usize); 27] {
+    pub fn definition_counts(&self) -> [(&'static str, usize); 28] {
         [
             ("sets", self.sets.len()),
             ("materials", self.materials.len()),
@@ -769,6 +780,7 @@ impl Model {
             ("fluid_regions", self.fluid_regions.len()),
             ("steps", self.steps.len()),
             ("datums", self.datums.len()),
+            ("coordinate_systems", self.coordinate_systems.len()),
             ("partitions", self.partitions.len()),
             ("seeds", self.seeds.len()),
             ("size_controls", self.size_controls.len()),

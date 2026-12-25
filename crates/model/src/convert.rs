@@ -834,6 +834,7 @@ impl Model {
             fluid_domains,
             steps,
             datums,
+            coordinate_systems,
             partitions: _,
             suppressed_datums: _,
             seeds,
@@ -892,6 +893,7 @@ impl Model {
         fluid_regions.values_mut().for_each(|x| x.quantities(f));
         steps.iter_mut().for_each(|x| x.quantities(f));
         datums.values_mut().for_each(|x| x.quantities(f));
+        coordinate_systems.values_mut().for_each(|c| each(&mut c.origin, Q::Length, f));
         seeds.iter_mut().for_each(|x| x.quantities(f));
         size_controls.values_mut().for_each(|x| x.quantities(f));
         if let Some(g) = global_size {
@@ -999,6 +1001,7 @@ impl Model {
         keep_map(&self.fluid_regions, &c.fluid_regions, &b.fluid_regions, &mut out.fluid_regions);
         keep_list(&self.steps, &c.steps, &b.steps, &mut out.steps);
         keep_map(&self.datums, &c.datums, &b.datums, &mut out.datums);
+        keep_map(&self.coordinate_systems, &c.coordinate_systems, &b.coordinate_systems, &mut out.coordinate_systems);
         keep_list(&self.seeds, &c.seeds, &b.seeds, &mut out.seeds);
         keep_map(&self.size_controls, &c.size_controls, &b.size_controls, &mut out.size_controls);
         keep_map(&self.relaxations, &c.relaxations, &b.relaxations, &mut out.relaxations);

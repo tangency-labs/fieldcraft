@@ -29,6 +29,7 @@ pub use fieldcraft_solver::system::BALANCE_TOLERANCE;
 /// The largest deformation scale factor.
 pub const MAX_DEFORMATION_SCALE: f64 = 1e12; // unit-factors: a cap on a scale factor
 
+pub mod axes;
 pub mod electromagnetic;
 pub use electromagnetic::{ElectricField, MagneticField};
 
@@ -958,6 +959,9 @@ pub struct ResultsView {
     pub scale: Option<f64>,
     /// Contours of this field; `None` draws the deformed shape in element colours.
     pub contour: Option<Field>,
+    /// The named coordinate system the contour's components are along; `None`: the global axes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axes: Option<axes::ViewAxes>,
     pub bands: u32,
     /// The legend's range, clamped below the field's smallest or above its largest value (each
     /// `None` follows the field): a singular peak no longer squeezes the field into one band.
@@ -1046,6 +1050,7 @@ impl ResultsView {
             scale: true_scale.then_some(1.0),
             // None for a result without the field (a driven step has no nodal field at all).
             contour: Field::available(r).any(|f| f == contour).then_some(contour),
+            axes: None,
             bands: DEFAULT_BANDS,
             range_min: largest.map(|m| -m),
             range_max: largest,
@@ -1561,7 +1566,7 @@ impl Session {
             } else if !evaluate && f.is_fatigue() && self.fatigue_takes_long(&v.step) {
                 Err(EngineError::Params(format!("{} is still being calculated", f.label().to_lowercase())))
             } else {
-                self.field_values(r, f, v.pick())
+                axes::values_in(self, r, f, v.axes.as_ref(), v.pick())
             };
             match values {
                 Ok(values) => {
@@ -1571,7 +1576,11 @@ impl Session {
                         json!({"node": node, "value": value})
                     };
                     let ends = extrema.map(|(lo, hi)| json!({"min": endpoint(lo), "max": endpoint(hi)}));
-                    out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label().into() }, "unit": f.unit(r, display), "range": ends});
+                    out["contour"] = json!({"field": axes::id(f, v.axes.as_ref()), "label": if f == Field::SafetyFactor { f.title(r, display) } else { axes::label(f, v.axes.as_ref()) }, "unit": f.unit(r, display), "range": ends});
+                    if let Some(a) = &v.axes {
+                        out["contour"]["axes"] =
+                            json!({"name": a.name, "type": a.kind, "without_directions": axes::without_directions(self, r, f, a)});
+                    }
                     if let Kind::FluidFv(fv) = r.kind()
                         && let Some((multiple, bound)) = saved_vorticity(&self.model, fv)
                         && f == Field::Vorticity
@@ -1896,6 +1905,7 @@ mod tests {
             deformed: false,
             scale: None,
             contour: Some(Field::Vorticity),
+            axes: None,
             bands: 12,
             range_min: Some(-2.0),
             range_max: Some(2.0),

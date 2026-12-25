@@ -412,6 +412,7 @@ impl Session {
                     warnings.push(format!("the design's instances could not be synced ({e})"));
                 }
                 names.instances_changed = stored != model.instances();
+                warnings.extend(super::coordinate_system::follow_design(&mut model, d, false));
                 warnings.extend(
                     d.errors
                         .iter()

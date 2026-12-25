@@ -342,10 +342,11 @@ pub enum ItemKind {
     Load,
     ReferencePoint,
     Coupling,
+    CoordinateSystem,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 7] = [
+    pub const ALL: [ItemKind; 8] = [
         ItemKind::Body,
         ItemKind::Surface,
         ItemKind::Datum,
@@ -353,6 +354,7 @@ impl ItemKind {
         ItemKind::Load,
         ItemKind::ReferencePoint,
         ItemKind::Coupling,
+        ItemKind::CoordinateSystem,
     ];
 }
 

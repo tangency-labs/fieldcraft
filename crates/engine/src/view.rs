@@ -679,7 +679,9 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             cut_scene(&mut scene, s, &base, Show::DEFAULT, plane, None, p);
         }
         let shows = |n: &str| s.shows(fieldcraft_io::ItemKind::Datum, n);
-        let datums = fieldcraft_render::glyphs::datums(&s.model, &extent, &shows, None, &p.glyphs, &mut scene);
+        let mut datums = fieldcraft_render::glyphs::datums(&s.model, &extent, &shows, None, &p.glyphs, &mut scene);
+        let shows = |n: &str| s.shows(fieldcraft_io::ItemKind::CoordinateSystem, n);
+        datums.union(fieldcraft_render::glyphs::coordinate_systems(&s.model, &extent, &shows, None, &p.glyphs, &mut scene));
         return Picture { scene, drawn: base, bounds, extent, framing_bounds, shown, glyphs, colors: p.glyphs, datums, bodies };
     };
     shown.step = Some(view.step.clone());
@@ -732,7 +734,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         if field.needs_current_solve() && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
             return None;
         }
-        let mut values = s.field_values(result, field, pick).ok()?;
+        let mut values = crate::results::axes::values_in(s, result, field, view.axes.as_ref(), pick).ok()?;
         // The range (and the bands) follow what is drawn: the points of a grid result's hidden
         // body have no value.
         for (v, label) in values.iter_mut().zip(nodes) {
@@ -751,7 +753,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         } else {
             (min, max)
         };
-        shown.contour = Some((field.id().to_string(), extrema.0, extrema.1));
+        shown.contour = Some((crate::results::axes::id(field, view.axes.as_ref()).to_string(), extrema.0, extrema.1));
         let mut bands = view.bands(min.1, max.1);
         if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_plot_values(&mut values, &mut bands);

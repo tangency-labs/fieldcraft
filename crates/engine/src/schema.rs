@@ -306,6 +306,7 @@ pub enum Collection {
     DatumAxis,
     /// A datum point.
     DatumPoint,
+    CoordinateSystem,
     Partition,
     /// A face merge (`geometry.faces.merge`).
     FaceMerge,
@@ -360,6 +361,7 @@ impl Collection {
             Collection::DatumPlane => "datum plane",
             Collection::DatumAxis => "datum axis",
             Collection::DatumPoint => "datum point",
+            Collection::CoordinateSystem => "coordinate system",
             Collection::Partition => "partition",
             Collection::FaceMerge => "face merge",
             Collection::Stitch => "stitch",
@@ -423,6 +425,7 @@ impl Session {
             Collection::DatumPlane => Box::new(m.datums().iter().filter(|(_, d)| d.plane().is_some()).map(|(n, _)| n.as_str())),
             Collection::DatumAxis => Box::new(m.datums().iter().filter(|(_, d)| d.axis().is_some()).map(|(n, _)| n.as_str())),
             Collection::DatumPoint => Box::new(m.datums().iter().filter(|(_, d)| d.point().is_some()).map(|(n, _)| n.as_str())),
+            Collection::CoordinateSystem => Box::new(m.coordinate_systems().keys().map(String::as_str)),
             Collection::Partition => Box::new(m.partitions().iter().map(|p| p.name.as_str())),
             Collection::FaceMerge => Box::new(m.face_merges().iter().map(|f| f.name.as_str())),
             Collection::Stitch => Box::new(m.stitches().iter().map(|f| f.name.as_str())),

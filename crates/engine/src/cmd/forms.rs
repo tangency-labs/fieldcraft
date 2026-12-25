@@ -2119,6 +2119,7 @@ pub const RENAME: &[Field] = &[
             ("connector", "Connector"),
             ("fluid_domain", "Fluid domain"),
             ("datum", "Datum"),
+            ("coordinate_system", "Coordinate system"),
             ("amplitude", "Amplitude"),
         ],
     )
@@ -2767,6 +2768,23 @@ pub const SYMMETRY: &[Field] = &[
     reference("set", "Set", C::Set).help("The faces on the plane; found from the design when empty.").hint("the faces of the design on the plane"),
     references("bodies", "Bodies", C::Body).help("The bodies cut by the symmetry plane; every body when empty.").hint("every body"),
 ];
+
+/// `model.coordinate_system.create` and `.edit`.
+pub const COORDINATE_SYSTEM: &[Field] = &[
+    NAME,
+    choice("type", "Type", &[("rectangular", "Rectangular (x, y, z)"), ("cylindrical", "Cylindrical (r, θ, z)")])
+        .help("The axes: the same everywhere, or radial, tangential and axial about an axis.")
+        .req()
+        .def("\"cylindrical\""),
+    group("face", "From face", FACE_ROW)
+        .help("A face to take the origin and the axis from: a bore or a pin for cylindrical axes, a flat face for rectangular ones. The system follows it when the design changes."),
+    xyz("origin", "Origin", D::Length).help("The origin, on the axis; not used with a face.").hint("the origin"),
+    xyz("axis", "Axis", D::None).help("The direction of axis 3 (z); any length. With a face it only says which way along the axis is positive.").hint("Z"),
+    xyz("zero", "Axis 1", D::None)
+        .help("The direction of x, or where θ = 0 is; only its part perpendicular to the axis counts.")
+        .hint("the first of X, Y, Z farthest from the axis"),
+];
+pub const COORDINATE_SYSTEM_DELETE: &[Field] = existing!("Coordinate system", C::CoordinateSystem);
 
 pub const CYCLIC_SYMMETRY_CREATE: &[Field] = &[
     NAME,
@@ -4270,6 +4288,7 @@ pub const SOLVE_PROBE: &[Field] = &[
     points("at", "Points", D::Length, 10_000).help("Points to read at the nearest nodes."),
     int("mode", "Mode", 1, 1_000_000).help("The mode to read, for frequency and buckling steps."),
     int("frame", "Frame", 0, 1_000_000_000).help("The frame to read, for explicit and transient steps."),
+    AXES,
     flag("elements", "Element results").help("Also read element results (stresses) around the nodes."),
     points("points", "Fluid points", D::Length, 10_000).help("Points in the fluid to read."),
     list("forces", "Fluid walls", &PROBE_WALL, PROBE_WALLS).help("Walls whose fluid force histories to read."),
@@ -4340,6 +4359,8 @@ const CONTOUR_FIELDS: &[(&str, &str)] = &[
     ("displacement_x", "Displacement X"),
     ("displacement_y", "Displacement Y"),
     ("displacement_z", "Displacement Z"),
+    ("displacement_r", "Radial displacement"),
+    ("displacement_t", "Tangential displacement"),
     ("velocity", "Velocity magnitude"),
     ("velocity_x", "Velocity X"),
     ("velocity_y", "Velocity Y"),
@@ -4358,6 +4379,11 @@ const CONTOUR_FIELDS: &[(&str, &str)] = &[
     ("stress_xy", "Stress XY"),
     ("stress_xz", "Stress XZ"),
     ("stress_yz", "Stress YZ"),
+    ("stress_rr", "Radial stress RR"),
+    ("stress_tt", "Hoop stress TT"),
+    ("stress_rt", "Shear stress RT"),
+    ("stress_rz", "Shear stress RZ"),
+    ("stress_tz", "Shear stress TZ"),
     ("equivalent_plastic_strain", "Equivalent plastic strain"),
     ("contact_pressure", "Contact pressure"),
     ("contact_gap", "Contact gap"),
@@ -4394,9 +4420,15 @@ const NODAL_FIELDS: &[(&str, &str)] = match CONTOUR_FIELDS.split_last() {
     None => &[],
 };
 
+/// The coordinate system results are read in.
+const AXES: Field = reference("axes", "Axes", C::CoordinateSystem)
+    .help("A coordinate system: displacement and stress components are along its axes. Radial, hoop and tangential fields need a cylindrical one.")
+    .hint("the global axes");
+
 pub const CONTOUR: &[Field] = &[
     SOLVED,
     choice("field", "Field", CONTOUR_FIELDS).help("The result shown as colours.").req().def("\"von_mises\""),
+    AXES,
     int("bands", "Bands", 2, 24).help("Number of colour bands.").def("12"),
     group(
         "range",
@@ -4484,6 +4516,7 @@ pub const EXPORT_CSV: &[Field] = &[
     list("walls", "Walls", &FV_WALL, 64).help("Fluid forces: the wall groups; all when empty."),
     int("probe", "Probe", 0, 1_000_000).help("Finite-volume probe: the probe index from 0; all probes when empty."),
     reference("set", "Set", C::Set).help("Probe: a set whose nodes to read."),
+    AXES,
     points("at", "Points", D::Length, 10_000).help("Probe: points to read at the nearest nodes."),
     int("mode", "Mode", 1, 1_000_000).help("Probe: the mode to read, for frequency and buckling steps."),
     int("frame", "Frame", 0, 1_000_000_000).help("Probe: the frame to read, for explicit and transient steps."),
@@ -4561,6 +4594,7 @@ pub const RESULTS_XY: &[Field] = &[
 pub const RESULTS_PATH: &[Field] = &[
     SOLVED,
     choice("field", "Nodal field", NODAL_FIELDS).req().help("The nodal field to interpolate along the path.").def("\"displacement\""),
+    AXES,
     points("points", "Polyline points", D::Length, 1000).req().help("Two or more points in undeformed reference coordinates."),
     int("samples", "Samples", 2, 10_000).help("Equally spaced arc-length stations along the complete polyline, including both ends.").def("101"),
     int("frame", "Frame", 0, 1_000_000_000).help("A stored field frame; empty means final state."),
@@ -5066,6 +5100,8 @@ mod tests {
     #[test]
     fn field_lists_follow_the_results_fields() {
         let mut ids: Vec<&str> = crate::results::Field::ALL.iter().map(|f| f.id()).collect();
+        // A cylindrical system's own ids; its axial ones are the global z ones'.
+        ids.extend(crate::results::axes::CYLINDRICAL.iter().map(|(_, id, _)| *id).filter(|id| crate::results::Field::parse(id).is_none()));
         let mut listed: Vec<&str> = NODAL_FIELDS.iter().map(|(v, _)| *v).collect();
         ids.sort_unstable();
         listed.sort_unstable();

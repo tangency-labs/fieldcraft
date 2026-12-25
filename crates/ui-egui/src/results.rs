@@ -380,7 +380,7 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
             unavailable = true;
             return None;
         }
-        let mut values = match session.field_values(result, field, pick) {
+        let mut values = match fieldcraft_engine::results::axes::values_in(session, result, field, view.axes.as_ref(), pick) {
             Ok(values) => values,
             Err(_) => {
                 unavailable = true;
