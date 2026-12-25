@@ -2820,7 +2820,7 @@ pub const HEX_EXTRUDE: &[Field] = &[
     flag("normal", "Normal").help("Each node along the section's normal toward the target.").one_of("Path"),
     xyz("direction", "Direction", D::None).help("The direction every node moves along.").hint("the section's normal").one_of("Path"),
     int("layers", "Layers", 1, 10_000).help("The number of element layers; a section meshed here takes the global size.").hint("from the size").one_of("Layering"),
-    positive("size", "Size", D::Length).help("Layer thickness, and the element size of a section meshed here.").hint("1/25 of the body").one_of("Layering"),
+    positive("size", "Size", D::Length).help("Layer thickness, and the element size of a section meshed here.").hint("1/25 of the body").one_of("Layering").automatic(),
     range("bias", "Bias", D::None, 1.0 / fieldcraft_mesh::hex::MAX_BIAS, fieldcraft_mesh::hex::MAX_BIAS).help("The last layer's thickness over the first's: below 1 grades toward the target, above 1 toward the source.").def("1"),
     reference("body", "Body", C::Body).help("The body the elements fill; its mesh is replaced.").hint("the source face's body"),
     TOLERANCE,
@@ -2959,7 +2959,8 @@ pub const LINE_GENERATE: &[Field] = &[
     above_zero("size", "Size", D::Length)
         .help("Target element length along the curves.")
         .hint("the global size, else 1/25 of the curves' diagonal")
-        .one_of(LINE_SIZING),
+        .one_of(LINE_SIZING)
+        .automatic(),
     int("divisions", "Divisions", 1, super::line_mesh::MAX_LINE_DIVISIONS as i64)
         .help("Elements per curve, or per piece of a curve between joints, in place of a size.")
         .hint("from the size")
