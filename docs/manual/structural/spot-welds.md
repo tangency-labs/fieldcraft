@@ -67,6 +67,7 @@ of the motion of the faces under the nugget and spreads the point's force and mo
 - A sheet held by one spot at its centre: under a pull F the spot carries the axial force F and
   nothing else; under a shear F, the shear F and the bending moment F L at the other sheet.
 - Two spots share a pull: their axial forces add up to it.
+- Oracle case `spot-welded-sheets`: the two together, against Timoshenko beam theory.
 
 ## Limitations
 
