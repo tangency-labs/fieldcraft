@@ -354,6 +354,8 @@ pub struct GeometryMark {
     pub faces: Vec<(String, u32)>,
     /// A short edge's polyline (empty for the other kinds).
     pub path: Vec<[f64; 3]>,
+    /// An overlap's edges (interference; empty for the other kinds).
+    pub polylines: Vec<Vec<[f64; 3]>>,
     pub at: [f64; 3],
     /// A small or sliver face, by body and persistent name: what `geometry.face.absorb`
     /// `from_check` absorbs.
@@ -393,7 +395,7 @@ pub fn draw_geometry_marks(scene: &mut Scene, display: &DisplayMesh, bodies: &[&
     // The marks are on the geometry, in millimetres.
     let point = |p: [f64; 3]| Vec3::from(crate::units::geometry_point(p));
     for m in &marks.marks {
-        for w in m.path.windows(2) {
+        for w in m.path.windows(2).chain(m.polylines.iter().flat_map(|l| l.windows(2))) {
             if let [a, b] = w {
                 scene.on_top.push(SceneLine { a: point(*a), b: point(*b), color, width: MARK_WIDTH });
             }

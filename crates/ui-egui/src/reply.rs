@@ -46,7 +46,7 @@ const MAX_LINE: usize = 120;
 /// Table rows shown before "… n more".
 const MAX_ROWS: usize = 200;
 /// Table columns shown at most.
-const MAX_COLUMNS: usize = 8;
+const MAX_COLUMNS: usize = 10;
 /// Nesting shown at most; deeper values are compact text.
 const MAX_DEPTH: usize = 4;
 

@@ -2218,7 +2218,7 @@ mod tests {
                 open_form_of(&app),
                 (
                     "geometry.check".to_string(),
-                    json!({"body": body, "short_edge": 0.3, "small_face": 0.1, "sliver": 0.3, "gap": 0.3, "parallel_angle": 10, "mark": true})
+                    json!({"body": body, "short_edge": 0.3, "small_face": 0.1, "sliver": 0.3, "gap": 0.3, "parallel_angle": 10, "interference": true, "mark": true})
                 )
             );
             submit(&mut app);
