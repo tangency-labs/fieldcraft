@@ -89,6 +89,7 @@ pub mod update;
 pub(crate) mod view;
 pub(crate) mod views;
 mod virtual_faces;
+mod weld;
 pub mod xy;
 
 use crate::schema::ProblemKind;
@@ -265,6 +266,8 @@ pub static ALL: &[CommandSpec] = &[
     define::CONNECTOR_DELETE,
     bolt::CREATE,
     bolt::DELETE,
+    weld::CREATE,
+    weld::DELETE,
     define::BOUNDARY_CONDITION_CREATE,
     define::BOUNDARY_CONDITION_EDIT,
     define::BOUNDARY_CONDITION_DELETE,
