@@ -46,6 +46,7 @@ pub use sizes::automatic_size;
 pub use solve::{FluidEstimate, fluid_estimate};
 mod external;
 mod fluid_forces;
+mod fluid_load;
 mod fluid_measure;
 mod fluid_region;
 mod library;
@@ -272,6 +273,7 @@ pub static ALL: &[CommandSpec] = &[
     define::AMPLITUDE_EDIT,
     define::AMPLITUDE_DELETE,
     define::AMPLITUDE_IMPORT_CSV,
+    fluid_load::FROM_FLUID,
     initial::MAP,
     initial::DELETE,
     define::FLUID_DOMAIN_CREATE,

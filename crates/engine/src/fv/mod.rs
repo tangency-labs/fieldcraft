@@ -5,3 +5,4 @@ pub mod case;
 pub mod fields;
 pub mod flow;
 pub mod run;
+pub mod walls;

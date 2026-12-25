@@ -394,7 +394,11 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
                         uniform.insert(l.as_str(), (v, *sid));
                     }
                 }
-                Load::Traction { .. } | Load::HydrostaticPressure { .. } | Load::BearingLoad { .. } | Load::RemoteLoad { .. } => {}
+                Load::Traction { .. }
+                | Load::HydrostaticPressure { .. }
+                | Load::BearingLoad { .. }
+                | Load::RemoteLoad { .. }
+                | Load::NodalForces { .. } => {}
                 Load::Pressure { .. } if r.is_planar() => {}
                 Load::Pressure { set, .. } => {
                     segment_sets.insert(set.as_str());
@@ -1170,7 +1174,8 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
                 | Load::Traction { .. }
                 | Load::HydrostaticPressure { .. }
                 | Load::BearingLoad { .. }
-                | Load::RemoteLoad { .. } => pointwise.push(*name),
+                | Load::RemoteLoad { .. }
+                | Load::NodalForces { .. } => pointwise.push(*name),
                 Load::Pressure { .. } if r.is_planar() => edge_pressures.push(name.as_str()),
                 Load::Pressure { set, magnitude } => {
                     let sid = plan.sets.get(set.as_str()).copied().unwrap_or_default();

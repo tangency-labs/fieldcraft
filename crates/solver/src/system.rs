@@ -1097,7 +1097,8 @@ pub fn loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, activ
             | Load::Traction { .. }
             | Load::HydrostaticPressure { .. }
             | Load::BearingLoad { .. }
-            | Load::RemoteLoad { .. } => {
+            | Load::RemoteLoad { .. }
+            | Load::NodalForces { .. } => {
                 if let Some(rp) = load.reference_point()
                     && mesh.point(rp).is_none()
                 {

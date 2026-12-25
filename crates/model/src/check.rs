@@ -135,6 +135,15 @@ impl Resolved {
 
 /// Labels listed in a message before it says how many more there are.
 const LISTED: usize = 5;
+/// Units in the last place of a node's largest coordinate that two readings of its position may differ by: what a few
+/// conversions of a length round it by, and far below any move.
+const PLACE_ROUNDING: f64 = 64.0;
+
+/// Whether a node now at `now` was moved from `at`: farther than the round-off of writing and reading its position.
+pub(crate) fn moved(now: [f64; 3], at: [f64; 3]) -> bool {
+    let largest = at.iter().fold(0.0, |m: f64, c| m.max(c.abs()));
+    !now.iter().zip(at).all(|(a, b)| (a - b).abs() <= PLACE_ROUNDING * f64::EPSILON * largest)
+}
 
 impl Model {
     /// The elements of `faces` on the smaller side of a flip: the faces joined by edges that
@@ -1371,8 +1380,8 @@ impl Model {
         (masses, springs, connectors)
     }
 
-    /// A force, moment, traction, hydrostatic pressure, bearing load or remote load as nodal
-    /// values (`None` for other loads), or why it cannot be distributed.
+    /// A force, moment, traction, hydrostatic pressure, bearing load, remote load or nodal forces as
+    /// nodal values (`None` for other loads), or why it cannot be distributed.
     fn nodal_values(&self, load: &Load, r: &Resolved) -> std::result::Result<Option<Vec<(u32, [f64; 3])>>, String> {
         let scale = |v: [f64; 3], k: f64| v.map(|c| c * k);
         let (target, vector, distribution) = match load {
@@ -1393,6 +1402,14 @@ impl Model {
             Load::RemoteLoad { set, point, force, moment } => {
                 let empty = ResolvedSet::default();
                 return self.remote_values(set, r.sets.get(set).unwrap_or(&empty), *point, *force, *moment).map(Some);
+            }
+            Load::NodalForces { values, places, .. } => {
+                if let Some((n, _)) = places.iter().find(|(n, at)| self.node(**n).is_none_or(|now| moved(now.xyz, **at))) {
+                    return Err(format!(
+                        "the mesh changed since the forces were carried (node {n} is gone or has moved); run model.load.from_fluid again"
+                    ));
+                }
+                return Ok(Some(values.iter().map(|(n, f)| (*n, *f)).collect()));
             }
             _ => return Ok(None),
         };
@@ -1614,7 +1631,7 @@ impl Model {
                 true
             }
             Load::Pressure { .. } => true,
-            Load::HydrostaticPressure { .. } | Load::BearingLoad { .. } | Load::RemoteLoad { .. } => {
+            Load::HydrostaticPressure { .. } | Load::BearingLoad { .. } | Load::RemoteLoad { .. } | Load::NodalForces { .. } => {
                 d.error(subject, format!("a {} is not supported in a 2D model yet", load.kind().replace('_', " ")));
                 true
             }

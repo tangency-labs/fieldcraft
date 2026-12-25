@@ -264,6 +264,8 @@ enum Shape {
     /// The constrained translations (bits 0..3) and rotations (bits 3..6) of each spot.
     Constraint,
     Force(Vec3),
+    /// A force at each node along its own direction, held in the spot's `normal`.
+    NodalForce,
     Moment(Vec3),
     /// Heat generated in a set's elements: a dot at each node.
     Thermal,
@@ -446,8 +448,8 @@ impl Builder<'_> {
 
     fn group(&mut self, owner: usize, shape: Shape, nodes: Vec<Spot>, faces: Vec<(Face, Vec3)>, total: usize, cell: f64) {
         if !(nodes.is_empty() && faces.is_empty()) {
-            let concentrated =
-                matches!(shape, Shape::Force(_) | Shape::Moment(_)) || matches!(nodes.first(), Some(Spot { at: Anchor::Point { .. }, .. }));
+            let concentrated = matches!(shape, Shape::Force(_) | Shape::NodalForce | Shape::Moment(_))
+                || matches!(nodes.first(), Some(Spot { at: Anchor::Point { .. }, .. }));
             let on_top = total == 1 && faces.is_empty() && concentrated;
             self.groups.push(Group { owner, shape, nodes, faces, total, cell, on_top });
         }
@@ -682,6 +684,14 @@ impl Builder<'_> {
                 };
                 let (spots, total) = self.spots(&Target::Set(set.clone()));
                 self.group(owner, shape, spots, Vec::new(), total, cell);
+            }
+            // Each loaded node's own force (a sample of a huge load).
+            Load::NodalForces { values, .. } => {
+                let loaded: Vec<(u32, Vec3)> = values.iter().filter_map(|(n, f)| Some((*n, Vec3::from(*f).normalized()?))).collect();
+                let spots: Vec<Spot> = scan(&loaded)
+                    .filter_map(|&(n, dir)| Some(Spot { at: Anchor::Node(n), p: xyz(self.model, n)?, normal: Some(dir), dofs: 0 }))
+                    .collect();
+                self.group(owner, Shape::NodalForce, spots, Vec::new(), loaded.len(), 2.8);
             }
             // A dipole at its point along its moment; a plane wave, which has no place, along its
             // travel over the model.
@@ -1262,6 +1272,12 @@ impl Draw<'_> {
                 let (len, head) = if spread { (2.5 * u, 0.8 * u) } else { (4.0 * u, u) };
                 self.arrow(p - dir * len, dir, len, head);
             }
+            Shape::NodalForce => {
+                let (len, head) = if spread { (2.5 * u, 0.8 * u) } else { (4.0 * u, u) };
+                if let Some(dir) = s.normal {
+                    self.arrow(p - dir * len, dir, len, head);
+                }
+            }
             Shape::Moment(dir) => {
                 let (radius, head) = if spread { (0.8 * u, 0.6 * u) } else { (1.3 * u, 0.8 * u) };
                 self.line(p - dir * (1.6 * radius), p + dir * (1.6 * radius));
@@ -1346,6 +1362,7 @@ impl Draw<'_> {
             Shape::Constraint
             | Shape::Support(_)
             | Shape::Force(_)
+            | Shape::NodalForce
             | Shape::Moment(_)
             | Shape::Thermal
             | Shape::Temperature

@@ -484,6 +484,22 @@ impl<'a> Evaluator<'a> {
     /// The force and moment about `about` of the fluid on the walls of `patches`, from the pressures and viscous
     /// stresses the scheme takes through their faces. Errors with `Error::Invalid` when the state does not fit the mesh.
     pub fn wall_force(&self, state: &State, patches: &[u16], about: [f64; 3]) -> Result<WallForce> {
+        self.wall_faces(state, patches, about, |_, _, _| {})
+    }
+
+    /// The pressure force and the friction force on every face of `patches`, by face index: the terms
+    /// [`Evaluator::wall_force`] sums. The face's flux is not read, so a kept frame's fields serve.
+    pub fn wall_face_forces(&self, state: &State, patches: &[u16]) -> Result<Vec<(usize, V3, V3)>> {
+        let mut out = Vec::new();
+        self.wall_faces(state, patches, [0.0; 3], |f, pressure, tau| {
+            let s = self.mesh.faces().get(f).map_or([f64::NAN; 3], |x| x.area);
+            out.push((f, scale(s, pressure), [0, 1, 2].map(|i| -dot(tau[i], s))));
+        })?;
+        Ok(out)
+    }
+
+    /// [`Evaluator::wall_force`], showing `visit` each face with its pressure and viscous stress.
+    fn wall_faces(&self, state: &State, patches: &[u16], about: [f64; 3], mut visit: impl FnMut(usize, f64, &[V3; 3])) -> Result<WallForce> {
         self.check_state(state)?;
         let (mesh, fluid, t) = (self.mesh, self.fluid, state.time);
         let u: Vec<V3> = (0..mesh.cells()).map(|c| state.velocity(c)).collect();
@@ -510,6 +526,7 @@ impl<'a> Evaluator<'a> {
                 }
                 None => [[0.0; 3]; 3],
             };
+            visit(f, pressure, &tau);
             Ok((pressure, tau))
         })
     }

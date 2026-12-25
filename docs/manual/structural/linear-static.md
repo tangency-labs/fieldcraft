@@ -97,6 +97,31 @@ the source by at most the tolerance (a quarter of the source's mean element size
 takes the value at the closest point; nodes farther out get none and are counted in the reply.
 `model.initial_field.delete` removes a field.
 
+## Loads from a solved flow
+
+`model.load.from_fluid` puts the pressure and wall shear of a solved finite-volume fluid step on the
+faces of solids or shells, for parts that bend too little for the flow to notice:
+
+```json
+{"command": "model.load.from_fluid", "params": {"name": "Wind", "step": "Flow", "file": "duct.fc",
+  "walls": ["cover"], "set": "cover_outside", "tolerance": 0.5, "max_lost": 0.05}}
+```
+
+The two meshes need not match. Every wall face is sampled at points, each paired with the closest
+point of the structure's faces, and its force goes to that face's nodes by their shape functions
+(Farhat, Lesoinne & Le Tallec 1998), so the nodal forces do the work of the wall's traction and add
+up to its force. The moment is the same too, but for the gap between the surfaces times the force.
+The reply gives force, moment and area of both sides; the structure's area is that of the wall that
+reached it, not of the set. Wall force farther from the set than
+`tolerance` reaches nothing; when that is more than the fraction `max_lost` of all of it, the
+command refuses, and `walls` names the wall groups the set lies on.
+
+`frame` picks a kept frame (the last by default), `from` the mean of the frames from a time on;
+`dry_pressure` is the gauge pressure behind the wall. The shear is as accurate as the flow's mesh at
+the wall. The load is stored as nodal forces with the places of their nodes: after solving the flow or meshing the
+structure again, run the command again under the same name. The model check refuses the load when one
+of its nodes is gone or has moved, but not when only the faces between them changed.
+
 ## Theory
 
 The principle of virtual work with the isoparametric elements of the [Element

@@ -124,6 +124,16 @@ pub fn integrate_face(xyz: &[[f64; 3]], mut visit: impl FnMut(&[f64], [f64; 3]))
     Ok(())
 }
 
+/// The shape functions of a face of `nodes` nodes (3, 4, 6 or 8) at (ξ, η): in [−1, 1]² on a
+/// quadrilateral, the barycentric coordinates of the second and third corners on a triangle.
+pub fn face_shape(nodes: usize, xi: f64, eta: f64) -> Result<Vec<f64>> {
+    match nodes {
+        3 | 6 => Ok(triangle(nodes, xi, eta).n),
+        4 | 8 => Ok(quadrilateral(nodes, xi, eta).n),
+        n => Err(Error::Invalid(format!("a face has 3, 4, 6 or 8 nodes, not {n}"))),
+    }
+}
+
 /// A quadrature point of a reference face or edge: the shape function values, their
 /// derivatives along the face's natural coordinates ξ and η (an edge has ξ only; its `deta` is
 /// empty) and the weight.

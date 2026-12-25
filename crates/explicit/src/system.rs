@@ -1664,7 +1664,8 @@ impl System {
                 | Load::Traction { .. }
                 | Load::HydrostaticPressure { .. }
                 | Load::BearingLoad { .. }
-                | Load::RemoteLoad { .. } => {
+                | Load::RemoteLoad { .. }
+                | Load::NodalForces { .. } => {
                     let rotation = matches!(load, Load::Moment { .. });
                     for (label, v) in resolved.nodal_loads.get(name).map(Vec::as_slice).unwrap_or_default() {
                         let node = self.node(*label).ok_or_else(|| off_mesh(*label))?;

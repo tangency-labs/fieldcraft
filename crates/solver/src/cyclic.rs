@@ -222,6 +222,18 @@ impl<'m> Sector<'m> {
         paired.or_else(|| self.on_axis.iter().find_map(|n| has(*n)))
     }
 
+    /// Whether nodal forces are the same in every sector where the cuts meet them: along the
+    /// axis at the cuts and on it, and equal at the two nodes of each pair.
+    fn repeats(&self, mesh: &Mesh, values: &BTreeMap<u32, Vec3>) -> bool {
+        let value = |slot: usize| mesh.labels.get(slot).and_then(|l| values.get(l)).copied().unwrap_or([0.0; 3]);
+        let size = values.values().fold(0.0, |m: f64, v| m.max(largest(v)));
+        self.on_axis.iter().all(|s| self.along_axis(value(*s)))
+            && self.pairs.iter().all(|(low, high)| {
+                let (a, b) = (value(*low), value(*high));
+                self.along_axis(a) && self.along_axis(b) && largest(&sub(a, b)) <= SAME_VALUE * size
+            })
+    }
+
     fn check_materials(&self, model: &Model) -> Result<()> {
         for section in model.sections().values() {
             let Some(m) = model.material(&section.material) else { continue };
@@ -249,6 +261,7 @@ impl<'m> Sector<'m> {
                 Load::Traction { set, vector } | Load::BodyForce { set, vector } => (set_nodes(set), self.along_axis(*vector)),
                 // Its pressure varies about its own axis, along whatever the force points to.
                 Load::BearingLoad { set, .. } => (set_nodes(set), false),
+                Load::NodalForces { set, values, .. } => (set_nodes(set), self.repeats(mesh, values)),
                 Load::RemoteLoad { set, point, force, moment } => {
                     (set_nodes(set), self.radius(*point) <= self.tolerance && self.along_axis(*force) && self.along_axis(*moment))
                 }
