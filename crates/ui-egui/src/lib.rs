@@ -1590,6 +1590,7 @@ impl ModelApp {
             "geometry.datum.axis" => ("Axis", Collection::Datum),
             "geometry.datum.point" => ("Point", Collection::Datum),
             "geometry.partition" => ("Partition", Collection::Partition),
+            "model.requirement.create" => ("Requirement", Collection::DesignRequirement),
             "geometry.faces.merge" => ("Merge", Collection::FaceMerge),
             // An absorption is a face merge.
             "geometry.face.absorb" => ("Absorb", Collection::FaceMerge),

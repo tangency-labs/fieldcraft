@@ -317,6 +317,7 @@ pub(crate) fn tone(command: &str, v: &Value) -> Tone {
         || field_stopped(v)
         || (command == "model.check" && (positive(&v["errors"]) || positive(&v["warnings"])))
         || (command == "mesh.check.duplicates" && v["counts"].as_object().is_some_and(|c| c.values().any(positive)))
+        || (command == "results.requirements" && v["all_met"] != Value::Bool(true))
         || keeps_report(command, v);
     if warns { Tone::Warning } else { Tone::Ok }
 }

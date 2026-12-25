@@ -354,6 +354,7 @@ fn duplicable(def: Def) -> bool {
             | Def::Mass
             | Def::Spring
             | Def::Datum
+            | Def::Requirement
     )
 }
 
