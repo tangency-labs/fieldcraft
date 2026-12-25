@@ -45,7 +45,10 @@ impl Relaxation {
             return Err(Error::Limit(format!("a relaxation field holds at most {MAX_RELAXATION_CELLS} cells")));
         }
         for c in &self.cells {
-            if !matches!(c.kind, ElementKind::Tri3 | ElementKind::Quad4 | ElementKind::Tet4 | ElementKind::Wedge6 | ElementKind::Hex8) {
+            if !matches!(
+                c.kind,
+                ElementKind::Tri3 | ElementKind::Quad4 | ElementKind::Tet4 | ElementKind::Pyramid5 | ElementKind::Wedge6 | ElementKind::Hex8
+            ) {
                 return Err(Error::Invalid(format!("a relaxation cell is linear, not {}", c.kind.name())));
             }
             let n = c.kind.node_count();

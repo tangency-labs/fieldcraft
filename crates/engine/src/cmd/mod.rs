@@ -26,6 +26,7 @@ mod instances;
 mod line_mesh;
 mod linearize;
 pub(crate) mod mesh;
+mod smooth;
 mod step;
 
 pub use datum::edit_params as datum_edit_params;
@@ -202,6 +203,8 @@ pub static ALL: &[CommandSpec] = &[
     relax::RELAX,
     relax::APPLY,
     relax::DELETE,
+    smooth::SMOOTH,
+    smooth::UNTANGLE,
     node_move::MOVE,
     tags::TAG,
     tags::TAG_CLEAR,

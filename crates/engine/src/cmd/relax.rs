@@ -311,15 +311,23 @@ pub(crate) fn design_geometry(s: &Session, nodes: &BTreeSet<u32>, refuse_shells:
     Ok(g)
 }
 
+/// The elements of `body`, or of its cells: a body cut by partitions is meshed as `Base/a`, `Base/b/a`, ….
+fn meshed_elements(model: &Model, body: &str) -> Vec<u32> {
+    let meshed: BTreeSet<&str> = model.classification().entities().iter().map(|r| r.body.as_str()).collect();
+    meshed.into_iter().filter(|m| is_or_in(m, body)).flat_map(|m| model.body_elements(m)).collect()
+}
+
+/// `name` is `body` or one of its cells.
+fn is_or_in(name: &str, body: &str) -> bool {
+    name.strip_prefix(body).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// The nodes of `bodies`' elements, when given.
-fn body_nodes(model: &Model, p: &Value) -> Result<Option<(Vec<String>, BTreeSet<u32>)>> {
+pub(super) fn body_nodes(model: &Model, p: &Value) -> Result<Option<(Vec<String>, BTreeSet<u32>)>> {
     let Some(bodies) = super::opt::<Vec<String>>(p, "bodies")? else { return Ok(None) };
     let mut nodes = BTreeSet::new();
-    // A body cut into cells by partitions is meshed as its cells (`Base/a`, `Base/b/a`, …).
-    let meshed: BTreeSet<String> = model.classification().entities().iter().map(|r| r.body.clone()).collect();
     for b in &bodies {
-        let cell = format!("{b}/");
-        let elements: Vec<u32> = meshed.iter().filter(|m| *m == b || m.starts_with(&cell)).flat_map(|m| model.body_elements(m)).collect();
+        let elements = meshed_elements(model, b);
         if elements.is_empty() {
             return Err(EngineError::Params(format!("body `{}` has no mesh", b.chars().take(80).collect::<String>())));
         }
@@ -510,7 +518,7 @@ fn iterations(p: &Value) -> Result<usize> {
 }
 
 /// The nodes the relaxation may touch: the weighted ones and their elements' nodes.
-fn touched(model: &Model, weights: &BTreeMap<u32, f64>) -> BTreeSet<u32> {
+pub(super) fn touched(model: &Model, weights: &BTreeMap<u32, f64>) -> BTreeSet<u32> {
     let mut out: BTreeSet<u32> = weights.keys().copied().collect();
     for e in model.elements().values() {
         if e.nodes.iter().any(|n| weights.contains_key(n)) {
@@ -676,9 +684,14 @@ fn relax_nodes(s: &mut Session, p: &Value) -> Result<Value> {
     if w.is_empty() {
         return Err(EngineError::Params("no mesh nodes in the region to relax".into()));
     }
+    relax_weighted(s, p, &w, sphere)
+}
+
+/// Relax the nodes of `w` for `p`'s iterations and keep the field, as `mesh.node.relax` replies it.
+pub(super) fn relax_weighted(s: &mut Session, p: &Value, w: &BTreeMap<u32, f64>, sphere: Option<([f64; 3], f64)>) -> Result<Value> {
     let iterations = iterations(p)?;
-    let g = design_geometry(s, &touched(&s.model, &w), true)?;
-    let r = relax::relax(&s.model, &w, iterations, &g)?;
+    let g = design_geometry(s, &touched(&s.model, w), true)?;
+    let r = relax::relax(&s.model, w, iterations, &g)?;
     let field_name = match super::opt::<String>(p, "field")? {
         Some(n) => n,
         None => (1..).map(|i| format!("Relax{i}")).find(|n| s.model.relaxation(n).is_none()).unwrap_or_else(|| "Relax".into()),
@@ -718,8 +731,15 @@ fn relax_nodes(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-/// Apply field `name` to the nodes of `bodies` (or of the whole mesh).
-fn apply_field(s: &mut Session, name: &str, bodies: &[String], polish: f64, locked: &BTreeSet<u32>) -> Result<Relaxed> {
+/// Apply field `name` to the nodes of `bodies` (or of the whole mesh), of `within` alone when given.
+fn apply_field(
+    s: &mut Session,
+    name: &str,
+    bodies: &[String],
+    polish: f64,
+    locked: &BTreeSet<u32>,
+    within: Option<&BTreeSet<u32>>,
+) -> Result<Relaxed> {
     let field = s
         .model
         .relaxation(name)
@@ -731,7 +751,7 @@ fn apply_field(s: &mut Session, name: &str, bodies: &[String], polish: f64, lock
         nodes.extend(s.model.nodes().keys().copied());
     } else {
         for b in bodies {
-            for e in s.model.body_elements(b) {
+            for e in meshed_elements(&s.model, b) {
                 if let Some(el) = s.model.element(e) {
                     nodes.extend(el.nodes.iter().copied());
                 }
@@ -739,7 +759,11 @@ fn apply_field(s: &mut Session, name: &str, bodies: &[String], polish: f64, lock
         }
     }
     // Only nodes the field reaches need constraints.
-    nodes.retain(|n| !locked.contains(n) && s.model.node(*n).is_some_and(|p| relax::field_displacement(&field.cells, p.xyz).is_some()));
+    nodes.retain(|n| {
+        !locked.contains(n)
+            && within.is_none_or(|w| w.contains(n))
+            && s.model.node(*n).is_some_and(|p| relax::field_displacement(&field.cells, p.xyz).is_some())
+    });
     let g = design_geometry(s, &nodes, true)?;
     let r = relax::apply_field(&s.model, &field.cells, Some(&nodes), &g, polish)?;
     for (n, x) in &r.positions {
@@ -755,7 +779,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     if !(0.0..=1.0).contains(&polish) {
         return Err(EngineError::param("polish", ProblemKind::NotInRange { min: 0.0, max: 1.0 }));
     }
-    let r = apply_field(s, &name, &bodies, polish, &BTreeSet::new())?;
+    let r = apply_field(s, &name, &bodies, polish, &BTreeSet::new(), None)?;
     Ok(json!({
         "moved": r.moved,
         "nodes_changed": r.positions.len(),
@@ -781,11 +805,27 @@ pub(super) fn tet_remesh_locks(s: &Session, reply: &Value) -> BTreeSet<u32> {
     skin
 }
 
-/// After a remesh (`id`), apply again every field marked `reapply`; its reply lists them.
-pub(crate) fn after_remesh(s: &mut Session, id: &str, mut reply: Value) -> Result<Value> {
-    if !REMESH.contains(&id) {
-        return Ok(reply);
+/// The model before a remesh (`id`), kept when a field is to be applied again after it.
+pub(crate) fn before_remesh(s: &Session, id: &str) -> Option<Model> {
+    (REMESH.contains(&id) && s.model.relaxations().values().any(|f| f.reapply)).then(|| s.model.clone())
+}
+
+/// The nodes of the elements that are new or changed since `old`, but for those an unchanged element uses too.
+fn remeshed_nodes(old: &Model, new: &Model) -> BTreeSet<u32> {
+    let (mut remeshed, mut kept) = (BTreeSet::new(), BTreeSet::new());
+    for (label, e) in new.elements() {
+        let same = old.element(*label) == Some(e) && e.nodes.iter().all(|n| old.node(*n) == new.node(*n));
+        let nodes = if same { &mut kept } else { &mut remeshed };
+        nodes.extend(e.nodes.iter().copied());
     }
+    &remeshed - &kept
+}
+
+/// After a remesh (`id`) of the model `old` ([`before_remesh`]), apply again every field marked `reapply` to
+/// the nodes that are new; its reply lists them. A mesh the command left alone keeps the moves it has.
+pub(crate) fn after_remesh(s: &mut Session, old: Option<&Model>, id: &str, mut reply: Value) -> Result<Value> {
+    let Some(old) = old else { return Ok(reply) };
+    let remeshed = remeshed_nodes(old, &s.model);
     let fields: Vec<String> = s.model.relaxations().iter().filter(|(_, f)| f.reapply).map(|(n, _)| n.clone()).collect();
     let tet_bodies = (id == "mesh.tet.generate" && reply["meshing"] == "together")
         .then(|| reply["bodies"].as_array().into_iter().flatten().filter_map(|b| b["body"].as_str().map(str::to_owned)).collect::<Vec<_>>());
@@ -795,12 +835,12 @@ pub(crate) fn after_remesh(s: &mut Session, id: &str, mut reply: Value) -> Resul
         let mut scope = Vec::new();
         if let Some(bodies) = &tet_bodies {
             let original = &s.model.relaxation(&name).ok_or_else(|| EngineError::Params(format!("no relaxation field `{name}`")))?.bodies;
-            scope.extend(bodies.iter().filter(|b| original.is_empty() || original.contains(b)).cloned());
+            scope.extend(bodies.iter().filter(|b| original.is_empty() || original.iter().any(|o| is_or_in(b, o))).cloned());
             if scope.is_empty() {
                 continue;
             }
         }
-        let r = apply_field(s, &name, &scope, 0.3, &locked)?;
+        let r = apply_field(s, &name, &scope, 0.3, &locked, Some(&remeshed))?;
         applied.push(json!({"field": name, "moved": r.moved}));
     }
     if !applied.is_empty()
