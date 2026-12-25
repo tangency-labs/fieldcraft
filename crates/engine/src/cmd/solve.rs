@@ -196,7 +196,7 @@ fn outlet_reflection(_: &mut Session, p: &Value) -> Result<Value> {
 pub const FLUID: CommandSpec = CommandSpec {
     id: "solve.fluid",
     label: "Solve Fluid Step",
-    params: r#"{"step": "Flow", "backend": "cpu", "max_cells": 16000000, "max_steps": 10000000, "max_cell_updates": 1e12, "max_frame_bytes": 2e9, "threads": 8, "estimate": false} — runs a fluid step with the lattice Boltzmann solver (the only fluid step when `step` is left out): obstacles are triangulated from the open design or taken from imported surfaces; returns `execution` (`completed` or `diverged`), the time step, relaxation time, Mach number (`mach`: an estimate from the characteristic velocity), `max_mach` and `max_lattice_speed` (the true largest local Mach number and lattice speed over every fluid cell at the sampled steps, open layers included; a run above Mach 0.1 warns; `mach_basis` is `lattice` for these), mass, `validity` (density ratios and local Mach extrema including open layers, measured on the field reads the run makes anyway (frames, steady-monitor samples, the final field), at most one per `field_every_steps`, with the caps; force peak/jump ratios; the proposed 0.02 density-departure and 0.2 Mach envelope is a study diagnostic, never validation; excursions between samples are unknown), the largest speed of all frames (`max_speed`, at `max_speed_time`) and of the last frame (`final_max_speed`), over interior fluid cells (the open-boundary layers are excluded, convective outlets too, because a wake reaching a uniform pressure outlet distorts the last layer), the final force on every wall and, with heat, the thermal relaxation time, the fluid's temperature range and the heat into every wall, and per conducting solid (`solids`) its temperature range and mean, its power, the heat its faces give the fluid, its `peak` temperature (at `peak_time`: the steady value when the run reached steady state, else the highest over the frames), its `limit`, the `margin` (limit less peak; negative over it) and `ok`, and over them `components_ok` (null when no solid has a limit); `ports` reports each open box face's separate inflow and outflow: volume flow, reference-density mass flow, flow-weighted temperature and static gauge pressure, and advective sensible heat relative to its stated temperature reference (not a complete energy balance); the same ports follow the displayed frame in results.* replies and Results > Inlets and outlets; with fans, porous zones and actuator disks, each one's volume flow and its pressure rise (a fan's operating point: `pressure_rise` from its curve, and `measured_pressure_rise`; an actuator disk's `pressure_rise` is its imposed thrust over its effective area) or `pressure_drop`; the measured values are the static-pressure difference between the fluid cell layers just outside the zone, so they include the wall friction over its thickness plus one cell (final and mean over the last quarter of the run); an actuator disk with no fluid cell on one side to read (an obstacle or the box's end) has a null `measured_pressure_rise`: not measured; with a free surface, `free_surface`: the liquid's `initial_mass`, its `mass` at the end, what the inlets `injected` and the `mass_error` of that balance (round-off when all is well), the `fill` share of the fluid cells that is liquid and the counts of liquid, interface and gas cells; with a steady rule, `stop`: why and when the run stopped, its monitors' history (in the display units, `units`) and, with averaging, `averages`: per quantity its mean, its root mean square about the mean (`rms`, a difference: a temperature's in `rms_unit`, without the scale's offset) and its extremes over the samples averaged from `from` on; `backend` is `cpu` (the default: double precision, the same result on every machine) or `gpu` (the step on the GPU `FIELDCRAFT_GPU` picks, single precision, within the backend's stated tolerance of the CPU; an error when the build has none); left out, it is FIELDCRAFT_SOLVE_BACKEND's when that is set, else the step's saved preference (solve.settings), which on a machine with no suitable GPU falls back as it says, with a `notice` (the reply's `backend_choice` says what chose it), else the CPU; `max_steps` may only be lowered; `max_cells` (16000000 by default), `max_cell_updates` (1e12) and `max_frame_bytes` (2e9) may be raised up to what the machine's memory bound holds (half its physical memory), and a run with a raised `max_cells` or `max_frame_bytes` must fit in that bound; the reply's `memory` gives the run's estimate (`flow_bytes`, `frame_bytes` at about 16 bytes per cell per frame, 20 with heat, `total_bytes`) against `bound_bytes`, the `frames_that_fit` and each cap's `ceilings`, and on the GPU the population buffer against the device's limit per buffer; `"estimate": true` returns only that, without solving; a run over a cap is refused before it starts, saying what to change; `checkpoint` is an explicit native CPU restart path; `checkpoint_every` is required with a checkpoint path (including on resume) and saves every N steps and at a sound final stop; choose its interval for the run size and storage cost; `resume: true` restores it with matching model, triangulated geometry and solver settings; thread count and checkpoint cadence may change; checkpoints are kept after success/cancellation, use atomic replacement and report last_checkpoint/resumed_from; GPU/browser/other solvers and automatic discovery are not supported yet; `threads` as for solve.static; the reply's `provenance` says what made the result: `version`, `commit` (null when the build recorded none), `modified` (whether the sources had changes since it), `target`, `profile` and `rustc` of the build (as app.version), `backend` (`cpu` or `gpu`), `gpu` (null on the CPU; its `adapter`, and its `api`, `driver` and `driver_info`, null where the backend did not report them), `threads` (null on the GPU) and `checkpoint_identity` (with a checkpoint: the hex hash of the step's inputs, geometry and settings, the same for every run that may resume it)"#,
+    params: r#"{"step": "Flow", "backend": "cpu", "max_cells": 16000000, "max_steps": 10000000, "max_cell_updates": 1e12, "max_frame_bytes": 2e9, "threads": 8, "estimate": false} — runs a fluid step with the lattice Boltzmann solver (the only fluid step when `step` is left out): obstacles are triangulated from the open design or taken from imported surfaces; returns `execution` (`completed` or `diverged`), the time step, relaxation time, Mach number (`mach`: an estimate from the characteristic velocity), `max_mach` and `max_lattice_speed` (the true largest local Mach number and lattice speed over every fluid cell at the sampled steps, open layers included; a run above Mach 0.1 warns; `mach_basis` is `lattice` for these), `regime` (pre-run `tau`, `mach`, `grid_reynolds`, expected first-cell `wall.y_plus` with a wall model/damping, and `notices` for near-limit settings and known fragile combinations, which also enter `warnings`), mass, `validity` (density ratios and local Mach extrema including open layers, measured on the field reads the run makes anyway (frames, steady-monitor samples, the final field), at most one per `field_every_steps`, with the caps; force peak/jump ratios; the proposed 0.02 density-departure and 0.2 Mach envelope is a study diagnostic, never validation; excursions between samples are unknown), the largest speed of all frames (`max_speed`, at `max_speed_time`) and of the last frame (`final_max_speed`), over interior fluid cells (the open-boundary layers are excluded, convective outlets too, because a wake reaching a uniform pressure outlet distorts the last layer), the final force on every wall and, with heat, the thermal relaxation time, the fluid's temperature range and the heat into every wall, and per conducting solid (`solids`) its temperature range and mean, its power, the heat its faces give the fluid, its `peak` temperature (at `peak_time`: the steady value when the run reached steady state, else the highest over the frames), its `limit`, the `margin` (limit less peak; negative over it) and `ok`, and over them `components_ok` (null when no solid has a limit); `ports` reports each open box face's separate inflow and outflow: volume flow, reference-density mass flow, flow-weighted temperature and static gauge pressure, and advective sensible heat relative to its stated temperature reference (not a complete energy balance); the same ports follow the displayed frame in results.* replies and Results > Inlets and outlets; with fans, porous zones and actuator disks, each one's volume flow and its pressure rise (a fan's operating point: `pressure_rise` from its curve, and `measured_pressure_rise`; an actuator disk's `pressure_rise` is its imposed thrust over its effective area) or `pressure_drop`; the measured values are the static-pressure difference between the fluid cell layers just outside the zone, so they include the wall friction over its thickness plus one cell (final and mean over the last quarter of the run); an actuator disk with no fluid cell on one side to read (an obstacle or the box's end) has a null `measured_pressure_rise`: not measured; with a free surface, `free_surface`: the liquid's `initial_mass`, its `mass` at the end, what the inlets `injected` and the `mass_error` of that balance (round-off when all is well), the `fill` share of the fluid cells that is liquid and the counts of liquid, interface and gas cells; with a steady rule, `stop`: why and when the run stopped, its monitors' history (in the display units, `units`) and, with averaging, `averages`: per quantity its mean, its root mean square about the mean (`rms`, a difference: a temperature's in `rms_unit`, without the scale's offset) and its extremes over the samples averaged from `from` on; `backend` is `cpu` (the default: double precision, the same result on every machine) or `gpu` (the step on the GPU `FIELDCRAFT_GPU` picks, single precision, within the backend's stated tolerance of the CPU; an error when the build has none); left out, it is FIELDCRAFT_SOLVE_BACKEND's when that is set, else the step's saved preference (solve.settings), which on a machine with no suitable GPU falls back as it says, with a `notice` (the reply's `backend_choice` says what chose it), else the CPU; `max_steps` may only be lowered; `max_cells` (16000000 by default), `max_cell_updates` (1e12) and `max_frame_bytes` (2e9) may be raised up to what the machine's memory bound holds (half its physical memory), and a run with a raised `max_cells` or `max_frame_bytes` must fit in that bound; the reply's `memory` gives the run's estimate (`flow_bytes`, `frame_bytes` at about 16 bytes per cell per frame, 20 with heat, `total_bytes`) against `bound_bytes`, the `frames_that_fit` and each cap's `ceilings`, and on the GPU the population buffer against the device's limit per buffer; `"estimate": true` runs the same setup and limit checks (`Setup::new`) without allocating the flow and returns `memory` and `regime` without solving; a run over a cap or outside stability limits is refused before it starts, saying what to change; `checkpoint` is an explicit native CPU restart path; `checkpoint_every` is required with a checkpoint path (including on resume) and saves every N steps and at a sound final stop; choose its interval for the run size and storage cost; `resume: true` restores it with matching model, triangulated geometry and solver settings; thread count and checkpoint cadence may change; checkpoints are kept after success/cancellation, use atomic replacement and report last_checkpoint/resumed_from; GPU/browser/other solvers and automatic discovery are not supported yet; `threads` as for solve.static; the reply's `provenance` says what made the result: `version`, `commit` (null when the build recorded none), `modified` (whether the sources had changes since it), `target`, `profile` and `rustc` of the build (as app.version), `backend` (`cpu` or `gpu`), `gpu` (null on the CPU; its `adapter`, and its `api`, `driver` and `driver_info`, null where the backend did not report them), `threads` (null on the GPU) and `checkpoint_identity` (with a checkpoint: the hex hash of the step's inputs, geometry and settings, the same for every run that may resume it)"#,
     form: Some(super::forms::SOLVE_FLUID),
     kind: CommandKind::Model,
     requires: &[Requirement::FluidAnalysis, Requirement::Step],
@@ -1227,7 +1227,7 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
     if checkpoint_path.is_some() && checkpoint_every == 0 {
         return Err(EngineError::Params("checkpoint requires an explicit checkpoint_every step interval, including on resume".into()));
     }
-    let estimate = fluid_estimate(s, p)?;
+    let mut estimate = fluid_estimate(s, p)?;
     if checkpoint_path.is_some() && estimate.memory.backend != fieldcraft_lbm::Choice::Cpu {
         return Err(EngineError::Params("checkpoint/resume currently supports CPU fluid solves only; choose backend: cpu explicitly".into()));
     }
@@ -1249,8 +1249,22 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
             )));
         }
     }
+    // Bound triangulation and setup by the cell cap so hostile huge domains refuse at once.
+    estimate.limits.check_cells(domain.cells()?)?;
+    let limits = estimate.limits;
+    let backend = estimate.memory.backend;
+    let chosen = estimate.backend.clone();
+    let planes: Vec<BoxFace> = domain.symmetry_planes().collect();
+    let selected_step = selected_step.name.clone();
+    let obstacles = obstacles(s, domain)?;
+    let setup = fieldcraft_lbm::Setup::new(&s.model, step.as_deref(), &obstacles, &limits)?;
+    let memory = fieldcraft_lbm::Memory::of(&setup, backend)?;
+    memory.check(&limits)?;
+    estimate.memory = memory;
+    estimate.problem = None;
+    let regime = setup.regime();
     if opt::<bool>(p, "estimate")? == Some(true) {
-        let mut reply = json!({"memory": estimate.to_json()});
+        let mut reply = json!({"memory": estimate.to_json(), "regime": regime});
         if checkpoint_path.is_some() {
             reply["checkpoint_estimate"] = json!(
                 "The final checkpoint run also checks restored flow, retained histories, monitor windows and a 64 KiB streaming buffer against the memory bound after preparing topology; this frame estimate excludes those extra histories/windows."
@@ -1258,12 +1272,6 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return Ok(reply);
     }
-    let limits = estimate.limits;
-    let backend = estimate.memory.backend;
-    let chosen = estimate.backend.clone();
-    let planes: Vec<BoxFace> = domain.symmetry_planes().collect();
-    let selected_step = selected_step.name.clone();
-    let obstacles = obstacles(s, domain)?;
     let thread_count = threads(s, p)?;
     let mut identity = None;
     let mut checkpoint = if let Some(path) = checkpoint_path {
@@ -1282,11 +1290,10 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    let model = &s.model;
     let (ran_on, solved) = with_threads(thread_count, || {
         let solved = match checkpoint.as_mut() {
-            Some(store) => fieldcraft_lbm::solve::solve_fluid_checkpointed(model, step.as_deref(), &obstacles, &limits, store),
-            None => fieldcraft_lbm::solve_fluid_on(model, step.as_deref(), &obstacles, &limits, backend),
+            Some(store) => fieldcraft_lbm::solve::solve_fluid_checkpointed_setup(&setup, &obstacles, &limits, store),
+            None => fieldcraft_lbm::solve::solve_fluid_setup(&setup, &obstacles, &limits, backend),
         };
         (parallel::current_threads(), solved)
     });
@@ -1304,6 +1311,12 @@ fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
     summary["max_lattice_speed"] = json!(peak.map(|m| m * fieldcraft_lbm::lattice::CS2.sqrt()));
     summary["memory"] = estimate.to_json();
     summary["backend_choice"] = chosen.to_json();
+    summary["regime"] = json!(&regime);
+    if let Some(warnings) = summary["warnings"].as_array_mut() {
+        for notice in regime.extra_notices() {
+            warnings.push(json!(notice));
+        }
+    }
     let observed = observed_backend();
     summary["provenance"] = crate::provenance::solve(
         match backend {
@@ -3990,6 +4003,161 @@ pub(crate) mod tests {
         assert!(e.summary().starts_with("Memory: 5 frames × 8 cells: 0 MB of frames"), "{}", e.summary());
         assert!(e.summary().contains("Runs with raised caps may take up to 32.0 GB on this machine"), "{}", e.summary());
         assert!(e.problem.as_deref().is_some_and(|p| p.contains("frames fit")), "{e:?}");
+    }
+
+    /// #914: `solve.fluid {"estimate": true}` runs `Setup::new` (with triangulated obstacles) so it
+    /// refuses Mach/τ/limit errors with the exact same message as the solve, refuses huge cell
+    /// counts before triangulating, and reports the `regime` object carried by the solved reply.
+    #[test]
+    fn fluid_estimate_refuses_like_solve_and_reports_regime() {
+        let mut s = Session::default();
+        couette(&mut s);
+        // Well inside limits: `regime` has no notices and matches the solved reply.
+        let est = s.execute("solve.fluid", &json!({"estimate": true})).unwrap();
+        let solved = s.execute("solve.fluid", &json!({})).unwrap();
+        assert_eq!(est["regime"], solved["regime"]);
+        assert_eq!(est["regime"]["notices"], json!([]));
+        assert!(est["regime"]["tau"]["above_min"].as_f64().unwrap() > 0.0);
+        assert!(est["regime"]["mach"]["below_limit"].as_f64().unwrap() > 0.0);
+
+        // Mach above MAX_MACH (0.3): estimate refuses with the exact solve message.
+        let mut bad_mach = s.clone();
+        bad_mach
+            .execute("model.step.edit", &json!({"name": "Shear", "procedure": {"type": "fluid", "domain": "Gap", "steps": 4, "time_step": 0.25}}))
+            .unwrap();
+        let e_est = bad_mach.execute("solve.fluid", &json!({"estimate": true})).unwrap_err().to_string();
+        let e_run = bad_mach.execute("solve.fluid", &json!({})).unwrap_err().to_string();
+        assert_eq!(e_est, e_run);
+        assert!(e_est.contains("lattice Mach number"), "{e_est}");
+
+        // τ below MIN_TAU (0.505): estimate refuses with the exact solve message.
+        let mut bad_tau = Session::default();
+        let periodic = json!({"type": "periodic"});
+        bad_tau
+            .run_script(&json!([
+                {"command": "model.material.create", "params": {"name": "Thin", "density": 1.0, "fluid": {"type": "newtonian", "viscosity": 1e-4}}},
+                {"command": "model.fluid_domain.create", "params": {"name": "Box", "material": "Thin", "min": [0, 0, 0], "max": [0.4, 0.4, 0.4], "spacing": 0.1,
+                    "faces": {"x_min": periodic, "x_max": periodic, "z_min": periodic, "z_max": periodic}, "initial_velocity": [1.0, 0, 0]}},
+                {"command": "model.step.create", "params": {"name": "Run", "procedure": {"type": "fluid", "domain": "Box", "steps": 4, "time_step": 0.005}}},
+            ]))
+            .unwrap();
+        let e_est = bad_tau.execute("solve.fluid", &json!({"estimate": true})).unwrap_err().to_string();
+        let e_run = bad_tau.execute("solve.fluid", &json!({})).unwrap_err().to_string();
+        assert_eq!(e_est, e_run);
+        assert!(e_est.contains("relaxation time τ"), "{e_est}");
+
+        // Hostile huge cell count: refused immediately against max_cells before triangulation.
+        let mut huge = Session::default();
+        huge.run_script(&json!([
+            {"command": "model.material.create", "params": {"name": "Air", "density": 1.0, "fluid": {"type": "newtonian", "viscosity": 1e-5}}},
+            {"command": "model.fluid_domain.create", "params": {"name": "Huge", "material": "Air", "min": [0, 0, 0], "max": [10.0, 10.0, 10.0], "spacing": 1e-3,
+                "faces": {"x_min": periodic, "x_max": periodic, "z_min": periodic, "z_max": periodic}}},
+            {"command": "model.step.create", "params": {"name": "Run", "procedure": {"type": "fluid", "domain": "Huge", "steps": 1, "time_step": 1e-4}}},
+        ]))
+        .unwrap();
+        let e_huge_est = huge.execute("solve.fluid", &json!({"estimate": true})).unwrap_err().to_string();
+        let e_huge_run = huge.execute("solve.fluid", &json!({})).unwrap_err().to_string();
+        assert_eq!(e_huge_est, e_huge_run);
+        assert!(e_huge_est.contains("above the cap"), "{e_huge_est}");
+
+        // Near-limit Mach (> 0.1) + fragile combination (#1153): notice in `regime.notices` and
+        // merged into solved `warnings` without duplicating or touching stored `FluidResult::warnings`.
+        let mut fragile = Session::default();
+        fragile
+            .run_script(&json!([
+                {"command": "model.material.create", "params": {"name": "Fluid", "density": 1.0, "fluid": {"type": "newtonian", "viscosity": 0.01}}},
+                {"command": "model.fluid_domain.create", "params": {"name": "Box", "material": "Fluid", "min": [0, 0, 0], "max": [0.4, 0.4, 0.4], "spacing": 0.1,
+                    "faces": {"x_min": {"type": "velocity", "velocity": [1.0, 0, 0]}, "x_max": {"type": "pressure", "pressure": 0}, "z_min": periodic, "z_max": periodic}}},
+                {"command": "model.step.create", "params": {"name": "Run", "procedure": {
+                    "type": "fluid", "domain": "Box", "steps": 4, "time_step": 0.01, "collision": "hrr", "sigma": 0.99, "inlet_ramp": 0.02,
+                    "turbulence": {"type": "vreman", "constant": 0.18}
+                }}},
+            ]))
+            .unwrap();
+        let est = fragile.execute("solve.fluid", &json!({"estimate": true})).unwrap();
+        let notices = est["regime"]["notices"].as_array().unwrap();
+        assert!(notices.iter().any(|n| n.as_str().is_some_and(|t| t.contains("Mach"))), "{notices:?}");
+        assert!(notices.iter().any(|n| n.as_str().is_some_and(|t| t.contains("#1153"))), "{notices:?}");
+        let solved = fragile.execute("solve.fluid", &json!({})).unwrap();
+        assert_eq!(est["regime"], solved["regime"]);
+        let warnings = solved["warnings"].as_array().unwrap();
+        assert_eq!(warnings.iter().filter(|w| w.as_str().is_some_and(|t| t.starts_with("lattice Mach number"))).count(), 1, "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.as_str().is_some_and(|t| t.contains("#1153"))), "{warnings:?}");
+        let StepResult::Fluid(stored) = fragile.result("Run").unwrap().as_ref() else {
+            panic!("expected fluid result");
+        };
+        let expected_mach_warning = format!(
+            "lattice Mach number {:.3}: the compressibility error, of order Ma² ≈ {:.1}%, may be visible",
+            est["regime"]["mach"]["value"].as_f64().unwrap(),
+            100.0 * est["regime"]["mach"]["value"].as_f64().unwrap().powi(2)
+        );
+        assert_eq!(
+            stored.warnings.first().map(String::as_str),
+            Some(expected_mach_warning.as_str()),
+            "stored Setup Mach warning matches pre-change wording verbatim: {:?}",
+            stored.warnings
+        );
+        assert!(!stored.warnings.iter().any(|w| w.contains("#1153")), "stored result warnings unchanged: {:?}", stored.warnings);
+    }
+
+    /// #914: wall-regime `y⁺` estimate matches Dean's correlation on box walls, carries identically
+    /// into the solved reply, and reports `estimate: "none"` for obstacle-only walls.
+    #[test]
+    fn fluid_estimate_reports_wall_regime_and_matches_solved_reply() {
+        let mut s = Session::default();
+        let dx = 1.0 / 6.0;
+        let periodic = json!({"type": "periodic"});
+        let dt = 0.1 * dx / 15.7;
+        s.run_script(&json!([
+            {"command": "model.material.create", "params": {"name": "Air", "density": 1.0, "fluid": {"type": "newtonian", "viscosity": 1.0 / 180.0}}},
+            {"command": "model.fluid_domain.create", "params": {"name": "Channel", "material": "Air", "min": [0, 0, 0], "max": [4.0 * dx, 2.0 + dx, 4.0 * dx], "spacing": dx,
+                "faces": {"x_min": periodic, "x_max": periodic, "z_min": periodic, "z_max": periodic},
+                "initial_velocity": [15.7, 0, 0], "acceleration": [1.0, 0, 0]}},
+            {"command": "model.step.create", "params": {"name": "Run", "procedure": {
+                "type": "fluid", "domain": "Channel", "steps": 4, "time_step": dt, "frames": 2, "collision": "hrr",
+                "turbulence": {"type": "smagorinsky", "constant": 0.1, "van_driest": 26.0, "wall_model": "spalding_bounce"}
+            }}},
+        ]))
+        .unwrap();
+        let est = s.execute("solve.fluid", &json!({"estimate": true})).unwrap();
+        let solved = s.execute("solve.fluid", &json!({})).unwrap();
+        assert_eq!(est["regime"], solved["regime"]);
+        assert_eq!(est["regime"]["wall"]["estimate"], json!("dean_1978"));
+        assert_eq!(est["regime"]["wall"]["first_cell_spacings"], json!(1.0));
+        let re_dean: f64 = 15.7 * 2.0 * 180.0;
+        let expected_y_plus = dx * (15.7 * (0.5 * 0.073 * re_dean.powf(-0.25)).sqrt()) * 180.0;
+        assert!((est["regime"]["wall"]["y_plus"].as_f64().unwrap() - expected_y_plus).abs() < 1e-12);
+        assert!(solved["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|t| t.contains("#1057"))));
+
+        // Obstacle-only walls (velocity inlet, pressure outlet, symmetry sides) report `estimate: "none"`.
+        use fieldcraft_geometry::sample::{Plate, plate_design};
+        let dir = std::env::temp_dir().join(format!("fieldcraft-fluid-regime-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plate.solidcraft");
+        std::fs::write(&path, plate_design(&Plate::default()).unwrap()).unwrap();
+        let mut obs = Session::default();
+        obs.execute("geometry.open", &json!({"path": path.to_str().unwrap()})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let bodies = obs.execute("geometry.bodies", &json!({})).unwrap();
+        let [lo, hi] = [0, 1].map(|k| bodies[0]["bbox"][k].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>());
+        let min: Vec<f64> = lo.iter().map(|v| (v / 5.0).floor() * 5.0 - 20.0).collect();
+        let max: Vec<f64> = hi.iter().map(|v| (v / 5.0).ceil() * 5.0 + 20.0).collect();
+        let sym = json!({"type": "symmetry"});
+        obs.run_script(&json!([
+            {"command": "model.material.create", "params": {"name": "Air", "density": 1e-9, "fluid": {"type": "newtonian", "viscosity": 1e-7}}},
+            {"command": "model.fluid_domain.create", "params": {"name": "Box", "material": "Air", "min": min, "max": max, "spacing": 5,
+                "obstacles": ["Body1"],
+                "faces": {"x_min": {"type": "velocity", "velocity": [10, 0, 0]}, "x_max": {"type": "pressure", "pressure": 0}, "y_min": sym, "y_max": sym, "z_min": sym, "z_max": sym}}},
+            {"command": "model.step.create", "params": {"name": "Run", "procedure": {
+                "type": "fluid", "domain": "Box", "steps": 4, "collision": "hrr",
+                "turbulence": {"type": "smagorinsky", "constant": 0.1, "wall_model": "musker"}
+            }}},
+        ]))
+        .unwrap();
+        let obs_est = obs.execute("solve.fluid", &json!({"estimate": true})).unwrap();
+        assert_eq!(obs_est["regime"]["wall"]["estimate"], json!("none"));
+        assert_eq!(obs_est["regime"]["wall"]["y_plus"], json!(0.0));
+        assert!(obs_est["regime"]["notices"].as_array().unwrap().iter().all(|n| n.as_str().is_none_or(|t| !t.contains("log-layer minimum"))));
     }
 
     #[test]

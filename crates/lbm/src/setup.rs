@@ -102,9 +102,60 @@ pub const TRT_STREAM_LIMIT: f64 = 5.6;
 /// on 64 cells at every `τ_T`. Below `τ_T = ½ + √Λ_T` (0.79) the scalar lattice keeps a single
 /// relaxation time ([`thermal_magic`]).
 pub const THERMAL_MAGIC: f64 = 1.0 / 12.0;
+/// Lattice Mach number threshold above which compressibility error becomes visible (`MACH_WARNING`).
+pub const MACH_WARNING_THRESHOLD: f64 = 0.1;
 /// A lattice Mach number above this (with its round-off) is warned about: the compressibility
 /// error, of order Ma², becomes visible.
-pub(crate) const MACH_WARNING: f64 = 0.1 + 1e-12; // unit-factors: a Mach number, with its round-off
+pub(crate) const MACH_WARNING: f64 = MACH_WARNING_THRESHOLD + 1e-12; // unit-factors: a Mach number, with its round-off
+/// Thermal relaxation time `τ_T = 4 α_lat + ½` above which heat diffuses fast over a single
+/// step (`α_lat > 3/8`, twice [`AUTO_TAU_MAX`]) and transients are coarse in time; `Setup::new`
+/// warns so the user can lower `time_step` if following a transient.
+pub(crate) const THERMAL_TAU_WARNING: f64 = 2.0;
+
+pub(crate) fn laminar_or_eddy_min_tau(eddy: bool) -> f64 {
+    if eddy { MIN_TAU_TURBULENT } else { MIN_TAU }
+}
+
+pub(crate) fn mrt_min_tau() -> f64 {
+    3.0 * crate::mrt::MIN_VISCOSITY + 0.5
+}
+
+pub(crate) fn mrt_stream_min_tau() -> f64 {
+    3.0 * crate::mrt::MIN_VISCOSITY_AT_MACH_0_1 + 0.5
+}
+
+pub(crate) fn base_min_tau(collision: Collision, eddy: bool, rheology: bool) -> f64 {
+    let floor = if rheology { MIN_TAU } else { laminar_or_eddy_min_tau(eddy) };
+    if collision == Collision::Mrt { floor.max(mrt_min_tau()) } else { floor }
+}
+
+pub(crate) fn has_velocity_inlet(domain: &FluidDomain) -> bool {
+    BoxFace::ALL.iter().any(|f| matches!(domain.faces.get(*f), FaceCondition::Velocity { .. }))
+}
+
+pub(crate) fn has_uniform_pressure_outlet(domain: &FluidDomain) -> bool {
+    BoxFace::ALL.iter().any(|f| matches!(domain.faces.get(*f), FaceCondition::Pressure { outflow: Outflow::Uniform, .. }))
+}
+
+pub(crate) fn mrt_near_stream_limit(collision: Collision, smallest_tau: f64) -> bool {
+    collision == Collision::Mrt && smallest_tau < mrt_stream_min_tau()
+}
+
+pub(crate) fn regularized_near_limit(collision: Collision, smallest_tau: f64) -> bool {
+    smallest_tau < REGULARIZED_TAU_LIMIT && collision.is_regularized()
+}
+
+pub(crate) fn trt_inlet_near_half(domain: &FluidDomain, collision: Collision, smallest_tau: f64) -> bool {
+    smallest_tau < MIN_TAU && collision == Collision::Trt && domain.free_surface.is_none() && has_velocity_inlet(domain)
+}
+
+pub(crate) fn mrt_inlet_outlet_near_half(domain: &FluidDomain, collision: Collision, smallest_tau: f64) -> bool {
+    smallest_tau < MIN_TAU
+        && collision == Collision::Mrt
+        && domain.free_surface.is_none()
+        && has_velocity_inlet(domain)
+        && has_uniform_pressure_outlet(domain)
+}
 
 /// The surface of an obstacle body and the persistent name of each of its faces (by the
 /// triangles' face tags); prepared by the caller from the geometry.
@@ -1523,7 +1574,7 @@ impl Setup {
                 Turbulence::SpalartAllmaras { wall_model, .. } => wall_model.is_some() && regularized,
                 _ => true,
             });
-            let min_tau = if eddy { MIN_TAU_TURBULENT } else { MIN_TAU };
+            let min_tau = laminar_or_eddy_min_tau(eddy);
             if !(tau_plus >= min_tau) {
                 let model = if turbulence.is_none() { ", or add a turbulence model (`turbulence`)" } else { "" };
                 return Err(Error::Invalid(format!(
@@ -1580,7 +1631,7 @@ impl Setup {
                         if alpha > 0.0 { lattice_velocity / alpha } else { f64::INFINITY }
                     )));
                 }
-                if tau > 2.0 {
+                if tau > THERMAL_TAU_WARNING {
                     warnings.push(format!("the thermal relaxation time τ_T = {tau:.3} is large: heat diffuses fast on this grid and time step, so the transient is coarse in time (a steady state hardly depends on it); a shorter time step follows a transient more closely"));
                 }
                 let flux_scale = dt / (rho_c * h);
@@ -1721,19 +1772,18 @@ impl Setup {
         let collision = collision.unwrap_or_default();
         // The multiple-relaxation-time collision is linearly unstable at rest below
         // `mrt::MIN_VISCOSITY`, and a subgrid model does not lift it (tests/mrt_stability.rs).
-        let mrt_tau = |nu: f64| 3.0 * nu + 0.5;
-        if collision == Collision::Mrt && !(smallest_tau >= mrt_tau(crate::mrt::MIN_VISCOSITY)) {
+        if collision == Collision::Mrt && !(smallest_tau >= mrt_min_tau()) {
             return Err(Error::Invalid(format!(
                 "the relaxation time τ = {smallest_tau:.5}, a lattice viscosity ν Δt/Δx² of {:e}, is below {:.5}, the stability bound of the MRT collision (`collision: \"mrt\"`): under a lattice viscosity of {:e} it is linearly unstable in fluid at rest, with or without a turbulence model, and fills the flow with grid-scale noise (von Neumann analysis of its rates; d'Humières et al. 2002, appendix A, state ν > 2.54e-3 for theirs); use `collision: \"regularized\"` or `\"hrr\"`, or refine the spacing or raise the time step",
                 (smallest_tau - 0.5) / 3.0,
-                mrt_tau(crate::mrt::MIN_VISCOSITY),
+                mrt_min_tau(),
                 crate::mrt::MIN_VISCOSITY
             )));
         }
-        if collision == Collision::Mrt && smallest_tau < mrt_tau(crate::mrt::MIN_VISCOSITY_AT_MACH_0_1) {
+        if mrt_near_stream_limit(collision, smallest_tau) {
             warnings.push(format!(
                 "τ = {smallest_tau:.5}: the MRT collision is stable at rest here, but its bound rises with the flow's speed to τ = {:.5} at lattice Mach 0.1; where the flow is faster than its bound allows it gains grid-scale noise; `collision: \"regularized\"` or `\"hrr\"`, a finer spacing or a longer time step avoids it",
-                mrt_tau(crate::mrt::MIN_VISCOSITY_AT_MACH_0_1)
+                mrt_stream_min_tau()
             ));
         }
         // The model checked σ's range; a dynamic σ comes from a subgrid model's eddy viscosity.
@@ -1781,11 +1831,7 @@ impl Setup {
         // at τ = 0.5005, 5e-3 and more at 0.5025–0.503), and with Λ = 3/16 the uniform stream
         // along x is itself linearly unstable for τ ≤ 0.502 at that speed (tests/trt_stability.rs); a
         // uniform inflow has no eddy viscosity to lift the inlet cell's τ.
-        if smallest_tau < MIN_TAU
-            && collision == Collision::Trt
-            && domain.free_surface.is_none()
-            && BoxFace::ALL.iter().any(|f| matches!(domain.faces.get(*f), FaceCondition::Velocity { .. }))
-        {
+        if trt_inlet_near_half(&domain, collision, smallest_tau) {
             warnings.push(format!(
                 "τ = {smallest_tau:.4} is below {MIN_TAU}, where the two-relaxation-time velocity inlet is not stable: a uniform inflow has no eddy viscosity to raise it; a finer spacing or a longer time step is safer"
             ));
@@ -1796,17 +1842,12 @@ impl Setup {
         // 4-cell and 16-cell boxes, its growth vanishes at τ⁺ 0.5048; MRT is refused below
         // `mrt::MIN_VISCOSITY` (τ⁺ 0.50354), so this applies to the band above that bound only.
         // The convective outlet does not carry it.
-        if smallest_tau < MIN_TAU
-            && collision == Collision::Mrt
-            && domain.free_surface.is_none()
-            && BoxFace::ALL.iter().any(|f| matches!(domain.faces.get(*f), FaceCondition::Velocity { .. }))
-            && BoxFace::ALL.iter().any(|f| matches!(domain.faces.get(*f), FaceCondition::Pressure { outflow: Outflow::Uniform, .. }))
-        {
+        if mrt_inlet_outlet_near_half(&domain, collision, smallest_tau) {
             warnings.push(format!(
                 "τ = {smallest_tau:.4} is below {MIN_TAU}: with a velocity inlet and a uniform pressure outlet, a bounded plane stress wave can appear and persist under the MRT collision; the convective outflow (`outflow: \"convective\"`) on the pressure face avoids it, or a finer spacing or a longer time step"
             ));
         }
-        if smallest_tau < REGULARIZED_TAU_LIMIT && collision.is_regularized() {
+        if regularized_near_limit(collision, smallest_tau) {
             warnings.push(format!(
                 "τ = {smallest_tau:.4} is below {REGULARIZED_TAU_LIMIT}, where even the regularized collision went unstable on a coarse bluff-body grid: the inlet and outlet still reflect pressure waves there; a finer spacing is safer"
             ));
@@ -1906,5 +1947,42 @@ impl Setup {
     /// The gauge pressure of a lattice density (the inverse of [`Setup::lattice_density`]).
     pub fn gauge_pressure(&self, rho: f64) -> f64 {
         (rho - 1.0) * crate::lattice::CS2 * self.pressure_scale()
+    }
+
+    /// The smallest symmetric relaxation time `τ⁺` any cell takes (`tau_plus`, or the thinnest
+    /// entry of a viscosity table).
+    pub fn smallest_tau(&self) -> f64 {
+        self.rheology.as_ref().and_then(|r| r.table.as_ref().map(|t| 0.5 + 3.0 * t.range()[0] * r.viscosity_scale)).unwrap_or(self.tau_plus)
+    }
+
+    /// The thinnest kinematic viscosity (model units) any cell takes (`viscosity`, or the thinnest
+    /// entry of a viscosity table over `density`).
+    pub fn thinnest_viscosity(&self) -> f64 {
+        self.rheology.as_ref().and_then(|r| r.table.as_ref().map(|t| t.range()[0] / self.density)).unwrap_or(self.viscosity)
+    }
+
+    /// The active lower bound on `τ⁺` enforced by [`Setup::new`] for this step's collision,
+    /// turbulence model, and rheology.
+    pub fn active_min_tau(&self) -> f64 {
+        let eddy = self.smagorinsky > 0.0
+            || self.vreman > 0.0
+            || (self.spalart_allmaras.is_some() && self.wall_model.is_some() && self.collision.is_regularized());
+        base_min_tau(self.collision, eddy, self.rheology.is_some())
+    }
+
+    /// Whether [`Setup::new`] already emitted a collision-specific `τ⁺` limit warning
+    /// (MRT stream bound, TRT inlet below `MIN_TAU`, MRT inlet/outlet below `MIN_TAU`, or
+    /// regularised/HRR below `REGULARIZED_TAU_LIMIT`).
+    pub(crate) fn has_tau_limit_warning(&self) -> bool {
+        let tau = self.smallest_tau();
+        mrt_near_stream_limit(self.collision, tau)
+            || trt_inlet_near_half(&self.domain, self.collision, tau)
+            || mrt_inlet_outlet_near_half(&self.domain, self.collision, tau)
+            || regularized_near_limit(self.collision, tau)
+    }
+
+    /// Flow regime summary and pre-run stability / wall-resolution notices for this setup.
+    pub fn regime(&self) -> crate::Regime {
+        crate::Regime::of(self)
     }
 }
