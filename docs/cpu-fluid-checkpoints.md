@@ -22,6 +22,26 @@ completed periodic save; it does not try to save a partially advanced or unstabl
 `checkpoint_solver_bytes` gives the conservative solver-state bound checked for this run,
 including restart/history/monitor workspace beyond the ordinary frame estimate.
 
+## Stopping at a time limit
+
+A batch job or a shared machine gives a run a time limit. Three parameters stop it before that:
+
+- `max_seconds`: wall-clock seconds from the start of this call;
+- `stop_at`: a time with its zone, such as `2027-01-31T18:30:00Z`;
+- `stop_file`: a path. The run stops when a file is there; it is looked for once a second.
+
+The run stops between two chunks of at most 64 steps, after at least one. With a checkpoint path
+it saves at that step, whatever `checkpoint_every` is, so nothing is lost and a resumed run ends
+with the uninterrupted run's bits. Leave time for the save and for the chunk under way. The reply is
+a normal one with the result so far: `execution` is `stopped`, and `stop` gives `reason`
+(`budget`), `by` (the parameter), `steps`, `planned_steps` and `resumable`. Without a checkpoint
+path (the GPU has none yet) the result is the same and `resumable` is false.
+
+Resuming a run that had finished steps no further, and the reply's `already_complete` is true.
+Cancelling a run still keeps only the last periodic save.
+
+## Resuming
+
 After restarting the app or CLI, reopen the original model and resume explicitly:
 
 ```json

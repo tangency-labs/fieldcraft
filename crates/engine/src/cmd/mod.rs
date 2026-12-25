@@ -69,6 +69,7 @@ pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
 pub(crate) mod solve;
+mod solve_stop;
 mod spacemouse;
 pub mod spacemouse_driver;
 mod static_grid;
