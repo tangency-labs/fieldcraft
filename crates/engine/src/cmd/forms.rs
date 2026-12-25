@@ -347,6 +347,36 @@ const FATIGUE: Field = group(
 .help("Stress-life data for the fatigue post-processing of linear static results (model.fatigue.set). The strengths it needs are the material's own (Strength). Your own data: FieldCraft ships none.")
 .hint("fatigue post-processing only");
 
+/// A property's rows of temperature and value.
+const fn over_temperature(key: &'static str, label: &'static str, q: Quantity) -> Field {
+    table(key, label, D::AgainstTemperature(q), &["temperature", "value"], fieldcraft_model::curves::MAX_POINTS)
+}
+
+const TEMPERATURE_DEPENDENT: Field = group(
+    "temperature_dependent",
+    "Temperature tables",
+    &[
+        over_temperature("young", "Young's modulus", Quantity::Pressure)
+            .help("Young's modulus over the temperature, at least 2 rows. Needs isotropic elastic constants."),
+        over_temperature("poisson", "Poisson's ratio", Quantity::Dimensionless)
+            .help("Poisson's ratio over the temperature, at least 2 rows. Needs isotropic elastic constants."),
+        group(
+            "expansion",
+            "Expansion",
+            &[
+                over_temperature("table", "Mean coefficient", Quantity::ThermalExpansion)
+                    .help("The mean expansion coefficient from the reference temperature to each row's, as data sheets give it, at least 2 rows. Needs an isotropic expansion under Thermal.")
+                    .req(),
+                num("reference_temperature", "Measured from", D::Temperature)
+                    .help("The temperature the mean coefficients are measured from, often 20 °C on the data sheet. Not the stress-free temperature.")
+                    .req(),
+            ],
+        )
+        .help("Thermal expansion that follows the temperature."),
+    ],
+)
+.help("Elastic constants and expansion that follow the temperature, linear between rows of rising temperature and the end value outside them. Linear static and coupled steps follow them in solid, 2D and truss elements; other steps, shells, beams and the decks refuse the material.");
+
 /// What a material's optional groups are called in its form.
 const BEHAVIOUR: &str = "behaviour";
 
@@ -365,6 +395,7 @@ pub const MATERIAL: &[Field] = &[
     PVT.adds(BEHAVIOUR),
     PHASE_CHANGE.adds(BEHAVIOUR),
     FATIGUE.adds(BEHAVIOUR),
+    TEMPERATURE_DEPENDENT.adds(BEHAVIOUR),
     variants(
         "fluid",
         "Fluid",
