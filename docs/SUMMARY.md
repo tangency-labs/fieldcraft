@@ -22,6 +22,7 @@
 
 - [Overview](manual/index.md)
 - [Structural]()
+  - [Mass properties](manual/structural/mass.md)
   - [Linear static](manual/structural/linear-static.md)
   - [Static on a grid](manual/structural/grid-static.md)
   - [Natural frequencies](manual/structural/frequency.md)
