@@ -1402,6 +1402,17 @@ faces and bodies share an edge.
   the max–min objective of Freitag 1997 and Freitag and Plassmann 2000, B7.4, as the planar mesher
   does in the plane), and the exact corner test about the face normal. The cross-field point placement of the shell survey (P3.4) can replace the
   recombination later without changing the rest.
+- **Cleanup** (`shell::cleanup`, `"cleanup": true`, #1404): the quadrilaterals round an irregular
+  vertex, or round two near each other, are replaced by the quadrangulation of the same boundary
+  with the least Σ (valence − ideal)², among all those with up to two vertices inside (the disk
+  quadrangulation of M. Reberol, C. Georgiadis, J.-F. Remacle, *Quasi-structured quadrilateral
+  meshing in Gmsh: a robust pipeline for complex CAD models*, arXiv 2103.04652, 2021, §6, paper
+  only). The diagonal swap, doublet collapse and vertex merge of S. A. Canann, S. N. Muthukrishnan,
+  R. K. Phillips, *Topological improvement procedures for quadrilateral finite element meshes*,
+  Eng. Comput. 14(2):168–177, 1998, P. Kinney, *CleanUp: improving quadrilateral finite element
+  meshes*, Proc. 6th IMR, 1997, and J. Daniels II, C. T. Silva, E. Cohen, *Localized quadrilateral
+  coarsening*, CGF 28(5):1437–1444, 2009, are cases of it. Kept only when no more vertices inside the
+  face are irregular, the exact corner test passes and the smallest corner scaled Jacobian around does not drop.
 - **Mapped faces** (`shell::mapped`): a face whose triangles form a disk bounded by one loop
   turning at exactly four corners is the transfinite grid of its four sides (Gordon and Hall 1973,
   B7.1) on the side nodes the split gives every face, so it conforms with its neighbours. Opposite

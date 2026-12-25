@@ -788,7 +788,7 @@ impl Work<'_> {
 }
 
 /// The points `quads` and `triangles` use, in their order, with both renumbered to them.
-fn used_points(points: Vec<P>, quads: &mut [[u32; 4]], triangles: &mut [[u32; 3]]) -> Result<Vec<P>> {
+pub(super) fn used_points(points: Vec<P>, quads: &mut [[u32; 4]], triangles: &mut [[u32; 3]]) -> Result<Vec<P>> {
     let mut used = vec![false; points.len()];
     for v in quads.iter().flatten().chain(triangles.iter().flatten()) {
         if let Some(x) = used.get_mut(*v as usize) {
