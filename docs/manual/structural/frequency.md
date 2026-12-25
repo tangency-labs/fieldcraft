@@ -100,9 +100,9 @@ body carry the whole mass as effective mass.
 2. **Mesh and reduction.** As for [linear static](linear-static.md#algorithm), with every
    prescribed value held at zero. Every unknown held: "every degree of freedom is held; there is
    nothing to vibrate". The reduction's memory is budgeted for two matrices.
-3. **Assemble K and M** on the same node pattern; the total mass is the sum of the
-   translation–translation mass entries divided by the number of translation directions (3, or
-   2 in a 2D model); rotary inertia and translation–rotation coupling are left out of it.
+3. **Assemble K and M** on the same node pattern; the total mass, the centre of mass and the
+   moments of inertia about it come from the element mass matrices: RᵀMR over the rigid motions R of
+   each element, moved to the common centre by the parallel axis theorem.
 4. **Factor.** With `shift` given, K − σM is factored by Cholesky. Without one, K is factored;
    if it is not positive definite, σ = −10⁻⁶ Σ diag K / Σ diag M is taken, K − σM factored, and
    the warning "the structure is not fully supported; rigid-body modes appear at (near) zero
@@ -129,7 +129,7 @@ body carry the whole mass as effective mass.
 |---|---|
 | `step`, `dofs`, `equations` | the step, its unknowns, the free ones |
 | `lanczos_vectors` | the basis size used |
-| `total_mass` | the model's mass |
+| `total_mass`, `center_of_mass`, `total_inertia` | the model's mass, its centre and its moments of inertia about it (0 for a rotation a 2D model does not have) |
 | `modes` | per mode: `mode` (from 1), `frequency` (cycles per display time unit; 0 for a rigid-body mode), `eigenvalue` λ = ω², `effective_mass` [x, y, z] |
 | `warnings` | free structure, modes not found, ignored dashpots |
 
@@ -235,7 +235,9 @@ amplitude has no physical size; the pictures use deformation scales of 0.4 and 0
 - `shift` is factored by Cholesky: a shift above the lowest eigenvalue makes K − σM indefinite and
   the solve stops with the singular-matrix error naming a degree of freedom.
 - Contact is refused; dashpots are ignored.
-- Rotary inertia and translation–rotation mass coupling are not part of `total_mass`.
+- The drilling inertia of shells ([elements](elements.md)) is in the mass matrix and not in
+  `total_inertia`, so the modes of a free shell hold slightly less than all of the inertia about its
+  normal: for a flat plate a × b of thickness t without offset, 1 − t²/(a² + b² + t²) of it.
 
 ## Implementation
 

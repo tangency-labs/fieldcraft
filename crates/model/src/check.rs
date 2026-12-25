@@ -507,22 +507,7 @@ impl Model {
                 d.error(&subject, format!("material `{}` has no elastic constants", sec.material));
             }
         }
-        // A finite-volume region's cells are its grid: they need no section (no solid behaviour applies to them).
-        let fluid_cells: std::collections::BTreeSet<u32> = self
-            .fluid_regions
-            .values()
-            .flat_map(|r| {
-                if r.bodies.is_empty() {
-                    self.elements
-                        .iter()
-                        .filter(|(_, e)| matches!(e.kind, ElementKind::Hex8 | ElementKind::Wedge6))
-                        .map(|(l, _)| *l)
-                        .collect::<Vec<u32>>()
-                } else {
-                    r.bodies.iter().flat_map(|b| self.body_elements(b)).collect()
-                }
-            })
-            .collect();
+        let fluid_cells = self.fluid_cells();
         let unsectioned: Vec<u32> = self.elements.keys().filter(|e| !owner.contains_key(e) && !fluid_cells.contains(e)).copied().collect();
         if !unsectioned.is_empty() {
             d.error("model", format!("elements {} have no section", first_labels(&unsectioned)));
