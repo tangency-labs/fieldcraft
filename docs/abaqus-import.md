@@ -206,7 +206,8 @@ model.
 
 Distributed loads the model cannot represent leave their step and the later steps unread, with a
 line-numbered warning: `DSLOAD` types other than `P` (such as `PI`, `PE` or a traction), `DLOAD`
-face loads and other types (such as `P2` or `BR`), rows on element labels instead of sets, an
+types other than those above (such as `BR`, or a face load `P2` on a solid element), rows on element
+labels instead of sets (element pressures take either), an
 `AMPLITUDE` or other parameter, `GRAV` with a direction that is not a unit vector, `CENTRIF`
 with a negative squared angular velocity or a zero axis, global `BX`/`BY`/`BZ` in an
 axisymmetric model, a target set without faces or elements, and a repeated row for the same

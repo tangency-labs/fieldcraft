@@ -33,7 +33,7 @@ use fieldcraft_model::Model;
 use fieldcraft_parallel as parallel;
 
 use crate::analysis::{FrequencyResult, GRAIN};
-use crate::system::{Mesh, StructuralKernel, kind_spread};
+use crate::system::{Mesh, Section, StructuralKernel, kind_spread};
 use crate::{Error, Limits, Result};
 
 /// Maximum number of frequency–PSD pairs accepted in one input spectrum.
@@ -128,7 +128,8 @@ pub struct PsdResult {
     /// 3σ nodal RMS resultant displacement magnitude in SI (`m`).
     pub displacement_mag_3sigma: Vec<f64>,
     /// 1σ nodal RMS stress components `[σ_xx, σ_yy, σ_zz, τ_xy, τ_yz, τ_xz]` in SI (`Pa`), on the
-    /// surface (a shell's top or bottom) where the RMS von Mises stress is larger.
+    /// surface (a shell's top or bottom) where the RMS von Mises stress is larger. The four stress
+    /// lists are empty for a model with beam elements (a warning says so).
     pub stress_1sigma: Vec<[f64; 6]>,
     /// 3σ nodal RMS stress components in SI (`Pa`).
     pub stress_3sigma: Vec<[f64; 6]>,
@@ -326,19 +327,23 @@ fn von_mises_bilinear(a: &[f64; 6], b: &[f64; 6]) -> f64 {
     normal + shear
 }
 
+/// The label of the model's first beam element. A beam's stress depends on the point of its
+/// section, so it has no nodal stress to average with its neighbours'.
+fn first_beam(mesh: &Mesh) -> Option<u32> {
+    mesh.structural.iter().find_map(|s| match s.section {
+        Section::Beam { .. } => Some(s.label),
+        Section::Shell(_) | Section::AxiShell(_) => None,
+    })
+}
+
 /// The stress surfaces of a model's nodes: a shell's top and bottom, and the one stress of every
-/// other element on both.
+/// other element on both. Refuses a model with beams ([`first_beam`]).
 fn stress_layers(mesh: &Mesh) -> Result<usize> {
     let mut layers = 1;
     for s in &mesh.structural {
-        match s.kernel()? {
-            StructuralKernel::Shell(_) | StructuralKernel::AxiShell(_) => layers = 2,
-            StructuralKernel::Beam(_) | StructuralKernel::Beam3(_) => {
-                return Err(Error::NotSupported(format!(
-                    "random-vibration stress of the beam element {} (a model with beams has displacements only)",
-                    s.label
-                )));
-            }
+        match s.section {
+            Section::Shell(_) | Section::AxiShell(_) => layers = 2,
+            Section::Beam { .. } => return Err(Error::Internal("beam in a stress pass".into())),
         }
     }
     Ok(layers)
@@ -998,10 +1003,18 @@ pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits
     if mesh.labels != freq.nodes {
         return Err(Error::Invalid("the model's nodes differ from the frequency result's: solve the frequency step again".into()));
     }
-    let layers = stress_layers(&mesh)?;
+    let layers = match first_beam(&mesh) {
+        None => Some(stress_layers(&mesh)?),
+        Some(beam) => {
+            warnings.push(format!(
+                "no stresses, at any node: the model has beam elements (element {beam} is the first), whose random-vibration stress is not computed; the displacements include them"
+            ));
+            None
+        }
+    };
     let n_nodes = freq.nodes.len();
     // The modal stresses (m modes × surfaces × nodes × 6 numbers) are held at once.
-    let stress_values = m.saturating_mul(layers).saturating_mul(n_nodes).saturating_mul(6);
+    let stress_values = m.saturating_mul(layers.unwrap_or(0)).saturating_mul(n_nodes).saturating_mul(6);
     if stress_values > limits.max_result_values {
         return Err(Error::Limit(format!(
             "the modal stresses of {m} modes at {n_nodes} nodes keep {stress_values} values; the limit is {} (use fewer modes via max_modes, or raise max_result_values)",
@@ -1024,14 +1037,18 @@ pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits
 
     // Modal nodal stresses for RMS stress components and exact Segalman–Preumont RMS von Mises,
     // per stress surface; a node reports the surface with the larger RMS von Mises stress.
-    let mut modal_stresses: Vec<Vec<Vec<[f64; 6]>>> = Vec::with_capacity(m);
-    for &idx in &active_indices {
-        fieldcraft_model::progress::check()?;
-        let Some(mode) = freq.modes.get(idx) else { continue };
-        modal_stresses.push(mode_nodal_stresses(&mesh, &mode.shape, &mode.rotation, &mode.point_shape, layers)?);
-    }
-
-    let (stress_1sigma, stress_3sigma, vm_1sigma, vm_3sigma) = superpose_stresses(&modal_stresses, &cq, layers, n_nodes)?;
+    let (stress_1sigma, stress_3sigma, vm_1sigma, vm_3sigma) = match layers {
+        Some(layers) => {
+            let mut modal_stresses: Vec<Vec<Vec<[f64; 6]>>> = Vec::with_capacity(m);
+            for &idx in &active_indices {
+                fieldcraft_model::progress::check()?;
+                let mode = freq.modes.get(idx).ok_or_else(|| Error::Internal(format!("mode index {idx} out of range")))?;
+                modal_stresses.push(mode_nodal_stresses(&mesh, &mode.shape, &mode.rotation, &mode.point_shape, layers)?);
+            }
+            superpose_stresses(&modal_stresses, &cq, layers, n_nodes)?
+        }
+        None => Default::default(),
+    };
 
     let modal_rms = (0..m).map(|i| cq.get(i * m + i).copied().unwrap_or(0.0).max(0.0).sqrt()).collect();
 
@@ -1762,6 +1779,132 @@ mod tests {
 
         let shell = build_shell_plate_model();
         verify_model_psd_parity_and_determinism(&shell, [0.3, 0.4, 1.0], "shell_plate");
+    }
+
+    #[test]
+    fn beam_and_mixed_models_report_displacements_without_stresses() {
+        use fieldcraft_model::{
+            BeamProfile, BoundaryCondition, Elastic, ElementKind, Formulation, Material, Procedure, Section as ModelSection, SectionKind, Set, Step,
+            Target,
+        };
+
+        // 1. Mixed shell plate + beam2 stiffener: displacements at every node (including the
+        //    shell-only node 3), deterministic across threads, zero stress output everywhere,
+        //    warning naming the first beam element (2, not shell element 1).
+        let mut mixed = Model::default();
+        for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [1.0, 1.0, 0.0]), (4, [0.0, 1.0, 0.0])] {
+            mixed.set_node(label, xyz).unwrap();
+        }
+        mixed.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+        mixed.set_element(2, ElementKind::Beam2, vec![1, 2]).unwrap();
+        mixed.add_set("plate", Set { elements: vec![1], ..Set::default() }).unwrap();
+        mixed.add_set("stiffener", Set { elements: vec![2], ..Set::default() }).unwrap();
+        mixed.add_set("root", Set { nodes: vec![1, 4], ..Set::default() }).unwrap();
+        mixed
+            .add_material(
+                "Al",
+                Material { elastic: Some(Elastic::Isotropic { young: 70.0e9, poisson: 0.33 }), density: Some(2700.0), ..Material::default() },
+            )
+            .unwrap();
+        mixed
+            .add_section(
+                "plate",
+                ModelSection {
+                    set: "plate".into(),
+                    material: "Al".into(),
+                    kind: SectionKind::Shell { thickness: 0.02, offset: 0.0, points: 5 },
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        mixed
+            .add_section(
+                "stiffener",
+                ModelSection {
+                    set: "stiffener".into(),
+                    material: "Al".into(),
+                    kind: SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.02, height: 0.04 }, orientation: [0.0, 1.0, 0.0] },
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        mixed.add_step(Step::new("Modes", Procedure::Frequency { modes: 4, min_hz: None, max_hz: None }), None).unwrap();
+        mixed.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        mixed.set_boundary_condition_active("Modes", "clamp", true).unwrap();
+
+        let freq = crate::solve_frequency(&mixed, Some("Modes"), &crate::FrequencyOptions::default(), &Limits::default()).unwrap();
+        let input = PsdInput {
+            direction: [0.0, 0.0, 1.0],
+            damping: PsdDamping::Uniform(0.02),
+            table: vec![[1.0, 2.0], [5000.0, 2.0]],
+            interpolation: PsdInterpolation::LogLog,
+            max_modes: None,
+        };
+        let psd_1 = parallel::with_threads(1, || solve_psd(&mixed, &freq, &input, &Limits::default())).unwrap();
+        let psd_4 = parallel::with_threads(4, || solve_psd(&mixed, &freq, &input, &Limits::default())).unwrap();
+        assert_psd_bit_identical(&psd_1, &psd_4, "shell_with_beam_stiffener");
+        assert_eq!(psd_1.displacement_1sigma.len(), freq.nodes.len());
+        for label in [2u32, 3] {
+            let idx = psd_1.nodes.binary_search(&label).unwrap();
+            let u1 = psd_1.displacement_1sigma[idx][2];
+            let u3 = psd_1.displacement_3sigma[idx][2];
+            assert!(u1 > 0.0 && u1.is_finite(), "node {label}: u1={u1}");
+            assert!((u3 - 3.0 * u1).abs() <= 1e-12 * u3, "node {label}: u3={u3} vs 3*u1={}", 3.0 * u1);
+        }
+        assert!(psd_1.stress_1sigma.is_empty());
+        assert!(psd_1.stress_3sigma.is_empty());
+        assert!(psd_1.von_mises_1sigma.is_empty());
+        assert!(psd_1.von_mises_3sigma.is_empty());
+        assert!(
+            psd_1.warnings.iter().any(|w| w.contains("no stresses, at any node") && w.contains("element 2")),
+            "unexpected warnings: {:?}",
+            psd_1.warnings
+        );
+
+        // 2. Three-node Timoshenko beam (beam3): also takes the beam path cleanly.
+        let mut beam3 = Model::default();
+        beam3.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        beam3.set_node(2, [0.5, 0.0, 0.0]).unwrap();
+        beam3.set_node(3, [1.0, 0.0, 0.0]).unwrap();
+        beam3.set_element(10, ElementKind::Beam3, vec![1, 3, 2]).unwrap();
+        beam3.add_set("all", Set { elements: vec![10], ..Set::default() }).unwrap();
+        beam3.add_set("root", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        beam3
+            .add_material(
+                "Steel",
+                Material { elastic: Some(Elastic::Isotropic { young: 200.0e9, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
+            )
+            .unwrap();
+        beam3
+            .add_section(
+                "rod",
+                ModelSection {
+                    set: "all".into(),
+                    material: "Steel".into(),
+                    kind: SectionKind::Beam { profile: BeamProfile::Circle { radius: 0.02 }, orientation: [0.0, 0.0, 1.0] },
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        beam3.add_step(Step::new("Modes", Procedure::Frequency { modes: 2, min_hz: None, max_hz: None }), None).unwrap();
+        beam3.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        beam3.set_boundary_condition_active("Modes", "clamp", true).unwrap();
+
+        let freq3 = crate::solve_frequency(&beam3, Some("Modes"), &crate::FrequencyOptions::default(), &Limits::default()).unwrap();
+        let input3 = PsdInput { direction: [0.0, 1.0, 0.0], ..input };
+        let psd3 = solve_psd(&beam3, &freq3, &input3, &Limits::default()).unwrap();
+        let tip = psd3.nodes.binary_search(&3).unwrap();
+        assert!(psd3.displacement_1sigma[tip][1] > 0.0 && psd3.displacement_1sigma[tip][1].is_finite());
+        assert!(psd3.stress_1sigma.is_empty() && psd3.stress_3sigma.is_empty());
+        assert!(psd3.von_mises_1sigma.is_empty() && psd3.von_mises_3sigma.is_empty());
+        assert!(
+            psd3.warnings.iter().any(|w| w.contains("no stresses, at any node") && w.contains("element 10")),
+            "unexpected warnings: {:?}",
+            psd3.warnings
+        );
     }
 
     #[test]

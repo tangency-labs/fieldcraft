@@ -737,6 +737,18 @@ impl Mesh {
             if let Some(body) = shared {
                 for &label in &set.elements {
                     let el = model.element(label).ok_or_else(|| Error::Invalid(format!("element {label} is missing")))?;
+                    let body = match body {
+                        Section::Beam { section: beam_sec, orientation } => {
+                            let orient = model.beam_orientation(label).unwrap_or(orientation);
+                            if planar.is_some() && (orient[0] != 0.0 || orient[1] != 0.0) {
+                                return Err(Error::Invalid(format!(
+                                    "element {label} in section `{name}`: in a 2D model a beam's orientation vector is along Z (the profile's width out of the plane, its height in it)"
+                                )));
+                            }
+                            Section::Beam { section: beam_sec, orientation: orient }
+                        }
+                        other => other,
+                    };
                     structural.push((label, el.kind, el.nodes.clone(), material.density, body));
                 }
                 continue;

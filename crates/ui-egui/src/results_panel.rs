@@ -167,7 +167,7 @@ fn fluid_frame_line(playing: bool, k: usize, n: usize) -> String {
 
 /// The legend's title: the field with its unit (a mode shape normalised), or the shape drawn.
 fn title(plot: &Plot) -> String {
-    if plot.unavailable {
+    if plot.unavailable || plot.waiting {
         return plot.view.contour.map_or_else(|| "Field unavailable".into(), |f| f.title(&plot.result, &plot.units));
     }
     match (&plot.contour, plot.mode()) {
@@ -258,6 +258,9 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
     if plot.unavailable {
         lines.push(("Field not saved at this increment".into(), t.warm));
         lines.push(("No stress output, or past the step's field cap".into(), t.warm));
+    }
+    if plot.waiting {
+        lines.push(("Calculating…".into(), t.text_dim));
     }
     if let Some(error) = &plot.flow_error {
         lines.push((format!("Flow not drawn: {error}"), t.warm));
@@ -839,7 +842,7 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
     let save_view = views_row(app, ui, &mut run);
     for (id, params) in run {
         // The reaction sums land in `app.reactions` (ModelApp::run_form).
-        let _ = app.run(id, params);
+        app.run_or_start(id, params);
     }
     if save_view {
         // The form starts with a free name and the viewport's camera.

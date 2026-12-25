@@ -276,6 +276,7 @@ The reply of `solve.fluid`, in the display units (its `units` names them):
 | `memory` | The run's estimate: `flow_bytes`, `frame_bytes` (about 16 bytes per cell per frame, 20 with heat), `total_bytes`, `bound_bytes`, `frames_that_fit`, each cap's `ceilings`, and on the GPU the population buffer against the device's limit per buffer. |
 | `regime` | Pre-run flow regime summary (`tau`, `mach`, `grid_reynolds`, estimated no-slip first-cell `wall` `y⁺`, and `notices` for near-limit parameters and known fragile combinations). |
 | `backend_choice`, `notice` | What chose the backend, and a fallback notice. |
+| `provenance` | What made the result: the build (`version`, `commit`, `modified`, `target`, `profile`, `rustc`; `app.version` and `fieldcraft-cli --version --json` give the same), `backend`, the `gpu` it ran on or the CPU `threads`, and `checkpoint_identity`, which is the same for every run that may resume the checkpoint. A field the build or the backend did not record is null. |
 | `warnings` | Every warning of the setup and the run. |
 
 The result stays in the session for the results commands ([Fluid results](fluid-results.md)).

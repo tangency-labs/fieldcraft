@@ -365,11 +365,23 @@ impl Region {
 pub struct LocalSize {
     pub region: Region,
     pub size: f64,
+    /// The size's own growth rate away from the region (the largest change of size per unit
+    /// length); `None`: the field's.
+    pub growth: Option<f64>,
+}
+
+impl LocalSize {
+    /// This local size in lengths `k` times its own (its size and its growth both scaled, the
+    /// distances the same), as a mesher that works in multiples of the element size takes it.
+    pub fn scaled(&self, k: f64) -> LocalSize {
+        LocalSize { region: self.region.clone(), size: self.size * k, growth: self.growth.map(|g| g * k) }
+    }
 }
 
 /// A global size refined by local sizes and graded: the size at `p` is
-/// `min(global, min_i (h_i + g · d_i(p)))` over the local sizes `h_i` with `d_i` the distance to
-/// their regions, so it changes by at most `g` per unit length. Exact (no background grid):
+/// `min(global, min_i (h_i + g_i · d_i(p)))` over the local sizes `h_i` with `d_i` the distance
+/// to their regions and `g_i` their own growth rate or else the field's `g`, so it changes by at
+/// most the largest of those per unit length (Persson 2006). Exact (no background grid):
 /// meant for the structured meshers, which query it along curves; the tetrahedral refinement
 /// bakes the same local sizes into its graded grid ([`crate::tet::geometry::GradedSize`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -382,8 +394,9 @@ pub struct RegionSize {
 
 impl RegionSize {
     /// A checked field: a finite, positive `global` and local sizes, `growth` finite and
-    /// positive, regions with finite coordinates and at most [`MAX_REGION_TRIANGLES`] triangles
-    /// in all. Local sizes not below `global` change nothing and are dropped.
+    /// positive (and a local size's own rate), regions with finite coordinates and at most
+    /// [`MAX_REGION_TRIANGLES`] triangles in all (a surface several local sizes share counted
+    /// once). Local sizes not below `global` change nothing and are dropped.
     pub fn new(global: f64, growth: f64, locals: Vec<LocalSize>) -> Result<RegionSize> {
         // A length named with its value as data (the caller shows its unit).
         let positive = |what: &str, v: f64| {
@@ -397,13 +410,28 @@ impl RegionSize {
         if !(growth > 0.0 && growth.is_finite()) {
             return Err(Error::Invalid(format!("the growth rate must be finite and positive, got {growth}")));
         }
-        let triangles: usize = locals.iter().map(|l| if let Region::Triangles(t) = &l.region { t.len() } else { 0 }).sum();
+        // Each surface once: a body's surface carries each of its body controls that is the
+        // finest somewhere, a copy each.
+        let mut surfaces: Vec<&Vec<[[f64; 3]; 3]>> = Vec::new();
+        for l in &locals {
+            if let Region::Triangles(t) = &l.region
+                && !surfaces.contains(&t)
+            {
+                surfaces.push(t);
+            }
+        }
+        let triangles: usize = surfaces.iter().map(|t| t.len()).sum();
         if triangles > MAX_REGION_TRIANGLES {
             return Err(Error::Limit(format!("size regions hold {triangles} triangles; the limit is {MAX_REGION_TRIANGLES}")));
         }
         let mut out = Vec::with_capacity(locals.len());
         for l in locals {
             positive("a local size", l.size)?;
+            if let Some(g) = l.growth
+                && !(g > 0.0 && g.is_finite())
+            {
+                return Err(Error::Invalid(format!("a local size's growth rate must be finite and positive, got {g}")));
+            }
             match &l.region {
                 Region::Box { lo, hi } => fieldcraft_model::check_coordinates(&[lo.as_slice(), hi.as_slice()].concat())?,
                 Region::Sphere { center, radius } => {
@@ -419,7 +447,7 @@ impl RegionSize {
             if (0..3).any(|k| !(lo[k] <= hi[k])) {
                 continue; // no triangles
             }
-            let reach = (global - l.size) / growth;
+            let reach = (global - l.size) / l.growth.unwrap_or(growth);
             out.push((l, lo.map(|c| c - reach), hi.map(|c| c + reach)));
         }
         Ok(RegionSize { global, growth, locals: out })
@@ -456,7 +484,7 @@ impl SizeField for RegionSize {
             if (0..3).any(|k| p[k] < lo[k] || p[k] > hi[k]) {
                 continue;
             }
-            h = h.min(l.size + self.growth * l.region.distance(p));
+            h = h.min(l.size + l.growth.unwrap_or(self.growth) * l.region.distance(p));
         }
         h
     }
@@ -577,10 +605,10 @@ mod tests {
 
     #[test]
     fn region_size_refines_inside_and_grows_away() {
-        let boxed = LocalSize { region: Region::Box { lo: [0.0; 3], hi: [2.0; 3] }, size: 0.5 };
-        let ball = LocalSize { region: Region::Sphere { center: [10.0, 0.0, 0.0], radius: 1.0 }, size: 0.25 };
-        let face = LocalSize { region: Region::Triangles(vec![[[0.0, 10.0, 0.0], [1.0, 10.0, 0.0], [0.0, 11.0, 0.0]]]), size: 1.0 };
-        let coarse = LocalSize { region: Region::Box { lo: [0.0; 3], hi: [1.0; 3] }, size: 5.0 };
+        let boxed = LocalSize { region: Region::Box { lo: [0.0; 3], hi: [2.0; 3] }, size: 0.5, growth: None };
+        let ball = LocalSize { region: Region::Sphere { center: [10.0, 0.0, 0.0], radius: 1.0 }, size: 0.25, growth: None };
+        let face = LocalSize { region: Region::Triangles(vec![[[0.0, 10.0, 0.0], [1.0, 10.0, 0.0], [0.0, 11.0, 0.0]]]), size: 1.0, growth: None };
+        let coarse = LocalSize { region: Region::Box { lo: [0.0; 3], hi: [1.0; 3] }, size: 5.0, growth: None };
         let f = RegionSize::new(2.0, 0.5, vec![boxed, ball, face, coarse]).unwrap();
         assert_eq!(f.locals().count(), 3, "the coarser control is dropped");
         assert_eq!(f.size([1.0, 1.0, 1.0]), 0.5);
@@ -603,15 +631,54 @@ mod tests {
         assert!(inside < 0.6, "{inside}");
     }
 
+    /// A local size with a growth rate of its own grows at it; the others at the field's (#1595).
+    #[test]
+    fn a_local_size_grows_at_its_own_rate() {
+        let slow = LocalSize { region: Region::Box { lo: [0.0; 3], hi: [2.0; 3] }, size: 0.5, growth: Some(0.1) };
+        let fast = LocalSize { region: Region::Box { lo: [40.0, 0.0, 0.0], hi: [42.0, 2.0, 2.0] }, size: 0.5, growth: None };
+        let f = RegionSize::new(4.0, 0.5, vec![slow, fast]).unwrap();
+        assert!((f.size([12.0, 1.0, 1.0]) - 1.5).abs() < 1e-12, "ten units out at 0.1: {}", f.size([12.0, 1.0, 1.0]));
+        assert!((f.size([36.0, 1.0, 1.0]) - 2.5).abs() < 1e-12, "four units out at 0.5: {}", f.size([36.0, 1.0, 1.0]));
+        // Still graded, by the largest of the rates.
+        let pts: Vec<[f64; 3]> = (0..900).map(|i| [-1.0 + 0.05 * i as f64, 1.0, 1.0]).collect();
+        for w in pts.windows(2) {
+            assert!((f.size(w[1]) - f.size(w[0])).abs() <= 0.5 * 0.05 + 1e-12);
+        }
+        // Scaled, as a mesher in multiples of the element size takes it: lengths and slope alike.
+        let twice = f.locals().next().unwrap().scaled(2.0);
+        assert_eq!((twice.size, twice.growth), (1.0, Some(0.2)));
+    }
+
+    /// A surface several local sizes share (a body's, under each of its body controls that is
+    /// the finest somewhere) counts once toward the limit; as many distinct triangles do not fit
+    /// (#1595).
+    #[test]
+    fn a_shared_surface_counts_once_toward_the_limit() {
+        let n = MAX_REGION_TRIANGLES / 2 + 1;
+        let surface = Region::Triangles(vec![[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]; n]);
+        let on = |region: Region, size: f64, growth: Option<f64>| LocalSize { region, size, growth };
+        let shared = vec![on(surface.clone(), 0.5, None), on(surface.clone(), 0.8, Some(0.05))];
+        assert_eq!(RegionSize::new(1.0, 0.3, shared).unwrap().locals().count(), 2);
+        let other = Region::Triangles(vec![[[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]]; n]);
+        assert!(matches!(RegionSize::new(1.0, 0.3, vec![on(surface, 0.5, None), on(other, 0.8, Some(0.05))]), Err(Error::Limit(_))));
+    }
+
     #[test]
     fn hostile_region_sizes_are_refused() {
-        let ok = || LocalSize { region: Region::Sphere { center: [0.0; 3], radius: 1.0 }, size: 0.5 };
+        let ok = || LocalSize { region: Region::Sphere { center: [0.0; 3], radius: 1.0 }, size: 0.5, growth: None };
+        assert!(RegionSize::new(1.0, 0.3, vec![LocalSize { growth: Some(0.0), ..ok() }]).is_err());
+        assert!(RegionSize::new(1.0, 0.3, vec![LocalSize { growth: Some(f64::INFINITY), ..ok() }]).is_err());
         assert!(RegionSize::new(0.0, 0.3, vec![]).is_err());
         assert!(RegionSize::new(1.0, f64::NAN, vec![]).is_err());
         assert!(RegionSize::new(1.0, 0.3, vec![LocalSize { size: -1.0, ..ok() }]).is_err());
-        assert!(RegionSize::new(1.0, 0.3, vec![LocalSize { region: Region::Sphere { center: [f64::NAN; 3], radius: 1.0 }, size: 0.5 }]).is_err());
-        assert!(RegionSize::new(1.0, 0.3, vec![LocalSize { region: Region::Triangles(vec![[[f64::INFINITY; 3]; 3]]), size: 0.5 }]).is_err());
-        let empty = RegionSize::new(1.0, 0.3, vec![LocalSize { region: Region::Triangles(vec![]), size: 0.5 }]).unwrap();
+        assert!(
+            RegionSize::new(1.0, 0.3, vec![LocalSize { region: Region::Sphere { center: [f64::NAN; 3], radius: 1.0 }, size: 0.5, growth: None }])
+                .is_err()
+        );
+        assert!(
+            RegionSize::new(1.0, 0.3, vec![LocalSize { region: Region::Triangles(vec![[[f64::INFINITY; 3]; 3]]), size: 0.5, growth: None }]).is_err()
+        );
+        let empty = RegionSize::new(1.0, 0.3, vec![LocalSize { region: Region::Triangles(vec![]), size: 0.5, growth: None }]).unwrap();
         assert!(empty.is_uniform());
         assert!(RegionSize::new(1.0, 0.3, vec![ok()]).unwrap().size([f64::NAN; 3]) > 0.0);
     }

@@ -1520,6 +1520,17 @@ faces and bodies share an edge.
   furthest from it first, and the reply counts it (`straighten`: false refuses instead). On a
   curve, the kernel's point (on the B-rep edge nearest the node) is kept only when no other
   curve's polyline lies nearer it than the node's own.
+- **Shell nodes on the exact edges** (`shell::corners`, `"project_corners": true`, #1526): the
+  finished mesh's nodes inside a curve (not its ends, nor where curves meet) move from the
+  tessellation's polyline onto the B-rep edge's own curve, by the kernel's point inversion
+  (`Shape::closest_edge_point`; L. Piegl, W. Tiller, *The NURBS Book*, 2nd ed., Springer, 1997,
+  §6.1), at either order and before the mid-side nodes are placed, so a refinement study converges
+  to the edge rather than its tessellation. An answer is kept only within twice the
+  tessellation's tolerance of the node and of its own curve's polyline, and with no other curve's
+  polyline that near it (`corner_fallbacks` otherwise), and a move is made only where every element
+  around the node keeps area, turns by at most the remesher's fold angle and faces the same way,
+  decided exactly as the remesher's own moves are (`corners_kept` otherwise). Opt-in: it moves the
+  nodes of every mesh with curved edges.
 
 ## Part C: Datasets and benchmarks
 

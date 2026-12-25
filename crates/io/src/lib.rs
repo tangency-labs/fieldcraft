@@ -37,6 +37,7 @@
 
 pub mod checkpoint;
 pub mod codec;
+pub mod csv;
 pub mod external;
 pub mod fs;
 pub mod gmsh;
@@ -621,6 +622,29 @@ pub fn write_with(
     view: &View,
     extras: &Extras,
 ) -> Result<Vec<u8>> {
+    write_with_text_cap(model, geometry, journal, header, view, extras, MAX_TEXT_PART_BYTES)
+}
+
+fn check_text_part_limit(part: &str, len: usize, cap: u64, hint: &str) -> Result<()> {
+    if len as u64 > cap {
+        return Err(Error::Limit(format!(
+            "`{part}` is {} MB ({len} bytes), above the {} MB ({cap} bytes) limit so it could not be reopened: {hint}",
+            len >> 20,
+            cap >> 20,
+        )));
+    }
+    Ok(())
+}
+
+fn write_with_text_cap(
+    model: &Model,
+    geometry: &Geometry,
+    journal: &[JournalEntry],
+    header: &JournalHeader,
+    view: &View,
+    extras: &Extras,
+    text_part_cap: u64,
+) -> Result<Vec<u8>> {
     if geometry.meshes.len() > MAX_MESH_SOURCES {
         return Err(Error::Limit(format!("a model refers to at most {MAX_MESH_SOURCES} imported meshes")));
     }
@@ -629,8 +653,10 @@ pub fn write_with(
     check_run(&extras.run)?;
     let mut model_json = serde_json::to_vec_pretty(&model.without_mesh()).map_err(|e| json_error(MODEL, e))?;
     model_json.push(b'\n');
+    check_text_part_limit(MODEL, model_json.len(), text_part_cap, "reduce large tabular amplitudes or definitions")?;
     let mesh = mesh::encode(model)?;
     let journal = journal_text(header, journal)?;
+    check_text_part_limit(JOURNAL, journal.len(), text_part_cap, "shorten or split large inline commands in the journal")?;
     let mut parts: Vec<(String, std::borrow::Cow<'_, [u8]>)> =
         vec![(MODEL.into(), model_json.into()), (MESH.into(), mesh.into()), (JOURNAL.into(), journal.into())];
     let (packed_entries, packed_digest) = if extras.results.is_empty() {
@@ -691,6 +717,7 @@ pub fn write_with(
     };
     let mut manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| json_error(MANIFEST, e))?;
     manifest_json.push(b'\n');
+    check_text_part_limit(MANIFEST, manifest_json.len(), text_part_cap, "reduce the number of embedded files or metadata entries")?;
 
     let total = std::iter::once(manifest_json.len())
         .chain(parts.iter().map(|(_, bytes)| bytes.len()))
@@ -961,4 +988,30 @@ fn read_journal(lines: Vec<JournalLine>) -> Result<Vec<JournalEntry>> {
             Ok((line.command, line.params))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use fieldcraft_model::{Amplitude, AmplitudePoint};
+
+    use super::*;
+
+    #[test]
+    fn write_refuses_text_parts_over_limit_before_writing() {
+        let mut model = Model::default();
+        let pts: Vec<AmplitudePoint> = (0..40).map(|i| AmplitudePoint { time: f64::from(i), value: f64::from(i) }).collect();
+        model.add_amplitude("Long", Amplitude::Tabular { points: pts.into() }).unwrap();
+        let header = JournalHeader::default();
+        let err_model =
+            write_with_text_cap(&model, &Geometry::default(), &[], &header, &View::default(), &Extras::default(), 256).unwrap_err().to_string();
+        assert!(err_model.contains(MODEL) && err_model.contains("bytes") && err_model.contains("reopened"), "{err_model}");
+
+        let small = Model::default();
+        let big_journal: Vec<JournalEntry> =
+            (0..20).map(|i| ("model.amplitude.create".into(), serde_json::json!({"name": format!("A{i}"), "type": "smooth_step"}))).collect();
+        let err_journal = write_with_text_cap(&small, &Geometry::default(), &big_journal, &header, &View::default(), &Extras::default(), 256)
+            .unwrap_err()
+            .to_string();
+        assert!(err_journal.contains(JOURNAL) && err_journal.contains("bytes") && err_journal.contains("reopened"), "{err_journal}");
+    }
 }

@@ -638,6 +638,11 @@ impl System {
                     )));
                 }
             }
+            if let Some((label, _)) = model.elements().iter().find(|(_, e)| e.beam_orientation.is_some_and(|o| o[0] != 0.0 || o[1] != 0.0)) {
+                return Err(invalid(format!(
+                    "element {label}: in a 2D model a beam's orientation vector is along Z (the profile's width out of the plane, its height in it)"
+                )));
+            }
         }
         chosen.sort_by_key(|e| e.0);
         let mut labels: Vec<u32> = chosen.iter().flat_map(|e| e.2.iter().copied()).collect();
@@ -903,7 +908,7 @@ impl System {
                     })?;
                     let nodes: [usize; 2] = idx.try_into().map_err(|_| invalid(format!("element {label} does not have 2 nodes")))?;
                     let x = nodes.map(|i| sys.xyz.get(i).copied().unwrap_or_default());
-                    let beam = Beam::new(&x, orientation, section).map_err(at)?;
+                    let beam = Beam::new(&x, model.beam_orientation(label).unwrap_or(orientation), section).map_err(at)?;
                     let (m_t, m_r) = beam.lumped_mass_components(rho);
                     let j_glob = beam.global_rotary_inertia(m_r);
                     sys.lump(&nodes, &[m_t, m_t]);

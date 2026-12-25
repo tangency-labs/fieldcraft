@@ -81,7 +81,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub use amplitudes::{Amplitude, AmplitudePoint, MAX_AMPLITUDE_POINTS, MAX_PERIODIC_TERMS, PeriodicTerm};
+pub use amplitudes::{Amplitude, AmplitudePoint, AmplitudePoints, MAX_AMPLITUDE_POINTS, MAX_PERIODIC_TERMS, PeriodicTerm};
 pub use bcs::{BoundaryCondition, Dofs, MAGNETIC_POTENTIAL_DOF, MAX_PORTS, Symmetry, TEMPERATURE_DOF, Target};
 pub use bond::{Bond, Grip};
 pub use check::{Diagnostic, Resolved, ResolvedSet, Severity};
@@ -411,6 +411,9 @@ impl TryFrom<ModelData> for Model {
         }
         for (label, e) in d.elements {
             m.set_element(label, e.kind, e.nodes)?;
+            if let Some(v) = e.beam_orientation {
+                m.set_beam_orientation(label, v)?;
+            }
         }
         for (i, entity) in d.classification.entities.iter().enumerate() {
             if usize::try_from(m.geometry_tag(entity)?).ok() != Some(i) {
@@ -775,6 +778,31 @@ impl Model {
             ("defeatures", self.defeatures.len()),
             ("midsurfaces", self.midsurfaces.len()),
         ]
+    }
+
+    /// A beam element's own orientation vector, when it has one.
+    pub fn beam_orientation(&self, element: u32) -> Option<[f64; 3]> {
+        self.elements.get(&element).and_then(|e| e.beam_orientation)
+    }
+
+    /// Give beam element `element` its own orientation vector (global frame), in place of its
+    /// section's. Refused for a missing or non-beam element and for a vector that is not finite
+    /// or is zero.
+    pub fn set_beam_orientation(&mut self, element: u32, orientation: [f64; 3]) -> Result<()> {
+        let el = self.elements.get_mut(&element).ok_or_else(|| Error::NotFound(format!("element {element}")))?;
+        if !el.kind.is_beam() {
+            return Err(Error::Invalid(format!("element {element} is a {}, not a beam2 or beam3", el.kind.name())));
+        }
+        if !orientation.iter().all(|v| v.is_finite()) || orientation == [0.0; 3] {
+            return Err(Error::Invalid(format!("element {element}: a beam orientation must be finite and nonzero")));
+        }
+        el.beam_orientation = Some(orientation);
+        Ok(())
+    }
+
+    /// Drop a beam element's own orientation (it follows its section's again); whether it had one.
+    pub fn clear_beam_orientation(&mut self, element: u32) -> bool {
+        self.elements.get_mut(&element).and_then(|e| e.beam_orientation.take()).is_some()
     }
 }
 

@@ -24,7 +24,7 @@ use fieldcraft_solver::DrivenResult;
 pub const SPARAMETERS: CommandSpec = CommandSpec {
     id: "results.sparameters",
     label: "S-Parameters",
-    params: r#"{"step": "Sweep"} — a solved driven step's S-matrix per frequency (hertz): S[q][p] (the wave leaving port q when port p is driven, normalised to unit power of each port's mode, reference planes at the ports) as `s` ([re, im]), `db` (20 log₁₀ |S|) and `phase` (degrees), with the ports' numbers and modes. Writing a Touchstone file (`path`, `format`) is not supported yet: the file declares a reference impedance, and these S-parameters are normalised to each port's mode, not to an impedance. `step` is the driven step shown, or the first solved, when empty. Replies {step, stale, ports, modes, points}"#,
+    params: r#"{"step": "Sweep"} — a solved driven step's S-matrix per frequency (hertz): S[q][p] (the wave leaving port q when port p is driven, normalised to unit power of each port's mode, reference planes at the ports) as `s` ([re, im]), `db` (20 log₁₀ |S|) and `phase` (degrees), with the ports' numbers and modes. S holds while each port carries its mode alone: below every port's next cutoff (results.port_modes; for TEM an estimate from above), else solve.driven warns. Writing a Touchstone file (`path`, `format`) is not supported yet: the file declares a reference impedance, and these S-parameters are normalised to each port's mode, not to an impedance. `step` is the driven step shown, or the first solved, when empty. Replies {step, stale, ports, modes, points}"#,
     form: Some(super::forms::RESULTS_SPARAMETERS),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -34,7 +34,7 @@ pub const SPARAMETERS: CommandSpec = CommandSpec {
 pub const PORT_MODES: CommandSpec = CommandSpec {
     id: "results.port_modes",
     label: "Port Modes",
-    params: r#"{"step": "Sweep"} — a solved driven step's ports: each port's mode, the broad and narrow sides of its rectangle, its cutoff and the next mode's cutoff, and per frequency each mode's propagation constant `beta` ([re, im]: real above cutoff, negative imaginary below) and `guide_wavelength` (2π / Re β, null below cutoff). Replies {step, stale, ports, points}"#,
+    params: r#"{"step": "Sweep"} — a solved driven step's ports: each port's mode (TE10 or TEM), the broad and narrow sides of its rectangle or of its ring's extent, its cutoff (0 for TEM) and the next mode's cutoff (for TEM an estimate from above on the port's mesh, so just under it a second mode may already propagate; a finer mesh sharpens it), and per frequency each mode's propagation constant `beta` ([re, im]: real above cutoff, negative imaginary below) and `guide_wavelength` (2π / Re β, null below cutoff). Replies {step, stale, ports, points}"#,
     form: Some(super::forms::RESULTS_PORT_MODES),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],

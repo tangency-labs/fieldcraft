@@ -94,6 +94,30 @@ fn clip_polygon(plane: &Plane, poly: &[Vec3]) -> Vec<Vec3> {
     out
 }
 
+/// The part of segment `a`–`b` on the kept side of `plane`, as [`clip_scene`] draws it; `None`
+/// when all of it is taken away.
+pub fn clip_segment(plane: &Plane, a: Vec3, b: Vec3) -> Option<(Vec3, Vec3)> {
+    match (plane.away(a), plane.away(b)) {
+        (false, false) => Some((a, b)),
+        (true, true) => None,
+        (false, true) => Some((a, a + (b - a) * crossing(plane, a, b))),
+        (true, false) => Some((b + (a - b) * crossing(plane, b, a), b)),
+    }
+}
+
+/// The part of triangle `p` on the kept side of `plane`, as [`clip_scene`] draws it: the triangle
+/// itself, the one or two triangles of its kept piece, or none.
+pub fn clip_triangle(plane: &Plane, p: [Vec3; 3]) -> Vec<[Vec3; 3]> {
+    match p.iter().filter(|q| plane.away(**q)).count() {
+        0 => vec![p],
+        3 => Vec::new(),
+        _ => {
+            let piece = clip_polygon(plane, &p);
+            (1..piece.len().saturating_sub(1)).filter_map(|k| Some([*piece.first()?, *piece.get(k)?, *piece.get(k + 1)?])).collect()
+        }
+    }
+}
+
 /// Keep the part of `scene`'s opaque triangles, lines and points on the kept side of `plane`.
 /// Translucent fills, labels and the lines drawn over everything (symbols) are left as they are.
 pub fn clip_scene(scene: &mut Scene, plane: &Plane) {
@@ -115,11 +139,8 @@ pub fn clip_scene(scene: &mut Scene, plane: &Plane) {
     }
     let lines = std::mem::take(&mut scene.lines);
     for l in lines {
-        match (plane.away(l.a), plane.away(l.b)) {
-            (false, false) => scene.lines.push(l),
-            (true, true) => {}
-            (false, true) => scene.lines.push(SceneLine { b: l.a + (l.b - l.a) * crossing(plane, l.a, l.b), ..l }),
-            (true, false) => scene.lines.push(SceneLine { a: l.b + (l.a - l.b) * crossing(plane, l.b, l.a), ..l }),
+        if let Some((a, b)) = clip_segment(plane, l.a, l.b) {
+            scene.lines.push(SceneLine { a, b, ..l });
         }
     }
     scene.points.retain(|p| !plane.away(p.p));

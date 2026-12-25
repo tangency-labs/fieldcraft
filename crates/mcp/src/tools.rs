@@ -360,7 +360,8 @@ pub fn tool_definitions() -> Vec<Value> {
             "select",
             "Select in the viewport",
             "Change the app window's viewport selection (needs --connect; ui.select): `filter` (faces, edges, vertices, \
-             bodies, nodes, element_faces, elements), `mode` (replace, add, remove, toggle), `clear`, items by name and \
+             bodies, nodes, element_faces, elements), `on_geometry` (with a mesh filter, pick that geometry kind and \
+             select the mesh on it; null turns it off), `mode` (replace, add, remove, toggle), `clear`, items by name and \
              label as model.set.create takes them (`geometry`, `nodes`, `elements`, `faces`), a pick at a window point \
              `at` [x, y] or the visible items in a box `box` [x0, y0, x1, y1]. Returns the selection; its `params` are \
              a set's members.",
@@ -368,6 +369,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 json!({
                     "filter": {"type": "string", "enum": ["faces", "edges", "vertices", "bodies", "nodes", "element_faces", "elements"]},
                     "box_mode": {"type": "boolean", "description": "Box selection on or off in the window"},
+                    "on_geometry": {"type": ["string", "null"], "enum": ["faces", "edges", "vertices", "bodies", null], "description": "Select on geometry: with a mesh filter, picks are of this geometry kind and select the mesh on it; null turns it off"},
                     "mode": {"type": "string", "enum": ["replace", "add", "remove", "toggle"]},
                     "clear": {"type": "boolean", "description": "Empty the selection first"},
                     "geometry": {"type": "array", "items": {"type": "object"}, "description": "[{body, face|edge|vertex}]"},
@@ -480,6 +482,19 @@ fn pick(a: &Map<String, Value>, keys: &[&str]) -> Value {
     Value::Object(keys.iter().filter_map(|k| a.get(*k).filter(|v| !v.is_null()).map(|v| (k.to_string(), v.clone()))).collect())
 }
 
+/// The `ui.select` parameters of a `select` call. `on_geometry: null` is kept: it turns
+/// picking on geometry off, where leaving the key out keeps the window's setting.
+pub(crate) fn select_params(a: &Map<String, Value>) -> Result<Value, String> {
+    let mut p = pick(a, &["filter", "box_mode", "on_geometry", "mode", "clear", "geometry", "nodes", "elements", "faces", "at", "box"]);
+    if let (Some(Value::Null), Some(o)) = (a.get("on_geometry"), p.as_object_mut()) {
+        o.insert("on_geometry".into(), Value::Null);
+    }
+    if p.as_object().is_none_or(|o| o.is_empty()) {
+        return Err("select: give `filter`, `mode`, `clear`, items, `at` or `box`".into());
+    }
+    Ok(p)
+}
+
 fn str_arg<'a>(a: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
     a.get(k).and_then(Value::as_str)
 }
@@ -544,13 +559,7 @@ fn dispatch(b: &mut dyn Backend, name: &str, a: &Map<String, Value>) -> Result<V
         "show_results" => show_results(b, a),
         "probe" => b.execute("solve.probe", pick(a, &["step", "nodes", "at", "elements", "points", "forces", "mode", "frame"])),
         "reactions" => b.execute("results.reactions", pick(a, &["step", "sets", "about"])),
-        "select" => {
-            let p = pick(a, &["filter", "box_mode", "mode", "clear", "geometry", "nodes", "elements", "faces", "at", "box"]);
-            if p.as_object().is_none_or(|o| o.is_empty()) {
-                return Err("select: give `filter`, `mode`, `clear`, items, `at` or `box`".into());
-            }
-            b.window("ui.select", p)
-        }
+        "select" => b.window("ui.select", select_params(a)?),
         "selection" => b.window("ui.selection", json!({})),
         "undo" => b.execute("edit.undo", json!({})),
         "redo" => b.execute("edit.redo", json!({})),

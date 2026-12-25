@@ -341,6 +341,29 @@ impl Model {
         }
         // Sets.
         for (name, set) in &self.sets {
+            // Labels of a mesh a remesh replaced name other elements now, or none (#1599).
+            if let Some(why) = &set.stale {
+                let mut listed = Vec::new();
+                for (n, what) in [
+                    (set.nodes.len(), "nodes"),
+                    (set.elements.len(), "elements"),
+                    (set.faces.len(), "element faces"),
+                    (set.edges.len(), "element edges"),
+                ] {
+                    if n > 0 {
+                        listed.push(format!("{n} {what}"));
+                    }
+                }
+                let message = format!(
+                    "lists {} by label, but {why}: the labels now name other elements, or none; define it again (by geometry, which follows a remesh)",
+                    listed.join(", ")
+                );
+                if self.set_users(name).is_empty() {
+                    d.warning(format!("set `{name}`"), message);
+                } else {
+                    d.error(format!("set `{name}`"), message);
+                }
+            }
             let (r, missing) = self.resolve_definition(set);
             for m in missing {
                 d.error(format!("set `{name}`"), m);
@@ -433,7 +456,8 @@ impl Model {
                     not_hex8.push(e);
                 }
                 if let SectionKind::Beam { orientation, .. } = sec.kind {
-                    match self.axis_problem(&el.nodes, orientation) {
+                    let orient = self.beam_orientation(e).unwrap_or(orientation);
+                    match self.axis_problem(&el.nodes, orient) {
                         Some(crate::AxisProblem::Parallel) => along.push(e),
                         Some(crate::AxisProblem::Folded) => folded.push(e),
                         _ => {}

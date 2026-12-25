@@ -51,7 +51,7 @@ pub const SIZE_GLOBAL_CLEAR: CommandSpec = CommandSpec {
 pub const SIZE_SET: CommandSpec = CommandSpec {
     id: "mesh.size.set",
     label: "Local Size",
-    params: r#"{"name": "Hole", "size": 0.5, and one of "faces": [{"body": "Body1", "face": "F3"}, …] (persistent face names, geometry.bodies; a name without its `#k` number takes every piece), "bodies": ["Body1", …], "box": {"min": [x, y, z], "max": [x, y, z]}, "sphere": {"center": [x, y, z], "radius": r}} — adds the size control `name`, or replaces it: elements of about `size` on those faces, in those bodies, in the box or in the sphere. Every mesher honours it: the size at a point is the smallest of the mesher's size and, over the controls, a control's size plus the growth rate (mesh.size.growth) times the distance to its region, so elements grow away from it gradually. A control finer than the mesher's size refines; a coarser one changes nothing, except on whole bodies, where it is the body's size in place of the mesher's `size` (meshers that mesh several bodies together, mesh.hex.blocks and mesh.cells, take it as a control on the body's surface). Saved with the model; mesh.size.list shows it"#,
+    params: r#"{"name": "Hole", "size": 0.5, and one of "faces": [{"body": "Body1", "face": "F3"}, …] (persistent face names, geometry.bodies; a name without its `#k` number takes every piece), "bodies": ["Body1", …], "box": {"min": [x, y, z], "max": [x, y, z]}, "sphere": {"center": [x, y, z], "radius": r}, "growth"?: 0.1 (0.05..=2; default the model's rate, mesh.size.growth)} — adds the size control `name`, or replaces it: elements of about `size` on those faces, in those bodies, in the box or in the sphere. Every mesher honours it: the size at a point is the smallest of the mesher's size and, over the controls, a control's size plus its growth rate (its own `growth`, else mesh.size.growth) times the distance to its region, so elements grow away from it gradually: neighbouring elements differ by about 1 + rate (0.1: about 1.1 times, 0.5: about 1.5 times). A control finer than the mesher's size refines; a coarser one changes nothing, except on whole bodies, where it is the body's size in place of the mesher's `size` (meshers that mesh several bodies together, mesh.hex.blocks and mesh.cells, take it as a control on the body's surface; mesh.tet.generate's `together` meshing keeps it the body's size and, with a `growth` of its own, grades the bodies beside it from its surface at that rate). Saved with the model; mesh.size.list shows it"#,
     form: Some(super::forms::SIZE_SET),
     kind: CommandKind::Model,
     requires: &[],
@@ -81,7 +81,7 @@ pub const SIZE_CLEAR: CommandSpec = CommandSpec {
 pub const SIZE_LIST: CommandSpec = CommandSpec {
     id: "mesh.size.list",
     label: "Local Sizes",
-    params: "{} — the size controls by name, each with its region and size and, for faces and bodies, what it covers in the open design (`stale`: names the design no longer has), and the growth rate",
+    params: "{} — the size controls by name, each with its region, size and growth rate (`own_growth`: its own, not the model's) and, for faces and bodies, what it covers in the open design (`stale`: names the design no longer has), and the model's growth rate",
     form: Some(&[]),
     kind: CommandKind::Model,
     requires: &[],
@@ -109,6 +109,7 @@ fn size_set(s: &mut Session, p: &Value) -> Result<Value> {
     let bodies: Option<Vec<String>> = opt(p, "bodies")?;
     let boxed: Option<BoxParams> = opt(p, "box")?;
     let sphere: Option<SphereParams> = opt(p, "sphere")?;
+    let growth: Option<f64> = opt(p, "growth")?;
     let given = [faces.is_some(), bodies.is_some(), boxed.is_some(), sphere.is_some()].iter().filter(|g| **g).count();
     if given != 1 {
         return Err(EngineError::Params("give one of `faces`, `bodies`, `box` or `sphere`".into()));
@@ -127,7 +128,7 @@ fn size_set(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         return Err(EngineError::Params("give one of `faces`, `bodies`, `box` or `sphere`".into()));
     };
-    let control = SizeControl { region, size };
+    let control = SizeControl { region, size, growth };
     // Faces and bodies must name the open design's, when there is one.
     if let (Some(design), SizeRegion::Geometry(refs)) = (s.design.as_deref(), &control.region)
         && let Some(r) = refs.iter().find(|r| covered(design, r).is_ok_and(|c| c.is_empty()))
@@ -190,7 +191,7 @@ fn size_list(s: &mut Session, _: &Value) -> Result<Value> {
 /// A control's report: its definition and, for faces and bodies, the names each covers in the
 /// open design.
 fn report(s: &Session, name: &str, c: &SizeControl) -> Value {
-    let mut v = json!({"name": name, "size": c.size, "region": c.region});
+    let mut v = json!({"name": name, "size": c.size, "region": c.region, "growth": c.growth.unwrap_or(s.model.size_growth()), "own_growth": c.growth.is_some()});
     if let (SizeRegion::Geometry(refs), Some(design)) = (&c.region, s.design.as_deref()) {
         let on: Vec<Value> = refs.iter().map(|r| json!({"target": r.to_string(), "covers": covered(design, r).unwrap_or_default()})).collect();
         v["stale"] = json!(on.iter().any(|o| o["covers"].as_array().is_none_or(Vec::is_empty)));
@@ -285,6 +286,10 @@ pub(crate) struct Sizing {
     pub(crate) locals: Vec<LocalSize>,
     /// Per body, the size its body controls set.
     pub(crate) bodies: BTreeMap<String, f64>,
+    /// Per body, its body controls' sizes and own growth rates: for the meshers that take them on
+    /// the body's surface. Which of them matter ([`finest_somewhere`]) is decided there, where the
+    /// rate of those without their own is known.
+    body_controls: BTreeMap<String, Vec<(f64, Option<f64>)>>,
     /// Per body, its boundary surface's triangles (for the meshers that take a body control as
     /// a local size on its surface).
     surfaces: BTreeMap<String, Vec<[[f64; 3]; 3]>>,
@@ -323,6 +328,7 @@ pub(crate) fn sizing(s: &Session) -> Result<Sizing> {
                     if r.entity == Entity::Body {
                         let size = out.bodies.entry(shape.name.clone()).or_insert(c.size);
                         *size = size.min(c.size);
+                        out.body_controls.entry(shape.name.clone()).or_default().push((c.size, c.growth));
                         if !out.surfaces.contains_key(&shape.name) {
                             out.surfaces.insert(shape.name.clone(), triangles(shape, |_| true)?);
                         }
@@ -336,9 +342,25 @@ pub(crate) fn sizing(s: &Session) -> Result<Sizing> {
                 Region::Triangles(tris)
             }
         };
-        out.locals.push(LocalSize { region, size: c.size });
+        out.locals.push(LocalSize { region, size: c.size, growth: c.growth });
     }
     Ok(out)
+}
+
+/// The controls `(size, growth)` each of which is the finest at some distance: those no other is
+/// at least as fine as and grows no faster than (`growth` `None`: at the rate `inherited`). A
+/// coarser control with a slower rate stays, the finer one farther away.
+fn finest_somewhere(controls: impl IntoIterator<Item = (f64, Option<f64>)>, inherited: f64) -> Vec<(f64, Option<f64>)> {
+    let rate = |g: Option<f64>| g.unwrap_or(inherited);
+    let mut front: Vec<(f64, Option<f64>)> = Vec::new();
+    for (size, growth) in controls {
+        if front.iter().any(|&(s, g)| s <= size && rate(g) <= rate(growth)) {
+            continue;
+        }
+        front.retain(|&(s, g)| !(size <= s && rate(growth) <= rate(g)));
+        front.push((size, growth));
+    }
+    front
 }
 
 impl Sizing {
@@ -351,13 +373,39 @@ impl Sizing {
     /// share are divided alike: the face, box and sphere controls, and each body control as a
     /// local size on that body's surface.
     pub(crate) fn joint(&self, bodies: &[&str]) -> Sizing {
+        self.joint_at(bodies, self.growth)
+    }
+
+    /// [`Self::joint`] for a mesher that grades the controls without a rate of their own at
+    /// `inherited` (its command's `grading`) in place of the model's rate.
+    pub(crate) fn joint_at(&self, bodies: &[&str], inherited: f64) -> Sizing {
         let mut locals = self.locals.clone();
         for b in bodies {
-            if let (Some(&size), Some(tris)) = (self.bodies.get(*b), self.surfaces.get(*b)) {
-                locals.push(LocalSize { region: Region::Triangles(tris.clone()), size });
+            if let (Some(controls), Some(tris)) = (self.body_controls.get(*b), self.surfaces.get(*b)) {
+                for (size, growth) in finest_somewhere(controls.iter().copied(), inherited) {
+                    locals.push(LocalSize { region: Region::Triangles(tris.clone()), size, growth });
+                }
             }
         }
         Sizing { locals, growth: self.growth, ..Sizing::default() }
+    }
+
+    /// This sizing with the body controls on `bodies` that have a growth rate of their own also
+    /// taken as local sizes on their bodies' surfaces, each body keeping its body control's size:
+    /// for the meshers that mesh bodies together at their own sizes (mesh.tet.generate's
+    /// `together` meshing), where such a rate grades the bodies beside the control's from its
+    /// surface. A body control at the model's rate stays its body's size only.
+    pub(crate) fn with_graded_bodies(mut self, bodies: &[&str]) -> Sizing {
+        for b in bodies {
+            if let (Some(controls), Some(tris)) = (self.body_controls.get(*b), self.surfaces.get(*b)) {
+                // Compared among themselves: one at the model's rate, however fine, does not reach
+                // the bodies beside it.
+                for (size, growth) in finest_somewhere(controls.iter().copied().filter(|c| c.1.is_some()), self.growth) {
+                    self.locals.push(LocalSize { region: Region::Triangles(tris.clone()), size, growth });
+                }
+            }
+        }
+        self
     }
 
     /// The graded field of `body` meshed at `size` (its body control's size in place of it).
@@ -387,6 +435,7 @@ impl Sizing {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use fieldcraft_mesh::size::SizeField;
 
     fn plate() -> (Session, std::path::PathBuf) {
         super::super::datum::tests::plate()
@@ -443,13 +492,28 @@ pub(crate) mod tests {
         assert_eq!(r["on"][0]["covers"], json!([end]), "{r}");
         assert_eq!(r["stale"], false);
         s.execute("mesh.size.set", &json!({"name": "Zone", "size": 2, "box": {"min": [0, 0, 0], "max": [5, 5, 10]}})).unwrap();
-        s.execute("mesh.size.set", &json!({"name": "Zone", "size": 2, "sphere": {"center": [0, 0, 0], "radius": 3}})).unwrap();
+        // A control with a rate of its own (#1595): listed with it, the others with the model's.
+        s.execute("mesh.size.set", &json!({"name": "Zone", "size": 2, "sphere": {"center": [0, 0, 0], "radius": 3}, "growth": 0.1})).unwrap();
+        for bad in [json!(0.0), json!(5.0), json!(-0.1), json!("fast")] {
+            let p = json!({"name": "Bad", "size": 2, "sphere": {"center": [0, 0, 0], "radius": 3}, "growth": bad});
+            assert!(s.execute("mesh.size.set", &p).is_err(), "{p}");
+        }
         s.execute("mesh.size.set", &json!({"name": "Whole", "size": 4, "bodies": ["Body1"]})).unwrap();
         s.execute("mesh.size.growth", &json!({"rate": 0.5})).unwrap();
         let list = s.execute("mesh.size.list", &json!({})).unwrap();
         assert_eq!(list["controls"].as_object().unwrap().len(), 3, "{list}");
         assert_eq!(list["controls"]["Zone"]["region"]["sphere"]["radius"], 3.0);
         assert_eq!(list["growth"], 0.5);
+        assert_eq!(
+            (list["controls"]["Zone"]["growth"].as_f64(), list["controls"]["Zone"]["own_growth"].as_bool()),
+            (Some(0.1), Some(true)),
+            "{list}"
+        );
+        assert_eq!((list["controls"]["End"]["growth"].as_f64(), list["controls"]["End"]["own_growth"].as_bool()), (Some(0.5), Some(false)), "{list}");
+        assert_eq!(s.model.size_controls()["Zone"].growth, Some(0.1));
+        // The meshers take it with the control.
+        let sizing = sizing(&s).unwrap();
+        assert!(sizing.locals.iter().any(|l| l.growth == Some(0.1) && matches!(l.region, Region::Sphere { .. })), "{:?}", sizing.locals);
 
         let file = dir.join("sized.fieldcraft");
         s.execute("file.save", &json!({"path": file.to_str().unwrap()})).unwrap();
@@ -524,6 +588,36 @@ pub(crate) mod tests {
         }
         assert!(s.execute("mesh.size.clear", &json!({"names": []})).is_err());
         assert!(s.model.size_controls().is_empty());
+    }
+
+    /// Two body controls where neither is both finer and slower both reach the meshers that take
+    /// them on the body's surface: the finer one near it, the slower one farther away (#1595).
+    #[test]
+    fn joint_sizing_keeps_body_controls_that_are_finest_somewhere() {
+        let tri = vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]];
+        let mut sizing = Sizing { growth: 0.3, ..Sizing::default() };
+        sizing.surfaces.insert("A".into(), tri);
+        let controls = vec![(1.0, Some(2.0)), (2.0, Some(0.05)), (3.0, Some(0.1)), (2.0, Some(0.05)), (4.0, None)];
+        assert_eq!(finest_somewhere(controls.iter().copied(), 0.3), vec![(1.0, Some(2.0)), (2.0, Some(0.05))]);
+        sizing.body_controls.insert("A".into(), controls);
+        let joint = sizing.joint(&["A"]);
+        let field = RegionSize::new(10.0, joint.growth, joint.locals).unwrap();
+        // Two units off the triangle's plane: min(1 + 2 × 2, 2 + 0.05 × 2).
+        assert!((field.size([0.2, 0.2, 2.0]) - 2.1).abs() < 1e-12, "{}", field.size([0.2, 0.2, 2.0]));
+        assert!((field.size([0.2, 0.2, 0.0]) - 1.0).abs() < 1e-12);
+        // A finer control at the model's rate replaces the slower one only when it is slower too.
+        assert_eq!(finest_somewhere([(2.0, Some(0.05)), (1.0, Some(0.05))], 0.3), vec![(1.0, Some(0.05))]);
+
+        // At the model's rate 0.3 a control of 1 hides one of 2 that grows at 0.5; under a
+        // command's `grading` of 2 it does not: 2 + 0.5 × 2 is the finer two units off.
+        sizing.body_controls.insert("A".into(), vec![(1.0, None), (2.0, Some(0.5))]);
+        assert_eq!(sizing.joint(&["A"]).locals.len(), 1);
+        let joint = sizing.joint_at(&["A"], 2.0);
+        let field = RegionSize::new(10.0, 2.0, joint.locals).unwrap();
+        assert!((field.size([0.2, 0.2, 2.0]) - 3.0).abs() < 1e-12, "{}", field.size([0.2, 0.2, 2.0]));
+        // The one with its own rate reaches the bodies beside its own whatever the other's size.
+        let graded = sizing.with_graded_bodies(&["A"]);
+        assert_eq!(graded.locals.iter().map(|l| (l.size, l.growth)).collect::<Vec<_>>(), vec![(2.0, Some(0.5))]);
     }
 
     /// A mesher run with no `size` meshes at the global size, and one given wins; a shell mesh

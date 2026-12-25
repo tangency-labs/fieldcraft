@@ -128,7 +128,7 @@ fn format_four_migrates_without_external_results() {
     let mut model = sample();
     model.geometry.meshes.push(SourceFile::of("plate.stl", b"mesh").unwrap().with_unit(Some("in".into())).unwrap());
     let current = bytes_of(&model);
-    let older = with_manifest(&current, |m| m["format"] = json!("fieldcraft/4"));
+    let older = package(&common::as_format(&parts(&current), 4));
     let (restored, original_format) = fieldcraft_io::read_versioned(&older).unwrap();
     assert_eq!(original_format, 4);
     assert_eq!(restored, model);
@@ -299,16 +299,16 @@ fn hostile_files_are_refused_cleanly() {
     let mut many = mesh_bin.clone();
     many[8..16].copy_from_slice(&40_000_000u64.to_le_bytes());
     assert!(read(&with_part(&good, "mesh.bin", many)).unwrap_err().to_string().contains("too short"));
-    let first_x = 48 + 4;
+    let first_x = mesh::HEADER + 4;
     for bad in [f64::NAN, f64::INFINITY, -1e300] {
         let mut b = mesh_bin.clone();
         b[first_x..first_x + 8].copy_from_slice(&bad.to_le_bytes());
         assert!(read(&with_part(&good, "mesh.bin", b)).is_err(), "{bad}");
     }
     let mut swapped = mesh_bin.clone();
-    swapped[48..52].copy_from_slice(&5u32.to_le_bytes());
+    swapped[mesh::HEADER..mesh::HEADER + 4].copy_from_slice(&5u32.to_le_bytes());
     assert!(read(&with_part(&good, "mesh.bin", swapped)).unwrap_err().to_string().contains("order"));
-    let first_kind = 48 + 10 * 28 + 4;
+    let first_kind = mesh::HEADER + 10 * 28 + 4;
     let mut kind = mesh_bin.clone();
     kind[first_kind] = 99;
     assert!(read(&with_part(&good, "mesh.bin", kind)).unwrap_err().to_string().contains("unknown kind"));
@@ -400,6 +400,45 @@ fn mesh_pyramid13_round_trips_without_changing_existing_kind_codes() {
     assert_eq!(decoded, model);
 }
 
+/// A beam's own orientation round-trips through `mesh.bin`; one on an element turned into a rod is refused.
+#[test]
+fn mesh_beam_orientation_round_trips_and_only_on_beams() {
+    let mut model = Model::default();
+    for i in 1..=3 {
+        model.set_node(i, [i as f64, 0.0, 0.0]).unwrap();
+    }
+    model.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+    model.set_element(2, ElementKind::Beam2, vec![2, 3]).unwrap();
+    model.set_beam_orientation(2, [0.0, -0.0, 1.5]).unwrap();
+    let bytes = mesh::encode(&model).unwrap();
+    let mut decoded = Model::default();
+    mesh::decode_into(&mut decoded, &bytes).unwrap();
+    assert_eq!(decoded, model);
+    assert_eq!(decoded.beam_orientation(2).map(|v| v.map(f64::to_bits)), Some([0.0, -0.0, 1.5].map(f64::to_bits)));
+    assert_eq!(decoded.beam_orientation(1), None);
+    // Element 2's kind byte (after element 1's record) as rod2.
+    let mut rod = bytes.clone();
+    let kind_at = mesh::HEADER + 3 * 28 + (4 + 1 + 2 * 4) + 4;
+    assert_eq!(rod[kind_at], 2, "beam2's code");
+    rod[kind_at] = 1;
+    assert!(mesh::decode_into(&mut Model::default(), &rod).is_err());
+}
+
+/// A format 8 file whose mesh part is still MCMESH02 (saved before oriented beams) opens as the same
+/// model with no oriented beams, and saves again as MCMESH03.
+#[test]
+fn a_format_eight_file_with_the_earlier_mesh_encoding_opens() {
+    let f = sample();
+    let current = bytes_of(&f);
+    let (_, mesh) = parts(&current).into_iter().find(|(name, _)| name == "mesh.bin").unwrap();
+    let earlier = with_part(&current, "mesh.bin", common::mesh_02(&mesh));
+    let (back, format) = fieldcraft_io::read_versioned(&earlier).unwrap();
+    assert_eq!(format, fieldcraft_io::FORMAT_VERSION);
+    assert!(back.model.elements().values().all(|e| e.beam_orientation.is_none()));
+    assert_eq!(back, f);
+    assert_eq!(bytes_of(&back), current);
+}
+
 /// A model is saved as `.fc`; `.fc` and the earlier `.fieldcraft` name a model in any case, nothing else does.
 #[test]
 fn model_paths_are_fc_and_the_legacy_fieldcraft() {
@@ -430,7 +469,7 @@ fn mesh_part_rejects_what_the_model_rejects() {
     assert!(mesh::decode_into(&mut m, &good).is_err());
     // An element naming a missing node.
     let mut b = good.clone();
-    let first_conn = 48 + 10 * 28 + 5;
+    let first_conn = mesh::HEADER + 10 * 28 + 5;
     b[first_conn..first_conn + 4].copy_from_slice(&1000u32.to_le_bytes());
     assert!(mesh::decode_into(&mut Model::default(), &b).is_err());
     // Every prefix fails without panicking.
@@ -479,6 +518,7 @@ fn heat_result() -> fieldcraft_solver::HeatResult {
         stats: Default::default(),
         warnings: vec!["a note".into()],
         table_ranges: Vec::new(),
+        history: None,
     }
 }
 
@@ -490,9 +530,8 @@ fn with_results(f: &ModelFile, results: &[(&str, fieldcraft_io::results::StoredR
 /// A format 6 file of `f` whose `results.bin` holds `results` in the results encoding current before format 7.
 fn with_legacy_results(f: &ModelFile, results: &[(&str, fieldcraft_io::results::StoredRef<'_>)]) -> Vec<u8> {
     let legacy = common::legacy::encode(results).unwrap();
-    let mut ps = parts(&with_results(f, &[]));
+    let mut ps = common::as_format(&parts(&with_results(f, &[])), 6);
     let mut manifest: Value = serde_json::from_slice(&ps[0].1).unwrap();
-    manifest["format"] = json!("fieldcraft/6");
     manifest["parts"]["results.bin"] = json!({"bytes": legacy.len(), "sha256": fieldcraft_io::sha256_hex(&legacy)});
     ps[0].1 = serde_json::to_vec(&manifest).unwrap();
     ps.push(("results.bin".to_string(), legacy));

@@ -1765,6 +1765,43 @@ mod tests {
         assert!(orthonormalize(&nan_mat).is_none());
     }
 
+    /// A beam with its own orientation takes it as its local y axis in the explicit system; one
+    /// without keeps its section's.
+    #[test]
+    fn an_explicit_beam_takes_its_own_orientation() {
+        let mut m = Model::default();
+        for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [0.0, 1.0, 0.0]), (4, [1.0, 1.0, 0.0])] {
+            m.set_node(label, xyz).unwrap();
+        }
+        m.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+        m.set_element(2, ElementKind::Beam2, vec![3, 4]).unwrap();
+        m.set_beam_orientation(2, [0.0, 0.0, 2.0]).unwrap();
+        m.add_set("all", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+        m.add_material(
+            "Steel",
+            Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
+        )
+        .unwrap();
+        m.add_section(
+            "Bar",
+            Section {
+                set: "all".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.02, height: 0.04 }, orientation: [0.0, 1.0, 0.0] },
+                formulation: fieldcraft_model::Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        let ed = ExplicitDynamic::new(1.0e-4);
+        m.add_step(Step::new("Run", Procedure::ExplicitDynamic(ed.clone())), None).unwrap();
+        let resolved = m.resolve().unwrap();
+        let sys = System::new(&m, &resolved, m.step("Run").unwrap(), &ed, &crate::Limits::default()).unwrap();
+        let local_y = |label: u32| sys.beams.iter().find(|b| b.label == label).map(|b| b.beam.axes()[1]);
+        assert_eq!(local_y(1), Some([0.0, 1.0, 0.0]), "the section's");
+        assert_eq!(local_y(2), Some([0.0, 0.0, 1.0]), "its own, made unit");
+    }
+
     #[test]
     fn update_rotational_triads_reports_unstable_on_non_finite_increment_or_degenerate_triad() {
         let mut m = Model::default();

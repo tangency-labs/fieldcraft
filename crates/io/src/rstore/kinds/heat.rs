@@ -92,6 +92,7 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<HeatResult> 
         stats: head.stats,
         warnings: r.strings("warnings")?,
         table_ranges: Vec::new(),
+        history: None,
     })
 }
 

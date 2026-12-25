@@ -24,6 +24,8 @@
 //! refuses an amplitude on a load or boundary condition active in one ([`crate::check`]).
 
 use std::collections::BTreeMap;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -31,8 +33,12 @@ use crate::{
     BoundaryCondition, Error, Load, Model, Result, context, finite, insert_new, not_in_use, positive, remove_existing, replace_existing, require,
 };
 
-/// Most points of a tabular amplitude.
-pub const MAX_AMPLITUDE_POINTS: usize = 10_000;
+/// Most points of a tabular amplitude: covers long machine recordings (for example, 5 minutes at
+/// 1 kHz is 300 000 points, 16 minutes at 1 kHz or 100 s at 10 kHz is 1 000 000 points). Each
+/// point takes 16 bytes in memory (16 MB per million-point curve) and ~75 bytes in pretty
+/// `model.json` (~75 MB, within `fieldcraft_io::MAX_TEXT_PART_BYTES`); binary-search lookup in
+/// [`Amplitude::value`] takes at most 20 comparisons.
+pub const MAX_AMPLITUDE_POINTS: usize = 1_000_000;
 
 /// Most terms of a periodic amplitude.
 pub const MAX_PERIODIC_TERMS: usize = 64;
@@ -55,12 +61,94 @@ pub struct PeriodicTerm {
     pub b: f64,
 }
 
+/// Shared immutable slice of tabular amplitude points ([`Arc`]).
+///
+/// Cloning is `O(1)` so model snapshots (for example, undo history) do not duplicate million-point
+/// curves; serialization and deserialization remain a plain JSON array of [`AmplitudePoint`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct AmplitudePoints(Arc<[AmplitudePoint]>);
+
+impl AmplitudePoints {
+    /// Wrap a vector of points in a shared [`Arc`] slice without copying.
+    pub fn from_vec(points: Vec<AmplitudePoint>) -> Self {
+        Self(Arc::from(points))
+    }
+
+    /// Whether two point slices share the exact same backing allocation.
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Heap bytes occupied by the underlying point slice (`16 * len`).
+    pub fn storage_bytes(&self) -> usize {
+        self.0.len().saturating_mul(std::mem::size_of::<AmplitudePoint>())
+    }
+
+    /// Mutate every point in place, cloning the slice only when it is shared.
+    pub fn map_mut(&mut self, mut f: impl FnMut(&mut [AmplitudePoint])) {
+        f(Arc::make_mut(&mut self.0));
+    }
+}
+
+impl Default for AmplitudePoints {
+    fn default() -> Self {
+        Self(Arc::from([]))
+    }
+}
+
+impl Deref for AmplitudePoints {
+    type Target = [AmplitudePoint];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<Vec<AmplitudePoint>> for AmplitudePoints {
+    fn from(points: Vec<AmplitudePoint>) -> Self {
+        Self::from_vec(points)
+    }
+}
+
+impl From<Arc<[AmplitudePoint]>> for AmplitudePoints {
+    fn from(points: Arc<[AmplitudePoint]>) -> Self {
+        Self(points)
+    }
+}
+
+impl FromIterator<AmplitudePoint> for AmplitudePoints {
+    fn from_iter<T: IntoIterator<Item = AmplitudePoint>>(iter: T) -> Self {
+        Self(iter.into_iter().collect::<Vec<_>>().into())
+    }
+}
+
+impl<'a> IntoIterator for &'a AmplitudePoints {
+    type Item = &'a AmplitudePoint;
+    type IntoIter = std::slice::Iter<'a, AmplitudePoint>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Serialize for AmplitudePoints {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for AmplitudePoints {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        Vec::<AmplitudePoint>::deserialize(deserializer).map(Self::from_vec)
+    }
+}
+
 /// A time history of a dimensionless factor ([module docs](self)).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Amplitude {
     /// Linear between the points, held at the end values outside them.
-    Tabular { points: Vec<AmplitudePoint> },
+    Tabular { points: AmplitudePoints },
     /// The C² quintic step from `start_value` at `start_time` to `end_value` at `end_time`.
     SmoothStep { start_time: f64, start_value: f64, end_time: f64, end_value: f64 },
     /// A0 + Σₙ (Aₙ cos nω(t − t0) + Bₙ sin nω(t − t0)) from `start_time` (t0) on, A0 before it;
@@ -390,6 +478,53 @@ mod tests {
         }
         let long: Vec<(f64, f64)> = (0..MAX_AMPLITUDE_POINTS).map(|i| (i as f64, 1.0)).collect();
         assert!(table(&long).validate().is_ok());
+    }
+
+    #[test]
+    fn amplitude_points_map_mut_is_copy_on_write() {
+        let mut unique = AmplitudePoints::from_vec(vec![AmplitudePoint { time: 0.0, value: 1.0 }, AmplitudePoint { time: 1.0, value: 2.0 }]);
+        let original_ptr = unique.as_ptr();
+        unique.map_mut(|slice| {
+            for pt in slice {
+                pt.value *= 10.0;
+            }
+        });
+        assert_eq!(unique.as_ptr(), original_ptr, "unique Arc must mutate in place");
+        assert_eq!(unique[1].value, 20.0);
+
+        let shared = unique.clone();
+        assert!(unique.ptr_eq(&shared));
+        unique.map_mut(|slice| {
+            for pt in slice {
+                pt.value += 1.0;
+            }
+        });
+        assert!(!unique.ptr_eq(&shared), "shared Arc must copy on write");
+        assert_eq!(shared[1].value, 20.0);
+        assert_eq!(unique[1].value, 21.0);
+    }
+
+    /// 5 minutes at 1 kHz (300 000 points): validation passes, binary-search lookup interpolates
+    /// accurately at arbitrary times, and repeated evaluations stay fast.
+    #[test]
+    fn tabular_300k_points_lookup_and_validation() {
+        let n = 300_000usize;
+        let dt = 0.001;
+        let points: Vec<AmplitudePoint> = (0..n).map(|i| AmplitudePoint { time: i as f64 * dt, value: (i as f64) * 0.5 }).collect();
+        let a = Amplitude::Tabular { points: points.into() };
+        a.validate().unwrap();
+        assert_eq!(a.value(-1.0), 0.0);
+        assert_eq!(a.value(0.0), 0.0);
+        assert!((a.value(150.0005) - 150_000.5 * 0.5).abs() < 1e-9);
+        assert!((a.value(299.999) - 299_999.0 * 0.5).abs() < 1e-9);
+        assert!((a.value(500.0) - 299_999.0 * 0.5).abs() < 1e-9);
+        // 100 000 binary-search evaluations across the full 300 000-point curve.
+        let mut checksum = 0.0;
+        for k in 0..100_000usize {
+            let t = (k as f64) * 0.00299;
+            checksum += a.value(t);
+        }
+        assert!(checksum.is_finite() && checksum > 0.0);
     }
 
     /// A0 = 0.5, ω = 2, t0 = 1, terms (A1, B1) = (1, 0), (A2, B2) = (0, 3):

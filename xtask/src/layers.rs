@@ -41,6 +41,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("parallel", Class::Standalone),
     // L0, no workspace dependencies: checking for, verifying and installing releases.
     ("update", Class::Standalone),
+    // L0, no workspace dependencies: what a binary was built from, used by the apps alone.
+    ("build-info", Class::Standalone),
     // L0, no workspace dependencies: 3D-mouse motion processing (pure, no I/O).
     ("spacemouse", Class::Standalone),
     // L1: geometry and math kernels.

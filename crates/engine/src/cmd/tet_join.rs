@@ -170,12 +170,14 @@ pub(super) fn share(s: &Session, mode: &Mode, request: &Request<'_>) -> Result<(
     let mut inputs = hex::inputs_for(s, p, request.names, &seeds)?;
     let mut sizing = sizes::sizing(s)?;
     if let Mode::Together(pairs) = mode {
-        let bodies = strict::recover(s, request, &inputs, pairs, &refs, sizing)?;
+        let graded = sizing.with_graded_bodies(&request.names.iter().map(String::as_str).collect::<Vec<_>>());
+        let bodies = strict::recover(s, request, &inputs, pairs, &refs, graded)?;
         return Ok((bodies, Shared { pairs: pairs.len(), ..Shared::default() }));
     }
     let shared = match (request.diagonal, s.design.as_deref(), hex::number(p, "size")?, hex::number(p, "tolerance")?) {
         (Some(_), Some(design), Some(size), Some(tolerance)) => {
-            sizing = sizing.joint(&request.names.iter().map(String::as_str).collect::<Vec<_>>());
+            let inherited = if p.get("grading").is_some() { request.options.grading } else { sizing.growth };
+            sizing = sizing.joint_at(&request.names.iter().map(String::as_str).collect::<Vec<_>>(), inherited);
             match automatic(design, &mut inputs, size, tolerance) {
                 Ok(shared) => shared,
                 Err(e) if e.is_cancelled() => return Err(e),

@@ -188,6 +188,11 @@ fn child() {
                 .join();
             assert!(r.is_err());
         }
+        "graphics_lost" => {
+            let id = graphics_lost("the graphics device was lost: driver reset").unwrap();
+            assert!(id.contains('-'), "{id}");
+            assert_eq!(graphics_lost("the graphics device was lost: driver reset"), None, "the same loss is counted");
+        }
         "abort" => {
             activity("control ui.capture");
             let _ = s.execute("diagnostics.crash_test", &json!({"mode": "abort"}));
@@ -464,6 +469,23 @@ fn a_panic_outside_commands_is_reported_from_the_journal() {
     let (out, _) = run_child(&d, "abort");
     let fresh = printed(&out, "FRESH ");
     assert_eq!(fresh.as_array().unwrap().len(), 1, "the earlier report, seen once: {fresh}");
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_lost_graphics_device_is_reported_with_the_models_commands() {
+    let d = fresh_dir("graphics");
+    let (out, ok) = run_child(&d, "graphics_lost");
+    assert!(ok, "{out}");
+    let (s, v) = only_report(&d);
+    assert_eq!((s.kind.as_str(), s.message.as_str()), ("graphics_lost", "the graphics device was lost: driver reset"));
+    assert_eq!(v["location"], "graphics device");
+    let replay: Value = serde_json::from_slice(&fs::read(v["replay_path"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(replay["commands"].as_array().unwrap().len(), 2, "{replay}");
+    // The app closed cleanly after it: the next start offers this report and no other.
+    let (out, _) = run_child(&d, "idle");
+    let fresh = printed(&out, "FRESH ");
+    assert_eq!((fresh.as_array().unwrap().len(), fresh[0]["kind"].as_str()), (1, Some("graphics_lost")), "{fresh}");
     let _ = fs::remove_dir_all(&d);
 }
 

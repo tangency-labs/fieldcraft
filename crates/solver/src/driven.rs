@@ -24,6 +24,12 @@
 //! eqs. 3.79 and 3.84), −j√((π/a)² − k₀² εᵣ μᵣ) below cutoff, where the term absorbs the
 //! decaying field.
 //!
+//! **TEM ports.** A port whose faces are a ring between two conductors, such as a coaxial line's,
+//! carries the line's TEM mode instead (`crate::tem`): e = −∇φ of the static potential between
+//! them, β = k₀ √(εᵣ μᵣ) with no cutoff. It has no field along the line either, so n × curl E =
+//! ∂E_t/∂ζ, the port's terms and, with Z = ω μ₀ μᵣ / β = η₀ √(μᵣ/εᵣ), the S-parameters hold as
+//! they stand.
+//!
 //! **Conductors.** A good conductor's face holds E_t = Z_s (H × n), n into the metal,
 //! Z_s = (1 + j) R_s, R_s = √(ω μ₀ μ_c / (2σ)) (Pozar eq. 1.131). With H = j curl E / (ω μ₀ μᵣ)
 //! the same boundary term is j k₀ η₀ / Z_s ∮ E_t · W dS, η₀ = μ₀ c₀. Its faces are left free (the
@@ -46,17 +52,19 @@
 //! B_c is exact at both orders and c_p, whose mode is a sine, within the mesh's own error.
 //!
 //! **Ports in this step.** The faces of a port lie in one plane normal to a coordinate axis,
-//! fill the rectangle of their extent, and have one medium behind them. The geometric tests take
-//! the solver's [`TOLERANCE`] relative to the port's size: a node off the plane by δ tilts the
-//! mode's field, and so its projection c_p, by δ / size, and a sum of face areas carries the
-//! rounding of each, far below it for any face count a factor can hold; a face missing from
-//! the rectangle changes the area by its own share, far above it.
+//! fill the rectangle of their extent or a ring between two conductors, and have one medium
+//! behind them. The geometric tests take the solver's [`TOLERANCE`] relative to the port's size:
+//! a node off the plane by δ tilts the mode's field, and so its projection c_p, by δ / size, and
+//! a sum of face areas carries the rounding of each, far below it for any face count a factor can
+//! hold; a face missing from the rectangle changes the area by its own share, far above it.
 //!
 //! **One mode.** The condition holds TE₁₀ alone. Above the next mode's cutoff (TE₂₀ at
 //! k_c = 2π/a, TE₀₁ at π/b when b > a/2) a second mode would carry power through the port
 //! unabsorbed, so the step warns there; a square port, whose TE₁₀ and TE₀₁ coincide, is
 //! refused. At the cutoff itself β = 0: the port term vanishes and Z_TE is infinite, so a
-//! frequency whose β² is within [`TOLERANCE`] of k_c² is refused.
+//! frequency whose β² is within [`TOLERANCE`] of k_c² is refused. A TEM port likewise warns above
+//! the cutoff of its section's next mode, found from above ([`crate::tem`]): near it, no warning is
+//! no proof of one mode.
 //!
 //! **Size.** Each port adds the dense block c_p c_pᵀ over its unknowns to the matrix. Its
 //! entries count against the factor's cap ([`Limits::max_factor_entries`]): a port face too
@@ -103,6 +111,7 @@ use crate::excitation::{PlaneWave, dipole_load};
 use crate::ldlt::LdltFactor;
 use crate::radiation::{FieldElement, Huygens, SurfacePoint, box_surface, evaluate, locate, surface_points};
 use crate::sparse::{Csr, add_entry};
+use crate::tem::{TemMode, Triangle};
 use crate::{Error, Limits, Result};
 
 /// One frequency of the sweep.
@@ -210,14 +219,16 @@ pub fn decibels_and_phase(s: [f64; 2]) -> [f64; 2] {
 pub struct PortMode {
     /// The port's number (its boundary condition's `port`).
     pub port: u32,
-    /// The mode's name.
+    /// The mode's name: `TE10` of a rectangle, `TEM` of a ring between two conductors.
     pub mode: String,
-    /// The broad and the narrow side of the port's rectangle, m.
+    /// The broad and the narrow side of the port's rectangle, or of a ring's extent, m.
     pub width: f64,
     pub height: f64,
-    /// The cutoff frequency, Hz.
+    /// The cutoff frequency, Hz; 0 for TEM.
     pub cutoff: f64,
-    /// The next mode's cutoff frequency, Hz: above it the port holds TE₁₀ alone no more.
+    /// The next mode's cutoff frequency, Hz: above it the port holds its mode alone no more. A
+    /// TEM port's is estimated on its faces' mesh, from above: a little below it the port may
+    /// already carry two modes, with no warning.
     pub next_cutoff: f64,
 }
 
@@ -243,38 +254,81 @@ pub struct DrivenResult {
 /// pattern keeps each pair of those slots for the whole sweep too (an index, one unit).
 const DENSE_WEIGHT: usize = 10;
 
-/// A waveguide port: its faces and its TE₁₀ mode.
+/// A waveguide port: its faces and its mode.
 struct Port {
     number: u32,
     faces: Vec<Face>,
-    /// The axis across the broad side, the axis of the field, and the broad side's lower edge.
-    across: usize,
-    along: usize,
-    start: f64,
+    /// The longer and the shorter side of the faces' extent.
     width: f64,
     height: f64,
+    mode: Mode,
     nu: f64,
     eps: f64,
 }
 
+/// A port's mode.
+enum Mode {
+    /// TE₁₀ of a rectangle: the axis across the broad side, the axis of the field, and the broad
+    /// side's lower edge.
+    Te10 { across: usize, along: usize, start: f64 },
+    /// A ring's TEM mode, its field by the place of the port's faces.
+    Tem(TemMode),
+}
+
 impl Port {
-    /// e at a point of the port.
-    fn mode(&self, p: Vec3) -> Vec3 {
-        let u = p.get(self.across).copied().unwrap_or(0.0) - self.start;
-        let amplitude = (2.0 / (self.width * self.height)).sqrt() * libm::sin(std::f64::consts::PI * u / self.width);
-        std::array::from_fn(|k| if k == self.along { amplitude } else { 0.0 })
+    /// e at a point of the port's face at place `face`: `p`, barycentric `l` in its element.
+    fn mode_field(&self, face: usize, l: &Barycentric, p: Vec3) -> Vec3 {
+        match &self.mode {
+            Mode::Te10 { across, along, start } => {
+                let u = p.get(*across).copied().unwrap_or(0.0) - start;
+                let amplitude = (2.0 / (self.width * self.height)).sqrt() * libm::sin(std::f64::consts::PI * u / self.width);
+                std::array::from_fn(|k| if k == *along { amplitude } else { 0.0 })
+            }
+            Mode::Tem(mode) => match (self.faces.get(face), mode.field.get(face)) {
+                (Some(face), Some(field)) => {
+                    face.corners.iter().zip(field).fold([0.0; 3], |e, (k, v)| add(e, scale(*v, l.get(*k).copied().unwrap_or(0.0))))
+                }
+                _ => [0.0; 3],
+            },
+        }
+    }
+
+    /// The mode's name in a result.
+    fn result_name(&self) -> &'static str {
+        match self.mode {
+            Mode::Te10 { .. } => "TE10",
+            Mode::Tem(_) => "TEM",
+        }
+    }
+
+    /// The mode's name in a message.
+    fn display_name(&self) -> &'static str {
+        match self.mode {
+            Mode::Te10 { .. } => "TE₁₀",
+            Mode::Tem(_) => "TEM",
+        }
     }
 
     /// k_c², 1/m².
     fn cutoff2(&self) -> f64 {
-        let k = std::f64::consts::PI / self.width;
-        k * k
+        match self.mode {
+            Mode::Te10 { .. } => {
+                let k = std::f64::consts::PI / self.width;
+                k * k
+            }
+            Mode::Tem(_) => 0.0,
+        }
     }
 
-    /// The next mode's k_c²: TE₂₀'s (2π/a)², or TE₀₁'s (π/b)² when b > a/2.
+    /// The next mode's k_c²: TE₂₀'s (2π/a)², or TE₀₁'s (π/b)² when b > a/2; a ring's own.
     fn next_cutoff2(&self) -> f64 {
-        let (k20, k01) = (2.0 * std::f64::consts::PI / self.width, std::f64::consts::PI / self.height);
-        (k20 * k20).min(k01 * k01)
+        match &self.mode {
+            Mode::Te10 { .. } => {
+                let (k20, k01) = (2.0 * std::f64::consts::PI / self.width, std::f64::consts::PI / self.height);
+                (k20 * k20).min(k01 * k01)
+            }
+            Mode::Tem(mode) => mode.next_cutoff2,
+        }
     }
 
     /// The cutoff frequency of a k_c², Hz.
@@ -289,8 +343,9 @@ impl Port {
     }
 }
 
-/// A port's rectangle and medium from its faces.
-fn port(number: u32, name: &str, faces: Vec<Face>, tets: &[Tet], elements: &[EdgeTet]) -> Result<Port> {
+/// A port's shape, mode and medium from its faces.
+fn port(number: u32, name: &str, faces: Vec<Face>, system: &EdgeSystem, elements: &[EdgeTet], degree: u8, limits: &Limits) -> Result<Port> {
+    let tets = &system.tets;
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     let mut area = 0.0;
     let mut medium: Option<(f64, f64)> = None;
@@ -322,30 +377,30 @@ fn port(number: u32, name: &str, faces: Vec<Face>, tets: &[Tet], elements: &[Edg
     let size = extent.iter().copied().fold(0.0, f64::max);
     let Some(axis) = (0..3).find(|d| extent.get(*d).is_some_and(|t| *t <= TOLERANCE * size)) else {
         return Err(Error::NotSupported(format!(
-            "port `{name}`: its faces do not lie in one plane normal to a coordinate axis (rectangular ports in the axis planes only, for now)"
+            "port `{name}`: its faces do not lie in one plane normal to a coordinate axis (ports in the axis planes only, for now)"
         )));
     };
     let others: Vec<usize> = (0..3).filter(|d| *d != axis).collect();
     let [u, v] = others[..] else { return Err(Error::Internal("axes".into())) };
     let (eu, ev) = (extent.get(u).copied().unwrap_or(0.0), extent.get(v).copied().unwrap_or(0.0));
+    // A ring between two conductors is a line's port; anything else has to be a rectangle.
+    let triangles = triangles(&faces, tets, elements)?;
+    if let Some(ring) = crate::tem::find_ring(name, &triangles, axis, |e| system.conductor_edge(&e))? {
+        let mode = Mode::Tem(crate::tem::solve(&triangles, &ring, degree, limits)?);
+        return Port { number, faces, width: eu.max(ev), height: eu.min(ev), mode, nu, eps }.finite(name);
+    }
     if !((area - eu * ev).abs() <= TOLERANCE * eu * ev && eu > 0.0 && ev > 0.0) {
         return Err(Error::NotSupported(format!(
-            "port `{name}`: its faces do not fill the rectangle of their extent (rectangular ports only, for now)"
+            "port `{name}`: its faces do not fill the rectangle of their extent, nor a ring between two conductors (rectangular and two-conductor ports only, for now)"
         )));
     }
     // The area alone cannot see a gap that an overlap fills: the faces must also join edge to
     // edge, each edge on one or two of them, and an edge on one only lies on the rectangle's rim.
     let mut edges: BTreeMap<[u32; 2], (u32, [Vec3; 2])> = BTreeMap::new();
-    for face in &faces {
-        let (Some(t), Some(e)) = (tets.get(face.tet), elements.get(face.tet)) else { continue };
-        let mut labels = t.corners;
-        labels.sort_unstable();
-        let corners = e.corners();
-        let at = |k: usize| (labels.get(k).copied().unwrap_or(0), corners.get(k).copied().unwrap_or_default());
-        let [a, b, c] = face.corners.map(at);
-        for (p, q) in [(a, b), (b, c), (a, c)] {
-            let key = if p.0 < q.0 { [p.0, q.0] } else { [q.0, p.0] };
-            edges.entry(key).or_insert((0, [p.1, q.1])).0 += 1;
+    for t in &triangles {
+        let ([a, b, c], [pa, pb, pc]) = (t.labels, t.corners);
+        for ((m, p), (n, q)) in [((a, pa), (b, pb)), ((b, pb), (c, pc)), ((a, pa), (c, pc))] {
+            edges.entry([m.min(n), m.max(n)]).or_insert((0, [p, q])).0 += 1;
         }
     }
     let sides = [(u, lo), (u, hi), (v, lo), (v, hi)].map(|(d, bound)| (d, bound.get(d).copied().unwrap_or(0.0)));
@@ -366,7 +421,27 @@ fn port(number: u32, name: &str, faces: Vec<Face>, tets: &[Tet], elements: &[Edg
     // TE₁₀: the field along the narrow side, varying across the broad one.
     let (across, along, width, height) = if eu >= ev { (u, v, eu, ev) } else { (v, u, ev, eu) };
     let start = lo.get(across).copied().unwrap_or(0.0);
-    Port { number, faces, across, along, start, width, height, nu, eps }.finite(name)
+    Port { number, faces, width, height, mode: Mode::Te10 { across, along, start }, nu, eps }.finite(name)
+}
+
+/// The faces' triangles, their corners in each face's order.
+fn triangles(faces: &[Face], tets: &[Tet], elements: &[EdgeTet]) -> Result<Vec<Triangle>> {
+    faces
+        .iter()
+        .map(|face| {
+            let (Some(t), Some(e)) = (tets.get(face.tet), elements.get(face.tet)) else {
+                return Err(Error::Internal("a port face's element out of range".into()));
+            };
+            let mut labels = t.corners;
+            labels.sort_unstable();
+            let corners = e.corners();
+            let at = |k: usize| labels.get(k).copied().zip(corners.get(k).copied());
+            let [Some(a), Some(b), Some(c)] = face.corners.map(at) else {
+                return Err(Error::Internal("a port face's corner out of range".into()));
+            };
+            Ok(Triangle { labels: [a.0, b.0, c.0], corners: [a.1, b.1, c.1] })
+        })
+        .collect()
 }
 
 impl Port {
@@ -375,7 +450,11 @@ impl Port {
     /// rather than solved into a result the results file cannot hold.
     fn finite(self, name: &str) -> Result<Port> {
         let values = [self.width, self.height, self.hz(self.cutoff2()), self.hz(self.next_cutoff2())];
-        if !values.iter().all(|v| v.is_finite()) {
+        let field = match &self.mode {
+            Mode::Te10 { .. } => true,
+            Mode::Tem(m) => m.impedance_over_eta.is_finite() && m.field.iter().flatten().flatten().all(|v| v.is_finite()),
+        };
+        if !(field && values.iter().all(|v| v.is_finite())) {
             return Err(Error::Invalid(format!(
                 "port `{name}`: its sides or cutoff frequencies are not finite numbers (a side too small or a medium too extreme)"
             )));
@@ -838,7 +917,7 @@ fn sweep(
                     return Err(Error::Invalid(format!("ports {other} and {number} share a face (boundary condition `{name}`)")));
                 }
             }
-            ports.push(port(*number, name, faces, tets, &elements)?);
+            ports.push(port(*number, name, faces, &system, &elements, degree, limits)?);
         }
     }
     ports.sort_by_key(|p| p.number);
@@ -959,14 +1038,14 @@ fn sweep(
     let mut projections: Vec<BTreeMap<usize, f64>> = Vec::new();
     for p in &ports {
         let mut c: BTreeMap<usize, f64> = BTreeMap::new();
-        for face in &p.faces {
+        for (place, face) in p.faces.iter().enumerate() {
             let (Some(t), Some(e)) = (tets.get(face.tet), elements.get(face.tet)) else {
                 return Err(Error::Internal("a port face's element out of range".into()));
             };
             let g = geometry(e, face, t.label)?;
             let dofs = system.dofs(face.tet)?;
             for (l, x, w) in &g.points {
-                let mode = p.mode(*x);
+                let mode = p.mode_field(place, l, *x);
                 for (d, v) in dofs.iter().zip(e.values(*l)) {
                     *c.entry(*d).or_default() += w * g.area * dot(mode, v);
                 }
@@ -1085,7 +1164,7 @@ fn sweep(
     let mut fields: Vec<DrivenField> = Vec::new();
     let mut out = Vec::with_capacity(frequencies.len());
     let mut factor_entries = 0;
-    let (mut evanescent, mut multimode): (BTreeSet<u32>, BTreeSet<u32>) = (BTreeSet::new(), BTreeSet::new());
+    let (mut evanescent, mut multimode): (BTreeSet<u32>, BTreeMap<u32, &str>) = (BTreeSet::new(), BTreeMap::new());
     for f in frequencies {
         fieldcraft_model::progress::check()?;
         let omega = 2.0 * std::f64::consts::PI * f;
@@ -1110,7 +1189,7 @@ fn sweep(
                 )));
             }
             if k2 > p.next_cutoff2() {
-                multimode.insert(p.number);
+                multimode.insert(p.number, p.display_name());
             }
         }
         let betas: Vec<Complex64> = ports.iter().map(|p| p.beta(k0)).collect();
@@ -1206,16 +1285,16 @@ fn sweep(
     for number in evanescent {
         warnings.push(format!("port {number}'s mode is below cutoff at some frequencies of the sweep; S there is no power ratio"));
     }
-    for number in multimode {
+    for (number, mode) in multimode {
         warnings.push(format!(
-            "port {number} carries more than TE₁₀ above its next mode's cutoff, at some frequencies of the sweep; the port absorbs TE₁₀ alone, so S there is wrong"
+            "port {number} carries more than {mode} above its next mode's cutoff, at some frequencies of the sweep; the port absorbs {mode} alone, so S there is wrong"
         ));
     }
     let modes = ports
         .iter()
         .map(|p| PortMode {
             port: p.number,
-            mode: "TE10".into(),
+            mode: p.result_name().into(),
             width: p.width,
             height: p.height,
             cutoff: p.hz(p.cutoff2()),
@@ -1236,8 +1315,15 @@ mod tests {
     /// makes the cutoff frequency overflow, is refused; an ordinary one passes.
     #[test]
     fn a_port_with_cutoffs_that_overflow_is_refused() {
-        let port =
-            |width: f64, height: f64, eps: f64| Port { number: 1, faces: Vec::new(), across: 0, along: 1, start: 0.0, width, height, nu: 1.0, eps };
+        let port = |width: f64, height: f64, eps: f64| Port {
+            number: 1,
+            faces: Vec::new(),
+            width,
+            height,
+            mode: Mode::Te10 { across: 0, along: 1, start: 0.0 },
+            nu: 1.0,
+            eps,
+        };
         assert!(port(0.02, 0.01, 1.0).finite("ok").is_ok());
         for (width, height, eps) in [(1e-160, 5e-161, 1.0), (0.02, 0.01, 1e-320)] {
             let e = port(width, height, eps).finite("tiny").err().map(|e| e.to_string()).unwrap_or_default();
