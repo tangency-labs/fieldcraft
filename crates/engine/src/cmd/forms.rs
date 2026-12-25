@@ -1369,7 +1369,7 @@ const FLUID_THERMAL: Field = group(
 .help("Heat carried by the flow: needs the material's conductivity and specific heat. Off for an isothermal flow.")
 .hint("isothermal when off");
 
-const AXIS: &[(&str, &str)] = &[("\"x\"", "X"), ("\"y\"", "Y"), ("\"z\"", "Z")];
+const AXIS: &[(&str, &str)] = &[("x", "X"), ("y", "Y"), ("z", "Z")];
 
 const RESISTANCE: &[Variant] = &[
     variant(
@@ -1412,7 +1412,7 @@ const FAN: &[Field] = &[
     xyz("max", "Box max", D::Length)
         .help("The fan's corner with the largest coordinates: usually one or a few cells thick along its direction.")
         .req(),
-    choice("direction", "Direction", &[("\"+x\"", "+X"), ("\"-x\"", "−X"), ("\"+y\"", "+Y"), ("\"-y\"", "−Y"), ("\"+z\"", "+Z"), ("\"-z\"", "−Z")])
+    choice("direction", "Direction", &[("+x", "+X"), ("-x", "−X"), ("+y", "+Y"), ("-y", "−Y"), ("+z", "+Z"), ("-z", "−Z")])
         .help("The direction the fan blows.")
         .req(),
     table("curve", "Fan curve", D::FanCurve, &["flow", "pressure rise"], fieldcraft_model::fluid_zones::MAX_CURVE_POINTS)
@@ -4070,7 +4070,7 @@ pub const SOLVE_PSD: &[Field] = &[
     table("psd", "Base PSD", D::PsdCurve, &["frequency", "spectral density"], fieldcraft_solver::psd::MAX_PSD_POINTS)
         .req()
         .help("One-sided base-acceleration PSD table: ascending [frequency, spectral density] pairs in display units or with explicit units such as `G²/Hz`."),
-    choice("interpolation", "Interpolation", &[("\"log_log\"", "Log–log"), ("\"linear\"", "Linear")])
+    choice("interpolation", "Interpolation", &[("log_log", "Log–log"), ("linear", "Linear")])
         .help("Interpolation law between PSD breakpoints.")
         .def("\"log_log\""),
     int("max_modes", "Max modes", 1, 10_000).help("Optional cap on the number of modes from the frequency step to superpose."),
@@ -4217,7 +4217,7 @@ pub const SOLVE_PROBE: &[Field] = &[
         "Liquid front",
         &[
             choice("axis", "Axis", AXIS).help("The axis the front moves along.").def("\"x\""),
-            choice("end", "End", &[("\"max\"", "Upper (max)"), ("\"min\"", "Lower (min)")])
+            choice("end", "End", &[("max", "Upper (max)"), ("min", "Lower (min)")])
                 .help("Which end of the liquid's extent: its highest or lowest cell face along the axis.")
                 .def("\"max\""),
             points("at", "Arrival points", D::Length, 10_000).help("Points whose coordinate along the axis the front's arrival time is read at."),
@@ -4786,8 +4786,22 @@ mod tests {
                     assert!(serde_json::from_str::<serde_json::Value>(d).is_ok(), "{}: {d}", f.key);
                 }
                 match f.kind {
+                    // A drop-down sends the option's own text: quotes would reach the command.
+                    Kind::Choice(options) | Kind::RefChoices(_, options) => {
+                        assert!(options.iter().all(|(v, _)| !v.contains('"')), "{}: {options:?}", f.key)
+                    }
                     Kind::Group(g) | Kind::Rows { fields: g, .. } | Kind::Either(g) => walk(g),
                     Kind::Variants { variants, .. } => variants.iter().for_each(|v| walk(v.fields)),
+                    Kind::NameOr { name, fields, .. } => {
+                        walk(std::slice::from_ref(name));
+                        walk(fields);
+                    }
+                    Kind::NameOrValue { name, value } => {
+                        walk(std::slice::from_ref(name));
+                        walk(std::slice::from_ref(value));
+                    }
+                    Kind::Seq(fields) => walk(fields),
+                    Kind::RefMap { item, .. } | Kind::List { item, .. } => walk(std::slice::from_ref(item)),
                     _ => {}
                 }
             }
