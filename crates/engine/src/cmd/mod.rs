@@ -65,6 +65,7 @@ pub(crate) mod relax;
 mod render;
 pub mod replace;
 pub(crate) mod results;
+mod rotor;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
@@ -316,6 +317,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::FREQUENCY,
     solve::HARMONIC,
     psd::PSD,
+    rotor::ROTOR,
     solve::CAVITY,
     solve::DRIVEN,
     solve::MAGNETOSTATIC,

@@ -206,6 +206,14 @@ impl Beam3 {
         std::array::from_fn(|r| std::array::from_fn(|c| density * (0..3).map(|a| inertia[a] * p.axes[a][r] * p.axes[a][c]).sum::<f64>()))
     }
 
+    /// The section's rotation (global components) at the consistent mass's Gauss points, each with
+    /// its length of the axis, for the nodal displacements `u` (global: translations, then
+    /// rotations per node).
+    pub fn section_rotations(&self, u: &[f64; DOFS]) -> Vec<(f64, Vec3)> {
+        let at = |p: &Station| -> Vec3 { std::array::from_fn(|c| (0..NODES).map(|i| p.n[i] * u[PER_NODE * i + 3 + c]).sum()) };
+        self.gauss.iter().map(|(p, _, w)| (w * p.jacobian, at(p))).collect()
+    }
+
     /// The consistent mass, 18 × 18 in global axes.
     pub fn mass(&self, density: f64) -> Matrix {
         let area = self.section.properties.area;

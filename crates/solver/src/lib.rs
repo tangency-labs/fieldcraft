@@ -50,7 +50,9 @@ pub mod nonlinear;
 pub mod ordering;
 pub mod psd;
 pub mod radiation;
+pub mod rotor;
 pub mod scalar;
+mod schur;
 pub mod section;
 pub mod sparse;
 pub mod system;
@@ -73,6 +75,7 @@ pub use implicit_dynamic::{DynamicEnergy, DynamicFrame, DynamicHistory, DynamicR
 pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetostatic};
 pub use nonlinear::{solve_nonlinear, solve_nonlinear_chain, solve_nonlinear_from};
 pub use psd::{PsdDamping, PsdInput, PsdInterpolation, PsdResult, solve_psd};
+pub use rotor::{CriticalSpeed, Orbit, RotorCurve, RotorInput, RotorPoint, RotorResult, Whirl, solve_rotor};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {
