@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use fieldcraft_explicit::contact::Adjustment;
 use fieldcraft_explicit::{
     BeamForces, BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Failure, Frame, History, MassScalingSummary,
-    ShellFrame, ShellStress,
+    ReferencePointFrame, ReferencePointResult, ShellFrame, ShellStress,
 };
 use fieldcraft_fem::frame::Axes;
 use serde::{Deserialize, Serialize};
@@ -143,8 +143,9 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
 ) -> Result<(Value, Vec<(String, u64)>)> {
     w.labels(store, "nodes", &r.nodes)?;
     w.labels(store, "elements", &r.elements)?;
+    write_reference_points(store, w, &r.reference_points)?;
     write_frames(store, w, &r.frames, r.nodes.len(), r.elements.len(), enc)?;
-    write_history(store, w, &r.history)?;
+    write_history(store, w, &r.history, r.reference_points.len())?;
     write_controlling(store, w, &r.controlling)?;
     write_eroded(store, w, &r.eroded)?;
     write_contacts(store, w, &r.contacts)?;
@@ -167,8 +168,9 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<ExplicitResu
     let head: Head = read_head(r, "the explicit head")?;
     let nodes = r.labels("nodes")?;
     let elements = r.labels("elements")?;
-    let frames = read_frames(r, nodes.len(), elements.len())?;
-    let history = read_history(r)?;
+    let reference_points = read_reference_points(r)?;
+    let frames = read_frames(r, nodes.len(), elements.len(), reference_points.len())?;
+    let history = read_history(r, reference_points.len())?;
     let run = read_run_summary(r)?;
     let mass_scaling = match head.mass_scaling {
         Some(m) => {
@@ -195,9 +197,131 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<ExplicitResu
         eroded: read_eroded(r)?,
         contacts: read_contacts(r)?,
         mass_scaling,
-        reference_points: Vec::new(),
+        reference_points,
         warnings: r.strings("warnings")?,
     })
+}
+
+/// Write a list of per-step/per-frame reference-point records split into RStore-sized fields (≤ 6 components).
+fn write_rp_rows<'a, S: WriteStore + ?Sized>(
+    store: &mut S,
+    w: &mut StepWriter,
+    prefix: &str,
+    rows: impl Iterator<Item = &'a [ReferencePointFrame]>,
+) -> Result<()> {
+    let rows: Vec<&[ReferencePointFrame]> = rows.collect();
+    let at = ragged_offsets(rows.iter().map(|r| r.len()))?;
+    let disps: Vec<f64> = rows.iter().flat_map(|r| r.iter()).flat_map(|p| p.displacement).collect();
+    let vels: Vec<f64> = rows.iter().flat_map(|r| r.iter()).flat_map(|p| p.velocity).collect();
+    let omegas: Vec<f64> = rows.iter().flat_map(|r| r.iter()).flat_map(|p| p.angular_velocity).collect();
+    let reacts: Vec<f64> = rows.iter().flat_map(|r| r.iter()).flat_map(|p| p.reaction).collect();
+    w.ragged_f64(store, &format!("{prefix}_displacement"), 6, &at, &disps)?;
+    w.ragged_f64(store, &format!("{prefix}_velocity"), 3, &at, &vels)?;
+    w.ragged_f64(store, &format!("{prefix}_angular_velocity"), 3, &at, &omegas)?;
+    w.ragged_f64(store, &format!("{prefix}_reaction"), 6, &at, &reacts)
+}
+
+/// Read an optional set of per-step/per-frame reference-point ragged fields split under `prefix`.
+fn read_rp_rows<S: ReadStore + ?Sized>(
+    r: &StepReader<'_, S>,
+    prefix: &str,
+    count: usize,
+    rp_count: usize,
+    allow_empty: bool,
+    what: &str,
+) -> Result<Option<Vec<Vec<ReferencePointFrame>>>> {
+    let Some(disps) = read_optional_ragged_f64::<_, 6>(r, &format!("{prefix}_displacement"), count)? else {
+        for suffix in ["velocity", "angular_velocity"] {
+            if read_optional_ragged_f64::<_, 3>(r, &format!("{prefix}_{suffix}"), count)?.is_some() {
+                return Err(Error::Invalid(format!("missing `{prefix}_displacement` for `{prefix}_{suffix}`")));
+            }
+        }
+        if read_optional_ragged_f64::<_, 6>(r, &format!("{prefix}_reaction"), count)?.is_some() {
+            return Err(Error::Invalid(format!("missing `{prefix}_displacement` for `{prefix}_reaction`")));
+        }
+        return Ok(None);
+    };
+    let vels = ragged::<_, 3>(r, &format!("{prefix}_velocity"), count)?;
+    let omegas = ragged::<_, 3>(r, &format!("{prefix}_angular_velocity"), count)?;
+    let reacts = ragged::<_, 6>(r, &format!("{prefix}_reaction"), count)?;
+    let mut out = Vec::with_capacity(count);
+    for (((d_row, v_row), w_row), r_row) in disps.into_iter().zip(vels).zip(omegas).zip(reacts) {
+        check_count(what, d_row.len(), rp_count, allow_empty)?;
+        check_count(what, v_row.len(), d_row.len(), false)?;
+        check_count(what, w_row.len(), d_row.len(), false)?;
+        check_count(what, r_row.len(), d_row.len(), false)?;
+        out.push(
+            d_row
+                .into_iter()
+                .zip(v_row)
+                .zip(w_row)
+                .zip(r_row)
+                .map(|(((displacement, velocity), angular_velocity), reaction)| ReferencePointFrame {
+                    displacement,
+                    velocity,
+                    angular_velocity,
+                    reaction,
+                })
+                .collect(),
+        );
+    }
+    Ok(Some(out))
+}
+
+fn write_reference_points<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, points: &[ReferencePointResult]) -> Result<()> {
+    if points.is_empty() {
+        return Ok(());
+    }
+    let labels: Vec<u32> = points.iter().map(|p| p.label).collect();
+    let names: Vec<String> = points.iter().map(|p| p.name.clone()).collect();
+    let masses: Vec<f64> = points.iter().map(|p| p.mass).collect();
+    let coms: Vec<f64> = points.iter().flat_map(|p| p.center_of_mass).collect();
+    let disps: Vec<f64> = points.iter().flat_map(|p| p.displacement).collect();
+    let vels: Vec<f64> = points.iter().flat_map(|p| p.velocity).collect();
+    let omegas: Vec<f64> = points.iter().flat_map(|p| p.angular_velocity).collect();
+    let reacts: Vec<f64> = points.iter().flat_map(|p| p.reaction).collect();
+    w.column_u32(store, "reference_points", "label", &labels)?;
+    w.strings(store, "tables/reference_points/name", &names)?;
+    w.column_f64(store, "reference_points", "mass", 1, &masses)?;
+    w.column_f64(store, "reference_points", "center_of_mass", 3, &coms)?;
+    w.column_f64(store, "reference_points", "displacement", 6, &disps)?;
+    w.column_f64(store, "reference_points", "velocity", 3, &vels)?;
+    w.column_f64(store, "reference_points", "angular_velocity", 3, &omegas)?;
+    w.column_f64(store, "reference_points", "reaction", 6, &reacts)
+}
+
+fn read_reference_points<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<ReferencePointResult>> {
+    let labels = r.column_u32("reference_points", "label")?;
+    let count = labels.len();
+    let names = r.strings("tables/reference_points/name")?;
+    check_count("the reference point names", names.len(), count, false)?;
+    let masses = r.column_f64("reference_points", "mass", 1)?;
+    check_count("the reference point masses", masses.len(), count, false)?;
+    let coms = records::<3>(&r.column_f64("reference_points", "center_of_mass", 3)?)?;
+    check_count("the reference point centres of mass", coms.len(), count, false)?;
+    let disps = records::<6>(&r.column_f64("reference_points", "displacement", 6)?)?;
+    check_count("the reference point displacements", disps.len(), count, false)?;
+    let vels = records::<3>(&r.column_f64("reference_points", "velocity", 3)?)?;
+    check_count("the reference point velocities", vels.len(), count, false)?;
+    let omegas = records::<3>(&r.column_f64("reference_points", "angular_velocity", 3)?)?;
+    check_count("the reference point angular velocities", omegas.len(), count, false)?;
+    let reacts = records::<6>(&r.column_f64("reference_points", "reaction", 6)?)?;
+    check_count("the reference point reactions", reacts.len(), count, false)?;
+    let mut seen_names = HashSet::with_capacity(count);
+    let mut seen_labels = HashSet::with_capacity(count);
+    let mut out = Vec::with_capacity(count);
+    for (((((((name, label), mass), center_of_mass), displacement), velocity), angular_velocity), reaction) in
+        names.into_iter().zip(labels).zip(masses).zip(coms).zip(disps).zip(vels).zip(omegas).zip(reacts)
+    {
+        if !seen_names.insert(name.clone()) {
+            return Err(Error::Invalid(format!("the explicit result lists reference point `{name}` twice")));
+        }
+        if !seen_labels.insert(label) {
+            return Err(Error::Invalid(format!("the explicit result lists reference point label {label} twice")));
+        }
+        out.push(ReferencePointResult { name, label, mass, center_of_mass, displacement, velocity, angular_velocity, reaction });
+    }
+    Ok(out)
 }
 
 /// Writes the frame set `frames` and its table.
@@ -255,6 +379,9 @@ fn write_frames<S: WriteStore + ?Sized>(
     }
     if frames.iter().any(|f| !f.shells.is_empty()) {
         write_frame_shells(store, w, frames)?;
+    }
+    if frames.iter().any(|f| !f.reference_points.is_empty()) {
+        write_rp_rows(store, w, "tables/frames/rp", frames.iter().map(|f| f.reference_points.as_slice()))?;
     }
     Ok(())
 }
@@ -461,7 +588,7 @@ fn read_frame_beams<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, count: usize) 
 
 /// Reads the frame set back. A field is declared when its `<field>_present` column exists (the store is the one
 /// record of it); its flags say which frames hold it, and an absent field is empty.
-fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, nodes: usize, elements: usize) -> Result<Vec<Frame>> {
+fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, nodes: usize, elements: usize, reference_points: usize) -> Result<Vec<Frame>> {
     if r.frames("frames") == 0 {
         return Ok(Vec::new());
     }
@@ -495,6 +622,9 @@ fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, nodes: usize, eleme
     };
     let mut beams = read_frame_beams(r, count)?.into_iter();
     let mut shells = read_frame_shells(r, count)?.into_iter();
+    let mut ref_points = read_rp_rows(r, "tables/frames/rp", count, reference_points, true, "a frame's reference points")?
+        .unwrap_or_else(|| vec![Vec::new(); count])
+        .into_iter();
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let mut values: Vec<Vec<f64>> = Vec::with_capacity(FIELDS.len());
@@ -526,13 +656,13 @@ fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, nodes: usize, eleme
             angular_velocity: records::<3>(&angular_velocity)?,
             beams: next_of(&mut beams, "frames")?,
             shells: next_of(&mut shells, "frames")?,
-            reference_points: Vec::new(),
+            reference_points: next_of(&mut ref_points, "frames")?,
         });
     }
     Ok(out)
 }
 
-fn write_history<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, h: &History) -> Result<()> {
+fn write_history<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, h: &History, reference_points: usize) -> Result<()> {
     let samples = h.time.len();
     check_count("the history increments", h.increment.len(), samples, false)?;
     check_count("the history energies", h.energies.len(), samples, false)?;
@@ -544,11 +674,15 @@ fn write_history<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, h: &
     check_count("the constraint moment history", h.constraint_moment.len(), samples, true)?;
     check_count("the rotation history", h.rotation.len(), samples, true)?;
     check_count("the angular velocity history", h.angular_velocity.len(), samples, true)?;
+    check_count("the reference point history", h.reference_points.len(), samples, true)?;
     for list in h.displacement.iter().chain(&h.velocity) {
         check_count("a history sample's nodal values", list.len(), h.nodes.len(), true)?;
     }
     for list in h.rotation.iter().chain(&h.angular_velocity) {
         check_count("a history sample's rotational values", list.len(), h.nodes.len(), false)?;
+    }
+    for list in &h.reference_points {
+        check_count("a history sample's reference points", list.len(), reference_points, false)?;
     }
     if !h.nodes.is_empty() {
         w.column_u32(store, "history_nodes", "label", &h.nodes)?;
@@ -574,6 +708,9 @@ fn write_history<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, h: &
     if !h.angular_velocity.is_empty() {
         ragged_records(store, w, "tables/history/angular_velocity", &h.angular_velocity)?;
     }
+    if !h.reference_points.is_empty() {
+        write_rp_rows(store, w, "tables/history/rp", h.reference_points.iter().map(Vec::as_slice))?;
+    }
     Ok(())
 }
 
@@ -589,7 +726,7 @@ fn ragged_records<S: WriteStore + ?Sized, const K: usize>(store: &mut S, w: &mut
     w.ragged_f64(store, name, K, &at, &values)
 }
 
-fn read_history<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<History> {
+fn read_history<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, reference_points_count: usize) -> Result<History> {
     let nodes = r.column_u32("history_nodes", "label")?;
     let time = r.column_f64("history", "time", 1)?;
     let samples = time.len();
@@ -608,6 +745,8 @@ fn read_history<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<History>
     let velocity = ragged::<_, 3>(r, "tables/history/velocity", samples)?;
     let rotation = read_optional_ragged_f64::<_, 3>(r, "tables/history/rotation", samples)?.unwrap_or_default();
     let angular_velocity = read_optional_ragged_f64::<_, 3>(r, "tables/history/angular_velocity", samples)?.unwrap_or_default();
+    let reference_points =
+        read_rp_rows(r, "tables/history/rp", samples, reference_points_count, false, "a history sample's reference points")?.unwrap_or_default();
     for list in displacement.iter().chain(&velocity) {
         check_count("a history sample's nodal values", list.len(), nodes.len(), true)?;
     }
@@ -627,7 +766,7 @@ fn read_history<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<History>
         constraint_moment,
         rotation,
         angular_velocity,
-        reference_points: Vec::new(),
+        reference_points,
     })
 }
 
@@ -815,6 +954,18 @@ pub fn check(e: &ExplicitResult) -> Result<()> {
     if !ascending(&e.nodes) || !ascending(&e.elements) {
         return Err(Error::Invalid("its node or element labels do not ascend".into()));
     }
+    if !e.reference_points.is_empty() {
+        let mut seen_names = HashSet::with_capacity(e.reference_points.len());
+        let mut seen_labels = HashSet::with_capacity(e.reference_points.len());
+        for rp in &e.reference_points {
+            if !seen_names.insert(rp.name.as_str()) {
+                return Err(Error::Invalid(format!("the explicit result lists reference point `{}` twice", rp.name)));
+            }
+            if !seen_labels.insert(rp.label) {
+                return Err(Error::Invalid(format!("the explicit result lists reference point label {} twice", rp.label)));
+            }
+        }
+    }
     for f in &e.frames {
         check_count("a frame's displacement", f.displacement.len(), e.nodes.len(), true)?;
         check_count("a frame's velocity", f.velocity.len(), e.nodes.len(), true)?;
@@ -829,6 +980,7 @@ pub fn check(e: &ExplicitResult) -> Result<()> {
         check_count("a frame's damage", f.damage.len(), e.elements.len(), true)?;
         check_count("a frame's temperature", f.temperature.len(), e.elements.len(), true)?;
         check_count("a frame's erosion", f.failed.len(), e.elements.len(), true)?;
+        check_count("a frame's reference points", f.reference_points.len(), e.reference_points.len(), true)?;
         if !f.beams.is_empty() {
             let mut seen = HashSet::with_capacity(f.beams.len());
             for beam in &f.beams {
@@ -856,11 +1008,15 @@ pub fn check(e: &ExplicitResult) -> Result<()> {
     check_count("the constraint moment history", e.history.constraint_moment.len(), samples, true)?;
     check_count("the rotation history", e.history.rotation.len(), samples, true)?;
     check_count("the angular velocity history", e.history.angular_velocity.len(), samples, true)?;
+    check_count("the reference point history", e.history.reference_points.len(), samples, true)?;
     if e.history.rotation.is_empty() != e.history.angular_velocity.is_empty() {
         return Err(Error::Invalid("the rotation and angular velocity histories must be both present or both empty".into()));
     }
     for list in e.history.rotation.iter().chain(&e.history.angular_velocity) {
         check_count("a history sample's rotational values", list.len(), e.history.nodes.len(), false)?;
+    }
+    for list in &e.history.reference_points {
+        check_count("a history sample's reference points", list.len(), e.reference_points.len(), false)?;
     }
     Ok(())
 }

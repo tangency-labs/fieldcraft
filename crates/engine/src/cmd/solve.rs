@@ -757,15 +757,53 @@ fn explicit_dofs(r: &ExplicitResult, model: &Model, planar: bool) -> usize {
             }
         }
     }
-    r.nodes
+    if r.reference_points.is_empty() {
+        return r
+            .nodes
+            .iter()
+            .map(|l| match (planar, rotational.contains(l)) {
+                (true, true) => 3,
+                (true, false) => 2,
+                (false, true) => 6,
+                (false, false) => 3,
+            })
+            .sum();
+    }
+    let mut coupled_slaves: std::collections::BTreeMap<u32, bool> = std::collections::BTreeMap::new();
+    for c in model.couplings().values() {
+        if r.reference_points.iter().any(|rp| rp.name == c.reference_point)
+            && let Ok(resolved) = model.resolve_set(&c.set)
+        {
+            let rot_coupled = if planar { c.dofs.contains(6) } else { (4..=6).all(|d| c.dofs.contains(d)) };
+            for &lbl in &resolved.nodes {
+                coupled_slaves.entry(lbl).and_modify(|rc| *rc |= rot_coupled).or_insert(rot_coupled);
+            }
+        }
+    }
+    let mesh_free: usize = r
+        .nodes
         .iter()
-        .map(|l| match (planar, rotational.contains(l)) {
-            (true, true) => 3,
-            (true, false) => 2,
-            (false, true) => 6,
-            (false, false) => 3,
+        .map(|l| {
+            let rot = rotational.contains(l);
+            match coupled_slaves.get(l).copied() {
+                None => match (planar, rot) {
+                    (true, true) => 3,
+                    (true, false) => 2,
+                    (false, true) => 6,
+                    (false, false) => 3,
+                },
+                Some(false) if rot => {
+                    if planar {
+                        1
+                    } else {
+                        3
+                    }
+                }
+                Some(_) => 0,
+            }
         })
-        .sum()
+        .sum();
+    mesh_free + r.reference_points.len() * if planar { 3 } else { 6 }
 }
 
 fn explicit_summary(r: &ExplicitResult, model: &Model, planar: bool) -> Value {
@@ -786,6 +824,7 @@ fn explicit_summary(r: &ExplicitResult, model: &Model, planar: bool) -> Value {
         "eroded": r.eroded,
         "contacts": r.contacts,
         "mass_scaling": r.mass_scaling,
+        "reference_points": r.reference_points,
         "warnings": r.warnings,
     })
 }
@@ -846,6 +885,27 @@ fn history(s: &mut Session, p: &Value) -> Result<Value> {
         && let Some(map) = out.as_object_mut()
     {
         map.insert("constraint_moment".into(), json!(pick(&|i| json!(h.constraint_moment.get(i)))));
+    }
+    if !r.reference_points.is_empty()
+        && let Some(map) = out.as_object_mut()
+    {
+        let points: Vec<Value> = r
+            .reference_points
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let at = |i: usize| h.reference_points.get(i).and_then(|s| s.get(k));
+                json!({
+                    "name": p.name,
+                    "label": p.label,
+                    "displacement": pick(&|i| json!(at(i).map(|q| q.displacement))),
+                    "velocity": pick(&|i| json!(at(i).map(|q| q.velocity))),
+                    "angular_velocity": pick(&|i| json!(at(i).map(|q| q.angular_velocity))),
+                    "reaction": pick(&|i| json!(at(i).map(|q| q.reaction))),
+                })
+            })
+            .collect();
+        map.insert("reference_points".into(), Value::Array(points));
     }
     Ok(out)
 }
@@ -2522,13 +2582,25 @@ fn probe_frame(r: &ExplicitResult, step: &str, nodes: &[u32], elements: &[u32], 
     if nodes.is_empty() {
         return Ok(json!({"step": step, "frame": k, "time": f.time, "elements": element_values}));
     }
-    if f.displacement.is_empty() {
+    let has_mesh_nodes = nodes.iter().any(|l| r.reference_points.iter().all(|rp| rp.label != *l));
+    if has_mesh_nodes && f.displacement.is_empty() {
         return Err(EngineError::Params(format!("step `{step}` does not output displacements")));
     }
     let has_rotations = !f.rotation.is_empty();
     let out: Vec<Value> = nodes
         .iter()
         .map(|&l| {
+            if let Some(p) = r.reference_points.iter().position(|rp| rp.label == l) {
+                let at = f.reference_points.get(p);
+                return Ok(json!({
+                    "node": l,
+                    "reference_point": r.reference_points.get(p).map(|rp| &rp.name),
+                    "displacement": at.map(|rp| rp.displacement),
+                    "velocity": at.map(|rp| rp.velocity),
+                    "angular_velocity": at.map(|rp| rp.angular_velocity),
+                    "reaction": at.map(|rp| rp.reaction),
+                }));
+            }
             let i =
                 r.nodes.binary_search(&l).map_err(|_| EngineError::Params(format!("node {l} has no result (it belongs to no solved element)")))?;
             let mut obj = json!({"node": l, "displacement": f.displacement.get(i), "velocity": f.velocity.get(i)});
@@ -4928,6 +5000,130 @@ pub(crate) mod tests {
         assert!(err.contains("36 degrees of freedom") && err.contains("35"), "expected shell DOF-limit error, got: {err}");
         let probe_after = s.execute("solve.probe", &json!({"step": "Bend", "nodes": [3], "elements": [1]})).unwrap();
         assert_eq!(probe_after, probe);
+    }
+
+    /// Explicit kinematic coupling & rigid body through commands: active DOF count, `solve.explicit`
+    /// summary, `solve.probe` (both mesh node and RP label), `solve.history`, display-unit conversion,
+    /// `.fieldcraft` save/open round-trip, `max_dofs` guard, and multi-thread determinism.
+    #[test]
+    fn explicit_rigid_coupling_through_commands() {
+        let mut s = Session::default();
+        let script = json!([
+            {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+            {"command": "mesh.block", "params": {
+                "body": "Flywheel", "kind": "hex8",
+                "corners": [
+                    [1.0, -0.2, -0.2], [1.1, -0.2, -0.2], [1.1, 0.2, -0.2], [1.0, 0.2, -0.2],
+                    [1.0, -0.2,  0.2], [1.1, -0.2,  0.2], [1.1, 0.2,  0.2], [1.0, 0.2,  0.2]
+                ],
+                "divisions": [1, 2, 2]
+            }},
+            {"command": "mesh.node.add", "params": {"label": 1001, "xyz": [0.0, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 1002, "xyz": [0.5, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 1003, "xyz": [1.0, 0.0, 0.0]}},
+            {"command": "mesh.element.add", "params": {"label": 1001, "kind": "beam2", "nodes": [1001, 1002]}},
+            {"command": "mesh.element.add", "params": {"label": 1002, "kind": "beam2", "nodes": [1002, 1003]}},
+            {"command": "model.set.create", "params": {"name": "flywheel", "geometry": [{"body": "Flywheel"}]}},
+            {"command": "model.set.create", "params": {"name": "shaft", "elements": [1001, 1002]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1001]}},
+            {"command": "model.set.create", "params": {"name": "tip", "nodes": [1003]}},
+            {"command": "model.material.create", "params": {
+                "name": "ShaftMat", "elastic": {"type": "isotropic", "young": 200000.0, "poisson": 0.25}, "density": 100.0
+            }},
+            {"command": "model.material.create", "params": {
+                "name": "FlyMat", "elastic": {"type": "isotropic", "young": 1.0e11, "poisson": 0.25}, "density": 1000.0
+            }},
+            {"command": "model.section.create", "params": {
+                "name": "shaft_sec", "set": "shaft", "material": "ShaftMat",
+                "kind": {"type": "beam", "profile": {"type": "circle", "radius": 0.05}, "orientation": [0, 0, 1]}
+            }},
+            {"command": "model.section.create", "params": {
+                "name": "fly_sec", "set": "flywheel", "material": "FlyMat",
+                "kind": {"type": "solid"}, "formulation": {"integration": "reduced"}
+            }},
+            {"command": "model.reference_point.create", "params": {"name": "FlyRP", "xyz": [1.0, 0.0, 0.0]}},
+            {"command": "model.coupling.create", "params": {
+                "name": "fly_rig", "reference_point": "FlyRP", "set": "flywheel", "kind": "kinematic", "dofs": [1, 2, 3, 4, 5, 6]
+            }},
+            {"command": "model.coupling.create", "params": {
+                "name": "tip_tie", "reference_point": "FlyRP", "set": "tip", "kind": "kinematic", "dofs": [1, 2, 3, 4, 5, 6]
+            }},
+            {"command": "model.boundary_condition.create", "params": {
+                "name": "clamp", "type": "fixed", "target": {"set": "root"}
+            }},
+            {"command": "model.load.create", "params": {
+                "name": "torque", "type": "moment", "target": {"reference_point": "FlyRP"}, "vector": [0.4, 0.0, 0.0]
+            }},
+            {"command": "model.step.create", "params": {
+                "name": "Torsion",
+                "procedure": {
+                    "type": "explicit_dynamic", "end_time": 0.4, "dt_scale": 0.8,
+                    "output_interval": 0.2, "history_interval": 0.05,
+                    "bulk_viscosity": {"linear": 0.0, "quadratic": 0.0}
+                },
+                "boundary_conditions": ["clamp"],
+                "loads": ["torque"]
+            }}
+        ]);
+        s.run_script(&script).unwrap();
+
+        // Active DOFs: 2 uncoupled beam nodes (1001, 1002) * 6 + 1 coupled RP * 6 = 18.
+        let r = s.execute("solve.explicit", &json!({"step": "Torsion", "threads": 1})).unwrap();
+        assert_eq!(r["completed"].as_bool(), Some(true), "{r}");
+        assert_eq!(r["dofs"].as_u64(), Some(18), "2 free beam nodes * 6 + 1 RP * 6: {r}");
+        assert_eq!(r["reference_points"].as_array().unwrap().len(), 1, "{r}");
+        let rp = &r["reference_points"][0];
+        assert_eq!(rp["name"], "FlyRP");
+        let rp_label = rp["label"].as_u64().unwrap();
+        let rx_si = rp["displacement"][3].as_f64().unwrap();
+        let wx_si = rp["angular_velocity"][0].as_f64().unwrap();
+        let mass_si = rp["mass"].as_f64().unwrap();
+        assert!(rx_si > 0.04 && wx_si > 0.2 && (mass_si - 16.0).abs() < 0.5, "{rp}");
+        assert!(r["energy_balance"].as_f64().unwrap() < 0.01, "{r}");
+
+        // Multi-thread determinism: threads = 4 gives identical stored result hash.
+        let hash_1 = result_hash(&s, "Torsion");
+        s.execute("solve.explicit", &json!({"step": "Torsion", "threads": 4})).unwrap();
+        assert_eq!(result_hash(&s, "Torsion"), hash_1);
+
+        // Probe both a flywheel corner node and the RP label itself, plus rigid element 1 (zero stress).
+        let probe_si = s.execute("solve.probe", &json!({"step": "Torsion", "nodes": [rp_label], "elements": [1]})).unwrap();
+        assert_eq!(probe_si["nodes"][0]["reference_point"], "FlyRP", "{probe_si}");
+        assert!((probe_si["nodes"][0]["displacement"][3].as_f64().unwrap() - rx_si).abs() < 1e-12);
+        assert_eq!(probe_si["elements"][0]["von_mises"].as_f64(), Some(0.0), "{probe_si}");
+
+        let hist_si = s.execute("solve.history", &json!({"step": "Torsion", "every": 1})).unwrap();
+        let rp_hist = &hist_si["reference_points"][0];
+        assert_eq!(rp_hist["name"], "FlyRP");
+        let last_h = rp_hist["displacement"].as_array().unwrap().len() - 1;
+        assert!((rp_hist["displacement"][last_h][3].as_f64().unwrap() - rx_si).abs() < 1e-12);
+
+        // Display unit conversion: mm-kg-ms-kN-GPa with angle in deg converts RP history & probe cleanly.
+        s.execute("model.units", &json!({"system": "mm-kg-ms-kN-GPa", "overrides": {"angle": "deg"}})).unwrap();
+        let probe_mm = s.execute("solve.probe", &json!({"step": "Torsion", "nodes": [rp_label]})).unwrap();
+        let hist_mm = s.execute("solve.history", &json!({"step": "Torsion", "every": 1})).unwrap();
+        let rx_deg = probe_mm["nodes"][0]["displacement"][3].as_f64().unwrap();
+        let wx_ms = hist_mm["reference_points"][0]["angular_velocity"][last_h][0].as_f64().unwrap();
+        assert!((rx_deg - rx_si.to_degrees()).abs() < 1e-9 * rx_deg.abs().max(1.0), "{rx_deg} vs {}", rx_si.to_degrees());
+        assert!((wx_ms - wx_si * 1e-3).abs() < 1e-9 * wx_ms.abs().max(1.0), "{wx_ms} vs {}", wx_si * 1e-3);
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+
+        // Save/open round-trip through .fieldcraft preserves RP frames and histories bit for bit.
+        let dir = std::env::temp_dir().join(format!("fieldcraft-explicit-rigid-io-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rigid.fieldcraft");
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        let mut reopened = Session::default();
+        let opened = reopened.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(opened["warnings"], json!([]), "{opened}");
+        assert_eq!(reopened.execute("solve.probe", &json!({"step": "Torsion", "nodes": [rp_label], "elements": [1]})).unwrap(), probe_si);
+        assert_eq!(reopened.execute("solve.history", &json!({"step": "Torsion", "every": 1})).unwrap(), hist_si);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // max_dofs guard at 17 (below 18 active DOFs) refuses and preserves stored results.
+        let err = s.execute("solve.explicit", &json!({"step": "Torsion", "max_dofs": 17})).unwrap_err().to_string();
+        assert!(err.contains("18 degrees of freedom") && err.contains("17"), "{err}");
+        assert_eq!(s.execute("solve.probe", &json!({"step": "Torsion", "nodes": [rp_label], "elements": [1]})).unwrap(), probe_si);
     }
 
     /// A mass on a spring and a dashpot, defined, solved and written through commands; editing
