@@ -19,7 +19,7 @@ pub const PATH: CommandSpec = CommandSpec {
     run: path,
 };
 
-fn optional_index(p: &Value, key: &str) -> Result<Option<usize>> {
+pub(super) fn optional_index(p: &Value, key: &str) -> Result<Option<usize>> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v
@@ -30,7 +30,7 @@ fn optional_index(p: &Value, key: &str) -> Result<Option<usize>> {
     }
 }
 
-fn pick(model: &fieldcraft_model::Model, result: &StepResult, field: Field, p: &Value) -> Result<Pick> {
+pub(super) fn pick(model: &fieldcraft_model::Model, result: &StepResult, field: Field, p: &Value) -> Result<Pick> {
     if field == Field::ContactStatus {
         return Err(EngineError::invalid(
             "field",
@@ -68,13 +68,13 @@ fn pick(model: &fieldcraft_model::Model, result: &StepResult, field: Field, p: &
                     EngineError::invalid("frame", "linear static results have no stored frames; leave frame empty for the final state")
                 })?;
                 history.frames.get(k).ok_or_else(|| EngineError::invalid("frame", "no such nonlinear frame"))?;
-                // A frame keeps its own stress and contact state when the step saved them
+                // A frame keeps its own stress, plastic strain and contact state when the step saved them
                 // (field_values refuses a frame that did not); temperatures are kept for the final
                 // state only, and a repeated load factor does not identify it.
-                if !(displacement || field.is_stress() || field.is_contact()) {
+                if !(displacement || field.is_stress() || field.is_contact() || field == Field::PlasticStrain) {
                     return Err(EngineError::invalid(
                         "field",
-                        "nonlinear frames keep displacements, stresses and contact fields; temperature requires the final state (frame null)",
+                        "nonlinear frames keep displacements, stresses, plastic strains and contact fields; temperature requires the final state (frame null)",
                     ));
                 }
             }

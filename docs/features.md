@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+136 ready, 46 coming soon.
 
 ## Geometry
 
@@ -171,7 +171,6 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Fringes | Vectors — Vector fields as arrows | coming soon (M9) |  |
 | Fringes | Iso-surface — Surfaces of constant value | coming soon (M9) |  |
 | Fringes | Envelope — The largest and smallest values over steps and frames | coming soon (M9) |  |
-| Fringes | Difference — The difference of two results | coming soon (M9) |  |
 | Flow | Streamlines — A fluid step's velocity, pressure or temperature on slices and obstacles, speed or temperature along streamlines, and signed wall heat per area | ready | `results.streamlines` |
 | Flow | Particle Traces — Particles carried by a flow | coming soon (M12) |  |
 
@@ -196,6 +195,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Values | Probe — Displacement, rotation, reaction and stress at nodes, element section forces, a mode shape, or an explicit field frame (or click the model) | ready | `solve.probe` |
 | Values | Reactions — Reaction force and moment sums per set | ready | `results.reactions` |
 | Values | Free Body — Free-body forces across a cut | coming soon (M9) |  |
+| Values | Difference — A nodal field of one result less that of another, node by node: load cases or frames | ready | `results.difference` |
 | Values | Max / Min — The largest and smallest values of a field, located | coming soon (M9) |  |
 | Assess | Linearize — Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A) | ready | `results.linearize` |
 | Assess | Safety Factor — Safety factor against an allowable | coming soon (M9) |  |

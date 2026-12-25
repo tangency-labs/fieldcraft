@@ -998,7 +998,6 @@ pub static CATALOGUE: &[Capability] = &[
     soon("results.vectors", "Vectors", View, "Fringes", "M9", "Vector fields as arrows"),
     soon("results.isosurface", "Iso-surface", View, "Fringes", "M9", "Surfaces of constant value"),
     soon("results.envelope", "Envelope", View, "Fringes", "M9", "The largest and smallest values over steps and frames"),
-    soon("results.difference", "Difference", View, "Fringes", "M9", "The difference of two results"),
     ready_more(
         "results.streamlines",
         "Streamlines",
@@ -1027,6 +1026,7 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     ready_more("results.reactions", "Reactions", Evaluate, "Values", "Reaction force and moment sums per set", &[]),
     soon("results.free_body", "Free Body", Evaluate, "Values", "M9", "Free-body forces across a cut"),
+    ready("results.difference", "Difference", Evaluate, "Values", "A nodal field of one result less that of another, node by node: load cases or frames"),
     soon("results.extremes", "Max / Min", Evaluate, "Values", "M9", "The largest and smallest values of a field, located"),
     ready(
         "results.linearize",

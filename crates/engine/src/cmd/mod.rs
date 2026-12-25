@@ -10,6 +10,7 @@ pub(crate) mod deck;
 mod defeature;
 pub(crate) mod define;
 pub mod diagnostics;
+mod difference;
 pub(crate) mod edit;
 mod em_results;
 mod extrude;
@@ -355,6 +356,7 @@ pub static ALL: &[CommandSpec] = &[
     xy::XY,
     path::PATH,
     linearize::LINEARIZE,
+    difference::DIFFERENCE,
     fatigue::REPORT,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,
