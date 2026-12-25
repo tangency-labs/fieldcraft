@@ -181,7 +181,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Plots | Result Histories — Time histories of a solved explicit step: energies, momentum, constraint and contact forces | ready | `solve.history` |
 | Frequency | Frequency Response — Response against frequency | coming soon (M16) |  |
 | Frequency | Spectrum — The frequency content of a response | coming soon (M16) |  |
-| Frequency | PSD Response — Random vibration response over frequency | coming soon (M16) |  |
+| Frequency | PSD Response — A node's acceleration spectrum over frequency under a random base motion, with its root mean square and peak | ready | `results.psd_response` |
 | Frequency | S-Parameters — Scattering parameters over frequency | coming soon (M19) |  |
 | Studies | Convergence — Mesh convergence studies | coming soon (M9) |  |
 | Studies | Mode Participation — How much each mode contributes to a response | coming soon (M16) |  |
