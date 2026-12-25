@@ -710,19 +710,86 @@ impl Model {
             d.error(another, "a model is one sector of one cyclic symmetry (remove the others)");
         }
 
-        // Ties: their surfaces are element faces of solids too.
+        // Ties: `main` is a set of solid element faces; `secondary` is either a set of solid
+        // element faces or a set of linear 3D shell element edges.
+        let solid_face = |f: &crate::ElementFace| self.elements.get(&f.element).is_some_and(|e| e.kind.dimension() == 3);
+        let shell_edge = |e: &crate::ElementEdge| {
+            !resolved.planar.contains_key(&e.element) && self.elements.get(&e.element).is_some_and(|el| el.kind.dimension() == 2)
+        };
         for (name, t) in &self.ties {
-            for set in [&t.main, &t.secondary] {
-                let faces = &set_of(set).faces;
-                let solid = |f: &crate::ElementFace| self.elements.get(&f.element).is_some_and(|e| e.kind.dimension() == 3);
-                if faces.is_empty() {
-                    d.error(format!("tie `{name}`"), format!("set `{set}` has no element faces (a tie surface is a set of faces)"));
-                } else if !faces.iter().all(solid) {
+            let subject = format!("tie `{name}`");
+            let main = set_of(&t.main);
+            if main.faces.is_empty() {
+                if !main.edges.is_empty() && main.edges.iter().all(shell_edge) {
                     d.error(
-                        format!("tie `{name}`"),
-                        format!("set `{set}` has faces of elements that are not solids (ties bond the faces of solid elements so far)"),
+                        &subject,
+                        format!(
+                            "set `{}` holds shell edges, which must be the tie's `secondary` surface (put the solid faces on `main` and the shell edges on `secondary`)",
+                            t.main
+                        ),
+                    );
+                } else {
+                    d.error(&subject, format!("set `{}` has no element faces (a tie's main surface is a set of solid element faces)", t.main));
+                }
+            } else if !main.faces.iter().all(solid_face) {
+                d.error(
+                    &subject,
+                    format!("set `{}` has faces of elements that are not solids (a tie's main surface is a set of solid element faces)", t.main),
+                );
+            } else if main.edges.iter().any(shell_edge) {
+                d.error(
+                    &subject,
+                    format!("set `{}` mixes element faces and shell edges (use separate ties for solid faces and shell edges)", t.main),
+                );
+            }
+
+            let secondary = set_of(&t.secondary);
+            if !secondary.faces.is_empty() {
+                if !secondary.faces.iter().all(solid_face) {
+                    d.error(
+                        &subject,
+                        format!(
+                            "set `{}` has faces of elements that are not solids (to bond a shell edge to a solid face, put the shell's element edges on `secondary`, not its faces)",
+                            t.secondary
+                        ),
+                    );
+                } else if secondary.edges.iter().any(shell_edge) {
+                    d.error(
+                        &subject,
+                        format!("set `{}` mixes element faces and shell edges (use separate ties for solid faces and shell edges)", t.secondary),
                     );
                 }
+            } else if !secondary.edges.is_empty() {
+                if secondary.edges.iter().any(|e| resolved.planar.contains_key(&e.element)) {
+                    d.error(
+                        &subject,
+                        format!("set `{}` has edges of 2D planar elements (shell-edge ties bond 3D shell edges to 3D solid faces)", t.secondary),
+                    );
+                } else if !secondary.edges.iter().all(shell_edge) {
+                    d.error(
+                        &subject,
+                        format!(
+                            "set `{}` has edges of elements that are not 3D shells (a tie's secondary surface is a set of solid element faces or 3D shell element edges)",
+                            t.secondary
+                        ),
+                    );
+                } else if secondary.edges.iter().any(|e| self.elements.get(&e.element).is_some_and(|el| el.kind.is_quadratic())) {
+                    d.error(
+                        &subject,
+                        format!(
+                            "set `{}` has edges of quadratic shell elements (shell-edge ties support linear tri3 and quad4 shells so far)",
+                            t.secondary
+                        ),
+                    );
+                }
+            } else {
+                d.error(
+                    &subject,
+                    format!(
+                        "set `{}` has no element faces or shell edges (a tie's secondary surface is a set of solid faces or shell edges)",
+                        t.secondary
+                    ),
+                );
             }
         }
 
@@ -1987,5 +2054,209 @@ mod side_tests {
         assert!(side_warnings(m.clone(), vec![face(1, 4), face(3, 4)]).is_empty());
         let w = side_warnings(m, vec![face(1, 4), face(4, 6)]);
         assert!(w.len() == 1 && w[0].contains("elements 4 of"), "{w:?}");
+    }
+}
+
+#[cfg(test)]
+mod tie_tests {
+    use super::*;
+    use crate::{BeamProfile, ElementEdge, ElementFace, Formulation, Material, Section, Set, Tie};
+
+    /// One unit hex8 solid on [0, 1]^3 (element 1, +x face = 4) and one unit quad4 shell on
+    /// [1, 2] x [0, 1] x {0.5} (element 2, edge 4 along x = 1).
+    fn solid_and_shell() -> Model {
+        let mut m = Model::default();
+        let solid_pts =
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]];
+        for (i, p) in solid_pts.into_iter().enumerate() {
+            m.set_node(1 + i as u32, p).unwrap();
+        }
+        m.set_element(1, ElementKind::Hex8, vec![1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        let shell_pts = [[1.0, 0.0, 0.5], [2.0, 0.0, 0.5], [2.0, 1.0, 0.5], [1.0, 1.0, 0.5]];
+        for (i, p) in shell_pts.into_iter().enumerate() {
+            m.set_node(11 + i as u32, p).unwrap();
+        }
+        m.set_element(2, ElementKind::Quad4, vec![11, 12, 13, 14]).unwrap();
+        m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 200.0e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+        m.add_set("solid_el", Set { elements: vec![1], ..Set::default() }).unwrap();
+        m.add_set("shell_el", Set { elements: vec![2], ..Set::default() }).unwrap();
+        m.add_set("solid_face", Set { faces: vec![ElementFace { element: 1, face: 4 }], ..Set::default() }).unwrap();
+        m.add_set("shell_edge", Set { edges: vec![ElementEdge { element: 2, edge: 4 }], ..Set::default() }).unwrap();
+        m.add_section(
+            "solid_sec",
+            Section {
+                set: "solid_el".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Solid {},
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        m.add_section(
+            "shell_sec",
+            Section {
+                set: "shell_el".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Shell { thickness: 0.2, offset: 0.0, points: 5 },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        m
+    }
+
+    fn tie_errors(m: &Model) -> Vec<String> {
+        m.check().into_iter().filter(|d| d.severity == Severity::Error && d.subject.starts_with("tie ")).map(|d| d.message).collect()
+    }
+
+    #[test]
+    fn shell_edge_tie_checks_and_classifies() {
+        let mut m = solid_and_shell();
+        m.add_step(crate::Step::new("Static", Procedure::Static {}), None).unwrap();
+        m.add_tie("bond", Tie::new("solid_face", "shell_edge")).unwrap();
+        assert!(tie_errors(&m).is_empty(), "{:?}", m.check());
+        let resolved = m.resolve().unwrap();
+        assert!(m.is_shell_edge_tie(&resolved, m.tie("bond").unwrap()));
+
+        // A solid-to-solid tie on the same model is not classified as a shell-edge tie.
+        m.add_set("other_face", Set { faces: vec![ElementFace { element: 1, face: 6 }], ..Set::default() }).unwrap();
+        m.add_tie("solid_tie", Tie::new("solid_face", "other_face")).unwrap();
+        let resolved = m.resolve().unwrap();
+        assert!(!m.is_shell_edge_tie(&resolved, m.tie("solid_tie").unwrap()));
+    }
+
+    #[test]
+    fn shell_edge_tie_refuses_swapped_and_invalid_sets() {
+        // Swapped: shell edges on `main`, solid faces on `secondary`.
+        let mut m = solid_and_shell();
+        m.add_tie("swapped", Tie::new("shell_edge", "solid_face")).unwrap();
+        let errs = tie_errors(&m);
+        assert!(errs.iter().any(|e| e.contains("must be the tie's `secondary` surface")), "{errs:?}");
+
+        // Shell edges on both sides.
+        let mut m = solid_and_shell();
+        m.add_set("shell_edge_2", Set { edges: vec![ElementEdge { element: 2, edge: 2 }], ..Set::default() }).unwrap();
+        m.add_tie("s2s", Tie::new("shell_edge", "shell_edge_2")).unwrap();
+        let errs = tie_errors(&m);
+        assert!(errs.iter().any(|e| e.contains("must be the tie's `secondary` surface")), "{errs:?}");
+
+        // Shell face on `secondary` instead of shell edges.
+        let mut m = solid_and_shell();
+        m.add_set("shell_face", Set { faces: vec![ElementFace { element: 2, face: 1 }], ..Set::default() }).unwrap();
+        m.add_tie("bad_face", Tie::new("solid_face", "shell_face")).unwrap();
+        let errs = tie_errors(&m);
+        assert!(errs.iter().any(|e| e.contains("put the shell's element edges on `secondary`, not its faces")), "{errs:?}");
+
+        // Solid edges on `secondary`.
+        let mut m = solid_and_shell();
+        m.add_set("solid_edge", Set { edges: vec![ElementEdge { element: 1, edge: 1 }], ..Set::default() }).unwrap();
+        m.add_tie("bad_edge", Tie::new("solid_face", "solid_edge")).unwrap();
+        let errs = tie_errors(&m);
+        assert!(errs.iter().any(|e| e.contains("not 3D shells")), "{errs:?}");
+
+        // Beam edges on `secondary`.
+        let mut m = solid_and_shell();
+        m.set_node(21, [1.0, 0.0, 0.5]).unwrap();
+        m.set_node(22, [2.0, 0.0, 0.5]).unwrap();
+        m.set_element(3, ElementKind::Beam2, vec![21, 22]).unwrap();
+        m.add_set("beam_el", Set { elements: vec![3], ..Set::default() }).unwrap();
+        m.add_section(
+            "beam_sec",
+            Section {
+                set: "beam_el".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.1, height: 0.1 }, orientation: [0.0, 0.0, 1.0] },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        m.add_set("beam_edge", Set { edges: vec![ElementEdge { element: 3, edge: 1 }], ..Set::default() }).unwrap();
+        m.add_tie("beam_tie", Tie::new("solid_face", "beam_edge")).unwrap();
+        let errs = tie_errors(&m);
+        assert!(errs.iter().any(|e| e.contains("not 3D shells")), "{errs:?}");
+
+        // Quadratic shell edges on `secondary`.
+        let mut m = solid_and_shell();
+        let pts =
+            [[1.0, 0.0, 0.5], [2.0, 0.0, 0.5], [2.0, 1.0, 0.5], [1.0, 1.0, 0.5], [1.5, 0.0, 0.5], [2.0, 0.5, 0.5], [1.5, 1.0, 0.5], [1.0, 0.5, 0.5]];
+        for (i, p) in pts.into_iter().enumerate() {
+            m.set_node(31 + i as u32, p).unwrap();
+        }
+        m.set_element(4, ElementKind::Quad8, vec![31, 32, 33, 34, 35, 36, 37, 38]).unwrap();
+        m.add_set("q8_el", Set { elements: vec![4], ..Set::default() }).unwrap();
+        m.add_section(
+            "q8_sec",
+            Section {
+                set: "q8_el".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Shell { thickness: 0.2, offset: 0.0, points: 5 },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        m.add_set("q8_edge", Set { edges: vec![ElementEdge { element: 4, edge: 4 }], ..Set::default() }).unwrap();
+        m.add_tie("q8_tie", Tie::new("solid_face", "q8_edge")).unwrap();
+        let errs = tie_errors(&m);
+        assert!(errs.iter().any(|e| e.contains("quadratic shell elements")), "{errs:?}");
+
+        // Mixed solid face + shell edge in `secondary`.
+        let mut m = solid_and_shell();
+        m.add_set(
+            "mixed",
+            Set { faces: vec![ElementFace { element: 1, face: 6 }], edges: vec![ElementEdge { element: 2, edge: 4 }], ..Set::default() },
+        )
+        .unwrap();
+        m.add_tie("mixed_tie", Tie::new("solid_face", "mixed")).unwrap();
+        let errs = tie_errors(&m);
+        assert!(errs.iter().any(|e| e.contains("mixes element faces and shell edges")), "{errs:?}");
+
+        // Mixed solid face + shell edge in `main` with a shell-edge `secondary`.
+        let mut m = solid_and_shell();
+        m.add_set(
+            "mixed_main",
+            Set { faces: vec![ElementFace { element: 1, face: 6 }], edges: vec![ElementEdge { element: 2, edge: 4 }], ..Set::default() },
+        )
+        .unwrap();
+        m.add_tie("mixed_main_tie", Tie::new("mixed_main", "shell_edge")).unwrap();
+        let errs = tie_errors(&m);
+        assert!(errs.iter().any(|e| e.contains("set `mixed_main` mixes element faces and shell edges")), "{errs:?}");
+
+        // Node-only `secondary` set keeps the "has no element faces" diagnostic.
+        let mut m = solid_and_shell();
+        m.add_set("node_only", Set { nodes: vec![11], ..Set::default() }).unwrap();
+        m.add_tie("node_tie", Tie::new("solid_face", "node_only")).unwrap();
+        let errs = tie_errors(&m);
+        assert!(errs.iter().any(|e| e.contains("set `node_only` has no element faces")), "{errs:?}");
+    }
+
+    #[test]
+    fn shell_edge_tie_refuses_planar_2d_edges() {
+        let mut m = Model::default();
+        for (id, p) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [1.0, 1.0, 0.0]), (4, [0.0, 1.0, 0.0])] {
+            m.set_node(id, p).unwrap();
+        }
+        m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+        m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 200.0e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+        m.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+        m.add_section(
+            "plane",
+            Section {
+                set: "all".into(),
+                material: "Steel".into(),
+                kind: SectionKind::PlaneStress { thickness: 0.1 },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+        m.add_set("e1", Set { edges: vec![ElementEdge { element: 1, edge: 1 }], ..Set::default() }).unwrap();
+        m.add_set("e2", Set { edges: vec![ElementEdge { element: 1, edge: 2 }], ..Set::default() }).unwrap();
+        m.add_tie("planar_tie", Tie::new("e1", "e2")).unwrap();
+        let errs = tie_errors(&m);
+        assert!(errs.iter().any(|e| e.contains("2D planar elements")), "{errs:?}");
     }
 }
