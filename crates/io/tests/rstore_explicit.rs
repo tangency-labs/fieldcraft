@@ -55,6 +55,7 @@ fn frame(time: f64, s: f64, stress: bool, failed: [bool; 2]) -> Frame {
         angular_velocity: Vec::new(),
         beams: Vec::new(),
         shells: Vec::new(),
+        reference_points: Vec::new(),
     }
 }
 
@@ -81,6 +82,7 @@ fn base() -> ExplicitResult {
             constraint_moment: Vec::new(),
             rotation: Vec::new(),
             angular_velocity: Vec::new(),
+            reference_points: Vec::new(),
         },
         controlling: vec![ControllingElement { label: 2, increment: 1e-3 }, ControllingElement { label: 3, increment: 8e-4 }],
         initial_increment: 1e-6,
@@ -114,6 +116,7 @@ fn base() -> ExplicitResult {
             fraction: 0.001,
             sections: vec![("steel".into(), 0.02), ("rubber".into(), 0.0)],
         }),
+        reference_points: Vec::new(),
         warnings: vec!["a warning".into()],
     }
 }
@@ -137,6 +140,7 @@ fn empty() -> ExplicitResult {
         eroded: Vec::new(),
         contacts: Vec::new(),
         mass_scaling: None,
+        reference_points: Vec::new(),
         warnings: Vec::new(),
     }
 }

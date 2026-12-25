@@ -195,6 +195,7 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<ExplicitResu
         eroded: read_eroded(r)?,
         contacts: read_contacts(r)?,
         mass_scaling,
+        reference_points: Vec::new(),
         warnings: r.strings("warnings")?,
     })
 }
@@ -525,6 +526,7 @@ fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, nodes: usize, eleme
             angular_velocity: records::<3>(&angular_velocity)?,
             beams: next_of(&mut beams, "frames")?,
             shells: next_of(&mut shells, "frames")?,
+            reference_points: Vec::new(),
         });
     }
     Ok(out)
@@ -625,6 +627,7 @@ fn read_history<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<History>
         constraint_moment,
         rotation,
         angular_velocity,
+        reference_points: Vec::new(),
     })
 }
 

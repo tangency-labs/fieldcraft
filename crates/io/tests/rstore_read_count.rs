@@ -62,6 +62,7 @@ fn run() -> ExplicitResult {
             angular_velocity: Vec::new(),
             beams: Vec::new(),
             shells: Vec::new(),
+            reference_points: Vec::new(),
         })
         .collect();
     ExplicitResult {
@@ -81,6 +82,7 @@ fn run() -> ExplicitResult {
         eroded: Vec::new(),
         contacts: Vec::new(),
         mass_scaling: None,
+        reference_points: Vec::new(),
         warnings: Vec::new(),
     }
 }
