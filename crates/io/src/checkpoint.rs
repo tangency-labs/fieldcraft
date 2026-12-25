@@ -528,7 +528,8 @@ mod tests {
         let err = CpuCheckpoint::new(path.clone(), id, CheckpointOptions { resume: ResumeMode::Newest, ..keep2 }).err().unwrap().to_string();
         assert!(err.contains("damaged"), "{err}");
         std::fs::write(&prev_path, &valid_prev).unwrap();
-        let tight = CheckpointOptions { resume: ResumeMode::Previous, keep: 1, ..CheckpointOptions::fresh(10, valid_prev.len() as u64 + HEADER as u64 + 16) };
+        let tight =
+            CheckpointOptions { resume: ResumeMode::Previous, keep: 1, ..CheckpointOptions::fresh(10, valid_prev.len() as u64 + HEADER as u64 + 16) };
         let mut store = CpuCheckpoint::new(path, id, tight).unwrap();
         assert!(load(&mut store, b"first payload bytes").unwrap());
         let err = save(&mut store, b"third").unwrap_err().to_string();
