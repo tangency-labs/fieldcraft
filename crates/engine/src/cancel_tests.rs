@@ -175,3 +175,69 @@ fn partition_cells_and_plan_apply_stop_and_change_nothing() {
     cancel(&mut s, "mesh.cells", cells, Some("Refinement round"));
     assert!(s.model.nodes().is_empty());
 }
+
+/// A cancelled job yielding on a shared Rayon worker pool must not leak its thread-local
+/// `Progress` onto a concurrent `model.section.compute` running without a cancellation scope.
+#[test]
+fn cancelled_background_run_never_leaks_to_section_compute() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    let p = Progress::new();
+    p.cancel();
+
+    let k1_started = Arc::new(AtomicBool::new(false));
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+
+    std::thread::scope(|scope| {
+        let holder = {
+            let k1_started = k1_started.clone();
+            let done = done.clone();
+            let p = p.clone();
+            scope.spawn(move || {
+                progress::scoped(Some(p), || {
+                    fieldcraft_parallel::with_threads(2, || {
+                        fieldcraft_parallel::map(2, |k| {
+                            if k == 1 {
+                                k1_started.store(true, Ordering::Release);
+                                let (lock, cvar) = &*done;
+                                let mut guard = lock.lock().unwrap();
+                                let deadline = Instant::now() + Duration::from_secs(5);
+                                while !*guard {
+                                    let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                                        break;
+                                    };
+                                    let (next, _) = cvar.wait_timeout(guard, left).unwrap();
+                                    guard = next;
+                                }
+                            } else {
+                                let t0 = Instant::now();
+                                while !k1_started.load(Ordering::Acquire) && t0.elapsed() < Duration::from_millis(100) {
+                                    std::thread::yield_now();
+                                }
+                            }
+                        });
+                    });
+                });
+            })
+        };
+
+        let wait_start = Instant::now();
+        while !k1_started.load(Ordering::Acquire) && wait_start.elapsed() < Duration::from_secs(5) {
+            std::thread::yield_now();
+        }
+
+        let rect = json!({"outline": [[0.0, 0.0], [20.0, 0.0], [20.0, 60.0], [0.0, 60.0]], "size": 5.0});
+        for _ in 0..8 {
+            let mut s = Session::default();
+            s.limits.threads = 2;
+            s.execute("model.section.compute", &rect).unwrap();
+        }
+
+        let (lock, cvar) = &*done;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+        holder.join().unwrap();
+    });
+}

@@ -277,8 +277,14 @@ fn extreme(values: impl Iterator<Item = (u32, f64)>, better: fn(f64, f64) -> boo
     }
 }
 
+/// Register `fieldcraft_model::progress` context isolation across Rayon pools once per process.
+pub(crate) fn init_parallel_progress() {
+    fieldcraft_solver::init_parallel_progress();
+}
+
 /// [`parallel::with_threads`], the caller's progress reporter carried onto the pool's thread.
 pub(super) fn with_threads<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+    init_parallel_progress();
     let progress = fieldcraft_model::progress::current();
     parallel::with_threads(threads, move || fieldcraft_model::progress::scoped(progress, f))
 }
