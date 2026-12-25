@@ -658,6 +658,11 @@ impl Mesh {
 
     /// Build it from the model and its resolved view, refusing what the solver cannot represent.
     pub fn new(model: &Model, resolved: &Resolved, max_dofs: usize) -> Result<Mesh> {
+        for section in model.sections().values() {
+            if let Some(material) = model.material(&section.material) {
+                material.refuse_structural_tables(&section.material, "a stress step").map_err(Error::NotSupported)?;
+            }
+        }
         let mut elements = Vec::new();
         let mut trusses = Vec::new();
         let mut structural = Vec::new();

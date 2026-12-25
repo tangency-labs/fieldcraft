@@ -139,7 +139,7 @@ fn constant_tables_reproduce_the_constant_material_exactly() {
             conductivity: flat(45.0),
             specific_heat: flat(460.0),
             density: flat(7850.0),
-            viscosity: None,
+            ..TemperatureDependent::default()
         }),
         ..base.clone()
     };
