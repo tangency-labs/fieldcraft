@@ -969,17 +969,22 @@ impl Wall {
     }
 
     /// The unit direction from the axis at `angle`.
-    fn out(&self, angle: f64) -> P {
+    pub(super) fn out(&self, angle: f64) -> P {
         add(scale(self.e1, libm::cos(angle)), scale(self.e2, libm::sin(angle)))
     }
 
     /// The unit directions from the axis at `angles`.
-    fn outs(&self, angles: &[f64]) -> Vec<P> {
+    pub(super) fn outs(&self, angles: &[f64]) -> Vec<P> {
         angles.iter().map(|&a| self.out(a)).collect()
     }
 
+    /// The unit direction of the axis.
+    pub(super) fn direction(&self) -> P {
+        self.axis
+    }
+
     /// The point of the axis at `height`.
-    fn on_axis(&self, height: f64) -> P {
+    pub(super) fn on_axis(&self, height: f64) -> P {
         add(self.origin, scale(self.axis, height))
     }
 

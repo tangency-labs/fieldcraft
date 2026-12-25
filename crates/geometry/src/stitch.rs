@@ -14,7 +14,7 @@
 //! triangles (a split triangle's two halves keep its tag). The result is deterministic: no
 //! hash-order iteration (a grid in a `BTreeMap`, points in index order).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Error, Result, SurfaceMesh};
 
@@ -49,7 +49,9 @@ fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 /// For each point of `points` (indices into `positions`, in increasing order), the first of them
 /// within `d` (in that order): a grid of cell `d`; identical coordinates only for `d` = 0.
-fn cluster(positions: &[[f64; 3]], points: &[usize], d: f64) -> BTreeMap<usize, usize> {
+/// A point is not taken with one it is joined to by an edge of `joined` (low, high), nor with one
+/// that stands for such a point.
+fn cluster(positions: &[[f64; 3]], points: &[usize], d: f64, joined: &BTreeSet<(usize, usize)>) -> BTreeMap<usize, usize> {
     let mut rep = BTreeMap::new();
     if !(d > 0.0) {
         let mut first: BTreeMap<[u64; 3], usize> = BTreeMap::new();
@@ -60,16 +62,22 @@ fn cluster(positions: &[[f64; 3]], points: &[usize], d: f64) -> BTreeMap<usize, 
         return rep;
     }
     let cell = |p: [f64; 3]| p.map(|c| (c / d).floor() as i64);
+    let mut beside: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &(a, b) in joined {
+        beside.entry(a).or_default().push(b);
+        beside.entry(b).or_default().push(a);
+    }
     let mut grid: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
     for &i in points {
         let Some(&p) = positions.get(i) else { continue };
         let c = cell(p);
+        let kept: BTreeSet<usize> = beside.get(&i).into_iter().flatten().filter_map(|v| rep.get(v).copied()).collect();
         let mut found: Option<usize> = None;
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
                     for &j in grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]).into_iter().flatten() {
-                        if positions.get(j).is_some_and(|&q| dist2(p, q) <= d * d) && found.is_none_or(|f| j < f) {
+                        if positions.get(j).is_some_and(|&q| dist2(p, q) <= d * d) && !kept.contains(&j) && found.is_none_or(|f| j < f) {
                             found = Some(j);
                         }
                     }
@@ -104,6 +112,17 @@ fn open_edges(triangles: &[[u32; 3]]) -> Vec<((u32, u32), usize, usize)> {
 
 /// `mesh` with its gaps under `tolerance` (mm) closed (see the module docs).
 pub fn stitch(mesh: &SurfaceMesh, tolerance: f64) -> Result<(SurfaceMesh, StitchReport)> {
+    close(mesh, tolerance, false)
+}
+
+/// [`stitch`] for bodies put together, keeping every open edge: its two ends are never made one
+/// point, however short it is. The end of a face's cut near a corner of the facets stays on the
+/// cut, and splits the edge of the face beside it there.
+pub fn stitch_bodies(mesh: &SurfaceMesh, tolerance: f64) -> Result<(SurfaceMesh, StitchReport)> {
+    close(mesh, tolerance, true)
+}
+
+fn close(mesh: &SurfaceMesh, tolerance: f64, keep_edges: bool) -> Result<(SurfaceMesh, StitchReport)> {
     if !(tolerance > 0.0 && tolerance.is_finite()) {
         // Its value is in the geometry's millimetres, which the caller may not show: not named.
         return Err(Error::Invalid("the stitch tolerance must be a finite, positive length".into()));
@@ -119,7 +138,7 @@ pub fn stitch(mesh: &SurfaceMesh, tolerance: f64) -> Result<(SurfaceMesh, Stitch
     let mut report = StitchReport::default();
     // Copies of one point (within the surface's own weld distance) are one point first.
     let all: Vec<usize> = (0..mesh.positions.len()).collect();
-    let same = cluster(&mesh.positions, &all, mesh.weld_distance.max(0.0));
+    let same = cluster(&mesh.positions, &all, mesh.weld_distance.max(0.0), &BTreeSet::new());
     let canon = |v: u32, map: &BTreeMap<usize, usize>| map.get(&(v as usize)).map_or(v, |&r| r as u32);
     for t in &mut out.triangles {
         *t = t.map(|v| canon(v, &same));
@@ -130,7 +149,9 @@ pub fn stitch(mesh: &SurfaceMesh, tolerance: f64) -> Result<(SurfaceMesh, Stitch
     let mut points: Vec<usize> = open.iter().flat_map(|((a, b), _, _)| [*a as usize, *b as usize]).collect();
     points.sort_unstable();
     points.dedup();
-    let snap = cluster(&out.positions, &points, tolerance);
+    let joined: BTreeSet<(usize, usize)> =
+        if keep_edges { open.iter().map(|((a, b), _, _)| (*a as usize, *b as usize)).collect() } else { BTreeSet::new() };
+    let snap = cluster(&out.positions, &points, tolerance, &joined);
     report.merged = snap.iter().filter(|(i, r)| i != r).count();
     for t in &mut out.triangles {
         *t = t.map(|v| canon(v, &snap));
@@ -182,7 +203,8 @@ pub fn stitch(mesh: &SurfaceMesh, tolerance: f64) -> Result<(SurfaceMesh, Stitch
                 .flat_map(|x| (lo[1]..=hi[1]).flat_map(move |y| (lo[2]..=hi[2]).map(move |z| [x, y, z])))
                 .flat_map(|c| grid.get(&c).into_iter().flatten().copied());
             for v in near {
-                if v == *a || v == *b {
+                // Nor the triangle's own third point, which would leave two triangles of no area.
+                if v == *a || v == *b || out.triangles.get(*t).is_some_and(|tri| tri.contains(&v)) {
                     continue;
                 }
                 let Some(&p) = out.positions.get(v as usize) else { continue };
@@ -281,6 +303,19 @@ mod tests {
         assert_eq!((r.open_after, r.split), (0, 1), "{r:?}");
         assert_eq!(m.tri_face.iter().filter(|&&f| f == 1).count(), 3, "the top's triangle split in two");
         assert!((m.enclosed_volume() - 1.0).abs() < 1e-12);
+    }
+
+    /// A triangle smaller than the tolerance is not split at its own third point.
+    #[test]
+    fn a_small_triangle_is_not_split_at_its_own_apex() {
+        let m = SurfaceMesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 0.1, 0.0]],
+            triangles: vec![[0, 1, 2]],
+            tri_face: vec![0],
+            ..SurfaceMesh::default()
+        };
+        let (out, r) = stitch_bodies(&m, 2.0).unwrap();
+        assert_eq!((out.triangles, r.split), (m.triangles, 0));
     }
 
     #[test]

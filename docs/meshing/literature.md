@@ -1467,6 +1467,14 @@ faces and bodies share an edge.
   on four directions a quarter turn apart from the world axis least along its normal, so coaxial circles
   share them and the rings, bands and butterflies on them meet node to node. Faces whose corners are not
   right angles, and other holes, still use the split.
+- **Faces between two round rims** (`shell::mapped`, `round_faces` of `mesh.shell`): where one rim is
+  more than four times the other (a funnel, a disc round a small bore), one count between them
+  leaves slivers at the short rim. By default the fast method lays such a face's rows along the field
+  method's orientation and position fields (Jakob et al. 2015, below) and leaves every other face its
+  grid; the triangles where rows end stay, or are split into three quadrilaterals in an
+  all-quadrilateral mesh. `"radial"` keeps rings and radii and thins the count three to one in whole
+  rings by the 1:3 template above; `"free"` recombines the triangles. Which faces count as round, the
+  factor of four and the thinning's rounding are ours.
 - **Butterfly faces** (`shell::mapped`): a planar face bounded by one round loop (a disk) is the
   five-block butterfly of the projection mesher's round sections (B9, `project::topology::Topology::butterfly`,
   the same inset 0.55): its circle's four quarter nodes, a square with its corners at 0.55

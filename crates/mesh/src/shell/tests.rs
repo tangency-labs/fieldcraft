@@ -380,6 +380,9 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         held_chains: Default::default(),
         held_chain: Default::default(),
         fixed: Default::default(),
+        round_faces: RoundFaces::default(),
+        round: Default::default(),
+        tapering: Default::default(),
         halve: true,
         max_elements: 1000,
         report: ShellReport::default(),
@@ -681,22 +684,22 @@ fn a_fine_side_does_not_carry_its_count_across_a_grid() {
     };
     let size = 2.0;
     let m = shell_mesh(&input, &ShellOptions { size, kind: ShellKind::Quad4, ..ShellOptions::default() }).unwrap();
-    // The far edge has no more remesh edges than bring them to 4/5 of the remesh length (twice the
+    // The far edge has no more remesh edges than bring them to `FINEST_BESIDE` of the remesh length (twice the
     // size); the quadrilaterals halve them.
-    let most = 2 * (40.0 / (COLLAPSE_BELOW * 2.0 * size)).ceil() as usize + 1;
+    let most = 2 * (40.0 / (FINEST_BESIDE * 2.0 * size)).ceil() as usize + 1;
     let far = m.points.iter().filter(|p| (p[1] - 10.0).abs() < 1e-9 && p[2].abs() < 1e-9 && (0.0..=40.0).contains(&p[0])).count();
     assert!(far <= most, "{far} nodes on the far edge, at most {most}");
 }
 
 /// A chain shorter than an element may take the one node a grid beside it needs; a long one
-/// no more edges than bring them to the collapse length.
+/// no more edges than bring them to [`FINEST_BESIDE`] of their length.
 #[test]
 fn a_short_chain_may_take_one_more_edge() {
     let points = vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.5, 1.0, 0.0], [10.0, 0.0, 0.0]];
     let target = Tessellation::of_faces(points.clone(), vec![[0, 1, 2]], vec![0], vec![None]);
     let w = work(points, vec![[0, 1, 2]], &target, 1.0);
     assert_eq!(w.most_edges(&[0, 1]), 2);
-    assert_eq!(w.most_edges(&[0, 3]), (10.0 / COLLAPSE_BELOW).ceil() as usize);
+    assert_eq!(w.most_edges(&[0, 3]), (10.0 / FINEST_BESIDE).ceil() as usize);
 }
 
 /// The all-quad mesh of `s` at `size`.
@@ -2318,7 +2321,68 @@ fn a_curve_edge_between_corners_takes_its_own_curves_faces() {
         Curve { faces: vec![1, 2], points: vec![ends[1], [c, s, 1.0]], closed: false },
     ];
     w.corner_curves = [(0, vec![0, 1]), (1, vec![0, 2])].into_iter().collect();
+    w.curve_of.insert((0, 1), 0);
     assert!((w.edge_length(0, 1) - size).abs() < 1e-9, "{}", w.edge_length(0, 1));
     w.corner_curves = [(0, vec![1]), (1, vec![2])].into_iter().collect();
+    w.curve_of.clear();
     assert!(w.edge_length(0, 1) < 0.9 * size, "{}", w.edge_length(0, 1));
+}
+
+/// A wall with a notch in its lower rim and two holes is cut by lines from rim to rim beside each hole, and is
+/// left whole where one hole's lines would run through the other, or where the line between those of a wide
+/// hole would run through it.
+#[test]
+fn a_hole_s_lines_do_not_run_through_another_hole() {
+    use std::f64::consts::TAU;
+    let (radius, height) = (100.0, 200.0);
+    let at = |t: f64, z: f64| [radius * libm::cos(t), radius * libm::sin(t), z];
+    // The notch: 10 high, between 3 and 3.4 rad, its two sides steps along the axis.
+    let low = (0..=300).map(|k| 3.0 * f64::from(k) / 300.0).map(|t| at(t, 0.0));
+    let notch = (0..=40).map(|k| 3.0 + 0.01 * f64::from(k)).map(|t| at(t, 10.0));
+    let rest = (0..280).map(|k| 3.4 + (TAU - 3.4) * f64::from(k) / 280.0).map(|t| at(t, 0.0));
+    let low: Vec<P> = low.chain(notch).chain(rest).collect();
+    let high: Vec<P> = (0..600).map(|k| at(TAU * f64::from(k) / 600.0, height)).collect();
+    let hole = |t: f64, z: f64, r: f64| -> Vec<P> {
+        (0..40).map(|k| TAU * f64::from(k) / 40.0).map(|a| at(t + r / radius * libm::cos(a), z + r * libm::sin(a))).collect()
+    };
+    let surface = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius };
+    let cut = |holes: &[(f64, f64, f64)]| {
+        let loops = [low.clone(), high.clone()].into_iter().chain(holes.iter().map(|h| hole(h.0, h.1, h.2))).collect();
+        let face = blocks::FaceLoops::of(loops, libm::cos(30f64.to_radians()));
+        revolved::revolved_blocks(&[Some(face)], &[Some(surface)], 1.0, 1e-6, false).0.len()
+    };
+    let first = (0.0, 80.0, 5.0);
+    assert_eq!(cut(&[first, (1.0, 92.0, 5.0)]), 1);
+    assert_eq!(cut(&[first, (0.12, 92.0, 5.0)]), 0);
+    assert_eq!(cut(&[(0.0, 100.0, 45.0)]), 0);
+}
+
+/// The lines of a notched wall run on over the walls stacked on it, one a round, and a stack of more walls than
+/// there are rounds says that they stopped early.
+#[test]
+fn lines_that_stop_short_of_a_stack_s_end_are_reported() {
+    use std::f64::consts::TAU;
+    let radius = 100.0;
+    let at = |t: f64, z: f64| [radius * libm::cos(t), radius * libm::sin(t), z];
+    let ring = |z: f64| -> Vec<P> { (0..600).map(|k| at(TAU * f64::from(k) / 600.0, z)).collect() };
+    let low = (0..=300).map(|k| at(3.0 * f64::from(k) / 300.0, 0.0));
+    let notch = (0..=40).map(|k| at(3.0 + 0.01 * f64::from(k), 10.0));
+    let rest = (0..280).map(|k| at(3.4 + (TAU - 3.4) * f64::from(k) / 280.0, 0.0));
+    let notched: Vec<P> = low.chain(notch).chain(rest).collect();
+    let stacked = |walls: u32| {
+        let faces: Vec<_> = (0..walls)
+            .map(|k| {
+                let below = if k == 0 { notched.clone() } else { ring(50.0 * f64::from(k)) };
+                Some(blocks::FaceLoops::of(vec![below, ring(50.0 * f64::from(k + 1))], libm::cos(30f64.to_radians())))
+            })
+            .collect();
+        let wall = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius };
+        let (cut, stopped) = revolved::revolved_blocks(&faces, &vec![Some(wall); faces.len()], 1.0, 1e-6, false);
+        (cut.len(), stopped)
+    };
+    assert_eq!(stacked(4), (4, false));
+    // The lines reach the last of 17 walls in the last round, with nowhere left to run.
+    assert_eq!(stacked(17), (17, false));
+    let (cut, stopped) = stacked(30);
+    assert!(stopped && cut < 30, "{cut}");
 }

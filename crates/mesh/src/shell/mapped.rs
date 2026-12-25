@@ -230,6 +230,18 @@ fn line_of(ls: &[f64], x: f64, tol: f64) -> Option<usize> {
     ls.get(i).filter(|&&l| (l - x).abs() <= tol).map(|_| i)
 }
 
+/// How many times a band thins its count by three from its longer rim to its shorter, `ratio` times
+/// shorter: none up to [`STEEP_BAND`].
+fn thirds(ratio: f64) -> u32 {
+    if ratio > STEEP_BAND && ratio.is_finite() { (libm::log(ratio) / libm::log(3.0)).floor().clamp(1.0, 8.0) as u32 } else { 0 }
+}
+
+/// A band whose rims' lengths are more than this apart thins its count on the way.
+const STEEP_BAND: f64 = 4.0;
+
+/// The cosine of the most a side of a four-sided block of a curved face may turn at a node: 60°.
+const SIDE_TURN: f64 = 0.5;
+
 /// `count` equal steps from 0 to 1.
 fn even(count: usize) -> Vec<f64> {
     (0..=count).map(|j| j as f64 / count.max(1) as f64).collect()
@@ -457,7 +469,13 @@ impl Work<'_> {
         let loops = self.boundary_loops(tris)?;
         let [cycle] = loops.as_slice() else { return None };
         let n = cycle.len();
-        let corners = self.turning(cycle, cos_corner);
+        let mut corners = self.turning(cycle, cos_corner);
+        if corners.len() > 4 && !matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. })) {
+            // A block beside a rounded corner of a rim ([`super::revolved`]): its side runs on past
+            // the end of a line there, turning by about half a right angle.
+            let square = self.turning(cycle, SIDE_TURN);
+            corners.retain(|c| square.contains(c));
+        }
         let [c0, c1, c2, c3] = corners.as_slice() else { return None };
         let side = |from: usize, to: usize| -> Vec<u32> {
             let len = (to + n - from) % n;
@@ -653,6 +671,7 @@ impl Work<'_> {
     /// The counts are assigned first ([`Work::assign_counts`]), then the runs split to them.
     pub(super) fn plan_faces(&mut self, corner_angle: f64) -> Result<Plans> {
         let cos_corner = libm::cos(corner_angle.to_radians());
+        self.find_round_faces(cos_corner);
         let mut sided = self.four_sided(cos_corner, None);
         let mapped: BTreeSet<u32> = sided.iter().map(|s| s.face).collect();
         // Virtual vertices where the lattice lines meet the boundary, one face at a time. A node
@@ -713,7 +732,8 @@ impl Work<'_> {
         submapped: &BTreeSet<u32>,
         left_out: &BTreeMap<u32, &'static str>,
     ) -> Result<(Plans, BTreeMap<u32, &'static str>)> {
-        let taken = |f: &u32| mapped.contains(f) || submapped.contains(f) || left_out.contains_key(f);
+        let round = self.round.clone();
+        let taken = |f: &u32| mapped.contains(f) || submapped.contains(f) || left_out.contains_key(f) || round.contains(f);
         let mut failed: BTreeMap<u32, &'static str> = BTreeMap::new();
         // Held nodes where the cuts of an O-grid meet its hole.
         let mut ringed: BTreeSet<u32> = BTreeSet::new();
@@ -909,12 +929,13 @@ impl Work<'_> {
                 owners.entry(v).or_default().insert(face);
             }
         }
+        let tapering = &self.tapering;
         for (t, tri) in self.tris.iter().enumerate() {
             let Some(&f) = self.face.get(t) else { continue };
-            if grids.contains(&f) {
+            if grids.contains(&f) || (self.round_faces.lays_fields() && self.round.contains(&f)) {
                 continue;
             }
-            let near: BTreeSet<u32> = tri.iter().filter_map(|v| owners.get(v)).flatten().copied().collect();
+            let mut near: BTreeSet<u32> = tri.iter().filter_map(|v| owners.get(v)).flatten().copied().collect();
             if near.is_empty() {
                 continue;
             }
@@ -924,6 +945,8 @@ impl Work<'_> {
                      its nodes)",
                 )
             } else if self.element_poor(tri, f, &curve_of) {
+                // One poor triangle beside a round face is worth its radii.
+                near.retain(|g| !tapering.contains(g));
                 Some(
                     "an element of the free face beside it would have a corner within 20 degrees of 0 or 180 (a grid it could be if that \
                      face's paving were made again round its nodes)",
@@ -1085,10 +1108,29 @@ impl Work<'_> {
                 constraints.push((r.face, false, g.iter().map(|seg| keys(seg.as_slice())).collect()));
             }
         }
+        // The bands that narrow a lot: their finer rims' quarters, and the most rows that can each turn
+        // three edges into one ([`thirds`]).
+        type Runs = Vec<(u32, u32, u32)>;
+        let mut steep: Vec<(u32, Vec<Runs>, Vec<Runs>, u32)> = Vec::new();
         for r in rings {
             let ends = r.sides.iter().zip(&r.arcs).filter_map(|(a, b)| Some(dist(self.pt(*a.first()?), self.pt(*b.last()?))));
             widths.insert(r.face, ends.fold(f64::INFINITY, f64::min));
             for (a, b) in r.sides.iter().zip(&r.arcs) {
+                let (la, lb) = (length(a), length(b));
+                // Not a small hole in a wide square box, whose corners a ring of its own count goes round.
+                let thirds = if self.tapering.contains(&r.face) { thirds(la.max(lb) / la.min(lb).max(f64::MIN_POSITIVE)) } else { 0 };
+                if thirds > 0 {
+                    let (fine, coarse) = if la > lb { (keys(a), keys(b)) } else { (keys(b), keys(a)) };
+                    match steep.iter_mut().find(|s| s.0 == r.face) {
+                        Some(s) => {
+                            s.1.push(fine);
+                            s.2.push(coarse);
+                            s.3 = s.3.min(thirds);
+                        }
+                        None => steep.push((r.face, vec![fine], vec![coarse], thirds)),
+                    }
+                    continue;
+                }
                 constraints.push((r.face, true, vec![keys(a.as_slice()), keys(b.as_slice())]));
             }
             // As many on opposite sides of one length, so the lines of the grids beyond them run on
@@ -1130,10 +1172,16 @@ impl Work<'_> {
         let mut dropped: BTreeSet<u32> = BTreeSet::new();
         // Preferences given up: the O-grid keeps its face and steps its count instead.
         let mut relaxed: BTreeSet<usize> = BTreeSet::new();
+        // The whole rows each steep band asks for: two that share a wall can round each other's counts
+        // up without end, and then one of them asks for a row less.
+        let mut whole: BTreeMap<u32, u32> = steep.iter().map(|s| (s.0, s.3)).collect();
         let mut count = first.clone();
         // Each start over leaves out one face or more, or gives up one preference.
-        'start: for _ in 0..=constraints.len() {
-            let grids: BTreeSet<u32> = constraints.iter().map(|c| c.0).filter(|f| !dropped.contains(f)).collect();
+        let asked = whole.values().map(|&n| n as usize).sum::<usize>();
+        'start: for _ in 0..=constraints.len() + asked {
+            // A face the fields lay anew takes any count its rims are given, as a grid does.
+            let laid = self.round.iter().copied().filter(|_| self.round_faces.lays_fields());
+            let grids: BTreeSet<u32> = constraints.iter().map(|c| c.0).filter(|f| !dropped.contains(f)).chain(laid).collect();
             let bounded =
                 |k: &(u32, u32, u32)| held.contains(k) || self.curves.get(k.2 as usize).is_some_and(|c| c.faces.iter().any(|f| !grids.contains(f)));
             count = first.clone();
@@ -1172,10 +1220,51 @@ impl Work<'_> {
                                 if *soft {
                                     relaxed.insert(ci);
                                 } else {
-                                    dropped.insert(*face);
+                                    // Before a grid goes, the steep band with the most whole rows
+                                    // gives one up.
+                                    let steepest = whole.iter_mut().max_by_key(|(_, n)| **n).filter(|(_, n)| **n > 0);
+                                    match steepest {
+                                        Some((_, rows)) => *rows -= 1,
+                                        None => {
+                                            dropped.insert(*face);
+                                        }
+                                    }
                                 }
                                 continue 'start;
                             }
+                        }
+                    }
+                }
+                // A steep band's finer rim takes a multiple of a power of three, so its first thinning
+                // rows are whole; where free faces leave no room for it, it steps as it can.
+                let sum =
+                    |chain: &Runs, count: &BTreeMap<(u32, u32, u32), usize>| chain.iter().map(|k| count.get(k).copied().unwrap_or(0)).sum::<usize>();
+                for (face, quarters, inner, _) in &steep {
+                    let asks = whole.get(face).copied().unwrap_or(0);
+                    // As many whole rows as round no quarter up by more than a sixth.
+                    let up = |n: usize, rows: u32| n.next_multiple_of(3usize.pow(rows));
+                    let Some(rows) = (1..=asks).rev().find(|&r| {
+                        quarters.iter().all(|q| {
+                            let n = sum(q, &count);
+                            r == 1 || 6 * up(n, r) <= 7 * n
+                        })
+                    }) else {
+                        continue;
+                    };
+                    // The shorter rim's quarters all as many, so every block thins in the same rows.
+                    let even = inner.iter().map(|q| sum(q, &count)).max().unwrap_or(0);
+                    let goals = quarters.iter().map(|q| (q, up(sum(q, &count), rows))).chain(inner.iter().map(|q| (q, even)));
+                    for (fine, goal) in goals.collect::<Vec<_>>() {
+                        let now = sum(fine, &count);
+                        for _ in now..goal {
+                            let per = |k: &(u32, u32, u32)| lengths.get(k).copied().unwrap_or(0.0) / count.get(k).copied().unwrap_or(1).max(1) as f64;
+                            let room = |k: &&(u32, u32, u32)| !bounded(k) || count.get(*k).copied().unwrap_or(0) < most.get(*k).copied().unwrap_or(0);
+                            let Some(k) = fine.iter().filter(room).max_by(|x, y| per(x).total_cmp(&per(y)).then(y.cmp(x))).copied() else {
+                                whole.insert(*face, asks.saturating_sub(1));
+                                continue 'start;
+                            };
+                            *count.entry(k).or_insert(0) += 1;
+                            changed = true;
                         }
                     }
                 }
@@ -1393,9 +1482,39 @@ impl Work<'_> {
         Ok(true)
     }
 
-    /// Face `f`'s loop when `f` is planar and bounded by one round loop.
+    /// Note the faces [`super::RoundFaces`] gives no grid.
+    pub(super) fn find_round_faces(&mut self, cos_corner: f64) {
+        self.tapering = self.tapering_faces(cos_corner);
+        if !self.round_faces.keeps_grids() {
+            self.round = self.tapering.clone();
+        }
+    }
+
+    /// The faces between two round rims, one more than [`STEEP_BAND`] times the other
+    /// ([`super::RoundFaces`]); a cone's wide rim may have notches.
+    fn tapering_faces(&self, cos_corner: f64) -> BTreeSet<u32> {
+        let length = |c: &[u32]| (0..c.len()).map(|i| dist(self.pt(c[i]), self.pt(c[(i + 1) % c.len()]))).sum::<f64>();
+        self.face_triangles(None)
+            .into_iter()
+            .filter(|(f, tris)| {
+                let cone = matches!(self.target.analytic(*f), Some(AnalyticSurface::Cone { .. }));
+                let rims = match self.annulus_loops(*f, tris, cos_corner) {
+                    _ if cone => self.boundary_loops(tris).and_then(|l| <[Vec<u32>; 2]>::try_from(l).ok()).map(|[a, b]| (a, b)),
+                    Some((a, b, round)) => round.then_some((a, b)),
+                    None => self.band_parts(*f, tris, cos_corner).map(|(a, b, ..)| (a, b)),
+                };
+                rims.is_some_and(|(a, b)| {
+                    let (a, b) = (length(&a), length(&b));
+                    thirds(a.max(b) / a.min(b).max(f64::MIN_POSITIVE)) > 0
+                })
+            })
+            .map(|(f, _)| f)
+            .collect()
+    }
+
+    /// Face `f`'s loop when `f` is planar, or a cap of a sphere, and bounded by one round loop.
     fn disk_loop(&self, f: u32, tris: &[usize], cos_corner: f64) -> Option<Vec<u32>> {
-        if !matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. })) {
+        if !matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. } | AnalyticSurface::Sphere { .. })) {
             return None;
         }
         let loops = self.boundary_loops(tris)?;
@@ -1595,7 +1714,7 @@ impl Work<'_> {
             return None;
         }
         let s = self.target.analytic(f)?;
-        let line = self.cut_line(f, c, h, CUT_PIECES);
+        let line = self.cut_line(f, c, h, &even(CUT_PIECES));
         let mut finer = false;
         let count: f64 = line
             .windows(2)
@@ -1665,7 +1784,20 @@ impl Work<'_> {
         if !self.round_loop(f, a, cos_corner) || !self.round_loop(f, b, cos_corner) {
             return None;
         }
-        let ((ca, na), (cb, _)) = (self.circle_of(a)?, self.circle_of(b)?);
+        // The surface's own axis where it has one: a rim cut between its samples has points on their
+        // chords, which would put its circle's centre a little off.
+        let ((ca, na), (cb, _)) = match self.target.analytic(f) {
+            Some(
+                AnalyticSurface::Cylinder { origin: o, axis, .. }
+                | AnalyticSurface::Cone { apex: o, axis, .. }
+                | AnalyticSurface::Torus { center: o, axis, .. },
+            ) => {
+                let n = scale(*axis, 1.0 / norm(*axis).max(f64::MIN_POSITIVE));
+                let foot = |c: &[u32]| c.first().map(|&v| add(*o, scale(n, dot(sub(self.pt(v), *o), n))));
+                ((foot(a)?, n), (foot(b)?, n))
+            }
+            _ => (self.circle_of(a)?, self.circle_of(b)?),
+        };
         let d = sub(cb, ca);
         let tol = LATTICE_MATCH * self.size;
         // The axis: rim `a`'s normal, towards `b`, through both centres.
@@ -1847,6 +1979,8 @@ impl Work<'_> {
             let length = |c: &[u32]| c.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1]))).sum::<f64>() / c.len().saturating_sub(1).max(1) as f64;
             chains.iter().map(|c| length(&c.0)).fold(f64::INFINITY, f64::min)
         };
+        // The curvature's count, where it asks for more, as the size that gives it.
+        let size = if curved.is_empty() { size } else { size.min(mean / count as f64) };
         let Some(steps) = graded(mean, size, narrowest(sides), narrowest(arcs)) else { return Ok(None) };
         let count = steps.len() - 1;
         // Cut positions; their inner nodes made once the grid is known to be valid.
@@ -1966,8 +2100,19 @@ impl Work<'_> {
         let corner_pos: Vec<P> =
             held.iter().map(|&h| self.on_geometry(Place::Face(f), add(d.centre, scale(sub(self.pt(h), d.centre), BUTTERFLY_INSET)))).collect();
         // Ends exact: the transfinite grids match their sides' corners exactly.
-        let line =
-            |a: P, b: P, m: usize| -> Vec<P> { (0..=m).map(|j| if j == m { b } else { add(a, scale(sub(b, a), j as f64 / m as f64)) }).collect() };
+        let flat = matches!(self.target.analytic(f), Some(AnalyticSurface::Plane { .. }));
+        let line = |a: P, b: P, m: usize| -> Vec<P> {
+            (0..=m)
+                .map(|j| match j {
+                    0 => a,
+                    _ if j == m => b,
+                    _ => {
+                        let p = add(a, scale(sub(b, a), j as f64 / m as f64));
+                        if flat { p } else { self.on_geometry(Place::Face(f), p) }
+                    }
+                })
+                .collect()
+        };
         let mean = held.iter().zip(&corner_pos).map(|(&h, &c)| dist(self.pt(h), c)).sum::<f64>() / 4.0;
         // The remesh runs at twice the elements' size.
         let m = ((self.per_edge() as f64 * mean / self.size).round() as usize).max(1);
@@ -2147,7 +2292,41 @@ impl Work<'_> {
         // is a whole circle round the ring.
         let most_steps = chains.iter().map(|(b, t)| b.len().abs_diff(t.len()) / 2).max().unwrap_or(0);
         let mut rows_of_steps = 1;
+        let reach = |c: &[u32]| c.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1]))).sum::<f64>();
+        let (long, short) = chains.iter().map(|(b, t)| (reach(b), reach(t))).fold((0.0f64, 0.0f64), |(l, s), (b, t)| (l + b.max(t), s + b.min(t)));
+        let steep = self.tapering.contains(&f) && thirds(long / short.max(f64::MIN_POSITIVE)) > 0;
+        // A band that narrows a lot: the most whole rows of templates, three edges into one, that
+        // every block has, then the fewest rows for what is left.
+        let whole = |fine: usize, coarse: usize, rows: u32, rest: usize| -> Option<Vec<usize>> {
+            let (mut n, mut out) = (fine, Vec::new());
+            for _ in 0..rows {
+                if !n.is_multiple_of(3) || n / 3 < coarse {
+                    return None;
+                }
+                n /= 3;
+                out.push(n);
+            }
+            if rest > 0 {
+                out.extend(split(n, coarse, rest)?);
+            } else if n != coarse {
+                return None;
+            }
+            Some(out)
+        };
+        let thinned: Option<Vec<Vec<usize>>> = if steep {
+            (1..=8u32).rev().find_map(|rows| {
+                (0..=4).find_map(|rest| {
+                    chains.iter().map(|(b, t)| whole((b.len() - 1).max(t.len() - 1), (b.len() - 1).min(t.len() - 1), rows, rest)).collect()
+                })
+            })
+        } else {
+            None
+        };
         let plans: Vec<Vec<usize>> = loop {
+            if let Some(p) = thinned {
+                rows_of_steps = p.first().map_or(1, Vec::len);
+                break p;
+            }
             let plans: Option<Vec<Vec<usize>>> =
                 chains.iter().map(|(b, t)| split((b.len() - 1).max(t.len() - 1), (b.len() - 1).min(t.len() - 1), rows_of_steps)).collect();
             if let Some(p) = plans {
@@ -2161,7 +2340,30 @@ impl Work<'_> {
         // The transition rows evenly between the finer chain and the coarser, plain mapped bands
         // between them.
         let levels = layers.max(2 * rows_of_steps + 1);
-        let at: Vec<usize> = (0..rows_of_steps).map(|i| (i + 1) * levels / (rows_of_steps + 1)).collect();
+        // In a band that narrows a lot, each where the elements before it are as much too short along
+        // it as those after it are too long.
+        let at: Vec<usize> = if steep {
+            let edges = |i: usize| -> f64 {
+                chains.iter().zip(&plans).map(|((b, t), p)| (b.len().max(t.len()) - 1) as f64 - 2.0 * p.iter().take(i).sum::<usize>() as f64).sum()
+            };
+            let size = self.size / self.per_edge() as f64;
+            let mut at: Vec<usize> = Vec::with_capacity(rows_of_steps);
+            for i in 0..rows_of_steps {
+                // A row that is not whole leans its neighbours over: it goes where they are square.
+                let whole = plans.iter().zip(&chains).all(|(p, (b, t))| {
+                    let n = (b.len().max(t.len()) - 1) - 2 * p.iter().take(i).sum::<usize>();
+                    p.get(i).is_some_and(|x| 3 * x == n)
+                });
+                let around = if whole { (edges(i) * edges(i + 1)).sqrt() } else { edges(i) };
+                let there = (long - size * around) / (long - short);
+                let first = at.last().map_or(1, |x| x + 2);
+                let last = levels - 1 - 2 * (rows_of_steps - 1 - i);
+                at.push(((there * levels as f64).round().max(0.0) as usize).clamp(first, last.max(first)));
+            }
+            at
+        } else {
+            (0..rows_of_steps).map(|i| (i + 1) * levels / (rows_of_steps + 1)).collect()
+        };
         // The rows of one block (fine indices surviving to each level) and the templates' starts
         // in each: a transition row's templates evenly along it (a share of the row each, the
         // template in its middle), the others plain.

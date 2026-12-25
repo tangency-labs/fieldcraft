@@ -221,6 +221,9 @@ fn cut(mesh: &mut SurfaceMesh, c: &Cut) {
     // A new point on the side (u, v) where the plane crosses it, once per side.
     let mut made: BTreeMap<(u32, u32), u32> = BTreeMap::new();
     let mut segments: Vec<(u32, u32)> = Vec::new();
+    // The sides on the plane of the triangles it does not cross, by their end points (a tessellation may
+    // repeat points), with the side of the plane their triangle is on.
+    let mut beside: BTreeMap<[[u64; 3]; 2], i32> = BTreeMap::new();
     let n = mesh.triangles.len();
     for t in 0..n {
         let (Some(&tri), Some(&tag)) = (mesh.triangles.get(t), mesh.tri_face.get(t)) else { continue };
@@ -235,8 +238,14 @@ fn cut(mesh: &mut SurfaceMesh, c: &Cut) {
             if let Some(f) = mesh.tri_face.get_mut(t) {
                 *f = tag_of(sg);
             }
-            // A side on the plane between pieces of both sides is the cut too (picked up when
-            // chaining from the other triangles' points; left to the edges otherwise).
+            // A side on the plane between triangles of both sides is the cut too.
+            for (u, v) in [(0, 1), (1, 2), (2, 0)].into_iter().filter(|&(u, v)| s[u] == 0 && s[v] == 0) {
+                let mut key = [tri[u], tri[v]].map(|i| pos(i, mesh).map(f64::to_bits));
+                key.sort_unstable();
+                if beside.insert(key, sg).is_some_and(|other| other != sg) {
+                    segments.push((tri[u], tri[v]));
+                }
+            }
             continue;
         }
         let mut point_on = |u: u32, v: u32, m: &mut SurfaceMesh| -> u32 {
@@ -524,6 +533,20 @@ mod tests {
         assert_eq!(mesh.edges[0], vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [30.0, 0.0, 0.0]]);
         assert_eq!(mesh.edges[1], vec![[30.0, 0.0, 0.0], [40.0, 0.0, 0.0]]);
         assert_eq!(mesh.edge_faces, vec![vec![0, 1], vec![2, 1]]);
+    }
+
+    /// A plane along a side of the tessellation crosses no triangle there: the side is the edge between the two
+    /// faces, whether its triangles share its points or repeat them.
+    #[test]
+    fn a_cut_along_a_side_of_the_tessellation_is_an_edge() {
+        let positions = vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        for right in [[0, 3, 1], [4, 3, 5]] {
+            let mut mesh =
+                SurfaceMesh { positions: positions.clone(), triangles: vec![[0, 1, 2], right], tri_face: vec![0, 0], ..SurfaceMesh::default() };
+            cut(&mut mesh, &Cut { a: 0, b: 1, point: [0.0; 3], normal: [1.0, 0.0, 0.0], within: Vec::new() });
+            assert_eq!((&mesh.tri_face, &mesh.edge_faces), (&vec![0, 1], &vec![vec![0, 1]]), "{right:?}");
+            assert_eq!((mesh.triangles.len(), mesh.edges[0].len()), (2, 2), "{right:?}: {:?}", mesh.edges);
+        }
     }
 
     /// A corner of the plate's top cut out by two planes: a rectangle of its own, the rest one
