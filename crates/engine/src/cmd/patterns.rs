@@ -383,10 +383,10 @@ fn copy_mesh(model: &mut Model, report: &PatternReport, beams: &BTreeMap<u32, [f
     Ok(out)
 }
 
-/// `base_pattern`; past the name limit it is cut to fit, with a number when the cut name is `taken`.
+/// `base_pattern`, with a number when that name is `taken`; past the name limit it is cut to fit.
 fn copy_name(base: &str, pattern: &str, taken: impl Fn(&str) -> bool) -> String {
     let full = format!("{base}_{pattern}");
-    if full.len() <= MAX_NAME_LEN {
+    if full.len() <= MAX_NAME_LEN && !taken(&full) {
         return full;
     }
     let cut = |tail: String| full.chars().take(MAX_NAME_LEN.saturating_sub(tail.len())).chain(tail.chars()).collect::<String>();
@@ -672,8 +672,8 @@ mod tests {
             s.model.set_node(n as u32 + 1, [xy[0], xy[1], 0.0]).unwrap();
         }
         s.model.set_element(1, fieldcraft_model::ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
-        let body = s.model.geometry_tag(&GeometryRef::new("B", fieldcraft_model::geometry::Entity::Body).unwrap()).unwrap();
-        s.model.tag_element(1, body).unwrap();
+        let face = s.model.geometry_tag(&GeometryRef::new("B", fieldcraft_model::geometry::Entity::Face("f".into())).unwrap()).unwrap();
+        s.model.tag_element(1, face).unwrap();
         let vertex = s.model.geometry_tag(&GeometryRef::new("B", fieldcraft_model::geometry::Entity::Vertex("v".into())).unwrap()).unwrap();
         s.model.tag_node(5, vertex).unwrap();
         s.execute("model.set.create", &json!({"name": "Disc", "elements": [1]})).unwrap();
@@ -719,6 +719,15 @@ mod tests {
         assert_eq!(meshed(&s), [true; 3]);
         s.execute("geometry.face.split.delete", &json!({"name": "Half"})).unwrap();
         assert_eq!(meshed(&s), [false; 3]);
+    }
+
+    /// A copy's name steps aside for one there is already, and stays within the name limit.
+    #[test]
+    fn copy_names_avoid_those_there_are() {
+        assert_eq!(copy_name("Part", "Row", |_| false), "Part_Row");
+        assert_eq!(copy_name("Part", "Row", |n| ["Part_Row", "Part_Row-1"].contains(&n)), "Part_Row-2");
+        let long = "x".repeat(MAX_NAME_LEN);
+        assert_eq!(copy_name(&long, "Row", |_| false).len(), MAX_NAME_LEN);
     }
 
     /// A material along the global axes may be moved but not turned.
