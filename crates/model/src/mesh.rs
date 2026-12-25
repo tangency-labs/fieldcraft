@@ -371,6 +371,22 @@ impl Model {
         Ok(())
     }
 
+    /// The highest node label the model has or a set lists (0 with none): new labels go above it,
+    /// so a node that was removed does not come back elsewhere in a set that still lists it.
+    pub fn last_node_label(&self) -> u32 {
+        let listed = self.sets.values().flat_map(|s| &s.nodes).max();
+        self.nodes.keys().next_back().max(listed).copied().unwrap_or(0)
+    }
+
+    /// The highest element label the model has or a set lists, as [`Model::last_node_label`].
+    pub fn last_element_label(&self) -> u32 {
+        let listed = self
+            .sets
+            .values()
+            .flat_map(|s| s.elements.iter().copied().chain(s.faces.iter().map(|f| f.element)).chain(s.edges.iter().map(|e| e.element)));
+        listed.max().max(self.elements.keys().next_back().copied()).unwrap_or(0)
+    }
+
     /// Remove a node that no element uses.
     pub fn remove_node(&mut self, label: u32) -> Result<()> {
         if let Some((e, _)) = self.elements.iter().find(|(_, e)| e.nodes.contains(&label)) {

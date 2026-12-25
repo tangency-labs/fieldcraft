@@ -106,7 +106,12 @@ impl Model {
         match kind {
             Kind::Set => rekey(&mut self.sets, what, from, to)?,
             Kind::Material => rekey(&mut self.materials, what, from, to)?,
-            Kind::Section => rekey(&mut self.sections, what, from, to)?,
+            Kind::Section => {
+                rekey(&mut self.sections, what, from, to)?;
+                if self.made_sections.remove(from) {
+                    self.made_sections.insert(to.to_string());
+                }
+            }
             Kind::BoundaryCondition => rekey(&mut self.boundary_conditions, what, from, to)?,
             Kind::Load => rekey(&mut self.loads, what, from, to)?,
             Kind::ReferencePoint => rekey(&mut self.reference_points, what, from, to)?,

@@ -378,14 +378,14 @@ pub(crate) fn label(p: &Value, key: &str) -> Result<u32> {
         .ok_or_else(|| wrong(p, key, ProblemKind::NotAWholeNumber { min: 1, max: i64::from(u32::MAX) }))
 }
 
-/// The first node and element labels after the model's largest, for `nodes` new nodes and
+/// The first node and element labels after the model's largest (and those its sets list), for `nodes` new nodes and
 /// `elements` new elements, all within [`MAX_LABEL`].
 pub(crate) fn fresh_labels(model: &fieldcraft_model::Model, nodes: usize, elements: usize) -> Result<(u32, u32)> {
-    let first = |last: Option<&u32>, count: usize| {
-        let first = last.map_or(Some(1), |l| l.checked_add(1))?;
+    let first = |last: u32, count: usize| {
+        let first = last.checked_add(1)?;
         (u64::from(first) + count as u64 <= u64::from(MAX_LABEL) + 1).then_some(first)
     };
-    match (first(model.nodes().keys().next_back(), nodes), first(model.elements().keys().next_back(), elements)) {
+    match (first(model.last_node_label(), nodes), first(model.last_element_label(), elements)) {
         (Some(n), Some(e)) => Ok((n, e)),
         _ => Err(EngineError::Params(format!("the mesh needs labels beyond {MAX_LABEL}"))),
     }
