@@ -357,13 +357,47 @@ pub fn solve_fluid(model: &Model, step: Option<&str>, obstacles: &[Obstacle], li
     solve_fluid_on(model, step, obstacles, limits, Choice::Cpu)
 }
 
+/// Ends a run early on request. `ask` is called between chunks of steps, once the run has taken
+/// one; a name it returns ends the run there as a normal, partial result. With a checkpoint the
+/// state is saved at that step first, so a resumed run continues with the uninterrupted run's bits.
+pub struct Halt<'a> {
+    pub ask: &'a mut (dyn FnMut() -> Option<&'static str> + Send),
+    pub halted: Option<Halted>,
+}
+
+/// Where a [`Halt`] ended a run: what `ask` named, the steps taken and the steps planned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Halted {
+    pub by: &'static str,
+    pub step: u64,
+    pub planned: u64,
+}
+
+impl<'a> Halt<'a> {
+    pub fn new(ask: &'a mut (dyn FnMut() -> Option<&'static str> + Send)) -> Self {
+        Halt { ask, halted: None }
+    }
+}
+
 /// [`solve_fluid`] on the backend `choice` names (the registered device backend, or the CPU).
 pub fn solve_fluid_on(model: &Model, step: Option<&str>, obstacles: &[Obstacle], limits: &Limits, choice: Choice) -> Result<FluidResult> {
+    solve_fluid_until(model, step, obstacles, limits, choice, None)
+}
+
+/// [`solve_fluid_on`], ended early when `halt` asks for it.
+pub fn solve_fluid_until(
+    model: &Model,
+    step: Option<&str>,
+    obstacles: &[Obstacle],
+    limits: &Limits,
+    choice: Choice,
+    halt: Option<&mut Halt>,
+) -> Result<FluidResult> {
     let setup = Setup::new(model, step, obstacles, limits)?;
     crate::memory::Memory::of(&setup, choice)?.check(limits)?;
     let flow = Flow::new(&setup, obstacles)?;
     let mut backend = crate::backend::backend(choice, flow, &setup)?;
-    run(&setup, backend.as_mut(), limits)
+    run_checkpointed(&setup, backend.as_mut(), limits, None, halt)
 }
 
 /// An explicit CPU checkpoint/resume run. The store checks model/settings identity and owns
@@ -374,6 +408,18 @@ pub fn solve_fluid_checkpointed(
     obstacles: &[Obstacle],
     limits: &Limits,
     store: &mut dyn crate::checkpoint::Store,
+) -> Result<FluidResult> {
+    solve_fluid_checkpointed_until(model, step, obstacles, limits, store, None)
+}
+
+/// [`solve_fluid_checkpointed`], saved and ended early when `halt` asks for it.
+pub fn solve_fluid_checkpointed_until(
+    model: &Model,
+    step: Option<&str>,
+    obstacles: &[Obstacle],
+    limits: &Limits,
+    store: &mut dyn crate::checkpoint::Store,
+    halt: Option<&mut Halt>,
 ) -> Result<FluidResult> {
     let setup = Setup::new(model, step, obstacles, limits)?;
     let memory = crate::memory::Memory::of(&setup, Choice::Cpu)?;
@@ -414,7 +460,7 @@ pub fn solve_fluid_checkpointed(
         )));
     }
     store.checked_memory(needed);
-    run_checkpointed(&setup, &mut flow, limits, Some(store))
+    run_checkpointed(&setup, &mut flow, limits, Some(store), halt)
 }
 
 /// Advance `steps` (at least 1) to a step whose wall forces are sampled, and return the forces of the step before
@@ -490,7 +536,7 @@ fn frame(setup: &Setup, flow: &mut dyn Backend, step: u64, validity: &mut crate:
 /// (an unstable flow then ends the run with the frames saved so far instead of an error); a
 /// frame is added at the stop when the flow is still sound.
 pub fn run(setup: &Setup, flow: &mut dyn Backend, limits: &Limits) -> Result<FluidResult> {
-    run_checkpointed(setup, flow, limits, None)
+    run_checkpointed(setup, flow, limits, None, None)
 }
 
 fn run_checkpointed(
@@ -498,6 +544,7 @@ fn run_checkpointed(
     flow: &mut dyn Backend,
     limits: &Limits,
     mut store: Option<&mut dyn crate::checkpoint::Store>,
+    mut halt: Option<&mut Halt>,
 ) -> Result<FluidResult> {
     if store.is_some() && setup.domain.has_baffles() {
         return Err(Error::Invalid("baffles do not support checkpoint/resume yet".into()));
@@ -571,6 +618,10 @@ fn run_checkpointed(
     // Validity samples already reported as `max_mach`.
     let mut mach_reported = 0usize;
     let mut sound = true;
+    // A `Halt` used for an earlier run still holds its stop.
+    if let Some(h) = halt.as_mut() {
+        h.halted = None;
+    }
     let mut k = 0u64;
     let mut last_event = 0;
     let mut finished = false;
@@ -700,9 +751,10 @@ fn run_checkpointed(
                 finished = true;
             }
         }
+        let halted = if k < total && !finished { halt.as_mut().and_then(|h| (h.ask)()) } else { None };
         if sound
             && let Some(s) = store.as_mut()
-            && (k.is_multiple_of(checkpoint_every) || k == total || finished)
+            && (k.is_multiple_of(checkpoint_every) || k == total || finished || halted.is_some())
         {
             s.save(k, &mut |writer| {
                 let a = &mut crate::checkpoint::Writer(writer);
@@ -725,9 +777,24 @@ fn run_checkpointed(
                 flow.checkpoint(a)
             })?;
         }
+        if let (Some(by), Some(h)) = (halted, halt.as_mut()) {
+            h.halted = Some(Halted { by, step: k, planned: total });
+            // The live counts above are of every 64th step: the monitor ends at the one it stopped at.
+            fieldcraft_model::progress::count(k as f64);
+            fieldcraft_model::progress::live_set(|l| (l.steps, l.time) = (k, live_time(k)));
+            // The flow where it stopped, after the save: a resumed run has no such frame.
+            if out_frames.last().is_some_and(|f| f.step != k) {
+                out_frames.push(frame(setup, flow, k, &mut validity)?);
+            }
+            break;
+        }
     }
+    let halted = halt.and_then(|h| h.halted);
 
     let mut warnings = setup.warnings.clone();
+    if let Some(h) = halted {
+        warnings.push(format!("the run was stopped early by `{}` after {} of {} steps: its results end there", h.by, h.step, h.planned));
+    }
     let steady = monitor.map(Monitor::report);
     if let Some(r) = &steady {
         match r.reason {
@@ -736,6 +803,7 @@ fn run_checkpointed(
                 k as f64 * setup.time_step,
                 r.message.as_deref().unwrap_or("a monitored quantity blew up")
             )),
+            StopReason::MaxTime if halted.is_some() => {}
             StopReason::MaxTime => warnings.push(format!(
                 "the flow did not reach steady state (relative changes below {:e}) within the step's length; run longer or loosen the tolerance",
                 r.tolerance
@@ -752,6 +820,10 @@ fn run_checkpointed(
     } else {
         0.0
     };
+    // A stop's frame and the read above may each have added a validity sample.
+    for sample in validity.samples.iter().skip(mach_reported).filter(|s| !s.invalid) {
+        fieldcraft_model::progress::live_point("max_mach", "Largest local Mach number", None, live_time(sample.step), sample.mach_max);
+    }
     if spread > COMPRESSIBILITY_WARNING {
         warnings.push(format!(
             "the density varies by {:.1}% at the end: the weakly compressible error is visible; a shorter time step reduces it (quadratically)",
@@ -863,6 +935,7 @@ fn run_checkpointed(
     let reason = match steady.as_ref().map(|r| &r.reason) {
         Some(StopReason::Steady) => "steady",
         Some(StopReason::Diverged) => "diverged",
+        _ if halted.is_some() => "stopped",
         Some(StopReason::MaxTime) | None => "completed",
     };
     fieldcraft_model::progress::live_stop(reason, live_time(k), None);
