@@ -776,6 +776,23 @@ impl Field {
         Some((ids, start))
     }
 
+    /// The quantity and the display unit of the field a form's value is of: the `field` chosen, else the one shown or first shown, for `step`
+    /// (the shown step when `None`). `None` when it has no unit or there is no result.
+    pub fn form_unit(s: &Session, step: Option<&str>, field: Option<&str>) -> Option<(Quantity, String)> {
+        let view = s.results_view.as_ref();
+        let step = step.or(view.map(|v| v.step.as_str()))?;
+        let (result, _) = s.latest_result(step)?;
+        let field = match field {
+            Some(id) => Field::parse(id)?,
+            None => match view.filter(|v| v.step == step) {
+                Some(view) => view.contour?,
+                None if result.kind().is_flow() => return None,
+                None => ResultsView::for_result(result, &s.model).contour?,
+            },
+        };
+        field.quantity().zip(field.unit(result, s.units()))
+    }
+
     /// The fields a result has: displacements everywhere, stresses for static steps and explicit
     /// frames that kept them (mode shapes have no stress scale), velocity for explicit frames.
     pub fn available(r: &StepResult) -> impl Iterator<Item = Field> + '_ {
@@ -965,6 +982,12 @@ pub struct ResultsView {
     pub range_min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range_max: Option<f64>,
+    /// Draw only the part where the contour's field is above or below a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<fieldcraft_render::section::Level>,
+    /// Arrows of a nodal vector over the plot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vectors: Option<crate::vectors::VectorView>,
     /// The mode shown, from 1 (frequency steps).
     pub mode: usize,
     /// The field frame shown (explicit steps); `None` is the last.
@@ -1049,6 +1072,8 @@ impl ResultsView {
             bands: DEFAULT_BANDS,
             range_min: largest.map(|m| -m),
             range_max: largest,
+            level: None,
+            vectors: None,
             mode: 1,
             frame: None,
             animate: false,
@@ -1792,6 +1817,9 @@ pub fn view_json(v: &ResultsView, r: Option<&StepResult>, display: &DisplaySyste
                 out[key] = json!(field.shown(r, x, display));
             }
         }
+        if let Some(level) = v.level {
+            out["level"]["value"] = json!(field.shown(r, level.value, display));
+        }
     }
     if let Some(position) = v.flow.as_ref().and_then(|f| f.slice.as_ref()).and_then(|s| s.position) {
         out["flow"]["slice"]["position"] = json!(shown(Quantity::Length, position, display));
@@ -1899,6 +1927,8 @@ mod tests {
             bands: 12,
             range_min: Some(-2.0),
             range_max: Some(2.0),
+            level: None,
+            vectors: None,
             mode: 1,
             frame: None,
             animate: false,

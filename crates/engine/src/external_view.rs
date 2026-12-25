@@ -558,9 +558,9 @@ pub(crate) fn hide(s: &mut crate::Session) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    fn fixture() -> Series {
+    pub(crate) fn fixture() -> Series {
         let displacements = Field { components: 2, values: vec![1.0, 0.0, 2.0, 0.0, 0.0, 1.0] };
         let grid = Grid { points: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], cells: vec![Cell { vtk_type: 5, points: vec![0, 1, 2] }] };
         let frame = Frame {

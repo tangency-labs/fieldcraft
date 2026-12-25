@@ -15,7 +15,8 @@ use std::sync::Arc;
 use fieldcraft_engine::flow::FlowPlot;
 use fieldcraft_engine::results::{Field, Kind, Pick, ResultsView, displacements, field_values, range};
 use fieldcraft_engine::{Session, StepResult};
-use fieldcraft_render::contour::{Bands, banded, bands_color, layer_range};
+use fieldcraft_render::contour::{Bands, bands_color, layer_range};
+use fieldcraft_render::section::Level;
 use fieldcraft_render::{DisplayMesh, Scene, Vec3};
 
 use crate::Style;
@@ -51,13 +52,17 @@ impl Contour {
         nodes.binary_search(&label).ok().and_then(|i| self.values.get(i).copied()).unwrap_or(f64::NAN)
     }
 
-    /// The value a node is drawn at: [`Contour::at`], except that an infinite fatigue life or safety factor is
+    /// The value a node is drawn at: [`Contour::at`], except that an infinite life or safety factor is
     /// drawn at the top of the colour scale ([`fieldcraft_engine::results::fatigue_plot_value`]), so the band
     /// interpolation of a face with finite and infinite corners has finite geometry. The probe reads
     /// [`Contour::at`].
     pub fn drawn_at(&self, nodes: &[u32], label: u32) -> f64 {
         let value = self.at(nodes, label);
-        if self.field.is_fatigue() { fieldcraft_engine::results::fatigue_plot_value(value, &self.bands) } else { value }
+        if self.field.is_fatigue() || self.field == Field::SafetyFactor {
+            fieldcraft_engine::results::fatigue_plot_value(value, &self.bands)
+        } else {
+            value
+        }
     }
 }
 
@@ -430,7 +435,8 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         let mut bands = if field.is_signed() { bands.centred() } else { bands };
         let (min, max) = if field == Field::SafetyFactor {
             let extrema = fieldcraft_engine::results::safety_factor_extrema(result.nodes(), &values).unwrap_or((min, max));
-            fieldcraft_engine::results::safety_factor_plot_values(&mut values, &mut bands);
+            // The values stay as they are: the infinite ones are drawn in the over band ([`Contour::drawn_at`]).
+            bands.over |= values.contains(&f64::INFINITY);
             extrema
         } else if field.is_fatigue() {
             fieldcraft_engine::results::fatigue_extrema(result.nodes(), &values).unwrap_or((min, max))
@@ -538,6 +544,18 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, se
     s.unlit = matches!(plot.result.kind(), Kind::FluidFv(f) if f.normal.is_some());
     if !matches!(plot.result.kind(), Kind::Fluid(_)) {
         contour_scene(&mut s, plot, style, show, t, session);
+        let plane = session.and_then(|x| x.section);
+        let level = plot.contour.as_ref().and_then(|c| Some((c, shown_level(plot, c)?)));
+        let nodes = plot.result.nodes();
+        let on = fieldcraft_engine::vectors::Plotted {
+            pick: plot.pick,
+            drawn: &plot.display,
+            plane: plane.as_ref(),
+            keeps: &|label| level.as_ref().is_none_or(|(c, level)| level.keeps(c.at(nodes, label))),
+            swing: plot.amplitude.unwrap_or(1.0),
+            turn: plot.cycle.map(|a| (a.cos(), a.sin())),
+        };
+        fieldcraft_engine::vectors::add(&mut s, session.map(|x| &x.model), &plot.result, &plot.view, &on, rgb(t.streamline));
     }
     if let Some(flow) = &plot.flow {
         let stops = t.contour_stops();
@@ -547,12 +565,19 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, se
     s
 }
 
+/// The view's iso-surface level, which is stored in SI, in the display units the contour's values are in.
+fn shown_level(plot: &Plot, c: &Contour) -> Option<Level> {
+    plot.view.level.map(|l| Level { value: c.field.shown(&plot.result, l.value, &plot.units), ..l })
+}
+
 /// The plot's faces split into contour bands (and its section cut, its caps carrying the field) over the scene `s` of its
 /// elements as drawn.
 fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, session: Option<&fieldcraft_engine::Session>) {
     let section = session.and_then(|x| x.section.map(|p| (x, p)));
     let palette = t.palette();
-    let Some(c) = plot.contour.as_ref().filter(|_| style != Style::Wireframe && show.mesh) else {
+    // The wireframe has no faces to band, but the part an iso-surface leaves out is not drawn there either.
+    let wireframe = style == Style::Wireframe;
+    let Some(c) = plot.contour.as_ref().filter(|c| show.mesh && (!wireframe || shown_level(plot, c).is_some())) else {
         if let Some((x, plane)) = &section {
             fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, None, &palette);
         }
@@ -561,14 +586,14 @@ fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::S
     let nodes = plot.result.nodes();
     let stops = t.contour_stops();
     let color = |band: Option<u32>| band.map_or(rgb(t.no_result), |k| bands_color(&stops, rgb(t.contour_over), &c.bands, k));
-    s.tris.clear();
-    for tri in &plot.display.tris {
-        banded(tri.p, tri.nodes.map(|l| c.drawn_at(nodes, l)), tri.normal, &c.bands, &color, &mut s.tris);
+    let (at, raw) = (|l: u32| c.drawn_at(nodes, l), |l: u32| c.at(nodes, l));
+    let level = shown_level(plot, c);
+    let field = fieldcraft_engine::view::CapField { at: &at, raw: &raw, bands: &c.bands, color: &color, level };
+    match &field.level {
+        Some(level) if wireframe => fieldcraft_engine::view::clip_lines(s, &plot.display, style, show, level, &raw),
+        _ => fieldcraft_engine::view::field_scene(s, session, &plot.display, style, show, &field, &palette),
     }
-    s.tris.extend(fieldcraft_engine::view::context_tris(&plot.display, &palette));
     if let Some((x, plane)) = &section {
-        let at = |l: u32| c.drawn_at(nodes, l);
-        let field = fieldcraft_engine::view::CapField { at: &at, bands: &c.bands, color: &color };
         fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, Some(field), &palette);
     }
 }
@@ -658,6 +683,98 @@ pub(crate) mod tests {
         s.execute("solve.static", &json!({})).unwrap();
         s.execute("solve.frequency", &json!({})).unwrap();
         s
+    }
+
+    /// The arrows of the plot at animation `frame`: tail and vector.
+    fn arrows_at(s: &Session, frame: u64) -> Vec<(Vec3, Vec3)> {
+        let t = Tokens::get(false);
+        let plot = plot_at(s, &DisplayMesh::from_model(&s.model), Some(frame)).unwrap();
+        let scene = scene(&plot, Style::Shaded, crate::scene::Show::DEFAULT, &t, Some(s));
+        let lines: Vec<_> = scene.on_top.iter().filter(|l| l.color == rgb(t.streamline)).collect();
+        // An arrow's shaft is the first of its five lines.
+        lines.iter().step_by(5).map(|l| (l.a, l.b - l.a)).collect()
+    }
+
+    /// A playing harmonic step's arrows go round the cycle with its shape, X cos ωt − Y sin ωt: turned about
+    /// after half of it, and against one length throughout.
+    #[test]
+    fn harmonic_arrows_follow_the_cycle() {
+        let mut s = solved_cantilever();
+        let modes = s.execute("solve.frequency", &json!({"step": "Modes"})).unwrap();
+        let f = modes["modes"][0]["frequency"].as_f64().unwrap();
+        let procedure = json!({"type": "harmonic", "start_hz": 0.9 * f, "stop_hz": f, "points": 5, "damping": {"structural": 0.02}});
+        let step = json!({"name": "Shake", "procedure": procedure, "boundary_conditions": ["Clamp"], "loads": ["Push"]});
+        s.execute("model.step.create", &step).unwrap();
+        s.execute("solve.harmonic", &json!({"step": "Shake"})).unwrap();
+        // Undeformed, so that every frame's arrows are at the same places.
+        s.execute("results.deformed", &json!({"step": "Shake", "show": false})).unwrap();
+        s.execute("results.vectors", &json!({"field": "displacement", "count": 5000})).unwrap();
+        let [start, quarter, half] = [0, FRAMES / 4, FRAMES / 2].map(|k| arrows_at(&s, k));
+        assert!(!start.is_empty() && start.len() == half.len() && start.len() == quarter.len());
+        let nodes: Vec<Vec3> = s.model.nodes().values().map(|n| Vec3::from(n.xyz)).collect();
+        let far = nodes.iter().flat_map(|a| nodes.iter().map(move |b| a.dist(*b))).fold(0.0, f64::max);
+        let mut longest = 0.0_f64;
+        for ((a, b), c) in start.iter().zip(&half).zip(&quarter) {
+            assert!(a.0 == b.0 && a.0 == c.0);
+            assert!((a.1 + b.1).len() <= 1e-9 * far, "{:?} against {:?}", a.1, b.1);
+            // The largest |X cos ωt − Y sin ωt| of X and Y a quarter of the cycle apart.
+            let (x, y) = (a.1.dot(a.1), c.1.dot(c.1));
+            longest = longest.max((0.5 * (x + y) + (0.5 * (x - y)).hypot(a.1.dot(c.1))).sqrt());
+        }
+        assert!((longest / (0.1 * far) - 1.0).abs() < 1e-9, "{longest} of {far}");
+    }
+
+    /// The iso-surface takes the arrows off by the values drawn: at half the load no displacement is above
+    /// three quarters of the solved largest.
+    #[test]
+    fn arrows_follow_the_animated_isosurface() {
+        let mut s = solved_cantilever();
+        s.execute("results.vectors", &json!({"step": "Load", "field": "displacement"})).unwrap();
+        let r = s.execute("results.contour", &json!({"step": "Load", "field": "displacement"})).unwrap();
+        let most = r["contour"]["range"]["max"]["value"].as_f64().unwrap();
+        s.execute("results.isosurface", &json!({"value": 0.75 * most})).unwrap();
+        assert!(!arrows_at(&s, FRAMES / 2).is_empty(), "the whole load");
+        assert!(arrows_at(&s, FRAMES / 4).is_empty(), "half of it");
+    }
+
+    /// A linear static step's reactions grow with its load as it plays.
+    #[test]
+    fn reaction_arrows_follow_the_load() {
+        let mut s = solved_cantilever();
+        s.execute("results.deformed", &json!({"step": "Load", "show": false})).unwrap();
+        s.execute("results.vectors", &json!({"step": "Load", "field": "reaction"})).unwrap();
+        let (half, whole) = (arrows_at(&s, FRAMES / 4), arrows_at(&s, FRAMES / 2));
+        assert!(!whole.is_empty() && half.len() == whole.len(), "{} and {}", half.len(), whole.len());
+        for (a, b) in half.iter().zip(&whole) {
+            assert!((a.1 * 2.0 - b.1).len() <= 1e-9 * b.1.len(), "{:?} against {:?}", a.1, b.1);
+        }
+    }
+
+    /// The wireframe leaves out the edges of the part the iso-surface takes away.
+    #[test]
+    fn an_isosurface_cuts_the_wireframe() {
+        let mut s = solved_cantilever();
+        s.execute("results.contour", &json!({"step": "Load", "field": "displacement"})).unwrap();
+        let edges = |s: &Session| {
+            let plot = plot_at(s, &DisplayMesh::from_model(&s.model), Some(FRAMES / 2)).unwrap();
+            let scene = scene(&plot, Style::Wireframe, crate::scene::Show::DEFAULT, &Tokens::get(false), Some(s));
+            (scene.lines.len(), scene.tris.len())
+        };
+        let whole = edges(&s);
+        s.execute("results.isosurface", &json!({"step": "Load"})).unwrap();
+        let kept = edges(&s);
+        assert!(0 < kept.0 && kept.0 < whole.0, "{kept:?} of {whole:?}");
+        assert_eq!((kept.1, whole.1), (0, 0), "no faces");
+        // A section along the bar: its cap ends at the iso-surface as well, whatever cuts it.
+        let cap = |s: &mut Session, show: bool| {
+            s.execute("results.isosurface", &json!({"step": "Load", "show": show})).unwrap();
+            let plot = plot_at(s, &DisplayMesh::from_model(&s.model), Some(FRAMES / 2)).unwrap();
+            let scene = scene(&plot, Style::Wireframe, crate::scene::Show::DEFAULT, &Tokens::get(false), Some(s));
+            scene.tris.iter().map(|t| 0.5 * (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).len()).sum::<f64>()
+        };
+        s.execute("view.section", &json!({"plane": "y"})).unwrap();
+        let (all, part) = (cap(&mut s, false), cap(&mut s, true));
+        assert!(0.0 < part && part < 0.95 * all, "{part} of {all}");
     }
 
     /// A 2D finite-volume channel (4 m × 2 m × 0.1 m, `divisions` hexes, inflow `left` 1 m/s, outflow `right`, no-slip

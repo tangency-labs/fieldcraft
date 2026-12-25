@@ -692,6 +692,9 @@ pub struct ModelApp {
     shown_units: String,
     /// The reaction sums asked for last in the results panel.
     pub reactions: Option<Value>,
+    /// The iso-surface's area and the part's volume, with the key of what they were read of
+    /// ([`ModelApp::isosurface_part`]).
+    isosurface: (String, Option<Value>),
     /// The finite-volume forces asked for last, with the step they are for (`None` reply: the read failed).
     pub fluid_forces: Option<(String, Option<Value>)>,
     /// The XY plot, while it is open in the results panel.
@@ -947,6 +950,7 @@ impl ModelApp {
             probe: None,
             shown_units: String::new(),
             reactions: None,
+            isosurface: Default::default(),
             fluid_forces: None,
             xy: None,
             path_editor: None,

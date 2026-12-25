@@ -243,6 +243,33 @@ nodes to points `at`) with the principal stresses, and with `elements` per eleme
 and moments over sets about a point; `results.export.vtu` writes displacement, rotation, reaction,
 stress and von Mises for ParaView.
 
+### The part above a value
+
+`results.isosurface` shows only the part where the field is above a value (or below it, with `keep`),
+closed by the surface at the value:
+
+```json
+{"command": "results.isosurface", "params": {"step": "Load", "field": "von_mises", "value": 180}}
+```
+
+The reply's `isosurface` has the surface's `area` inside the solid elements, the `volume` kept and its
+`share` of the elements shown, on the undeformed mesh. `{"show": false}` brings the whole part back. It
+works on every step solved on the mesh, at the frame or mode shown. Each solid element is split into
+tetrahedra in which the field is linear (Doi & Koide 1991), so the numbers follow the nodal values and
+converge with the mesh. Shell faces are cut at the value too, but count in no volume. A saved view does
+not keep the surface.
+
+### Arrows
+
+`results.vectors` draws a nodal vector as arrows over the plot: `displacement`, `velocity`, `reaction`
+(the tip at its node, as a load is drawn) or `heat_flux`. The longest is `size` of the model's size and the
+others are in proportion. At most `count` are drawn, at nodes on the surface, and the largest stands for its
+neighbours, so a peak is never thinned away:
+
+```json
+{"command": "results.vectors", "params": {"step": "Load", "field": "reaction", "size": 0.15}}
+```
+
 ## Worked example
 
 The `bracket-hex` sample: the filleted steel L-bracket meshed all-hex in 30 mapped blocks,
@@ -371,6 +398,7 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 
 ## References
 
+- A. Doi, A. Koide. *An efficient method of triangulating equi-valued surfaces by using tetrahedral cells.* IEICE Transactions E74(1):214–224, 1991.
 - O. C. Zienkiewicz, R. L. Taylor, J. Z. Zhu. *The Finite Element Method: Its Basis and Fundamentals*, 7th ed. Butterworth-Heinemann, 2013.
 - T. J. R. Hughes. *The Finite Element Method.* Dover, 2000.
 - R. D. Cook, D. S. Malkus, M. E. Plesha, R. J. Witt. *Concepts and Applications of Finite Element Analysis*, 4th ed. Wiley, 2002.
