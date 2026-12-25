@@ -242,7 +242,7 @@ impl AxiShell {
         let ((n1, m1), (n2, m2)) = (resultants(&lower), resultants(&upper));
         let line = |v1: f64, v2: f64, xi: f64| v1 + (v2 - v1) * (xi + g) / (2.0 * g);
         let axes = self.axes();
-        let mut out = ShellStress { axes, forces: Vec::new(), bottom: Vec::new(), middle: Vec::new(), top: Vec::new() };
+        let mut out = ShellStress { axes, forces: Vec::new(), node_axes: Vec::new(), bottom: Vec::new(), middle: Vec::new(), top: Vec::new() };
         for xi in [-1.0, 1.0] {
             let n = [line(n1[0], n2[0], xi), line(n1[1], n2[1], xi)];
             let m = [line(m1[0], m2[0], xi), line(m1[1], m2[1], xi)];
