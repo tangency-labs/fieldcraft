@@ -257,6 +257,37 @@ impl Diagnostics {
 impl Model {
     /// Everything that keeps the model from being analysed or looks wrong, errors first, each
     /// naming its item.
+    /// The elements no section covers (the check's "have no section"), ascending: what the
+    /// Checks card selects so they can be found.
+    pub fn unsectioned_elements(&self) -> Vec<u32> {
+        let mut covered: std::collections::BTreeSet<u32> = self.fluid_cells();
+        for sec in self.sections.values() {
+            if let Some(r) = self.resolve_set_partial(&sec.set) {
+                covered.extend(r.elements);
+            }
+        }
+        self.elements.keys().filter(|e| !covered.contains(e)).copied().collect()
+    }
+
+    /// A finite-volume region's cells are its grid: they need no section (no solid behaviour
+    /// applies to them).
+    fn fluid_cells(&self) -> std::collections::BTreeSet<u32> {
+        self.fluid_regions
+            .values()
+            .flat_map(|r| {
+                if r.bodies.is_empty() {
+                    self.elements
+                        .iter()
+                        .filter(|(_, e)| matches!(e.kind, ElementKind::Hex8 | ElementKind::Wedge6))
+                        .map(|(l, _)| *l)
+                        .collect::<Vec<u32>>()
+                } else {
+                    r.bodies.iter().flat_map(|b| self.body_elements(b)).collect()
+                }
+            })
+            .collect()
+    }
+
     pub fn check(&self) -> Vec<Diagnostic> {
         self.analyze().1
     }
@@ -507,22 +538,7 @@ impl Model {
                 d.error(&subject, format!("material `{}` has no elastic constants", sec.material));
             }
         }
-        // A finite-volume region's cells are its grid: they need no section (no solid behaviour applies to them).
-        let fluid_cells: std::collections::BTreeSet<u32> = self
-            .fluid_regions
-            .values()
-            .flat_map(|r| {
-                if r.bodies.is_empty() {
-                    self.elements
-                        .iter()
-                        .filter(|(_, e)| matches!(e.kind, ElementKind::Hex8 | ElementKind::Wedge6))
-                        .map(|(l, _)| *l)
-                        .collect::<Vec<u32>>()
-                } else {
-                    r.bodies.iter().flat_map(|b| self.body_elements(b)).collect()
-                }
-            })
-            .collect();
+        let fluid_cells = self.fluid_cells();
         let unsectioned: Vec<u32> = self.elements.keys().filter(|e| !owner.contains_key(e) && !fluid_cells.contains(e)).copied().collect();
         if !unsectioned.is_empty() {
             d.error("model", format!("elements {} have no section", first_labels(&unsectioned)));

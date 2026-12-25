@@ -1390,6 +1390,8 @@ pub(crate) mod tests {
             .collect();
         assert!(messages.contains(&"section `bar`: set `root` has no elements".to_string()), "{messages:#?}");
         assert!(messages.contains(&"model: elements 1, 2 have no section".to_string()), "{messages:#?}");
+        // The Checks card's Show selects the same elements.
+        assert_eq!(s.model.unsectioned_elements(), vec![1, 2]);
 
         // Clearing the tags leaves geometry sets unresolved, and says so.
         s.execute("mesh.tag.clear", &json!({})).unwrap();
