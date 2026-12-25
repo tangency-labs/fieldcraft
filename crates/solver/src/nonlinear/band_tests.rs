@@ -91,7 +91,7 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         prev_temps: None,
         field: None,
         graph,
-        contacts: Interface::all(model, &resolved, &mesh, false, &mut warnings).unwrap(),
+        contacts: Interface::all(model, &resolved, &mesh, false, |_| (0.0, 1.0), &mut warnings).unwrap(),
     };
     let mut run = Run {
         problem,

@@ -38,12 +38,14 @@
 //! (`check_ref`, frozen here so a file that opened keeps opening; not
 //! [`crate::rstore::kinds::check_solved`], which adds to them).
 
+use std::collections::BTreeMap;
+
 use fieldcraft_explicit::{
     ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame as ExplicitFrame, History as ExplicitHistory,
     MassScalingSummary,
 };
 use fieldcraft_solver::analysis::{BeamResult, ElementStress, PointResult, ShellResult, StaticResult};
-use fieldcraft_solver::contact::ContactResult;
+use fieldcraft_solver::contact::{Committed, ContactResult, Status};
 use fieldcraft_solver::nonlinear;
 use fieldcraft_solver::{Buckling, BucklingResult, FrequencyResult, Mode, Stats, StepResult};
 
@@ -146,7 +148,85 @@ struct Static {
     warnings: Vec<String>,
     temperature: Option<Vec<f64>>,
     nonlinear: Option<History>,
-    contacts: Vec<ContactResult>,
+    contacts: Vec<Contact>,
+}
+
+/// [`ContactResult`] as kind 0 holds it: before the closed area and the interference (#1780).
+#[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+struct Contact {
+    name: String,
+    nodes: Vec<u32>,
+    pressure: Vec<f64>,
+    multiplier: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shear: Vec<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    slip: Vec<[f64; 3]>,
+    gap: Vec<Option<f64>>,
+    status: Vec<Status>,
+    force: [f64; 3],
+    normal_force: f64,
+    penetration: f64,
+    augmentations: usize,
+}
+
+impl From<Contact> for ContactResult {
+    fn from(c: Contact) -> ContactResult {
+        let Contact { name, nodes, pressure, multiplier, shear, slip, gap, status, force, normal_force, penetration, augmentations } = c;
+        ContactResult {
+            name,
+            nodes,
+            pressure,
+            multiplier,
+            shear,
+            slip,
+            gap,
+            status,
+            force,
+            normal_force,
+            closed_area: None,
+            interference: None,
+            penetration,
+            augmentations,
+        }
+    }
+}
+
+/// [`nonlinear::EndState`] as kind 0 holds it.
+#[derive(serde::Deserialize)]
+struct EndState {
+    u: Vec<f64>,
+    committed: Vec<Vec<f64>>,
+    contact: Vec<ContactState>,
+    external: Vec<f64>,
+    dead_external: Vec<f64>,
+    internal: Vec<f64>,
+    follower_mags: BTreeMap<String, f64>,
+    temperatures: Option<(Vec<f64>, Vec<f64>)>,
+}
+
+/// [`Committed`] as kind 0 holds it: before the interference applied (#1780).
+#[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+struct ContactState {
+    multipliers: Vec<f64>,
+    traction: Vec<[f64; 3]>,
+    slipping: Vec<bool>,
+}
+
+impl From<ContactState> for Committed {
+    fn from(ContactState { multipliers, traction, slipping }: ContactState) -> Committed {
+        Committed { multipliers, traction, slipping, applied: 0.0 }
+    }
+}
+
+impl From<EndState> for nonlinear::EndState {
+    fn from(e: EndState) -> nonlinear::EndState {
+        let EndState { u, committed, contact, external, dead_external, internal, follower_mags, temperatures } = e;
+        let contact = contact.into_iter().map(Committed::from).collect();
+        nonlinear::EndState { u, committed, contact, external, dead_external, internal, follower_mags, temperatures }
+    }
 }
 
 /// [`nonlinear::History`] as kind 0 holds it.
@@ -156,7 +236,7 @@ struct History {
     frames: Vec<Frame>,
     iterations: usize,
     critical_points: Vec<nonlinear::CriticalPoint>,
-    end_state: nonlinear::EndState,
+    end_state: EndState,
 }
 
 /// [`nonlinear::Frame`] as kind 0 holds it.
@@ -170,7 +250,7 @@ struct Frame {
     #[serde(default)]
     stress: Vec<[f64; 6]>,
     #[serde(default)]
-    contacts: Vec<ContactResult>,
+    contacts: Vec<Contact>,
 }
 
 impl Static {
@@ -208,14 +288,14 @@ impl Static {
                     reaction: f.reaction,
                     reference_points: f.reference_points,
                     stress: f.stress,
-                    contacts: f.contacts,
+                    contacts: f.contacts.into_iter().map(ContactResult::from).collect(),
                     plastic_strain: Vec::new(),
                     element_plastic_strain: Vec::new(),
                 })
                 .collect(),
             iterations: h.iterations,
             critical_points: h.critical_points,
-            end_state: h.end_state,
+            end_state: h.end_state.into(),
         });
         StaticResult {
             step,
@@ -237,7 +317,7 @@ impl Static {
             table_ranges: Vec::new(),
             temperature,
             nonlinear,
-            contacts,
+            contacts: contacts.into_iter().map(ContactResult::from).collect(),
             plastic_strain: Vec::new(),
         }
     }
@@ -728,4 +808,35 @@ fn check_fluid(f: &FluidResult) -> std::result::Result<(), String> {
         return Err("a conducting solid has a cell outside the grid".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A contact's result and carried state in the old encoding open with everything the file
+    /// holds, without the values it does not (#1780).
+    #[test]
+    fn contacts_from_before_interference_fits_open() {
+        let old = Contact {
+            name: "slide".into(),
+            nodes: vec![1, 5],
+            pressure: vec![10.0, 0.0],
+            multiplier: vec![9.0, 0.0],
+            shear: Vec::new(),
+            slip: vec![[0.0; 3], [0.1, 0.2, 0.3]],
+            gap: vec![None, Some(-1e-6)],
+            status: vec![Status::Closed, Status::Open],
+            force: [0.0, 0.0, 10.0],
+            normal_force: 10.0,
+            penetration: 1e-6,
+            augmentations: 2,
+        };
+        let c: ContactResult = codec::decode::<Contact>(&codec::encode(&old).unwrap()).unwrap().into();
+        assert_eq!((c.name.as_str(), c.nodes, c.normal_force, c.penetration, c.augmentations), ("slide", vec![1, 5], 10.0, 1e-6, 2));
+        assert_eq!((c.closed_area, c.interference), (None, None));
+        let old = ContactState { multipliers: vec![9.0, 0.0], traction: vec![[1.0, 2.0, 3.0]; 2], slipping: vec![true, false] };
+        let c: Committed = codec::decode::<ContactState>(&codec::encode(&old).unwrap()).unwrap().into();
+        assert_eq!((c.multipliers, c.slipping, c.applied), (vec![9.0, 0.0], vec![true, false], 0.0));
+    }
 }

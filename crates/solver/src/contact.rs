@@ -72,7 +72,8 @@
 //! **Initial overclosure.** Before the step, nodes whose gap starts negative are reported:
 //! `adjust` (the default) takes the initial overclosure out of their gap (an offset of the
 //! weighted gap: strain-free, the nodes are not moved), `refuse` refuses the step naming the
-//! first node and its depth.
+//! first node and its depth. An interference fit keeps it as a load that grows with the step
+//! ([`interference`]).
 //!
 //! **Node normal.** A secondary node's normal is the sum of its overlaps' projection normals
 //! weighted by its support, Σ ∫ Φ_A n dA, normalised (in small sliding the reference pairs'
@@ -131,7 +132,7 @@ use fieldcraft_fem::dual::{Dual, Hyper, PACKED, Real, VARS, packed};
 use fieldcraft_fem::frame::{Vec3, dot, norm, unit};
 use fieldcraft_fem::mortar::{
     FACE_NODES, FaceSample, Sample, alpha, dot as dot_t, edge_area_vector, face_area_vector, facet_points, facet_vertices, facets, integrate,
-    integrate_edges, integrate_faces, integrate_facet, interpolate_fixed, reversed, sub, vertex_weights,
+    integrate_apart, integrate_edges, integrate_faces, integrate_facet, interpolate_fixed, reversed, sub, vertex_weights,
 };
 use fieldcraft_model::{Contact, ContactSurfaces, ElementEdge, ElementFace, ElementKind, Extent, Friction, InitialPenetration, Model, Resolved};
 use fieldcraft_parallel as parallel;
@@ -139,6 +140,10 @@ use serde::Serialize;
 
 use crate::system::{Mesh, translations};
 use crate::{Error, Result};
+
+pub mod interference;
+
+use interference::{Allowance, Carried, Fit};
 
 /// Facing faces: the dot product of their unit normals is below minus this.
 pub const FACING: f64 = 0.1;
@@ -210,6 +215,11 @@ pub struct Interface {
     all_faces: Normalization,
     /// Offset taken out of the weighted gap (initial overclosure).
     offset: Vec<f64>,
+    /// An interference fit's separation of the surfaces, its main faces that are carried on past
+    /// their flush ends, and how much farther its search looks.
+    fit: Option<Fit>,
+    carried: Vec<Option<Carried>>,
+    allowance: Allowance,
     /// Small sliding (steps without nonlinear geometry): the face pairs and their integrals,
     /// fixed in the reference configuration; `None`: finite sliding, searched and integrated
     /// on the current configuration at every evaluation.
@@ -229,11 +239,15 @@ pub struct Committed {
     pub multipliers: Vec<f64>,
     pub traction: Vec<Vec3>,
     pub slipping: Vec<bool>,
+    /// The share of an interference fit applied (0 without one).
+    pub applied: f64,
 }
 
 impl Committed {
-    /// Take a converged state's friction (the multipliers are the augmentation's).
+    /// Take a converged state's friction and interference (the multipliers are the
+    /// augmentation's).
     pub fn commit(&mut self, state: &State) {
+        self.applied = state.applied;
         self.traction.clone_from(&state.traction);
         self.slipping.clone_from(&state.slipping);
     }
@@ -266,6 +280,10 @@ impl ContactResult {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct State {
     normalization: Normalization,
+    /// The share of an interference fit applied (0 without one).
+    pub applied: f64,
+    /// The largest mean gap left on a face an interference fit presses.
+    missing: f64,
     /// ĝ_A, `None` where no main face lies over the node.
     pub gap: Vec<Option<f64>>,
     pub pressure: Vec<f64>,
@@ -356,6 +374,13 @@ pub struct ContactResult {
     /// Sum of the local normal components, Σ p_A ∫Φ_A. On a curved contact this need not
     /// equal the resultant's magnitude or its component in a fixed load direction.
     pub normal_force: f64,
+    /// The area that is closed: Σ ∫Φ_A over the closed nodes (`None`: a result stored before it
+    /// was kept). General contact counts both sides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_area: Option<f64>,
+    /// The interference applied, of an interference fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interference: Option<f64>,
     /// The deepest penetration of a closed node.
     pub penetration: f64,
     /// Augmentations over the step.
@@ -444,6 +469,11 @@ fn area_of(extent: Option<Extent>, x: &[Vec3]) -> Option<Vec3> {
         None => face_area_vector(x),
         Some(e) => edge_area_vector(x, e),
     }
+}
+
+/// The model's extent (relative, so that a test against it reads the same in any unit of length).
+fn extent(mesh: &Mesh) -> f64 {
+    mesh.xyz.iter().flatten().fold(0.0f64, |m, c| m.max(c.abs()))
 }
 
 fn size(x: &[Vec3]) -> f64 {
@@ -642,16 +672,27 @@ fn normals(pairs: &[Vec<Found>], corner_index: &[Vec<usize>], support: &[f64]) -
     normals
 }
 
+/// What an interference fit's separation of node `a` takes out of the integrand Φ_a g, in
+/// `separation` per secondary node of the face (empty without a fit); `None` where it is nothing.
+fn separated(separation: &[f64], a: usize) -> Option<f64> {
+    separation.get(a).copied().filter(|d| *d != 0.0)
+}
+
 /// The weighted gaps g̃_a of one linear face pair (corners `xs`, `xm`) over any scalar (quadratic
-/// pairs: [`quadratic_terms`]).
-fn weighted_gaps<T: Real>(extent: Option<Extent>, xs: &[[T; 3]], xm: &[[T; 3]]) -> Option<[T; 4]> {
+/// pairs: [`quadratic_terms`]), less the nodes' `separation`.
+fn weighted_gaps<T: Real>(extent: Option<Extent>, xs: &[[T; 3]], xm: &[[T; 3]], separation: &[f64]) -> Option<[T; 4]> {
     let mut g = [T::cst(0.0); 4];
-    overlap(extent, xs, xm, |p| {
+    let sample = |p: &Sample<T>| {
         let w = p.weight * p.gap();
         for a in 0..4 {
-            g[a] = g[a] + w * p.secondary[a];
+            let left = separated(separation, a).map_or(w, |d| w - p.weight * d);
+            g[a] = g[a] + left * p.secondary[a];
         }
-    })?;
+    };
+    match extent {
+        None if !separation.is_empty() => integrate_apart(xs, xm, sample),
+        _ => overlap(extent, xs, xm, sample),
+    }?;
     Some(g)
 }
 
@@ -702,8 +743,9 @@ enum Pass<'a> {
 /// (the facets' vertices, in `vs`, `vm`, are the variables): per secondary node a the weighted gap
 /// G_a = ∫ Φ_a (x_m − x_s) · n with x = Σ N_i x_i, and the direct derivatives of the G_a with
 /// respect to the nodes, ∂G_a/∂x_i = ∓∫ Φ_a N_i n (values, nodes `xs` then `xm`); with the
-/// pressures p, T_i = Σ_a p_a ∂G_a/∂x_i, or Ψ = Σ_a p_a G_a alone ([`Pass`]). `any`: whether the
-/// facets overlap.
+/// pressures p, T_i = Σ_a p_a ∂G_a/∂x_i, or Ψ = Σ_a p_a G_a alone ([`Pass`]). The nodes'
+/// `separation` d (an interference fit's; empty without one) makes G_a = ∫ Φ_a ((x_m − x_s) · n − d_a),
+/// whose direct derivatives are the same. `any`: whether the facets overlap.
 struct FacetTerms<T> {
     gaps: [T; FACE_NODES],
     direct: Vec<Vec<f64>>,
@@ -715,6 +757,7 @@ struct FacetTerms<T> {
 fn facet_terms<T: Real>(
     (ns, fs, xs, vs): (usize, usize, &[Vec3], &[[T; 3]]),
     (nm, fm, xm, vm): (usize, usize, &[Vec3], &[[T; 3]]),
+    separation: &[f64],
     pass: Pass,
 ) -> Option<FacetTerms<T>> {
     let zero = T::cst(0.0);
@@ -725,18 +768,28 @@ fn facet_terms<T: Real>(
         Pass::Psi(_) => (0, 0),
     };
     let mut out = FacetTerms { gaps: [zero; FACE_NODES], direct: vec![vec![0.0; width]; rows], psi: zero, t: vec![zero; t], any: false };
-    integrate_facet((ns, fs), vs, (nm, fm), vm, |p| {
+    // Σ_a p_a Φ_a d_a needs the products p_a d_a.
+    let apart: Vec<f64> = if let Pass::Psi(pressure) = pass { pressure.iter().zip(separation).map(|(p, d)| p * d).collect() } else { Vec::new() };
+    integrate_facet((ns, fs), vs, (nm, fm), vm, !separation.is_empty(), |p| {
         out.any = true;
         let gap = dot_t(sub(interpolate_fixed(xm, &p.main), interpolate_fixed(xs, &p.secondary)), p.normal);
         // ∓N_i per node, secondary then main.
         let shapes = || p.secondary.iter().take(ns).map(|n| -*n).chain(p.main.iter().take(nm).copied());
         let pressure_weight = |pressure: &[f64]| p.weight * p.multiplier.iter().zip(pressure).fold(zero, |s, (m, pa)| s + *m * *pa);
         match pass {
-            Pass::Psi(pressure) => out.psi = out.psi + pressure_weight(pressure) * gap,
+            Pass::Psi(pressure) => {
+                out.psi = out.psi + pressure_weight(pressure) * gap;
+                if !apart.is_empty() {
+                    out.psi = out.psi - pressure_weight(&apart);
+                }
+            }
             Pass::Gaps | Pass::GapsAndT(_) => {
-                for ((g, direct), phi) in out.gaps.iter_mut().zip(out.direct.iter_mut()).zip(p.multiplier) {
+                for (a, ((g, direct), phi)) in out.gaps.iter_mut().zip(out.direct.iter_mut()).zip(p.multiplier).enumerate() {
                     let wa = p.weight * phi;
                     *g = *g + wa * gap;
+                    if let Some(d) = separated(separation, a) {
+                        *g = *g - wa * d;
+                    }
                     for (c, n) in shapes().enumerate() {
                         let v = wa.val() * n.val();
                         for k in 0..3 {
@@ -765,17 +818,18 @@ fn facet_terms<T: Real>(
 
 /// ∂g̃_a/∂x per secondary node a over the pair's nodes (3 per node, secondary first) and, with the
 /// nodes' `pressure`, the block −Σ_a p_a ∂²g̃_a, of a pair with a quadratic face (nodes `xs`,
-/// `xm`). Per facet pair the automatic differentiation runs over the facets' vertices V (24
-/// variables, as a linear pair's corners), which are fixed combinations V = W x of the nodes
-/// ([`vertex_weights`]), with the nodes x in the quadratic interpolation of the points held
-/// apart: g̃_a = G_a(V(x), x), linear in its second argument, so that
+/// `xm`, and an interference fit's `separation` per secondary node). Per facet pair the automatic
+/// differentiation runs over the facets' vertices V (24 variables, as a linear pair's corners),
+/// which are fixed combinations V = W x of the nodes ([`vertex_weights`]), with the nodes x in the
+/// quadratic interpolation of the points held apart: g̃_a = G_a(V(x), x), linear in its second
+/// argument, so that
 ///
 ///   ∂g̃_a/∂x = ∂G_a/∂x + Wᵀ ∂G_a/∂V,
 ///   ∂²Ψ/∂x² = Wᵀ Ψ_VV W + Wᵀ ∂T/∂V + (∂T/∂V)ᵀ W   (Ψ = Σ_a p_a g̃_a, T = ∂Ψ/∂x at fixed V),
 ///
 /// exact, at a few times a linear pair's cost per facet pair.
 #[allow(clippy::type_complexity)]
-fn quadratic_terms(xs: &[Vec3], xm: &[Vec3], pressure: Option<&[f64]>) -> Option<(Vec<Vec<f64>>, Option<Vec<f64>>)> {
+fn quadratic_terms(xs: &[Vec3], xm: &[Vec3], separation: &[f64], pressure: Option<&[f64]>) -> Option<(Vec<Vec<f64>>, Option<Vec<f64>>)> {
     let (ns, nm) = (xs.len(), xm.len());
     let width = 3 * (ns + nm);
     let (ps, pm) = (facet_points(xs)?, facet_points(xm)?);
@@ -809,7 +863,7 @@ fn quadratic_terms(xs: &[Vec3], xm: &[Vec3], pressure: Option<&[f64]>) -> Option
             };
             let (a, b) = variables(&vs, vm, Dual::var);
             let pass = pressed.map_or(Pass::Gaps, Pass::GapsAndT);
-            let terms = facet_terms((ns, i, xs, &a), (nm, j, xm, &b), pass)?;
+            let terms = facet_terms((ns, i, xs, &a), (nm, j, xm, &b), separation, pass)?;
             if !terms.any {
                 continue;
             }
@@ -833,7 +887,7 @@ fn quadratic_terms(xs: &[Vec3], xm: &[Vec3], pressure: Option<&[f64]>) -> Option
             }
             // −Wᵀ Ψ_VV W.
             let (a, b) = variables(&vs, vm, Hyper::var);
-            let psi = facet_terms((ns, i, xs, &a), (nm, j, xm, &b), Pass::Psi(p))?.psi;
+            let psi = facet_terms((ns, i, xs, &a), (nm, j, xm, &b), separation, Pass::Psi(p))?.psi;
             for &(f1, w1, o1) in &slots {
                 for &(f2, w2, o2) in &slots {
                     for k1 in 0..3 {
@@ -867,12 +921,24 @@ fn variables<T: Real>(xs: &[Vec3], xm: &[Vec3], var: impl Fn(f64, usize) -> T) -
 
 impl Interface {
     /// The contact pairs of a model, ready for the nonlinear solver (initial overclosures
-    /// adjusted or refused, and reported in `warnings`).
-    pub fn all(model: &Model, resolved: &Resolved, mesh: &Mesh, finite: bool, warnings: &mut Vec<String>) -> Result<Vec<Interface>> {
+    /// adjusted or refused, and reported in `warnings`). `shares` gives the least and the largest
+    /// share of its interference the step applies to each contact, by its index.
+    pub fn all(
+        model: &Model,
+        resolved: &Resolved,
+        mesh: &Mesh,
+        finite: bool,
+        shares: impl Fn(usize) -> (f64, f64),
+        warnings: &mut Vec<String>,
+    ) -> Result<Vec<Interface>> {
         let mut out = Vec::new();
         let mut total = 0usize;
         for (name, contact) in model.contacts() {
             let mut interface = Interface::new(model, resolved, mesh, name, contact)?;
+            let fit = contact.initial_penetration.interference();
+            if let Some(i) = fit {
+                interface.reach_for(mesh, i, shares(out.len()))?;
+            }
             if !finite {
                 interface.fixed = Some(interface.fixed_pairs(mesh)?);
             }
@@ -880,7 +946,10 @@ impl Interface {
             if total > MAX_CONTACT_FACES {
                 return Err(Error::Limit(format!("the contacts have more than {MAX_CONTACT_FACES} faces")));
             }
-            out.push(interface.overclosure(mesh, contact.initial_penetration, warnings)?);
+            out.push(match fit {
+                Some(i) => interface.press(mesh, i, warnings)?,
+                None => interface.overclosure(mesh, contact.initial_penetration, warnings)?,
+            });
         }
         Ok(out)
     }
@@ -956,6 +1025,9 @@ impl Interface {
             penalty_scale: contact.penalty_scale,
             all_faces,
             offset,
+            fit: None,
+            carried: Vec::new(),
+            allowance: Allowance::default(),
             fixed: None,
             friction: (!contact.friction.is_frictionless()).then_some(contact.friction),
             mid_sides: mid_sides.into_iter().map(|(edge, count)| (edge, alpha(count))).collect(),
@@ -964,15 +1036,11 @@ impl Interface {
 
     /// Adjust (offset) or refuse the nodes that start behind the main surface.
     fn overclosure(mut self, mesh: &Mesh, mode: InitialPenetration, warnings: &mut Vec<String>) -> Result<Interface> {
-        if mode.interference().is_some() {
-            return Err(Error::NotSupported(format!("the interference fit of contact `{}` in nonlinear static steps yet", self.name)));
-        }
         let zero = vec![0.0; mesh.dofs()];
         let pairs = self.pairs(mesh, &zero)?;
-        let (gaps, _, corner_index) = self.sums(&pairs);
+        let (gaps, _, corner_index) = self.sums(&pairs, &[]);
         let normalization = self.normalization(&pairs, &corner_index);
-        // The model's extent (relative, so the test reads the same in any unit of length).
-        let scale = mesh.xyz.iter().flatten().fold(0.0f64, |m, c| m.max(c.abs()));
+        let scale = extent(mesh);
         let (mut count, mut deepest) = (0usize, (0.0f64, 0u32));
         for (i, g) in gaps.iter().enumerate() {
             let (Some(g), Some((a, _, _))) = (g, normalization.at(i)) else { continue };
@@ -982,7 +1050,7 @@ impl Interface {
             if depth <= ROUND_OFF * scale {
                 continue;
             }
-            let label = self.nodes.get(i).and_then(|n| mesh.labels.get(*n)).copied().unwrap_or(0);
+            let label = self.label(mesh, i);
             if mode == InitialPenetration::Refuse {
                 return Err(Error::Invalid(format!(
                     "contact `{}`: node {label} starts {depth:.4e} inside the main surface (move it out, or let the contact adjust it: initial_penetration \"adjust\")",
@@ -1004,6 +1072,11 @@ impl Interface {
             ));
         }
         Ok(self)
+    }
+
+    /// The label of secondary node `i`.
+    fn label(&self, mesh: &Mesh, i: usize) -> u32 {
+        self.nodes.get(i).and_then(|n| mesh.labels.get(*n)).copied().unwrap_or(0)
     }
 
     fn corners(mesh: &Mesh, u: &[f64], f: &Face) -> Vec<Vec3> {
@@ -1068,8 +1141,9 @@ impl Interface {
     }
 
     /// The global and local search at displacements `u`: per secondary face (corners `xs`), the
-    /// main faces (corners `xm`, all of them) within `reach` times their depth limit that it
-    /// faces, with their integrals, passed through `keep`.
+    /// main faces (corners `xm`, all of them, carried on past an interference fit's flush ends)
+    /// within `reach` times their depth limit (and the fit's allowance) that it faces, with their
+    /// integrals, passed through `keep`.
     fn search<T: Send>(
         &self,
         mesh: &Mesh,
@@ -1077,8 +1151,9 @@ impl Interface {
         reach: f64,
         keep: impl Fn(Option<Extent>, &[Vec3], &[Vec<Vec3>], Vec<Found>) -> T + Sync,
     ) -> Result<Vec<T>> {
-        let main_x: Vec<Vec<Vec3>> = self.main.iter().map(|f| Interface::corners(mesh, u, f)).collect();
-        let boxes: Vec<Aabb> = self.main.iter().zip(&main_x).map(|(f, x)| bounds(x, reach * f.depth)).collect();
+        let main_x: Vec<Vec<Vec3>> =
+            self.main.iter().enumerate().map(|(i, f)| interference::carry(self.carried(i), Interface::corners(mesh, u, f))).collect();
+        let boxes: Vec<Aabb> = self.main.iter().zip(&main_x).map(|(f, x)| bounds(x, reach * f.depth + self.allowance.around)).collect();
         let grid = Grid::new(&boxes, 4 * boxes.len() + 64);
         let main_normals: Vec<Option<Vec3>> = self.main.iter().zip(&main_x).map(|(m, x)| area_of(m.extent, x).filter(|a| norm(*a) > 0.0)).collect();
         Ok(parallel::map_grained(self.secondary.len(), GRAIN, |i| {
@@ -1110,7 +1185,10 @@ impl Interface {
                         (0..3).for_each(|k| normal[a][k] += w * p.normal[k]);
                     }
                 });
-                if any && deepest >= -m.depth && gap.iter().chain(&support).chain(normal.iter().flatten()).all(|v| v.is_finite()) {
+                if any
+                    && deepest >= -(m.depth + self.allowance.deeper)
+                    && gap.iter().chain(&support).chain(normal.iter().flatten()).all(|v| v.is_finite())
+                {
                     found.push(Found { main: c, gap, support, normal });
                 }
             }
@@ -1126,8 +1204,9 @@ impl Interface {
         Normalization::over(self.nodes.len(), self.penalty_scale, paired)
     }
 
-    /// Node sums of the pairs' integrals, in face order.
-    fn sums(&self, pairs: &[Vec<Found>]) -> (Vec<Option<f64>>, Vec<f64>, Vec<Vec<usize>>) {
+    /// Node sums of the pairs' integrals, in face order, the gaps less an interference fit's
+    /// `separation` of each node over its support (empty: none).
+    fn sums(&self, pairs: &[Vec<Found>], separation: &[f64]) -> (Vec<Option<f64>>, Vec<f64>, Vec<Vec<usize>>) {
         let n = self.nodes.len();
         let (mut gap, mut support) = (vec![None; n], vec![0.0; n]);
         let mut index = Vec::with_capacity(self.secondary.len());
@@ -1148,6 +1227,11 @@ impl Interface {
                 *g -= o;
             }
         }
+        for ((g, d), s) in gap.iter_mut().zip(separation).zip(&support) {
+            if let Some(g) = g {
+                *g -= d * s;
+            }
+        }
         (gap, support, index)
     }
 
@@ -1159,11 +1243,13 @@ impl Interface {
             multipliers: vec![0.0; n],
             traction: if friction { vec![[0.0; 3]; n] } else { Vec::new() },
             slipping: vec![false; if friction { n } else { 0 }],
+            ..Committed::default()
         }
     }
 
     /// The contact's forces at displacements `u` (added to `internal`), its tangent blocks when
-    /// `tangent`, and its state, from the last converged increment's state `committed` and
+    /// `tangent`, and its state, with the share `applied` of an interference fit
+    /// ([`interference::applied`]), from the last converged increment's state `committed` and
     /// displacements `reference`; nodes open by less than `band` of their element's thickness
     /// keep their penalty in the tangent ([`ENGAGED_BAND`]; 0: only closed nodes).
     #[allow(clippy::too_many_arguments)]
@@ -1173,6 +1259,7 @@ impl Interface {
         u: &[f64],
         reference: &[f64],
         committed: &Committed,
+        applied: f64,
         band: f64,
         tangent: bool,
         internal: &mut [f64],
@@ -1180,11 +1267,15 @@ impl Interface {
     ) -> Result<State> {
         let multipliers = committed.multipliers.as_slice();
         let pairs = self.pairs(mesh, u)?;
-        let (weighted, support, corner_index) = self.sums(&pairs);
+        // Empty for a fit that never does more than let the surfaces touch: any contact's integrals.
+        let separation = self.fit.as_ref().filter(|f| f.separates).map(|f| f.separation(applied)).unwrap_or_default();
+        let (weighted, support, corner_index) = self.sums(&pairs, &separation);
         let normal = normals(&pairs, &corner_index, &support);
         let n = self.nodes.len();
         let mut state = State {
             normalization: self.normalization(&pairs, &corner_index),
+            applied: if self.fit.is_some() { applied } else { 0.0 },
+            missing: 0.0,
             gap: vec![None; n],
             pressure: vec![0.0; n],
             support,
@@ -1207,6 +1298,9 @@ impl Interface {
                 engaged[i] = lambda - e * gap > -e * band * h;
             }
         }
+        if self.fit.is_some() {
+            state.missing = interference::missing(&pairs, &corner_index, &state.gap, &state.pressure);
+        }
         // The pairs with a closed secondary corner, linearised.
         let mut active: Vec<(usize, usize)> = Vec::new();
         for (s, found) in pairs.iter().enumerate() {
@@ -1223,17 +1317,19 @@ impl Interface {
             let Some(m) = self.main.get(found.main) else { return Ok(None) };
             let (xs, xm) = (Interface::corners(mesh, u, f), Interface::corners(mesh, u, m));
             let pressure: Vec<f64> = corners.iter().map(|i| state.pressure.get(*i).copied().unwrap_or(0.0)).collect();
+            let carried = self.carried(found.main);
+            let apart: Vec<f64> = corners.iter().filter_map(|i| separation.get(*i).copied()).collect();
             let fixed = self.fixed.as_ref().and_then(|f| f.get(s)).and_then(|l| l.get(k));
             let (ns, count) = (corners.len(), xs.len() + xm.len());
             let (gradient, hessian) = if let Some(fixed) = fixed {
                 // Small sliding: linear in the positions.
                 ((0..ns).map(|a| fixed.gradient(a, ns, xm.len())).collect(), None)
             } else if xs.len() > 4 || xm.len() > 4 {
-                let Some(terms) = quadratic_terms(&xs, &xm, tangent.then_some(pressure.as_slice())) else { return Ok(None) };
+                let Some(terms) = quadratic_terms(&xs, &xm, &apart, tangent.then_some(pressure.as_slice())) else { return Ok(None) };
                 terms
             } else if tangent {
                 let (vs, vm) = variables(&xs, &xm, Hyper::var);
-                let Some(g) = weighted_gaps(f.extent, &vs, &vm) else { return Ok(None) };
+                let Some(g) = weighted_gaps(f.extent, &vs, &interference::carry(carried, vm), &apart) else { return Ok(None) };
                 let mut h = vec![0.0; PACKED];
                 for (ga, p) in g.iter().zip(&pressure) {
                     h.iter_mut().zip(&ga.h).for_each(|(x, y)| *x += p * y);
@@ -1256,7 +1352,7 @@ impl Interface {
                 (g.iter().take(ns).map(|ga| by_node(&ga.g, ns, count)).collect::<Vec<_>>(), Some(data))
             } else {
                 let (vs, vm) = variables(&xs, &xm, Dual::var);
-                let Some(g) = weighted_gaps(f.extent, &vs, &vm) else { return Ok(None) };
+                let Some(g) = weighted_gaps(f.extent, &vs, &interference::carry(carried, vm), &apart) else { return Ok(None) };
                 (g.iter().take(ns).map(|ga| by_node(&ga.g, ns, count)).collect(), None)
             };
             let nodes = f.nodes.iter().chain(&m.nodes).copied().collect();
@@ -1333,6 +1429,8 @@ impl Interface {
     /// the coupling to the pressure (μ t̂ ⊗ ∂p_A/∂x, not symmetric) and the change of B with the
     /// geometry: the factorization stays symmetric and the residual exact, so only the rate of
     /// convergence can suffer while nodes slip.
+    /// On an interference fit the cone is that of the last augmentation's pressure
+    /// ([`Interface::friction_pressure`]), which leaves no coupling to the pressure out.
     #[allow(clippy::too_many_arguments)]
     fn friction(
         &self,
@@ -1355,14 +1453,19 @@ impl Interface {
         let terms = parallel::map_grained(active.len(), GRAIN, |t| {
             let &(s, k) = active.get(t)?;
             let (f, corners) = (self.secondary.get(s)?, corner_index.get(s)?);
-            let m = self.main.get(pairs.get(s)?.get(k)?.main)?;
+            let main = pairs.get(s)?.get(k)?.main;
+            let m = self.main.get(main)?;
             let (xs, xm) = (Interface::corners(mesh, u, f), Interface::corners(mesh, u, m));
             let (rs, rm) = (Interface::corners(mesh, reference, f), Interface::corners(mesh, reference, m));
+            let delta: Vec<f64> = xs.iter().zip(&rs).chain(xm.iter().zip(&rm)).flat_map(|(x, r)| [0, 1, 2].map(|c| x[c] - r[c])).collect();
             let operator: Vec<[Vec<f64>; 3]> = match self.fixed.as_ref().and_then(|f| f.get(s)).and_then(|l| l.get(k)) {
                 Some(fixed) => (0..corners.len()).map(|a| fixed.slip_jacobian(a, xs.len(), xm.len())).collect(),
-                None => slip_operator(f.extent, &xs, &xm)?.into_iter().take(corners.len()).collect(),
+                None => {
+                    let carried = self.carried(main);
+                    let b = slip_operator(f.extent, &xs, &interference::carry(carried, xm))?;
+                    b.into_iter().take(corners.len()).map(|b| b.map(|row| interference::on_nodes(carried, xs.len(), row))).collect()
+                }
             };
-            let delta: Vec<f64> = xs.iter().zip(&rs).chain(xm.iter().zip(&rm)).flat_map(|(x, r)| [0, 1, 2].map(|c| x[c] - r[c])).collect();
             let slips: Vec<(Vec3, [Vec<f64>; 3])> =
                 operator.into_iter().map(|b| ([0, 1, 2].map(|k| b[k].iter().zip(&delta).map(|(x, y)| x * y).sum()), b)).collect();
             let nodes: Vec<usize> = f.nodes.iter().chain(&m.nodes).copied().collect();
@@ -1403,16 +1506,18 @@ impl Interface {
             let slip = total.get(i).copied().unwrap_or_default().map(|w| w / area);
             let trial: Vec3 = std::array::from_fn(|k| old[k] - along * normal[k] - eps * slip[k]);
             let mu = if committed.slipping.get(i).copied().unwrap_or(false) { law.kinetic_coefficient() } else { law.static_coefficient };
-            let (limit, size) = (mu * p, norm(trial));
+            let presses = self.friction_pressure(i, eps, committed, state.applied).unwrap_or(p);
+            let (limit, size) = (mu * presses, norm(trial));
             let (traction, slipping, m) = if size <= limit {
                 (trial, false, std::array::from_fn(|k| std::array::from_fn(|l| if k == l { eps / area } else { 0.0 })))
             } else {
                 let dir = trial.map(|c| c / size);
                 let c = eps * limit / (size * area);
+                let along = if self.rubs_a_fit() { 1.0 - interference::GRIP } else { 1.0 };
                 (
                     dir.map(|d| limit * d),
                     true,
-                    std::array::from_fn(|k| std::array::from_fn(|l| c * (if k == l { 1.0 } else { 0.0 } - dir[k] * dir[l]))),
+                    std::array::from_fn(|k| std::array::from_fn(|l| c * (if k == l { 1.0 } else { 0.0 } - along * dir[k] * dir[l]))),
                 )
             };
             if let (Some(t), Some(g), Some(s), Some(mm)) =
@@ -1515,6 +1620,8 @@ impl Interface {
             status,
             force,
             normal_force: normal.iter().sum(),
+            closed_area: Some(state.support.iter().zip(&state.pressure).filter(|(_, p)| **p > 0.0).fold(0.0, |sum, (a, _)| sum + a)),
+            interference: self.fit.as_ref().map(|f| state.applied * f.size),
             penetration,
             augmentations,
         }
@@ -1563,12 +1670,12 @@ mod normal_tests;
 mod tests {
     use super::*;
 
-    /// The weighted gaps of a pair of any order, by value.
-    fn gaps(xs: &[Vec3], xm: &[Vec3]) -> [f64; FACE_NODES] {
+    /// The weighted gaps of a pair of any order, by value, less the nodes' separation.
+    fn gaps(xs: &[Vec3], xm: &[Vec3], apart: &[f64]) -> [f64; FACE_NODES] {
         let mut g = [0.0; FACE_NODES];
         integrate_faces(xs, xm, |p| {
-            for (g, phi) in g.iter_mut().zip(p.multiplier) {
-                *g += p.weight * p.gap() * phi;
+            for ((g, phi), d) in g.iter_mut().zip(p.multiplier).zip(apart) {
+                *g += p.weight * (p.gap() - d) * phi;
             }
         })
         .unwrap();
@@ -1585,7 +1692,8 @@ mod tests {
     }
 
     /// The chain rule of a quadratic pair's gradient and Hessian through its facets, against
-    /// central differences of the weighted gaps, for curved, tilted faces of each order.
+    /// central differences of the weighted gaps, for curved, tilted faces of each order pressed
+    /// apart by an interference fit.
     #[test]
     fn quadratic_pairs_differentiate_exactly() {
         let quad = quadratic_face(&[[0.0, 0.0, 0.0], [1.0, 0.05, 0.02], [1.1, 0.9, -0.03], [-0.05, 1.0, 0.01]], 0.01);
@@ -1602,8 +1710,10 @@ mod tests {
         ] {
             let (ns, nm) = (xs.len(), xm.len());
             let p: Vec<f64> = (0..ns).map(|a| 1.0 + 0.1 * a as f64).collect();
-            let (gradient, hessian) = quadratic_terms(xs, &xm, Some(&p)).unwrap();
-            let (plain, none) = quadratic_terms(xs, &xm, None).unwrap();
+            // An interference fit's separation, different at every node.
+            let apart: Vec<f64> = (0..ns).map(|a| 0.04 - 0.01 * a as f64).collect();
+            let (gradient, hessian) = quadratic_terms(xs, &xm, &apart, Some(&p)).unwrap();
+            let (plain, none) = quadratic_terms(xs, &xm, &apart, None).unwrap();
             assert!(none.is_none() && plain.iter().flatten().zip(gradient.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-14));
             let hessian = hessian.unwrap();
             let width = 3 * (ns + nm);
@@ -1620,14 +1730,14 @@ mod tests {
             let h = 1e-6;
             for v in 0..width {
                 let ((sp, mp), (sm, mm)) = (shifted(v, h), shifted(v, -h));
-                let (gp, gm) = (gaps(&sp, &mp), gaps(&sm, &mm));
+                let (gp, gm) = (gaps(&sp, &mp, &apart), gaps(&sm, &mm, &apart));
                 for a in 0..ns {
                     let fd = (gp[a] - gm[a]) / (2.0 * h);
                     assert!((gradient[a][v] - fd).abs() < 1e-7, "{ns}/{nm}: ∂g_{a}/∂x_{v}: {} vs {fd}", gradient[a][v]);
                 }
                 // The Hessian's row v against differences of the gradient.
-                let (up, _) = quadratic_terms(&sp, &mp, None).unwrap();
-                let (dn, _) = quadratic_terms(&sm, &mm, None).unwrap();
+                let (up, _) = quadratic_terms(&sp, &mp, &apart, None).unwrap();
+                let (dn, _) = quadratic_terms(&sm, &mm, &apart, None).unwrap();
                 for w in 0..width {
                     let fd: f64 = (0..ns).map(|a| p[a] * (up[a][w] - dn[a][w]) / (2.0 * h)).sum();
                     assert!((hessian[v * width + w] + fd).abs() < 1e-6, "{ns}/{nm}: H({v}, {w}): {} vs {}", -hessian[v * width + w], fd);
