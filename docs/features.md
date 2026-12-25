@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-135 ready, 47 coming soon.
+136 ready, 46 coming soon.
 
 ## Geometry
 
@@ -187,7 +187,6 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Frequency | PSD Response — Random vibration response over frequency | coming soon (M16) |  |
 | Frequency | S-Parameters — Scattering parameters over frequency | coming soon (M19) |  |
 | Studies | Convergence — Mesh convergence studies | coming soon (M9) |  |
-| Studies | Mode Participation — How much each mode contributes to a response | coming soon (M16) |  |
 
 ## Evaluate
 
@@ -197,6 +196,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Values | Reactions — Reaction force and moment sums per set | ready | `results.reactions` |
 | Values | Free Body — Free-body forces across a cut | coming soon (M9) |  |
 | Values | Max / Min — The largest and smallest values of a field, located | coming soon (M9) |  |
+| Assess | Mode Participation — The modes that move most of the mass per direction, and how many reach a wanted share | ready | `results.mode_participation` |
 | Assess | Linearize — Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A) | ready | `results.linearize` |
 | Assess | Safety Factor — Safety factor against an allowable | coming soon (M9) |  |
 | Assess | Fatigue — Stress-life fatigue of a linear static step: life, damage and safety factor under a cycled load or a rainflow-counted history | ready | `results.fatigue`, `model.fatigue.set`, `model.fatigue.delete` |

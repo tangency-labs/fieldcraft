@@ -357,6 +357,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             "mesh.quality" => quality(ui, t, &reply.value, app.session.units(), &mut acts),
             "mesh.check.duplicates" => duplicates(ui, t, &reply.value),
             "model.fluid_region.check" => fluid_check(ui, t, &reply.value),
+            "results.mode_participation" => participation(ui, t, &reply.value),
             "geometry.defeature.propose" => defeature_list(ui, t, &reply.value, app.session.units(), &mut acts),
             "geometry.features" => {
                 let hovered = feature_graph(ui, t, &reply.value, &app.features_open, &mut acts);
@@ -952,6 +953,43 @@ fn fluid_check(ui: &mut egui::Ui, t: &Tokens, v: &Value) {
     }
 }
 
+/// The heading of one direction of `results.mode_participation`: what its modes capture and, with a target, how many
+/// modes reach it.
+fn direction_heading(d: &Value) -> String {
+    let name = d.get("direction").and_then(Value::as_str).unwrap_or("—").to_uppercase();
+    let captured = d.get("captured").and_then(Value::as_f64).map_or_else(String::new, |c| format!(": {} % captured", number(c)));
+    let needed = match d.get("modes_needed") {
+        None => String::new(),
+        Some(n) => n.as_u64().map_or_else(|| ", target not reached".to_string(), |n| format!(", target reached by {}", plural(n, "mode"))),
+    };
+    format!("{name}{captured}{needed}")
+}
+
+/// The heading of a mode table's column `key`: the frequencies' with the reply's unit.
+fn mode_heading(v: &Value, key: &str) -> String {
+    let words = key.replace('_', " ");
+    match v.pointer("/units/frequency").and_then(Value::as_str) {
+        Some(unit) if key == "frequency" => format!("{words} ({unit})"),
+        _ => words,
+    }
+}
+
+/// `results.mode_participation`'s reply: per direction the ranked modes as a table.
+fn participation(ui: &mut egui::Ui, t: &Tokens, v: &Value) {
+    for key in ["step", "modes", "target"] {
+        if let Some(text) = v.get(key).and_then(inline) {
+            kit::row(ui, &key_label(key), |ui| kit::text(ui, &text, kit::Text::Cell));
+        }
+    }
+    let id = egui::Id::unique("fc_participation");
+    for (i, d) in v.get("directions").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        kit::section(ui, id.with(i), &direction_heading(d), true, |ui| {
+            let modes = d.get("modes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            table_headed(ui, t, id.with(("modes", i)), modes, |key| mode_heading(v, key));
+        });
+    }
+}
+
 /// A histogram of `counts` over `range`, its bars shaded from the bad end (warm) to the good
 /// one (accent); the range's ends under it.
 fn histogram(ui: &mut egui::Ui, t: &Tokens, counts: &[u64], range: (f64, f64), low_bad: bool) {
@@ -1468,6 +1506,11 @@ fn inline(v: &Value) -> Option<String> {
 
 /// A list of objects as a table: the columns are their keys (first seen first).
 fn table(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, rows: &[Value]) {
+    table_headed(ui, t, id, rows, |key| key.replace('_', " "));
+}
+
+/// [`table`] with the heading `heading` gives each key.
+fn table_headed(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, rows: &[Value], heading: impl Fn(&str) -> String) {
     let mut columns: Vec<&str> = Vec::new();
     for r in rows.iter().take(MAX_ROWS) {
         for k in r.as_object().into_iter().flat_map(Map::keys) {
@@ -1476,7 +1519,7 @@ fn table(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, rows: &[Value]) {
             }
         }
     }
-    let headings: Vec<String> = columns.iter().map(|c| c.replace('_', " ")).collect();
+    let headings: Vec<String> = columns.iter().map(|c| heading(c)).collect();
     let headings: Vec<&str> = headings.iter().map(String::as_str).collect();
     let cells: Vec<Vec<String>> = rows
         .iter()
@@ -1527,6 +1570,21 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A direction's heading leads with what its modes capture and says how many reach the target, or that none do.
+    #[test]
+    fn a_participation_heading_says_what_is_captured_and_needed() {
+        let d = json!({"direction": "rz", "captured": 94.25, "modes": []});
+        assert_eq!(direction_heading(&d), "RZ: 94.25 % captured");
+        let d = json!({"direction": "x", "captured": 94.25, "modes": [], "modes_needed": 1});
+        assert_eq!(direction_heading(&d), "X: 94.25 % captured, target reached by 1 mode");
+        let d = json!({"direction": "x", "captured": 60.0, "modes": [], "modes_needed": null});
+        assert_eq!(direction_heading(&d), "X: 60.00 % captured, target not reached");
+        let v = json!({"units": {"frequency": "kHz"}});
+        assert_eq!(mode_heading(&v, "frequency"), "frequency (kHz)");
+        assert_eq!(mode_heading(&v, "mass_percent"), "mass percent");
+        assert_eq!(mode_heading(&json!({}), "frequency"), "frequency");
+    }
 
     /// A check's rows list the errors first, each with its tone, and a dimensional value in the reply's unit.
     /// The forces toast says from when the average runs and on how many walls, in the reply's time unit.

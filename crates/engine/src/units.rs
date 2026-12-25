@@ -789,6 +789,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/node/displacement", Dim::Length),
         ],
     ),
+    ("results.mode_participation", &[("/directions/*/modes/*/frequency", Dim::Hertz)]),
     (
         "results.reactions",
         &[
