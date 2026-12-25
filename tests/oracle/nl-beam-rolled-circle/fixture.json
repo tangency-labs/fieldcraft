@@ -1,0 +1,21 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "u_beam2": {
+      "band": 1.100000004995593e-8,
+      "value": -1.0000000499559296
+    },
+    "u_beam3": {
+      "band": 1.1000000000000001e-8,
+      "value": -0.9999999895380918
+    },
+    "w_beam2": {
+      "band": 1e-5,
+      "value": 9.614212700633067e-9
+    },
+    "w_beam3": {
+      "band": 1e-5,
+      "value": -6.224794066075241e-10
+    }
+  }
+}
